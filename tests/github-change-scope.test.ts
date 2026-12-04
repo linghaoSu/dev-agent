@@ -62,6 +62,11 @@ it("classifies complete tested trees and runs both scopes when evidence is uncer
 
     expect(classify("push", { before: "f".repeat(40), after: mixed }, mixed)).toBe("product=true\ndocs=true\n");
     expect(classify("pull_request", prEvent, mixed)).toBe("product=true\ndocs=true\n");
+
+    mkdirSync(file("scripts"));
+    writeFileSync(file("scripts", "verify-published-docs.py"), "# Site-only fixture\n");
+    const verifier = commit("change only the documentation verifier");
+    expect(classify("push", { before: mixed, after: verifier }, verifier)).toBe("product=false\ndocs=true\n");
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

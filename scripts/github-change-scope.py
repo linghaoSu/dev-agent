@@ -7,15 +7,18 @@ import re
 import subprocess
 
 
-ROOT_DOCS = {b"README.md", b"README.zh-CN.md"}
-SITE_INPUTS = ROOT_DOCS | {
+DOCS_ONLY_FILES = {
+    b"README.md",
+    b"README.zh-CN.md",
+    b"scripts/verify-published-docs.py",
+}
+SITE_INPUTS = DOCS_ONLY_FILES | {
     b"package.json",
     b"pnpm-lock.yaml",
     b"pnpm-workspace.yaml",
     b".github/workflows/docs-pages.yml",
     b".github/workflows/change-scope.yml",
     b"scripts/github-change-scope.py",
-    b"scripts/verify-published-docs.py",
 }
 
 
@@ -61,7 +64,7 @@ def scope(event_name, event, head):
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
         return True, True
 
-    product = any(not (path.startswith(b"docs/") or path in ROOT_DOCS) for path in paths)
+    product = any(not (path.startswith(b"docs/") or path in DOCS_ONLY_FILES) for path in paths)
     docs = any(path.startswith(b"docs/") or path in SITE_INPUTS for path in paths)
     return product, docs
 
