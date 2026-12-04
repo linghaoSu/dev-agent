@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -24,6 +25,8 @@ import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 import { AxSubstrateReadClient } from "../../packages/runner/src/ax/substrate-read.ts";
+import { codexBridgeBindingHash } from "../../packages/runner/src/codex-controlled-bridge.ts";
+import { validateCodexControlledEnvironment } from "../../docker/codex-controlled-environment.mjs";
 import { defaultTaskHandlers } from "../../tests/helpers/enforce-worker.ts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -189,6 +192,83 @@ try {
       workerMatched: Boolean(worker?.workerPodUid && worker.workerPodUid === assignment?.workerPodUid),
     };
   }
+  async function observeNativeRoute(runtime: ControlledRuntimeRecord) {
+    const { plan } = runtime;
+    const { execution, bridgeLaunch } = plan;
+    const expectedProxy = "http://native-wire.ax-controlled-rollout.svc.cluster.local:8080";
+    const descriptor = bridgeLaunch.environment;
+    assert(execution.task.atespace === fixtureAtespace && /^ci-agent-[a-f0-9]{40}$/.test(execution.task.name));
+    assert.equal(plan.root, `${execution.directory}/private/bridge`);
+    assert(descriptor && /^[a-f0-9]{64}$/.test(descriptor.sha256));
+    const signal = AbortSignal.timeout(3_000);
+    const fragments: Buffer[] = [];
+    let length = 0;
+    for await (const chunk of guest.readFile(execution.task, `${plan.root}/task-env.json`, signal, 2_500)) {
+      length += chunk.length;
+      assert(length <= 256 * 1024);
+      fragments.push(chunk);
+    }
+    const bytes = Buffer.concat(fragments);
+    assert.equal(createHash("sha256").update(bytes).digest("hex"), descriptor.sha256);
+    const env = validateCodexControlledEnvironment(JSON.parse(bytes.toString("utf8")), {
+      bindingHash: codexBridgeBindingHash(bridgeLaunch.binding), home: bridgeLaunch.binding.home,
+    });
+    const proxyMatches = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
+      .every(key => env[key] === expectedProxy);
+    const officialBypass = [env.NO_PROXY, env.no_proxy].some(value => value?.split(",").some(entry => {
+      const candidate = entry.trim().toLowerCase().replace(/^\./, "").replace(/:443$/, "");
+      return candidate === "*" || candidate === "api.openai.com" || "api.openai.com".endsWith(`.${candidate}`);
+    }));
+    const verified = {
+      descriptorVerified: true, proxyMatches, officialBypass, expectedModel: plan.launch.model === "gpt-5.4",
+      expectedProvider: plan.launch.provider === "default" && plan.launch.modelProvider === "openai",
+      usesDefaultBase: env.OPENAI_BASE_URL === undefined, usesSystemTrust: env.SSL_CERT_FILE === undefined,
+    };
+    if (!verified.proxyMatches || verified.officialBypass || !verified.expectedModel || !verified.expectedProvider || !verified.usesDefaultBase) return verified;
+
+    // At the failure deadline only, ask the already-bound Actor to resolve and
+    // connect once to the synthetic proxy. Never run a native command or send
+    // HTTP payloads. Only an exit-status bitset is read back.
+    const probe = `
+      const fs = require("node:fs"), dns = require("node:dns").promises, net = require("node:net");
+      (async () => {
+        let bits = 0;
+        try {
+          const ca = fs.readFileSync("/usr/local/share/ca-certificates/ax-rollout-fixture.crt", "utf8").trim();
+          if (ca && fs.readFileSync("/etc/ssl/certs/ca-certificates.crt", "utf8").includes(ca)) bits |= 1;
+        } catch {}
+        try {
+          const { address } = await dns.lookup("native-wire.ax-controlled-rollout.svc.cluster.local");
+          bits |= 2;
+          if (await new Promise(resolve => {
+            const socket = net.createConnection({ host: address, port: 8080 });
+            const finish = connected => { socket.destroy(); resolve(connected); };
+            socket.setTimeout(1_000, () => finish(false));
+            socket.once("error", () => finish(false));
+            socket.once("connect", () => finish(true));
+          })) bits |= 4;
+        } catch {}
+        process.exitCode = bits;
+      })();
+    `;
+    try {
+      const probeSignal = AbortSignal.timeout(4_500);
+      const started = await guest.startProcess(execution.task, { command: ["/usr/local/bin/node", "-e", probe],
+        cwd: plan.launch.cwd, timeoutMs: 3_000 }, probeSignal);
+      for (let attempt = 0; attempt < 16; attempt++) {
+        const result = await guest.getProcess(execution.task, started.processId, probeSignal);
+        if (result.state === "PROCESS_STATE_EXITED" && result.exitCode >= 0 && result.exitCode <= 7) {
+          return { ...verified, caInstalled: Boolean(result.exitCode & 1), resolvedFixtureDns: Boolean(result.exitCode & 2),
+            connectedFixtureTcp: Boolean(result.exitCode & 4) };
+        }
+        await sleep(125, undefined, { signal: probeSignal });
+      }
+    } catch {
+      return { ...verified, connectivity: "unavailable" };
+    }
+    return { ...verified, connectivity: "unconfirmed" };
+  }
+
   async function observeCompletion(terminal: Task) {
     const checkpoint = terminal.runnerExecution;
     const runtime = (checkpoint as typeof checkpoint & { controlledRuntime?: ControlledRuntimeRecord })?.controlledRuntime;
@@ -211,6 +291,9 @@ try {
       readWire(),
       within("terminal control record", 5_000, backend.worker.controlled.store.get(task.id)).catch(() => undefined),
     ]);
+    const nativeRoute = runtime?.phase === "running" && control?.initial?.phase === "ACKNOWLEDGED"
+      ? await observeNativeRoute(runtime).catch(() => ({ status: "unavailable" }))
+      : undefined;
     console.error("Worker fixture completion evidence", JSON.stringify({
       status: terminal.status, executionKind, executionPhase: checkpoint?.phase,
       exitCode: checkpoint?.exitCode,
@@ -221,7 +304,7 @@ try {
       } : undefined,
       runtime: runtime ? { phase: runtime.phase, initialize: runtime.initialize?.state,
         threadStart: runtime.threadStart?.state, frozen: Boolean(runtime.frozen), shutdown: runtime.shutdown?.state } : undefined,
-      wireBaseline, wire, error: terminal.errorMessage ? safeLine(terminal.errorMessage) : undefined,
+      wireBaseline, wire, nativeRoute, error: terminal.errorMessage ? safeLine(terminal.errorMessage) : undefined,
       system: logs,
     }));
   }
