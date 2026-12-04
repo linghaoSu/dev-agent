@@ -2,7 +2,6 @@ import path from "node:path";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { expect, it, vi } from "vitest";
-import type { PrismaClient } from "@prisma/client";
 import type { Task } from "../packages/shared/src/types.ts";
 import { importAxBrowserScreenshot } from "../apps/server/src/ax-browser-artifact.ts";
 import { browserArtifactsWithUrls, openBrowserArtifactFile, readBrowserArtifacts } from "../apps/server/src/browser-artifacts.ts";
@@ -28,7 +27,7 @@ it("publishes one PNG for the exact AX claim through the existing browser artifa
         $queryRaw: async () => [{ now: new Date() }],
         task: { findUnique: async () => row },
       }),
-    } as unknown as Pick<PrismaClient, "$transaction">;
+    } as unknown as Parameters<typeof importAxBrowserScreenshot>[0]["db"];
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=", "base64");
     const startProcess = vi.fn().mockResolvedValue({ processId: "collector" });
     const followProcess = vi.fn<Parameters<typeof importAxBrowserScreenshot>[0]["guest"]["followProcess"]>()
