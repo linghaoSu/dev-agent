@@ -26,7 +26,9 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
 });
 
-async function fixture({ previous = "previous.ts", include = "*.ts", sibling = false, nested = false } = {}) {
+async function fixture({ previous = "previous.ts", include = "*.ts", sibling = false, nested = false, archiveExit }: {
+  previous?: string; include?: string; sibling?: boolean; nested?: boolean; archiveExit?: number;
+} = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "hover-ax-"));
   roots.push(root);
   const repo = path.join(root, "repo");
@@ -69,6 +71,23 @@ async function fixture({ previous = "previous.ts", include = "*.ts", sibling = f
   const headSha = await git("rev-parse", "HEAD");
   // The live working tree differs from HEAD; only the sealed Git trees may be analyzed.
   await writeFile(path.join(repo, "current.ts"), 'const dirty: string = "work tree";\nconsole.log(dirty);\n');
+  let toolEnv = process.env;
+  const archiveDrained = path.join(root, "archive-drained");
+  if (archiveExit !== undefined) {
+    const bin = path.join(root, "bin");
+    await mkdir(bin);
+    const gitPath = (await execute("sh", ["-c", "command -v git"])).stdout.trim();
+    await writeFile(path.join(bin, "git"), [
+      "#!/bin/sh",
+      'if [ "$4" != archive ]; then exec "$AX_HOVER_FIXTURE_GIT" "$@"; fi',
+      '"$AX_HOVER_FIXTURE_GIT" "$@" || exit "$?"',
+      'dd if=/dev/zero bs=1024 count=1024 2>/dev/null || exit "$?"',
+      'touch "$AX_HOVER_FIXTURE_DRAINED"',
+      `exit ${archiveExit}`,
+    ].join("\n"), { mode: 0o755 });
+    toolEnv = { ...process.env, PATH: bin + path.delimiter + process.env.PATH,
+      AX_HOVER_FIXTURE_GIT: gitPath, AX_HOVER_FIXTURE_DRAINED: archiveDrained };
+  }
   const run = vi.fn(async (request: ScopedAxToolRun) => {
     for (const [name, bytes] of Object.entries(request.inputFiles ?? {})) {
       await writeFile(path.join(scratch, name), bytes);
@@ -76,7 +95,7 @@ async function fixture({ previous = "previous.ts", include = "*.ts", sibling = f
     const [, ...args] = request.command;
     try {
       const remaining = request.deadlineAt! - Date.now();
-      const { stdout, stderr } = await execute(process.execPath, [...args, repo, String(remaining)], { cwd: scratch, timeout: remaining });
+      const { stdout, stderr } = await execute(process.execPath, [...args, repo, String(remaining)], { cwd: scratch, timeout: remaining, env: toolEnv });
       const files = new Map<string, Buffer>();
       for (const name of request.outputFiles ?? []) files.set(name, await readFile(path.join(scratch, name)));
       return { exitCode: 0, stdout, stderr, timedOut: false, files };
@@ -87,7 +106,7 @@ async function fixture({ previous = "previous.ts", include = "*.ts", sibling = f
         timedOut: false, files: new Map<string, Buffer>() };
     }
   });
-  return { run, git, headSha, baseSha, root, scratch };
+  return { run, git, headSha, baseSha, root, scratch, archiveDrained };
 }
 
 // These cases need complete compiler output. Leave headroom for bundled
@@ -104,6 +123,21 @@ async function extractSemanticFixture(
     .toEqual({ head: undefined, base: undefined });
   return result;
 }
+
+it.each([0, 23])("drains archive padding and honors the archive producer exit %i", async archiveExit => {
+  const { run, headSha, baseSha, archiveDrained } = await fixture({ archiveExit });
+  const extraction = extractSemanticFixture(run, { project, mergeRequest, headSha, baseSha, ...settings });
+  if (archiveExit === 0) {
+    const result = await extraction;
+    expect(result.head.files["current.ts"]?.tokens).toEqual(expect.arrayContaining([
+      expect.objectContaining({ line: 2, hover: expect.stringContaining("newValue") }),
+    ]));
+  } else {
+    await expect(extraction).rejects.toThrow("AX hover extraction did not return its result");
+    expect((await run.mock.results[0]!.value).exitCode).toBe(1);
+  }
+  await expect(readFile(archiveDrained)).resolves.toEqual(Buffer.alloc(0));
+}, semanticFixtureTimeoutMs);
 
 it("extracts a renamed file from both pinned Git trees even when release archives omit it", async () => {
   const { run, git, headSha, baseSha, root, scratch } = await fixture();
