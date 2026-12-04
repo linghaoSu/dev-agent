@@ -73,6 +73,7 @@ export interface ComposerState {
   selection: LineSelection;
   fileId: string;
   text: string;
+  commentOpen: boolean;
 }
 
 /** Everything the diff needs, from the workspace; shared by the unit page and the file view. */
@@ -134,7 +135,7 @@ export interface DiffEnv {
    * Pointer down on a line number or「＋」: starts a drag (Shift extends the open composer's selection).
    * `side` is the split-view column the drag starts in; the stacked view leaves it out.
    */
-  selectStart: (hunkId: string, row: number, extend: boolean, side?: "old" | "new") => void;
+  selectStart: (hunkId: string, row: number, extend: boolean, side?: "old" | "new", questionSide?: "old" | "new") => void;
   /** Keyboard activation: selects (or with Shift extends to) one line and opens the composer at once. */
   selectLine: (hunkId: string, row: number, extend: boolean, side?: "old" | "new") => void;
   /** The pointer entered a row (stacked) or one column of a row (split, `side`) during a drag. */
@@ -441,7 +442,7 @@ function LineNumber({ hunk, row, number, side, plain = false, path }: { hunk: Di
       onPointerDown={(event) => {
         if (event.button !== 0) return;
         event.preventDefault();
-        env.selectStart(hunk.hunkId, row, event.shiftKey, env.mode === "split" || env.askQuestion ? side : undefined);
+        env.selectStart(hunk.hunkId, row, event.shiftKey, env.mode === "split" ? side : undefined, env.askQuestion ? side : undefined);
       }}
       type="button"
     >
@@ -575,7 +576,7 @@ function RowExtras({
     keys.includes(rowKey(lines[orderedSelection(env.composer.selection).end]!));
   const question = composerHere ? env.askQuestion : undefined;
   const questionTarget = question?.target;
-  const commentTarget = composerHere && env.controls.comment.enabled ? env.composerTarget : null;
+  const commentTarget = composerHere && env.composer?.commentOpen ? env.composerTarget : null;
   if (!questionTarget && (!comments || (!commentTarget && rowThreads.length === 0 && rowDrafts.length === 0))) return null;
   return (
     <tr className="rv-thread-row">

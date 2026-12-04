@@ -44,7 +44,6 @@ import {
   REVIEW_VIEW_ACTIONS_UI,
   closedBanner,
   dockState,
-  filePath,
   formatTime,
   indexReview,
   initialDrafts,
@@ -860,7 +859,7 @@ function ReviewWorkspace({
     previous ? <PreviousSuggestions compact={compact} comparison={previous} evidenceById={evidenceOf} onOpenEvidence={openEvidence} versions={versions} /> : null;
 
   const questionVersion = comparison ? null : questionRevision(data);
-  const lines = useLineComposer(index, omitted, lazy, questionVersion !== null);
+  const lines = useLineComposer(index, omitted, lazy, !comparison && comments.controls.comment.enabled);
   const { composer, composerTarget, dragging } = lines;
   const questionScope = JSON.stringify([data.currentUser?.username, view.id, view.headSha, view.viewTaskId, fullDiff.baseSha, fullDiff.startSha]);
   const [questionDialog, setQuestionDialog] = useState<{ scope: string; open: boolean; selection: QuestionSelection | null } | null>(null);
@@ -1268,7 +1267,7 @@ function ReviewWorkspace({
               <PrivateReviewQuestions
                 key={questionScope} viewId={view.id} revision={questionVersion} open={privateDialog?.open ?? false}
                 selection={privateDialog?.selection ?? null}
-                files={new Map(fullDiff.files.map((file) => [file.fileId, filePath(file)]))}
+                files={new Map(fullDiff.files.map((file) => [file.fileId, file]))}
                 onClose={closeQuestion}
               />
             </>}

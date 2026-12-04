@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import type { DiffFile } from "@ci-agent/shared";
 import { ApiError } from "../../api.ts";
-import { anchorLabel } from "./comments.ts";
 import { useModalDialog } from "./Dialogs.tsx";
-import { listPrivateQuestions, postPrivateQuestion, questionAttempt, sameQuestionRevision, type QuestionAttempt, type QuestionRevision, type QuestionSelection } from "./private-questions.ts";
+import { questionAnchorLabel, listPrivateQuestions, postPrivateQuestion, questionAttempt, sameQuestionRevision, type QuestionAttempt, type QuestionRevision, type QuestionSelection } from "./private-questions.ts";
 
 const labels = { PENDING: "等待处理", RUNNING: "正在回答", COMPLETED: "已回答", FAILED: "提问失败", CANCELLED: "已取消" };
 
@@ -11,7 +11,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, selection, file
   revision: QuestionRevision | null;
   open: boolean;
   selection: QuestionSelection | null;
-  files: ReadonlyMap<string, string>;
+  files: ReadonlyMap<string, DiffFile>;
   onClose: () => void;
 }) {
   const ref = useModalDialog(open, onClose);
@@ -96,7 +96,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, selection, file
           {submitted && !questions.some(({ id }) => id === submitted) && <p role="status">等待处理</p>}
           {questions.map(question => (
             <section className="rv-discussion" key={question.id}>
-              <p><code>{anchorLabel(files.get(question.fileId) ?? question.fileId, question.anchor)}</code> · {labels[question.status]}</p>
+              <p><code>{questionAnchorLabel(files.get(question.fileId), question.fileId, question.anchor)}</code> · {labels[question.status]}</p>
               <p>{question.question}</p>
               {question.answer && <p style={{ whiteSpace: "pre-wrap" }}>{question.answer}</p>}
             </section>

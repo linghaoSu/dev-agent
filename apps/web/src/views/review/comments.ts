@@ -58,6 +58,7 @@ export interface LineSelection {
    * lines that column shows; unset in the stacked view, where a row is a line.
    */
   side?: "old" | "new";
+  questionSide?: "old" | "new";
 }
 
 /** The line shows in that column of the split view: deleted or context on the left, added or context on the right. */
@@ -76,7 +77,7 @@ export function dragTo(hunk: DiffHunk, current: LineSelection, hunkId: string, r
   if (current.hunkId !== hunkId || hunk.hunkId !== hunkId || current.end === row) return current;
   if (current.side !== undefined) {
     const line = hunkLines(hunk)[row];
-    if ((side !== undefined && side !== current.side) || !line || !showsOn(line, current.side)) return current;
+    if (side !== current.side || !line || !showsOn(line, side)) return current;
   }
   return { ...current, end: row };
 }
@@ -92,8 +93,8 @@ export function selectionAnchor(hunk: DiffHunk, selection: LineSelection, prefer
   const first = lines[start];
   const last = lines[end];
   if (!first || !last) return null;
-  const side = preferSide ? selection.side : undefined;
-  const address = (line: DiffLine) => side ? { side, line: side === "old" ? line.oldLine : line.newLine } : sideOf(line);
+  const side = preferSide ? selection.questionSide ?? selection.side : undefined;
+  const address = (line: DiffLine) => side && showsOn(line, side) ? { side, line: side === "old" ? line.oldLine : line.newLine } : sideOf(line);
   const from = address(first);
   if (from.line === undefined) return null;
   const anchor: ReviewViewCommentAnchor = { hunkId: hunk.hunkId, side: from.side, line: from.line };

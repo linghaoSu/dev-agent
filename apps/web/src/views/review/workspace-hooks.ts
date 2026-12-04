@@ -18,7 +18,7 @@ import { isFolded, refRowIndex } from "./trivia.ts";
  * composer right under the selection; Shift extends the open selection.
  * The composer keeps its text when the selection moves.
  */
-export function useLineComposer(index: ReviewIndex, omitted: boolean, lazy: LazyLines, keepQuestionSide = false) {
+export function useLineComposer(index: ReviewIndex, omitted: boolean, lazy: LazyLines, canComment: boolean) {
   const [composer, setComposer] = useState<ComposerState | null>(null);
   const [dragging, setDragging] = useState<LineSelection | null>(null);
 
@@ -28,29 +28,29 @@ export function useLineComposer(index: ReviewIndex, omitted: boolean, lazy: Lazy
         selection: orderedSelection(selection),
         fileId: index.hunkById.get(selection.hunkId)?.file.fileId ?? "",
         text: previous?.text ?? "",
+        commentOpen: previous?.commentOpen || canComment,
       })),
-    [index],
+    [canComment, index],
   );
   const extended = useCallback(
-    (hunkId: string, row: number, extend: boolean, side?: "old" | "new"): LineSelection => {
+    (hunkId: string, row: number, extend: boolean, questionSide?: "old" | "new"): LineSelection => {
       const previous = composer?.selection;
       if (extend && previous?.hunkId === hunkId) {
-        if (!keepQuestionSide) return { hunkId, start: previous.start, end: row };
-        if (!side || !previous.side || previous.side === side) return { ...previous, end: row };
+        return { hunkId, start: previous.start, end: row, questionSide: previous.questionSide };
       }
-      return { hunkId, start: row, end: row, ...(side ? { side } : {}) };
+      return { hunkId, start: row, end: row, questionSide };
     },
-    [composer, keepQuestionSide],
+    [composer],
   );
   const selectStart = useCallback(
-    (hunkId: string, row: number, extend: boolean, side?: "old" | "new") => {
-      if (extend && composer?.selection.hunkId === hunkId) openComposer(extended(hunkId, row, true, side));
-      else setDragging(extended(hunkId, row, false, side));
+    (hunkId: string, row: number, extend: boolean, side?: "old" | "new", questionSide?: "old" | "new") => {
+      if (extend && composer?.selection.hunkId === hunkId) openComposer(extended(hunkId, row, true, questionSide));
+      else setDragging({ ...extended(hunkId, row, false, questionSide), side });
     },
     [composer, extended, openComposer],
   );
-  const selectLine = useCallback((hunkId: string, row: number, extend: boolean, side?: "old" | "new") =>
-    openComposer(extended(hunkId, row, extend, side)), [extended, openComposer]);
+  const selectLine = useCallback((hunkId: string, row: number, extend: boolean, questionSide?: "old" | "new") =>
+    openComposer(extended(hunkId, row, extend, questionSide)), [extended, openComposer]);
   useEffect(() => {
     if (!dragging) return;
     const finish = () => {

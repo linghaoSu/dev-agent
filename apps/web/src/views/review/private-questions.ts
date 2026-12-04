@@ -1,5 +1,6 @@
-import type { ReviewViewCommentAnchor, ReviewViewResponse } from "@ci-agent/shared";
+import type { DiffFile, ReviewViewCommentAnchor, ReviewViewResponse } from "@ci-agent/shared";
 import { ApiError } from "../../api.ts";
+import { anchorLabel } from "./comments.ts";
 
 export interface QuestionRevision {
   headSha: string;
@@ -77,6 +78,11 @@ export async function postPrivateQuestion(viewId: string, selection: QuestionSel
     throw new ApiError(response.status, "无法提交私有提问", body?.error);
   }
   return ((await response.json()) as { id: string }).id;
+}
+
+export function questionAnchorLabel(file: Pick<DiffFile, "oldPath" | "newPath"> | undefined, fileId: string, anchor: ReviewViewCommentAnchor): string {
+  const path = anchor.side === "old" ? file?.oldPath ?? file?.newPath : file?.newPath ?? file?.oldPath;
+  return anchorLabel(path ?? fileId, anchor);
 }
 
 export function sameQuestionRevision(left: QuestionRevision, right: QuestionRevision | null): boolean {

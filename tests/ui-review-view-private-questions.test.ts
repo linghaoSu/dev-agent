@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { DiffHunk } from "../packages/shared/src/index.ts";
 import { dragTo, selectionAnchor } from "../apps/web/src/views/review/comments.ts";
-import { listPrivateQuestions, postPrivateQuestion, questionAttempt, questionRevision, sameQuestionRevision } from "../apps/web/src/views/review/private-questions.ts";
+import { listPrivateQuestions, postPrivateQuestion, questionAnchorLabel, questionAttempt, questionRevision, sameQuestionRevision } from "../apps/web/src/views/review/private-questions.ts";
 
 const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
 const diff = { headSha, baseSha, startSha };
@@ -29,11 +29,32 @@ describe("review view private question contract", () => {
   });
 
   it.each(["old", "new"] as const)("keeps the selected %s side when the same lines exist on both sides", side => {
-    const selection = dragTo(hunk, { hunkId: hunk.hunkId, start: 0, end: 0, side }, hunk.hunkId, 1);
+    const selection = dragTo(hunk, { hunkId: hunk.hunkId, start: 0, end: 0, questionSide: side }, hunk.hunkId, 1);
     expect(selectionAnchor(hunk, selection, true)).toEqual({
       hunkId: hunk.hunkId, side, line: side === "old" ? 7 : 9, endLine: side === "old" ? 8 : 10,
     });
     expect(selectionAnchor(hunk, selection)?.side).toBe("new");
+  });
+
+  it("shares a stacked deletion-to-addition range without locking it to the question's first side", () => {
+    const replacement = { ...hunk, lines: [
+      { kind: "del", oldLine: 7, text: "old" },
+      { kind: "add", newLine: 9, text: "new" },
+    ] } satisfies DiffHunk;
+    const start = { hunkId: hunk.hunkId, start: 0, end: 0, questionSide: "old" } as const;
+    const stacked = dragTo(replacement, start, hunk.hunkId, 1);
+    expect(stacked.end).toBe(1);
+    const mixed = { hunkId: hunk.hunkId, side: "old", line: 7, endSide: "new", endLine: 9 };
+    expect(selectionAnchor(replacement, stacked)).toEqual(mixed);
+    expect(selectionAnchor(replacement, stacked, true)).toEqual(mixed);
+    const split = { ...start, side: "old" } as const;
+    expect(dragTo(replacement, split, hunk.hunkId, 1, "new")).toBe(split);
+  });
+
+  it("labels a previous-side answer with the path that owned the selected line", () => {
+    const renamed = { oldPath: "previous.ts", newPath: "current.ts" };
+    expect(questionAnchorLabel(renamed, "file", { hunkId: hunk.hunkId, side: "old", line: 7 })).toContain("previous.ts");
+    expect(questionAnchorLabel(renamed, "file", { hunkId: hunk.hunkId, side: "new", line: 9 })).toContain("current.ts");
   });
 
   it("generates a version 4 UUID without randomUUID and reuses it on retry", () => {
