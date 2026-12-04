@@ -11,6 +11,8 @@ import { createDockerQuestionResponsesRelay } from "../../apps/server/src/module
 import type { createDockerQuestionResponsesGrants } from "../../apps/server/src/modules/review-view/docker-question-responses.ts";
 import type { DockerQuestionScope } from "../../apps/server/src/modules/review-view/question-task-postgres.ts";
 import { DockerPrivateEvidenceFailedError, runDockerPrivateEvidence } from "../../packages/runner/src/docker-private-evidence.ts";
+import type { DockerPrivateQuestionAdmission } from "../../apps/server/src/ports/review-view-question.ts";
+import { verifyDockerQuestionAdmission } from "./admission.ts";
 import type { prepareDockerPrivateQuestions } from "./questions.ts";
 
 const exec = promisify(execFile);
@@ -18,7 +20,8 @@ const model = "gpt-6.2-sol";
 const answer = "The selected old-side symbol is privateOld.";
 
 export async function verifyStatelessQuestions(input: {
-  promptFor(taskId: string): Promise<string>;
+  promptFor(taskId: string, question?: string): Promise<string>;
+  authorizeAdmission(admission: Readonly<DockerPrivateQuestionAdmission>, signal?: AbortSignal): Promise<boolean>;
   imageId: string;
   grants: ReturnType<typeof createDockerQuestionResponsesGrants>;
   database: Awaited<ReturnType<typeof prepareDockerPrivateQuestions>>;
@@ -46,8 +49,8 @@ export async function verifyStatelessQuestions(input: {
     provider.listen(0, "127.0.0.1");
     await once(provider, "listening");
     const upstream = new URL(`http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1/responses`);
-    async function execute(scope: DockerQuestionScope, socketName: string) {
-      expectedPrompt = await input.promptFor(scope.taskId);
+    async function execute(scope: DockerQuestionScope, socketName: string, question?: string) {
+      expectedPrompt = await input.promptFor(scope.taskId, question);
       const socketPath = path.join(directory, socketName);
       const relay = createDockerQuestionResponsesRelay({
         scope, grants, stateless: { model }, upstream, upstreamAuthorization: "Bearer synthetic-stateless-upstream",
@@ -126,6 +129,14 @@ export async function verifyStatelessQuestions(input: {
     assert.equal(await database.secondary.fail(refused, failure.receipt), true);
     assert.equal((await database.questions.listForOwner(database.viewer)).find(question => question.id === refused.questionId)?.answer, null);
     assert.equal(posts, 2);
+    returnTool = false;
+    await verifyDockerQuestionAdmission(database, input.authorizeAdmission, async (scope, question) => {
+      const dispatched = await execute(scope, "admission.sock", question);
+      assert.equal(dispatched.answer, answer);
+      assert.equal(await database.primary.stage(scope, dispatched.receipt, dispatched.answer), true);
+      assert.equal(await database.secondary.settle(scope, dispatched.receipt), true);
+    });
+    assert.equal(posts, 3);
     console.log("docker-private-stateless network=none mount=one_readonly_socket exact_input=verified fixed_model=verified duplicate_grant=denied grant=revoked owner_only=verified tool_output=refused");
   } finally {
     provider.closeAllConnections();

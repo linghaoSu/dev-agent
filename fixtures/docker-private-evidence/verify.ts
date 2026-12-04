@@ -3,7 +3,6 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { verifyDockerQuestionAdmission } from "./admission.ts";
 import { verifyDockerQuestionGrants } from "./grants.ts";
 import { prepareDockerPrivateQuestions } from "./questions.ts";
 import { DockerPrivateEvidenceFailedError, runDockerPrivateEvidence } from "../../packages/runner/src/docker-private-evidence.ts";
@@ -303,7 +302,6 @@ try {
   }).then(() => undefined, error => error);
   assert.equal(early, beforeClaim.signal.reason);
   await verifyDockerQuestionGrants(database, image);
-  await verifyDockerQuestionAdmission(database);
   console.log(`docker-private-evidence container=${id} image=${image} result=verified two_connections=verified lost_ack=no_start late_ack=no_start failure=removed_and_settled cancellation=removed_and_settled post_claim_grant=verified late_grant=revoked_without_start grant_handoff=revoked_once`);
 } finally {
   const remaining = await activeContainers().catch(() => "");

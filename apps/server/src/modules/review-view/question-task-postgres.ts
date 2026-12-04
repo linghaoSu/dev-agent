@@ -24,6 +24,14 @@ const newestReadyView = Prisma.sql`NOT EXISTS (
 const currentBinding = Prisma.sql`${pinnedReviewQuestion} AND ${currentReviewQuestionView}`;
 const credentialReleased = Prisma.sql`NOT EXISTS (SELECT 1 FROM "AxCredentialReservation" r WHERE r."taskId" = t.id)`;
 
+const pendingDockerBinding = Prisma.sql`${binding} AND ${currentBinding} AND ${newestReadyView}
+  AND t.status = 'PENDING' AND t."startedAt" IS NULL AND t."runOwner" IS NULL AND t."runClaimUntil" IS NULL
+  AND t."runnerExecutionJson" IS NULL AND q.status = 'PENDING' AND q."stagedExecution" IS NULL
+  AND q."stagedAnswer" IS NULL AND ${credentialReleased}
+  AND t."payloadJson" @> '{"runnerRoute":"docker","providerResolved":{"actual":"custom","gateway":"codex-apikey","nativeMethod":"apiKey"}}'::jsonb
+  AND jsonb_typeof(t."payloadJson"#>'{providerResolved,credentialId}') = 'string'
+  AND jsonb_typeof(t."payloadJson"#>'{providerResolved,model}') = 'string'`;
+
 function claimed(taskId: string, runOwner: string) {
   return Prisma.sql`t.id = ${taskId} AND t."runOwner" = ${runOwner} AND t.status = 'RUNNING'
     AND t."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC') AND ${binding}`;
@@ -56,6 +64,7 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
   createDocker(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
     route: PrivateQuestionRoute, launch: DockerPrivateQuestionLaunch): Promise<{ questionId: string; taskId: string } | undefined>;
   readPendingDockerAdmission(taskId: string): Promise<DockerPrivateQuestionAdmission | undefined>;
+  claimPendingDockerAdmission(admission: DockerPrivateQuestionAdmission, runOwner: string, claimUntil: Date): Promise<boolean>;
 } {
   async function create(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
     route?: PrivateQuestionRoute, docker?: DockerPrivateQuestionLaunch) {
@@ -125,14 +134,28 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
           t."payloadJson"#>>'{providerResolved,credentialId}' AS "credentialId",
           t."payloadJson"#>>'{providerResolved,model}' AS model
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId" JOIN "Task" t ON t.id = q."taskId"
-        WHERE t.id = ${taskId} AND ${binding} AND ${currentBinding} AND ${newestReadyView}
-          AND t.status = 'PENDING' AND t."startedAt" IS NULL AND t."runOwner" IS NULL AND t."runClaimUntil" IS NULL
-          AND t."runnerExecutionJson" IS NULL AND q.status = 'PENDING' AND q."stagedExecution" IS NULL
-          AND q."stagedAnswer" IS NULL AND ${credentialReleased}
-          AND t."payloadJson" @> '{"runnerRoute":"docker","providerResolved":{"actual":"custom","gateway":"codex-apikey","nativeMethod":"apiKey"}}'::jsonb
-          AND jsonb_typeof(t."payloadJson"#>'{providerResolved,credentialId}') = 'string'
-          AND jsonb_typeof(t."payloadJson"#>'{providerResolved,model}') = 'string'`);
+        WHERE t.id = ${taskId} AND ${pendingDockerBinding}`);
       return row && validDockerLaunch(row) ? row : undefined;
+    },
+    async claimPendingDockerAdmission(admission, runOwner, claimUntil) {
+      if (!runOwner || !validDockerLaunch(admission) || !Number.isFinite(claimUntil.getTime())) return false;
+      return (await db.$executeRaw(Prisma.sql`
+        WITH credential AS MATERIALIZED (
+          SELECT id, "ownerGitlabUserId" FROM "AgentCredential"
+          WHERE id = ${admission.credentialId} AND agent = 'codex' AND method = 'apikey' AND "disabledReason" IS NULL
+          FOR SHARE
+        )
+        UPDATE "Task" t SET status = 'RUNNING', "runOwner" = ${runOwner},
+          "runClaimUntil" = ${claimUntil}, "startedAt" = clock_timestamp() AT TIME ZONE 'UTC', "workerPhase" = 'PREPARING'
+        FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
+          JOIN credential c ON c."ownerGitlabUserId" = q."gitlabUserId"
+        WHERE t.id = ${admission.taskId} AND q.id = ${admission.questionId}
+          AND q."gitlabUserId" = ${admission.gitlabUserId} AND q.selection = ${JSON.stringify(admission.selection)}::jsonb
+          AND t."payloadJson"#>>'{providerResolved,credentialId}' = c.id
+          AND t."payloadJson"#>>'{providerResolved,model}' = ${admission.model}
+          AND ${pendingDockerBinding}
+          AND (t."processAfter" IS NULL OR t."processAfter" <= (clock_timestamp() AT TIME ZONE 'UTC'))
+          AND ${claimUntil} > (clock_timestamp() AT TIME ZONE 'UTC')`)) === 1;
     },
     async load(taskId, runOwner) {
       const [row] = await db.$queryRaw<Array<{
