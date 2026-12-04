@@ -29,11 +29,16 @@ const waitFor = async <T>(read: () => T | Promise<T>, matches: (value: T) => boo
   }
 };
 const running = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
-const nativeBirth = (pid: number): string => process.platform === "linux"
-  ? fs.readFileSync(`/proc/${pid}/stat`, "utf8").slice(fs.readFileSync(`/proc/${pid}/stat`, "utf8").lastIndexOf(")") + 2).split(/\s+/)[19]!
+function nativeBirth(pid: number): string {
+  if (process.platform === "linux") {
+    // The process name may change at exec; parse the offset from the same snapshot.
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/)[19]!;
+  }
   // Parent changes when this fixture's daemon exits before its native child.
   // PID, process group and start time remain the cleanup identity.
-  : execFileSync("/bin/ps", ["-p", String(pid), "-o", "pid=,pgid=,lstart="], { encoding: "utf8" }).trim();
+  return execFileSync("/bin/ps", ["-p", String(pid), "-o", "pid=,pgid=,lstart="], { encoding: "utf8" }).trim();
+}
 
 function invoke(root: string, stdin: string): Promise<string> {
   return new Promise((resolve, reject) => {
