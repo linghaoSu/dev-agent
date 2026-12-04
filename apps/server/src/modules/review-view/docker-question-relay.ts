@@ -11,6 +11,14 @@ import type { DockerQuestionScope } from "./question-task-postgres.ts";
 const maxRequestBytes = 128 * 1024;
 const maxRequestTimeMs = 120_000;
 
+function rejectExternalInput(_key: string, value: unknown) {
+  if (value && typeof value === "object" && !Array.isArray(value) && "type" in value &&
+      ["item_reference", "input_file", "input_image", "input_audio"].includes(String(value.type))) {
+    throw new Error("Private question relay requires text evidence");
+  }
+  return value;
+}
+
 async function readPayload(request: IncomingMessage) {
   if (!/^application\/json(?:;|$)/i.test(request.headers["content-type"] ?? "")) return;
   const chunks: Buffer[] = [];
@@ -20,14 +28,12 @@ async function readPayload(request: IncomingMessage) {
     if (size > maxRequestBytes) return;
     chunks.push(buffer);
   }
-  const body = JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+  const body = JSON.parse(Buffer.concat(chunks, size).toString("utf8"), rejectExternalInput);
   if (!body || typeof body !== "object" || Array.isArray(body) || body.model !== "gpt-6.2-sol" ||
-      body.previous_response_id != null || body.conversation != null || body.background === true ||
+      body.previous_response_id != null || body.conversation != null || body.prompt != null || body.background === true ||
       (body.tools !== undefined && (!Array.isArray(body.tools) ||
        body.tools.some((tool: { type?: unknown; name?: unknown } | null) =>
-         tool?.type !== "function" || tool.name !== "update_plan"))) ||
-      (Array.isArray(body.input) && body.input.some((item: { type?: unknown } | null) =>
-        item?.type === "item_reference"))) return;
+         tool?.type !== "function" || tool.name !== "update_plan")))) return;
   return JSON.stringify({ ...body, store: false });
 }
 

@@ -146,6 +146,9 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     assert.equal((await fetch(new URL("/v1/responses", url))).status, 405);
     assert.equal((await fetch(new URL("/v1/models", url))).status, 404);
     assert.equal((await call(grant.bearer, JSON.stringify({ model: "gpt-6.2-sol", previous_response_id: "foreign" }))).status, 400);
+    assert.equal((await call(grant.bearer, JSON.stringify({
+      model: "gpt-6.2-sol", input: [{ role: "user", content: [{ type: "input_file", file_id: "foreign" }] }],
+    }))).status, 400);
     assert.equal(posts, 0);
 
     const result = await call(grant.bearer);
