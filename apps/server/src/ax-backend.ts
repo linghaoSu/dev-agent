@@ -82,7 +82,7 @@ export async function createAxBackend(
           resources: config.ax!.resources, timeoutMs: config.ax!.timeoutMs }),
         prepare: (task, runOwner) => prepareTaskAxControlledRuntime({ ...scope, taskId: task.id, runOwner }) };
     }
-    const axClient = client, reader = substrate;
+    const axClient = client, axGuest = guest, reader = substrate;
     const backendStop: AxControlledBackendStopAdapter | undefined = options.backendStop ?? (controlled && reader && config.ax.backendStopEnabled ? {
       inspect: async (ref, expected) => {
         const task = await axClient.getTask(ref);
@@ -108,6 +108,7 @@ export async function createAxBackend(
     const worker: NonNullable<WorkerPreparationDependencies["ax"]> = {
       db, client, guest, atespace: config.ax.atespace, image: config.ax.image,
       workerOptIn: config.ax.workerOptIn,
+      cancelSavedProcess: async (ref, processId) => { await axGuest.stopProcess(ref, processId); },
       resources: config.ax.resources, timeoutMs: config.ax.timeoutMs,
       ...(controlled ? { controlled } : {}),
       ...(controlled && backendStop ? { backendStop } : {}),
