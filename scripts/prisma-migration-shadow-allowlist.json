@@ -16,6 +16,12 @@
   "pinnedDefinitions": [
     {
       "kind": "index",
+      "name": "AxBrowserSessionBinding_one_open_request",
+      "definition": "CREATE UNIQUE INDEX \"AxBrowserSessionBinding_one_open_request\" ON public.\"AxBrowserSessionBinding\" USING btree (\"taskId\", generation) WHERE (\"closedAt\" IS NULL)",
+      "migration": "20261205040000_ax_browser_session_binding"
+    },
+    {
+      "kind": "index",
       "name": "AxHoverCacheGeneration_reserved_name_key",
       "definition": "CREATE UNIQUE INDEX \"AxHoverCacheGeneration_reserved_name_key\" ON public.\"AxHoverCacheGeneration\" USING btree (\"projectId\", atespace, name) WHERE (\"publicationOwner\" IS NOT NULL)",
       "migration": "20261204000002_ax_hover_cache_publication_intent"
