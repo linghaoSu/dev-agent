@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"image/png"
 	"io"
 	"net/netip"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"testing"
 	"time"
 
@@ -167,33 +169,41 @@ func TestAXSeleniumScreenshot(t *testing.T) {
 func waitForRecordingFile(ctx context.Context, video string, finalized bool) error {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
+	var last error
 	for {
 		info, err := os.Lstat(video)
 		if err == nil && info.Mode().IsRegular() && info.Size() > 256 {
 			if !finalized {
 				return nil
 			}
-			probe := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "v:0",
-				"-show_entries", "stream=codec_name,nb_frames,width,height", "-of", "json", video)
-			output, err := probe.Output()
+			probe := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+				"-show_entries", "stream=codec_name,nb_read_frames,width,height", "-of", "json", video)
+			output, err := probe.CombinedOutput()
+			if err != nil {
+				last = fmt.Errorf("ffprobe: %w (%s)", err, bytes.TrimSpace(output))
+			}
 			var receipt struct {
 				Streams []struct {
 					Codec  string `json:"codec_name"`
-					Frames string `json:"nb_frames"`
+					Frames string `json:"nb_read_frames"`
 					Width  int
 					Height int
 				}
 			}
 			if err == nil && json.Unmarshal(output, &receipt) == nil && len(receipt.Streams) == 1 {
 				stream := receipt.Streams[0]
-				if stream.Codec != "" && stream.Width > 0 && stream.Height > 0 &&
-					regexp.MustCompile(`^[1-9][0-9]*$`).MatchString(stream.Frames) {
+				frames, err := strconv.Atoi(stream.Frames)
+				if stream.Codec != "" && stream.Width > 0 && stream.Height > 0 && err == nil && frames > 0 {
 					return nil
 				}
+				last = fmt.Errorf("ffprobe reported no decodable video stream: %s", bytes.TrimSpace(output))
 			}
 		}
 		select {
 		case <-ctx.Done():
+			if last != nil {
+				return last
+			}
 			return ctx.Err()
 		case <-ticker.C:
 		}

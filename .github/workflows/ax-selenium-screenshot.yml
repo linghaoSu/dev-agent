@@ -46,6 +46,10 @@ jobs:
         with:
           go-version-file: substrate/go.mod
           cache: false
+      - name: Install the video verification tools
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          ffprobe -version | head -n 1
       - name: Start the disposable gVisor cluster
         working-directory: substrate
         run: |
