@@ -6,6 +6,7 @@ on:
       - .github/workflows/ax-reference-component-set.yml
       - scripts/build-substrate-images.sh
       - scripts/verify-substrate-reference-oci.sh
+      - scripts/verify-substrate-reference-runtime.sh
       - scripts/substrate-patches/**
   workflow_dispatch:
 
@@ -15,7 +16,10 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
+    env:
+      KIND_CLUSTER_NAME: ax-reference-oci
+      KUBECTL_CONTEXT: kind-ax-reference-oci
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,7 +34,12 @@ jobs:
         env:
           SUBSTRATE_BUILD_MODE: verify-read-only-volume-oci
         run: bash scripts/build-substrate-images.sh
+      - name: Exercise the verified component images in a disposable gVisor cluster
+        env:
+          KUBECONFIG: ${{ runner.temp }}/ax-reference-oci.kubeconfig
+        run: bash scripts/verify-substrate-reference-runtime.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with:
           name: ax-reference-component-contract
           if-no-files-found: error
@@ -40,3 +49,6 @@ jobs:
             substrate-build/components.sha256
             substrate-build/tests.jsonl
             substrate-build/*.oci.json
+            substrate-build/*.runtime.json
+            substrate-build/runtime-fixture
+            substrate-build/reference-runtime.txt
