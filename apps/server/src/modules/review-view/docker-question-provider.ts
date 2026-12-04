@@ -64,15 +64,16 @@ export function createDockerPrivateQuestionProvider(deps: Omit<PrivateQuestionEv
       }
     }
 
+    const admissionIsCurrent = async () => {
+      const current = await deps.admissions.readPendingDockerAdmission(admission.taskId);
+      return current?.questionId === admission.questionId && current.gitlabUserId === admission.gitlabUserId &&
+        current.credentialId === admission.credentialId && current.model === admission.model &&
+        JSON.stringify(current.selection) === JSON.stringify(admission.selection);
+    };
+    if (!await admissionIsCurrent()) return;
     const access = { ...deps, userAuth: { authenticateUserId: authenticate } };
     const evidence = await readAuthorizedPrivateQuestionEvidence(access, {
-      task, gitlabUserId: admission.gitlabUserId, selection: admission.selection, signal,
-      stillCurrent: async () => {
-        const current = await deps.admissions.readPendingDockerAdmission(task.id);
-        return current?.questionId === admission.questionId && current.gitlabUserId === admission.gitlabUserId &&
-          current.credentialId === admission.credentialId && current.model === admission.model &&
-          JSON.stringify(current.selection) === JSON.stringify(admission.selection);
-      },
+      task, gitlabUserId: admission.gitlabUserId, selection: admission.selection, signal, stillCurrent: admissionIsCurrent,
     });
     if (evidence === undefined || !await authorization(signal)) return;
 
