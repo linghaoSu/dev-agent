@@ -1,0 +1,94 @@
+name: Copilot approval gate
+
+on:
+  push:
+    branches: [main]
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, edited, closed]
+  workflow_run:
+    workflows: [Copilot review event]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  pull-requests: read
+  checks: write
+
+# Every run rechecks open PRs, so replacing a queued wake-up cannot lose an event.
+concurrency:
+  group: copilot-approval-gate
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const scope = context.repo;
+            const checkName = "Copilot approval";
+            const actionsAppId = 15368;
+            const gateId = "current-head-copilot-approval";
+            const reviewerId = 175728472;
+            const decisionStates = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
+            const open = () => github.paginate(github.rest.pulls.list, { ...scope, state: "open", per_page: 100 });
+            const pulls = await open();
+            const candidates = pulls.filter(pr => pr.base.ref === "main");
+            const eventHead = context.payload.pull_request?.head.sha;
+            const heads = new Set(candidates.map(pr => pr.head.sha));
+            // Revoke an old success on closing or retargeting, even if
+            // there are now no open main PRs for that head.
+            if (eventHead && /^[a-f0-9]{40}$/.test(eventHead)) heads.add(eventHead);
+            const decisions = new Map();
+            for (const pr of candidates) {
+              if (pr.draft || pulls.filter(other => other.head.sha === pr.head.sha).length !== 1) continue;
+              const reviews = await github.paginate(github.rest.pulls.listReviews,
+                { ...scope, pull_number: pr.number, per_page: 100 });
+              const latest = reviews
+                .filter(review => review.user?.id === reviewerId && review.user.type === "Bot" &&
+                  review.commit_id === pr.head.sha && decisionStates.has(review.state))
+                .reduce((newest, review) => !newest || review.id > newest.id ? review : newest, null);
+              decisions.set(pr.number, latest?.state === "APPROVED" && !!latest.submitted_at);
+            }
+
+            // A commit check is shared across PRs. Recheck identities
+            // before publishing and never certify an ambiguous head.
+            const current = await open();
+            for (const sha of heads) {
+              const matches = current.filter(pr => pr.head.sha === sha);
+              const [pr] = matches;
+              let description = "Waiting for Copilot to approve this head";
+              let conclusion = "action_required";
+              if (matches.length > 1) {
+                description = "Multiple open pull requests share this head";
+              } else if (!pr || pr.base.ref !== "main" || pr.draft) {
+                description = "No eligible main pull request for this head";
+              } else if (candidates.some(item => item.number === pr.number && item.head.sha === sha &&
+                    item.base.sha === pr.base.sha) && decisions.get(pr.number)) {
+                conclusion = "success";
+                description = "Copilot approved the current head";
+              }
+              const checks = await github.paginate(github.rest.checks.listForRef, {
+                ...scope, ref: sha, check_name: checkName, app_id: actionsAppId, filter: "all", per_page: 100,
+              });
+              const latest = checks
+                .filter(check => check.app?.id === actionsAppId && check.name === checkName && check.head_sha === sha)
+                .reduce((newest, check) => !newest || check.id > newest.id ? check : newest, null);
+              const ours = latest?.external_id === gateId;
+              if (ours && latest.status === "completed" && latest.conclusion === conclusion &&
+                  latest.output?.summary === description) continue;
+              const result = {
+                ...scope, status: "completed", conclusion, output: { title: checkName, summary: description },
+              };
+              const { data } = ours
+                ? await github.rest.checks.update({ ...result, check_run_id: latest.id })
+                : await github.rest.checks.create({ ...result, name: checkName, head_sha: sha, external_id: gateId });
+              if (data.app?.id !== actionsAppId || data.head_sha !== sha) {
+                throw new Error("Unexpected publisher or revision on the Copilot approval check");
+              }
+              core.info(`${sha}: ${conclusion} (${description})`);
+            }
