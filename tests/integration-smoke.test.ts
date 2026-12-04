@@ -1,3 +1,7 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, it, vi } from "vitest";
 
 import { createServerApp } from "../apps/server/src/app.ts";
@@ -130,9 +134,86 @@ describe("fake-boundary rollout smoke", () => {
       await harness.close();
     }
   });
+
+  it("revises issue context and retries the same approved artifact before opening one Draft", async () => {
+    const artifactDir = await mkdtemp(join(tmpdir(), "issue-plan-smoke-"));
+    const harness = await createSmokeHarness({
+      publicBaseUrl: "https://dev-agent.example",
+      plannotatorArtifactDir: artifactDir,
+      plannotatorExecutable: "/bin/false",
+    });
+    const { app, store, runner, workspaceProvider, gitlabClient } = harness;
+    async function planCommand(note: string, id: number, terminalStatus: TaskStatus): Promise<Task> {
+      const response = await app.inject({
+        method: "POST",
+        url: "/gitlab/webhook",
+        payload: issuePlanNotePayload(note, id),
+      });
+      expect(response.statusCode).toBe(200);
+      const result = response.json<{ status: string; taskId: string }>();
+      expect(result).toMatchObject({ status: "queued", taskId: expect.any(String) });
+      const task = await waitForTaskStatus(store, result.taskId, terminalStatus, 5_000);
+      await vi.waitFor(async () => expect((await store.getTask(task.id))?.reportStatus).toBe("REPORTED"));
+      return task;
+    }
+    try {
+      const initial = await planCommand("/plan revise create a rollout plan", 601, "COMPLETED");
+      const initialArtifact = await store.getIssuePlanArtifactForTask(initial.id);
+      expect(initialArtifact).toBeDefined();
+      const revisionContext = "synthetic-revision-context-only-in-prior-task-log";
+      expect(await readFile(initialArtifact!.sourcePath, "utf8")).not.toContain(revisionContext);
+      await store.addLog(initial.id, "stderr", revisionContext);
+
+      const revised = await planCommand("/plan revise preserve the rollback step", 602, "COMPLETED");
+      const revisedArtifact = await store.getIssuePlanArtifactForTask(revised.id);
+      expect(revisedArtifact?.id).toBeDefined();
+      expect(revisedArtifact?.id).not.toBe(initialArtifact?.id);
+      expect(runner.executePrompt.mock.calls[1]?.[0]).toEqual(expect.objectContaining({
+        prompt: expect.stringContaining(revisionContext),
+      }));
+
+      runner.executePrompt.mockImplementationOnce(async (_options, events) => {
+        events.onStderr("synthetic failure before writeback");
+        return 23;
+      });
+      const failed = await planCommand("/plan approve", 603, "FAILED");
+      const approvedArtifact = { artifactId: revisedArtifact!.id, planHash: revisedArtifact!.planHash };
+      expect(failed.payload).toMatchObject({ approvedPlan: { ...approvedArtifact, approvalNoteId: "603" } });
+      expect(workspaceProvider.discardIssueWorkspace).toHaveBeenCalledTimes(3);
+      expect(workspaceProvider.commitAndPushIssueBranch).not.toHaveBeenCalled();
+      expect(gitlabClient.createDraftMergeRequest).not.toHaveBeenCalled();
+
+      const completed = await planCommand("/plan approve", 604, "COMPLETED");
+      expect(completed.id).not.toBe(failed.id);
+      expect(completed.rerunReason).toBe("plan_approved_retry");
+      expect(completed.payload).toMatchObject({
+        approvedPlan: { ...approvedArtifact, approvalNoteId: "604", previousTaskId: failed.id },
+      });
+      expect(runner.executePrompt.mock.calls[3]?.[0]).toEqual(expect.objectContaining({
+        prompt: expect.stringContaining("synthetic failure before writeback"),
+      }));
+      expect(workspaceProvider.discardIssueWorkspace).toHaveBeenCalledTimes(4);
+      expect(workspaceProvider.commitAndPushIssueBranch).toHaveBeenCalledTimes(1);
+      expect(gitlabClient.createDraftMergeRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        projectId: 123,
+        sourceBranch: `ci-agent/issue-7-task-${completed.id.slice(0, 8)}`,
+        title: "Draft: Plan rollout",
+        description: expect.stringContaining(revisedArtifact!.planHash),
+      }));
+      await expect(store.getIssuePlanArtifact(revisedArtifact!.id)).resolves.toMatchObject({
+        approvalStatus: "APPROVED",
+        implementationTaskId: completed.id,
+        draftMergeRequestIid: 88,
+      });
+    } finally {
+      await harness.close();
+      await rm(artifactDir, { recursive: true, force: true });
+    }
+  });
+
 });
 
-async function createSmokeHarness(): Promise<{
+async function createSmokeHarness(configPatch: Partial<AppConfig> = {}): Promise<{
   app: Awaited<ReturnType<typeof createServerApp>>;
   close: () => Promise<void>;
   store: InMemoryStore;
@@ -141,7 +222,7 @@ async function createSmokeHarness(): Promise<{
   reporter: ReturnType<typeof createReporter>;
   gitlabClient: ReturnType<typeof createGitLabClient>;
 }> {
-  const config = createConfig();
+  const config = { ...createConfig(), ...configPatch };
   const store = new InMemoryStore();
   const queue = createTaskQueue(undefined);
   const workspaceProvider = createWorkspaceProvider();
@@ -150,6 +231,7 @@ async function createSmokeHarness(): Promise<{
   const gitlabClient = createGitLabClient();
   const worker = await createEnforceWorker(store, config, runner as unknown as DockerAgentRunner, reporter as unknown as GitLabReporter, {
     workspaceProvider,
+    gitlabClient,
     enqueueTask: (taskId: string) => queue.enqueue(taskId),
     enqueueReportRetry: (taskId: string, delayMs: number) => queue.enqueueReportRetry(taskId, delayMs),
   });
@@ -191,6 +273,7 @@ function createWorkspaceProvider() {
       headSha: "issue-sha",
     })),
     isWorkspaceDirty: vi.fn(async () => false),
+    commitAndPushIssueBranch: vi.fn(async ({ branchName }: { branchName: string }) => ({ branchName, headSha: "pushed-sha" })),
     discardIssueWorkspace: vi.fn(async () => undefined),
   };
 }
@@ -221,11 +304,16 @@ function createGitLabClient() {
   return {
     getMergeRequest: vi.fn(),
     createIssueNote: vi.fn(async () => ({ id: 999 })),
+    getProjectMemberAccessLevel: vi.fn(async () => 40),
+    createDraftMergeRequest: vi.fn(async () => ({
+      iid: 88,
+      webUrl: "https://gitlab.example/group/project/-/merge_requests/88",
+    })),
   };
 }
 
-async function waitForTaskStatus(store: InMemoryStore, taskId: string, status: TaskStatus): Promise<Task> {
-  const deadline = Date.now() + 1_000;
+async function waitForTaskStatus(store: InMemoryStore, taskId: string, status: TaskStatus, timeoutMs = 1_000): Promise<Task> {
+  const deadline = Date.now() + timeoutMs;
   let lastTask: Task | undefined;
   while (Date.now() < deadline) {
     lastTask = await store.getTask(taskId);
@@ -321,11 +409,11 @@ function assignedIssuePayload(): GitLabWebhookPayload {
   };
 }
 
-function issuePlanNotePayload(note: string): GitLabWebhookPayload {
+function issuePlanNotePayload(note: string, id = 456): GitLabWebhookPayload {
   return {
     object_kind: "note",
     event_type: "note",
-    user: { username: "alice" },
+    user: { id: 7, username: "alice" },
     project: {
       id: 123,
       path_with_namespace: "group/project",
@@ -333,7 +421,7 @@ function issuePlanNotePayload(note: string): GitLabWebhookPayload {
       default_branch: "main",
     },
     object_attributes: {
-      id: 456,
+      id,
       note,
     },
     issue: {
