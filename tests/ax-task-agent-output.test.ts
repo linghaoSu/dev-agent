@@ -86,7 +86,7 @@ async function runStage(run: (input: { onPersistedOutput?: (stream: "stdout" | "
       agentCredential: { findUnique: vi.fn(async () => ({ id: "cred-1", agent: "codex", method: "oauth", disabledReason: null, storageDir: null })) } } as never,
     config, guest: { readFile } as never, taskRef: { name: "sandbox", atespace: "space" }, taskId: task.id, runOwner: "owner",
     stage: privateQuestion ? "initial" : "round-g1",
-    ...(privateQuestion ? { evidenceOnly: true, privateQuestion: { stage: storeAnswer } } : {}),
+    ...(privateQuestion ? { evidenceOnly: true, privateQuestion: { stage: storeAnswer, stillCurrent: async () => true } } : {}),
     options: { taskId: task.id, agent: "codex", workspaceContainerPath: WORKSPACE, projectPath: "fe/app", prompt: "group round" } as never,
     injection, timeoutMs: 1000, redactor: createTaskRedactor({ secrets: [] }), ...(options.withOutput === false || privateQuestion ? {} : { onOutput }),
   });

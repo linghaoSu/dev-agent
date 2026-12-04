@@ -2854,7 +2854,7 @@ export class Worker {
     try {
       if (runningTask.privateReviewQuestion) {
         state.stopRunnerCancellationWatch = this.startRunnerCancellationWatcher(
-          runningTask.id, runOwner, runnerAbortController, () => undefined, admitted.ax);
+          runningTask.id, runOwner, runnerAbortController, () => undefined, admitted.ax, true);
         await this.runPrivateReviewQuestion(runningTask, runOwner, admitted.ax!, this.preparation.privateQuestions!, runnerAbortController.signal);
         return;
       }
@@ -2959,7 +2959,11 @@ export class Worker {
       throw new Error("Private question evidence changed before dispatch");
     }
     await runTaskAxNativeAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
-      taskRef, taskId: task.id, runOwner, stage: "initial", evidenceOnly: true, privateQuestion: questions,
+      taskRef, taskId: task.id, runOwner, stage: "initial", evidenceOnly: true,
+      privateQuestion: {
+        stage: questions.stage,
+        stillCurrent: async () => (await questions.load(task.id, runOwner))?.questionId === binding.questionId,
+      },
       options: { taskId: task.id, agent: "codex", workspaceContainerPath: workspacePath, projectPath: task.project.pathWithNamespace,
         prompt: axMrAskEvidencePrompt(binding.question, currentEvidence), runnerImage: ax.image, env: {}, abortSignal: signal },
       timeoutMs: ax.timeoutMs, injection, redactor: this.persistRedactorFor([ax.workspaceConfig.gitlabToken]) });
@@ -4345,6 +4349,7 @@ export class Worker {
     onCancel: () => void,
     // 2.9 R4a: the task's AX runtime; lane tasks keep the main backend's.
     ax: WorkerAxRuntime | undefined = this.preparation.ax,
+    privateQuestion = false,
   ): () => Promise<void> {
     let stopped = false;
     let cancelling = false;
@@ -4386,7 +4391,7 @@ export class Worker {
         await this.store.addLog(
           taskId,
           "system",
-          `Runner cancellation watcher failed: ${messageFromError(error)}`,
+          privateQuestion ? "Private AX cancellation watcher failed" : `Runner cancellation watcher failed: ${messageFromError(error)}`,
         ).catch(() => undefined);
       } finally {
         cancelling = false;
