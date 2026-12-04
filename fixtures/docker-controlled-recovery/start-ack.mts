@@ -153,7 +153,7 @@ try {
   assert.deepEqual({ ownerCreates, ownerStarts, requestWrites }, { ownerCreates: 1, ownerStarts: 1, requestWrites: 1 });
   const taskAfter = await secondStore.getTask(task.id);
   assert.equal(taskAfter?.headSha, task.headSha);
-  assert.equal(taskAfter?.workspacePath, task.workspacePath);
+  assert.equal(taskAfter?.workspacePath, sealed.plan.launch.cwd);
   assert.equal(taskAfter?.runnerExecution, undefined);
 
   // Authorized teardown for the test-owned container. Check the ready PID's
