@@ -251,11 +251,11 @@ try {
     claimContainer: identity => database.primary.claim(authorizing, identity),
   });
   pendingAuthorization.catch(error => grantReceived.reject(error));
-  const pendingId = await grantReceived.promise;
+  const authorizingId = await grantReceived.promise;
   assert.equal(await grantPresent(), true);
   cancelAuthorization.abort();
   await assert.rejects(pendingAuthorization, /grant is unconfirmed/);
-  await assert.rejects(run("inspect", pendingId));
+  await assert.rejects(run("inspect", authorizingId));
   assert.equal(await requestCount(), 3);
   allowLateGrant.resolve();
   await Promise.race([
