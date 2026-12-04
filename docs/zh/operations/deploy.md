@@ -2,6 +2,15 @@
 
 首次部署请先阅读[源码构建指南](../guide/getting-started.md)。本页介绍发布镜像和可选组件，其他配置见[环境变量参考](environment-variables.md)。
 
+## 运维手册
+
+- [认证与凭证](./auth)
+- [磁盘、镜像和回滚](./disk-and-images)
+- [任务与会话](./task-control)
+- [Webhook 投递](./webhook-inbox)
+- [浏览器预览](./selenium-preview)
+- [AX 连通性](./ax-guest-channel)
+
 ## 从发布安装镜像
 
 GitHub Release 提供 `deployment-manifest.json` 时，对照发布本身核验仓库、标签、源码提交和不可变镜像引用。将同一份 manifest 的镜像引用填入 `SERVER_IMAGE`、`WEB_IMAGE`、`RUNNER_IMAGE` 和 `POSTGRES_IMAGE`。在 Compose 主机拉取四枚镜像，其中 Runner 不对应 Compose 服务：
