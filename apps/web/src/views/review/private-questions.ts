@@ -1,0 +1,85 @@
+import type { ReviewViewCommentAnchor, ReviewViewResponse } from "@ci-agent/shared";
+import { ApiError } from "../../api.ts";
+
+export interface QuestionRevision {
+  headSha: string;
+  baseSha: string;
+  startSha: string;
+  viewTaskId: string;
+}
+
+export interface QuestionSelection extends QuestionRevision {
+  fileId: string;
+  anchor: ReviewViewCommentAnchor;
+  label: string;
+}
+
+export interface QuestionAttempt {
+  key: string;
+  id: string;
+}
+
+export function questionAttempt(previous: QuestionAttempt | null, key: string): QuestionAttempt {
+  if (previous?.key === key) return previous;
+
+  // getRandomValues is also available when the console is served over HTTP.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  const id = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+  return { key, id };
+}
+
+interface ReviewQuestion {
+  id: string;
+  question: string;
+  answer: string | null;
+  status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
+  fileId: string;
+  anchor: ReviewViewCommentAnchor;
+  position: Omit<QuestionRevision, "viewTaskId">;
+}
+
+interface QuestionAvailability {
+  currentUser: Pick<NonNullable<ReviewViewResponse["currentUser"]>, "username"> | null;
+  view: Pick<ReviewViewResponse["view"], "headSha" | "viewTaskId" | "status">;
+  diff?: Pick<NonNullable<ReviewViewResponse["diff"]>, "headSha" | "baseSha" | "startSha"> | null;
+  capabilities: Pick<ReviewViewResponse["capabilities"], "comment"> & { privateQuestions?: boolean };
+}
+
+export function questionRevision({ currentUser, view, diff, capabilities }: QuestionAvailability): QuestionRevision | null {
+  if (!currentUser || !diff || !view.viewTaskId || view.status !== "READY" ||
+      capabilities.privateQuestions !== true || diff.headSha !== view.headSha) return null;
+  return { headSha: view.headSha, baseSha: diff.baseSha, startSha: diff.startSha, viewTaskId: view.viewTaskId };
+}
+
+function path(viewId: string): string {
+  return `/api/review-views/${encodeURIComponent(viewId)}/questions`;
+}
+
+export async function listPrivateQuestions(viewId: string, signal?: AbortSignal): Promise<ReviewQuestion[]> {
+  const response = await fetch(path(viewId), { credentials: "same-origin", cache: "no-store", signal });
+  if (!response.ok) throw new ApiError(response.status, "无法读取私有提问");
+  return ((await response.json()) as { questions: ReviewQuestion[] }).questions;
+}
+
+export async function postPrivateQuestion(viewId: string, selection: QuestionSelection, question: string, requestId: string): Promise<string> {
+  const { label: _label, ...anchor } = selection;
+  const response = await fetch(path(viewId), {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...anchor, question, requestId }),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { error?: string } | null;
+    throw new ApiError(response.status, "无法提交私有提问", body?.error);
+  }
+  return ((await response.json()) as { id: string }).id;
+}
+
+export function sameQuestionRevision(left: QuestionRevision, right: QuestionRevision | null): boolean {
+  return right !== null && left.headSha === right.headSha && left.baseSha === right.baseSha &&
+    left.startSha === right.startSha && left.viewTaskId === right.viewTaskId;
+}
