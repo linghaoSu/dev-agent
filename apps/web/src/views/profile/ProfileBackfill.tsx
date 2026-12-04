@@ -1,0 +1,382 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
+
+import type { ProfileBackfillEstimate, ProfileBackfillSummary, ProfileBackfillView, ProfileRule } from "@ci-agent/shared";
+import { PROFILE_BACKFILL_MIN_BUDGET } from "@ci-agent/shared";
+import {
+  addProfileBackfillBudget,
+  ApiError,
+  estimateProfileBackfill,
+  fetchProfileBackfill,
+  pauseProfileBackfill,
+  resumeProfileBackfill,
+  skipProfileBackfillMergeRequest,
+  startProfileBackfill,
+} from "../../api.ts";
+import { InlineNotice } from "../../components/ui/inline-notice.tsx";
+import { compactTokens, dateTime } from "./model.ts";
+import type { ProfileContext } from "./ProjectProfileView.tsx";
+
+/**
+ * 历史回填 (docs/design/project-profile-design.md §2.2.12): the block at the
+ * bottom of the overview's harvest card. Maintainers start, pause, resume,
+ * top up and skip; everyone else sees the progress read-only.
+ */
+
+const POLL_MS = 15_000;
+const taskLink = (taskId: string) => `/tasks?task=${encodeURIComponent(taskId)}`;
+const day = (iso: string | undefined) => (iso ? dateTime(iso).slice(0, 10) : "—");
+const percent = (part: number, whole: number) => (whole > 0 ? Math.min(100, Math.round((part / whole) * 100)) : 0);
+
+/** §2.2.12: the candidate carries evidence a backfill batch wrote. */
+export function backfillEvidenceSince(rule: Pick<ProfileRule, "evidence">): string | undefined {
+  const dates = rule.evidence.filter((item) => item.backfill).map((item) => item.observedAt).sort();
+  return dates[0];
+}
+
+type Message = { tone: "success" | "error" | "info" | "warning"; text: ReactNode };
+
+export function BackfillSection({ context }: { context: ProfileContext }) {
+  const { projectId } = context;
+  const [view, setView] = useState<ProfileBackfillView | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<Message | null>(null);
+  const [estimate, setEstimate] = useState<ProfileBackfillEstimate | null>(null);
+  const [add, setAdd] = useState(300_000);
+
+  const load = useCallback(async () => {
+    try {
+      setView(await fetchProfileBackfill(projectId));
+      setLoadError(null);
+    } catch (caught) {
+      setLoadError(caught instanceof ApiError ? caught.message : "无法读取回填状态");
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const running = view?.backfill?.status === "running";
+  useEffect(() => {
+    if (!running) return undefined;
+    const timer = window.setInterval(() => void load(), POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [running, load]);
+
+  const act = async (work: () => Promise<ProfileBackfillView>, success: string) => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      setView(await work());
+      setMessage({ tone: "success", text: success });
+    } catch (caught) {
+      setMessage({ tone: "error", text: caught instanceof ApiError ? caught.message : "操作失败" });
+      void load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openEstimate = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      setEstimate(await estimateProfileBackfill(projectId));
+    } catch (caught) {
+      setMessage({ tone: "error", text: caught instanceof ApiError ? caught.message : "无法预估回填范围" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!view) {
+    return (
+      <div className="pp-backfill" data-testid="profile-backfill">
+        <BackfillHead />
+        {loadError ? (
+          <InlineNotice tone="error" action={<button className="text-button" onClick={() => void load()} type="button">重试</button>}>{loadError}</InlineNotice>
+        ) : <p>加载中…</p>}
+      </div>
+    );
+  }
+
+  const maintainer = view.role === "maintainer";
+  const backfill = view.backfill;
+  return (
+    <div className="pp-backfill" data-testid="profile-backfill">
+      {!backfill ? (
+        <>
+          <BackfillHead />
+          {view.firstTaskAt ? (
+            <p>
+              日常收集只回看最近 30 天。回填会处理从本项目第一个任务（{day(view.firstTaskAt)}）起、到日常收集开始处为止所有已结束的 MR：写入 bot
+              历史意见的认可 / 否决 / 忽略结局，并从人工评审评论里提炼候选规则进入审批队列。用独立的一次性预算，不占月度额度；每个项目只能回填一次。
+            </p>
+          ) : <p>这个项目还没有任何任务，没有可回填的历史。</p>}
+          {message ? <InlineNotice tone={message.tone}>{message.text}</InlineNotice> : null}
+          <div className="pp-backfill-actions">
+            {maintainer ? (
+              <button className="text-button primary-button" disabled={busy || !view.firstTaskAt} onClick={() => void openEstimate()} type="button">
+                {busy ? "正在统计范围内的 MR…" : "回填全部历史评审"}
+              </button>
+            ) : <span className="pp-faint">只有 Maintainer 能发起回填</span>}
+          </div>
+        </>
+      ) : (
+        <BackfillProgress
+          add={add}
+          backfill={backfill}
+          busy={busy}
+          maintainer={maintainer}
+          maxBudget={view.maxBudget}
+          message={message}
+          onAdd={() => void act(() => addProfileBackfillBudget(projectId, add), `已追加 ${compactTokens(add)} token`)}
+          onAddChange={setAdd}
+          onPause={() => void act(() => pauseProfileBackfill(projectId), "已暂停：当前批次跑完后不再开始下一批")}
+          onResume={() => void act(() => resumeProfileBackfill(projectId), "已继续，下一批已排队")}
+          onSkip={(iid) => void act(() => skipProfileBackfillMergeRequest(projectId, iid), `已跳过 !${iid}，继续回填`)}
+          onOpenQueue={() => void context.reload()}
+          projectId={projectId}
+        />
+      )}
+      {estimate ? (
+        <BackfillConfirmDialog
+          busy={busy}
+          estimate={estimate}
+          onCancel={() => setEstimate(null)}
+          onConfirm={(budget) => {
+            void act(() => startProfileBackfill(projectId, budget), "已开始回填，第 1 批已排队").then(() => setEstimate(null));
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function BackfillHead({ state, tone, range }: { state?: string; tone?: string; range?: string }) {
+  return (
+    <div className="pp-backfill-head">
+      <h3>历史回填{state ? <span className={`pp-backfill-state ${tone ?? ""}`}>{state}</span> : null}</h3>
+      {range ? <span className="pp-faint">{range}</span> : null}
+    </div>
+  );
+}
+
+function BackfillProgress({ backfill, maintainer, busy, message, add, maxBudget, projectId, onPause, onResume, onAdd, onAddChange, onSkip, onOpenQueue }: {
+  backfill: ProfileBackfillSummary;
+  maintainer: boolean;
+  busy: boolean;
+  message: Message | null;
+  add: number;
+  maxBudget: number;
+  projectId: string;
+  onPause: () => void;
+  onResume: () => void;
+  onAdd: () => void;
+  onAddChange: (value: number) => void;
+  onSkip: (iid: number) => void;
+  onOpenQueue: () => void;
+}) {
+  const left = backfill.total - backfill.cursorIndex;
+  const over = backfill.tokensUsed >= backfill.tokenBudget;
+  const status = backfill.status === "completed" ? { label: "已完成", tone: "ok" }
+    : backfill.status === "running" ? { label: "进行中", tone: "run" }
+      : backfill.pausedReason === "budget" ? { label: "预算已用完", tone: "warn" }
+        : backfill.pausedReason === "failures" ? { label: "批次失败，已暂停", tone: "err" }
+          : backfill.pausedReason === "interrupted" ? { label: "已中断", tone: "warn" }
+            : { label: "已暂停", tone: "warn" };
+  const perMergeRequest = backfill.cursorIndex > 0 ? backfill.tokensUsed / backfill.cursorIndex : 0;
+  return (
+    <>
+      <BackfillHead range={`${day(backfill.rangeFrom)} ~ ${day(backfill.rangeTo)}`} state={status.label} tone={status.tone} />
+      <div>
+        <div className="pp-backfill-row"><span>MR <b>{backfill.cursorIndex}</b> / {backfill.total}</span><span className="pp-faint">{percent(backfill.cursorIndex, backfill.total)}%</span></div>
+        <div className="pp-meter mr"><i style={{ width: `${percent(backfill.cursorIndex, backfill.total)}%` }} /></div>
+      </div>
+      <div>
+        <div className="pp-backfill-row">
+          <span>token <b>{compactTokens(backfill.tokensUsed)}</b> / {compactTokens(backfill.tokenBudget)} 回填预算</span>
+          <span className={over ? "pp-tone-danger" : "pp-faint"}>{percent(backfill.tokensUsed, backfill.tokenBudget)}%</span>
+        </div>
+        <div className={over ? "pp-meter warn" : "pp-meter"}><i style={{ width: `${percent(backfill.tokensUsed, backfill.tokenBudget)}%` }} /></div>
+      </div>
+      <div className="pp-backfill-grid">
+        <div><b>{backfill.outcomesWritten}</b>finding 结局</div>
+        <div><b>{backfill.candidatesCreated}</b>新候选</div>
+        <div><b>{backfill.evidenceAdded}</b>补证据</div>
+        <div><b>{backfill.batches}</b>已完成批次</div>
+      </div>
+      {backfill.status === "running" ? (
+        <p>
+          {backfill.currentTaskId
+            ? <>第 {backfill.batches + 1} 批运行中：<Link className="pp-accent" to={taskLink(backfill.currentTaskId)}>任务 {backfill.currentTaskId.slice(0, 4)}…</Link>。</>
+            : <>下一批{backfill.nextBatchAt ? `约 ${dateTime(backfill.nextBatchAt).slice(11)} ` : ""}开始（批次之间间隔约 1 分钟）。</>}
+          {" "}同一项目的回填批次与日常收集不会同时运行。
+        </p>
+      ) : null}
+      {backfill.status === "paused" && backfill.pausedReason === "interrupted" ? (
+        <InlineNotice tone="warning">
+          回填在{backfill.pausedAt ? ` ${dateTime(backfill.pausedAt)} ` : ""}被中断（服务重启，或批次任务没有正常结束{backfill.lastError ? `：${backfill.lastError}` : ""}）。回填不会自动续跑，点「继续回填」从第 {backfill.cursorIndex + 1} 个 MR 接着处理。
+        </InlineNotice>
+      ) : null}
+      {backfill.status === "paused" && backfill.pausedReason === "user" ? (
+        <p>{backfill.pausedAt ? `${dateTime(backfill.pausedAt)} ` : ""}{backfill.pausedByUsername ? `由 @${backfill.pausedByUsername} ` : ""}暂停。继续后从第 {backfill.cursorIndex + 1} 个 MR 接着处理，已写入的结局和候选不会重复。</p>
+      ) : null}
+      {backfill.status === "paused" && backfill.pausedReason === "budget" ? (
+        <InlineNotice tone="warning">
+          回填预算用完，已自动暂停。还剩 <b>{left}</b> 个 MR
+          {perMergeRequest > 0 ? <>，按本次回填的均值估计还需约 <b>{compactTokens(Math.round(perMergeRequest * left))}</b> token</> : null}。
+        </InlineNotice>
+      ) : null}
+      {backfill.status === "paused" && backfill.pausedReason === "failures" ? (
+        <div className="pp-pause">
+          <span>
+            <b>第 {backfill.batches + 1} 批失败，回填已暂停</b>{backfill.stuckIid ? <>，卡在 !{backfill.stuckIid}</> : null}。
+            {backfill.lastError ? <> 错误：<code>{backfill.lastError}</code>。</> : null} 批次内的 GitLab 请求已自动重试过；回填不会自动续跑。游标停在第 {backfill.cursorIndex} 个 MR 之后，重试从这里开始。
+          </span>
+        </div>
+      ) : null}
+      {backfill.status === "completed" ? (
+        <p>
+          {backfill.completedAt ? `${dateTime(backfill.completedAt)} ` : ""}完成：{backfill.total} 个 MR，用掉 {compactTokens(backfill.tokensUsed)} token
+          {backfill.skippedIids.length > 0 ? `，跳过 ${backfill.skippedIids.map((iid) => `!${iid}`).join("、")}` : ""}。之后的 MR 由日常收集接续。回填出来的候选不会自动通过，需要在审批队列里确认。
+        </p>
+      ) : null}
+      {message ? <InlineNotice tone={message.tone}>{message.text}</InlineNotice> : null}
+      {maintainer && backfill.status === "paused" && backfill.pausedReason !== "budget" && over ? (
+        <InlineNotice tone="warning">
+          回填预算已用完（失败的批次也计入预算）。追加预算后可以{backfill.pausedReason === "failures" ? "重试" : "继续"}
+          {backfill.pausedReason === "failures" && backfill.stuckIid ? `；也可以直接跳过 !${backfill.stuckIid}（不消耗 token），${backfill.total - backfill.cursorIndex <= 1 ? "它是最后一个 MR，跳过即完成回填" : "之后的批次仍需要预算"}` : ""}。
+        </InlineNotice>
+      ) : null}
+      {maintainer && backfill.status !== "completed" ? (
+        <div className="pp-backfill-actions">
+          {backfill.status === "running" ? (
+            <>
+              <button className="text-button" disabled={busy} onClick={onPause} type="button">暂停</button>
+              <span className="pp-faint">暂停后当前批次会跑完，不再开始下一批</span>
+            </>
+          ) : backfill.pausedReason === "budget" || over ? (
+            <>
+              <span>追加</span>
+              <input
+                aria-label="追加预算（token）"
+                min={100_000}
+                onChange={(event) => onAddChange(Math.max(0, Math.round(Number(event.target.value) || 0)))}
+                step={100_000}
+                type="number"
+                value={add}
+              />
+              <span>token</span>
+              <button className="text-button primary-button" disabled={busy || add < 1 || backfill.tokenBudget + add > maxBudget} onClick={onAdd} type="button">
+                {backfill.pausedReason === "budget" ? "追加并继续" : "追加预算"}
+              </button>
+              {/* Skipping spends no tokens: still offered when the budget is at the cap. */}
+              {backfill.pausedReason === "failures" && backfill.stuckIid ? (
+                <button className="text-button" disabled={busy} onClick={() => onSkip(backfill.stuckIid!)} type="button">跳过 !{backfill.stuckIid} 继续</button>
+              ) : null}
+              <span className="pp-faint">单项目累计上限 {compactTokens(maxBudget)}</span>
+            </>
+          ) : backfill.pausedReason === "failures" ? (
+            <>
+              <button className="text-button primary-button" disabled={busy} onClick={onResume} type="button">重试</button>
+              {backfill.stuckIid ? <button className="text-button" disabled={busy} onClick={() => onSkip(backfill.stuckIid!)} type="button">跳过 !{backfill.stuckIid} 继续</button> : null}
+              <span className="pp-faint">跳过会记审计，被跳过的 MR 不再处理</span>
+            </>
+          ) : (
+            <button className="text-button primary-button" disabled={busy} onClick={onResume} type="button">继续回填</button>
+          )}
+        </div>
+      ) : null}
+      {backfill.status === "completed" || backfill.candidatesCreated > 0 ? (
+        <div className="pp-backfill-actions">
+          {/* The page's rule list predates the candidates this backfill wrote: read it again on the way. */}
+          <Link className="text-button" onClick={onOpenQueue} to={`/profile/${projectId}/queue?source=backfill`}>审批队列 · 来自历史回填</Link>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function BackfillConfirmDialog({ estimate, busy, onCancel, onConfirm }: {
+  estimate: ProfileBackfillEstimate;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: (budget: number) => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const [budget, setBudget] = useState(estimate.suggestedBudget);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog || dialog.open) return undefined;
+    dialog.showModal();
+    cancelRef.current?.focus();
+    return () => dialog.close();
+  }, []);
+  const share = (count: number) => `${estimate.total > 0 ? (count / estimate.total) * 100 : 0}%`;
+  const valid = Number.isInteger(budget) && budget >= PROFILE_BACKFILL_MIN_BUDGET && budget <= estimate.maxBudget;
+  return (
+    <dialog aria-labelledby="pp-backfill-title" className="pp-dialog pp-dialog-wide" onCancel={(event) => { event.preventDefault(); onCancel(); }} ref={ref}>
+      <h2 id="pp-backfill-title">回填全部历史评审</h2>
+      <dl className="pp-est">
+        <dt>范围</dt>
+        <dd>
+          {day(estimate.rangeFrom)}（本项目第一个任务）~ {day(estimate.rangeTo)}（日常收集开始处）<br />
+          <span className="pp-faint">之后结束的 MR 由日常收集处理，两边不重叠</span>
+          {estimate.cappedFrom ? <><br /><span className="pp-tone-danger">超过 5 000 个 MR，只回填 {day(estimate.cappedFrom)} 之后结束的最近 5 000 个</span></> : null}
+          {estimate.reviewTasksRetainedFrom ? (
+            <><br /><span className="pp-tone-danger">
+              {day(estimate.reviewTasksRetainedFrom)} 之前的 bot 评审任务记录已按任务保留策略清理：这部分 MR 只能从人工评论提炼候选，无法判定 bot 意见的采纳结局
+            </span></>
+          ) : null}
+        </dd>
+        <dt>已结束的 MR</dt>
+        <dd>
+          <b>{estimate.total}</b> 个
+          <div className="pp-mix" aria-hidden="true">
+            <i style={{ width: share(estimate.reviewed), background: "var(--accent-strong)" }} />
+            <i style={{ width: share(estimate.withNotes), background: "var(--ok-fg)" }} />
+            <i style={{ width: share(estimate.empty), background: "var(--text-faint)", opacity: 0.5 }} />
+          </div>
+          <div className="pp-mix-legend">
+            <span><i style={{ background: "var(--accent-strong)" }} />bot 评审过 {estimate.reviewed}</span>
+            <span><i style={{ background: "var(--ok-fg)" }} />只有人工评论 {estimate.withNotes}</span>
+            <span><i style={{ background: "var(--text-faint)", opacity: 0.5 }} />无评论 {estimate.empty}（跳过，不花 token）</span>
+          </div>
+        </dd>
+        <dt>预估 token</dt>
+        <dd>
+          <b>{compactTokens(estimate.estimatedTokens.low)} – {compactTokens(estimate.estimatedTokens.high)}</b>，约 {estimate.estimatedBatches} 批<br />
+          <span className="pp-faint">
+            {estimate.perMergeRequestSource === "history" ? "按本项目近期收集的均值" : "本项目收集记录不足，按默认值"}（每个有内容的 MR ≈ {compactTokens(estimate.perMergeRequestTokens)}）估算
+          </span>
+        </dd>
+        <dt>回填预算</dt>
+        <dd>
+          <input
+            aria-label="回填预算（token）"
+            max={estimate.maxBudget}
+            min={PROFILE_BACKFILL_MIN_BUDGET}
+            onChange={(event) => setBudget(Math.round(Number(event.target.value) || 0))}
+            step={100_000}
+            type="number"
+            value={budget}
+          /> token<br />
+          <span className="pp-faint">独立于月度额度；{compactTokens(PROFILE_BACKFILL_MIN_BUDGET)} – {compactTokens(estimate.maxBudget)}</span>
+        </dd>
+      </dl>
+      <ul className="pp-est-notes">
+        <li>bot 历史意见的认可 / 否决 / 忽略结局直接写入，不花 token；只有 90 天内结束的 MR 会影响误报率。</li>
+        <li>人工评审评论提炼出的候选进入审批队列，<b>不会自动通过</b>，需要 Maintainer 确认。</li>
+        <li>分批执行，可随时暂停和继续；预算只在批次之间检查，最多超出一批。每个项目只能回填一次。</li>
+      </ul>
+      <div className="pp-dialog-actions">
+        <button className="text-button" onClick={onCancel} ref={cancelRef} type="button">取消</button>
+        <button className="text-button primary-button" disabled={busy || !valid || estimate.total === 0} onClick={() => onConfirm(budget)} type="button">开始回填</button>
+      </div>
+    </dialog>
+  );
+}

@@ -1,0 +1,1124 @@
+{
+  "structural": {
+    "matchSource": "computed",
+    "units": [
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g1.u1",
+          "groupId": "g1",
+          "title": "Synthetic text 1",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g1.u1",
+          "groupId": "g1",
+          "title": "Synthetic text 2",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 0.453,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 1",
+            "after": "Synthetic text 2"
+          }
+        ]
+      },
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g1.u2",
+          "groupId": "g1",
+          "title": "Synthetic text 3",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g1.u2",
+          "groupId": "g1",
+          "title": "Synthetic text 4",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 0.607,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 3",
+            "after": "Synthetic text 4"
+          }
+        ]
+      },
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g2.u3",
+          "groupId": "g2",
+          "title": "Synthetic text 5",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g1.u3",
+          "groupId": "g1",
+          "title": "Synthetic text 6",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 0.694,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 5",
+            "after": "Synthetic text 6"
+          }
+        ]
+      },
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g3.u2",
+          "groupId": "g3",
+          "title": "Synthetic text 7",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g1.u4",
+          "groupId": "g1",
+          "title": "Synthetic text 8",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 0.308,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 7",
+            "after": "Synthetic text 8"
+          }
+        ]
+      },
+      {
+        "kind": "added",
+        "to": {
+          "unitId": "g1.u5",
+          "groupId": "g1",
+          "title": "Synthetic text 9",
+          "tier": "agentic",
+          "verdict": "approve"
+        }
+      },
+      {
+        "kind": "added",
+        "to": {
+          "unitId": "g1.u6",
+          "groupId": "g1",
+          "title": "Synthetic text 10",
+          "tier": "agentic",
+          "verdict": "approve"
+        }
+      },
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g1.u3",
+          "groupId": "g1",
+          "title": "Synthetic text 11",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g1.u7",
+          "groupId": "g1",
+          "title": "Synthetic text 12",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 1,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 11",
+            "after": "Synthetic text 12"
+          }
+        ]
+      },
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g3.u4",
+          "groupId": "g3",
+          "title": "Synthetic text 13",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g2.u1",
+          "groupId": "g2",
+          "title": "Synthetic text 14",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 1,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 13",
+            "after": "Synthetic text 14"
+          }
+        ]
+      },
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g5.u2",
+          "groupId": "g5",
+          "title": "Synthetic text 15",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g2.u2",
+          "groupId": "g2",
+          "title": "Synthetic text 16",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 0.76,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 15",
+            "after": "Synthetic text 16"
+          }
+        ]
+      },
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g5.u1",
+          "groupId": "g5",
+          "title": "Synthetic text 17",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g2.u3",
+          "groupId": "g2",
+          "title": "Synthetic text 18",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 1,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 17",
+            "after": "Synthetic text 18"
+          }
+        ]
+      },
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g5.u3",
+          "groupId": "g5",
+          "title": "Synthetic text 19",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g2.u4",
+          "groupId": "g2",
+          "title": "Synthetic text 20",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 0.45,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 19",
+            "after": "Synthetic text 20"
+          }
+        ]
+      },
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g7.u2",
+          "groupId": "g7",
+          "title": "Synthetic text 21",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g2.u5",
+          "groupId": "g2",
+          "title": "Synthetic text 22",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 0.622,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 21",
+            "after": "Synthetic text 22"
+          }
+        ]
+      },
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g7.u1",
+          "groupId": "g7",
+          "title": "Synthetic text 23",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g2.u6",
+          "groupId": "g2",
+          "title": "Synthetic text 24",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 1,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 23",
+            "after": "Synthetic text 24"
+          }
+        ]
+      },
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g4.u2",
+          "groupId": "g4",
+          "title": "Synthetic text 25",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g3.u1",
+          "groupId": "g3",
+          "title": "Synthetic text 26",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 1,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 25",
+            "after": "Synthetic text 26"
+          }
+        ]
+      },
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g4.u3",
+          "groupId": "g4",
+          "title": "Synthetic text 27",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g3.u2",
+          "groupId": "g3",
+          "title": "Synthetic text 28",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 1,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 27",
+            "after": "Synthetic text 28"
+          }
+        ]
+      },
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g4.u4",
+          "groupId": "g4",
+          "title": "Synthetic text 29",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g3.u3",
+          "groupId": "g3",
+          "title": "Synthetic text 30",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 1,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 29",
+            "after": "Synthetic text 30"
+          }
+        ]
+      },
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g4.u1",
+          "groupId": "g4",
+          "title": "Synthetic text 31",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g4.u1",
+          "groupId": "g4",
+          "title": "Synthetic text 32",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 1,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 31",
+            "after": "Synthetic text 32"
+          }
+        ]
+      },
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g6.u1",
+          "groupId": "g6",
+          "title": "Synthetic text 33",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g4.u2",
+          "groupId": "g4",
+          "title": "Synthetic text 34",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 1,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 33",
+            "after": "Synthetic text 34"
+          }
+        ]
+      },
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g6.u2",
+          "groupId": "g6",
+          "title": "Synthetic text 35",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g4.u3",
+          "groupId": "g4",
+          "title": "Synthetic text 36",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 0.707,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 35",
+            "after": "Synthetic text 36"
+          }
+        ]
+      },
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g8.u1",
+          "groupId": "g8",
+          "title": "Synthetic text 37",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g5.u1",
+          "groupId": "g5",
+          "title": "Synthetic text 38",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 0.435,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 37",
+            "after": "Synthetic text 38"
+          }
+        ]
+      },
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g8.u2",
+          "groupId": "g8",
+          "title": "Synthetic text 39",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g5.u2",
+          "groupId": "g5",
+          "title": "Synthetic text 40",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 0.469,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 39",
+            "after": "Synthetic text 40"
+          }
+        ]
+      },
+      {
+        "kind": "changed",
+        "from": {
+          "unitId": "g8.u4",
+          "groupId": "g8",
+          "title": "Synthetic text 41",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "to": {
+          "unitId": "g5.u3",
+          "groupId": "g5",
+          "title": "Synthetic text 42",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "similarity": 1,
+        "via": "computed",
+        "changes": [
+          {
+            "field": "title",
+            "before": "Synthetic text 41",
+            "after": "Synthetic text 42"
+          }
+        ]
+      },
+      {
+        "kind": "merged",
+        "from": {
+          "unitId": "g1.u4",
+          "groupId": "g1",
+          "title": "Synthetic text 43",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "into": [
+          "g1.u1"
+        ]
+      },
+      {
+        "kind": "merged",
+        "from": {
+          "unitId": "g2.u1",
+          "groupId": "g2",
+          "title": "Synthetic text 44",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "into": [
+          "g1.u1"
+        ]
+      },
+      {
+        "kind": "merged",
+        "from": {
+          "unitId": "g2.u2",
+          "groupId": "g2",
+          "title": "Synthetic text 45",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "into": [
+          "g1.u3"
+        ]
+      },
+      {
+        "kind": "merged",
+        "from": {
+          "unitId": "g2.u4",
+          "groupId": "g2",
+          "title": "Synthetic text 46",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "into": [
+          "g1.u3"
+        ]
+      },
+      {
+        "kind": "merged",
+        "from": {
+          "unitId": "g3.u1",
+          "groupId": "g3",
+          "title": "Synthetic text 47",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "into": [
+          "g1.u4"
+        ]
+      },
+      {
+        "kind": "removed",
+        "from": {
+          "unitId": "g3.u3",
+          "groupId": "g3",
+          "title": "Synthetic text 48",
+          "tier": "agentic",
+          "verdict": "approve"
+        }
+      },
+      {
+        "kind": "merged",
+        "from": {
+          "unitId": "g5.u4",
+          "groupId": "g5",
+          "title": "Synthetic text 49",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "into": [
+          "g2.u4"
+        ]
+      },
+      {
+        "kind": "merged",
+        "from": {
+          "unitId": "g6.u3",
+          "groupId": "g6",
+          "title": "Synthetic text 50",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "into": [
+          "g4.u3"
+        ]
+      },
+      {
+        "kind": "merged",
+        "from": {
+          "unitId": "g7.u3",
+          "groupId": "g7",
+          "title": "Synthetic text 51",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "into": [
+          "g2.u5"
+        ]
+      },
+      {
+        "kind": "merged",
+        "from": {
+          "unitId": "g8.u3",
+          "groupId": "g8",
+          "title": "Synthetic text 52",
+          "tier": "agentic",
+          "verdict": "approve"
+        },
+        "into": [
+          "g5.u2"
+        ]
+      }
+    ],
+    "splits": [
+      {
+        "fromUnitId": "g8.u1",
+        "toUnitIds": [
+          "g5.u1",
+          "g5.u2"
+        ]
+      }
+    ],
+    "merges": [
+      {
+        "toUnitId": "g1.u1",
+        "fromUnitIds": [
+          "g1.u1",
+          "g1.u4",
+          "g2.u1"
+        ]
+      },
+      {
+        "toUnitId": "g1.u3",
+        "fromUnitIds": [
+          "g2.u2",
+          "g2.u3",
+          "g2.u4"
+        ]
+      },
+      {
+        "toUnitId": "g1.u4",
+        "fromUnitIds": [
+          "g3.u1",
+          "g3.u2"
+        ]
+      },
+      {
+        "toUnitId": "g2.u4",
+        "fromUnitIds": [
+          "g5.u3",
+          "g5.u4"
+        ]
+      },
+      {
+        "toUnitId": "g2.u5",
+        "fromUnitIds": [
+          "g7.u2",
+          "g7.u3"
+        ]
+      },
+      {
+        "toUnitId": "g4.u3",
+        "fromUnitIds": [
+          "g6.u2",
+          "g6.u3"
+        ]
+      },
+      {
+        "toUnitId": "g5.u2",
+        "fromUnitIds": [
+          "g8.u1",
+          "g8.u2",
+          "g8.u3"
+        ]
+      }
+    ],
+    "counts": {
+      "unchanged": 0,
+      "changed": 20,
+      "added": 2,
+      "removed": 1,
+      "merged": 9
+    }
+  },
+  "rangeDiff": {
+    "files": [
+      {
+        "path": "src/demo/part-1.vue",
+        "status": "changed",
+        "fromFileId": "f1",
+        "toFileId": "f1",
+        "added": [
+          {
+            "kind": "add",
+            "text": "const demoLine1 = 1;",
+            "count": 1
+          }
+        ],
+        "reverted": [
+          {
+            "kind": "add",
+            "text": "",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "const demoLine2 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "  const demoLine3 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "    const demoLine4 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "    const demoLine5 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "  const demoLine6 = 1;",
+            "count": 1
+          }
+        ],
+        "addedLines": 1,
+        "revertedLines": 6
+      },
+      {
+        "path": "src/demo/part-2.ts",
+        "status": "changed",
+        "fromFileId": "f3",
+        "toFileId": "f3",
+        "added": [
+          {
+            "kind": "add",
+            "text": " const demoLine7 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": " const demoLine8 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": " const demoLine9 = 1;",
+            "count": 1
+          }
+        ],
+        "reverted": [],
+        "addedLines": 3,
+        "revertedLines": 0
+      },
+      {
+        "path": "src/demo/part-3.vue",
+        "status": "changed",
+        "fromFileId": "f5",
+        "toFileId": "f5",
+        "added": [
+          {
+            "kind": "add",
+            "text": "const demoLine10 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "const demoLine2 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "    const demoLine11 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "    const demoLine12 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "    const demoLine13 = 1;",
+            "count": 1
+          }
+        ],
+        "reverted": [
+          {
+            "kind": "add",
+            "text": "    const demoLine14 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "    const demoLine15 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "    const demoLine16 = 1;",
+            "count": 1
+          }
+        ],
+        "addedLines": 5,
+        "revertedLines": 3
+      },
+      {
+        "path": "src/demo/part-4.vue",
+        "status": "changed",
+        "fromFileId": "f18",
+        "toFileId": "f18",
+        "added": [
+          {
+            "kind": "add",
+            "text": "const demoLine1 = 1;",
+            "count": 1
+          }
+        ],
+        "reverted": [
+          {
+            "kind": "add",
+            "text": "  const demoLine3 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "    const demoLine17 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "    const demoLine5 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "  const demoLine6 = 1;",
+            "count": 1
+          }
+        ],
+        "addedLines": 1,
+        "revertedLines": 4
+      },
+      {
+        "path": "src/demo/part-5.ts",
+        "status": "changed",
+        "fromFileId": "f25",
+        "toFileId": "f25",
+        "added": [
+          {
+            "kind": "add",
+            "text": "    const demoLine18 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "      const demoLine19 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "    const demoLine20 = 1;",
+            "count": 1
+          }
+        ],
+        "reverted": [],
+        "addedLines": 3,
+        "revertedLines": 0
+      },
+      {
+        "path": "src/demo/part-6.vue",
+        "status": "changed",
+        "fromFileId": "f32",
+        "toFileId": "f32",
+        "added": [
+          {
+            "kind": "add",
+            "text": "    const demoLine21 = 1;",
+            "count": 2
+          },
+          {
+            "kind": "add",
+            "text": "        const demoLine22 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "        const demoLine23 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "        const demoLine24 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "        const demoLine25 = 1;",
+            "count": 2
+          },
+          {
+            "kind": "add",
+            "text": "    const demoLine26 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "    const demoLine27 = 1;",
+            "count": 2
+          },
+          {
+            "kind": "add",
+            "text": "    const demoLine28 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "",
+            "count": 2
+          },
+          {
+            "kind": "add",
+            "text": "  const demoLine29 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "  const demoLine30 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "del",
+            "text": "",
+            "count": 3
+          },
+          {
+            "kind": "del",
+            "text": "Synthetic text 53",
+            "count": 1
+          }
+        ],
+        "reverted": [
+          {
+            "kind": "add",
+            "text": "    const demoLine31 = 1;",
+            "count": 2
+          },
+          {
+            "kind": "add",
+            "text": "        const demoLine32 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "        const demoLine33 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "        const demoLine34 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "        const demoLine35 = 1;",
+            "count": 2
+          },
+          {
+            "kind": "add",
+            "text": "    const demoLine36 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "    const demoLine37 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "del",
+            "text": "Synthetic text 54",
+            "count": 1
+          },
+          {
+            "kind": "del",
+            "text": "Synthetic text 55",
+            "count": 1
+          },
+          {
+            "kind": "del",
+            "text": "Synthetic text 56",
+            "count": 1
+          },
+          {
+            "kind": "del",
+            "text": "Synthetic text 57",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "  const demoLine38 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "const demoLine39 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "const demoLine40 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "const demoLine41 = 1;",
+            "count": 1
+          }
+        ],
+        "addedLines": 19,
+        "revertedLines": 17
+      },
+      {
+        "path": "src/demo/part-7.vue",
+        "status": "added_to_mr",
+        "toFileId": "f53",
+        "added": [
+          {
+            "kind": "add",
+            "text": "  const demoLine42 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "del",
+            "text": "Synthetic text 58",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "            const demoLine43 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "            const demoLine44 = 1;",
+            "count": 1
+          },
+          {
+            "kind": "add",
+            "text": "                  const demoLine45 = 1;",
+            "count": 1
+          }
+        ],
+        "reverted": [],
+        "addedLines": 5,
+        "revertedLines": 0
+      }
+    ],
+    "unchangedFiles": 59
+  }
+}

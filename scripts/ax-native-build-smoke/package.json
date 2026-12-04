@@ -1,0 +1,9 @@
+{
+  "name": "ci-agent-ax-native-build-smoke",
+  "private": true,
+  "version": "1.0.0",
+  "packageManager": "pnpm@10.33.4",
+  "dependencies": {
+    "better-sqlite3": "13.0.3"
+  }
+}

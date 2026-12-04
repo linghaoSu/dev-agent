@@ -1,0 +1,121 @@
+diff --git a/apps/server/src/browser-artifact-retention.ts b/apps/server/src/browser-artifact-retention.ts
+new file mode 100644
+index 00000000..6fbd93fe
+--- /dev/null
++++ b/apps/server/src/browser-artifact-retention.ts
+@@ -0,0 +1,41 @@
++import { lstat, readdir, rm } from "node:fs/promises";
++import path from "node:path";
++
++import { listBrowserTaskArtifactDirectories, subtractDays } from "./retention.ts";
++
++export async function deleteExpiredBrowserArtifacts(root: string | undefined, now: Date, ttlDays: number): Promise<void> {
++  if (!root) {
++    return;
++  }
++  const taskDirectories = await listBrowserTaskArtifactDirectories(root);
++  const cutoff = subtractDays(now, ttlDays).getTime();
++  await Promise.all(taskDirectories.map(async ({ directory }) => {
++    try {
++      const latestMtime = await latestTreeMtime(directory);
++      if (latestMtime < cutoff) {
++        await rm(directory, { recursive: true, force: true });
++      }
++    } catch {
++      // Ignore one bad task artifact directory so the rest of the sweep can finish.
++    }
++  }));
++}
++
++async function latestTreeMtime(filePath: string): Promise<number> {
++  // Browser artifact trees are runner-writable. Never follow symlinks here:
++  // they could escape the task tree, form a cycle, or make a sweep traverse an
++  // arbitrarily large host directory.
++  const info = await lstat(filePath);
++  if (info.isSymbolicLink()) {
++    return info.mtime.getTime();
++  }
++  if (!info.isDirectory()) {
++    return info.mtime.getTime();
++  }
++  let latest = info.mtime.getTime();
++  const entries = await readdir(filePath, { withFileTypes: true });
++  for (const entry of entries) {
++    latest = Math.max(latest, await latestTreeMtime(path.join(filePath, entry.name)));
++  }
++  return latest;
++}
+diff --git a/apps/server/src/retention.ts b/apps/server/src/retention.ts
+index a0008f01..2c8befe2 100644
+--- a/apps/server/src/retention.ts
++++ b/apps/server/src/retention.ts
+@@ -11,6 +11,7 @@ import {
+ import { isLegacy } from "./credential-scope.ts";
+ import type { RetentionSweepResult, TaskStore } from "./store.ts";
+ import { tryAcquireWorkspaceLease } from "./workspace-lease.ts";
++import { deleteExpiredBrowserArtifacts } from "./browser-artifact-retention.ts";
+ 
+ export interface WorkspaceMountInspector {
+   listRunningContainerMountSources(): Promise<string[]>;
+@@ -217,28 +218,10 @@ function isWorkspaceDirectoryName(name: string): boolean {
+   return /^.+-(?:mr-\d+(?:-g\d+)?|issue-\d+-.+)$/.test(name);
+ }
+ 
+-function subtractDays(date: Date, days: StoredStateRetentionConfig["terminalTaskTtlDays"]): Date {
++export function subtractDays(date: Date, days: StoredStateRetentionConfig["terminalTaskTtlDays"]): Date {
+   return new Date(date.getTime() - days * 24 * 60 * 60 * 1000);
+ }
+ 
+-async function deleteExpiredBrowserArtifacts(root: string | undefined, now: Date, ttlDays: number): Promise<void> {
+-  if (!root) {
+-    return;
+-  }
+-  const taskDirectories = await listBrowserTaskArtifactDirectories(root);
+-  const cutoff = subtractDays(now, ttlDays).getTime();
+-  await Promise.all(taskDirectories.map(async ({ directory }) => {
+-    try {
+-      const latestMtime = await latestTreeMtime(directory);
+-      if (latestMtime < cutoff) {
+-        await rm(directory, { recursive: true, force: true });
+-      }
+-    } catch {
+-      // Ignore one bad task artifact directory so the rest of the sweep can finish.
+-    }
+-  }));
+-}
+-
+ async function deleteExpiredBrowserVideos({
+   store,
+   config,
+@@ -271,7 +254,7 @@ async function deleteExpiredBrowserVideos({
+   ]);
+ }
+ 
+-async function listBrowserTaskArtifactDirectories(root: string): Promise<BrowserTaskArtifactDirectory[]> {
++export async function listBrowserTaskArtifactDirectories(root: string): Promise<BrowserTaskArtifactDirectory[]> {
+   const rootEntries = await readDirectories(root);
+   const taskDirectories = rootEntries
+     .filter((entry) => entry.name !== ".videos" && entry.name !== "mr")
+@@ -363,22 +346,3 @@ async function deleteOrphanTempVideos(videoDir: string, cutoff: number): Promise
+     }
+   }));
+ }
+-
+-async function latestTreeMtime(filePath: string): Promise<number> {
+-  // Browser artifact trees are runner-writable. Never follow symlinks here:
+-  // they could escape the task tree, form a cycle, or make a sweep traverse an
+-  // arbitrarily large host directory.
+-  const info = await lstat(filePath);
+-  if (info.isSymbolicLink()) {
+-    return info.mtime.getTime();
+-  }
+-  if (!info.isDirectory()) {
+-    return info.mtime.getTime();
+-  }
+-  let latest = info.mtime.getTime();
+-  const entries = await readdir(filePath, { withFileTypes: true });
+-  for (const entry of entries) {
+-    latest = Math.max(latest, await latestTreeMtime(path.join(filePath, entry.name)));
+-  }
+-  return latest;
+-}

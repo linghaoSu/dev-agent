@@ -1,0 +1,38 @@
+审查分两部分完成，第一部分是安全相关问题：
+
+```json
+{
+  "comments": [
+    {
+      "category": "issue",
+      "severity": "critical",
+      "body": "SQL 拼接存在注入风险。",
+      "path": "apps/server/src/db/query.ts",
+      "line": 15
+    }
+  ]
+}
+```
+
+为了说明问题，附上相关的 TypeScript 代码片段：
+
+```typescript
+function buildQuery(input: string) {
+  return `SELECT * FROM users WHERE name = '${input}'`;
+}
+```
+
+第二部分是性能建议：
+
+```json
+{
+  "comments": [
+    {
+      "category": "nitpick",
+      "body": "循环内重复创建正则表达式，建议提到外层。",
+      "path": "apps/server/src/db/query.ts",
+      "line": 40
+    }
+  ]
+}
+```

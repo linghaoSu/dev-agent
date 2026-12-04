@@ -1,0 +1,25 @@
+{
+  "comments": [
+    {
+      "body": "这里为什么选择轮询而不是 webhook？",
+      "category": "question",
+      "location": {
+        "path": "apps/server/src/reconciliation.ts",
+        "line": 220
+      }
+    },
+    {
+      "body": "这个 catch 块吞掉了错误但没有记录日志。",
+      "severity": "warning",
+      "location": {
+        "path": "apps/server/src/reconciliation.ts",
+        "line": 260
+      }
+    }
+  ],
+  "funnel": {
+    "candidateBlocks": 1,
+    "parsedBlocks": 1,
+    "extractedComments": 2
+  }
+}

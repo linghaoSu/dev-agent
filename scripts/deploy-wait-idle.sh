@@ -1,0 +1,194 @@
+#!/usr/bin/env sh
+# Wait until the production stack is idle before deploy-vm.sh restarts it. Run
+# on the deploy host from the compose project directory (uploaded there by
+# deploy-vm.sh), so `docker compose exec postgres` reaches THIS stack's
+# database only; the e2e stack (another project and directory) is never read.
+#
+#   sh deploy-wait-idle.sh --user U --db D [--poll S] [--timeout S] [--force 0|1]
+#                          [--env-file .env]
+#
+# The database is the one the server actually uses: DATABASE_URL from the
+# deploy .env. When it points at the bundled `postgres` service, psql runs in
+# that container as --user on --db (no password needed). Any other URL (an
+# external Postgres) is queried with psql from a one-off container of the
+# postgres service image (`docker compose run --no-deps`), the URL passed via
+# the environment, never on a command line.
+#
+# Busy means: a Task with status PENDING or RUNNING, or a review-view hover
+# backfill row still 'pending' (review-view-design §18.8.5; skipped when the
+# table or column does not exist yet). Restarting the server interrupts both.
+#
+# Exit 0 when idle (or with --force 1, without querying anything). While busy,
+# print a summary and recheck every --poll seconds; exit 1 once --timeout
+# seconds have passed, listing what is still busy. Exit 1 too when a query
+# fails: an unreadable database is not proof of idleness. A postgres service
+# that is not running counts as idle: no server can be working without it.
+#
+# Every query runs in a read-only transaction (default_transaction_read_only).
+# DEPLOY_IDLE_DOCKER overrides the docker binary (tests).
+set -u
+
+docker_bin="${DEPLOY_IDLE_DOCKER:-docker}"
+pg_user=""
+pg_db=""
+poll_seconds=180
+timeout_seconds=3600
+force=0
+env_file=.env
+
+die_usage() { echo "deploy-wait-idle: $1" >&2; exit 2; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --user) pg_user="${2:-}"; shift 2 ;;
+    --db) pg_db="${2:-}"; shift 2 ;;
+    --poll) poll_seconds="${2:-}"; shift 2 ;;
+    --timeout) timeout_seconds="${2:-}"; shift 2 ;;
+    --force) force="${2:-}"; shift 2 ;;
+    --env-file) env_file="${2:-}"; shift 2 ;;
+    *) die_usage "unknown argument '$1'" ;;
+  esac
+done
+
+[ -n "$pg_user" ] || die_usage "--user is required"
+[ -n "$pg_db" ] || die_usage "--db is required"
+for pair in "poll:$poll_seconds" "timeout:$timeout_seconds"; do
+  case "${pair#*:}" in
+    ''|*[!0-9]*) die_usage "--${pair%%:*} must be a non-negative integer, got '${pair#*:}'" ;;
+  esac
+done
+[ "$poll_seconds" -gt 0 ] || die_usage "--poll must be greater than 0"
+
+if [ "$force" = "1" ]; then
+  echo "deploy-wait-idle: DEPLOY_FORCE=1, skipping the idle gate; running tasks will be interrupted"
+  exit 0
+fi
+
+# DATABASE_URL as deploy-vm.sh writes it (NAME='value', ' escaped as \'); a
+# plain NAME=value line is accepted too.
+database_url=""
+if [ -f "$env_file" ]; then
+  database_url=$(sed -n "s/^DATABASE_URL=//p" "$env_file" | tail -n 1 | tr -d '\r')
+  case "$database_url" in
+    \'*\') database_url=$(printf '%s' "$database_url" | sed "s/^'//; s/'\$//; s/\\\\'/'/g") ;;
+  esac
+fi
+# Prisma-only query parameters are not libpq's and would make psql refuse the
+# URL: drop them, and look the tables up in Prisma's ?schema= (default public).
+# Everything else (sslmode, connect_timeout, ...) is kept, so the gate connects
+# the way the deployment requires.
+pg_schema=public
+case "$database_url" in
+  *\?*)
+    query="${database_url#*\?}"
+    database_url="${database_url%%\?*}"
+    schema_param=$(printf '%s' "$query" | tr '&' '\n' | sed -n 's/^schema=//p' | tail -n 1)
+    [ -n "$schema_param" ] && pg_schema="$schema_param"
+    libpq_query=$(printf '%s' "$query" | tr '&' '\n' \
+      | grep -Ev '^(schema|connection_limit|pool_timeout|pgbouncer|statement_cache_size|socket_timeout|sslidentity|sslpassword|sslaccept)(=|$)' \
+      | grep . | paste -s -d '&' -)
+    [ -n "$libpq_query" ] && database_url="$database_url?$libpq_query"
+    ;;
+esac
+case "$pg_schema" in
+  *[!A-Za-z0-9_]*) echo "deploy-wait-idle: unsupported schema name '$pg_schema' in DATABASE_URL" >&2; exit 2 ;;
+esac
+# The bundled service: postgres[:5432] as the host part of the URL.
+case "$database_url" in
+  ''|*@postgres/*|*@postgres:5432/*|*@postgres) external_db=0 ;;
+  *) external_db=1 ;;
+esac
+
+psql_ro() {
+  set -- -X -q -A -t -F '|' -v ON_ERROR_STOP=1 \
+    -c "SET default_transaction_read_only = on" -c "SET search_path TO \"$pg_schema\"" -c "$1"
+  if [ "$external_db" = "1" ]; then
+    DEPLOY_IDLE_DATABASE_URL="$database_url" "$docker_bin" compose run --rm --no-deps -T \
+      -e DEPLOY_IDLE_DATABASE_URL postgres sh -c 'exec psql "$DEPLOY_IDLE_DATABASE_URL" "$@"' psql "$@"
+  else
+    "$docker_bin" compose exec -T postgres psql -U "$pg_user" -d "$pg_db" "$@"
+  fi
+}
+
+postgres_running() {
+  [ "$external_db" = "1" ] && return 0
+  [ -n "$("$docker_bin" compose ps --status running -q postgres 2>/dev/null)" ]
+}
+
+schema_sql="SELECT (to_regclass('\"Task\"') IS NOT NULL)::int || '|' || EXISTS (
+  SELECT 1 FROM information_schema.columns
+  WHERE table_schema = current_schema() AND table_name = 'ReviewViewHoverIndex' AND column_name = 'status'
+)::int"
+
+task_sql="SELECT 'task' AS kind, t.id, t.status::text, t.\"trigger\"::text, t.\"projectId\"::text,
+  COALESCE(t.\"mergeRequestIid\"::text, '-'), t.\"createdAt\"
+FROM \"Task\" t WHERE t.status IN ('PENDING', 'RUNNING')"
+
+hover_sql="SELECT 'hover' AS kind, h.\"viewId\", h.status, 'REVIEW_VIEW_HOVER', COALESCE(v.\"projectId\"::text, '-'),
+  COALESCE(v.\"mergeRequestIid\"::text, '-'), h.\"createdAt\"
+FROM \"ReviewViewHoverIndex\" h LEFT JOIN \"ReviewView\" v ON v.id = h.\"viewId\" WHERE h.status = 'pending'"
+
+# Sets busy_rows (kind|id|status|trigger|project|mr, oldest first). Returns 1 on
+# a query failure.
+collect_busy() {
+  busy_rows=""
+  if ! postgres_running; then
+    echo "deploy-wait-idle: the bundled postgres is not running in this compose project; nothing to interrupt"
+    return 0
+  fi
+  schema=$(psql_ro "$schema_sql") || return 1
+  schema=$(printf '%s' "$schema" | tr -d '\r' | head -n 1)
+  has_task="${schema%%|*}"
+  has_hover="${schema#*|}"
+  parts=""
+  if [ "$has_task" = "1" ]; then
+    parts="$task_sql"
+  else
+    echo "deploy-wait-idle: no Task table yet (fresh database); treating tasks as idle"
+  fi
+  if [ "$has_hover" = "1" ]; then
+    parts="${parts:+$parts UNION ALL }$hover_sql"
+  fi
+  [ -n "$parts" ] || return 0
+  busy_rows=$(psql_ro "SELECT kind, id, status, \"trigger\", project, mr FROM ($parts) AS busy(kind, id, status, \"trigger\", project, mr, created) ORDER BY created") || return 1
+  busy_rows=$(printf '%s' "$busy_rows" | tr -d '\r' | sed '/^$/d')
+  return 0
+}
+
+print_busy() {
+  total=$(printf '%s\n' "$busy_rows" | grep -c .)
+  tasks=$(printf '%s\n' "$busy_rows" | grep -c '^task|')
+  hovers=$(printf '%s\n' "$busy_rows" | grep -c '^hover|')
+  echo "deploy-wait-idle: $1: $total busy ($tasks task(s) PENDING/RUNNING, $hovers hover backfill(s) pending)"
+  printf '%s\n' "$busy_rows" | head -n 10 | while IFS='|' read -r kind id status trigger project mr; do
+    echo "  $kind id=$id status=$status trigger=$trigger project=$project mr=$mr"
+  done
+  if [ "$total" -gt 10 ]; then
+    echo "  ... and $((total - 10)) more"
+  fi
+}
+
+start=$(date +%s)
+deadline=$((start + timeout_seconds))
+while :; do
+  if ! collect_busy; then
+    echo "deploy-wait-idle: could not read the production database; refusing to restart. Set DEPLOY_FORCE=1 to skip the idle gate." >&2
+    exit 1
+  fi
+  if [ -z "$busy_rows" ]; then
+    echo "deploy-wait-idle: host is idle after $(( $(date +%s) - start ))s; deploying"
+    exit 0
+  fi
+  now=$(date +%s)
+  if [ "$now" -ge "$deadline" ]; then
+    print_busy "still busy after ${timeout_seconds}s" >&2
+    echo "deploy-wait-idle: timed out waiting for the host to go idle; nothing was restarted. Re-run the job later, or set DEPLOY_FORCE=1 to skip the idle gate (running tasks will be interrupted)." >&2
+    exit 1
+  fi
+  print_busy "waiting (next check in ${poll_seconds}s, $((deadline - now))s left)"
+  sleep_for=$poll_seconds
+  if [ $((now + sleep_for)) -gt "$deadline" ]; then
+    sleep_for=$((deadline - now))
+  fi
+  sleep "$sleep_for"
+done

@@ -1,0 +1,494 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+// @ts-expect-error ws is used directly in the integration harnesses.
+import { WebSocketServer } from "ws";
+import { XTERM_CSS_PATH } from "../apps/server/src/http/operator-auth.ts";
+import { SESSION_TERMINAL_PROTOCOL } from "../apps/web/src/session-terminal.ts";
+
+const require = createRequire(import.meta.url);
+const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/package.json"))("esbuild") as {
+  build(options: Record<string, unknown>): Promise<{ outputFiles: Array<{ text: string }> }>;
+};
+const browser = process.env.WEBTTY_TEST_CHROMIUM;
+
+const checkLayout = String.raw`
+  import { createRoot } from "react-dom/client";
+  import { TaskDetail } from "./src/components/TaskDetail.tsx";
+  const fixture = document.querySelector("#fixture");
+  const root = createRoot(fixture);
+  const panel = () => document.querySelector(".detail-body");
+  const mount = () => document.querySelector(".terminal-body");
+  let detailRefreshes = 0;
+  function renderTask(id, fixed = true, sessionId = "active-fixture") {
+    const task = { id, agent: "codex", status: "COMPLETED", trigger: "SLASH_REVIEW",
+      createdAt: "2026-12-03T00:00:00Z", project: { id: 1, path: "project", pathWithNamespace: id + "/project" },
+      ...(fixed ? { runnerExecution: { backend: "ax", phase: "exited" } } : {}) };
+    const detail = { task, auditEvents: [], logs: [], skills: [],
+      ...(fixed ? { session: { id: sessionId, status: "OPEN", expiresAt: "2030-01-01T00:00:00Z", gitlabUsername: "fixture" } } : {}) };
+    root.render(<TaskDetail detail={detail} logs={[]} selectedTask={task} loading={false} rerunInProgress={false}
+      onCancelTask={() => {}} onRerunTask={() => {}} onSessionChange={async () => { detailRefreshes++; }} currentUsername="fixture" />);
+  }
+  const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  async function waitFor(check, description = "render the prompt") {
+    const deadline = performance.now() + 5_000;
+    while (!check()) {
+      if (performance.now() >= deadline) throw new Error("The WebTTY fixture did not " + description);
+      await paint();
+    }
+  }
+  function hit(button) {
+    button.scrollIntoView({ block: "nearest" });
+    const bounds = button.getBoundingClientRect();
+    return document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)?.closest("button") === button;
+  }
+  function viewport(element) {
+    const box = element.getBoundingClientRect();
+    const left = box.left + element.clientLeft;
+    const top = box.top + element.clientTop;
+    return { left, top, right: left + element.clientWidth, bottom: top + element.clientHeight };
+  }
+  function measure() {
+    const card = mount().querySelector(".webtty");
+    const frame = mount().querySelector(".terminal-frame-fixed");
+    const screen = frame.querySelector(".xterm-screen").getBoundingClientRect();
+    const pane = viewport(panel()), box = viewport(frame);
+    const cellHeight = screen.height / 40, cellWidth = screen.width / 120;
+    // The mock PTY puts a fixed prompt on the last row, starting at column 100.
+    const y = screen.top + 39 * cellHeight;
+    const x = screen.left + (99 + "fixture prompt> ".length) * cellWidth;
+    return {
+      height: fixture.clientHeight, cardWidth: card.clientWidth, cardHeight: card.clientHeight, frameHeight: frame.clientHeight,
+      detailScroll: panel().scrollTop, horizontalScroll: frame.scrollLeft,
+      focused: document.activeElement === frame.querySelector(".xterm-helper-textarea"),
+      overflow: getComputedStyle(frame).overflowY,
+      promptReachable: x >= Math.max(0, pane.left, box.left) - 1 &&
+        x + cellWidth <= Math.min(innerWidth, pane.right, box.right) + 1 &&
+        y >= Math.max(0, pane.top, box.top) - 1 &&
+        y + cellHeight <= Math.min(innerHeight, pane.bottom, box.bottom) + 1,
+    };
+  }
+  function liveCursorVisible() {
+    const frame = mount().querySelector(".terminal-frame-fixed");
+    const cursor = frame.querySelector(".xterm-cursor")?.getBoundingClientRect();
+    if (!cursor || !cursor.height || !cursor.width) return false;
+    const pane = viewport(panel()), box = viewport(frame);
+    return cursor.left >= Math.max(0, pane.left, box.left) - 1 &&
+      cursor.right <= Math.min(innerWidth, pane.right, box.right) + 1 &&
+      cursor.top >= Math.max(0, pane.top, box.top) - 1 &&
+      cursor.bottom <= Math.min(innerHeight, pane.bottom, box.bottom) + 1;
+  }
+  function liveAnswerInView(frame, marker) {
+    const row = [...frame.querySelectorAll(".xterm-rows > div")].find(line => line.textContent.includes(marker));
+    if (!row) return false;
+    const text = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = text.nextNode())) {
+      const start = node.textContent.indexOf(marker);
+      if (start === -1) continue;
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + marker.length);
+      const glyphs = range.getBoundingClientRect();
+      const pane = viewport(panel()), box = viewport(frame);
+      return glyphs.width > 0 && glyphs.height > 0 &&
+        glyphs.left >= Math.max(0, pane.left, box.left) - 1 && glyphs.right <= Math.min(innerWidth, pane.right, box.right) + 1 &&
+        glyphs.top >= Math.max(0, pane.top, box.top) - 1 && glyphs.bottom <= Math.min(innerHeight, pane.bottom, box.bottom) + 1;
+    }
+    return false;
+  }
+  const focused = frame => document.activeElement === frame.querySelector(".xterm-helper-textarea");
+  async function terminalReady() {
+    await waitFor(() => mount()?.querySelector('[role="status"]')?.textContent.includes("终端已连接") &&
+      mount()?.querySelector(".xterm-rows")?.textContent.includes("fixture prompt>"));
+    await paint();
+  }
+  async function showTab(name) {
+    document.querySelector("#task-detail-tab-" + name).click();
+    await waitFor(() => panel()?.id === "task-detail-panel-" + name);
+    await paint();
+  }
+  async function run() {
+    fixture.style.height = "720px";
+    renderTask("fixture");
+    await waitFor(() => panel()?.id === "task-detail-panel-overview");
+    await showTab("terminal");
+    await terminalReady();
+    const fixedOnOpen = mount().querySelector('[role="status"]').textContent.includes("固定尺寸终端已连接");
+    const observed = [measure()];
+    fixture.style.height = "600px";
+    await paint();
+    observed.push(measure());
+    const canClose = hit(document.querySelector(".terminal-session-bar button"));
+    const canConnect = hit(document.querySelector(".terminal-toolbar button"));
+    const frame = mount().querySelector(".terminal-frame-fixed");
+    const historyViewport = frame.querySelector(".xterm-viewport");
+    const live = historyViewport.scrollTop;
+    historyViewport.scrollTop = Math.max(0, live - 150);
+    frame.scrollTop = 0;
+    frame.scrollLeft = 0;
+    panel().scrollTop = 0;
+    await paint();
+    const history = historyViewport.scrollTop;
+    fixture.style.height = "560px";
+    await paint();
+    const historyPreserved = history < live && history === historyViewport.scrollTop &&
+      frame.scrollTop === 0 && frame.scrollLeft === 0 && panel().scrollTop === 0;
+    const input = frame.querySelector(".xterm-helper-textarea");
+    input.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true,
+    }));
+    await waitFor(() => historyViewport.scrollTop >= live && measure().promptReachable);
+
+    // The same real detail panel hosts both tabs. A long overview must not
+    // inherit the offset that was needed to make the terminal cursor visible.
+    const resumedAfterInput = measure().promptReachable && panel().scrollTop > 0;
+    fixture.style.height = "600px";
+    const reconnect = [...frame.closest(".webtty").querySelectorAll(".terminal-toolbar button")]
+      .find(button => button.textContent === "尝试同步尺寸");
+    const reconnectToolbarVisible = hit(reconnect);
+    await paint();
+    reconnect.click();
+    const fixedReconnect = () => [...mount().querySelectorAll(".terminal-toolbar button")]
+      .find(button => button.textContent === "以固定尺寸重连");
+    await waitFor(() => fixedReconnect(), "offer a fixed reconnect");
+    const fixedToolbarVisible = hit(fixedReconnect());
+    await paint();
+    fixedReconnect().click();
+    await waitFor(() => mount().querySelector('[role="status"]').textContent.includes("终端已连接"), "confirm fixed reconnect");
+    await paint();
+    const readyBeforeReplay = focused(frame);
+    await fetch("/release-replay", { method: "POST" });
+    await waitFor(() => frame.querySelector(".xterm-rows").textContent.includes("delayed replay 78"), "paint the delayed history");
+    await paint();
+    await fetch("/release-prompt", { method: "POST" });
+    await waitFor(() => frame.querySelector(".xterm-rows").textContent.includes("delayed prompt>"), "paint the live prompt");
+    await paint();
+    const replayedCursorVisibleWithoutInput = liveCursorVisible() && focused(frame);
+
+    await fetch("/finish-turn", { method: "POST" });
+    await waitFor(() => frame.querySelector(".xterm-rows").textContent.includes("finished prompt>"), "paint the completion redraw");
+    await paint();
+    const answerAndCaretVisible = liveAnswerInView(frame, "fresh answer") && liveCursorVisible() && focused(frame);
+
+    // Scroll away without leaving the live xterm buffer, then return with
+    // the caret visible away from the bottom edge. No key press resumes it.
+    const alignedOffset = panel().scrollTop;
+    panel().scrollTop = alignedOffset - 240;
+    await paint();
+    const manualOffset = panel().scrollTop;
+    const caretHidden = !liveCursorVisible();
+    await fetch("/release-status-update", { method: "POST" });
+    await waitFor(() => frame.querySelector(".xterm-rows").textContent.includes("status updated"), "paint continued output");
+    await paint();
+    const manualPositionPreserved = caretHidden && manualOffset < alignedOffset && panel().scrollTop === manualOffset;
+    panel().scrollTop = alignedOffset + 36;
+    await paint();
+    const returnedBeforeRedraw = panel().scrollTop > alignedOffset && liveCursorVisible();
+    await fetch("/finish-next-turn", { method: "POST" });
+    await waitFor(() => frame.querySelector(".xterm-rows").textContent.includes("next prompt>"), "paint the next completion");
+    await paint();
+    const returnedToLiveFollow = returnedBeforeRedraw && liveAnswerInView(frame, "second answer") && liveCursorVisible();
+
+    await fetch("/show-multiline-edit", { method: "POST" });
+    await waitFor(() => frame.querySelector(".xterm-rows").textContent.includes("later input line"), "paint the multiline edit");
+    await paint();
+    const beforeNavigation = panel().scrollTop;
+    async function navigateInput(key, keyCode, route, marker) {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key, code: key, keyCode, bubbles: true, cancelable: true }));
+      await fetch(route, { method: "POST" });
+      await waitFor(() => frame.querySelector(".xterm-rows").textContent.includes(marker), "paint the edit echo");
+      await paint();
+      return liveCursorVisible() && liveAnswerInView(frame, "later input line") && panel().scrollTop === beforeNavigation;
+    }
+    const preservesLaterInput = liveAnswerInView(frame, "later input line") &&
+      await navigateInput("ArrowUp", 38, "/echo-up", "moved up") &&
+      await navigateInput("ArrowDown", 40, "/echo-down", "moved down");
+    await navigateInput("ArrowUp", 38, "/echo-up", "moved up");
+    function enter() {
+      input.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true,
+      }));
+    }
+    enter();
+    await fetch("/confirm-completion", { method: "POST" });
+    await waitFor(() => frame.querySelector(".xterm-rows").textContent.includes("completion chosen"), "paint the completion echo");
+    await paint();
+    const completionPreservesDraft = liveAnswerInView(frame, "later input line") && liveCursorVisible() &&
+      panel().scrollTop === beforeNavigation;
+    // Move within the still-live view so two inserted rows can fit. The same
+    // draft text then appears two rows later after a real xterm paste event.
+    const editScreen = frame.querySelector(".xterm-screen").getBoundingClientRect();
+    panel().scrollTop += 2 * (editScreen.height / 40) + 4;
+    await paint();
+    const beforePaste = panel().scrollTop;
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "paste one\npaste two");
+    input.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    await fetch("/echo-paste", { method: "POST" });
+    await waitFor(() => frame.querySelector(".xterm-rows").textContent.includes("second pasted row"), "paint the pasted draft");
+    await paint();
+    const pastePreservesMovedDraft = liveCursorVisible() && liveAnswerInView(frame, "later input line") &&
+      panel().scrollTop === beforePaste;
+    // Move above the visible region while the later draft line is still
+    // visible. The next redraw must reveal the caret even if the tail leaves.
+    const oldOffset = panel().scrollTop;
+    const screenBox = frame.querySelector(".xterm-screen").getBoundingClientRect();
+    const destinationWasAbove = screenBox.top + 23 * (screenBox.height / 40) < viewport(panel()).top;
+    input.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "ArrowUp", code: "ArrowUp", keyCode: 38, bubbles: true, cancelable: true,
+    }));
+    await fetch("/echo-above", { method: "POST" });
+    await waitFor(() => frame.querySelector(".xterm-rows").textContent.includes("earlier draft"), "paint the off-screen caret");
+    await paint();
+    const prioritizesOffscreenCaret = destinationWasAbove && liveCursorVisible() && panel().scrollTop < oldOffset;
+    // The same Enter can also submit. The remote output replaces the draft
+    // while leaving the two static footer rows in the buffer.
+    const beforeSubmission = frame.querySelector(".xterm-screen").getBoundingClientRect();
+    const nextCaretWasBelow = beforeSubmission.top + 34 * (beforeSubmission.height / 40) > viewport(panel()).bottom;
+    enter();
+    await fetch("/finish-submitted-turn", { method: "POST" });
+    await waitFor(() => frame.querySelector(".xterm-rows").textContent.includes("new prompt>"), "paint the submitted completion");
+    await paint();
+    const followsAfterSubmission = nextCaretWasBelow && liveAnswerInView(frame, "submit answer") && liveCursorVisible() &&
+      frame.querySelector(".xterm-rows").textContent.includes("shortcut hints");
+
+    const replayLiveOffset = historyViewport.scrollTop;
+    const historyRow = () => frame.querySelector(".xterm-rows > div");
+    const rowHeight = historyRow().getBoundingClientRect().height;
+    // xterm rounds scrollbar movement to rows when it refreshes for new output.
+    historyViewport.scrollTop = replayLiveOffset - 8 * rowHeight;
+    frame.scrollTop = 0;
+    panel().scrollTop = 0;
+    await paint();
+    const historyPosition = () => ({
+      row: historyRow().textContent, viewport: historyViewport.scrollTop,
+      frame: frame.scrollTop, detail: panel().scrollTop, cursorVisible: liveCursorVisible(),
+    });
+    const historyBefore = historyPosition();
+    const replayScrollHeight = historyViewport.scrollHeight;
+    await fetch("/release-live-output", { method: "POST" });
+    await waitFor(() => historyViewport.scrollHeight > replayScrollHeight, "receive new output while reading history");
+    await paint();
+    const historyAfter = historyPosition();
+    const replayHistoryPreserved = historyBefore.viewport < replayLiveOffset &&
+      historyBefore.row.includes("delayed replay") && !historyBefore.cursorVisible &&
+      historyBefore.viewport === historyAfter.viewport && historyBefore.row === historyAfter.row &&
+      historyAfter.frame === 0 && historyAfter.detail === 0 && !historyAfter.cursorVisible;
+
+    const toolbarButton = label => [...mount().querySelectorAll(".terminal-toolbar button")]
+      .find(button => button.textContent === label);
+    toolbarButton("尝试同步尺寸").click();
+    await paint();
+    await waitFor(() => mount().querySelector('[role="status"]').textContent.includes("终端已连接") &&
+      !mount().querySelector(".terminal-frame-fixed"), "confirm manual size synchronization");
+    toolbarButton("重新连接").click();
+    await paint();
+    await waitFor(() => mount().querySelector('[role="status"]').textContent.includes("终端已连接") &&
+      !mount().querySelector(".terminal-frame-fixed"), "reconnect with confirmed size synchronization");
+    await showTab("overview");
+    const overviewStartsAtTop = panel().scrollTop === 0 && panel().scrollHeight > panel().clientHeight;
+    const overviewPanel = panel();
+    let overviewOffsetRecorded = false;
+    overviewPanel.addEventListener("scroll", () => {
+      overviewOffsetRecorded = overviewPanel.scrollTop === 96;
+    }, { once: true });
+    overviewPanel.scrollTop = 96;
+    await waitFor(() => overviewOffsetRecorded, "receive the overview scroll event before leaving");
+    await paint();
+    await showTab("terminal");
+    await terminalReady();
+    const terminalVisibleAgain = measure().promptReachable && measure().focused;
+    await showTab("overview");
+    const overviewRestoresScroll = panel().scrollTop === 96;
+    // Simulate a later Session for the very same task. The previous ACK must
+    // not survive a change of Session identity.
+    renderTask("fixture", true, "replacement-fixture");
+    await paint();
+    await showTab("terminal");
+    await terminalReady();
+    await showTab("overview");
+
+    renderTask("next-task", false);
+    await waitFor(() => document.querySelector(".detail-title h2")?.textContent === "next-task/project");
+    await paint();
+    const anotherTaskStartsAtTop = panel().scrollTop === 0;
+    panel().scrollTop = 48;
+    await paint();
+    await showTab("transcript");
+    const transcriptStartsAtTop = panel().scrollTop === 0;
+    await showTab("overview");
+    const ordinaryTabRestoresScroll = panel().scrollTop === 48;
+    await fetch("/result", { method: "POST", body: JSON.stringify({
+      observed, detailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
+      overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll,
+      reconnectToolbarVisible, fixedToolbarVisible, readyBeforeReplay, replayedCursorVisibleWithoutInput, answerAndCaretVisible, manualPositionPreserved, returnedToLiveFollow, preservesLaterInput, completionPreservesDraft, pastePreservesMovedDraft, prioritizesOffscreenCaret, followsAfterSubmission, replayHistoryPreserved,
+      historyBefore, historyAfter, replayLiveOffset, rowHeight,
+    }) });
+  }
+  run().catch(error => fetch("/result", { method: "POST", body: JSON.stringify({ error: error.message }) }));
+`;
+
+describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
+  it("keeps fixed PTY input and session buttons reachable after shrinking the task viewport", async () => {
+    const [xtermCss, consoleCss, compiled] = await Promise.all([
+      readFile(XTERM_CSS_PATH), readFile("apps/web/src/styles.css"),
+      esbuild.build({
+        bundle: true, write: false, jsx: "automatic", platform: "browser", format: "esm",
+        alias: { "@": path.resolve("apps/web/src") },
+        stdin: { contents: checkLayout, loader: "tsx", resolveDir: path.resolve("apps/web") },
+      }),
+    ]);
+    const script = compiled.outputFiles[0]!.text;
+    const html = `<!doctype html><meta charset="utf-8">
+      <link rel="stylesheet" href="/console.css"><link rel="stylesheet" href="/xterm.css">
+      <style>
+        #fixture { width: 1280px; padding: 220px 20px 45px; }
+        #fixture .detail-panel { width: 440px; height: 100%; margin-left: auto; }
+        #task-detail-panel-overview::after { content: ""; display: block; flex: 0 0 600px; }
+      </style>
+      <main id="fixture"></main>
+      <script type="module" src="/fixture.js"></script>`;
+    let report!: (value: unknown) => void;
+    const result = new Promise(resolve => { report = resolve; });
+    let replaySocket: { send(data: string): void } | undefined;
+    const server = createServer((req, res) => {
+      switch (req.url) {
+        case "/console.css": res.writeHead(200, { "Content-Type": "text/css" }).end(consoleCss); break;
+        case "/xterm.css": res.writeHead(200, { "Content-Type": "text/css" }).end(xtermCss); break;
+        case "/fixture.js": res.writeHead(200, { "Content-Type": "text/javascript" }).end(script); break;
+        case "/release-replay":
+        case "/release-prompt":
+        case "/finish-turn":
+        case "/release-status-update":
+        case "/finish-next-turn":
+        case "/show-multiline-edit":
+        case "/echo-up":
+        case "/echo-down":
+        case "/confirm-completion":
+        case "/echo-paste":
+        case "/echo-above":
+        case "/finish-submitted-turn":
+        case "/release-live-output": {
+          if (!replaySocket) { res.writeHead(409).end(); break; }
+          const footer = "\x1b[38;100Hmodel and cwd\x1b[39;100Hshortcut hints";
+          const replayPackets: Record<string, string> = {
+            "/release-replay": Array.from({ length: 80 }, (_, index) => `delayed replay ${index}\r\n`).join(""),
+            "/release-prompt": "\x1b[40;100Hdelayed prompt> ",
+            // The native completion redraw moves the caret up four rows
+            // and leaves six rows of recent output above it.
+            "/finish-turn": "\x1b[37;1H\x1b[J\x1b[31;100Hfresh answer\x1b[33;100HWorked for 1s" + footer + "\x1b[36;100Hfinished prompt> ",
+            "/release-status-update": "\x1b7\x1b[34;100Hstatus updated\x1b8",
+            "/finish-next-turn": "\x1b[35;1H\x1b[J\x1b[29;100Hsecond answer\x1b[31;100HWorked for 1s" + footer + "\x1b[34;100Hnext prompt> ",
+            "/show-multiline-edit": "\x1b[33;100Hedit first row\x1b[36;100Hlater input line",
+            "/echo-up": "\x1b[33;100Hmoved up",
+            "/echo-down": "\x1b[33;100Hmoved down\x1b[36;116H",
+            "/confirm-completion": "\x1b[33;100Hcompletion chosen",
+            "/echo-paste": "\x1b[36;1H\x1b[J\x1b[38;100Hlater input line\x1b[39;100Hmodel and cwd\x1b[40;100Hshortcut hints" +
+              "\x1b[33;100Hfirst pasted row\x1b[34;100Hsecond pasted row",
+            "/echo-above": "\x1b[24;100Hearlier draft",
+            "/finish-submitted-turn": "\x1b[29;1H\x1b[J\x1b[29;100Hsubmit answer\x1b[31;100HWorked for 1s" + footer + "\x1b[34;100Hnew prompt> ",
+            "/release-live-output": "\x1b[40;1Hnew live output arrived\r\n",
+          };
+          const data = replayPackets[req.url]!;
+          replaySocket.send(JSON.stringify({ type: "data", data }));
+          res.writeHead(204).end();
+          break;
+        }
+        case "/result": {
+          let body = "";
+          req.setEncoding("utf8").on("data", chunk => { body += chunk; }).on("end", () => {
+            res.end();
+            try { report(JSON.parse(body)); } catch { report({ error: "invalid fixture result" }); }
+          });
+          break;
+        }
+        default: res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(html); break;
+      }
+    });
+    const sockets = new WebSocketServer({ server, path: "/api/tasks/fixture/session" });
+    const packets: unknown[] = [];
+    const resizeRequests: boolean[] = [];
+    const acknowledgedConnections = new Set<number>();
+    let connectionCount = 0;
+    sockets.on("connection", (socket: {
+      protocol: string; on(event: "message", callback: (data: Buffer) => void): void;
+      send(data: string): void; close(code: number, reason: string): void;
+    }, request: { url?: string }) => {
+      if (socket.protocol !== SESSION_TERMINAL_PROTOCOL) return;
+      const connection = ++connectionCount;
+      resizeRequests.push(Boolean(request.url?.includes("terminalResize=1")));
+      if (connection === 2) { socket.close(1011, "Session attach failed"); return; }
+      const resize = connection === 4 || connection === 5;
+      socket.on("message", data => {
+        const packet = JSON.parse(data.toString());
+        if (resize && packet.type === "resize") {
+          const { sequence, cols, rows } = packet;
+          socket.send(JSON.stringify({ type: "resized", sequence, cols, rows }));
+          acknowledgedConnections.add(connection);
+        } else packets.push(packet);
+      });
+      socket.send(JSON.stringify({ type: "ready", resize: resize && Boolean(request.url?.includes("terminalResize=1")) }));
+      if (connection === 3 && !request.url?.includes("terminalResize")) { replaySocket = socket; return; }
+      const past = Array.from({ length: 60 }, (_, index) => `previous ${index}\r\n`).join("");
+      socket.send(JSON.stringify({ type: "data", data: past + "\x1b[40;100Hfixture prompt> " }));
+    });
+    const profile = await mkdtemp(path.join(os.tmpdir(), "webtty-detail-chromium-"));
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("No fixture socket");
+    const child = spawn(browser!, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+      "--no-first-run", "--window-size=1360,1000", `--user-data-dir=${profile}`, `http://127.0.0.1:${address.port}/`],
+    { stdio: "ignore" });
+    const browserClosed = once(child, "close");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const observed = await Promise.race([
+        result,
+        browserClosed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No browser layout receipt")), 30_000); }),
+      ]);
+      console.log("Task detail WebTTY browser receipt", { ...(observed as object), resizeRequests, acknowledgedConnections: [...acknowledgedConnections] });
+      expect(observed).toMatchObject({
+        observed: [720, 600].map(height => ({ height, overflow: "auto", promptReachable: true, focused: true })),
+        detailRefreshes: 1, fixedOnOpen: true, canConnect: true, canClose: true, historyPreserved: true, resumedAfterInput: true,
+        overviewStartsAtTop: true, terminalVisibleAgain: true, overviewRestoresScroll: true,
+        anotherTaskStartsAtTop: true, transcriptStartsAtTop: true, ordinaryTabRestoresScroll: true,
+        reconnectToolbarVisible: true, fixedToolbarVisible: true, readyBeforeReplay: true,
+        replayedCursorVisibleWithoutInput: true, answerAndCaretVisible: true, manualPositionPreserved: true, returnedToLiveFollow: true, preservesLaterInput: true, completionPreservesDraft: true, pastePreservesMovedDraft: true, prioritizesOffscreenCaret: true, followsAfterSubmission: true, replayHistoryPreserved: true,
+      });
+      expect(resizeRequests).toEqual([false, true, false, true, true, true, false]);
+      expect([...acknowledgedConnections]).toEqual([4, 5]);
+      expect(packets).toEqual([
+        { type: "input", data: "\r" }, { type: "input", data: "\x1b[A" }, { type: "input", data: "\x1b[B" },
+        { type: "input", data: "\x1b[A" }, { type: "input", data: "\r" }, { type: "input", data: "paste one\rpaste two" },
+        { type: "input", data: "\x1b[A" },
+        { type: "input", data: "\r" },
+      ]);
+      const { observed: [, short] } = observed as {
+        observed: Array<{ cardWidth: number; cardHeight: number; frameHeight: number; detailScroll: number; frameScroll: number; horizontalScroll: number }>;
+      };
+      expect(short!.cardWidth).toBeGreaterThan(350);
+      expect(short!.cardWidth).toBeLessThan(410);
+      expect(short!.horizontalScroll).toBeGreaterThan(0);
+      expect(short!.cardHeight).toBeGreaterThan(short!.frameHeight);
+      expect(short!.frameHeight).toBeGreaterThanOrEqual(260);
+      expect(short!.detailScroll).toBeGreaterThan(0);
+    } finally {
+      clearTimeout(timer);
+      child.kill();
+      await browserClosed.catch(() => {});
+      for (const socket of sockets.clients) socket.terminate();
+      sockets.close();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }, 35_000);
+});

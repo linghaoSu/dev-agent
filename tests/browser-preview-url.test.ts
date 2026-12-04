@@ -1,0 +1,60 @@
+import { describe, expect, it } from "vitest";
+import { loadConfig } from "../apps/server/src/config.ts";
+import { runnerEnvForTask } from "../apps/server/src/runner-options.ts";
+import { InMemoryStore } from "../apps/server/src/store.ts";
+import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
+import type { AgentRunner } from "../packages/runner/src/index.ts";
+import { createEnforceServerApp } from "./helpers/enforce-app.ts";
+import { browserPreviewUrlForTask } from "../apps/server/src/browser-artifacts.ts";
+
+describe("the preview link for a task", () => {
+  const publicBaseUrl = "https://console.example.test";
+  const page = `${publicBaseUrl}/web/browser-preview/vnc.html`;
+
+  it("binds the same-origin preview page to the current task's socket", () => {
+    const url = new URL(browserPreviewUrlForTask({
+      publicBaseUrl, seleniumPreviewUrl: page + "?path=old&host=old.example.test#old",
+    }, "task-001")!);
+    expect(url.origin + url.pathname).toBe(page);
+    expect(url.hash).toBe("");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      autoconnect: "1", view_only: "1", reconnect: "1", path: "web/browser-preview/task-001/websockify",
+    });
+  });
+
+  it("preserves the existing deployment URL and rejects an invalid task path for the relay", () => {
+    const legacy = "http://legacy.example.test:7900";
+    expect(browserPreviewUrlForTask({ publicBaseUrl, seleniumPreviewUrl: legacy }, "task-001")).toBe(legacy);
+    expect(browserPreviewUrlForTask({ publicBaseUrl, seleniumPreviewUrl: page }, "../other")).toBeUndefined();
+    expect(browserPreviewUrlForTask({ publicBaseUrl }, "task-001")).toBeUndefined();
+  });
+
+  it.each([page, "http://legacy.example.test:7900/custom-vnc"])("uses the same task URL for task details and the runner (%s)", async (configured) => {
+    const config = loadConfig({ PUBLIC_BASE_URL: publicBaseUrl, SELENIUM_PREVIEW_URL: configured });
+    const store = new InMemoryStore();
+    const pending = await store.createTask({
+      trigger: "SLASH_REVIEW", agent: "codex", project: { id: 123, pathWithNamespace: "test/preview" }, payload: {},
+    });
+    const task = await store.updateTask(pending.id, { status: "RUNNING" });
+    const app = await createEnforceServerApp({
+      config, store, runner: {} as AgentRunner, queue: {} as TaskQueueAdapter,
+    });
+    try {
+      const response = await app.inject({ method: "GET", url: `/api/tasks/${task.id}` });
+      expect(response.statusCode).toBe(200);
+      const preview = response.json().browserPreviewUrl;
+      expect(runnerEnvForTask(task, config).SELENIUM_PREVIEW_URL).toBe(preview);
+      if (configured === page) {
+        expect(new URL(preview).searchParams.get("path")).toBe(`web/browser-preview/${task.id}/websockify`);
+      } else {
+        expect(preview).toBe(configured);
+      }
+      await store.updateTask(task.id, { status: "COMPLETED" });
+      const completed = await app.inject({ method: "GET", url: `/api/tasks/${task.id}` });
+      expect(completed.json().browserPreviewUrl).toBeUndefined();
+    } finally {
+      await app.close();
+    }
+  });
+
+});

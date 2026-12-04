@@ -1,0 +1,174 @@
+diff --git a/cmd/atenet/internal/router/xds.go b/cmd/atenet/internal/router/xds.go
+index 0bac1bd8..877fbc3d 100644
+--- a/cmd/atenet/internal/router/xds.go
++++ b/cmd/atenet/internal/router/xds.go
+@@ -834,7 +834,7 @@ func (x *XdsServer) buildOriginalDstCluster() *clusterv3.Cluster {
+ }
+ 
+ func (x *XdsServer) buildRoutes() *routev3.RouteConfiguration {
+-	return &routev3.RouteConfiguration{
++	config := &routev3.RouteConfiguration{
+ 		Name: RouteName,
+ 		VirtualHosts: []*routev3.VirtualHost{
+ 			{
+@@ -878,6 +878,19 @@ func (x *XdsServer) buildRoutes() *routev3.RouteConfiguration {
+ 			},
+ 		},
+ 	}
++	fallback := config.VirtualHosts[0].Routes[0]
++	output := proto.Clone(fallback).(*routev3.Route)
++	output.Match = &routev3.RouteMatch{
++		PathSpecifier: &routev3.RouteMatch_Path{
++			Path: "/ateenv.v1alpha.ProcessService/StreamProcessOutput",
++		},
++		Grpc: &routev3.RouteMatch_GrpcRouteMatchOptions{},
++	}
++	// Output may remain silent; client deadlines bound this stream instead.
++	output.GetRoute().Timeout = durationpb.New(0)
++	output.GetRoute().IdleTimeout = durationpb.New(0)
++	config.VirtualHosts[0].Routes = []*routev3.Route{output, fallback}
++	return config
+ }
+ 
+ func (x *XdsServer) buildMainInternalListener() *listenerv3.Listener {
+diff --git a/cmd/atenet/internal/router/xds_test.go b/cmd/atenet/internal/router/xds_test.go
+index fe83329c..6607e5ff 100644
+--- a/cmd/atenet/internal/router/xds_test.go
++++ b/cmd/atenet/internal/router/xds_test.go
+@@ -33,6 +33,8 @@ import (
+ 
+ 	"google.golang.org/grpc"
+ 	"google.golang.org/grpc/credentials/insecure"
++	"google.golang.org/protobuf/proto"
++	"google.golang.org/protobuf/types/known/durationpb"
+ 
+ 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
+ 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+@@ -242,11 +244,11 @@ func TestXdsServer_UpdateSnapshot(t *testing.T) {
+ 			t.Errorf("Expected domain '*', got %v", vh.GetDomains())
+ 		}
+ 
+-		if len(vh.GetRoutes()) != 1 {
+-			t.Fatalf("Expected 1 route in fallback VirtualHost, got %d", len(vh.GetRoutes()))
++		if len(vh.GetRoutes()) != 2 {
++			t.Fatalf("Expected output-stream and fallback routes, got %d", len(vh.GetRoutes()))
+ 		}
+ 
+-		fallbackRoute := vh.GetRoutes()[0]
++		fallbackRoute := vh.GetRoutes()[1]
+ 		if fallbackRoute.GetMatch().GetPrefix() != "/" {
+ 			t.Errorf("Expected path mapping prefix '/', got '%s'", fallbackRoute.GetMatch().GetPrefix())
+ 		}
+@@ -986,8 +988,8 @@ func TestXdsServer_ExtProcCircuitBreaker(t *testing.T) {
+ }
+ 
+ func TestXdsServer_RouteTimeout(t *testing.T) {
+-	// routeAction digs out the one workload route buildRoutes emits, which is
+-	// where Envoy actually reads its timeouts.
++	// routeAction finds the fallback workload route, where ordinary requests
++	// retain their configured response and idle timeouts.
+ 	//
+ 	// It pins the route to OriginalDstClusterName rather than trusting position:
+ 	// that is the cluster carrying actor traffic to the worker's atunnel ingress.
+@@ -996,10 +998,18 @@ func TestXdsServer_RouteTimeout(t *testing.T) {
+ 	routeAction := func(t *testing.T, x *XdsServer) *routev3.RouteAction {
+ 		t.Helper()
+ 		hosts := x.buildRoutes().GetVirtualHosts()
+-		if len(hosts) != 1 || len(hosts[0].GetRoutes()) != 1 {
+-			t.Fatalf("buildRoutes() = %d virtual hosts, want exactly 1 with 1 route", len(hosts))
++		if len(hosts) != 1 || len(hosts[0].GetRoutes()) != 2 {
++			t.Fatalf("buildRoutes() = %d virtual hosts, want exactly 1 with 2 routes", len(hosts))
++		}
++		var action *routev3.RouteAction
++		for _, route := range hosts[0].GetRoutes() {
++			if route.GetMatch().GetPrefix() == "/" {
++				action = route.GetRoute()
++			}
++		}
++		if action == nil {
++			t.Fatal("missing fallback workload route")
+ 		}
+-		action := hosts[0].GetRoutes()[0].GetRoute()
+ 		if got := action.GetCluster(); got != OriginalDstClusterName {
+ 			t.Fatalf("workload route targets cluster %q, want %q", got, OriginalDstClusterName)
+ 		}
+@@ -1170,21 +1180,65 @@ func TestXdsServer_ActorClusterProtocolOptions(t *testing.T) {
+ // the target-port header with the value from ext_proc's trusted metadata.
+ func TestXdsServer_BuildRoutesWritesTargetPortHeader(t *testing.T) {
+ 	x := NewXdsServer(18000)
+-	route := x.buildRoutes().GetVirtualHosts()[0].GetRoutes()[0]
+-
+-	headers := route.GetRequestHeadersToAdd()
+-	if len(headers) != 1 {
+-		t.Fatalf("route adds request headers %v, want exactly one", headers)
+-	}
+-	header := headers[0]
+-	if got, want := header.GetHeader().GetKey(), atunnel.TargetPortHeader; got != want {
+-		t.Errorf("header key = %q, want %q", got, want)
+-	}
+-	if got, want := header.GetHeader().GetValue(), "%DYNAMIC_METADATA(envoy.filters.listener.original_dst:port)%"; got != want {
+-		t.Errorf("header value = %q, want %q", got, want)
++	for _, route := range x.buildRoutes().GetVirtualHosts()[0].GetRoutes() {
++		headers := route.GetRequestHeadersToAdd()
++		if len(headers) != 1 {
++			t.Fatalf("route adds request headers %v, want exactly one", headers)
++		}
++		header := headers[0]
++		if got, want := header.GetHeader().GetKey(), atunnel.TargetPortHeader; got != want {
++			t.Errorf("header key = %q, want %q", got, want)
++		}
++		if got, want := header.GetHeader().GetValue(), "%DYNAMIC_METADATA(envoy.filters.listener.original_dst:port)%"; got != want {
++			t.Errorf("header value = %q, want %q", got, want)
++		}
++		if got, want := header.GetAppendAction(), corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD; got != want {
++			t.Errorf("append action = %v, want %v", got, want)
++		}
+ 	}
+-	if got, want := header.GetAppendAction(), corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD; got != want {
+-		t.Errorf("append action = %v, want %v", got, want)
++}
++
++// Guest output may remain silent while a user reads or an agent works. Only
++// that exact gRPC method bypasses router deadlines; other RPCs retain them.
++func TestXdsServer_GuestOutputRoute(t *testing.T) {
++	const outputPath = "/ateenv.v1alpha.ProcessService/StreamProcessOutput"
++	for _, timeout := range []time.Duration{defaultRouteTimeout, 30 * time.Second} {
++		t.Run(timeout.String(), func(t *testing.T) {
++			x := NewXdsServer(0)
++			x.SetRouteTimeout(timeout)
++			routes := x.buildRoutes().GetVirtualHosts()[0].GetRoutes()
++			if len(routes) != 2 {
++				t.Fatalf("routes = %d, want output-stream then fallback", len(routes))
++			}
++			output, fallback := routes[0], routes[1]
++			if output.GetMatch().GetPath() != outputPath || output.GetMatch().GetGrpc() == nil {
++				t.Fatal("output route must match only the exact gRPC output method")
++			}
++			if fallback.GetMatch().GetPrefix() != "/" || fallback.GetMatch().GetGrpc() != nil {
++				t.Fatal("other methods must retain the general fallback route")
++			}
++			for name, duration := range map[string]*durationpb.Duration{
++				"response": output.GetRoute().GetTimeout(),
++				"idle":     output.GetRoute().GetIdleTimeout(),
++			} {
++				if duration == nil || duration.AsDuration() != 0 {
++					t.Fatalf("output %s timeout must explicitly disable Envoy's default", name)
++				}
++			}
++			if fallback.GetRoute().GetTimeout().AsDuration() != timeout ||
++				fallback.GetRoute().GetIdleTimeout().AsDuration() != x.routeIdleTimeout() {
++				t.Fatal("output route changed another method's deadlines")
++			}
++			// Compare every remaining wire field, including trusted routing
++			// headers and per-route filter settings, not just the cluster.
++			normalized := proto.Clone(output).(*routev3.Route)
++			normalized.Match = proto.Clone(fallback.Match).(*routev3.RouteMatch)
++			normalized.GetRoute().Timeout = proto.Clone(fallback.GetRoute().Timeout).(*durationpb.Duration)
++			normalized.GetRoute().IdleTimeout = proto.Clone(fallback.GetRoute().IdleTimeout).(*durationpb.Duration)
++			if !proto.Equal(normalized, fallback) {
++				t.Fatal("output route must preserve all other routing and filter fields")
++			}
++		})
+ 	}
+ }
+ 

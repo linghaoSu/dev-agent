@@ -1,0 +1,523 @@
+import { createSecretRedactor } from "../packages/shared/src/secret-redaction.ts";
+import type { AxOAuthSessionAdapter, AxSessionLaunch } from "../apps/server/src/ax-oauth-session.ts";
+import { EventEmitter } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import { describe, expect, it, vi } from "vitest";
+
+import type { AppConfig } from "../apps/server/src/config.ts";
+import {
+  createCredentialScopeGateRunner,
+  type CredentialGateDependencies,
+} from "../apps/server/src/credential-gate.ts";
+import {
+  createCredentialResolverCache,
+  type CredentialResolverGitLab,
+} from "../apps/server/src/credential-resolver.ts";
+import {
+  createProxyTaskTokenService,
+  PROXY_TASK_TOKEN_PREFIX,
+  type ProxyTaskTokenService,
+} from "../apps/server/src/proxy-task-token.ts";
+import { createCopilotCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
+import {
+  PROXY_TOKEN_CONTAINER_PATH, PROXY_TOKEN_ENV_NAME_ENV, PROXY_TOKEN_FILE_ENV, RUNNER_PROXY_TOKEN_FILE_LABEL,
+} from "../apps/server/src/proxy-token-file.ts";
+import { confirmedAxBusinessTask } from "./helpers/ax-console-session.ts";
+import { SessionManager } from "../apps/server/src/session.ts";
+import { InMemoryStore } from "../apps/server/src/store.ts";
+import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
+
+/**
+ * #82 !121 评审 R2：enforce + copilot 凭证的交互会话必须用本次签发的任务级令牌
+ * 调代理，而不是部署级静态令牌——否则代理按部署账号 getBearer()，而归属却记在
+ * 个人凭证上；关掉 PROVIDER_PROXY_LEGACY_TOKEN 后这类会话更是直接起不来。
+ *
+ * 断言的是可观测出口：注入容器的 env 值、令牌表的行状态。docker 一律 mock。
+ */
+
+const PROJECT_ID = 123;
+const PROJECT_PATH = "group/sub/project";
+const CREDENTIAL_ID = "cred_copilot";
+const STATIC_TOKEN = "ci-agent-proxy-deployment-wide";
+
+function baseConfig(overrides: Partial<AppConfig> = {}): AppConfig {
+  return {
+    port: 8787,
+    publicBaseUrl: "https://ci-agent.example",
+    gitlabUrl: "https://gitlab.example",
+    gitlabToken: "token",
+    botUsername: "labmate",
+    agentGitUserName: "dev-agent-bot",
+    agentGitUserEmail: "dev-agent@users.noreply.github.com",
+    ignoredUsers: [],
+    mrAutoFixEnabled: true,
+    defaultAgent: "codex",
+    autoFixDecisionAgent: "codex",
+    runnerImage: "runner:latest",
+    workspaceRoot: "/tmp/ci-agent",
+    defaultBranch: "main",
+    credentialsRoot: "/opt/fe-agent/credentials",
+    credentialsRootHost: "/host/credentials",
+    codexHome: "/run/secrets/codex-home",
+    codexHomeHost: "/host/codex-home",
+    claudeConfigDir: "/run/secrets/claude",
+    claudeConfigHost: "/host/claude-home",
+    opencodeConfigDir: "/run/secrets/opencode",
+    opencodeConfigHost: "/host/opencode-home",
+    providerProxyToken: STATIC_TOKEN,
+    ...overrides,
+  } as AppConfig;
+}
+
+function gitlabStub() {
+  return {
+    getUser: vi.fn(async (userId: number) => ({ id: userId, username: "alice", state: "active" })),
+    getProjectMemberAll: vi.fn(async () => ({ access_level: 40 })),
+    getGroupMemberAll: vi.fn(async () => ({ access_level: 40 })),
+  };
+}
+
+/** copilot 凭证 + project 层绑定：enforce 下会话解析到它并按 copilot 路由。 */
+async function seedCopilotWorld(): Promise<InMemoryStore> {
+  const store = new InMemoryStore();
+  await store.createCredential({
+    id: CREDENTIAL_ID,
+    method: "copilot",
+    label: "alice-copilot",
+    ownerGitlabUserId: 7,
+    ownerUsername: "alice",
+    storageDir: CREDENTIAL_ID,
+  });
+  await store.createCredentialBinding({
+    credentialId: CREDENTIAL_ID,
+    targetKind: "project",
+    targetRef: String(PROJECT_ID),
+    boundByUserId: 1,
+  });
+  return store;
+}
+
+function gateDeps(store: InMemoryStore): CredentialGateDependencies {
+  return {
+    store,
+    gitlab: gitlabStub() as unknown as CredentialResolverGitLab,
+    cache: createCredentialResolverCache(),
+    config: { publicBaseUrl: "https://ci-agent.example" },
+  };
+}
+
+/** MR 身份租约是进程级的，每个用例用自己的 iid，免得互相判成 busy。 */
+let nextMergeRequestIid = 100;
+
+function sessionTaskInput() {
+  return {
+    trigger: "MR_ASSIGNED_REVIEW" as const,
+    project: { id: PROJECT_ID, pathWithNamespace: PROJECT_PATH },
+    mergeRequest: {
+      iid: nextMergeRequestIid++,
+      title: "MR",
+      sourceBranch: "feature",
+      targetBranch: "main",
+    },
+    agent: "claude" as const,
+    payload: { object_kind: "merge_request", providerRequest: { provider: "copilot" } },
+    headSha: "sha-1",
+    workspacePath: `/tmp/ci-agent/group/project/mr-${nextMergeRequestIid}`,
+    triggerActor: { gitlabUserId: 7, username: "alice" },
+  };
+}
+
+class FakeInteractiveProcess extends EventEmitter {
+  readonly write = vi.fn();
+  readonly terminate = vi.fn(async () => {
+    this.emit("close");
+  });
+}
+
+class FakeSocket extends EventEmitter {
+  readonly sent: string[] = [];
+  readonly send = vi.fn((data: string) => {
+    this.sent.push(data);
+  });
+  readonly close = vi.fn();
+}
+
+/** 开了 OAuth 三件套的部署：open() 不起容器，容器在 attach 时由 startOAuthProcess 起。 */
+function oauthConfigOverrides(): Partial<AppConfig> {
+  return {
+    gitlabOAuthClientId: "client-id",
+    gitlabOAuthClientSecret: "client-secret",
+    gitlabUserTokenEncryptionKey: Buffer.alloc(32, 1).toString("base64"),
+  };
+}
+
+function oauthUser(id: number, username: string) {
+  return {
+    id,
+    username,
+    name: username,
+    email: `${username}@example.com`,
+    scopes: ["api", "write_repository"],
+    accessToken: `${username}-token`,
+    accessTokenExpiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+  };
+}
+
+/** 不带 proxy-token-file label ⇒ 交付方式恒 env，令牌值在 env 里直接可断言。 */
+function interactiveRunner() {
+  return {
+    startInteractive: vi.fn(() => new FakeInteractiveProcess()),
+    containerLaunch: vi.fn(async () => ({ image: "runner:latest", running: true, agent: "claude" })),
+    imageId: vi.fn(async () => "sha256:runner"),
+    imageLabels: vi.fn(async () => ({})),
+  } as unknown as DockerAgentRunner;
+}
+
+function interactiveCall(runner: DockerAgentRunner) {
+  return (runner.startInteractive as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as {
+    env: Record<string, string>;
+    volumeMounts: Array<{ source: string; destination: string }>;
+  } | undefined;
+}
+
+/** copilot 凭证的 bearer 交换：路由预检与代理都打这个端点。 */
+function stubCopilotBearer() {
+  vi.stubGlobal("fetch", vi.fn(async () =>
+    Response.json({ token: "copilot-bearer", expires_at: Math.floor(Date.now() / 1000) + 1800 })));
+}
+
+function sessionsFor(
+  store: InMemoryStore,
+  runner: DockerAgentRunner,
+  proxyTaskTokens?: ProxyTaskTokenService,
+  configOverrides: Partial<AppConfig> = {},
+) {
+  const config = baseConfig(configOverrides);
+  return new SessionManager(
+    store,
+    config,
+    runner,
+    undefined,
+    undefined,
+    createCredentialScopeGateRunner(gateDeps(store)),
+    // Production wraps the token service in the Copilot credential delivery (1.6 C3).
+    proxyTaskTokens && createCopilotCredentialDelivery({ tokens: proxyTaskTokens, config }),
+  );
+}
+
+describe("#82 !121 R2：交互会话的每任务代理令牌", () => {
+  it.each([false, true])("AX OAuth Copilot uses Session scoped injection and preserves business tokens (ambiguous=%s)", async ambiguous => {
+    stubCopilotBearer();
+    const store = await seedCopilotWorld();
+    const task = await store.createTask({ ...sessionTaskInput(), workspacePath: undefined });
+    const tokens = createProxyTaskTokenService(store);
+    const business = await tokens.issue({ taskId: task.id, credentialId: CREDENTIAL_ID });
+    let launch: AxSessionLaunch | undefined;
+    const process = new FakeInteractiveProcess();
+    const adapter: AxOAuthSessionAdapter = { start: async input => {
+      launch = await input.resolveLaunch();
+      if (ambiguous) throw Object.assign(new Error("synthetic lost AX acknowledgement"), { axSessionRuntimeRetained: true });
+      return { process, redactor: createSecretRedactor(Object.values(launch.env)) };
+    } };
+    const runner = interactiveRunner();
+    const config = baseConfig({ runnerBackend: "ax", providerProxyLegacyToken: false, ...oauthConfigOverrides() });
+    const sessions = new SessionManager(store, config, runner, undefined, undefined,
+      createCredentialScopeGateRunner(gateDeps(store)), createCopilotCredentialDelivery({ tokens, config }), adapter);
+    await sessions.open(task);
+    const socket = new FakeSocket();
+    if (ambiguous) await expect(sessions.attach(task.id, oauthUser(7, "alice"), socket)).rejects.toThrow("lost AX acknowledgement");
+    else await sessions.attach(task.id, oauthUser(7, "alice"), socket);
+    expect(launch?.actualProvider).toBe("copilot");
+    expect(launch?.proxyTokenHash).toMatch(/^[a-f0-9]{64}$/);
+    const injected = launch!.env.ANTHROPIC_AUTH_TOKEN!;
+    expect(await tokens.resolve(injected)).toEqual({ taskId: task.id, credentialId: CREDENTIAL_ID, sessionId: (await store.getSession(task.id))!.id });
+    expect(await tokens.resolve(business.token)).toBeDefined();
+    expect((await store.getProxyTaskToken(launch!.proxyTokenHash!))?.sessionId).toBe((await store.getSession(task.id))?.id);
+    expect(runner.startInteractive).not.toHaveBeenCalled();
+    await sessions.close(task.id);
+    expect(await tokens.resolve(injected)).toBeUndefined();
+    expect(await tokens.resolve(business.token)).toBeDefined();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([["claude", "ANTHROPIC_AUTH_TOKEN"], ["codex", "OPENAI_API_KEY"]] as const)(
+    "passes the AX %s Session token in the launch environment even if Docker can mount token files", async (agent, tokenKey) => {
+      stubCopilotBearer();
+      const store = await seedCopilotWorld();
+      const task = await confirmedAxBusinessTask(store, agent);
+      const tokens = createProxyTaskTokenService(store);
+      const config = baseConfig({ runnerBackend: "docker", axProjects: [String(PROJECT_ID)],
+        providerProxyLegacyToken: false, ...oauthConfigOverrides() });
+      let launch: AxSessionLaunch | undefined;
+      const adapter: AxOAuthSessionAdapter = { start: async input => {
+        launch = await input.resolveLaunch();
+        return { process: new FakeInteractiveProcess(), redactor: createSecretRedactor(Object.values(launch.env)) };
+      } };
+      const runner = interactiveRunner();
+      const labels = vi.spyOn(runner, "imageLabels").mockResolvedValue({ [RUNNER_PROXY_TOKEN_FILE_LABEL]: "1" });
+      const sessions = new SessionManager(store, config, runner, undefined, undefined,
+        createCredentialScopeGateRunner(gateDeps(store)), createCopilotCredentialDelivery({ tokens, config }), adapter);
+      const user = oauthUser(7, "alice");
+      try {
+        await sessions.open(task, user);
+        await sessions.attach(task.id, user, new FakeSocket());
+        expect(labels).not.toHaveBeenCalled();
+        expect(launch?.actualProvider).toBe("copilot");
+        expect(launch?.env).not.toHaveProperty(PROXY_TOKEN_FILE_ENV);
+        expect(launch?.env).not.toHaveProperty(PROXY_TOKEN_ENV_NAME_ENV);
+        const token = launch?.env[tokenKey];
+        expect(token).toMatch(new RegExp(`^${PROXY_TASK_TOKEN_PREFIX}`));
+        expect(await tokens.resolve(token!)).toEqual({ taskId: task.id, credentialId: CREDENTIAL_ID,
+          sessionId: (await store.getSession(task.id))?.id });
+      } finally {
+        await sessions.close(task.id);
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it("keeps Copilot file delivery for an ephemeral Docker Session with the labelled image", async () => {
+    stubCopilotBearer();
+    const root = await mkdtemp(path.join(tmpdir(), "docker-session-token-"));
+    const store = await seedCopilotWorld();
+    const task = await store.createTask(sessionTaskInput());
+    const tokens = createProxyTaskTokenService(store);
+    const runner = interactiveRunner();
+    const labels = vi.spyOn(runner, "imageLabels").mockResolvedValue({ [RUNNER_PROXY_TOKEN_FILE_LABEL]: "1" });
+    const sessions = sessionsFor(store, runner, tokens, { credentialsRoot: root, credentialsRootHost: root, ...oauthConfigOverrides() });
+    try {
+      await sessions.open(task);
+      await sessions.attach(task.id, oauthUser(7, "alice"), new FakeSocket());
+      const launched = interactiveCall(runner);
+      expect(labels).toHaveBeenCalledTimes(1);
+      expect(launched?.env).toMatchObject({ [PROXY_TOKEN_FILE_ENV]: PROXY_TOKEN_CONTAINER_PATH,
+        [PROXY_TOKEN_ENV_NAME_ENV]: "ANTHROPIC_AUTH_TOKEN" });
+      expect(launched?.env).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
+      expect(launched?.volumeMounts).toEqual(expect.arrayContaining([
+        expect.objectContaining({ destination: PROXY_TOKEN_CONTAINER_PATH, readOnly: true }),
+      ]));
+    } finally {
+      await sessions.close(task.id);
+      vi.unstubAllGlobals();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("under the rollout an AX Session calls back on PUBLIC_BASE_URL behind the AX egress proxy, a Docker one on the deployment's address (2.9 R5)", async () => {
+    vi.stubEnv("PROVIDER_PROXY_BASE_URL", "http://server:8787");
+    stubCopilotBearer();
+    try {
+      const store = await seedCopilotWorld();
+      const tokens = createProxyTaskTokenService(store);
+      const config = baseConfig({ runnerBackend: "docker", axProjects: [String(PROJECT_ID)], providerProxyLegacyToken: false,
+        ...oauthConfigOverrides(), ax: { httpProxy: "http://proxy:3128" } as AppConfig["ax"] });
+      let launch: AxSessionLaunch | undefined;
+      const adapter: AxOAuthSessionAdapter = { start: async input => {
+        launch = await input.resolveLaunch();
+        return { process: new FakeInteractiveProcess(), redactor: createSecretRedactor(Object.values(launch.env)) };
+      } };
+      const runner = interactiveRunner();
+      const sessions = new SessionManager(store, config, runner, undefined, undefined,
+        createCredentialScopeGateRunner(gateDeps(store)), createCopilotCredentialDelivery({ tokens, config }), adapter);
+      // A task routed to AX at its claim (2.9 R2b): its Session runs on AX and calls back where the task's run did.
+      const axInput = sessionTaskInput();
+      const axTask = await store.createTask({ ...axInput, workspacePath: undefined, payload: { ...axInput.payload, runnerRoute: "ax" } });
+      await sessions.open(axTask);
+      await sessions.attach(axTask.id, oauthUser(7, "alice"), new FakeSocket());
+      expect(runner.startInteractive).not.toHaveBeenCalled();
+      expect(launch?.actualProvider).toBe("copilot");
+      expect(launch!.env.ANTHROPIC_BASE_URL).toBe("https://ci-agent.example/proxy/copilot");
+      // The AX egress proxy, as for the rollout's AX tasks (runner-options.ts axProxyEnv); the console host bypasses it.
+      expect(launch!.env).toMatchObject({ HTTP_PROXY: "http://proxy:3128", NO_PROXY: expect.stringContaining("ci-agent.example") });
+      await sessions.close(axTask.id);
+      // A Docker task's Session on the same process keeps the deployment's (Compose-internal) address.
+      const dockerTask = await store.createTask(sessionTaskInput());
+      await sessions.open(dockerTask);
+      await sessions.attach(dockerTask.id, oauthUser(7, "alice"), new FakeSocket());
+      expect(interactiveCall(runner)?.env.ANTHROPIC_BASE_URL).toBe("http://server:8787/proxy/copilot");
+      expect(interactiveCall(runner)?.env).not.toHaveProperty("HTTP_PROXY");
+      await sessions.close(dockerTask.id);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["before", "after"] as const)("AX attempt that loses the runtime claim revokes only its own Session token (winner issued %s)", async order => {
+    stubCopilotBearer();
+    const store = await seedCopilotWorld();
+    const task = await store.createTask({ ...sessionTaskInput(), workspacePath: undefined });
+    const tokens = createProxyTaskTokenService(store);
+    const user = oauthUser(7, "alice");
+    // The other replica's live startup, issued exactly as SessionManager issues it.
+    let winner: Awaited<ReturnType<ProxyTaskTokenService["issue"]>> | undefined;
+    const issueWinner = async () => {
+      const session = (await store.getSession(task.id))!;
+      winner = await tokens.issue({ taskId: task.id, credentialId: CREDENTIAL_ID, rotate: false,
+        session: { id: session.id, gitlabUserId: user.id, accessTokenExpiresAt: user.accessTokenExpiresAt } });
+    };
+    let launch: AxSessionLaunch | undefined;
+    const adapter: AxOAuthSessionAdapter = { start: async input => {
+      if (order === "before") await issueWinner();
+      launch = await input.resolveLaunch();
+      if (order === "after") await issueWinner();
+      throw new Error("AX Session preparation is owned by another worker");
+    } };
+    const config = baseConfig({ runnerBackend: "ax", providerProxyLegacyToken: false, ...oauthConfigOverrides() });
+    const sessions = new SessionManager(store, config, interactiveRunner(), undefined, undefined,
+      createCredentialScopeGateRunner(gateDeps(store)), createCopilotCredentialDelivery({ tokens, config }), adapter);
+    await sessions.open(task);
+    await expect(sessions.attach(task.id, user, new FakeSocket())).rejects.toThrow("owned by another worker");
+    expect(launch?.proxyTokenHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(launch!.proxyTokenHash).not.toBe(winner!.tokenHash);
+    expect((await store.getProxyTaskToken(launch!.proxyTokenHash!))?.revokedAt).toBeDefined();
+    expect(await tokens.resolve(winner!.token)).toEqual({ taskId: task.id, credentialId: CREDENTIAL_ID, sessionId: (await store.getSession(task.id))!.id });
+    expect((await store.getSession(task.id))?.status).toBe("OPEN");
+    vi.unstubAllGlobals();
+  });
+
+  it("enforce + copilot：注入的是本次签发的任务级令牌，不是部署级静态令牌", async () => {
+    stubCopilotBearer();
+    const store = await seedCopilotWorld();
+    const task = await store.createTask(sessionTaskInput());
+    const tokens = createProxyTaskTokenService(store);
+    const issue = vi.spyOn(tokens, "issue");
+    const runner = interactiveRunner();
+
+    await sessionsFor(store, runner, tokens).open(task);
+
+    expect(issue).toHaveBeenCalledWith(expect.objectContaining({
+      taskId: task.id,
+      credentialId: CREDENTIAL_ID,
+    }));
+    const injected = interactiveCall(runner)!.env.ANTHROPIC_AUTH_TOKEN;
+    expect(injected).toMatch(new RegExp(`^${PROXY_TASK_TOKEN_PREFIX}`));
+    expect(injected).not.toBe(STATIC_TOKEN);
+    // 注入的那一条确实解析回本次会话的凭证——评审说的「归属与实际调用方一致」。
+    expect(await tokens.resolve(injected)).toEqual({ taskId: task.id, credentialId: CREDENTIAL_ID });
+
+    vi.unstubAllGlobals();
+  });
+
+  it("会话关闭后令牌不再可解析", async () => {
+    stubCopilotBearer();
+    const store = await seedCopilotWorld();
+    const task = await store.createTask(sessionTaskInput());
+    const tokens = createProxyTaskTokenService(store);
+    const runner = interactiveRunner();
+    const sessions = sessionsFor(store, runner, tokens);
+
+    await sessions.open(task);
+    const injected = interactiveCall(runner)!.env.ANTHROPIC_AUTH_TOKEN!;
+    expect(await tokens.resolve(injected)).toBeDefined();
+
+    await sessions.close(task.id);
+
+    expect(await tokens.resolve(injected)).toBeUndefined();
+
+    vi.unstubAllGlobals();
+  });
+
+  it("关掉部署级静态令牌后 enforce 会话仍能起来", async () => {
+    stubCopilotBearer();
+    const store = await seedCopilotWorld();
+    const task = await store.createTask(sessionTaskInput());
+    const tokens = createProxyTaskTokenService(store);
+    const runner = interactiveRunner();
+
+    await sessionsFor(store, runner, tokens, { providerProxyLegacyToken: false }).open(task);
+
+    expect(interactiveCall(runner)!.env.ANTHROPIC_AUTH_TOKEN)
+      .toMatch(new RegExp(`^${PROXY_TASK_TOKEN_PREFIX}`));
+
+    vi.unstubAllGlobals();
+  });
+
+  it("没接签发服务的装配路径：enforce 也只能回落静态令牌，且不报错", async () => {
+    stubCopilotBearer();
+    const store = await seedCopilotWorld();
+    const task = await store.createTask(sessionTaskInput());
+    const runner = interactiveRunner();
+
+    await sessionsFor(store, runner, undefined).open(task);
+
+    expect(interactiveCall(runner)!.env.ANTHROPIC_AUTH_TOKEN).toBe(STATIC_TOKEN);
+
+    vi.unstubAllGlobals();
+  });
+
+  // OAuth 部署里 open() 只发链接，真正起容器的是 attach → startOAuthProcess，
+  // 那是生产主流量的那条路径。
+  it("OAuth WebTTY：attach 起的容器拿到的是任务级令牌，close 后失效", async () => {
+    stubCopilotBearer();
+    const store = await seedCopilotWorld();
+    const task = await store.createTask(sessionTaskInput());
+    const tokens = createProxyTaskTokenService(store);
+    const issue = vi.spyOn(tokens, "issue");
+    const runner = interactiveRunner();
+    const sessions = sessionsFor(store, runner, tokens, oauthConfigOverrides());
+
+    await sessions.open(task);
+    expect(runner.startInteractive).not.toHaveBeenCalled();
+    await sessions.attach(task.id, oauthUser(7, "alice"), new FakeSocket() as never);
+
+    expect(issue).toHaveBeenCalledWith(expect.objectContaining({
+      taskId: task.id,
+      credentialId: CREDENTIAL_ID,
+    }));
+    const injected = interactiveCall(runner)!.env.ANTHROPIC_AUTH_TOKEN!;
+    expect(injected).toMatch(new RegExp(`^${PROXY_TASK_TOKEN_PREFIX}`));
+    expect(injected).not.toBe(STATIC_TOKEN);
+    // Docker opens a dedicated SESSION_OPEN task. Its token is scoped to that task.
+    expect(await tokens.resolve(injected)).toEqual({ taskId: task.id, credentialId: CREDENTIAL_ID });
+
+    await sessions.close(task.id);
+    expect(await tokens.resolve(injected)).toBeUndefined();
+
+    vi.unstubAllGlobals();
+  });
+
+  it("实时终端输出与 scrollback 同口径脱敏：socket 收不到令牌明文", async () => {
+    stubCopilotBearer();
+    const store = await seedCopilotWorld();
+    const task = await store.createTask(sessionTaskInput());
+    const tokens = createProxyTaskTokenService(store);
+    const runner = interactiveRunner();
+    const sessions = sessionsFor(store, runner, tokens, oauthConfigOverrides());
+
+    await sessions.open(task);
+    const socket = new FakeSocket();
+    await sessions.attach(task.id, oauthUser(7, "alice"), socket as never);
+    const injected = interactiveCall(runner)!.env.ANTHROPIC_AUTH_TOKEN!;
+    const process = (runner.startInteractive as ReturnType<typeof vi.fn>).mock.results[0]!
+      .value as FakeInteractiveProcess;
+
+    process.emit("data", `ANTHROPIC_AUTH_TOKEN=${injected}\n`);
+
+    expect(socket.sent.join("")).not.toContain(injected);
+    await sessions.close(task.id);
+
+    vi.unstubAllGlobals();
+  });
+
+  it("签发失败且静态令牌已关闭：日志说明按路由不可用处理，不谎称回退静态令牌", async () => {
+    stubCopilotBearer();
+    const store = await seedCopilotWorld();
+    const task = await store.createTask(sessionTaskInput());
+    const tokens = createProxyTaskTokenService(store);
+    vi.spyOn(tokens, "issue").mockRejectedValue(new Error("db jitter"));
+    const runner = interactiveRunner();
+
+    await sessionsFor(store, runner, tokens, { providerProxyLegacyToken: false })
+      .open(task)
+      .catch(() => undefined);
+
+    expect((await store.getLogs(task.id)).map((log) => log.message).join("\n"))
+      .toContain("部署级静态令牌已关闭");
+
+    vi.unstubAllGlobals();
+  });
+});

@@ -1,0 +1,12 @@
+{
+  "name": "@ci-agent/gitlab",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "scripts": {
+    "build": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@ci-agent/shared": "workspace:*"
+  }
+}

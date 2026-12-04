@@ -1,0 +1,21 @@
+```json
+[
+  {
+    "category": "issue",
+    "severity": "high",
+    "title": "缺少超时",
+    "body": "HTTP 客户端没有设置超时，可能永久挂起。",
+    "path": "packages/gitlab/src/client.ts",
+    "line": 44
+  },
+  {
+    "severity": "low",
+    "body": "这条只有 body，没有 title/category。",
+    "path": "packages/gitlab/src/client.ts",
+    "line": 91
+  },
+  {
+    "category": "praise"
+  }
+]
+```

@@ -1,0 +1,185 @@
+diff --git a/cmd/ateapi/internal/store/atepg/atepg_test.go b/cmd/ateapi/internal/store/atepg/atepg_test.go
+index d2ed623..4110053 100644
+--- a/cmd/ateapi/internal/store/atepg/atepg_test.go
++++ b/cmd/ateapi/internal/store/atepg/atepg_test.go
+@@ -18,6 +18,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"io"
+ 	"io/fs"
+ 	"os"
+ 	"strings"
+@@ -78,25 +79,29 @@ func requirePool(t *testing.T) *pgxpool.Pool {
+ 			containerErr = err
+ 			return
+ 		}
+-		pgContainer, err := postgres.Run(ctx, "postgres:18-alpine",
++		pgContainer, err := postgres.Run(ctx, "postgres:18-bookworm",
+ 			postgres.WithDatabase("atepg"),
+ 			postgres.WithUsername("atepg"),
+ 			postgres.WithPassword("atepg"),
++			postgres.BasicWaitStrategies(),
+ 		)
++		containerPG = pgContainer
+ 		if err != nil {
+ 			containerErr = err
++			logPostgresStartup(t)
+ 			return
+ 		}
+-		containerPG = pgContainer
+ 		dsn, err := pgContainer.ConnectionString(ctx, "sslmode=disable")
+ 		if err != nil {
+ 			containerErr = err
++			logPostgresStartup(t)
+ 			return
+ 		}
+ 		containerDSN = dsn
+ 		pool, err := pgxpool.New(ctx, dsn)
+ 		if err != nil {
+ 			containerErr = err
++			logPostgresStartup(t)
+ 			return
+ 		}
+ 		// The official postgres image restarts its server process once after
+@@ -113,6 +118,7 @@ func requirePool(t *testing.T) *pgxpool.Pool {
+ 		}
+ 		if pingErr != nil {
+ 			containerErr = fmt.Errorf("pinging PostgreSQL testcontainer after retries: %w", pingErr)
++			logPostgresStartup(t)
+ 			return
+ 		}
+ 		containerPool = pool
+@@ -123,6 +129,43 @@ func requirePool(t *testing.T) *pgxpool.Pool {
+ 	return containerPool
+ }
+ 
++func logPostgresStartup(t *testing.T) {
++	if containerPG == nil {
++		return
++	}
++	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
++	defer cancel()
++	if state, err := containerPG.State(ctx); err == nil && state != nil {
++		t.Logf("PostgreSQL fixture state: status=%s running=%t exitCode=%d oomKilled=%t", state.Status, state.Running, state.ExitCode, state.OOMKilled)
++	} else {
++		t.Log("PostgreSQL fixture state: unavailable")
++	}
++	logs, err := containerPG.Logs(ctx)
++	if err != nil {
++		t.Log("PostgreSQL fixture startup logs: unavailable")
++		return
++	}
++	defer logs.Close()
++	data, err := io.ReadAll(io.LimitReader(logs, 16*1024))
++	text := string(data)
++	t.Logf("PostgreSQL fixture startup logs: bytes=%d readOK=%t ready=%d initComplete=%t fatal=%t panic=%t permissionDenied=%t noSpace=%t", len(data), err == nil, strings.Count(text, "database system is ready to accept connections"), strings.Contains(text, "PostgreSQL init process complete"), strings.Contains(text, "FATAL:"), strings.Contains(text, "PANIC:"), strings.Contains(text, "Permission denied"), strings.Contains(text, "No space left on device"))
++	if _, fatal, ok := strings.Cut(text, "FATAL:"); ok {
++		fatal, _, _ = strings.Cut(fatal, "\n")
++		// These quoted values are the fixture's fixed synthetic credentials.
++		fatal = strings.NewReplacer(`"atepg"`, `"<fixture>"`, `'atepg'`, `'<fixture>'`, `"postgres"`, `"<fixture>"`, `'postgres'`, `'<fixture>'`).Replace(fatal)
++		fatal = strings.Map(func(r rune) rune {
++			if r < 0x20 || r == 0x7f || r == '\u2028' || r == '\u2029' {
++				return ' '
++			}
++			return r
++		}, fatal)
++		if len(fatal) > 512 {
++			fatal = strings.ToValidUTF8(fatal[:512], "")
++		}
++		t.Logf("PostgreSQL fixture first fatal: %s", strings.TrimSpace(fatal))
++	}
++}
++
+ func TestMigrationsConcurrentStartup(t *testing.T) {
+ 	pool := requirePool(t)
+ 	ctx := t.Context()
+diff --git a/cmd/ateapi/internal/store/storetest/storetest.go b/cmd/ateapi/internal/store/storetest/storetest.go
+index e60abf9..8a08340 100644
+--- a/cmd/ateapi/internal/store/storetest/storetest.go
++++ b/cmd/ateapi/internal/store/storetest/storetest.go
+@@ -23,7 +23,9 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"io"
+ 	"os"
++	"strings"
+ 	"sync"
+ 	"sync/atomic"
+ 	"testing"
+@@ -155,21 +157,25 @@ func requireAdminPool(t *testing.T) *pgxpool.Pool {
+ 			containerErr = err
+ 			return
+ 		}
+-		containerPG, containerErr = postgres.Run(ctx, "postgres:18-alpine",
++		containerPG, containerErr = postgres.Run(ctx, "postgres:18-bookworm",
+ 			postgres.WithDatabase("postgres"),
+ 			postgres.WithUsername("postgres"),
+ 			postgres.WithPassword("postgres"),
++			postgres.BasicWaitStrategies(),
+ 		)
+ 		if containerErr != nil {
++			logPostgresStartup(t)
+ 			return
+ 		}
+ 		dsn, err := containerPG.ConnectionString(ctx, "sslmode=disable")
+ 		if err != nil {
+ 			containerErr = err
++			logPostgresStartup(t)
+ 			return
+ 		}
+ 		adminPool, containerErr = pgxpool.New(ctx, dsn)
+ 		if containerErr != nil {
++			logPostgresStartup(t)
+ 			return
+ 		}
+ 		var pingErr error
+@@ -183,9 +189,47 @@ func requireAdminPool(t *testing.T) *pgxpool.Pool {
+ 		adminPool.Close()
+ 		adminPool = nil
+ 		containerErr = fmt.Errorf("pinging PostgreSQL testcontainer after retries: %w", pingErr)
++		logPostgresStartup(t)
+ 	})
+ 	if containerErr != nil {
+ 		t.Skipf("PostgreSQL testcontainer unavailable (requires Docker): %v", containerErr)
+ 	}
+ 	return adminPool
+ }
++
++func logPostgresStartup(t *testing.T) {
++	if containerPG == nil {
++		return
++	}
++	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
++	defer cancel()
++	if state, err := containerPG.State(ctx); err == nil && state != nil {
++		t.Logf("PostgreSQL fixture state: status=%s running=%t exitCode=%d oomKilled=%t", state.Status, state.Running, state.ExitCode, state.OOMKilled)
++	} else {
++		t.Log("PostgreSQL fixture state: unavailable")
++	}
++	logs, err := containerPG.Logs(ctx)
++	if err != nil {
++		t.Log("PostgreSQL fixture startup logs: unavailable")
++		return
++	}
++	defer logs.Close()
++	data, err := io.ReadAll(io.LimitReader(logs, 16*1024))
++	text := string(data)
++	t.Logf("PostgreSQL fixture startup logs: bytes=%d readOK=%t ready=%d initComplete=%t fatal=%t panic=%t permissionDenied=%t noSpace=%t", len(data), err == nil, strings.Count(text, "database system is ready to accept connections"), strings.Contains(text, "PostgreSQL init process complete"), strings.Contains(text, "FATAL:"), strings.Contains(text, "PANIC:"), strings.Contains(text, "Permission denied"), strings.Contains(text, "No space left on device"))
++	if _, fatal, ok := strings.Cut(text, "FATAL:"); ok {
++		fatal, _, _ = strings.Cut(fatal, "\n")
++		// These quoted values are the fixture's fixed synthetic credentials.
++		fatal = strings.NewReplacer(`"atepg"`, `"<fixture>"`, `'atepg'`, `'<fixture>'`, `"postgres"`, `"<fixture>"`, `'postgres'`, `'<fixture>'`).Replace(fatal)
++		fatal = strings.Map(func(r rune) rune {
++			if r < 0x20 || r == 0x7f || r == '\u2028' || r == '\u2029' {
++				return ' '
++			}
++			return r
++		}, fatal)
++		if len(fatal) > 512 {
++			fatal = strings.ToValidUTF8(fatal[:512], "")
++		}
++		t.Logf("PostgreSQL fixture first fatal: %s", strings.TrimSpace(fatal))
++	}
++}

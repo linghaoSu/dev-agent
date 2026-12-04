@@ -1,0 +1,19 @@
+{
+  "comments": [
+    {
+      "body": "刷新失败时没有清理旧 token，会导致重复请求。",
+      "category": "issue",
+      "severity": "high",
+      "title": "token 过期未处理",
+      "location": {
+        "path": "apps/server/src/auth.ts",
+        "line": 42
+      }
+    }
+  ],
+  "funnel": {
+    "candidateBlocks": 1,
+    "parsedBlocks": 1,
+    "extractedComments": 1
+  }
+}

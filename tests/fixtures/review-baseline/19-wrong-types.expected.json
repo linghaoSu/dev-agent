@@ -1,0 +1,17 @@
+{
+  "comments": [
+    {
+      "body": "这条评论的 category 是数组、severity 是数字、line 是字符串。",
+      "title": "类型不符的字段",
+      "location": {
+        "path": "apps/server/src/reporter.ts",
+        "line": 853
+      }
+    }
+  ],
+  "funnel": {
+    "candidateBlocks": 1,
+    "parsedBlocks": 1,
+    "extractedComments": 1
+  }
+}

@@ -1,0 +1,1585 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { loadConfig } from "../apps/server/src/config.ts";
+import { moduleTaskConsoleHooks } from "../apps/server/src/modules/index.ts";
+import { ensureReviewViewHoverTask } from "../apps/server/src/modules/review-view/hover-task.ts";
+import { taskEnqueuePort } from "../apps/server/src/module-ports.ts";
+import { fileReviewViewHoverDiffStore } from "../apps/server/src/modules/review-view/hover-diff-store.ts";
+import { postgresReviewViewHoverDiffStore } from "../apps/server/src/modules/review-view/hover-diff-postgres.ts";
+import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/review-view/hover.ts";
+import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
+import { reconcileOpenMergeRequestLifecycles, reconcileReportRetries } from "../apps/server/src/reconciliation.ts";
+import type { AuditAction, CreateTaskInput } from "../apps/server/src/store.ts";
+import type { DiffSnapshot, Task } from "../packages/shared/src/index.ts";
+import { createTaskRedactor } from "../packages/shared/src/index.ts";
+import { confirmedAxBusinessTask } from "./helpers/ax-console-session.ts";
+import { defineDependencyStoreContract } from "./helpers/dependency-store-contract.ts";
+import type { LatestHeadTaskStore } from "./helpers/task-store-contract.ts";
+import { defineProfileStoreContract } from "./helpers/profile-store-contract.ts";
+import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase, truncateAllTables } from "./helpers/test-database.ts";
+
+/**
+ * PrismaTaskStore behaviour cases on a real PostgreSQL, moved here batch by
+ * batch from the in-memory fake Prisma client in tests/prisma-store.test.ts
+ * (consolidation plan 1.4). They only write through the store and read back,
+ * so the database replaces the fake without changing a single assertion.
+ * Transaction retry cases live in tests/prisma-store-retry.integration.test.ts.
+ */
+
+const testDatabaseUrl = process.env.TEST_DATABASE_URL;
+const describePrisma = testDatabaseUrl ? describe : describe.skip;
+const prismaClientModule = "../apps/server/node_modules/@prisma/client/index.js";
+
+type PrismaClientForTest = PrismaTaskStoreClient & {
+  $disconnect(): Promise<void>;
+  $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
+  $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
+};
+type PrismaClientConstructorForTest = new (options: { datasources: { db: { url: string } } }) => PrismaClientForTest;
+
+// This file owns its database. Give the one-time migration its own setup
+// budget; each test still truncates the tables using its own client.
+let preparedDatabaseUrl: string | undefined;
+const openClients: PrismaClientForTest[] = [];
+
+if (testDatabaseUrl) {
+  beforeAll(async () => {
+    const databaseUrl = deriveTestDatabaseUrl(requireSafeTestDatabaseUrl({ databaseUrl: testDatabaseUrl }), "prisma_store");
+    await resetPrismaDatabase(databaseUrl);
+    preparedDatabaseUrl = databaseUrl;
+  }, 120_000);
+}
+
+async function freshPrismaClient(): Promise<PrismaClientForTest> {
+  if (!preparedDatabaseUrl) throw new Error("Prisma store test database was not prepared");
+  const databaseUrl = preparedDatabaseUrl;
+  const { PrismaClient } = await import(prismaClientModule) as { PrismaClient: PrismaClientConstructorForTest };
+  const prisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+  openClients.push(prisma);
+  await truncateAllTables(prisma);
+  return prisma;
+}
+
+afterEach(async () => {
+  await Promise.all(openClients.splice(0).map((client) => client.$disconnect()));
+});
+
+interface RecordedClient {
+  client: PrismaClientForTest;
+  /** The options of every `$transaction` call. */
+  transactionOptions: unknown[];
+}
+
+/** Records `$transaction` options on a real client; same proxy as tests/prisma-store-retry.integration.test.ts, minus error injection. */
+function recordTransactions(real: PrismaClientForTest): RecordedClient {
+  const transactionOptions: unknown[] = [];
+  const client = new Proxy(real, {
+    get(target, property) {
+      if (property === "$transaction") {
+        return (arg: unknown, options?: unknown) => {
+          transactionOptions.push(options);
+          return (target.$transaction as (arg: unknown, options?: unknown) => Promise<unknown>)(arg, options);
+        };
+      }
+      const value = Reflect.get(target, property, target) as unknown;
+      return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+    },
+  });
+  return { client, transactionOptions };
+}
+
+type AnyAsync = (...args: unknown[]) => Promise<unknown>;
+
+interface ClientStubs {
+  /** Wraps every top-level `$transaction` call; `run` performs the real one. */
+  transaction?: (run: () => Promise<unknown>) => Promise<unknown>;
+  /** Replaces model methods, on the client and inside every interactive transaction. */
+  methods?: Record<string, Record<string, (original: AnyAsync) => AnyAsync>>;
+}
+
+/**
+ * A real client with a few calls stubbed: the PostgreSQL counterpart of the
+ * fake client's failure switches and of `vi.spyOn` on its delegates. The fake
+ * handed itself to `$transaction` callbacks, so one spy covered both; a real
+ * interactive transaction gets its own client, so the stubs are applied there too.
+ */
+function stubClient<T extends object>(real: T, stubs: ClientStubs): T {
+  const bind = (owner: object, value: unknown) => typeof value === "function" ? (value as AnyAsync).bind(owner) : value;
+  const withMethods = <C extends object>(client: C): C => new Proxy(client, {
+    get(target, property) {
+      const value = Reflect.get(target, property, target) as unknown;
+      const methods = typeof property === "string" ? stubs.methods?.[property] : undefined;
+      if (!methods || !value || typeof value !== "object") return bind(target, value);
+      return new Proxy(value, {
+        get(delegate, name) {
+          const original = Reflect.get(delegate, name, delegate) as unknown;
+          const make = typeof name === "string" ? methods[name] : undefined;
+          return make && typeof original === "function" ? make((original as AnyAsync).bind(delegate)) : bind(delegate, original);
+        },
+      });
+    },
+  });
+  const client = withMethods(real);
+  return new Proxy(client, {
+    get(target, property) {
+      if (property !== "$transaction") return Reflect.get(target, property, target) as unknown;
+      const transaction = (real as unknown as { $transaction: (arg: unknown, options?: unknown) => Promise<unknown> }).$transaction.bind(real);
+      return (arg: unknown, options?: unknown) => {
+        const run = () => typeof arg === "function"
+          ? transaction((tx: object) => (arg as (tx: object) => Promise<unknown>)(withMethods(tx)), options)
+          : transaction(arg, options);
+        return stubs.transaction ? stubs.transaction(run) : run();
+      };
+    },
+  });
+}
+
+// Task inputs shared by the cases below (moved here from tests/prisma-store.test.ts, consolidation plan 1.4).
+function createReviewInput(patch: Partial<CreateTaskInput> = {}): CreateTaskInput {
+  return {
+    trigger: "MR_ASSIGNED_REVIEW",
+    project: {
+      id: 123,
+      pathWithNamespace: "group/project",
+      webUrl: "https://gitlab.example/group/project",
+      defaultBranch: "main",
+    },
+    mergeRequest: {
+      iid: 45,
+      title: "Add feature",
+      sourceBranch: "feature",
+      targetBranch: "main",
+      sourceProject: {
+        id: 456,
+        pathWithNamespace: "fork/project",
+        webUrl: "https://gitlab.example/fork/project",
+        defaultBranch: "main",
+      },
+      webUrl: "https://gitlab.example/group/project/-/merge_requests/45",
+    },
+    agent: "codex",
+    command: { kind: "review", scope: "diff" },
+    payload: { object_kind: "merge_request", nested: { ok: true } },
+    headSha: "sha-1",
+    containerId: "ci-agent-mr-123-45",
+    workspacePath: "/tmp/ci-agent/group/project/mr-45",
+    ...patch,
+  };
+}
+
+function createIssueInput(patch: Partial<CreateTaskInput> = {}): CreateTaskInput {
+  return {
+    trigger: "ISSUE_ASSIGNED_PLAN",
+    project: {
+      id: 123,
+      pathWithNamespace: "group/project",
+      webUrl: "https://gitlab.example/group/project",
+      defaultBranch: "main",
+    },
+    issue: {
+      iid: 7,
+      title: "Plan agent support",
+      description: "Create a plan before coding.",
+      state: "opened",
+      webUrl: "https://gitlab.example/group/project/-/issues/7",
+    },
+    agent: "codex",
+    payload: { object_kind: "issue", nested: { ok: true } },
+    workspacePath: "/tmp/ci-agent/group/project/issue-7",
+    ...patch,
+  };
+}
+
+function createMergeRequest(iid: number): NonNullable<CreateTaskInput["mergeRequest"]> {
+  return {
+    iid,
+    title: `Add feature ${iid}`,
+    sourceBranch: `feature-${iid}`,
+    targetBranch: "main",
+    sourceProject: {
+      id: 456,
+      pathWithNamespace: "fork/project",
+      webUrl: "https://gitlab.example/fork/project",
+      defaultBranch: "main",
+    },
+    webUrl: `https://gitlab.example/group/project/-/merge_requests/${iid}`,
+  };
+}
+
+describePrisma("PrismaTaskStore", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("shares temporary hover diffs across connections, fences obsolete view runs, and reclaims expired rows", async () => {
+    const writerDb = await freshPrismaClient();
+    const readerDb = await freshPrismaClient();
+    const store = new PrismaTaskStore(writerDb);
+    type HoverDiffDb = Parameters<typeof postgresReviewViewHoverDiffStore>[0];
+    const writer = postgresReviewViewHoverDiffStore(writerDb as unknown as HoverDiffDb);
+    const reader = postgresReviewViewHoverDiffStore(readerDb as unknown as HoverDiffDb);
+    const scope = { projectId: 7, mergeRequestIid: 3, generation: 1, headSha: "h" };
+    const { view } = await store.createReviewView({ ...scope, baseSha: "b", startSha: "s", reviewTaskId: "review", status: "GENERATING" });
+    const first = { ...scope, viewId: view.id, viewTaskId: "generation-task-a" };
+    const next = { ...first, viewTaskId: "generation-task-b" };
+    const diff: DiffSnapshot = { headSha: "h", baseSha: "b", startSha: "s", files: [], truncated: false };
+
+    const directory = await mkdtemp(path.join(tmpdir(), "hover-handoff-"));
+    try {
+      const legacy = fileReviewViewHoverDiffStore(directory);
+      const mixed = fileReviewViewHoverDiffStore(directory, reader);
+      const incompleteRef = { ...scope, viewId: view.id };
+      await expect(legacy.write(first, diff, true)).resolves.toBeUndefined();
+      await expect(legacy.write(incompleteRef, diff, false)).resolves.toBeUndefined();
+      await expect(mixed.read(first, "file")).resolves.toBeUndefined();
+      await expect(mixed.read(first)).resolves.toBeUndefined();
+      await writeFile(path.join(directory, `${view.id}.json`), JSON.stringify(diff));
+      await expect(mixed.read(first)).resolves.toEqual(diff);
+      await expect(mixed.read(first, "postgres")).resolves.toBeUndefined();
+      await expect(mixed.read(first, "published")).resolves.toBeUndefined();
+      await mixed.remove(first, "postgres");
+      await mixed.remove(first, "published");
+      await expect(legacy.read(first)).resolves.toEqual(diff);
+      await mixed.write(first, diff, false);
+      await mixed.write(next, diff, false);
+      await mixed.remove(first, "file");
+      await expect(mixed.read(first, "file")).resolves.toBeUndefined();
+      await expect(mixed.read(next, "file")).resolves.toEqual(diff);
+      await mixed.remove(first);
+      await expect(legacy.read(first)).resolves.toBeUndefined();
+      await expect(mixed.read(next, "file")).resolves.toEqual(diff);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+
+    await store.updateReviewView(view.id, { viewTaskId: first.viewTaskId });
+    await expect(writer.write(first, diff)).resolves.toBe("stored");
+    await expect(reader.read(first)).resolves.toEqual(diff);
+    for (const other of [{ ...first, projectId: 99 }, { ...first, mergeRequestIid: 8 },
+      { ...first, generation: 2 }, { ...first, headSha: "other-head" }]) {
+      await expect(reader.read(other)).resolves.toBeUndefined();
+      await expect(writer.write(other, diff)).resolves.toBe("stale");
+      await reader.remove(other);
+    }
+    await expect(reader.read(first)).resolves.toEqual(diff);
+
+    const oldIndex = { status: "ready" as const, summary: {
+      status: "ready" as const, source: {}, headSha: "h", newDiagnostics: 0, newDiagnosticsOutsideDiff: 0,
+      diagnostics: [], outsideDiffDiagnostics: [], unindexedFiles: [], indexedFileIds: ["old-file"],
+    }, files: { "old-file": { tokens: [], diagnostics: [] } } };
+    await expect(store.saveReviewViewHover(view.id, oldIndex, first.viewTaskId)).resolves.toBe(true);
+    await store.updateReviewView(view.id, { viewTaskId: next.viewTaskId, clearHoverIndex: true }, { viewTaskId: first.viewTaskId });
+    await expect(writer.write(first, diff)).resolves.toBe("stale");
+    await expect(reader.read(first)).resolves.toBeUndefined();
+    await expect(writer.write(next, { ...diff, headSha: "x".repeat(4 * 1024 * 1024) })).resolves.toBe("capacity");
+    await expect(store.saveReviewViewHover(view.id, oldIndex, first.viewTaskId)).resolves.toBe(false);
+    await expect(store.getReviewViewHoverFile(view.id, "old-file")).resolves.toBeUndefined();
+    await expect(writer.write(next, diff)).resolves.toBe("stored");
+    expect(await writerDb.$queryRawUnsafe('SELECT "viewTaskId" FROM "ReviewViewHoverHandoff"')).toEqual([{ viewTaskId: next.viewTaskId }]);
+    await reader.remove(first);
+    await expect(reader.read(next)).resolves.toEqual(diff);
+
+    const consumer = await store.createTask({
+      trigger: "MR_REVIEW_VIEW_HOVER", agent: "codex", generation: scope.generation, headSha: scope.headSha,
+      project: { id: scope.projectId, pathWithNamespace: "test/hover" },
+      mergeRequest: { iid: scope.mergeRequestIid, sourceBranch: "feature", targetBranch: "main" },
+      payload: { reviewViewHover: { viewId: view.id, reviewTaskId: "review", viewTaskId: next.viewTaskId, handoff: "postgres" } },
+    });
+    await writerDb.$executeRawUnsafe(`UPDATE "ReviewViewHoverHandoff"
+      SET "expiresAt" = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '1 second'`);
+    await expect(reader.retention.sweep()).resolves.toEqual({ removed: 0 });
+    await expect(reader.read(next)).resolves.toEqual(diff);
+    await store.updateTask(consumer.id, { status: "RUNNING" });
+    await expect(reader.retention.sweep()).resolves.toEqual({ removed: 0 });
+    await expect(reader.read(next)).resolves.toEqual(diff);
+    await store.updateTask(consumer.id, { status: "FAILED" });
+    await expect(reader.read(next)).resolves.toBeUndefined();
+    await expect(reader.retention.sweep()).resolves.toEqual({ removed: 1 });
+    await expect(writer.retention.sweep()).resolves.toEqual({ removed: 0 });
+  });
+
+  it("console cancellation of a pending old hover only cleans its own PostgreSQL handoff", async () => {
+    const db = await freshPrismaClient();
+    const store = new PrismaTaskStore(db);
+    type HoverDiffDb = Parameters<typeof postgresReviewViewHoverDiffStore>[0];
+    const handoffs = postgresReviewViewHoverDiffStore(db as unknown as HoverDiffDb);
+    const scope = { projectId: 7, mergeRequestIid: 3, generation: 1, headSha: "h" };
+    const target = { project: { id: 7, pathWithNamespace: "test/hover" }, mergeRequest: { iid: 3, sourceBranch: "feature", targetBranch: "main" },
+      generation: 1, headSha: "h", agent: "codex" as const };
+    await store.upsertMergeRequestLifecycle({ projectId: 7, mergeRequestIid: 3, generation: 1, headSha: "h",
+      status: "OPEN", containerId: "test", workspacePath: "/tmp/test" });
+    const { view } = await store.createReviewView({ ...scope, baseSha: "b", startSha: "s", reviewTaskId: "review", status: "GENERATING" });
+    const old = await store.createTask({ ...target, trigger: "MR_REVIEW_VIEW_HOVER", payload: {
+      reviewViewHover: { viewId: view.id, reviewTaskId: "review", viewTaskId: "old-producer", handoff: "postgres" },
+    } });
+    const fresh = await store.createTask({ ...target, trigger: "MR_REVIEW_VIEW", dedupeSuffix: "regenerate", payload: { runnerRoute: "ax" } });
+    await store.updateReviewView(view.id, { viewTaskId: fresh.id });
+    // A single Go line is enough to take the real hover queue path.
+    const diff: DiffSnapshot = { headSha: "h", baseSha: "b", startSha: "s", truncated: false, files: [{
+      fileId: "f1", oldPath: null, newPath: "main.go", change: "added", binary: false, generated: false,
+      additions: 1, deletions: 0, truncated: false, oldLineCount: null, newLineCount: 1,
+      hunks: [{ hunkId: "f1.h1", oldStart: 0, oldLines: 0, newStart: 1, newLines: 1, header: "",
+        lines: [{ kind: "add", newLine: 1, text: "package main" }] }],
+    }] };
+    const ref = { ...scope, viewId: view.id, viewTaskId: fresh.id };
+    await expect(handoffs.write(ref, diff)).resolves.toBe("stored");
+    const enqueue = vi.fn(async (_taskId: string) => undefined);
+    const tasks = taskEnqueuePort({ store, enqueue });
+    const current = await ensureReviewViewHoverTask({ store, tasks, view: (await store.getReviewView(view.id))!,
+      diff, sourceTask: fresh, nonce: fresh.id, handoff: "postgres" });
+    expect(current).toMatchObject({ created: true, task: { status: "PENDING" } });
+    const taskId = current!.task.id;
+    await tasks.enqueue(taskId);
+    enqueue.mockClear();
+    const ports = { tasks } as never;
+    const hooks = moduleTaskConsoleHooks({ store, config: loadConfig({ RUNNER_IMAGE: "runner:latest" }), hoverDiffPostgres: handoffs })[0]!;
+    const cancel = async () => Boolean(await store.updateTaskIfStatus(old.id, "PENDING", { status: "CANCELLED" }));
+    await expect(hooks.cancel!(old, cancel, ports)).resolves.toBe(true);
+    await expect(hooks.cancel!(old, cancel, ports)).resolves.toBe(false);
+    expect(enqueue).not.toHaveBeenCalled();
+    await expect(store.getTask(taskId)).resolves.toMatchObject({ status: "PENDING",
+      payload: { reviewViewHover: { viewId: view.id, viewTaskId: fresh.id, handoff: "postgres" } } });
+    await expect(handoffs.read(ref)).resolves.toEqual(diff);
+
+    // A head change can supersede a queued task without any worker callback.
+    await store.updateTask(fresh.id, { status: "COMPLETED" });
+    await store.upsertMergeRequestLifecycle({ projectId: 7, mergeRequestIid: 3, generation: 1, headSha: "next",
+      status: "OPEN", containerId: "test", workspacePath: "/tmp/test" });
+    const nextScope = { ...scope, projectId: 8, headSha: "next" };
+    const nextView = (await store.createReviewView({ ...nextScope, baseSha: "b", startSha: "s", reviewTaskId: "next-review", status: "GENERATING" })).view;
+    const nextRef = { ...nextScope, viewId: nextView.id, viewTaskId: "next-producer" };
+    await store.updateReviewView(nextView.id, { viewTaskId: nextRef.viewTaskId });
+    const nextDiff = { ...diff, headSha: "next" };
+    await expect(handoffs.write(nextRef, nextDiff)).resolves.toBe("stored");
+    await expect(handoffs.read(ref)).resolves.toEqual(diff);
+    await store.updateTask(taskId, { status: "SUPERSEDED" });
+    await expect(handoffs.write(nextRef, nextDiff)).resolves.toBe("stored");
+    expect(await db.$queryRawUnsafe('SELECT "viewId" FROM "ReviewViewHoverHandoff"')).toEqual([{ viewId: nextView.id }]);
+  });
+
+  it("owns console AX Sessions under the Task lock and closes with both owner and UUID", async () => {
+    const prisma = await freshPrismaClient(), store = new PrismaTaskStore(prisma);
+    const task = await confirmedAxBusinessTask(store);
+    const context = { freshAxIdentity: true, owner: { gitlabUserId: 1, gitlabUsername: "alice" },
+      axSource: { headSha: task.headSha!, executionId: task.runnerExecution!.execution.executionId, revision: task.runnerExecution!.revision } };
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    const session = await store.createSession(task.id, "codex", undefined, expiresAt, context);
+    expect(session).toMatchObject({ gitlabUserId: 1, gitlabUsername: "alice", status: "OPEN" });
+    expect((await store.createSession(task.id, "codex", undefined, expiresAt, context)).id).toBe(session.id);
+    await expect(store.createSession(task.id, "codex", undefined, expiresAt,
+      { ...context, owner: { gitlabUserId: 2, gitlabUsername: "bob" } })).rejects.toMatchObject({ reason: "session_owned_by_other_user" });
+    expect(await store.closeSession(task.id, session.id, 2)).toBeUndefined();
+    expect(await store.closeSession(task.id, "stale-uuid", 1)).toBeUndefined();
+    expect((await store.getSession(task.id))!.status).toBe("OPEN");
+    expect((await store.closeSession(task.id, session.id, 1))!.status).toBe("CLOSED");
+    const next = await store.createSession(task.id, "codex", undefined, expiresAt, context);
+    expect(next.id).not.toBe(session.id); expect(next.gitlabUserId).toBe(1);
+    expect(await store.closeSession(task.id, session.id, 1)).toBeUndefined();
+    await store.closeSession(task.id, next.id, 1);
+    await store.updateTask(task.id, { runOwner: "ax-retirement-synthetic" });
+    await expect(store.createSession(task.id, "codex", undefined, expiresAt, context)).rejects.toMatchObject({ reason: "task_retiring" });
+    expect((await store.getSession(task.id))!.status).toBe("CLOSED");
+  });
+
+  it("upserts the §15.1.7 viewer state field by field and reads the fold overrides back", async () => {
+    const prisma = await freshPrismaClient();
+    // Viewer state references its view; PostgreSQL enforces the foreign key the fake client did not.
+    await prisma.reviewView.create({ data: {
+      id: "view-1", projectId: 7, mergeRequestIid: 3, generation: 1, headSha: "h", baseSha: "b", startSha: "s", reviewTaskId: "r", status: "READY",
+    } });
+    const store = new PrismaTaskStore(prisma);
+    expect(await store.getReviewViewViewerState("view-1", 42)).toBeUndefined();
+    expect(await store.saveReviewViewViewerState("view-1", 42, { fold: { "f1.h1": "open" } }))
+      .toEqual({ viewedHunkIds: [], decidedUnitIds: [], fold: { "f1.h1": "open" }, seenLines: {} });
+    await store.saveReviewViewViewerState("view-1", 42, { viewedHunkIds: ["f1.h1"] });
+    expect(await store.getReviewViewViewerState("view-1", 42))
+      .toEqual({ viewedHunkIds: ["f1.h1"], decidedUnitIds: [], fold: { "f1.h1": "open" }, seenLines: {} });
+    expect(await store.getReviewViewViewerState("view-1", 7)).toBeUndefined();
+  });
+
+  it("maps task, log, session, skill, and lifecycle records through a Prisma-like client", async () => {
+    const recorded = recordTransactions(await freshPrismaClient());
+    const prisma = recorded.client;
+    const store = new PrismaTaskStore(prisma);
+
+    const first = await store.createTask(createReviewInput());
+    const duplicate = await store.createTask(createReviewInput());
+    const nextHead = await store.createTask(createReviewInput({ trigger: "MR_UPDATED_REVIEW", headSha: "sha-2" }));
+    const issue = await store.createTask(createIssueInput());
+
+    expect(duplicate.id).toBe(first.id);
+    expect(nextHead.id).not.toBe(first.id);
+    expect(recorded.transactionOptions).toContainEqual({ isolationLevel: "Serializable" });
+    expect(await store.getTask(first.id)).toMatchObject({
+      id: first.id,
+      project: {
+        id: 123,
+        pathWithNamespace: "group/project",
+        webUrl: "https://gitlab.example/group/project",
+        defaultBranch: "main",
+      },
+      mergeRequest: {
+        iid: 45,
+        title: "Add feature",
+        sourceBranch: "feature",
+        targetBranch: "main",
+        sourceProject: {
+          id: 456,
+          pathWithNamespace: "fork/project",
+          webUrl: "https://gitlab.example/fork/project",
+          defaultBranch: "main",
+        },
+        targetProject: {
+          id: 123,
+          pathWithNamespace: "group/project",
+          webUrl: "https://gitlab.example/group/project",
+          defaultBranch: "main",
+        },
+        webUrl: "https://gitlab.example/group/project/-/merge_requests/45",
+      },
+      command: { kind: "review", scope: "diff" },
+      payload: { object_kind: "merge_request", nested: { ok: true } },
+      headSha: "sha-1",
+      containerId: "ci-agent-mr-123-45",
+      workspacePath: "/tmp/ci-agent/group/project/mr-45",
+    });
+    expect(await store.getTask(issue.id)).toMatchObject({
+      id: issue.id,
+      project: {
+        id: 123,
+        pathWithNamespace: "group/project",
+        webUrl: "https://gitlab.example/group/project",
+        defaultBranch: "main",
+      },
+      issue: {
+        iid: 7,
+        title: "Plan agent support",
+        description: "Create a plan before coding.",
+        state: "opened",
+        webUrl: "https://gitlab.example/group/project/-/issues/7",
+      },
+      payload: { object_kind: "issue", nested: { ok: true } },
+      dedupeKey: "123:issue:7:ISSUE_ASSIGNED_PLAN:auto:codex:no-head",
+      workspacePath: "/tmp/ci-agent/group/project/issue-7",
+    });
+
+    await store.updateTask(first.id, {
+      status: "RUNNING",
+      startedAt: new Date(0).toISOString(),
+      statusNoteId: "987",
+      statusNoteState: "CREATED",
+    });
+    expect((await store.getTask(first.id))?.statusNoteId).toBe("987");
+    expect((await store.getTask(first.id))?.statusNoteState).toBe("CREATED");
+    expect((await store.pendingTasks()).map((task) => task.id)).not.toContain(first.id);
+    expect((await store.listActiveMergeRequestTasks(123, 45)).map((task) => task.id)).toEqual(
+      expect.arrayContaining([first.id, nextHead.id]),
+    );
+    await expect(
+      store.updateTaskIfStatus(nextHead.id, "RUNNING", {
+        status: "CANCELLED",
+        completedAt: new Date(1).toISOString(),
+      }),
+    ).resolves.toBeUndefined();
+    expect((await store.getTask(nextHead.id))?.status).toBe("PENDING");
+    expect((await store.updateTaskIfStatus(nextHead.id, "PENDING", {
+      status: "RUNNING",
+      startedAt: new Date(2).toISOString(),
+    }))?.status).toBe("RUNNING");
+    await store.updateTask(nextHead.id, {
+      status: "COMPLETED",
+      completedAt: new Date(3).toISOString(),
+    });
+    await expect(
+      store.updateTaskIfStatus(nextHead.id, "RUNNING", {
+        status: "CANCELLED",
+        completedAt: new Date(4).toISOString(),
+      }),
+    ).resolves.toBeUndefined();
+    expect((await store.getTask(nextHead.id))?.status).toBe("COMPLETED");
+
+    const claimedStatusNote = await store.claimStatusNoteCreation(issue.id);
+    expect(claimedStatusNote?.statusNoteState).toBe("CREATING");
+    await expect(store.claimStatusNoteCreation(issue.id)).resolves.toBeUndefined();
+
+    const log = await store.addLog(first.id, "system", "queued");
+    expect(await store.getLogs(first.id)).toEqual([log]);
+
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    const session = await store.createSession(first.id, "codex", "hash", expiresAt);
+    expect(await store.getSession(first.id)).toEqual(session);
+    expect((await store.closeSession(first.id))?.status).toBe("CLOSED");
+    await store.createSession(first.id, "codex", "hash", expiresAt);
+    await expect(store.bindSessionUser(first.id, 1, "alice")).resolves.toMatchObject({
+      gitlabUserId: 1,
+      gitlabUsername: "alice",
+    });
+    await expect(store.setSessionAttachToken(first.id, "cli-token", 1, expiresAt)).resolves.toBeDefined();
+    await store.closeSession(first.id);
+
+    const reopenedSession = await store.createSession(first.id, "codex", undefined, expiresAt);
+    expect(reopenedSession).toMatchObject({
+      attachTokenHash: undefined,
+      attachTokenUserId: undefined,
+      attachTokenExpiresAt: undefined,
+      gitlabUserId: undefined,
+      gitlabUsername: undefined,
+    });
+    await expect(store.bindSessionUser(first.id, 2, "bob")).resolves.toMatchObject({
+      gitlabUserId: 2,
+      gitlabUsername: "bob",
+    });
+
+    const skills = [
+      {
+        id: "skill-1",
+        taskId: first.id,
+        name: "review-style",
+        source: "global" as const,
+        contentHash: "hash",
+        content: "Use concise findings.",
+        createdAt: new Date(0).toISOString(),
+      },
+      {
+        // #65 / a previous review: the scanner's exact path must survive the
+        // round trip, because the prompt index points the agent at it and
+        // only the scanner knows which marketplace revision it read.
+        id: "skill-2",
+        taskId: first.id,
+        name: "gl-fetch",
+        source: "project" as const,
+        contentHash: "hash-2",
+        content: "Fetch things.",
+        filePath: "/app/legacy-skill-pack/merge-helper/fff999c/skills/gl-fetch/SKILL.md",
+        createdAt: new Date(0).toISOString(),
+      },
+    ];
+    await store.setSkills(first.id, skills);
+    // toEqual, not toMatchObject: the pathless row must come back with NO
+    // `filePath` key at all, or the index renders "undefined" as a path.
+    expect(await store.getSkills(first.id)).toEqual(skills);
+
+    const lifecycle = await store.upsertMergeRequestLifecycle({
+      projectId: 123,
+      mergeRequestIid: 45,
+      containerId: "ci-agent-mr-123-45",
+      workspacePath: "/tmp/ci-agent/group/project/mr-45",
+      headSha: "sha-1",
+      status: "OPEN",
+    });
+    expect(lifecycle.key).toBe("123:45");
+    expect((await store.listOpenMergeRequestLifecycles()).map((item) => item.key)).toEqual(["123:45"]);
+    const guardedFailure = await store.updateTaskIfStatusAndMergeRequestLifecycleNotClosed(
+      first.id,
+      "RUNNING",
+      123,
+      45,
+      {
+        status: "FAILED",
+        completedAt: new Date(5).toISOString(),
+        errorMessage: "runner failed",
+      },
+    );
+    expect(guardedFailure?.status).toBe("FAILED");
+    expect((await store.closeMergeRequestLifecycle(123, 45))?.status).toBe("CLOSED");
+    expect(await store.listOpenMergeRequestLifecycles()).toEqual([]);
+    await expect(store.updateTaskIfStatusAndMergeRequestLifecycleNotClosed(
+      first.id,
+      "FAILED",
+      123,
+      45,
+      {
+        status: "CANCELLED",
+        completedAt: new Date(6).toISOString(),
+      },
+    )).resolves.toBeUndefined();
+    expect((await store.getTask(first.id))?.status).toBe("FAILED");
+    expect((await store.closeMergeRequestLifecycle(999, 45))?.status).toBe("CLOSED");
+    expect((await store.upsertMergeRequestLifecycle({
+      projectId: 999,
+      mergeRequestIid: 45,
+      containerId: "ci-agent-mr-999-45",
+      workspacePath: "/tmp/ci-agent/group/project/mr-45",
+      headSha: "sha-3",
+      status: "OPEN",
+    })).status).toBe("CLOSED");
+  });
+
+  it("merges a payload key written by a concurrent writer while the status CAS holds", async () => {
+    const prisma = await freshPrismaClient();
+    const store = new PrismaTaskStore(prisma);
+    const task = await store.createTask(createReviewInput());
+
+    // The caller read the payload long before this write; whatever landed in
+    // between (an aggregated auto-fix source, say) must survive the single-key
+    // update, which is why the read happens inside the transaction.
+    await store.updateTask(task.id, { payload: { webhook: 1, autoFixSources: ["pipeline-2"] } });
+    const bumped = await store.setTaskPayloadKeyIfStatus({
+      id: task.id,
+      status: "PENDING",
+      key: "credentialScopeRetryCount",
+      value: 1,
+    });
+
+    expect(bumped?.payload).toEqual({ webhook: 1, autoFixSources: ["pipeline-2"], credentialScopeRetryCount: 1 });
+    expect(await store.setTaskPayloadKeyIfStatus({
+      id: task.id,
+      status: "RUNNING",
+      key: "credentialScopeRetryCount",
+      value: 2,
+    })).toBeUndefined();
+    expect(((await store.getTask(task.id))?.payload as { credentialScopeRetryCount?: number }).credentialScopeRetryCount)
+      .toBe(1);
+  });
+
+  it("writes a payload key only under the given claim owner, keeping the rest of the payload (D-72 MR-3)", async () => {
+    const prisma = await freshPrismaClient();
+    const store = new PrismaTaskStore(prisma);
+    const task = await store.createTask(createReviewInput());
+    await store.claimProcessTask({ taskId: task.id, runOwner: "retaining-run", now: new Date().toISOString(),
+      claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "EXECUTING" });
+    await store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", "retaining-run", { payload: { webhook: 1, runnerSandbox: { backend: "ax" } } });
+
+    // A stale claimant (another owner) writes nothing.
+    expect(await store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner: "stale-run",
+      key: "axRecoveryRetention", value: { count: 7, revision: -1 } })).toBeUndefined();
+    // The claim's own owner writes the key and keeps everything else.
+    const counted = await store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner: "retaining-run",
+      key: "axRecoveryRetention", value: { count: 1, revision: -1 } });
+    expect(counted?.payload).toEqual({ webhook: 1, runnerSandbox: { backend: "ax" }, axRecoveryRetention: { count: 1, revision: -1 } });
+    // Without runOwner the status CAS alone applies, as before.
+    expect(await store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", key: "other", value: true })).toBeDefined();
+  });
+
+  it("serializes concurrent status note creation claims", async () => {
+    const store = new PrismaTaskStore(await freshPrismaClient());
+    const task = await store.createTask(createIssueInput());
+
+    const claims = await Promise.all(Array.from({ length: 5 }, () => store.claimStatusNoteCreation(task.id)));
+
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    expect((await store.getTask(task.id))?.statusNoteState).toBe("CREATING");
+  });
+
+  /**
+   * The backfill replays a task's whole log history, so it hits the same
+   * split-frame hazard `getLogs` does: one usage JSON frame delivered as two
+   * `addLog` calls landing in the same millisecond. Reading the halves out of
+   * order yields malformed JSON and no usage event — and because the ingest
+   * state row is written straight afterwards, the loss is permanent.
+   */
+  it("backfills token usage from a frame split across same-millisecond rows", async () => {
+    const prisma = await freshPrismaClient();
+    const store = new PrismaTaskStore(prisma);
+    const task = await store.createTask(createReviewInput({ headSha: "backfill-split" }));
+    const frame = `${JSON.stringify({
+      type: "turn.completed",
+      thread_id: "session-a",
+      usage: { input_tokens: 40, output_tokens: 10, total_tokens: 50 },
+    })}\n`;
+    const split = Math.floor(frame.length / 2);
+    // Written directly, bypassing addLog's inline ingestion, so the task looks
+    // like one from before the feature shipped: logs but no ingest state.
+    const stamp = new Date("2026-08-27T01:00:00.000Z");
+    await prisma.agentLog.create({ data: { taskId: task.id, stream: "stdout", message: frame.slice(0, split), timestamp: stamp } });
+    await prisma.agentLog.create({ data: { taskId: task.id, stream: "stdout", message: frame.slice(split), timestamp: stamp } });
+
+    await expect(store.backfillTokenUsage()).resolves.toBe(1);
+
+    const events = await store.listTokenUsageEvents("2026-08-27T00:00:00.000Z", "2026-08-27T02:00:00.000Z");
+    expect(events).toHaveLength(1);
+    expect(events[0]!.totalTokens).toBe(50);
+  });
+
+  it("finalizes an AX question without recording a review or changing the review slot", async () => {
+    const store = new PrismaTaskStore(await freshPrismaClient());
+    const reviewInput = createReviewInput({ headSha: "a".repeat(40) });
+    const runOwner = "recovered-ask-owner";
+    const ask = await store.createTask({ ...reviewInput, trigger: "SESSION_ASK", generation: 1,
+      command: { kind: "ask", message: "What changed?" }, payload: { runnerRoute: "ax" } });
+    await store.updateTask(ask.id, { status: "RUNNING", runOwner });
+    const lifecycle = await store.upsertMergeRequestLifecycle({ projectId: 123, mergeRequestIid: 45,
+      generation: 1, status: "OPEN", headSha: reviewInput.headSha, containerId: "", workspacePath: "" });
+
+    await expect(store.finalizeMergeRequestReviewTask({ taskId: ask.id, status: "COMPLETED", runOwner: "stale-owner",
+      completedAt: new Date().toISOString() })).resolves.toMatchObject({ task: { status: "RUNNING" }, shouldReport: false });
+    await expect(store.finalizeMergeRequestReviewTask({ taskId: ask.id, status: "COMPLETED", runOwner,
+      completedAt: new Date().toISOString() })).resolves.toMatchObject({ task: { status: "COMPLETED" }, shouldReport: true });
+    expect(await store.getMergeRequestLifecycle(123, 45)).toEqual(lifecycle);
+    await expect(store.reserveMergeRequestReviewTask(reviewInput)).resolves.toMatchObject({ status: "enqueue" });
+  });
+
+  it("clears reviewed head state when a closed lifecycle reopens to a new generation", async () => {
+    const prisma = await freshPrismaClient();
+    const store = new PrismaTaskStore(prisma);
+    const latestStore: LatestHeadTaskStore = store;
+    const first = await latestStore.reserveMergeRequestReviewTask(createReviewInput({
+      headSha: "sha-reopen",
+      lifecycleEventTime: new Date(10_000).toISOString(),
+    }));
+    await store.updateTask(first.task?.id ?? "", {
+      status: "RUNNING",
+      startedAt: new Date(20_000).toISOString(),
+    });
+    await latestStore.finalizeMergeRequestReviewTask({
+      taskId: first.task?.id ?? "",
+      status: "COMPLETED",
+      completedAt: new Date(30_000).toISOString(),
+    });
+    await store.closeMergeRequestLifecycle(123, 45, { eventTime: new Date(40_000).toISOString() });
+
+    const reopened = await latestStore.reserveMergeRequestReviewTask(createReviewInput({
+      headSha: "sha-reopen",
+      lifecycleEventTime: new Date(50_000).toISOString(),
+    }));
+
+    expect(reopened.status).toBe("enqueue");
+    expect(reopened.enqueueTaskId).toBeDefined();
+    const lifecycle = await store.getMergeRequestLifecycle(123, 45);
+    expect(lifecycle?.generation).toBe(2);
+    expect(lifecycle?.lastReviewedSha).toBeUndefined();
+
+    const duplicate = await latestStore.reserveMergeRequestReviewTask(createReviewInput({
+      headSha: "sha-reopen",
+      lifecycleEventTime: new Date(55_000).toISOString(),
+    }));
+    expect(duplicate.reason).not.toBe("head_sha_already_reviewed");
+  });
+
+  it.each(["prisma"] as const)("advances a %s lifecycle HEAD only while it still records the expected HEAD", async _kind => {
+    const store = new PrismaTaskStore(await freshPrismaClient());
+    const base = { projectId: 123, mergeRequestIid: 45, generation: 1, containerId: "", workspacePath: "/workspace/prepared", status: "OPEN" as const };
+    const created = await store.upsertMergeRequestLifecycle({ ...base, headSha: "sha-a", activeTaskId: "active-task", activeHeadSha: "sha-a" });
+
+    const stale = await store.upsertMergeRequestLifecycle({ ...base, headSha: "sha-b", onlyIfHeadSha: "sha-other" });
+    expect(stale).toEqual(created);
+    expect(await store.getMergeRequestLifecycle(123, 45)).toEqual(created);
+
+    const advanced = await store.upsertMergeRequestLifecycle({ ...base, headSha: "sha-b", onlyIfHeadSha: "sha-a" });
+    expect(advanced).toMatchObject({ headSha: "sha-b", generation: 1, activeTaskId: "active-task", activeHeadSha: "sha-a", status: "OPEN" });
+    expect(advanced).not.toHaveProperty("onlyIfHeadSha");
+    expect(await store.getMergeRequestLifecycle(123, 45)).toEqual(advanced);
+  });
+
+  it("applies retention in the Prisma-backed store without deleting active report work", async () => {
+    const prisma = await freshPrismaClient();
+    const store = new PrismaTaskStore(prisma);
+    const oldCompleted = await store.createTask(createReviewInput({ headSha: "old-completed" }));
+    const oldPendingReport = await store.createTask(createReviewInput({ headSha: "old-pending-report" }));
+    const oldSendingReport = await store.createTask(createReviewInput({ headSha: "old-sending-report" }));
+    const oldRetry = await store.createTask(createReviewInput({ headSha: "old-retry" }));
+    const active = await store.createTask(createReviewInput({
+      headSha: "active-running",
+      mergeRequest: createMergeRequest(46),
+    }));
+    const recentCompleted = await store.createTask(createReviewInput({
+      headSha: "recent-completed",
+      mergeRequest: createMergeRequest(47),
+    }));
+    await store.updateTask(oldCompleted.id, {
+      status: "COMPLETED",
+      completedAt: new Date("2026-04-01T00:00:00.000Z").toISOString(),
+      reportStatus: "REPORTED",
+    });
+    await store.updateTask(oldPendingReport.id, {
+      status: "COMPLETED",
+      completedAt: new Date("2026-04-01T00:00:00.000Z").toISOString(),
+      reportStatus: "PENDING",
+    });
+    await store.updateTask(oldSendingReport.id, {
+      status: "FAILED",
+      completedAt: new Date("2026-04-01T00:00:00.000Z").toISOString(),
+      reportStatus: "SENDING",
+      nextReportAt: new Date("2026-04-02T00:00:00.000Z").toISOString(),
+    });
+    await store.updateTask(oldRetry.id, {
+      status: "FAILED",
+      completedAt: new Date("2026-04-01T00:00:00.000Z").toISOString(),
+      reportStatus: "RETRY_SCHEDULED",
+      nextReportAt: new Date("2026-04-02T00:00:00.000Z").toISOString(),
+    });
+    await store.updateTask(active.id, {
+      status: "RUNNING",
+      startedAt: new Date("2026-03-01T00:00:00.000Z").toISOString(),
+    });
+    await store.updateTask(recentCompleted.id, {
+      status: "FAILED",
+      completedAt: new Date("2026-05-20T00:00:00.000Z").toISOString(),
+    });
+    await store.createSession(oldCompleted.id, "codex", "old-token", new Date("2026-04-02T00:00:00.000Z").toISOString());
+    await store.closeSession(oldCompleted.id);
+    await store.createSession(
+      recentCompleted.id,
+      "codex",
+      "recent-closed-token",
+      new Date("2026-05-01T00:00:00.000Z").toISOString(),
+    );
+    await store.closeSession(recentCompleted.id);
+    await store.setSkills(oldCompleted.id, [
+      {
+        id: "old-skill",
+        taskId: oldCompleted.id,
+        name: "review",
+        source: "global",
+        contentHash: "hash",
+        content: "Use concise findings.",
+        createdAt: new Date("2026-04-01T00:00:00.000Z").toISOString(),
+      },
+    ]);
+    await store.addLog(oldCompleted.id, "stdout", `${JSON.stringify({
+      type: "turn.completed",
+      thread_id: "retained-thread",
+      usage: { input_tokens: 100, output_tokens: 40, total_tokens: 140 },
+    })}\n`);
+    await store.addLog(oldPendingReport.id, "stdout", "pending report log");
+    await store.addLog(oldSendingReport.id, "stdout", "sending report log");
+    await store.addLog(oldRetry.id, "stdout", "retry log");
+    await store.addLog(active.id, "stdout", "active log 1");
+    await store.addLog(active.id, "stdout", "active log 2");
+    await store.addLog(active.id, "stderr", "active log 3");
+    await store.closeMergeRequestLifecycle(123, 45, {
+      eventTime: new Date("2026-04-01T00:00:00.000Z").toISOString(),
+    });
+    await store.upsertMergeRequestLifecycle({
+      projectId: 123,
+      mergeRequestIid: 46,
+      containerId: "ci-agent-mr-123-46",
+      workspacePath: "/tmp/ci-agent/group/project/mr-46",
+      headSha: "active-running",
+      status: "OPEN",
+    });
+
+    const result = await store.applyRetention({
+      terminalTaskCompletedBefore: new Date("2026-04-26T00:00:00.000Z").toISOString(),
+      closedLifecycleClosedBefore: new Date("2026-04-26T00:00:00.000Z").toISOString(),
+      closedSessionExpiredBefore: new Date("2026-05-19T00:00:00.000Z").toISOString(),
+      promptTextCreatedBefore: new Date(0).toISOString(),
+      maxLogsPerTask: 2,
+    });
+
+    expect(result).toEqual({
+      terminalTasksDeleted: 1,
+      closedLifecyclesDeleted: 1,
+      logsDeleted: 2,
+      sessionsDeleted: 2,
+      skillSnapshotsDeleted: 1,
+      promptBlocksDeleted: 0,
+      // No cutoff was passed, so the proxy-token sweep was skipped entirely.
+      proxyTaskTokensDeleted: 0,
+    });
+    await expect(store.getTask(oldCompleted.id)).resolves.toBeUndefined();
+    await expect(store.getLogs(oldCompleted.id)).resolves.toEqual([]);
+    expect((await store.listTokenUsageEvents(
+      "1970-01-01T00:00:00.000Z",
+      "2100-01-01T00:00:00.000Z",
+    )).map(({ totalTokens }) => totalTokens)).toContain(140);
+    await expect(store.getSession(oldCompleted.id)).resolves.toBeUndefined();
+    await expect(store.getSkills(oldCompleted.id)).resolves.toEqual([]);
+    await expect(store.getTask(oldPendingReport.id)).resolves.toMatchObject({ reportStatus: "PENDING" });
+    await expect(store.getTask(oldSendingReport.id)).resolves.toMatchObject({ reportStatus: "SENDING" });
+    await expect(store.getTask(oldRetry.id)).resolves.toMatchObject({ reportStatus: "RETRY_SCHEDULED" });
+    expect((await store.getLogs(oldPendingReport.id)).map((log) => log.message)).toEqual(["pending report log"]);
+    expect((await store.getLogs(oldSendingReport.id)).map((log) => log.message)).toEqual(["sending report log"]);
+    expect((await store.getLogs(oldRetry.id)).map((log) => log.message)).toEqual(["retry log"]);
+    await expect(store.getTask(active.id)).resolves.toMatchObject({ status: "RUNNING" });
+    await expect(store.getTask(recentCompleted.id)).resolves.toMatchObject({ status: "FAILED" });
+    await expect(store.getSession(recentCompleted.id)).resolves.toBeUndefined();
+    expect((await store.getLogs(active.id)).map((log) => log.message)).toEqual(["active log 2", "active log 3"]);
+    await expect(store.getMergeRequestLifecycle(123, 45)).resolves.toBeUndefined();
+    await expect(store.getMergeRequestLifecycle(123, 46)).resolves.toMatchObject({ status: "OPEN" });
+  });
+
+  /**
+   * Retention keeps the NEWEST rows. Ranking them by the random UUID decided
+   * arbitrarily between rows written in the same millisecond, so the newer of
+   * a pair could be deleted — and if the pair was a split JSON frame, the
+   * surviving half renders as malformed JSON.
+   */
+  it("retains the newest logs by insertion order, not by random id", async () => {
+    const prisma = await freshPrismaClient();
+    const store = new PrismaTaskStore(prisma);
+    const task = await store.createTask(createReviewInput({ headSha: "retention-order" }));
+    const stamp = new Date("2026-08-27T01:00:00.000Z");
+    // All five share a millisecond, so only `sequence` can order them.
+    for (let index = 1; index <= 5; index += 1) {
+      await prisma.agentLog.create({
+        data: { taskId: task.id, stream: "stdout", message: `log ${index}`, timestamp: stamp },
+      });
+    }
+
+    await store.applyRetention({
+      terminalTaskCompletedBefore: new Date("2020-01-01T00:00:00.000Z").toISOString(),
+      closedLifecycleClosedBefore: new Date("2020-01-01T00:00:00.000Z").toISOString(),
+      closedSessionExpiredBefore: new Date("2020-01-01T00:00:00.000Z").toISOString(),
+      promptTextCreatedBefore: new Date(0).toISOString(),
+      maxLogsPerTask: 2,
+    });
+
+    const kept = (await store.getLogs(task.id)).map((log) => log.message);
+    expect(kept).toEqual(["log 4", "log 5"]);
+  });
+
+  // 501 tasks and 503 logs written one by one: the minimum that crosses RETENTION_BATCH_SIZE (500) on a real
+  // PostgreSQL, which takes longer than the 15 s default (cf. pagedLogTimeoutMs in store-parity.integration.test.ts).
+  it("bounds Prisma retention batches while making progress across sweeps", async () => {
+    const prisma = await freshPrismaClient();
+    const store = new PrismaTaskStore(prisma);
+    const terminalTaskIds: string[] = [];
+    for (let index = 0; index < 501; index += 1) {
+      const task = await store.createTask(createReviewInput({ headSha: `bounded-terminal-${index}` }));
+      await store.updateTask(task.id, {
+        status: "COMPLETED",
+        completedAt: new Date("2026-04-01T00:00:00.000Z").toISOString(),
+        reportStatus: "REPORTED",
+      });
+      terminalTaskIds.push(task.id);
+    }
+    const active = await store.createTask(createReviewInput({
+      headSha: "bounded-active",
+      mergeRequest: createMergeRequest(501),
+    }));
+    await store.updateTask(active.id, {
+      status: "RUNNING",
+      startedAt: new Date("2026-04-01T00:00:00.000Z").toISOString(),
+    });
+    for (let index = 1; index <= 503; index += 1) {
+      await store.addLog(active.id, "stdout", `bounded active log ${index}`);
+    }
+
+    const firstSweep = await store.applyRetention({
+      terminalTaskCompletedBefore: new Date("2026-04-26T00:00:00.000Z").toISOString(),
+      closedLifecycleClosedBefore: new Date("2026-04-26T00:00:00.000Z").toISOString(),
+      closedSessionExpiredBefore: new Date("2026-05-19T00:00:00.000Z").toISOString(),
+      promptTextCreatedBefore: new Date(0).toISOString(),
+      maxLogsPerTask: 1,
+    });
+
+    expect(firstSweep.terminalTasksDeleted).toBe(500);
+    expect(firstSweep.logsDeleted).toBe(500);
+    await expect(store.getTask(terminalTaskIds[0] ?? "")).resolves.toBeUndefined();
+    await expect(store.getTask(terminalTaskIds[500] ?? "")).resolves.toMatchObject({ status: "COMPLETED" });
+    expect(await store.getLogs(active.id)).toHaveLength(3);
+    expect((await store.getLogs(active.id)).map((log) => log.message)).toContain("bounded active log 503");
+
+    const secondSweep = await store.applyRetention({
+      terminalTaskCompletedBefore: new Date("2026-04-26T00:00:00.000Z").toISOString(),
+      closedLifecycleClosedBefore: new Date("2026-04-26T00:00:00.000Z").toISOString(),
+      closedSessionExpiredBefore: new Date("2026-05-19T00:00:00.000Z").toISOString(),
+      promptTextCreatedBefore: new Date(0).toISOString(),
+      maxLogsPerTask: 1,
+    });
+
+    expect(secondSweep.terminalTasksDeleted).toBe(1);
+    expect(secondSweep.logsDeleted).toBe(2);
+    await expect(store.getTask(terminalTaskIds[500] ?? "")).resolves.toBeUndefined();
+    expect((await store.getLogs(active.id)).map((log) => log.message)).toEqual(["bounded active log 503"]);
+  }, 120_000);
+
+  it("reloads Prisma-backed task state after a server restart for startup reconciliation", async () => {
+    const prisma = await freshPrismaClient();
+    const beforeRestart = new PrismaTaskStore(prisma);
+    const task = await beforeRestart.createTask(createReviewInput({ headSha: "restart-sha" }));
+    await beforeRestart.updateTask(task.id, {
+      status: "COMPLETED",
+      completedAt: new Date("2026-05-26T00:00:00.000Z").toISOString(),
+      reportStatus: "RETRY_SCHEDULED",
+      reportAttempts: 1,
+      nextReportAt: new Date("2026-05-26T00:00:10.000Z").toISOString(),
+    });
+    await beforeRestart.addLog(task.id, "stdout", "persisted log");
+    await beforeRestart.createSession(task.id, "codex", "session-token", new Date("2026-05-26T02:00:00.000Z").toISOString());
+    await beforeRestart.setSkills(task.id, [
+      {
+        id: "restart-skill",
+        taskId: task.id,
+        name: "review",
+        source: "global",
+        contentHash: "hash",
+        content: "Persist this skill.",
+        createdAt: new Date("2026-05-26T00:00:00.000Z").toISOString(),
+      },
+    ]);
+    await beforeRestart.upsertMergeRequestLifecycle({
+      projectId: 123,
+      mergeRequestIid: 45,
+      containerId: "ci-agent-mr-123-45",
+      workspacePath: "/tmp/ci-agent/group/project/mr-45",
+      headSha: "restart-sha",
+      activeTaskId: task.id,
+      activeHeadSha: "restart-sha",
+      status: "OPEN",
+    });
+
+    const afterRestart = new PrismaTaskStore(prisma);
+    await expect(afterRestart.getTask(task.id)).resolves.toMatchObject({
+      id: task.id,
+      reportStatus: "RETRY_SCHEDULED",
+      nextReportAt: "2026-05-26T00:00:10.000Z",
+    });
+    expect((await afterRestart.getLogs(task.id)).map((log) => log.message)).toEqual(["persisted log"]);
+    await expect(afterRestart.getSession(task.id)).resolves.toMatchObject({ status: "OPEN" });
+    await expect(afterRestart.getSkills(task.id)).resolves.toHaveLength(1);
+
+    const queue = { enqueueReportRetry: vi.fn(async (_taskId: string, _delayMs: number) => undefined) };
+    await reconcileReportRetries({
+      store: afterRestart,
+      queue,
+      now: new Date("2026-05-26T00:00:00.000Z"),
+    });
+    expect(queue.enqueueReportRetry).toHaveBeenCalledWith(task.id, 10_000);
+
+    // Enforce reconciliation reads the retained container's labels first; this
+    // one carries no credential label, so it is rebuilt credential-less.
+    const runner = {
+      ensurePersistentContainer: vi.fn(async () => "ci-agent-mr-123-45"),
+      containerLaunch: vi.fn(async () => ({ image: "runner:latest", running: true, labels: {} })),
+    };
+    await reconcileOpenMergeRequestLifecycles({
+      store: afterRestart,
+      runner,
+      config: loadConfig({ RUNNER_IMAGE: "runner:latest" }),
+    });
+    expect(runner.ensurePersistentContainer).toHaveBeenCalledWith(expect.objectContaining({
+      containerName: "ci-agent-mr-123-45",
+      workspaceHostPath: "/tmp/ci-agent/group/project/mr-45",
+    }));
+  });
+
+  /**
+   * The sweep stops at a row ceiling, and `logScanTruncated` is what tells the
+   * operator that secrets may remain in the rows it never read. Landing exactly
+   * on the ceiling is ambiguous — a page can be full because more rows follow,
+   * or because the count divided evenly — so the pair below pins both answers.
+   * Without the second case a "just set the flag whenever we hit the ceiling"
+   * implementation passes, and warns about truncation that did not happen.
+   */
+  it("flags a truncated log sweep only when rows were actually left unread", async () => {
+    const SECRET = "ceiling-token-value-0000";
+    const sweep = async (rowCount: number): Promise<boolean | undefined> => {
+      const store = new PrismaTaskStore(await freshPrismaClient(), {
+        redactScanMaxLogs: 4,
+        redactScanLogPage: 2,
+      });
+      const task = await store.createTask(createReviewInput());
+      for (let index = 0; index < rowCount; index += 1) {
+        await store.addLog(task.id, "stdout", `line ${index} ${SECRET}`);
+      }
+      const redactor = createTaskRedactor({ secrets: [SECRET], patterns: false });
+      const result = await store.redactStoredTaskText(task.id, { text: redactor, snapshot: redactor });
+      // Guards against a vacuous pass: the sweep must have done its work.
+      expect(result.logs).toBe(Math.min(rowCount, 4));
+      return result.logScanTruncated;
+    };
+
+    // Exactly the ceiling, which is also an exact multiple of the page size.
+    await expect(sweep(4)).resolves.toBeFalsy();
+    // One row past it: genuinely truncated.
+    await expect(sweep(5)).resolves.toBe(true);
+  });
+
+  /**
+   * The scan ceiling is not a write ceiling. When the source is the shared
+   * global directory (any run that degraded to it), another task's CLI rotating a token makes the diff
+   * non-empty and then EVERY row matches — so scanning alone would authorise
+   * one serial UPDATE per row while `processTask` holds its queue slot open.
+   */
+  it("stops rewriting logs at the write ceiling and reports the truncation", async () => {
+    const SECRET = "write-ceiling-token-value-0000";
+    const store = new PrismaTaskStore(await freshPrismaClient(), {
+      redactScanMaxLogs: 100,
+      redactScanLogPage: 10,
+      redactScanMaxLogWrites: 3,
+    });
+    const task = await store.createTask(createReviewInput());
+    for (let index = 0; index < 20; index += 1) {
+      await store.addLog(task.id, "stdout", `line ${index} ${SECRET}`);
+    }
+    const redactor = createTaskRedactor({ secrets: [SECRET], patterns: false });
+
+    const result = await store.redactStoredTaskText(task.id, { text: redactor, snapshot: redactor });
+
+    expect(result.logs).toBe(3);
+    expect(result.logScanTruncated).toBe(true);
+    // The rows it did reach are genuinely rewritten, so the cap trades
+    // completeness for bounded latency rather than doing nothing.
+    const messages = (await store.getLogs(task.id)).map((log) => log.message);
+    expect(messages.filter((message) => message.includes("[REDACTED]"))).toHaveLength(3);
+  });
+
+  it("keeps an AX runtime discovered after the startup snapshot and closes only legacy Sessions", async () => {
+    let axTaskId: string | undefined;
+    const prisma = stubClient(await freshPrismaClient(), { methods: { agentSession: { findUnique: (original) => async (...args) => {
+      const row = await original(...args) as { id: string; taskId: string } | null;
+      return axTaskId !== undefined && row?.taskId === axTaskId ? { ...row, axRuntime: { sessionId: row.id } } : row;
+    } } } });
+    const store = new PrismaTaskStore(prisma);
+    const ax = await store.createTask(createReviewInput({ headSha: "ax-startup" }));
+    const legacy = await store.createTask(createReviewInput({ headSha: "legacy-startup" }));
+    const expires = new Date(Date.now() + 60_000).toISOString();
+    await store.createSession(ax.id, "codex", undefined, expires);
+    await store.createSession(legacy.id, "codex", undefined, expires);
+    axTaskId = ax.id;
+    expect(await store.closeOpenSessions()).toEqual([legacy.id]);
+    expect((await store.getSession(ax.id))?.status).toBe("OPEN");
+    expect((await store.getSession(legacy.id))?.status).toBe("CLOSED");
+  });
+
+  it("does not close a replacement Session created after the startup snapshot", async () => {
+    let replaced = false;
+    const prisma = stubClient(await freshPrismaClient(), { methods: { agentSession: { findUnique: (original) => async (...args) => {
+      const row = await original(...args) as { id: string } | null;
+      return replaced && row ? { ...row, id: "replacement-session" } : row;
+    } } } });
+    const store = new PrismaTaskStore(prisma);
+    const task = await store.createTask(createReviewInput());
+    await store.createSession(task.id, "codex", undefined, new Date(Date.now() + 60_000).toISOString());
+    replaced = true;
+    expect(await store.closeOpenSessions()).toEqual([]);
+    expect((await store.getSession(task.id))?.status).toBe("OPEN");
+  });
+
+  describe("§18.8.3 hover index of historical views", () => {
+    const hoverSummary = {
+      status: "ready" as const,
+      source: {},
+      headSha: "h",
+      newDiagnostics: 0,
+      newDiagnosticsOutsideDiff: 0,
+      diagnostics: [],
+      outsideDiffDiagnostics: [],
+      unindexedFiles: [],
+      indexedFileIds: ["f1"],
+    };
+    /** Created GENERATING, then moved to `status` straight in the table, past the store's own deletes. */
+    async function createView(prisma: PrismaClientForTest, store: PrismaTaskStore, headSha: string, status: "READY" | "SUPERSEDED" | "CLOSED") {
+      const { view } = await store.createReviewView({
+        projectId: 7, mergeRequestIid: 3, generation: 1, headSha, baseSha: "b", startSha: "s", reviewTaskId: "r", status: "GENERATING",
+      });
+      await prisma.reviewView.updateMany({ where: { id: view.id }, data: { status } });
+      return view;
+    }
+    /** A row left from before the transition deleted it: written past the store's guard. */
+    async function seedLeftover(prisma: PrismaClientForTest, viewId: string) {
+      await prisma.reviewViewHoverIndex.upsert({
+        where: { viewId },
+        create: { viewId, status: "pending", summaryJson: { ...hoverSummary, status: "pending" } },
+        update: {},
+      });
+      await prisma.reviewViewHoverFile.createMany({ data: [{ viewId, fileId: "f1", dataJson: { tokens: [], diagnostics: [] } }] });
+    }
+
+    it("the batched cleanup deletes every SUPERSEDED / CLOSED view's index with its slices, and nothing else", async () => {
+      const prisma = await freshPrismaClient();
+      const store = new PrismaTaskStore(prisma);
+      const historical: string[] = [];
+      for (const [index, status] of (["SUPERSEDED", "CLOSED", "SUPERSEDED", "CLOSED", "SUPERSEDED"] as const).entries()) {
+        const view = await createView(prisma, store, `old-${index}`, status);
+        await seedLeftover(prisma, view.id);
+        historical.push(view.id);
+      }
+      const current = await createView(prisma, store, "current", "READY");
+      expect(await store.saveReviewViewHover(current.id, { status: "ready", summary: hoverSummary, files: { f1: { tokens: [], diagnostics: [] } } })).toBe(true);
+
+      expect(await purgeHistoricalReviewViewHovers(store, 2)).toBe(5);
+      for (const viewId of historical) {
+        expect(await store.getReviewViewHoverSummary(viewId)).toBeUndefined();
+        expect(await store.getReviewViewHoverFile(viewId, "f1")).toBeUndefined();
+        // The view itself stays until its TTL.
+        expect(await store.getReviewView(viewId)).toBeDefined();
+      }
+      expect((await store.getReviewViewHoverSummary(current.id))?.status).toBe("ready");
+      expect(await store.getReviewViewHoverFile(current.id, "f1")).toBeDefined();
+      // Idempotent: a later start finds nothing.
+      expect(await purgeHistoricalReviewViewHovers(store, 2)).toBe(0);
+    });
+
+    it("does not let another connection overwrite an index after rebinding the same view", async () => {
+      const prisma = await freshPrismaClient();
+      const currentStore = new PrismaTaskStore(prisma);
+      const outgoingStore = new PrismaTaskStore(await freshPrismaClient());
+      const view = await createView(prisma, currentStore, "h", "READY");
+      await currentStore.updateReviewView(view.id, { viewTaskId: "outgoing" });
+      const index = { status: "ready" as const, summary: hoverSummary, files: { f1: { tokens: [], diagnostics: [] } } };
+      expect(await outgoingStore.saveReviewViewHover(view.id, index, "outgoing")).toBe(true);
+      await currentStore.updateReviewView(view.id, { viewTaskId: "replacement" }, { viewTaskId: "outgoing" });
+      expect(await currentStore.saveReviewViewHover(view.id, index, "replacement")).toBe(true);
+
+      await expect(Promise.all([
+        outgoingStore.saveReviewViewHover(view.id, { ...index, files: {} }, "outgoing"),
+        outgoingStore.deleteReviewViewHover(view.id, "outgoing"),
+      ])).resolves.toEqual([false, undefined]);
+      await expect(currentStore.getReviewViewHoverFile(view.id, "f1")).resolves.toEqual(index.files.f1);
+    });
+
+    it("only clears the index as part of a matching regeneration reset", async () => {
+      const prisma = await freshPrismaClient();
+      const store = new PrismaTaskStore(prisma);
+      const view = await createView(prisma, store, "h", "READY");
+      await store.updateReviewView(view.id, { viewTaskId: "current" });
+      const index = { status: "ready" as const, summary: hoverSummary, files: { f1: { tokens: [], diagnostics: [] } } };
+      expect(await store.saveReviewViewHover(view.id, index, "current")).toBe(true);
+      const reset = { status: "GENERATING" as const, viewTaskId: null, clearHoverIndex: true };
+      await expect(store.updateReviewView(view.id, reset, { viewTaskId: "stale" })).resolves.toBeUndefined();
+      await expect(store.getReviewViewHoverFile(view.id, "f1")).resolves.toEqual(index.files.f1);
+      await expect(store.updateReviewView(view.id, reset, { viewTaskId: "current" })).resolves.toMatchObject({ status: "GENERATING" });
+      await expect(store.getReviewViewHoverFile(view.id, "f1")).resolves.toBeUndefined();
+      await expect(store.saveReviewViewHover(view.id, index, "current")).resolves.toBe(false);
+    });
+
+    it.each(["upsert", "deleteMany"] as const)("holds the view row lock through a guarded hover index %s", async (method) => {
+      const connection = await freshPrismaClient();
+      const anotherConnection = await freshPrismaClient();
+      const replacement = new PrismaTaskStore(anotherConnection);
+      const view = await createView(anotherConnection, replacement, "h", "READY");
+      await replacement.updateReviewView(view.id, { viewTaskId: "outgoing" });
+      const index = { status: "ready" as const, summary: hoverSummary, files: { f1: { tokens: [], diagnostics: [] } } };
+      expect(await replacement.saveReviewViewHover(view.id, index, "outgoing")).toBe(true);
+      let entered!: () => void;
+      let release!: () => void;
+      const atMutation = new Promise<void>(resolve => { entered = resolve; });
+      const canFinish = new Promise<void>(resolve => { release = resolve; });
+      const outgoing = new PrismaTaskStore(stubClient(connection, { methods: { reviewViewHoverIndex: {
+        [method]: original => async (...args) => {
+          entered();
+          await canFinish;
+          return original(...args);
+        },
+      } } }));
+      const mutation = method === "upsert"
+        ? outgoing.saveReviewViewHover(view.id, { ...index, files: {} }, "outgoing")
+        : outgoing.deleteReviewViewHover(view.id, "outgoing");
+      try {
+        await Promise.race([atMutation, mutation.then(() => { throw new Error("Index mutation did not reach the barrier"); })]);
+        // A non-key UPDATE on the view needs this lock. NOWAIT proves the conflict without a timing guess.
+        await expect(anotherConnection.$queryRawUnsafe('SELECT id FROM "ReviewView" WHERE id = $1 FOR NO KEY UPDATE NOWAIT', view.id))
+          .rejects.toMatchObject({ code: "P2010", meta: { code: "55P03" } });
+      } finally {
+        release();
+        await mutation;
+      }
+      await replacement.updateReviewView(view.id, { viewTaskId: "replacement" }, { viewTaskId: "outgoing" });
+      expect(await replacement.saveReviewViewHover(view.id, index, "replacement")).toBe(true);
+      await expect(replacement.getReviewViewHoverFile(view.id, "f1")).resolves.toEqual(index.files.f1);
+    });
+
+    it("regenerates after an index writer holds the parent view beyond the default transaction timeout", async () => {
+      const writerDb = await freshPrismaClient();
+      const otherDb = await freshPrismaClient();
+      const observer = await freshPrismaClient();
+      const store = new PrismaTaskStore(otherDb);
+      const view = await createView(otherDb, store, "h", "READY");
+      await store.updateReviewView(view.id, { viewTaskId: "outgoing" });
+      let entered!: () => void;
+      let release!: () => void;
+      const atWrite = new Promise<void>(resolve => { entered = resolve; });
+      const canFinish = new Promise<void>(resolve => { release = resolve; });
+      const writer = new PrismaTaskStore(stubClient(writerDb, { methods: { reviewViewHoverIndex: {
+        upsert: original => async (...args) => {
+          entered();
+          await canFinish;
+          return original(...args);
+        },
+      } } }));
+      const write = writer.saveReviewViewHover(view.id, { status: "ready", summary: hoverSummary, files: {} }, "outgoing");
+      const reset = atWrite.then(() => store.updateReviewView(view.id, {
+        status: "GENERATING", viewTaskId: null, clearHoverIndex: true,
+      }, { viewTaskId: "outgoing" })).then(value => ({ value }), (error: unknown) => ({ error }));
+      try {
+        await Promise.race([atWrite, write.then(() => { throw new Error("Index write did not reach the barrier"); })]);
+        await vi.waitFor(async () => {
+          const [row] = await observer.$queryRawUnsafe<Array<{ blocked: boolean }>>(`SELECT EXISTS (
+            SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
+              AND query LIKE 'UPDATE %ReviewView%' AND cardinality(pg_blocking_pids(pid)) > 0
+          ) AS blocked`);
+          expect(row?.blocked).toBe(true);
+        }, { timeout: 4000, interval: 25 });
+        // Now the competing UPDATE is already waiting on the old writer.
+        await new Promise<void>(resolve => setTimeout(resolve, 5500));
+      } finally {
+        release();
+        await write;
+      }
+      await expect(reset).resolves.toMatchObject({ value: { status: "GENERATING" } });
+      await expect(store.getReviewViewHoverSummary(view.id)).resolves.toBeUndefined();
+    }, 30_000);
+
+    it("a transition committed between the guarded write and its commit cannot leave the index behind", async () => {
+      let afterCommit: (() => Promise<unknown>) | undefined;
+      const prisma = stubClient(await freshPrismaClient(), { transaction: async (run) => {
+        const result = await run();
+        const hook = afterCommit;
+        afterCommit = undefined;
+        if (hook) await hook();
+        return result;
+      } });
+      const store = new PrismaTaskStore(prisma);
+      const view = await createView(prisma, store, "h", "READY");
+      // The view turns SUPERSEDED right after the write commits, its own delete having run before it.
+      afterCommit = () => prisma.reviewView.updateMany({ where: { id: view.id }, data: { status: "SUPERSEDED" } });
+      expect(await store.saveReviewViewHover(view.id, { status: "pending", summary: { ...hoverSummary, status: "pending" }, files: {} })).toBe(false);
+      expect(await store.getReviewViewHoverSummary(view.id)).toBeUndefined();
+    });
+  });
+
+  /**
+   * The whole point of #82 P4-1's store change: `credentialId`, the action set,
+   * the time window, the keyset cursor, the order and the page size have to
+   * take effect in the query. These two cases used to assert the arguments
+   * handed to the fake Prisma client; on PostgreSQL each clause is asserted
+   * by the rows it keeps out (consolidation plan 1.4, F4b).
+   */
+  it("applies the credential audit filter, cursor, order and page size on PostgreSQL", async () => {
+    const prisma = await freshPrismaClient();
+    const store = new PrismaTaskStore(prisma);
+    const seed = async (createdAt: string, input: { action: AuditAction; credentialId: string }) => {
+      const event = await store.createAuditEvent({ source: "console", result: "success", projectId: 0, ...input });
+      await prisma.$executeRawUnsafe('UPDATE "AuditEvent" SET "createdAt" = $1 WHERE id = $2', new Date(createdAt), event.id);
+      return event.id;
+    };
+    const beforeWindow = await seed("2025-12-31T23:59:59.999Z", { action: "credential_used", credentialId: "cred-a" });
+    const atWindowStart = await seed("2026-01-01T00:00:00.000Z", { action: "credential_used", credentialId: "cred-a" });
+    const denied = await seed("2026-01-15T00:00:00.000Z", { action: "credential_denied", credentialId: "cred-a" });
+    const otherAction = await seed("2026-01-20T00:00:00.000Z", { action: "credential_bind", credentialId: "cred-a" });
+    const otherCredential = await seed("2026-01-20T00:00:00.000Z", { action: "credential_used", credentialId: "cred-b" });
+    const cursorTime = "2026-02-02T00:00:00.000Z";
+    await seed(cursorTime, { action: "credential_used", credentialId: "cred-a" });
+    await seed(cursorTime, { action: "credential_denied", credentialId: "cred-a" });
+    const afterCursor = await seed("2026-03-01T00:00:00.000Z", { action: "credential_used", credentialId: "cred-a" });
+    const actions = ["credential_used", "credential_denied"] as const;
+
+    // Two rows share the cursor's millisecond; PostgreSQL's own order decides
+    // which is the cursor row and which is "strictly older" by id.
+    const sameMillisecond = (await store.listAuditEvents({
+      credentialId: "cred-a", actions: [...actions], order: "desc", from: cursorTime, to: cursorTime,
+    })).map((event) => event.id);
+    expect(sameMillisecond).toHaveLength(2);
+    const [cursorId, olderAtCursor] = sameMillisecond as [string, string];
+
+    const filter = {
+      credentialId: "cred-a",
+      actions: [...actions],
+      order: "desc" as const,
+      from: "2026-01-01T00:00:00.000Z",
+      before: { createdAt: cursorTime, id: cursorId },
+    };
+    const page = (await store.listAuditEvents({ ...filter, limit: 50 })).map((event) => event.id);
+    // Newest first; within the cursor's millisecond only the lower id survives.
+    expect(page).toEqual([olderAtCursor, denied, atWindowStart]);
+    expect(page).not.toContain(otherCredential);
+    expect(page).not.toContain(otherAction);
+    expect(page).not.toContain(beforeWindow);
+    expect(page).not.toContain(afterCursor);
+    expect(page).not.toContain(cursorId);
+    // The page size reaches the query: the newest two of the three matching rows.
+    expect((await store.listAuditEvents({ ...filter, limit: 2 })).map((event) => event.id)).toEqual([olderAtCursor, denied]);
+  });
+
+  it("applies no action filter and no page size when the caller asks for neither", async () => {
+    const store = new PrismaTaskStore(await freshPrismaClient());
+    const own: string[] = [];
+    for (const action of ["credential_used", "rerun", "credential_bind"] as const) {
+      own.push((await store.createAuditEvent({ source: "console", result: "success", projectId: 0, taskId: "t-1", action })).id);
+    }
+    const otherTask = (await store.createAuditEvent({ source: "console", result: "success", projectId: 0, taskId: "t-2", action: "rerun" })).id;
+
+    const events = await store.listAuditEvents({ taskId: "t-1", actions: [] });
+
+    // `actions: []` filters nothing: every action of the task comes back.
+    expect(new Set(events.map((event) => event.action))).toEqual(new Set(["credential_used", "rerun", "credential_bind"]));
+    // No `limit`: every row of the task, and only the task's.
+    expect(events.map((event) => event.id).sort()).toEqual([...own].sort());
+    expect(events.map((event) => event.id)).not.toContain(otherTask);
+  });
+
+  it("keeps previous skills when replacement insert fails", async () => {
+    let failNextSkillCreate = false;
+    const prisma = stubClient(await freshPrismaClient(), { methods: { skillSnapshot: { createMany: (original) => async (...args) => {
+      if (failNextSkillCreate) {
+        failNextSkillCreate = false;
+        throw new Error("createMany failed");
+      }
+      return original(...args);
+    } } } });
+    const store = new PrismaTaskStore(prisma);
+    const task = await store.createTask(createReviewInput());
+    const original = [
+      {
+        id: "skill-1",
+        taskId: task.id,
+        name: "review-style",
+        source: "global" as const,
+        contentHash: "hash-1",
+        content: "Use concise findings.",
+        createdAt: new Date(0).toISOString(),
+      },
+    ];
+    const replacement = [
+      {
+        id: "skill-2",
+        taskId: task.id,
+        name: "project-style",
+        source: "project" as const,
+        contentHash: "hash-2",
+        content: "Use project rules.",
+        createdAt: new Date(1000).toISOString(),
+      },
+    ];
+
+    await store.setSkills(task.id, original);
+    failNextSkillCreate = true;
+    await expect(store.setSkills(task.id, replacement)).rejects.toThrow("createMany failed");
+
+    expect(await store.getSkills(task.id)).toEqual(original);
+  });
+
+  // #61 adversarial review (minor): the round-trip test in the store contract
+  // only writes well-formed arrays, so the validation in promptCompositionFromJson
+  // is the single line standing between a corrupted row and PromptCompositionPanel
+  // calling `.map` on a non-array — which takes down the whole task-detail page.
+  // Without this test that line could be deleted and the suite would stay green.
+  it.each([
+    ["not an array", "oops"],
+    ["null", null],
+    ["an object", { id: "x" }],
+    ["an array of null", [null]],
+    ["an entry missing reason", [{ id: "x", ownedBy: "s", verdict: "available" }]],
+    ["an entry with an unknown verdict", [{ id: "x", reason: "r", ownedBy: "s", verdict: "maybe" }]],
+    ["an entry with a non-string id", [{ id: 7, reason: "r", ownedBy: "s", verdict: "available" }]],
+  ])("drops a malformed skippedBlocks (%s) instead of surfacing it to the panel", async (_label, skippedBlocks) => {
+    const prisma = await freshPrismaClient();
+    const store = new PrismaTaskStore(prisma);
+    const task = await store.createTask(createReviewInput());
+
+    await store.updateTask(task.id, {
+      promptComposition: {
+        blocks: [{ id: "header", hash: "a".repeat(64) }],
+        promptHash: "c".repeat(64),
+        feSkillsSnapshotHit: false,
+        skippedBlocks,
+      } as unknown as NonNullable<Task["promptComposition"]>,
+    });
+
+    const reloaded = await store.getTask(task.id);
+    // The rest of the composition survives — only the malformed field is
+    // dropped, so provenance degrades to "not recorded" rather than vanishing.
+    expect(reloaded?.promptComposition?.promptHash).toBe("c".repeat(64));
+    expect(reloaded?.promptComposition?.blocks).toHaveLength(1);
+    expect(reloaded?.promptComposition).not.toHaveProperty("skippedBlocks");
+  });
+});
+
+describePrisma("PrismaTaskStore skill packages", () => {
+  it("creates, updates and soft-deletes a package with a reserved name", async () => {
+    const store = new PrismaTaskStore(await freshPrismaClient());
+    const created = await store.createSkillSource({
+      name: "go-skills", owner: "alice", ownerUserId: 2, kind: "git", location: "https://g/s.git", ref: "main",
+    });
+    expect(created).toMatchObject({ name: "go-skills", owner: "alice", status: "active", visibility: "public", ref: "main" });
+    await expect(store.createSkillSource({ name: "go-skills", owner: "bob", kind: "git", location: "https://g/b.git" }))
+      .rejects.toThrow("已被占用");
+
+    const synced = await store.updateSkillSource("go-skills", {
+      currentSha: "a".repeat(40),
+      manifest: { skills: [{ name: "r", path: "skills/r/SKILL.md" }], warnings: [] },
+      lastSyncedAt: "2026-10-01T00:00:00.000Z",
+      clear: ["ref"],
+    });
+    expect(synced).toMatchObject({ currentSha: "a".repeat(40), lastSyncedAt: "2026-10-01T00:00:00.000Z" });
+    expect(synced?.ref).toBeUndefined();
+    expect(synced?.manifest?.skills[0]?.name).toBe("r");
+
+    await store.updateSkillSource("go-skills", { deletedAt: new Date().toISOString() });
+    expect(await store.getSkillSource("go-skills")).toBeUndefined();
+    expect(await store.getSkillSource("go-skills", { includeDeleted: true })).toMatchObject({ name: "go-skills" });
+    expect(await store.listSkillSources()).toEqual([]);
+    await expect(store.createSkillSource({ name: "go-skills", owner: "bob", kind: "git", location: "https://g/b.git" }))
+      .rejects.toThrow("已被占用");
+
+    await store.updateSkillSource("go-skills", { deletedAt: "2020-01-01T00:00:00.000Z" });
+    expect(await store.createSkillSource({ name: "go-skills", owner: "bob", kind: "git", location: "https://g/b.git" }))
+      .toMatchObject({ owner: "bob" });
+  });
+
+  it("purges a package row, soft-deleted or not, with its imports", async () => {
+    const store = new PrismaTaskStore(await freshPrismaClient());
+    await store.createSkillSource({ name: "gone", owner: "bob", kind: "git", location: "https://g/b.git" });
+    await store.addSkillImport({ scopeKind: "user", scopeRef: "2" }, "gone", 2);
+    await store.updateSkillSource("gone", { deletedAt: new Date().toISOString() });
+    expect((await store.listSkillSources({ includeDeleted: true })).map((source) => source.name)).toEqual(["gone"]);
+    expect(await store.deleteSkillSource("gone")).toBe(true);
+    expect(await store.deleteSkillSource("gone")).toBe(false);
+    expect(await store.listSkillImports([{ scopeKind: "user", scopeRef: "2" }])).toEqual([]);
+    expect(await store.createSkillSource({ name: "gone", owner: "alice", kind: "git", location: "https://g/a.git" }))
+      .toMatchObject({ owner: "alice" });
+  });
+
+  it("round-trips a group package's owning group", async () => {
+    const store = new PrismaTaskStore(await freshPrismaClient());
+    const created = await store.createSkillSource({
+      name: "fe-helpers", owner: "alice", ownerGroupPath: "sample-infra", kind: "git", location: "https://g/h.git",
+    });
+    expect(created).toMatchObject({ owner: "alice", ownerGroupPath: "sample-infra" });
+    expect(created.ownerUserId).toBeUndefined();
+    expect(await store.getSkillSource("fe-helpers")).toMatchObject({ ownerGroupPath: "sample-infra" });
+    const personal = await store.createSkillSource({ name: "mine", owner: "bob", ownerUserId: 3, kind: "git", location: "https://g/m.git" });
+    expect(personal.ownerGroupPath).toBeUndefined();
+    expect(personal.marketplaceName).toBeUndefined();
+  });
+
+  it("round-trips a marketplace plugin package and restores a soft-deleted one", async () => {
+    const store = new PrismaTaskStore(await freshPrismaClient());
+    await store.createSkillSource({
+      name: "demo-merge-helper", owner: "alice", ownerGroupPath: "sample-infra", marketplaceName: "sample-marketplace", pluginName: "merge-helper",
+      kind: "git", location: "https://g/s.git", subdir: "merge-helper",
+    });
+    expect(await store.getSkillSource("demo-merge-helper")).toMatchObject({ marketplaceName: "sample-marketplace", pluginName: "merge-helper" });
+    await store.updateSkillSource("demo-merge-helper", { deletedAt: new Date().toISOString() });
+    expect(await store.getSkillSource("demo-merge-helper")).toBeUndefined();
+    await store.updateSkillSource("demo-merge-helper", { clear: ["deletedAt"] });
+    expect(await store.getSkillSource("demo-merge-helper")).toMatchObject({ pluginName: "merge-helper" });
+  });
+
+  it("imports idempotently per scope and cascades on name reuse", async () => {
+    const store = new PrismaTaskStore(await freshPrismaClient());
+    await store.createSkillSource({ name: "tools", owner: "bob", kind: "git", location: "https://g/t.git" });
+    const scope = { scopeKind: "group" as const, scopeRef: "fe/infra" };
+    const first = await store.addSkillImport(scope, "tools", 2);
+    expect(await store.addSkillImport(scope, "tools", 2)).toMatchObject({ id: first.id });
+    expect(await store.listSkillImports([scope])).toHaveLength(1);
+    expect(await store.listSkillImports([])).toEqual([]);
+    expect(await store.removeSkillImport(scope, "tools")).toBe(true);
+    expect(await store.removeSkillImport(scope, "tools")).toBe(false);
+  });
+});
+
+describePrisma("PrismaTaskStore skill bindings", () => {
+  it("stores one row per scope, including a single system row", async () => {
+    const store = new PrismaTaskStore(await freshPrismaClient());
+    const roles = { review: { skill: "go-skills:go-review", pinnedSha: "a".repeat(40) } };
+    await store.putSkillBinding({ scopeKind: "system" }, { roles, extraSkills: [] }, 1);
+    await store.putSkillBinding({ scopeKind: "system" }, { roles: {}, extraSkills: [{ remove: "x:y" }] });
+    await store.putSkillBinding({ scopeKind: "group", scopeRef: "fe/infra" }, { roles, extraSkills: [] });
+    const rows = await store.listSkillBindings([{ scopeKind: "system" }, { scopeKind: "group", scopeRef: "fe/infra" }, { scopeKind: "project", scopeRef: "7" }]);
+    expect(rows).toHaveLength(2);
+    expect(rows.find((row) => row.scopeKind === "system")).toMatchObject({ roles: {}, extraSkills: [{ remove: "x:y" }], updatedByUserId: 1 });
+    expect(rows.find((row) => row.scopeKind === "group")?.roles).toEqual(roles);
+    expect((await store.listAllSkillBindings()).map((row) => row.scopeKind).sort()).toEqual(["group", "system"]);
+    expect(await store.deleteSkillBinding({ scopeKind: "group", scopeRef: "fe/infra" })).toBe(true);
+    expect(await store.listSkillBindings([])).toEqual([]);
+  });
+});
+
+defineDependencyStoreContract({
+  name: "PrismaTaskStore",
+  describeFn: describePrisma,
+  createStore: async () => new PrismaTaskStore(await freshPrismaClient()),
+});
+
+defineProfileStoreContract({
+  name: "PrismaTaskStore",
+  describeFn: describePrisma,
+  createStore: async () => new PrismaTaskStore(await freshPrismaClient()),
+});

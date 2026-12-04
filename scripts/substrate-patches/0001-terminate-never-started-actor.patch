@@ -1,0 +1,242 @@
+--- a/cmd/atelet/main.go
++++ b/cmd/atelet/main.go
+@@ -717,8 +717,15 @@
+ 		return nil, ateerrors.NewGRPCError(ctx, codes.DataLoss, ateerrors.ReasonTerminalFileSystemError, ateerrors.ActorCrashedMetadata(), fmt.Errorf("while unmounting external volumes: %w", err))
+ 	}
+ 
+-	// Note: we do not crash the actor if resetting the directory fails.
+-	if err := resetActorDirs(actorUID); err != nil {
++	// An external snapshot is committed remotely before this point, and ateom
++	// has torn down the workload and its mounts. The actor may next resume on a
++	// different node, so leaving its source directory for a future Terminate
++	// would leak it. Local pauses still need their node-local snapshots.
++	if req.GetType() == ateletpb.CheckpointType_CHECKPOINT_TYPE_EXTERNAL {
++		if err := removeActorDirs(actorUID); err != nil {
++			return nil, fmt.Errorf("while reclaiming externally checkpointed actor dirs: %w", err)
++		}
++	} else if err := resetActorDirs(actorUID); err != nil {
+ 		return nil, fmt.Errorf("while resetting actor dirs: %w", err)
+ 	}
+ 
+@@ -1279,6 +1286,24 @@
+ 	var assetPaths map[string]string
+ 	sandboxRec, err := readSandboxRecord(actorUID)
+ 	if err != nil {
++		// Run fetches assets before creating any actor state. A cancelled fetch
++		// can therefore leave an assigned actor with nothing to terminate.
++		// Accept only complete filesystem absence and an identity-aware runtime
++		// NotFound. Never call TerminateWorkload here: that RPC may otherwise
++		// stop a different actor now using the worker.
++		if errors.Is(err, os.ErrNotExist) {
++			if _, dirErr := os.Lstat(ateompath.ActorPath(actorUID)); errors.Is(dirErr, os.ErrNotExist) {
++				client, dialErr := s.dialAteom(ctx, req.GetTargetAteomUid())
++				if dialErr != nil {
++					return nil, fmt.Errorf("checking never-started actor runtime: %w", dialErr)
++				}
++				_, statsErr := client.GetWorkloadStats(ctx, &ateompb.GetWorkloadStatsRequest{ActorUid: actorUID})
++				if status.Code(statsErr) == codes.NotFound {
++					return &ateletpb.TerminateResponse{}, nil
++				}
++				return nil, fmt.Errorf("cannot confirm never-started actor runtime absence: %v", statsErr)
++			}
++		}
+ 		return nil, fmt.Errorf("failed to read sandbox record during terminate (actor: %s, actorUID: %s): %w", actorRef, actorUID, err)
+ 	}
+ 	paths, err := s.ensureSandboxAssets(ctx, sandboxRec)
+--- a/cmd/atelet/lifecycle_test.go
++++ b/cmd/atelet/lifecycle_test.go
+@@ -28,6 +28,8 @@
+ 	"github.com/agent-substrate/substrate/internal/proto/ateletpb"
+ 	"github.com/agent-substrate/substrate/internal/proto/ateompb"
+ 	"google.golang.org/grpc"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
+ )
+ 
+ // useTempNodeDirs roots atelet's on-node state in temp directories so a test
+@@ -54,7 +56,10 @@
+ 	snapshotFiles map[string]string
+ 	// restored holds the file contents staged into the restore-state dir by
+ 	// the most recent RestoreWorkload.
+-	restored map[string]string
++	restored       map[string]string
++	statsErr       error
++	statsCalls     int
++	terminateCalls int
+ }
+ 
+ func (f *fakeAteom) RunWorkload(context.Context, *ateompb.RunWorkloadRequest) (*ateompb.RunWorkloadResponse, error) {
+@@ -86,7 +91,13 @@
+ 	return &ateompb.RestoreWorkloadResponse{}, nil
+ }
+ 
++func (f *fakeAteom) GetWorkloadStats(context.Context, *ateompb.GetWorkloadStatsRequest) (*ateompb.GetWorkloadStatsResponse, error) {
++	f.statsCalls++
++	return &ateompb.GetWorkloadStatsResponse{}, f.statsErr
++}
++
+ func (f *fakeAteom) TerminateWorkload(context.Context, *ateompb.TerminateWorkloadRequest) (*ateompb.TerminateWorkloadResponse, error) {
++	f.terminateCalls++
+ 	return &ateompb.TerminateWorkloadResponse{}, nil
+ }
+ 
+@@ -250,3 +261,58 @@
+ 		t.Errorf("reading actor dir %s: %v", actorDir, err)
+ 	}
+ }
++
++// TestTerminateNeverStarted verifies that failed asset fetches can be cleaned up
++// without stopping an unrelated workload or hiding missing/corrupt state.
++func TestTerminateNeverStarted(t *testing.T) {
++	for _, tc := range []struct {
++		name      string
++		statsErr  error
++		state     string
++		ok        bool
++		wantStats int
++	}{
++		{"empty worker", status.Error(codes.NotFound, "available"), "absent", true, 1},
++		{"different actor", status.Error(codes.NotFound, "executing another actor"), "absent", true, 1},
++		{"requested actor active", nil, "absent", false, 1},
++		{"requested actor booting", status.Error(codes.FailedPrecondition, "no cgroup yet"), "absent", false, 1},
++		{"runtime unavailable", status.Error(codes.Unavailable, "offline"), "absent", false, 1},
++		{"existing actor directory", status.Error(codes.NotFound, "available"), "directory", false, 0},
++		{"corrupt record", status.Error(codes.NotFound, "available"), "corrupt", false, 0},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			useTempNodeDirs(t)
++			const actorUID = "never-started-actor"
++			if tc.state != "absent" {
++				if err := os.MkdirAll(ateompath.ActorPath(actorUID), 0700); err != nil {
++					t.Fatal(err)
++				}
++				if tc.state == "corrupt" {
++					if err := os.WriteFile(filepath.Join(ateompath.ActorPath(actorUID), "sandbox-assets.json"), []byte("broken"), 0600); err != nil {
++						t.Fatal(err)
++					}
++				}
++			}
++			f := &fakeAteom{statsErr: tc.statsErr}
++			serveFakeAteom(t, f)
++			s := &AteomHerder{ateomDialer: newAteomDialer(1)}
++			_, err := s.Terminate(t.Context(), &ateletpb.TerminateRequest{
++				Atespace: "validation", ActorName: "probe", ActorUid: actorUID, TargetAteomUid: "worker", Spec: &ateletpb.WorkloadSpec{},
++			})
++			if (err == nil) != tc.ok {
++				t.Fatalf("Terminate error = %v; success wanted %v", err, tc.ok)
++			}
++			if f.statsCalls != tc.wantStats {
++				t.Fatalf("stats calls = %d; want %d", f.statsCalls, tc.wantStats)
++			}
++			if f.terminateCalls != 0 {
++				t.Fatal("must never terminate a workload without its sandbox record")
++			}
++			if tc.state != "absent" {
++				if _, err := os.Stat(ateompath.ActorPath(actorUID)); err != nil {
++					t.Fatalf("existing actor state removed: %v", err)
++				}
++			}
++		})
++	}
++}
+--- /dev/null
++++ b/cmd/atelet/external_checkpoint_cleanup_test.go
+@@ -0,0 +1,98 @@
++package main
++
++import (
++	"crypto/sha256"
++	"fmt"
++	"github.com/agent-substrate/substrate/internal/ateompath"
++	"github.com/agent-substrate/substrate/internal/proto/ateletpb"
++	"os"
++	"path/filepath"
++	"runtime"
++	"testing"
++)
++
++func TestExternalCheckpointReclaimsSourceAndRestores(t *testing.T) {
++	useTempNodeDirs(t)
++	ctx := t.Context()
++	store := &recordingObjectStorage{}
++
++	const (
++		atespace  = "ate-demo"
++		actorName = "counter"
++		actorUID  = "actor-uid-1"
++		ateomUID  = "ateom-uid-1"
++	)
++
++	ateom := &fakeAteom{snapshotFiles: map[string]string{"checkpoint.img": "guest-memory"}}
++	serveFakeAteom(t, ateom)
++
++	host := imageVolumeTestRegistry(t)
++	image := host + "/actor:v1"
++	pushTestImage(t, image, singleFileLayer(t, "bin/app", "app"))
++
++	// A single "runsc" asset served from a fake bucket: enough to exercise the
++	// content-addressed asset fetch without a gVisor release tarball.
++	runsc := []byte("runsc binary")
++	s := &AteomHerder{
++		ateomDialer:       newAteomDialer(1),
++		imageCache:        newImageVolumeStore(t),
++		anonGCSClient:     fakeObjectStorage{data: runsc},
++		gcsClient:         store,
++		systemInfoVolumes: newSystemInfoVolumeRefresher(nil, nil),
++	}
++	sandboxAssets := &ateletpb.SandboxAssets{
++		SandboxClass: "gvisor",
++		PauseImage:   image,
++		Assets: map[string]*ateletpb.ArchAssets{
++			runtime.GOARCH: {Files: map[string]*ateletpb.AssetFile{
++				runscAssetName: {
++					Url:    "gs://test-bucket/runsc",
++					Sha256: fmt.Sprintf("%x", sha256.Sum256(runsc)),
++				},
++			}},
++		},
++	}
++	spec := &ateletpb.WorkloadSpec{
++		Containers: []*ateletpb.Container{{Name: "app", Image: image, Command: []string{"/bin/app"}}},
++	}
++
++	if _, err := s.Run(ctx, &ateletpb.RunRequest{
++		Atespace:              atespace,
++		ActorName:             actorName,
++		ActorUid:              actorUID,
++		ActorTemplateAtespace: "default",
++		ActorTemplateName:     "counter",
++		TargetAteomUid:        ateomUID,
++		SandboxAssets:         sandboxAssets,
++		Spec:                  spec,
++	}); err != nil {
++		t.Fatalf("Run: %v", err)
++	}
++
++	req := &ateletpb.CheckpointRequest{Atespace: atespace, ActorName: actorName, ActorUid: actorUID, ActorTemplateAtespace: "default", ActorTemplateName: "counter", TargetAteomUid: ateomUID, Spec: spec, Scope: ateletpb.SnapshotScope_SNAPSHOT_SCOPE_FULL, Type: ateletpb.CheckpointType_CHECKPOINT_TYPE_EXTERNAL, Config: &ateletpb.CheckpointRequest_ExternalConfig{ExternalConfig: &ateletpb.ExternalCheckpointConfiguration{SnapshotUri: testSnapshotURI}}}
++	if _, err := s.Checkpoint(ctx, req); err != nil {
++		t.Fatalf("external checkpoint: %v", err)
++	}
++	if _, err := os.Stat(ateompath.ActorPath(actorUID)); !os.IsNotExist(err) {
++		t.Fatalf("source actor directory survived: %v", err)
++	}
++	if len(store.keys()) != 2 {
++		t.Fatalf("checkpoint and commit manifest not both persisted: %v", store.keys())
++	}
++	// Restore must work with no old source state; the remote manifest supplies assets.
++	_, err := s.Restore(ctx, &ateletpb.RestoreRequest{Atespace: atespace, ActorName: actorName, ActorUid: actorUID, ActorTemplateAtespace: "default", ActorTemplateName: "counter", TargetAteomUid: ateomUID, Spec: spec, Scope: ateletpb.SnapshotScope_SNAPSHOT_SCOPE_FULL, Type: ateletpb.CheckpointType_CHECKPOINT_TYPE_EXTERNAL, Config: &ateletpb.RestoreRequest_ExternalConfig{ExternalConfig: &ateletpb.ExternalCheckpointConfiguration{SnapshotUri: testSnapshotURI}}})
++	if err != nil {
++		t.Fatalf("restore with missing source state: %v", err)
++	}
++	if ateom.restored["checkpoint.img"] != "guest-memory" {
++		t.Fatalf("restored checkpoint changed: %v", ateom.restored)
++	}
++	// A failed upload must retain the captured bytes for diagnosis/recovery.
++	store.putErr = fmt.Errorf("upload offline")
++	if _, err := s.Checkpoint(ctx, req); err == nil {
++		t.Fatal("upload failure accepted")
++	}
++	if _, err := os.Stat(filepath.Join(ateompath.CheckpointStateDir(actorUID), "checkpoint.img")); err != nil {
++		t.Fatalf("failed upload lost checkpoint: %v", err)
++	}
++}

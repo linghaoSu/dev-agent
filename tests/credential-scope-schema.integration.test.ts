@@ -1,0 +1,126 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import {
+  deriveTestDatabaseUrl,
+  requireSafeTestDatabaseUrl,
+  resetPrismaDatabase,
+} from "./helpers/test-database.ts";
+
+const testDatabaseUrl = process.env.TEST_DATABASE_URL;
+const describePrisma = testDatabaseUrl ? describe : describe.skip;
+const prismaClientModule = "../apps/server/node_modules/@prisma/client/index.js";
+
+interface CredentialScopeClient {
+  agentCredential: {
+    create(args: { data: Record<string, unknown> }): Promise<{ id: string }>;
+    delete(args: { where: { id: string } }): Promise<unknown>;
+    deleteMany(args?: Record<string, unknown>): Promise<unknown>;
+  };
+  credentialBinding: {
+    create(args: { data: Record<string, unknown> }): Promise<{ id: string }>;
+    count(args?: Record<string, unknown>): Promise<number>;
+  };
+  proxyTaskToken: {
+    create(args: { data: Record<string, unknown> }): Promise<{ tokenHash: string }>;
+    updateMany(args: Record<string, unknown>): Promise<{ count: number }>;
+    deleteMany(args?: Record<string, unknown>): Promise<{ count: number }>;
+  };
+  $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
+  $disconnect(): Promise<void>;
+}
+
+/**
+ * The migration's own text pin cannot prove the DDL behaves on Postgres — a
+ * partial index with different parentheses still reads the same. These two
+ * cases exercise the only real database behaviour this migration introduces.
+ */
+describePrisma("credential scope schema on Postgres", () => {
+  let prisma: CredentialScopeClient;
+
+  beforeAll(async () => {
+    // Its own database: store parity resets TEST_DATABASE_URL on every store it
+    // builds, and vitest runs the two files concurrently.
+    const databaseUrl = deriveTestDatabaseUrl(requireSafeTestDatabaseUrl(), "credential_scope");
+    // Built from the migrations (resetPrismaDatabase), so the partial unique
+    // indexes under test exist exactly as production has them.
+    await resetPrismaDatabase(databaseUrl);
+    const { PrismaClient } = await import(prismaClientModule) as {
+      PrismaClient: new (options: { datasources: { db: { url: string } } }) => CredentialScopeClient;
+    };
+    prisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+  }, 120_000);
+
+  afterAll(async () => {
+    await prisma?.$disconnect();
+  });
+
+  it("cascades binding rows when the credential is deleted", async () => {
+    const credential = await prisma.agentCredential.create({
+      data: { method: "apikey", label: "cascade", ownerGitlabUserId: 1, ownerUsername: "alice" },
+    });
+    await prisma.credentialBinding.create({
+      data: { credentialId: credential.id, targetKind: "project", targetRef: "42", boundByUserId: 1 },
+    });
+
+    await prisma.agentCredential.delete({ where: { id: credential.id } });
+
+    expect(await prisma.credentialBinding.count({ where: { credentialId: credential.id } })).toBe(0);
+  });
+
+  it("keeps ProxyTaskToken rows alive after their credential is deleted", async () => {
+    const credential = await prisma.agentCredential.create({
+      data: { method: "copilot", label: "tokens", ownerGitlabUserId: 3, ownerUsername: "carol" },
+    });
+    await prisma.proxyTaskToken.create({
+      data: {
+        tokenHash: `hash-${credential.id}`,
+        taskId: "task-1",
+        credentialId: credential.id,
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+
+    // No foreign key by design: the token row must outlive both its Task (which
+    // retention prunes) and its credential, or the audit trail is gone before
+    // the token's own retention window is.
+    await prisma.agentCredential.delete({ where: { id: credential.id } });
+
+    const revoked = await prisma.proxyTaskToken.updateMany({
+      where: { credentialId: credential.id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    expect(revoked.count).toBe(1);
+    // Idempotent: the `revokedAt: null` filter is what makes a second revoke a
+    // no-op rather than a timestamp bump.
+    const again = await prisma.proxyTaskToken.updateMany({
+      where: { credentialId: credential.id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    expect(again.count).toBe(0);
+    await prisma.proxyTaskToken.deleteMany({ where: { credentialId: credential.id } });
+  });
+
+  it("indexes ProxyTaskToken on its primary key plus taskId, credentialId, expiresAt and the Session scope", async () => {
+    const rows = await prisma.$queryRawUnsafe<{ indexname: string }[]>(
+      `SELECT indexname FROM pg_indexes WHERE tablename = 'ProxyTaskToken' ORDER BY indexname`,
+    );
+    expect(rows.map((row) => row.indexname)).toEqual([
+      "ProxyTaskToken_credentialId_idx",
+      "ProxyTaskToken_expiresAt_idx",
+      "ProxyTaskToken_pkey",
+      "ProxyTaskToken_taskId_idx",
+      // 20261002100000_session_proxy_token_scope: a Session revokes only its own tokens.
+      "ProxyTaskToken_taskId_sessionId_idx",
+    ]);
+  });
+
+  it("rejects a second system-scope binding for the same credential", async () => {
+    const credential = await prisma.agentCredential.create({
+      data: { method: "apikey", label: "system", ownerGitlabUserId: 2, ownerUsername: "bob" },
+    });
+    const data = { credentialId: credential.id, targetKind: "system", targetRef: null, boundByUserId: 2 };
+    await prisma.credentialBinding.create({ data });
+
+    await expect(prisma.credentialBinding.create({ data })).rejects.toMatchObject({ code: "P2002" });
+  });
+});

@@ -1,0 +1,1187 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+
+import { formatCostUsd, formatDuration, formatTokenCount } from "../components/shared.ts";
+import { taskStatusLabel } from "../task-status.ts";
+import type { EChartsOption, ECharts } from "../echarts-lite.ts";
+import type {
+  Task,
+  TokenUsageDashboard,
+  TokenUsageBreakdownRow,
+  TokenUsageDimension,
+  TokenUsagePeriod,
+  TokenUsageTaskRow,
+  OperationsPeriodStats,
+} from "../api.ts";
+import type { ReviewViewUsagePart } from "@ci-agent/shared";
+
+const periodLabels = {
+  day: "今日",
+  week: "本周",
+  month: "本月",
+} as const;
+type PeriodKey = keyof typeof periodLabels;
+
+/* `mono` marks the dimensions keyed by identifiers rather than人 names; only
+   those get the monospaced label. */const primaryDimensions: Array<{ id: TokenUsageDimension; mono: boolean; title: string }> = [
+  { id: "project", mono: true, title: "按项目" },
+  { id: "actor", mono: false, title: "按触发者" },
+];
+const secondaryDimensions: Array<{ id: TokenUsageDimension; mono: boolean; title: string }> = [
+  { id: "model", mono: true, title: "按模型" },
+  { id: "agent", mono: true, title: "按 Agent" },
+];
+
+const rangeOptions = [7, 15, 30] as const;
+const dateFormatter = new Intl.DateTimeFormat("zh-CN", {
+  day: "numeric",
+  month: "short",
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+});
+
+/**
+ * Charts are canvas, so they cannot inherit the stylesheet's design tokens.
+ * These read the same custom properties off :root and re-read them whenever
+ * the theme attribute flips, keeping the charts in step with the rest of the
+ * console in both light and dark.
+ */
+const CHART_TOKENS = ["--ac", "--ac-strong", "--warn", "--ok", "--err", "--mut", "--t2", "--t3", "--line"] as const;
+
+/** Dark-theme literals, used when there is no DOM to read the tokens from. */
+const CHART_TOKEN_FALLBACKS: Record<(typeof CHART_TOKENS)[number], string> = {
+  "--ac": "#7c88dd",
+  "--ac-strong": "#8f9af0",
+  "--warn": "#d2a24c",
+  "--ok": "#5cb894",
+  "--err": "#d97a7a",
+  "--mut": "#8b909c",
+  "--t2": "#9ba1ad",
+  "--t3": "#7d8290",
+  "--line": "#23252d",
+};
+
+type ChartTheme = {
+  palette: string[];
+  accent: string;
+  warn: string;
+  axisLabel: { color: string; fontSize: number };
+  splitLine: { lineStyle: { color: string } };
+  throughput: string[];
+};
+
+function readChartTheme(): ChartTheme {
+  // Server-rendered passes (and the SSR-based UI tests) have no DOM to read
+  // custom properties from, so fall back to the dark palette's literals.
+  const styles = typeof getComputedStyle === "function" && typeof document !== "undefined"
+    ? getComputedStyle(document.documentElement)
+    : undefined;
+  const read = (name: (typeof CHART_TOKENS)[number]) =>
+    styles?.getPropertyValue(name).trim() || CHART_TOKEN_FALLBACKS[name];
+  const accent = read("--ac");
+  const accentStrong = read("--ac-strong");
+  const warn = read("--warn");
+  return {
+    palette: [accent, warn, read("--ok"), accentStrong, read("--err"), read("--mut"), read("--t2"), read("--t3")],
+    accent,
+    warn,
+    axisLabel: { color: read("--t3"), fontSize: 11 },
+    splitLine: { lineStyle: { color: read("--line") } },
+    throughput: [read("--ok"), read("--err"), read("--mut")],
+  };
+}
+
+export function useChartTheme(): ChartTheme {
+  const [theme, setTheme] = useState(readChartTheme);
+  useEffect(() => {
+    const observer = new MutationObserver(() => setTheme(readChartTheme()));
+    observer.observe(document.documentElement, { attributeFilter: ["data-theme"] });
+    return () => observer.disconnect();
+  }, []);
+  return theme;
+}
+
+// "≈ $1.25" when every token was priced; "≈ $1.25+(部分)" when the bucket also
+// contains usage from models missing in the pricing table, so a partial sum is
+// never mistaken for full coverage.
+function costLabel(costUsd: number | undefined, unpricedTokens: number): string | undefined {
+  if (costUsd === undefined) {
+    return undefined;
+  }
+  return unpricedTokens > 0
+    ? `≈ ${formatCostUsd(costUsd)}+（部分估算）`
+    : `≈ ${formatCostUsd(costUsd)}`;
+}
+
+const triggerLabels: Record<string, string> = {
+  MR_ASSIGNED_REVIEW: "MR 指派评审",
+  MR_UPDATED_REVIEW: "MR 更新评审",
+  ISSUE_ASSIGNED_PLAN: "Issue 规划",
+  ISSUE_PLAN_REVISED: "Issue 规划修订",
+  MR_FIX_PLAN: "MR 修复规划",
+  MR_FIX_PLAN_REVISED: "MR 修复规划修订",
+  MR_FIX_PLAN_APPROVED_IMPLEMENTATION: "MR 修复实施",
+  MR_REVIEW_FOLLOWUP: "MR 评审跟进",
+  MR_AUTO_FIX: "MR 自动修复",
+  ISSUE_PLAN_APPROVED_IMPLEMENTATION: "Issue 规划实施",
+  ISSUE_PLANNED_IMPLEMENTATION: "Issue 实施",
+  CI_REBASE: "CI Rebase",
+  SLASH_REVIEW: "/review",
+  SLASH_FIX: "/fix",
+  SLASH_BATCH: "/batch",
+  SESSION_OPEN: "会话开启",
+  SESSION_CLOSE: "会话关闭",
+  SESSION_ASK: "会话提问",
+  SKILL_COMMAND: "技能命令",
+  MR_REVIEW_VIEW: "审查视图",
+  MR_REVIEW_VIEW_COMPARE: "审查视图对比说明",
+  MR_REVIEW_VIEW_HOVER: "审查视图类型信息",
+  PROFILE_HARVEST: "画像收集",
+  PROFILE_DEPENDENCY_SCAN: "依赖扫描",
+  PROFILE_CHANGE_NOTICE: "变更须知",
+};
+
+function useEChart(option: EChartsOption | null) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const chartRef = useRef<ECharts | null>(null);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || !option) {
+      return;
+    }
+    let cancelled = false;
+    let observer: ResizeObserver | undefined;
+    // echarts is loaded lazily so non-dashboard console pages never download
+    // the chart bundle.
+    void import("../echarts-lite.ts").then((lib) => {
+      if (cancelled || !containerRef.current) {
+        return;
+      }
+      // The empty-state branch unmounts the chart container; when data comes
+      // back React mounts a NEW div, so an instance bound to the old detached
+      // DOM must be disposed and re-initialized on the current container.
+      if (chartRef.current && chartRef.current.getDom() !== containerRef.current) {
+        chartRef.current.dispose();
+        chartRef.current = null;
+      }
+      const chart = chartRef.current ?? lib.init(containerRef.current);
+      chartRef.current = chart;
+      chart.setOption({ aria: { enabled: true }, ...option }, true);
+      observer = new ResizeObserver(() => chart.resize());
+      observer.observe(containerRef.current);
+    });
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+    };
+  }, [option]);
+
+  useEffect(() => () => {
+    chartRef.current?.dispose();
+    chartRef.current = null;
+  }, []);
+
+  return containerRef;
+}
+
+const gridDefaults = { left: 8, right: 16, top: 32, bottom: 8, containLabel: true };
+
+export function TokenUsageDashboardView({
+  dashboard,
+}: {
+  dashboard: TokenUsageDashboard | null;
+}) {
+  const [breakdownPeriod, setBreakdownPeriod] = useState<PeriodKey>("day");
+
+  if (!dashboard) {
+    return <div className="empty-state">正在加载 Token 消耗数据…</div>;
+  }
+
+  return (
+    <section className="token-dashboard" aria-label="Token 消耗与运营 Dashboard">
+      <div className="token-period-grid">
+        {(Object.keys(periodLabels) as PeriodKey[]).map((period) => (
+          <PeriodSummaryCard
+            key={period}
+            label={periodLabels[period]}
+            period={dashboard.periods[period]}
+            operations={dashboard.operations?.periods[period]}
+          />
+        ))}
+      </div>
+
+      <KpiRow dashboard={dashboard} />
+
+      <TokenTrendPanel dashboard={dashboard} />
+
+      <BreakdownSection
+        period={breakdownPeriod}
+        periods={dashboard.periods}
+        onPeriodChange={setBreakdownPeriod}
+      />
+
+      <OperationsRow dashboard={dashboard} />
+
+      <TopTasksPanel period={dashboard.periods[breakdownPeriod]} periodLabel={periodLabels[breakdownPeriod]} />
+
+      <div className="token-chart-grid">
+        <TaskThroughputCard dashboard={dashboard} />
+        <ActivityMixCard dashboard={dashboard} />
+      </div>
+    </section>
+  );
+}
+
+/* ---------------------------------------------------------------- KPI row */
+
+/**
+ * The design puts a "P95 · 412K" sub-line under the average KPIs. The server
+ * models several distinct states and the hint must not collapse them:
+ *   - `percentiles` absent          → the period reported no per-task data
+ *   - sample count 0                → no samples of THIS metric (duration is
+ *                                     counted separately from tokens/cost)
+ *   - `p95*` absent, samples > 0    → too few samples for a stable P95
+ *   - `p95*` present                → the real figure
+ */
+function p95Hint(
+  value: number | undefined,
+  samples: number | undefined,
+  format: (value: number) => string,
+): string {
+  if (samples === undefined) {
+    return "暂无 P95 · 无统计数据";
+  }
+  if (samples === 0) {
+    return "暂无 P95 · 无样本";
+  }
+  if (value === undefined) {
+    return `样本不足，暂不计算 P95（${samples} 个）`;
+  }
+  return `P95 · ${format(value)}（${samples} 个样本）`;
+}
+
+/**
+ * The design's six-up KPI strip. Every figure is derived from the token-usage
+ * payload; nothing here is a placeholder.
+ */
+function KpiRow({ dashboard }: { dashboard: TokenUsageDashboard }) {
+  const day = dashboard.periods.day;
+  const ops = dashboard.operations?.periods.day;
+  const total = day.total;
+  const percentiles = day.percentiles;
+
+  // `cachedInputTokens` carries two different meanings depending on the
+  // provider: OpenAI reports cached input as a SUBSET of inputTokens, while
+  // Anthropic's cache-read is counted SEPARATELY from input. Dividing the two
+  // in a mixed-provider period yields ratios above 100%, so this reports the
+  // cached volume itself and leaves the ratio to a future server-side
+  // normalisation that knows each row's model.
+  const cachedTokens = total.cachedInputTokens > 0 ? formatTokenCount(total.cachedInputTokens) : "—";
+  // Averages divide by the number of tasks that REPORTED USAGE in this window,
+  // not by the period's task count: the numerator is attributed by usage
+  // timestamp while taskCount is attributed by creation, so a task created
+  // yesterday and run today would otherwise divide today's tokens by zero.
+  const usageSamples = percentiles?.taskSamples ?? 0;
+  const avgTokens = usageSamples > 0 ? formatTokenCount(total.totalTokens / usageSamples) : "—";
+  // The cost numerator covers only priced models, but the sample count covers
+  // every task that reported usage. Dividing one by the other would spread a
+  // partial numerator across the full denominator and systematically
+  // understate per-task cost, so the average is withheld when any token in
+  // the period went unpriced.
+  const avgCost = usageSamples > 0 && day.estimatedCostUsd !== undefined && day.unpricedTokens === 0
+    ? formatCostUsd(day.estimatedCostUsd / usageSamples)
+    : "—";
+  const pricedTokens = total.totalTokens - day.unpricedTokens;
+  const unitCost = day.estimatedCostUsd !== undefined && pricedTokens > 0
+    ? formatCostUsd(day.estimatedCostUsd / (pricedTokens / 1_000_000))
+    : "—";
+  const successRate = ops?.successRate !== undefined ? `${(ops.successRate * 100).toFixed(1)}%` : "—";
+  const avgDuration = ops?.avgDurationMs !== undefined ? formatDuration(ops.avgDurationMs) : "—";
+
+  return (
+    <div className="token-kpi-row" aria-label="今日关键指标">
+      <KpiCard label="缓存读取 token" value={cachedTokens} hint="各 provider 口径不同，未折算命中率" tone="good" />
+      <KpiCard
+        label="平均每任务 token"
+        value={avgTokens}
+        hint={p95Hint(percentiles?.p95TotalTokens, percentiles?.taskSamples, formatTokenCount)}
+      />
+      <KpiCard
+        label="平均每任务成本"
+        value={avgCost}
+        hint={day.unpricedTokens > 0
+          ? "部分模型无定价，均值不可比"
+          : p95Hint(percentiles?.p95EstimatedCostUsd, percentiles?.taskSamples, formatCostUsd)}
+      />
+      <KpiCard label="单位 token 成本" value={unitCost} unit="/M" hint="加权（含缓存折价）" />
+      <KpiCard
+        label="任务成功率"
+        value={successRate}
+        hint={ops ? `完成 ${ops.completed} · 失败 ${ops.failed}` : undefined}
+        tone="good"
+      />
+      <KpiCard
+        label="平均任务时长"
+        value={avgDuration}
+        hint={p95Hint(percentiles?.p95DurationMs, percentiles?.durationSamples, formatDuration)}
+      />
+    </div>
+  );
+}
+
+/** The design's second, operations-oriented KPI strip. */
+function OperationsRow({ dashboard }: { dashboard: TokenUsageDashboard }) {
+  const operations = dashboard.operations;
+  if (!operations) {
+    return null;
+  }
+  const day = operations.periods.day;
+  const week = operations.periods.week;
+  const month = operations.periods.month;
+  const pct = (value?: number) => (value !== undefined ? `${(value * 100).toFixed(1)}%` : "—");
+
+  return (
+    <div className="token-kpi-row token-ops-row" aria-label="运营指标">
+      <KpiCard
+        label="排队中"
+        value={String(operations.snapshot.pending)}
+        hint="当前 PENDING 任务"
+      />
+      <KpiCard
+        label="运行中"
+        value={String(operations.snapshot.running)}
+        hint="当前 RUNNING 任务"
+      />
+      <KpiCard
+        label="今日任务数"
+        value={String(day.taskCount)}
+        hint={`${day.completed + day.failed + day.cancelled + day.superseded} 已终态`}
+      />
+      <KpiCard
+        label="本周成功率"
+        value={pct(week.successRate)}
+        hint={`今日 ${pct(day.successRate)} · 本月 ${pct(month.successRate)}`}
+        tone="good"
+      />
+      <KpiCard
+        label="失败 / 取消"
+        value={`${day.failed} / ${day.cancelled}`}
+        hint={`被取代 ${day.superseded} · 进行中 ${day.active}`}
+      />
+      <KpiCard
+        label="平均时长"
+        value={day.avgDurationMs !== undefined ? formatDuration(day.avgDurationMs) : "—"}
+        hint={week.avgDurationMs !== undefined ? `本周 ${formatDuration(week.avgDurationMs)}` : undefined}
+      />
+      <KpiCard
+        label="本周 Token"
+        value={formatTokenCount(dashboard.periods.week.total.totalTokens)}
+        hint={costLabel(dashboard.periods.week.estimatedCostUsd, dashboard.periods.week.unpricedTokens)
+          ?? "无成本估算"}
+      />
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------- top tasks */
+
+/**
+ * The design's "Top 消耗任务" table. Rows come straight from the server's
+ * per-task aggregation; every optional column falls back to "—" rather than
+ * borrowing a value from a neighbouring field.
+ */
+function TopTasksPanel({ period, periodLabel }: { period: TokenUsagePeriod; periodLabel: string }) {
+  const rows = period.topTasks;
+  return (
+    <article className="token-top-tasks">
+      <header>
+        <h2>Top 消耗任务 · {periodLabel}</h2>
+        <span className="token-card-subtitle">按 token 降序</span>
+      </header>
+      {rows && rows.length > 0
+        ? (
+          <div className="token-top-scroll">
+            <table className="token-top-table">
+              <thead>
+                <tr>
+                  <th scope="col">taskId</th>
+                  <th scope="col">目标</th>
+                  <th scope="col">模型</th>
+                  <th className="num" scope="col">token</th>
+                  <th className="num" scope="col">成本</th>
+                  <th className="num" scope="col">时长</th>
+                  <th scope="col">状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((task) => <TopTaskRow key={task.taskId} task={task} />)}
+              </tbody>
+            </table>
+          </div>
+        )
+        : <div className="token-period-empty">该周期暂无单任务消耗数据</div>}
+    </article>
+  );
+}
+
+function TopTaskRow({ task }: { task: TokenUsageTaskRow }) {
+  const reference = task.reference
+    ? (task.referenceUrl
+      ? <a className="token-top-ref" href={task.referenceUrl} rel="noreferrer" target="_blank">{task.reference}</a>
+      : <span className="token-top-ref">{task.reference}</span>)
+    : null;
+  return (
+    <tr>
+      <td className="token-top-id" title={task.taskId}>{task.taskId}</td>
+      <td className="token-top-target">
+        {reference}
+        <span className="token-top-title" title={task.projectPath}>
+          {task.title ?? task.projectPath}
+        </span>
+      </td>
+      <td>{task.model ?? task.agent ?? "—"}</td>
+      <td className="num">{formatTokenCount(task.totalTokens)}</td>
+      <td className="num" title={task.unpricedTokens > 0 ? "部分模型无定价，成本为部分估算" : undefined}>
+        {task.estimatedCostUsd !== undefined
+          ? `${formatCostUsd(task.estimatedCostUsd)}${task.unpricedTokens > 0 ? "+" : ""}`
+          : "—"}
+      </td>
+      <td className="num">{task.durationMs !== undefined ? formatDuration(task.durationMs) : "—"}</td>
+      <td>
+        {task.status
+          ? <span className={`status-chip ${task.status.toLowerCase()}`}>{taskStatusLabel(task.status)}</span>
+          : "—"}
+      </td>
+    </tr>
+  );
+}
+
+function KpiCard({
+  label,
+  value,
+  unit,
+  hint,
+  tone,
+}: {
+  label: string;
+  value: string;
+  unit?: string;
+  hint?: string;
+  tone?: "good";
+}) {
+  return (
+    <article className={tone === "good" ? "token-kpi-card good" : "token-kpi-card"}>
+      <span>{label}</span>
+      <strong>
+        {value}
+        {unit ? <em>{unit}</em> : null}
+      </strong>
+      {hint && <small>{hint}</small>}
+    </article>
+  );
+}
+
+/* ------------------------------------------------------------ period cards */
+
+/**
+ * The design's ▲12% / ▼7% period-over-period marker.
+ *
+ * Direction colour is deliberately inverted relative to the usual "green is
+ * up": this measures SPEND, so growth is the bad outcome (warn) and a drop is
+ * the good one (ok).
+ *
+ * `ratio === undefined` means the server omitted it because the previous
+ * period had no usage at all — there is no baseline to compare against, which
+ * is NOT the same as 0% change, so it renders as "—".
+ */
+function PeriodDelta({ label, ratio }: { label: string; ratio?: number }) {
+  if (ratio === undefined) {
+    return (
+      <span
+        aria-label={`${label}：上一周期无用量，无环比基线`}
+        className="token-delta token-delta-none"
+        title={`${label}：上一周期无用量，无法计算环比`}
+      >
+        —
+      </span>
+    );
+  }
+  const percent = Math.abs(ratio * 100);
+  // Below 0.05% the rounded figure would print "0.0%" with an arrow implying a
+  // direction the data does not support, so it reads as flat instead.
+  const flat = percent < 0.05;
+  const up = ratio > 0;
+  const direction = flat ? "基本持平" : up ? "上升" : "下降";
+  const tone = flat ? "token-delta-flat" : up ? "token-delta-up" : "token-delta-down";
+  return (
+    <span
+      aria-label={`${label}较上一周期${direction} ${percent.toFixed(1)}%`}
+      className={`token-delta ${tone}`}
+      title={`${label}较上一周期${direction}`}
+    >
+      {flat ? "" : up ? "▲" : "▼"}{percent.toFixed(percent < 10 ? 1 : 0)}%
+    </span>
+  );
+}
+
+function PeriodSummaryCard({
+  label,
+  period,
+  operations,
+}: {
+  label: string;
+  period: TokenUsagePeriod;
+  operations?: OperationsPeriodStats;
+}) {
+  const previous = period.previous;
+  return (
+    <article className="token-period-card">
+      <header>
+        <div className="token-period-title">
+          <h2>{label}</h2>
+          <PeriodDelta label="Token 用量" ratio={previous?.changeRatio} />
+        </div>
+        <span>{dateFormatter.format(new Date(period.startAt))}起 · 上海时间</span>
+      </header>
+      <div className="token-period-headline">
+        <strong>{formatTokenCount(period.total.totalTokens)}</strong>
+        {period.estimatedCostUsd !== undefined && (
+          <em title={period.unpricedTokens > 0
+            ? `按模型定价估算，仅供参考；另有 ${formatTokenCount(period.unpricedTokens)} tokens 未识别定价，未计入`
+            : "按模型定价估算，仅供参考"}
+          >
+            {costLabel(period.estimatedCostUsd, period.unpricedTokens)}
+            {operations ? ` · ${operations.taskCount} 个任务` : ""}
+          </em>
+        )}
+      </div>
+      {previous ? (
+        <p className="token-period-compare">
+          上一周期 {formatTokenCount(previous.total.totalTokens)}
+          {previous.estimatedCostUsd !== undefined ? ` · ${formatCostUsd(previous.estimatedCostUsd)}` : ""}
+          {" · 成本环比 "}
+          <PeriodDelta label="成本" ratio={previous.costChangeRatio} />
+        </p>
+      ) : (
+        <p className="token-period-compare token-period-compare-none">暂无上一周期数据</p>
+      )}
+      <dl className="token-period-totals">
+        <TokenTotal label="input" value={formatTokenCount(period.total.inputTokens)} />
+        <TokenTotal label="output" value={formatTokenCount(period.total.outputTokens)} />
+        <TokenTotal label="cached" value={formatTokenCount(period.total.cachedInputTokens)} />
+      </dl>
+      {operations && (
+        <dl className="token-period-totals token-period-ops">
+          <TokenTotal label="任务数" value={String(operations.taskCount)} />
+          <TokenTotal
+            label="成功率"
+            value={operations.successRate !== undefined ? `${(operations.successRate * 100).toFixed(0)}%` : "—"}
+          />
+          <TokenTotal
+            label="平均耗时"
+            value={operations.avgDurationMs !== undefined ? formatDuration(operations.avgDurationMs) : "—"}
+          />
+        </dl>
+      )}
+    </article>
+  );
+}
+
+/* ------------------------------------------------------------------ trend */
+
+/**
+ * Full-width trend panel matching the design's `#tk-trend`: a panel head with
+ * the timezone note and a range segmented control, and a token + cost chart.
+ * The chart stays on ECharts but takes every colour from `useChartTheme()`.
+ */
+function TokenTrendPanel({ dashboard }: { dashboard: TokenUsageDashboard }) {
+  const chartTheme = useChartTheme();
+  const [rangeDays, setRangeDays] = useState<(typeof rangeOptions)[number]>(30);
+  const points = useMemo(() => (dashboard.daily ?? []).slice(-rangeDays), [dashboard.daily, rangeDays]);
+  const rangeTotal = points.reduce((sum, point) => sum + point.total.totalTokens, 0);
+  const rangeCost = points.reduce<number | undefined>(
+    (sum, point) => point.estimatedCostUsd === undefined ? sum : (sum ?? 0) + point.estimatedCostUsd,
+    undefined,
+  );
+  const rangeUnpriced = points.reduce((sum, point) => sum + (point.unpricedTokens ?? 0), 0);
+  const hasCost = points.some((point) => point.estimatedCostUsd !== undefined);
+
+  const option = useMemo<EChartsOption | null>(() => {
+    if (points.length === 0) {
+      return null;
+    }
+    return {
+      color: [chartTheme.accent, chartTheme.warn],
+      tooltip: {
+        trigger: "axis",
+        valueFormatter: (value: unknown) => typeof value === "number" ? formatTokenCount(value) : String(value ?? "—"),
+      },
+      legend: { show: false },
+      grid: { ...gridDefaults, top: 16 },
+      xAxis: {
+        type: "category",
+        boundaryGap: false,
+        data: points.map((point) => point.date.slice(5)),
+        axisLabel: chartTheme.axisLabel,
+        axisLine: { lineStyle: { color: chartTheme.splitLine.lineStyle.color } },
+        axisTick: { show: false },
+      },
+      yAxis: [
+        {
+          type: "value",
+          axisLabel: { ...chartTheme.axisLabel, formatter: (value: number) => formatTokenCount(value) },
+          splitLine: chartTheme.splitLine,
+        },
+        ...(hasCost
+          ? [{
+            type: "value" as const,
+            axisLabel: { ...chartTheme.axisLabel, formatter: (value: number) => `$${value}` },
+            splitLine: { show: false },
+          }]
+          : []),
+      ],
+      series: [
+        {
+          name: "Token",
+          type: "line",
+          smooth: true,
+          showSymbol: false,
+          areaStyle: { opacity: 0.14 },
+          lineStyle: { width: 2 },
+          data: points.map((point) => point.total.totalTokens),
+        },
+        ...(hasCost
+          ? [{
+            name: "成本",
+            type: "line" as const,
+            smooth: true,
+            showSymbol: false,
+            yAxisIndex: 1,
+            lineStyle: { width: 2 },
+            tooltip: {
+              valueFormatter: (value: unknown) =>
+                typeof value === "number" ? formatCostUsd(value) : "—",
+            },
+            data: points.map((point) => point.estimatedCostUsd === undefined
+              ? null
+              : Number(point.estimatedCostUsd.toFixed(4))),
+          }]
+          : []),
+      ],
+    };
+  }, [points, hasCost, chartTheme]);
+  const chartRef = useEChart(option);
+
+  return (
+    <article className="token-trend-card token-trend-panel">
+      <header>
+        <div>
+          <h2>Token 与成本趋势</h2>
+          <span className="token-tz-note">
+            统计时区 Asia/Shanghai · 近 {rangeDays} 天共 {formatTokenCount(rangeTotal)} tokens
+            {rangeCost !== undefined && ` · ${costLabel(rangeCost, rangeUnpriced)}`}
+          </span>
+        </div>
+        <RangeTabs value={rangeDays} onChange={setRangeDays} />
+      </header>
+      {rangeTotal > 0
+        ? (
+          <div className="token-card-body">
+            <div aria-hidden="true" className="token-chart token-chart-wide" ref={chartRef} />
+            <div className="token-legend">
+              <span>
+                <i aria-hidden="true" style={{ backgroundColor: chartTheme.accent }} />
+                token 消耗
+              </span>
+              {hasCost ? (
+                <span>
+                  <i aria-hidden="true" style={{ backgroundColor: chartTheme.warn }} />
+                  成本（USD）
+                </span>
+              ) : null}
+            </div>
+            <table className="sr-only-table">
+              <caption>近 {rangeDays} 天每日 Token 消耗</caption>
+              <thead>
+                <tr><th scope="col">日期</th><th scope="col">Token</th><th scope="col">任务数</th><th scope="col">预估成本</th></tr>
+              </thead>
+              <tbody>
+                {points.map((point) => (
+                  <tr key={point.date}>
+                    <th scope="row">{point.date}</th>
+                    <td>{formatTokenCount(point.total.totalTokens)}</td>
+                    <td>{point.taskCount}</td>
+                    <td>{point.estimatedCostUsd !== undefined ? formatCostUsd(point.estimatedCostUsd) : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )
+        : <div className="token-period-empty">近 {rangeDays} 天暂无 Token 消耗</div>}
+    </article>
+  );
+}
+
+/* -------------------------------------------------------------- breakdowns */
+
+/**
+ * Design IA: project + actor side by side as the primary breakdown, with the
+ * model/agent split demoted into a collapsed `<details>` because agent
+ * switching is not yet available. The period switch is lifted here so both
+ * halves stay on the same window.
+ */
+function BreakdownSection({
+  period,
+  periods,
+  onPeriodChange,
+}: {
+  period: PeriodKey;
+  periods: TokenUsageDashboard["periods"];
+  onPeriodChange: (period: PeriodKey) => void;
+}) {
+  const current = periods[period];
+  const total = current.total.totalTokens;
+
+  return (
+    <section className="token-breakdown-section" aria-label="Token 维度统计">
+      <div className="token-breakdown-head">
+        <p className="sec-title">Token 维度统计</p>
+        <div className="token-trend-ranges" role="group" aria-label="统计周期">
+          {(Object.keys(periodLabels) as PeriodKey[]).map((option) => (
+            <TabButton
+              active={period === option}
+              key={option}
+              label={periodLabels[option]}
+              onClick={() => onPeriodChange(option)}
+            />
+          ))}
+        </div>
+      </div>
+      <div className="token-chart-grid">
+        {primaryDimensions.map((dimension) => (
+          <BreakdownPanel
+            key={dimension.id}
+            mono={dimension.mono}
+            rows={current.breakdowns?.[dimension.id] ?? []}
+            title={`${dimension.title} · ${periodLabels[period]}`}
+            total={total}
+          />
+        ))}
+      </div>
+      <ReviewViewPanel
+        generation={current.reviewViewGeneration}
+        notGenerated={current.reviewViewNotGenerated ?? 0}
+        parts={current.reviewView}
+        periodLabel={periodLabels[period]}
+      />
+      <details className="token-secondary">
+        <summary>
+          <h3>按模型 / 按 Agent</h3>
+          <span className="token-secondary-note">当前默认 codex，切换能力尚未开放 · 数据留作未来对比</span>
+        </summary>
+        <div className="token-secondary-body">
+          {secondaryDimensions.map((dimension) => (
+            <div key={dimension.id}>
+              <h4>{dimension.title} · {periodLabels[period]}</h4>
+              <BreakdownRows mono={dimension.mono} rows={current.breakdowns?.[dimension.id] ?? []} total={total} />
+            </div>
+          ))}
+        </div>
+      </details>
+    </section>
+  );
+}
+
+const reviewViewParts: Array<{ id: ReviewViewUsagePart; label: string }> = [
+  { id: "generate", label: "视图生成" },
+  { id: "autoCompare", label: "自动对比" },
+  { id: "manualCompare", label: "手动对比" },
+];
+
+/**
+ * review-view-design §15.4: the review view's tokens in three parts — building
+ * views, their automatic comparison round, explanations asked for by hand.
+ * Shares are of the three together; servers before C1 send no split.
+ */
+const reviewViewGenerationRows: Array<{ id: "immediate" | "open" | "regenerate" | "neverOpened"; label: string }> = [
+  { id: "immediate", label: "立即生成" },
+  { id: "open", label: "打开时生成" },
+  { id: "regenerate", label: "重新生成" },
+  { id: "neverOpened", label: "其中生成后从未打开" },
+];
+
+/**
+ * review-view-design §20.8: what started each view run, and the tokens spent
+ * on views nobody opened before they ended. Exported for the UI test.
+ */
+export function reviewViewGenerationLines(
+  generation: TokenUsagePeriod["reviewViewGeneration"],
+): Array<{ id: string; label: string; tokens: number; taskCount: number }> | null {
+  if (!generation) return null;
+  const total = generation.immediate.total.totalTokens + generation.open.total.totalTokens + generation.regenerate.total.totalTokens;
+  if (total <= 0) return null;
+  return reviewViewGenerationRows.map(({ id, label }) => ({
+    id,
+    label,
+    tokens: generation[id].total.totalTokens,
+    taskCount: generation[id].taskCount,
+  }));
+}
+
+function ReviewViewPanel({
+  parts,
+  generation,
+  notGenerated,
+  periodLabel,
+}: {
+  parts: TokenUsagePeriod["reviewView"];
+  generation: TokenUsagePeriod["reviewViewGeneration"];
+  notGenerated: number;
+  periodLabel: string;
+}) {
+  if (!parts) return null;
+  const generationLines = reviewViewGenerationLines(generation);
+  const generationMax = Math.max(...(generationLines ?? []).map((line) => line.tokens), 1);
+  const total = reviewViewParts.reduce((sum, part) => sum + parts[part.id].total.totalTokens, 0);
+  const max = Math.max(...reviewViewParts.map((part) => parts[part.id].total.totalTokens), 1);
+  return (
+    <article className="token-breakdown-card token-review-view-card">
+      <header>
+        <h2>审查视图 · {periodLabel}</h2>
+        <span className="token-card-subtitle">合计 {formatTokenCount(total)}</span>
+      </header>
+      <div className="token-card-body">
+        <ul className="token-rows">
+          {reviewViewParts.map(({ id, label }) => {
+            const part = parts[id];
+            return (
+              <li key={id}>
+                <span className="token-row-label">{label}</span>
+                <span aria-hidden="true" className="token-row-bar">
+                  <i style={{ width: `${part.total.totalTokens > 0 ? Math.max(2, part.total.totalTokens / max * 100) : 0}%` }} />
+                </span>
+                <span className="token-row-amt">
+                  {formatTokenCount(part.total.totalTokens)} · {part.taskCount} 个任务
+                </span>
+                <span className="token-row-pct">{total > 0 ? percentage(part.total.totalTokens, total) : "—"}</span>
+              </li>
+            );
+          })}
+        </ul>
+        {generationLines ? (
+          <>
+            <h3 className="token-subhead">视图任务 · 按生成方式</h3>
+            <ul className="token-rows" data-testid="review-view-generation">
+              {generationLines.map((line) => (
+                <li className={line.id === "neverOpened" ? "token-row-waste" : undefined} key={line.id}>
+                  <span className="token-row-label">{line.label}</span>
+                  <span aria-hidden="true" className="token-row-bar">
+                    <i style={{ width: `${line.tokens > 0 ? Math.max(2, line.tokens / generationMax * 100) : 0}%` }} />
+                  </span>
+                  <span className="token-row-amt">
+                    {formatTokenCount(line.tokens)} · {line.taskCount} 个任务
+                  </span>
+                  <span className="token-row-pct" />
+                </li>
+              ))}
+            </ul>
+            <p className="token-card-note">
+              「从未打开」只统计开始记录打开之后生成、且 MR 已关闭或已被新提交取代的视图。
+              {notGenerated > 0 ? `另有 ${notGenerated} 个视图因从未打开而未生成，没有花 token。` : ""}
+            </p>
+          </>
+        ) : notGenerated > 0 ? (
+          // A window with no generation spend can still have views that ended unopened (§20.4).
+          <p className="token-card-note" data-testid="review-view-not-generated">
+            {`${notGenerated} 个视图因从未打开而未生成，没有花 token。`}
+          </p>
+        ) : null}
+      </div>
+    </article>
+  );
+}
+
+function BreakdownPanel({
+  mono,
+  rows,
+  title,
+  total,
+}: {
+  mono: boolean;
+  rows: TokenUsageBreakdownRow[];
+  title: string;
+  total: number;
+}) {
+  return (
+    <article className="token-breakdown-card">
+      <header>
+        <h2>{title}</h2>
+        <span className="token-card-subtitle">{rows.length} 项</span>
+      </header>
+      <div className="token-card-body">
+        <BreakdownRows mono={mono} rows={rows} total={total} />
+      </div>
+    </article>
+  );
+}
+
+/** The design's `.tk-rows`: label · proportional bar · amount · percentage. */
+function BreakdownRows({ mono, rows, total }: { mono: boolean; rows: TokenUsageBreakdownRow[]; total: number }) {
+  const visible = rows.slice(0, 8);
+  if (total <= 0 || visible.length === 0) {
+    return <div className="token-period-empty">该周期暂无 Token 消耗</div>;
+  }
+  const max = Math.max(...visible.map((row) => row.totalTokens), 1);
+  return (
+    <ul className="token-rows">
+      {visible.map((row) => (
+        <li key={row.key}>
+          <BreakdownLabel mono={mono} value={row.key} />
+          <span aria-hidden="true" className="token-row-bar">
+            <i style={{ width: `${Math.max(2, row.totalTokens / max * 100)}%` }} />
+          </span>
+          <span className="token-row-amt">
+            {formatTokenCount(row.totalTokens)}
+            {row.estimatedCostUsd !== undefined ? ` · ${formatCostUsd(row.estimatedCostUsd)}` : ""}
+          </span>
+          <span className="token-row-pct">{percentage(row.totalTokens, total)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * Project keys are full namespace paths that share a long prefix
+ * (`demo/platform/…`), so plain right-truncation cuts away the only
+ * part that tells two rows apart. Split off the last segment and let only the
+ * namespace shrink, so the repository name always stays legible.
+ */
+function BreakdownLabel({ mono, value }: { mono: boolean; value: string }) {
+  const className = mono ? "token-row-label token-row-label-mono" : "token-row-label";
+  const cut = value.lastIndexOf("/");
+  if (cut < 0) {
+    return <span className={className} title={value}>{value}</span>;
+  }
+  return (
+    <span className={className} title={value}>
+      <span className="token-row-label-ns">{value.slice(0, cut + 1)}</span>
+      <span className="token-row-label-leaf">{value.slice(cut + 1)}</span>
+    </span>
+  );
+}
+
+/* -------------------------------------------------------------- throughput */
+
+function TaskThroughputCard({ dashboard }: { dashboard: TokenUsageDashboard }) {
+  const chartTheme = useChartTheme();
+  const [rangeDays, setRangeDays] = useState<(typeof rangeOptions)[number]>(7);
+  const points = useMemo(
+    () => (dashboard.operations?.daily ?? []).slice(-rangeDays),
+    [dashboard.operations, rangeDays],
+  );
+  const rangeTotal = points.reduce((sum, point) => sum + point.total, 0);
+
+  const option = useMemo<EChartsOption | null>(() => {
+    if (points.length === 0) {
+      return null;
+    }
+    return {
+      color: chartTheme.throughput,
+      tooltip: { trigger: "axis" },
+      legend: { top: 0, textStyle: chartTheme.axisLabel },
+      grid: gridDefaults,
+      xAxis: {
+        type: "category",
+        data: points.map((point) => point.date.slice(5)),
+        axisLabel: chartTheme.axisLabel,
+        axisLine: { lineStyle: { color: chartTheme.splitLine.lineStyle.color } },
+        axisTick: { show: false },
+      },
+      yAxis: {
+        type: "value",
+        minInterval: 1,
+        axisLabel: chartTheme.axisLabel,
+        splitLine: chartTheme.splitLine,
+      },
+      series: [
+        { name: "完成", type: "bar", stack: "tasks", data: points.map((point) => point.completed) },
+        { name: "失败", type: "bar", stack: "tasks", data: points.map((point) => point.failed) },
+        { name: "其他", type: "bar", stack: "tasks", data: points.map((point) => point.other) },
+      ],
+    };
+  }, [points, chartTheme]);
+  const chartRef = useEChart(option);
+
+  return (
+    <article className="token-trend-card">
+      <header>
+        <div>
+          <h2>任务吞吐</h2>
+          <span>近 {rangeDays} 天共 {rangeTotal} 个任务（完成/失败按结束日期，其他按创建日期）</span>
+        </div>
+        <RangeTabs value={rangeDays} onChange={setRangeDays} />
+      </header>
+      {rangeTotal > 0
+        ? (
+          <div className="token-card-body">
+            <div aria-hidden="true" className="token-chart" ref={chartRef} />
+            <table className="sr-only-table">
+              <caption>近 {rangeDays} 天每日任务吞吐</caption>
+              <thead>
+                <tr><th scope="col">日期</th><th scope="col">完成</th><th scope="col">失败</th><th scope="col">其他</th><th scope="col">合计</th></tr>
+              </thead>
+              <tbody>
+                {points.map((point) => (
+                  <tr key={point.date}>
+                    <th scope="row">{point.date}</th>
+                    <td>{point.completed}</td>
+                    <td>{point.failed}</td>
+                    <td>{point.other}</td>
+                    <td>{point.total}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )
+        : <div className="token-period-empty">近 {rangeDays} 天暂无任务</div>}
+    </article>
+  );
+}
+
+function ActivityMixCard({ dashboard }: { dashboard: TokenUsageDashboard }) {
+  const chartTheme = useChartTheme();
+  const operations = dashboard.operations;
+  const [mode, setMode] = useState<"triggers" | "statuses" | "agents">("triggers");
+  const rows = useMemo(() => {
+    if (!operations) {
+      return [];
+    }
+    const source = operations[mode];
+    return source.map(({ key, count }) => ({
+      name: mode === "triggers"
+        ? triggerLabels[key] ?? key
+        : mode === "statuses"
+          ? taskStatusLabel(key as Task["status"])
+          : key,
+      value: count,
+    }));
+  }, [operations, mode]);
+  const total = rows.reduce((sum, row) => sum + row.value, 0);
+
+  const option = useMemo<EChartsOption | null>(() => {
+    if (rows.length === 0) {
+      return null;
+    }
+    return {
+      color: chartTheme.palette,
+      tooltip: {
+        trigger: "item",
+        formatter: (params: unknown) => {
+          const item = params as { name: string; value: number; percent: number };
+          return `${item.name}<br/>${item.value} 个任务 · ${item.percent.toFixed(1)}%`;
+        },
+      },
+      legend: {
+        orient: "vertical",
+        right: 0,
+        top: "middle",
+        type: "scroll",
+        textStyle: { ...chartTheme.axisLabel, width: 120, overflow: "truncate" as const },
+      },
+      series: [{
+        type: "pie",
+        radius: ["45%", "72%"],
+        center: ["32%", "50%"],
+        avoidLabelOverlap: true,
+        label: { show: false },
+        data: rows,
+      }],
+    };
+  }, [rows, chartTheme]);
+  const chartRef = useEChart(option);
+
+  const modeLabels = { triggers: "按触发类型", statuses: "按任务状态", agents: "按 Agent" } as const;
+
+  return (
+    <article className="token-breakdown-card">
+      <header>
+        <div>
+          <h2>任务构成</h2>
+          <span className="token-card-subtitle">近 30 天 · 共 {total} 个任务</span>
+        </div>
+        <div className="token-trend-ranges" role="group" aria-label="任务构成维度">
+          {(Object.keys(modeLabels) as Array<keyof typeof modeLabels>).map((option) => (
+            <TabButton
+              active={mode === option}
+              key={option}
+              label={modeLabels[option]}
+              onClick={() => setMode(option)}
+            />
+          ))}
+        </div>
+      </header>
+      {total > 0
+        ? (
+          <div className="token-card-body">
+            <div aria-hidden="true" className="token-chart" ref={chartRef} />
+            <ul className="sr-only-table">
+              {rows.map((item) => (
+                <li key={item.name}>{item.name}: {item.value} 个任务（{percentage(item.value, total)}）</li>
+              ))}
+            </ul>
+          </div>
+        )
+        : <div className="token-period-empty">近 30 天暂无任务</div>}
+    </article>
+  );
+}
+
+function RangeTabs({
+  value,
+  onChange,
+}: {
+  value: (typeof rangeOptions)[number];
+  onChange: (value: (typeof rangeOptions)[number]) => void;
+}) {
+  return (
+    <div className="token-trend-ranges" role="group" aria-label="时间范围">
+      {rangeOptions.map((option) => (
+        <TabButton
+          active={value === option}
+          key={option}
+          label={`${option} 天`}
+          onClick={() => onChange(option)}
+        />
+      ))}
+    </div>
+  );
+}
+
+function TabButton({ active, label, onClick }: { active: boolean; label: string; onClick: () => void }) {
+  return (
+    <button
+      aria-pressed={active}
+      className={active ? "active" : undefined}
+      onClick={onClick}
+      type="button"
+    >
+      {label}
+    </button>
+  );
+}
+
+function TokenTotal({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <dt>{label}</dt>
+      <dd>{value}</dd>
+    </div>
+  );
+}
+
+function percentage(value: number, total: number): string {
+  return `${(value / total * 100).toFixed(1)}%`;
+}

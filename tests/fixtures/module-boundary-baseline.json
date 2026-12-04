@@ -1,0 +1,11 @@
+{
+  "$comment": "能力模块边界基线（阶段一 1.2 M2，tests/module-boundary.test.ts）。粒度是「源文件 → 目标文件」：不得新增越界的文件对；已经不存在的文件对也会让测试失败，提示从这里删掉。owner 是负责消除这条边的任务，编号见 docs/design/consolidation-plan-2026-11.md 第 5 节阶段一「1.2 的 MR 拆分」。阶段一完成时只剩 owner 为「用量分析模块化」的一条（用户决定留到用量分析模块化时处理）。",
+  "edges": [
+    {
+      "from": "token-usage-dashboard.ts",
+      "to": "modules/review-view/usage.ts",
+      "rule": "kernel-imports-module",
+      "owner": "用量分析模块化"
+    }
+  ]
+}

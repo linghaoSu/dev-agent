@@ -1,0 +1,390 @@
+services:
+  redis:
+    image: docker.io/library/redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+
+  postgres:
+    # PostgreSQL 16 + pgvector (docker/postgres.Dockerfile); deploy-vm.sh sets it.
+    # Unset = the stock image: everything but the profile output filter works.
+    image: ${POSTGRES_IMAGE:-docker.io/library/postgres:16-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ci_agent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-ci_agent}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  server:
+    image: ${SERVER_IMAGE:?SERVER_IMAGE is required}
+    restart: unless-stopped
+    depends_on:
+      - redis
+      - postgres
+    # `/healthz` only answers once startup reconciliation finished and the
+    # listener is up, so "unhealthy" here means "the process is alive but the
+    # site is 502". deploy-vm.sh waits on this before declaring a deploy done;
+    # start_period covers a slow but legitimate reconcile on a loaded host.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8787/healthz >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 120s
+    environment:
+      PORT: "8787"
+      REDIS_URL: redis://redis:6379
+      TASK_QUEUE_CONCURRENCY: ${TASK_QUEUE_CONCURRENCY:-1}
+      # Unset = the server defaults (docs/operations/webhook-inbox.md).
+      SERIALIZABLE_RETRY_MAX_ATTEMPTS: ${SERIALIZABLE_RETRY_MAX_ATTEMPTS:-}
+      SERIALIZABLE_RETRY_BASE_DELAY_MS: ${SERIALIZABLE_RETRY_BASE_DELAY_MS:-}
+      SERIALIZABLE_RETRY_MAX_DELAY_MS: ${SERIALIZABLE_RETRY_MAX_DELAY_MS:-}
+      WEBHOOK_INBOX_MAX_ATTEMPTS: ${WEBHOOK_INBOX_MAX_ATTEMPTS:-}
+      WEBHOOK_INBOX_POLL_INTERVAL_MS: ${WEBHOOK_INBOX_POLL_INTERVAL_MS:-}
+      WEBHOOK_INBOX_RETRY_BASE_DELAY_MS: ${WEBHOOK_INBOX_RETRY_BASE_DELAY_MS:-}
+      WEBHOOK_INBOX_RETRY_MAX_DELAY_MS: ${WEBHOOK_INBOX_RETRY_MAX_DELAY_MS:-}
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      GITLAB_URL: ${GITLAB_URL:-https://gitlab.com}
+      GITLAB_FE_PR_TOKEN: ${GITLAB_FE_PR_TOKEN}
+      GITLAB_OAUTH_CLIENT_ID: ${GITLAB_OAUTH_CLIENT_ID:?GITLAB_OAUTH_CLIENT_ID is required}
+      GITLAB_OAUTH_CLIENT_SECRET: ${GITLAB_OAUTH_CLIENT_SECRET:?GITLAB_OAUTH_CLIENT_SECRET is required}
+      GITLAB_USER_TOKEN_ENCRYPTION_KEY: ${GITLAB_USER_TOKEN_ENCRYPTION_KEY:?GITLAB_USER_TOKEN_ENCRYPTION_KEY is required}
+      GITLAB_USER_SESSION_MAX_AGE_SECONDS: ${GITLAB_USER_SESSION_MAX_AGE_SECONDS:-}
+      GITLAB_WEBHOOK_SECRET: ${GITLAB_WEBHOOK_SECRET:-}
+      GITLAB_FE_PR_TOKEN_NAME: ${GITLAB_FE_PR_TOKEN_NAME}
+      CI_AGENT_GIT_USER_NAME: ${CI_AGENT_GIT_USER_NAME:-dev-agent-bot}
+      CI_AGENT_GIT_USER_EMAIL: ${CI_AGENT_GIT_USER_EMAIL:-dev-agent@users.noreply.github.com}
+      CI_AGENT_GIT_COAUTHOR_POLICY: ${CI_AGENT_GIT_COAUTHOR_POLICY:-required}
+      IGNORED_USERS: ${IGNORED_USERS:-[]}
+      MR_REVIEW_TRIGGER: ${MR_REVIEW_TRIGGER:-reviewer}
+      MR_AUTO_FIX_ENABLED: ${MR_AUTO_FIX_ENABLED:-false}
+      ISSUE_IMPLEMENTATION_BOT_REVIEWER_ENABLED: ${ISSUE_IMPLEMENTATION_BOT_REVIEWER_ENABLED:-false}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://127.0.0.1:8080}
+      DOCS_URL: ${DOCS_URL:-https://github.com/linghaoSu/dev-agent}
+      DEFAULT_AGENT: ${DEFAULT_AGENT:-codex}
+      SECRET_PATTERN_REDACTION_ENABLED: ${SECRET_PATTERN_REDACTION_ENABLED:-true}
+      RUNNER_IMAGE: ${RUNNER_IMAGE:?RUNNER_IMAGE is required}
+      # Optional per-agent image overrides; containers for that agent launch
+      # from them instead of RUNNER_IMAGE. Versions are display-only on the
+      # settings page and report as null when unset rather than being guessed
+      # from the image tag.
+      CODEX_RUNNER_IMAGE: ${CODEX_RUNNER_IMAGE:-}
+      CLAUDE_RUNNER_IMAGE: ${CLAUDE_RUNNER_IMAGE:-}
+      OPENCODE_RUNNER_IMAGE: ${OPENCODE_RUNNER_IMAGE:-}
+      CURSOR_RUNNER_IMAGE: ${CURSOR_RUNNER_IMAGE:-}
+      CODEX_CLI_VERSION: ${CODEX_CLI_VERSION:-}
+      CLAUDE_CLI_VERSION: ${CLAUDE_CLI_VERSION:-}
+      OPENCODE_CLI_VERSION: ${OPENCODE_CLI_VERSION:-}
+      CURSOR_CLI_VERSION: ${CURSOR_CLI_VERSION:-}
+      RUNNER_DOCKER_NETWORK: ${RUNNER_DOCKER_NETWORK:-fe-agent_default}
+      SELENIUM_REMOTE_URL: ${SELENIUM_REMOTE_URL:-http://selenium:4444/wd/hub}
+      SELENIUM_PREVIEW_URL: ${SELENIUM_PREVIEW_URL:-http://127.0.0.1:7900}
+      SELENIUM_VIDEO_DIR: ${BROWSER_ARTIFACT_ROOT:-/opt/fe-agent/browser-artifacts}/.videos
+      SELENIUM_OPEN_WAIT_MS: ${SELENIUM_OPEN_WAIT_MS:-500}
+      BROWSER_ARTIFACT_ROOT: ${BROWSER_ARTIFACT_ROOT:-/opt/fe-agent/browser-artifacts}
+      # Artifact Service is opt-in: leave ARTIFACT_ROOT empty to disable it.
+      ARTIFACT_ROOT: ${ARTIFACT_ROOT:-}
+      ARTIFACT_ALLOW_HTTP: ${ARTIFACT_ALLOW_HTTP:-0}
+      ARTIFACT_MANAGER_USERS: ${ARTIFACT_MANAGER_USERS:-}
+      # Skill package registry is on by default; SKILL_REGISTRY_ENABLED=0 turns
+      # it off (an empty SKILL_STORE_ROOT just means the default path). Its
+      # admins are AGENT_AUTH_MANAGER_USERS below.
+      SKILL_REGISTRY_ENABLED: ${SKILL_REGISTRY_ENABLED:-1}
+      SKILL_STORE_ROOT: ${SKILL_STORE_ROOT:-/opt/fe-agent/skill-store}
+      SKILL_SOURCE_ALLOWED_HOSTS: ${SKILL_SOURCE_ALLOWED_HOSTS:-}
+      SKILL_DIR_SOURCES_ENABLED: ${SKILL_DIR_SOURCES_ENABLED:-0}
+      # Registry npm skill packages are fetched from; same mirror the images use.
+      SKILL_NPM_REGISTRY: ${SKILL_NPM_REGISTRY:-https://registry.npmjs.org}
+      # GitLab usernames allowed to configure Codex/Claude credentials from the
+      # console settings page. Empty = nobody (the section stays hidden). Also
+      # the skill registry's system admins (global packages, system bindings).
+      AGENT_AUTH_MANAGER_USERS: ${AGENT_AUTH_MANAGER_USERS:-}
+      # #82 credential-scope operational knobs; all optional, blank uses the
+      # server default.
+      CREDENTIAL_OWNER_SWEEP_ENABLED: ${CREDENTIAL_OWNER_SWEEP_ENABLED:-}
+      CREDENTIAL_OWNER_SWEEP_INTERVAL_MS: ${CREDENTIAL_OWNER_SWEEP_INTERVAL_MS:-}
+      CREDENTIAL_OWNER_SWEEP_INITIAL_DELAY_MS: ${CREDENTIAL_OWNER_SWEEP_INITIAL_DELAY_MS:-}
+      PROVIDER_PROXY_LEGACY_TOKEN: ${PROVIDER_PROXY_LEGACY_TOKEN:-}
+      INTERACTIVE_LOGIN_TIMEOUT_MS: ${INTERACTIVE_LOGIN_TIMEOUT_MS:-}
+      INTERACTIVE_LOGIN_COMMAND_CODEX: ${INTERACTIVE_LOGIN_COMMAND_CODEX:-}
+      INTERACTIVE_LOGIN_COMMAND_CLAUDE: ${INTERACTIVE_LOGIN_COMMAND_CLAUDE:-}
+      INTERACTIVE_LOGIN_COMMAND_OPENCODE: ${INTERACTIVE_LOGIN_COMMAND_OPENCODE:-}
+      INTERACTIVE_LOGIN_COMMAND_CURSOR: ${INTERACTIVE_LOGIN_COMMAND_CURSOR:-}
+      STORE_RETENTION_PROXY_TASK_TOKEN_DAYS: ${STORE_RETENTION_PROXY_TASK_TOKEN_DAYS:-}
+      # MR review view (docs/design/review-view-design.md §2.1). Empty = server default (enabled).
+      REVIEW_VIEW_ENABLED: ${REVIEW_VIEW_ENABLED:-}
+      REVIEW_VIEW_DISABLED_PROJECTS: ${REVIEW_VIEW_DISABLED_PROJECTS:-}
+      # Deprecated since review view v4 (§13.1): read only to warn at startup.
+      REVIEW_VIEW_MAX_CHANGED_LINES: ${REVIEW_VIEW_MAX_CHANGED_LINES:-}
+      REVIEW_VIEW_MAX_FILES: ${REVIEW_VIEW_MAX_FILES:-}
+      REVIEW_VIEW_BATCH_MAX_CHANGED_LINES: ${REVIEW_VIEW_BATCH_MAX_CHANGED_LINES:-}
+      REVIEW_VIEW_BATCH_MAX_FILES: ${REVIEW_VIEW_BATCH_MAX_FILES:-}
+      REVIEW_VIEW_INLINE_DIFF_LINES: ${REVIEW_VIEW_INLINE_DIFF_LINES:-}
+      REVIEW_VIEW_MAX_FILE_LINES: ${REVIEW_VIEW_MAX_FILE_LINES:-}
+      REVIEW_VIEW_GENERATED_GLOBS: ${REVIEW_VIEW_GENERATED_GLOBS:-}
+      REVIEW_VIEW_TRIVIA_MAX_CHANGED_LINES: ${REVIEW_VIEW_TRIVIA_MAX_CHANGED_LINES:-}
+      REVIEW_VIEW_TRIVIA_EXTENSIONS: ${REVIEW_VIEW_TRIVIA_EXTENSIONS:-}
+      REVIEW_VIEW_TRIVIA_MAX_FILE_BYTES: ${REVIEW_VIEW_TRIVIA_MAX_FILE_BYTES:-}
+      REVIEW_VIEW_INCREMENTAL_ENABLED: ${REVIEW_VIEW_INCREMENTAL_ENABLED:-}
+      REVIEW_VIEW_INCREMENTAL_MAX_CHANGED_RATIO: ${REVIEW_VIEW_INCREMENTAL_MAX_CHANGED_RATIO:-}
+      REVIEW_INCREMENTAL_ENABLED: ${REVIEW_INCREMENTAL_ENABLED:-}
+      REVIEW_INCREMENTAL_MAX_CHANGED_RATIO: ${REVIEW_INCREMENTAL_MAX_CHANGED_RATIO:-}
+      REVIEW_INCREMENTAL_FULL_EVERY: ${REVIEW_INCREMENTAL_FULL_EVERY:-}
+      REVIEW_INCREMENTAL_AFFECTED_MAX_FILES: ${REVIEW_INCREMENTAL_AFFECTED_MAX_FILES:-}
+      REVIEW_VIEW_SMALL_MAX_CHANGED_LINES: ${REVIEW_VIEW_SMALL_MAX_CHANGED_LINES:-}
+      REVIEW_VIEW_SMALL_MAX_HUNKS: ${REVIEW_VIEW_SMALL_MAX_HUNKS:-}
+      REVIEW_VIEW_BLOB_MAX_BYTES: ${REVIEW_VIEW_BLOB_MAX_BYTES:-}
+      REVIEW_VIEW_GROUP_CONCURRENCY: ${REVIEW_VIEW_GROUP_CONCURRENCY:-}
+      REVIEW_VIEW_HOVER_ENABLED: ${REVIEW_VIEW_HOVER_ENABLED:-}
+      REVIEW_VIEW_HOVER_TIMEOUT_MS: ${REVIEW_VIEW_HOVER_TIMEOUT_MS:-}
+      REVIEW_VIEW_HOVER_INSTALL_TIMEOUT_MS: ${REVIEW_VIEW_HOVER_INSTALL_TIMEOUT_MS:-}
+      REVIEW_VIEW_HOVER_BACKFILL_TIMEOUT_MS: ${REVIEW_VIEW_HOVER_BACKFILL_TIMEOUT_MS:-}
+      REVIEW_VIEW_HOVER_ROOT: ${REVIEW_VIEW_HOVER_ROOT:-}
+      REVIEW_VIEW_HOVER_CACHE_MAX_BYTES: ${REVIEW_VIEW_HOVER_CACHE_MAX_BYTES:-}
+      REVIEW_VIEW_HOVER_MIN_FREE_PERCENT: ${REVIEW_VIEW_HOVER_MIN_FREE_PERCENT:-}
+      REVIEW_VIEW_HOVER_MAX_TOKENS_PER_FILE: ${REVIEW_VIEW_HOVER_MAX_TOKENS_PER_FILE:-}
+      REVIEW_VIEW_HOVER_FULL_FILE_MAX_LINES: ${REVIEW_VIEW_HOVER_FULL_FILE_MAX_LINES:-}
+      REVIEW_VIEW_HOVER_CONCURRENCY: ${REVIEW_VIEW_HOVER_CONCURRENCY:-}
+      REVIEW_VIEW_HOVER_MAX_INDEX_BYTES: ${REVIEW_VIEW_HOVER_MAX_INDEX_BYTES:-}
+      REVIEW_VIEW_HOVER_MAX_SNIPPET_BYTES: ${REVIEW_VIEW_HOVER_MAX_SNIPPET_BYTES:-}
+      REVIEW_VIEW_HOVER_REFERENCES_BUDGET_MS: ${REVIEW_VIEW_HOVER_REFERENCES_BUDGET_MS:-}
+      REVIEW_VIEW_HOVER_MAX_REFERENCE_SYMBOLS: ${REVIEW_VIEW_HOVER_MAX_REFERENCE_SYMBOLS:-}
+      REVIEW_VIEW_HOVER_MAX_REFERENCES_PER_SYMBOL: ${REVIEW_VIEW_HOVER_MAX_REFERENCES_PER_SYMBOL:-}
+      REVIEW_VIEW_HOVER_MAX_REFERENCE_BYTES: ${REVIEW_VIEW_HOVER_MAX_REFERENCE_BYTES:-}
+      REVIEW_VIEW_HOVER_MAX_REFERENCE_PACKAGES: ${REVIEW_VIEW_HOVER_MAX_REFERENCE_PACKAGES:-}
+      REVIEW_VIEW_ONDEMAND_ENABLED: ${REVIEW_VIEW_ONDEMAND_ENABLED:-}
+      REVIEW_VIEW_ONDEMAND_MAX_SESSIONS: ${REVIEW_VIEW_ONDEMAND_MAX_SESSIONS:-}
+      REVIEW_VIEW_ONDEMAND_IDLE_MS: ${REVIEW_VIEW_ONDEMAND_IDLE_MS:-}
+      REVIEW_VIEW_ONDEMAND_MAX_LIFETIME_MS: ${REVIEW_VIEW_ONDEMAND_MAX_LIFETIME_MS:-}
+      REVIEW_VIEW_ONDEMAND_MEMORY_MB: ${REVIEW_VIEW_ONDEMAND_MEMORY_MB:-}
+      REVIEW_VIEW_ONDEMAND_REQUEST_TIMEOUT_MS: ${REVIEW_VIEW_ONDEMAND_REQUEST_TIMEOUT_MS:-}
+      REVIEW_VIEW_ONDEMAND_QUEUE: ${REVIEW_VIEW_ONDEMAND_QUEUE:-}
+      REVIEW_VIEW_ONDEMAND_RATE: ${REVIEW_VIEW_ONDEMAND_RATE:-}
+      REVIEW_VIEW_COMPONENT_DOCS_ENABLED: ${REVIEW_VIEW_COMPONENT_DOCS_ENABLED:-}
+      REVIEW_VIEW_COMPONENT_DOCS_SOURCES: ${REVIEW_VIEW_COMPONENT_DOCS_SOURCES:-}
+      REVIEW_VIEW_COMPONENT_DOCS_HOMEPAGE: ${REVIEW_VIEW_COMPONENT_DOCS_HOMEPAGE:-}
+      REVIEW_VIEW_COMPONENT_DOCS_TIMEOUT_MS: ${REVIEW_VIEW_COMPONENT_DOCS_TIMEOUT_MS:-}
+      REVIEW_VIEW_COMPONENT_DOCS_TTL_MS: ${REVIEW_VIEW_COMPONENT_DOCS_TTL_MS:-}
+      REVIEW_VIEW_HOVER_GOPROXY: ${REVIEW_VIEW_HOVER_GOPROXY:-}
+      REVIEW_VIEW_HOVER_GOPRIVATE: ${REVIEW_VIEW_HOVER_GOPRIVATE:-}
+      REVIEW_VIEW_HOVER_GOSUMDB: ${REVIEW_VIEW_HOVER_GOSUMDB:-}
+      PROFILE_HARVEST_SCHEDULER_ENABLED: ${PROFILE_HARVEST_SCHEDULER_ENABLED:-}
+      PROFILE_HARVEST_INTERVAL_MS: ${PROFILE_HARVEST_INTERVAL_MS:-}
+      PROFILE_BACKFILL_DEFAULT_BUDGET: ${PROFILE_BACKFILL_DEFAULT_BUDGET:-}
+      PROFILE_BACKFILL_MAX_BUDGET: ${PROFILE_BACKFILL_MAX_BUDGET:-}
+      PROFILE_BACKFILL_BATCH_GAP_MS: ${PROFILE_BACKFILL_BATCH_GAP_MS:-}
+      PROFILE_DEPENDENCY_SCAN_ENABLED: ${PROFILE_DEPENDENCY_SCAN_ENABLED:-}
+      PROFILE_SCAN_CRON_HOUR: ${PROFILE_SCAN_CRON_HOUR:-}
+      PROFILE_SCAN_RPS: ${PROFILE_SCAN_RPS:-}
+      PROFILE_SCAN_MAX_PROJECTS: ${PROFILE_SCAN_MAX_PROJECTS:-}
+      PROFILE_SCAN_MAX_MANIFESTS: ${PROFILE_SCAN_MAX_MANIFESTS:-}
+      PROFILE_NOTICE_TOKEN_BUDGET: ${PROFILE_NOTICE_TOKEN_BUDGET:-}
+      PROFILE_NOTICE_MONTHLY_LIMIT: ${PROFILE_NOTICE_MONTHLY_LIMIT:-}
+      PROFILE_SYMBOL_SCAN_DAILY_LIMIT: ${PROFILE_SYMBOL_SCAN_DAILY_LIMIT:-}
+      REVIEW_VIEW_CODE_INDEX_ENABLED: ${REVIEW_VIEW_CODE_INDEX_ENABLED:-}
+      REVIEW_VIEW_CODE_INDEX_TIMEOUT_MS: ${REVIEW_VIEW_CODE_INDEX_TIMEOUT_MS:-}
+      REVIEW_VIEW_CODE_INDEX_MAX_BYTES: ${REVIEW_VIEW_CODE_INDEX_MAX_BYTES:-}
+      # How a task waits for a busy MR workspace (review-view-design §16.7). Empty = server default.
+      WORKSPACE_BUSY_RETRY_INITIAL_SECONDS: ${WORKSPACE_BUSY_RETRY_INITIAL_SECONDS:-}
+      WORKSPACE_BUSY_RETRY_MAX_SECONDS: ${WORKSPACE_BUSY_RETRY_MAX_SECONDS:-}
+      WORKSPACE_BUSY_MAX_WAIT_MINUTES: ${WORKSPACE_BUSY_MAX_WAIT_MINUTES:-}
+      # Server-only dir for upstream provider credentials (GitHub Copilot).
+      # Defaults under WORKSPACE_ROOT so it persists via the existing bind.
+      # When set, MUST point inside an already-persisted bind (default lives
+      # under WORKSPACE_ROOT). The inert fallback bind below only covers the
+      # default; a custom path outside WORKSPACE_ROOT needs its own mount or
+      # every redeploy wipes the Copilot connection and proxy token.
+      PROVIDER_AUTH_DIR: ${PROVIDER_AUTH_DIR:-}
+      # Base URL runner CLIs use to reach the provider proxy. Runners join the
+      # compose network (RUNNER_DOCKER_NETWORK), so the server container is the
+      # one address that is always reachable AND does not depend on the web
+      # Nginx forwarding /proxy/copilot/*. Falling back to PUBLIC_BASE_URL
+      # (the code default) would route through Nginx's SPA fallback and 404.
+      PROVIDER_PROXY_BASE_URL: ${PROVIDER_PROXY_BASE_URL:-http://server:8787}
+      BROWSER_RECORDING_ENABLED: ${BROWSER_RECORDING_ENABLED:-1}
+      # Integration parameters: which env prefixes count as integration inputs,
+      # and a JSON object of values passed to every runner task.
+      INTEGRATION_PARAM_PREFIXES: ${INTEGRATION_PARAM_PREFIXES:-}
+      INTEGRATION_PARAMS: ${INTEGRATION_PARAMS:-}
+      PNPM_STORE_HOST: ${PNPM_STORE_HOST:-/opt/fe-agent/pnpm-store}
+      PNPM_STORE_DIR: ${PNPM_STORE_DIR:-/pnpm-store}
+      CODEGRAPH_INSTALL_ENABLED: ${CODEGRAPH_INSTALL_ENABLED:-1}
+      CODEGRAPH_INIT_ENABLED: ${CODEGRAPH_INIT_ENABLED:-1}
+      WORKSPACE_ROOT: ${WORKSPACE_ROOT:-/opt/fe-agent/workspaces}
+      PLANNOTATOR_EXECUTABLE: ${PLANNOTATOR_EXECUTABLE:-plannotator}
+      PLANNOTATOR_MODE: ${PLANNOTATOR_MODE:-local}
+      PLANNOTATOR_ARTIFACT_DIR: ${PLANNOTATOR_ARTIFACT_DIR:-/opt/fe-agent/workspaces/plan-artifacts}
+      # Deployment-wide agent config dirs: the credential source under
+      # legacy/shadow. Under enforce they are only used for the startup
+      # migration's re-sync and by older retained containers; retired in P4-3.
+      CODEX_HOME: ${CODEX_HOME:-/run/secrets/codex-home}
+      CODEX_HOME_HOST: ${CODEX_HOME_HOST:-/opt/fe-agent/secrets/codex-home}
+      CLAUDE_CONFIG_DIR: ${CLAUDE_CONFIG_DIR:-/run/secrets/claude}
+      CLAUDE_CONFIG_HOST: ${CLAUDE_CONFIG_HOST:-/opt/fe-agent/secrets/claude}
+      OPENCODE_CONFIG_DIR: ${OPENCODE_CONFIG_DIR:-/run/secrets/opencode}
+      OPENCODE_CONFIG_HOST: ${OPENCODE_CONFIG_HOST:-/opt/fe-agent/secrets/opencode}
+      CURSOR_CONFIG_DIR: ${CURSOR_CONFIG_DIR:-/run/secrets/cursor}
+      CURSOR_CONFIG_HOST: ${CURSOR_CONFIG_HOST:-/opt/fe-agent/secrets/cursor}
+      # Root of the per-credential directories (#82): one directory per
+      # AgentCredential row, mounted individually into runners under enforce.
+      # Create it as 0700 before the first deploy; otherwise docker makes it
+      # root-owned 0755.
+      CREDENTIALS_ROOT: ${CREDENTIALS_ROOT:-/run/secrets/credentials}
+      CREDENTIALS_ROOT_HOST: ${CREDENTIALS_ROOT_HOST:-/opt/fe-agent/secrets/credentials}
+      CODEX_EXECUTABLE: ${CODEX_EXECUTABLE:-}
+      CODEX_EXECUTABLE_HOST: ${CODEX_EXECUTABLE_HOST:-}
+      CLAUDE_EXECUTABLE: ${CLAUDE_EXECUTABLE:-}
+      CLAUDE_EXECUTABLE_HOST: ${CLAUDE_EXECUTABLE_HOST:-}
+      OPENCODE_EXECUTABLE: ${OPENCODE_EXECUTABLE:-}
+      OPENCODE_EXECUTABLE_HOST: ${OPENCODE_EXECUTABLE_HOST:-}
+      CURSOR_EXECUTABLE: ${CURSOR_EXECUTABLE:-}
+      CURSOR_EXECUTABLE_HOST: ${CURSOR_EXECUTABLE_HOST:-}
+      STORE_RETENTION_WORKSPACE_DAYS: ${STORE_RETENTION_WORKSPACE_DAYS:-30}
+      STORE_RETENTION_CLOSED_WORKSPACE_HOURS: ${STORE_RETENTION_CLOSED_WORKSPACE_HOURS:-24}
+      STORE_RETENTION_TERMINAL_TASK_DAYS: ${STORE_RETENTION_TERMINAL_TASK_DAYS:-30}
+      STORE_RETENTION_CLOSED_LIFECYCLE_DAYS: ${STORE_RETENTION_CLOSED_LIFECYCLE_DAYS:-30}
+      STORE_RETENTION_REVIEW_VIEW_DAYS: ${STORE_RETENTION_REVIEW_VIEW_DAYS:-15}
+      STORE_RETENTION_CLOSED_SESSION_DAYS: ${STORE_RETENTION_CLOSED_SESSION_DAYS:-7}
+      STORE_RETENTION_MAX_LOGS_PER_TASK: ${STORE_RETENTION_MAX_LOGS_PER_TASK:-1000}
+      STORE_RETENTION_PROMPT_TEXT_DAYS: ${STORE_RETENTION_PROMPT_TEXT_DAYS:-7}
+      STORE_RETENTION_SWEEP_INTERVAL_MS: ${STORE_RETENTION_SWEEP_INTERVAL_MS:-3600000}
+      STORE_RETENTION_WORKSPACE_DELETES_PER_SWEEP: ${STORE_RETENTION_WORKSPACE_DELETES_PER_SWEEP:-25}
+      STORE_RETENTION_WORKSPACE_DELETE_PAUSE_MS: ${STORE_RETENTION_WORKSPACE_DELETE_PAUSE_MS:-5000}
+      BROWSER_ARTIFACT_RETENTION_DAYS: ${BROWSER_ARTIFACT_RETENTION_DAYS:-30}
+      BROWSER_VIDEO_RETENTION_DAYS: ${BROWSER_VIDEO_RETENTION_DAYS:-7}
+      # Experimental AX backend (docs/operations/deploy-gitlab-ci.md, "实验 AX 后端").
+      # Value-less keys pass a variable through only when it is set (shell or
+      # .env); an unset one stays absent from the container, so a Docker
+      # deployment sees exactly what it saw before. Do not rewrite them as
+      # ${VAR:-}: under RUNNER_BACKEND=ax an empty AX_TIMEOUT_MS,
+      # AX_TASK_WORKER_OPT_IN, AX_SESSION_WORKER_OPT_IN or AX_GUEST_UNAUTHENTICATED
+      # fails startup, unlike an unset one. *_FILE values are container paths,
+      # normally under /run/secrets/ax (read-only bind below).
+      RUNNER_BACKEND:
+      RUNNER_AX_PROJECTS:
+      AX_ADDRESS:
+      AX_GUEST_ADDRESS:
+      AX_ATESPACE:
+      AX_RUNNER_IMAGE:
+      AX_SESSION_LEGACY_IMAGE:
+      AX_TIMEOUT_MS:
+      AX_INSECURE:
+      AX_CA_FILE:
+      AX_CLIENT_CERT_FILE:
+      AX_CLIENT_KEY_FILE:
+      AX_AUTHORITY:
+      AX_GUEST_CA_FILE:
+      AX_GUEST_CLIENT_CERT_FILE:
+      AX_GUEST_CLIENT_KEY_FILE:
+      AX_GUEST_AUTHORITY:
+      AX_GUEST_UNAUTHENTICATED:
+      AX_HTTP_PROXY:
+      AX_SOCKS_PROXY_FILE:
+      AX_CPU_REQUEST:
+      AX_MEMORY_REQUEST:
+      AX_CPU_LIMIT:
+      AX_MEMORY_LIMIT:
+      AX_TASK_WORKER_OPT_IN:
+      AX_SESSION_WORKER_OPT_IN:
+      TASK_CONTROL_ENABLED:
+      TASK_CONTROL_CODEX_MODEL:
+      AX_SUBSTRATE_ADDRESS:
+      AX_SUBSTRATE_INSECURE:
+      AX_SUBSTRATE_CA_FILE:
+      AX_SUBSTRATE_TOKEN_FILE:
+      AX_SUBSTRATE_AUTHORITY:
+      AX_BACKEND_STOP_ENABLED:
+      # 2.8 N1: the server's model-upstream SOCKS5 egress proxy, passed through only when set. Put the auth
+      # file under the host's /opt/fe-agent/secrets/ax and point SERVER_EGRESS_PROXY_AUTH_FILE at /run/secrets/ax/<file>.
+      SERVER_EGRESS_PROXY:
+      SERVER_EGRESS_PROXY_AUTH_FILE:
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${WORKSPACE_ROOT:-/opt/fe-agent/workspaces}:${WORKSPACE_ROOT:-/opt/fe-agent/workspaces}
+      - ${BROWSER_ARTIFACT_ROOT:-/opt/fe-agent/browser-artifacts}:${BROWSER_ARTIFACT_ROOT:-/opt/fe-agent/browser-artifacts}
+      # The fallback bind is inert because ARTIFACT_ROOT remains empty in the container.
+      - ${ARTIFACT_ROOT:-/opt/fe-agent/.artifact-disabled}:${ARTIFACT_ROOT:-/opt/fe-agent/.artifact-disabled}
+      # Same-path bind so published skill versions can be mounted into runners
+      # by their host path.
+      - ${SKILL_STORE_ROOT:-/opt/fe-agent/skill-store}:${SKILL_STORE_ROOT:-/opt/fe-agent/skill-store}
+      # Persists provider credentials for a CUSTOM PROVIDER_AUTH_DIR. The
+      # default (empty var) lives under WORKSPACE_ROOT, already bound above —
+      # this bind is then inert. Without it, a custom absolute path lands in
+      # the container's writable layer and every redeploy drops the Copilot
+      # connection, proxy token, selection, and verification records.
+      - ${PROVIDER_AUTH_DIR:-/opt/fe-agent/.provider-auth-default}:${PROVIDER_AUTH_DIR:-/opt/fe-agent/.provider-auth-default}
+      - ${PNPM_STORE_HOST:-/opt/fe-agent/pnpm-store}:${PNPM_STORE_HOST:-/opt/fe-agent/pnpm-store}
+      - ${CODEX_HOME_HOST:-/opt/fe-agent/secrets/codex-home}:${CODEX_HOME:-/run/secrets/codex-home}
+      - ${CLAUDE_CONFIG_HOST:-/opt/fe-agent/secrets/claude}:${CLAUDE_CONFIG_DIR:-/run/secrets/claude}
+      - ${OPENCODE_CONFIG_HOST:-/opt/fe-agent/secrets/opencode}:${OPENCODE_CONFIG_DIR:-/run/secrets/opencode}
+      - ${CURSOR_CONFIG_HOST:-/opt/fe-agent/secrets/cursor}:${CURSOR_CONFIG_DIR:-/run/secrets/cursor}
+      # Read-write: CLIs refresh tokens inside the credential dir, same as codex-home.
+      # Run `mkdir -p -m 700 /opt/fe-agent/secrets/credentials` before the first
+      # deploy; without it docker creates the dir as root (0755), which the server
+      # container — also root — can still write, so that state is acceptable too.
+      - ${CREDENTIALS_ROOT_HOST:-/opt/fe-agent/secrets/credentials}:${CREDENTIALS_ROOT:-/run/secrets/credentials}
+      # AX certificates, keys, CA bundles, Substrate token and SOCKS proxy file
+      # (the AX_*_FILE variables point here). Read-only; unused under Docker.
+      # deploy-vm.sh creates the host dir as 0700; a missing dir is created by
+      # Docker rather than failing the start.
+      - /opt/fe-agent/secrets/ax:/run/secrets/ax:ro
+
+  selenium:
+    image: docker.io/selenium/hub:4.27.0
+    restart: unless-stopped
+    ports:
+      - ${SELENIUM_PORT:-4444}:4444
+
+  selenium-chrome:
+    image: docker.io/selenium/node-chrome:4.27.0
+    restart: unless-stopped
+    depends_on:
+      - selenium
+    shm_size: 2gb
+    environment:
+      - SE_EVENT_BUS_HOST=selenium
+      - SE_EVENT_BUS_PUBLISH_PORT=4442
+      - SE_EVENT_BUS_SUBSCRIBE_PORT=4443
+      - SE_VNC_NO_PASSWORD=1
+      - SE_NODE_MAX_SESSIONS=${SELENIUM_NODE_MAX_SESSIONS:-1} # Video recording captures one display; concurrent sessions can mix frames.
+      - SE_NODE_OVERRIDE_MAX_SESSIONS=${SELENIUM_NODE_OVERRIDE_MAX_SESSIONS:-false}
+    ports:
+      - ${SELENIUM_NOVNC_PORT:-7900}:7900
+
+  selenium-video:
+    image: ${SELENIUM_VIDEO_IMAGE:-docker.io/selenium/video:ffmpeg-7.1-20241225}
+    restart: unless-stopped
+    depends_on:
+      - selenium-chrome
+    environment:
+      - DISPLAY_CONTAINER_NAME=selenium-chrome
+      - SE_NODE_GRID_URL=http://selenium:4444
+      - SE_VIDEO_FILE_NAME=auto
+      # The node-mode session query in video.sh 4.27 never matches the node /status
+      # payload, so recording never starts; standalone mode polls the hub instead.
+      # Requires a single chrome node with SE_NODE_MAX_SESSIONS=1.
+      - SE_VIDEO_RECORD_STANDALONE=true
+      - SE_HUB_HOST=selenium
+      - SE_HUB_PORT=4444
+    volumes:
+      - ${BROWSER_ARTIFACT_ROOT:-/opt/fe-agent/browser-artifacts}/.videos:/videos
+
+  web:
+    image: ${WEB_IMAGE:?WEB_IMAGE is required}
+    restart: unless-stopped
+    depends_on:
+      - server
+    ports:
+      - ${WEB_PORT:-8080}:80
+
+volumes:
+  redis-data:
+  postgres-data:

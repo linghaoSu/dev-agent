@@ -1,0 +1,367 @@
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { TaskProfileFiltered } from "./ProfileFilteredList.tsx";
+import { filteredFindingBlobUrl } from "./profile-filtered-shared.ts";
+import {
+  AlertTriangle,
+  CircleStop,
+  FileText,
+  Gauge,
+  PlaySquare,
+  RotateCw,
+  ScrollText,
+  SlidersHorizontal,
+  TerminalSquare,
+} from "lucide-react";
+import { Tooltip } from "radix-ui";
+import { AuditTimeline } from "./AuditTimeline.tsx";
+import { BrowserArtifactsPanel } from "./BrowserArtifactsPanel.tsx";
+import { EmptyPanel } from "./EmptyPanel.tsx";
+import { SkillsPanel } from "./SkillsPanel.tsx";
+import { LoadingPanel } from "./LoadingPanel.tsx";
+import { LogPanel } from "./LogPanel.tsx";
+import { PromptProvenancePanel, buildFunnelView } from "./PromptProvenancePanel.tsx";
+import { TaskSummary } from "./TaskSummary.tsx";
+import { TerminalTab } from "./TerminalTab.tsx";
+import { StatusChip } from "./status.tsx";
+import { canRerunTask, getTaskTargetLabel, getTaskTitle, isTerminalStatus } from "./shared.ts";
+import type { Task, TaskDetail as TaskDetailData } from "../api.ts";
+import type { TaskGroupChildRow } from "../task-groups.ts";
+import { reviewViewOwnerTaskId } from "@ci-agent/shared";
+
+type DetailTab = "overview" | "transcript" | "terminal" | "skills" | "provenance" | "recording";
+
+const tabDomId = (tab: DetailTab) => `task-detail-tab-${tab}`;
+const panelDomId = (tab: DetailTab) => `task-detail-panel-${tab}`;
+
+/**
+ * Alert state must never be colour-only: the tab keeps a warning glyph for
+ * sighted users and a spoken suffix for assistive technology. The normal state
+ * stays free of any alert wording so the name does not cry wolf.
+ */
+export const ALERT_TAB_SUFFIX = "存在未解析候选块";
+
+export function tabAccessibleName(label: string, alert?: boolean, count?: number): string {
+  // The explicit aria-label overrides the button's subtree, so everything a
+  // sighted user can see on the tab — the visible count badge included — must
+  // be repeated here or assistive technology loses it.
+  const base = typeof count === "number" && count > 0 ? `${label} ${count}` : label;
+  return alert ? `${base}（${ALERT_TAB_SUFFIX}）` : base;
+}
+
+export function TaskDetail({
+  detail,
+  logs,
+  selectedRow,
+  selectedTask,
+  loading,
+  rerunInProgress,
+  onCancelTask,
+  onRerunTask,
+  onSessionChange,
+  currentUsername,
+  onSelectTask,
+}: {
+  detail: TaskDetailData | null;
+  logs: TaskDetailData["logs"];
+  /** The queue row of the selection; a review row carries its folded review view. */
+  selectedRow?: TaskGroupChildRow;
+  selectedTask: Task | null;
+  loading: boolean;
+  rerunInProgress: boolean;
+  onCancelTask: (task: Task) => void;
+  onRerunTask: (task: Task, agent?: Task["agent"]) => void;
+  onSessionChange?: () => Promise<void>;
+  currentUsername?: string;
+  onSelectTask?: (taskId: string) => void;
+}) {
+  const [activeTab, setActiveTab] = useState<DetailTab>("overview");
+  // The terminal unmounts on tab navigation; keep the last live confirmation
+  // here so an idle detail poll does not discard the current Session's hint.
+  const [confirmedResizeIdentity, setConfirmedResizeIdentity] = useState<string>();
+  const confirmedResize = useRef<string | undefined>(undefined);
+  const session = detail?.task.id === selectedTask?.id ? detail?.session : undefined;
+  useLayoutEffect(() => {
+    confirmedResize.current = undefined;
+    setConfirmedResizeIdentity(undefined);
+  }, [selectedTask?.project.id, selectedTask?.id, session?.id, session?.status, currentUsername]);
+
+  function rememberTerminalResize(identity: string) {
+    if (confirmedResize.current === identity) return;
+    confirmedResize.current = identity;
+    setConfirmedResizeIdentity(identity);
+    // Refresh durable capability once after the first matched ACK, even if
+    // normal polling has stopped. A racing tab change can use the live hint.
+    void onSessionChange?.().catch(() => undefined);
+  }
+  // Which agent the next 重跑 uses. Undefined means "same as the source task";
+  // the select shows the source agent in that case so nothing looks changed.
+  // Keyed by task id so a choice made on one task cannot follow the operator
+  // to the next task they select.
+  const [rerunChoice, setRerunChoice] = useState<{ taskId: string; agent: Task["agent"] } | null>(null);
+  const rerunAgent = rerunChoice && rerunChoice.taskId === selectedTask?.id ? rerunChoice.agent : undefined;
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const taskId = selectedTask?.id;
+  const panelScroll = useRef<{ taskId?: string; offsets: Partial<Record<DetailTab, number>> }>({ offsets: {} });
+  useLayoutEffect(() => {
+    if (panelScroll.current.taskId !== taskId) panelScroll.current = { taskId, offsets: {} };
+    const panel = panelRef.current;
+    if (panel) panel.scrollTop = panelScroll.current.offsets[activeTab] ?? 0;
+  }, [activeTab, taskId]);
+
+  const skills = detail?.skills ?? [];
+  const operations = detail?.browserArtifacts?.operations ?? [];
+  const resources = detail?.browserArtifacts?.resources ?? [];
+  const hasRecording = Boolean(detail?.browserArtifacts?.available && (operations.length || resources.length));
+  // The detail payload carries the freshest task row; the list selection can lag
+  // behind it by one poll.
+  const provenanceTask = detail?.task ?? selectedTask;
+  const funnel = provenanceTask?.reviewExtractionFunnel;
+  // Only a review task's final answer is the structured payload the reporter
+  // publishes. Every other task returns ordinary prose or API data, some of
+  // which happens to be shaped like a review.
+  const isReviewTask = provenanceTask?.command?.kind === "review";
+  const hasProvenance = Boolean(
+    provenanceTask?.promptComposition || funnel || provenanceTask?.feSkillsProbe,
+  );
+  // Share one signal with the panel instead of re-deriving it: the tab must
+  // never disagree with the funnel it links to.
+  const hasFunnelParseLoss = Boolean(
+    funnel && buildFunnelView(funnel, provenanceTask?.reviewParseFailure).hasParseLoss,
+  );
+
+  const tabs = [
+    { id: "overview", label: "概览", icon: Gauge },
+    { id: "transcript", label: "运行过程", icon: ScrollText },
+    { id: "terminal", label: "终端", icon: TerminalSquare },
+    { id: "skills", label: "技能", icon: FileText, count: skills.length },
+    { id: "provenance", label: "溯源", icon: SlidersHorizontal, dot: hasProvenance, alert: hasFunnelParseLoss },
+    { id: "recording", label: "录制", icon: PlaySquare, dot: hasRecording },
+  ] satisfies Array<{ id: DetailTab; label: string; icon: typeof Gauge; count?: number; dot?: boolean; alert?: boolean }>;
+
+  if (!selectedTask) {
+    return (
+      <aside className="detail-panel">
+        <div className="panel-head compact">
+          <div>
+            <h2>任务详情</h2>
+            <p>未选择任务</p>
+          </div>
+        </div>
+        <EmptyPanel label="从左侧列表选择一个任务查看详情。" />
+      </aside>
+    );
+  }
+
+  const autoFollow = !isTerminalStatus(selectedTask.status);
+  const autoFollowKey = `${selectedTask.id}-${selectedTask.status}`;
+  const taskTitle = getTaskTitle(selectedTask) ?? selectedTask.project.pathWithNamespace;
+
+  const focusTab = (index: number) => {
+    const target = tabs[(index + tabs.length) % tabs.length];
+    setActiveTab(target.id);
+    tabRefs.current[(index + tabs.length) % tabs.length]?.focus();
+  };
+
+  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    switch (event.key) {
+      case "ArrowRight":
+      case "ArrowDown":
+        event.preventDefault();
+        focusTab(index + 1);
+        break;
+      case "ArrowLeft":
+      case "ArrowUp":
+        event.preventDefault();
+        focusTab(index - 1);
+        break;
+      case "Home":
+        event.preventDefault();
+        focusTab(0);
+        break;
+      case "End":
+        event.preventDefault();
+        focusTab(tabs.length - 1);
+        break;
+      default:
+        break;
+    }
+  };
+
+  return (
+    <aside className="detail-panel">
+      <div className="panel-head compact detail-head">
+        <div className="detail-title">
+          <span className="task-target">{getTaskTargetLabel(selectedTask)}</span>
+          <Tooltip.Provider delayDuration={250}>
+            <Tooltip.Root>
+              <Tooltip.Trigger asChild>
+                <h2 tabIndex={0}>{taskTitle}</h2>
+              </Tooltip.Trigger>
+              <Tooltip.Portal>
+                <Tooltip.Content
+                  align="start"
+                  className="task-title-popover"
+                  collisionPadding={12}
+                  side="bottom"
+                  sideOffset={8}
+                >
+                  {taskTitle}
+                </Tooltip.Content>
+              </Tooltip.Portal>
+            </Tooltip.Root>
+          </Tooltip.Provider>
+          <StatusChip task={selectedTask} />
+        </div>
+        <div className="detail-actions">
+          <select
+            aria-label="重跑使用的 Runner"
+            className="agent-select rerun-agent-select"
+            disabled={!canRerunTask(selectedTask) || rerunInProgress}
+            title="重跑时使用的 Runner；默认沿用原任务"
+            value={rerunAgent ?? selectedTask.agent}
+            onChange={(event) => setRerunChoice({ taskId: selectedTask.id, agent: event.currentTarget.value as Task["agent"] })}
+          >
+            <option value="codex">Codex</option>
+            <option value="claude">Claude Code</option>
+            <option value="opencode">opencode</option>
+          </select>
+          <button
+            className="text-button"
+            disabled={!canRerunTask(selectedTask) || rerunInProgress}
+            onClick={() => onRerunTask(selectedTask, rerunAgent !== selectedTask.agent ? rerunAgent : undefined)}
+            type="button"
+          >
+            <RotateCw size={15} />
+            {rerunInProgress ? "触发中" : "重跑"}
+          </button>
+          <button
+            className="danger-button"
+            disabled={isTerminalStatus(selectedTask.status)}
+            onClick={() => onCancelTask(selectedTask)}
+            type="button"
+          >
+            <CircleStop size={15} />
+            取消
+          </button>
+        </div>
+      </div>
+
+      <div className="detail-tabs" role="tablist" aria-label="任务详情视图">
+        {tabs.map((tab, index) => {
+          const selected = activeTab === tab.id;
+          return (
+            <button
+              aria-controls={panelDomId(tab.id)}
+              aria-label={tabAccessibleName(tab.label, tab.alert, tab.count)}
+              aria-selected={selected}
+              className={selected ? "detail-tab active" : "detail-tab"}
+              id={tabDomId(tab.id)}
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              onKeyDown={(event) => onTabKeyDown(event, index)}
+              ref={(node) => {
+                tabRefs.current[index] = node;
+              }}
+              role="tab"
+              tabIndex={selected ? 0 : -1}
+              type="button"
+            >
+              <tab.icon size={15} />
+              <span>{tab.label}</span>
+              {typeof tab.count === "number" && tab.count > 0 ? <em className="tab-count">{tab.count}</em> : null}
+              {tab.alert ? (
+                <AlertTriangle aria-hidden="true" className="tab-alert-icon" size={13} />
+              ) : tab.dot ? (
+                <em className="tab-dot" aria-hidden="true" />
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+
+      <div
+        aria-labelledby={tabDomId(activeTab)}
+        className="detail-body"
+        id={panelDomId(activeTab)}
+        onScroll={event => { panelScroll.current.offsets[activeTab] = event.currentTarget.scrollTop; }}
+        ref={panelRef}
+        role="tabpanel"
+        tabIndex={0}
+      >
+        {loading ? (
+          <LoadingPanel label="正在加载任务详情…" />
+        ) : (
+          <>
+            {activeTab === "overview" ? (
+              <>
+                <TaskSummary
+                  isReviewTask={isReviewTask}
+                  logs={logs}
+                  // A view task gets its review's row too, so it links its own view.
+                  reviewView={selectedRow && (selectedRow.task.id === selectedTask.id || selectedRow.task.id === reviewViewOwnerTaskId(selectedTask))
+                    ? selectedRow.reviewView
+                    : undefined}
+                  onOpenTask={onSelectTask ? (taskId, tab) => {
+                    onSelectTask(taskId);
+                    if (tab) setActiveTab(tab);
+                  } : undefined}
+                  sessionUsername={detail?.session?.gitlabUsername}
+                  task={selectedTask}
+                  tokenUsage={detail?.tokenUsage}
+                  viewTasks={selectedRow?.task.id === selectedTask.id ? selectedRow.viewTasks : undefined}
+                />
+                {/* §2.2.10: readable and restorable here too, for a review without a review view. */}
+                <TaskProfileFiltered
+                  blobUrl={(finding) => filteredFindingBlobUrl(finding, selectedTask.mergeRequest?.webUrl, selectedTask.headSha)}
+                  filtered={detail?.task.id === selectedTask.id ? detail.profileFiltered : undefined}
+                  key={selectedTask.id}
+                />
+                <AuditTimeline events={detail?.auditEvents ?? []} />
+              </>
+            ) : null}
+
+            {activeTab === "transcript" ? (
+              <LogPanel
+                autoFollow={autoFollow}
+                autoFollowKey={autoFollowKey}
+                embedded
+                isReviewTask={isReviewTask}
+                logs={logs}
+                subagentThreads={detail?.subagentThreads}
+                tokenUsage={detail?.tokenUsage}
+                tokenUsageBaseline={detail?.tokenUsageBaseline}
+              />
+            ) : null}
+
+            {activeTab === "terminal" ? (
+              <TerminalTab detail={detail} selectedTask={selectedTask} onSessionChange={onSessionChange}
+                currentUsername={currentUsername} confirmedResizeIdentity={confirmedResizeIdentity}
+                onResizeConfirmed={rememberTerminalResize} />
+            ) : null}
+
+            {activeTab === "skills" ? (
+              <SkillsPanel skills={skills} taskId={detail?.task.id ?? selectedTask?.id} />
+            ) : null}
+
+            {activeTab === "provenance" ? <PromptProvenancePanel availableOrdinals={detail?.promptBlocksAvailable} task={detail?.task ?? selectedTask} /> : null}
+
+            {activeTab === "recording" ? (
+              hasRecording ? (
+                <div className="recording-body">
+                  <BrowserArtifactsPanel
+                    browserArtifacts={detail?.browserArtifacts}
+                    browserPreviewUrl={detail?.browserPreviewUrl}
+                    showHeader={false}
+                  />
+                </div>
+              ) : (
+                <EmptyPanel label="暂无浏览器录制。" />
+              )
+            ) : null}
+          </>
+        )}
+      </div>
+    </aside>
+  );
+}

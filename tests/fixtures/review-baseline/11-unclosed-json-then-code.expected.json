@@ -1,0 +1,18 @@
+{
+  "comments": [
+    {
+      "body": "未处理的 Promise rejection 可能导致进程崩溃。",
+      "category": "issue",
+      "severity": "high",
+      "location": {
+        "path": "apps/server/src/worker.ts",
+        "line": 88
+      }
+    }
+  ],
+  "funnel": {
+    "candidateBlocks": 1,
+    "parsedBlocks": 1,
+    "extractedComments": 1
+  }
+}

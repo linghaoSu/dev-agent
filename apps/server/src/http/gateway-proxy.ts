@@ -1,0 +1,691 @@
+import type { FastifyBaseLogger, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { ServerResponse } from "node:http";
+import dns from "node:dns";
+import { Readable } from "node:stream";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import { Agent } from "undici";
+
+import { composeRedactors, createTaskRedactor, type SecretRedactor } from "@ci-agent/shared";
+
+import {
+  anthropicRequestToOpenAI,
+  openAIResponseToAnthropic,
+  translateOpenAIStreamToAnthropic,
+  type AnthropicMessagesRequest,
+  type OpenAIChatCompletion,
+} from "../anthropic-openai-bridge.ts";
+import { claudeAnthropicBaseUrl, CustomProviderError, isBlockedAddress, loadCustomProvider, type CustomProviderMethod } from "../custom-provider.ts";
+import type { CredentialDelivery } from "../credential-delivery.ts";
+import { credentialServerDir } from "../credential-dirs.ts";
+import { readNativeCodexApiKey } from "../credential-storage.ts";
+import type { AppConfig } from "../config.ts";
+import type { ModelUpstream } from "../outbound-http.ts";
+import { createProxyTaskTokenRedactor } from "../proxy-task-token.ts";
+import type { AgentCredentialStore } from "../store.ts";
+import { headerValue, tokensEqual } from "./operator-auth.ts";
+
+/**
+ * A `fetch` that resolves DNS itself and pins the TCP connection to whichever
+ * addresses it just validated — the same `isBlockedAddress` rule
+ * `normalizeProviderBaseUrl` applies to the literal string the user typed,
+ * but applied to what the hostname ACTUALLY resolves to at connect time.
+ *
+ * Validating the string alone (as the console-side save-time check does) is
+ * not enough here: a gateway endpoint is an arbitrary hostname supplied by
+ * any logged-in user, and the server does the fetching. A hostname can
+ * resolve to a private/link-local address today, or be repointed there later
+ * (DNS rebinding) — either way this server would then be an SSRF proxy into
+ * its own network, forwarding the credential's real API key along with it.
+ * Undici's own DNS resolution happens AFTER this kind of check would run in
+ * a naive wrapper, so the fix is to own the resolution: look up the address
+ * ourselves, reject if any candidate is blocked, and hand undici the
+ * already-validated address list as a custom `lookup` — it connects to
+ * exactly that, never re-resolving the hostname mid-request.
+ *
+ * The Agent is a module-level singleton, not created-and-closed per call: an
+ * earlier version closed it in a `finally` right after `fetch` resolved, but
+ * undici's `Agent.close()` waits for in-flight dispatches (including the
+ * response BODY, not just headers) to finish — for a streaming completion
+ * that can run for minutes, this held `safeFetch` itself from returning until
+ * the entire upstream stream had already ended, which defeated true
+ * streaming (no bytes could reach the client before the whole response was
+ * buffered) and could hold the connection open past this route's own 120s
+ * headers-only timeout. A long-lived, reused Agent has no such lifecycle to
+ * race against; it is simply the connection pool this route always uses.
+ */
+const safeFetchAgent = new Agent({
+  connect: {
+    lookup: (host, _options, callback) => {
+      dns.lookup(host, { all: true, verbatim: true }, (error, addresses) => {
+        if (error) return callback(error, []);
+        const blocked = addresses.find((entry) => isBlockedAddress(entry.address));
+        if (blocked) {
+          return callback(new Error(`resolved address is blocked: ${blocked.address}`), []);
+        }
+        callback(null, addresses);
+      });
+    },
+  },
+});
+
+export async function safeFetch(url: string, init: RequestInit): Promise<Response> {
+  // Undici's own hostname-literal check (isIP) is not enough on its own — the
+  // lookup above is what actually pins the connection — but redirects are
+  // still followed by fetch's default handling on the RESPONSE, so "error"
+  // here ensures a redirect to a blocked address is rejected outright rather
+  // than silently followed.
+  return fetch(url, { ...init, redirect: "error", dispatcher: safeFetchAgent } as RequestInit);
+}
+
+/** Upper bound on time-to-response-HEADERS from the upstream; streaming is unbounded. */
+const UPSTREAM_HEADERS_TIMEOUT_MS = 120_000;
+
+/** Distinguishes our own headers deadline from a client disconnect in abort.reason. */
+const HEADERS_TIMEOUT_SENTINEL = Symbol("gateway-headers-timeout");
+
+/** Accept only a live task or session token bound to the credential named by the route. */
+async function taskTokenNamesCredential(
+  taskTokens: Pick<CredentialDelivery, "resolve"> | undefined,
+  presented: string,
+  credentialId: string,
+  log: FastifyBaseLogger,
+): Promise<boolean> {
+  if (!taskTokens) return false;
+  const hit = await taskTokens.resolve(presented).catch((error: unknown) => {
+    log.warn({ err: error }, "gateway task token lookup failed; refusing the request");
+    return undefined;
+  });
+  return Boolean(hit && tokensEqual(hit.credentialId, credentialId));
+}
+
+type GatewayProvider = Awaited<ReturnType<typeof loadCustomProvider>>;
+
+/**
+ * How the gateway calls its upstream: always a string URL plus an init. safeFetch has exactly this shape, and an injected
+ * `fetch` (tests) accepts it too, so both fit without widening safeFetch.
+ */
+type GatewayFetcher = (url: string, init: RequestInit) => Promise<Response>;
+
+interface GatewayAuthDeps {
+  store: Pick<AgentCredentialStore, "getCredential">;
+  encryptionKey: Buffer | undefined;
+  taskTokens?: Pick<CredentialDelivery, "resolve">;
+}
+
+/** Authenticate the binding before reading or decrypting the upstream credential. */
+async function authorizeGatewayRequest(
+  deps: GatewayAuthDeps,
+  credentialId: string,
+  presented: string | undefined,
+  log: FastifyBaseLogger,
+): Promise<{ ok: true; provider: GatewayProvider } | { ok: false; statusCode: number; error: string }> {
+  if (!presented || !await taskTokenNamesCredential(deps.taskTokens, presented, credentialId, log)) {
+    return { ok: false, statusCode: 401, error: "Invalid gateway credential" };
+  }
+  let provider: GatewayProvider;
+  try {
+    provider = await loadCustomProvider(deps.store, credentialId, deps.encryptionKey);
+  } catch (error) {
+    if (error instanceof CustomProviderError) return { ok: false, statusCode: error.statusCode, error: error.message };
+    throw error;
+  }
+  return { ok: true, provider };
+}
+
+/**
+ * Proxy for the "Claude-compatible gateway" credential kind
+ * (`openai_chat_as_anthropic`): the credential's own upstream only speaks
+ * OpenAI's `/chat/completions`, but Claude Code / opencode were launched
+ * pointed at THIS route as their `ANTHROPIC_BASE_URL` (provider-config.ts).
+ * It translates the Anthropic-shaped request into an OpenAI-shaped one,
+ * forwards it, and translates the response back — unlike /proxy/copilot,
+ * which is a pure byte pass-through because Copilot natively serves both
+ * wire formats.
+ *
+ * The CLI presents an issued task or session token in x-api-key. The server
+ * adds the upstream key only after authenticating the token's binding.
+ */
+export async function registerGatewayProxy(
+  fastify: FastifyInstance,
+  input: {
+    store: Pick<AgentCredentialStore, "getCredential">;
+    encryptionKey: Buffer | undefined;
+    fetcher?: typeof fetch;
+    /** Without a resolver, gateway requests fail closed. */
+    taskTokens?: Pick<CredentialDelivery, "resolve">;
+  },
+): Promise<void> {
+  const fetcher: GatewayFetcher = input.fetcher ?? safeFetch;
+
+  await registerOpenAIPassthrough(fastify, input, fetcher);
+
+  // Like the OpenAI pass-through scope: the body is taken as raw bytes (up to PASSTHROUGH_BODY_LIMIT, so a long-context
+  // Anthropic request is not refused by Fastify's 1 MiB default before it reaches the pass-through), and authentication
+  // runs in onRequest, before Fastify reads the body at all.
+  const authorized = new WeakMap<FastifyRequest, GatewayProvider>();
+  await fastify.register(async (scope) => {
+    registerRawBodyParser(scope);
+    const claudeMessagesRoute = "/proxy/gateway/:credentialId/claude/v1/messages";
+    const claudeCountTokensRoute = `${claudeMessagesRoute}/count_tokens`;
+    const options = {
+      // Checked before the method check below: a wrong x-api-key must fail the same way regardless of what kind of
+      // credential this id names, or the response code alone would tell an unauthenticated caller which ids are
+      // bridged gateways.
+      onRequest: async (request: FastifyRequest, reply: FastifyReply) => {
+        const { credentialId } = request.params as { credentialId: string };
+        const auth = await authorizeGatewayRequest(input, credentialId, headerValue(request.headers["x-api-key"]), request.log);
+        if (!auth.ok) return reply.code(auth.statusCode).send({ error: auth.error });
+        if (request.routeOptions.url === claudeCountTokensRoute && auth.provider.method !== "anthropic_messages") {
+          return reply.code(404).send({ error: "该网关不支持 Anthropic token 计数" });
+        }
+        // The bridge's own limit, before the body is read when the request declares its length (a chunked upload is
+        // still read up to PASSTHROUGH_BODY_LIMIT, the bound every authenticated pass-through request has).
+        if (auth.provider.method === "openai_chat_as_anthropic" && Number(request.headers["content-length"]) > BRIDGE_BODY_LIMIT) {
+          return reply.code(413).send({ error: "请求体过大" });
+        }
+        authorized.set(request, auth.provider);
+      },
+    };
+    const handleMessages = async (request: FastifyRequest, reply: FastifyReply) => {
+      const provider = authorized.get(request);
+      if (!provider) return reply.code(401).send({ error: "Invalid gateway credential" });
+      const bytes = (request.body as Buffer | undefined) ?? Buffer.alloc(0);
+      // debt-list D-70: a credential whose upstream itself speaks Anthropic Messages is passed through as it is, with the
+      // real key added here (it never reaches the sandbox). The bridge below is unchanged.
+      if (provider.method === "anthropic_messages") {
+        const headers: Record<string, string> = { "x-api-key": provider.secret.apiKey, "content-type": "application/json",
+          "anthropic-version": "2023-06-01" };
+        for (const name of ANTHROPIC_PASSTHROUGH_REQUEST_HEADERS) {
+          const value = headerValue(request.headers[name]);
+          if (value) headers[name] = value;
+        }
+        // Claude Code calls /v1/messages?beta=true; only that query parameter is forwarded, and only in a plain shape.
+        const beta = (request.query as Record<string, unknown> | undefined)?.beta;
+        const query = typeof beta === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(beta) ? `?beta=${beta}` : "";
+        // Claude appends /v1/messages to its configured base URL. Other clients append /messages to the stored path.
+        const countTokens = request.routeOptions.url === claudeCountTokensRoute;
+        const baseUrl = countTokens || request.routeOptions.url === claudeMessagesRoute
+          ? `${claudeAnthropicBaseUrl(provider.secret.baseUrl)}/v1`
+          : provider.secret.baseUrl;
+        const path = countTokens ? "/messages/count_tokens" : "/messages";
+        return forwardPassthrough(reply, fetcher, `${baseUrl}${path}${query}`, headers, new Uint8Array(bytes),
+          upstreamErrorRedactor(provider.secret.apiKey, headerValue(request.headers["x-api-key"])), "anthropic");
+      }
+      if (provider.method !== "openai_chat_as_anthropic") {
+        return reply.code(400).send({ error: "此凭证不是 Claude 兼容网关" });
+      }
+
+      // The bridge keeps the request limit and JSON-only body it had under Fastify's default parser.
+      if (bytes.length > BRIDGE_BODY_LIMIT) return reply.code(413).send({ error: "请求体过大" });
+      let anthropicRequest: AnthropicMessagesRequest;
+      try {
+        anthropicRequest = JSON.parse(bytes.toString("utf8").replace(/^\uFEFF/, "")) as AnthropicMessagesRequest;
+      } catch {
+        return reply.code(400).send({ error: "请求体不是合法的 JSON" });
+      }
+      const openaiRequest = anthropicRequestToOpenAI(anthropicRequest);
+
+      // Same discipline as /proxy/copilot: the deadline bounds only the wait
+      // for response HEADERS. A long-lived stream that has already started
+      // must not be cut off mid-body just because it outlives 120s.
+      const abort = new AbortController();
+      const onClose = () => {
+        if (!reply.raw.writableFinished) abort.abort();
+      };
+      reply.raw.once("close", onClose);
+      const headersTimer = setTimeout(() => abort.abort(HEADERS_TIMEOUT_SENTINEL), UPSTREAM_HEADERS_TIMEOUT_MS);
+
+      let upstream: Response;
+      try {
+        upstream = await fetcher(`${provider.secret.baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${provider.secret.apiKey}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(openaiRequest),
+          signal: abort.signal,
+        });
+      } catch (error) {
+        clearTimeout(headersTimer);
+        reply.raw.off("close", onClose);
+        if (abort.signal.aborted) {
+          if (abort.signal.reason === HEADERS_TIMEOUT_SENTINEL) {
+            return reply.code(504).send({ error: "网关未在规定时间内响应" });
+          }
+          return reply; // client is gone
+        }
+        // The error can quote a header value this route set (the real key, e.g. one stored with an inner newline).
+        const detail = upstreamErrorRedactor(provider.secret.apiKey, headerValue(request.headers["x-api-key"]))
+          .redact(error instanceof Error ? error.message : String(error));
+        return reply.code(502).send({ error: `无法连接网关：${detail}` });
+      }
+      // Headers arrived: stop the deadline so a long stream is never cut off;
+      // the client-disconnect listener stays armed for the body.
+      clearTimeout(headersTimer);
+
+      if (!upstream.ok) {
+        reply.raw.off("close", onClose);
+        // The client already got its error status below; the upstream body
+        // (which can be slow or unbounded on a 429/500) must not be left for
+        // undici to keep draining on this server's behalf — that pins the
+        // connection (and, under a connection-pool limit, eventually the file
+        // descriptor) long after the response this handler cares about is done.
+        await upstream.body?.cancel().catch(() => undefined);
+        return reply.code(upstream.status).send({ error: `网关返回 HTTP ${upstream.status}` });
+      }
+
+      if (!anthropicRequest.stream) {
+        // The close listener stays armed through the body read (unlike the
+        // earlier version, which dropped it right after headers arrived): a
+        // slow non-streaming completion can still take many seconds to finish
+        // generating, and a task cancel / client disconnect during that window
+        // must actually stop consuming the upstream response instead of
+        // leaving an orphaned request running against the provider's quota.
+        let body: unknown;
+        try {
+          body = await readJsonBody(upstream.body, abort.signal);
+        } catch (error) {
+          reply.raw.off("close", onClose);
+          if (abort.signal.aborted) return reply; // client is gone; nothing to answer
+          return reply.code(502).send({ error: `网关响应读取失败：${error instanceof Error ? error.message : String(error)}` });
+        }
+        reply.raw.off("close", onClose);
+        return reply.send(openAIResponseToAnthropic(body as OpenAIChatCompletion));
+      }
+
+      reply.header("content-type", "text/event-stream");
+      reply.raw.writeHead(200);
+      const lines = sseLines(upstream.body);
+      try {
+        for await (const event of translateOpenAIStreamToAnthropic(lines)) {
+          // `write` returning false means the socket's kernel buffer is full;
+          // continuing to translate and buffer events in THIS process without
+          // waiting for `drain` turns one slow reader into unbounded memory
+          // growth (the same backpressure hazard `provider-proxy.ts` calls out
+          // for the Copilot path, which sidesteps it by handing the whole
+          // upstream stream to Node's pipe machinery instead of a manual loop).
+          if (!reply.raw.write(event)) {
+            // A bare `await once(reply.raw, "drain")` never settles if the
+            // client disconnects before the socket drains — `onClose` already
+            // aborted the upstream fetch, but this loop would stay parked here
+            // forever instead of reaching the `finally` that ends the response
+            // and detaches the listener. Racing drain against close/error
+            // unblocks the loop on disconnect too — but `waitForDrainOrClose`
+            // owns tearing its OWN three listeners down once one of them fires,
+            // so repeated backpressure over one long stream does not pile up
+            // listeners on `reply.raw` (each bare `once()` here would leave the
+            // other two armed forever, eventually tripping Node's
+            // MaxListenersExceededWarning on a socket with many slow rounds).
+            await waitForDrainOrClose(reply.raw);
+            if (reply.raw.destroyed) break;
+          }
+        }
+      } finally {
+        reply.raw.off("close", onClose);
+        reply.raw.end();
+      }
+      return reply;
+    };
+    scope.post("/proxy/gateway/:credentialId/v1/messages", options, handleMessages);
+    scope.post(claudeMessagesRoute, options, handleMessages);
+    scope.post(claudeCountTokensRoute, options, handleMessages);
+  });
+}
+
+/** The pass-through request limit: raw bytes, forwarded as they are. */
+const PASSTHROUGH_BODY_LIMIT = 64 * 1024 * 1024;
+/** The Claude bridge's request limit: Fastify's default, which it had before it moved into a raw-body scope. */
+const BRIDGE_BODY_LIMIT = 1024 * 1024;
+
+/** In an encapsulated scope: every content type is taken as raw bytes, nothing is parsed. */
+function registerRawBodyParser(scope: FastifyInstance): void {
+  scope.removeAllContentTypeParsers();
+  scope.addContentTypeParser("*", { parseAs: "buffer", bodyLimit: PASSTHROUGH_BODY_LIMIT }, (_request, payload, done) => {
+    done(null, payload);
+  });
+}
+
+/**
+ * phase 2 2.8 N6: OpenAI-shaped pass-through endpoints, so a launch can point an OpenAI wire client at this route instead
+ * of handing the sandbox the upstream key (N7 makes launches do that; until then no launch configuration calls these).
+ * Each endpoint serves exactly the credential methods whose upstream speaks that wire format; the upstream URL is the
+ * credential's own `baseUrl` plus a fixed path, nothing from the request.
+ */
+const OPENAI_PASSTHROUGH: ReadonlyArray<{
+  route: string;
+  upstreamPath: string;
+  methods: readonly CustomProviderMethod[];
+  wrongMethod: string;
+}> = [
+  { route: "/v1/chat/completions", upstreamPath: "/chat/completions", methods: ["openai_chat"], wrongMethod: "此凭证不是 OpenAI Chat 兼容网关" },
+  { route: "/v1/responses", upstreamPath: "/responses", methods: ["openai_responses"], wrongMethod: "此凭证不是 OpenAI Responses 兼容网关" },
+];
+
+/** Request headers forwarded upstream (values only); the client's own credentials never are. */
+const PASSTHROUGH_REQUEST_HEADERS = ["content-type", "accept"] as const;
+/** The same for the Anthropic Messages pass-through (D-70): its wire format's version and beta headers, never x-api-key. */
+const ANTHROPIC_PASSTHROUGH_REQUEST_HEADERS = ["accept", "anthropic-version", "anthropic-beta"] as const;
+/** Response headers handed back to the client. */
+const PASSTHROUGH_RESPONSE_HEADERS = ["content-type", "cache-control"] as const;
+
+function bearerValue(header: string | undefined): string | undefined {
+  return header?.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() || undefined : undefined;
+}
+
+async function registerOpenAIPassthrough(fastify: FastifyInstance, deps: GatewayAuthDeps, fetcher: GatewayFetcher): Promise<void> {
+  const authorized = new WeakMap<FastifyRequest, { provider: GatewayProvider; presented: string | undefined }>();
+  // Encapsulated: only these routes take the body as raw bytes, forwarded byte-exact (nothing is parsed). Authentication
+  // runs in onRequest, before Fastify reads the body at all, so an unauthenticated caller cannot make this server buffer
+  // or parse anything.
+  await fastify.register(async (scope) => {
+    registerRawBodyParser(scope);
+    for (const endpoint of OPENAI_PASSTHROUGH) {
+      scope.post(`/proxy/gateway/:credentialId${endpoint.route}`, {
+        // OpenAI clients present the task token in Authorization; Anthropic clients use x-api-key.
+        onRequest: async (request, reply) => {
+          const { credentialId } = request.params as { credentialId: string };
+          const presented = bearerValue(headerValue(request.headers.authorization));
+          const auth = await authorizeGatewayRequest(deps, credentialId, presented, request.log);
+          if (!auth.ok) return reply.code(auth.statusCode).send({ error: auth.error });
+          authorized.set(request, { provider: auth.provider, presented });
+        },
+      }, async (request, reply) => {
+        const entry = authorized.get(request);
+        if (!entry) return reply.code(401).send({ error: "Invalid gateway credential" });
+        const { provider } = entry;
+        if (!endpoint.methods.includes(provider.method)) return reply.code(400).send({ error: endpoint.wrongMethod });
+        const headers: Record<string, string> = { authorization: `Bearer ${provider.secret.apiKey}`, "content-type": "application/json" };
+        for (const name of PASSTHROUGH_REQUEST_HEADERS) {
+          const value = headerValue(request.headers[name]);
+          if (value) headers[name] = value;
+        }
+        return forwardPassthrough(reply, fetcher, `${provider.secret.baseUrl}${endpoint.upstreamPath}`, headers,
+          new Uint8Array((request.body as Buffer | undefined) ?? Buffer.alloc(0)), upstreamErrorRedactor(provider.secret.apiKey, entry.presented), "openai");
+      });
+    }
+  });
+}
+
+/** Codex API-key gateway with a fixed Responses upstream. */
+export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps: {
+  store: Pick<AgentCredentialStore, "getCredential">;
+  config: Pick<AppConfig, "credentialsRoot">;
+  taskTokens: Pick<CredentialDelivery, "resolve">;
+  modelUpstream: Pick<ModelUpstream, "fetch">;
+}): Promise<void> {
+  const authenticated = new WeakMap<FastifyRequest, { apiKey: string; presented: string }>();
+  const fetcher: GatewayFetcher = (url, init) => deps.modelUpstream.fetch(url, { ...init, redirect: "error" });
+  await fastify.register(async (scope) => {
+    registerRawBodyParser(scope);
+    const responsesPath = "/proxy/openai/:credentialId/v1/responses";
+    scope.get(responsesPath, {
+      async onRequest({ headers }, reply) {
+        if (headerValue(headers.upgrade)?.toLowerCase() === "websocket" && headers["sec-websocket-version"] === "13" && headers["sec-websocket-key"]) return reply.code(426).send();
+      },
+    }, (_, reply) => reply.callNotFound());
+    scope.post(responsesPath, {
+      onRequest: async (request, reply) => {
+        const { credentialId } = request.params as { credentialId: string };
+        const presented = bearerValue(headerValue(request.headers.authorization));
+        if (!presented || !await taskTokenNamesCredential(deps.taskTokens, presented, credentialId, request.log)) {
+          return reply.code(401).send({ error: "Invalid gateway credential" });
+        }
+        let apiKey: string | undefined;
+        try {
+          const row = await deps.store.getCredential(credentialId);
+          if (row?.agent === "codex" && row.method === "apikey" && row.disabledReason === undefined) {
+            apiKey = await readNativeCodexApiKey(credentialServerDir(deps.config, row.storageDir ?? row.id));
+          }
+        } catch {
+          // Do not disclose or log file contents, paths or credential metadata.
+        }
+        if (!apiKey) return reply.code(401).send({ error: "Invalid gateway credential" });
+        authenticated.set(request, { apiKey, presented });
+      },
+    }, async (request, reply) => {
+      const entry = authenticated.get(request);
+      if (!entry) return reply.code(401).send({ error: "Invalid gateway credential" });
+      const headers: Record<string, string> = { authorization: `Bearer ${entry.apiKey}`, "content-type": "application/json" };
+      for (const name of PASSTHROUGH_REQUEST_HEADERS) {
+        const value = headerValue(request.headers[name]);
+        if (value) headers[name] = value;
+      }
+      return forwardPassthrough(reply, fetcher, "https://api.openai.com/v1/responses", headers,
+        new Uint8Array((request.body as Buffer | undefined) ?? Buffer.alloc(0)),
+        upstreamErrorRedactor(entry.apiKey, entry.presented), "openai");
+    });
+  });
+}
+
+/**
+ * The pass-through endpoints' one upstream call (the OpenAI endpoints and, D-70, Anthropic Messages): the URL and headers
+ * are the caller's (the credential's own base URL and key, whitelisted request headers), the body is forwarded as given.
+ * Same discipline as the bridge and /proxy/copilot: the deadline bounds only the wait for response HEADERS, and a client
+ * disconnect aborts the upstream request (and with it the body being piped). A success is piped back as a Node stream
+ * (Fastify 4 applies no backpressure to Web ReadableStreams); a failure goes through relayUpstreamError.
+ */
+async function forwardPassthrough(reply: FastifyReply, fetcher: GatewayFetcher, url: string, headers: Record<string, string>,
+  body: string | Uint8Array<ArrayBuffer>, redactor: SecretRedactor, shape: UpstreamErrorShape): Promise<FastifyReply> {
+  const abort = new AbortController();
+  const onClose = () => {
+    if (!reply.raw.writableFinished) abort.abort();
+  };
+  reply.raw.once("close", onClose);
+  const headersTimer = setTimeout(() => abort.abort(HEADERS_TIMEOUT_SENTINEL), UPSTREAM_HEADERS_TIMEOUT_MS);
+  let upstream: Response;
+  try {
+    upstream = await fetcher(url, { method: "POST", headers, body, signal: abort.signal });
+  } catch (error) {
+    clearTimeout(headersTimer);
+    reply.raw.off("close", onClose);
+    if (abort.signal.aborted) {
+      if (abort.signal.reason === HEADERS_TIMEOUT_SENTINEL) return reply.code(504).send({ error: "网关未在规定时间内响应" });
+      return reply; // client is gone
+    }
+    return reply.code(502).send({ error: `无法连接网关：${redactor.redact(error instanceof Error ? error.message : String(error))}` });
+  }
+  clearTimeout(headersTimer);
+  if (!upstream.ok) {
+    try {
+      return await relayUpstreamError(reply, upstream, abort.signal, redactor, shape);
+    } finally {
+      reply.raw.off("close", onClose);
+    }
+  }
+  reply.code(upstream.status);
+  for (const name of PASSTHROUGH_RESPONSE_HEADERS) {
+    const value = upstream.headers.get(name);
+    if (value) reply.header(name, value);
+  }
+  return reply.send(upstream.body ? Readable.fromWeb(upstream.body as unknown as NodeReadableStream) : undefined);
+}
+
+/** Which wire format's error envelope a pass-through endpoint answers with. */
+type UpstreamErrorShape = "openai" | "anthropic";
+
+/** How much of an upstream error body is read (the rest is cancelled, not drained), and how long each relayed field is. */
+const UPSTREAM_ERROR_BODY_LIMIT_BYTES = 64 * 1024;
+const UPSTREAM_ERROR_MESSAGE_CHARS = 2_000;
+const UPSTREAM_ERROR_FIELD_CHARS = 128;
+/** How long the error body may take once the status arrived: past it the status and retry advice go out with the generic message. */
+const UPSTREAM_ERROR_BODY_DEADLINE_MS = 10_000;
+/** Retry advice the agents read (codex: Retry-After; opencode and the Anthropic SDK: retry-after-ms, then Retry-After). */
+const RETRY_ADVICE_HEADERS = [
+  { name: "retry-after", valid: (value: string) => /^\d{1,10}$/.test(value) || (/^[A-Za-z0-9 ,:]+$/.test(value) && !Number.isNaN(Date.parse(value))) },
+  { name: "retry-after-ms", valid: (value: string) => /^\d{1,12}(?:\.\d{1,3})?$/.test(value) },
+] as const;
+
+/**
+ * Redacts what an upstream error relays: it may echo the request, including the real key this server added and the key
+ * or per-task token the client presented. Both by value, every per-task token by its shape, and the generic secret shapes.
+ */
+function upstreamErrorRedactor(apiKey: string, presented: string | undefined): SecretRedactor {
+  const shared = composeRedactors(createTaskRedactor({ secrets: [apiKey, presented] }), createProxyTaskTokenRedactor());
+  // The shared value redactor skips values shorter than its minimum length; a gateway key can be that short, and a client
+  // holding only a per-task token must never read it back. So both are also replaced exactly, whatever their length.
+  // Each also trimmed (fetch trims a header value before it rejects one, e.g. a key stored with an inner newline, and its
+  // error message then carries that value) and in its encodeURIComponent form (an upstream may echo it inside a URL).
+  const exact = [apiKey, presented].filter((value): value is string => Boolean(value))
+    .flatMap((value) => [value, value.trim(), encodeURIComponent(value)].filter((form) => form.length > 0))
+    .filter((form, index, forms) => forms.indexOf(form) === index)
+    .sort((left, right) => right.length - left.length);
+  const redact = (text: string) => exact.reduce((result, value) => result.split(value).join("[REDACTED]"), shared.redact(text));
+  return { ...shared, redact, redactUnknown: (value) => typeof value === "string" ? redact(value) : shared.redactUnknown(value), active: true };
+}
+
+/**
+ * debt-list D-69: a non-2xx upstream answer reaches the agent as its own wire format's error envelope, carrying only the
+ * upstream error's message, type and code (redacted, each bounded) and its retry advice headers, so an agent can tell a
+ * rate limit, an exhausted quota or an oversized context apart and back off as told. Nothing else of the body is relayed
+ * (it may echo the prompt). An unreadable or unrecognised body gives the old text, "网关返回 HTTP <status>", as message.
+ */
+async function relayUpstreamError(reply: FastifyReply, upstream: Response, signal: AbortSignal, redactor: SecretRedactor,
+  shape: UpstreamErrorShape): Promise<FastifyReply> {
+  for (const { name, valid } of RETRY_ADVICE_HEADERS) {
+    const value = upstream.headers.get(name)?.trim();
+    // A header value that redaction would change (e.g. an all-digit real key echoed here) is dropped, not rewritten.
+    if (value && valid(value) && redactor.redact(value) === value) reply.header(name, value);
+  }
+  const fields = await readUpstreamErrorFields(upstream.body, signal).catch(() => undefined);
+  if (signal.aborted) return reply; // client is gone
+  const bounded = (value: string | undefined, limit: number) => value === undefined ? undefined : redactor.redact(value).slice(0, limit);
+  const message = bounded(fields?.message, UPSTREAM_ERROR_MESSAGE_CHARS) || `网关返回 HTTP ${upstream.status}`;
+  const type = bounded(fields?.type, UPSTREAM_ERROR_FIELD_CHARS);
+  // A numeric code is relayed only when its text holds nothing redaction would change (a gateway key may be all digits).
+  const code = typeof fields?.code === "number"
+    ? (redactor.redact(String(fields.code)) === String(fields.code) ? fields.code : undefined)
+    : bounded(fields?.code, UPSTREAM_ERROR_FIELD_CHARS);
+  reply.code(upstream.status);
+  return shape === "openai"
+    ? reply.send({ error: { message, type: type ?? null, code: code ?? null } })
+    : reply.send({ type: "error", error: { type: type ?? "api_error", message, ...(code !== undefined ? { code } : {}) } });
+}
+
+/**
+ * The message, type and code of an upstream error body: `{ error: { message, type, code } }` (OpenAI, and Anthropic's
+ * `{ type: "error", error: { type, message } }`), or a top-level string `error` / `message`. At most
+ * UPSTREAM_ERROR_BODY_LIMIT_BYTES are read; a larger or non-JSON body yields nothing, and the rest is cancelled.
+ */
+async function readUpstreamErrorFields(body: ReadableStream<Uint8Array> | null, signal: AbortSignal):
+  Promise<{ message?: string; type?: string; code?: string | number } | undefined> {
+  if (!body) return undefined;
+  const reader = body.getReader();
+  const onAbort = () => void reader.cancel().catch(() => undefined);
+  if (signal.aborted) onAbort();
+  else signal.addEventListener("abort", onAbort, { once: true });
+  // A cancelled read ends the loop as done; the partial body then fails to parse and yields nothing.
+  const deadline = setTimeout(onAbort, UPSTREAM_ERROR_BODY_DEADLINE_MS);
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > UPSTREAM_ERROR_BODY_LIMIT_BYTES) return undefined;
+      chunks.push(value);
+    }
+  } finally {
+    clearTimeout(deadline);
+    signal.removeEventListener("abort", onAbort);
+    await reader.cancel().catch(() => undefined);
+  }
+  const parsed: unknown = JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+  if (!parsed || typeof parsed !== "object") return undefined;
+  const record = parsed as Record<string, unknown>;
+  const text = (value: unknown) => typeof value === "string" ? value : undefined;
+  if (record.error && typeof record.error === "object") {
+    const error = record.error as Record<string, unknown>;
+    const code = typeof error.code === "number" && Number.isFinite(error.code) ? error.code : text(error.code);
+    return { message: text(error.message), type: text(error.type), code };
+  }
+  const message = text(record.error) ?? text(record.message);
+  return message === undefined ? undefined : { message };
+}
+
+async function* sseLines(body: ReadableStream<Uint8Array> | null): AsyncGenerator<string> {
+  if (!body) return;
+  const decoder = new TextDecoder();
+  const reader = body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    yield decoder.decode(value, { stream: true });
+  }
+}
+
+/**
+ * Resolves on whichever of `drain` / `close` / `error` fires first, then
+ * removes all three listeners it registered — so N rounds of backpressure
+ * over one long-lived stream leave the socket with the same listener count
+ * it started with, instead of the two losing listeners from EVERY round
+ * accumulating for the life of the connection (MaxListenersExceededWarning,
+ * and each closure keeping its captured state alive until the response ends).
+ *
+ * Resolves immediately, without registering anything, if the response is
+ * already destroyed/ended by the time this is called — `close` fires (at
+ * most) once, so if the disconnect landed between `write()` returning false
+ * and this function running, the event is already gone and a listener
+ * registered afterwards would never see it, hanging the caller forever.
+ *
+ * Exported for unit testing (the accumulation, and the disconnect race, only
+ * show up on a real socket over many rounds, which `fastify.inject` cannot
+ * simulate).
+ */
+export function waitForDrainOrClose(raw: ServerResponse): Promise<void> {
+  if (raw.destroyed || raw.writableEnded) return Promise.resolve();
+  return new Promise((resolve) => {
+    const cleanup = () => {
+      raw.off("drain", onSettle);
+      raw.off("close", onSettle);
+      raw.off("error", onSettle);
+    };
+    const onSettle = () => {
+      cleanup();
+      resolve();
+    };
+    raw.once("drain", onSettle);
+    raw.once("close", onSettle);
+    raw.once("error", onSettle);
+  });
+}
+
+/** Bounds a non-streaming completion body; a runaway upstream must not grow this process's memory. */
+const NON_STREAMING_BODY_LIMIT_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Reads a (non-streaming) response body to completion, honoring `signal` —
+ * a client disconnect or task cancel aborts the READ, which cancels the
+ * underlying stream and releases the upstream connection, rather than
+ * silently continuing to consume it after the caller has stopped listening.
+ *
+ * Exported for unit testing (the reader-cancellation path is awkward to
+ * exercise through `fastify.inject`, which has no real socket to close
+ * mid-body).
+ */
+export async function readJsonBody(body: ReadableStream<Uint8Array> | null, signal: AbortSignal): Promise<unknown> {
+  if (!body) throw new Error("empty response body");
+  const reader = body.getReader();
+  const onAbort = () => void reader.cancel().catch(() => undefined);
+  if (signal.aborted) onAbort();
+  else signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > NON_STREAMING_BODY_LIMIT_BYTES) {
+        await reader.cancel();
+        throw new Error("响应体过大");
+      }
+      chunks.push(value);
+    }
+    if (signal.aborted) throw new DOMException("aborted", "AbortError");
+    return JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}

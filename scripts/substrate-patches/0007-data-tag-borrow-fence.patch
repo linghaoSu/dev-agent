@@ -1,0 +1,539 @@
+diff --git a/cmd/ateapi/internal/controlapi/actor.go b/cmd/ateapi/internal/controlapi/actor.go
+index 42b0f6a..839be64 100644
+--- a/cmd/ateapi/internal/controlapi/actor.go
++++ b/cmd/ateapi/internal/controlapi/actor.go
+@@ -107,6 +107,20 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapipb.Actor)
+ 		if err != nil {
+ 			return nil, err
+ 		}
++		if inActor.GetSourceTag() != nil && sourceTag.GetStatus().GetSnapshot().GetContentScope() == ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_DATA {
++			// Exclude collection until the DATA borrow is recorded. A deletion
++			// may finish or retire the tag while this request waits.
++			var lease *store.Lease
++			ctx, lease, err = acquireDataBorrowLease(ctx, s.store, resources.TagRefFromObjectRef(tagRef))
++			if err != nil {
++				return nil, err
++			}
++			defer lease.Close()
++			sourceTag, err = s.resolveTagSource(ctx, inActor.GetMetadata().GetAtespace(), tagRef, template)
++			if err != nil {
++				return nil, err
++			}
++		}
+ 		if inActor.GetSourceTag() == nil {
+ 			if err := validateGoldenSnapshotScope(sourceTag.GetStatus().GetSnapshot()); err != nil {
+ 				return nil, err
+@@ -187,6 +201,9 @@ func (s *ServiceImpl) resolveTagSource(ctx context.Context, actorAtespace string
+ 	default:
+ 		return nil, status.Error(codes.FailedPrecondition, "source Tag has an invalid scope")
+ 	}
++	if tag.GetStatus().GetRetiring() {
++		return nil, status.Error(codes.FailedPrecondition, "source Tag snapshot is being deleted")
++	}
+ 	// A tag might have an empty Snapshot URI if the tag creation failed or is ongoing.
+ 	if tag.GetStatus().GetSnapshot().GetSnapshotUri() == "" {
+ 		return nil, status.Error(codes.FailedPrecondition, "source Tag is still being created or failed creation")
+diff --git a/cmd/ateapi/internal/controlapi/tag.go b/cmd/ateapi/internal/controlapi/tag.go
+index 13037e1..9845bda 100644
+--- a/cmd/ateapi/internal/controlapi/tag.go
++++ b/cmd/ateapi/internal/controlapi/tag.go
+@@ -135,6 +135,7 @@ func validateListTagsRequest(ctx context.Context, req *ateapipb.ListTagsRequest)
+ // tag's create never finished, so the caller can tell it apart from a store
+ // failure and answer FAILED_PRECONDITION.
+ var errTagPending = errors.New("tag is still being created")
++var errTagRetiring = errors.New("tag snapshot is being deleted")
+ 
+ func (s *RPCService) UpdateTag(ctx context.Context, req *ateapipb.UpdateTagRequest) (*ateapipb.Tag, error) {
+ 	// First scrub any fields that users are not allowed to set.
+@@ -154,6 +155,9 @@ func (s *RPCService) UpdateTag(ctx context.Context, req *ateapipb.UpdateTagReque
+ 		// A tag whose create never finished names a partial copy. Publishing it
+ 		// — or changing its scope at all — would hand out content that is still
+ 		// being written, or may never be.
++		if toUpdate.GetStatus().GetRetiring() {
++			return errTagRetiring
++		}
+ 		if toUpdate.GetStatus().GetSnapshot().GetSnapshotUri() == "" {
+ 			return errTagPending
+ 		}
+@@ -174,6 +178,9 @@ func (s *RPCService) UpdateTag(ctx context.Context, req *ateapipb.UpdateTagReque
+ 		return nil
+ 	})
+ 	if err != nil {
++		if errors.Is(err, errTagRetiring) {
++			return nil, status.Error(codes.FailedPrecondition, errTagRetiring.Error())
++		}
+ 		if errors.Is(err, errTagPending) {
+ 			return nil, status.Errorf(codes.FailedPrecondition, "Tag %s/%s is still being created", tagRef.Atespace, tagRef.Name)
+ 		}
+@@ -251,13 +258,9 @@ func ValidateCustom_UpdateTagRequest_Tag(ctx context.Context, op operation.Opera
+ // the client retries the same delete, which rediscovers the work from the row
+ // and resumes over whatever is left.
+ //
+-// The tag stays resolvable while its snapshot is being collected, so a
+-// CreateActor racing this delete can seed an Actor from content that is going
+-// away. That race is accepted for now.
+-//
+-// Note that this destroys the external snapshot: an Actor created from the tag
+-// and never suspended is still borrowing it and becomes unrecoverable. Do not
+-// delete a tag while clones of it exist.
++// DATA snapshots can be retained as dependency cache seeds. Keep their
++// objects while a clone still borrows them. The tag lease excludes explicit
++// clone creation until collection and metadata deletion have completed.
+ func (s *RPCService) DeleteTag(ctx context.Context, req *ateapipb.DeleteTagRequest) (*ateapipb.Tag, error) {
+ 	// TODO: mode delete orchestration to a workflow.
+ 	if errs := validateDeleteTagRequest(ctx, req); len(errs) > 0 {
+@@ -280,6 +283,25 @@ func (s *RPCService) DeleteTag(ctx context.Context, req *ateapipb.DeleteTagReque
+ 		}
+ 		return nil, fmt.Errorf("while getting tag: %w", err)
+ 	}
++	if snapshot := stored.GetStatus().GetSnapshot(); snapshot.GetContentScope() == ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_DATA && snapshot.GetSnapshotUri() != "" {
++		if err := s.checkNoDataTagBorrowers(ctx, snapshot.GetSnapshotUri()); err != nil {
++			return nil, err
++		}
++		if !stored.GetStatus().GetRetiring() {
++			// Once collection starts, a partial deletion cannot safely be borrowed.
++			// Keep the owner UID and storage location for a later DeleteTag retry.
++			stored, err = s.impl.UpdateTag(ctx, tagRef, store.PreconditionFrom(stored), func(tag *ateapipb.Tag) error {
++				tag.Status.Retiring = true
++				return nil
++			})
++			if err != nil {
++				if errors.Is(err, store.ErrVersionConflict) || errors.Is(err, store.ErrUIDConflict) {
++					return nil, status.Error(codes.Aborted, "concurrent tag update, please retry deletion")
++				}
++				return nil, fmt.Errorf("while retiring the DATA snapshot tag: %w", err)
++			}
++		}
++	}
+ 	if err := s.releaseTagSnapshot(ctx, stored); err != nil {
+ 		return nil, err
+ 	}
+@@ -294,6 +316,26 @@ func (s *RPCService) DeleteTag(ctx context.Context, req *ateapipb.DeleteTagReque
+ 	return tag, nil
+ }
+ 
++func (s *RPCService) checkNoDataTagBorrowers(ctx context.Context, snapshotURI string) error {
++	var opts store.ListOptions
++	for {
++		// A currently private tag may have been published when it was borrowed.
++		page, err := s.impl.ListActors(ctx, "", opts)
++		if err != nil {
++			return fmt.Errorf("while checking for actors borrowing the DATA snapshot: %w", err)
++		}
++		for _, actor := range page.Items {
++			if actor.GetStatus().GetExternalSnapshot().GetSnapshotUri() == snapshotURI {
++				return status.Error(codes.FailedPrecondition, "DATA snapshot tag is still borrowed by an Actor")
++			}
++		}
++		if !page.HasNextPage() {
++			return nil
++		}
++		opts.PageToken = page.NextPageToken
++	}
++}
++
+ // releaseTagSnapshot deletes the objects the tag's external snapshot is made
+ // of. It tolerates a partly-collected snapshot, so a retry finishes cleanly.
+ // It collects the in-progress snapshot too.
+diff --git a/cmd/ateapi/internal/controlapi/tag_test.go b/cmd/ateapi/internal/controlapi/tag_test.go
+index 69c6ad5..b1e13a4 100644
+--- a/cmd/ateapi/internal/controlapi/tag_test.go
++++ b/cmd/ateapi/internal/controlapi/tag_test.go
+@@ -19,15 +19,18 @@ import (
+ 	"errors"
+ 	"strings"
+ 	"testing"
++	"time"
+ 
+ 	"github.com/google/go-cmp/cmp"
+ 	"google.golang.org/grpc/codes"
+ 	"google.golang.org/grpc/status"
++	"google.golang.org/protobuf/proto"
+ 	"google.golang.org/protobuf/testing/protocmp"
+ 	"k8s.io/apimachinery/pkg/util/validation/field"
+ 
+ 	"github.com/agent-substrate/substrate/cmd/ateapi/internal/store"
+ 	"github.com/agent-substrate/substrate/cmd/ateapi/internal/store/storetest"
++	"github.com/agent-substrate/substrate/internal/objectstore"
+ 	"github.com/agent-substrate/substrate/internal/objectstore/objectstoretest"
+ 	"github.com/agent-substrate/substrate/internal/resources"
+ 	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
+@@ -981,6 +984,242 @@ func TestDeleteTag_ReleasesExternalSnapshot(t *testing.T) {
+ 	}
+ }
+ 
++func TestDeleteDataTag_WaitsForBorrower(t *testing.T) {
++	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
++	defer cancel()
++	persistence := newTestPersistence(t)
++	template := seedSubstrateTemplate(t, ctx, persistence, "sub-tmpl")
++	w, objects := newFinalizeWorkflow(persistence)
++	actor, _ := seedTagSource(t, ctx, persistence, objects, template, "actor-1", "cache-marker")
++	full, err := w.TagActorSnapshot(ctx, tagToCreate(resources.ActorRefFromActor(actor), "full-v1"))
++	if err != nil {
++		t.Fatalf("TagActorSnapshot FULL: %v", err)
++	}
++	fullRef := resources.TagRefFromTag(full)
++	_, fullLease, err := acquireTagLease(ctx, persistence, fullRef)
++	if err != nil {
++		t.Fatalf("acquire full tag lease: %v", err)
++	}
++	defer fullLease.Close()
++	fullContext, cancelFull := context.WithTimeout(ctx, 5*time.Second)
++	defer cancelFull()
++	fullBorrower, err := newServiceImpl(persistence, nil).CreateActor(fullContext, &ateapipb.Actor{
++		Metadata:      &ateapipb.ResourceMetadata{Atespace: "team-a", Name: "full-borrower"},
++		ActorTemplate: resources.ActorTemplateRefFromActorTemplate(template).ToObjectRef(),
++		SourceTag:     fullRef.ToObjectRef(),
++	})
++	if err != nil || fullBorrower.GetStatus().GetExternalSnapshot().GetContentScope() != ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_FULL {
++		t.Fatalf("CreateActor with a FULL source and held tag lease: %v", err)
++	}
++	actor = mustUpdateActorStatus(t, ctx, persistence, actor, func(s *ateapipb.ActorStatus) {
++		s.ExternalSnapshot.ContentScope = ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_DATA
++	})
++	tag, err := w.TagActorSnapshot(ctx, tagToCreate(resources.ActorRefFromActor(actor), "cache-v1"))
++	if err != nil {
++		t.Fatalf("TagActorSnapshot: %v", err)
++	}
++	tagRef := resources.TagRefFromTag(tag)
++	uri := mustReservedTagSnapshotURI(t, tag)
++	svc := &RPCService{impl: newServiceImpl(persistence, nil), objectStore: objects}
++	request := &ateapipb.CreateActorRequest{Actor: &ateapipb.Actor{
++		Metadata:      &ateapipb.ResourceMetadata{Atespace: "team-a", Name: "borrower"},
++		ActorTemplate: &ateapipb.ObjectRef{Atespace: "team-a", Name: template.GetMetadata().GetName()},
++		SourceTag:     tagRef.ToObjectRef(),
++	}}
++	gate := newTagBorrowGate(persistence)
++	svc.impl = newServiceImpl(gate, nil)
++	first := startTagBorrower(ctx, svc.impl, request.GetActor())
++	awaitTagBorrowAttempt(t, ctx, gate.acquired)
++
++	waiterContext, cancelWaiter := context.WithCancel(ctx)
++	defer cancelWaiter()
++	another := proto.CloneOf(request.GetActor())
++	another.Metadata.Name = "canceled-borrower"
++	canceled := startTagBorrower(waiterContext, svc.impl, another)
++	awaitTagBorrowAttempt(t, ctx, gate.conflicted)
++	cancelWaiter()
++	if result := <-canceled; status.Code(result.err) != codes.Canceled {
++		t.Fatalf("canceled borrower: %v", result.err)
++	}
++
++	// The canceled call may have observed another conflict before it exited.
++	select {
++	case <-gate.conflicted:
++	default:
++	}
++	if _, err := persistence.GetActor(ctx, resources.ActorRefFromActor(another)); !errors.Is(err, store.ErrNotFound) {
++		t.Fatalf("canceled borrower left an Actor: %v", err)
++	}
++
++	another = proto.CloneOf(request.GetActor())
++	another.Metadata.Name = "concurrent-borrower"
++	second := startTagBorrower(ctx, svc.impl, another)
++	awaitTagBorrowAttempt(t, ctx, gate.conflicted)
++	close(gate.release)
++	firstResult, secondResult := <-first, <-second
++	if firstResult.err != nil || secondResult.err != nil {
++		t.Fatalf("concurrent borrowers: %v, %v", firstResult.err, secondResult.err)
++	}
++	for _, result := range []tagBorrowResult{firstResult, secondResult} {
++		if result.actor.GetStatus().GetExternalSnapshot().GetSnapshotUri() != uri.String() {
++			t.Fatalf("actor %q did not borrow the tag", result.actor.GetMetadata().GetName())
++		}
++	}
++	svc.impl = newServiceImpl(persistence, nil)
++	req := &ateapipb.DeleteTagRequest{Tag: tagRef.ToObjectRef()}
++	if _, err := svc.DeleteTag(ctx, req); status.Code(err) != codes.FailedPrecondition {
++		t.Fatalf("DeleteTag with borrower = %v, want FailedPrecondition", err)
++	}
++	if got := objects.Snapshot(t, uri); len(got) == 0 {
++		t.Fatal("rejected deletion lost the tag snapshot")
++	}
++	// Once the borrower has its own snapshot, it no longer needs the seed.
++	for _, borrower := range []*ateapipb.Actor{firstResult.actor, secondResult.actor} {
++		own := mustActorSnapshotURI(t, template, borrower, "own-data")
++		mustUpdateActorStatus(t, ctx, persistence, borrower, func(s *ateapipb.ActorStatus) {
++			s.ExternalSnapshot.SnapshotUri = own.String()
++		})
++	}
++
++	// A borrower from another Atespace must still protect the data after
++	// the owner unpublishes the tag.
++	tag.Scope = ateapipb.TagScope_TAG_SCOPE_PUBLISHED
++	published, err := svc.UpdateTag(ctx, &ateapipb.UpdateTagRequest{Tag: tag})
++	if err != nil {
++		t.Fatalf("publishing tag: %v", err)
++	}
++	storetest.MustCreateAtespace(t, ctx, persistence, "team-b")
++	request.Actor.Metadata.Atespace = "team-b"
++	crossSpace, err := svc.impl.CreateActor(ctx, request.GetActor())
++	if err != nil {
++		t.Fatalf("CreateActor in another Atespace: %v", err)
++	}
++	published.Scope = ateapipb.TagScope_TAG_SCOPE_ATESPACE
++	if _, err := svc.UpdateTag(ctx, &ateapipb.UpdateTagRequest{Tag: published}); err != nil {
++		t.Fatalf("unpublishing tag: %v", err)
++	}
++	if _, err := svc.DeleteTag(ctx, req); status.Code(err) != codes.FailedPrecondition {
++		t.Fatalf("DeleteTag with borrower in another Atespace = %v, want FailedPrecondition", err)
++	}
++	mustUpdateActorStatus(t, ctx, persistence, crossSpace, func(s *ateapipb.ActorStatus) {
++		s.ExternalSnapshot.SnapshotUri = mustActorSnapshotURI(t, template, crossSpace, "own-data").String()
++	})
++	svc.objectStore = failAfterDeletingTagObject{Store: objects}
++	deleteGate := newTagBorrowGate(persistence)
++	svc.impl = newServiceImpl(deleteGate, nil)
++	deleteResult := make(chan error, 1)
++	go func() {
++		_, err := svc.DeleteTag(ctx, req)
++		deleteResult <- err
++	}()
++	awaitTagBorrowAttempt(t, ctx, deleteGate.acquired)
++	request.Actor.Metadata.Name = "late-borrower"
++	request.Actor.Metadata.Atespace = "team-a"
++	late := startTagBorrower(ctx, svc.impl, request.GetActor())
++	awaitTagBorrowAttempt(t, ctx, deleteGate.conflicted)
++	close(deleteGate.release)
++	if err := <-deleteResult; err == nil {
++		t.Fatal("DeleteTag succeeded despite the object-store error")
++	}
++	if result := <-late; status.Code(result.err) != codes.FailedPrecondition {
++		t.Fatalf("borrower waiting on the retiring tag = %v, want FailedPrecondition", result.err)
++	}
++	svc.impl = newServiceImpl(persistence, nil)
++	if got := objects.Snapshot(t, uri); len(got) != 0 {
++		t.Fatalf("object deletion did not precede the injected error: %v", got)
++	}
++	retiring, err := svc.impl.GetTag(ctx, tagRef)
++	if err != nil || !retiring.GetStatus().GetRetiring() || retiring.GetStatus().GetSnapshot().GetSnapshotUri() != uri.String() {
++		t.Fatalf("partly collected tag remained usable: %v, %v", retiring, err)
++	}
++	request.Actor.Metadata.Name = "late-borrower"
++	request.Actor.Metadata.Atespace = "team-a"
++	if _, err := svc.impl.CreateActor(ctx, request.GetActor()); status.Code(err) != codes.FailedPrecondition {
++		t.Fatalf("CreateActor after partial deletion = %v, want FailedPrecondition", err)
++	}
++	svc.objectStore = objects
++	if _, err := svc.DeleteTag(ctx, req); err != nil {
++		t.Fatalf("DeleteTag with no borrowers: %v", err)
++	}
++	if got := objects.Snapshot(t, uri); len(got) != 0 {
++		t.Errorf("deleted tag snapshot still holds %v", got)
++	}
++}
++
++type tagBorrowResult struct {
++	actor *ateapipb.Actor
++	err   error
++}
++
++func startTagBorrower(ctx context.Context, svc serviceStore, actor *ateapipb.Actor) <-chan tagBorrowResult {
++	done := make(chan tagBorrowResult, 1)
++	go func() {
++		created, err := svc.CreateActor(ctx, actor)
++		done <- tagBorrowResult{created, err}
++	}()
++	return done
++}
++
++func awaitTagBorrowAttempt(t *testing.T, ctx context.Context, attempt <-chan struct{}) {
++	t.Helper()
++	select {
++	case <-attempt:
++	case <-ctx.Done():
++		t.Fatalf("waiting for tag lease attempt: %v", ctx.Err())
++	}
++}
++
++type tagBorrowGate struct {
++	store.Interface
++	acquired   chan struct{}
++	conflicted chan struct{}
++	release    chan struct{}
++}
++
++func newTagBorrowGate(persistence store.Interface) *tagBorrowGate {
++	return &tagBorrowGate{
++		Interface:  persistence,
++		acquired:   make(chan struct{}, 1),
++		conflicted: make(chan struct{}, 1),
++		release:    make(chan struct{}),
++	}
++}
++
++func (s *tagBorrowGate) AcquireLease(ctx context.Context, key string) (*store.Lease, error) {
++	lease, err := s.Interface.AcquireLease(ctx, key)
++	if errors.Is(err, store.ErrLeaseConflict) {
++		select {
++		case s.conflicted <- struct{}{}:
++		default:
++		}
++	}
++	if err != nil {
++		return nil, err
++	}
++	select {
++	case s.acquired <- struct{}{}:
++	default:
++	}
++	select {
++	case <-s.release:
++		return lease, nil
++	case <-ctx.Done():
++		lease.Close()
++		return nil, ctx.Err()
++	}
++}
++
++type failAfterDeletingTagObject struct {
++	objectstore.Store
++}
++
++func (s failAfterDeletingTagObject) Delete(ctx context.Context, bucket, object string) error {
++	if err := s.Store.Delete(ctx, bucket, object); err != nil {
++		return err
++	}
++	return errors.New("object deletion acknowledgement was lost")
++}
++
+ // TestDeleteTag_ReleasesPendingSnapshot verifies that deleting a
+ // tag whose create never finished collects what that create stranded. The
+ // pending row names the prefix the copy was writing into, and it is the only
+diff --git a/cmd/ateapi/internal/controlapi/workflow.go b/cmd/ateapi/internal/controlapi/workflow.go
+index f9ab2fa..510e6fd 100644
+--- a/cmd/ateapi/internal/controlapi/workflow.go
++++ b/cmd/ateapi/internal/controlapi/workflow.go
+@@ -19,6 +19,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"time"
+ 
+ 	"github.com/agent-substrate/substrate/cmd/ateapi/internal/scheduling"
+ 	"github.com/agent-substrate/substrate/cmd/ateapi/internal/store"
+@@ -219,3 +220,35 @@ func (w *ActorWorkflow) acquireActorLease(ctx context.Context, actorRef resource
+ func acquireTagLease(ctx context.Context, holder leaseHolder, tagRef resources.TagRef) (context.Context, *store.Lease, error) {
+ 	return acquireLease(ctx, holder, "lease:tag:"+tagRef.Atespace+":"+tagRef.Name, "Tag")
+ }
++
++// DATA borrowers wait briefly for one another, without changing the
++// fail-fast lease contract for tag mutations. Bound callers with no deadline
++// as well, since a deletion can hold the lease while collecting objects.
++func acquireDataBorrowLease(ctx context.Context, holder leaseHolder, tagRef resources.TagRef) (context.Context, *store.Lease, error) {
++	retry := time.NewTicker(50 * time.Millisecond)
++	defer retry.Stop()
++	budget := time.NewTimer(30 * time.Second)
++	defer budget.Stop()
++	for {
++		if err := ctx.Err(); err != nil {
++			return nil, nil, status.FromContextError(err).Err()
++		}
++		leaseCtx, lease, err := acquireTagLease(ctx, holder, tagRef)
++		if err == nil {
++			return leaseCtx, lease, nil
++		}
++		if ctx.Err() != nil {
++			return nil, nil, status.FromContextError(ctx.Err()).Err()
++		}
++		if status.Code(err) != grpcCodes.Aborted {
++			return nil, nil, err
++		}
++		select {
++		case <-ctx.Done():
++			return nil, nil, status.FromContextError(ctx.Err()).Err()
++		case <-budget.C:
++			return nil, nil, err
++		case <-retry.C:
++		}
++	}
++}
+diff --git a/cmd/ateapi/internal/store/atepg/atepg.go b/cmd/ateapi/internal/store/atepg/atepg.go
+index 7d20ca8..e04d836 100644
+--- a/cmd/ateapi/internal/store/atepg/atepg.go
++++ b/cmd/ateapi/internal/store/atepg/atepg.go
+@@ -1250,6 +1250,9 @@ func validateUpdateTagMutation(storedTag, mutatedTag *ateapipb.Tag) error {
+ 	if stored, mutated := storedTag.GetStatus().GetSnapshot(), mutatedTag.GetStatus().GetSnapshot(); stored != nil && !proto.Equal(stored, mutated) {
+ 		return fmt.Errorf("status.snapshot is immutable once set: mutation changed it from %s to %s", stored, mutated)
+ 	}
++	if storedTag.GetStatus().GetRetiring() && !mutatedTag.GetStatus().GetRetiring() {
++		return errors.New("status.retiring cannot be cleared")
++	}
+ 	if stored, mutated := storedTag.GetStatus().GetStorageLocation(), mutatedTag.GetStatus().GetStorageLocation(); stored != mutated {
+ 		return fmt.Errorf("status.storage_location is immutable: mutation changed it from %q to %q", stored, mutated)
+ 	}
+diff --git a/pkg/proto/ateapipb/ateapi.pb.go b/pkg/proto/ateapipb/ateapi.pb.go
+index 6b9a987..8f9c25f 100644
+--- a/pkg/proto/ateapipb/ateapi.pb.go
++++ b/pkg/proto/ateapipb/ateapi.pb.go
+@@ -14,8 +14,8 @@
+ 
+ // Code generated by protoc-gen-go. DO NOT EDIT.
+ // versions:
+-// 	protoc-gen-go v1.36.11-devel
+-// 	protoc        v4.25.3
++// 	protoc-gen-go v1.36.11
++// 	protoc        v5.28.2
+ // source: ateapi.proto
+ 
+ package ateapipb
+@@ -1790,8 +1790,11 @@ type TagStatus struct {
+ 	// source_actor_uid is the UID of the Actor this tag's snapshot was copied
+ 	// from.
+ 	SourceActorUid string `protobuf:"bytes,4,opt,name=source_actor_uid,json=sourceActorUid,proto3" json:"source_actor_uid,omitempty"`
+-	unknownFields  protoimpl.UnknownFields
+-	sizeCache      protoimpl.SizeCache
++	// Retiring DATA snapshots cannot seed new actors, even when physical
++	// collection was interrupted and the Tag row remains retryable.
++	Retiring      bool `protobuf:"varint,5,opt,name=retiring,proto3" json:"retiring,omitempty"`
++	unknownFields protoimpl.UnknownFields
++	sizeCache     protoimpl.SizeCache
+ }
+ 
+ func (x *TagStatus) Reset() {
+@@ -1852,6 +1855,13 @@ func (x *TagStatus) GetSourceActorUid() string {
+ 	return ""
+ }
+ 
++func (x *TagStatus) GetRetiring() bool {
++	if x != nil {
++		return x.Retiring
++	}
++	return false
++}
++
+ // Tag is an Atespace-owned, stable name for one external snapshot. The
+ // external snapshot pointed by a tag is a copy of an actor snapshot. The
+ // snapshot is copied when the tag is created, and deleted when the tag is. Its
+@@ -7203,12 +7213,13 @@ const file_ateapi_proto_rawDesc = "" +
+ 	"worker_pod\x18\x03 \x01(\tR\tworkerPod\x12$\n" +
+ 	"\x0eworker_pod_uid\x18\x04 \x01(\tR\fworkerPodUid\x12\"\n" +
+ 	"\rworker_pod_ip\x18\x05 \x01(\tR\vworkerPodIp\x12\x1b\n" +
+-	"\tnode_name\x18\a \x01(\tR\bnodeName\"\xc4\x01\n" +
++	"\tnode_name\x18\a \x01(\tR\bnodeName\"\xe0\x01\n" +
+ 	"\tTagStatus\x124\n" +
+ 	"\bsnapshot\x18\x01 \x01(\v2\x18.ateapi.ExternalSnapshotR\bsnapshot\x12,\n" +
+ 	"\x12actor_template_uid\x18\x02 \x01(\tR\x10actorTemplateUid\x12)\n" +
+ 	"\x10storage_location\x18\x03 \x01(\tR\x0fstorageLocation\x12(\n" +
+-	"\x10source_actor_uid\x18\x04 \x01(\tR\x0esourceActorUid\"\xc4\x01\n" +
++	"\x10source_actor_uid\x18\x04 \x01(\tR\x0esourceActorUid\x12\x1a\n" +
++	"\bretiring\x18\x05 \x01(\bR\bretiring\"\xc4\x01\n" +
+ 	"\x03Tag\x124\n" +
+ 	"\bmetadata\x18\x01 \x01(\v2\x18.ateapi.ResourceMetadataR\bmetadata\x12)\n" +
+ 	"\x06status\x18\x02 \x01(\v2\x11.ateapi.TagStatusR\x06status\x12&\n" +
+diff --git a/pkg/proto/ateapipb/ateapi.proto b/pkg/proto/ateapipb/ateapi.proto
+index 9451e58..ea0c31d 100644
+--- a/pkg/proto/ateapipb/ateapi.proto
++++ b/pkg/proto/ateapipb/ateapi.proto
+@@ -688,6 +688,10 @@ message TagStatus {
+   // source_actor_uid is the UID of the Actor this tag's snapshot was copied
+   // from.
+   string source_actor_uid = 4;
++
++  // Retiring DATA snapshots cannot seed new actors, even when physical
++  // collection was interrupted and the Tag row remains retryable.
++  bool retiring = 5;
+ }
+ 
+ // Tag is an Atespace-owned, stable name for one external snapshot. The

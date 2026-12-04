@@ -1,0 +1,13 @@
+{
+  "changeSummary": "重构了鉴权中间件，抽离出可复用的 token 校验函数。",
+  "comments": [
+    {
+      "category": "issue",
+      "severity": "high",
+      "title": "token 过期未处理",
+      "body": "刷新失败时没有清理旧 token，会导致重复请求。",
+      "path": "apps/server/src/auth.ts",
+      "line": 42
+    }
+  ]
+}

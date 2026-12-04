@@ -1,0 +1,17 @@
+{
+  "comments": [
+    {
+      "body": "缓存未设置过期时间，可能导致内存持续增长。",
+      "category": "issue",
+      "location": {
+        "path": "apps/server/src/cache.ts",
+        "line": 30
+      }
+    }
+  ],
+  "funnel": {
+    "candidateBlocks": 1,
+    "parsedBlocks": 1,
+    "extractedComments": 1
+  }
+}

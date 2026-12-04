@@ -1,0 +1,1482 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum TaskStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+  BLOCKED_AUTH
+  SUPERSEDED
+  FAILED_POLICY
+  COMPLETED_WITH_POLICY_VIOLATION
+  IGNORED
+  BLOCKED_CREDENTIAL_SCOPE
+}
+
+enum TriggerType {
+  MR_ASSIGNED_REVIEW
+  MR_UPDATED_REVIEW
+  ISSUE_ASSIGNED_PLAN
+  ISSUE_PLAN_REVISED
+  ISSUE_PLAN_APPROVED_IMPLEMENTATION
+  MR_REVIEW_FOLLOWUP
+  MR_AUTO_FIX
+  ISSUE_PLANNED_IMPLEMENTATION
+  MR_FIX_PLAN
+  MR_FIX_PLAN_REVISED
+  MR_FIX_PLAN_APPROVED_IMPLEMENTATION
+  CI_REBASE
+  SLASH_REVIEW
+  SLASH_FIX
+  SLASH_BATCH
+  SESSION_OPEN
+  SESSION_CLOSE
+  SESSION_ASK
+  SKILL_COMMAND
+  MR_REVIEW_VIEW
+  MR_REVIEW_VIEW_COMPARE
+  MR_REVIEW_VIEW_HOVER
+  PROFILE_HARVEST
+  PROFILE_DEPENDENCY_SCAN
+  PROFILE_CHANGE_NOTICE
+}
+
+enum AgentName {
+  codex
+  claude
+  opencode
+  cursor
+}
+
+model Task {
+  id              String      @id @default(uuid())
+  trigger         TriggerType
+  status          TaskStatus  @default(PENDING)
+  projectId       Int
+  projectPath     String
+  projectWebUrl   String?
+  projectDefaultBranch String?
+  mergeRequestIid Int?
+  mergeRequestTitle String?
+  mergeRequestWebUrl String?
+  sourceProjectId Int?
+  sourceProjectPath String?
+  sourceProjectWebUrl String?
+  sourceProjectDefaultBranch String?
+  issueIid        Int?
+  issueTitle      String?
+  issueDescription String?
+  issueState      String?
+  issueWebUrl     String?
+  sourceBranch    String?
+  targetBranch    String?
+  agent           AgentName   @default(codex)
+  headSha         String?
+  lastReviewedSha String?
+  processAfter    DateTime?
+  rerunReason     String?
+  generation      Int?
+  containerId     String?
+  workspacePath   String?
+  commandJson     Json?
+  dedupeKey       String
+  payloadJson     Json
+  triggerActorJson Json?
+  approvalActorJson Json?
+  reportStatus    String?
+  reportAttempts  Int         @default(0)
+  nextReportAt    DateTime?
+  lastReportError String?
+  runOwner         String?
+  runClaimUntil    DateTime?
+  workerPhase      String?
+  reportableGeneration Int?
+  reportableHeadSha String?
+  reportDecisionAt DateTime?
+  statusNoteId    String?
+  statusNoteState String?
+  awaitingActorOauthSince DateTime?
+  awaitingActorOauthUserId Int?
+  promptCompositionJson Json?
+  reviewExtractionFunnelJson Json?
+  reviewParseFailureJson Json?
+  feSkillsProbeJson Json?
+  runnerExecutionJson Json?
+  /// Console queue group: `mr:<projectId>:<iid>`, `issue:<projectId>:<iid>` or
+  /// `task:<id>` (packages/shared/src/task-groups.ts). Nullable only so the
+  /// migration can add it before the backfill; every row has one.
+  groupKey        String?
+  createdAt       DateTime    @default(now())
+  startedAt       DateTime?
+  completedAt     DateTime?
+  errorMessage    String?
+  logs            AgentLog[]
+  session         AgentSession?
+  axSessionHistory AxSessionHistoryArchive[]
+  skills          SkillSnapshot[]
+  promptBlocks    PromptBlockSnapshot[]
+  contextSnapshots GitLabContextSnapshot[]
+  issuePlanArtifacts IssuePlanArtifact[]
+  mergeRequestPlanArtifacts MergeRequestPlanArtifact[]
+  tokenUsageIngestState TokenUsageIngestState?
+  taskControl     TaskControl?
+
+  @@index([status, createdAt])
+  @@index([dedupeKey, status])
+  @@index([status, runClaimUntil])
+  @@index([status, processAfter])
+  @@index([status, awaitingActorOauthUserId])
+  @@index([status, completedAt])
+  @@index([reportStatus, nextReportAt])
+  @@index([projectId, mergeRequestIid, generation, status, createdAt])
+  @@index([groupKey, createdAt])
+  @@index([projectId, mergeRequestIid, headSha, status, generation])
+  @@index([projectId, issueIid, trigger, status, createdAt])
+}
+
+/// Internal controlled Codex runtime. Watch never creates this row.
+model TaskControl {
+  taskId      String   @id
+  revision    Int      @default(0)
+  epoch       Int      @default(0)
+  mode        String   @default("AUTO")
+  bindingHash String
+  stateJson   Json
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  task        Task     @relation(fields: [taskId], references: [id], onDelete: Restrict)
+}
+
+model IssuePlanArtifact {
+  id                   String   @id @default(uuid())
+  taskId               String
+  projectId            Int
+  issueIid             Int
+  planHash             String
+  sourcePath           String
+  sourceTokenHash      String
+  publicSourceUrl      String
+  plannotatorUrl       String
+  plannotatorJson      Json?
+  approvalStatus       String   @default("PENDING")
+  approvalNoteId       String?
+  approvedByUsername   String?
+  approvalActorJson    Json?
+  implementationTaskId String?
+  draftMergeRequestIid Int?
+  draftMergeRequestWebUrl String?
+  createdAt            DateTime @default(now())
+  approvedAt           DateTime?
+  supersededAt         DateTime?
+  updatedAt            DateTime @updatedAt
+  task                 Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, issueIid, approvalStatus, createdAt])
+  @@index([approvalStatus, createdAt])
+  @@index([taskId])
+  @@index([implementationTaskId])
+  @@unique([sourceTokenHash])
+}
+
+model MergeRequestPlanArtifact {
+  id                   String   @id @default(uuid())
+  taskId               String
+  projectId            Int
+  mergeRequestIid      Int
+  headSha              String
+  generation           Int
+  sourceBranch         String
+  targetBranch         String
+  planHash             String
+  sourcePath           String
+  sourceTokenHash      String
+  publicSourceUrl      String
+  plannotatorUrl       String
+  plannotatorJson      Json?
+  approvalStatus       String   @default("PENDING")
+  approvalNoteId       String?
+  approvedByUsername   String?
+  approvalActorJson    Json?
+  implementationTaskId String?
+  createdAt            DateTime @default(now())
+  approvedAt           DateTime?
+  supersededAt         DateTime?
+  updatedAt            DateTime @updatedAt
+  task                 Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, mergeRequestIid, headSha, generation, approvalStatus, createdAt])
+  @@index([approvalStatus, createdAt])
+  @@index([taskId])
+  @@index([implementationTaskId])
+  @@unique([sourceTokenHash])
+}
+
+model MergeRequestPlanAction {
+  id             String   @id @default(uuid())
+  artifactId     String?
+  projectId      Int
+  mergeRequestIid Int
+  action         String
+  source         String
+  actorUsername  String?
+  actorGitLabUserId Int?
+  actorAvatarUrl String?
+  actorProfileUrl String?
+  feedback       String?
+  gitlabNoteId   String?
+  resultStatus   String
+  resultTaskId   String?
+  createdAt      DateTime @default(now())
+
+  @@index([projectId, mergeRequestIid, createdAt])
+  @@index([artifactId, createdAt])
+}
+
+model IssuePlanAction {
+  id             String   @id @default(uuid())
+  artifactId     String?
+  projectId      Int
+  issueIid       Int
+  action         String
+  source         String
+  actorUsername  String?
+  actorGitLabUserId Int?
+  actorAvatarUrl String?
+  actorProfileUrl String?
+  feedback       String?
+  gitlabNoteId   String?
+  resultStatus   String
+  resultTaskId   String?
+  createdAt      DateTime @default(now())
+
+  @@index([projectId, issueIid, createdAt])
+  @@index([artifactId, createdAt])
+}
+
+model AuditEvent {
+  id              String   @id @default(uuid())
+  actorJson       Json?
+  action          String
+  source          String
+  result          String
+  taskId          String?
+  projectId       Int
+  mergeRequestIid Int?
+  issueIid        Int?
+  artifactId      String?
+  /// Credential- and preference-scoped events; projectId keeps its 0 sentinel there.
+  credentialId    String?
+  detail          String?
+  createdAt       DateTime @default(now())
+
+  @@index([taskId, createdAt])
+  @@index([projectId, createdAt])
+  @@index([action, createdAt])
+  @@index([createdAt])
+  @@index([credentialId])
+}
+
+model ContextClearMarker {
+  id              String   @id @default(uuid())
+  projectId       Int
+  mergeRequestIid Int?
+  issueIid        Int?
+  scope           String
+  actorUsername   String?
+  gitlabNoteId    String?
+  createdAt       DateTime @default(now())
+
+  @@index([projectId, mergeRequestIid, scope, createdAt])
+  @@index([projectId, issueIid, scope, createdAt])
+}
+
+model MergeRequestLifecycle {
+  key             String   @id
+  projectId       Int
+  mergeRequestIid Int
+  generation      Int      @default(1)
+  generationStartedAt DateTime @default(now())
+  containerId     String
+  workspacePath   String
+  headSha         String?
+  lastReviewedSha String?
+  activeTaskId    String?
+  activeHeadSha   String?
+  pendingTaskId   String?
+  pendingHeadSha  String?
+  /// Credential the run container was started with; NULL until the credential
+  /// scope rollout writes it.
+  credentialId    String?
+  status          String
+  closedAt        DateTime?
+  updatedAt       DateTime @updatedAt
+
+  @@unique([projectId, mergeRequestIid])
+  @@index([status, updatedAt])
+  @@index([status, closedAt])
+  @@index([credentialId])
+}
+
+model AgentLog {
+  id        String   @id @default(uuid())
+  taskId    String
+  stream    String
+  message   String
+  timestamp DateTime @default(now())
+  // Insertion order. The runner splits one JSON frame across consecutive
+  // addLog calls, and reassembly depends on getting them back in the order
+  // they were written — but `timestamp` is TIMESTAMP(3), so two rows written
+  // in the same millisecond tie, and the UUID primary key says nothing about
+  // insertion order. A tie that resolves backwards concatenates the halves in
+  // reverse and reproduces exactly the malformed-JSON corruption this column
+  // exists to prevent.
+  sequence  BigInt   @default(autoincrement())
+  /// Set only by durable controlled-runtime ingestion; legacy logs stay NULL.
+  controlTurnId String?
+  controlEpoch  Int?
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId, timestamp])
+  @@index([taskId, sequence])
+  @@index([taskId, controlTurnId, controlEpoch, sequence])
+}
+
+model TokenUsageIngestState {
+  taskId    String   @id
+  stateJson Json
+  updatedAt DateTime @updatedAt
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+}
+
+// Immutable ledger of per-frame token increments. Intentionally has NO foreign
+// key to Task: events must survive task retention so historical dashboards stay
+// accurate after the source Task/AgentLog rows are pruned. cachedInputTokens is
+// tracked independently and is NOT a subset of inputTokens; aggregate only
+// totalTokens for headline figures (never inputTokens + cachedInputTokens).
+model TokenUsageEvent {
+  id                String   @id @default(uuid())
+  logId             String
+  frameIndex        Int
+  taskId            String
+  projectPath       String
+  source            String?
+  model             String?
+  agent             String?
+  triggerActorUsername String?
+  projectId         Int?
+  /// §15.4: the phase of the run the frame belongs to (`review_view_compare`); null otherwise.
+  phase             String?
+  timestamp         DateTime
+  inputTokens       BigInt
+  outputTokens      BigInt
+  cachedInputTokens BigInt
+  totalTokens       BigInt
+  controlTurnId     String?
+  controlEpoch      Int?
+  controlMode       String?
+  createdAt         DateTime @default(now())
+
+  @@unique([logId, frameIndex])
+  @@index([timestamp])
+  @@index([projectPath, timestamp])
+  @@index([taskId, controlTurnId, controlEpoch])
+}
+
+model AgentSession {
+  id              String   @id @default(uuid())
+  taskId          String   @unique
+  agent           AgentName
+  status          String
+  containerId     String?
+  workspacePath   String?
+  attachTokenHash String?
+  attachTokenUserId Int?
+  attachTokenExpiresAt DateTime?
+  gitlabUserId    Int?
+  gitlabUsername  String?
+  expiresAt       DateTime
+  createdAt       DateTime @default(now())
+  task            Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  axRuntime       AxSessionRuntime?
+
+  @@index([status, expiresAt])
+}
+
+/// Private launch inputs are not stored here. An unresolved runtime prevents Session/Task TTL deletion.
+model AxSessionRuntime {
+  sessionId       String   @id
+  gitlabUserId    Int
+  runOwner        String
+  runClaimUntil   DateTime
+  checkpointJson  Json
+  session         AgentSession @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+}
+
+/// Latest private history per Task/user/credential/Provider. Source Session id
+/// is a scalar snapshot, not a relation to the rotating AgentSession row.
+model AxSessionHistoryArchive {
+  bindingKey       String @id
+  taskId           String
+  gitlabUserId     Int
+  credentialId     String?
+  provider         String
+  sourceSessionId  String
+  executionId      String
+  requestHash      String
+  bindingJson      Json
+  status           String
+  reason           String?
+  contentHash      String?
+  encryptedHistory String?
+  updatedAt        DateTime @default(now())
+  task             Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId, gitlabUserId])
+}
+
+model GitLabUserCredential {
+  gitlabUserId          Int      @id
+  username              String
+  name                  String?
+  email                 String?
+  avatarUrl             String?
+  profileUrl            String?
+  encryptedAccessToken  String
+  encryptedRefreshToken String
+  accessTokenExpiresAt  DateTime
+  scopes                String[]
+  selectorHash          String   @unique
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+/// Verbatim text of one prompt block, so the console can show what a task
+/// actually sent rather than only a hash.
+///
+/// Separate table rather than a field on Task: `promptCompositionJson` is
+/// rewritten wholesale on every task update, and block text runs to hundreds of
+/// kilobytes. Retained on a shorter, independent TTL than the task itself —
+/// this is the most sensitive data the system stores.
+model PromptBlockSnapshot {
+  id         String   @id
+  taskId     String
+  /// Position in the assembled prompt, so blocks render in the order sent.
+  ordinal    Int
+  /// Stable block id, e.g. "gitlab-context"; matches PromptComposition.blocks.
+  blockId    String
+  /// sha256 of the ORIGINAL text, before redaction — so it still matches the
+  /// hash recorded in promptCompositionJson and can prove which text ran.
+  contentHash String
+  /// Block text with known secret values redacted. See secret-redaction.ts.
+  content    String
+  createdAt  DateTime @default(now())
+  task       Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  /// One row per position, so a rebuilt prompt cannot leave a duplicate
+  /// ordinal behind and make `getPromptBlock` ambiguous.
+  @@unique([taskId, ordinal])
+  @@index([createdAt])
+}
+
+model SkillSnapshot {
+  id          String   @id
+  taskId      String
+  name        String
+  source      String
+  contentHash String
+  content     String
+  /// Absolute path this SKILL.md was read from, as the RUNNER sees it. Written
+  /// so the prompt's skill index (#65) can point at the exact file the scanner
+  /// chose. Nullable: rows written before #65, and `temporary-inline`/`-url`
+  /// skills that never came from a file, legitimately have none — consumers
+  /// fall back to "locate its SKILL.md".
+  filePath    String?
+  /// Registered skill package this snapshot came from, its pinned sha, and
+  /// the role slot it fills (prompt-skill-separation stage 4).
+  packageName String?
+  packageSha  String?
+  role        String?
+  createdAt   DateTime @default(now())
+  task        Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+}
+
+model GitLabContextSnapshot {
+  id                   String      @id
+  taskId               String
+  selector             String
+  trigger              TriggerType
+  contextFetchedAt     DateTime
+  payloadJson          Json
+  latestIncludedNoteId String?
+  latestQueriedNoteId  String?
+  maxItems             Int
+  maxBytes             Int
+  includedBytes        Int
+  truncated            Boolean
+  omittedItemCount     Int
+  createdAt            DateTime    @default(now())
+  task                 Task        @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId, contextFetchedAt])
+  @@index([selector, contextFetchedAt])
+}
+
+/// The filesystem home of a Codex gateway history generation is never reused.
+model CodexGatewayHistoryGeneration {
+  id                  String   @id @default(uuid())
+  credentialId        String
+  scope               String
+  lastUsedAt          DateTime @default(now())
+  discardWhenIdle     Boolean  @default(false)
+  retiredAt           DateTime?
+  pins                CodexGatewayHistoryPin[]
+
+  @@index([credentialId, scope, retiredAt], map: "CodexGatewayHistoryGeneration_scope_idx")
+  @@index([lastUsedAt, retiredAt], map: "CodexGatewayHistoryGeneration_retention_idx")
+}
+
+/// An active task or session can mount its history only while pinned.
+model CodexGatewayHistoryPin {
+  id           String                        @id @default(uuid())
+  generationId String
+  taskId       String
+  sessionId    String?
+  generation   CodexGatewayHistoryGeneration @relation(fields: [generationId], references: [id], onDelete: Cascade)
+
+  @@index([generationId])
+}
+
+model AgentCredential {
+  id                String   @id @default(cuid())
+  /// codex | claude | opencode | cursor; must be null when method = copilot, because one
+  /// Copilot credential serves both claude and codex. The schema cannot express
+  /// that conditional constraint, so the store layer enforces it.
+  agent             String?
+  method            String
+  /// Alphanumeric/dash/underscore, <= 32 chars; never written into GitLab notes.
+  label             String
+  ownerGitlabUserId Int
+  ownerUsername     String
+  /// Sub-directory name under CREDENTIALS_ROOT for native credentials (equal to
+  /// id by convention). Mutually exclusive with encryptedMaterial (native vs
+  /// copilot); enforced by the store layer.
+  storageDir        String?
+  encryptedMaterial Bytes?   // Copilot/custom provider material; agent is null
+  fingerprint       String?
+  verifiedOk        Boolean?
+  verifiedAt        DateTime?
+  verificationCode  String?
+  /// owner_blocked | owner_deleted | manual | migration_owner_missing | copilot_pending
+  disabledReason    String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  bindings          CredentialBinding[]
+
+  @@index([ownerGitlabUserId])
+  @@index([agent])
+}
+
+model CredentialBinding {
+  id            String          @id @default(cuid())
+  credentialId  String
+  credential    AgentCredential @relation(fields: [credentialId], references: [id], onDelete: Cascade)
+  /// codex | claude | opencode | cursor. Nullable only for compatibility with rows
+  /// created before runner-level routing was introduced.
+  runnerAgent   String?
+  /// Provider model slot overrides for this runner binding. Null uses the
+  /// provider's built-in defaults.
+  modelMapping  Json?
+  targetKind    String
+  /// projectId as string | group path_with_namespace | null for system scope.
+  targetRef     String?
+  targetLabel   String?
+  boundByUserId Int
+  boundAt       DateTime        @default(now())
+
+  /// Postgres does not dedupe NULLs, so system-scoped and rolling-upgrade
+  /// legacy rows are additionally covered by hand-written partial indexes.
+  @@unique([credentialId, targetKind, targetRef, runnerAgent])
+  @@index([targetKind, targetRef])
+}
+
+/// Per-task GitHub Copilot proxy token. Only sha256(plaintext) is stored; the
+/// plaintext is returned once at issue time and never again.
+///
+/// No foreign keys, same as TokenUsageEvent: Task rows are deleted by retention
+/// while a token row must survive to its own cutoff, and an AgentCredential
+/// delete already revokes its tokens explicitly — a cascade would erase the
+/// audit trail instead of preserving it.
+///
+/// Rows live for 7 days past expiresAt (so "issued + 8 days" at the latest) and
+/// are then swept by applyRetention.
+model ProxyTaskToken {
+  /// Null for the existing business/Docker token scope.
+  sessionId   String?
+  gitlabUserId Int?
+  tokenHash    String    @id
+  taskId       String
+  credentialId String
+  /// Reserved for P3-3 persistent-container provenance; never part of a verdict.
+  containerId  String?
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  createdAt    DateTime  @default(now())
+
+  @@index([taskId])
+  @@index([taskId, sessionId])
+  @@index([credentialId])
+  @@index([expiresAt])
+}
+
+model RunPreference {
+  id              String   @id @default(cuid())
+  scopeKind       String
+  /// projectId as string | group path_with_namespace | gitlabUserId as string |
+  /// null for system scope.
+  scopeRef        String?
+  defaultAgent    String?
+  /// { codex:{model?,reasoningEffort?}, claude:{model?,effort?}, opencode:{model?,variant?}, cursor:{model?} }
+  perAgent        Json?
+  updatedByUserId Int?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  /// System-scoped rows (scopeRef IS NULL) are covered by a hand-written
+  /// partial unique index in the migration.
+  @@unique([scopeKind, scopeRef])
+}
+
+enum AxToolSandboxPhase {
+  IN_USE
+  IDLE
+  RETIRING
+  RETIRED
+}
+
+// One physical AX Task generation per tool scope, with durable use and retirement ownership.
+model AxToolSandbox {
+  atespace  String
+  scopeKey  String
+  name      String
+  phase     AxToolSandboxPhase
+  owner     String?
+  idleSince DateTime?
+  invocationJson Json?
+  probeAfter DateTime?
+  legacyExitProbe Boolean?
+
+  @@id([atespace, scopeKey])
+  @@unique([atespace, name])
+  @@index([phase, idleSince])
+  @@index([phase, probeAfter])
+}
+
+enum AxHoverCacheGenerationPhase {
+  READY
+  RETIRING
+  RETIRED
+  PUBLISHING
+  SUPERSEDED
+  ABANDONED
+}
+
+// One default-ready generation and one publishing writer per project and
+// fingerprint. Historical generations retain their identity and readers.
+model AxHoverCacheGeneration {
+  id          String                     @id @default(uuid())
+  projectId   Int
+  fingerprint String
+  atespace    String
+  name        String
+  sourceUid             String?
+  phase                 AxHoverCacheGenerationPhase @default(READY)
+  publicationOwner      String?
+  publicationJson       Json?
+  publicationDispatched Boolean                    @default(false)
+  abandonmentEvidence   String?
+  readers               AxHoverCacheReader[]
+
+  @@unique([projectId, id])
+  @@unique([projectId, atespace, sourceUid])
+  @@unique([projectId, publicationOwner])
+  @@index([projectId, fingerprint])
+}
+
+model AxHoverCacheReader {
+  id                  String                 @id @default(uuid())
+  projectId           Int
+  owner               String
+  generationId        String
+  cloneDispatchClaimed Boolean              @default(true)
+  generation          AxHoverCacheGeneration @relation(fields: [projectId, generationId], references: [projectId, id], onDelete: Restrict)
+
+  @@unique([projectId, owner])
+  @@index([generationId])
+}
+
+/// AX-only native credential exclusion. No TTL or FK: an orphaned Task or
+/// expired Worker claim is not evidence that its remote process/write stopped.
+model AxCredentialReservation {
+  key                String   @id
+  token              String   @default(uuid())
+  taskId             String
+  attemptId          String
+  executionJson      Json?
+  syncOperationToken String?
+  syncComplete       Boolean  @default(false)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@index([taskId])
+}
+/// A registered skill package (prompt-skill-separation-plan §2.3d). The package
+/// name is globally unique across global and personal packages, because a
+/// skill's full identity is `<name>:<skill>` and bindings store that string.
+model SkillSource {
+  /// Package name; also the primary key. Never renamed.
+  name            String    @id
+  /// Random id minted at registration. A name re-registered after its
+  /// reservation gets a new one, so bindings to the old package stop matching.
+  incarnation     String
+  /// Bumped on every location / ref / subdir change; a sync only records its
+  /// result if the generation it started with is still current.
+  generation      Int       @default(0)
+  /// "system" for a global package, else the registrant's GitLab username.
+  owner           String
+  /// Personal packages only: the owner's GitLab user id (ownership).
+  ownerUserId     Int?
+  /// Group packages only: the owning GitLab group's full_path. Its
+  /// Maintainers manage the package; the group and its descendants see it.
+  ownerGroupPath  String?
+  /// Set when the package is one plugin of a marketplace source (D18): the
+  /// `name` in the repository's `.claude-plugin/marketplace.json`. Packages of
+  /// one registration share kind / location / ref / owner and are managed as
+  /// a group.
+  marketplaceName String?
+  /// The plugin's `name` in marketplace.json; null outside a marketplace.
+  pluginName      String?
+  /// "git" | "dir" | "npm"
+  kind            String
+  /// git: clone URL; dir: absolute server path; npm: package name.
+  location        String
+  /// git ref (branch or tag) or npm dist-tag / version to follow; null for dir.
+  ref             String?
+  /// Package root inside the repository / directory, e.g. `gitlab-helper` for
+  /// one plugin of a multi-plugin marketplace. Null means the root itself.
+  subdir          String?
+  description     String?
+  /// "public" only in v1; reserved for private packages.
+  visibility      String    @default("public")
+  /// "active" | "delisted"
+  status          String    @default("active")
+  /// Commit sha (git), content digest (dir) or exact version (npm) of the last
+  /// successful sync.
+  currentSha      String?
+  /// Validated package manifest at `currentSha`: skills, roles, capabilities,
+  /// requires. JSON so search can read it without touching the filesystem.
+  manifestJson    Json?
+  lastSyncedAt    DateTime?
+  lastError       String?
+  /// Soft delete: the name stays reserved for 30 days (D10).
+  deletedAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  imports         SkillImport[]
+
+  @@index([owner])
+  @@index([status, deletedAt])
+}
+
+/// A scope that imported someone else's package, so its skills show up in that
+/// scope's pickers by default (D10).
+model SkillImport {
+  id            String      @id @default(cuid())
+  sourceName    String
+  source        SkillSource @relation(fields: [sourceName], references: [name], onDelete: Cascade)
+  /// "project" | "group" | "user"
+  scopeKind     String
+  scopeRef      String
+  importedByUserId Int?
+  createdAt     DateTime    @default(now())
+
+  @@unique([scopeKind, scopeRef, sourceName])
+  @@index([sourceName])
+}
+
+/// Per-scope skill bindings (prompt-skill-separation-plan §2.3b, D2/D4). One
+/// row per scope; `roles` maps a role slot to `<package>:<skill>`, and
+/// `extraSkills` lists additionally loaded skills. Slots resolve nearest-wins;
+/// extra skills union across layers, `-<package>:<skill>` removes an inherited one.
+model SkillBinding {
+  id              String   @id @default(cuid())
+  /// "project" | "group" | "system"
+  scopeKind       String
+  /// projectId as string | group path | null for system.
+  scopeRef        String?
+  /// { "<role>": { "skill": "<package>:<skill>", "pinnedSha"?: "<sha>" } }
+  roles           Json?
+  /// [{ "skill": "<package>:<skill>", "pinnedSha"?: "<sha>" } | { "remove": "<package>:<skill>" }]
+  extraSkills     Json?
+  updatedByUserId Int?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  /// The system row (scopeRef IS NULL) is held unique by a hand-written
+  /// partial index in the migration, as for RunPreference.
+  @@unique([scopeKind, scopeRef])
+}
+
+/// One "review view" of an MR head (docs/design/review-view-design.md §5.1).
+/// The unique key is the dedupe key: a manual regenerate rewrites the same row
+/// instead of adding one.
+///
+/// `reviewTaskId` has no foreign key: task retention and the view's lifecycle
+/// are independent. CLOSED / SKIPPED rows are deleted by applyRetention once
+/// `closedAt` passes `closedReviewViewClosedBefore`; viewer state cascades.
+model ReviewView {
+  id                     String    @id @default(uuid())
+  projectId              Int
+  mergeRequestIid        Int
+  generation             Int
+  headSha                String
+  baseSha                String
+  startSha               String
+  reviewTaskId           String
+  viewTaskId             String?
+  /// GENERATING | READY | FAILED | SKIPPED | SUPERSEDED | CLOSED | EXPIRED | DEFERRED
+  status                 String
+  statusReason           String?
+  schemaVersion          Int       @default(1)
+  /// DiffSnapshot; empty while GENERATING / SKIPPED / FAILED before parsing.
+  diffJson               Json?
+  /// The normalized ReviewView.
+  viewJson               Json?
+  /// ValidationReport.
+  validationJson         Json?
+  /// Array<{ findingIndex, discussionId, noteUrl }>.
+  findingDiscussionsJson Json?
+  /// { units, humanUnits, hunks, changedLines, evidence, unverified, tokens }
+  stats                  Json?
+  /// ReviewViewProgress { phase, groupsDone, groupsTotal } while a batched view is generating.
+  progressJson           Json?
+  /// §16: the READY view this one was recomputed from incrementally; no foreign key.
+  baselineViewId         String?
+  /// §20.8: the first time anyone with access opened the view page; null = never opened (or before tracking).
+  firstOpenedAt          DateTime?
+  firstOpenedByUserId    Int?
+  /// §20.3: what started the latest generation — immediate | open | regenerate; null on rows before tracking.
+  generationTrigger      String?
+  /// §20.4: set when the row was created DEFERRED (generated on the first open); never cleared.
+  deferredAt             DateTime?
+  createdAt              DateTime  @default(now())
+  readyAt                DateTime?
+  supersededAt           DateTime?
+  closedAt               DateTime?
+  updatedAt              DateTime  @updatedAt
+  viewerStates           ReviewViewViewerState[]
+  comparisonsFrom        ReviewViewComparison[] @relation("ComparisonFrom")
+  comparisonsTo          ReviewViewComparison[] @relation("ComparisonTo")
+  hoverIndex             ReviewViewHoverIndex?
+  hoverHandoffs          ReviewViewHoverHandoff[]
+  diffs                  ReviewViewDiff[]
+
+  @@unique([projectId, mergeRequestIid, generation, headSha])
+  @@index([projectId, mergeRequestIid, status])
+  @@index([status, closedAt])
+}
+
+/// Per-user progress on one review view.
+model ReviewViewViewerState {
+  viewId         String
+  gitlabUserId   Int
+  /// string[]; hunks of generated files never count as viewed.
+  viewedHunkIds  Json       @default("[]")
+  /// string[] of decided unit ids.
+  decidedUnitIds Json       @default("[]")
+  /// §15.1.7 fold overrides: { [hunkId | "file:<fileId>"]: "open" | "closed" }.
+  foldJson       Json       @default("{}")
+  /// §19.3.4 partly seen hunks: { [hunkId]: number[] } indexes of their changed lines.
+  seenLinesJson  Json       @default("{}")
+  /// §19.5.1 ReviewViewViewerCarry: written once when the state was carried from an earlier version.
+  carryJson      Json?
+  updatedAt      DateTime   @updatedAt
+  view           ReviewView @relation(fields: [viewId], references: [id], onDelete: Cascade)
+
+  @@id([viewId, gitlabUserId])
+}
+
+/// §15.3: one comparison of two review views of the same lifecycle — the
+/// automatic one run inside the newer view's task (`auto`: how the older
+/// view's suggestion items fared) or an explanation asked for by hand
+/// (`manual`, an MR_REVIEW_VIEW_COMPARE task). Deleted with either view.
+model ReviewViewComparison {
+  id                String     @id @default(uuid())
+  projectId         Int
+  mergeRequestIid   Int
+  fromViewId        String
+  toViewId          String
+  /// auto | manual
+  kind              String
+  /// GENERATING | READY | FAILED | CLOSED
+  status            String
+  statusReason      String?
+  /// manual: the MR_REVIEW_VIEW_COMPARE task; auto: the view task. No foreign key.
+  taskId            String?
+  /// manual: the GitLab user who asked for the explanation.
+  triggeredByUserId Int?
+  /// Tokens of the comparison alone (auto: the view's stats.compareTokens).
+  tokens            Int?
+  /// auto: ReviewViewAutoComparisonContent; manual: ReviewViewCompareExplanation.
+  contentJson       Json?
+  validationJson    Json?
+  createdAt         DateTime   @default(now())
+  readyAt           DateTime?
+  closedAt          DateTime?
+  updatedAt         DateTime   @updatedAt
+  fromView          ReviewView @relation("ComparisonFrom", fields: [fromViewId], references: [id], onDelete: Cascade)
+  toView            ReviewView @relation("ComparisonTo", fields: [toViewId], references: [id], onDelete: Cascade)
+
+  @@unique([fromViewId, toViewId, kind])
+  @@index([projectId, mergeRequestIid])
+  @@index([toViewId])
+}
+
+/// Bounded, transient diff between an AX view generation and its hover lane.
+model ReviewViewHoverHandoff {
+  viewId     String
+  viewTaskId String
+  diffJson   Json
+  byteSize   Int
+  expiresAt  DateTime
+  view       ReviewView @relation(fields: [viewId], references: [id], onDelete: Cascade)
+
+  @@id([viewId, viewTaskId])
+  @@index([expiresAt])
+}
+
+/// §18.8.3: hover types and new diagnostics of one review view, computed at
+/// the MR_REVIEW_VIEW prepare stage; deleted with the view.
+model ReviewViewHoverIndex {
+  viewId       String                @id
+  /// pending | ready | partial | unavailable
+  status       String
+  /// ReviewViewHoverSummary without updatedAt.
+  summaryJson  Json
+  /// §18.8.14 Record<string, ReviewViewHoverSnippet>: dependency declaration snippets, read only by GET …/definition.
+  snippetsJson Json?
+  /// §18.8.18 ReviewViewHoverReferenceTable: the references pass, read only by GET …/references.
+  referencesJson Json?
+  /// §18.8.21 Record<string, ReviewViewComponentDoc>: component documentation pages, read only by GET …/component-docs/:key.
+  docsJson     Json?
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+  view         ReviewView            @relation(fields: [viewId], references: [id], onDelete: Cascade)
+  files        ReviewViewHoverFile[]
+}
+
+/// §18.8.3: one diff file's slice (tokens + new diagnostics), served by GET …/files/:fileId.
+model ReviewViewHoverFile {
+  viewId   String
+  fileId   String
+  /// ReviewViewHoverFile.
+  dataJson Json
+  index    ReviewViewHoverIndex @relation(fields: [viewId], references: [viewId], onDelete: Cascade)
+
+  @@id([viewId, fileId])
+}
+
+/// §19.3.2: a comparison diff of one review view — a single commit or any
+/// two versions of the MR — computed by the view task (the newest commits)
+/// or on demand; deleted with the view.
+model ReviewViewDiff {
+  viewId    String
+  /// "range:<fromSha>..<toSha>"
+  key       String
+  fromSha   String
+  toSha     String
+  /// PENDING | READY | FAILED
+  status    String
+  error     String?
+  /// DiffSnapshot of fromSha..toSha.
+  diffJson  Json?
+  /// ReviewViewDiffLineMap: its changed lines → the view's full diff.
+  mapJson   Json?
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  view      ReviewView @relation(fields: [viewId], references: [id], onDelete: Cascade)
+
+  @@id([viewId, key])
+}
+
+/// A GitLab webhook whose handling kept aborting with a transaction conflict
+/// (P2034 / 40001 / 40P01) after the retry policy ran out. GitLab does not
+/// redeliver a failed hook, so the event is parked here, answered 202 and
+/// replayed by the server; dedupeKey makes a replay idempotent.
+model WebhookInbox {
+  id              String    @id @default(uuid())
+  /// PENDING | REPLAYING | SUCCEEDED | FAILED
+  status          String    @default("PENDING")
+  /// GitLab `object_kind` (merge_request, note, issue, pipeline …)
+  eventKind       String
+  projectId       Int?
+  mergeRequestIid Int?
+  issueIid        Int?
+  payloadJson     Json
+  /// Replays run so far; the original delivery is not counted.
+  attempts        Int       @default(0)
+  nextAttemptAt   DateTime  @default(now())
+  /// Lease of the replay in progress; an expired lease makes the row due again.
+  claimUntil      DateTime?
+  lastError       String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  completedAt     DateTime?
+
+  @@index([status, nextAttemptAt])
+}
+
+/// Per-project switches that are not run preferences (always effective). A
+/// project without a row has every switch at its default.
+model ProjectSetting {
+  projectId             Int      @id
+  /// docs/design/review-view-design.md §14.8: inherit | on | off.
+  reviewViewMode        String   @default("inherit")
+  /// docs/design/review-view-design.md §18.2: ReviewViewIgnoreRule[]; null = none.
+  reviewViewIgnoreRules Json?
+  /// Auto-resolve the bot's review threads a re-review verified fixed: inherit | on | off.
+  reviewAutoResolveMode String   @default("inherit")
+  /// docs/design/review-view-design.md §20.2: inherit | immediate | on_open.
+  reviewViewTiming      String   @default("inherit")
+  updatedByUserId       Int?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+/// Per-group switches, keyed like RunPreference's group scope: the group's
+/// GitLab full path (`path_with_namespace`), matched exactly. A subgroup
+/// without a row inherits from its parent.
+model GroupSetting {
+  groupPath             String   @id
+  /// docs/design/review-view-design.md §14.8: inherit | on | off.
+  reviewViewMode        String   @default("inherit")
+  /// docs/design/review-view-design.md §18.2: ReviewViewIgnoreRule[]; null = none.
+  reviewViewIgnoreRules Json?
+  /// Auto-resolve the bot's review threads a re-review verified fixed: inherit | on | off.
+  reviewAutoResolveMode String   @default("inherit")
+  /// docs/design/review-view-design.md §20.2: inherit | immediate | on_open.
+  reviewViewTiming      String   @default("inherit")
+  updatedByUserId       Int?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+/// Deployment-wide switches edited from the console. One row, id "system";
+/// a missing row means every switch is at its default.
+model SystemSetting {
+  id                    String   @id
+  /// docs/design/review-view-design.md §14.8: default_on | default_off | disabled.
+  reviewViewMode        String   @default("default_off")
+  /// docs/design/review-view-design.md §18.2: ReviewViewIgnoreRule[]; null = none.
+  reviewViewIgnoreRules Json?
+  /// Auto-resolve the bot's review threads a re-review verified fixed: default_on | default_off | disabled.
+  reviewAutoResolveMode String   @default("default_off")
+  /// docs/design/review-view-design.md §20.2: immediate | on_open.
+  reviewViewTiming      String   @default("on_open")
+  updatedByUserId       Int?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+/// A review preference of a project profile (docs/design/project-profile-design.md §2.1).
+/// Only `active` rules reach a prompt; a person, never the system, makes a rule active.
+model ProfileRule {
+  id                  String    @id @default(cuid())
+  /// "project" in phase 1; "group" is reserved (§10 decision 2).
+  scopeKind           String
+  /// project: the project id as a decimal string; group: the group's full path.
+  scopeRef            String
+  /// Shown as P-<seq>; max(seq)+1 within the scope, held unique below.
+  seq                 Int
+  /// candidate | active | disabled | rejected | expired
+  status              String
+  title               String
+  body                String
+  why                 String?
+  /// correctness | security | compat | performance | test | style | arch | fix-style
+  category            String
+  /// must | should | avoid
+  strength            String    @default("should")
+  /// string[]; empty = the whole project.
+  pathGlobs           Json
+  /// string[] of file extensions; empty = every language.
+  languages           Json
+  /// ("review" | "fix" | "plan")[]
+  triggers            Json
+  /// { bad?: string, good?: string }
+  examplesJson        Json?
+  pinned              Boolean   @default(false)
+  /// manual | harvest_comment | harvest_finding | harvest_fix | calibration
+  origin              String
+  /// sha256 of category + sorted globs + normalized title; phase 2 dedupe.
+  fingerprint         String
+  /// The rule this one was merged into (status rejected).
+  mergedIntoSeq       Int?
+  confidence          Float?
+  /// Bumped by every content edit; tasks record (id, version).
+  version             Int       @default(1)
+  injectCount         Int       @default(0)
+  lastInjectedAt      DateTime?
+  citeCount           Int       @default(0)
+  lastCitedAt         DateTime?
+  createdByUserId     Int?
+  createdByUsername   String?
+  confirmedByUserId   Int?
+  confirmedByUsername String?
+  confirmedAt         DateTime?
+  /// Why it was rejected or disabled.
+  statusNote          String?
+  /// `threshold` policy: when a candidate past the threshold becomes active (design §2.2.9).
+  promotionDueAt      DateTime?
+  /// Set by harvesting while an active rule looks stale (design §2.2.6); null = fresh.
+  staleSince          DateTime?
+  /// Findings citing this rule accepted / rejected in the last 90 days, recomputed each harvest.
+  acceptCount         Int       @default(0)
+  rejectCount         Int       @default(0)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  evidence            ProfileRuleEvidence[]
+
+  @@unique([scopeKind, scopeRef, seq])
+  @@index([scopeKind, scopeRef, status])
+  @@index([scopeKind, scopeRef, fingerprint])
+}
+
+/// Where a profile rule came from (§2.2.1); deleted with its rule.
+model ProfileRuleEvidence {
+  id              String      @id @default(cuid())
+  ruleId          String
+  rule            ProfileRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  /// manual | mr_note | finding_outcome | fix_rewrite
+  kind            String
+  /// Dedupe key: mr_note "<iid>:<noteId>", finding_outcome "<taskId>:<index>", fix_rewrite "<sha>:<path>:<line>".
+  sourceKey       String
+  mergeRequestIid Int?
+  url             String?
+  quote           String?
+  authorUsername  String?
+  observedAt      DateTime
+  harvestTaskId   String?
+  /// Written by a history backfill batch (§2.2.12): never counts toward auto-promotion
+  backfill        Boolean     @default(false)
+  createdAt       DateTime    @default(now())
+
+  @@unique([ruleId, kind, sourceKey])
+}
+
+/// A profile's settings; a scope without a row reads as the defaults.
+model ProfileSetting {
+  id                String   @id @default(cuid())
+  scopeKind         String
+  scopeRef          String
+  injectTokenBudget Int      @default(1500)
+  injectMaxRules    Int      @default(20)
+  /// Close a finding that cites a rule with 「依据项目约定 P-n」 (§10 decision 4).
+  citeFooter        Boolean  @default(true)
+  /// Candidate promotion policy (design §2.2.7): manual | threshold | auto. Harvested candidates only.
+  promotionPolicy    String   @default("manual")
+  /// `threshold`: independent signals a candidate needs, 2–20.
+  promotionThreshold Int      @default(3)
+  /// `threshold`: review window in days, 0–30; 0 = active on reaching the threshold.
+  promotionDelayDays Int      @default(0)
+  /// Disable an active rule whose citing findings are mostly rejected (design §2.2.6).
+  negativeAutoDisable      Boolean @default(true)
+  /// Rejections within 90 days needed to disable, 2–50.
+  negativeDisableThreshold Int     @default(5)
+  /// Rejection rate needed to disable, 0.5–1.
+  negativeDisableRate      Float   @default(0.7)
+  /// Output-side filter (design §2.2.8, §2.2.10): drop findings similar to rejected ones. Off by default.
+  outputFilterEnabled      Boolean @default(false)
+  /// Cosine similarity at or above which a finding is filtered, 0.75–0.97.
+  outputFilterThreshold    Float   @default(0.85)
+  /// AgentCredential.id the embeddings use; null = the credential this project's reviews use.
+  embeddingCredentialId    String?
+  /// Embedding model; null = the default (`text-embedding-3-small`).
+  embeddingModel           String?
+  updatedByUserId   Int?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([scopeKind, scopeRef])
+}
+
+/// Per-project harvesting state (design §2.2.2, §2.2.9); a project without a row reads as the defaults.
+model ProfileHarvestState {
+  projectId           Int       @id
+  enabled             Boolean   @default(false)
+  /// Shared cursor of sources A/B/C: (mergedOrClosedAt, iid).
+  cursorAt            DateTime?
+  cursorIid           Int?
+  lastTaskId          String?
+  lastRunAt           DateTime?
+  nextRunAt           DateTime?
+  /// Last manual "harvest now"; at most once an hour per project.
+  lastManualAt        DateTime?
+  /// Tokens used this month, summed from the harvest tasks' TokenUsageEvent.
+  monthTokens         Int       @default(0)
+  /// "2026-11"
+  monthKey            String?
+  monthlyTokenCap     Int       @default(1500000)
+  /// Input cap of one harvest run (estimated tokens).
+  runInputTokenCap    Int       @default(60000)
+  /// { agent, model } overriding RunPreference; null = inherit.
+  modelOverride       Json?
+  consecutiveFailures Int       @default(0)
+  /// null | consecutive_failures | monthly_cap
+  pausedReason        String?
+  lastError           String?
+  updatedByUserId     Int?
+  /// Lower edge of what the daily harvest covers (its first window's floor); the history backfill stops here (§2.2.12)
+  coveredFromAt       DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@index([enabled, nextRunAt])
+}
+
+model FindingOutcome {
+  id              String   @id @default(cuid())
+  projectId       Int
+  mergeRequestIid Int
+  reviewTaskId    String
+  findingIndex    Int
+  discussionId    String?
+  category        String?
+  severity        String?
+  path            String?
+  line            Int?
+  /// Finding title + body excerpt (≤ 500 chars).
+  excerpt         String?
+  /// Seqs of the profile rules the finding cited.
+  ruleSeqs        Json?
+  /// accepted | rejected | ignored
+  outcome         String
+  /// fixed | resolved_unchanged | replied_disagree | open_at_merge
+  signal          String
+  decidedAt       DateTime
+  harvestTaskId   String?
+  createdAt       DateTime @default(now())
+
+  @@unique([reviewTaskId, findingIndex])
+  @@index([projectId, decidedAt])
+  @@index([projectId, category, severity, decidedAt])
+}
+
+/// Project profile phase 3 (design §3.3): one row per project the dependency scan saw.
+model DependencyScanProject {
+  projectId              Int       @id
+  pathWithNamespace      String
+  /// Top-level group of the project's path (project-profile §2.7).
+  scopeGroup             String
+  /// public | internal | private
+  visibility             String
+  /// enabled | private | disabled (GitLab repository_access_level)
+  repositoryAccess       String
+  forkedFromId           Int?
+  defaultBranch          String?
+  /// ok | no_access | empty | error
+  manifestStatus         String
+  manifestSha            String?
+  manifestScannedAt      DateTime?
+  /// Every manifest dependency, internal or not; re-resolved when the package catalog changes (§2.5.2).
+  rawDepsJson            Json?
+  resolvedCatalogVersion String?
+  /// ok | queued | failed | unsupported; null = not needed
+  symbolStatus           String?
+  symbolSha              String?
+  symbolScannedAt        DateTime?
+  lastError              String?
+  updatedAt              DateTime  @updatedAt
+
+  @@index([scopeGroup])
+  @@index([manifestStatus])
+}
+
+/// A package (npm) or module (Go) a project publishes (§2.5.1, §2.6.2).
+model ProjectPackage {
+  id              String   @id @default(cuid())
+  projectId       Int
+  /// npm | go
+  ecosystem       String
+  packageName     String
+  manifestPath    String
+  private         Boolean  @default(false)
+  /// False when another project publishing the same name wins (§2.5.1).
+  primary         Boolean  @default(true)
+  /// source | mirror
+  role            String   @default("source")
+  sourceProjectId Int?
+  apiSchemaRootId String?
+  version         String?
+  scannedSha      String
+  scannedAt       DateTime
+
+  @@unique([projectId, ecosystem, packageName])
+  @@index([ecosystem, packageName])
+}
+
+/// consumer → internal package, resolved to the providing project (§2.5.1).
+model ProjectDependency {
+  id                String   @id @default(cuid())
+  consumerProjectId Int
+  ecosystem         String
+  packageName       String
+  providerProjectId Int
+  versionSpec       String
+  manifestPath      String
+  depKind           String
+  scannedSha        String
+  scannedAt         DateTime
+
+  @@unique([consumerProjectId, ecosystem, packageName, manifestPath])
+  @@index([providerProjectId])
+  @@index([ecosystem, packageName])
+}
+
+/// Where a consumer uses a provider's export (§2.5.3, §2.6.5); rewritten on each symbol scan.
+model DependencySymbolUsage {
+  id                String   @id @default(cuid())
+  consumerProjectId Int
+  /// ts | go
+  language          String
+  packageName       String
+  /// Entry subpath: "." / "./form"; for Go the package path below the module root.
+  entry             String   @default(".")
+  exportName        String
+  /// The proto element (`rpc:pkg.Svc/Rpc`, `field:pkg.M.f`) the export was generated from.
+  schemaRef         String?
+  /// symbol | field | text
+  precision         String   @default("symbol")
+  count             Int
+  /// At most 20 { path, line }.
+  samplesJson       Json
+  scannedSha        String
+  scannedAt         DateTime
+
+  @@unique([consumerProjectId, packageName, entry, exportName])
+  @@index([packageName, entry, exportName])
+  @@index([schemaRef])
+}
+
+/// A proto source directory and the Go module / npm packages it generates (§2.6.2).
+model ApiSchemaRoot {
+  id               String   @id @default(cuid())
+  projectId        Int
+  rootPath         String
+  /// proto
+  kind             String
+  goModule         String?
+  npmPackages      String[]
+  mirrorProjectIds Int[]
+  scannedSha       String
+  scannedAt        DateTime
+
+  @@unique([projectId, rootPath])
+  @@index([goModule])
+}
+
+/// Breaking-change detection result for one base/head pair (§2.5.4, §2.6.4).
+model ExportChangeSet {
+  id              String   @id @default(cuid())
+  projectId       Int
+  mergeRequestIid Int?
+  baseSha         String
+  headSha         String
+  /// ready | partial | failed
+  status          String
+  itemsJson       Json
+  impactJson      Json
+  computedAt      DateTime @default(now())
+
+  @@unique([projectId, baseSha, headSha])
+  @@index([projectId, mergeRequestIid])
+}
+
+/// Migration notes for downstream projects, drafted by an agent, published by a maintainer (§2.5.8).
+model ChangeNotice {
+  id                String    @id @default(cuid())
+  providerProjectId Int
+  mergeRequestIid   Int
+  packageName       String
+  goModule          String?
+  exportChangeSetId String?
+  taskId            String?
+  version           String?
+  /// draft | published | withdrawn
+  status            String
+  summary           String
+  itemsJson         Json
+  impactJson        Json
+  editedByUserId    Int?
+  confirmedByUserId Int?
+  publishedAt       DateTime?
+  withdrawnAt       DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([packageName, status, publishedAt])
+  @@index([providerProjectId, mergeRequestIid])
+}
+
+/// History backfill of one project (docs/design/project-profile-design.md §2.2.12). At most one per project: it is
+/// paused and resumed, never restarted.
+model ProfileBackfill {
+  projectId           Int       @id
+  /// running | paused | completed
+  status              String
+  /// status = paused: user | budget | failures
+  pausedReason        String?
+  rangeFrom           DateTime
+  rangeTo             DateTime
+  /// [{ iid, state, endedAt, headSha?, title, notes, reviewed }] in (endedAt, iid) order, ≤ 5 000
+  mergeRequests       Json
+  total               Int
+  /// Index in `mergeRequests` of the next MR to process; moves only after a batch's phase 3
+  cursorIndex         Int       @default(0)
+  /// iids passed over by 「跳过 !iid 继续」
+  skippedIids         Json?
+  tokenBudget         Int
+  tokensUsed          Int       @default(0)
+  outcomesWritten     Int       @default(0)
+  candidatesCreated   Int       @default(0)
+  evidenceAdded       Int       @default(0)
+  batches             Int       @default(0)
+  currentTaskId       String?
+  nextBatchAt         DateTime?
+  consecutiveFailures Int       @default(0)
+  lastError           String?
+  /// The MR the failing batch could not get past
+  stuckIid            Int?
+  startedByUserId     Int?
+  startedByUsername   String?
+  pausedByUsername    String?
+  pausedAt            DateTime?
+  startedAt           DateTime  @default(now())
+  completedAt         DateTime?
+  updatedAt           DateTime  @updatedAt
+
+  @@index([status, nextBatchAt])
+}
+
+/// How a review finding ended once its MR merged or closed (design §2.2.1 source B); kept 365 days.

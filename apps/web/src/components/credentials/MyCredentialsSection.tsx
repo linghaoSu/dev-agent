@@ -1,0 +1,1535 @@
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction, type SyntheticEvent } from "react";
+import { InlineNotice } from "../ui/inline-notice.tsx";
+
+import {
+  ApiError,
+  CodedApiError,
+  createCredential,
+  deleteCredential,
+  fetchCustomProviderModels,
+  fetchMyCredentials,
+  pollMyCopilotDeviceFlow,
+  readInteractiveLogin,
+  startInteractiveLogin,
+  startMyCopilotDeviceFlow,
+  verifyCredential,
+  type CopilotCredentialDeviceFlow,
+  type CredentialView,
+  type CredentialMethod,
+  type CustomProviderProtocol,
+  type InteractiveLoginView,
+} from "../../api.ts";
+import { CredentialAuditDrawer } from "./CredentialAuditDrawer.tsx";
+import { InteractiveLoginDialog } from "./InteractiveLoginDialog.tsx";
+
+type CredentialAgent = "codex" | "claude" | "opencode" | "cursor";
+type CreateMethod = "apikey" | "oauth";
+type CredentialSource = "pasted" | "interactive" | "copilot" | "custom";
+
+/** `interactive` writes oauth material in a login container; Copilot uses GitHub device flow. */
+type DialogKind = "apikey" | "oauth" | "interactive" | "copilot" | "custom";
+
+export function dialogKindOf(state: Pick<CredentialDialogState, "method" | "source">): DialogKind {
+  return state.source === "interactive" || state.source === "copilot" || state.source === "custom" ? state.source : state.method;
+}
+
+export function withDialogKind(state: CredentialDialogState, kind: DialogKind): CredentialDialogState {
+  const next = state.source === "custom" && kind !== "custom"
+    ? { ...state, value: "", baseUrl: "", providerTest: undefined, providerCatalog: undefined, models: [], error: null }
+    : state;
+  if (kind === "interactive") return { ...next, method: "oauth", source: "interactive", value: "" };
+  if (kind === "copilot") return { ...next, method: "oauth", source: "copilot", value: "" };
+  if (kind === "custom") return { ...next, source: "custom", value: "", providerTest: undefined, providerCatalog: undefined, models: [], error: null };
+  return { ...next, method: kind, source: "pasted" };
+}
+
+export const AGENT_LABEL: Record<CredentialAgent, string> = {
+  codex: "Codex",
+  claude: "Claude Code",
+  opencode: "opencode",
+  cursor: "Cursor",
+};
+
+export const METHOD_LABEL: Record<CredentialMethod, string> = {
+  apikey: "API Key",
+  oauth: "登录产物 JSON",
+  copilot: "GitHub Copilot",
+  openai_responses: "OpenAI Responses",
+  openai_chat: "OpenAI Chat Completions",
+  anthropic_messages: "Anthropic Messages",
+  openai_chat_as_anthropic: "OpenAI Chat（桥接为 Claude 兼容）",
+};
+
+type CredentialGroup = CredentialAgent | "copilot" | "custom";
+const GROUP_ORDER: readonly CredentialGroup[] = ["codex", "claude", "opencode", "cursor", "copilot", "custom"];
+
+/**
+ * Bucketing and its order, as a function rather than a `filter` inlined in the
+ * JSX: the copilot bucket must stay last and empty buckets must not render a
+ * heading, and both are behaviour worth a test that survives a reformat.
+ */
+export function groupCredentials(
+  rows: readonly CredentialView[],
+): Array<{ agent: CredentialGroup; rows: CredentialView[] }> {
+  return GROUP_ORDER.map((agent) => ({
+    agent,
+    rows: rows.filter((row) => row.agent === agent
+      || (agent === "copilot" && row.method === "copilot")
+      || (agent === "custom" && row.method !== "copilot" && row.agent === undefined)),
+  })).filter((group) => group.rows.length > 0);
+}
+
+/**
+ * Three distinct grounds, one answer. `disabledReason` means the row is dead;
+ * `readOnlyMigrated` means the material was imported and the probe has nothing
+ * to authenticate with; `copilotPending` means the GitHub授权 never finished,
+ * so there is no token to test. Either way the button must not offer a verdict.
+ *
+ * `migration_pending_cutover` does NOT block:
+ * the startup migration sets it to keep the deployment-level copilot row out of
+ * credential resolution, not because the secret is dead. The server agrees
+ * (`blocksVerification`, credential-verify.ts) — whether the deployment's
+ * GitHub token still works is exactly what an admin needs to be able to ask.
+ * `ax_backend_stopped_without_auth_sync` does not block a local `oauth` /
+ * `apikey` row either: the AX sandbox stopped before the login could be synced
+ * back, and only a passing probe re-enables it (same rule on the server).
+ *
+ * The `readOnlyMigrated` branch stays dormant: the migration row carries its own
+ * ciphertext, so the flag needs a genuinely material-less deployment-level
+ * copilot row (P4-3). If P4-3 does not mint one, delete the branch.
+ */
+export function verifyBlockReason(credential: CredentialView): string | undefined {
+  if (credential.disabledReason && credential.disabledReason !== "migration_pending_cutover"
+    && !(credential.disabledReason === "ax_backend_stopped_without_auth_sync" && credential.agent
+      && (credential.method === "oauth" || credential.method === "apikey"))) {
+    return "凭证已失效，无法验证";
+  }
+  if (credential.copilotPending) return "尚未完成 GitHub 授权，无法验证";
+  if (credential.readOnlyMigrated) return "由迁移导入，不支持自助验证";
+  return undefined;
+}
+
+/**
+ * Why this row cannot be logged in interactively (#82 P2-9), or undefined when
+ * it can. A login container runs the agent's own CLI against its credential
+ * directory: an API key was pasted rather than logged in, and a copilot row has
+ * no agent directory at all, so neither has a flow to run.
+ */
+export function interactiveLoginBlockReason(credential: CredentialView): string | undefined {
+  // The AX sandbox stopped before the login could be synced back; logging in
+  // again is a recovery path (same rule as `requireLoginableAgent` on the server).
+  if (credential.disabledReason && credential.disabledReason !== "ax_backend_stopped_without_auth_sync") return "该凭证已被禁用";
+  if (credential.readOnlyMigrated) return "迁移产生的凭证不支持交互登录";
+  if (credential.method !== "oauth" || !credential.agent) return "仅 OAuth 凭证支持交互登录";
+  return undefined;
+}
+
+/** The same error vocabulary as 验证, for the login-start call. */
+export function interactiveLoginErrorMessage(error: unknown): string {
+  const code = error instanceof CodedApiError ? error.code : undefined;
+  if (isSessionExpired(error)) return SESSION_EXPIRED_TEXT;
+  if (code === "login_in_progress") return "该凭证已有正在进行的登录会话";
+  if (code === "credentials_root_host_unset") return "本部署未配置 CREDENTIALS_ROOT_HOST，无法启动登录容器";
+  if (error instanceof CodedApiError) return error.message;
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * The verdict of the automatic re-verify. The DELETE the dialog awaited already
+ * produced it, so the first read normally answers; the retries cover the case
+ * where the session is still winding down. A failure to read it is not worth an
+ * error banner — the row itself already carries the refreshed verification
+ * state from the reload.
+ */
+async function readLoginVerdict(id: string): Promise<InteractiveLoginView["verified"]> {
+  for (let attempt = 0; attempt < LOGIN_VERDICT_POLL_ATTEMPTS; attempt += 1) {
+    try {
+      const session = await readInteractiveLogin(id);
+      if (session?.verified) return session.verified;
+      if (session === undefined && attempt > 0) return undefined;
+    } catch {
+      return undefined;
+    }
+    await new Promise((resolve) => setTimeout(resolve, LOGIN_VERDICT_POLL_INTERVAL_MS));
+  }
+  return undefined;
+}
+
+const LOGIN_VERDICT_POLL_ATTEMPTS = 5;
+const LOGIN_VERDICT_POLL_INTERVAL_MS = 1_000;
+
+/** Labels minted by the startup migration (`migrationLabelFor` + `MIGRATED_COPILOT_LABEL`). */
+const MIGRATED_LABEL_PATTERN = /^migrated-(codex|claude|opencode|cursor|copilot)$/;
+
+/** The deployment-level Copilot row; reserved server-side, so the match is exact. */
+const MIGRATED_COPILOT_LABEL = "migrated-copilot";
+
+const COPILOT_GROUP_LABEL = "GitHub Copilot（Claude + Codex 共用）";
+
+const LABEL_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
+
+/**
+ * opencode has no API-key entry: its credentials are per provider, so a single key
+ * field has no target.
+ */
+/** Mirrors the server's DEFAULT_LOGIN_COMMANDS (interactive-login-command.ts); display only. */
+const INTERACTIVE_LOGIN_HINT: Record<CredentialAgent, string> = {
+  codex: "codex login --device-auth",
+  claude: "claude setup-token",
+  opencode: "opencode auth login",
+  cursor: "agent login",
+};
+
+/**
+ * Why 交互式登录 cannot CREATE a credential for this agent, or undefined when
+ * it can. Claude's `setup-token` prints a long-lived token to the terminal and
+ * writes no `.credentials.json`, so a row created empty would stay empty; the
+ * pasted-JSON path is the working route for Claude until the CLI grows a
+ * file-writing device flow.
+ */
+export function interactiveCreateBlockReason(agent: CredentialAgent): string | undefined {
+  if (agent === "claude") return "Claude Code 的 setup-token 只在终端输出令牌、不写入凭证文件，请改用「登录产物 JSON」粘贴 ~/.claude/.credentials.json";
+  return undefined;
+}
+
+const VALUE_PLACEHOLDER: Record<CredentialAgent, Record<CreateMethod, string>> = {
+  codex: {
+    apikey: "sk-••••••••••••••••",
+    oauth: '粘贴 ~/.codex/auth.json 内容，如 {"tokens":{"access_token":"…"}}',
+  },
+  claude: {
+    apikey: "sk-ant-••••••••••••••••",
+    oauth: '粘贴 ~/.claude/.credentials.json 内容，如 {"claudeAiOauth":{"accessToken":"…"}}',
+  },
+  opencode: {
+    apikey: "",
+    oauth: '粘贴 ~/.local/share/opencode/auth.json 内容，如 {"anthropic":{"type":"api","key":"sk-ant-…"}}',
+  },
+  cursor: {
+    apikey: "key_••••••••••••••••",
+    oauth: "请使用交互式登录",
+  },
+};
+
+const EMPTY_TEXT = "你还没有凭证";
+
+/**
+ * Label rules restated from the server's `parseCreateBody`: trim first, then
+ * test. Validating the untrimmed value would reject " abc " here while the
+ * server accepts it — the user reads "名称只能是…" and cannot see the space.
+ */
+export function credentialLabelError(label: string, existing: readonly string[]): string | null {
+  const trimmed = label.trim();
+  if (!trimmed) return "请填写名称";
+  if (!LABEL_PATTERN.test(trimmed)) return "名称只能是 1-32 位字母、数字、下划线或短横线";
+  if (MIGRATED_LABEL_PATTERN.test(trimmed)) return "该名称为系统迁移保留，请换一个";
+  if (existing.some((item) => item.trim() === trimmed)) return "该名称已被占用";
+  return null;
+}
+
+export function credentialValueError(method: CreateMethod, value: string, source: CredentialSource = "pasted"): string | null {
+  if (source === "interactive" || source === "copilot") return null;
+  if (!value.trim()) return "凭证内容不能为空";
+  if (method === "apikey") {
+    // Same shape as the server's assertBareSecret (credential-storage.ts). A key
+    // pasted with a trailing newline or wrapping quotes fails there *inside* the
+    // create try-block, so the compensation path turns it into a flat 500
+    // storage_write_failed「凭证写入失败，请稍后重试」— which never hints that the
+    // problem is the newline, and retrying cannot help.
+    const trimmed = value.trim();
+    if (/[\s"\\]/.test(trimmed) || [...trimmed].some((char) => char.charCodeAt(0) < 0x20)) {
+      return "API Key 不能包含空格、引号或换行（从终端或密码管理器复制时请去掉首尾空白与引号）";
+    }
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return "内容不是合法 JSON";
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "内容必须是 JSON 对象";
+  return null;
+}
+
+/** Five mutually exclusive states; the order is the semantics. */
+export function credentialStatus(credential: CredentialView): { tone: "off" | "ok" | "warn" | "unset"; text: string } {
+  // Ahead of `disabledReason`: a pending row carries `copilot_pending` there,
+  // and rendering it as 已失效 would send the user off to delete a flow they
+  // can still finish.
+  if (credential.copilotPending) {
+    return {
+      tone: credential.copilotPendingExpired ? "warn" : "unset",
+      text: credential.copilotPendingExpired ? "授权已超时，请删除后重新连接" : "待完成 GitHub 授权",
+    };
+  }
+  if (credential.disabledReason) return { tone: "off", text: disabledReasonText(credential.disabledReason) };
+  if (credential.verifiedOk === undefined) return { tone: "unset", text: "未验证" };
+  if (credential.verifiedOk) return { tone: "ok", text: "已验证可用" };
+  // The server already resolved the code to text; indexing a local table would
+  // render blank for any historical code the console does not know.
+  return { tone: "warn", text: credential.verificationText ?? "上次验证未通过" };
+}
+
+/**
+ * Only `migration_owner_missing` has a writer today; the rest are reserved for
+ * later tasks so this table will not need a change when they start appearing.
+ */
+export function disabledReasonText(reason: string): string {
+  switch (reason) {
+    case "ax_backend_stopped_without_auth_sync":
+      return "沙箱已停止，认证同步未确认；请验证或重新登录";
+    case "migration_owner_missing":
+      return "迁移时未找到归属用户";
+    case "migration_pending_cutover":
+      // Registered by the startup migration but deliberately not yet part of
+      // credential resolution — not a failure, so it must not read as one.
+      return "已登记，待启用";
+    case "owner_blocked":
+      return "归属用户已被封禁";
+    case "owner_deleted":
+      return "归属用户已注销";
+    case "manual":
+      return "已手动禁用";
+    case "copilot_pending":
+      return "待完成 GitHub 授权";
+    default:
+      return `已失效（${reason}）`;
+  }
+}
+
+/**
+ * The app-wide `/api/**` preHandler answers an expired GitLab session with a
+ * bare English 401 and no `code`. Every path in this section funnels through
+ * here so that string never reaches a Chinese screen, and so the caller can
+ * offer re-login instead of a 「重试」 that can only 401 again.
+ */
+export function isSessionExpired(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 401;
+}
+
+export const SESSION_EXPIRED_TEXT = "GitLab 登录已失效，请重新登录后再试";
+
+/** List-load failures, in Chinese. */
+export function listErrorMessage(error: unknown): string {
+  if (isSessionExpired(error)) return SESSION_EXPIRED_TEXT;
+  if (error instanceof ApiError && error.status >= 500) return "服务端暂时不可用，请稍后重试";
+  return "加载凭证列表失败，请稍后重试";
+}
+
+/**
+ * Create failures. The route's own rejections (`invalid_label`,
+ * `unsupported_method`, `storage_write_failed`, …) are authored in Chinese
+ * server-side and are the only actionable diagnosis the user gets, so they are
+ * passed through; anything without a `code` is infrastructure and gets a
+ * sentence of ours rather than whatever English the layer above produced.
+ */
+export function createErrorMessage(error: unknown): string {
+  if (isSessionExpired(error)) return SESSION_EXPIRED_TEXT;
+  const code = error instanceof CodedApiError ? error.code : undefined;
+  if (code && error instanceof CodedApiError) return error.message;
+  if (error instanceof ApiError && error.status >= 500) return "服务端暂时不可用，请稍后重试";
+  return "创建凭证失败，请稍后重试";
+}
+
+/**
+ * A refused or unavailable probe is not a verdict. Saying "验证未通过" when the
+ * deployment has no runner sends the user off to replace a key that was fine.
+ */
+export function verifyErrorMessage(error: unknown): string {
+  const code = error instanceof CodedApiError ? error.code : undefined;
+  if (isSessionExpired(error)) return SESSION_EXPIRED_TEXT;
+  if (code === "runner_unavailable") return "此部署未启用容器 Runner，无法验证。凭证状态未改变。";
+  if (code === "credential_disabled") return "该凭证已被禁用，无法验证";
+  if (code === "credential_not_verifiable") return "该凭证不支持自助验证（由迁移导入）";
+  if (error instanceof CodedApiError && error.status === 404) return "该凭证已不存在，列表已刷新";
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Copilot device-flow failures. `encryption_key_missing` is a deployment fault
+ * the user cannot fix by retrying, so it is called out rather than folded into
+ * a generic "连接失败"; the server authors it in Chinese and it is passed
+ * through, like every other coded rejection on this surface.
+ */
+export function copilotFlowErrorMessage(error: unknown): string {
+  if (isSessionExpired(error)) return SESSION_EXPIRED_TEXT;
+  if (error instanceof CodedApiError) return error.message;
+  if (error instanceof ApiError && error.status >= 500) return "服务端暂时不可用，请稍后重试";
+  return "连接 GitHub Copilot 失败，请稍后重试";
+}
+
+/**
+ * Delete failures, in Chinese. The caller handles 404 separately (it is a
+ * success in disguise); everything else must still not reach the screen as the
+ * server's English fallback string.
+ */
+export function deleteErrorMessage(error: unknown): string {
+  if (isSessionExpired(error)) return SESSION_EXPIRED_TEXT;
+  // No `credential_forbidden` branch: createCredentialOwnerGate answers both
+  // "not yours" and "does not exist" with the same bare 404, on purpose (it
+  // must not be usable to probe for a credential's existence). If P1-13 ever
+  // lets an admin delete someone else's row, that is where a new code appears.
+  if (error instanceof CodedApiError && error.status === 404) return "该凭证已不存在，列表已刷新";
+  if (error instanceof ApiError && error.status >= 500) return "服务端删除失败，请稍后重试";
+  return "删除失败，请稍后重试";
+}
+
+/** 「测试并获取模型」成功文案：中文协议名，不展示 profile id。 */
+export function catalogTestSuccessText(method: CustomProviderProtocol, modelCount: number): string {
+  const suffix = `，获取到 ${modelCount} 个模型`;
+  if (method === "anthropic_messages") {
+    return `已按 Anthropic Messages 连接（Claude 兼容；不转换 OpenAI 协议）${suffix}`;
+  }
+  if (method === "openai_chat") {
+    return `已按 OpenAI Chat Completions 连接（OpenAI 兼容）${suffix}`;
+  }
+  if (method === "openai_chat_as_anthropic") {
+    return `已按 OpenAI Chat Completions 连接（桥接为 Claude 兼容；服务端转换协议）${suffix}`;
+  }
+  return `已按 OpenAI Responses 连接（OpenAI 兼容）${suffix}`;
+}
+
+export interface CredentialDialogState {
+  agent: CredentialAgent;
+  method: CreateMethod;
+  /** `interactive`: no pasted material; the row is created empty and logged in via container. */
+  source: CredentialSource;
+  label: string;
+  /** The only place the plaintext secret lives. */
+  value: string;
+  providerProtocol?: CustomProviderProtocol;
+  baseUrl?: string;
+  providerTest?: { state: "testing" | "ok" | "error"; text: string };
+  /** Set alongside `providerTest.state === "ok"`, for the model picker's suggestion list. */
+  providerCatalog?: Array<{ id: string; name?: string }>;
+  /**
+   * OpenCode-only multi-model profile: extra model ids to publish alongside
+   * whichever model a launch actually picks. Ignored for codex/claude.
+   * Optional so hand-built states elsewhere (tests, older call sites) keep
+   * compiling; every read defaults an absent value to empty.
+   */
+  models?: Array<{ id: string; name?: string }>;
+  submitting: boolean;
+  error: string | null;
+}
+
+export function credentialDialogInitialState(): CredentialDialogState {
+  return {
+    agent: "codex",
+    method: "apikey",
+    source: "pasted",
+    label: "",
+    value: "",
+    providerProtocol: "openai_responses",
+    baseUrl: "",
+    models: [],
+    submitting: false,
+    error: null,
+  };
+}
+
+/**
+ * Every close path goes through here so "closing clears the secret" is one
+ * function with one test, rather than a `setValue("")` that can be forgotten
+ * in any of the four close handlers without a single test failing.
+ */
+export function credentialDialogReset(_state: CredentialDialogState): CredentialDialogState {
+  return credentialDialogInitialState();
+}
+
+export function credentialDialogCanClose(state: Pick<CredentialDialogState, "submitting">): boolean {
+  return !state.submitting;
+}
+
+export function withVerifying(busy: ReadonlySet<string>, id: string): Set<string> {
+  const next = new Set(busy);
+  next.add(id);
+  return next;
+}
+
+export function withoutVerifying(busy: ReadonlySet<string>, id: string): Set<string> {
+  const next = new Set(busy);
+  next.delete(id);
+  return next;
+}
+
+/**
+ * `detail` is the only actionable diagnosis on this path and the server never
+ * stores it, so it survives the reload that follows a verify. Passing
+ * `undefined` clears the entry instead of leaving a key that renders an empty
+ * block.
+ */
+export function withProbeDetail(
+  map: Readonly<Record<string, string>>,
+  id: string,
+  detail: string | undefined,
+): Record<string, string> {
+  if (detail === undefined) return withoutProbeDetail(map, id);
+  return { ...map, [id]: detail };
+}
+
+export function withoutProbeDetail(map: Readonly<Record<string, string>>, id: string): Record<string, string> {
+  const next = { ...map };
+  delete next[id];
+  return next;
+}
+
+function formatTimestamp(iso: string): string {
+  return new Date(iso).toLocaleString("zh-CN");
+}
+
+function groupLabel(agent: CredentialGroup): string {
+  if (agent === "copilot") return COPILOT_GROUP_LABEL;
+  if (agent === "custom") return "自定义 Provider";
+  return AGENT_LABEL[agent];
+}
+
+export function MyCredentialsSection({
+  gitlabUsername,
+  onUnauthorized,
+}: {
+  gitlabUsername?: string;
+  /**
+   * Hands an expired session back to `App.handleUnauthorized`, which is what
+   * returns the whole console to the login screen. Without it this section
+   * would be the one place that swallows a 401 and offers a 「重试」 that can
+   * only 401 again.
+   */
+  onUnauthorized?: (error: unknown) => void;
+}) {
+  const [credentials, setCredentials] = useState<CredentialView[]>([]);
+  const [listState, setListState] = useState<"loading" | "error" | "loaded">("loading");
+  const [listError, setListError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [oauthMissing, setOauthMissing] = useState(false);
+  // The form state outlives the dialog, so closing it must actively clear the
+  // secret rather than rely on unmounting; `credentialDialogReset` is that one
+  // place, and it is what the tests assert.
+  const [dialog, setDialog] = useState<CredentialDialogState>(credentialDialogInitialState);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<CredentialView | null>(null);
+  const [auditRow, setAuditRow] = useState<CredentialView | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [verifying, setVerifying] = useState<ReadonlySet<string>>(new Set());
+  const [rowNotice, setRowNotice] = useState<Record<string, { tone: "ok" | "warn" | "err"; text: string }>>({});
+  const [probeDetail, setProbeDetail] = useState<Record<string, string>>({});
+  const [loginStarting, setLoginStarting] = useState<ReadonlySet<string>>(new Set());
+  const [login, setLogin] = useState<{ credential: CredentialView; session: InteractiveLoginView } | null>(null);
+  // The whole Copilot flow: null when no connect is in progress. `flow` is
+  // absent only during the opening request.
+  const [copilot, setCopilot] = useState<
+    { flow?: CopilotCredentialDeviceFlow; error: string | null; done: boolean } | null
+  >(null);
+  // Read by the polling loop's own callback so closing the dialog stops it
+  // without waiting for the interval to elapse.
+  const copilotAbort = useRef(false);
+
+  const reportUnauthorized = useCallback(
+    (error: unknown) => {
+      if (!isSessionExpired(error)) return false;
+      setSessionExpired(true);
+      onUnauthorized?.(error);
+      return true;
+    },
+    [onUnauthorized],
+  );
+
+  const reload = useCallback(async () => {
+    try {
+      const rows = await fetchMyCredentials();
+      setCredentials(rows);
+      setListState("loaded");
+      setListError(null);
+      setSessionExpired(false);
+    } catch (error) {
+      // The previous list stays on screen: a failed refresh must not read as
+      // "your credentials are gone".
+      if (error instanceof CodedApiError && error.code === "oauth_required") {
+        setOauthMissing(true);
+        setListState("error");
+        return;
+      }
+      reportUnauthorized(error);
+      setListError(listErrorMessage(error));
+      setListState("error");
+    }
+  }, [reportUnauthorized]);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  const closeDialog = useCallback(() => {
+    setDialog(credentialDialogReset);
+    setDialogOpen(false);
+  }, []);
+
+  const closeCopilot = useCallback(() => {
+    copilotAbort.current = true;
+    setCopilot(null);
+    // The row exists from the first request onward (pending or connected), so
+    // the list must be refreshed on every close path, cancel included.
+    void reload();
+  }, [reload]);
+
+  /**
+   * Opens the flow and then polls at GitHub's own interval until the user
+   * authorizes, the code expires or the dialog closes. RFC 8628's `slow_down`
+   * adds 5 seconds permanently, which the server relays verbatim.
+   */
+  const startCopilot = useCallback(async (label?: string) => {
+    copilotAbort.current = false;
+    setCopilot({ error: null, done: false });
+    let flow: CopilotCredentialDeviceFlow;
+    try {
+      flow = await startMyCopilotDeviceFlow(label);
+    } catch (error) {
+      reportUnauthorized(error);
+      setCopilot({ error: copilotFlowErrorMessage(error), done: false });
+      return;
+    }
+    setCopilot({ flow, error: null, done: false });
+    await reload();
+    let intervalMs = flow.intervalSeconds * 1000;
+    const deadline = Date.now() + flow.expiresInSeconds * 1000;
+    while (!copilotAbort.current) {
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      if (copilotAbort.current) return;
+      if (Date.now() > deadline) {
+        setCopilot({ flow, error: "授权码已过期，请重新发起连接", done: false });
+        return;
+      }
+      try {
+        const result = await pollMyCopilotDeviceFlow(flow.credentialId, flow.deviceCode);
+        if (!result.pending) {
+          setCopilot({ flow, error: null, done: true });
+          await reload();
+          return;
+        }
+        if (result.slowDown) intervalMs += 5000;
+      } catch (error) {
+        reportUnauthorized(error);
+        setCopilot({ flow, error: copilotFlowErrorMessage(error), done: false });
+        await reload();
+        return;
+      }
+    }
+  }, [reload, reportUnauthorized]);
+
+  if (oauthMissing) {
+    return (
+      <section className="settings-section cred-section" data-testid="my-credentials">
+        <div className="settings-label">
+          <h3>我的凭证</h3>
+        </div>
+        <div className="settings-card">
+          <p className="notice warning">本部署未启用 GitLab OAuth，个人凭证管理不可用。</p>
+        </div>
+      </section>
+    );
+  }
+
+  // Deliberately "已验证", not "可用": resolveCredentialForTask filters candidates
+  // on disabledReason alone and never on verifiedOk, so an unverified credential
+  // is still selected at runtime. Calling this count "可用" would send the reader
+  // to investigate a problem that does not exist.
+  const verified = credentials.filter((row) => !row.disabledReason && row.verifiedOk === true).length;
+  const existingLabels = credentials.map((row) => row.label);
+
+  const runVerify = async (credential: CredentialView) => {
+    setVerifying((busy) => withVerifying(busy, credential.id));
+    // Clear the previous diagnosis first, so a new verdict is never paired
+    // with a stale probe output.
+    setProbeDetail((map) => withoutProbeDetail(map, credential.id));
+    setRowNotice((map) => ({ ...map, [credential.id]: { tone: "ok", text: "验证中…" } }));
+    try {
+      const result = await verifyCredential(credential.id);
+      setProbeDetail((map) => withProbeDetail(map, credential.id, result.detail));
+      setRowNotice((map) => ({
+        ...map,
+        [credential.id]: {
+          tone: result.verified.ok ? "ok" : "warn",
+          text: result.verified.message || (result.verified.ok ? "已验证可用" : "上次验证未通过"),
+        },
+      }));
+      await reload();
+    } catch (error) {
+      const code = error instanceof CodedApiError ? error.code : undefined;
+      reportUnauthorized(error);
+      setRowNotice((map) => ({ ...map, [credential.id]: { tone: "err", text: verifyErrorMessage(error) } }));
+      // runner_unavailable and not_verifiable changed nothing; reloading would
+      // only make the untouched row flicker.
+      if (code !== "runner_unavailable" && code !== "credential_not_verifiable") {
+        if (code === "credential_disabled" || (error instanceof CodedApiError && error.status === 404)) {
+          await reload();
+        }
+      }
+    } finally {
+      setVerifying((busy) => withoutVerifying(busy, credential.id));
+    }
+  };
+
+  const runInteractiveLogin = async (credential: CredentialView) => {
+    // Marked pending before the request, so a double click cannot produce a
+    // second 201; the server's own placeholder is what makes that guarantee.
+    setLoginStarting((busy) => withVerifying(busy, credential.id));
+    setRowNotice((map) => ({ ...map, [credential.id]: { tone: "ok", text: "正在启动登录容器…" } }));
+    try {
+      setLogin({ credential, session: await startInteractiveLogin(credential.id) });
+      setRowNotice((map) => {
+        const { [credential.id]: _dropped, ...rest } = map;
+        return rest;
+      });
+    } catch (error) {
+      reportUnauthorized(error);
+      setRowNotice((map) => ({ ...map, [credential.id]: { tone: "err", text: interactiveLoginErrorMessage(error) } }));
+    } finally {
+      setLoginStarting((busy) => withoutVerifying(busy, credential.id));
+    }
+  };
+
+  const finishInteractiveLogin = async (credential: CredentialView) => {
+    setLogin(null);
+    setRowNotice((map) => ({
+      ...map,
+      [credential.id]: { tone: "ok", text: "登录会话已结束，正在刷新验证状态…" },
+    }));
+    // The verdict is produced server-side after the container stops, so the
+    // reload is what surfaces it rather than the DELETE response.
+    await reload();
+    const verdict = (await readLoginVerdict(credential.id)) ?? undefined;
+    setRowNotice((map) => ({
+      ...map,
+      [credential.id]: verdict
+        ? { tone: verdict.ok || verdict.code === "login_abandoned" ? "ok" : "warn", text: verdict.message }
+        : { tone: "warn", text: "登录会话已结束，但暂未取到验证结论，请手动点「验证」查看状态" },
+    }));
+  };
+
+  const submitDialog = async (state: CredentialDialogState) => {
+    const labelError = credentialLabelError(state.label, existingLabels);
+    const valueError = state.source === "custom"
+      ? !(state.baseUrl ?? "").trim() ? "请输入 Provider 端点" : !state.value.trim() ? "请输入 API Key" : null
+      : credentialValueError(state.method, state.value, state.source);
+    if (labelError || valueError) {
+      setDialog({ ...state, error: labelError ?? valueError });
+      return;
+    }
+    if (state.source === "copilot") {
+      closeDialog();
+      await startCopilot(state.label.trim());
+      return;
+    }
+    setDialog({ ...state, submitting: true, error: null });
+    try {
+      const created = await createCredential(state.source === "custom" ? {
+        method: state.providerProtocol ?? "openai_responses",
+        label: state.label.trim(),
+        baseUrl: (state.baseUrl ?? "").trim(),
+        apiKey: state.value.trim(),
+        // openai_responses is codex-only (no opencode target), so models
+        // never applies there — dropped defensively at submit time too, not
+        // just hidden in the editor, in case stale state survived a protocol
+        // switch that should have cleared it.
+        ...(state.providerProtocol !== "openai_responses" && state.models && state.models.length > 0 ? { models: state.models } : {}),
+      } : {
+        agent: state.agent,
+        method: state.method,
+        label: state.label.trim(),
+        value: state.source === "interactive" ? "" : state.method === "apikey" ? state.value.trim() : state.value,
+        ...(state.source === "interactive" ? { source: "interactive" as const } : {}),
+      });
+      closeDialog();
+      await reload();
+      // The empty row is only useful once logged in, so the container starts
+      // straight away; a failed start leaves the row with its 交互登录 button.
+      if (state.source === "interactive") await runInteractiveLogin(created);
+    } catch (error) {
+      // Keep the dialog open with the pasted material intact — retyping a long
+      // JSON blob is pure punishment for a server-side rejection.
+      reportUnauthorized(error);
+      setDialog({ ...state, submitting: false, error: createErrorMessage(error) });
+    }
+  };
+
+  const confirmDelete = async (credential: CredentialView) => {
+    setDeleting(true);
+    try {
+      await deleteCredential(credential.id);
+      setProbeDetail((map) => withoutProbeDetail(map, credential.id));
+      setPendingDelete(null);
+      await reload();
+    } catch (error) {
+      // A 404 means another tab already removed it — the goal is met. Reporting
+      // the server's English "Credential not found" would read as a fault.
+      if (error instanceof CodedApiError && error.status === 404) {
+        setProbeDetail((map) => withoutProbeDetail(map, credential.id));
+        setPendingDelete(null);
+        await reload();
+        return;
+      }
+      reportUnauthorized(error);
+      setRowNotice((map) => ({
+        ...map,
+        [credential.id]: { tone: "err", text: deleteErrorMessage(error) },
+      }));
+      setPendingDelete(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <section className="settings-section cred-section" data-testid="my-credentials">
+      <div className="settings-label cred-head">
+        <h3>我的凭证</h3>
+        <span className="cred-count">
+          {credentials.length} 份 · {verified} 份已验证
+        </span>
+        <p>
+          创建 Runner 原生凭证、GitHub Copilot 或自定义 Provider。名称只在控制台显示，不写入 GitLab 备注。
+          {gitlabUsername ? `当前身份 ${gitlabUsername}。` : ""}
+        </p>
+        <div className="cred-actions">
+          <button
+            className="btn btn-primary"
+            data-testid="cred-new"
+            onClick={() => {
+              setDialog(credentialDialogReset);
+              setDialogOpen(true);
+            }}
+            type="button"
+          >
+            新建凭证
+          </button>
+        </div>
+      </div>
+      <div className="settings-card">
+        {listState === "loading" ? <p className="cred-note" data-testid="cred-loading">加载中…</p> : null}
+        {listState === "error" ? (
+          <InlineNotice
+            action={sessionExpired ? (
+              // Retrying an expired session can only 401 again; the way out is
+              // re-login, which App.handleUnauthorized performs on its own when
+              // onUnauthorized is wired.
+              <a className="btn" data-testid="cred-relogin" href="/api/auth/gitlab/start?returnTo=/settings">
+                重新登录
+              </a>
+            ) : (
+              <button className="btn" onClick={() => void reload()} type="button">
+                重试
+              </button>
+            )}
+            testId="cred-error"
+            title="加载凭证列表失败"
+            tone="error"
+          >
+            {listError ?? "请稍后重试"}
+          </InlineNotice>
+        ) : null}
+        {listState === "loaded" && credentials.length === 0 ? (
+          <p className="empty-hint" data-testid="cred-empty">{EMPTY_TEXT}，点「新建凭证」录入第一份。</p>
+        ) : null}
+        {groupCredentials(credentials).map(({ agent, rows }) => (
+          <div className="cred-group" key={agent}>
+            <h4>{groupLabel(agent)}</h4>
+            {rows.map((row) => (
+              <CredentialRow
+                credential={row}
+                detail={probeDetail[row.id]}
+                key={row.id}
+                notice={rowNotice[row.id]}
+                onAudit={() => setAuditRow(row)}
+                onDelete={() => setPendingDelete(row)}
+                onDismissDetail={() => setProbeDetail((map) => withoutProbeDetail(map, row.id))}
+                loggingIn={loginStarting.has(row.id)}
+                onInteractiveLogin={() => void runInteractiveLogin(row)}
+                onVerify={() => void runVerify(row)}
+                verifying={verifying.has(row.id)}
+              />
+            ))}
+          </div>
+        ))}
+      </div>
+      {dialogOpen ? (
+        <CredentialDialog
+          existingLabels={existingLabels}
+          onClose={closeDialog}
+          onSubmit={submitDialog}
+          onChange={setDialog}
+          state={dialog}
+        />
+      ) : null}
+      {copilot ? <CopilotDeviceDialog onClose={closeCopilot} state={copilot} /> : null}
+      {login ? (
+        <InteractiveLoginDialog
+          credential={login.credential}
+          onClose={() => void finishInteractiveLogin(login.credential)}
+          onDetach={() => {
+            const { credential } = login;
+            setLogin(null);
+            setRowNotice((map) => ({
+              ...map,
+              [credential.id]: { tone: "err", text: "该凭证的登录会话已在其他页面打开，请在那个页面完成或放弃登录" },
+            }));
+          }}
+          session={login.session}
+        />
+      ) : null}
+      {auditRow ? (
+        <CredentialAuditDrawer
+          bindingCount={auditRow.bindingCount}
+          credentialId={auditRow.id}
+          label={auditRow.label}
+          onClose={() => setAuditRow(null)}
+          onUnauthorized={reportUnauthorized}
+        />
+      ) : null}
+      {pendingDelete ? (
+        <DeleteCredentialDialog
+          credential={pendingDelete}
+          deleting={deleting}
+          onCancel={() => setPendingDelete(null)}
+          onConfirm={() => void confirmDelete(pendingDelete)}
+        />
+      ) : null}
+    </section>
+  );
+}
+
+/**
+ * Presentational on purpose: it takes the row and its transient UI state and
+ * owns no state of its own, so the rendered markup — the status word, the
+ * disabled buttons, the 验证中… label — can be asserted without a DOM.
+ */
+export function CredentialRow({
+  credential,
+  detail,
+  loggingIn = false,
+  notice,
+  verifying,
+  onAudit,
+  onDelete,
+  onDismissDetail,
+  onInteractiveLogin,
+  onVerify,
+}: {
+  credential: CredentialView;
+  detail?: string;
+  loggingIn?: boolean;
+  notice?: { tone: "ok" | "warn" | "err"; text: string };
+  verifying: boolean;
+  onAudit?: () => void;
+  onDelete: () => void;
+  onDismissDetail: () => void;
+  onInteractiveLogin?: () => void;
+  onVerify: () => void;
+}) {
+  const status = credentialStatus(credential);
+  const blockReason = verifyBlockReason(credential);
+  const loginBlockReason = interactiveLoginBlockReason(credential);
+  return (
+    <div
+      className={`cred-row${status.tone === "off" ? " off" : ""}`}
+      data-testid={`cred-row-${credential.id}`}
+    >
+      <span aria-hidden="true" className={`binding-dot ${status.tone === "unset" ? "" : status.tone}`} />
+      <div className="cred-main">
+        <div className="cred-name">
+          <strong>{credential.label}</strong>
+          <span className={`cred-type cred-status ${status.tone}`}>{status.text}</span>
+          <span className={`binding-tag ${credential.bindingCount ? "bound" : "unbound"}`}>
+            {credential.bindingCount ? `已绑定 ${credential.bindingCount} 处` : "未绑定"}
+          </span>
+          {credential.method === "copilot" || credential.agent === undefined
+            ? <span className="cred-type cred-map-needed">需模型映射</span>
+            : null}
+        </div>
+        <div className="cred-sub">
+          <span className="cred-type">
+            {credential.agent ? `${AGENT_LABEL[credential.agent]} · ` : ""}
+            {METHOD_LABEL[credential.method]}
+          </span>
+          <span>{credential.verifiedAt ? `验证于 ${formatTimestamp(credential.verifiedAt)}` : "尚未验证"}</span>
+          <span>创建于 {formatTimestamp(credential.createdAt)}</span>
+        </div>
+      </div>
+      {notice ? (
+        <p
+          className={`cred-note ${notice.tone === "err" ? "err" : notice.tone}`}
+          role={notice.tone === "err" ? "alert" : undefined}
+        >
+          {notice.text}
+        </p>
+      ) : null}
+      {detail ? (
+        <div className="cred-detail" data-testid={`cred-detail-${credential.id}`}>
+          <pre>{detail}</pre>
+          <button className="btn" onClick={onDismissDetail} type="button">
+            关闭
+          </button>
+        </div>
+      ) : null}
+      <div className="cred-acts">
+        <button
+          className="btn"
+          data-testid={`cred-verify-${credential.id}`}
+          disabled={verifying || blockReason !== undefined}
+          onClick={onVerify}
+          title={blockReason}
+          type="button"
+        >
+          {verifying ? "验证中…" : "验证"}
+        </button>
+        <button
+          className="btn"
+          data-testid={`cred-login-${credential.id}`}
+          // Rendered even when unusable: hiding it would leave the user with
+          // "some cards have this button" and no way to learn why theirs does
+          // not, which is how the 验证 button already behaves.
+          disabled={loggingIn || verifying || loginBlockReason !== undefined}
+          onClick={onInteractiveLogin}
+          title={loginBlockReason}
+          type="button"
+        >
+          {loggingIn ? "启动中…" : "交互登录"}
+        </button>
+        <button
+          className="btn"
+          data-testid={`cred-audit-${credential.id}`}
+          onClick={onAudit}
+          type="button"
+        >
+          使用历史
+        </button>
+        <button
+          className="btn btn-danger"
+          data-testid={`cred-delete-${credential.id}`}
+          // A verify in flight will reload the list on completion; deleting the
+          // row underneath it would land that reload on a gone credential.
+          disabled={verifying}
+          onClick={onDelete}
+          type="button"
+        >
+          删除
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function CredentialDialog({
+  existingLabels,
+  state,
+  onChange,
+  onClose,
+  onSubmit,
+}: {
+  existingLabels: readonly string[];
+  state: CredentialDialogState;
+  onChange: Dispatch<SetStateAction<CredentialDialogState>>;
+  onClose: () => void;
+  onSubmit: (state: CredentialDialogState) => void | Promise<void>;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    // showModal() is what gives focus trapping, the top layer and Escape.
+    const dialog = dialogRef.current;
+    if (!dialog || dialog.open) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+
+  const kind = dialogKindOf(state);
+  const labelError = credentialLabelError(state.label, existingLabels);
+  const valueError = kind === "custom"
+    ? !(state.baseUrl ?? "").trim() ? "请输入 Provider 端点" : !state.value.trim() ? "请输入 API Key" : null
+    : credentialValueError(state.method, state.value, state.source);
+  const canSubmit = !labelError && !valueError && !state.submitting;
+  const locked = !credentialDialogCanClose(state);
+  const selectedSource = kind === "copilot" || kind === "custom" ? kind : state.agent;
+
+  const cancel = (event: SyntheticEvent<HTMLDialogElement>) => {
+    if (locked) {
+      event.preventDefault();
+      return;
+    }
+    onClose();
+  };
+
+  const selectSource = (source: CredentialAgent | "copilot" | "custom") => {
+    if (source === "copilot" || source === "custom") {
+      onChange(withDialogKind(state, source));
+      return;
+    }
+    let nextKind = kind === "copilot" || kind === "custom"
+      ? source === "opencode" ? "oauth" : "apikey"
+      : source === "opencode" && kind === "apikey"
+        ? "oauth"
+        : source === "cursor" && kind === "oauth"
+          ? "interactive"
+          : kind;
+    if (nextKind === "interactive" && interactiveCreateBlockReason(source)) nextKind = "oauth";
+    onChange(withDialogKind({
+      ...state,
+      agent: source,
+    }, nextKind));
+  };
+
+  return (
+    <dialog className="cred-dialog" data-testid="cred-dialog" onCancel={cancel} ref={dialogRef}>
+      <h4>新建凭证</h4>
+      <label className="cred-step">
+        <span>凭证来源</span>
+        <span className="cred-select">
+          <select
+            aria-label="凭证来源"
+            data-testid="cred-source-select"
+            disabled={locked}
+            onChange={(event) => selectSource(event.currentTarget.value as CredentialAgent | "copilot" | "custom")}
+            value={selectedSource}
+          >
+            {(Object.keys(AGENT_LABEL) as CredentialAgent[]).map((agent) => (
+              <option key={agent} value={agent}>{AGENT_LABEL[agent]}</option>
+            ))}
+            <option value="copilot">{METHOD_LABEL.copilot}</option>
+            <option value="custom">自定义 Provider</option>
+          </select>
+        </span>
+      </label>
+      {kind === "copilot" ? (
+        <p className="cred-note">适用于 Codex 与 Claude Code；绑定后分别配置各 Runner 的模型映射。</p>
+      ) : kind === "custom" ? (
+        <label className="cred-step">
+          <span>协议</span>
+          <span className="cred-select">
+            <select
+              aria-label="Provider 协议"
+              data-testid="cred-provider-protocol"
+              disabled={locked}
+              onChange={(event) => onChange({
+                ...state,
+                providerProtocol: event.currentTarget.value as CustomProviderProtocol,
+                providerTest: undefined,
+                providerCatalog: undefined,
+                models: [],
+              })}
+              value={state.providerProtocol ?? "openai_responses"}
+            >
+              {(["openai_responses", "openai_chat", "anthropic_messages", "openai_chat_as_anthropic"] as CustomProviderProtocol[]).map((protocol) => (
+                <option key={protocol} value={protocol}>{METHOD_LABEL[protocol]}</option>
+              ))}
+            </select>
+          </span>
+        </label>
+      ) : <div className="cred-step">
+        <span>类型</span>
+        <div className="segmented" role="group" aria-label="凭证类型">
+          <button
+            aria-pressed={kind === "apikey"}
+            className={kind === "apikey" ? "selected" : undefined}
+            disabled={locked || state.agent === "opencode"}
+            onClick={() => onChange(withDialogKind(state, "apikey"))}
+            title={state.agent === "opencode" ? "opencode 的凭证按 provider 区分，请粘贴 auth.json" : undefined}
+            type="button"
+          >
+            {METHOD_LABEL.apikey}
+          </button>
+          <button
+            aria-pressed={kind === "oauth"}
+            className={kind === "oauth" ? "selected" : undefined}
+            disabled={locked || state.agent === "cursor"}
+            onClick={() => onChange(withDialogKind(state, "oauth"))}
+            title={state.agent === "cursor" ? "Cursor 登录产物由 CLI 管理，请使用交互式登录" : undefined}
+            type="button"
+          >
+            {METHOD_LABEL.oauth}
+          </button>
+          <button
+            aria-pressed={kind === "interactive"}
+            className={kind === "interactive" ? "selected" : undefined}
+            data-testid="cred-kind-interactive"
+            disabled={locked || interactiveCreateBlockReason(state.agent) !== undefined}
+            onClick={() => onChange(withDialogKind(state, "interactive"))}
+            title={interactiveCreateBlockReason(state.agent)}
+            type="button"
+          >
+            交互式登录
+          </button>
+        </div>
+      </div>}
+      <label className="cred-step">
+        <span>名称</span>
+        <input
+          disabled={locked}
+          onChange={(event) => onChange({ ...state, label: event.currentTarget.value })}
+          spellCheck={false}
+          type="text"
+          value={state.label}
+        />
+      </label>
+      {state.label && labelError ? <p className="cred-note err" role="alert">{labelError}</p> : null}
+      {kind === "interactive" ? (
+        <p className="cred-note" data-testid="cred-interactive-note">
+          保存后会在服务端容器内运行 <span className="mono">{INTERACTIVE_LOGIN_HINT[state.agent]}</span>
+          ，并弹出终端；按提示在浏览器完成授权即可，登录产物只写入服务端，浏览器不会经手令牌。
+        </p>
+      ) : kind === "copilot" ? (
+        <p className="cred-note" data-testid="cred-copilot-note">
+          保存后会打开 GitHub 设备授权；令牌由服务端加密保存，浏览器不会读取。
+        </p>
+      ) : kind === "custom" ? (
+        <div className="cred-provider-fields">
+          <label className="cred-step">
+            <span>端点</span>
+            <input
+              disabled={locked}
+              onChange={(event) => onChange({ ...state, baseUrl: event.currentTarget.value, providerTest: undefined, providerCatalog: undefined, models: [] })}
+              placeholder="https://api.example.com/v1"
+              spellCheck={false}
+              type="url"
+              value={state.baseUrl}
+            />
+          </label>
+          <label className="cred-step">
+            <span>API Key</span>
+            <input
+              autoComplete="new-password"
+              disabled={locked}
+              onChange={(event) => onChange({ ...state, value: event.currentTarget.value, providerTest: undefined, providerCatalog: undefined, models: [] })}
+              spellCheck={false}
+              type="password"
+              value={state.value}
+            />
+          </label>
+          <div className="cred-provider-test">
+            <button
+              className="btn"
+              disabled={locked || !(state.baseUrl ?? "").trim() || !state.value.trim() || state.providerTest?.state === "testing"}
+              onClick={() => {
+                const request = {
+                  method: state.providerProtocol ?? "openai_responses",
+                  baseUrl: (state.baseUrl ?? "").trim(),
+                  apiKey: state.value.trim(),
+                };
+                const matchesRequest = (current: CredentialDialogState) =>
+                  (current.providerProtocol ?? "openai_responses") === request.method &&
+                  (current.baseUrl ?? "").trim() === request.baseUrl &&
+                  current.value.trim() === request.apiKey;
+                onChange((current) => ({
+                  ...current,
+                  providerTest: { state: "testing", text: "正在连接并获取模型…" },
+                  // Cleared up front, not only on success: a retest against
+                  // the SAME endpoint that now fails (key rotated, model
+                  // removed) must not leave the previous attempt's models
+                  // sitting in the suggestion list as if they still applied.
+                  providerCatalog: undefined,
+                  error: null,
+                }));
+                void fetchCustomProviderModels(request).then((catalog) => onChange((current) =>
+                  matchesRequest(current)
+                    ? {
+                        ...current,
+                        providerTest: {
+                          state: "ok",
+                          text: catalogTestSuccessText(request.method, catalog.models.length),
+                        },
+                        providerCatalog: catalog.models,
+                        error: null,
+                      }
+                    : current)).catch((error: unknown) => onChange((current) =>
+                  matchesRequest(current)
+                    ? { ...current, providerTest: { state: "error", text: createErrorMessage(error) }, providerCatalog: undefined }
+                    : current));
+              }}
+              type="button"
+            >
+              测试并获取模型
+            </button>
+            {state.providerTest ? <span className={`cred-note ${state.providerTest.state === "error" ? "err" : state.providerTest.state === "ok" ? "ok" : ""}`}>{state.providerTest.text}</span> : null}
+          </div>
+          <p className="cred-note">OpenAI Responses 支持 Codex；Chat Completions 支持 Codex / opencode；Anthropic Messages 与桥接协议支持 Claude Code / opencode。</p>
+          {state.providerProtocol !== "openai_responses" ? (
+            <OpencodeModelsEditor
+              disabled={locked}
+              models={state.models ?? []}
+              onChange={(models) => onChange({ ...state, models })}
+              suggestions={state.providerCatalog}
+            />
+          ) : null}
+        </div>
+      ) : (
+      <label className="cred-step">
+        <span>内容</span>
+        {state.method === "apikey" ? (
+          <input
+            autoComplete="new-password"
+            disabled={locked}
+            onChange={(event) => onChange({ ...state, value: event.currentTarget.value })}
+            placeholder={VALUE_PLACEHOLDER[state.agent].apikey}
+            spellCheck={false}
+            type="password"
+            value={state.value}
+          />
+        ) : (
+          <textarea
+            autoComplete="off"
+            disabled={locked}
+            onChange={(event) => onChange({ ...state, value: event.currentTarget.value })}
+            placeholder={VALUE_PLACEHOLDER[state.agent].oauth}
+            rows={6}
+            spellCheck={false}
+            value={state.value}
+          />
+        )}
+      </label>
+      )}
+      {state.value && valueError ? <p className="cred-note err" role="alert">{valueError}</p> : null}
+      <p className="cred-note">凭证仅写入服务端，保存后不可回读。</p>
+      {state.error ? <p className="cred-note err" role="alert">{state.error}</p> : null}
+      <div className="auth-confirm-foot">
+        <button className="btn" disabled={locked} onClick={onClose} type="button">
+          取消
+        </button>
+        <button className="btn btn-primary" disabled={!canSubmit} onClick={() => void onSubmit(state)} type="button">
+          {state.submitting
+            ? "保存中…"
+            : kind === "interactive"
+              ? "保存并登录"
+              : kind === "copilot"
+                ? "连接 GitHub"
+                : kind === "custom"
+                  ? "保存 Provider"
+                : "保存"}
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
+/**
+ * OpenCode-only multi-model profile editor: lets the user add/remove model
+ * ids (with an optional display name) beyond the single model a launch picks
+ * at runtime. Picking a suggestion fills the id/name from the discovered
+ * catalog so the user is not typing ids blind.
+ */
+export function OpencodeModelsEditor({
+  models,
+  onChange,
+  disabled,
+  suggestions,
+}: {
+  models: Array<{ id: string; name?: string }>;
+  onChange: (models: Array<{ id: string; name?: string }>) => void;
+  disabled?: boolean;
+  suggestions?: Array<{ id: string; name?: string }>;
+}) {
+  const [draftId, setDraftId] = useState("");
+  const [draftName, setDraftName] = useState("");
+
+  const addModel = (id: string, name?: string) => {
+    const trimmedId = id.trim();
+    if (!trimmedId || models.some((entry) => entry.id === trimmedId)) return;
+    onChange([...models, { id: trimmedId, ...(name?.trim() ? { name: name.trim() } : {}) }]);
+    setDraftId("");
+    setDraftName("");
+  };
+
+  const removeModel = (id: string) => onChange(models.filter((entry) => entry.id !== id));
+
+  const remainingSuggestions = (suggestions ?? []).filter(
+    (candidate) => !models.some((entry) => entry.id === candidate.id),
+  );
+
+  return (
+    <div className="cred-opencode-models" data-testid="cred-opencode-models">
+      <p className="cred-note">
+        opencode 的多模型 Profile（可选）：这里添加的模型会一并写入 opencode 配置，任务仍按运行偏好选择其中一个启动。
+      </p>
+      {models.length > 0 ? (
+        <ul className="cred-model-list">
+          {models.map((entry) => (
+            <li className="cred-model-item" key={entry.id}>
+              <span className="mono">{entry.id}</span>
+              {entry.name ? <span className="cred-note">（{entry.name}）</span> : null}
+              <button
+                className="btn btn-danger"
+                data-testid={`cred-opencode-model-remove-${entry.id}`}
+                disabled={disabled}
+                onClick={() => removeModel(entry.id)}
+                type="button"
+              >
+                移除
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <div className="cred-model-add">
+        <input
+          aria-label="模型 ID"
+          data-testid="cred-opencode-model-id"
+          disabled={disabled}
+          onChange={(event) => setDraftId(event.currentTarget.value)}
+          placeholder="模型 ID，如 gpt-4o"
+          spellCheck={false}
+          type="text"
+          value={draftId}
+        />
+        <input
+          aria-label="显示名称（可选）"
+          data-testid="cred-opencode-model-name"
+          disabled={disabled}
+          onChange={(event) => setDraftName(event.currentTarget.value)}
+          placeholder="显示名称（可选）"
+          spellCheck={false}
+          type="text"
+          value={draftName}
+        />
+        <button
+          className="btn"
+          data-testid="cred-opencode-model-add"
+          disabled={disabled || !draftId.trim()}
+          onClick={() => addModel(draftId, draftName)}
+          type="button"
+        >
+          添加模型
+        </button>
+      </div>
+      {remainingSuggestions.length > 0 ? (
+        <div className="cred-model-suggestions">
+          <span className="cred-note">测试连接发现的模型：</span>
+          {remainingSuggestions.map((candidate) => (
+            <button
+              className="btn"
+              data-testid={`cred-opencode-model-suggest-${candidate.id}`}
+              disabled={disabled}
+              key={candidate.id}
+              onClick={() => addModel(candidate.id, candidate.name)}
+              type="button"
+            >
+              + {candidate.name ?? candidate.id}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The device-flow dialog. It holds no secret: the user code is a one-time
+ * pairing code GitHub shows on its own page, and the token never reaches the
+ * browser at all — the server stores it encrypted on the credential row.
+ */
+export function CopilotDeviceDialog({
+  state,
+  onClose,
+}: {
+  state: { flow?: CopilotCredentialDeviceFlow; error: string | null; done: boolean };
+  onClose: () => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || dialog.open) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+
+  return (
+    <dialog className="cred-dialog cred-device" data-testid="cred-copilot-dialog" onCancel={onClose} ref={dialogRef}>
+      <h4>连接 GitHub Copilot</h4>
+      {state.done ? (
+        <p className="cred-note ok" data-testid="cred-copilot-done">已连接，凭证已保存。</p>
+      ) : state.flow ? (
+        <>
+          <p className="cred-note">
+            在 GitHub 打开下面的地址，输入验证码完成授权。本页会自动检测结果。
+          </p>
+          <p className="cred-device-code" data-testid="cred-copilot-code">{state.flow.userCode}</p>
+          <p className="cred-note">
+            <a href={state.flow.verificationUri} rel="noreferrer noopener" target="_blank">
+              {state.flow.verificationUri}
+            </a>
+          </p>
+          <p className="cred-note">凭证只保存在服务端并加密存储，浏览器不会拿到 GitHub 令牌。</p>
+        </>
+      ) : (
+        <p className="cred-note">正在向 GitHub 申请验证码…</p>
+      )}
+      {state.error ? <p className="cred-note err" role="alert">{state.error}</p> : null}
+      <div className="auth-confirm-foot">
+        <button className="btn" data-testid="cred-copilot-close" onClick={onClose} type="button">
+          {state.done ? "完成" : "取消"}
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
+function DeleteCredentialDialog({
+  credential,
+  deleting,
+  onCancel,
+  onConfirm,
+}: {
+  credential: CredentialView;
+  deleting: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || dialog.open) return;
+    dialog.showModal();
+    cancelRef.current?.focus();
+    return () => dialog.close();
+  }, []);
+
+  return (
+    <dialog aria-modal="true" className="cred-dialog" data-testid="cred-delete-dialog" onCancel={onCancel} ref={dialogRef} role="dialog">
+      <h4>删除凭证「{credential.label}」？</h4>
+      <ul className="auth-impact-list">
+        <li>
+          {credential.bindingCount
+            ? `该凭证的 ${credential.bindingCount} 处绑定立即失效`
+            : "该凭证的全部绑定立即失效"}
+        </li>
+        <li>同时删除服务端凭证目录（含 CLI 自动刷新的 token），不可恢复</li>
+        {credential.label === MIGRATED_COPILOT_LABEL ? (
+          // The deployment-level Copilot row: the generic migration warning
+          // below says nothing true about it.
+          <li className="cred-warn">
+            该凭证由启动期迁移从部署级 Copilot 凭证登记而来，删除后不会再自动登记。
+          </li>
+        ) : MIGRATED_LABEL_PATTERN.test(credential.label) ? (
+          // Degraded check until P1-5 exposes a binding-scope summary: the
+          // retired startup migration created `migrated-<agent>` rows bound to
+          // system, and nothing else on the row tells them apart from a
+          // self-created one. A user-made label can collide with this pattern,
+          // so it over-warns rather than under-warns.
+          <li className="cred-warn">
+            该凭证由部署迁移自动建立，可能是本部署的默认凭证；删除后，未单独绑定凭证的项目将失去
+            {credential.agent ? ` ${AGENT_LABEL[credential.agent]} ` : "该 agent "}
+            的兜底凭证。删除前请确认。
+          </li>
+        ) : null}
+      </ul>
+      <div className="auth-confirm-foot">
+        <button className="btn" disabled={deleting} onClick={onCancel} ref={cancelRef} type="button">
+          取消
+        </button>
+        <button className="btn btn-danger" data-testid="cred-delete-confirm" disabled={deleting} onClick={onConfirm} type="button">
+          {deleting ? "删除中…" : "删除"}
+        </button>
+      </div>
+    </dialog>
+  );
+}

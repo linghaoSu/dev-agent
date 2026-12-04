@@ -1,0 +1,17 @@
+Review 完成。
+
+```json
+{
+  "changeSummary": "CRLF 行尾的 assistant 输出",
+  "comments": [
+    {
+      "category": "issue",
+      "severity": "medium",
+      "title": "缺少错误处理",
+      "body": "网络请求未捕获异常。",
+      "path": "packages/gitlab/src/client.ts",
+      "line": 12
+    }
+  ]
+}
+```

@@ -1,0 +1,17 @@
+评审已完成，具体结果如下：
+
+```json
+{
+  "comments": [
+    {
+      "category": "issue",
+      "severity": "high",
+      "body": "缺少错误处理",
+      "path": "apps/server/src/worker.ts",
+      "line": 100,
+    }
+  ]
+}
+```
+
+（注：以上 JSON 结尾多了一个尾随逗号，属于常见的坏 JSON 场景）

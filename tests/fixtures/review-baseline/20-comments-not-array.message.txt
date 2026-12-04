@@ -1,0 +1,13 @@
+```json
+{
+  "changeSummary": "comments 被写成了对象而不是数组",
+  "comments": {
+    "0": {
+      "category": "issue",
+      "body": "这条评论不会被提取，因为 comments 不是数组。",
+      "path": "a.ts",
+      "line": 1
+    }
+  }
+}
+```

@@ -1,0 +1,284 @@
+diff --git a/cmd/ateapi/internal/controlapi/actor_template.go b/cmd/ateapi/internal/controlapi/actor_template.go
+index 2e76440..05562d0 100644
+--- a/cmd/ateapi/internal/controlapi/actor_template.go
++++ b/cmd/ateapi/internal/controlapi/actor_template.go
+@@ -488,21 +488,37 @@ func ValidateCustom_Container_VolumeMounts(_ context.Context, _ operation.Operat
+ // ValidateCustom_CreateActorTemplateRequest_ActorTemplate rejects container
+ // volume mounts that reference volumes the template does not declare.
+ func ValidateCustom_CreateActorTemplateRequest_ActorTemplate(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ *ateapipb.ActorTemplate) field.ErrorList {
+-	declared := make(map[string]bool, len(value.GetVolumes()))
++	declared := make(map[string]*ateapipb.Volume, len(value.GetVolumes()))
+ 	for _, vol := range value.GetVolumes() {
+-		declared[vol.GetName()] = true
++		declared[vol.GetName()] = vol
+ 	}
+ 	var errs field.ErrorList
+ 	for i, ctr := range value.GetContainers() {
++		writable := make(map[string]bool)
++		for _, mount := range ctr.GetVolumeMounts() {
++			if !mount.GetReadOnly() {
++				writable[mount.GetName()] = true
++			}
++		}
+ 		for j, mount := range ctr.GetVolumeMounts() {
+ 			name := mount.GetName()
+ 			if name == "" {
+ 				continue // required is enforced by tags
+ 			}
+-			if !declared[name] {
+-				errs = append(errs, field.Invalid(
+-					fldPath.Child("containers").Index(i).Child("volume_mounts").Index(j).Child("name"),
++			mountPath := fldPath.Child("containers").Index(i).Child("volume_mounts").Index(j)
++			volume, found := declared[name]
++			if !found {
++				errs = append(errs, field.Invalid(mountPath.Child("name"),
+ 					name, "must reference a volume declared in the template"))
++				continue
++			}
++			if mount.GetReadOnly() {
++				switch {
++				case volume.GetDurableDir() == nil || value.GetSandboxConfig().GetSandboxClass() != ateapipb.SandboxClass_SANDBOX_CLASS_GVISOR:
++					errs = append(errs, field.Forbidden(mountPath.Child("read_only"), "only gVisor durable-dir volumes support this flag"))
++				case writable[name]:
++					errs = append(errs, field.Forbidden(mountPath.Child("read_only"), "the container also mounts this volume writable"))
++				}
+ 			}
+ 		}
+ 	}
+diff --git a/cmd/ateapi/internal/controlapi/workload_spec.go b/cmd/ateapi/internal/controlapi/workload_spec.go
+index f5048ec..8123b35 100644
+--- a/cmd/ateapi/internal/controlapi/workload_spec.go
++++ b/cmd/ateapi/internal/controlapi/workload_spec.go
+@@ -147,6 +147,7 @@ func workloadSpecFromActorTemplate(actorTemplate *ateapipb.ActorTemplate, actor
+ 			ateletCtr.VolumeMounts = append(ateletCtr.VolumeMounts, &ateletpb.VolumeMount{
+ 				Name:      mount.GetName(),
+ 				MountPath: mount.GetMountPath(),
++				ReadOnly:  mount.GetReadOnly(),
+ 			})
+ 		}
+ 		workloadSpec.Containers = append(workloadSpec.Containers, ateletCtr)
+diff --git a/cmd/ateapi/internal/controlapi/workload_spec_test.go b/cmd/ateapi/internal/controlapi/workload_spec_test.go
+index 8b5384b..de8ebf6 100644
+--- a/cmd/ateapi/internal/controlapi/workload_spec_test.go
++++ b/cmd/ateapi/internal/controlapi/workload_spec_test.go
+@@ -17,12 +17,55 @@ package controlapi
+ import (
+ 	"testing"
+ 
++	"k8s.io/apimachinery/pkg/api/operation"
++	"k8s.io/apimachinery/pkg/util/validation/field"
++
+ 	"github.com/agent-substrate/substrate/internal/proto/ateletpb"
+ 	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
+ 	"github.com/google/go-cmp/cmp"
+ 	"google.golang.org/protobuf/testing/protocmp"
+ )
+ 
++func TestReadOnlyDurableMountValidationAndProjection(t *testing.T) {
++	preparer := &ateapipb.Container{
++		Name:         "prepare",
++		VolumeMounts: []*ateapipb.VolumeMount{{Name: "reference", MountPath: "/seed"}},
++	}
++	agent := &ateapipb.Container{
++		Name:         "agent",
++		VolumeMounts: []*ateapipb.VolumeMount{{Name: "reference", MountPath: "/reference", ReadOnly: true}},
++	}
++	template := &ateapipb.ActorTemplate{
++		SandboxConfig: &ateapipb.SandboxConfig{SandboxClass: ateapipb.SandboxClass_SANDBOX_CLASS_GVISOR},
++		Volumes:       []*ateapipb.Volume{{Name: "reference", DurableDir: &ateapipb.DurableDirVolumeSource{}}},
++		Containers:    []*ateapipb.Container{preparer, agent},
++	}
++	validate := func() field.ErrorList {
++		return ValidateCustom_CreateActorTemplateRequest_ActorTemplate(t.Context(),
++			operation.Operation{Type: operation.Create}, field.NewPath("actor_template"), template, nil)
++	}
++	if errs := validate(); len(errs) != 0 {
++		t.Fatalf("separate trusted preparer and read-only agent were rejected: %v", errs)
++	}
++	spec, err := workloadSpecFromActorTemplate(template, &ateapipb.Actor{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if spec.GetContainers()[0].GetVolumeMounts()[0].GetReadOnly() ||
++		!spec.GetContainers()[1].GetVolumeMounts()[0].GetReadOnly() {
++		t.Fatalf("unexpected projected access: %v", spec.GetContainers())
++	}
++	agent.VolumeMounts = append(agent.VolumeMounts, &ateapipb.VolumeMount{Name: "reference", MountPath: "/alias"})
++	if errs := validate(); len(errs) != 1 || errs[0].Field != "actor_template.containers[1].volume_mounts[0].read_only" {
++		t.Fatalf("expected writable alias to be rejected, got %v", errs)
++	}
++	agent.VolumeMounts = agent.VolumeMounts[:1]
++	template.SandboxConfig.SandboxClass = ateapipb.SandboxClass_SANDBOX_CLASS_UNSPECIFIED
++	if errs := validate(); len(errs) != 1 || errs[0].Field != "actor_template.containers[1].volume_mounts[0].read_only" {
++		t.Fatalf("expected non-gVisor mount to be rejected, got %v", errs)
++	}
++}
++
+ func TestWorkloadSpecFromActorTemplate(t *testing.T) {
+ 	tests := []struct {
+ 		name     string
+diff --git a/internal/ocispec/ocispec.go b/internal/ocispec/ocispec.go
+index 1e398c8..35d537c 100644
+--- a/internal/ocispec/ocispec.go
++++ b/internal/ocispec/ocispec.go
+@@ -168,6 +168,9 @@ func Build(o Options) *specs.Spec {
+ 		switch volumesByName[vm.GetName()].GetSource().(type) {
+ 		case *ateletpb.Volume_DurableDir:
+ 			srcPath = ateompath.DurableDirVolumeMountPoint(o.ActorUID, vm.GetName())
++			if vm.GetReadOnly() {
++				options = []string{"bind", "ro"}
++			}
+ 		case *ateletpb.Volume_External:
+ 			srcPath = ateompath.VolumeHostPath(o.ActorUID, vm.GetName())
+ 		case *ateletpb.Volume_SystemInfo:
+diff --git a/internal/ocispec/ocispec_test.go b/internal/ocispec/ocispec_test.go
+index 31c70d1..d256b69 100644
+--- a/internal/ocispec/ocispec_test.go
++++ b/internal/ocispec/ocispec_test.go
+@@ -87,6 +87,27 @@ func TestBuild_VolumeMounts(t *testing.T) {
+ 	}
+ }
+ 
++func TestGVisorDurableReferenceMountKeepsWritablePreparationSeparate(t *testing.T) {
++	makeSpec := func(container, target string, readOnly bool) *specs.Spec {
++		spec := Build(Options{
++			ActorUID: testActorUID, ContainerName: container,
++			Volumes:      []*ateletpb.Volume{durableVolume("reference")},
++			VolumeMounts: []*ateletpb.VolumeMount{{Name: "reference", MountPath: target, ReadOnly: readOnly}},
++		})
++		ShapeGVisor(spec, GVisorOptions{ActorUID: testActorUID, ContainerName: container})
++		return spec
++	}
++	preparation := mountFor(t, makeSpec("prepare", "/seed", false), "/seed")
++	agent := mountFor(t, makeSpec("agent", "/reference", true), "/reference")
++	if preparation.Source == "" || preparation.Source != agent.Source {
++		t.Fatalf("expected one prepared source, got %q and %q", preparation.Source, agent.Source)
++	}
++	if !slices.Equal(preparation.Options, []string{"bind", "rw"}) ||
++		!slices.Equal(agent.Options, []string{"bind", "ro"}) {
++		t.Fatalf("preparation mount options = %v; agent options = %v", preparation.Options, agent.Options)
++	}
++}
++
+ // A mount naming an undeclared volume is skipped.
+ func TestBuild_UnknownVolumeMountSkipped(t *testing.T) {
+ 	spec := Build(Options{
+diff --git a/internal/proto/ateletpb/atelet.pb.go b/internal/proto/ateletpb/atelet.pb.go
+index 4c4047a..68c379e 100644
+--- a/internal/proto/ateletpb/atelet.pb.go
++++ b/internal/proto/ateletpb/atelet.pb.go
+@@ -1488,6 +1488,7 @@ type VolumeMount struct {
+ 	state         protoimpl.MessageState `protogen:"open.v1"`
+ 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+ 	MountPath     string                 `protobuf:"bytes,2,opt,name=mount_path,json=mountPath,proto3" json:"mount_path,omitempty"`
++	ReadOnly      bool                   `protobuf:"varint,3,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
+ 	unknownFields protoimpl.UnknownFields
+ 	sizeCache     protoimpl.SizeCache
+ }
+@@ -1536,6 +1537,13 @@ func (x *VolumeMount) GetMountPath() string {
+ 	return ""
+ }
+ 
++func (x *VolumeMount) GetReadOnly() bool {
++	if x != nil {
++		return x.ReadOnly
++	}
++	return false
++}
++
+ type Container struct {
+ 	state           protoimpl.MessageState `protogen:"open.v1"`
+ 	Name            string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+@@ -2774,11 +2782,12 @@ const file_atelet_proto_rawDesc = "" +
+ 	"\vsystem_info\x18\x04 \x01(\v2\x18.atelet.SystemInfoVolumeH\x00R\n" +
+ 	"systemInfo\x121\n" +
+ 	"\x05image\x18\x05 \x01(\v2\x19.atelet.ImageVolumeSourceH\x00R\x05imageB\b\n" +
+-	"\x06source\"@\n" +
++	"\x06source\"]\n" +
+ 	"\vVolumeMount\x12\x12\n" +
+ 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1d\n" +
+ 	"\n" +
+-	"mount_path\x18\x02 \x01(\tR\tmountPath\"\xe3\x02\n" +
++	"mount_path\x18\x02 \x01(\tR\tmountPath\x12\x1b\n" +
++	"\tread_only\x18\x03 \x01(\bR\breadOnly\"\xe3\x02\n" +
+ 	"\tContainer\x12\x12\n" +
+ 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
+ 	"\x05image\x18\x02 \x01(\tR\x05image\x12\x18\n" +
+diff --git a/internal/proto/ateletpb/atelet.proto b/internal/proto/ateletpb/atelet.proto
+index c4c7920..7b9daf6 100644
+--- a/internal/proto/ateletpb/atelet.proto
++++ b/internal/proto/ateletpb/atelet.proto
+@@ -255,6 +255,7 @@ message Volume {
+ message VolumeMount {
+   string name = 1;
+   string mount_path = 2;
++  bool read_only = 3;
+ }
+ 
+ message Container {
+diff --git a/pkg/proto/ateapipb/ateapi.pb.go b/pkg/proto/ateapipb/ateapi.pb.go
+index 4e4c32c..3ce9f17 100644
+--- a/pkg/proto/ateapipb/ateapi.pb.go
++++ b/pkg/proto/ateapipb/ateapi.pb.go
+@@ -3632,7 +3632,13 @@ type VolumeMount struct {
+ 	// +k8s:required
+ 	// +k8s:maxLength=4096
+ 	// +k8s:customValidation # clean-absolute-path shape; no regex/pattern tag exists
+-	MountPath     string `protobuf:"bytes,2,opt,name=mount_path,json=mountPath,proto3" json:"mount_path,omitempty"`
++	MountPath string `protobuf:"bytes,2,opt,name=mount_path,json=mountPath,proto3" json:"mount_path,omitempty"`
++	// read_only makes this gVisor durable-dir mount read-only in this
++	// container. It does not prevent trusted containers from preparing the
++	// same volume through their own writable mount. Absent means writable.
++	//
++	// +k8s:optional
++	ReadOnly      bool `protobuf:"varint,3,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
+ 	unknownFields protoimpl.UnknownFields
+ 	sizeCache     protoimpl.SizeCache
+ }
+@@ -3681,6 +3687,13 @@ func (x *VolumeMount) GetMountPath() string {
+ 	return ""
+ }
+ 
++func (x *VolumeMount) GetReadOnly() bool {
++	if x != nil {
++		return x.ReadOnly
++	}
++	return false
++}
++
+ type CreateAtespaceRequest struct {
+ 	state protoimpl.MessageState `protogen:"open.v1"`
+ 	// The atespace to create.
+@@ -7140,11 +7153,12 @@ const file_ateapi_proto_rawDesc = "" +
+ 	"\x04path\x18\x02 \x01(\tR\x04path\"?\n" +
+ 	"\x15TrustBundleDataSource\x12\x12\n" +
+ 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
+-	"\x04path\x18\x02 \x01(\tR\x04path\"@\n" +
++	"\x04path\x18\x02 \x01(\tR\x04path\"]\n" +
+ 	"\vVolumeMount\x12\x12\n" +
+ 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1d\n" +
+ 	"\n" +
+-	"mount_path\x18\x02 \x01(\tR\tmountPath\"E\n" +
++	"mount_path\x18\x02 \x01(\tR\tmountPath\x12\x1b\n" +
++	"\tread_only\x18\x03 \x01(\bR\breadOnly\"E\n" +
+ 	"\x15CreateAtespaceRequest\x12,\n" +
+ 	"\batespace\x18\x01 \x01(\v2\x10.ateapi.AtespaceR\batespace\"C\n" +
+ 	"\x12GetAtespaceRequest\x12-\n" +
+diff --git a/pkg/proto/ateapipb/ateapi.proto b/pkg/proto/ateapipb/ateapi.proto
+index 3a58502..01cbbfc 100644
+--- a/pkg/proto/ateapipb/ateapi.proto
++++ b/pkg/proto/ateapipb/ateapi.proto
+@@ -1238,6 +1238,13 @@ message VolumeMount {
+   // +k8s:maxLength=4096
+   // +k8s:customValidation # clean-absolute-path shape; no regex/pattern tag exists
+   string mount_path = 2;
++
++  // read_only makes this gVisor durable-dir mount read-only in this
++  // container. It does not prevent trusted containers from preparing the
++  // same volume through their own writable mount. Absent means writable.
++  //
++  // +k8s:optional
++  bool read_only = 3;
+ }
+ 
+ message CreateAtespaceRequest {

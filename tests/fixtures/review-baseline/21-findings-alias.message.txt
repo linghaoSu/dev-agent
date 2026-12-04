@@ -1,0 +1,15 @@
+```json
+{
+  "change_summary": "使用 findings / change_summary 别名的载荷",
+  "findings": [
+    {
+      "category": "suggestion",
+      "severity": "low",
+      "title": "可以提取常量",
+      "message": "重复出现的超时时间建议提取为常量。",
+      "file": "apps/server/src/worker.ts",
+      "new_line": 77
+    }
+  ]
+}
+```

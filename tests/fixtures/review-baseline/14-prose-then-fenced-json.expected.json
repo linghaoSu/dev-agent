@@ -1,0 +1,29 @@
+{
+  "comments": [
+    {
+      "body": "`parseJson` 的 catch 分支直接返回 undefined，解析失败无任何记录。",
+      "category": "issue",
+      "severity": "high",
+      "title": "空 catch 吞掉解析错误",
+      "location": {
+        "path": "apps/server/src/reporter.ts",
+        "line": 853
+      }
+    },
+    {
+      "body": "`values` 这个名字过于泛化，建议改为 `jsonCandidates`。",
+      "category": "nitpick",
+      "severity": "low",
+      "title": "命名可更明确",
+      "location": {
+        "path": "apps/server/src/reporter.ts",
+        "line": 799
+      }
+    }
+  ],
+  "funnel": {
+    "candidateBlocks": 1,
+    "parsedBlocks": 1,
+    "extractedComments": 2
+  }
+}

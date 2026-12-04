@@ -1,0 +1,15 @@
+.*
+**/.git
+**/.env
+**/.env.*
+node_modules
+apps/web/dist
+coverage
+*.log
+.DS_Store
+output
+.cache
+.pnpm-store
+*.key
+*.pem
+**/node_modules

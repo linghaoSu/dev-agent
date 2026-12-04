@@ -1,0 +1,197 @@
+import { execFile, spawn } from "node:child_process";
+import { cp, readdir, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { createServer, type AddressInfo } from "node:net";
+import { once } from "node:events";
+import { createRequire } from "node:module";
+import { promisify } from "node:util";
+
+import Fastify from "fastify";
+import { describe, expect, it, vi } from "vitest";
+
+import { registerCodexApiKeyGateway } from "../apps/server/src/http/gateway-proxy.ts";
+import { codexApiKeyGatewayOverrides } from "../apps/server/src/provider-config.ts";
+import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
+
+const codex = process.env.CODEX_GATEWAY_TEST_CLI;
+const exec = promisify(execFile);
+
+function runCodex(args: string[], options: { cwd?: string; env: NodeJS.ProcessEnv; timeout: number }) {
+  const completed = exec(codex!, args, options);
+  completed.child.stdin?.end();
+  return completed.catch((error: Error & { stdout?: string; stderr?: string }) => {
+    const diagnostics = [error.stdout, error.stderr].join("\n").slice(-3000);
+    throw new Error(`Isolated Codex command failed: ${diagnostics || error.message}`);
+  });
+}
+const businessBearer = "synthetic-scoped-token";
+const gatewayKey = "synthetic-server-only-key";
+const terminalKey = "synthetic-terminal-native-key";
+const model = "gpt-5.4";
+
+function responseStream(answer: string) {
+  const item = { id: "msg_fixture", type: "message", role: "assistant", status: "completed",
+    content: [{ type: "output_text", text: answer, annotations: [] }] };
+  const response = { id: "resp_fixture", object: "response", status: "completed", model, output: [item],
+    usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } };
+  return [
+    { type: "response.created", response: { ...response, output: [] } },
+    { type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress", content: [] } },
+    { type: "response.output_item.done", output_index: 0, item },
+    { type: "response.completed", response },
+  ].map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
+}
+
+async function startNginx(root: string, upstream: string, endpoint: string) {
+  const nginx = await readFile(path.resolve("apps/web/nginx.conf"), "utf8");
+  const start = nginx.indexOf("  location ~ ^/proxy/openai/[^/]+/v1/responses$ {");
+  if (start === -1) throw new Error("Codex gateway location missing");
+  const end = nginx.indexOf("\n  }", start);
+  if (end === -1) throw new Error("Codex gateway location is incomplete");
+  const location = nginx.slice(start, end + 4);
+  const listener = createServer();
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const port = (listener.address() as AddressInfo).port;
+  const closed = once(listener, "close");
+  listener.close();
+  await closed;
+
+  const config = path.join(root, "nginx.conf");
+  await mkdir(path.join(root, "logs"));
+  await writeFile(config, `error_log stderr; pid nginx.pid; master_process off;
+events {}
+http {
+  access_log off;
+  client_body_temp_path client_body_temp;
+  proxy_temp_path proxy_temp;
+  fastcgi_temp_path fastcgi_temp;
+  uwsgi_temp_path uwsgi_temp;
+  scgi_temp_path scgi_temp;
+  server {
+    listen 127.0.0.1:${port};
+    location = /health { return 204; }
+    ${location.replace("http://server:8787", upstream)}
+  }
+}`);
+  const process = spawn("nginx", ["-p", root + "/", "-c", config, "-g", "daemon off;"], { stdio: ["ignore", "ignore", "pipe"] });
+  let stderr = "";
+  process.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-2048); });
+  const stopped = once(process, "close");
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      if (process.exitCode !== null) break;
+      const result = await fetch(base + "/health", { signal: AbortSignal.timeout(500) }).catch(() => undefined);
+      if (result?.status === 204) {
+        const probe = await fetch(base + endpoint, { signal: AbortSignal.timeout(500) });
+        if (probe.status !== 404) throw new Error(`Nginx gateway GET returned ${probe.status}; expected 404`);
+        return { base, stop: async () => { process.kill(); await stopped; } };
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw new Error(`Nginx test listener did not start: ${stderr.trim() || "no startup diagnostics"}`);
+  } catch (error) {
+    process.kill();
+    await stopped;
+    throw error;
+  }
+}
+
+describe.skipIf(!codex)("Codex 0.172.0 gateway history compatibility", () => {
+  it.each(["direct", "nginx"])("sends the scoped bearer via %s, then cold-resumes the thread with its native key", async (ingress) => {
+    const root = await mkdtemp(path.join(tmpdir(), "codex-gateway-cli-"));
+    const home = path.join(root, "home");
+    const codexHome = path.join(home, ".codex");
+    const workspace = path.join(root, "workspace");
+    const credentialId = "credential-fixture";
+    const endpoint = `/proxy/openai/${credentialId}/v1/responses`;
+    const firstPrompt = "first-turn-retained-context";
+    const nextPrompt = "next-turn-after-cold-resume";
+    const initialAnswer = "first-response-synthetic";
+    const resumedAnswer = "resume-response-synthetic";
+    const app = Fastify();
+    const upstream = vi.fn<typeof fetch>(async (_url, init) => {
+      expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${gatewayKey}`);
+      expect(String(Buffer.from(init!.body as Uint8Array))).toContain(firstPrompt);
+      return new Response(responseStream(initialAnswer), { headers: { "content-type": "text/event-stream" } });
+    });
+    const native = vi.fn<(credential: string | undefined, body: unknown) => void>();
+    let stopNginx: (() => Promise<void>) | undefined;
+    const wsPaths: string[] = [];
+    try {
+      await mkdir(codexHome, { recursive: true });
+      await mkdir(workspace);
+      await writeCredentialMaterial(path.join(root, credentialId), "codex", "apiKey", gatewayKey);
+      const requireFromServer = createRequire(new URL("../apps/server/package.json", import.meta.url));
+      await app.register(requireFromServer("@fastify/websocket"));
+      app.addHook("onRequest", async ({ headers, url }) => {
+        if (headers.upgrade?.toLowerCase() === "websocket") wsPaths.push(url);
+      });
+      await registerCodexApiKeyGateway(app, {
+        store: { getCredential: async () => ({ id: credentialId, agent: "codex", method: "apikey" }) } as never,
+        config: { credentialsRoot: root },
+        taskTokens: { resolve: async (token) => token === businessBearer ? { credentialId, taskId: "task-fixture" } : undefined },
+        modelUpstream: { fetch: upstream },
+      });
+      app.get("/native/v1/responses", { async onRequest({ headers }, reply) {
+        if (headers.upgrade?.toLowerCase() === "websocket") return reply.code(426).send();
+      } }, (_, reply) => reply.callNotFound());
+      app.post("/native/v1/responses", async (request, reply) => {
+        native(request.headers.authorization, request.body);
+        return reply.type("text/event-stream").send(responseStream(resumedAnswer));
+      });
+      const server = await app.listen({ host: "127.0.0.1", port: 0 });
+      const frontend = ingress === "nginx" ? await startNginx(root, server, endpoint) : undefined;
+      stopNginx = frontend?.stop;
+      const env = {
+        PATH: process.env.PATH, HOME: home, CODEX_HOME: codexHome,
+        HTTP_PROXY: "http://127.0.0.1:1", HTTPS_PROXY: "http://127.0.0.1:1", ALL_PROXY: "http://127.0.0.1:1",
+        NO_PROXY: "127.0.0.1,localhost",
+      };
+      const common = ["-c", "check_for_update_on_startup=false", "-c", "cli_auth_credentials_store=file"];
+      expect((await runCodex(["--version"], { env, timeout: 10_000 })).stdout.trim()).toBe("codex-cli 0.172.0");
+      const first = await runCodex([
+        ...common, ...codexApiKeyGatewayOverrides(frontend?.base ?? server, credentialId).flatMap((pair) => ["-c", pair]),
+        "exec", "--skip-git-repo-check", "--json", "--model", model, firstPrompt,
+      ], { cwd: workspace, env: { ...env, CODEX_API_KEY: businessBearer }, timeout: 40_000 });
+      const firstEvents = first.stdout.trim().split("\n").map(line => JSON.parse(line));
+      const threadId = firstEvents.find((event) => event.type === "thread.started")?.thread_id;
+      expect(threadId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(first.stdout).toContain(initialAnswer);
+      expect(upstream).toHaveBeenCalledOnce();
+      expect(wsPaths).toContain(endpoint);
+      const files = await readdir(path.join(codexHome, "sessions"), { recursive: true });
+      const rollout = files.find((file) => file.endsWith(`${threadId}.jsonl`))!;
+      const header = JSON.parse((await readFile(path.join(codexHome, "sessions", rollout), "utf8")).split("\n")[0]!);
+      expect(header.payload.model_provider).toBe("openai");
+      await expect(readFile(path.join(codexHome, "auth.json"))).rejects.toMatchObject({ code: "ENOENT" });
+
+      const resumedHome = path.join(root, "resumed-home");
+      const resumedCodexHome = path.join(resumedHome, ".codex");
+      await mkdir(resumedCodexHome, { recursive: true });
+      await cp(path.join(codexHome, "sessions"), path.join(resumedCodexHome, "sessions"), { recursive: true });
+      await writeFile(path.join(resumedCodexHome, "auth.json"), JSON.stringify({ OPENAI_API_KEY: terminalKey }), { mode: 0o600 });
+      const resumed = await runCodex([
+        ...common, "-c", `openai_base_url=${server}/native/v1`,
+        "exec", "--skip-git-repo-check", "--json", "--model", model, "resume", threadId, nextPrompt,
+      ], { cwd: workspace, env: { ...env, HOME: resumedHome, CODEX_HOME: resumedCodexHome }, timeout: 40_000 });
+      const resumedEvents = resumed.stdout.trim().split("\n").map(line => JSON.parse(line));
+      expect(resumedEvents.find((event) => event.type === "thread.started")?.thread_id).toBe(threadId);
+      expect(resumed.stdout).toContain(resumedAnswer);
+      expect(native).toHaveBeenCalledOnce();
+      expect(native.mock.calls[0]?.[0]).toBe(`Bearer ${terminalKey}`);
+      expect(JSON.stringify(native.mock.calls[0]?.[1])).toContain(firstPrompt);
+      expect(JSON.stringify(native.mock.calls[0]?.[1])).toContain(nextPrompt);
+      expect(upstream).toHaveBeenCalledOnce();
+    } finally {
+      try {
+        await stopNginx?.();
+      } finally {
+        await app.close();
+        await rm(root, { recursive: true, force: true });
+      }
+    }
+  }, 100_000);
+});

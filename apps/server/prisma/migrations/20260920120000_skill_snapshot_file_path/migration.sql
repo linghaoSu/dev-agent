@@ -1,0 +1,11 @@
+-- #65: the prompt's skill index points the agent at a SKILL.md to read instead
+-- of inlining its body. The path must be the one the SCANNER chose, because
+-- `staleRevisionDirNames()` deliberately picks a single active revision on
+-- marketplace layouts -- a recursive search under the root would also find the
+-- stale revisions it skipped, and nothing at read time says which one matches
+-- the snapshot and the probe hash (a previous review review).
+--
+-- Nullable with no backfill: existing rows predate the scanner recording it,
+-- and `temporary-inline` / `temporary-url` skills never had a file at all.
+-- Consumers already fall back to "locate its SKILL.md".
+ALTER TABLE "SkillSnapshot" ADD COLUMN "filePath" TEXT;

@@ -1,0 +1,18 @@
+# Files validated against a real isolated PostgreSQL database.
+# The AX guest cleanup skip also requires a real AX guest image and a separate executor.
+run tests/store-parity.integration.test.ts
+run tests/prisma-store-retry.integration.test.ts
+run tests/prisma-store.integration.test.ts
+run tests/prisma-migration-shadow.integration.test.ts
+run tests/checkpoint-database-clock.integration.test.ts
+run tests/webhook-concurrency.integration.test.ts
+run tests/credential-scope-schema.integration.test.ts
+run tests/ax-credential-reservation.integration.test.ts
+run tests/review-view-hover-ax-cache-postgres.integration.test.ts
+run tests/ax-tool-sandbox-store.integration.test.ts
+run tests/codex-gateway-history.integration.test.ts
+run tests/ax-session-runtime-clock.integration.test.ts
+run tests/ax-session-runtime.integration.test.ts
+run tests/review-view-scope-migration.test.ts
+run tests/task-control.integration.test.ts
+skip tests/ax-session-cleanup-guest.integration.test.ts

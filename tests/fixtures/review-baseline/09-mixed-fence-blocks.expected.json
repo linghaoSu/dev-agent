@@ -1,0 +1,26 @@
+{
+  "comments": [
+    {
+      "body": "SQL 拼接存在注入风险。",
+      "category": "issue",
+      "severity": "critical",
+      "location": {
+        "path": "apps/server/src/db/query.ts",
+        "line": 15
+      }
+    },
+    {
+      "body": "循环内重复创建正则表达式，建议提到外层。",
+      "category": "nitpick",
+      "location": {
+        "path": "apps/server/src/db/query.ts",
+        "line": 40
+      }
+    }
+  ],
+  "funnel": {
+    "candidateBlocks": 2,
+    "parsedBlocks": 2,
+    "extractedComments": 2
+  }
+}

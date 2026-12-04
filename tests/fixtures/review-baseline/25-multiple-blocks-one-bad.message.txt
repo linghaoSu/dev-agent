@@ -1,0 +1,34 @@
+评审完成，共发现 3 处问题。
+
+```json
+{
+  "changeSummary": "第一个块：合法但缺少 comments 数组。"
+}
+```
+
+补充说明：下面这个块因为多了一个尾随逗号而无法解析。
+
+```json
+{
+  "comments": [
+    { "category": "issue", "body": "坏块", "path": "x.ts", "line": 1 },
+  ]
+}
+```
+
+最后是有效的完整结果：
+
+```json
+{
+  "comments": [
+    {
+      "category": "issue",
+      "severity": "high",
+      "title": "资源泄漏",
+      "body": "打开的文件句柄未在 finally 中关闭。",
+      "path": "apps/server/src/workspace.ts",
+      "line": 145
+    }
+  ]
+}
+```

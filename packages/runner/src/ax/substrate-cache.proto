@@ -1,0 +1,53 @@
+// Opt-in wire projection of Substrate Control at 944abe3278b8.
+syntax = "proto3";
+package ateapi;
+service Control {
+  rpc GetActor(GetActorRequest) returns (Actor) {}
+  rpc GetActorTemplate(GetActorTemplateRequest) returns (ActorTemplate) {}
+  rpc CreateTag(CreateTagRequest) returns (Tag) {}
+  rpc GetTag(GetTagRequest) returns (Tag) {}
+  rpc CreateActor(CreateActorRequest) returns (Actor) {}
+  rpc ResumeActor(ResumeActorRequest) returns (ResumeActorResponse) {}
+}
+message ObjectRef { string atespace = 1; string name = 2; }
+message ResourceMetadata { string atespace = 1; string name = 2; string uid = 3; }
+message GetActorRequest { ObjectRef actor = 1; }
+message GetActorTemplateRequest { ObjectRef actor_template = 1; }
+message CreateTagRequest { Tag tag = 1; }
+message GetTagRequest { ObjectRef tag = 1; }
+message CreateActorRequest { Actor actor = 1; }
+message ResumeActorRequest { ObjectRef actor = 1; }
+message ResumeActorResponse { Actor actor = 1; }
+message Actor {
+  ResourceMetadata metadata = 1;
+  ObjectRef actor_template = 4;
+  ObjectRef source_tag = 6;
+  ActorStatus status = 7;
+}
+message ActorStatus {
+  int32 state = 1;
+  WorkerAssignment worker_assignment = 2;
+  ExternalSnapshot external_snapshot = 4;
+  string current_actor_template_uid = 11;
+}
+message WorkerAssignment { string worker_pod_uid = 4; }
+message Tag { ResourceMetadata metadata = 1; TagStatus status = 2; int32 scope = 3; ObjectRef source_actor = 4; }
+message TagStatus { ExternalSnapshot snapshot = 1; string actor_template_uid = 2; string storage_location = 3; string source_actor_uid = 4; }
+message ExternalSnapshot { string snapshot_uri = 1; int32 content_scope = 2; }
+message ActorTemplate {
+  ResourceMetadata metadata = 1;
+  repeated Container containers = 3;
+  repeated Volume volumes = 4;
+  SnapshotsConfig snapshots_config = 5;
+}
+message Container { string name = 1; repeated VolumeMount volume_mounts = 7; }
+message VolumeMount { string name = 1; string mount_path = 2; }
+message Volume { string name = 1; DurableDir durable_dir = 2; }
+message DurableDir {}
+message SnapshotsConfig {
+  int32 on_pause = 1;
+  int32 on_commit = 2;
+  OnResumeConfig on_resume = 3;
+  string storage_location = 4;
+}
+message OnResumeConfig { int32 from_data = 1; }

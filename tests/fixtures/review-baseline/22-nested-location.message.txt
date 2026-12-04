@@ -1,0 +1,14 @@
+```json
+{
+  "changeSummary": "使用嵌套 location 对象的载荷",
+  "comments": [
+    {
+      "category": "issue",
+      "severity": "high",
+      "title": "SQL 注入",
+      "body": "查询字符串由用户输入拼接而成。",
+      "location": { "path": "apps/server/src/db.ts", "line": 210 }
+    }
+  ]
+}
+```

@@ -1,0 +1,29 @@
+{
+  "comments": [
+    {
+      "body": "webhook payload 未校验 project.id 类型。",
+      "category": "issue",
+      "severity": "high",
+      "title": "缺少输入校验",
+      "location": {
+        "path": "apps/server/src/app.ts",
+        "line": 710
+      }
+    },
+    {
+      "body": "函数末尾有两个连续空行。",
+      "category": "nitpick",
+      "severity": "low",
+      "title": "多余的空行",
+      "location": {
+        "path": "apps/server/src/app.ts",
+        "line": 840
+      }
+    }
+  ],
+  "funnel": {
+    "candidateBlocks": 1,
+    "parsedBlocks": 1,
+    "extractedComments": 2
+  }
+}

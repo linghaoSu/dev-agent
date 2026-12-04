@@ -1,0 +1,15 @@
+```json
+{
+  "changeSummary": 42,
+  "comments": [
+    {
+      "category": ["issue"],
+      "severity": 3,
+      "title": "类型不符的字段",
+      "body": "这条评论的 category 是数组、severity 是数字、line 是字符串。",
+      "path": "apps/server/src/reporter.ts",
+      "line": "853"
+    }
+  ]
+}
+```

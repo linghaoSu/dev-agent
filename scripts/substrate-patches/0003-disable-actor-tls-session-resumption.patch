@@ -1,0 +1,33 @@
+diff --git a/cmd/atenet/internal/router/xds.go b/cmd/atenet/internal/router/xds.go
+index 0bac1bd8..3d581c11 100644
+--- a/cmd/atenet/internal/router/xds.go
++++ b/cmd/atenet/internal/router/xds.go
+@@ -714,7 +714,11 @@ func (x *XdsServer) buildUpstreamTransportSocket() *corev3.TransportSocket {
+ 		}
+ 	}
+ 
+-	upstreamTls := &tlsv3.UpstreamTlsContext{CommonTlsContext: commonTls}
++	// Resumed sessions retain the peer leaf beyond projected certificate rotation.
++	upstreamTls := &tlsv3.UpstreamTlsContext{
++		CommonTlsContext: commonTls,
++		MaxSessionKeys:   wrapperspb.UInt32(0),
++	}
+ 	upstreamTlsAny := newAny(upstreamTls)
+ 	return &corev3.TransportSocket{
+ 		Name: "envoy.transport_sockets.tls",
+diff --git a/cmd/atenet/internal/router/xds_test.go b/cmd/atenet/internal/router/xds_test.go
+index fe83329c..ebcce593 100644
+--- a/cmd/atenet/internal/router/xds_test.go
++++ b/cmd/atenet/internal/router/xds_test.go
+@@ -764,6 +764,11 @@ func TestUpstreamTransportSocket_DeliversCertsOverSds(t *testing.T) {
+ 	if err := ts.GetTypedConfig().UnmarshalTo(utc); err != nil {
+ 		t.Fatalf("Failed to unmarshal UpstreamTlsContext: %v", err)
+ 	}
++	t.Run("session resumption disabled", func(t *testing.T) {
++		if keys := utc.GetMaxSessionKeys(); keys == nil || keys.GetValue() != 0 {
++			t.Fatalf("actor TLS must explicitly disable session resumption, got max_session_keys %v", keys)
++		}
++	})
+ 	common := utc.GetCommonTlsContext()
+ 
+ 	if got := common.GetTlsCertificates(); len(got) != 0 {

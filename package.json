@@ -1,0 +1,38 @@
+{
+  "name": "gitlab-webhook-review-robot",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@10.33.4",
+  "bin": {
+    "ci-agent": "./scripts/ci-agent.mjs"
+  },
+  "scripts": {
+    "attach": "node scripts/ci-agent.mjs attach",
+    "dev": "pnpm --parallel --filter @ci-agent/server --filter @ci-agent/web dev",
+    "dev:server": "pnpm --filter @ci-agent/server dev",
+    "dev:web": "pnpm --filter @ci-agent/web dev",
+    "build": "pnpm --filter @ci-agent/server prisma:generate && pnpm -r build",
+    "test": "vitest run",
+    "typecheck": "pnpm --filter @ci-agent/server prisma:generate && tsc --noEmit",
+    "docs:dev": "vitepress dev docs",
+    "docs:build": "vitepress build docs",
+    "docs:preview": "vitepress preview docs"
+  },
+  "devDependencies": {
+    "@grpc/grpc-js": "^1.14.5",
+    "@types/node": "^20.12.12",
+    "fastify": "^4.28.1",
+    "mermaid": "^11.17.2",
+    "tsx": "^4.16.2",
+    "typescript": "^5.5.4",
+    "vitepress": "1.6.4",
+    "vitepress-plugin-mermaid": "2.0.17",
+    "vitest": "^2.0.5",
+    "vue": "^3.5.42",
+    "vue-tsc": "2.1.10"
+  },
+  "dependencies": {
+    "ws": "^8.20.1"
+  }
+}

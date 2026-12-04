@@ -1,0 +1,679 @@
+import { createHash } from "node:crypto";
+import { performance } from "node:perf_hooks";
+import { isDeepStrictEqual } from "node:util";
+import type { PrismaClient } from "@prisma/client";
+import type { InteractiveProcessHandle } from "@ci-agent/runner";
+import { createSecretRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
+import type { RunnerCommandOptions } from "@ci-agent/runner/src/commands.ts";
+import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";
+import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
+import { axExecutionDirectory, planAxInteractiveExecution, uploadAxExecution, type AxExecution, type AxPrivateFile, recoverAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
+import type { AppConfig } from "./config.ts";
+import type { TaskStore } from "./store.ts";
+import type { CredentialDelivery } from "./credential-delivery.ts";
+import type { CredentialInjection } from "./credential-injection.ts";
+import type { AuthenticatedGitLabUser } from "./http/gitlab-user-auth.ts";
+import { actorIdentityFromOAuth, resolveTaskGitIdentity } from "./actor-identity.ts";
+import { prepareAxSessionWorkspace, type AxSessionWorkspacePhase } from "./ax-session-workspace.ts";
+import { axSessionExecutionId, claimAxSessionRuntime, ownedAxSessionRuntime, ownedAxSessionCleanupRuntime, ownedClosedAxSessionRuntime, readAxSessionCheckpoint, confirmedAxSessionTerminalSize,
+  renewAxSessionRuntime, checkpointAxSessionRuntime, completeAxUnstartedSessionCleanup,
+  completeAxSessionCleanup, axSessionStoppedForCleanup, assertAxSessionSandbox, type AxSessionCheckpoint } from "./ax-session-runtime.ts";
+import { recoverClosedAxSessionHistory } from "./ax-session-cleanup-recovery.ts";
+import { createAxSessionOutput } from "./ax-session-output.ts";
+import { startOrRecoverAxSession } from "./ax-session-execution.ts";
+import { recoverAxSessionTerminalResize } from "./ax-session-terminal.ts";
+import { prepareAxCredentialFiles, readAxSocksProxyUrl } from "./ax-credential-files.ts";
+import { databaseClock } from "./prisma-store.ts";
+import { acquireAxCredentialReservation, axNativeCredentialKey,
+  bindAxCredentialExecution, releaseAxCredentialReservation,
+  writeAxReservedCredential, releaseAxUnstartedCredentialReservation, AxCredentialBusyError } from "./ax-credential-reservation.ts";
+import { acquireAxWorkspaceWriter, axMergeRequestWriterClaim, axMergeRequestWriterKey, releaseAxWorkspaceWriter } from "./ax-workspace-writer.ts";
+import { persistAxCredentialRefresh, readAxExecutionCredentialTokens } from "./ax-credential-refresh.ts";
+import { assertAxSessionHistorySource, axHistorySecrets, axSessionHistorySourceBinding, prepareAxSessionHistory,
+  readAxExecutionSessionHistory, readClosedAxSessionHistory, type AxSessionHistory } from "./ax-session-history.ts";
+
+import { readAxSourceForSession, recoverAxSessionSourceWorker } from "./ax-source-sandbox-read.ts";
+import { axHistoryArchiveKey, confirmedAxHistoryArchive, MAX_AX_HISTORY_ROLLOUT_BYTES, loadAxHistoryArchive, openAxHistoryArchive, saveAxHistoryArchive,
+  sealAxHistoryArchive, type AxHistoryArchiveBinding } from "./ax-session-history-archive.ts";
+import { parseEncryptionKey } from "./token-cipher.ts";
+import type { AxHistoryArchiveScope, AxStagedSourceHistory } from "./ax-session-types.ts";
+
+const SOURCE_HISTORY_CWD = "/workspace/.ci-agent-runtime/repositories/staged-source";
+function stagedSourceBinding(source: Task, scope: AxHistoryArchiveScope, sessionId: string) {
+  if (!source.runnerExecution || !source.headSha) throw new Error("AX Session history source identity changed");
+  return { ...scope, version: 1 as const, sourceSessionId: sessionId, workspace: SOURCE_HISTORY_CWD,
+    projectId: source.project.id, mergeRequestIid: source.mergeRequest?.iid, issueIid: source.issue?.iid,
+    headSha: source.headSha, generation: source.generation, execution: source.runnerExecution.execution,
+    // Include the full confirmed source binding inside the authenticated archive envelope.
+    sourceHash: createHash("sha256").update(JSON.stringify(axSessionHistorySourceBinding(source))).digest("hex") };
+}
+
+export interface AxSessionLaunch {
+  env: Record<string, string>;
+  actualProvider?: "default" | "copilot" | "custom";
+  proxyTokenHash?: string;
+  injection?: CredentialInjection;
+  nativeMethod: "apiKey" | "oauth" | "unknown";
+  command: Pick<RunnerCommandOptions, "executable" | "extraArgs" | "codexConfigOverrides">;
+}
+export interface AxOAuthSessionAdapter {
+  readTerminalSize?(taskId: string, gitlabUserId: number, sessionId?: string): Promise<{ cols: number; rows: number } | undefined>;
+  start(input: { task: Task; sessionId: string; user: AuthenticatedGitLabUser; signal: AbortSignal;
+    resolveLaunch: () => Promise<AxSessionLaunch> }): Promise<{ process: InteractiveProcessHandle; redactor: SecretRedactor; logsPersisted?: boolean;
+      /** Local observer drain only; must not stop, close or release the Session. */
+      detach?: () => Promise<void> }>;
+}
+
+interface Metadata {
+  sessionId: string; gitlabUserId: number;
+  agent: Task["agent"];
+  nativeMethod: AxSessionLaunch["nativeMethod"];
+  actualProvider?: AxSessionLaunch["actualProvider"];
+  proxyTokenHash?: string;
+  injection?: CredentialInjection;
+  archive?: Omit<AxHistoryArchiveBinding, "execution">;
+  history?: { status: "fresh" | "resumed"; reason?: string; sessionId?: string };
+}
+const META = "CI_AGENT_AX_SESSION_METADATA";
+
+export type AxSessionStartupPhase = AxSessionWorkspacePhase | "credential_resolution" | "workspace" | "credential_preparation" |
+  "history" | "upload" | "recovery_validation" | "execution_validation" | "output_preparation" | "native_start";
+export interface AxSessionStartupTiming {
+  phase: AxSessionStartupPhase;
+  durationMs: number;
+  outcome: "completed" | "failed";
+}
+
+/** Measure one local await window. Never record the operation's arguments,
+ * returned value or error; each can contain private credentials or history. */
+export async function measureAxSessionStartupPhase<T>(phase: AxSessionStartupPhase,
+  operation: () => T | Promise<T>, timings: AxSessionStartupTiming[]): Promise<T> {
+  const started = performance.now();
+  let outcome: AxSessionStartupTiming["outcome"] = "completed";
+  try { return await operation(); }
+  catch (error) { outcome = "failed"; throw error; }
+  finally { timings.push({ phase, durationMs: Math.max(0, Math.round(performance.now() - started)), outcome }); }
+}
+
+/** The saved-image check reads `legacyImage`; the config names it `sessionLegacyImage`.
+ * Every assertAxSessionSandbox call in this module goes through this mapping. */
+export const axSessionSandboxImages = (config: AppConfig) => ({ image: config.ax!.image, legacyImage: config.ax!.sessionLegacyImage });
+
+/** User sessions own their route and checkpoints; business Task metadata is read-only. */
+export class AxOAuthSessions implements AxOAuthSessionAdapter {
+  constructor(private readonly deps: {
+    db: PrismaClient; client: AxClient; guest: AxGuestClient; config: AppConfig; store: TaskStore;
+    /** Revokes this Session's per-Session proxy tokens (consolidation-plan-2026-11 1.6 C3); reading a token row stays on the store. */
+    delivery: Pick<CredentialDelivery, "revoke">;
+  }) {}
+
+  async readTerminalSize(taskId: string, gitlabUserId: number, sessionId?: string): Promise<{ cols: number; rows: number } | undefined> {
+    const session = await this.deps.db.agentSession.findUnique({
+      where: { taskId, ...(sessionId ? { id: sessionId } : {}), gitlabUserId, status: "OPEN", expiresAt: { gt: new Date() } },
+      select: { axRuntime: { select: { gitlabUserId: true, checkpointJson: true } } },
+    });
+    const runtime = session?.axRuntime;
+    if (runtime?.gitlabUserId !== gitlabUserId) return undefined;
+    return confirmedAxSessionTerminalSize(readAxSessionCheckpoint(runtime.checkpointJson));
+  }
+
+  async start(input: Parameters<AxOAuthSessionAdapter["start"]>[0]) {
+    let owner: string | undefined;
+    const timings: AxSessionStartupTiming[] = [];
+    const started = performance.now();
+    const measure = <T>(phase: AxSessionStartupPhase, operation: () => T | Promise<T>) =>
+      measureAxSessionStartupPhase(phase, operation, timings);
+    try { return await this.startOwned(input, value => { owner = value; }, measure); }
+    catch (error) {
+      // Only this caller's live claim may dispose a proven unstarted agent.
+      // Unknown launches/running processes retain their route and reservations.
+      if (owner) await this.cleanupUnstarted(input, owner).catch(() => {});
+      let retained = false;
+      try {
+        const saved = await this.deps.db.axSessionRuntime.findUnique({ where: { sessionId: input.sessionId } });
+        retained = !!saved && readAxSessionCheckpoint(saved.checkpointJson).execution.executionId === axSessionExecutionId(input.sessionId, input.user.id, "agent");
+      } catch { retained = !!owner; } // A failed observation cannot prove cleanup.
+      if (retained && error && typeof error === "object") Object.assign(error, { axSessionRuntimeRetained: true });
+      throw error;
+    } finally {
+      // One fixed-schema event observes startup without delaying terminal ready.
+      // A slow or failed log write must not change the process/ownership result.
+      const elapsedMs = Math.max(0, Math.round(performance.now() - started));
+      try {
+        void Promise.resolve(this.deps.store.addLog(input.task.id, "system", `AX Session startup timings ${JSON.stringify({
+          sessionId: input.sessionId, elapsedMs, phases: timings,
+        })}`)).catch(() => {});
+      } catch { /* Startup telemetry is observational. */ }
+    }
+  }
+
+  private async startOwned(input: Parameters<AxOAuthSessionAdapter["start"]>[0], onOwned: (owner: string) => void,
+    measure: <T>(phase: AxSessionStartupPhase, operation: () => T | Promise<T>) => Promise<T>) {
+    const { db, client, guest, config, store } = this.deps;
+    const startupAbort = new AbortController();
+    const startupSignal = AbortSignal.any([input.signal, startupAbort.signal]);
+    const identity = { taskId: input.task.id, sessionId: input.sessionId, gitlabUserId: input.user.id };
+    const agentId = axSessionExecutionId(input.sessionId, input.user.id, "agent");
+    const saved = await db.axSessionRuntime.findUnique({ where: { sessionId: input.sessionId } });
+    let runOwner: string;
+    let execution: AxExecution;
+    let metadata: Metadata;
+    if (saved && readAxSessionCheckpoint(saved.checkpointJson).execution.executionId === agentId) {
+      const row = await claimAxSessionRuntime(db, identity);
+      if (!row) throw new Error("AX Session is observed by another worker");
+      runOwner = row.runOwner;
+      const checkpoint = readAxSessionCheckpoint(row.checkpointJson);
+      execution = checkpoint.execution;
+      await measure("native_ensure", async () => assertAxSessionSandbox(await client.getTask(execution.task), checkpoint,
+        axSessionSandboxImages(config)));
+      onOwned(runOwner);
+      metadata = (await measure("recovery_validation", () => this.readRequest(execution, identity))).metadata;
+    } else {
+      startupSignal.throwIfAborted();
+      const launch = await measure("credential_resolution", () => input.resolveLaunch());
+      const redactor = createSecretRedactor(Object.values(launch.env));
+      const historyScope = { taskId: input.task.id, gitlabUserId: input.user.id,
+        provider: launch.actualProvider ?? "default", credentialId: launch.injection?.credentialId };
+      const scopeKey = axHistoryArchiveKey(historyScope);
+      const readBeforeEnsure = async (runOwner: string, signal: AbortSignal, sourceCleanupHash?: string): Promise<AxStagedSourceHistory | undefined> => {
+        const preparingSession = { sessionId: input.sessionId, gitlabUserId: input.user.id, runOwner };
+        const sourceOptions = { db, client, timeoutMs: config.ax!.timeoutMs, signal, preparingSession,
+          log: (message: string) => store.addLog(input.task.id, "system", message) };
+        if (sourceCleanupHash) await recoverAxSessionSourceWorker({ ...sourceOptions, taskId: input.task.id, sourceHash: sourceCleanupHash });
+        const archive = await db.axSessionHistoryArchive.findUnique({ where: { bindingKey: scopeKey },
+          select: { bindingKey: true } });
+        if (archive) return;
+        let historySource: Task | undefined;
+        const history = await prepareAxSessionHistory({ ...historyScope, store, guest, task: input.task,
+          sessionId: input.sessionId, workspace: SOURCE_HISTORY_CWD, headSha: input.task.headSha ?? "",
+          nativeMethod: launch.nativeMethod, currentSecrets: axHistorySecrets({ env: launch.env, files: [] }), signal,
+          readSource: (source, read) => {
+            historySource = source;
+            return readAxSourceForSession({ ...sourceOptions, source }, read);
+          } });
+        const reason = history.status === "fresh" ? history.reason : history.files.some(file =>
+          Buffer.byteLength(file.content) > MAX_AX_HISTORY_ROLLOUT_BYTES) ? "source_history_too_large" : undefined;
+        if (reason) return { status: "fresh", reason, encryptedHistory: null, contentHash: null, scopeKey };
+        if (!historySource) throw new Error("AX Session history source identity changed");
+        return { ...sealAxHistoryArchive(stagedSourceBinding(historySource, historyScope, input.sessionId), history,
+          parseEncryptionKey(config.gitlabUserTokenEncryptionKey)), scopeKey };
+      };
+      const workspace = await measure("workspace", () => prepareAxSessionWorkspace({ ...identity, db, store, client, guest,
+        atespace: config.ax!.atespace, image: config.ax!.image, resources: config.ax!.resources,
+        workerOptIn: config.ax!.sessionWorkerOptIn,
+        legacyImage: config.ax!.sessionLegacyImage,
+        config: { gitlabUrl: config.gitlabUrl, gitlabToken: input.user.accessToken,
+          gitlabUsername: input.user.username, defaultBranch: config.defaultBranch,
+          gitUserName: config.agentGitUserName, gitUserEmail: config.agentGitUserEmail,
+          gitCoAuthorPolicy: config.agentGitCoAuthorPolicy },
+        identity: resolveTaskGitIdentity(input.task, { name: config.agentGitUserName, email: config.agentGitUserEmail },
+          actorIdentityFromOAuth(input.user, config.gitlabUrl)),
+        redactor, timeoutMs: config.ax!.timeoutMs, signal: startupSignal, measure,
+        ...(input.task.agent === "codex" ? { beforeEnsure: (runOwner, signal, sourceCleanupHash) => measure("history", () => readBeforeEnsure(runOwner, signal, sourceCleanupHash)) } : {}) }));
+      runOwner = workspace.runOwner;
+      onOwned(runOwner);
+      metadata = { sessionId: input.sessionId, gitlabUserId: input.user.id, agent: input.task.agent, nativeMethod: launch.nativeMethod, actualProvider: launch.actualProvider ?? "default",
+        ...(launch.proxyTokenHash ? { proxyTokenHash: launch.proxyTokenHash } : {}),
+        ...(launch.injection ? { injection: launch.injection } : {}) };
+      if (input.task.agent === "codex") metadata.archive = { version: 1, taskId: input.task.id,
+        projectId: input.task.project.id, mergeRequestIid: input.task.mergeRequest?.iid, issueIid: input.task.issue?.iid,
+        headSha: input.task.headSha, generation: input.task.generation, workspace: workspace.workspacePath,
+        workspaceHeadSha: workspace.headSha, sourceSessionId: input.sessionId, gitlabUserId: input.user.id,
+        credentialId: metadata.injection?.credentialId, provider: metadata.actualProvider ?? "default" };
+      const claim = { ...identity, runOwner };
+      await this.assertProxyToken(input.task.id, identity, metadata.proxyTokenHash, metadata.injection?.credentialId);
+      const reservations = await this.reserve(input.task, claim, agentId, metadata);
+      const renewals = new Set<Promise<boolean>>();
+      const heartbeat = setInterval(() => {
+        // false means another replica closed or the Session expired: stop before StartProcess.
+        const renewal = renewAxSessionRuntime(db, claim).then(open => {
+          if (!open) startupAbort.abort(new Error("AX Session is closed or expired"));
+          return open;
+        }, error => { startupAbort.abort(error); return false; });
+        renewals.add(renewal);
+        void renewal.then(() => renewals.delete(renewal), () => renewals.delete(renewal));
+      }, 20_000);
+      heartbeat.unref();
+      try {
+        const privateHome = `${axExecutionDirectory("/workspace", agentId)}/private`;
+        // The upstream SOCKS URL (it may carry credentials) is never an env
+        // pointer or private file: it travels as its own hash-bound execution
+        // input, which ax-execute deletes before the agent starts.
+        const auth: { env: Record<string, string>; privateFiles: AxPrivateFile[]; socksProxyUrl?: string } =
+          await measure("credential_preparation", async () => metadata.actualProvider === "default"
+          ? prepareAxCredentialFiles({ config, agent: input.task.agent, executionRoot: "/workspace",
+            executionId: agentId, injection: launch.injection, actualProvider: "default" })
+          : { env: {}, privateFiles: [], socksProxyUrl: await readAxSocksProxyUrl(config) });
+        startupSignal.throwIfAborted();
+        await ownedAxSessionRuntime(db, claim, true);
+        const env = { ...launch.env };
+        for (const key of ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR", "CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) delete env[key];
+        Object.assign(env, { XDG_CONFIG_HOME: `${privateHome}/.config`, XDG_DATA_HOME: `${privateHome}/.local/share` }, auth.env);
+        const currentSecrets = [...axHistorySecrets({ env, files: auth.privateFiles.map(file => ({ content: Buffer.from(file.content).toString("base64") })) }),
+          ...(auth.socksProxyUrl !== undefined ? [auth.socksProxyUrl] : [])];
+        const history = await measure("history", async () => {
+          const archived = input.task.agent === "codex" ? await loadAxHistoryArchive(db, { taskId: input.task.id,
+            task: input.task, gitlabUserId: input.user.id, sessionId: input.sessionId, runOwner, workspace: workspace.workspacePath,
+            headSha: workspace.headSha, provider: metadata.actualProvider ?? "default", credentialId: metadata.injection?.credentialId,
+            key: parseEncryptionKey(config.gitlabUserTokenEncryptionKey), secrets: currentSecrets }) : undefined;
+          if (archived) return archived;
+          const staged = workspace.stagedSourceHistory;
+          if (staged && staged.scopeKey !== scopeKey) {
+            return { status: "fresh", reason: "source_credential_or_provider_differs", files: [] } satisfies AxSessionHistory;
+          }
+          if (staged?.status === "resumed") {
+            const source = await store.getTask(input.task.id);
+            if (!source || source.headSha !== workspace.headSha) throw new Error("AX Session history source head changed");
+            const sameHead = await assertAxSessionHistorySource(store, source, true);
+            const history = openAxHistoryArchive(stagedSourceBinding(source, historyScope, input.sessionId), staged,
+              { workspace: workspace.workspacePath, sessionId: input.sessionId, secrets: currentSecrets,
+                key: parseEncryptionKey(config.gitlabUserTokenEncryptionKey) });
+            return sameHead ? history : { status: "fresh", reason: "source_lifecycle_changed", files: [] } satisfies AxSessionHistory;
+          }
+          return { status: "fresh", reason: staged?.reason ?? (input.task.agent === "codex"
+            ? "source_history_not_staged" : "agent_has_no_history_adapter"), files: [] } satisfies AxSessionHistory;
+        });
+        metadata.history = history.status === "resumed" ? { status: "resumed", sessionId: history.sessionId } : { status: "fresh", reason: history.reason };
+        startupSignal.throwIfAborted();
+        await ownedAxSessionRuntime(db, claim, true);
+        const upload = planAxInteractiveExecution(workspace.taskRef, {
+          ...launch.command, agent: input.task.agent, workspace: workspace.workspacePath, executionRoot: "/workspace",
+          ...(input.task.agent === "codex" ? { codexInteractiveFresh: history.status === "fresh",
+            ...(history.status === "resumed" ? { codexResumeSessionId: history.sessionId } : {}) } : {}),
+          executionId: agentId, projectPath: input.task.project.pathWithNamespace,
+          sourceBranch: input.task.mergeRequest?.sourceBranch,
+          env: { ...env, [META]: JSON.stringify(metadata) }, privateFiles: [...auth.privateFiles, ...history.files],
+          ...(auth.socksProxyUrl !== undefined ? { socksProxyUrl: auth.socksProxyUrl } : {}),
+        });
+        execution = upload.execution;
+        const previous = readAxSessionCheckpoint((await ownedAxSessionRuntime(db, claim, true)).checkpointJson);
+        await checkpointAxSessionRuntime(db, { ...claim, checkpoint: {
+          backend: "ax", revision: previous.revision + 1, phase: "prepared", execution, offsets: { stdout: 0, stderr: 0 },
+          ...(Object.hasOwn(previous, "sandboxImage") ? { sandboxImage: previous.sandboxImage } : {}),
+          ...(Object.hasOwn(previous, "sandboxWorkerOptIn") ? { sandboxWorkerOptIn: previous.sandboxWorkerOptIn } : {}),
+        } });
+        if (reservations.credential) await bindAxCredentialExecution(db, reservations.credential, execution);
+        if (reservations.writer) await bindAxCredentialExecution(db, reservations.writer, execution);
+        if (input.task.agent === "codex") await store.addLog(input.task.id, "system", history.status === "resumed"
+          ? "AX Session 已校验并接续当前任务的 Codex 历史"
+          : `AX Session 新建 Codex 会话，未继承历史：${history.reason}`);
+        startupSignal.throwIfAborted();
+        await measure("upload", () => uploadAxExecution(guest, upload, startupSignal));
+      } finally { clearInterval(heartbeat); await Promise.all([...renewals]); }
+    }
+    const claim = { ...identity, runOwner };
+    if (metadata.agent !== input.task.agent) throw new Error("AX Session agent identity changed");
+    await this.assertProxyToken(input.task.id, identity, metadata.proxyTokenHash, metadata.injection?.credentialId);
+    await this.reserve(input.task, claim, agentId, metadata);
+    const sealed = await measure("execution_validation", () => this.readRequest(execution, identity));
+    const redactor = createSecretRedactor(sealed.secrets);
+    startupSignal.throwIfAborted();
+    const session = await db.agentSession.findUniqueOrThrow({ where: { id: input.sessionId } });
+    const timeoutMs = Math.floor(Math.min(session.expiresAt.getTime(), Date.parse(input.user.accessTokenExpiresAt)) - Date.now());
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error("AX Session is closed or expired");
+    const output = await measure("output_preparation", () => createAxSessionOutput({ guest, execution, agent: input.task.agent,
+      secrets: sealed.secrets, readNativeFiles: (metadata.actualProvider ?? "default") === "default" }));
+    const process = await measure("native_start", () => startOrRecoverAxSession({ ...identity, runOwner, db, guest,
+      timeoutMs, followTimeoutMs: timeoutMs,
+      persistOutput: true,
+      output,
+      ...(metadata.agent === "codex" ? { terminalResize: {
+        cwd: sealed.cwd,
+        assertSandbox: async () => {
+          const owned = await ownedAxSessionRuntime(db, claim);
+          assertAxSessionSandbox(await client.getTask(execution.task), readAxSessionCheckpoint(owned.checkpointJson),
+            axSessionSandboxImages(config));
+        },
+        onPreparationFailure: diagnostic => {
+          void Promise.resolve(store.addLog(input.task.id, "system", `AX Session terminal preparation failed ${JSON.stringify({
+            sessionId: input.sessionId, ...diagnostic,
+          })}`)).catch(() => {});
+        },
+      } } : {}),
+      cleanup: () => this.cleanupExited(input.task, claim, metadata, execution),
+    }));
+    if (input.signal.aborted) await process.terminate();
+    return { process, redactor, logsPersisted: true, detach: () => process.detach() };
+  }
+
+  /** Cleanup retries use only the original ledger; they never reacquire credentials
+   * already released by a confirmed exit. Unknown launches remain quarantined. */
+  async reconcile(): Promise<{ cleaned: number; retained: number }> {
+    const { db, guest, client, store } = this.deps;
+    const now = await databaseClock(db);
+    const rows = await db.axSessionRuntime.findMany({ include: { session: true } });
+    let cleaned = 0, retained = 0;
+    for (const saved of rows) {
+      try {
+        let checkpoint = readAxSessionCheckpoint(saved.checkpointJson);
+        const expired = saved.session.status === "OPEN" && saved.session.expiresAt <= now;
+        if (expired) await store.closeExpiredOpenSessions(now.toISOString(), {
+          id: saved.sessionId, taskId: saved.session.taskId, createdAt: saved.session.createdAt.toISOString(), via: "ax_reconcile",
+        });
+        const closed = saved.session.status !== "OPEN" || expired;
+        const agentId = axSessionExecutionId(saved.sessionId, saved.gitlabUserId, "agent");
+        if (!closed && !(checkpoint.phase === "exited" && checkpoint.execution.executionId === agentId)) continue;
+        const identity = { taskId: saved.session.taskId, sessionId: saved.sessionId, gitlabUserId: saved.gitlabUserId };
+        const row = await claimAxSessionRuntime(db, { ...identity, allowClosed: true });
+        if (!row) continue;
+        const claim = { ...identity, runOwner: row.runOwner };
+        checkpoint = readAxSessionCheckpoint(row.checkpointJson);
+        const renewals = new Set<Promise<boolean>>();
+        const heartbeat = setInterval(() => {
+          const renewal = renewAxSessionRuntime(db, claim).catch(() => false);
+          renewals.add(renewal);
+          void renewal.then(() => renewals.delete(renewal), () => renewals.delete(renewal));
+        }, 20_000);
+        heartbeat.unref();
+        try {
+          const task = await store.getTask(identity.taskId);
+          if (!task || task.agent !== saved.session.agent) throw new Error("AX Session business task or agent identity changed");
+          if (checkpoint.terminalPty?.resize?.phase === "pending") {
+            if (!closed) throw new Error("AX Session terminal resize is unconfirmed; cleanup remains fenced");
+            assertAxSessionSandbox(await client.getTask(checkpoint.execution.task), checkpoint, axSessionSandboxImages(this.deps.config));
+            const confirmed = await recoverAxSessionTerminalResize(guest, checkpoint.terminalPty);
+            // Without a receipt the intent stays pending (never replayed or guessed).
+            // The closed Session proceeds to stop its agent; cleanup then deletes
+            // the sandbox and the helper with it (assertAxSessionResizeCleanup).
+            if (confirmed) {
+              await ownedAxSessionRuntime(db, claim);
+              assertAxSessionSandbox(await client.getTask(checkpoint.execution.task), checkpoint, axSessionSandboxImages(this.deps.config));
+              const updated = await checkpointAxSessionRuntime(db, { ...claim, checkpoint: { ...checkpoint,
+                revision: checkpoint.revision + 1, terminalPty: confirmed } });
+              checkpoint = readAxSessionCheckpoint(updated.checkpointJson);
+            }
+          }
+          if (checkpoint.sourceReadPending) {
+            if (checkpoint.sourceCleanupHash) {
+              await recoverAxSessionSourceWorker({ db, client, taskId: identity.taskId, preparingSession: claim,
+                sourceHash: checkpoint.sourceCleanupHash, timeoutMs: this.deps.config.ax!.timeoutMs,
+                log: message => store.addLog(identity.taskId, "system", message) });
+              checkpoint = readAxSessionCheckpoint((await ownedAxSessionRuntime(db, claim)).checkpointJson);
+            }
+            await this.deps.delivery.revoke({ taskId: identity.taskId, sessionId: identity.sessionId });
+            await completeAxUnstartedSessionCleanup(db, { ...claim, checkpoint });
+            cleaned++; continue;
+          }
+          if (checkpoint.phase === "prepared") {
+            if (checkpoint.execution.executionId !== agentId) throw new Error("AX Session workspace creation is unconfirmed");
+            await this.cleanupUnstarted({ task, sessionId: identity.sessionId,
+              user: { id: identity.gitlabUserId } }, claim.runOwner);
+            cleaned++; continue;
+          }
+          if (!axSessionStoppedForCleanup(checkpoint)) {
+            let result = await recoverAxExecution(guest, checkpoint.execution);
+            if (!result) {
+              if (!checkpoint.processId) throw new Error("AX Session launch is unconfirmed");
+              if (closed && task.agent === "codex" && checkpoint.execution.executionId === agentId) {
+                const { metadata } = await this.readRequest(checkpoint.execution, identity);
+                if (metadata.agent !== "codex" || !metadata.archive) throw new Error("AX Session cleanup history binding is unavailable");
+                checkpoint = await recoverClosedAxSessionHistory({ ...claim, db, guest, client, image: this.deps.config.ax!.image,
+                  legacyImage: this.deps.config.ax!.sessionLegacyImage,
+                  archive: metadata.archive });
+              } else {
+                const receipt = await guest.stopProcess(checkpoint.execution.task, checkpoint.processId);
+                result = await recoverAxExecution(guest, checkpoint.execution);
+                if (!result && closed && task.agent === "claude" && checkpoint.execution.executionId === agentId) {
+                  checkpoint = await this.confirmClaudeCopilotGuestExit(claim, checkpoint, receipt);
+                } else if (!result || receipt.exitCode !== result.exitCode) {
+                  throw new Error("AX Session exit is unconfirmed");
+                }
+              }
+            }
+            if (result) {
+              const updated = await checkpointAxSessionRuntime(db, { ...claim, checkpoint: { ...checkpoint,
+                phase: "exited", revision: checkpoint.revision + 1, exitCode: result.exitCode, offsets: result.offsets } });
+              checkpoint = readAxSessionCheckpoint(updated.checkpointJson);
+            }
+          }
+          if (checkpoint.cleanupExitProof === "claude-copilot-guest") {
+            if (!closed || task.agent !== "claude" || checkpoint.execution.executionId !== agentId) {
+              throw new Error("AX Session cleanup exit proof belongs to a different execution");
+            }
+            await this.cleanupClaudeCopilotGuestExit(task, claim, checkpoint);
+          } else if (checkpoint.execution.executionId === agentId) {
+            const reservations = await db.axCredentialReservation.count({ where: { taskId: task.id, attemptId: agentId } });
+            // Deletion may have succeeded immediately before a server crash.
+            if (!reservations && task.agent === "codex" && await confirmedAxHistoryArchive(db, { ...claim,
+                execution: checkpoint.execution, key: parseEncryptionKey(this.deps.config.gitlabUserTokenEncryptionKey) })) {
+              // A partial delete can remove the Guest before the AX Task record.
+              await ownedAxSessionRuntime(db, claim);
+              await this.deps.delivery.revoke({ taskId: task.id, sessionId: identity.sessionId });
+              await client.deleteTask(checkpoint.execution.task);
+              if (await client.getTask(checkpoint.execution.task)) throw new Error("AX Session sandbox deletion is unconfirmed");
+            } else if (reservations || await client.getTask(checkpoint.execution.task)) {
+              const { metadata } = await this.readRequest(checkpoint.execution, identity);
+              if (metadata.agent !== task.agent) throw new Error("AX Session agent identity changed");
+              await this.cleanupExited(task, claim, metadata, checkpoint.execution);
+            } else if (task.agent === "codex") {
+              throw new Error("AX Session sandbox is absent without a confirmed history archive");
+            }
+          } else {
+            await client.deleteTask(checkpoint.execution.task);
+            if (await client.getTask(checkpoint.execution.task)) throw new Error("AX Session sandbox deletion is unconfirmed");
+          }
+          await completeAxSessionCleanup(db, { ...claim, checkpoint });
+          cleaned++;
+        } finally { clearInterval(heartbeat); await Promise.all([...renewals]); }
+      } catch { retained++; } // Preserve uncertain ownership; never log sealed inputs.
+    }
+    return { cleaned, retained };
+  }
+
+  private async confirmClaudeCopilotGuestExit(
+    claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string },
+    checkpoint: AxSessionCheckpoint, receipt: AxProcess,
+  ): Promise<AxSessionCheckpoint> {
+    const { db, client, config } = this.deps;
+    const { execution } = checkpoint;
+    const command = ["node", "/opt/ci-agent/ax-execute.mjs", execution.requestPath, execution.directory, execution.requestHash];
+    if (receipt.processId !== checkpoint.processId || receipt.state !== "PROCESS_STATE_EXITED" ||
+        !isDeepStrictEqual(receipt.command, command) || !Number.isInteger(receipt.exitCode) ||
+        receipt.exitCode < 0 || receipt.exitCode > 255) throw new Error("AX Session exit is unconfirmed");
+    assertAxSessionSandbox(await client.getTask(execution.task), checkpoint, axSessionSandboxImages(config));
+    const { metadata } = await this.readRequest(execution, claim);
+    if (metadata.agent !== "claude" || metadata.actualProvider !== "copilot") throw new Error("AX Session exit is unconfirmed");
+    await ownedClosedAxSessionRuntime(db, claim);
+    const saved = await checkpointAxSessionRuntime(db, { ...claim, checkpoint: {
+      ...checkpoint, phase: "exited", revision: checkpoint.revision + 1, exitCode: receipt.exitCode,
+      cleanupExitProof: "claude-copilot-guest",
+    } });
+    return readAxSessionCheckpoint(saved.checkpointJson);
+  }
+
+  private async cleanupClaudeCopilotGuestExit(
+    task: Task, claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string },
+    checkpoint: AxSessionCheckpoint,
+  ): Promise<void> {
+    const { db, client, config } = this.deps;
+    const { execution } = checkpoint;
+    const writerKey = task.mergeRequest ? axMergeRequestWriterKey(task.project.id, task.mergeRequest.iid) : undefined;
+    const rows = await db.axCredentialReservation.findMany({ where: { taskId: task.id, attemptId: execution.executionId } });
+    if (rows.some(row => row.key !== writerKey)) throw new Error("AX Session reservation identity changed");
+    const remote = await client.getTask(execution.task);
+    if (remote) {
+      assertAxSessionSandbox(remote, checkpoint, axSessionSandboxImages(config));
+      await ownedClosedAxSessionRuntime(db, claim);
+      await client.deleteTask(execution.task);
+      if (await client.getTask(execution.task)) throw new Error("AX Session sandbox deletion is unconfirmed");
+    }
+    await ownedClosedAxSessionRuntime(db, claim);
+    await this.deps.delivery.revoke({ taskId: task.id, sessionId: claim.sessionId });
+    const writer = rows[0];
+    if (writer) await releaseAxWorkspaceWriter(db, { taskId: task.id, runOwner: claim.runOwner,
+      attemptId: execution.executionId, key: writer.key, token: writer.token, mrWriter: true,
+      session: { sessionId: claim.sessionId, gitlabUserId: claim.gitlabUserId } });
+  }
+
+  private async cleanupExited(task: Task, claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string },
+    metadata: Metadata, execution: AxExecution) {
+    const { db, store, guest, config, client } = this.deps;
+    await ownedAxSessionCleanupRuntime(db, claim);
+    if (task.agent === "codex") await this.archiveExited(task, claim, metadata, execution);
+    const rows = await db.axCredentialReservation.findMany({ where: { taskId: task.id, attemptId: execution.executionId } });
+    const nativeKey = (metadata.actualProvider ?? "default") === "default"
+      ? axNativeCredentialKey(task.agent, metadata.injection?.credentialId) : undefined;
+    const writerKey = task.mergeRequest ? axMergeRequestWriterKey(task.project.id, task.mergeRequest.iid) : undefined;
+    if (rows.some(row => row.key !== nativeKey && row.key !== writerKey)) throw new Error("AX Session reservation identity changed");
+    const base = { taskId: task.id, runOwner: claim.runOwner, attemptId: execution.executionId,
+      session: { sessionId: claim.sessionId, gitlabUserId: claim.gitlabUserId } };
+    const native = rows.find(row => row.key === nativeKey);
+    if (native) {
+      const reservation = { ...base, key: native.key, token: native.token };
+      const adaptedStore = { getTask: async (id: string) => {
+        if (id !== task.id) return undefined;
+        const runtime = await ownedAxSessionRuntime(db, claim);
+        const business = await store.getTask(id);
+        if (!business) throw new Error("AX Session business task is missing");
+        return { ...business, status: "RUNNING" as const, runOwner: claim.runOwner, runClaimUntil: runtime.runClaimUntil.toISOString(),
+          runnerExecution: readAxSessionCheckpoint(runtime.checkpointJson),
+          payload: { providerResolved: { actual: "default", nativeMethod: metadata.nativeMethod,
+            ...(metadata.injection ? { credentialId: metadata.injection.credentialId } : {}) } } };
+      }, updateCredential: store.updateCredential.bind(store) };
+      if (metadata.nativeMethod === "oauth") await persistAxCredentialRefresh(db, reservation, { store: adaptedStore,
+        guest, config, taskId: task.id, runOwner: claim.runOwner, injection: metadata.injection, actualProvider: "default",
+        session: { db, sessionId: claim.sessionId, gitlabUserId: claim.gitlabUserId } });
+      else await writeAxReservedCredential(db, reservation, async () => {});
+      await releaseAxCredentialReservation(db, reservation);
+    }
+    const writer = rows.find(row => row.key === writerKey);
+    if (writer) await releaseAxWorkspaceWriter(db, { ...base, key: writer.key, token: writer.token, mrWriter: true });
+    await ownedAxSessionRuntime(db, claim);
+    await this.revokeProxyToken(task.id, claim, metadata.proxyTokenHash, metadata.injection?.credentialId);
+    await client.deleteTask(execution.task);
+    if (await client.getTask(execution.task)) throw new Error("AX Session sandbox deletion is unconfirmed");
+  }
+
+  private async archiveExited(task: Task, claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string },
+    metadata: Metadata, execution: AxExecution) {
+    const { db, guest, config } = this.deps;
+    const key = parseEncryptionKey(config.gitlabUserTokenEncryptionKey);
+    if (await confirmedAxHistoryArchive(db, { ...claim, execution, key })) return;
+    const sealed = await this.readRequest(execution, claim);
+    if (!isDeepStrictEqual(sealed.metadata, JSON.parse(JSON.stringify(metadata))) || !metadata.archive || metadata.archive.taskId !== task.id ||
+        metadata.archive.sourceSessionId !== claim.sessionId || metadata.archive.gitlabUserId !== claim.gitlabUserId ||
+        metadata.archive.credentialId !== metadata.injection?.credentialId || metadata.archive.provider !== (metadata.actualProvider ?? "default") || metadata.archive.workspace !== sealed.cwd) {
+      throw new Error("AX Session history launch binding is unavailable");
+    }
+    const runtime = await ownedAxSessionRuntime(db, claim);
+    const checkpoint = readAxSessionCheckpoint(runtime.checkpointJson);
+    if (!axSessionStoppedForCleanup(checkpoint) || !isDeepStrictEqual(checkpoint.execution, execution)) throw new Error("AX Session history requires its stopped-writer proof");
+    const binding = { ...metadata.archive, execution };
+    let history;
+    if (!binding.credentialId || !binding.headSha || binding.workspaceHeadSha !== binding.headSha) {
+      history = { status: "fresh" as const, reason: "session_history_binding_unknown", files: [] as [] };
+    } else {
+      const refreshed = metadata.actualProvider === "default" ? await readAxExecutionCredentialTokens(guest, execution, task.agent) : [];
+      const historyInput = { guest, execution, task,
+        sourceWorkspace: binding.workspace, workspace: binding.workspace, sessionId: claim.sessionId,
+        gitlabUserId: claim.gitlabUserId, credentialId: binding.credentialId,
+        currentSecrets: [...sealed.secrets, ...refreshed], requestLimit: 32 * 1024 * 1024 };
+      history = checkpoint.cleanupRecovery?.phase === "confirmed"
+        ? await readClosedAxSessionHistory({ ...historyInput, db, runOwner: claim.runOwner })
+        : await readAxExecutionSessionHistory({ ...historyInput, exitCode: checkpoint.exitCode! });
+      if (history.status === "fresh" && ["source_history_not_exported", "source_history_unavailable"].includes(history.reason)) {
+        throw new Error("AX Session history export is unavailable; retaining sandbox");
+      }
+    }
+    await saveAxHistoryArchive(db, { binding, history, runOwner: claim.runOwner, key });
+  }
+
+  private async cleanupUnstarted(input: { task: Task; sessionId: string; user: Pick<AuthenticatedGitLabUser, "id"> }, runOwner: string) {
+    const { db, store, client } = this.deps;
+    const identity = { taskId: input.task.id, sessionId: input.sessionId, gitlabUserId: input.user.id, runOwner };
+    const runtime = await ownedAxSessionRuntime(db, identity);
+    const checkpoint = readAxSessionCheckpoint(runtime.checkpointJson);
+    const agentId = axSessionExecutionId(input.sessionId, input.user.id, "agent");
+    const workspaceId = axSessionExecutionId(input.sessionId, input.user.id, "workspace");
+    if (!((checkpoint.phase === "prepared" && checkpoint.execution.executionId === agentId) ||
+        (checkpoint.phase === "exited" && checkpoint.execution.executionId === workspaceId))) return;
+    await store.closeSession(input.task.id, input.sessionId);
+    // No agent RPC was issued. The closed Session scope is safe even when
+    // upload failed before a sealed request became readable.
+    await this.deps.delivery.revoke({ taskId: input.task.id, sessionId: input.sessionId });
+    const rows = await db.axCredentialReservation.findMany({ where: { taskId: input.task.id, attemptId: agentId } });
+    for (const row of rows) await releaseAxUnstartedCredentialReservation(db, { taskId: input.task.id, runOwner,
+      attemptId: agentId, key: row.key, token: row.token, session: { sessionId: input.sessionId, gitlabUserId: input.user.id },
+      ...(input.task.mergeRequest && row.key === axMergeRequestWriterKey(input.task.project.id, input.task.mergeRequest.iid) ? { mrWriter: true as const } : {}) });
+    await client.deleteTask(checkpoint.execution.task);
+    if (await client.getTask(checkpoint.execution.task)) throw new Error("AX Session unstarted sandbox deletion is unconfirmed");
+    if (checkpoint.phase === "prepared") await completeAxUnstartedSessionCleanup(db, { ...identity, checkpoint });
+    else await completeAxSessionCleanup(db, { ...identity, checkpoint });
+  }
+
+  private async reserve(task: Task, claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string }, attemptId: string, meta: Metadata) {
+    const base = { taskId: claim.taskId, runOwner: claim.runOwner, attemptId,
+      session: { sessionId: claim.sessionId, gitlabUserId: claim.gitlabUserId } };
+    const native = (meta.actualProvider ?? "default") === "default";
+    const credential = native ? await acquireAxCredentialReservation(this.deps.db, { ...base,
+      key: axNativeCredentialKey(task.agent, meta.injection?.credentialId) }) : undefined;
+    if (native && !credential) throw new AxCredentialBusyError();
+    // A Session holds only the MR workspace writer; it has an independent Issue workspace (ax-workspace-writer.ts).
+    const writerClaim = axMergeRequestWriterClaim(task, base);
+    const writer = writerClaim ? await acquireAxWorkspaceWriter(this.deps.db, writerClaim) : undefined;
+    if (task.mergeRequest && !writer) throw new AxCredentialBusyError();
+    return { credential: credential ? { ...base, key: credential.key, token: credential.token } : undefined,
+      writer: writer ? { ...base, mrWriter: true as const, key: writer.key, token: writer.token } : undefined };
+  }
+
+  private async assertProxyToken(taskId: string, identity: { sessionId: string; gitlabUserId: number }, tokenHash?: string, credentialId?: string) {
+    if (!tokenHash) return;
+    const token = await this.deps.store.getProxyTaskToken(tokenHash);
+    if (!token || token.taskId !== taskId || token.sessionId !== identity.sessionId || token.gitlabUserId !== identity.gitlabUserId || (credentialId !== undefined && token.credentialId !== credentialId) ||
+        token.revokedAt !== undefined || Date.parse(token.expiresAt) <= Date.now()) {
+      throw new Error("AX Session proxy token is not usable for this saved identity");
+    }
+  }
+
+  private async revokeProxyToken(taskId: string, identity: { sessionId: string; gitlabUserId: number }, tokenHash?: string, credentialId?: string) {
+    if (!tokenHash) return;
+    const token = await this.deps.store.getProxyTaskToken(tokenHash);
+    if (!token) return; // Retention may already have removed the expired exact hash.
+    if (token.taskId !== taskId || token.sessionId !== identity.sessionId || token.gitlabUserId !== identity.gitlabUserId || (credentialId !== undefined && token.credentialId !== credentialId)) {
+      throw new Error("AX Session proxy token identity changed");
+    }
+    await this.deps.delivery.revoke({ tokenHash });
+  }
+
+  private async readRequest(execution: AxExecution, identity: { sessionId: string; gitlabUserId: number }) {
+    const chunks: Buffer[] = []; let size = 0;
+    for await (const chunk of this.deps.guest.readFile(execution.task, execution.requestPath)) {
+      size += chunk.length; if (size > 32 * 1024 * 1024) throw new Error("AX Session sealed request is too large"); chunks.push(chunk);
+    }
+    const raw = Buffer.concat(chunks);
+    if (createHash("sha256").update(raw).digest("hex") !== execution.requestHash) throw new Error("AX Session sealed request changed");
+    let request: { version: number; cwd: string; executionId: string; env: Record<string, string>; files: Array<{ path?: string; content: string }> };
+    let metadata: Metadata;
+    try { request = JSON.parse(raw.toString("utf8")); metadata = JSON.parse(request.env[META]!); }
+    catch { throw new Error("AX Session sealed launch metadata is invalid"); }
+    if (request.version !== 1 || typeof request.cwd !== "string" || request.executionId !== execution.executionId || metadata.sessionId !== identity.sessionId ||
+        metadata.gitlabUserId !== identity.gitlabUserId || !["apiKey", "oauth", "unknown"].includes(metadata.nativeMethod)) {
+      throw new Error("AX Session sealed launch belongs to another identity");
+    }
+    if (metadata.actualProvider !== undefined && !["default", "copilot", "custom"].includes(metadata.actualProvider)) {
+      throw new Error("AX Session sealed provider is invalid");
+    }
+    if (metadata.proxyTokenHash !== undefined && !/^[a-f0-9]{64}$/.test(metadata.proxyTokenHash)) {
+      throw new Error("AX Session sealed proxy token identity is invalid");
+    }
+    // Value redaction includes token-shaped leaves in the exact launch snapshot,
+    // rather than today's source files which might have changed after a crash.
+    if (request.env.CI_AGENT_RUNNER_AGENT !== metadata.agent || !Array.isArray(request.files)) throw new Error("AX Session sealed agent request is invalid");
+    // Includes the Git push grant (CI_AGENT_GIT_CREDENTIAL_GRANT, !347 review). Not
+    // "credential": the sealed metadata's credentialId is an identity, not a secret.
+    const secrets = Object.entries(request.env).filter(([key]) => /token|key|secret|password|grant/i.test(key)).map(([, value]) => value);
+    const collect = (value: unknown, key = ""): void => {
+      if (typeof value === "string" && value.length >= 8 && /token|key|secret|access|refresh|password|grant/i.test(key)) secrets.push(value);
+      else if (value && typeof value === "object") Object.entries(value).forEach(([key, value]) => collect(value, key));
+    };
+    for (const value of Object.values(request.env)) {
+      try { collect(JSON.parse(value)); } catch { /* Plain env values are already covered by their key. */ }
+    }
+    for (const file of request.files) {
+      if (file.path?.startsWith(".codex/sessions/")) continue; // Conversation text is not an auth snapshot.
+      const content = Buffer.from(file.content, "base64").toString("utf8");
+      try { collect(JSON.parse(content)); } catch { if (content.length >= 8) secrets.push(content.trim()); }
+    }
+    return { metadata, secrets, cwd: request.cwd };
+  }
+}

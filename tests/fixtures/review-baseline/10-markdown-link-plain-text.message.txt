@@ -1,0 +1,5 @@
+[查看详情](https://gitlab.example.com/some/project/-/merge_requests/123)
+
+本次改动已经审查完毕，整体实现清晰，没有发现需要修改的问题，测试覆盖也比较充分。
+
+总体评审通过。

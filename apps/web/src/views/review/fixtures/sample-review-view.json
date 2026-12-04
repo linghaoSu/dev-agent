@@ -1,0 +1,1636 @@
+{
+  "$comment": "Synthetic Dev Agent review fixture.",
+  "view": {
+    "id": "sample-156",
+    "projectId": 1,
+    "mergeRequestIid": 2,
+    "generation": 1,
+    "headSha": "0000000000000000000000000000000000000008",
+    "status": "READY",
+    "statusReason": null,
+    "agent": "codex",
+    "reviewTaskId": "Synthetic text 478",
+    "viewTaskId": "Synthetic text 479",
+    "createdAt": "2024-01-01T00:00:00.000Z",
+    "readyAt": "2024-01-01T00:00:00.000Z",
+    "closedAt": null,
+    "stats": {
+      "units": 6,
+      "humanUnits": 4,
+      "hunks": 9,
+      "changedLines": 54,
+      "evidence": 14,
+      "unverified": 1
+    },
+    "progress": null
+  },
+  "capabilities": {
+    "regenerate": true,
+    "approve": true,
+    "adopt": true,
+    "editViewer": true
+  },
+  "mergeRequest": {
+    "title": "Synthetic text 1268",
+    "webUrl": "https://gitlab.example.com/demo/synthetic/-/merge_requests/3",
+    "sourceBranch": "demo-branch",
+    "targetBranch": "main",
+    "state": "opened"
+  },
+  "diff": {
+    "baseSha": "0000000000000000000000000000000000000009",
+    "startSha": "0000000000000000000000000000000000000009",
+    "headSha": "0000000000000000000000000000000000000008",
+    "truncated": false,
+    "files": [
+      {
+        "fileId": "f1",
+        "oldPath": "src/demo/part-373.go",
+        "newPath": "src/demo/part-373.go",
+        "change": "modified",
+        "binary": false,
+        "generated": false,
+        "additions": 12,
+        "deletions": 1,
+        "truncated": false,
+        "hunks": [
+          {
+            "hunkId": "f1.h1",
+            "oldStart": 24,
+            "oldLines": 8,
+            "newStart": 24,
+            "newLines": 19,
+            "header": "@@ -1 +1 @@",
+            "lines": [
+              {
+                "kind": "context",
+                "oldLine": 24,
+                "newLine": 24,
+                "text": "const demoLine578 = 1;"
+              },
+              {
+                "kind": "context",
+                "oldLine": 25,
+                "newLine": 25,
+                "text": ""
+              },
+              {
+                "kind": "context",
+                "oldLine": 26,
+                "newLine": 26,
+                "text": "const demoLine2245 = 1;"
+              },
+              {
+                "kind": "del",
+                "oldLine": 27,
+                "text": "Synthetic text 1269"
+              },
+              {
+                "kind": "add",
+                "newLine": 27,
+                "text": "const demoLine2246 = 1;"
+              },
+              {
+                "kind": "context",
+                "oldLine": 28,
+                "newLine": 28,
+                "text": "const demoLine2247 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 29,
+                "text": "\tconst demoLine2248 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 30,
+                "text": "\t\tconst demoLine2249 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 31,
+                "text": "\t\tconst demoLine2250 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 32,
+                "text": "\t\t\tconst demoLine2251 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 33,
+                "text": "\t\tconst demoLine2252 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 34,
+                "text": "\t\tconst demoLine2253 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 35,
+                "text": "\tconst demoLine2243 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 36,
+                "text": "\tconst demoLine2254 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 37,
+                "text": "const demoLine578 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 38,
+                "text": ""
+              },
+              {
+                "kind": "add",
+                "newLine": 39,
+                "text": "const demoLine2255 = 1;"
+              },
+              {
+                "kind": "context",
+                "oldLine": 29,
+                "newLine": 40,
+                "text": "\tconst demoLine2256 = 1;"
+              },
+              {
+                "kind": "context",
+                "oldLine": 30,
+                "newLine": 41,
+                "text": "\tconst demoLine2257 = 1;"
+              },
+              {
+                "kind": "context",
+                "oldLine": 31,
+                "newLine": 42,
+                "text": "\t\tconst demoLine2258 = 1;"
+              }
+            ]
+          }
+        ],
+        "oldLineCount": 58,
+        "newLineCount": 69
+      },
+      {
+        "fileId": "f2",
+        "oldPath": "src/demo/part-374.ts",
+        "newPath": "src/demo/part-374.ts",
+        "change": "modified",
+        "binary": false,
+        "generated": false,
+        "additions": 2,
+        "deletions": 1,
+        "truncated": false,
+        "hunks": [
+          {
+            "hunkId": "f2.h1",
+            "oldStart": 41,
+            "oldLines": 3,
+            "newStart": 41,
+            "newLines": 4,
+            "header": "@@ -1 +1 @@",
+            "lines": [
+              {
+                "kind": "context",
+                "oldLine": 41,
+                "newLine": 41,
+                "text": "const demoLine2259 = 1;"
+              },
+              {
+                "kind": "del",
+                "oldLine": 42,
+                "text": "Synthetic text 1270"
+              },
+              {
+                "kind": "add",
+                "newLine": 42,
+                "text": "  const demoLine2260 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 43,
+                "text": "  const demoLine2261 = 1;"
+              },
+              {
+                "kind": "context",
+                "oldLine": 43,
+                "newLine": 44,
+                "text": "const demoLine578 = 1;"
+              }
+            ]
+          }
+        ],
+        "oldLineCount": 44,
+        "newLineCount": 45
+      },
+      {
+        "fileId": "f3",
+        "oldPath": "src/demo/part-375.ts",
+        "newPath": "src/demo/part-375.ts",
+        "change": "modified",
+        "binary": false,
+        "generated": false,
+        "additions": 4,
+        "deletions": 2,
+        "truncated": false,
+        "hunks": [
+          {
+            "hunkId": "f3.h1",
+            "oldStart": 18,
+            "oldLines": 6,
+            "newStart": 18,
+            "newLines": 8,
+            "header": "@@ -1 +1 @@",
+            "lines": [
+              {
+                "kind": "context",
+                "oldLine": 18,
+                "newLine": 18,
+                "text": "const demoLine2262 = 1;"
+              },
+              {
+                "kind": "context",
+                "oldLine": 19,
+                "newLine": 19,
+                "text": "  const demoLine2263 = 1;"
+              },
+              {
+                "kind": "del",
+                "oldLine": 20,
+                "text": "Synthetic text 1271"
+              },
+              {
+                "kind": "del",
+                "oldLine": 21,
+                "text": "Synthetic text 1272"
+              },
+              {
+                "kind": "add",
+                "newLine": 20,
+                "text": "  const demoLine2264 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 21,
+                "text": "  const demoLine2265 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 22,
+                "text": "  const demoLine2266 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 23,
+                "text": "  const demoLine2267 = 1;"
+              },
+              {
+                "kind": "context",
+                "oldLine": 22,
+                "newLine": 24,
+                "text": "  const demoLine2268 = 1;"
+              },
+              {
+                "kind": "context",
+                "oldLine": 23,
+                "newLine": 25,
+                "text": "const demoLine578 = 1;"
+              }
+            ]
+          }
+        ],
+        "oldLineCount": 23,
+        "newLineCount": 25
+      },
+      {
+        "fileId": "f4",
+        "oldPath": "src/demo/part-376.ts",
+        "newPath": "src/demo/part-376.ts",
+        "change": "modified",
+        "binary": false,
+        "generated": false,
+        "additions": 6,
+        "deletions": 1,
+        "truncated": false,
+        "hunks": [
+          {
+            "hunkId": "f4.h1",
+            "oldStart": 12,
+            "oldLines": 3,
+            "newStart": 12,
+            "newLines": 5,
+            "header": "@@ -1 +1 @@",
+            "lines": [
+              {
+                "kind": "context",
+                "oldLine": 12,
+                "newLine": 12,
+                "text": "const demoLine2269 = 1;"
+              },
+              {
+                "kind": "del",
+                "oldLine": 13,
+                "text": "Synthetic text 1273"
+              },
+              {
+                "kind": "add",
+                "newLine": 13,
+                "text": "  const demoLine2270 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 14,
+                "text": "  const demoLine2271 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 15,
+                "text": "  const demoLine2272 = 1;"
+              },
+              {
+                "kind": "context",
+                "oldLine": 14,
+                "newLine": 16,
+                "text": "const demoLine578 = 1;"
+              }
+            ]
+          },
+          {
+            "hunkId": "f4.h2",
+            "oldStart": 30,
+            "oldLines": 2,
+            "newStart": 32,
+            "newLines": 5,
+            "header": "",
+            "lines": [
+              {
+                "kind": "context",
+                "oldLine": 30,
+                "newLine": 32,
+                "text": ""
+              },
+              {
+                "kind": "add",
+                "newLine": 33,
+                "text": "const demoLine2273 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 34,
+                "text": "  const demoLine2274 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 35,
+                "text": "const demoLine578 = 1;"
+              },
+              {
+                "kind": "context",
+                "oldLine": 31,
+                "newLine": 36,
+                "text": "const demoLine2275 = 1;"
+              }
+            ]
+          }
+        ],
+        "oldLineCount": 31,
+        "newLineCount": 36
+      },
+      {
+        "fileId": "f5",
+        "oldPath": "src/demo/views/CatalogPage.tsx",
+        "newPath": "src/demo/views/CatalogPage.tsx",
+        "change": "modified",
+        "binary": false,
+        "generated": false,
+        "additions": 3,
+        "deletions": 1,
+        "truncated": false,
+        "hunks": [
+          {
+            "hunkId": "f5.h1",
+            "oldStart": 8,
+            "oldLines": 3,
+            "newStart": 8,
+            "newLines": 5,
+            "header": "@@ -1 +1 @@",
+            "lines": [
+              {
+                "kind": "context",
+                "oldLine": 8,
+                "newLine": 8,
+                "text": "const demoLine2276 = 1;"
+              },
+              {
+                "kind": "del",
+                "oldLine": 9,
+                "text": "Synthetic text 1274"
+              },
+              {
+                "kind": "add",
+                "newLine": 9,
+                "text": "  const demoLine2277 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 10,
+                "text": "  const demoLine2278 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 11,
+                "text": "  const demoLine2279 = 1;"
+              },
+              {
+                "kind": "context",
+                "oldLine": 10,
+                "newLine": 12,
+                "text": "  const demoLine2280 = 1;"
+              }
+            ]
+          }
+        ],
+        "oldLineCount": 14,
+        "newLineCount": 16
+      },
+      {
+        "fileId": "f6",
+        "oldPath": "src/demo/part-378.ts",
+        "newPath": "src/demo/part-378.ts",
+        "change": "modified",
+        "binary": false,
+        "generated": false,
+        "additions": 6,
+        "deletions": 0,
+        "truncated": false,
+        "hunks": [
+          {
+            "hunkId": "f6.h1",
+            "oldStart": 30,
+            "oldLines": 1,
+            "newStart": 30,
+            "newLines": 7,
+            "header": "@@ -1 +1 @@",
+            "lines": [
+              {
+                "kind": "context",
+                "oldLine": 30,
+                "newLine": 30,
+                "text": ""
+              },
+              {
+                "kind": "add",
+                "newLine": 31,
+                "text": "  const demoLine2281 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 32,
+                "text": "    const demoLine2282 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 33,
+                "text": "    const demoLine2283 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 34,
+                "text": "  const demoLine891 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 35,
+                "text": ""
+              },
+              {
+                "kind": "add",
+                "newLine": 36,
+                "text": "  const demoLine2284 = 1;"
+              }
+            ]
+          }
+        ],
+        "oldLineCount": 31,
+        "newLineCount": 37
+      },
+      {
+        "fileId": "f7",
+        "oldPath": "src/demo/part-379.ts",
+        "newPath": "src/demo/part-379.ts",
+        "change": "modified",
+        "binary": false,
+        "generated": false,
+        "additions": 3,
+        "deletions": 0,
+        "truncated": false,
+        "hunks": [
+          {
+            "hunkId": "f7.h1",
+            "oldStart": 4,
+            "oldLines": 1,
+            "newStart": 4,
+            "newLines": 4,
+            "header": "",
+            "lines": [
+              {
+                "kind": "context",
+                "oldLine": 4,
+                "newLine": 4,
+                "text": "const demoLine2285 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 5,
+                "text": "const demoLine2286 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 6,
+                "text": "  const demoLine2287 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 7,
+                "text": "const demoLine578 = 1;"
+              }
+            ]
+          }
+        ],
+        "oldLineCount": 4,
+        "newLineCount": 7
+      },
+      {
+        "fileId": "f8",
+        "oldPath": "src/demo/part-380.ts",
+        "newPath": "src/demo/part-380.ts",
+        "change": "modified",
+        "binary": false,
+        "generated": true,
+        "additions": 9,
+        "deletions": 3,
+        "truncated": false,
+        "hunks": [
+          {
+            "hunkId": "f8.h1",
+            "oldStart": 210,
+            "oldLines": 4,
+            "newStart": 210,
+            "newLines": 10,
+            "header": "@@ -1 +1 @@",
+            "lines": [
+              {
+                "kind": "context",
+                "oldLine": 210,
+                "newLine": 210,
+                "text": "const demoLine2288 = 1;"
+              },
+              {
+                "kind": "del",
+                "oldLine": 211,
+                "text": "Synthetic text 1275"
+              },
+              {
+                "kind": "del",
+                "oldLine": 212,
+                "text": "Synthetic text 1276"
+              },
+              {
+                "kind": "del",
+                "oldLine": 213,
+                "text": "Synthetic text 1276"
+              },
+              {
+                "kind": "add",
+                "newLine": 211,
+                "text": "  const demoLine2289 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 212,
+                "text": "  const demoLine2290 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 213,
+                "text": "  const demoLine2290 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 214,
+                "text": "  const demoLine2290 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 215,
+                "text": "  const demoLine2290 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 216,
+                "text": "  const demoLine2290 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 217,
+                "text": "  const demoLine2290 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 218,
+                "text": "  const demoLine2290 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 219,
+                "text": "  const demoLine2290 = 1;"
+              },
+              {
+                "kind": "context",
+                "oldLine": 214,
+                "newLine": 220,
+                "text": "const demoLine578 = 1;"
+              }
+            ]
+          }
+        ],
+        "oldLineCount": 240,
+        "newLineCount": 246
+      }
+    ]
+  },
+  "content": {
+    "schemaVersion": 1,
+    "batch": {
+      "title": "Synthetic text 1268",
+      "summary": "Synthetic text 1277"
+    },
+    "readingOrder": [
+      "u1",
+      "u2",
+      "u3",
+      "u4",
+      "u5",
+      "u6"
+    ],
+    "groups": [
+      {
+        "groupId": "g1",
+        "title": "Synthetic text 1268",
+        "summary": "Synthetic text 1277",
+        "unitIds": [
+          "u1",
+          "u2",
+          "u3",
+          "u4",
+          "u5",
+          "u6"
+        ],
+        "hunkCount": 9,
+        "status": "ok"
+      }
+    ],
+    "units": [
+      {
+        "unitId": "u1",
+        "title": "Synthetic text 1278",
+        "tier": "human",
+        "tierReason": "",
+        "selfAssessment": {
+          "level": "concern",
+          "reason": "Synthetic text 1279",
+          "evidenceIds": []
+        },
+        "role": "core",
+        "hunkIds": [
+          "f3.h1",
+          "f2.h1",
+          "f7.h1"
+        ],
+        "hunkCount": 3,
+        "groupId": "g1",
+        "narrative": {
+          "facts": [
+            {
+              "text": "示例说明 1280",
+              "evidenceId": "e1"
+            },
+            {
+              "text": "示例说明 1281"
+            }
+          ],
+          "briefed": [
+            {
+              "text": "示例说明 1280",
+              "evidenceId": "e1"
+            },
+            {
+              "text": "示例说明 1282"
+            },
+            {
+              "text": "示例说明 1283",
+              "evidenceId": "e3"
+            },
+            {
+              "text": "示例说明 560"
+            }
+          ],
+          "explained": [
+            {
+              "text": "示例说明 1280",
+              "evidenceId": "e1"
+            },
+            {
+              "text": "示例说明 1282"
+            },
+            {
+              "text": "示例说明 1283",
+              "evidenceId": "e3"
+            },
+            {
+              "text": "示例说明 560"
+            },
+            {
+              "text": "示例说明 1284",
+              "evidenceId": "e4"
+            },
+            {
+              "text": "示例说明 1285"
+            },
+            {
+              "text": "示例说明 1286",
+              "evidenceId": "e5"
+            },
+            {
+              "text": "示例说明 560"
+            }
+          ],
+          "guided": [
+            {
+              "text": "示例说明 1287"
+            },
+            {
+              "text": "示例说明 1288",
+              "evidenceId": "e2"
+            },
+            {
+              "text": "示例说明 584"
+            },
+            {
+              "text": "示例说明 1289",
+              "evidenceId": "e3"
+            },
+            {
+              "text": "示例说明 1290"
+            }
+          ]
+        },
+        "flow": {
+          "subject": "Synthetic text 1291",
+          "anchor": {
+            "path": "src/demo/part-375.ts",
+            "startLine": 18,
+            "endLine": 25
+          },
+          "before": [
+            {
+              "label": "Synthetic text 1291",
+              "tone": "normal"
+            },
+            {
+              "label": "Synthetic text 1293",
+              "tone": "normal"
+            },
+            {
+              "label": "Synthetic text 1294",
+              "tone": "result"
+            }
+          ],
+          "after": [
+            {
+              "label": "Synthetic text 1291",
+              "tone": "normal"
+            },
+            {
+              "label": "Synthetic text 1296",
+              "tone": "normal"
+            },
+            {
+              "label": "Synthetic text 1297",
+              "tone": "normal"
+            },
+            {
+              "label": "Synthetic text 1298",
+              "tone": "normal"
+            },
+            {
+              "label": "Synthetic text 1294",
+              "tone": "result"
+            }
+          ]
+        },
+        "keyLines": [
+          {
+            "path": "src/demo/part-375.ts",
+            "line": 23,
+            "code": "  const demoLine2267 = 1;",
+            "note": "Synthetic text 1300"
+          },
+          {
+            "path": "src/demo/part-374.ts",
+            "line": 43,
+            "code": "  const demoLine2261 = 1;",
+            "note": "Synthetic text 1302"
+          }
+        ],
+        "criteria": {
+          "source": {
+            "kind": "issue",
+            "iid": 212,
+            "title": "Synthetic text 1303"
+          },
+          "items": [
+            {
+              "text": "Synthetic text 1304",
+              "status": "done",
+              "detail": "Synthetic text 1305",
+              "evidenceIds": [
+                "e1b"
+              ]
+            },
+            {
+              "text": "Synthetic text 1306",
+              "status": "done",
+              "detail": "Synthetic text 1307",
+              "evidenceIds": [
+                "e1"
+              ]
+            },
+            {
+              "text": "Synthetic text 1308",
+              "status": "no_evidence",
+              "detail": "Synthetic text 1309",
+              "evidenceIds": [
+                "e4"
+              ]
+            }
+          ]
+        },
+        "blastRadius": [],
+        "conflicts": [
+          {
+            "conflictId": "Synthetic text 1310",
+            "title": "Synthetic text 1311",
+            "anchor": {
+              "path": "src/demo/part-375.ts",
+              "line": 23
+            },
+            "sides": [
+              {
+                "label": "Synthetic text 1312",
+                "statement": "Synthetic text 1313",
+                "evidenceId": "e2"
+              },
+              {
+                "label": "Synthetic text 1314",
+                "statement": "Synthetic text 1315",
+                "evidenceId": "e3"
+              }
+            ],
+            "current": 0,
+            "note": "Synthetic text 1316"
+          }
+        ],
+        "suggestion": {
+          "verdict": "needs_decision",
+          "items": [
+            {
+              "itemId": "u1.s1",
+              "text": "Synthetic text 1318",
+              "evidenceIds": [
+                "e2",
+                "e3"
+              ],
+              "findingIndexes": [
+                0
+              ]
+            },
+            {
+              "itemId": "u1.s2",
+              "text": "Synthetic text 1320",
+              "evidenceIds": [
+                "e4"
+              ],
+              "findingIndexes": []
+            }
+          ],
+          "findingIndexes": [
+            0
+          ]
+        }
+      },
+      {
+        "unitId": "u2",
+        "title": "Synthetic text 1321",
+        "tier": "human",
+        "tierReason": "",
+        "selfAssessment": {
+          "level": "concern",
+          "reason": "Synthetic text 1322",
+          "evidenceIds": []
+        },
+        "role": "core",
+        "hunkIds": [
+          "f4.h1",
+          "f4.h2"
+        ],
+        "hunkCount": 2,
+        "groupId": "g1",
+        "narrative": {
+          "facts": [
+            {
+              "text": "示例说明 1323",
+              "evidenceId": "e6"
+            }
+          ],
+          "briefed": [
+            {
+              "text": "示例说明 1324",
+              "evidenceId": "e6"
+            },
+            {
+              "text": "示例说明 1325"
+            }
+          ],
+          "explained": [
+            {
+              "text": "示例说明 1324",
+              "evidenceId": "e6"
+            },
+            {
+              "text": "示例说明 560"
+            },
+            {
+              "text": "示例说明 1326",
+              "evidenceId": "e7"
+            },
+            {
+              "text": "示例说明 1327"
+            }
+          ],
+          "guided": [
+            {
+              "text": "示例说明 1328"
+            },
+            {
+              "text": "示例说明 1329",
+              "evidenceId": "e7"
+            },
+            {
+              "text": "示例说明 560"
+            }
+          ]
+        },
+        "keyLines": [
+          {
+            "path": "src/demo/part-376.ts",
+            "line": 14,
+            "code": "  const demoLine2271 = 1;",
+            "note": "Synthetic text 1331"
+          }
+        ],
+        "blastRadius": [
+          {
+            "title": "Synthetic text 1332",
+            "detail": "Synthetic text 1333",
+            "level": "risk",
+            "evidenceIds": [
+              "e7"
+            ]
+          }
+        ],
+        "conflicts": [],
+        "suggestion": {
+          "verdict": "needs_decision",
+          "items": [
+            {
+              "itemId": "u2.s1",
+              "text": "Synthetic text 1335",
+              "evidenceIds": [
+                "e7"
+              ],
+              "findingIndexes": [
+                1
+              ]
+            }
+          ],
+          "findingIndexes": [
+            1
+          ]
+        }
+      },
+      {
+        "unitId": "u3",
+        "title": "Synthetic text 1336",
+        "tier": "human",
+        "tierReason": "",
+        "selfAssessment": {
+          "level": "defect",
+          "reason": "Synthetic text 1337",
+          "evidenceIds": []
+        },
+        "role": "core",
+        "hunkIds": [
+          "f1.h1"
+        ],
+        "hunkCount": 1,
+        "groupId": "g1",
+        "narrative": {
+          "facts": [
+            {
+              "text": "示例说明 1338",
+              "evidenceId": "e8"
+            }
+          ],
+          "briefed": [
+            {
+              "text": "示例说明 1339"
+            },
+            {
+              "text": "示例说明 1340",
+              "evidenceId": "e8"
+            },
+            {
+              "text": "示例说明 560"
+            }
+          ],
+          "explained": [
+            {
+              "text": "示例说明 1339"
+            },
+            {
+              "text": "示例说明 1340",
+              "evidenceId": "e8"
+            },
+            {
+              "text": "示例说明 560"
+            },
+            {
+              "text": "示例说明 1341",
+              "evidenceId": "e9"
+            },
+            {
+              "text": "示例说明 1342"
+            },
+            {
+              "text": "示例说明 1343",
+              "evidenceId": "e10"
+            },
+            {
+              "text": "示例说明 560"
+            }
+          ],
+          "guided": [
+            {
+              "text": "示例说明 1344"
+            },
+            {
+              "text": "示例说明 1345",
+              "evidenceId": "e9"
+            },
+            {
+              "text": "示例说明 733"
+            },
+            {
+              "text": "示例说明 1346",
+              "evidenceId": "e10"
+            },
+            {
+              "text": "示例说明 560"
+            }
+          ]
+        },
+        "flow": {
+          "subject": "Synthetic text 1347",
+          "anchor": {
+            "path": "src/demo/part-373.go",
+            "startLine": 29,
+            "endLine": 36
+          },
+          "before": [
+            {
+              "label": "Synthetic text 1347",
+              "tone": "normal"
+            },
+            {
+              "label": "Synthetic text 1348",
+              "tone": "normal",
+              "edge": "Synthetic text 1349"
+            },
+            {
+              "label": "Synthetic text 1350",
+              "tone": "error"
+            }
+          ],
+          "after": [
+            {
+              "label": "Synthetic text 1347",
+              "tone": "normal"
+            },
+            {
+              "label": "Synthetic text 1352",
+              "tone": "normal",
+              "edge": "Synthetic text 1349"
+            },
+            {
+              "label": "Synthetic text 1353",
+              "tone": "normal",
+              "repeat": 3
+            },
+            {
+              "label": "Synthetic text 1354",
+              "tone": "result"
+            }
+          ]
+        },
+        "keyLines": [
+          {
+            "path": "src/demo/part-373.go",
+            "line": 29,
+            "code": "\tconst demoLine2248 = 1;",
+            "note": "Synthetic text 1356"
+          },
+          {
+            "path": "src/demo/part-373.go",
+            "line": 31,
+            "code": "\t\tconst demoLine2250 = 1;",
+            "note": "Synthetic text 1358"
+          },
+          {
+            "path": "src/demo/part-373.go",
+            "line": 34,
+            "code": "\t\tconst demoLine2253 = 1;",
+            "note": "Synthetic text 1360"
+          }
+        ],
+        "criteria": {
+          "source": {
+            "kind": "issue",
+            "iid": 318,
+            "title": "Synthetic text 1361"
+          },
+          "items": [
+            {
+              "text": "Synthetic text 1362",
+              "status": "done",
+              "detail": "Synthetic text 1363",
+              "evidenceIds": [
+                "e8"
+              ]
+            },
+            {
+              "text": "Synthetic text 1364",
+              "status": "not_done",
+              "detail": "Synthetic text 1365",
+              "evidenceIds": [
+                "e9",
+                "e11"
+              ]
+            },
+            {
+              "text": "Synthetic text 1366",
+              "status": "no_evidence",
+              "detail": "Synthetic text 1367",
+              "evidenceIds": [
+                "e10"
+              ]
+            }
+          ]
+        },
+        "blastRadius": [
+          {
+            "title": "Synthetic text 1368",
+            "detail": "Synthetic text 1369",
+            "level": "risk",
+            "evidenceIds": [
+              "e12"
+            ]
+          }
+        ],
+        "conflicts": [],
+        "suggestion": {
+          "verdict": "request_changes",
+          "items": [
+            {
+              "itemId": "u3.s1",
+              "text": "Synthetic text 1371",
+              "evidenceIds": [
+                "e9",
+                "e11"
+              ],
+              "findingIndexes": [
+                2
+              ]
+            },
+            {
+              "itemId": "u3.s2",
+              "text": "Synthetic text 1373",
+              "evidenceIds": [
+                "e10"
+              ],
+              "findingIndexes": [
+                3
+              ]
+            }
+          ],
+          "findingIndexes": [
+            2,
+            3
+          ]
+        }
+      },
+      {
+        "unitId": "u4",
+        "title": "Synthetic text 1374",
+        "tier": "human",
+        "tierReason": "",
+        "selfAssessment": {
+          "level": "clean",
+          "reason": "Synthetic text 1375",
+          "evidenceIds": []
+        },
+        "role": "wiring",
+        "hunkIds": [
+          "f5.h1"
+        ],
+        "hunkCount": 1,
+        "groupId": "g1",
+        "narrative": {
+          "facts": [
+            {
+              "text": "示例说明 1376",
+              "evidenceId": "e13"
+            }
+          ],
+          "briefed": [
+            {
+              "text": "示例说明 1377",
+              "evidenceId": "e13"
+            },
+            {
+              "text": "示例说明 1378"
+            }
+          ],
+          "explained": [
+            {
+              "text": "示例说明 1377",
+              "evidenceId": "e13"
+            },
+            {
+              "text": "示例说明 1379"
+            }
+          ],
+          "guided": [
+            {
+              "text": "示例说明 1380"
+            }
+          ]
+        },
+        "keyLines": [],
+        "blastRadius": [],
+        "conflicts": [],
+        "suggestion": {
+          "verdict": "approve",
+          "items": [],
+          "findingIndexes": []
+        }
+      },
+      {
+        "unitId": "u5",
+        "title": "Synthetic text 1381",
+        "tier": "human",
+        "tierReason": "",
+        "selfAssessment": {
+          "level": "clean",
+          "reason": "只调整目录页面的测试与小型辅助函数。",
+          "evidenceIds": []
+        },
+        "role": "wiring",
+        "hunkIds": [
+          "f6.h1"
+        ],
+        "hunkCount": 1,
+        "groupId": "g1",
+        "narrative": {
+          "facts": [
+            {
+              "text": "示例说明 1383",
+              "evidenceId": "e4"
+            }
+          ],
+          "briefed": [
+            {
+              "text": "示例说明 1383",
+              "evidenceId": "e4"
+            }
+          ],
+          "explained": [
+            {
+              "text": "示例说明 1383",
+              "evidenceId": "e4"
+            }
+          ],
+          "guided": [
+            {
+              "text": "示例说明 1384"
+            }
+          ]
+        },
+        "keyLines": [],
+        "blastRadius": [],
+        "conflicts": [],
+        "suggestion": {
+          "verdict": "approve",
+          "items": [],
+          "findingIndexes": []
+        }
+      },
+      {
+        "unitId": "u6",
+        "title": "生成文件",
+        "tier": "static",
+        "tierReason": "由服务端判定为生成文件，不计入审阅进度。",
+        "hunkIds": [
+          "f8.h1"
+        ],
+        "narrative": {
+          "facts": [
+            {
+              "text": "服务端判定为生成文件的 1 处改动（12 行），不交给 agent 整理。"
+            }
+          ],
+          "briefed": [
+            {
+              "text": "服务端判定为生成文件的 1 处改动（12 行），不交给 agent 整理。"
+            }
+          ],
+          "explained": [
+            {
+              "text": "服务端判定为生成文件的 1 处改动（12 行），不交给 agent 整理。"
+            }
+          ],
+          "guided": [
+            {
+              "text": "服务端判定为生成文件的 1 处改动（12 行），不交给 agent 整理。"
+            }
+          ]
+        },
+        "keyLines": [],
+        "blastRadius": [],
+        "conflicts": [],
+        "suggestion": {
+          "verdict": "approve",
+          "items": [],
+          "findingIndexes": []
+        },
+        "synthetic": true,
+        "role": "mechanical",
+        "hunkCount": 1,
+        "groupId": "g1"
+      }
+    ],
+    "evidence": [
+      {
+        "id": "e1",
+        "kind": "source",
+        "label": "Synthetic text 1388",
+        "path": "src/demo/part-375.ts",
+        "startLine": 21,
+        "endLine": 23,
+        "verification": "verified",
+        "anchor": {
+          "hunkId": "f3.h1",
+          "newLine": 21
+        }
+      },
+      {
+        "id": "e1b",
+        "kind": "source",
+        "label": "Synthetic text 1389",
+        "path": "src/demo/part-374.ts",
+        "startLine": 42,
+        "endLine": 43,
+        "verification": "verified",
+        "anchor": {
+          "hunkId": "f2.h1",
+          "newLine": 42
+        }
+      },
+      {
+        "id": "e2",
+        "kind": "ticket",
+        "label": "Synthetic text 1312",
+        "issueIid": 212,
+        "quote": "Synthetic text 1390",
+        "verification": "verified"
+      },
+      {
+        "id": "e3",
+        "kind": "history",
+        "label": "Synthetic text 1314",
+        "commitSha": "000000000000000000000000000000000000000a",
+        "quote": "Synthetic text 1391",
+        "verification": "verified"
+      },
+      {
+        "id": "e4",
+        "kind": "source",
+        "label": "Synthetic text 1392",
+        "path": "src/demo/part-378.ts",
+        "startLine": 31,
+        "endLine": 36,
+        "verification": "verified",
+        "anchor": {
+          "hunkId": "f6.h1",
+          "newLine": 31
+        }
+      },
+      {
+        "id": "e5",
+        "kind": "finding",
+        "label": "Synthetic text 1393",
+        "findingIndex": 0,
+        "verification": "verified"
+      },
+      {
+        "id": "e6",
+        "kind": "source",
+        "label": "Synthetic text 1394",
+        "path": "src/demo/part-376.ts",
+        "startLine": 13,
+        "endLine": 15,
+        "verification": "verified",
+        "anchor": {
+          "hunkId": "f4.h1",
+          "newLine": 13
+        }
+      },
+      {
+        "id": "e7",
+        "kind": "graph",
+        "label": "Synthetic text 1395",
+        "symbol": "demoSymbol187",
+        "callers": [
+          {
+            "path": "src/demo/part-375.ts",
+            "line": 21
+          },
+          {
+            "path": "src/demo/part-381.ts",
+            "line": 17
+          },
+          {
+            "path": "src/demo/part-382.ts",
+            "line": 22
+          }
+        ],
+        "verification": "verified",
+        "anchor": {
+          "hunkId": "f3.h1",
+          "newLine": 21
+        }
+      },
+      {
+        "id": "e8",
+        "kind": "source",
+        "label": "Synthetic text 1396",
+        "path": "src/demo/part-373.go",
+        "startLine": 29,
+        "endLine": 36,
+        "verification": "verified",
+        "anchor": {
+          "hunkId": "f1.h1",
+          "newLine": 29
+        }
+      },
+      {
+        "id": "e9",
+        "kind": "source",
+        "label": "Synthetic text 1397",
+        "path": "src/demo/part-373.go",
+        "startLine": 34,
+        "verification": "verified",
+        "anchor": {
+          "hunkId": "f1.h1",
+          "newLine": 34
+        }
+      },
+      {
+        "id": "e10",
+        "kind": "gap",
+        "label": "Synthetic text 1398",
+        "description": "Synthetic text 1399",
+        "verification": "not_applicable",
+        "at": {
+          "path": "src/demo/part-373.go",
+          "line": 29
+        },
+        "anchor": {
+          "hunkId": "f1.h1",
+          "newLine": 29
+        }
+      },
+      {
+        "id": "e11",
+        "kind": "doc",
+        "label": "Synthetic text 1400",
+        "path": "src/demo/part-383.md",
+        "quote": "Synthetic text 1401",
+        "verification": "verified"
+      },
+      {
+        "id": "e12",
+        "kind": "graph",
+        "label": "Synthetic text 1402",
+        "symbol": "demoSymbol188",
+        "callers": [
+          {
+            "path": "src/demo/part-384.go",
+            "line": 88
+          },
+          {
+            "path": "src/demo/part-385.go",
+            "line": 41
+          },
+          {
+            "path": "src/demo/part-386.go",
+            "line": 63
+          }
+        ],
+        "verification": "verified"
+      },
+      {
+        "id": "e13",
+        "kind": "source",
+        "label": "Synthetic text 1403",
+        "path": "src/demo/views/CatalogPage.tsx",
+        "startLine": 9,
+        "endLine": 11,
+        "verification": "unverified",
+        "verificationNote": "Synthetic text 1404",
+        "anchor": {
+          "hunkId": "f5.h1",
+          "newLine": 9
+        }
+      }
+    ]
+  },
+  "validation": {
+    "fatal": [],
+    "repairs": [
+      {
+        "rule": "V6.dangling",
+        "path": "src/demo/part-387",
+        "message": "Synthetic text 1405"
+      }
+    ],
+    "warnings": [
+      {
+        "rule": "V4.unverified",
+        "path": "src/demo/part-388",
+        "message": "Synthetic text 1406"
+      }
+    ]
+  },
+  "readOnly": false,
+  "viewer": {
+    "viewedHunkIds": [],
+    "decidedUnitIds": []
+  },
+  "findingDiscussions": [
+    {
+      "findingIndex": 0,
+      "discussionId": "Synthetic text 1407",
+      "noteUrl": "https://gitlab.example.com/demo/synthetic/-/merge_requests/4"
+    },
+    {
+      "findingIndex": 1,
+      "discussionId": "Synthetic text 1408",
+      "noteUrl": "https://gitlab.example.com/demo/synthetic/-/merge_requests/5"
+    },
+    {
+      "findingIndex": 2,
+      "discussionId": "Synthetic text 1409",
+      "noteUrl": "https://gitlab.example.com/demo/synthetic/-/merge_requests/6"
+    },
+    {
+      "findingIndex": 3,
+      "discussionId": "Synthetic text 1410",
+      "noteUrl": "https://gitlab.example.com/demo/synthetic/-/merge_requests/7"
+    }
+  ]
+}

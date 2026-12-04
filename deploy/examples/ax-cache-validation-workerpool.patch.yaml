@@ -1,0 +1,9 @@
+# Example overlay for the existing validation pool. Supply it to that pool's
+# deployment source after operator approval. This file is not an apply target.
+apiVersion: ate.dev/v1alpha1
+kind: WorkerPool
+metadata:
+  namespace: ate-system
+  name: ci-agent-ax-validation
+  labels:
+    ci-agent.dev/cache-validation-pool: ci-agent-ax-validation

@@ -1,0 +1,19 @@
+{
+  "comments": [
+    {
+      "body": "网络请求未捕获异常。",
+      "category": "issue",
+      "severity": "medium",
+      "title": "缺少错误处理",
+      "location": {
+        "path": "packages/gitlab/src/client.ts",
+        "line": 12
+      }
+    }
+  ],
+  "funnel": {
+    "candidateBlocks": 1,
+    "parsedBlocks": 1,
+    "extractedComments": 1
+  }
+}

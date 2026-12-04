@@ -1,0 +1,1103 @@
+{
+  "$comment": "Synthetic Dev Agent review fixture.",
+  "f15.h1": {
+    "lines": [
+      {
+        "kind": "add",
+        "text": "const demoLine49 = 1;",
+        "newLine": 1
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine635 = 1;",
+        "newLine": 2
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine636 = 1;",
+        "newLine": 3
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine637 = 1;",
+        "newLine": 4
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine638 = 1;",
+        "newLine": 5
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine56 = 1;",
+        "newLine": 6
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine57 = 1;",
+        "newLine": 7
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine639 = 1;",
+        "newLine": 8
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine61 = 1;",
+        "newLine": 9
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 10
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine640 = 1;",
+        "newLine": 11
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine641 = 1;",
+        "newLine": 12
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine642 = 1;",
+        "moved": {
+          "line": 102,
+          "side": "old",
+          "hunkId": "f4.h5"
+        },
+        "newLine": 13
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine643 = 1;",
+        "moved": {
+          "line": 103,
+          "side": "old",
+          "hunkId": "f4.h5"
+        },
+        "newLine": 14
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine644 = 1;",
+        "moved": {
+          "line": 104,
+          "side": "old",
+          "hunkId": "f4.h5"
+        },
+        "newLine": 15
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine645 = 1;",
+        "moved": {
+          "line": 105,
+          "side": "old",
+          "hunkId": "f4.h5"
+        },
+        "newLine": 16
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine646 = 1;",
+        "moved": {
+          "line": 106,
+          "side": "old",
+          "hunkId": "f4.h5"
+        },
+        "newLine": 17
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine647 = 1;",
+        "moved": {
+          "line": 107,
+          "side": "old",
+          "hunkId": "f4.h5"
+        },
+        "newLine": 18
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine143 = 1;",
+        "moved": {
+          "line": 108,
+          "side": "old",
+          "hunkId": "f4.h5"
+        },
+        "newLine": 19
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine648 = 1;",
+        "moved": {
+          "line": 109,
+          "side": "old",
+          "hunkId": "f4.h5"
+        },
+        "newLine": 20
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine649 = 1;",
+        "moved": {
+          "line": 110,
+          "side": "old",
+          "hunkId": "f4.h5"
+        },
+        "newLine": 21
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine650 = 1;",
+        "moved": {
+          "line": 111,
+          "side": "old",
+          "hunkId": "f4.h5"
+        },
+        "newLine": 22
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine651 = 1;",
+        "moved": {
+          "line": 112,
+          "side": "old",
+          "hunkId": "f4.h5"
+        },
+        "newLine": 23
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine652 = 1;",
+        "moved": {
+          "line": 113,
+          "side": "old",
+          "hunkId": "f4.h5"
+        },
+        "newLine": 24
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine653 = 1;",
+        "moved": {
+          "line": 114,
+          "side": "old",
+          "hunkId": "f4.h5"
+        },
+        "newLine": 25
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine654 = 1;",
+        "moved": {
+          "line": 115,
+          "side": "old",
+          "hunkId": "f4.h5"
+        },
+        "newLine": 26
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine104 = 1;",
+        "moved": {
+          "line": 116,
+          "side": "old",
+          "hunkId": "f4.h5"
+        },
+        "newLine": 27
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 28
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine655 = 1;",
+        "newLine": 29
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine656 = 1;",
+        "newLine": 30
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine657 = 1;",
+        "newLine": 31
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine104 = 1;",
+        "newLine": 32
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 33
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine658 = 1;",
+        "newLine": 34
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine659 = 1;",
+        "moved": {
+          "line": 688,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 35
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine660 = 1;",
+        "moved": {
+          "line": 689,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 36
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine104 = 1;",
+        "moved": {
+          "line": 690,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 37
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 38
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine661 = 1;",
+        "newLine": 39
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine662 = 1;",
+        "newLine": 40
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine663 = 1;",
+        "newLine": 41
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine664 = 1;",
+        "newLine": 42
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine665 = 1;",
+        "newLine": 43
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine666 = 1;",
+        "newLine": 44
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine39 = 1;",
+        "newLine": 45
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 46
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine667 = 1;",
+        "newLine": 47
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine668 = 1;",
+        "newLine": 48
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine669 = 1;",
+        "newLine": 49
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine29 = 1;",
+        "newLine": 50
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 51
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine670 = 1;",
+        "newLine": 52
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 53
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine671 = 1;",
+        "newLine": 54
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine672 = 1;",
+        "newLine": 55
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine673 = 1;",
+        "newLine": 56
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine674 = 1;",
+        "newLine": 57
+      },
+      {
+        "kind": "add",
+        "text": "        const demoLine675 = 1;",
+        "newLine": 58
+      },
+      {
+        "kind": "add",
+        "text": "        const demoLine676 = 1;",
+        "newLine": 59
+      },
+      {
+        "kind": "add",
+        "text": "        const demoLine677 = 1;",
+        "newLine": 60
+      },
+      {
+        "kind": "add",
+        "text": "        const demoLine678 = 1;",
+        "newLine": 61
+      },
+      {
+        "kind": "add",
+        "text": "        const demoLine679 = 1;",
+        "newLine": 62
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine185 = 1;",
+        "newLine": 63
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine680 = 1;",
+        "newLine": 64
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine29 = 1;",
+        "newLine": 65
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 66
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine681 = 1;",
+        "newLine": 67
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine672 = 1;",
+        "newLine": 68
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine673 = 1;",
+        "newLine": 69
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine682 = 1;",
+        "newLine": 70
+      },
+      {
+        "kind": "add",
+        "text": "        const demoLine676 = 1;",
+        "newLine": 71
+      },
+      {
+        "kind": "add",
+        "text": "        const demoLine677 = 1;",
+        "newLine": 72
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine185 = 1;",
+        "newLine": 73
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine680 = 1;",
+        "newLine": 74
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine29 = 1;",
+        "newLine": 75
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 76
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine683 = 1;",
+        "newLine": 77
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine672 = 1;",
+        "newLine": 78
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine673 = 1;",
+        "newLine": 79
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine684 = 1;",
+        "newLine": 80
+      },
+      {
+        "kind": "add",
+        "text": "        const demoLine685 = 1;",
+        "newLine": 81
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine185 = 1;",
+        "newLine": 82
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine680 = 1;",
+        "newLine": 83
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine29 = 1;",
+        "newLine": 84
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 85
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine686 = 1;",
+        "newLine": 86
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine104 = 1;",
+        "newLine": 87
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 88
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine687 = 1;",
+        "newLine": 89
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine688 = 1;",
+        "moved": {
+          "line": 693,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 90
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 91
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine689 = 1;",
+        "moved": {
+          "line": 695,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 92
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine104 = 1;",
+        "moved": {
+          "line": 696,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 93
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 94
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine690 = 1;",
+        "newLine": 95
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine691 = 1;",
+        "newLine": 96
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 97
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine670 = 1;",
+        "newLine": 98
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 99
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine692 = 1;",
+        "moved": {
+          "line": 709,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 100
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine672 = 1;",
+        "moved": {
+          "line": 710,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 101
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine693 = 1;",
+        "moved": {
+          "line": 711,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 102
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine694 = 1;",
+        "moved": {
+          "line": 712,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 103
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine695 = 1;",
+        "moved": {
+          "line": 713,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 104
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine696 = 1;",
+        "moved": {
+          "line": 714,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 105
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine697 = 1;",
+        "newLine": 106
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine698 = 1;",
+        "newLine": 107
+      },
+      {
+        "kind": "add",
+        "text": "        const demoLine699 = 1;",
+        "newLine": 108
+      },
+      {
+        "kind": "add",
+        "text": "        const demoLine700 = 1;",
+        "newLine": 109
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine673 = 1;",
+        "newLine": 110
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine680 = 1;",
+        "moved": {
+          "line": 718,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 111
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine29 = 1;",
+        "moved": {
+          "line": 719,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 112
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 113
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine701 = 1;",
+        "moved": {
+          "line": 720,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 114
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine672 = 1;",
+        "moved": {
+          "line": 721,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 115
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine702 = 1;",
+        "moved": {
+          "line": 722,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 116
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine703 = 1;",
+        "moved": {
+          "line": 723,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 117
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine704 = 1;",
+        "moved": {
+          "line": 724,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 118
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine673 = 1;",
+        "newLine": 119
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine680 = 1;",
+        "moved": {
+          "line": 726,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 120
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine29 = 1;",
+        "moved": {
+          "line": 727,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 121
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 122
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine705 = 1;",
+        "moved": {
+          "line": 728,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 123
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine672 = 1;",
+        "moved": {
+          "line": 729,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 124
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine706 = 1;",
+        "moved": {
+          "line": 730,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 125
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine707 = 1;",
+        "newLine": 126
+      },
+      {
+        "kind": "add",
+        "text": "      const demoLine673 = 1;",
+        "newLine": 127
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine680 = 1;",
+        "newLine": 128
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine29 = 1;",
+        "newLine": 129
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 130
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine686 = 1;",
+        "newLine": 131
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine104 = 1;",
+        "newLine": 132
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 133
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine708 = 1;",
+        "newLine": 134
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine709 = 1;",
+        "newLine": 135
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine710 = 1;",
+        "newLine": 136
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine711 = 1;",
+        "newLine": 137
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine712 = 1;",
+        "newLine": 138
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine713 = 1;",
+        "newLine": 139
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine714 = 1;",
+        "newLine": 140
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine715 = 1;",
+        "newLine": 141
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 142
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine716 = 1;",
+        "newLine": 143
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 144
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine717 = 1;",
+        "moved": {
+          "line": 746,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 145
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine718 = 1;",
+        "moved": {
+          "line": 747,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 146
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine719 = 1;",
+        "moved": {
+          "line": 748,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 147
+      },
+      {
+        "kind": "add",
+        "text": "    const demoLine720 = 1;",
+        "moved": {
+          "line": 749,
+          "side": "old",
+          "hunkId": "f4.h12"
+        },
+        "newLine": 148
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine143 = 1;",
+        "newLine": 149
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine104 = 1;",
+        "newLine": 150
+      },
+      {
+        "kind": "add",
+        "text": "",
+        "newLine": 151
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine721 = 1;",
+        "newLine": 152
+      },
+      {
+        "kind": "add",
+        "text": " const demoLine722 = 1;",
+        "newLine": 153
+      },
+      {
+        "kind": "add",
+        "text": " const demoLine723 = 1;",
+        "newLine": 154
+      },
+      {
+        "kind": "add",
+        "text": " const demoLine724 = 1;",
+        "newLine": 155
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine725 = 1;",
+        "newLine": 156
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine726 = 1;",
+        "newLine": 157
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine727 = 1;",
+        "newLine": 158
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine728 = 1;",
+        "newLine": 159
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine729 = 1;",
+        "newLine": 160
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine730 = 1;",
+        "newLine": 161
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine731 = 1;",
+        "newLine": 162
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine732 = 1;",
+        "newLine": 163
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine733 = 1;",
+        "newLine": 164
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine734 = 1;",
+        "newLine": 165
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine735 = 1;",
+        "newLine": 166
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine736 = 1;",
+        "newLine": 167
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine737 = 1;",
+        "newLine": 168
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine738 = 1;",
+        "newLine": 169
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine739 = 1;",
+        "newLine": 170
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine740 = 1;",
+        "newLine": 171
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine741 = 1;",
+        "newLine": 172
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine742 = 1;",
+        "newLine": 173
+      },
+      {
+        "kind": "add",
+        "text": "  const demoLine743 = 1;",
+        "newLine": 174
+      },
+      {
+        "kind": "add",
+        "text": "const demoLine744 = 1;",
+        "newLine": 175
+      }
+    ],
+    "header": "",
+    "hunkId": "f15.h1",
+    "newLines": 175,
+    "newStart": 1,
+    "oldLines": 0,
+    "oldStart": 0
+  }
+}

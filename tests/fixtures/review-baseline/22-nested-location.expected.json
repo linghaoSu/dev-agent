@@ -1,0 +1,19 @@
+{
+  "comments": [
+    {
+      "body": "查询字符串由用户输入拼接而成。",
+      "category": "issue",
+      "severity": "high",
+      "title": "SQL 注入",
+      "location": {
+        "path": "apps/server/src/db.ts",
+        "line": 210
+      }
+    }
+  ],
+  "funnel": {
+    "candidateBlocks": 1,
+    "parsedBlocks": 1,
+    "extractedComments": 1
+  }
+}

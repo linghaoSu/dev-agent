@@ -1,0 +1,540 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+
+import type { GitLabProject } from "@ci-agent/gitlab";
+import type { AgentName } from "@ci-agent/shared";
+import { actorIdentityFromOAuth } from "../actor-identity.ts";
+import type { AppConfig } from "../config.ts";
+import type { CredentialResolution } from "../credential-resolver.ts";
+import { credentialSupportsRunner, isCustomProviderMethod, type ProviderCatalog } from "../custom-provider.ts";
+import { AGENT_NAMES } from "../default-agent.ts";
+import { copilotModelSlotsForAgent } from "../provider-config.ts";
+import { isProviderConfigurableAgent, type CopilotModelCatalog } from "../provider-auth.ts";
+import {
+  CredentialBindingConflictError,
+  CredentialInputError,
+  toCredentialSummary,
+  type CredentialBindingRecord,
+  type CredentialBindingWithCredential,
+  type CredentialSummary,
+  type CredentialTargetKind,
+  type TaskStore,
+} from "../store.ts";
+import { isUsernameInList } from "./credentials.ts";
+import { MAINTAINER_ACCESS } from "./gitlab-project-connect.ts";
+import { parseGroupPath, parseProjectId, SCOPE_SETTINGS_ACCESS, ScopeGateError } from "./scope-gate.ts";
+import { hasWriteScope, oauthUserFromRequest, type AuthenticatedGitLabUser, type GitLabUserAuth } from "./gitlab-user-auth.ts";
+
+// AuditEvent predates service-wide resources and requires a project id; zero
+// denotes "not a GitLab project" for the group and system scopes.
+const GLOBAL_BINDING_AUDIT_PROJECT_ID = 0;
+
+/** Best-effort display snapshot only; a narrower shape than `ProjectConnectGitLab`. */
+export interface CredentialBindingGitLab {
+  getProject(projectId: number | string): Promise<GitLabProject>;
+}
+
+/**
+ * Called after the binding row is gone and the audit event has been written.
+ * The caller does not await the returned promise, so it must not be relied on
+ * for ordering against the HTTP response.
+ */
+export type CredentialBindingRemovedHook = (binding: {
+  credentialId: string;
+  bindingId: string;
+  targetKind: CredentialTargetKind;
+  targetRef?: string;
+}) => Promise<void>;
+
+export interface CredentialBindingRoutesDeps {
+  store: Pick<
+    TaskStore,
+    | "getCredential"
+    | "createCredentialBinding"
+    | "getCredentialBinding"
+    | "prioritizeCredentialBinding"
+    | "updateCredentialBindingModelMapping"
+    | "deleteCredentialBinding"
+    | "listCredentialBindingsByCredential"
+    | "listCredentialBindingsByTarget"
+    | "createAuditEvent"
+  >;
+  config: Pick<AppConfig, "gitlabUrl" | "agentAuthManagerUsers">;
+  userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel" | "groupAccessLevel">;
+  /** Caller-scoped client, used only for the project display snapshot. */
+  gitlabUserClientFactory: (accessToken: string) => CredentialBindingGitLab;
+  copilotCatalog?: (
+    credentialId: string,
+    options?: { forceRefresh?: boolean },
+  ) => Promise<CopilotModelCatalog>;
+  customProviderCatalog?: (credentialId: string) => Promise<ProviderCatalog>;
+  resolveTargetCredential?: (
+    agent: AgentName,
+    target: { targetKind: CredentialTargetKind; targetRef?: string },
+    bindingId?: string,
+  ) => Promise<CredentialResolution>;
+  /** Filled in by P2-7; the default only logs. */
+  onCredentialBindingRemoved?: CredentialBindingRemovedHook;
+}
+
+export interface CredentialBindingView {
+  id: string;
+  credentialId: string;
+  label: string;
+  ownerUsername: string;
+  ownerGitlabUserId: number;
+  agent?: CredentialSummary["agent"];
+  runnerAgent?: AgentName;
+  method: CredentialSummary["method"];
+  modelMapping?: Record<string, string>;
+  modelSlots?: Array<{ key: string; label: string; defaultModel: string; model?: string; required?: boolean }>;
+  verifiedOk?: boolean;
+  disabledReason?: string;
+  /** Present when the server resolved this exact scope through the task eligibility rules. */
+  effective?: boolean;
+  /** Exact runner winners; a legacy wildcard can win for one runner but lose for another. */
+  effectiveForAgents?: AgentName[];
+  targetKind: CredentialTargetKind;
+  targetRef?: string;
+  targetLabel?: string;
+  boundByUserId: number;
+  boundAt: string;
+}
+
+/** A resolved route target plus the audit metadata that scope implies. */
+interface BindingTarget {
+  targetKind: CredentialTargetKind;
+  targetRef?: string;
+  targetLabel?: string;
+  auditProjectId: number;
+}
+
+class BindingRouteError extends Error {
+  constructor(readonly statusCode: number, message: string, readonly code: string) {
+    super(message);
+  }
+}
+
+export function registerCredentialBindingRoutes(
+  fastify: FastifyInstance,
+  deps: CredentialBindingRoutesDeps,
+): void {
+  const { store, config, userAuth } = deps;
+
+  /**
+   * Unlike the console-wide `requireAgentAuthManager`, a deployment without
+   * OAuth is refused rather than waved through: without a signed-in user there
+   * is no `boundByUserId` and no way to tell whose credential is being bound.
+   */
+  const requireUser = (request: FastifyRequest): AuthenticatedGitLabUser => {
+    if (!userAuth.enabled) {
+      throw new BindingRouteError(503, "凭证绑定需要配置 GitLab OAuth", "oauth_required");
+    }
+    const user = oauthUserFromRequest(request);
+    if (!user) throw new BindingRouteError(401, "需要 GitLab 登录", "unauthorized");
+    return user;
+  };
+
+  const requireLevel = (level: number | "unavailable"): number => {
+    if (level === "unavailable") {
+      throw new BindingRouteError(503, "暂时无法向 GitLab 校验你的权限，请稍后重试", "access_check_unavailable");
+    }
+    if (level < SCOPE_SETTINGS_ACCESS) {
+      throw new BindingRouteError(403, "需要该范围的 Developer 及以上权限", "forbidden");
+    }
+    return level;
+  };
+
+  /** Resolves the route target and the caller's authority over existing bindings. */
+  const resolveTarget = async (
+    request: FastifyRequest,
+    scope: CredentialTargetKind,
+  ): Promise<{ user: AuthenticatedGitLabUser; target: BindingTarget; canUnbindOthers: boolean }> => {
+    const user = requireUser(request);
+    if (scope === "system") {
+      if (!hasWriteScope(user) || !isUsernameInList(user.username, config.agentAuthManagerUsers)) {
+        throw new BindingRouteError(403, "需要凭证管理员权限", "forbidden");
+      }
+      return {
+        user,
+        target: { targetKind: "system", auditProjectId: GLOBAL_BINDING_AUDIT_PROJECT_ID },
+        canUnbindOthers: true,
+      };
+    }
+    if (scope === "project") {
+      const projectId = parseProjectId((request.params as { projectId?: string }).projectId);
+      const level = requireLevel(await userAuth.projectAccessLevel(user, projectId));
+      return {
+        user,
+        target: { targetKind: "project", targetRef: projectId, auditProjectId: Number(projectId) },
+        canUnbindOthers: level >= MAINTAINER_ACCESS,
+      };
+    }
+    const groupPath = parseGroupPath((request.params as { groupPath?: string }).groupPath);
+    const level = requireLevel(await userAuth.groupAccessLevel(user, groupPath));
+    return {
+      user,
+      target: {
+        targetKind: "group",
+        targetRef: groupPath,
+        targetLabel: groupPath,
+        auditProjectId: GLOBAL_BINDING_AUDIT_PROJECT_ID,
+      },
+      canUnbindOthers: level >= MAINTAINER_ACCESS,
+    };
+  };
+
+  const listBindings = async (target: BindingTarget, canUnbindOthers: boolean) => {
+    const bindings = await store.listCredentialBindingsByTarget(target.targetKind, target.targetRef);
+    const resolveTargetCredential = deps.resolveTargetCredential;
+    if (!resolveTargetCredential) {
+      return { bindings: bindings.map((binding) => toBindingView(binding)), canUnbindOthers };
+    }
+    const effectiveAgents = new Map<string, AgentName[]>();
+    for (const agent of AGENT_NAMES) {
+      const resolved = await resolveTargetCredential(agent, target);
+      if (!resolved.ok && resolved.reason === "access_check_unavailable") {
+        throw new BindingRouteError(503, "暂时无法确认凭证所有者权限，请稍后重试", "access_check_unavailable");
+      }
+      if (resolved.ok) {
+        const agents = effectiveAgents.get(resolved.bindingId) ?? [];
+        agents.push(agent);
+        effectiveAgents.set(resolved.bindingId, agents);
+      }
+    }
+    return {
+      bindings: bindings.map((binding) => toBindingView(binding, effectiveAgents.get(binding.id) ?? [])),
+      canUnbindOthers,
+    };
+  };
+
+  const createBinding = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+    user: AuthenticatedGitLabUser,
+    target: BindingTarget,
+  ) => {
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const credentialId = parseCredentialId(body);
+    const credential = await store.getCredential(credentialId);
+    if (!credential) throw new BindingRouteError(404, "凭证不存在", "credential_not_found");
+    if (credential.ownerGitlabUserId !== user.id) {
+      throw new BindingRouteError(403, "只能绑定自己的凭证", "not_credential_owner");
+    }
+    if (credential.disabledReason !== undefined) {
+      throw new BindingRouteError(409, "该凭证已被禁用，无法绑定", "credential_disabled");
+    }
+    const runnerAgent = parseRunnerAgent(body) ?? credential.agent;
+    if (!runnerAgent) {
+      throw new BindingRouteError(400, "Provider 凭证必须指定 Runner", "invalid_request");
+    }
+    if (!credentialSupportsRunner(credential, runnerAgent)) {
+      throw new BindingRouteError(400, "凭证与所选 Runner 不匹配", "invalid_request");
+    }
+    const savedMapping = (await store.listCredentialBindingsByCredential(credentialId))
+      .find((binding) => binding.runnerAgent === runnerAgent && binding.modelMapping)?.modelMapping;
+    const targetLabel = target.targetKind === "project"
+      ? await projectLabel(deps, user, target.targetRef!)
+      : target.targetLabel;
+    const binding = await store.createCredentialBinding({
+      credentialId,
+      runnerAgent,
+      ...(savedMapping ? { modelMapping: savedMapping } : {}),
+      targetKind: target.targetKind,
+      ...(target.targetRef !== undefined ? { targetRef: target.targetRef } : {}),
+      ...(targetLabel !== undefined ? { targetLabel } : {}),
+      boundByUserId: user.id,
+    });
+    await audit(deps, request, user, "credential_bind", target, binding);
+    return reply.code(201).send(toBindingView({ ...binding, credential: toCredentialSummary(credential) }));
+  };
+
+  const prioritizeBinding = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+    user: AuthenticatedGitLabUser,
+    target: BindingTarget,
+  ) => {
+    const bindingId = (request.params as { bindingId: string }).bindingId;
+    const bindings = await store.listCredentialBindingsByTarget(target.targetKind, target.targetRef);
+    const selected = bindings.find((binding) => binding.id === bindingId);
+    if (!selected) throw new BindingRouteError(404, "绑定不存在", "binding_not_found");
+    if (selected.credential.disabledReason !== undefined) {
+      throw new BindingRouteError(409, "该凭证已被禁用，无法选择", "credential_disabled");
+    }
+    const agent = selected.runnerAgent ?? selected.credential.agent ??
+      (selected.credential.method === "copilot" ? "codex" : undefined);
+    if (deps.resolveTargetCredential && agent) {
+      const resolved = await deps.resolveTargetCredential(agent, target, bindingId);
+      if (!resolved.ok || resolved.bindingId !== bindingId) {
+        if (!resolved.ok && resolved.reason === "access_check_unavailable") {
+          throw new BindingRouteError(503, "暂时无法确认凭证所有者权限，请稍后重试", "access_check_unavailable");
+        }
+        throw new BindingRouteError(409, "该凭证当前不可用于此 Runner", "credential_ineligible");
+      }
+    }
+    const latest = Date.parse(bindings[0]?.boundAt ?? "");
+    const updated = await store.prioritizeCredentialBinding(
+      bindingId,
+      new Date(Math.max(Date.now(), Number.isNaN(latest) ? 0 : latest + 1)).toISOString(),
+    );
+    if (!updated) throw new BindingRouteError(404, "绑定不存在", "binding_not_found");
+    await audit(deps, request, user, "credential_select", target, updated);
+    return reply.send(toBindingView({ ...updated, credential: selected.credential }));
+  };
+
+  const deleteBinding = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+    user: AuthenticatedGitLabUser,
+    target: BindingTarget,
+    canUnbindOthers: boolean,
+  ) => {
+    const bindingId = (request.params as { bindingId: string }).bindingId;
+    const binding = await store.getCredentialBinding(bindingId);
+    // The scope gate only proves access to *this* target, so a binding that
+    // belongs elsewhere must look absent rather than deletable.
+    if (!binding || binding.targetKind !== target.targetKind || binding.targetRef !== target.targetRef) {
+      throw new BindingRouteError(404, "绑定不存在", "binding_not_found");
+    }
+    if (binding.boundByUserId !== user.id && !canUnbindOthers) {
+      throw new BindingRouteError(403, "只能解绑自己的绑定", "not_binding_owner");
+    }
+    if (!await store.deleteCredentialBinding(bindingId)) {
+      throw new BindingRouteError(404, "绑定不存在", "binding_not_found");
+    }
+    await audit(deps, request, user, "credential_unbind", target, binding);
+    const hook = deps.onCredentialBindingRemoved;
+    if (hook) {
+      // Not awaited: the unbind is already durable, and P2-7 stops containers
+      // here — the caller must not wait out a chain of `docker stop` timeouts.
+      void hook({
+        credentialId: binding.credentialId,
+        bindingId: binding.id,
+        targetKind: binding.targetKind,
+        ...(binding.targetRef !== undefined ? { targetRef: binding.targetRef } : {}),
+      }).catch((error: unknown) => {
+        request.log.warn({ error, bindingId }, "Credential binding removal hook failed");
+      });
+    } else {
+      // Leaves a countable trace of unbinds that P2-7 will have to clean up.
+      request.log.debug(
+        { bindingId, credentialId: binding.credentialId },
+        "No credential binding removal hook configured",
+      );
+    }
+    return reply.code(204).send();
+  };
+
+  const requireBinding = async (target: BindingTarget, bindingId: string) => {
+    const binding = await store.getCredentialBinding(bindingId);
+    if (!binding || binding.targetKind !== target.targetKind || binding.targetRef !== target.targetRef) {
+      throw new BindingRouteError(404, "绑定不存在", "binding_not_found");
+    }
+    const credential = await store.getCredential(binding.credentialId);
+    if (!credential) throw new BindingRouteError(404, "凭证不存在", "credential_not_found");
+    const agent = binding.runnerAgent;
+    const supportsMapping = credential.method === "copilot"
+      ? agent !== undefined && isProviderConfigurableAgent(agent)
+      : isCustomProviderMethod(credential.method) && agent !== undefined && credentialSupportsRunner(credential, agent);
+    if (!supportsMapping || !agent) {
+      throw new BindingRouteError(400, "该凭证不支持模型映射", "mapping_unsupported");
+    }
+    return { binding, credential, agent };
+  };
+
+  const updateModelMapping = async (
+    request: FastifyRequest,
+    user: AuthenticatedGitLabUser,
+    target: BindingTarget,
+  ) => {
+    const bindingId = (request.params as { bindingId: string }).bindingId;
+    const { credential, agent } = await requireBinding(target, bindingId);
+    const mapping = parseModelMapping(request.body, credential.method, agent);
+    const updated = await store.updateCredentialBindingModelMapping(bindingId, mapping);
+    if (!updated) throw new BindingRouteError(404, "绑定不存在", "binding_not_found");
+    await audit(deps, request, user, "credential_update", target, updated);
+    return toBindingView({ ...updated, credential: toCredentialSummary(credential) });
+  };
+
+  const listModels = async (request: FastifyRequest, target: BindingTarget) => {
+    const bindingId = (request.params as { bindingId: string }).bindingId;
+    const { credential } = await requireBinding(target, bindingId);
+    if (credential.method === "copilot") {
+      if (!deps.copilotCatalog) throw new BindingRouteError(503, "模型目录服务不可用", "catalog_unavailable");
+      const forceRefresh = (request.query as { refresh?: string }).refresh === "1";
+      return deps.copilotCatalog(credential.id, { forceRefresh });
+    }
+    if (!deps.customProviderCatalog) throw new BindingRouteError(503, "模型目录服务不可用", "catalog_unavailable");
+    return deps.customProviderCatalog(credential.id);
+  };
+
+  const routes: Array<{ prefix: string; scope: CredentialTargetKind }> = [
+    { prefix: "/api/projects/:projectId", scope: "project" },
+    { prefix: "/api/groups/:groupPath", scope: "group" },
+    { prefix: "/api/system", scope: "system" },
+  ];
+  for (const { prefix, scope } of routes) {
+    fastify.get(`${prefix}/credential-bindings`, async (request, reply) =>
+      guard(reply, async () => {
+        const { target, canUnbindOthers } = await resolveTarget(request, scope);
+        return listBindings(target, canUnbindOthers);
+      }));
+    fastify.post(`${prefix}/credential-bindings`, async (request, reply) =>
+      guard(reply, async () => {
+        const { user, target } = await resolveTarget(request, scope);
+        return createBinding(request, reply, user, target);
+      }));
+    fastify.put(`${prefix}/credential-bindings/:bindingId/priority`, async (request, reply) =>
+      guard(reply, async () => {
+        const { user, target } = await resolveTarget(request, scope);
+        return prioritizeBinding(request, reply, user, target);
+      }));
+    fastify.put(`${prefix}/credential-bindings/:bindingId/model-mapping`, async (request, reply) =>
+      guard(reply, async () => {
+        const { user, target } = await resolveTarget(request, scope);
+        return updateModelMapping(request, user, target);
+      }));
+    fastify.get(`${prefix}/credential-bindings/:bindingId/models`, async (request, reply) =>
+      guard(reply, async () => {
+        const { target } = await resolveTarget(request, scope);
+        return listModels(request, target);
+      }));
+    fastify.delete(`${prefix}/credential-bindings/:bindingId`, async (request, reply) =>
+      guard(reply, async () => {
+        const { user, target, canUnbindOthers } = await resolveTarget(request, scope);
+        return deleteBinding(request, reply, user, target, canUnbindOthers);
+      }));
+  }
+}
+
+async function guard<T>(reply: FastifyReply, run: () => Promise<T>): Promise<T | FastifyReply> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof BindingRouteError || error instanceof ScopeGateError) {
+      return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+    }
+    if (error instanceof CredentialBindingConflictError) {
+      return reply.code(409).send({ error: "该凭证已绑定到此范围", code: "binding_exists" });
+    }
+    if (error instanceof CredentialInputError) {
+      return reply.code(400).send({ error: error.message, code: "invalid_request" });
+    }
+    const statusCode = (error as { statusCode?: unknown }).statusCode;
+    if (typeof statusCode === "number" && statusCode >= 400 && statusCode < 600) {
+      return reply.code(statusCode).send({
+        error: error instanceof Error ? error.message : String(error),
+        code: "catalog_unavailable",
+      });
+    }
+    throw error;
+  }
+}
+
+function parseCredentialId(body: Record<string, unknown>): string {
+  const credentialId = typeof body.credentialId === "string" ? body.credentialId.trim() : "";
+  if (!credentialId) throw new BindingRouteError(400, "credentialId 不能为空", "invalid_request");
+  return credentialId;
+}
+
+function parseRunnerAgent(body: Record<string, unknown>): AgentName | undefined {
+  if (body.runnerAgent === undefined) return undefined;
+  if (AGENT_NAMES.includes(body.runnerAgent as AgentName)) {
+    return body.runnerAgent as AgentName;
+  }
+  throw new BindingRouteError(400, "runnerAgent 无效", "invalid_request");
+}
+
+function parseModelMapping(body: unknown, method: CredentialSummary["method"], agent: AgentName): Record<string, string> {
+  const raw = body && typeof body === "object" && !Array.isArray(body)
+    ? (body as Record<string, unknown>).models
+    : undefined;
+  if (raw === null && method === "copilot") return {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new BindingRouteError(400, "models 必须是对象或 null", "invalid_request");
+  }
+  const known = new Set(method === "copilot" && isProviderConfigurableAgent(agent)
+    ? copilotModelSlotsForAgent(agent, {}).map((slot) => slot.key)
+    : ["model"]);
+  const mapping: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!known.has(key)) throw new BindingRouteError(400, `未知模型槽位：${key}`, "invalid_request");
+    if (value === null || value === "") continue;
+    if (typeof value !== "string") throw new BindingRouteError(400, `模型 ${key} 必须是字符串`, "invalid_request");
+    const model = value.trim();
+    if (!model || model.length > 128 || /[\s"'\\]/.test(model) || [...model].some((char) => char.charCodeAt(0) < 0x20)) {
+      throw new BindingRouteError(400, `模型 ${key} 必须是不含空格或引号的单个标识符`, "invalid_request");
+    }
+    mapping[key] = model;
+  }
+  if (isCustomProviderMethod(method) && !mapping.model) {
+    throw new BindingRouteError(400, "自定义 Provider 必须选择模型", "invalid_request");
+  }
+  return mapping;
+}
+
+async function projectLabel(
+  deps: CredentialBindingRoutesDeps,
+  user: AuthenticatedGitLabUser,
+  projectId: string,
+): Promise<string | undefined> {
+  // Display-only snapshot: a GitLab hiccup must not fail the binding.
+  return deps.gitlabUserClientFactory(user.accessToken)
+    .getProject(projectId)
+    .then((project) => project.path_with_namespace)
+    .catch(() => undefined);
+}
+
+async function audit(
+  deps: CredentialBindingRoutesDeps,
+  request: FastifyRequest,
+  user: AuthenticatedGitLabUser,
+  action: "credential_bind" | "credential_select" | "credential_unbind" | "credential_update",
+  target: BindingTarget,
+  binding: CredentialBindingRecord,
+): Promise<void> {
+  // AuditEvent has no detail column, so scope and the binding's own author are
+  // packed into `result`. `by=` is the binding's boundByUserId, not the actor
+  // (already in `actor`), so unbinding someone else's row stays traceable.
+  const scope = target.targetKind === "system" ? "system" : `${target.targetKind}:${target.targetRef}`;
+  await deps.store.createAuditEvent({
+    actor: actorIdentityFromOAuth(user, deps.config.gitlabUrl),
+    action,
+    source: "console",
+    result: `${scope}:by=${binding.boundByUserId}`,
+    projectId: target.auditProjectId,
+    credentialId: binding.credentialId,
+  }).catch(() => undefined);
+  request.log.info({ action, bindingId: binding.id, credentialId: binding.credentialId }, "Credential binding changed");
+}
+
+
+/** The one place a binding crosses the wire; flattens the credential summary. */
+function toBindingView(binding: CredentialBindingWithCredential, effectiveForAgents?: AgentName[]): CredentialBindingView {
+  const { credential } = binding;
+  const modelSlots = credential.method === "copilot" && binding.runnerAgent && isProviderConfigurableAgent(binding.runnerAgent)
+    ? copilotModelSlotsForAgent(binding.runnerAgent, binding.modelMapping ? { [binding.runnerAgent]: binding.modelMapping } : {})
+    : isCustomProviderMethod(credential.method) && binding.runnerAgent
+      ? [{ key: "model", label: "模型", defaultModel: "", required: true, ...(binding.modelMapping?.model ? { model: binding.modelMapping.model } : {}) }]
+      : undefined;
+  return {
+    id: binding.id,
+    credentialId: binding.credentialId,
+    label: credential.label,
+    ownerUsername: credential.ownerUsername,
+    ownerGitlabUserId: credential.ownerGitlabUserId,
+    ...(credential.agent !== undefined ? { agent: credential.agent } : {}),
+    ...(binding.runnerAgent !== undefined ? { runnerAgent: binding.runnerAgent } : {}),
+    method: credential.method,
+    ...(binding.modelMapping ? { modelMapping: { ...binding.modelMapping } } : {}),
+    ...(modelSlots ? { modelSlots } : {}),
+    ...(credential.verifiedOk !== undefined ? { verifiedOk: credential.verifiedOk } : {}),
+    ...(credential.disabledReason !== undefined ? { disabledReason: credential.disabledReason } : {}),
+    ...(effectiveForAgents === undefined ? {} : { effective: effectiveForAgents.length > 0, effectiveForAgents }),
+    targetKind: binding.targetKind,
+    ...(binding.targetRef !== undefined ? { targetRef: binding.targetRef } : {}),
+    ...(binding.targetLabel !== undefined ? { targetLabel: binding.targetLabel } : {}),
+    boundByUserId: binding.boundByUserId,
+    boundAt: binding.boundAt,
+  };
+}

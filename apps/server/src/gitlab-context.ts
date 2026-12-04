@@ -1,0 +1,648 @@
+import { createHash } from "node:crypto";
+
+import { isRelevantMergeRequestAutoFixNote } from "@ci-agent/gitlab";
+import { gitLabRetryErrorCategory, withGitLabRetry } from "./gitlab-retry.ts";
+import { integrationDescriptionLinePattern } from "./integration-params.ts";
+import { logWorkspaceGit, WORKSPACE_GIT_RETRY_DELAYS_MS } from "./workspace-git-retry.ts";
+import type {
+  GitLabDiscussionContext,
+  GitLabNoteContext,
+  IssueContextSnapshot,
+  MergeRequestContextSnapshot,
+  TriggerType,
+} from "@ci-agent/shared";
+
+export interface GitLabIssueContextRequest {
+  taskId: string;
+  projectId: number | string;
+  issueIid: number;
+  trigger: TriggerType;
+  selector: "issue-plan";
+  maxItems: number;
+  maxBytes: number;
+  includeSystemNotes?: boolean;
+  includeBotNotes?: boolean;
+  botUsername?: string;
+}
+
+export interface GitLabIssueContextClient {
+  getIssue(projectId: number | string, issueIid: number): Promise<GitLabIssueDetailsLike>;
+  listIssueNotes(projectId: number | string, issueIid: number): Promise<GitLabIssueNoteLike[]>;
+}
+
+export interface GitLabContextProviderLike {
+  getIssueContext?(input: GitLabIssueContextRequest): Promise<IssueContextSnapshot>;
+  hasNewerRelevantIssueNote?(snapshot: IssueContextSnapshot): Promise<boolean>;
+  getMergeRequestContext?(input: GitLabMergeRequestContextRequest): Promise<MergeRequestContextSnapshot>;
+}
+
+export interface GitLabContextProviderOptions {
+  now?: () => Date;
+  botUsername?: string;
+  /** Deployment-configured integration parameter prefixes; none means nothing is detected or redacted. */
+  integrationParamPrefixes?: readonly string[];
+  /** Test seam for the pause between retries of a transient GitLab failure. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export interface GitLabIssueDetailsLike {
+  iid: number;
+  title?: string;
+  description?: string;
+  state?: string;
+  web_url?: string;
+  webUrl?: string;
+  updated_at?: string;
+  updatedAt?: string;
+  labels?: Array<string | { title?: string; name?: string }>;
+}
+
+export interface GitLabIssueNoteLike {
+  id: number | string;
+  body?: string;
+  note?: string;
+  system?: boolean;
+  created_at?: string;
+  createdAt?: string;
+  updated_at?: string;
+  updatedAt?: string;
+  author?: {
+    username?: string;
+  };
+}
+
+export interface GitLabMergeRequestContextRequest {
+  taskId: string;
+  projectId: number | string;
+  mergeRequestIid: number;
+  trigger: TriggerType;
+  selector: MergeRequestContextSnapshot["selector"];
+  maxItems: number;
+  maxBytes: number;
+  botUsername: string;
+  ignoredUsers?: string[];
+  priorityNoteIds?: Array<number | string>;
+}
+
+export interface GitLabMergeRequestContextClient {
+  getMergeRequest(projectId: number | string, mergeRequestIid: number): Promise<GitLabMergeRequestDetailsLike>;
+  listMergeRequestNotes(projectId: number | string, mergeRequestIid: number): Promise<GitLabMergeRequestNoteLike[]>;
+  listMergeRequestDiscussions(
+    projectId: number | string,
+    mergeRequestIid: number,
+  ): Promise<GitLabMergeRequestDiscussionLike[]>;
+}
+
+export interface GitLabMergeRequestDetailsLike {
+  iid?: number;
+  title?: string;
+  description?: string;
+  state?: string;
+  web_url?: string;
+  webUrl?: string;
+  source_branch?: string;
+  sourceBranch?: string;
+  target_branch?: string;
+  targetBranch?: string;
+  sha?: string;
+  diff_refs?: {
+    head_sha?: string;
+  };
+  head_pipeline?: {
+    sha?: string;
+  };
+}
+
+export interface GitLabMergeRequestNoteLike extends GitLabIssueNoteLike {
+  type?: string | null;
+  resolvable?: boolean;
+  resolved?: boolean;
+  position?: GitLabMergeRequestNotePositionLike;
+}
+
+export interface GitLabMergeRequestDiscussionLike {
+  id: number | string;
+  individual_note?: boolean;
+  notes?: GitLabMergeRequestNoteLike[];
+}
+
+export interface GitLabMergeRequestNotePositionLike {
+  old_path?: string;
+  new_path?: string;
+  old_line?: number;
+  new_line?: number;
+  line_range?: {
+    start?: {
+      old_line?: number;
+      new_line?: number;
+    };
+    end?: {
+      old_line?: number;
+      new_line?: number;
+    };
+  };
+}
+
+interface MergeRequestContextCandidate {
+  discussionId: number | string;
+  note: GitLabMergeRequestNoteLike;
+  resolved?: boolean;
+  filePath?: string;
+  line?: number;
+}
+
+export class GitLabContextProvider implements GitLabContextProviderLike {
+  private readonly now: () => Date;
+  private readonly botUsername?: string;
+  private readonly integrationParamPrefixes: readonly string[];
+  private readonly client: GitLabIssueContextClient & Partial<GitLabMergeRequestContextClient>;
+
+  constructor(
+    client: GitLabIssueContextClient & Partial<GitLabMergeRequestContextClient>,
+    options: GitLabContextProviderOptions = {},
+  ) {
+    // These reads run while a task prepares; one dropped connection or gateway
+    // error used to fail the whole task. Retried like workspace clone/fetch
+    // (same pauses); 4xx other than 429 still fail at once. Each method retries
+    // on its own, so a retried read never repeats the reads beside it. The task
+    // log (withWorkspaceGitLog in the worker) gets the method and an error
+    // category, never the error text, which may quote a URL.
+    this.client = withGitLabRetry(client, {
+      delaysMs: WORKSPACE_GIT_RETRY_DELAYS_MS,
+      sleep: options.sleep,
+      log: (_message, retry) => void logWorkspaceGit(
+        `GitLab context read ${retry.method} hit a transient error (${gitLabRetryErrorCategory(retry.error)}); retry ${retry.attempt} in ${Math.round(retry.delayMs / 1000)}s`,
+      ),
+    });
+    this.now = options.now ?? (() => new Date());
+    this.botUsername = options.botUsername;
+    this.integrationParamPrefixes = options.integrationParamPrefixes ?? [];
+  }
+
+  async getIssueContext(input: GitLabIssueContextRequest): Promise<IssueContextSnapshot> {
+    const [issue, notes] = await Promise.all([
+      this.client.getIssue(input.projectId, input.issueIid),
+      this.client.listIssueNotes(input.projectId, input.issueIid),
+    ]);
+    const contextFetchedAt = this.now().toISOString();
+    const inspectedDescription = inspectIntegrationDescription(issue.description, this.integrationParamPrefixes);
+    const relevantNotes = notes.filter((note) => isRelevantNote(note, input));
+    const latestQueriedNote = newestNote(notes);
+    const selectedNotes: GitLabIssueNoteLike[] = [];
+    let includedBytes = 0;
+    let omittedItemCount = 0;
+
+    for (const note of [...relevantNotes].sort(compareNotesNewestFirst)) {
+      if (selectedNotes.length >= input.maxItems) {
+        omittedItemCount += 1;
+        continue;
+      }
+      const body = noteBody(note);
+      const noteBytes = Buffer.byteLength(body, "utf8");
+      if (includedBytes + noteBytes > input.maxBytes) {
+        omittedItemCount += 1;
+        continue;
+      }
+      selectedNotes.push(note);
+      includedBytes += noteBytes;
+    }
+
+    const renderedNotes = selectedNotes
+      .sort(compareNotesChronological)
+      .map((note): GitLabNoteContext => {
+        const body = noteBody(note);
+        return {
+          id: note.id,
+          orderKey: noteOrderKey(note),
+          authorUsername: note.author?.username,
+          authorIsBot: Boolean(input.botUsername && note.author?.username === input.botUsername),
+          system: note.system ?? false,
+          createdAt: note.created_at ?? note.createdAt,
+          updatedAt: note.updated_at ?? note.updatedAt,
+          body,
+          redactedBodyHash: hashBody(body),
+          redacted: false,
+        };
+      });
+
+    return {
+      contextSnapshotId: `${input.taskId}:${input.selector}:${input.issueIid}:${contextFetchedAt}`,
+      taskId: input.taskId,
+      trigger: input.trigger,
+      selector: input.selector,
+      contextFetchedAt,
+      integrationParametersDetected: inspectedDescription.detected,
+      maxItems: input.maxItems,
+      maxBytes: input.maxBytes,
+      includedBytes,
+      truncated: omittedItemCount > 0,
+      omittedItemCount,
+      latestIncludedNoteId: newestNote(selectedNotes)?.id,
+      latestQueriedNoteId: latestQueriedNote?.id,
+      redaction: inspectedDescription.detected
+        ? { applied: true, rules: ["integration-parameter-values"] }
+        : { applied: false, rules: [] },
+      projectId: input.projectId,
+      issue: {
+        iid: issue.iid,
+        title: issue.title ?? "",
+        description: inspectedDescription.redacted,
+        state: issue.state ?? "",
+        webUrl: issue.web_url ?? issue.webUrl,
+        updatedAt: issue.updated_at ?? issue.updatedAt,
+        labels: issueLabelNames(issue.labels),
+      },
+      notes: renderedNotes,
+    };
+  }
+
+  async getMergeRequestContext(input: GitLabMergeRequestContextRequest): Promise<MergeRequestContextSnapshot> {
+    if (!this.client.getMergeRequest || !this.client.listMergeRequestNotes || !this.client.listMergeRequestDiscussions) {
+      throw new Error("GitLab merge request context APIs are unavailable");
+    }
+    const [mergeRequest, notes, discussions] = await Promise.all([
+      this.client.getMergeRequest(input.projectId, input.mergeRequestIid),
+      this.client.listMergeRequestNotes(input.projectId, input.mergeRequestIid),
+      this.client.listMergeRequestDiscussions(input.projectId, input.mergeRequestIid),
+    ]);
+    const contextFetchedAt = this.now().toISOString();
+    const inspectedDescription = inspectIntegrationDescription(mergeRequest.description, this.integrationParamPrefixes);
+    const candidates = mergeRequestContextCandidates(notes, discussions)
+      .filter((candidate) => isRelevantMergeRequestContextCandidate(candidate, input));
+    const latestQueried = newestMergeRequestNote([
+      ...notes,
+      ...discussions.flatMap((discussion) => discussion.notes ?? []),
+    ]);
+    const selected: MergeRequestContextCandidate[] = [];
+    let includedBytes = 0;
+    let omittedItemCount = 0;
+
+    const priorityNoteIds = new Set((input.priorityNoteIds ?? []).map(String));
+    for (const candidate of [...candidates].sort(priorityMergeRequestCandidateComparator(priorityNoteIds))) {
+      const priority = priorityNoteIds.has(String(candidate.note.id));
+      if (!priority && selected.length >= input.maxItems) {
+        omittedItemCount += 1;
+        continue;
+      }
+      const body = noteBody(candidate.note);
+      const noteBytes = Buffer.byteLength(body, "utf8");
+      if (!priority && includedBytes + noteBytes > input.maxBytes) {
+        omittedItemCount += 1;
+        continue;
+      }
+      selected.push(candidate);
+      includedBytes += noteBytes;
+    }
+
+    const renderedDiscussions = renderMergeRequestDiscussions(selected.sort(compareMergeRequestCandidatesChronological), input);
+    const latestIncluded = newestMergeRequestNote(selected.map((candidate) => candidate.note));
+    const latestIncludedDiscussion = newestMergeRequestCandidate(selected)?.discussionId;
+    const latestQueriedDiscussion = newestMergeRequestCandidate(candidates)?.discussionId;
+
+    return {
+      contextSnapshotId: `${input.taskId}:${input.selector}:${input.mergeRequestIid}:${contextFetchedAt}`,
+      taskId: input.taskId,
+      trigger: input.trigger,
+      selector: input.selector,
+      contextFetchedAt,
+      integrationParametersDetected: inspectedDescription.detected,
+      maxItems: input.maxItems,
+      maxBytes: input.maxBytes,
+      includedBytes,
+      truncated: omittedItemCount > 0,
+      omittedItemCount,
+      latestIncludedNoteId: latestIncluded?.id,
+      latestIncludedDiscussionId: latestIncludedDiscussion,
+      latestQueriedNoteId: latestQueried?.id,
+      latestQueriedDiscussionId: latestQueriedDiscussion,
+      redaction: inspectedDescription.detected
+        ? { applied: true, rules: ["integration-parameter-values"] }
+        : { applied: false, rules: [] },
+      mergeRequest: {
+        iid: mergeRequest.iid ?? input.mergeRequestIid,
+        title: mergeRequest.title ?? "",
+        description: inspectedDescription.redacted,
+        state: mergeRequest.state ?? "",
+        webUrl: mergeRequest.web_url ?? mergeRequest.webUrl,
+        sourceBranch: mergeRequest.source_branch ?? mergeRequest.sourceBranch,
+        targetBranch: mergeRequest.target_branch ?? mergeRequest.targetBranch,
+        headSha: mergeRequest.sha ?? mergeRequest.diff_refs?.head_sha ?? mergeRequest.head_pipeline?.sha,
+      },
+      discussions: renderedDiscussions,
+    };
+  }
+
+  async hasNewerRelevantIssueNote(snapshot: IssueContextSnapshot): Promise<boolean> {
+    if (snapshot.projectId === undefined) {
+      throw new Error("GitLab context snapshot is missing project id");
+    }
+    const notes = await this.client.listIssueNotes(snapshot.projectId, snapshot.issue.iid);
+    const fetchedAt = Date.parse(snapshot.contextFetchedAt);
+    return notes.some((note) =>
+      isRelevantNote(note, { botUsername: this.botUsername, includeBotNotes: false, includeSystemNotes: false }) &&
+      !wasNoteKnownAtSnapshot(note, snapshot) &&
+      isNoteNewerThanSnapshot(note, snapshot, fetchedAt)
+    );
+  }
+}
+
+export function inspectIntegrationDescription(
+  description: string | undefined,
+  prefixes: readonly string[],
+): {
+  detected: boolean;
+  redacted: string;
+} {
+  let detected = false;
+  const pattern = integrationDescriptionLinePattern(prefixes);
+  if (!pattern) {
+    return { detected, redacted: description ?? "" };
+  }
+  const redacted = (description ?? "").split("\n").map((line) => {
+    const match = line.match(pattern);
+    if (!match) {
+      return line;
+    }
+    const value = match[2]!.trim();
+    const unquoted = value.replace(/^(['"])(.*?)\1(?:\s+#.*)?$/, "$2").replace(/\s+#.*$/, "").trim();
+    if (!unquoted || unquoted.startsWith("#") || /^(?:\.\.\.|<[^>]*>|\$\{[^}]*\})$/.test(unquoted)) {
+      return line;
+    }
+    detected = true;
+    return `${match[1]}[REDACTED]`;
+  }).join("\n");
+  return { detected, redacted };
+}
+
+function mergeRequestContextCandidates(
+  notes: GitLabMergeRequestNoteLike[],
+  discussions: GitLabMergeRequestDiscussionLike[],
+): MergeRequestContextCandidate[] {
+  const seenNoteIds = new Set<string>();
+  const candidates: MergeRequestContextCandidate[] = [];
+  const addCandidate = (candidate: MergeRequestContextCandidate): void => {
+    const key = String(candidate.note.id);
+    if (seenNoteIds.has(key)) {
+      return;
+    }
+    seenNoteIds.add(key);
+    candidates.push(candidate);
+  };
+
+  for (const discussion of discussions) {
+    for (const note of discussion.notes ?? []) {
+      const position = mergeRequestNotePosition(note);
+      addCandidate({
+        discussionId: discussion.id,
+        note,
+        resolved: note.resolved,
+        filePath: position.filePath,
+        line: position.line,
+      });
+    }
+  }
+
+  for (const note of notes) {
+    const position = mergeRequestNotePosition(note);
+    addCandidate({
+      discussionId: `note:${note.id}`,
+      note,
+      resolved: note.resolved,
+      filePath: position.filePath,
+      line: position.line,
+    });
+  }
+
+  return candidates;
+}
+
+function isRelevantMergeRequestContextCandidate(
+  candidate: MergeRequestContextCandidate,
+  input: Pick<GitLabMergeRequestContextRequest, "botUsername" | "ignoredUsers">,
+): boolean {
+  return isRelevantMergeRequestAutoFixNote({
+    body: noteBody(candidate.note),
+    system: candidate.note.system,
+    type: candidate.note.type ?? undefined,
+    authorUsername: candidate.note.author?.username,
+    botUsername: input.botUsername,
+    ignoredUsers: input.ignoredUsers,
+  });
+}
+
+function renderMergeRequestDiscussions(
+  candidates: MergeRequestContextCandidate[],
+  input: Pick<GitLabMergeRequestContextRequest, "botUsername">,
+): GitLabDiscussionContext[] {
+  const groups = new Map<string, GitLabDiscussionContext>();
+  for (const candidate of candidates) {
+    const discussionKey = String(candidate.discussionId);
+    const existing = groups.get(discussionKey);
+    const body = noteBody(candidate.note);
+    const contextNote: GitLabNoteContext = {
+      id: candidate.note.id,
+      orderKey: noteOrderKey(candidate.note),
+      authorUsername: candidate.note.author?.username,
+      authorIsBot: Boolean(input.botUsername && candidate.note.author?.username === input.botUsername),
+      system: candidate.note.system ?? false,
+      createdAt: candidate.note.created_at ?? candidate.note.createdAt,
+      updatedAt: candidate.note.updated_at ?? candidate.note.updatedAt,
+      body,
+      redactedBodyHash: hashBody(body),
+      redacted: false,
+    };
+    if (existing) {
+      existing.notes.push(contextNote);
+      existing.resolved = existing.resolved && candidate.resolved !== false;
+      existing.filePath = existing.filePath ?? candidate.filePath;
+      existing.line = existing.line ?? candidate.line;
+      continue;
+    }
+    groups.set(discussionKey, {
+      id: candidate.discussionId,
+      notes: [contextNote],
+      resolved: candidate.resolved,
+      filePath: candidate.filePath,
+      line: candidate.line,
+    });
+  }
+  return Array.from(groups.values()).map((discussion) => ({
+    ...discussion,
+    notes: discussion.notes.sort(compareRenderedNotesChronological),
+  }));
+}
+
+function newestMergeRequestCandidate(candidates: MergeRequestContextCandidate[]): MergeRequestContextCandidate | undefined {
+  return [...candidates].sort(compareMergeRequestCandidatesNewestFirst)[0];
+}
+
+function newestMergeRequestNote(notes: GitLabMergeRequestNoteLike[]): GitLabMergeRequestNoteLike | undefined {
+  return [...notes].sort(compareNotesNewestFirst)[0];
+}
+
+function compareMergeRequestCandidatesNewestFirst(
+  left: MergeRequestContextCandidate,
+  right: MergeRequestContextCandidate,
+): number {
+  return compareNotesNewestFirst(left.note, right.note);
+}
+
+function compareMergeRequestCandidatesChronological(
+  left: MergeRequestContextCandidate,
+  right: MergeRequestContextCandidate,
+): number {
+  return compareNotesChronological(left.note, right.note);
+}
+
+function priorityMergeRequestCandidateComparator(
+  priorityNoteIds: Set<string>,
+): (left: MergeRequestContextCandidate, right: MergeRequestContextCandidate) => number {
+  return (left, right) => {
+    const leftPriority = priorityNoteIds.has(String(left.note.id));
+    const rightPriority = priorityNoteIds.has(String(right.note.id));
+    if (leftPriority !== rightPriority) {
+      return leftPriority ? -1 : 1;
+    }
+    return compareMergeRequestCandidatesNewestFirst(left, right);
+  };
+}
+
+function compareRenderedNotesChronological(left: GitLabNoteContext, right: GitLabNoteContext): number {
+  return left.orderKey.localeCompare(right.orderKey) || String(left.id).localeCompare(String(right.id));
+}
+
+function mergeRequestNotePosition(note: GitLabMergeRequestNoteLike): { filePath?: string; line?: number } {
+  const position = note.position;
+  if (!position) {
+    return {};
+  }
+  const filePath = position.new_path ?? position.old_path;
+  const line = position.new_line ??
+    position.line_range?.end?.new_line ??
+    position.line_range?.start?.new_line ??
+    position.old_line ??
+    position.line_range?.end?.old_line ??
+    position.line_range?.start?.old_line;
+  return {
+    ...(filePath ? { filePath } : {}),
+    ...(typeof line === "number" ? { line } : {}),
+  };
+}
+
+function isRelevantNote(
+  note: GitLabIssueNoteLike,
+  input: Pick<GitLabIssueContextRequest, "botUsername" | "includeBotNotes" | "includeSystemNotes">,
+): boolean {
+  if (!input.includeSystemNotes && note.system) {
+    return false;
+  }
+  if (!input.includeBotNotes && input.botUsername && note.author?.username === input.botUsername) {
+    return false;
+  }
+  return noteBody(note).trim().length > 0;
+}
+
+function wasNoteKnownAtSnapshot(note: GitLabIssueNoteLike, snapshot: IssueContextSnapshot): boolean {
+  const noteId = String(note.id);
+  const knownNoteIds = new Set(
+    [
+      snapshot.latestIncludedNoteId,
+      snapshot.latestQueriedNoteId,
+      ...snapshot.notes.map((item) => item.id),
+    ]
+      .filter((id): id is number | string => id !== undefined)
+      .map(String),
+  );
+  if (knownNoteIds.has(noteId)) {
+    return true;
+  }
+  const latestQueriedNoteId = snapshot.latestQueriedNoteId;
+  if (latestQueriedNoteId === undefined) {
+    return false;
+  }
+  const idOrder = compareNumericIds(note.id, latestQueriedNoteId);
+  return idOrder !== undefined && idOrder <= 0;
+}
+
+function isNoteNewerThanSnapshot(
+  note: GitLabIssueNoteLike,
+  snapshot: IssueContextSnapshot,
+  fetchedAt: number,
+): boolean {
+  if (noteTimestamp(note) > fetchedAt) {
+    return true;
+  }
+  const latestQueriedNoteId = snapshot.latestQueriedNoteId;
+  if (latestQueriedNoteId === undefined) {
+    return false;
+  }
+  const idOrder = compareNumericIds(note.id, latestQueriedNoteId);
+  return idOrder !== undefined && idOrder > 0;
+}
+
+function compareNumericIds(left: number | string, right: number | string): number | undefined {
+  const leftNumber = numericId(left);
+  const rightNumber = numericId(right);
+  if (leftNumber === undefined || rightNumber === undefined) {
+    return undefined;
+  }
+  return leftNumber - rightNumber;
+}
+
+function numericId(value: number | string): number | undefined {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) ? value : undefined;
+  }
+  if (!/^\d+$/.test(value)) {
+    return undefined;
+  }
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
+}
+
+function newestNote(notes: GitLabIssueNoteLike[]): GitLabIssueNoteLike | undefined {
+  return [...notes].sort(compareNotesNewestFirst)[0];
+}
+
+function compareNotesNewestFirst(left: GitLabIssueNoteLike, right: GitLabIssueNoteLike): number {
+  const byTime = noteTimestamp(right) - noteTimestamp(left);
+  return byTime !== 0 ? byTime : String(right.id).localeCompare(String(left.id));
+}
+
+function compareNotesChronological(left: GitLabIssueNoteLike, right: GitLabIssueNoteLike): number {
+  const byTime = noteTimestamp(left) - noteTimestamp(right);
+  return byTime !== 0 ? byTime : String(left.id).localeCompare(String(right.id));
+}
+
+function noteTimestamp(note: GitLabIssueNoteLike): number {
+  const timestamp = note.created_at ?? note.createdAt ?? note.updated_at ?? note.updatedAt ?? "";
+  const value = Date.parse(timestamp);
+  return Number.isFinite(value) ? value : 0;
+}
+
+function noteOrderKey(note: GitLabIssueNoteLike): string {
+  return `${note.created_at ?? note.createdAt ?? ""}:${note.id}`;
+}
+
+function noteBody(note: GitLabIssueNoteLike): string {
+  return note.body ?? note.note ?? "";
+}
+
+function issueLabelNames(labels: GitLabIssueDetailsLike["labels"]): string[] | undefined {
+  if (!Array.isArray(labels)) {
+    return undefined;
+  }
+  const names = labels
+    .map((label) => {
+      if (typeof label === "string") {
+        return label.trim();
+      }
+      return label.title?.trim() || label.name?.trim() || undefined;
+    })
+    .filter((label): label is string => Boolean(label));
+  return names.length > 0 ? names : undefined;
+}
+
+function hashBody(body: string): string {
+  return createHash("sha256").update(body).digest("hex");
+}

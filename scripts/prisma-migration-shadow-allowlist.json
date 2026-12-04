@@ -1,0 +1,158 @@
+{
+  "$comment": [
+    "Allow-list of scripts/check-prisma-migration-shadow.sh (consolidation plan 1.4, M1).",
+    "allowedDiff: every statement `prisma migrate diff --from-migrations ... --to-schema-datamodel` may print. Each exists because schema.prisma cannot express something the migrations create; anything not listed is drift, and a listed statement Prisma no longer prints is an error too, so this list stays exact.",
+    "pinnedDefinitions: what PostgreSQL reports (pg_indexes.indexdef, pg_get_constraintdef) for the objects schema.prisma cannot express. Prisma ignores them when diffing, so they are pinned here instead: every partial index and every CHECK constraint the migrations create must be listed, with the definition PostgreSQL normalises it to.",
+    "When the check fails it prints the actual values in this file's format; update this file only after deciding the change is intended.",
+    "Key premise: `prisma migrate diff` does not report partial unique indexes or CHECK constraints that schema.prisma lacks at all (confirmed on CI with Prisma 6.19, !513 calibration jobs 3039295 and 3039654). Those two kinds of object are guarded only by pinnedDefinitions: a new partial index or CHECK constraint must be added here in the same change, or the catalog check rejects it as an unlisted definition.",
+    "pinnedDefinitions were copied verbatim from CI calibration job 3039295; allowedDiff from job 3039654."
+  ],
+  "allowedDiff": [
+    {
+      "sql": "ALTER TABLE \"TaskControl\" ALTER COLUMN \"updatedAt\" DROP DEFAULT;",
+      "why": "Migration 20261005120000_task_control gives TaskControl.updatedAt a DEFAULT CURRENT_TIMESTAMP bootstrap default; schema.prisma declares the column @updatedAt, which Prisma Client fills in and which has no database default. Same behaviour, different expression."
+    }
+  ],
+  "pinnedDefinitions": [
+    {
+      "kind": "index",
+      "name": "AxHoverCacheGeneration_reserved_name_key",
+      "definition": "CREATE UNIQUE INDEX \"AxHoverCacheGeneration_reserved_name_key\" ON public.\"AxHoverCacheGeneration\" USING btree (\"projectId\", atespace, name) WHERE (\"publicationOwner\" IS NOT NULL)",
+      "migration": "20261204000002_ax_hover_cache_publication_intent"
+    },
+    {
+      "kind": "index",
+      "name": "AxHoverCacheGeneration_ready_key",
+      "definition": "CREATE UNIQUE INDEX \"AxHoverCacheGeneration_ready_key\" ON public.\"AxHoverCacheGeneration\" USING btree (\"projectId\", fingerprint) WHERE (phase = 'READY'::\"AxHoverCacheGenerationPhase\")",
+      "migration": "20261204000002_ax_hover_cache_publication_intent"
+    },
+    {
+      "kind": "index",
+      "name": "AxHoverCacheGeneration_publishing_key",
+      "definition": "CREATE UNIQUE INDEX \"AxHoverCacheGeneration_publishing_key\" ON public.\"AxHoverCacheGeneration\" USING btree (\"projectId\", fingerprint) WHERE (phase = 'PUBLISHING'::\"AxHoverCacheGenerationPhase\")",
+      "migration": "20261204000002_ax_hover_cache_publication_intent"
+    },
+    {
+      "kind": "check",
+      "table": "ReviewViewHoverHandoff",
+      "name": "ReviewViewHoverHandoff_byteSize_check",
+      "definition": "CHECK (((\"byteSize\" >= 1) AND (\"byteSize\" <= 4194304)))",
+      "migration": "20261202200000_review_view_hover_handoff"
+    },
+    {
+      "kind": "index",
+      "name": "CredentialBinding_credentialId_targetKind_legacy_system_key",
+      "definition": "CREATE UNIQUE INDEX \"CredentialBinding_credentialId_targetKind_legacy_system_key\" ON public.\"CredentialBinding\" USING btree (\"credentialId\", \"targetKind\") WHERE ((\"runnerAgent\" IS NULL) AND (\"targetRef\" IS NULL))",
+      "migration": "20260917110000_credential_binding_runner"
+    },
+    {
+      "kind": "index",
+      "name": "CredentialBinding_credentialId_targetKind_runnerAgent_system_ke",
+      "definition": "CREATE UNIQUE INDEX \"CredentialBinding_credentialId_targetKind_runnerAgent_system_ke\" ON public.\"CredentialBinding\" USING btree (\"credentialId\", \"targetKind\", \"runnerAgent\") WHERE (\"targetRef\" IS NULL)",
+      "migration": "20260917110000_credential_binding_runner",
+      "note": "Not a typo: the migration names it CredentialBinding_credentialId_targetKind_runnerAgent_system_key; PostgreSQL truncates identifiers to 63 bytes, so this is the name the index really has."
+    },
+    {
+      "kind": "index",
+      "name": "CredentialBinding_credentialId_targetKind_targetRef_legacy_key",
+      "definition": "CREATE UNIQUE INDEX \"CredentialBinding_credentialId_targetKind_targetRef_legacy_key\" ON public.\"CredentialBinding\" USING btree (\"credentialId\", \"targetKind\", \"targetRef\") WHERE ((\"runnerAgent\" IS NULL) AND (\"targetRef\" IS NOT NULL))",
+      "migration": "20260917110000_credential_binding_runner"
+    },
+    {
+      "kind": "index",
+      "name": "RunPreference_scopeKind_system_key",
+      "definition": "CREATE UNIQUE INDEX \"RunPreference_scopeKind_system_key\" ON public.\"RunPreference\" USING btree (\"scopeKind\") WHERE (\"scopeRef\" IS NULL)",
+      "migration": "20260910100000_credential_scope"
+    },
+    {
+      "kind": "index",
+      "name": "SkillBinding_scopeKind_system_key",
+      "definition": "CREATE UNIQUE INDEX \"SkillBinding_scopeKind_system_key\" ON public.\"SkillBinding\" USING btree (\"scopeKind\") WHERE (\"scopeRef\" IS NULL)",
+      "migration": "20261001130000_skill_bindings"
+    },
+    {
+      "kind": "check",
+      "table": "AgentLog",
+      "name": "AgentLog_control_scope_check",
+      "definition": "CHECK ((((\"controlTurnId\" IS NULL) AND (\"controlEpoch\" IS NULL)) OR ((\"controlTurnId\" IS NOT NULL) AND (\"controlEpoch\" IS NOT NULL) AND (\"controlEpoch\" >= 0))))",
+      "migration": "20261005120000_task_control"
+    },
+    {
+      "kind": "check",
+      "table": "AxSessionHistoryArchive",
+      "name": "AxSessionHistoryArchive_provider_check",
+      "definition": "CHECK ((provider = ANY (ARRAY['default'::text, 'copilot'::text, 'custom'::text])))",
+      "migration": "20261002110000_ax_session_history_archive"
+    },
+    {
+      "kind": "check",
+      "table": "AxSessionHistoryArchive",
+      "name": "AxSessionHistoryArchive_request_hash_check",
+      "definition": "CHECK ((\"requestHash\" ~ '^[a-f0-9]{64}$'::text))",
+      "migration": "20261002110000_ax_session_history_archive"
+    },
+    {
+      "kind": "check",
+      "table": "AxSessionHistoryArchive",
+      "name": "AxSessionHistoryArchive_shape",
+      "definition": "CHECK ((((status = 'resumed'::text) AND (\"credentialId\" IS NOT NULL) AND (\"contentHash\" ~ '^[a-f0-9]{64}$'::text) AND (\"contentHash\" IS NOT NULL) AND (\"encryptedHistory\" IS NOT NULL) AND (reason IS NULL)) OR ((status = 'fresh'::text) AND (\"contentHash\" IS NULL) AND (\"encryptedHistory\" IS NULL) AND (reason IS NOT NULL))))",
+      "migration": "20261002110000_ax_session_history_archive"
+    },
+    {
+      "kind": "check",
+      "table": "AxSessionHistoryArchive",
+      "name": "AxSessionHistoryArchive_user_check",
+      "definition": "CHECK ((\"gitlabUserId\" > 0))",
+      "migration": "20261002110000_ax_session_history_archive"
+    },
+    {
+      "kind": "check",
+      "table": "ProxyTaskToken",
+      "name": "ProxyTaskToken_session_identity_check",
+      "definition": "CHECK ((((\"sessionId\" IS NULL) AND (\"gitlabUserId\" IS NULL)) OR ((\"sessionId\" IS NOT NULL) AND (\"gitlabUserId\" IS NOT NULL) AND (\"gitlabUserId\" > 0))))",
+      "migration": "20261002100000_session_proxy_token_scope"
+    },
+    {
+      "kind": "check",
+      "table": "TaskControl",
+      "name": "TaskControl_bindingHash_check",
+      "definition": "CHECK ((\"bindingHash\" ~ '^[a-f0-9]{64}$'::text))",
+      "migration": "20261005120000_task_control"
+    },
+    {
+      "kind": "check",
+      "table": "TaskControl",
+      "name": "TaskControl_epoch_check",
+      "definition": "CHECK ((epoch >= 0))",
+      "migration": "20261005120000_task_control"
+    },
+    {
+      "kind": "check",
+      "table": "TaskControl",
+      "name": "TaskControl_mode_check",
+      "definition": "CHECK ((mode = ANY (ARRAY['AUTO'::text, 'REQUESTING'::text, 'HUMAN'::text, 'RETURNING'::text, 'UNKNOWN'::text])))",
+      "migration": "20261005120000_task_control"
+    },
+    {
+      "kind": "check",
+      "table": "TaskControl",
+      "name": "TaskControl_revision_check",
+      "definition": "CHECK ((revision >= 0))",
+      "migration": "20261005120000_task_control"
+    },
+    {
+      "kind": "check",
+      "table": "TaskControl",
+      "name": "TaskControl_state_check",
+      "definition": "CHECK ((jsonb_typeof(\"stateJson\") = 'object'::text))",
+      "migration": "20261005120000_task_control"
+    },
+    {
+      "kind": "check",
+      "table": "TokenUsageEvent",
+      "name": "TokenUsageEvent_control_scope_check",
+      "definition": "CHECK ((((\"controlTurnId\" IS NULL) AND (\"controlEpoch\" IS NULL) AND (\"controlMode\" IS NULL)) OR ((\"controlTurnId\" IS NOT NULL) AND (\"controlEpoch\" IS NOT NULL) AND (\"controlEpoch\" >= 0) AND (\"controlMode\" IS NOT NULL) AND (\"controlMode\" = ANY (ARRAY['AUTO'::text, 'HUMAN'::text])))))",
+      "migration": "20261005210000_task_control_usage"
+    }
+  ]
+}

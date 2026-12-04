@@ -1,0 +1,639 @@
+// Private, single-use stdio owner. This is not a public control or shell endpoint.
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import crypto from "node:crypto";
+import { spawn, execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { codexControlledTaskChildEnvironment } from "./codex-controlled-environment.mjs";
+
+const VERSION = 1;
+const MAX_INPUT = 1024 * 1024;
+// The initial task prompt can exceed the human-control input budget. Both its
+// UTF-8 bytes and escaped command have independent limits; neither is clipped.
+const MAX_COMMAND = 2 * 1024 * 1024 + 1024;
+const MAX_FRAME = 2 * 1024 * 1024 + 64 * 1024;
+const MAX_LAUNCH = 64 * 1024;
+const MAX_RECORD = 1024 * 1024;
+const MAX_RESPONSE = MAX_RECORD + 64 * 1024;
+const MAX_JOURNAL = 64 * 1024 * 1024;
+const MAX_OPERATIONS = 512;
+// Until child-process ownership is supported, a copied user config cannot
+// enable another agent thread outside this bridge's native turn authority.
+// Account plugins/apps are downloaded at startup and run their own MCP
+// servers (node ./mcp/launch.mjs) outside the task's process roles; a CI task
+// must not fetch or run account-level code or connectors.
+const NATIVE_ARGS = ["app-server", "--stdio", "--disable", "multi_agent", "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps"];
+const hash = (value) => crypto.createHash("sha256").update(value).digest("hex");
+const canonical = (value) => JSON.stringify(value, (_, item) => item && typeof item === "object" && !Array.isArray(item)
+  ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item);
+const fail = (code) => { throw Object.assign(new Error(code), { code }); };
+const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+// User-message echoes are input provenance, not report output. Hash them before
+// any durable append or deferred queue, so a large initial prompt cannot double
+// the journal budget or retain its plaintext outside the encrypted intent.
+function journalMessage(message) {
+  const item = (value) => {
+    if (!object(value) || value.type !== "userMessage") return value;
+    if (typeof value.id !== "string" || !Array.isArray(value.content)) fail("native_user_message_invalid");
+    const content = canonical(value.content);
+    return { type: value.type, id: value.id, contentSha256: hash(content), contentBytes: Buffer.byteLength(content) };
+  };
+  const turn = (value) => {
+    if (!object(value) || value.items === undefined) return value;
+    if (!Array.isArray(value.items)) fail("native_turn_items_invalid");
+    return { ...value, items: value.items.map(item) };
+  };
+  const thread = (value) => {
+    if (!object(value) || value.turns === undefined) return value;
+    if (!Array.isArray(value.turns)) fail("native_thread_turns_invalid");
+    return { ...value, turns: value.turns.map(turn) };
+  };
+  const section = (value) => !object(value) ? value : {
+    ...value,
+    ...(value.item === undefined ? {} : { item: item(value.item) }),
+    ...(value.turn === undefined ? {} : { turn: turn(value.turn) }),
+    ...(value.thread === undefined ? {} : { thread: thread(value.thread) }),
+  };
+  return { ...message,
+    ...(message.params === undefined ? {} : { params: section(message.params) }),
+    ...(message.result === undefined ? {} : { result: section(message.result) }),
+  };
+}
+function exact(value, keys) {
+  if (!object(value) || Object.keys(value).some((key) => !keys.includes(key))) fail("invalid_shape");
+}
+function text(value, max = 256) {
+  if (typeof value !== "string" || !value.length || Buffer.byteLength(value) > max || value.includes("\0")) fail("invalid_text");
+  return value;
+}
+function safeDirectory(value) {
+  text(value, 4096);
+  if (!path.isAbsolute(value) || path.normalize(value) !== value || fs.realpathSync(value) !== value) fail("unsafe_path");
+  const info = fs.lstatSync(value);
+  if (!info.isDirectory() || info.isSymbolicLink() || (info.mode & 0o777) !== 0o700 || info.uid !== process.getuid?.()) fail("unsafe_directory");
+  return value;
+}
+function entryExists(filename) {
+  try { fs.lstatSync(filename); return true; } catch (error) { if (error.code === "ENOENT") return false; throw error; }
+}
+function privateHome(home) {
+  let entries = 0;
+  const visit = (directory) => {
+    for (const name of fs.readdirSync(directory)) {
+      if (++entries > 4096) fail("private_home_entry_limit");
+      const filename = path.join(directory, name), info = fs.lstatSync(filename);
+      if (info.isSymbolicLink() || info.uid !== process.getuid?.()) fail("unsafe_private_home");
+      if (info.isDirectory()) { safeDirectory(filename); visit(filename); }
+      else if (!info.isFile() || (info.mode & 0o777) !== 0o600 || info.nlink !== 1) fail("unsafe_private_home");
+    }
+  };
+  visit(home); // Metadata checks only: never read credential/config contents.
+}
+function safeFile(filename, maxBytes) {
+  const fd = fs.openSync(filename, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const info = fs.fstatSync(fd);
+    if (!info.isFile() || (info.mode & 0o777) !== 0o600 || info.uid !== process.getuid?.() || info.size > maxBytes) fail("unsafe_file");
+    return fs.readFileSync(fd);
+  } finally { fs.closeSync(fd); }
+}
+function syncDirectory(root) {
+  const fd = fs.openSync(root, "r");
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+function exclusiveFile(filename, value) {
+  const fd = fs.openSync(filename, "wx", 0o600);
+  try { fs.writeFileSync(fd, canonical(value) + "\n"); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  syncDirectory(path.dirname(filename));
+}
+function birth(pid) {
+  if (process.platform === "linux") {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/);
+    return { platform: "linux", pid, startTicks: fields[19], bootId: fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() };
+  }
+  if (process.platform === "darwin") {
+    return { platform: "darwin", pid, ps: execFileSync("/bin/ps", ["-p", String(pid), "-o", "pid=,ppid=,pgid=,lstart="], { encoding: "utf8" }).trim() };
+  }
+  fail("unsupported_process_identity");
+}
+function load(root, startup = false) {
+  safeDirectory(root);
+  const launchBytes = safeFile(path.join(root, "launch.json"), MAX_LAUNCH);
+  let launch;
+  try { launch = JSON.parse(launchBytes); } catch { fail("invalid_launch"); }
+  exact(launch, ["version", "binding", "executable", "executableSha256", "sandbox", "environment", "reasoningEffort"]);
+  exact(launch.binding, ["taskId", "userId", "credentialId", "provider", "modelProvider", "model", "cwd", "home"]);
+  if (launch.version !== VERSION || !["read-only", "workspace-write", "danger-full-access"].includes(launch.sandbox)
+    || launch.reasoningEffort !== undefined && !["low", "medium", "high", "xhigh"].includes(launch.reasoningEffort)) fail("invalid_launch");
+  for (const key of ["taskId", "credentialId", "provider", "modelProvider", "model"]) text(launch.binding[key]);
+  if (!Number.isSafeInteger(launch.binding.userId) || launch.binding.userId < 1) fail("invalid_user");
+  safeDirectory(launch.binding.cwd); safeDirectory(launch.binding.home);
+  const executable = text(launch.executable, 4096);
+  if (!path.isAbsolute(executable) || path.normalize(executable) !== executable || !/^[a-f0-9]{64}$/.test(launch.executableSha256)) fail("executable_mismatch");
+  if (startup) {
+    privateHome(launch.binding.home);
+    if (fs.realpathSync(executable) !== executable || !fs.lstatSync(executable).isFile() || hash(fs.readFileSync(executable)) !== launch.executableSha256) fail("executable_mismatch");
+  }
+  if (launch.environment !== undefined) {
+    exact(launch.environment, ["sha256"]);
+    if (!/^[a-f0-9]{64}$/.test(launch.environment.sha256 ?? "")) fail("invalid_environment_descriptor");
+  }
+  return { launch, bindingHash: hash(canonical(launch.binding)), launchHash: hash(launchBytes) };
+}
+function validateCommand(command, bindingHash) {
+  const fields = {
+    status: [], observe: ["afterOffset", "limit"], "execution-exit":["executionId","requestHash"], initialize: ["opId"], "thread-start": ["opId"], shutdown:["opId","quietFence",...(command?.failure!==undefined?["failure"]:[])],
+    "thread-read": ["opId"], "turn-start": ["opId", "input", ...(command?.quietFence !== undefined ? ["quietFence"] : [])], "turn-interrupt": ["opId", "turnId"],
+  };
+  if (!object(command) || !Object.hasOwn(fields, command.kind)) fail("operation_not_allowed");
+  exact(command, ["version", "bindingHash", "kind", ...fields[command.kind]]);
+  if (command.version !== VERSION || command.bindingHash !== bindingHash) fail("binding_mismatch");
+  if (!["status", "observe","execution-exit"].includes(command.kind) && !/^[a-zA-Z0-9_-]{1,64}$/.test(command.opId ?? "")) fail("invalid_op_id");
+  if(command.kind==="execution-exit" && (!/^[A-Za-z0-9_-]{1,128}$/.test(command.executionId??"") || !/^[a-f0-9]{64}$/.test(command.requestHash??""))) fail("invalid_execution_identity");
+  if (command.kind === "turn-start" || command.kind === "shutdown") {
+    if(command.kind==="turn-start") text(command.input, MAX_INPUT);
+    if (command.quietFence !== undefined || command.kind==="shutdown") {
+      const fence = command.quietFence;
+      exact(fence, ["journalCursor", "turnEndReceiptHash", "turnId", "epoch", "threadId", "nativeBirthHash"]);
+      text(fence.turnId); text(fence.threadId);
+      if (typeof fence.journalCursor !== "string" || !/^(0|[1-9][0-9]{0,8})$/.test(fence.journalCursor) || Number(fence.journalCursor) > MAX_JOURNAL
+        || !Number.isSafeInteger(fence.epoch) || fence.epoch < 0 || !/^[a-f0-9]{64}$/.test(fence.turnEndReceiptHash ?? "")
+        || !/^[a-f0-9]{64}$/.test(fence.nativeBirthHash ?? "")) fail("invalid_quiet_fence");
+    }
+  }
+  if (command.kind === "turn-interrupt") text(command.turnId);
+  if(command.kind==="shutdown" && command.failure!==undefined){
+    exact(command.failure,["reason","hash"]);
+    if(command.failure.reason!=="writer_head_fenced_handoff" || !/^[a-f0-9]{64}$/.test(command.failure.hash??"") || command.quietFence.epoch!==0) fail("invalid_failure_stop");
+  }
+  if (command.kind === "observe") {
+    if (typeof command.afterOffset !== "string" || !/^(0|[1-9][0-9]{0,8})$/.test(command.afterOffset)
+      || Number(command.afterOffset) > MAX_JOURNAL || !Number.isInteger(command.limit) || command.limit < 1 || command.limit > 100) fail("invalid_cursor");
+  }
+}
+function executionExit(root,command){
+  const directory=path.dirname(path.dirname(root)),filename=path.join(directory,"result.json");
+  if(root!==path.join(directory,"private","bridge")) fail("unsafe_execution_root");
+  safeDirectory(path.join(directory,"private"));
+  safeDirectory(directory);
+  if(!entryExists(filename)) return {kind:"execution-exit"};
+  const bytes=safeFile(filename,16_384),result=JSON.parse(bytes);
+  if(result.version!==VERSION || result.executionId!==command.executionId || result.requestHash!==command.requestHash
+    || !Number.isInteger(result.exitCode) || result.exitCode<0 || result.exitCode>255) fail("execution_result_changed");
+  const size=(name)=>{
+    const fd=fs.openSync(path.join(directory,name+".log"),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
+    try{const info=fs.fstatSync(fd);if(!info.isFile()||(info.mode&0o777)!==0o600||info.uid!==process.getuid?.()||info.size>MAX_JOURNAL) fail("unsafe_file");return info.size;}
+    finally{fs.closeSync(fd);}
+  };
+  return {kind:"execution-exit",result:{executionId:result.executionId,requestHash:result.requestHash,exitCode:result.exitCode,resultHash:hash(bytes),offsets:{stdout:size("stdout"),stderr:size("stderr")}}};
+}
+// Replay reads a bounded disk range, never an in-memory event history. A cursor is
+// the byte immediately after a complete fsynced record, not a native sequence.
+function observe(root, command, bindingHash) {
+  const filename = path.join(root, "events.ndjson");
+  const fd = fs.openSync(filename, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const info = fs.fstatSync(fd);
+    if (!info.isFile() || (info.mode & 0o777) !== 0o600 || info.uid !== process.getuid?.() || info.size > MAX_JOURNAL) fail("unsafe_journal");
+    const after = Number(command.afterOffset);
+    if (after > info.size) fail("invalid_cursor");
+    if (after) {
+      const previous = Buffer.alloc(1); fs.readSync(fd, previous, 0, 1, after - 1);
+      if (previous[0] !== 10) fail("invalid_cursor_boundary");
+    }
+    const buffer = Buffer.alloc(Math.min(MAX_RECORD, info.size - after));
+    const count = fs.readSync(fd, buffer, 0, buffer.length, after);
+    let position = 0; const records = [];
+    while (position < count && records.length < command.limit) {
+      const end = buffer.indexOf(10, position);
+      if (end < 0) break;
+      let record;
+      try { record = JSON.parse(buffer.subarray(position, end).toString("utf8")); } catch { fail("invalid_journal"); }
+      if (record.bindingHash !== bindingHash) fail("journal_binding_mismatch");
+      records.push(record); position = end + 1;
+    }
+    if (count && !position && count >= MAX_RECORD) fail("journal_record_limit");
+    if (position < count && after + count === info.size && buffer.at(count - 1) !== 10) fail("journal_partial_record");
+    return { kind: "observe", records, nextOffset: String(after + position), hasMore: after + position < info.size };
+  } finally { fs.closeSync(fd); }
+}
+function envelope(bindingHash, data) { return { version: VERSION, bindingHash, ...data }; }
+
+async function daemon(root) {
+  const { launch, bindingHash, launchHash } = load(root, true);
+  // Even a dead or absent PID does not authorize replay of an old start intent.
+  if (entryExists(path.join(root, "launch-intent.json")) || entryExists(path.join(root, "events.ndjson")) || entryExists(path.join(root, "control.sock"))) fail("existing_launch_unknown");
+  process.umask(0o077);
+  const journal = fs.openSync(path.join(root, "events.ndjson"), "wx", 0o600);
+  let offset = 0, sequence = 0, nextId = 0, native, nativeBirth, nativeExit, fault, threadId, activeTurnId;
+  let initialized = false, initializeIntent = false, threadIntent = false, pendingTurn = false, closing = false;
+  let notifiedThreadId, notifiedTurnId;
+  let deferredNotifications = [], deferredBytes = 0;
+  let observedTurnId, endedTurnReceiptHash, endedTurnStatus, shutdownPending, unknownNativeRequests = 0, unsupportedChildThreads = false;
+  const activeToolItems = new Map();
+  const operations = new Map(), pending = new Map(), completedTurns = new Set(), interruptIntents = new Set();
+  const append = (kind, data = {}) => {
+    const record = { ...data, version: VERSION, bindingHash, sequence: ++sequence, kind };
+    const bytes = Buffer.from(canonical(record) + "\n");
+    if (bytes.length > MAX_RECORD || offset + bytes.length > MAX_JOURNAL) fail("journal_limit");
+    let written = 0;
+    while (written < bytes.length) written += fs.writeSync(journal, bytes, written, bytes.length - written);
+    fs.fsyncSync(journal); offset += bytes.length;
+    return record;
+  };
+  exclusiveFile(path.join(root, "launch-intent.json"), { version: VERSION, bindingHash, launchHash, daemon: birth(process.pid) });
+  append("launch-intent", { launchHash });
+  const tmp = path.join(root, "tmp");
+  fs.mkdirSync(tmp, { mode: 0o700 }); safeDirectory(tmp);
+  const home = launch.binding.home;
+  let taskEnv = {};
+  if (launch.environment) {
+    const bytes = safeFile(path.join(root, "task-env.json"), 256 * 1024);
+    if (hash(bytes) !== launch.environment.sha256) fail("environment_hash_mismatch");
+    let capsule;
+    try { capsule = JSON.parse(bytes); } catch { fail("invalid_task_environment"); }
+    taskEnv = codexControlledTaskChildEnvironment(capsule, { bindingHash, home }, process.env);
+  }
+  // Same GitLab HTTPS auth the non-controlled runner wrapper provides: the
+  // private askpass reads the token from the child environment, never a file.
+  let gitAuth = {};
+  if (typeof taskEnv.GITLAB_TOKEN === "string" && taskEnv.GITLAB_TOKEN) {
+    const askpass = path.join(tmp, "git-askpass.sh");
+    fs.writeFileSync(askpass, '#!/bin/sh\ncase "$1" in *sername*) printf "%s" oauth2 ;; *) printf "%s" "$GITLAB_TOKEN" ;; esac\n', { mode: 0o700, flag: "wx" });
+    gitAuth = { GIT_ASKPASS: askpass, GIT_TERMINAL_PROMPT: "0" };
+  }
+  // Task secrets come only from the fixed hash-bound private capsule. The
+  // daemon's general environment and native argv remain unavailable to callers.
+  const childEnv = Object.freeze({
+    ...taskEnv, ...gitAuth,
+    PATH: [...new Set([path.dirname(launch.executable), path.dirname(process.execPath), "/usr/local/bin", "/usr/bin", "/bin"])].join(":"),
+    HOME: home, CODEX_HOME: path.join(home, ".codex"), XDG_CONFIG_HOME: path.join(home, ".config"),
+    XDG_CACHE_HOME: path.join(home, ".cache"), XDG_DATA_HOME: path.join(home, ".local/share"),
+    TMPDIR: tmp, SHELL: "/bin/sh", LANG: "C.UTF-8",
+    // Image-level pnpm cache; a fixed path, never taken from task input.
+    COREPACK_HOME: "/opt/ci-agent/corepack",
+  });
+  native = spawn(launch.executable, NATIVE_ARGS, { cwd: launch.binding.cwd, env: childEnv, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  const markUnknown = (code) => {
+    if (!fault) { fault = code; append("runtime-unknown", { code }); }
+    for (const operation of pending.values()) operation.state = "UNKNOWN";
+  };
+  native.on("error", () => markUnknown("native_process_error"));
+  native.stdin.on("error", () => markUnknown("native_input_unknown"));
+  native.on("exit", (code, signal) => {
+    nativeExit = { code, signal }; const receipt=append("native-exit", {...nativeExit,pid:native.pid,birth:nativeBirth});
+    if (pending.size) markUnknown("native_exit_with_pending_operation");
+    if(shutdownPending && shutdownPending.state==="DISPATCHING"){
+      shutdownPending.state=code===0 && signal===null && !fault && !activeToolItems.size && !unknownNativeRequests && !unsupportedChildThreads ? "ACKNOWLEDGED":"UNKNOWN";
+      if(shutdownPending.state==="UNKNOWN") shutdownPending.code="native_exit_unconfirmed";
+      append("operation-receipt",{...shutdownPending,threadId,turnId:observedTurnId,nativeExitHash:hash(canonical(receipt)),toolsQuiescent:false});
+    }
+  });
+  if (!native.pid) fail("native_spawn_unknown");
+  nativeBirth = birth(native.pid);
+  append("native-started", { pid: native.pid, birth: nativeBirth, argvHash: hash(canonical([launch.executable, ...NATIVE_ARGS])), environmentKeys: Object.keys(childEnv).sort() });
+  let stderrBytes = 0; const stderrHash = crypto.createHash("sha256");
+  native.stderr.on("data", (chunk) => { stderrBytes += chunk.length; stderrHash.update(chunk); });
+  native.stderr.on("end", () => append("native-stderr-summary", { bytes: stderrBytes, sha256: stderrHash.digest("hex") }));
+  const validThread = (thread) => object(thread) && typeof thread.id === "string" && thread.id.length > 0
+    && thread.model === launch.binding.model && thread.modelProvider === launch.binding.modelProvider && thread.cwd === launch.binding.cwd
+    && (!threadId || thread.id === threadId) && (!notifiedThreadId || thread.id === notifiedThreadId);
+  const publishNotification = (message) => {
+    append("controlled-notification", { message });
+    if (message.method === "turn/completed") {
+      const receipt = append("turn-ended", { threadId, turnId: message.params.turn.id, status: message.params.turn.status,
+        activeToolItems: [...activeToolItems.keys()].sort(), unknownNativeRequests, unsupportedChildThreads, toolsQuiescent: false });
+      endedTurnReceiptHash = hash(canonical(receipt));
+      endedTurnStatus=message.params.turn.status;
+    }
+  };
+  const trackToolNotification = (message) => {
+    const params = message.params;
+    if (!object(params) || params.threadId !== threadId) return;
+    if (message.method === "turn/started") {
+      if (observedTurnId !== params.turn.id) {
+        observedTurnId = params.turn.id; endedTurnReceiptHash = undefined; endedTurnStatus=undefined;
+        if (activeToolItems.size) unknownNativeRequests++;
+        activeToolItems.clear();
+      }
+    }
+    if (!["item/started", "item/completed"].includes(message.method)) return;
+    const item = params.item;
+    if (params.turnId !== observedTurnId || !object(item) || typeof item.id !== "string" || item.id.length > 256 || typeof item.type !== "string") { unknownNativeRequests++; return; }
+    if (["collabAgentToolCall", "subAgentActivity"].includes(item.type)) unsupportedChildThreads = true;
+    // Message/analysis lifecycles cannot write the workspace. Every other item
+    // is conservatively a tool writer until its matching completion is seen.
+    if (["userMessage", "agentMessage", "reasoning", "hookPrompt", "plan", "contextCompaction"].includes(item.type)) return;
+    if (message.method === "item/started") {
+      if (activeToolItems.has(item.id) || activeToolItems.size >= 512) { unknownNativeRequests++; return; }
+      activeToolItems.set(item.id, item.type);
+    } else {
+      if (activeToolItems.get(item.id) !== item.type) { unknownNativeRequests++; return; }
+      activeToolItems.delete(item.id);
+    }
+  };
+  const receive = (message) => {
+    if (!object(message)) fail("native_protocol_error");
+    if (typeof message.method === "string") {
+      const projectedMessage = journalMessage(message);
+      append(Object.hasOwn(message, "id") ? "native-server-request" : "native-notification", { message: projectedMessage });
+      // Approval requests need a future typed coordinator. Never approve them.
+      if (Object.hasOwn(message, "id")) { unknownNativeRequests++; markUnknown("unsupported_native_server_request"); return; }
+      if (message.method === "thread/started") {
+        if (!threadIntent || !validThread(message.params?.thread)) { markUnknown("native_thread_binding_mismatch"); return; }
+        notifiedThreadId = message.params.thread.id;
+      }
+      if (["turn/started", "turn/completed"].includes(message.method)) {
+        const turn = message.params?.turn;
+        if (message.params?.threadId !== threadId || !object(turn) || typeof turn.id !== "string") { markUnknown("native_turn_binding_mismatch"); return; }
+        if (activeTurnId && activeTurnId !== turn.id) { markUnknown("native_turn_identity_mismatch"); return; }
+        if (pendingTurn) {
+          if (notifiedTurnId && notifiedTurnId !== turn.id) { markUnknown("native_turn_identity_mismatch"); return; }
+          notifiedTurnId = turn.id;
+        } else if (!activeTurnId && !completedTurns.has(turn.id)) { markUnknown("native_turn_not_requested"); return; }
+        if (message.method === "turn/completed") {
+          completedTurns.add(turn.id); activeTurnId = undefined;
+        } else if (!completedTurns.has(turn.id)) activeTurnId = turn.id;
+      }
+      // A fast native turn may emit all its items and completion before the
+      // turn/start response. Publish its coordinator projection only after
+      // the durable start ACK, while retaining bounded input provenance.
+      if (typeof threadId === "string" && message.params?.threadId === threadId) {
+        trackToolNotification(message);
+        if (pendingTurn) {
+          deferredBytes += Buffer.byteLength(canonical(projectedMessage));
+          if (deferredBytes > MAX_RECORD || deferredNotifications.length >= 100) { markUnknown("pending_turn_projection_limit"); return; }
+          deferredNotifications.push(projectedMessage);
+        } else publishNotification(projectedMessage);
+      }
+      return;
+    }
+    const operation = pending.get(message.id);
+    if (!operation || (!Object.hasOwn(message, "result") && !Object.hasOwn(message, "error"))) fail("native_protocol_error");
+    append("native-response", { opId: operation.opId, message: journalMessage(message) });
+    pending.delete(message.id);
+    let code;
+    if (Object.hasOwn(message, "error")) code = "native_rejected";
+    else if (operation.kind === "thread-start") {
+      const result = message.result;
+      if (!validThread(result?.thread) || result.model !== launch.binding.model || result.modelProvider !== launch.binding.modelProvider || result.cwd !== launch.binding.cwd) code = "native_thread_binding_mismatch";
+      else threadId = result.thread.id;
+    } else if (operation.kind === "thread-read" && !validThread(message.result?.thread)) code = "native_thread_binding_mismatch";
+    else if (operation.kind === "turn-start") {
+      const id = message.result?.turn?.id;
+      if (typeof id !== "string" || !id.length || (activeTurnId && activeTurnId !== id) || (notifiedTurnId && notifiedTurnId !== id)) code = "native_turn_identity_mismatch";
+      else if (!completedTurns.has(id)) activeTurnId = id;
+      pendingTurn = false;
+    }
+    if (operation.kind === "initialize" && !code) {
+      initialized = true;
+      append("initialized-dispatch"); native.stdin.write('{"method":"initialized","params":{}}\n');
+    }
+    operation.state = code ? "REJECTED" : "ACKNOWLEDGED";
+    operation.code = code;
+    if (code === "native_rejected" && operation.kind === "turn-start") pendingTurn = false;
+    append("operation-receipt", { opId: operation.opId, bodyHash: operation.bodyHash, state: operation.state, ...(code ? { code } : {}), threadId, activeTurnId,
+      ...(operation.kind === "turn-start" && !code ? { turnId: message.result.turn.id } : {}), toolsQuiescent: false });
+    if (code && code !== "native_rejected") markUnknown(code);
+    if (operation.kind === "turn-start") {
+      if (!code) for (const notification of deferredNotifications) publishNotification(notification);
+      else if (deferredNotifications.length) markUnknown("rejected_turn_with_notifications");
+      deferredNotifications = []; deferredBytes = 0;
+    }
+  };
+  let tail = Buffer.alloc(0);
+  native.stdout.on("data", (chunk) => {
+    try {
+      tail = Buffer.concat([tail, chunk]);
+      let end;
+      while ((end = tail.indexOf(10)) >= 0) {
+        if (end > MAX_FRAME) fail("native_frame_limit");
+        const line = tail.subarray(0, end); tail = tail.subarray(end + 1);
+        if (!line.length) fail("native_protocol_error");
+        receive(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line)));
+      }
+      if (tail.length > MAX_FRAME) fail("native_frame_limit");
+    } catch { markUnknown("native_protocol_or_frame_error"); native.stdout.pause(); }
+  });
+  native.stdout.on("end", () => { if (tail.length) markUnknown("native_partial_frame"); });
+  const status = () => ({ kind: "status", runtime: fault || nativeExit || closing ? "UNKNOWN" : "LIVE", ...(fault ? { code: fault } : closing?{code:"bridge_stopping"}:{}),
+    native: { pid: native.pid, birth: nativeBirth, ...(nativeExit ? { exit: nativeExit } : {}) }, threadId, activeTurnId,
+    initialized, journalOffset: String(offset), operations: [...operations.values()].map(({ opId, kind, bodyHash, state, code }) => ({ opId, kind, bodyHash, state, ...(code ? { code } : {}) })),
+    ...(observedTurnId ? { turnObservation: { turnId: observedTurnId, activeToolItems: [...activeToolItems.keys()].sort(), unknownNativeRequests,
+      unsupportedChildThreads, turnEnded: !!endedTurnReceiptHash && !activeTurnId && !pendingTurn,
+      ...(endedTurnReceiptHash ? { turnEndReceiptHash: endedTurnReceiptHash } : {}) } } : {}),
+    toolsQuiescent: false, capabilities: { watch: true, takeover: false } });
+  const dispatch = (command) => {
+    validateCommand(command, bindingHash);
+    if (command.kind === "status") return status();
+    if (command.kind === "observe") return observe(root, command, bindingHash);
+    if(command.kind==="execution-exit") return executionExit(root,command);
+    const bodyHash = hash(canonical(command));
+    const previous = operations.get(command.opId);
+    if (previous) {
+      if (previous.bodyHash !== bodyHash) fail("op_id_body_mismatch");
+      return { kind: "operation", operation: { ...previous }, toolsQuiescent: false };
+    }
+    if (fault || nativeExit || closing) fail("runtime_unknown");
+    if (operations.size >= MAX_OPERATIONS) fail("operation_limit");
+    const commandProvenance = command.kind === "turn-start"
+      ? { version: command.version, bindingHash, kind: command.kind, opId: command.opId,
+        inputSha256: hash(command.input), inputBytes: Buffer.byteLength(command.input),
+        ...(command.quietFence ? { quietFence: command.quietFence } : {}) }
+      : command;
+    const rejectQuietSend = () => {
+      const operation = { opId: command.opId, kind: command.kind, bodyHash, state: "UNKNOWN", code: "quiet_fence_changed" };
+      operations.set(command.opId, operation);
+      append("operation-intent", { ...operation, command: commandProvenance, method: command.kind==="shutdown"?"stdin/eof":"turn/start", nativeDispatch: "not-sent" });
+      append("operation-receipt", { ...operation, threadId, nativeDispatch: "not-sent", toolsQuiescent: false });
+      return { kind: "operation", operation: { ...operation }, toolsQuiescent: false };
+    };
+    const quietMatches=(fence)=>{
+      let actualBirthHash;try{actualBirthHash=hash(canonical(birth(native.pid)));}catch{return false;}
+      return fence.journalCursor===String(offset) && fs.fstatSync(journal).size===offset && fence.turnId===observedTurnId
+        && fence.turnEndReceiptHash===endedTurnReceiptHash && completedTurns.has(fence.turnId) && fence.threadId===threadId
+        && fence.nativeBirthHash===hash(canonical(nativeBirth)) && actualBirthHash===fence.nativeBirthHash
+        && !activeTurnId && !pendingTurn && !pending.size && !activeToolItems.size && !unknownNativeRequests && !unsupportedChildThreads
+        && !deferredNotifications.length && !tail.length && !native.stdout.readableLength;
+    };
+    if(command.kind==="shutdown"){
+      const originalStarts=[...operations.values()].filter(value=>value.kind==="turn-start");
+      const originalOnly=originalStarts.length===1 && originalStarts[0].state==="ACKNOWLEDGED";
+      // A completion stop also accepts a final turn that Codex failed itself
+      // (e.g. a rejected credential); the server reports it as failed. After a
+      // takeover and /return that turn is a later start, so require every start
+      // acknowledged rather than a single one: no unknown or rejected start can
+      // own the fenced turn, which quietMatches pins to the latest observed one.
+      // The server only claims completion for its final AUTO turn. A fenced
+      // handoff failure stays limited to the untouched original turn.
+      const everyStartAcknowledged=originalStarts.length>0 && originalStarts.every(value=>value.state==="ACKNOWLEDGED");
+      const ended=command.failure ? ["interrupted","failed"].includes(endedTurnStatus) && originalOnly : endedTurnStatus==="completed" || endedTurnStatus==="failed" && everyStartAcknowledged;
+      if(!initialized || !threadId || !ended || !quietMatches(command.quietFence)) return rejectQuietSend();
+      shutdownPending={opId:command.opId,kind:command.kind,bodyHash,state:"DISPATCHING"};operations.set(command.opId,shutdownPending);
+      append("operation-intent",{...shutdownPending,command,method:"stdin/eof"});
+      close(false);
+      return {kind:"operation",operation:{...shutdownPending},toolsQuiescent:false};
+    }
+    let method, params;
+    if (command.kind === "initialize") {
+      if (initializeIntent) fail("initialize_already_attempted");
+      initializeIntent = true; method = "initialize";
+      params = { clientInfo: { name: "ci_agent_controlled_bridge", version: "1" }, capabilities: { experimentalApi: false, explicitGatewayOauth: true } };
+    } else {
+      if (!initialized) fail("initialize_required");
+      if (command.kind === "thread-start") {
+        if (threadIntent) fail("thread_start_already_attempted");
+        threadIntent = true; method = "thread/start";
+        params = { cwd: launch.binding.cwd, model: launch.binding.model, modelProvider: launch.binding.modelProvider, approvalPolicy: "never", sandbox: launch.sandbox, ephemeral: false };
+        if (launch.reasoningEffort) params.config = { model_reasoning_effort: launch.reasoningEffort };
+      } else {
+        if (!threadId) fail("thread_required");
+        // Pinned 0.160.0 rejects includeTurns:true with list_turns unsupported.
+        // Turn receipts/notifications are observed from the durable journal.
+        if (command.kind === "thread-read") { method = "thread/read"; params = { threadId, includeTurns: false }; }
+        if (command.kind === "turn-start") {
+          const fence = command.quietFence;
+          // All checks and the eventual native write run synchronously in this
+          // same event-loop callback. No native notification can be processed
+          // between the full fsynced cursor check and RPC dispatch. An unknown
+          // fence outcome is retained under its original body hash forever.
+          if (fence) {
+            if(!quietMatches(fence)) return rejectQuietSend();
+          } else {
+            if (activeTurnId || pendingTurn) fail("turn_not_finished");
+            if (observedTurnId || [...operations.values()].some(value => value.kind === "turn-start") || pending.size
+              || activeToolItems.size || unknownNativeRequests || unsupportedChildThreads || deferredNotifications.length || tail.length || native.stdout.readableLength
+              || fs.fstatSync(journal).size !== offset) return rejectQuietSend();
+          }
+          pendingTurn = true; notifiedTurnId = undefined; method = "turn/start"; params = { threadId, input: [{ type: "text", text: command.input, text_elements: [] }] };
+        }
+        if (command.kind === "turn-interrupt") {
+          // The target can finish between the coordinator's status read and
+          // this command. Record an explicit no-dispatch receipt bound to its
+          // already fsynced end; it is not a native interrupt acknowledgement.
+          if (!activeTurnId && !pendingTurn && observedTurnId === command.turnId && completedTurns.has(command.turnId) && endedTurnReceiptHash) {
+            const operation = { opId:command.opId,kind:command.kind,bodyHash,state:"ACKNOWLEDGED" };
+            operations.set(command.opId,operation);
+            append("operation-intent",{...operation,command,method:"turn/interrupt",nativeDispatch:"not-needed",turnEndReceiptHash:endedTurnReceiptHash});
+            append("operation-receipt",{opId:command.opId,bodyHash,state:"ACKNOWLEDGED",threadId,turnId:command.turnId,
+              nativeDispatch:"not-needed",turnEndReceiptHash:endedTurnReceiptHash,toolsQuiescent:false});
+            return {kind:"operation",operation:{...operation},toolsQuiescent:false};
+          }
+          if (!activeTurnId || command.turnId !== activeTurnId || interruptIntents.has(activeTurnId)) fail("turn_interrupt_not_allowed");
+          interruptIntents.add(activeTurnId); method = "turn/interrupt"; params = { threadId, turnId: activeTurnId };
+        }
+      }
+    }
+    const operation = { opId: command.opId, kind: command.kind, bodyHash, state: "DISPATCHING" };
+    operations.set(command.opId, operation);
+    const id = ++nextId;
+    append("operation-intent", { ...operation, command: commandProvenance, nativeId: id, method, paramsHash: hash(canonical(params)) });
+    pending.set(id, operation);
+    append("operation-dispatch", { opId: command.opId, nativeId: id, bodyHash });
+    // A write exception or absent response never takes this operation back to
+    // undispatched. Its intent remains observable, and is never sent again.
+    try { native.stdin.write(JSON.stringify({ id, method, params }) + "\n"); } catch { markUnknown("native_input_unknown"); }
+    return { kind: "operation", operation: { ...operation }, toolsQuiescent: false };
+  };
+  const clients = new Set();
+  const server = net.createServer((socket) => {
+    clients.add(socket); let input = Buffer.alloc(0), consumed = false;
+    const timer = setTimeout(() => socket.destroy(), 10_000); timer.unref();
+    socket.on("error", () => {});
+    socket.on("close", () => { clearTimeout(timer); clients.delete(socket); });
+    socket.on("data", (chunk) => {
+      if (consumed) { socket.destroy(); return; }
+      input = Buffer.concat([input, chunk]);
+      if (input.length > MAX_COMMAND) { socket.destroy(); return; }
+      const end = input.indexOf(10); if (end < 0) return;
+      consumed = true;
+      let result;
+      try {
+        if (end !== input.length - 1) fail("one_command_only");
+        result = dispatch(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(input.subarray(0, end))));
+      } catch (error) { result = { kind: "error", code: typeof error.code === "string" ? error.code : "invalid_command" }; }
+      socket.end(JSON.stringify(envelope(bindingHash, result)) + "\n");
+    });
+  });
+  // A relative socket avoids macOS/Linux sun_path truncation for long repo paths.
+  process.chdir(root);
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen("control.sock", resolve); });
+  fs.chmodSync(path.join(root, "control.sock"), 0o600); syncDirectory(root);
+  append("bridge-ready", { daemon: birth(process.pid) });
+  process.stdout.write(JSON.stringify(envelope(bindingHash, { kind: "ready", pid: process.pid, nativePid: native.pid })) + "\n");
+  const close = (destroyClients=true) => {
+    if (closing) return; closing = true;
+    append("bridge-stopping", { toolsQuiescent: false });
+    if(destroyClients) for (const socket of clients) socket.destroy(); server.close();
+    // This is a daemon stop, not client detach. No child-process stop proof is
+    // fabricated, and the persisted launch intent prohibits a replacement.
+    native.stdin.end();
+    setTimeout(() => {
+      if(shutdownPending?.state==="DISPATCHING"){
+        shutdownPending.state="UNKNOWN";shutdownPending.code="native_exit_unconfirmed";
+        append("operation-receipt",{...shutdownPending,threadId,turnId:observedTurnId,toolsQuiescent:false});
+      }
+      process.exit(0);
+    }, 2000).unref();
+    native.once("close", () => { fs.closeSync(journal); process.exit(0); });
+  };
+  process.once("SIGTERM", close); process.once("SIGINT", close);
+}
+
+async function client(root, command) {
+  const { bindingHash } = load(root); validateCommand(command, bindingHash);
+  if(command.kind==="execution-exit") return envelope(bindingHash,executionExit(root,command));
+  const socketPath = path.join(root, "control.sock");
+  if (entryExists(socketPath)) {
+    const info = fs.lstatSync(socketPath);
+    if (!info.isSocket() || (info.mode & 0o777) !== 0o600 || info.uid !== process.getuid?.()) fail("unsafe_socket");
+  }
+  process.chdir(root);
+  try {
+    return await new Promise((resolve, reject) => {
+      const socket = net.createConnection("control.sock"); let output = Buffer.alloc(0);
+      socket.setTimeout(10_000, () => { socket.destroy(); reject(Object.assign(new Error("transport_unknown"), { code: "transport_unknown" })); });
+      socket.once("error", reject);
+      socket.once("connect", () => socket.write(JSON.stringify(command) + "\n"));
+      socket.on("data", (chunk) => { output = Buffer.concat([output, chunk]); if (output.length > MAX_RESPONSE) socket.destroy(); });
+      socket.once("end", () => {
+        try {
+          if (output.at(-1) !== 10) fail("transport_unknown");
+          const result = JSON.parse(output.toString("utf8"));
+          if (result.version !== VERSION || result.bindingHash !== bindingHash) fail("binding_mismatch");
+          resolve(result);
+        } catch (error) { reject(error); }
+      });
+    });
+  } catch (error) {
+    if (!["ENOENT", "ECONNREFUSED"].includes(error.code)) throw error;
+    // Offline observation is useful after daemon death. It cannot reopen stdio
+    // or dispatch any operation, including an apparently missing receipt.
+    if (command.kind === "observe") return envelope(bindingHash, observe(root, command, bindingHash));
+    if (command.kind === "status") {
+      safeFile(path.join(root, "launch-intent.json"), MAX_LAUNCH);
+      return envelope(bindingHash, { kind: "status", runtime: "UNKNOWN", code: "bridge_unavailable", toolsQuiescent: false, capabilities: { watch: true, takeover: false } });
+    }
+    fail("transport_unknown");
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  try {
+    if (process.argv.length !== 5 || process.argv[3] !== "--root" || !["daemon", "client"].includes(process.argv[2])) fail("invalid_arguments");
+    const root = process.argv[4];
+    if (process.argv[2] === "daemon") await daemon(root);
+    else {
+      let bytes = Buffer.alloc(0);
+      for await (const chunk of process.stdin) { bytes = Buffer.concat([bytes, chunk]); if (bytes.length > MAX_COMMAND) fail("command_limit"); }
+      let command;
+      try { command = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); } catch { fail("invalid_command"); }
+      process.stdout.write(JSON.stringify(await client(root, command)) + "\n");
+    }
+  } catch (error) {
+    process.stderr.write(JSON.stringify({ version: VERSION, kind: "error", code: typeof error.code === "string" ? error.code : "bridge_unknown" }) + "\n");
+    process.exitCode = 1;
+  }
+}

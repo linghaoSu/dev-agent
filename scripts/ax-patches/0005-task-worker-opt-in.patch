@@ -1,0 +1,605 @@
+diff --git a/internal/controller/native_auth_worker_opt_in_test.go b/internal/controller/native_auth_worker_opt_in_test.go
+index 41fd7ca..61181d2 100644
+--- a/internal/controller/native_auth_worker_opt_in_test.go
++++ b/internal/controller/native_auth_worker_opt_in_test.go
+@@ -26,6 +26,7 @@ type nativeAuthControlServer struct {
+ 	existing                     bool
+ 	wrongMarker                  bool
+ 	created                      *ateapipb.ActorTemplate
++	createdActor                 *ateapipb.Actor
+ }
+ 
+ func (m *nativeAuthControlServer) GetActorTemplate(_ context.Context, req *ateapipb.GetActorTemplateRequest) (*ateapipb.ActorTemplate, error) {
+diff --git a/internal/controller/reconciler.go b/internal/controller/reconciler.go
+index 6d5b8cc..0993343 100644
+--- a/internal/controller/reconciler.go
++++ b/internal/controller/reconciler.go
+@@ -117,6 +117,12 @@ func (r *TaskReconciler) Reconcile(ctx context.Context, task *v1alpha1.Task, wor
+ 	if task.Spec == nil {
+ 		task.Spec = &v1alpha1.TaskSpec{}
+ 	}
++	// Never trust a caller/old stored status as a placement acknowledgement.
++	task.Status.WorkerOptIn = ""
++	if err := substrate.ValidateTaskWorkerOptIn(task.Spec); err != nil {
++		task.Status.Phase = "Failed"
++		return task, err
++	}
+ 	if task.Spec.Image == "" {
+ 		task.Spec.Image = v1alpha1.DefaultTaskImage
+ 	}
+@@ -183,8 +189,12 @@ func (r *TaskReconciler) Reconcile(ctx context.Context, task *v1alpha1.Task, wor
+ 
+ 		var tmpl *ateapipb.ActorTemplate
+ 		var err error
+-		if r.NativeAuthWorkerOptIn != "" && nativeAuthTaskName.MatchString(task.Metadata.Name) {
+-			tmpl, err = r.client.EnsureActorTemplateWithWorkerOptIn(ctx, templateAtespace, templateName, atespace, customTemplateName, task.Spec.Image, r.NativeAuthWorkerOptIn, extraEnv)
++		workerOptIn := task.Spec.WorkerOptIn
++		if workerOptIn == "" && nativeAuthTaskName.MatchString(task.Metadata.Name) {
++			workerOptIn = r.NativeAuthWorkerOptIn
++		}
++		if workerOptIn != "" {
++			tmpl, err = r.client.EnsureActorTemplateWithWorkerOptIn(ctx, templateAtespace, templateName, atespace, customTemplateName, task.Spec.Image, workerOptIn, extraEnv)
+ 		} else {
+ 			tmpl, err = r.client.EnsureActorTemplateWithImage(ctx, templateAtespace, templateName, atespace, customTemplateName, task.Spec.Image, extraEnv)
+ 		}
+@@ -197,6 +207,9 @@ func (r *TaskReconciler) Reconcile(ctx context.Context, task *v1alpha1.Task, wor
+ 			templateName = tmpl.Metadata.Name
+ 			slog.Info("using custom ActorTemplate for actor", "templateAtespace", templateAtespace, "templateName", templateName)
+ 		}
++		// Only the known spec field and the selector-checked template can produce
++		// this acknowledgement; unknown spec echo from an older AX cannot.
++		task.Status.WorkerOptIn = task.Spec.WorkerOptIn
+ 	}
+ 
+ 	_, err := r.client.EnsureActor(ctx, atespace, actorName, templateAtespace, templateName)
+diff --git a/internal/controller/task_worker_opt_in_test.go b/internal/controller/task_worker_opt_in_test.go
+new file mode 100644
+index 0000000..ee3be31
+--- /dev/null
++++ b/internal/controller/task_worker_opt_in_test.go
+@@ -0,0 +1,105 @@
++package controller_test
++
++import (
++	"context"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
++	"github.com/google/ax/internal/controller"
++	"github.com/google/ax/pkg/apis/v1alpha1"
++	"google.golang.org/protobuf/proto"
++)
++
++func (m *nativeAuthControlServer) CreateActor(ctx context.Context, req *ateapipb.CreateActorRequest) (*ateapipb.Actor, error) {
++	m.createdActor = proto.CloneOf(req.GetActor())
++	return m.mockControlServer.CreateActor(ctx, req)
++}
++
++func TestTaskReconciler_ExplicitWorkerOptInProjection(t *testing.T) {
++	for _, test := range []struct{ name, taskName, request, nativeFlag, want string }{
++		{"business", "ci-agent-0123456789abcdef0123456789abcdef01234567", "dedicated-business", "", "dedicated-business"},
++		{"business-over-native-flag", "business-task", "dedicated-business", "native-only", "dedicated-business"},
++		{"explicit-over-native-prefix", "ci-agent-auth-0123456789abcdef0123456789abcdef", "dedicated-business", "native-only", "dedicated-business"},
++		{"native-fallback", "ci-agent-auth-0123456789abcdef0123456789abcdef", "", "native-only", "native-only"},
++		{"native-empty", "ci-agent-auth-0123456789abcdef0123456789abcdef", "", "", ""},
++		{"business-default", "business-task", "", "native-only", ""},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			t.Setenv("AX_SNAPSHOT_SCOPE", "")
++			m := &nativeAuthControlServer{mockControlServer: &mockControlServer{}}
++			r := nativeAuthReconciler(t, m)
++			r.NativeAuthWorkerOptIn = test.nativeFlag
++			task := nativeAuthTask(test.taskName, []*v1alpha1.EnvVar{{Name: "ate.dev/worker-opt-in", Value: "env-cannot-override"}})
++			task.Spec.WorkerOptIn = test.request
++			task.Status.WorkerOptIn = "untrusted-stale-status"
++			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
++			defer cancel()
++			got, err := r.Reconcile(ctx, task)
++			if err != nil || got.GetStatus().GetPhase() != "Suspended" || got.GetStatus().GetWorkerOptIn() != test.request {
++				t.Fatalf("projection/ack failed: %v", err)
++			}
++			selector := m.created.GetWorkerSelector().GetMatchLabels()
++			if test.want == "" {
++				if len(selector) != 0 {
++					t.Fatal("default route gained a selector")
++				}
++			} else if len(selector) != 1 || selector["ate.dev/worker-opt-in"] != test.want {
++				t.Fatal("request was not projected before template Create")
++			}
++			if len(m.createdActors) != 1 || len(m.suspendedActors) != 1 || len(m.resumedActors) != 0 {
++				t.Fatal("Create no longer leaves the business Actor suspended")
++			}
++			actor := m.createdActor
++			if actor.GetActorTemplate().GetName() != m.created.GetMetadata().GetName() || actor.GetActorTemplate().GetAtespace() != m.created.GetMetadata().GetAtespace() {
++				t.Fatal("business Actor does not reference its selected generated template")
++			}
++			// Substrate's template reconciler creates Golden with this same template
++			// reference. The scheduler reads TemplateSelector for both Actors.
++		})
++	}
++}
++
++func TestTaskReconciler_InvalidWorkerOptInBeforeAnyRPC(t *testing.T) {
++	for _, test := range []struct{ name, value, image string }{
++		{"bad-label", "bad/private", "synthetic-image"},
++		{"missing-image", "dedicated-business", ""},
++		{"blank-image", "dedicated-business", " \t"},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			r := controller.NewTaskReconciler(nil, "default-template", "ax-system")
++			task := nativeAuthTask("fresh-business", nil)
++			task.Spec.WorkerOptIn, task.Spec.Image = test.value, test.image
++			task.Status.WorkerOptIn = test.value
++			got, err := r.Reconcile(t.Context(), task) // nil client proves no RPC was attempted
++			if err == nil || got.GetStatus().GetPhase() != "Failed" || got.GetStatus().GetWorkerOptIn() != "" || strings.Contains(err.Error(), test.value) {
++				t.Fatal("invalid placement mutated Substrate or leaked an acknowledgement/value")
++			}
++		})
++	}
++}
++
++func TestTaskReconciler_ExplicitWorkerOptInExistingTemplate(t *testing.T) {
++	for _, value := range []string{"another", "dedicated-business"} {
++		t.Run(value, func(t *testing.T) {
++			t.Setenv("AX_SNAPSHOT_SCOPE", "")
++			m := &nativeAuthControlServer{mockControlServer: &mockControlServer{}, existing: true}
++			r := nativeAuthReconciler(t, m)
++			task := nativeAuthTask("fresh-business", nil)
++			task.Spec.WorkerOptIn = value
++			task.Status.WorkerOptIn = value
++			got, err := r.Reconcile(t.Context(), task)
++			if m.lookupCalls != 1 || m.templateCreates != 0 || len(m.deletedActors) != 0 || len(m.deletedTemplates) != 0 {
++				t.Fatal("existing template was rewritten or removed")
++			}
++			if value == "another" {
++				if err != nil || got.GetStatus().GetWorkerOptIn() != value || len(m.createdActors) != 1 {
++					t.Fatal("matching template was not adopted")
++				}
++			} else if err == nil || got.GetStatus().GetWorkerOptIn() != "" || len(m.createdActors) != 0 || len(m.suspendedActors) != 0 || len(m.resumedActors) != 0 {
++				t.Fatal("old mismatched template produced an ack or Actor operation")
++			}
++		})
++	}
++}
+diff --git a/internal/server/server.go b/internal/server/server.go
+index 9340fa7..d32ed43 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -23,6 +23,7 @@ import (
+ 
+ 	"github.com/google/ax/internal/lock"
+ 	"github.com/google/ax/internal/store"
++	"github.com/google/ax/internal/substrate"
+ 	"github.com/google/ax/pkg/apis/v1alpha1"
+ 	"google.golang.org/grpc"
+ 	"google.golang.org/grpc/codes"
+@@ -155,9 +156,15 @@ func (s *Server) CreateTask(ctx context.Context, req *v1alpha1.CreateTaskRequest
+ 	if task.GetStatus().GetStrictStop() != nil {
+ 		return nil, status.Error(codes.InvalidArgument, "strict stop status is server-owned")
+ 	}
++	if task.GetStatus().GetWorkerOptIn() != "" {
++		return nil, status.Error(codes.InvalidArgument, "task worker opt-in status is server-owned")
++	}
+ 	if err := v1alpha1.ValidateTask(task); err != nil {
+ 		return nil, status.Error(codes.InvalidArgument, err.Error())
+ 	}
++	if err := substrate.ValidateTaskWorkerOptIn(task.GetSpec()); err != nil {
++		return nil, status.Error(codes.InvalidArgument, err.Error())
++	}
+ 	if task.Metadata == nil {
+ 		task.Metadata = &v1alpha1.ObjectMeta{}
+ 	}
+diff --git a/internal/server/task_worker_opt_in_test.go b/internal/server/task_worker_opt_in_test.go
+new file mode 100644
+index 0000000..4e06eeb
+--- /dev/null
++++ b/internal/server/task_worker_opt_in_test.go
+@@ -0,0 +1,157 @@
++package server_test
++
++import (
++	"context"
++	"net"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/google/ax/internal/server"
++	"github.com/google/ax/internal/store"
++	"github.com/google/ax/internal/store/memory"
++	redisstore "github.com/google/ax/internal/store/redis"
++	"github.com/google/ax/pkg/apis/v1alpha1"
++	"google.golang.org/grpc"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/credentials/insecure"
++	"google.golang.org/grpc/status"
++	"google.golang.org/grpc/test/bufconn"
++	"google.golang.org/protobuf/proto"
++)
++
++// The controller tests exercise the actual selector projection. This fixture
++// isolates transport and persistence of the controller-produced acknowledgement.
++type workerOptInReconciler struct{ fakeReconciler }
++
++func (r *workerOptInReconciler) Reconcile(ctx context.Context, task *v1alpha1.Task, ws ...*v1alpha1.Workspace) (*v1alpha1.Task, error) {
++	r.reconcileCount++
++	task.Status.WorkerOptIn = task.GetSpec().GetWorkerOptIn()
++	return task, nil
++}
++
++func taskWorkerOptInClient(t *testing.T, st store.Store, rec server.Reconciler) v1alpha1.AXClient {
++	t.Helper()
++	listener := bufconn.Listen(1 << 20)
++	transport := grpc.NewServer()
++	v1alpha1.RegisterAXServer(transport, server.NewServer(st, server.Options{Reconciler: rec}))
++	go transport.Serve(listener)
++	t.Cleanup(func() { transport.Stop(); listener.Close() })
++	conn, err := grpc.NewClient("passthrough:///task-worker-opt-in", grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }))
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { conn.Close() })
++	return v1alpha1.NewAXClient(conn)
++}
++
++type workerOptInCountingStore struct {
++	store.Store
++	reads, writes int
++}
++
++func (s *workerOptInCountingStore) GetTask(ctx context.Context, a, n string) (*v1alpha1.Task, error) {
++	s.reads++
++	return s.Store.GetTask(ctx, a, n)
++}
++func (s *workerOptInCountingStore) SaveTask(ctx context.Context, task *v1alpha1.Task) error {
++	s.writes++
++	return s.Store.SaveTask(ctx, task)
++}
++
++func TestCreateTask_InvalidWorkerOptInBeforeStoreAndReconcile(t *testing.T) {
++	for _, test := range []struct{ name, value, image, ack string }{
++		{"slash", "bad/private", "synthetic-image", ""},
++		{"leading-space", " bad", "synthetic-image", ""},
++		{"trailing-separator", "bad-", "synthetic-image", ""},
++		{"too-long", strings.Repeat("a", 64), "synthetic-image", ""},
++		{"unicode", "登录", "synthetic-image", ""},
++		{"missing-image", "dedicated-business", "", ""},
++		{"blank-image", "dedicated-business", " \t", ""},
++		{"forged-ack", "dedicated-business", "synthetic-image", "dedicated-business"},
++		{"forged-ack-empty-spec", "", "synthetic-image", "caller-ack"},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			mem := memory.NewStore()
++			original := &v1alpha1.Task{Metadata: &v1alpha1.ObjectMeta{Name: "protected-old", Atespace: "test"}, Spec: &v1alpha1.TaskSpec{Image: "old-image"}, Status: &v1alpha1.TaskStatus{Phase: "Suspended"}}
++			if err := mem.SaveTask(t.Context(), original); err != nil {
++				t.Fatal(err)
++			}
++			st := &workerOptInCountingStore{Store: mem}
++			rec := &workerOptInReconciler{}
++			client := taskWorkerOptInClient(t, st, rec)
++			request := &v1alpha1.Task{Metadata: &v1alpha1.ObjectMeta{Name: "protected-old", Atespace: "test"}, Spec: &v1alpha1.TaskSpec{Image: test.image, WorkerOptIn: test.value}, Status: &v1alpha1.TaskStatus{WorkerOptIn: test.ack}}
++			_, err := client.CreateTask(t.Context(), &v1alpha1.CreateTaskRequest{Task: request})
++			if status.Code(err) != codes.InvalidArgument || st.reads != 0 || st.writes != 0 || rec.reconcileCount != 0 {
++				t.Fatalf("invalid request reached storage/reconciliation: %v", err)
++			}
++			if test.value != "" && strings.Contains(err.Error(), test.value) {
++				t.Fatal("invalid request error exposes its value")
++			}
++			old, err := mem.GetTask(t.Context(), "test", "protected-old")
++			if err != nil || !proto.Equal(old, original) {
++				t.Fatal("protected existing Task was modified")
++			}
++		})
++	}
++}
++
++func assertTaskWorkerOptInTransport(t *testing.T, st store.Store, value string) *v1alpha1.Task {
++	t.Helper()
++	rec := &workerOptInReconciler{}
++	client := taskWorkerOptInClient(t, st, rec)
++	request := &v1alpha1.Task{Metadata: &v1alpha1.ObjectMeta{Name: "fresh-business", Atespace: "test"}, Spec: &v1alpha1.TaskSpec{Image: "synthetic-image", Command: []string{"sleep", "3600"}, WorkerOptIn: value}}
++	got, err := client.CreateTask(t.Context(), &v1alpha1.CreateTaskRequest{Task: request})
++	if err != nil || got.GetSpec().GetWorkerOptIn() != value || got.GetStatus().GetWorkerOptIn() != value || got.GetStatus().GetPhase() != "Suspended" || rec.reconcileCount != 1 {
++		t.Fatalf("Create lost placement/ack: %v", err)
++	}
++	saved, err := client.GetTask(t.Context(), &v1alpha1.GetTaskRequest{Atespace: "test", Name: "fresh-business"})
++	if err != nil || !proto.Equal(saved, got) || len(saved.GetSpec().ProtoReflect().GetUnknown()) != 0 || len(saved.GetStatus().ProtoReflect().GetUnknown()) != 0 {
++		t.Fatal("Get lost known placement fields")
++	}
++	got.Spec.WorkerOptIn, got.Status.WorkerOptIn = "caller-mutated", "caller-mutated"
++	if saved.GetSpec().GetWorkerOptIn() != value || saved.GetStatus().GetWorkerOptIn() != value {
++		t.Fatal("persisted placement shared mutable response state")
++	}
++	return saved
++}
++
++func TestTaskWorkerOptInMemoryTransportAndDefaults(t *testing.T) {
++	for _, value := range []string{"", "a", "strict-example-worker", "A_b.c-1", strings.Repeat("a", 63)} {
++		t.Run(value, func(t *testing.T) { assertTaskWorkerOptInTransport(t, memory.NewStore(), value) })
++	}
++	client := taskWorkerOptInClient(t, memory.NewStore(), nil)
++	got, err := client.CreateTask(t.Context(), &v1alpha1.CreateTaskRequest{Task: &v1alpha1.Task{Metadata: &v1alpha1.ObjectMeta{Name: "without-projection"}, Spec: &v1alpha1.TaskSpec{Image: "synthetic-image", WorkerOptIn: "dedicated-business"}}})
++	if err != nil || got.GetSpec().GetWorkerOptIn() != "dedicated-business" || got.GetStatus().GetWorkerOptIn() != "" {
++		t.Fatal("server without projection synthesized a placement ack")
++	}
++	legacy, err := client.CreateTask(t.Context(), &v1alpha1.CreateTaskRequest{Task: &v1alpha1.Task{Metadata: &v1alpha1.ObjectMeta{Name: "legacy-default"}}})
++	if err != nil || legacy.GetStatus().GetWorkerOptIn() != "" {
++		t.Fatal("legacy/default task requires explicit placement")
++	}
++}
++
++func TestTaskWorkerOptInRedisPersistenceAndRestart(t *testing.T) {
++	st, _, restart := strictRedis(t)
++	saved := assertTaskWorkerOptInTransport(t, st, "dedicated-business")
++	saved.Status.Phase = "Running"
++	if err := st.UpdateTaskStatus(t.Context(), "test", "fresh-business", saved.Status); err != nil {
++		t.Fatal(err)
++	}
++	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
++	defer cancel()
++	address := restart(ctx)
++	freshClient := newStrictRedisClient(t, address)
++	fresh := redisstore.NewStore(freshClient, redisstore.Options{KeyPrefix: "strict-test"})
++	got, err := fresh.GetTask(ctx, "test", "fresh-business")
++	if err != nil || !proto.Equal(saved, got) {
++		t.Fatalf("Redis restart lost known placement or ack: %v", err)
++	}
++	listed, err := fresh.ListTasks(ctx, "test", 10, 0)
++	if err != nil || len(listed) != 1 || !proto.Equal(listed[0], saved) {
++		t.Fatal("Redis List lost placement")
++	}
++	if raw, err := freshClient.Get(ctx, "strict-test:task:test:fresh-business").Result(); err != nil || strings.Count(raw, `"workerOptIn":"dedicated-business"`) != 2 {
++		t.Fatal("Redis did not use the known camel-case JSON field")
++	}
++}
+diff --git a/internal/substrate/client.go b/internal/substrate/client.go
+index cd48544..da7a40a 100644
+--- a/internal/substrate/client.go
++++ b/internal/substrate/client.go
+@@ -295,6 +295,18 @@ func ValidateNativeAuthWorkerOptIn(value string) error {
+ 	return nil
+ }
+ 
++// ValidateTaskWorkerOptIn runs before Task storage or any Substrate RPC. An
++// explicit placement may only use a generated template, never a default one.
++func ValidateTaskWorkerOptIn(spec *v1alpha1.TaskSpec) error {
++	if err := ValidateNativeAuthWorkerOptIn(spec.GetWorkerOptIn()); err != nil {
++		return fmt.Errorf("task worker opt-in must be a Kubernetes label value")
++	}
++	if spec.GetWorkerOptIn() != "" && strings.TrimSpace(spec.GetImage()) == "" {
++		return fmt.Errorf("task worker opt-in requires an explicit image")
++	}
++	return nil
++}
++
+ // EnsureActorTemplateWithWorkerOptIn never rewrites an existing template selector.
+ func (c *Client) EnsureActorTemplateWithWorkerOptIn(ctx context.Context, baseAtespace, baseTemplate, targetAtespace, targetTemplate, image, workerOptIn string, extraEnv ...map[string]string) (*ateapipb.ActorTemplate, error) {
+ 	return c.ensureActorTemplateWithImage(ctx, baseAtespace, baseTemplate, targetAtespace, targetTemplate, image, workerOptIn, extraEnv...)
+diff --git a/pkg/apis/v1alpha1/ax.pb.go b/pkg/apis/v1alpha1/ax.pb.go
+index b04d51d..75e6302 100644
+--- a/pkg/apis/v1alpha1/ax.pb.go
++++ b/pkg/apis/v1alpha1/ax.pb.go
+@@ -185,7 +185,10 @@ type TaskSpec struct {
+ 	Workspaces []*WorkspaceRef `protobuf:"bytes,5,rep,name=workspaces,proto3" json:"workspaces,omitempty"`
+ 	// debug enables the in-container guest services (process execution and file
+ 	// access) that back `ax ssh`. Off by default.
+-	Debug         bool `protobuf:"varint,6,opt,name=debug,proto3" json:"debug,omitempty"`
++	Debug bool `protobuf:"varint,6,opt,name=debug,proto3" json:"debug,omitempty"`
++	// Explicit dedicated Worker placement for this immutable task and its generated
++	// template (including the template's Golden). Empty retains legacy placement.
++	WorkerOptIn   string `protobuf:"bytes,7,opt,name=worker_opt_in,json=workerOptIn,proto3" json:"worker_opt_in,omitempty"`
+ 	unknownFields protoimpl.UnknownFields
+ 	sizeCache     protoimpl.SizeCache
+ }
+@@ -262,6 +265,13 @@ func (x *TaskSpec) GetDebug() bool {
+ 	return false
+ }
+ 
++func (x *TaskSpec) GetWorkerOptIn() string {
++	if x != nil {
++		return x.WorkerOptIn
++	}
++	return ""
++}
++
+ type EnvVar struct {
+ 	state         protoimpl.MessageState `protogen:"open.v1"`
+ 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+@@ -492,8 +502,11 @@ type TaskStatus struct {
+ 	StrictStop *BackendStopReceipt `protobuf:"bytes,8,opt,name=strict_stop,json=strictStop,proto3" json:"strict_stop,omitempty"`
+ 	// Frozen UID set for template-only retirement; an empty message is a saved empty set.
+ 	StrictRetirement *BackendStopRetirement `protobuf:"bytes,9,opt,name=strict_retirement,json=strictRetirement,proto3" json:"strict_retirement,omitempty"`
+-	unknownFields    protoimpl.UnknownFields
+-	sizeCache        protoimpl.SizeCache
++	// Server-owned acknowledgement of a validated generated-template projection.
++	// Clients must require this for nonempty spec.worker_opt_in before resuming.
++	WorkerOptIn   string `protobuf:"bytes,10,opt,name=worker_opt_in,json=workerOptIn,proto3" json:"worker_opt_in,omitempty"`
++	unknownFields protoimpl.UnknownFields
++	sizeCache     protoimpl.SizeCache
+ }
+ 
+ func (x *TaskStatus) Reset() {
+@@ -589,6 +602,13 @@ func (x *TaskStatus) GetStrictRetirement() *BackendStopRetirement {
+ 	return nil
+ }
+ 
++func (x *TaskStatus) GetWorkerOptIn() string {
++	if x != nil {
++		return x.WorkerOptIn
++	}
++	return ""
++}
++
+ // The immutable physical identity of one strict backend stop operation.
+ type BackendStopIdentity struct {
+ 	state            protoimpl.MessageState `protogen:"open.v1"`
+@@ -2860,7 +2880,7 @@ const file_pkg_apis_v1alpha1_ax_proto_rawDesc = "" +
+ 	"\x04kind\x18\x02 \x01(\tR\x04kind\x123\n" +
+ 	"\bmetadata\x18\x03 \x01(\v2\x17.ax.v1alpha1.ObjectMetaR\bmetadata\x12)\n" +
+ 	"\x04spec\x18\x04 \x01(\v2\x15.ax.v1alpha1.TaskSpecR\x04spec\x12/\n" +
+-	"\x06status\x18\x05 \x01(\v2\x17.ax.v1alpha1.TaskStatusR\x06status\"\xeb\x01\n" +
++	"\x06status\x18\x05 \x01(\v2\x17.ax.v1alpha1.TaskStatusR\x06status\"\x8f\x02\n" +
+ 	"\bTaskSpec\x12\x14\n" +
+ 	"\x05image\x18\x01 \x01(\tR\x05image\x12\x18\n" +
+ 	"\acommand\x18\x02 \x03(\tR\acommand\x12%\n" +
+@@ -2869,7 +2889,8 @@ const file_pkg_apis_v1alpha1_ax_proto_rawDesc = "" +
+ 	"\n" +
+ 	"workspaces\x18\x05 \x03(\v2\x19.ax.v1alpha1.WorkspaceRefR\n" +
+ 	"workspaces\x12\x14\n" +
+-	"\x05debug\x18\x06 \x01(\bR\x05debug\"2\n" +
++	"\x05debug\x18\x06 \x01(\bR\x05debug\x12\"\n" +
++	"\rworker_opt_in\x18\a \x01(\tR\vworkerOptIn\"2\n" +
+ 	"\x06EnvVar\x12\x12\n" +
+ 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
+ 	"\x05value\x18\x02 \x01(\tR\x05value\"x\n" +
+@@ -2882,7 +2903,7 @@ const file_pkg_apis_v1alpha1_ax_proto_rawDesc = "" +
+ 	"\fWorkspaceRef\x12\x12\n" +
+ 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
+ 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x12\n" +
+-	"\x04goal\x18\x03 \x01(\tR\x04goal\"\xa8\x03\n" +
++	"\x04goal\x18\x03 \x01(\tR\x04goal\"\xcc\x03\n" +
+ 	"\n" +
+ 	"TaskStatus\x12\x14\n" +
+ 	"\x05phase\x18\x01 \x01(\tR\x05phase\x12\x0e\n" +
+@@ -2896,7 +2917,9 @@ const file_pkg_apis_v1alpha1_ax_proto_rawDesc = "" +
+ 	"conditions\x12@\n" +
+ 	"\vstrict_stop\x18\b \x01(\v2\x1f.ax.v1alpha1.BackendStopReceiptR\n" +
+ 	"strictStop\x12O\n" +
+-	"\x11strict_retirement\x18\t \x01(\v2\".ax.v1alpha1.BackendStopRetirementR\x10strictRetirement\"\xc8\x01\n" +
++	"\x11strict_retirement\x18\t \x01(\v2\".ax.v1alpha1.BackendStopRetirementR\x10strictRetirement\x12\"\n" +
++	"\rworker_opt_in\x18\n" +
++	" \x01(\tR\vworkerOptIn\"\xc8\x01\n" +
+ 	"\x13BackendStopIdentity\x12!\n" +
+ 	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12\x1b\n" +
+ 	"\tactor_uid\x18\x02 \x01(\tR\bactorUid\x12\x1d\n" +
+diff --git a/pkg/apis/v1alpha1/ax.proto b/pkg/apis/v1alpha1/ax.proto
+index f7fcd3b..fc482ef 100644
+--- a/pkg/apis/v1alpha1/ax.proto
++++ b/pkg/apis/v1alpha1/ax.proto
+@@ -82,6 +82,9 @@ message TaskSpec {
+   // debug enables the in-container guest services (process execution and file
+   // access) that back `ax ssh`. Off by default.
+   bool debug = 6;
++  // Explicit dedicated Worker placement for this immutable task and its generated
++  // template (including the template's Golden). Empty retains legacy placement.
++  string worker_opt_in = 7;
+ }
+ 
+ message EnvVar {
+@@ -118,6 +121,9 @@ message TaskStatus {
+   BackendStopReceipt strict_stop = 8;
+   // Frozen UID set for template-only retirement; an empty message is a saved empty set.
+   BackendStopRetirement strict_retirement = 9;
++  // Server-owned acknowledgement of a validated generated-template projection.
++  // Clients must require this for nonempty spec.worker_opt_in before resuming.
++  string worker_opt_in = 10;
+ }
+ 
+ // The immutable physical identity of one strict backend stop operation.
+diff --git a/pkg/apis/v1alpha1/task_worker_opt_in_test.go b/pkg/apis/v1alpha1/task_worker_opt_in_test.go
+new file mode 100644
+index 0000000..fc4f8c5
+--- /dev/null
++++ b/pkg/apis/v1alpha1/task_worker_opt_in_test.go
+@@ -0,0 +1,99 @@
++package v1alpha1
++
++import (
++	"bytes"
++	"testing"
++
++	"google.golang.org/protobuf/encoding/protojson"
++	"google.golang.org/protobuf/proto"
++	"google.golang.org/protobuf/reflect/protodesc"
++	"google.golang.org/protobuf/reflect/protoreflect"
++	"google.golang.org/protobuf/reflect/protoregistry"
++	"google.golang.org/protobuf/types/dynamicpb"
++	"gopkg.in/yaml.v3"
++)
++
++func TestTaskWorkerOptInKnownWireJSONAndYAML(t *testing.T) {
++	specField := (&TaskSpec{}).ProtoReflect().Descriptor().Fields().ByName("worker_opt_in")
++	statusField := (&TaskStatus{}).ProtoReflect().Descriptor().Fields().ByName("worker_opt_in")
++	if specField.Number() != 7 || statusField.Number() != 10 || specField.Kind() != protoreflect.StringKind || statusField.Kind() != protoreflect.StringKind || specField.JSONName() != "workerOptIn" || statusField.JSONName() != "workerOptIn" {
++		t.Fatal("placement must be a known scalar field in spec7 and server status10")
++	}
++	task := &Task{Metadata: &ObjectMeta{Name: "placement"}, Spec: &TaskSpec{Image: "synthetic-image", WorkerOptIn: "dedicated-business"}, Status: &TaskStatus{Phase: "Suspended", WorkerOptIn: "dedicated-business"}}
++	for _, encoding := range []string{"wire", "json", "yaml"} {
++		t.Run(encoding, func(t *testing.T) {
++			var data []byte
++			var err error
++			next := &Task{}
++			switch encoding {
++			case "wire":
++				data, err = proto.Marshal(task)
++				if err == nil {
++					err = proto.Unmarshal(data, next)
++				}
++			case "json":
++				data, err = protojson.Marshal(task)
++				if err == nil && bytes.Count(data, []byte(`"workerOptIn":"dedicated-business"`)) != 2 {
++					t.Fatal("known JSON placement names are missing")
++				}
++				if err == nil {
++					err = protojson.Unmarshal(data, next)
++				}
++			case "yaml":
++				data, err = yaml.Marshal(task)
++				if err == nil {
++					err = yaml.Unmarshal(data, next)
++				}
++			}
++			if err != nil || !proto.Equal(task, next) || len(next.GetSpec().ProtoReflect().GetUnknown()) != 0 || len(next.GetStatus().ProtoReflect().GetUnknown()) != 0 {
++				t.Fatalf("known placement was lost or treated as unknown: %v", err)
++			}
++		})
++	}
++	legacy, err := protojson.Marshal(&Task{Spec: &TaskSpec{}, Status: &TaskStatus{}})
++	if err != nil || bytes.Contains(legacy, []byte("workerOptIn")) {
++		t.Fatal("empty placement changes the legacy JSON")
++	}
++}
++
++func TestLegacyTaskSpecUnknownEchoCannotAcknowledgePlacement(t *testing.T) {
++	// Use an actual old schema, rather than a mock that discards unknown bytes.
++	fd := protodesc.ToFileDescriptorProto(File_pkg_apis_v1alpha1_ax_proto)
++	for _, message := range fd.MessageType {
++		if message.GetName() != "TaskSpec" && message.GetName() != "TaskStatus" {
++			continue
++		}
++		fields := message.Field[:0]
++		for _, field := range message.Field {
++			if field.GetName() != "worker_opt_in" {
++				fields = append(fields, field)
++			}
++		}
++		message.Field = fields
++	}
++	oldFile, err := protodesc.NewFile(fd, protoregistry.GlobalFiles)
++	if err != nil {
++		t.Fatal(err)
++	}
++	request := &Task{Metadata: &ObjectMeta{Name: "fresh-business"}, Spec: &TaskSpec{Image: "synthetic-image", WorkerOptIn: "dedicated-business"}}
++	wire, err := proto.Marshal(request)
++	if err != nil {
++		t.Fatal(err)
++	}
++	old := dynamicpb.NewMessage(oldFile.Messages().ByName("Task"))
++	if err := proto.Unmarshal(wire, old); err != nil {
++		t.Fatal(err)
++	}
++	old = proto.Clone(old).(*dynamicpb.Message) // memory store's historical clone behavior
++	wire, err = proto.Marshal(old)
++	if err != nil {
++		t.Fatal(err)
++	}
++	echo := &Task{}
++	if err := proto.Unmarshal(wire, echo); err != nil {
++		t.Fatal(err)
++	}
++	if echo.GetSpec().GetWorkerOptIn() != request.Spec.WorkerOptIn || echo.GetStatus().GetWorkerOptIn() != "" {
++		t.Fatal("legacy spec echo must survive without a server-owned placement acknowledgement")
++	}
++}

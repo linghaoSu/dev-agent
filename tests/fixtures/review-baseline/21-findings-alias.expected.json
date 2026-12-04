@@ -1,0 +1,19 @@
+{
+  "comments": [
+    {
+      "body": "重复出现的超时时间建议提取为常量。",
+      "category": "suggestion",
+      "severity": "low",
+      "title": "可以提取常量",
+      "location": {
+        "path": "apps/server/src/worker.ts",
+        "line": 77
+      }
+    }
+  ],
+  "funnel": {
+    "candidateBlocks": 1,
+    "parsedBlocks": 1,
+    "extractedComments": 1
+  }
+}

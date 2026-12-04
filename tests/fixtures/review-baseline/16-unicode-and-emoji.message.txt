@@ -1,0 +1,15 @@
+```json
+{
+  "changeSummary": "国际化与表情符号处理：日本語、한국어、Ελληνικά、🚀🔥、组合字符 é。",
+  "comments": [
+    {
+      "category": "issue",
+      "severity": "medium",
+      "title": "🚨 未转义的用户输入",
+      "body": "用户名 «Ünïcödé» 未做 HTML 转义，存在 XSS 风险。参见「注入」一节 → 第 3 段。",
+      "path": "apps/web/src/render.tsx",
+      "line": 88
+    }
+  ]
+}
+```

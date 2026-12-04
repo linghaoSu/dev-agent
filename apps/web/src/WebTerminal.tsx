@@ -1,0 +1,197 @@
+import { Terminal } from "@xterm/xterm";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { bindSessionTerminalSocket, SESSION_TERMINAL_PROTOCOL, sessionTerminalCloseMessage, sessionWebSocketUrl, type TerminalInputOptions, type TerminalStatus } from "./session-terminal.ts";
+import { bindTerminalWheel } from "./terminal-wheel.ts";
+import { fitSessionTerminal } from "./terminal-size.ts";
+import { bindFixedTerminalViewport } from "./terminal-viewport.ts";
+
+type WebTerminalProps = {
+  taskId: string;
+  oauth?: boolean;
+  backend?: "docker" | "ax" | "sandbox";
+  resizeOnConnect?: boolean;
+  onResizeConfirmed?: () => void;
+};
+
+export function WebTerminal(props: WebTerminalProps) {
+  // Switching tasks or authentication modes owns a new terminal and connection state.
+  return <TaskWebTerminal key={`${props.taskId}:${props.backend ?? "docker"}:${Boolean(props.oauth)}`} {...props} />;
+}
+
+const terminalStatusMessage: Record<TerminalStatus, string> = {
+  idle: "",
+  connecting: "正在建立终端连接…",
+  "connecting-slow": "终端连接尚未建立，可点击重新连接。",
+  preparing: "连接已建立，等待会话验证与终端就绪…",
+  "preparing-slow": "终端准备时间较长，可继续等待或重新连接当前会话。",
+  resizing: "正在同步终端尺寸，暂不能输入…",
+  ready: "终端已连接，请按屏幕提示操作。",
+  error: "连接失败，请确认登录和会话状态后重试。",
+  disconnected: "连接已断开。",
+};
+
+function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = false, onResizeConfirmed }: WebTerminalProps) {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const terminalRef = useRef<Terminal | null>(null);
+  const socketRef = useRef<WebSocket | null>(null);
+  const inputRef = useRef<((input: string, options?: TerminalInputOptions) => void) | null>(null);
+  const [token, setToken] = useState("");
+  const [activeSocket, setActiveSocket] = useState<WebSocket | null>(null);
+  const [status, setStatus] = useState<TerminalStatus>("idle");
+  const [closeMessage, setCloseMessage] = useState("");
+  const [offerFixedReconnect, setOfferFixedReconnect] = useState(false);
+  const [resizeSupported, setResizeSupported] = useState(false);
+  const resizeSupportedRef = useRef(false);
+  const fitRef = useRef<(() => void) | null>(null);
+  const focusFixedPromptRef = useRef<(() => void) | undefined>(undefined);
+  const preferResize = backend === "ax" && oauth && resizeOnConnect;
+  // Detail polling can pick up a later resize receipt. It must not reopen a live socket.
+  const initialResize = useRef(preferResize);
+  const onResizeConfirmedRef = useRef(onResizeConfirmed);
+  useEffect(() => { onResizeConfirmedRef.current = onResizeConfirmed; }, [onResizeConfirmed]);
+
+  useEffect(() => {
+    if (!mountRef.current) {
+      return;
+    }
+
+    const terminal = new Terminal({
+      ...(backend === "ax" ? { cols: 120, rows: 40 } : {}),
+      disableStdin: true,
+      cursorBlink: true,
+      smoothScrollDuration: 0,
+      fastScrollSensitivity: 1,
+      fontFamily: "SFMono-Regular, Menlo, Consolas, monospace",
+      fontSize: 13,
+      lineHeight: 1.35,
+      theme: {
+        background: "#0f1720",
+        foreground: "#d8dee8",
+        cursor: "#67d2bd",
+      },
+    });
+    terminal.open(mountRef.current);
+    const frame = mountRef.current;
+    const fit = () => {
+      if (resizeSupportedRef.current) fitSessionTerminal(terminal, frame);
+    };
+    fitRef.current = fit;
+    const observer = new ResizeObserver(fit);
+    observer.observe(frame);
+    const renderDisposable = terminal.onRender(fit);
+    const viewport = backend === "ax" ? bindFixedTerminalViewport(terminal, frame, () => !resizeSupportedRef.current) : undefined;
+    focusFixedPromptRef.current = viewport?.focusPrompt;
+    const disposeWheel = bindTerminalWheel(terminal, (data) => inputRef.current?.(data, { kind: "wheel" }));
+    if (!oauth) terminal.writeln("粘贴会话令牌后点击连接。");
+    const dataDisposable = terminal.onData((data) => inputRef.current?.(data));
+    terminalRef.current = terminal;
+
+    return () => {
+      socketRef.current?.close();
+      socketRef.current = null;
+      inputRef.current = null;
+      fitRef.current = null;
+      focusFixedPromptRef.current = undefined;
+      observer.disconnect();
+      renderDisposable.dispose();
+      viewport?.dispose();
+      disposeWheel();
+      dataDisposable.dispose();
+      terminal.dispose();
+      terminalRef.current = null;
+    };
+  }, [backend, oauth, taskId]);
+
+  useEffect(() => {
+    return () => { activeSocket?.close(); };
+  }, [activeSocket]);
+
+  const connect = useCallback((requestResize = false) => {
+    if (!terminalRef.current) return;
+    if (!oauth && !token) {
+      terminalRef.current?.writeln("\r\n缺少会话令牌。");
+      return;
+    }
+    socketRef.current?.close();
+    setCloseMessage("");
+    setOfferFixedReconnect(false);
+    resizeSupportedRef.current = false;
+    setResizeSupported(false);
+    if (backend === "ax") terminalRef.current.resize(120, 40);
+    const terminal = terminalRef.current;
+    const socket = new WebSocket(sessionWebSocketUrl(taskId, window.location, oauth ? undefined : token, requestResize), SESSION_TERMINAL_PROTOCOL);
+    socketRef.current = socket;
+    inputRef.current = bindSessionTerminalSocket(socket, terminal, {
+      isCurrent: () => socketRef.current === socket,
+      onStatus: setStatus,
+      focusTerminal: () => {
+        const focusFixedPrompt = focusFixedPromptRef.current;
+        if (!resizeSupportedRef.current && focusFixedPrompt) focusFixedPrompt();
+        else terminal.focus();
+      },
+      // Docker servers that predate the subprotocol keep their raw stream; an
+      // AX Session server always negotiates v2.
+      allowLegacy: backend !== "ax",
+      ...(requestResize ? {
+        onResizeSupported: (supported: boolean) => {
+          resizeSupportedRef.current = supported;
+          setResizeSupported(supported);
+          if (supported) fitRef.current?.();
+          else terminalRef.current?.resize(120, 40);
+        },
+        onResizeConfirmed: () => onResizeConfirmedRef.current?.(),
+      } : {}),
+      ...(backend === "ax" && oauth && requestResize ? { onPreparationFailure: () => setOfferFixedReconnect(true) } : {}),
+      onClose: (event) => {
+        socketRef.current = null;
+        inputRef.current = null;
+        resizeSupportedRef.current = false;
+        setResizeSupported(false);
+        if (backend === "ax") terminalRef.current?.resize(120, 40);
+        setActiveSocket(null);
+        const message = sessionTerminalCloseMessage(event);
+        setCloseMessage(message);
+        terminalRef.current?.writeln(`\r\n${message}`);
+      },
+    });
+    setActiveSocket(socket);
+  }, [backend, oauth, taskId, token]);
+
+  useEffect(() => {
+    if (oauth) connect(initialResize.current);
+  }, [connect, oauth]);
+
+  const fixed = backend === "ax" && !resizeSupported;
+  return (
+    <div className="webtty">
+      <div className="terminal-toolbar">
+        {oauth ? <span>使用当前 GitLab 登录连接</span> : <input
+          value={token}
+          onChange={(event) => setToken(event.target.value)}
+          placeholder="来自 /session open 的会话令牌"
+          aria-label="会话令牌"
+        />}
+        <button onClick={() => connect(preferResize)} type="button">
+          {activeSocket ? "重新连接" : "连接"}
+        </button>
+        {fixed && oauth && status === "ready" ? (
+          <button onClick={() => connect(true)} type="button">尝试同步尺寸</button>
+        ) : null}
+        {offerFixedReconnect ? (
+          <button onClick={() => connect(false)} type="button">以固定尺寸重连</button>
+        ) : null}
+        <span role="status">
+          {closeMessage || (fixed && status === "ready" ? "固定尺寸终端已连接，请按屏幕提示操作。" : terminalStatusMessage[status])}
+        </span>
+      </div>
+      <div
+        className={fixed ? "terminal-frame terminal-frame-fixed" : "terminal-frame"}
+        ref={mountRef}
+        tabIndex={fixed ? 0 : undefined}
+        role={fixed ? "region" : undefined}
+        aria-label={fixed ? "固定尺寸终端，可滚动查看" : undefined}
+      />
+    </div>
+  );
+}

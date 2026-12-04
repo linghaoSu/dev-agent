@@ -1,0 +1,14 @@
+[
+  {
+    "category": "question",
+    "body": "这里为什么选择轮询而不是 webhook？",
+    "path": "apps/server/src/reconciliation.ts",
+    "line": 220
+  },
+  {
+    "severity": "warning",
+    "body": "这个 catch 块吞掉了错误但没有记录日志。",
+    "file": "apps/server/src/reconciliation.ts",
+    "new_line": "260"
+  }
+]

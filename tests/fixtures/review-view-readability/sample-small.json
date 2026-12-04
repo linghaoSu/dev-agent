@@ -1,0 +1,2404 @@
+{
+  "$comment": "Synthetic Dev Agent review fixture.",
+  "viewId": "sample-155",
+  "headSha": "0000000000000000000000000000000000000005",
+  "diff": {
+    "files": [
+      {
+        "hunks": [],
+        "binary": true,
+        "change": "added",
+        "fileId": "f1",
+        "newPath": "src/demo/part-114.png",
+        "oldPath": null,
+        "additions": 0,
+        "deletions": 0,
+        "generated": false,
+        "truncated": false,
+        "newLineCount": null,
+        "oldLineCount": null
+      },
+      {
+        "hunks": [
+          {
+            "lines": [
+              {
+                "kind": "context",
+                "text": "      const demoLine185 = 1;",
+                "newLine": 13,
+                "oldLine": 13
+              },
+              {
+                "kind": "context",
+                "text": "      const demoLine1916 = 1;",
+                "newLine": 14,
+                "oldLine": 14
+              },
+              {
+                "kind": "context",
+                "text": "        const demoLine1917 = 1;",
+                "newLine": 15,
+                "oldLine": 15
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine185 = 1;",
+                "newLine": 16
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine1918 = 1;",
+                "newLine": 17
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine1919 = 1;",
+                "newLine": 18
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine1920 = 1;",
+                "newLine": 19
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine1239 = 1;",
+                "newLine": 20
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine1921 = 1;",
+                "newLine": 21
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine1922 = 1;",
+                "newLine": 22
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine1239 = 1;",
+                "newLine": 23
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine1923 = 1;",
+                "newLine": 24
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine1924 = 1;",
+                "newLine": 25
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine1695 = 1;",
+                "newLine": 26
+              },
+              {
+                "kind": "context",
+                "text": "      const demoLine1925 = 1;",
+                "newLine": 27,
+                "oldLine": 16
+              },
+              {
+                "kind": "context",
+                "text": "    const demoLine113 = 1;",
+                "newLine": 28,
+                "oldLine": 17
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine29 = 1;",
+                "newLine": 29,
+                "oldLine": 18
+              }
+            ],
+            "header": "",
+            "hunkId": "f2.h1",
+            "newLines": 17,
+            "newStart": 13,
+            "oldLines": 6,
+            "oldStart": 13
+          }
+        ],
+        "binary": false,
+        "change": "modified",
+        "fileId": "f2",
+        "newPath": "src/demo/part-115.json",
+        "oldPath": "src/demo/part-115.json",
+        "additions": 11,
+        "deletions": 0,
+        "generated": false,
+        "truncated": false,
+        "newLineCount": 30,
+        "oldLineCount": 19
+      },
+      {
+        "hunks": [
+          {
+            "lines": [
+              {
+                "kind": "context",
+                "text": "const demoLine1926 = 1;",
+                "newLine": 1,
+                "oldLine": 1
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine1927 = 1;",
+                "newLine": 2,
+                "oldLine": 2
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine1928 = 1;",
+                "newLine": 3,
+                "oldLine": 3
+              },
+              {
+                "kind": "del",
+                "text": "Synthetic text 973",
+                "oldLine": 4
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1929 = 1;",
+                "newLine": 4
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1930 = 1;",
+                "newLine": 5
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine1931 = 1;",
+                "newLine": 6
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine1932 = 1;",
+                "newLine": 7
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine29 = 1;",
+                "newLine": 8
+              },
+              {
+                "kind": "context",
+                "text": "const demoLine578 = 1;",
+                "newLine": 9,
+                "oldLine": 5
+              }
+            ],
+            "header": "",
+            "hunkId": "f3.h1",
+            "newLines": 9,
+            "newStart": 1,
+            "oldLines": 5,
+            "oldStart": 1
+          }
+        ],
+        "binary": false,
+        "change": "modified",
+        "fileId": "f3",
+        "newPath": "src/demo/part-116.json",
+        "oldPath": "src/demo/part-116.json",
+        "additions": 5,
+        "deletions": 1,
+        "generated": false,
+        "truncated": false,
+        "newLineCount": 9,
+        "oldLineCount": 5
+      },
+      {
+        "hunks": [
+          {
+            "lines": [
+              {
+                "kind": "context",
+                "text": "const demoLine1926 = 1;",
+                "newLine": 1,
+                "oldLine": 1
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine1933 = 1;",
+                "newLine": 2,
+                "oldLine": 2
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine1934 = 1;",
+                "newLine": 3,
+                "oldLine": 3
+              },
+              {
+                "kind": "del",
+                "text": "Synthetic text 974",
+                "oldLine": 4
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1935 = 1;",
+                "newLine": 4
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1930 = 1;",
+                "newLine": 5
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine1936 = 1;",
+                "newLine": 6
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine1937 = 1;",
+                "newLine": 7
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine29 = 1;",
+                "newLine": 8
+              },
+              {
+                "kind": "context",
+                "text": "const demoLine578 = 1;",
+                "newLine": 9,
+                "oldLine": 5
+              }
+            ],
+            "header": "",
+            "hunkId": "f4.h1",
+            "newLines": 9,
+            "newStart": 1,
+            "oldLines": 5,
+            "oldStart": 1
+          }
+        ],
+        "binary": false,
+        "change": "modified",
+        "fileId": "f4",
+        "newPath": "src/demo/part-117.json",
+        "oldPath": "src/demo/part-117.json",
+        "additions": 5,
+        "deletions": 1,
+        "generated": false,
+        "truncated": false,
+        "newLineCount": 9,
+        "oldLineCount": 5
+      },
+      {
+        "hunks": [
+          {
+            "lines": [
+              {
+                "kind": "context",
+                "text": "        const demoLine1938 = 1;",
+                "newLine": 11,
+                "oldLine": 11
+              },
+              {
+                "kind": "context",
+                "text": "          const demoLine1939 = 1;",
+                "newLine": 12,
+                "oldLine": 12
+              },
+              {
+                "kind": "context",
+                "text": "        const demoLine1695 = 1;",
+                "newLine": 13,
+                "oldLine": 13
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine185 = 1;",
+                "newLine": 14
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine800 = 1;",
+                "newLine": 15
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine1940 = 1;",
+                "newLine": 16
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine1941 = 1;",
+                "newLine": 17
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine1942 = 1;",
+                "newLine": 18
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine1943 = 1;",
+                "newLine": 19
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine1944 = 1;",
+                "newLine": 20
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine1239 = 1;",
+                "newLine": 21
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine1938 = 1;",
+                "newLine": 22
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine1945 = 1;",
+                "newLine": 23
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine1695 = 1;",
+                "newLine": 24
+              },
+              {
+                "kind": "context",
+                "text": "      const demoLine1925 = 1;",
+                "newLine": 25,
+                "oldLine": 14
+              },
+              {
+                "kind": "context",
+                "text": "    const demoLine1946 = 1;",
+                "newLine": 26,
+                "oldLine": 15
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine80 = 1;",
+                "newLine": 27,
+                "oldLine": 16
+              }
+            ],
+            "header": "",
+            "hunkId": "f5.h1",
+            "newLines": 17,
+            "newStart": 11,
+            "oldLines": 6,
+            "oldStart": 11
+          }
+        ],
+        "binary": false,
+        "change": "modified",
+        "fileId": "f5",
+        "newPath": "src/demo/part-118.json",
+        "oldPath": "src/demo/part-118.json",
+        "additions": 11,
+        "deletions": 0,
+        "generated": false,
+        "truncated": false,
+        "newLineCount": 29,
+        "oldLineCount": 18
+      },
+      {
+        "hunks": [
+          {
+            "lines": [
+              {
+                "kind": "add",
+                "text": "const demoLine1947 = 1;",
+                "newLine": 1
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 2
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine1948 = 1;",
+                "newLine": 3
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 4
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine1949 = 1;",
+                "newLine": 5
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 6
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine1950 = 1;",
+                "newLine": 7
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1951 = 1;",
+                "newLine": 8
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine578 = 1;",
+                "newLine": 9
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 10
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine1952 = 1;",
+                "newLine": 11
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1953 = 1;",
+                "newLine": 12
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine578 = 1;",
+                "newLine": 13
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 14
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine1954 = 1;",
+                "newLine": 15
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1955 = 1;",
+                "newLine": 16
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine578 = 1;",
+                "newLine": 17
+              }
+            ],
+            "header": "",
+            "hunkId": "f6.h1",
+            "newLines": 17,
+            "newStart": 1,
+            "oldLines": 0,
+            "oldStart": 0
+          }
+        ],
+        "binary": false,
+        "change": "added",
+        "fileId": "f6",
+        "newPath": "src/demo/part-119.tsx",
+        "oldPath": null,
+        "additions": 17,
+        "deletions": 0,
+        "generated": false,
+        "truncated": false,
+        "newLineCount": 17,
+        "oldLineCount": null
+      },
+      {
+        "hunks": [
+          {
+            "lines": [
+              {
+                "kind": "add",
+                "text": "const demoLine1956 = 1;",
+                "newLine": 1
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 2
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine1957 = 1;",
+                "newLine": 3
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine1958 = 1;",
+                "newLine": 4
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1959 = 1;",
+                "newLine": 5
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1960 = 1;",
+                "newLine": 6
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1961 = 1;",
+                "newLine": 7
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1962 = 1;",
+                "newLine": 8
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1963 = 1;",
+                "newLine": 9
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1964 = 1;",
+                "newLine": 10
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1965 = 1;",
+                "newLine": 11
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine578 = 1;",
+                "newLine": 12
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 13
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine1966 = 1;",
+                "newLine": 14
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine1967 = 1;",
+                "newLine": 15
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1968 = 1;",
+                "newLine": 16
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1969 = 1;",
+                "newLine": 17
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1970 = 1;",
+                "newLine": 18
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1971 = 1;",
+                "newLine": 19
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1972 = 1;",
+                "newLine": 20
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine578 = 1;",
+                "newLine": 21
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 22
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine1973 = 1;",
+                "newLine": 23
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1974 = 1;",
+                "newLine": 24
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1975 = 1;",
+                "newLine": 25
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1976 = 1;",
+                "newLine": 26
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1977 = 1;",
+                "newLine": 27
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1978 = 1;",
+                "newLine": 28
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine578 = 1;",
+                "newLine": 29
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 30
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine1979 = 1;",
+                "newLine": 31
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine1980 = 1;",
+                "newLine": 32
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1981 = 1;",
+                "newLine": 33
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine1982 = 1;",
+                "newLine": 34
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine1983 = 1;",
+                "newLine": 35
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine29 = 1;",
+                "newLine": 36
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 37
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1984 = 1;",
+                "newLine": 38
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine1985 = 1;",
+                "newLine": 39
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine29 = 1;",
+                "newLine": 40
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 41
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1986 = 1;",
+                "newLine": 42
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine1987 = 1;",
+                "newLine": 43
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine1988 = 1;",
+                "newLine": 44
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine29 = 1;",
+                "newLine": 45
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine578 = 1;",
+                "newLine": 46
+              }
+            ],
+            "header": "",
+            "hunkId": "f7.h1",
+            "newLines": 46,
+            "newStart": 1,
+            "oldLines": 0,
+            "oldStart": 0
+          }
+        ],
+        "binary": false,
+        "change": "added",
+        "fileId": "f7",
+        "newPath": "src/demo/part-120.scss",
+        "oldPath": null,
+        "additions": 46,
+        "deletions": 0,
+        "generated": false,
+        "truncated": false,
+        "newLineCount": 46,
+        "oldLineCount": null
+      },
+      {
+        "hunks": [
+          {
+            "lines": [
+              {
+                "kind": "add",
+                "text": "const demoLine1989 = 1;",
+                "newLine": 1
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 2
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine1990 = 1;",
+                "newLine": 3
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 4
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine1991 = 1;",
+                "newLine": 5
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine1992 = 1;",
+                "newLine": 6
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 7
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine1993 = 1;",
+                "newLine": 8
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 9
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine1994 = 1;",
+                "newLine": 10
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 11
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine1995 = 1;",
+                "newLine": 12
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1996 = 1;",
+                "newLine": 13
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine1997 = 1;",
+                "newLine": 14
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1998 = 1;",
+                "newLine": 15
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine1999 = 1;",
+                "newLine": 16
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine2000 = 1;",
+                "newLine": 17
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine2001 = 1;",
+                "newLine": 18
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine2002 = 1;",
+                "newLine": 19
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine2003 = 1;",
+                "newLine": 20
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 21
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine2004 = 1;",
+                "newLine": 22
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2005 = 1;",
+                "newLine": 23
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2006 = 1;",
+                "newLine": 24
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2007 = 1;",
+                "newLine": 25
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2008 = 1;",
+                "newLine": 26
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2009 = 1;",
+                "newLine": 27
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2010 = 1;",
+                "newLine": 28
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2011 = 1;",
+                "newLine": 29
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2012 = 1;",
+                "newLine": 30
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine280 = 1;",
+                "newLine": 31
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2013 = 1;",
+                "newLine": 32
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2014 = 1;",
+                "newLine": 33
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2015 = 1;",
+                "newLine": 34
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2016 = 1;",
+                "newLine": 35
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2017 = 1;",
+                "newLine": 36
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2018 = 1;",
+                "newLine": 37
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine1063 = 1;",
+                "newLine": 38
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2019 = 1;",
+                "newLine": 39
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2020 = 1;",
+                "newLine": 40
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2021 = 1;",
+                "newLine": 41
+              },
+              {
+                "kind": "add",
+                "text": "            const demoLine2022 = 1;",
+                "newLine": 42
+              },
+              {
+                "kind": "add",
+                "text": "              const demoLine2023 = 1;",
+                "newLine": 43
+              },
+              {
+                "kind": "add",
+                "text": "            const demoLine2024 = 1;",
+                "newLine": 44
+              },
+              {
+                "kind": "add",
+                "text": "              const demoLine2025 = 1;",
+                "newLine": 45
+              },
+              {
+                "kind": "add",
+                "text": "            const demoLine2026 = 1;",
+                "newLine": 46
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2027 = 1;",
+                "newLine": 47
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine280 = 1;",
+                "newLine": 48
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2013 = 1;",
+                "newLine": 49
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2028 = 1;",
+                "newLine": 50
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine2029 = 1;",
+                "newLine": 51
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine578 = 1;",
+                "newLine": 52
+              }
+            ],
+            "header": "",
+            "hunkId": "f8.h1",
+            "newLines": 52,
+            "newStart": 1,
+            "oldLines": 0,
+            "oldStart": 0
+          }
+        ],
+        "binary": false,
+        "change": "added",
+        "fileId": "f8",
+        "newPath": "src/demo/part-121.tsx",
+        "oldPath": null,
+        "additions": 52,
+        "deletions": 0,
+        "generated": false,
+        "truncated": false,
+        "newLineCount": 52,
+        "oldLineCount": null
+      },
+      {
+        "hunks": [
+          {
+            "lines": [
+              {
+                "kind": "del",
+                "text": "Synthetic text 975",
+                "oldLine": 1
+              },
+              {
+                "kind": "del",
+                "text": "Synthetic text 976",
+                "oldLine": 2
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine2030 = 1;",
+                "newLine": 1
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine2031 = 1;",
+                "newLine": 2
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine2032 = 1;",
+                "newLine": 3
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine2033 = 1;",
+                "newLine": 4
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 5
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine2034 = 1;",
+                "newLine": 6
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine2035 = 1;",
+                "newLine": 7
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 8
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine2036 = 1;",
+                "newLine": 9
+              },
+              {
+                "kind": "context",
+                "text": "const demoLine578 = 1;",
+                "newLine": 10,
+                "oldLine": 3
+              }
+            ],
+            "header": "",
+            "hunkId": "f9.h1",
+            "newLines": 10,
+            "newStart": 1,
+            "oldLines": 3,
+            "oldStart": 1
+          }
+        ],
+        "binary": false,
+        "change": "modified",
+        "fileId": "f9",
+        "newPath": "src/demo/part-122.tsx",
+        "oldPath": "src/demo/part-122.tsx",
+        "additions": 9,
+        "deletions": 2,
+        "generated": false,
+        "truncated": false,
+        "newLineCount": 10,
+        "oldLineCount": 3
+      },
+      {
+        "hunks": [
+          {
+            "lines": [
+              {
+                "kind": "context",
+                "text": "    const demoLine113 = 1;",
+                "newLine": 152,
+                "oldLine": 152
+              },
+              {
+                "kind": "context",
+                "text": "    const demoLine2037 = 1;",
+                "newLine": 153,
+                "oldLine": 153
+              },
+              {
+                "kind": "context",
+                "text": "",
+                "newLine": 154,
+                "oldLine": 154
+              },
+              {
+                "kind": "del",
+                "text": "Synthetic text 977",
+                "oldLine": 155
+              },
+              {
+                "kind": "del",
+                "text": "Synthetic text 978",
+                "oldLine": 156
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2038 = 1;",
+                "newLine": 155
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2039 = 1;",
+                "newLine": 156
+              },
+              {
+                "kind": "context",
+                "text": "      const demoLine2040 = 1;",
+                "newLine": 157,
+                "oldLine": 157
+              },
+              {
+                "kind": "context",
+                "text": "    const demoLine113 = 1;",
+                "newLine": 158,
+                "oldLine": 158
+              },
+              {
+                "kind": "context",
+                "text": "    const demoLine2041 = 1;",
+                "newLine": 159,
+                "oldLine": 159
+              }
+            ],
+            "header": "@@ -1 +1 @@",
+            "hunkId": "f10.h1",
+            "newLines": 8,
+            "newStart": 152,
+            "oldLines": 8,
+            "oldStart": 152
+          }
+        ],
+        "binary": false,
+        "change": "modified",
+        "fileId": "f10",
+        "newPath": "src/demo/part-123.ts",
+        "oldPath": "src/demo/part-123.ts",
+        "additions": 2,
+        "deletions": 2,
+        "generated": false,
+        "truncated": false,
+        "newLineCount": 206,
+        "oldLineCount": 206
+      },
+      {
+        "hunks": [
+          {
+            "lines": [
+              {
+                "kind": "add",
+                "text": "const demoLine49 = 1;",
+                "newLine": 1
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine2042 = 1;",
+                "newLine": 2
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine2043 = 1;",
+                "newLine": 3
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine2044 = 1;",
+                "newLine": 4
+              },
+              {
+                "kind": "context",
+                "text": "const demoLine2045 = 1;",
+                "newLine": 5,
+                "oldLine": 1
+              },
+              {
+                "kind": "context",
+                "text": "",
+                "newLine": 6,
+                "oldLine": 2
+              },
+              {
+                "kind": "context",
+                "text": "const demoLine2046 = 1;",
+                "newLine": 7,
+                "oldLine": 3
+              }
+            ],
+            "header": "",
+            "hunkId": "f11.h1",
+            "newLines": 7,
+            "newStart": 1,
+            "oldLines": 3,
+            "oldStart": 1
+          },
+          {
+            "lines": [
+              {
+                "kind": "context",
+                "text": "        const demoLine1239 = 1;",
+                "newLine": 65,
+                "oldLine": 61
+              },
+              {
+                "kind": "context",
+                "text": "      const demoLine185 = 1;",
+                "newLine": 66,
+                "oldLine": 62
+              },
+              {
+                "kind": "context",
+                "text": "    const demoLine20 = 1;",
+                "newLine": 67,
+                "oldLine": 63
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine854 = 1;",
+                "newLine": 68
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2047 = 1;",
+                "newLine": 69
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2048 = 1;",
+                "newLine": 70
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2049 = 1;",
+                "newLine": 71
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2050 = 1;",
+                "newLine": 72
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine185 = 1;",
+                "newLine": 73
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2051 = 1;",
+                "newLine": 74
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2052 = 1;",
+                "newLine": 75
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2053 = 1;",
+                "newLine": 76
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2054 = 1;",
+                "newLine": 77
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2055 = 1;",
+                "newLine": 78
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2056 = 1;",
+                "newLine": 79
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine20 = 1;",
+                "newLine": 80
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine120 = 1;",
+                "newLine": 81,
+                "oldLine": 64
+              },
+              {
+                "kind": "context",
+                "text": "const demoLine578 = 1;",
+                "newLine": 82,
+                "oldLine": 65
+              }
+            ],
+            "header": "@@ -1 +1 @@",
+            "hunkId": "f11.h2",
+            "newLines": 18,
+            "newStart": 65,
+            "oldLines": 5,
+            "oldStart": 61
+          }
+        ],
+        "binary": false,
+        "change": "modified",
+        "fileId": "f11",
+        "newPath": "src/demo/part-124.ts",
+        "oldPath": "src/demo/part-124.ts",
+        "additions": 17,
+        "deletions": 0,
+        "generated": false,
+        "truncated": false,
+        "newLineCount": 82,
+        "oldLineCount": 65
+      },
+      {
+        "hunks": [
+          {
+            "lines": [
+              {
+                "kind": "context",
+                "text": "   const demoLine2057 = 1;",
+                "newLine": 2539,
+                "oldLine": 2539
+              },
+              {
+                "kind": "context",
+                "text": "   const demoLine2058 = 1;",
+                "newLine": 2540,
+                "oldLine": 2540
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine2059 = 1;",
+                "newLine": 2541,
+                "oldLine": 2541
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine2060 = 1;",
+                "newLine": 2542
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2061 = 1;",
+                "newLine": 2543
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2062 = 1;",
+                "newLine": 2544
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2063 = 1;",
+                "newLine": 2545
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine143 = 1;",
+                "newLine": 2546
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine2064 = 1;",
+                "newLine": 2547,
+                "oldLine": 2542
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine2065 = 1;",
+                "newLine": 2548,
+                "oldLine": 2543
+              },
+              {
+                "kind": "context",
+                "text": "const demoLine578 = 1;",
+                "newLine": 2549,
+                "oldLine": 2544
+              }
+            ],
+            "header": "@@ -1 +1 @@",
+            "hunkId": "f12.h1",
+            "newLines": 11,
+            "newStart": 2539,
+            "oldLines": 6,
+            "oldStart": 2539
+          },
+          {
+            "lines": [
+              {
+                "kind": "context",
+                "text": "  const demoLine2066 = 1;",
+                "newLine": 5259,
+                "oldLine": 5254
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine2067 = 1;",
+                "newLine": 5260,
+                "oldLine": 5255
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine2068 = 1;",
+                "newLine": 5261,
+                "oldLine": 5256
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine2069 = 1;",
+                "newLine": 5262
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2070 = 1;",
+                "newLine": 5263
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2071 = 1;",
+                "newLine": 5264
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2072 = 1;",
+                "newLine": 5265
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2073 = 1;",
+                "newLine": 5266
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2074 = 1;",
+                "newLine": 5267
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2075 = 1;",
+                "newLine": 5268
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine2076 = 1;",
+                "newLine": 5269,
+                "oldLine": 5257
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine2077 = 1;",
+                "newLine": 5270,
+                "oldLine": 5258
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine2078 = 1;",
+                "newLine": 5271,
+                "oldLine": 5259
+              }
+            ],
+            "header": "@@ -1 +1 @@",
+            "hunkId": "f12.h2",
+            "newLines": 13,
+            "newStart": 5259,
+            "oldLines": 6,
+            "oldStart": 5254
+          }
+        ],
+        "binary": false,
+        "change": "modified",
+        "fileId": "f12",
+        "newPath": "src/demo/part-125.ts",
+        "oldPath": "src/demo/part-125.ts",
+        "additions": 12,
+        "deletions": 0,
+        "generated": false,
+        "truncated": false,
+        "newLineCount": 7235,
+        "oldLineCount": 7223
+      },
+      {
+        "hunks": [
+          {
+            "lines": [
+              {
+                "kind": "context",
+                "text": "    const demoLine2079 = 1;",
+                "newLine": 13,
+                "oldLine": 13
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine80 = 1;",
+                "newLine": 14,
+                "oldLine": 14
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine2080 = 1;",
+                "newLine": 15,
+                "oldLine": 15
+              },
+              {
+                "kind": "del",
+                "text": "Synthetic text 979",
+                "oldLine": 16
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2081 = 1;",
+                "newLine": 16
+              },
+              {
+                "kind": "context",
+                "text": "    const demoLine2082 = 1;",
+                "newLine": 17,
+                "oldLine": 17
+              },
+              {
+                "kind": "context",
+                "text": "      const demoLine2083 = 1;",
+                "newLine": 18,
+                "oldLine": 18
+              },
+              {
+                "kind": "context",
+                "text": "      const demoLine2084 = 1;",
+                "newLine": 19,
+                "oldLine": 19
+              },
+              {
+                "kind": "context",
+                "text": "      const demoLine2085 = 1;",
+                "newLine": 20,
+                "oldLine": 20
+              },
+              {
+                "kind": "context",
+                "text": "      const demoLine2086 = 1;",
+                "newLine": 21,
+                "oldLine": 21
+              },
+              {
+                "kind": "context",
+                "text": "      const demoLine2087 = 1;",
+                "newLine": 22,
+                "oldLine": 22
+              },
+              {
+                "kind": "del",
+                "text": "Synthetic text 980",
+                "oldLine": 23
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2088 = 1;",
+                "newLine": 23
+              },
+              {
+                "kind": "context",
+                "text": "      const demoLine2089 = 1;",
+                "newLine": 24,
+                "oldLine": 24
+              },
+              {
+                "kind": "context",
+                "text": "      const demoLine2090 = 1;",
+                "newLine": 25,
+                "oldLine": 25
+              },
+              {
+                "kind": "context",
+                "text": "    const demoLine113 = 1;",
+                "newLine": 26,
+                "oldLine": 26
+              }
+            ],
+            "header": "",
+            "hunkId": "f13.h1",
+            "newLines": 14,
+            "newStart": 13,
+            "oldLines": 14,
+            "oldStart": 13
+          },
+          {
+            "lines": [
+              {
+                "kind": "context",
+                "text": "          const demoLine2091 = 1;",
+                "newLine": 70441,
+                "oldLine": 70441
+              },
+              {
+                "kind": "context",
+                "text": "        const demoLine1695 = 1;",
+                "newLine": 70442,
+                "oldLine": 70442
+              },
+              {
+                "kind": "context",
+                "text": "      const demoLine1925 = 1;",
+                "newLine": 70443,
+                "oldLine": 70443
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine20 = 1;",
+                "newLine": 70444
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine854 = 1;",
+                "newLine": 70445
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2092 = 1;",
+                "newLine": 70446
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2093 = 1;",
+                "newLine": 70447
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2094 = 1;",
+                "newLine": 70448
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2095 = 1;",
+                "newLine": 70449
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2096 = 1;",
+                "newLine": 70450
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2097 = 1;",
+                "newLine": 70451
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2098 = 1;",
+                "newLine": 70452
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2099 = 1;",
+                "newLine": 70453
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2100 = 1;",
+                "newLine": 70454
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2101 = 1;",
+                "newLine": 70455
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2102 = 1;",
+                "newLine": 70456
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2103 = 1;",
+                "newLine": 70457
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2104 = 1;",
+                "newLine": 70458
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2105 = 1;",
+                "newLine": 70459
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2106 = 1;",
+                "newLine": 70460
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2107 = 1;",
+                "newLine": 70461
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine1239 = 1;",
+                "newLine": 70462
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2108 = 1;",
+                "newLine": 70463
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2109 = 1;",
+                "newLine": 70464
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine185 = 1;",
+                "newLine": 70465
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2110 = 1;",
+                "newLine": 70466
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2111 = 1;",
+                "newLine": 70467
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2112 = 1;",
+                "newLine": 70468
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2113 = 1;",
+                "newLine": 70469
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2114 = 1;",
+                "newLine": 70470
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2115 = 1;",
+                "newLine": 70471
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2116 = 1;",
+                "newLine": 70472
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine185 = 1;",
+                "newLine": 70473
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2117 = 1;",
+                "newLine": 70474
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2118 = 1;",
+                "newLine": 70475
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2119 = 1;",
+                "newLine": 70476
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2120 = 1;",
+                "newLine": 70477
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2121 = 1;",
+                "newLine": 70478
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2122 = 1;",
+                "newLine": 70479
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2123 = 1;",
+                "newLine": 70480
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2124 = 1;",
+                "newLine": 70481
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2125 = 1;",
+                "newLine": 70482
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine185 = 1;",
+                "newLine": 70483
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2126 = 1;",
+                "newLine": 70484
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2127 = 1;",
+                "newLine": 70485
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2128 = 1;",
+                "newLine": 70486
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2129 = 1;",
+                "newLine": 70487
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2130 = 1;",
+                "newLine": 70488
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2131 = 1;",
+                "newLine": 70489
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2132 = 1;",
+                "newLine": 70490
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2124 = 1;",
+                "newLine": 70491
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2133 = 1;",
+                "newLine": 70492
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2134 = 1;",
+                "newLine": 70493
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2135 = 1;",
+                "newLine": 70494
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2124 = 1;",
+                "newLine": 70495
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2121 = 1;",
+                "newLine": 70496
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2122 = 1;",
+                "newLine": 70497
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2123 = 1;",
+                "newLine": 70498
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2124 = 1;",
+                "newLine": 70499
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2136 = 1;",
+                "newLine": 70500
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2137 = 1;",
+                "newLine": 70501
+              },
+              {
+                "kind": "add",
+                "text": "            const demoLine2138 = 1;",
+                "newLine": 70502
+              },
+              {
+                "kind": "add",
+                "text": "            const demoLine2139 = 1;",
+                "newLine": 70503
+              },
+              {
+                "kind": "add",
+                "text": "              const demoLine2140 = 1;",
+                "newLine": 70504
+              },
+              {
+                "kind": "add",
+                "text": "              const demoLine2141 = 1;",
+                "newLine": 70505
+              },
+              {
+                "kind": "add",
+                "text": "            const demoLine2142 = 1;",
+                "newLine": 70506
+              },
+              {
+                "kind": "add",
+                "text": "            const demoLine2143 = 1;",
+                "newLine": 70507
+              },
+              {
+                "kind": "add",
+                "text": "              const demoLine2144 = 1;",
+                "newLine": 70508
+              },
+              {
+                "kind": "add",
+                "text": "              const demoLine2145 = 1;",
+                "newLine": 70509
+              },
+              {
+                "kind": "add",
+                "text": "            const demoLine2142 = 1;",
+                "newLine": 70510
+              },
+              {
+                "kind": "add",
+                "text": "            const demoLine2146 = 1;",
+                "newLine": 70511
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2147 = 1;",
+                "newLine": 70512
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2124 = 1;",
+                "newLine": 70513
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine2148 = 1;",
+                "newLine": 70514
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2149 = 1;",
+                "newLine": 70515
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine1943 = 1;",
+                "newLine": 70516
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2150 = 1;",
+                "newLine": 70517
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2151 = 1;",
+                "newLine": 70518
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2152 = 1;",
+                "newLine": 70519
+              },
+              {
+                "kind": "add",
+                "text": "          const demoLine2153 = 1;",
+                "newLine": 70520
+              },
+              {
+                "kind": "add",
+                "text": "        const demoLine1695 = 1;",
+                "newLine": 70521
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine1925 = 1;",
+                "newLine": 70522
+              },
+              {
+                "kind": "context",
+                "text": "    const demoLine113 = 1;",
+                "newLine": 70523,
+                "oldLine": 70444
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine120 = 1;",
+                "newLine": 70524,
+                "oldLine": 70445
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine2154 = 1;",
+                "newLine": 70525,
+                "oldLine": 70446
+              }
+            ],
+            "header": "",
+            "hunkId": "f13.h2",
+            "newLines": 85,
+            "newStart": 70441,
+            "oldLines": 6,
+            "oldStart": 70441
+          }
+        ],
+        "binary": false,
+        "change": "modified",
+        "fileId": "f13",
+        "newPath": "src/demo/part-126.json",
+        "oldPath": "src/demo/part-126.json",
+        "additions": 81,
+        "deletions": 2,
+        "generated": false,
+        "truncated": false,
+        "newLineCount": 70562,
+        "oldLineCount": 70483
+      },
+      {
+        "hunks": [
+          {
+            "lines": [
+              {
+                "kind": "context",
+                "text": "const demoLine2155 = 1;",
+                "newLine": 21,
+                "oldLine": 21
+              },
+              {
+                "kind": "context",
+                "text": "  const demoLine2156 = 1;",
+                "newLine": 22,
+                "oldLine": 22
+              },
+              {
+                "kind": "context",
+                "text": "    const demoLine2157 = 1;",
+                "newLine": 23,
+                "oldLine": 23
+              },
+              {
+                "kind": "del",
+                "text": "Synthetic text 981",
+                "oldLine": 24
+              },
+              {
+                "kind": "add",
+                "text": "      const demoLine2158 = 1;",
+                "newLine": 24
+              },
+              {
+                "kind": "context",
+                "text": "      const demoLine2159 = 1;",
+                "newLine": 25,
+                "oldLine": 25
+              },
+              {
+                "kind": "context",
+                "text": "      const demoLine2160 = 1;",
+                "newLine": 26,
+                "oldLine": 26
+              },
+              {
+                "kind": "context",
+                "text": "      const demoLine2161 = 1;",
+                "newLine": 27,
+                "oldLine": 27
+              }
+            ],
+            "header": "@@ -1 +1 @@",
+            "hunkId": "f14.h1",
+            "newLines": 7,
+            "newStart": 21,
+            "oldLines": 7,
+            "oldStart": 21
+          }
+        ],
+        "binary": false,
+        "change": "modified",
+        "fileId": "f14",
+        "newPath": "src/demo/part-127.ts",
+        "oldPath": "src/demo/part-127.ts",
+        "additions": 1,
+        "deletions": 1,
+        "generated": false,
+        "truncated": false,
+        "newLineCount": 141,
+        "oldLineCount": 141
+      },
+      {
+        "hunks": [
+          {
+            "lines": [
+              {
+                "kind": "add",
+                "text": "const demoLine2162 = 1;",
+                "newLine": 1
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine2163 = 1;",
+                "newLine": 2
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine2164 = 1;",
+                "newLine": 3
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine2165 = 1;",
+                "newLine": 4
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 5
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine2030 = 1;",
+                "newLine": 6
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 7
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine2166 = 1;",
+                "newLine": 8
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine2167 = 1;",
+                "newLine": 9
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine2168 = 1;",
+                "newLine": 10
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 11
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine2169 = 1;",
+                "newLine": 12
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine2170 = 1;",
+                "newLine": 13
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine2171 = 1;",
+                "newLine": 14
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine2172 = 1;",
+                "newLine": 15
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine2173 = 1;",
+                "newLine": 16
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 17
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine2174 = 1;",
+                "newLine": 18
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine2175 = 1;",
+                "newLine": 19
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2176 = 1;",
+                "newLine": 20
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2177 = 1;",
+                "newLine": 21
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2178 = 1;",
+                "newLine": 22
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2179 = 1;",
+                "newLine": 23
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2180 = 1;",
+                "newLine": 24
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine2181 = 1;",
+                "newLine": 25
+              },
+              {
+                "kind": "add",
+                "text": "",
+                "newLine": 26
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine2182 = 1;",
+                "newLine": 27
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2183 = 1;",
+                "newLine": 28
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2184 = 1;",
+                "newLine": 29
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2185 = 1;",
+                "newLine": 30
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2186 = 1;",
+                "newLine": 31
+              },
+              {
+                "kind": "add",
+                "text": "    const demoLine2187 = 1;",
+                "newLine": 32
+              },
+              {
+                "kind": "add",
+                "text": "  const demoLine2181 = 1;",
+                "newLine": 33
+              },
+              {
+                "kind": "add",
+                "text": "const demoLine2173 = 1;",
+                "newLine": 34
+              }
+            ],
+            "header": "",
+            "hunkId": "f15.h1",
+            "newLines": 34,
+            "newStart": 1,
+            "oldLines": 0,
+            "oldStart": 0
+          }
+        ],
+        "binary": false,
+        "change": "added",
+        "fileId": "f15",
+        "newPath": "src/demo/part-128.ts",
+        "oldPath": null,
+        "additions": 34,
+        "deletions": 0,
+        "generated": false,
+        "truncated": false,
+        "newLineCount": 34,
+        "oldLineCount": null
+      }
+    ],
+    "baseSha": "0000000000000000000000000000000000000006",
+    "headSha": "0000000000000000000000000000000000000005",
+    "startSha": "0000000000000000000000000000000000000006",
+    "truncated": false
+  },
+  "answer": "{\"schemaVersion\": 1, \"batch\": {\"title\": \"目录错误页审查视图\", \"summary\": \"本轮检查了文件，未修改代码。\"}, \"units\": [{\"unitId\": \"u1\", \"title\": \"Synthetic text 986\", \"tier\": \"agentic\", \"tierReason\": \"Synthetic text 987\", \"hunkIds\": [\"f2.h1\", \"f3.h1\", \"f4.h1\", \"f11.h1\", \"f11.h2\", \"f12.h1\", \"f12.h2\"], \"narrative\": {\"facts\": [{\"text\": \"Synthetic text 988\", \"evidenceId\": \"e1\"}, {\"text\": \"Synthetic text 989\", \"evidenceId\": \"e2\"}, {\"text\": \"Synthetic text 990\", \"evidenceId\": \"e3\"}], \"briefed\": [{\"text\": \"Synthetic text 991\"}], \"explained\": [{\"text\": \"Synthetic text 1227（e3、e4）。后续检查（e5、e6）。\"}], \"guided\": []}, \"keyLines\": [{\"path\": \"src/demo/part-124.ts\", \"line\": 77, \"code\": \"Synthetic text 995\", \"note\": \"Synthetic text 996\"}], \"blastRadius\": [{\"title\": \"Synthetic text 997\", \"detail\": \"Synthetic text 998\", \"level\": \"info\", \"evidenceIds\": [\"e1\", \"e2\"]}], \"conflicts\": [], \"suggestion\": {\"verdict\": \"approve\", \"items\": []}}, {\"unitId\": \"u2\", \"title\": \"Synthetic text 999\", \"tier\": \"agentic\", \"tierReason\": \"Synthetic text 1000\", \"hunkIds\": [\"f5.h1\", \"f13.h1\", \"f13.h2\"], \"narrative\": {\"facts\": [{\"text\": \"Synthetic text 1001\", \"evidenceId\": \"e7\"}, {\"text\": \"Synthetic text 1002\", \"evidenceId\": \"e8\"}, {\"text\": \"Synthetic text 1003\", \"evidenceId\": \"e9\"}], \"briefed\": [{\"text\": \"Synthetic text 1004\"}], \"explained\": [{\"text\": \"Synthetic text 1228（e7、e8）。\"}], \"guided\": []}, \"keyLines\": [{\"path\": \"src/demo/part-118.json\", \"line\": 23, \"code\": \"Synthetic text 1007\", \"note\": \"Synthetic text 1008\"}], \"blastRadius\": [{\"title\": \"Synthetic text 1009\", \"detail\": \"Synthetic text 1010\", \"level\": \"info\", \"evidenceIds\": [\"e7\", \"e8\"]}], \"conflicts\": [], \"suggestion\": {\"verdict\": \"approve\", \"items\": []}}, {\"unitId\": \"u3\", \"title\": \"Synthetic text 1011\", \"tier\": \"agentic\", \"tierReason\": \"Synthetic text 1012\", \"hunkIds\": [\"f6.h1\", \"f9.h1\"], \"narrative\": {\"facts\": [{\"text\": \"Synthetic text 1013\", \"evidenceId\": \"e10\"}, {\"text\": \"Synthetic text 1014\", \"evidenceId\": \"e11\"}], \"briefed\": [{\"text\": \"Synthetic text 1015\"}], \"explained\": [{\"text\": \"Synthetic text 1229（e10）。后续检查（e11）。后续检查（e17）。\"}], \"guided\": []}, \"keyLines\": [{\"path\": \"src/demo/part-119.tsx\", \"line\": 16, \"code\": \"Synthetic text 1020\", \"note\": \"Synthetic text 1021\"}, {\"path\": \"src/demo/part-122.tsx\", \"line\": 9, \"code\": \"Synthetic text 1022\", \"note\": \"Synthetic text 1023\"}], \"blastRadius\": [{\"title\": \"Synthetic text 1024\", \"detail\": \"Synthetic text 1025\", \"level\": \"info\", \"evidenceIds\": [\"e10\", \"e11\"]}], \"conflicts\": [], \"suggestion\": {\"verdict\": \"approve\", \"items\": []}}, {\"unitId\": \"u4\", \"title\": \"Synthetic text 1026\", \"tier\": \"human\", \"tierReason\": \"Synthetic text 1027\", \"hunkIds\": [\"f7.h1\", \"f8.h1\", \"f15.h1\"], \"narrative\": {\"facts\": [{\"text\": \"Synthetic text 1028\", \"evidenceId\": \"e12\"}, {\"text\": \"Synthetic text 1029\", \"evidenceId\": \"e13\"}, {\"text\": \"Synthetic text 1030\", \"evidenceId\": \"e14\"}], \"briefed\": [{\"text\": \"Synthetic text 1031\"}], \"explained\": [{\"text\": \"Synthetic text 1230（e12）。后续检查（e14）。新增了未覆盖的错误回退分支（e16）。后续检查（e17）。\"}], \"guided\": [{\"text\": \"Synthetic text 1231（e14、e16、e17）。\"}]}, \"keyLines\": [{\"path\": \"src/demo/part-121.tsx\", \"line\": 42, \"code\": \"Synthetic text 1040\", \"note\": \"Synthetic text 1041\"}, {\"path\": \"src/demo/part-120.scss\", \"line\": 17, \"code\": \"Synthetic text 1042\", \"note\": \"Synthetic text 1043\"}], \"blastRadius\": [{\"title\": \"Synthetic text 1044\", \"detail\": \"Synthetic text 1045\", \"level\": \"warn\", \"evidenceIds\": [\"e12\", \"e13\", \"e17\"]}], \"conflicts\": [], \"suggestion\": {\"verdict\": \"needs_decision\", \"items\": [{\"text\": \"Synthetic text 1046\", \"evidenceIds\": [\"e13\", \"e17\"], \"findingIndexes\": []}]}}, {\"unitId\": \"u5\", \"title\": \"Synthetic text 1048\", \"tier\": \"agentic\", \"tierReason\": \"Synthetic text 1049\", \"hunkIds\": [\"f10.h1\", \"f14.h1\"], \"narrative\": {\"facts\": [{\"text\": \"Synthetic text 1050\", \"evidenceId\": \"e15\"}, {\"text\": \"Synthetic text 1051\", \"evidenceId\": \"e18\"}], \"briefed\": [{\"text\": \"Synthetic text 1052\"}], \"explained\": [{\"text\": \"Synthetic text 1232（e15）。后续检查（e18）。后续检查（e16）。\"}], \"guided\": []}, \"keyLines\": [{\"path\": \"src/demo/part-123.ts\", \"line\": 156, \"code\": \"Synthetic text 1056\", \"note\": \"Synthetic text 1057\"}], \"blastRadius\": [{\"title\": \"Synthetic text 1058\", \"detail\": \"Synthetic text 1059\", \"level\": \"info\", \"evidenceIds\": [\"e15\", \"e18\"]}], \"conflicts\": [], \"suggestion\": {\"verdict\": \"approve\", \"items\": []}}], \"evidence\": [{\"id\": \"e1\", \"kind\": \"source\", \"label\": \"Synthetic text 1060\", \"path\": \"src/demo/part-124.ts\", \"startLine\": 68, \"endLine\": 80}, {\"id\": \"e2\", \"kind\": \"source\", \"label\": \"Synthetic text 1061\", \"path\": \"src/demo/part-115.json\", \"startLine\": 17, \"endLine\": 27}, {\"id\": \"e3\", \"kind\": \"source\", \"label\": \"Synthetic text 1062\", \"path\": \"src/demo/part-116.json\", \"startLine\": 5, \"endLine\": 8}, {\"id\": \"e4\", \"kind\": \"source\", \"label\": \"Synthetic text 1063\", \"path\": \"src/demo/part-117.json\", \"startLine\": 5, \"endLine\": 8}, {\"id\": \"e5\", \"kind\": \"source\", \"label\": \"Synthetic text 1064\", \"path\": \"src/demo/part-125.ts\", \"startLine\": 2542, \"endLine\": 2546}, {\"id\": \"e6\", \"kind\": \"source\", \"label\": \"Synthetic text 1065\", \"path\": \"src/demo/part-125.ts\", \"startLine\": 5262, \"endLine\": 5268}, {\"id\": \"e7\", \"kind\": \"source\", \"label\": \"Synthetic text 1066\", \"path\": \"src/demo/part-118.json\", \"startLine\": 15, \"endLine\": 25}, {\"id\": \"e8\", \"kind\": \"source\", \"label\": \"Synthetic text 1067\", \"path\": \"src/demo/part-126.json\", \"startLine\": 70445, \"endLine\": 70473}, {\"id\": \"e9\", \"kind\": \"source\", \"label\": \"Synthetic text 1068\", \"path\": \"src/demo/part-126.json\", \"startLine\": 15, \"endLine\": 25}, {\"id\": \"e10\", \"kind\": \"source\", \"label\": \"Synthetic text 1069\", \"path\": \"src/demo/part-119.tsx\", \"startLine\": 5, \"endLine\": 17}, {\"id\": \"e11\", \"kind\": \"source\", \"label\": \"Synthetic text 1070\", \"path\": \"src/demo/part-122.tsx\", \"startLine\": 6, \"endLine\": 10}, {\"id\": \"e12\", \"kind\": \"source\", \"label\": \"Synthetic text 1071\", \"path\": \"src/demo/part-121.tsx\", \"startLine\": 19, \"endLine\": 49}, {\"id\": \"e13\", \"kind\": \"source\", \"label\": \"Synthetic text 1072\", \"path\": \"src/demo/part-120.scss\", \"startLine\": 3, \"endLine\": 46}, {\"id\": \"e14\", \"kind\": \"source\", \"label\": \"Synthetic text 1073\", \"path\": \"src/demo/part-128.ts\", \"startLine\": 19, \"endLine\": 33}, {\"id\": \"e15\", \"kind\": \"source\", \"label\": \"Synthetic text 1074\", \"path\": \"src/demo/part-123.ts\", \"startLine\": 153, \"endLine\": 160}, {\"id\": \"e16\", \"kind\": \"gap\", \"label\": \"Synthetic text 1075\", \"description\": \"Synthetic text 1076\"}, {\"id\": \"e17\", \"kind\": \"gap\", \"label\": \"Synthetic text 1077\", \"description\": \"Synthetic text 1078\"}, {\"id\": \"e18\", \"kind\": \"source\", \"label\": \"Synthetic text 1079\", \"path\": \"src/demo/part-127.ts\", \"startLine\": 21, \"endLine\": 32}]}",
+  "review": {
+    "changeSummary": "Synthetic text 983",
+    "findings": []
+  },
+  "production": {
+    "repairs": [
+      "V6.orphan"
+    ],
+    "units": 5
+  }
+}

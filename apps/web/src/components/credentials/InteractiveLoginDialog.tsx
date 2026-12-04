@@ -1,0 +1,209 @@
+import { Terminal } from "@xterm/xterm";
+import { useEffect, useRef, useState } from "react";
+
+import {
+  stopInteractiveLogin,
+  type CredentialView,
+  type InteractiveLoginView,
+} from "../../api.ts";
+
+/**
+ * The server allows one terminal per login flow and refuses a second one with
+ * 4409 "Login session already attached" (interactive-login.ts). That happens
+ * when another tab or window reattached the same running session; this dialog
+ * must then leave it alone — finishing or abandoning here would DELETE the
+ * login the other page is still completing.
+ */
+export function attachedElsewhere(event: Pick<CloseEvent, "code" | "reason">): boolean {
+  return event.code === 4409 && event.reason === "Login session already attached";
+}
+
+/**
+ * Terminal for one credential's interactive login (#82 P2-9).
+ *
+ * Deliberately not a second mode of `WebTerminal`: that component's contract is
+ * "paste a task session token, connect to /api/tasks/:id/session", and every
+ * branch it would need for a second URL and a second auth model makes both
+ * paths harder to reason about. The xterm setup is repeated; the twenty lines
+ * are cheaper than the coupling.
+ *
+ * The socket authenticates with the same-origin session cookie — there is no
+ * token in the URL, because this stream can drive a container holding the
+ * credential's plaintext directory.
+ */
+export function InteractiveLoginDialog({
+  credential,
+  session,
+  onClose,
+  onDetach,
+}: {
+  credential: CredentialView;
+  session: InteractiveLoginView;
+  onClose: (finished?: InteractiveLoginView) => void;
+  /** Closes the dialog without ending the login, which another page owns. */
+  onDetach: () => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const mountRef = useRef<HTMLDivElement>(null);
+  const terminalRef = useRef<Terminal | null>(null);
+  const socketRef = useRef<WebSocket | null>(null);
+  const [connected, setConnected] = useState(false);
+  const [closing, setClosing] = useState<"finish" | "abandon" | null>(null);
+  const [elsewhere, setElsewhere] = useState(false);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || dialog.open) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+
+  useEffect(() => {
+    if (!mountRef.current) return;
+    const terminal = new Terminal({
+      cursorBlink: true,
+      fontFamily: "SFMono-Regular, Menlo, Consolas, monospace",
+      fontSize: 13,
+      lineHeight: 1.35,
+      theme: { background: "#0f1720", foreground: "#d8dee8", cursor: "#67d2bd" },
+    });
+    terminal.open(mountRef.current);
+    terminal.writeln("正在连接登录容器…");
+    const dataDisposable = terminal.onData((data) => {
+      const socket = socketRef.current;
+      if (socket?.readyState === WebSocket.OPEN) socket.send(data);
+    });
+    terminalRef.current = terminal;
+
+    const protocol = window.location.protocol === "https:" ? "wss" : "ws";
+    const socket = new WebSocket(`${protocol}://${window.location.host}${session.websocketPath}`);
+    socket.binaryType = "arraybuffer";
+    socket.onopen = () => {
+      setConnected(true);
+      terminal.writeln("\r\n已连接，请按终端提示完成登录。");
+      terminal.focus();
+    };
+    socket.onmessage = (event) => {
+      if (typeof event.data === "string") {
+        terminal.write(event.data);
+        return;
+      }
+      terminal.write(new Uint8Array(event.data));
+    };
+    socket.onerror = () => terminal.writeln("\r\n连接失败。");
+    socket.onclose = (event) => {
+      setConnected(false);
+      if (attachedElsewhere(event)) {
+        setElsewhere(true);
+        terminal.writeln("\r\n该登录会话已在其他页面打开，请回到那个页面继续；关闭此窗口不会结束登录。");
+        return;
+      }
+      terminal.writeln("\r\n登录会话已结束。");
+    };
+    socketRef.current = socket;
+
+    return () => {
+      dataDisposable.dispose();
+      socket.close();
+      socketRef.current = null;
+      terminal.dispose();
+      terminalRef.current = null;
+    };
+  }, [session.websocketPath]);
+
+  /**
+   * The DELETE is awaited rather than fired and forgotten. The server stops the
+   * container, self-checks the credential directory and re-runs the probe
+   * inside that request — so returning to the list before it settles means
+   * reloading rows that have not been re-verified yet, and the verdict (which
+   * includes the permission-specific message) never reaches the screen.
+   */
+  const finish = async () => {
+    if (closing) return;
+    setClosing("finish");
+    socketRef.current?.close();
+    try {
+      await stopInteractiveLogin(credential.id);
+    } catch {
+      // The session also ends on its own once the socket stays gone, so a
+      // failed DELETE costs a delay rather than a stuck container.
+    }
+    onClose(session);
+  };
+
+  /**
+   * 「放弃登录」: same teardown, but the server records "abandoned" instead of
+   * re-probing — a device code that was never entered must not turn into a
+   * 验证失败 badge on the row.
+   */
+  const abandon = async () => {
+    if (closing) return;
+    setClosing("abandon");
+    socketRef.current?.close();
+    try {
+      await stopInteractiveLogin(credential.id, { abandon: true });
+    } catch {
+      // As above: a failed DELETE only delays the cleanup.
+    }
+    onClose(session);
+  };
+
+  return (
+    <dialog
+      className="cred-dialog login-dialog"
+      data-testid={`cred-login-dialog-${credential.id}`}
+      onCancel={(event) => {
+        // Esc means "get me out", not "I finished logging in".
+        event.preventDefault();
+        if (elsewhere) onDetach();
+        else void abandon();
+      }}
+      ref={dialogRef}
+    >
+      <h4>交互登录 · {credential.label}</h4>
+      <p className="cred-hint">
+        请在下面的终端里完成登录（通常需要在浏览器另开一个页面输入设备码）；完成后点「完成并验证」，系统会自动重新验证该凭证。
+        中途想退出请点「放弃登录」，凭证保持原状、不会记为验证失败。会话将于 {formatExpiry(session.expiresAt)} 超时。
+      </p>
+      <div className="terminal-frame" ref={mountRef} />
+      {elsewhere ? (
+        <div className="cred-acts">
+          <button
+            className="btn btn-primary"
+            data-testid={`cred-login-detach-${credential.id}`}
+            onClick={onDetach}
+            type="button"
+          >
+            关闭
+          </button>
+        </div>
+      ) : (
+      <div className="cred-acts">
+        <button
+          className="btn btn-primary"
+          data-testid={`cred-login-finish-${credential.id}`}
+          disabled={closing !== null}
+          onClick={() => void finish()}
+          type="button"
+        >
+          {closing === "finish" ? "正在结束会话并验证…" : connected ? "完成并验证" : "关闭并验证"}
+        </button>
+        <button
+          className="btn"
+          data-testid={`cred-login-abandon-${credential.id}`}
+          disabled={closing !== null}
+          onClick={() => void abandon()}
+          type="button"
+        >
+          {closing === "abandon" ? "正在放弃…" : "放弃登录"}
+        </button>
+      </div>
+      )}
+    </dialog>
+  );
+}
+
+function formatExpiry(value: string): string {
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleTimeString();
+}

@@ -1,0 +1,788 @@
+// GitLab webhook route: authenticates and validates a delivery, then dispatches
+// it to the review / auto-fix / plan / slash-command handlers; the webhook inbox
+// replays parked deliveries through the same dispatcher. Moved out of
+// createServerApp (app.ts) (consolidation-plan-2026-11 §5 1.1).
+import { getNoteBody, issueAutomationIntentFromPayload, issueFromPayload, mergeRequestFromPayload, projectFromPayload, shouldCreateIssuePlanTask, shouldConsiderMergeRequestAutoFixTask, shouldConsiderMergeRequestPipelineFailedTask, shouldConsiderMergeRequestReviewFollowupTask, shouldProcessSlashCommand, shouldStopMergeRequestLifecycle, shouldCloseMergeRequestLifecycle, botReviewAssignmentTransition, isMergedMergeRequestEvent, validateActionableWebhookPayload, GitLabRequestError } from "@ci-agent/gitlab";
+import { parseSlashCommand, type AgentName, type GitLabWebhookPayload, type SlashCommand } from "@ci-agent/shared";
+import { ISSUE_PLAN_TRIGGER_LABELS, ISSUE_PLANNED_IMPLEMENTATION_LABELS } from "../config.ts";
+import { SessionCredentialDeniedError } from "../session.ts";
+import { cancelActiveMergeRequestTasks, enqueueWithQueuedStatusNote, failTaskSetup, lifecycleEventTimeFromPayload, loadSkillsForTask, messageFromError, stopMergeRequestContainer, type CancelTaskOptions } from "./task-enqueue.ts";
+import { handleIssuePlanCommand, postIssueAssignmentHandoff, queueIssueAutomationFromLabel } from "./issue-plan.ts";
+import { headShaFromMergeRequestDetails, interruptWorkOnMergeRequestPush, liveBotReviewAssignment, queueAssignedMergeRequestReview, closeTimeForConfirmedRemoval, queueMergeRequestReviewFollowup, resolveAssignedReviewTask, resolveAutoAssignedBotReviewerTask } from "./merge-request-review.ts";
+import { handleMergeRequestPlanCommand, isMergeRequestPlanCommandPayload, queueMergeRequestPlanFromSlashCommand } from "./merge-request-plan.ts";
+import { queueCiRebaseFromSlashCommand, queueMergeRequestAutoFixFromComment, queueMergeRequestPipelineAutoFix } from "./merge-request-auto-fix.ts";
+import { agentFromCommand, formatNoResumableSessionOpenNote, resolveAskAgent, formatSessionUrlNote, handleClearContextCommand, handleExistingSessionOpenCommand, handleHelpCommand, helpMergeRequestFromPayload, handleSessionCloseCommand, handleSessionUrlCommand, sessionOpenContextFromLifecycle, triggerFromCommand } from "./slash-commands.ts";
+import { buildProviderRequest, deniedCommandNote, deniedLaunchBody, preflightLaunch } from "../task-launch-request.ts";
+import { resolveGitLabActor } from "../actor-identity.ts";
+import { tryAcquireWorkspaceLease } from "../workspace-lease.ts";
+import { isTransactionConflictError } from "../transaction-retry.ts";
+import { DEFAULT_WEBHOOK_INBOX_CONFIG, parkWebhook, staleMergeRequestHead, WebhookInboxReplayer } from "../webhook-inbox.ts";
+import type { MergeRequestLifecycle } from "../store.ts";
+import { REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS } from "../status-note.ts";
+import type { FastifyInstance } from "fastify";
+import type { ServerAppDependencies } from "../app.ts";
+import { DEVELOPER_ACCESS } from "./route-access.ts";
+import { gitLabRetryErrorCategory } from "../gitlab-retry.ts";
+import { explainClosedCommand, isClosedCommandAnswer } from "./closed-lifecycle-reply.ts";
+import { handleAxMrSessionCommand } from "./ax-mr-session.ts";
+import { launchRouteConfig } from "../launch-runner-support.ts";
+import { decideRunnerRoute, savedRunnerRoute } from "../runner-route.ts";
+
+const REQUEST_PATH_WRITEBACK = { writebackTimeoutMs: REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS } as const;
+
+/** The part of a Fastify reply the webhook dispatcher uses, so a replay can capture it. */
+interface WebhookReply {
+  code(statusCode: number): WebhookReply;
+  send(body?: unknown): unknown;
+}
+
+/** `reply`, except that an answer saying the bot no longer works on the MR first runs `explain`. */
+function replyExplainingClosedCommand(reply: WebhookReply, explain: () => Promise<void>): WebhookReply {
+  const wrapped: WebhookReply = {
+    code: (statusCode) => {
+      reply.code(statusCode);
+      return wrapped;
+    },
+    send: (body) => (isClosedCommandAnswer(body) ? explain().then(() => reply.send(body)) : reply.send(body)),
+  };
+  return wrapped;
+}
+
+export interface GitLabWebhookRouteDeps {
+  config: ServerAppDependencies["config"];
+  store: ServerAppDependencies["store"];
+  queue: ServerAppDependencies["queue"];
+  runner: ServerAppDependencies["runner"];
+  gitlabClient: ServerAppDependencies["gitlabClient"];
+  statusReporter: ServerAppDependencies["statusReporter"];
+  skillResolver: ServerAppDependencies["skillResolver"];
+  sessions: NonNullable<ServerAppDependencies["sessions"]>;
+  autoFixDecider: NonNullable<ServerAppDependencies["autoFixDecider"]>;
+  launchGate: NonNullable<ServerAppDependencies["launchGate"]>;
+  userAuth: Parameters<typeof handleAxMrSessionCommand>[0]["userAuth"];
+  gitlabUserClientFactory: Parameters<typeof handleAxMrSessionCommand>[0]["gitlabUserClientFactory"];
+  /** Cancel options every cancel path carries, so a cancelled task's proxy tokens are revoked. */
+  revokeProxyTaskTokens: CancelTaskOptions;
+  /**
+   * Capability-module work on lifecycle close and merge, passed in so this kernel
+   * file does not import the modules (review view: close its views; project
+   * profile: queue a change notice draft for a merged MR, through onMerged since P2-6).
+   */
+  onLifecycleClosed(
+    lifecycle: Pick<MergeRequestLifecycle, "projectId" | "mergeRequestIid" | "generation" | "closedAt">,
+    log: { warn: (object: unknown, message: string) => void },
+  ): Promise<void>;
+  /** Capability-module work once a merge event has closed the lifecycle (P2-6); never throws, failures are logged. */
+  onMerged(
+    merge: { project: { id: number; pathWithNamespace: string; webUrl?: string }; mergeRequestIid: number; now: Date },
+    log: { warn: (object: unknown, message: string) => void },
+  ): Promise<void>;
+  /** Capability-module work when a push moves the MR head (review view: cancel views of an older head; 1.3 H8). */
+  onHeadMoved(mergeRequest: { projectId: number; mergeRequestIid: number }, stopRunner: (taskId: string, reason: string) => Promise<void>): Promise<void>;
+}
+
+export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
+  config, store, queue, runner, gitlabClient, statusReporter, skillResolver, sessions, autoFixDecider, launchGate, userAuth, gitlabUserClientFactory,
+  revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, onLifecycleClosed, onHeadMoved, onMerged,
+}: GitLabWebhookRouteDeps): void {
+  /**
+   * The actor's access level, `0` for a non-member (404), or `undefined` when
+   * GitLab could not answer: a fast network error or 5xx is retried once; a
+   * timeout (the client already waited its full budget) and any other failure
+   * are not. An unanswered lookup must not read as "below Developer".
+   */
+  const writeCommandAccessLevel = async (
+    lookup: (projectId: number | string, userId: number) => Promise<number>,
+    projectId: number | string,
+    userId: number,
+  ): Promise<number | undefined> => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await lookup(projectId, userId);
+      } catch (error) {
+        if (error instanceof GitLabRequestError && error.statusCode === 404) return 0;
+        const transient = error instanceof GitLabRequestError
+          ? error.statusCode >= 500
+          : !/timed out/i.test(error instanceof Error ? error.message : String(error));
+        if (transient && attempt === 0) continue;
+        fastify.log.warn({ projectId, userId, error: gitLabRetryErrorCategory(error) }, "Write command access check failed");
+        return undefined;
+      }
+    }
+  };
+  /** `access_check_failed` when GitLab could not tell whether the actor may write. */
+  const authorizeWriteSlashCommand = async (
+    command: SlashCommand,
+    payload: GitLabWebhookPayload,
+  ): Promise<true | "developer_access_required" | "access_check_failed"> => {
+    const requiresDeveloper = command.kind === "fix" ||
+      command.kind === "batch" ||
+      command.kind === "ci-rebase" ||
+      (command.kind === "plan" && command.action === "approve");
+    if (!requiresDeveloper) return true;
+    const userId = payload.user?.id;
+    const project = projectFromPayload(payload);
+    const lookup = gitlabClient?.getProjectMemberAccessLevel?.bind(gitlabClient);
+    const accessLevel = typeof userId === "number" && lookup
+      ? await writeCommandAccessLevel(lookup, project.id, userId)
+      : 0;
+    if (accessLevel !== undefined && accessLevel >= DEVELOPER_ACCESS) return true;
+    const body = accessLevel === undefined
+      ? "### CI Agent 暂时无法核实权限\n\n查询你在本项目的 GitLab 权限时请求失败，请稍后重试该命令。"
+      : "### CI Agent 写命令被拒绝\n\n仅 Developer 及以上项目成员可执行该命令。";
+    if (isMergeRequestPlanCommandPayload(payload)) {
+      const mergeRequest = mergeRequestFromPayload(payload);
+      await gitlabClient?.createMergeRequestNote?.({
+        projectId: project.id,
+        mergeRequestIid: mergeRequest.iid,
+        body,
+      }).catch(() => undefined);
+    } else {
+      const issue = issueFromPayload(payload);
+      await gitlabClient?.createIssueNote?.({
+        projectId: project.id,
+        issueIid: issue.iid,
+        body,
+      }).catch(() => undefined);
+    }
+    return accessLevel === undefined ? "access_check_failed" : "developer_access_required";
+  };
+  const issueAssignmentHandoffKeys = new Set<string>();
+
+  const webhookDecisionConfig = {
+    botUsername: config.botUsername,
+    ignoredUsers: config.ignoredUsers,
+    mergeRequestReviewTrigger: config.mergeRequestReviewTrigger,
+    autoAssignBotReviewer: config.autoAssignBotReviewer,
+    autoAssignBotReviewerProjects: config.autoAssignBotReviewerProjects,
+    mrAutoFixEnabled: config.mrAutoFixEnabled,
+    issuePlanTriggerLabels: [...ISSUE_PLAN_TRIGGER_LABELS],
+    issuePlannedImplementationLabels: [...ISSUE_PLANNED_IMPLEMENTATION_LABELS],
+  };
+  const webhookInboxConfig = config.webhookInbox ?? DEFAULT_WEBHOOK_INBOX_CONFIG;
+
+  fastify.post("/gitlab/webhook", async (request, reply) => {
+    const secret = request.headers["x-gitlab-token"];
+    if (config.webhookSecret && secret !== config.webhookSecret) {
+      return reply.code(401).send({ error: "Invalid GitLab webhook token" });
+    }
+
+    const validation = validateActionableWebhookPayload(request.body, webhookDecisionConfig);
+    if (!validation.valid) {
+      return reply.code(400).send({
+        error: "Invalid GitLab webhook payload",
+        reason: validation.reason,
+      });
+    }
+
+    const payload = request.body as GitLabWebhookPayload;
+    const webhookAuthenticated = Boolean(config.webhookSecret);
+    try {
+      return await dispatchGitLabWebhook(payload, reply, webhookAuthenticated);
+    } catch (error) {
+      // Serializable transactions that still conflict after the store's retry
+      // policy (transaction-retry.ts) are parked instead of answered 5xx:
+      // GitLab never redelivers a failed webhook and auto-disables a hook that
+      // keeps failing. Nothing goes to the merge request; the replay does.
+      if (!isTransactionConflictError(error)) throw error;
+      const entry = await parkWebhook({ store, payload, webhookAuthenticated, error, config: webhookInboxConfig, logger: fastify.log });
+      if (!entry) throw error;
+      return reply.code(202).send({ status: "accepted", reason: "deferred_transaction_conflict", inboxId: entry.id });
+    }
+  });
+
+  /**
+   * Everything the webhook route does after authenticating and validating the
+   * delivery. The webhook inbox replays parked events through this same
+   * function. The replay passes the original note verification state so paths
+   * that use the commenter's OAuth can reject legacy entries without proof.
+   */
+  const dispatchGitLabWebhook = async (payload: GitLabWebhookPayload, reply: WebhookReply, webhookAuthenticated: boolean): Promise<unknown> => {
+    const decisionConfig = webhookDecisionConfig;
+
+    if (shouldStopMergeRequestLifecycle(payload, decisionConfig)) {
+      const project = projectFromPayload(payload);
+      const mergeRequest = mergeRequestFromPayload(payload);
+      // D-17: removing the bot from reviewers does not touch the MR's
+      // `updated_at`, so the payload time cannot order it against a re-add.
+      // GitLab's live state does: bot back on the MR means this removal is
+      // stale; bot gone closes just before the payload time on GitLab's clock
+      // (closeTimeForConfirmedRemoval), so a re-add carrying the same
+      // `updated_at` reopens. Closing or merging the MR itself writes the row,
+      // so its payload time is kept; so is the removal's when GitLab cannot be
+      // read in time.
+      let eventTime = lifecycleEventTimeFromPayload(payload);
+      if (!shouldCloseMergeRequestLifecycle(payload) && botReviewAssignmentTransition(payload, decisionConfig) === "removed") {
+        const live = await liveBotReviewAssignment({
+          gitlabClient,
+          config,
+          projectId: project.id,
+          mergeRequestIid: mergeRequest.iid,
+          log: fastify.log,
+        });
+        if (live?.botAssigned && live.open) {
+          return reply.send({ status: "ignored", reason: "stale_lifecycle_event", mergeRequestIid: mergeRequest.iid });
+        }
+        if (live) {
+          const current = await store.getMergeRequestLifecycle(project.id, mergeRequest.iid);
+          eventTime = closeTimeForConfirmedRemoval(eventTime, current?.status === "OPEN" ? current.generationStartedAt : undefined);
+        }
+      }
+      const lifecycle = await store.closeMergeRequestLifecycle(project.id, mergeRequest.iid, {
+        eventTime,
+      });
+      if (lifecycle?.status !== "CLOSED") {
+        return reply.send({ status: "ignored", reason: "stale_lifecycle_event", mergeRequestIid: mergeRequest.iid });
+      }
+      await cancelActiveMergeRequestTasks(project.id, mergeRequest.iid, lifecycle.generation, store, queue, statusReporter, runner, config, { ...REQUEST_PATH_WRITEBACK, ...REVOKE_PROXY_TASK_TOKENS });
+      // Interactive sessions live outside the persistent MR container and
+      // survive task cancellation; left open they keep the generation-less MR
+      // lease into a reopened lifecycle (a previous review review).
+      await sessions.closeMergeRequestSessions?.(project.id, mergeRequest.iid, lifecycle.generation);
+      await stopMergeRequestContainer(project.id, mergeRequest.iid, lifecycle.containerId, lifecycle.generation, runner);
+      await onLifecycleClosed(lifecycle, fastify.log);
+      // project-profile-design §2.5.8: a merge whose API changes are used downstream gets a notice draft (best effort;
+      // the profile module's onMerged since P2-6, same arguments, same warning when it fails).
+      if (isMergedMergeRequestEvent(payload)) {
+        await onMerged(
+          { project: { id: project.id, pathWithNamespace: project.pathWithNamespace, ...(project.webUrl ? { webUrl: project.webUrl } : {}) }, mergeRequestIid: mergeRequest.iid, now: new Date() },
+          fastify.log,
+        );
+      }
+      return reply.send({ status: "lifecycle_closed", mergeRequestIid: mergeRequest.iid });
+    }
+
+    if (shouldConsiderMergeRequestPipelineFailedTask(payload, decisionConfig)) {
+      return reply.send(await queueMergeRequestPipelineAutoFix({
+        payload,
+        config,
+        store,
+        queue,
+        gitlabClient,
+        statusReporter,
+        launchGate,
+        runner,
+      }));
+    }
+
+    const assignedReview = await resolveAssignedReviewTask(payload, decisionConfig, gitlabClient);
+    if (assignedReview.shouldCreate) {
+      return reply.send(await queueAssignedMergeRequestReview({
+        payload,
+        details: assignedReview.details,
+        config,
+        store,
+        queue,
+        gitlabClient,
+        statusReporter,
+        launchGate,
+        runner,
+        onHeadMoved,
+        log: fastify.log,
+      }));
+    }
+
+    const autoAssignedReview = await resolveAutoAssignedBotReviewerTask(payload, decisionConfig, gitlabClient, assignedReview.details);
+    if (!autoAssignedReview.shouldCreate) {
+      // head-change.ts: a push interrupts old-head /review and fix tasks on
+      // every MR, not only those the bot reviews automatically.
+      await interruptWorkOnMergeRequestPush({ store, queue, statusReporter, runner, gitlabClient }, payload).catch(() => undefined);
+    }
+    if (autoAssignedReview.shouldCreate) {
+      return reply.send(await queueAssignedMergeRequestReview({
+        payload,
+        details: autoAssignedReview.details,
+        config,
+        store,
+        queue,
+        gitlabClient,
+        statusReporter,
+        launchGate,
+        runner,
+        onHeadMoved,
+      }));
+    }
+
+    if (shouldConsiderMergeRequestAutoFixTask(payload, decisionConfig)) {
+      return reply.send(await queueMergeRequestAutoFixFromComment({
+        payload,
+        config,
+        store,
+        queue,
+        gitlabClient,
+        statusReporter,
+        launchGate,
+        autoFixDecider,
+        runner,
+      }));
+    }
+
+    if (shouldConsiderMergeRequestReviewFollowupTask(payload, decisionConfig)) {
+      if (!config.webhookSecret) {
+        return reply.send({ status: "ignored", reason: "webhook_secret_required" });
+      }
+      return reply.send(await queueMergeRequestReviewFollowup({
+        payload,
+        config,
+        store,
+        queue,
+        gitlabClient,
+        statusReporter,
+        launchGate,
+      }));
+    }
+
+    const issueAutomationIntent = issueAutomationIntentFromPayload(payload, decisionConfig);
+    if (issueAutomationIntent) {
+      return reply.send(await queueIssueAutomationFromLabel({
+        payload,
+        intent: issueAutomationIntent,
+        config,
+        store,
+        queue,
+        gitlabClient,
+        statusReporter,
+        launchGate,
+      }));
+    }
+
+    if (shouldCreateIssuePlanTask(payload, decisionConfig)) {
+      return reply.send(await postIssueAssignmentHandoff({
+        payload,
+        gitlabClient,
+        handoffKeys: issueAssignmentHandoffKeys,
+      }));
+    }
+
+    if (shouldProcessSlashCommand(payload, decisionConfig)) {
+      let command: SlashCommand | null;
+      try {
+        command = parseSlashCommand(getNoteBody(payload));
+      } catch {
+        return reply.code(400).send({
+          error: "Invalid GitLab webhook payload",
+          reason: "invalid slash command",
+        });
+      }
+      if (!command) {
+        return reply.send({ status: "ignored" });
+      }
+      if (command.kind === "help") {
+        return reply.send(await handleHelpCommand({
+          command,
+          payload,
+          gitlabClient,
+        }));
+      }
+      const writeAccess = await authorizeWriteSlashCommand(command, payload);
+      if (writeAccess !== true) {
+        return reply.send({ status: "ignored", reason: writeAccess });
+      }
+      // D-17: a command the bot ignores because it no longer works on this MR
+      // gets the reason posted on the MR before the webhook answers.
+      const commandReply = replyExplainingClosedCommand(reply, () => explainClosedCommand({
+        payload,
+        config,
+        gitlabClient,
+        log: fastify.log,
+      }));
+
+      if (command.kind === "clear_context") {
+        return commandReply.send(await handleClearContextCommand({
+          command,
+          payload,
+          store,
+          gitlabClient,
+        }));
+      }
+
+      if (command.kind === "plan") {
+        return commandReply.send(isMergeRequestPlanCommandPayload(payload)
+          ? await handleMergeRequestPlanCommand({
+            command,
+            payload,
+            config,
+            store,
+            queue,
+            gitlabClient,
+            statusReporter,
+            launchGate,
+          })
+          : await handleIssuePlanCommand({
+            command,
+            payload,
+            config,
+            store,
+            queue,
+            gitlabClient,
+            statusReporter,
+            launchGate,
+          }));
+      }
+
+      if (command.kind === "cancel") {
+        const project = projectFromPayload(payload);
+        const mergeRequest = mergeRequestFromPayload(payload);
+        const lifecycle = await store.closeMergeRequestLifecycle(project.id, mergeRequest.iid, {
+          eventTime: lifecycleEventTimeFromPayload(payload),
+        });
+        if (lifecycle?.status !== "CLOSED") {
+          await store.createAuditEvent({
+            actor: await resolveGitLabActor(payload.user, config.gitlabUrl, gitlabClient),
+            action: "cancel",
+            source: "gitlab",
+            result: "ignored",
+            projectId: project.id,
+            mergeRequestIid: mergeRequest.iid,
+          }).catch(() => undefined);
+          return commandReply.send({ status: "ignored", reason: "stale_lifecycle_event", mergeRequestIid: mergeRequest.iid });
+        }
+        await cancelActiveMergeRequestTasks(project.id, mergeRequest.iid, lifecycle.generation, store, queue, statusReporter, runner, config, { ...REQUEST_PATH_WRITEBACK, ...REVOKE_PROXY_TASK_TOKENS });
+        await sessions.closeMergeRequestSessions?.(project.id, mergeRequest.iid, lifecycle.generation);
+        await stopMergeRequestContainer(project.id, mergeRequest.iid, lifecycle.containerId, lifecycle.generation, runner);
+        await onLifecycleClosed(lifecycle, fastify.log);
+        await store.createAuditEvent({
+          actor: await resolveGitLabActor(payload.user, config.gitlabUrl, gitlabClient),
+          action: "cancel",
+          source: "gitlab",
+          result: "cancelled",
+          projectId: project.id,
+          mergeRequestIid: mergeRequest.iid,
+        }).catch(() => undefined);
+        return commandReply.send({ status: "cancelled", mergeRequestIid: mergeRequest.iid });
+      }
+
+      if (command.kind === "ci-rebase") {
+        return commandReply.send(isMergeRequestPlanCommandPayload(payload)
+          ? await queueCiRebaseFromSlashCommand({
+            command,
+            payload,
+            config,
+            store,
+            queue,
+            gitlabClient,
+            statusReporter,
+            launchGate,
+          })
+          : { status: "ignored", reason: "ci_rebase_requires_merge_request" });
+      }
+
+      if (command.kind === "session" && (command.action === "open" || command.action === "url")) {
+        const mergeRequest = helpMergeRequestFromPayload(payload);
+        if (!mergeRequest) return commandReply.send({ status: "ignored", reason: "unsupported_session_target" });
+        const project = projectFromPayload(payload);
+        const now = new Date().toISOString();
+        const openSession = command.action === "url"
+          ? await store.resolveLatestOpenMergeRequestSession(project.id, mergeRequest.iid, now)
+          : undefined;
+        const lifecycle = command.action === "open"
+          ? await store.getMergeRequestLifecycle(project.id, mergeRequest.iid)
+          : undefined;
+        // An existing link follows the task that owns the Session across rollout changes.
+        const route = openSession
+          ? savedRunnerRoute(openSession.task) ?? "docker"
+          : decideRunnerRoute({ trigger: "SESSION_OPEN", project, payload: {}, containerId: lifecycle?.containerId }, launchRouteConfig(config), {
+            forTrigger: () => undefined,
+          }).route;
+        const ownerWithAxSession = command.action === "url" && route === "docker" && webhookAuthenticated &&
+          (await store.listOpenMergeRequestSessions(project.id, mergeRequest.iid)).some(({ session, task }) =>
+            session.gitlabUserId !== undefined && session.gitlabUserId === payload.user?.id &&
+            session.expiresAt > now && savedRunnerRoute(task) === "ax");
+        if (route === "ax" || ownerWithAxSession) {
+          return commandReply.send(await handleAxMrSessionCommand({
+            payload, action: command.action, publicBaseUrl: config.publicBaseUrl, projectId: project.id, mergeRequestIid: mergeRequest.iid,
+            requestedAgent: command.action === "open" ? command.agent : undefined, webhookAuthenticated,
+            store, sessions, gitlabClient, gitlabUserClientFactory, userAuth,
+          }));
+        }
+      }
+
+      if (command.kind === "session" && command.action === "url") {
+        return commandReply.send(await handleSessionUrlCommand({
+          payload,
+          store,
+          gitlabClient,
+          sessions,
+        }));
+      }
+
+      if (command.kind === "session" && command.action === "close") {
+        const result = await handleSessionCloseCommand({
+          payload,
+          store,
+          gitlabClient,
+          sessions,
+        });
+        await store.createAuditEvent({
+          actor: await resolveGitLabActor(payload.user, config.gitlabUrl, gitlabClient),
+          action: "session_close",
+          source: "gitlab",
+          result: typeof result["status"] === "string" ? result["status"] : "unknown",
+          taskId: typeof result["taskId"] === "string" ? result["taskId"] : undefined,
+          projectId: projectFromPayload(payload).id,
+          mergeRequestIid: mergeRequestFromPayload(payload).iid,
+        }).catch(() => undefined);
+        return commandReply.send(result);
+      }
+
+      if (command.kind === "session" && command.action === "open") {
+        const reused = await handleExistingSessionOpenCommand({
+          payload,
+          store,
+          gitlabClient,
+          sessions,
+          requestedAgent: command.agent,
+        });
+        if (reused) return commandReply.send(reused);
+      }
+
+      let askAgent: AgentName | undefined;
+      let askAgentFromSession = false;
+      if (command.kind === "ask") {
+        const resolved = await resolveAskAgent({
+          payload,
+          store,
+          gitlabClient,
+          sessions,
+          requestedAgent: command.agent,
+          defaultAgent: config.defaultAgent,
+        });
+        if ("refused" in resolved) return commandReply.send(resolved.refused);
+        askAgent = resolved.agent;
+        askAgentFromSession = resolved.fromSession;
+      }
+
+      if (command.kind === "fix" || command.kind === "batch") {
+        return commandReply.send(await queueMergeRequestPlanFromSlashCommand({
+          command,
+          payload,
+          config,
+          store,
+          queue,
+          gitlabClient,
+          statusReporter,
+          launchGate,
+        }));
+      }
+
+      const trigger = triggerFromCommand(command);
+      const agent = askAgent ?? agentFromCommand(command) ?? config.defaultAgent;
+      const project = projectFromPayload(payload);
+      const mergeRequest = mergeRequestFromPayload(payload);
+      const lifecycle = await store.getMergeRequestLifecycle(project.id, mergeRequest.iid);
+      if (lifecycle?.status === "CLOSED") {
+        return commandReply.send({ status: "ignored", reason: "merge_request_lifecycle_closed", mergeRequestIid: mergeRequest.iid });
+      }
+      const sessionOpenContext = command.kind === "session" && command.action === "open"
+        ? sessionOpenContextFromLifecycle(lifecycle)
+        : undefined;
+      const triggerActor = await resolveGitLabActor(payload.user, config.gitlabUrl, gitlabClient);
+      // `askAgent` is deliberately absent from `explicit`: when the user omits
+      // `--agent`, it is the open session's agent, a resolution rather than an
+      // intent. Recording it would let a rerun months later pin an agent the
+      // user never typed, permanently shadowing their preference rows.
+      const explicit = agentFromCommand(command) ? { agent: agentFromCommand(command)! } : {};
+      const preflight = await preflightLaunch(launchGate, {
+        project,
+        mergeRequest,
+        agent,
+        trigger,
+        explicit,
+        // And a session-bound askAgent is obey-proof for the same reason it is
+        // not explicit: it is a resolution, but one whose continuity the
+        // session depends on — the ask task shares the session's retained
+        // container, so a preference row must not switch CLIs mid-session.
+        ...(askAgentFromSession ? { lockAgent: true } : {}),
+        ...(triggerActor ? { triggerActor } : {}),
+      });
+      if (!preflight.admit) {
+        // A slash command someone just typed: a runner-environment refusal (phase 2 2.0 E2a) creates no task and so no
+        // status note, so its reason goes back on the merge request. Credential refusals keep their status note.
+        if (preflight.runnerUnsupported) {
+          await gitlabClient?.createMergeRequestNote?.({ projectId: project.id, mergeRequestIid: mergeRequest.iid, body: deniedCommandNote(preflight) });
+        }
+        return commandReply.send(deniedLaunchBody(preflight));
+      }
+      // The agent the gate resolved a credential for (preference obey under
+      // enforce); the created task must run the same agent its pre-resolution
+      // snapshot names.
+      const launchAgent = preflight.payload.providerPreResolved?.agent ?? agent;
+      const createResult = await store.tryCreateTask({
+        trigger,
+        project,
+        mergeRequest,
+        agent: launchAgent,
+        command,
+        payload: {
+          ...(payload as unknown as Record<string, unknown>),
+          ...buildProviderRequest(explicit),
+          ...preflight.payload,
+        },
+        triggerActor,
+        generation: sessionOpenContext?.ok
+          ? sessionOpenContext.generation
+          : lifecycle?.status === "OPEN"
+          ? lifecycle.generation
+          : undefined,
+        containerId: sessionOpenContext?.ok ? sessionOpenContext.containerId : undefined,
+        workspacePath: sessionOpenContext?.ok ? sessionOpenContext.workspacePath : undefined,
+      });
+      const task = createResult.task;
+      if (command.kind === "session" && command.action === "open") {
+        // Creator-only open (a previous review review): a concurrent duplicate webhook
+        // dedupes onto the same task. Only the request that CREATED the task
+        // may run sessions.open() and write its terminal state — the loser
+        // reporting busy against the shared task would mark a session that
+        // the winner successfully started as FAILED.
+        if (!createResult.created) {
+          // Takeover for stalled duplicates (a previous review review): if the creator's
+          // attempt died between opening (or failing) the session and writing
+          // the terminal state — e.g. a transient DB error made the webhook
+          // 500 — the reused task sits PENDING with no live or pending
+          // session process, and startup recovery excludes session commands.
+          // A redelivery is then the only compensation path: when no process
+          // exists for the task, fall through and run the open again instead
+          // of reporting in-progress forever.
+          const stillStarting = sessions.hasActiveProcess(task.id) || sessions.hasPendingProcess(task.id);
+          const latest = await store.getTask(task.id);
+          if (stillStarting || latest?.status !== "PENDING") {
+            return commandReply.send({ status: "session_open_in_progress", taskId: task.id });
+          }
+        }
+        // Atomic per-task claim (a previous review review): the PENDING/no-process check
+        // above is not atomic, so two concurrent redeliveries could both take
+        // over the same stalled task — one opening the WebTTY, the other
+        // failing on the busy MR and marking the shared task FAILED. All
+        // webhook deliveries land on this process, so an in-process mutex is
+        // a sufficient owner: only the claim holder may open the session and
+        // write terminal state; the loser reports in-progress.
+        const releaseOpenClaim = tryAcquireWorkspaceLease(`session-open-claim:${task.id}`);
+        if (!releaseOpenClaim) {
+          return commandReply.send({ status: "session_open_in_progress", taskId: task.id });
+        }
+        try {
+        if (!sessionOpenContext?.ok) {
+          const errorMessage = "No resumable Codex session context for this merge request";
+          await store.addLog(task.id, "system", errorMessage);
+          // Checked only on this failure path. The lifecycle cannot tell (a reserved review creates it with no
+          // container or workspace, and the AX Worker leaves an existing row alone), so read the last task's runner record.
+          const lastStarted = await store.getLatestStartedMergeRequestTask(project.id, mergeRequest.iid);
+          await store.updateTask(task.id, {
+            status: "FAILED",
+            completedAt: new Date().toISOString(),
+            errorMessage,
+          });
+          await gitlabClient?.createMergeRequestNote?.({
+            projectId: project.id,
+            mergeRequestIid: mergeRequest.iid,
+            body: formatNoResumableSessionOpenNote({ previousRunOnAx: lastStarted !== undefined && savedRunnerRoute(lastStarted) === "ax" }),
+          });
+          return commandReply.send({
+            status: "session_open_failed",
+            reason: sessionOpenContext?.reason ?? "no_resumable_context",
+            taskId: task.id,
+          });
+        }
+        try {
+          await loadSkillsForTask(task, store, skillResolver);
+        } catch (error) {
+          await failTaskSetup(task.id, error, store);
+          throw error;
+        }
+        let result;
+        try {
+          result = await sessions.open(task);
+        } catch (error) {
+          // A busy MR (worker task or another session holds the lease) is an
+          // expected, retryable outcome — the SESSION_OPEN task must reach a
+          // terminal state with a clear GitLab hint, not linger PENDING
+          // behind a 500 (a previous review review).
+          const errorMessage = error instanceof SessionCredentialDeniedError
+            ? error.userMessage
+            : messageFromError(error);
+          await store.addLog(task.id, "system", `Interactive session open failed: ${errorMessage}`).catch(() => undefined);
+          // The FAILED write is the terminal-state guarantee itself: startup
+          // recovery excludes session commands, so a swallowed write failure
+          // here would strand the task in PENDING forever. Let it propagate —
+          // the webhook then errors, GitLab redelivers, and the takeover
+          // branch above (no live/pending process + still PENDING) retries
+          // the open on the redelivery instead of parking at
+          // session_open_in_progress (a previous review review).
+          await store.updateTask(task.id, {
+            status: "FAILED",
+            completedAt: new Date().toISOString(),
+            errorMessage,
+          });
+          await gitlabClient?.createMergeRequestNote?.({
+            projectId: project.id,
+            mergeRequestIid: mergeRequest.iid,
+            // The gate's own note is the only one that says where to bind a
+            // credential, so it replaces the generic wording rather than being
+            // posted alongside it — this stays the single note on the MR.
+            body: error instanceof SessionCredentialDeniedError
+              ? error.comment
+              : `CI Agent 无法开启交互会话：${errorMessage}。请稍后重新执行 /session open。`,
+          }).catch(() => undefined);
+          return commandReply.send({
+            status: "session_open_failed",
+            reason: error instanceof SessionCredentialDeniedError ? error.reason : "busy_or_error",
+            taskId: task.id,
+          });
+        }
+        await store.addLog(task.id, "system", "Interactive session opened");
+        await store.updateTask(task.id, {
+          status: "COMPLETED",
+          completedAt: new Date().toISOString(),
+        });
+        if (gitlabClient?.createMergeRequestNote) {
+          await gitlabClient.createMergeRequestNote({
+            projectId: project.id,
+            mergeRequestIid: mergeRequest.iid,
+            body: formatSessionUrlNote(result),
+          });
+        }
+        return commandReply.send({ status: "session_opened", taskId: task.id, webUrl: result.webUrl, cliCommand: result.cliCommand });
+        } finally {
+          releaseOpenClaim();
+        }
+      }
+
+      await enqueueWithQueuedStatusNote(task.id, queue, store, statusReporter);
+      return commandReply.send({ status: "queued", taskId: task.id });
+    }
+
+    return reply.send({ status: "ignored" });
+  };
+
+  const webhookInbox = new WebhookInboxReplayer({
+    store,
+    dispatch: async (payload, webhookAuthenticated) => {
+      const stale = gitlabClient
+        ? await staleMergeRequestHead(payload, async (projectId, mergeRequestIid) =>
+          headShaFromMergeRequestDetails(await gitlabClient.getMergeRequest(projectId, mergeRequestIid)))
+        : undefined;
+      if (stale) {
+        return { statusCode: 200, body: { status: "ignored", reason: "stale_merge_request_head", ...stale } };
+      }
+      const captured = { statusCode: 200, body: undefined as unknown };
+      const reply: WebhookReply = {
+        code(statusCode) {
+          captured.statusCode = statusCode;
+          return reply;
+        },
+        send(body) {
+          captured.body = body;
+          return reply;
+        },
+      };
+      await dispatchGitLabWebhook(payload, reply, webhookAuthenticated);
+      return captured;
+    },
+    config: webhookInboxConfig,
+    logger: fastify.log,
+  });
+  fastify.decorate("webhookInbox", webhookInbox);
+  fastify.addHook("onClose", async () => {
+    await webhookInbox.stop();
+  });
+}

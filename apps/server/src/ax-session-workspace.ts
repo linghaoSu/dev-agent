@@ -1,0 +1,185 @@
+import { createHash } from "node:crypto";
+import type { PrismaClient } from "@prisma/client";
+import type { SecretRedactor, Task } from "@ci-agent/shared";
+import { validateAxWorkerOptIn, type AxClient } from "@ci-agent/runner/src/ax/client.ts";
+import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
+import { uploadAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
+import { runAxExecution } from "./ax-execution.ts";
+import { initializeAxWorkspaceExecution, planAxSessionWorkspace, readAxPreparedWorkspace, type AxWorkspaceInput } from "./ax-workspace.ts";
+import { axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, checkpointAxSessionRuntime,
+  assertAxSessionSandbox, lockOwnedAxSessionRuntime, ownedAxSessionRuntime, readAxSessionCheckpoint,
+  renewAxSessionRuntime, resolveAxSessionSandboxImage, setAxSessionWorkspace } from "./ax-session-runtime.ts";
+import type { TaskQueueStore } from "./store.ts";
+import type { AxStagedSourceHistory } from "./ax-session-types.ts";
+
+export type AxSessionWorkspacePhase = "native_ensure" | "native_ready" | "guest_init" |
+  "workspace_upload" | "workspace_run" | "workspace_receipt";
+
+/** Prepare a private Session workspace without changing Task status/claim/execution.
+ * The returned owner is handed directly to agent startup; it remains fenced
+ * until that coordinator takes over its heartbeat or the lease expires. */
+export async function prepareAxSessionWorkspace(input: {
+  db: PrismaClient;
+  store: Pick<TaskQueueStore, "getTask">;
+  client: Pick<AxClient, "getTask" | "ensureTask" | "resumeTask" | "waitForReady">;
+  guest: AxGuestClient;
+  taskId: string;
+  sessionId: string;
+  gitlabUserId: number;
+  atespace: string;
+  image: string;
+  workerOptIn?: string;
+  legacyImage?: string;
+  resources?: import("@ci-agent/runner/src/ax/client.ts").AxTask["spec"]["resources"];
+  config: AxWorkspaceInput["config"];
+  identity?: AxWorkspaceInput["identity"];
+  redactor: SecretRedactor;
+  timeoutMs: number;
+  signal?: AbortSignal;
+  measure?: <T>(phase: AxSessionWorkspacePhase, operation: () => T | Promise<T>) => Promise<T>;
+  beforeEnsure?: (runOwner: string, signal: AbortSignal, sourceCleanupHash?: string) => Promise<AxStagedSourceHistory | undefined>;
+}) {
+  const measure: NonNullable<typeof input.measure> = input.measure ?? (async (_phase, operation) => operation());
+  validateAxWorkerOptIn(input.workerOptIn);
+  if (!Number.isSafeInteger(input.timeoutMs) || input.timeoutMs <= 0) throw new Error("AX Session preparation timeoutMs must be positive");
+  input.signal?.throwIfAborted();
+  const task = await input.store.getTask(input.taskId);
+  if (!task) throw new Error("AX Session task is missing");
+  const identity = { taskId: input.taskId, sessionId: input.sessionId, gitlabUserId: input.gitlabUserId };
+  const source: AxWorkspaceInput["source"] = task.mergeRequest
+    ? { kind: "mergeRequest", mergeRequest: task.mergeRequest, generation: task.generation }
+    : task.issue ? { kind: "issue", issue: task.issue, ownerId: input.sessionId }
+    : (() => { throw new Error("AX Session workspace requires an MR or issue"); })();
+  const ref = { name: axSessionSandboxName(input.sessionId, input.gitlabUserId), atespace: input.atespace };
+  const stageId = axSessionExecutionId(input.sessionId, input.gitlabUserId, "workspace");
+  const previous = await input.db.axSessionRuntime.findUnique({ where: { sessionId: input.sessionId } });
+  const pending = previous ? readAxSessionCheckpoint(previous.checkpointJson) : undefined;
+  // A pending source read proves no native provisioning was attempted.
+  const upload = previous && !pending?.sourceReadPending ? undefined : planAxSessionWorkspace(ref, stageId, {
+    config: input.config, project: task.project, source, expectedHeadSha: task.headSha, identity: input.identity,
+  });
+  const row = await claimAxSessionRuntime(input.db, { ...identity,
+    ...(upload ? { prepared: { backend: "ax" as const, revision: 0, phase: "prepared" as const,
+      offsets: { stdout: 0, stderr: 0 }, execution: upload.execution, sandboxImage: input.image,
+      ...(input.workerOptIn ? { sandboxWorkerOptIn: input.workerOptIn } : {}),
+      ...(input.beforeEnsure ? { sourceReadPending: true as const } : {}) } } : {}) });
+  if (!row) throw new Error("AX Session preparation is owned by another worker");
+  const claim = { ...identity, runOwner: row.runOwner };
+  let state = readAxSessionCheckpoint(row.checkpointJson);
+  if (state.execution.executionId !== stageId || state.execution.task.atespace !== input.atespace) {
+    throw new Error("AX Session preparation must recover its saved workspace stage and route");
+  }
+  const abort = new AbortController();
+  const signal = AbortSignal.any([abort.signal, ...(input.signal ? [input.signal] : [])]);
+  let renewal: Promise<boolean> | undefined;
+  const heartbeat = setInterval(() => {
+    if (renewal) return;
+    // false means another replica closed or the Session expired: stop preparing.
+    renewal = renewAxSessionRuntime(input.db, claim).then(open => {
+      if (!open) abort.abort(new Error("AX Session is closed or expired"));
+      return open;
+    }, error => { abort.abort(error); return false; }).finally(() => { renewal = undefined; });
+  }, 20_000);
+  heartbeat.unref();
+  const assertOwner = async () => { signal.throwIfAborted(); return ownedAxSessionRuntime(input.db, claim, true); };
+  let preflightFailed = false;
+  try {
+    await assertOwner();
+    if (state.sourceReadPending) {
+      if (!upload || !input.beforeEnsure) throw new Error("AX Session source read configuration changed");
+      const stagedSourceHistory = await input.beforeEnsure(claim.runOwner, signal, state.sourceCleanupHash).catch(error => {
+        preflightFailed = true;
+        throw error;
+      });
+      await assertOwner();
+      // Record both the encrypted handoff and the boundary after which native
+      // CreateTask may have been attempted, before sending the RPC.
+      const { sourceReadPending, sourceCleanupHash, ...checkpoint } = state;
+      state = readAxSessionCheckpoint((await checkpointAxSessionRuntime(input.db, { ...claim, checkpoint: {
+        ...checkpoint, revision: checkpoint.revision + 1, ...(stagedSourceHistory ? { stagedSourceHistory } : {}),
+      } })).checkpointJson);
+    }
+    const image = resolveAxSessionSandboxImage(state, input);
+    const specification = { apiVersion: "ax.io/v1alpha1" as const, kind: "Task" as const, metadata: ref,
+      spec: { image, command: ["sleep", "infinity"], debug: true,
+        ...(state.sandboxWorkerOptIn ? { workerOptIn: state.sandboxWorkerOptIn } : {}),
+        ...(input.resources ? { resources: input.resources } : {}) } };
+    const native = await measure("native_ensure", async () => {
+      const native = upload ? await input.client.ensureTask(specification) : await input.client.getTask(ref);
+      // Missing old sandboxes must never become empty replacements for a saved
+      // command whose side effects or launch response may already exist.
+      assertAxSessionSandbox(native, state, input);
+      return native!;
+    });
+    await assertOwner();
+    await measure("native_ready", async () => {
+      if (native.status?.phase === "Suspended") await input.client.resumeTask(ref, { timeoutMs: input.timeoutMs, signal });
+      const ready = await input.client.waitForReady(ref, { timeoutMs: input.timeoutMs, signal });
+      assertAxSessionSandbox(ready, state, input);
+    });
+    await assertOwner();
+    if (upload) {
+      // Guest WriteFile may create broad parent directories. Initialize and
+      // check them before sending credentials, while the durable Session claim
+      // already exists. Unknown initialization retains prepared, never replays.
+      await measure("guest_init", async () => {
+        signal.throwIfAborted();
+        await input.db.$transaction(tx => lockOwnedAxSessionRuntime(tx, claim, true));
+        await initializeAxWorkspaceExecution(input.guest, ref, stageId, signal);
+        signal.throwIfAborted();
+        await input.db.$transaction(tx => lockOwnedAxSessionRuntime(tx, claim, true));
+      });
+      await measure("workspace_upload", async () => {
+        signal.throwIfAborted();
+        await uploadAxExecution(input.guest, upload, signal);
+      });
+    } else if (state.phase === "prepared") {
+      // Recovery may start only the already sealed request. Failure before
+      // upload leaves a retained runtime for reconciliation, never a new plan.
+      const hash = createHash("sha256");
+      let bytes = 0;
+      for await (const chunk of input.guest.readFile(ref, state.execution.requestPath, signal)) {
+        bytes += chunk.length;
+        if (bytes > 16 * 1024 * 1024) throw new Error("AX Session preparation request is too large");
+        hash.update(chunk);
+      }
+      if (hash.digest("hex") !== state.execution.requestHash) throw new Error("AX Session preparation request differs from saved identity");
+    }
+    // This adapter grants the execution observer the Session claim, never a
+    // database Task claim. All checkpoints/logs are written in one Session txn.
+    const adaptedTask = async (): Promise<Task> => {
+      const runtime = await assertOwner();
+      const business = await input.store.getTask(input.taskId);
+      if (!business) throw new Error("AX Session task disappeared");
+      return { ...business, status: "RUNNING", runOwner: claim.runOwner,
+        runClaimUntil: runtime.runClaimUntil.toISOString(), runnerExecution: readAxSessionCheckpoint(runtime.checkpointJson) };
+    };
+    await measure("workspace_run", async () => {
+      const exitCode = await runAxExecution({ guest: input.guest, taskId: input.taskId, runOwner: claim.runOwner,
+        timeoutMs: input.timeoutMs, redactor: input.redactor, signal,
+        store: { getTask: async id => id === input.taskId ? adaptedTask() : undefined,
+          checkpointRunnerExecution: async update => {
+            if (update.taskId !== input.taskId || update.runOwner !== claim.runOwner || update.cleanupStatus || update.preparedWorkspace) {
+              throw new Error("AX Session preparation cannot modify business Task metadata");
+            }
+            await checkpointAxSessionRuntime(input.db, { ...claim, checkpoint: update.checkpoint, logs: update.logs });
+            return adaptedTask();
+          } },
+      });
+      if (exitCode !== 0) throw new Error(`AX Session workspace preparation exited with code ${exitCode}`);
+    });
+    const workspace = await measure("workspace_receipt", async () => {
+      const workspace = await readAxPreparedWorkspace(input.guest, state.execution, task.headSha, signal);
+      await assertOwner();
+      await setAxSessionWorkspace(input.db, { ...claim, workspacePath: workspace.workspacePath });
+      return workspace;
+    });
+    return { ...workspace, runOwner: claim.runOwner, taskRef: ref, stagedSourceHistory: state.stagedSourceHistory };
+  } finally {
+    clearInterval(heartbeat);
+    await renewal;
+    // No destination RPC followed a failed preflight. Allow a new owner to retry without waiting for the lease.
+    if (preflightFailed) await input.db.axSessionRuntime.updateMany({ where: { sessionId: claim.sessionId, runOwner: claim.runOwner },
+      data: { runClaimUntil: new Date(0) } }).catch(() => {});
+  }
+}

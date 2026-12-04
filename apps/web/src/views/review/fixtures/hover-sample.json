@@ -1,0 +1,490 @@
+{
+  "$comment": "Synthetic Dev Agent review fixture.",
+  "source": {
+    "ts": {
+      "tool": "typescript",
+      "version": "Synthetic text 59"
+    },
+    "vue": {
+      "tool": "vue-tsc",
+      "version": "Synthetic text 60"
+    }
+  },
+  "files": {
+    "f54": {
+      "tokens": [
+        {
+          "line": 1,
+          "col": 13,
+          "len": 20,
+          "hover": "Synthetic text 61",
+          "def": {
+            "path": "src/demo/part-8.ts",
+            "line": 1,
+            "fileId": "f54"
+          }
+        },
+        {
+          "line": 3,
+          "col": 6,
+          "len": 15,
+          "hover": "Synthetic text 62",
+          "def": {
+            "path": "src/demo/part-8.ts",
+            "line": 3,
+            "fileId": "f54"
+          }
+        },
+        {
+          "line": 5,
+          "col": 11,
+          "len": 11,
+          "hover": "Synthetic text 63",
+          "doc": "Synthetic text 64",
+          "def": {
+            "path": "src/demo/part-9.ts",
+            "line": 1,
+            "external": "@example/demo-sdk@1.0.0"
+          }
+        },
+        {
+          "line": 8,
+          "col": 14,
+          "len": 20,
+          "hover": "Synthetic text 65",
+          "def": {
+            "path": "src/demo/part-8.ts",
+            "line": 8,
+            "fileId": "f54"
+          }
+        },
+        {
+          "line": 9,
+          "col": 3,
+          "len": 15,
+          "hover": "Synthetic text 66",
+          "def": {
+            "path": "src/demo/part-8.ts",
+            "line": 9,
+            "fileId": "f54"
+          }
+        },
+        {
+          "line": 11,
+          "col": 9,
+          "len": 5,
+          "hover": "Synthetic text 67",
+          "def": {
+            "path": "src/demo/part-8.ts",
+            "line": 11,
+            "fileId": "f54"
+          }
+        },
+        {
+          "line": 11,
+          "col": 17,
+          "len": 10,
+          "hover": "Synthetic text 68",
+          "doc": "Synthetic text 69",
+          "def": {
+            "path": "src/demo/part-9.ts",
+            "line": 1,
+            "external": "@example/demo-sdk@1.0.0"
+          }
+        },
+        {
+          "line": 12,
+          "col": 9,
+          "len": 6,
+          "hover": "Synthetic text 70",
+          "def": {
+            "path": "src/demo/part-8.ts",
+            "line": 12,
+            "fileId": "f54"
+          }
+        },
+        {
+          "line": 12,
+          "col": 18,
+          "len": 3,
+          "hover": "Synthetic text 71",
+          "doc": "Synthetic text 72",
+          "def": {
+            "path": "src/demo/part-9.ts",
+            "line": 1,
+            "external": "@example/demo-sdk@1.0.0"
+          }
+        },
+        {
+          "line": 13,
+          "col": 9,
+          "len": 11,
+          "hover": "Synthetic text 73",
+          "def": {
+            "path": "src/demo/part-8.ts",
+            "line": 13,
+            "fileId": "f54"
+          }
+        },
+        {
+          "line": 15,
+          "col": 7,
+          "len": 16,
+          "hover": "Synthetic text 74",
+          "def": {
+            "path": "src/demo/part-8.ts",
+            "line": 15,
+            "fileId": "f54"
+          }
+        },
+        {
+          "line": 15,
+          "col": 25,
+          "len": 15,
+          "hover": "Synthetic text 75",
+          "doc": "Synthetic text 76",
+          "def": {
+            "path": "src/demo/part-9.ts",
+            "line": 1,
+            "external": "@example/demo-sdk@1.0.0"
+          }
+        },
+        {
+          "line": 19,
+          "col": 9,
+          "len": 3,
+          "hover": "Synthetic text 77",
+          "def": {
+            "path": "src/demo/part-8.ts",
+            "line": 19,
+            "fileId": "f54"
+          }
+        },
+        {
+          "line": 24,
+          "col": 30,
+          "len": 8,
+          "hover": "Synthetic text 78",
+          "doc": "Synthetic text 79",
+          "def": {
+            "path": "src/demo/part-9.ts",
+            "line": 1,
+            "external": "@example/demo-sdk@1.0.0"
+          }
+        },
+        {
+          "line": 27,
+          "col": 9,
+          "len": 5,
+          "hover": "Synthetic text 80",
+          "def": {
+            "path": "src/demo/part-8.ts",
+            "line": 27,
+            "fileId": "f54"
+          }
+        },
+        {
+          "line": 28,
+          "col": 23,
+          "len": 5,
+          "hover": "Synthetic text 81",
+          "doc": "Synthetic text 82",
+          "def": {
+            "path": "src/demo/part-9.ts",
+            "line": 1,
+            "external": "@example/demo-sdk@1.0.0"
+          }
+        },
+        {
+          "line": 37,
+          "col": 9,
+          "len": 4,
+          "hover": "Synthetic text 83",
+          "def": {
+            "path": "src/demo/part-8.ts",
+            "line": 37,
+            "fileId": "f54"
+          }
+        },
+        {
+          "line": 37,
+          "col": 17,
+          "len": 9,
+          "hover": "Synthetic text 84",
+          "def": {
+            "path": "src/demo/part-8.ts",
+            "line": 37,
+            "fileId": "f54"
+          }
+        },
+        {
+          "line": 56,
+          "col": 11,
+          "len": 7,
+          "hover": "Synthetic text 85",
+          "def": {
+            "path": "src/demo/part-8.ts",
+            "line": 56,
+            "fileId": "f54"
+          }
+        },
+        {
+          "line": 57,
+          "col": 8,
+          "len": 4,
+          "hover": "Synthetic text 86",
+          "doc": "Synthetic text 87",
+          "def": {
+            "path": "src/demo/part-9.ts",
+            "line": 1,
+            "external": "@example/demo-sdk@1.0.0"
+          }
+        },
+        {
+          "line": 57,
+          "col": 14,
+          "len": 15,
+          "hover": "Synthetic text 88",
+          "def": {
+            "path": "src/demo/part-8.ts",
+            "line": 57,
+            "fileId": "f54"
+          }
+        }
+      ],
+      "diagnostics": [
+        {
+          "line": 17,
+          "col": 7,
+          "len": 14,
+          "severity": "warning",
+          "code": "TS6133",
+          "source": "Synthetic text 89",
+          "message": "Synthetic text 90"
+        }
+      ]
+    },
+    "f18": {
+      "tokens": [
+        {
+          "line": 2,
+          "col": 10,
+          "len": 19,
+          "hover": "Synthetic text 91",
+          "def": {
+            "path": "src/demo/part-9.ts",
+            "line": 1,
+            "external": "@example/demo-sdk@1.0.0"
+          }
+        },
+        {
+          "line": 3,
+          "col": 10,
+          "len": 15,
+          "hover": "Synthetic text 92",
+          "def": {
+            "path": "src/demo/part-10.ts",
+            "line": 24
+          }
+        },
+        {
+          "line": 4,
+          "col": 10,
+          "len": 27,
+          "hover": "Synthetic text 93",
+          "def": {
+            "path": "src/demo/part-11.ts",
+            "line": 7,
+            "fileId": "f31"
+          }
+        },
+        {
+          "line": 5,
+          "col": 10,
+          "len": 23,
+          "hover": "Synthetic text 94",
+          "doc": "Synthetic text 95",
+          "def": {
+            "path": "src/demo/part-12.ts",
+            "line": 22,
+            "fileId": "f26"
+          }
+        },
+        {
+          "line": 7,
+          "col": 7,
+          "len": 5,
+          "hover": "Synthetic text 96",
+          "def": {
+            "path": "src/demo/part-4.vue",
+            "line": 7,
+            "fileId": "f18"
+          }
+        },
+        {
+          "line": 7,
+          "col": 15,
+          "len": 8,
+          "hover": "Synthetic text 97",
+          "doc": "Synthetic text 98",
+          "def": {
+            "path": "src/demo/part-9.ts",
+            "line": 1,
+            "external": "@example/demo-sdk@1.0.0"
+          }
+        },
+        {
+          "line": 8,
+          "col": 9,
+          "len": 4,
+          "hover": "Synthetic text 99",
+          "def": {
+            "path": "src/demo/part-4.vue",
+            "line": 8,
+            "fileId": "f18"
+          }
+        },
+        {
+          "line": 9,
+          "col": 7,
+          "len": 15,
+          "hover": "Synthetic text 100",
+          "def": {
+            "path": "src/demo/part-4.vue",
+            "line": 9,
+            "fileId": "f18"
+          }
+        },
+        {
+          "line": 11,
+          "col": 7,
+          "len": 9,
+          "hover": "Synthetic text 101",
+          "def": {
+            "path": "src/demo/part-4.vue",
+            "line": 11,
+            "fileId": "f18"
+          }
+        },
+        {
+          "line": 11,
+          "col": 19,
+          "len": 8,
+          "hover": "Synthetic text 102",
+          "doc": "Synthetic text 103",
+          "def": {
+            "path": "src/demo/part-9.ts",
+            "line": 1,
+            "external": "@example/demo-sdk@1.0.0"
+          }
+        },
+        {
+          "line": 13,
+          "col": 22,
+          "len": 11,
+          "hover": "Synthetic text 104",
+          "def": {
+            "path": "src/demo/part-11.ts",
+            "line": 9,
+            "fileId": "f31"
+          }
+        },
+        {
+          "line": 18,
+          "col": 7,
+          "len": 9,
+          "hover": "Synthetic text 105",
+          "def": {
+            "path": "src/demo/part-4.vue",
+            "line": 18,
+            "fileId": "f18"
+          }
+        },
+        {
+          "line": 22,
+          "col": 6,
+          "len": 23,
+          "hover": "Synthetic text 94",
+          "doc": "Synthetic text 95",
+          "def": {
+            "path": "src/demo/part-12.ts",
+            "line": 22,
+            "fileId": "f26"
+          }
+        },
+        {
+          "line": 22,
+          "col": 53,
+          "len": 11,
+          "hover": "Synthetic text 106",
+          "def": {
+            "fileId": "f31",
+            "path": "src/demo/part-11.ts",
+            "line": 11
+          }
+        },
+        {
+          "line": 28,
+          "col": 11,
+          "len": 9,
+          "hover": "Synthetic text 101",
+          "def": {
+            "path": "src/demo/part-4.vue",
+            "line": 11,
+            "fileId": "f18"
+          }
+        },
+        {
+          "line": 34,
+          "col": 32,
+          "len": 6,
+          "hover": "Synthetic text 107",
+          "def": {
+            "path": "src/demo/part-11.ts",
+            "line": 10,
+            "fileId": "f31"
+          }
+        },
+        {
+          "line": 34,
+          "col": 55,
+          "len": 9,
+          "hover": "Synthetic text 105",
+          "def": {
+            "path": "src/demo/part-4.vue",
+            "line": 18,
+            "fileId": "f18"
+          }
+        }
+      ],
+      "diagnostics": [
+        {
+          "line": 22,
+          "col": 37,
+          "len": 27,
+          "severity": "error",
+          "code": "TS2345",
+          "source": "Synthetic text 108",
+          "message": "Synthetic text 109"
+        }
+      ]
+    }
+  },
+  "demoLine": {
+    "fileId": "f18",
+    "line": 22,
+    "text": "     id1_xxxxxxxxxxxxxxxxxxx                        id2_xxxxxxx;"
+  },
+  "outside": [
+    {
+      "path": "src/demo/part-13.ts",
+      "line": 41,
+      "col": 18,
+      "len": 11,
+      "severity": "error",
+      "code": "TS2339",
+      "source": "Synthetic text 89",
+      "message": "Synthetic text 111"
+    }
+  ]
+}

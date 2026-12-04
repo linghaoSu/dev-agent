@@ -1,0 +1,197 @@
+#!/usr/bin/env node
+// Scenario-aware fake `codex` executable for e2e verification.
+//
+// Mirrors the real codex CLI surface this project actually invokes:
+//   - login status check: packages/runner/src/auth.ts:41
+//     buildAuthCheckCommand("codex", executable) => [executable, "login", "status"]
+//     (only the exit code is checked by callers; stdout is just for humans)
+//   - main execution: packages/runner/src/commands.ts buildCodexCommand()
+//     e.g. [executable, "--yolo", "exec", "--json", "-C", "<workspace>", "-"]
+//     The full task prompt is piped on stdin (see
+//     packages/runner/src/docker-runner.ts:514-552,761-797 shell preflight
+//     wrapping: `cat > "$prompt_file"` then `... < "$prompt_file"`).
+//
+// This script never fails: unmatched prompts get a generic completion
+// message so it never blocks the pipeline it is standing in for.
+
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  PROMPT_MARKERS,
+  REVIEW_JSON,
+  REVIEW_NO_ISSUES_MARKER,
+  REVIEW_NO_ISSUES_JSON,
+  PLAN_MARKDOWN,
+  IMPLEMENTATION_FILE_NAME,
+  IMPLEMENTATION_FILE_CONTENT,
+  IMPLEMENTATION_DONE_MESSAGE,
+  GENERIC_DONE_MESSAGE,
+  LOGIN_STATUS_STDOUT,
+  REVIEW_VIEW_MANIFEST_PATH,
+  REVIEW_VIEW_PLAN_MANIFEST_PATH,
+  buildReviewView,
+  buildReviewViewPlan,
+} from "./scenarios.mjs";
+
+const __filename = fileURLToPath(import.meta.url);
+void __filename;
+
+function debug(message) {
+  process.stderr.write(`[fake-codex] ${message}\n`);
+}
+
+function readStdinSync() {
+  try {
+    return readFileSync(0, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+function extractWorkspaceDir(argv) {
+  const idx = argv.indexOf("-C");
+  if (idx === -1 || idx + 1 >= argv.length) {
+    return undefined;
+  }
+  return argv[idx + 1];
+}
+
+function emitJsonLine(obj) {
+  process.stdout.write(`${JSON.stringify(obj)}\n`);
+}
+
+function main() {
+  const argv = process.argv.slice(2);
+  debug(`invoked with argv: ${JSON.stringify(argv)}`);
+
+  // login status check: packages/runner/src/auth.ts:41
+  if (argv[0] === "login" && argv[1] === "status") {
+    process.stdout.write(LOGIN_STATUS_STDOUT);
+    process.exit(0);
+  }
+
+  const workspace = extractWorkspaceDir(argv);
+  const prompt = readStdinSync();
+  debug(`workspace=${workspace ?? "<none>"} promptLength=${prompt.length}`);
+
+  // Codex --json exec mode emits a JSONL event stream on stdout. We emit a
+  // minimal but valid sequence recognized by
+  // packages/shared/src/agent-transcript.ts parseAgentTranscript():
+  //   thread.started -> item.completed(assistant_message) -> thread.completed
+  const threadId = "fake-codex-thread-1";
+  emitJsonLine({ type: "thread.started", thread_id: threadId });
+
+  const promptLc = prompt.toLowerCase();
+  const matches = (marker) => promptLc.includes(marker.toLowerCase());
+
+  // Reads a JSON input the server wrote into the workspace; undefined when absent.
+  const readInput = (relativePath) => {
+    if (!workspace) {
+      debug("no workspace (-C) provided; cannot read the review view inputs");
+      return undefined;
+    }
+    const inputPath = path.join(workspace, relativePath);
+    try {
+      return JSON.parse(readFileSync(inputPath, "utf8"));
+    } catch (error) {
+      debug(`could not read ${inputPath}: ${error instanceof Error ? error.message : error}`);
+      return undefined;
+    }
+  };
+
+  if (matches(PROMPT_MARKERS.reviewViewPlan)) {
+    // Planning round of a batched review view (§13.2). Checked first, like
+    // the view branch below. Without a manifest the answer is a sentence and
+    // the server falls back to directory groups — still a valid run.
+    debug("scenario matched: review view plan");
+    const manifest = readInput(REVIEW_VIEW_PLAN_MANIFEST_PATH);
+    const text = manifest
+      ? JSON.stringify(buildReviewViewPlan(manifest))
+      : `fake-codex: ${REVIEW_VIEW_PLAN_MANIFEST_PATH} not found; no plan produced.`;
+    emitJsonLine({
+      type: "item.completed",
+      item: { type: "assistant_message", text },
+    });
+  } else if (matches(PROMPT_MARKERS.reviewView)) {
+    // Checked FIRST: the MR_REVIEW_VIEW prompt is the only one carrying the
+    // review view result contract, and that contract's text also contains
+    // words the later markers look for ("approve").
+    // A group round of a batched view reads the same file: the server
+    // writes only that group's hunks into it.
+    debug("scenario matched: review view");
+    const manifest = readInput(REVIEW_VIEW_MANIFEST_PATH);
+    // Without a manifest there are no real hunk ids to place, so the answer
+    // is a plain sentence: the server then marks the view FAILED (V1.parse)
+    // with a readable reason instead of this fixture inventing hunk ids.
+    const text = manifest
+      ? JSON.stringify(buildReviewView(manifest))
+      : `fake-codex: ${REVIEW_VIEW_MANIFEST_PATH} not found; no review view produced.`;
+    emitJsonLine({
+      type: "item.completed",
+      item: { type: "assistant_message", text },
+    });
+  } else if (matches(REVIEW_NO_ISSUES_MARKER)) {
+    // Checked BEFORE PROMPT_MARKERS.review: the e2e-only no-issues marker
+    // phrase is embedded in a review-shaped note, so the generic review
+    // prompt text also matches PROMPT_MARKERS.review. Regression #31.
+    debug("scenario matched: review (no issues)");
+    const message = [
+      "审查完成，未发现问题。",
+      "",
+      "```json",
+      JSON.stringify(REVIEW_NO_ISSUES_JSON, null, 2),
+      "```",
+    ].join("\n");
+    emitJsonLine({
+      type: "item.completed",
+      item: { type: "assistant_message", text: message },
+    });
+  } else if (matches(PROMPT_MARKERS.review)) {
+    debug("scenario matched: review");
+    const message = [
+      "审查完成。",
+      "",
+      "```json",
+      JSON.stringify(REVIEW_JSON, null, 2),
+      "```",
+    ].join("\n");
+    emitJsonLine({
+      type: "item.completed",
+      item: { type: "assistant_message", text: message },
+    });
+  } else if (matches(PROMPT_MARKERS.implementation)) {
+    // Checked before `plan`: the approved-implementation prompt also talks
+    // about the plan it implements.
+    debug("scenario matched: implementation");
+    if (workspace) {
+      mkdirSync(workspace, { recursive: true });
+      writeFileSync(path.join(workspace, IMPLEMENTATION_FILE_NAME), IMPLEMENTATION_FILE_CONTENT, "utf8");
+      debug(`wrote ${IMPLEMENTATION_FILE_NAME} into ${workspace}`);
+    } else {
+      debug("no workspace (-C) provided; skipping file write");
+    }
+    emitJsonLine({
+      type: "item.completed",
+      item: { type: "assistant_message", text: IMPLEMENTATION_DONE_MESSAGE },
+    });
+  } else if (matches(PROMPT_MARKERS.plan)) {
+    debug("scenario matched: plan");
+    emitJsonLine({
+      type: "item.completed",
+      item: { type: "assistant_message", text: PLAN_MARKDOWN },
+    });
+  } else {
+    debug("scenario matched: none (generic completion)");
+    emitJsonLine({
+      type: "item.completed",
+      item: { type: "assistant_message", text: GENERIC_DONE_MESSAGE },
+    });
+  }
+
+  emitJsonLine({ type: "thread.completed", thread_id: threadId });
+  process.exit(0);
+}
+
+main();

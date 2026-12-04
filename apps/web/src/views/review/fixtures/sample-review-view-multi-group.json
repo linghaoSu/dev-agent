@@ -1,0 +1,1012 @@
+{
+  "$comment": "Synthetic Dev Agent review fixture.",
+  "view": {
+    "id": "sample-158",
+    "projectId": 1,
+    "mergeRequestIid": 2,
+    "generation": 2,
+    "headSha": "000000000000000000000000000000000000000b",
+    "status": "READY",
+    "statusReason": null,
+    "agent": "codex",
+    "reviewTaskId": "Synthetic text 1411",
+    "viewTaskId": "Synthetic text 1412",
+    "createdAt": "2024-01-01T00:00:00.000Z",
+    "readyAt": "2024-01-01T00:00:00.000Z",
+    "closedAt": null,
+    "stats": {
+      "units": 5,
+      "humanUnits": 1,
+      "hunks": 9,
+      "changedLines": 42,
+      "evidence": 4,
+      "unverified": 0,
+      "tokens": 412906
+    },
+    "progress": null
+  },
+  "capabilities": {
+    "regenerate": true,
+    "approve": true,
+    "adopt": true,
+    "editViewer": true
+  },
+  "mergeRequest": {
+    "title": "Synthetic text 1413",
+    "webUrl": "https://gitlab.example.com/demo/synthetic/-/merge_requests/8",
+    "sourceBranch": "demo-branch",
+    "targetBranch": "main",
+    "state": "opened"
+  },
+  "diff": {
+    "baseSha": "000000000000000000000000000000000000000c",
+    "startSha": "000000000000000000000000000000000000000c",
+    "headSha": "000000000000000000000000000000000000000b",
+    "files": [
+      {
+        "fileId": "f1",
+        "oldPath": "catalog.generated.yaml",
+        "newPath": "catalog.generated.yaml",
+        "change": "modified",
+        "binary": false,
+        "generated": true,
+        "additions": 2,
+        "deletions": 1,
+        "hunks": [
+          {
+            "hunkId": "f1.h1",
+            "oldStart": 1201,
+            "oldLines": 3,
+            "newStart": 1201,
+            "newLines": 4,
+            "header": "",
+            "lines": [
+              {
+                "kind": "context",
+                "oldLine": 1201,
+                "newLine": 1201,
+                "text": "  const demoLine2291 = 1;"
+              },
+              {
+                "kind": "del",
+                "oldLine": 1202,
+                "text": "Synthetic text 1414"
+              },
+              {
+                "kind": "add",
+                "newLine": 1202,
+                "text": "    const demoLine2292 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 1203,
+                "text": "    const demoLine2293 = 1;"
+              },
+              {
+                "kind": "context",
+                "oldLine": 1203,
+                "newLine": 1204,
+                "text": "    const demoLine2294 = 1;"
+              }
+            ]
+          }
+        ],
+        "truncated": false,
+        "oldLineCount": 4210,
+        "newLineCount": 4211
+      },
+      {
+        "fileId": "f2",
+        "oldPath": "src/service/catalog/catalog-base.ts",
+        "newPath": "src/service/catalog/catalog-base.ts",
+        "change": "modified",
+        "binary": false,
+        "generated": false,
+        "additions": 2,
+        "deletions": 2,
+        "hunks": [
+          {
+            "hunkId": "f2.h1",
+            "oldStart": 30,
+            "oldLines": 4,
+            "newStart": 30,
+            "newLines": 4,
+            "header": "@@ -1 +1 @@",
+            "lines": [
+              {
+                "kind": "context",
+                "oldLine": 30,
+                "newLine": 30,
+                "text": "  const demoLine2295 = 1;"
+              },
+              {
+                "kind": "del",
+                "oldLine": 31,
+                "text": "const layoutProbe0=1;",
+                "reindent": true,
+                "reindentPair": 31
+              },
+              {
+                "kind": "del",
+                "oldLine": 32,
+                "text": "const layoutProbe1=1;",
+                "reindent": true,
+                "reindentPair": 32
+              },
+              {
+                "kind": "add",
+                "newLine": 31,
+                "text": "  const layoutProbe0 = 1;",
+                "reindent": true,
+                "reindentPair": 31
+              },
+              {
+                "kind": "add",
+                "newLine": 32,
+                "text": "  const layoutProbe1 = 1;",
+                "reindent": true,
+                "reindentPair": 32
+              },
+              {
+                "kind": "context",
+                "oldLine": 33,
+                "newLine": 33,
+                "text": "  const demoLine29 = 1;"
+              }
+            ],
+            "trivia": "whitespace"
+          }
+        ],
+        "truncated": false,
+        "oldLineCount": 58,
+        "newLineCount": 58
+      },
+      {
+        "fileId": "f3",
+        "oldPath": "src/service/catalog/catalog-edit.ts",
+        "newPath": "src/service/catalog/catalog-edit.ts",
+        "change": "modified",
+        "binary": false,
+        "generated": false,
+        "additions": 2,
+        "deletions": 6,
+        "hunks": [
+          {
+            "hunkId": "f3.h1",
+            "oldStart": 12,
+            "oldLines": 4,
+            "newStart": 12,
+            "newLines": 5,
+            "header": "@@ -1 +1 @@",
+            "lines": [
+              {
+                "kind": "context",
+                "oldLine": 12,
+                "newLine": 12,
+                "text": "  const demoLine2298 = 1;"
+              },
+              {
+                "kind": "context",
+                "oldLine": 13,
+                "newLine": 13,
+                "text": "  const demoLine2264 = 1;"
+              },
+              {
+                "kind": "del",
+                "oldLine": 14,
+                "text": "Synthetic text 1417"
+              },
+              {
+                "kind": "add",
+                "newLine": 14,
+                "text": "  const demoLine2299 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 15,
+                "text": "  const demoLine2300 = 1;"
+              },
+              {
+                "kind": "context",
+                "oldLine": 15,
+                "newLine": 16,
+                "text": "  const demoLine2268 = 1;"
+              }
+            ]
+          },
+          {
+            "hunkId": "f3.h2",
+            "oldStart": 40,
+            "oldLines": 7,
+            "newStart": 41,
+            "newLines": 2,
+            "header": "",
+            "lines": [
+              {
+                "kind": "context",
+                "oldLine": 40,
+                "newLine": 41,
+                "text": ""
+              },
+              {
+                "kind": "del",
+                "oldLine": 41,
+                "text": "const movedProbe3_0 = 0;"
+              },
+              {
+                "kind": "del",
+                "oldLine": 42,
+                "text": "const movedProbe3_1 = 1;"
+              },
+              {
+                "kind": "del",
+                "oldLine": 43,
+                "text": "const movedProbe3_2 = 2;"
+              },
+              {
+                "kind": "del",
+                "oldLine": 44,
+                "text": "const movedProbe3_3 = 3;"
+              },
+              {
+                "kind": "del",
+                "oldLine": 45,
+                "text": ""
+              },
+              {
+                "kind": "context",
+                "oldLine": 46,
+                "newLine": 42,
+                "text": "const demoLine2301 = 1;"
+              }
+            ],
+            "trivia": "moved",
+            "movedTo": [
+              {
+                "hunkId": "f4.h1",
+                "line": 3,
+                "side": "new"
+              }
+            ]
+          }
+        ],
+        "truncated": false,
+        "oldLineCount": 46,
+        "newLineCount": 42
+      },
+      {
+        "fileId": "f4",
+        "oldPath": null,
+        "newPath": "src/service/catalog/catalog-read.ts",
+        "change": "added",
+        "binary": false,
+        "generated": false,
+        "additions": 6,
+        "deletions": 0,
+        "hunks": [
+          {
+            "hunkId": "f4.h1",
+            "oldStart": 0,
+            "oldLines": 0,
+            "newStart": 1,
+            "newLines": 6,
+            "header": "",
+            "lines": [
+              {
+                "kind": "add",
+                "newLine": 1,
+                "text": "const demoLine2302 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 2,
+                "text": ""
+              },
+              {
+                "kind": "add",
+                "newLine": 3,
+                "text": "const movedProbe3_0 = 0;",
+                "moved": {
+                  "hunkId": "f3.h2",
+                  "line": 41,
+                  "side": "old"
+                }
+              },
+              {
+                "kind": "add",
+                "newLine": 4,
+                "text": "const movedProbe3_1 = 1;",
+                "moved": {
+                  "hunkId": "f3.h2",
+                  "line": 42,
+                  "side": "old"
+                }
+              },
+              {
+                "kind": "add",
+                "newLine": 5,
+                "text": "const movedProbe3_2 = 2;",
+                "moved": {
+                  "hunkId": "f3.h2",
+                  "line": 43,
+                  "side": "old"
+                }
+              },
+              {
+                "kind": "add",
+                "newLine": 6,
+                "text": "const movedProbe3_3 = 3;",
+                "moved": {
+                  "hunkId": "f3.h2",
+                  "line": 44,
+                  "side": "old"
+                }
+              }
+            ]
+          }
+        ],
+        "truncated": false,
+        "oldLineCount": null,
+        "newLineCount": 6
+      },
+      {
+        "fileId": "f5",
+        "oldPath": "src/ui/catalog/CatalogPage.tsx",
+        "newPath": "src/ui/catalog/CatalogPage.tsx",
+        "change": "modified",
+        "binary": false,
+        "generated": false,
+        "additions": 6,
+        "deletions": 2,
+        "hunks": [
+          {
+            "hunkId": "f5.h1",
+            "oldStart": 14,
+            "oldLines": 3,
+            "newStart": 14,
+            "newLines": 4,
+            "header": "@@ -1 +1 @@",
+            "lines": [
+              {
+                "kind": "context",
+                "oldLine": 14,
+                "newLine": 14,
+                "text": "  const demoLine2306 = 1;"
+              },
+              {
+                "kind": "del",
+                "oldLine": 15,
+                "text": "  if (!item) return <Spinner />;"
+              },
+              {
+                "kind": "add",
+                "newLine": 15,
+                "text": "  if (item.status === \"loading\") return <Spinner />;"
+              },
+              {
+                "kind": "add",
+                "newLine": 16,
+                "text": "  const demoLine2308 = 1;"
+              },
+              {
+                "kind": "context",
+                "oldLine": 16,
+                "newLine": 17,
+                "text": "  const demoLine2309 = 1;"
+              }
+            ]
+          },
+          {
+            "hunkId": "f5.h2",
+            "oldStart": 52,
+            "oldLines": 3,
+            "newStart": 53,
+            "newLines": 6,
+            "header": "",
+            "lines": [
+              {
+                "kind": "context",
+                "oldLine": 52,
+                "newLine": 53,
+                "text": "const demoLine2310 = 1;"
+              },
+              {
+                "kind": "del",
+                "oldLine": 53,
+                "text": "Synthetic text 1422"
+              },
+              {
+                "kind": "add",
+                "newLine": 54,
+                "text": "  const demoLine2311 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 55,
+                "text": "    const demoLine2312 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 56,
+                "text": "    const demoLine2313 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 57,
+                "text": "  const demoLine891 = 1;"
+              },
+              {
+                "kind": "context",
+                "oldLine": 54,
+                "newLine": 58,
+                "text": "const demoLine578 = 1;"
+              }
+            ]
+          }
+        ],
+        "truncated": false,
+        "oldLineCount": 60,
+        "newLineCount": 64
+      },
+      {
+        "fileId": "f6",
+        "oldPath": null,
+        "newPath": "src/ui/catalog/catalog-api.ts",
+        "change": "added",
+        "binary": false,
+        "generated": false,
+        "additions": 7,
+        "deletions": 0,
+        "hunks": [
+          {
+            "hunkId": "f6.h1",
+            "oldStart": 0,
+            "oldLines": 0,
+            "newStart": 1,
+            "newLines": 7,
+            "header": "",
+            "lines": [
+              {
+                "kind": "add",
+                "newLine": 1,
+                "text": "const demoLine2314 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 2,
+                "text": ""
+              },
+              {
+                "kind": "add",
+                "newLine": 3,
+                "text": "const demoLine2315 = 1;"
+              },
+              {
+                "kind": "add",
+                "newLine": 4,
+                "text": "const movedProbe7_0 = 0;",
+                "moved": {
+                  "hunkId": "f7.h1",
+                  "line": 9,
+                  "side": "old"
+                }
+              },
+              {
+                "kind": "add",
+                "newLine": 5,
+                "text": "const movedProbe7_1 = 1;",
+                "moved": {
+                  "hunkId": "f7.h1",
+                  "line": 10,
+                  "side": "old"
+                }
+              },
+              {
+                "kind": "add",
+                "newLine": 6,
+                "text": "const movedProbe7_2 = 2;",
+                "moved": {
+                  "hunkId": "f7.h1",
+                  "line": 11,
+                  "side": "old"
+                }
+              },
+              {
+                "kind": "add",
+                "newLine": 7,
+                "text": "const demoLine578 = 1;"
+              }
+            ]
+          }
+        ],
+        "truncated": false,
+        "oldLineCount": null,
+        "newLineCount": 7
+      },
+      {
+        "fileId": "f7",
+        "oldPath": "src/ui/catalog/catalog-state.ts",
+        "newPath": "src/ui/catalog/catalog-state.ts",
+        "change": "modified",
+        "binary": false,
+        "generated": false,
+        "additions": 2,
+        "deletions": 4,
+        "hunks": [
+          {
+            "hunkId": "f7.h1",
+            "oldStart": 8,
+            "oldLines": 6,
+            "newStart": 8,
+            "newLines": 4,
+            "header": "@@ -1 +1 @@",
+            "lines": [
+              {
+                "kind": "context",
+                "oldLine": 8,
+                "newLine": 8,
+                "text": "  const demoLine2319 = 1;"
+              },
+              {
+                "kind": "del",
+                "oldLine": 9,
+                "text": "const movedProbe7_0 = 0;",
+                "moved": {
+                  "hunkId": "f6.h1",
+                  "line": 4,
+                  "side": "new"
+                }
+              },
+              {
+                "kind": "del",
+                "oldLine": 10,
+                "text": "const movedProbe7_1 = 1;",
+                "moved": {
+                  "hunkId": "f6.h1",
+                  "line": 5,
+                  "side": "new"
+                }
+              },
+              {
+                "kind": "del",
+                "oldLine": 11,
+                "text": "const movedProbe7_2 = 2;",
+                "moved": {
+                  "hunkId": "f6.h1",
+                  "line": 6,
+                  "side": "new"
+                }
+              },
+              {
+                "kind": "add",
+                "newLine": 9,
+                "text": "    const demoLine2320 = 1;"
+              },
+              {
+                "kind": "del",
+                "oldLine": 12,
+                "text": "Synthetic text 164"
+              },
+              {
+                "kind": "add",
+                "newLine": 10,
+                "text": "  const demoLine2321 = 1;"
+              },
+              {
+                "kind": "context",
+                "oldLine": 13,
+                "newLine": 11,
+                "text": "const demoLine578 = 1;"
+              }
+            ]
+          }
+        ],
+        "truncated": false,
+        "oldLineCount": 14,
+        "newLineCount": 12
+      }
+    ],
+    "truncated": false
+  },
+  "content": {
+    "schemaVersion": 1,
+    "batch": {
+      "title": "Synthetic text 1413",
+      "summary": "Synthetic text 1426"
+    },
+    "readingOrder": [
+      "g1.u1",
+      "g1.u2",
+      "g2.u1",
+      "g2.u2",
+      "g3.u1"
+    ],
+    "groups": [
+      {
+        "groupId": "g1",
+        "title": "目录服务端",
+        "summary": "Synthetic text 1428",
+        "unitIds": [
+          "g1.u1",
+          "g1.u2"
+        ],
+        "hunkCount": 4,
+        "status": "ok"
+      },
+      {
+        "groupId": "g2",
+        "title": "目录界面",
+        "summary": "Synthetic text 1430",
+        "unitIds": [
+          "g2.u1",
+          "g2.u2"
+        ],
+        "hunkCount": 4,
+        "status": "ok"
+      },
+      {
+        "groupId": "g3",
+        "title": "生成文件",
+        "summary": "服务端判定为生成文件的改动，不交给 agent 整理。",
+        "unitIds": [
+          "g3.u1"
+        ],
+        "hunkCount": 1,
+        "status": "ok",
+        "synthetic": true
+      }
+    ],
+    "units": [
+      {
+        "unitId": "g1.u1",
+        "title": "Synthetic text 1432",
+        "tier": "human",
+        "tierReason": "",
+        "selfAssessment": {
+          "level": "concern",
+          "reason": "Synthetic text 1433",
+          "evidenceIds": []
+        },
+        "hunkIds": [
+          "f3.h1"
+        ],
+        "narrative": {
+          "facts": [
+            {
+              "text": "示例说明 1434",
+              "evidenceId": "g1.e1"
+            }
+          ],
+          "briefed": [
+            {
+              "text": "示例说明 1435",
+              "evidenceId": "g1.e1"
+            }
+          ],
+          "explained": [
+            {
+              "text": "示例说明 1436",
+              "evidenceId": "g1.e1"
+            },
+            {
+              "text": "示例说明 1437",
+              "evidenceId": "g1.e2"
+            }
+          ],
+          "guided": [
+            {
+              "text": "示例说明 1438",
+              "evidenceId": "g1.e2"
+            }
+          ]
+        },
+        "keyLines": [
+          {
+            "path": "src/service/catalog/catalog-edit.ts",
+            "line": 15,
+            "code": "  const demoLine2300 = 1;",
+            "note": "Synthetic text 1440"
+          }
+        ],
+        "blastRadius": [
+          {
+            "title": "Synthetic text 1441",
+            "detail": "Synthetic text 1442",
+            "level": "warn",
+            "evidenceIds": [
+              "g1.e1"
+            ]
+          }
+        ],
+        "conflicts": [],
+        "suggestion": {
+          "verdict": "request_changes",
+          "items": [
+            {
+              "itemId": "g1.u1.s1",
+              "text": "Synthetic text 1443",
+              "evidenceIds": [
+                "g1.e2"
+              ],
+              "findingIndexes": []
+            }
+          ],
+          "findingIndexes": []
+        },
+        "role": "core",
+        "hunkCount": 1,
+        "groupId": "g1"
+      },
+      {
+        "unitId": "g1.u2",
+        "title": "Synthetic text 1445",
+        "tier": "human",
+        "tierReason": "",
+        "selfAssessment": {
+          "level": "clean",
+          "reason": "Synthetic text 1446",
+          "evidenceIds": []
+        },
+        "hunkIds": [
+          "f3.h2",
+          "f4.h1",
+          "f2.h1"
+        ],
+        "narrative": {
+          "facts": [
+            {
+              "text": "示例说明 1447"
+            }
+          ],
+          "briefed": [
+            {
+              "text": "示例说明 1448"
+            }
+          ],
+          "explained": [
+            {
+              "text": "示例说明 1449"
+            }
+          ],
+          "guided": [
+            {
+              "text": "示例说明 1384"
+            }
+          ]
+        },
+        "keyLines": [],
+        "blastRadius": [],
+        "conflicts": [],
+        "suggestion": {
+          "verdict": "approve",
+          "items": [],
+          "findingIndexes": []
+        },
+        "role": "wiring",
+        "hunkCount": 3,
+        "groupId": "g1"
+      },
+      {
+        "unitId": "g2.u1",
+        "title": "Synthetic text 1450",
+        "tier": "human",
+        "tierReason": "",
+        "selfAssessment": {
+          "level": "concern",
+          "reason": "Synthetic text 1451",
+          "evidenceIds": []
+        },
+        "hunkIds": [
+          "f5.h1",
+          "f6.h1",
+          "f7.h1"
+        ],
+        "narrative": {
+          "facts": [
+            {
+              "text": "示例说明 1452",
+              "evidenceId": "g2.e1"
+            }
+          ],
+          "briefed": [
+            {
+              "text": "示例说明 1453",
+              "evidenceId": "g2.e1"
+            }
+          ],
+          "explained": [
+            {
+              "text": "示例说明 1454",
+              "evidenceId": "g2.e2"
+            }
+          ],
+          "guided": [
+            {
+              "text": "示例说明 1455",
+              "evidenceId": "g2.e2"
+            }
+          ]
+        },
+        "keyLines": [
+          {
+            "path": "src/ui/catalog/CatalogPage.tsx",
+            "line": 16,
+            "code": "  const demoLine2308 = 1;",
+            "note": "Synthetic text 1457"
+          }
+        ],
+        "blastRadius": [],
+        "conflicts": [],
+        "suggestion": {
+          "verdict": "request_changes",
+          "items": [
+            {
+              "itemId": "g2.u1.s1",
+              "text": "Synthetic text 1458",
+              "evidenceIds": [
+                "g2.e2"
+              ],
+              "findingIndexes": []
+            }
+          ],
+          "findingIndexes": []
+        },
+        "role": "core",
+        "hunkCount": 3,
+        "groupId": "g2"
+      },
+      {
+        "unitId": "g2.u2",
+        "title": "Synthetic text 1460",
+        "tier": "human",
+        "tierReason": "",
+        "selfAssessment": {
+          "level": "clean",
+          "reason": "Synthetic text 1461",
+          "evidenceIds": []
+        },
+        "hunkIds": [
+          "f5.h2"
+        ],
+        "narrative": {
+          "facts": [
+            {
+              "text": "示例说明 1462"
+            }
+          ],
+          "briefed": [
+            {
+              "text": "示例说明 1463"
+            }
+          ],
+          "explained": [
+            {
+              "text": "示例说明 1464"
+            }
+          ],
+          "guided": [
+            {
+              "text": "示例说明 1384"
+            }
+          ]
+        },
+        "keyLines": [],
+        "blastRadius": [],
+        "conflicts": [],
+        "suggestion": {
+          "verdict": "approve",
+          "items": [],
+          "findingIndexes": []
+        },
+        "role": "wiring",
+        "hunkCount": 1,
+        "groupId": "g2"
+      },
+      {
+        "unitId": "g3.u1",
+        "title": "生成文件",
+        "tier": "static",
+        "tierReason": "由服务端判定为生成文件，不计入审阅进度。",
+        "hunkIds": [
+          "f1.h1"
+        ],
+        "narrative": {
+          "facts": [
+            {
+              "text": "服务端判定为生成文件的 1 处改动（3 行），不交给 agent 整理。"
+            }
+          ],
+          "briefed": [
+            {
+              "text": "服务端判定为生成文件的 1 处改动（3 行），不交给 agent 整理。"
+            }
+          ],
+          "explained": [
+            {
+              "text": "服务端判定为生成文件的 1 处改动（3 行），不交给 agent 整理。"
+            }
+          ],
+          "guided": [
+            {
+              "text": "服务端判定为生成文件的 1 处改动（3 行），不交给 agent 整理。"
+            }
+          ]
+        },
+        "keyLines": [],
+        "blastRadius": [],
+        "conflicts": [],
+        "suggestion": {
+          "verdict": "approve",
+          "items": [],
+          "findingIndexes": []
+        },
+        "synthetic": true,
+        "role": "mechanical",
+        "hunkCount": 1,
+        "groupId": "g3"
+      }
+    ],
+    "evidence": [
+      {
+        "id": "g1.e1",
+        "label": "Synthetic text 1466",
+        "kind": "source",
+        "path": "src/service/catalog/catalog-edit.ts",
+        "startLine": 14,
+        "endLine": 15,
+        "verification": "verified",
+        "anchor": {
+          "hunkId": "f3.h1",
+          "newLine": 14
+        }
+      },
+      {
+        "id": "g1.e2",
+        "label": "Synthetic text 1467",
+        "kind": "gap",
+        "description": "Synthetic text 1468",
+        "verification": "not_applicable"
+      },
+      {
+        "id": "g2.e1",
+        "label": "Synthetic text 1469",
+        "kind": "source",
+        "path": "src/ui/catalog/CatalogPage.tsx",
+        "startLine": 15,
+        "endLine": 16,
+        "verification": "verified",
+        "anchor": {
+          "hunkId": "f5.h1",
+          "newLine": 15
+        }
+      },
+      {
+        "id": "g2.e2",
+        "label": "Synthetic text 1470",
+        "kind": "source",
+        "path": "src/ui/catalog/catalog-api.ts",
+        "startLine": 4,
+        "endLine": 6,
+        "verification": "verified",
+        "anchor": {
+          "hunkId": "f6.h1",
+          "newLine": 4
+        }
+      }
+    ]
+  },
+  "validation": {
+    "fatal": [],
+    "repairs": [],
+    "warnings": []
+  },
+  "readOnly": false,
+  "viewer": {
+    "viewedHunkIds": [
+      "Synthetic text 1471",
+      "Synthetic text 1472"
+    ],
+    "decidedUnitIds": []
+  },
+  "findingDiscussions": []
+}

@@ -1,0 +1,27 @@
+{
+  "comments": [
+    {
+      "body": "HTTP 客户端没有设置超时，可能永久挂起。",
+      "category": "issue",
+      "severity": "high",
+      "title": "缺少超时",
+      "location": {
+        "path": "packages/gitlab/src/client.ts",
+        "line": 44
+      }
+    },
+    {
+      "body": "这条只有 body，没有 title/category。",
+      "severity": "low",
+      "location": {
+        "path": "packages/gitlab/src/client.ts",
+        "line": 91
+      }
+    }
+  ],
+  "funnel": {
+    "candidateBlocks": 1,
+    "parsedBlocks": 1,
+    "extractedComments": 2
+  }
+}

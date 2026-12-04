@@ -1,0 +1,267 @@
+name: CI and release images
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# A retry of one release must not race the original attempt.
+concurrency:
+  group: ci-and-release-${{ github.event.release.id || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - name: Require headless Chrome for the WebTTY browser suites
+        run: |
+          chrome="$(command -v google-chrome || command -v chromium)"
+          test -x "$chrome"
+          "$chrome" --version
+          printf 'WEBTTY_TEST_CHROMIUM=%s\n' "$chrome" >> "$GITHUB_ENV"
+      - run: pnpm test
+
+  cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: cli/go.mod
+          cache-dependency-path: cli/go.sum
+      - run: |
+          go -C cli mod verify
+          go -C cli vet ./...
+          go -C cli test ./...
+      - name: Build CLI downloads for the web image
+        env:
+          CI_AGENT_SKIP_TESTS: '1'
+        run: CI_AGENT_VERSION="0.1.0-${GITHUB_SHA:0:12}" sh cli/build.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cli-dist
+          path: cli/dist/
+          if-no-files-found: error
+
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: sudo apt-get update && sudo apt-get install -y nginx
+      - run: bash scripts/github-build-image.sh postgres dev-agent-postgres:test
+      - run: bash scripts/github-test-postgres.sh dev-agent-postgres:test
+
+  build-main-images:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: cli
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [server, web, runner, ci-tools, ax-control]
+    env:
+      DOCKER_BUILDKIT: "1"
+      BUILDX_BUILDER: default
+      COMPONENT: ${{ matrix.component }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: matrix.component == 'web'
+        with:
+          name: cli-dist
+          path: cli/dist
+      - name: Build and smoke-test the image
+        if: matrix.component != 'ax-control'
+        run: bash scripts/github-build-image.sh "$COMPONENT" "dev-agent-$COMPONENT:$GITHUB_SHA"
+      # The default docker builder can resolve the exact base we just built.
+      # Keep the derived builds on the same runner as their bases.
+      - name: Verify the optional server with Plannotator
+        if: matrix.component == 'server'
+        run: |
+          base="dev-agent-server:$GITHUB_SHA"
+          derived="dev-agent-server-with-plannotator:$GITHUB_SHA"
+          docker build --platform linux/amd64 --build-arg "SERVER_BASE_IMAGE=$base" \
+            -f docker/server-with-plannotator.Dockerfile -t "$derived" .
+          bash scripts/verify-server-with-plannotator.sh "$derived"
+      - name: Verify the AX runner derived from the core runner
+        if: matrix.component == 'runner'
+        run: |
+          base="dev-agent-runner:$GITHUB_SHA"
+          derived="dev-agent-ax-runner:$GITHUB_SHA"
+          docker build --platform linux/amd64 --build-arg "AX_AGENT_IMAGE=$base" \
+            -f docker/ax-runner.Dockerfile -t "$derived" .
+          sh scripts/verify-ax-runner-image.sh "$derived" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Build and smoke-test AX control
+        if: matrix.component == 'ax-control'
+        run: bash scripts/github-build-ax-image.sh ax-control "dev-agent-ax-control:$GITHUB_SHA" "$GITHUB_SHA"
+
+  release-state:
+    if: github.event_name == 'release' && github.repository == 'linghaoSu/dev-agent'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      published: ${{ steps.release.outputs.published }}
+    env:
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      RELEASE_ID: ${{ github.event.release.id }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the release source and any existing manifest
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/$DEFAULT_BRANCH"
+          count=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" \
+            | jq -s '[.[][] | select(.name == "deployment-manifest.json")] | length')
+          if (( count > 0 )); then
+            test "$count" = 1
+            gh release download --repo "$GITHUB_REPOSITORY" "$RELEASE_TAG" --pattern deployment-manifest.json
+            bash scripts/github-release-manifest.sh deployment-manifest.json
+            printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+            jq -r '.images[]' deployment-manifest.json | while IFS= read -r image; do
+              docker buildx imagetools inspect "$image"
+            done
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  images:
+    if: github.event_name == 'release' && needs.release-state.outputs.published == 'false'
+    needs: [validate, cli, postgres, release-state]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [server, web, runner, postgres, ci-tools]
+    env:
+      COMPONENT: ${{ matrix.component }}
+      RELEASE_ID: ${{ github.event.release.id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: matrix.component == 'web'
+        with:
+          name: cli-dist
+          path: cli/dist
+      - name: Recover or publish the release image
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}-$COMPONENT"
+          tagged="$repo:$GITHUB_SHA-r$RELEASE_ID"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          pull_error=$(mktemp)
+          if docker pull --platform linux/amd64 "$tagged" >"$pull_error" 2>&1; then
+            # A previous partial attempt may already have published this image.
+            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$tagged")" = "$GITHUB_SHA"
+            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.source" }}' "$tagged")" = "https://github.com/$GITHUB_REPOSITORY"
+            test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$tagged")" = linux/amd64
+            if [[ "$COMPONENT" == server ]]; then
+              docker run --rm "$tagged" sh -ec 'test ! -e /opt/plannotator; test ! -e /usr/local/bin/bun; test ! -e /usr/local/bin/plannotator'
+            fi
+            digest=$(docker image inspect "$tagged" | jq -er --arg prefix "$repo@" '
+              .[0].RepoDigests | map(select(startswith($prefix))) |
+              if length == 1 then .[0] | ltrimstr($prefix) else error("Expected one registry digest") end')
+          else
+            cat "$pull_error" >&2
+            # Other failures (including auth/transport) must never cause an overwrite.
+            grep -Eq 'manifest unknown|failed to resolve reference .*: not found' "$pull_error"
+            bash scripts/github-build-image.sh "$COMPONENT" "$tagged"
+            push_output=$(mktemp)
+            docker push "$tagged" | tee "$push_output"
+            digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$push_output")
+          fi
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          docker buildx imagetools inspect "$repo@$digest"
+          jq -n --arg key "$COMPONENT" --arg image "$repo@$digest" '{($key): $image}' > image.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-${{ matrix.component }}
+          path: image.json
+          if-no-files-found: error
+
+  deployment-manifest:
+    if: github.event_name == 'release' && github.repository == 'linghaoSu/dev-agent'
+    needs: images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: image-*
+          path: image-results
+      - name: Attach the deployment manifest
+        run: |
+          jq -s --arg repository "$GITHUB_REPOSITORY" --arg tag "$RELEASE_TAG" --arg commit "$GITHUB_SHA" \
+            '{version: 1, repository: $repository, tag: $tag, commit: $commit, images: add}' \
+            image-results/*/image.json > deployment-manifest.json
+          bash scripts/github-release-manifest.sh deployment-manifest.json
+          if gh release download --repo "$GITHUB_REPOSITORY" "$RELEASE_TAG" --pattern deployment-manifest.json --output existing.json; then
+            cmp existing.json deployment-manifest.json
+          else
+            gh release upload --repo "$GITHUB_REPOSITORY" "$RELEASE_TAG" deployment-manifest.json
+          fi

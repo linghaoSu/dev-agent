@@ -1,0 +1,2443 @@
+import { createHash, randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+
+import { type AgentRunner, type DockerVolumeMount, type InteractiveProcessHandle } from "@ci-agent/runner";
+import { createSecretRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
+import {
+  parseArtifactWorkspaceCapabilities,
+  upgradeLegacyCapabilityPaths,
+  writeCapabilitiesFile,
+} from "./artifacts/pin.ts";
+import type { ArtifactWorkspaceCapabilities } from "./artifacts/types.ts";
+import { promoteLatestCodexExecSession } from "./codex-session-history.ts";
+import type { CodexGatewayHistory } from "./codex-gateway-history.ts";
+import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount } from "./codex-history-dir.ts";
+import type { AppConfig } from "./config.ts";
+import { CopilotRouteUnavailableError, launchPreferenceFromTask, mergeProviderResolvedPayload, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ResolvedLaunchProvider } from "./provider-config.ts";
+import type { CredentialAttributionResolver, CredentialAttribution } from "./credential-attribution.ts";
+import { credentialDeniedNote } from "./credential-attribution.ts";
+import {
+  axRolloutCredentialWarning,
+  blockedOutcomeFrom,
+  credentialAuditToStoreInput,
+  credentialLookupErrorMessage,
+  credentialLookupErrorNote,
+  credentialScopeRetryCountOf,
+  credentialUsedAuditRecord,
+  type CredentialScopeGateOutcome,
+  type CredentialScopeGateRunner,
+} from "./credential-gate.ts";
+import { assertInjectionUnderEnforce, MissingCredentialInjectionError, resolveCredentialInjection, type CredentialInjection } from "./credential-injection.ts";
+import { deliveredMethodOf, type CredentialDelivery, type CredentialDeliveryRegistry } from "./credential-delivery.ts";
+import type { IssuedProxyTaskToken } from "./proxy-task-token.ts";
+import {
+  PROXY_TOKEN_CONTAINER_PATH,
+  PROXY_TOKEN_ENV_NAME_ENV,
+  PROXY_TOKEN_FILE_ENV,
+  RUNNER_PROXY_TOKEN_FILE_LABEL,
+  type ProxyTokenDelivery,
+} from "./proxy-token-file.ts";
+import { credentialIdFromLabels } from "./retained-credential-label.ts";
+import { CopilotAuthManager, CopilotUnreachableError, ProviderAuthError } from "./provider-auth.ts";
+import {
+  artifactSessionInjection,
+  taskCapabilitiesHostDir,
+  runnerEnvForMergeRequest,
+  runnerEnvForSession,
+  runnerExecutables,
+  runnerImageForAgent,
+  runnerVolumeMounts,
+} from "./runner-options.ts";
+import type { AuthenticatedGitLabUser } from "./http/gitlab-user-auth.ts";
+import { actorIdentityFromOAuth, resolveTaskGitIdentity, type GitIdentity } from "./actor-identity.ts";
+import { SessionActionError, assertAxBusinessTaskSessionAllowed, sameSessionOpening, type SessionOpening, type ExpiredSession, type ExpiringSessionTarget, type TaskStore } from "./store.ts";
+import { CustomProviderError, loadCustomProvider } from "./custom-provider.ts";
+import { parseEncryptionKey } from "./token-cipher.ts";
+import { workspaceContainerPathForTask } from "./workspace-container-path.ts";
+import { tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type MergeRequestLeaseRelease } from "./workspace-lease.ts";
+import type { AxOAuthSessionAdapter } from "./ax-oauth-session.ts";
+import { savedRunnerRoute } from "./runner-route.ts";
+import { getAgentAuthStatuses } from "./agent-auth.ts";
+import { SessionTerminalReplay } from "./session-terminal-replay.ts";
+
+export type SessionTerminalProtocol = "ci-agent-terminal.v1" | "ci-agent-terminal.v2";
+
+interface SessionExpiryLogger {
+  warn(details: { taskId?: string; stage: string }, message: string): void;
+}
+
+export interface SessionWorkspaceProvider {
+  configureLocalGitIdentity(workspacePath: string, identity?: GitIdentity): Promise<void>;
+}
+
+interface SocketLike {
+  readonly readyState?: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  on(event: "message", listener: (message: { toString(): string }, isBinary?: boolean) => void): void;
+  on(event: "close", listener: () => void): void;
+}
+
+type SessionAttachOptions = { terminalProtocol?: SessionTerminalProtocol; terminalResize?: boolean; allowFixedFallback?: boolean };
+type SessionAuthorizationValidator = (gitlabUserId: number, projectId: number) => Promise<boolean>;
+
+export interface SessionOpenResult {
+  token: string;
+  webUrl: string;
+  cliCommand: string;
+  itermUrl: string;
+}
+
+export interface SessionAttachDetails {
+  webUrl: string;
+  cliCommand: string;
+  itermUrl?: string;
+  expiresAt: string;
+}
+
+/**
+ * enforce 下凭证解析拒绝会话。`reason` 与 web / CLI 的判别码一致；`userMessage`
+ * 是唯一允许出现在 task.errorMessage 与 GitLab 备注里的措辞（具体
+ * CredentialDeniedReason 只进 addLog 与审计）。`comment` 是闸门给出的备注体，
+ * 带补绑定入口链接——调用方发这一条，SessionManager 自己不发备注。
+ */
+export class SessionCredentialDeniedError extends Error {
+  /** `credential_lookup_error`：闸门 / 注入查询抛错，不是缺凭证，用户稍后重开即可。 */
+  readonly reason: "no_credential_bound" | "credential_lookup_error";
+  readonly userMessage: string;
+  readonly comment: string;
+
+  constructor(
+    userMessage: string,
+    comment: string,
+    reason: "no_credential_bound" | "credential_lookup_error" = "no_credential_bound",
+  ) {
+    super(userMessage);
+    this.name = "SessionCredentialDeniedError";
+    this.userMessage = userMessage;
+    this.comment = comment;
+    this.reason = reason;
+  }
+}
+
+/**
+ * 会话没有任务队列可重试：闸门 / 注入查询抛错直接拒绝本次 open，文案让用户稍后
+ * 重新执行 /session open。错误原文只进 addLog。
+ */
+function sessionCredentialLookupError(agent: string): SessionCredentialDeniedError {
+  return new SessionCredentialDeniedError(
+    credentialLookupErrorMessage("请稍后重新执行 /session open；持续出现请联系 CI Agent 管理员"),
+    credentialLookupErrorNote({ agent, retried: false }),
+    "credential_lookup_error",
+  );
+}
+
+/** 一次 open 只跑一次闸门，产出供「复用比对 / 凭证注入 / 归属盖印」三处共用。 */
+interface SessionCredentialResolution {
+  outcome: CredentialScopeGateOutcome;
+  /**
+   * 闸门是否真的跑过。跑过就不该再回落到独立的归属解析 seam：那会再跑一次
+   * 完整分层解析，并可能与闸门的结论不一致。
+   */
+  gateRan: boolean;
+  /** 闸门 allowed 且注入解析成功才有值。 */
+  injection?: CredentialInjection;
+  attribution?: CredentialAttribution;
+}
+
+/** attach 的 retained 容器复用判定结果。 */
+interface ReusableContainerDecision {
+  containerName?: string;
+  /**
+   * 复用的是一个没有凭证标签的老容器（enforce 切换前创建）。容器里挂的是切换前的
+   * 全局凭证目录，与本次解析出的凭证无关，故本次运行不能按那条凭证记账。
+   */
+  legacyContainer: boolean;
+}
+
+/**
+ * 一次会话启动的每任务代理令牌：签发结果 + 交付方式。两者都可能缺席——签发失败、
+ * 写文件失败都只回退到部署级静态令牌，不产生任何启动失败路径。
+ */
+interface SessionProxyToken {
+  issued?: IssuedProxyTaskToken;
+  delivery: ProxyTokenDelivery;
+  /** 供 providerConfigInput 使用：已到手的令牌明文。 */
+  token?: string;
+}
+
+const NO_SESSION_PROXY_TOKEN: SessionProxyToken = { delivery: "env" };
+
+/** A route whose CLI presents this server's per-task token: Copilot, and a custom gateway since phase2 2.8 N7a. */
+function routedThroughProxy(provider: ResolvedLaunchProvider["provider"]): boolean {
+  return provider === "copilot" || provider === "custom";
+}
+
+/** Shown when a custom gateway Session's per-task token could not be issued (phase2 2.8 N7a); the cause is in the task log. */
+const CUSTOM_GATEWAY_TOKEN_FAILED = "自定义网关的代理令牌签发失败，本次会话未启动，请稍后重试";
+
+class SessionCustomGatewayTokenIssueError extends SessionCredentialDeniedError {
+  constructor() {
+    super(CUSTOM_GATEWAY_TOKEN_FAILED, CUSTOM_GATEWAY_TOKEN_FAILED, "credential_lookup_error");
+  }
+}
+
+export class SessionManager {
+  private catalogManager?: CopilotAuthManager;
+  private readonly processes = new Map<string, InteractiveProcessHandle>();
+  /** A lost AX transport cannot reuse an input queue or an expired observer claim. */
+  private readonly unconfirmedAxProcesses = new WeakSet<InteractiveProcessHandle>();
+  private readonly localSessionOpenings = new Map<string, SessionOpening>();
+  private readonly processSessionOpenings = new WeakMap<InteractiveProcessHandle, SessionOpening>();
+  private readonly terminalGeometryOwners = new WeakMap<InteractiveProcessHandle, SocketLike>();
+  private readonly fixedTerminalSockets = new WeakMap<InteractiveProcessHandle, Set<SocketLike>>();
+  private readonly attachDetails = new Map<string, SessionAttachDetails>();
+  /**
+   * Task ids whose attach details are PUBLISHABLE. Details are registered
+   * before an open's final gate so the close path can clear them (a previous review
+   * review), but until the gate passes they are provisional: publishing them
+   * would hand a concurrent/redelivered webhook a terminal link that dies if
+   * the original open then fails into cleanup (a previous review review).
+   */
+  private readonly readyAttachDetails = new Set<string>();
+  /**
+   * Task ids whose open() has created the session row but has NOT yet passed
+   * its final gate. The task page shows such a session as open, so a user (or
+   * a redelivered webhook) could attach over the WebSocket — starting the
+   * interactive process — or mint a CLI token while the open is still in
+   * flight. If the gate then fails, the undo path closes the row but the
+   * runtime it never knew about would keep the container, workspace and MR
+   * leases alive under a FAILED task (a previous review review). Attaches and CLI
+   * tokens are refused while the id is in this set; it is cleared as soon as
+   * open() settles, so it can never outlive a process restart and strand a
+   * resumable session.
+   */
+  private readonly provisionalOpens = new Set<string>();
+  private readonly scrollback = new Map<string, SessionTerminalReplay>();
+  /** 本会话的脱敏器，按 taskId：stdout 三个出口（实时 socket / scrollback / 任务日志）共用同一实例。 */
+  private readonly redactors = new Map<string, SecretRedactor>();
+  private readonly pendingTasks = new Map<string, Task>();
+  private readonly starts = new Map<string, {
+    promise: Promise<InteractiveProcessHandle>;
+    controller: AbortController;
+    opening: SessionOpening;
+  }>();
+  private readonly expiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly expiringDockerProcesses = new WeakSet<InteractiveProcessHandle>();
+  private readonly quarantinedWorkspaces = new Set<string>();
+  private readonly workspaceReleases = new Map<string, () => void>();
+  private readonly closings = new Map<string, Promise<void>>();
+  private readonly mergeRequestLeaseReleases = new Map<string, MergeRequestLeaseRelease>();
+  /**
+   * MR identity each tracked session belongs to, cached at open time so the
+   * lifecycle-close sweep never depends on a task-row read (a previous review review):
+   * a transient store failure must neither keep a doomed session alive nor
+   * tear down sessions of OTHER merge requests.
+   */
+  private readonly sessionMergeRequests = new Map<string, {
+    projectId: number | string;
+    mergeRequestIid: number;
+    generation?: number;
+  }>();
+  private readonly authorizations = new Map<string, {
+    gitlabUserId: number;
+    projectId: number;
+    sockets: Set<SocketLike>;
+  }>();
+  private authorizationValidator?: SessionAuthorizationValidator;
+  private authorizationSweep?: Promise<void>;
+  private expirySweep: ReturnType<typeof setInterval> | undefined;
+  private axDraining = false;
+  private axShutdown?: Promise<void>;
+  private readonly axOperations = new Set<Promise<void>>();
+  private readonly axHandles = new Set<InteractiveProcessHandle>();
+  private readonly axDetachers = new WeakMap<InteractiveProcessHandle, () => Promise<void>>();
+  /**
+   * 2.9 R5: Tasks whose Session this process has found to run on AX under the rollout (Docker main backend with the AX
+   * Session adapter loaded); written only by {@link rememberAxSession}. Never cleared, on purpose: a Task's route never
+   * changes, so an entry is never wrong, and dropping one at close would let an attach still in flight on the same Task
+   * lose its AX checks (ensureOAuthProcess reads only the id). It grows by one id per Task given an AX Session since
+   * the process started.
+   */
+  private readonly axSessionTaskIds = new Set<string>();
+
+  constructor(
+    private readonly store: TaskStore,
+    private readonly config: AppConfig,
+    private readonly runner: AgentRunner,
+    private readonly workspaceProvider?: SessionWorkspaceProvider,
+    /** Absent (production, until stage 2) means sessions record no attribution. */
+    private readonly resolveCredentialAttribution?: CredentialAttributionResolver,
+    /**
+     * Absent means the pre-P2-6 behaviour: no resolution, no label comparison,
+     * no injection. Production injects one built by createCredentialScopeGateRunner.
+     */
+    private readonly credentialScopeGate?: CredentialScopeGateRunner,
+    /**
+     * Absent means "this deployment issues no per-session proxy tokens": the
+     * session falls back to the deployment-wide static token, byte-identical
+     * to the pre-P3-2 behaviour. Production wires the Copilot credential
+     * delivery over the same token service the worker and the proxy use
+     * (consolidation-plan-2026-11 1.6 C3).
+     */
+    private readonly credentialDelivery?: CredentialDelivery,
+    private readonly axOAuthSessions?: AxOAuthSessionAdapter,
+    /**
+     * phase2 2.8 N7a: which delivery issues a Session's token, by the credential's method (Copilot, custom gateway).
+     * Absent means Copilot only, through `credentialDelivery` (the pre-N7a behaviour); revocation and file writes keep
+     * going through `credentialDelivery` (every method shares its one token table).
+     */
+    private readonly credentialDeliveries?: CredentialDeliveryRegistry,
+    private readonly codexGatewayHistory?: Pick<CodexGatewayHistory, "prepare">,
+  ) {}
+
+  /**
+   * 2.9 R5, process-wide: AX Sessions can exist in this process — the main backend is AX, or the AX Session adapter
+   * was handed over (the rollout). Drain admission, shutdown detach and the durable sweeps read this.
+   */
+  private get axLoaded(): boolean {
+    return this.config.runnerBackend === "ax" || this.axOAuthSessions !== undefined;
+  }
+
+  /** Console Sessions (http/task-session.ts) are available: the same process-wide condition. */
+  axSessionsAvailable(): boolean {
+    return this.axLoaded;
+  }
+
+  /**
+   * 2.9 R5, per Session: this Task's Session runs on AX. Every Session does on an AX main backend; under the rollout,
+   * the Session of a Task routed to AX (runner-route.ts savedRunnerRoute) does. Without the adapter, none does (a Docker
+   * deployment, unchanged). Records the answer for {@link axSessionTask}: every path that starts from a Task id alone
+   * reads the Task and calls this first — open (openForOAuth), attach (performAttach, then ensureOAuthProcess /
+   * startOAuthProcess / registerProcess), close (performClose, performCloseForUser) — so a process that has seen nothing
+   * yet (a restart, another replica) still classifies the Session before any id-only check.
+   */
+  private rememberAxSession(task: Task | undefined): boolean {
+    const ax = this.usesAxSession(task);
+    if (ax && task && this.config.runnerBackend !== "ax") this.axSessionTaskIds.add(task.id);
+    return ax;
+  }
+
+  private usesAxSession(task: Task | undefined): boolean {
+    return this.config.runnerBackend === "ax" || Boolean(this.axOAuthSessions && task && savedRunnerRoute(task) === "ax");
+  }
+
+  /** Use the durable geometry of this user's AX Session without resizing it or taking ownership from an existing client. */
+  async webTerminalGeometry(task: Task, gitlabUserId: number | undefined): Promise<{ cols: number; rows: number } | undefined> {
+    if (!this.usesAxSession(task) || gitlabUserId === undefined) return undefined;
+    return this.axOAuthSessions?.readTerminalSize?.(task.id, gitlabUserId);
+  }
+
+  /** A hint for the same OPEN Session with confirmed geometry. Attach still checks the live process. */
+  async hasConfirmedTerminalResize(task: Task, sessionId: string, gitlabUserId: number): Promise<boolean> {
+    return this.usesAxSession(task) && Boolean(await this.axOAuthSessions?.readTerminalSize?.(task.id, gitlabUserId, sessionId));
+  }
+
+  /** {@link rememberAxSession}'s answer for paths with only a Task id: what open, attach or close established for it. */
+  private axSessionTask(taskId: string): boolean {
+    return this.config.runnerBackend === "ax" || this.axSessionTaskIds.has(taskId);
+  }
+
+  /** Register before calling an operation, including its first store await. */
+  private trackAxOperation<T>(operation: () => Promise<T>, admitted = false): Promise<T> {
+    if (!this.axLoaded) return operation();
+    if (this.axDraining && !admitted) return Promise.reject(new SessionActionError("server_draining", 503, "Server is restarting; reconnect"));
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    this.axOperations.add(gate);
+    const done = () => { this.axOperations.delete(gate); finish(); };
+    try { return operation().finally(done); }
+    catch (error) { done(); return Promise.reject(error); }
+  }
+
+  private async drainAxOperations(): Promise<void> {
+    while (this.axOperations.size) await Promise.all([...this.axOperations]);
+  }
+
+  /** AX-only shutdown: detach this server, retaining native state and reservations. */
+  shutdownAxSessions(): Promise<void> {
+    if (!this.axLoaded) return Promise.resolve();
+    if (this.axShutdown) return this.axShutdown;
+    this.axDraining = true;
+    const sweep = this.stopExpirySweep();
+    for (const timer of this.expiryTimers.values()) clearTimeout(timer);
+    this.expiryTimers.clear();
+    for (const taskId of this.authorizations.keys()) this.closeTrackedSockets(taskId, 1012, "Server is restarting; reconnect");
+    return this.axShutdown = (async () => {
+      await sweep;
+      await this.drainAxOperations();
+      // Never abort a start: its existing final gate may otherwise stop a live process.
+      await Promise.allSettled([...this.starts.values()].map(start => start.promise));
+      await Promise.allSettled([...this.closings.values()]);
+      // An unconfirmed handle can have been replaced in processes while its
+      // old input/Follow reply is still pending. Drain every registered handle.
+      const detachers = [...this.axHandles].map(process => {
+        const detach = this.axDetachers.get(process);
+        if (!detach) throw new Error("AX Session handle cannot safely detach; refusing termination fallback");
+        return detach;
+      });
+      await Promise.all(detachers.map(detach => detach()));
+      // A confirmed natural exit already being handled may have queued bookkeeping.
+      await this.drainAxOperations();
+    })();
+  }
+
+  /** 每会话令牌的文件交付句柄，close 时删目录。 */
+  private readonly proxyTokenCleanups = new Map<string, () => Promise<void>>();
+  /** 镜像能力探测结果，键是 imageId（与 worker 同口径）。 */
+  private readonly proxyTokenFileImageSupport = new Map<string, boolean>();
+
+  /**
+   * Runs the credential gate once per open.
+   *
+   * `blocked` (and `retry`, which a session has no queue to honour and so is
+   * degraded to `blocked`) rejects the session. Anything else lets it launch;
+   * only `allowed` produces an injection.
+   *
+   * A FAILED LOOKUP (the gate or `resolveCredentialInjection` throwing, e.g. a
+   * DB hiccup) is not "no credential" either, but it no longer launches on the
+   * global credentials: the open is rejected as a credential gate / injection
+   * lookup error and the user simply reopens the session. Sessions have no
+   * queue, so there is no automatic retry here (the worker retries instead).
+   */
+  private async resolveSessionCredential(task: Task): Promise<SessionCredentialResolution> {
+    if (!this.credentialScopeGate) return { outcome: { kind: "skipped", halt: false }, gateRan: false };
+    let outcome: CredentialScopeGateOutcome;
+    // The try ends the moment an outcome exists, never around the branches
+    // below: a `blocked` outcome must be able to throw its denial without this
+    // catch swallowing it back into a launch.
+    try {
+      const gated = await this.credentialScopeGate({
+        task,
+        retryCount: credentialScopeRetryCountOf(task),
+      });
+      // Sessions are a one-shot path with no queue: a retry the caller cannot
+      // honour must become a hard denial rather than silently continue.
+      outcome = gated.kind === "retry"
+        ? blockedOutcomeFrom(gated, { task, publicBaseUrl: this.config.publicBaseUrl })
+        : gated;
+    } catch (error) {
+      // A gate that cannot run is not a denial, but it is no permission to
+      // launch on the global credentials either.
+      await this.store.addLog(
+        task.id,
+        "system",
+        `凭证门禁异常，拒绝开启会话：${error instanceof Error ? error.message : String(error)}`,
+      ).catch(() => undefined);
+      throw sessionCredentialLookupError(task.agent);
+    }
+    if (outcome.kind === "blocked") {
+      await this.store.addLog(task.id, "system", outcome.logLine).catch(() => undefined);
+      await this.store.createAuditEvent(credentialAuditToStoreInput(outcome.audit)).catch(() => undefined);
+      throw new SessionCredentialDeniedError(outcome.errorMessage, outcome.comment);
+    }
+    if (outcome.kind !== "allowed") return { outcome, gateRan: true };
+    let injection: CredentialInjection | undefined;
+    try {
+      injection = await resolveCredentialInjection({
+        config: this.config,
+        agent: task.agent,
+        credentialId: outcome.resolution.credentialId,
+        getCredential: (id) => this.store.getCredential(id),
+      });
+    } catch (error) {
+      await this.store.addLog(
+        task.id,
+        "system",
+        `凭证注入查询异常，拒绝开启会话：${error instanceof Error ? error.message : String(error)}`,
+      ).catch(() => undefined);
+      throw sessionCredentialLookupError(task.agent);
+    }
+    if (!injection) {
+      // A definite "the credential row is gone": fail closed as "no credential",
+      // unlike the throw branch above (a lookup error, not an absence).
+      const denied = new SessionCredentialDeniedError(
+        `未找到可用凭证：请项目 Maintainer 绑定 ${task.agent} 凭证后重新触发`,
+        credentialDeniedNote({
+          agent: task.agent,
+          consoleUrl: `${this.config.publicBaseUrl.replace(/\/$/, "")}/settings`,
+        }),
+      );
+      await this.store.addLog(
+        task.id,
+        "system",
+        `凭证注入失败：解析命中的凭证行已不存在 credentialId=${outcome.resolution.credentialId}`,
+      ).catch(() => undefined);
+      throw denied;
+    }
+    return { outcome, gateRan: true, injection, attribution: outcome.attribution };
+  }
+
+  /**
+   * enforce 下起容器前的第二道防线，与 worker 主路径同一函数、同一二分口径：
+   * 成因（可能带部署配置细节）只进 addLog，userMessage 才允许外泄给 MR。
+   *
+   * 只在解析确实产出了 injection 时调用：injection 缺失只剩「无闸门」的未接线
+   * 调用点（闸门/注入查询抛错已在 resolveSessionCredential 拒绝）。
+   */
+  private async assertInjectionBeforeLaunch(
+    task: Task,
+    injection: CredentialInjection | undefined,
+    actualProvider: string | undefined,
+  ): Promise<void> {
+    try {
+      assertInjectionUnderEnforce(injection, actualProvider);
+    } catch (error) {
+      if (error instanceof MissingCredentialInjectionError) {
+        await this.store.addLog(task.id, "system", error.message).catch(() => undefined);
+        throw new SessionCredentialDeniedError(
+          error.userMessage,
+          credentialDeniedNote({
+            agent: task.agent,
+            consoleUrl: `${this.config.publicBaseUrl.replace(/\/$/, "")}/settings`,
+          }),
+        );
+      }
+      throw error;
+    }
+  }
+
+  /** Records `credential_used` once the process is actually up (never before). */
+  private async recordCredentialUsed(task: Task, credential: CredentialAttribution): Promise<void> {
+    await this.store.createAuditEvent(credentialAuditToStoreInput(credentialUsedAuditRecord({
+      task,
+      agent: task.agent,
+      credential,
+    }))).catch(() => undefined);
+  }
+
+  /**
+   * Records which credential a session launch used, best-effort.
+   *
+   * Called only after the interactive process is up, so the record means "this
+   * credential was actually used", not "we were about to use it" — a launch
+   * that throws leaves a FAILED task with no attribution.
+   *
+   * Nothing at all happens without an attribution — not even a read. The payload
+   * is re-read first because several awaits separate `open()`'s input task
+   * from here, and the status CAS alone would not catch a payload written in
+   * between.
+   *
+   * `resolved` from this open's gate wins over the standalone resolver seam:
+   * re-resolving would cost a second layered lookup and could disagree with
+   * the credential the container was actually compared against. Once the gate
+   * HAS run, an absent attribution is itself the answer; re-resolving would
+   * stamp a credential this run never used. The seam is only for call sites with no gate at all.
+   */
+  private async stampCredentialAttribution(
+    task: Task,
+    resolved: ResolvedLaunchProvider,
+    gated: { attribution?: CredentialAttribution; gateRan: boolean },
+  ): Promise<void> {
+    const credential = gated.attribution ?? (gated.gateRan
+      ? undefined
+      : await Promise.resolve()
+        .then(() => this.resolveCredentialAttribution?.(task))
+        .catch(() => undefined));
+    if (!credential) return;
+    try {
+      const latest = await this.store.getTask(task.id);
+      if (!latest) return;
+      await this.store.updateTaskIfStatus(task.id, "PENDING", {
+        payload: mergeProviderResolvedPayload(latest.payload, resolved, { credential }),
+      });
+    } catch (error) {
+      // Losing the attribution silently would be indistinguishable from having
+      // none; leave a searchable trace without failing the session.
+      this.recordLog(task.id, "system", `凭证归属记录失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /**
+   * The retained MR container to `docker exec` into, or undefined to launch an
+   * ephemeral one. `docker exec` inherits the container as created: neither the
+   * image we compute nor `CI_AGENT_RUNNER_AGENT` (which drives the entrypoint's
+   * RTK/CodeGraph setup) is re-applied. So `/session open --agent claude` on a
+   * Codex MR must not exec into the Codex container — even on the shared image,
+   * it was initialised for the wrong agent. Fall back to a fresh container; the
+   * worker recreates the retained one on its next task (same rule as
+   * planPersistentContainerReuse's env check).
+   */
+  private async reusableContainerFor(
+    task: Task,
+    runnerImage: string,
+    expectedCredentialId?: string,
+    needsCodexNativeKey = false,
+  ): Promise<ReusableContainerDecision> {
+    if (!task.containerId) return { legacyContainer: false };
+    if (needsCodexNativeKey && providerResolvedFromTask(task)?.gateway === "codex-apikey") {
+      return { legacyContainer: false };
+    }
+    const inspect = this.runner.containerLaunch;
+    if (typeof inspect !== "function") {
+      // 读不到标签就无从判断这是不是切换前的老容器；沿用「无法读取即按今天处理」
+      // 的口径复用它，但不敢按本次解析的凭证记账。
+      return { containerName: task.containerId, legacyContainer: true };
+    }
+    const actual = await inspect.call(this.runner, task.containerId);
+    // A mutable tag may have moved since the container was created; compare
+    // the immutable IDs when the runner can resolve the tag locally.
+    const currentImageId = actual?.imageId && typeof this.runner.imageId === "function"
+      ? await this.runner.imageId(runnerImage)
+      : undefined;
+    // A container built before credential scope was switched on carries no
+    // credential label at all. It must stay reusable: treating "no label" as a
+    // mismatch would push every in-flight MR onto ephemeral containers on the
+    // day enforce is enabled.
+    const actualCredentialId = credentialIdFromLabels(actual?.labels);
+    const credentialMismatch = Boolean(expectedCredentialId) &&
+      Boolean(actualCredentialId) &&
+      actualCredentialId !== expectedCredentialId;
+    // A recorded container the daemon no longer knows about (pruned, host
+    // reset) cannot be exec'd into; the ephemeral fallback is the recovery.
+    if (needsCodexNativeKey && actual?.labels?.[CODEX_GATEWAY_HISTORY_LABEL] === "true") {
+      return { legacyContainer: false };
+    }
+    const reason = !actual
+      ? "no longer exists"
+      : !actual.running
+        ? "is not running"
+        : actual.image !== runnerImage
+          ? `runs ${actual.image}; ${task.agent} needs ${runnerImage}`
+          : currentImageId && actual.imageId && currentImageId !== actual.imageId
+            ? `runs a stale build of ${runnerImage}`
+            : actual.agent && actual.agent !== task.agent
+              ? `was initialised for ${actual.agent}; this session is ${task.agent}`
+              : credentialMismatch
+                // No credential id / label / owner in this line: it is visible to
+                // project REPORTER+, and the same open's attribution log already
+                // carries the credential identity for anyone allowed to see it.
+                ? "was initialised with a different credential; this session resolved another one"
+                : undefined;
+    if (reason) {
+      await this.store.addLog(
+        task.id,
+        "system",
+        `Retained container ${task.containerId} ${reason}. Starting an ephemeral session container instead.`,
+      );
+      return { legacyContainer: false };
+    }
+    return {
+      containerName: task.containerId,
+      legacyContainer: Boolean(expectedCredentialId) && !actualCredentialId,
+    };
+  }
+
+  setAuthorizationValidator(validator: SessionAuthorizationValidator): void {
+    this.authorizationValidator = validator;
+  }
+
+  /**
+   * Same launch-time provider input the worker uses, INCLUDING the bearer
+   * usability check (a previous review review): a session start must degrade to native
+   * credentials when the on-disk GitHub token is revoked, not inject a
+   * Copilot route whose every call will 503. Constructed per call so a
+   * disconnect done by the API process against the shared dir is observed.
+   */
+  private providerInput(task: Task, proxyToken?: SessionProxyToken, credentialId?: string) {
+    return {
+      ...providerConfigInput(
+        this.config,
+        async () => {
+          try {
+            await new CopilotAuthManager({ dir: this.config.providerAuthDir }).getBearer();
+            return "ok" as const;
+          } catch (error) {
+            return error instanceof CopilotUnreachableError ? ("unreachable" as const) : ("invalid" as const);
+          }
+        },
+        () => this.copilotCatalogIds(credentialId),
+        { store: this.store },
+      ),
+      ...(proxyToken?.token ? { taskProxyToken: proxyToken.token } : {}),
+      ...(proxyToken ? { proxyTokenDeliveryCapability: proxyToken.delivery } : {}),
+      loadCustomProvider: (credentialId: string) =>
+        loadCustomProvider(this.store, credentialId, parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey)),
+      // 2.9 R5: the Session's sandbox calls back where its Task's runs did (a rollout AX Task: PUBLIC_BASE_URL), as the worker.
+      proxyBaseUrl: runnerCallbackBaseUrl(this.config, task),
+    };
+  }
+
+  private async copilotCatalogIds(credentialId?: string): Promise<string[] | undefined> {
+    this.catalogManager ??= new CopilotAuthManager({
+      dir: this.config.providerAuthDir,
+      store: this.store,
+      encryptionKey: parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey),
+    });
+    return this.catalogManager.catalogIdsForLaunch(credentialId);
+  }
+
+  /**
+   * 会话的每任务代理令牌。与 worker 的签发点同源，只是会话没有队列重试。
+   *
+   * 签发失败时回退部署级静态令牌（与 P3-2 之前逐字相同的行为）；若该部署已关掉
+   * PROVIDER_PROXY_LEGACY_TOKEN，静态令牌并不存在，此时路由预检按「Copilot 路由不
+   * 可用」拒绝会话——不像 worker 那样降级 native：enforce 下 copilot 凭证的会话降级
+   * native 会改用部署账号的 agent 配置调用，正是本次要消除的归属错位。
+   *
+   * 只在闸门 allowed、且凭证方式经网关交付（copilot，或 2.8 N7a 起的自定义网关）时签发。自定义网关签发失败时拒绝会话：
+   * 部署级静态令牌网关不认，退回真实 key 又会把它交进沙箱（2.8 N7 决定，2026-12-01）。
+   */
+  private async issueSessionProxyToken(
+    task: Task,
+    credential: SessionCredentialResolution,
+    options: { retained: boolean; session?: { id: string; gitlabUserId: number; accessTokenExpiresAt: string } },
+  ): Promise<SessionProxyToken> {
+    const outcome = credential.outcome;
+    const method = outcome.kind === "allowed" ? deliveredMethodOf(outcome.resolution.method) : undefined;
+    const delivery = !method ? undefined
+      : this.credentialDeliveries ? this.credentialDeliveries.forMethod(method)
+      : method === "copilot" ? this.credentialDelivery : undefined;
+    if (!delivery || outcome.kind !== "allowed") {
+      return NO_SESSION_PROXY_TOKEN;
+    }
+    let issued: IssuedProxyTaskToken;
+    try {
+      issued = await delivery.issue({
+        taskId: task.id,
+        credentialId: outcome.resolution.credentialId,
+        // AX Session startups may race across replicas before the runtime claim;
+        // keep the scope's other tokens and revoke exact hashes instead.
+        ...(options.session ? { session: options.session, rotate: false } : {}),
+        ...(options.retained && task.containerId ? { containerId: task.containerId } : {}),
+      });
+    } catch (error) {
+      if (method === "custom") {
+        await this.store.addLog(task.id, "system",
+          `会话的每任务自定义网关代理令牌签发失败，本次会话不启动：${error instanceof Error ? error.message : String(error)}`).catch(() => undefined);
+        throw new SessionCustomGatewayTokenIssueError();
+      }
+      await this.store.addLog(
+        task.id,
+        "system",
+        this.config.providerProxyLegacyToken === false
+          ? `会话的每任务 Copilot 代理令牌签发失败，且部署级静态令牌已关闭，本次会话按 Copilot 路由不可用处理：${error instanceof Error ? error.message : String(error)}`
+          : `会话的每任务 Copilot 代理令牌签发失败，回退部署级令牌：${error instanceof Error ? error.message : String(error)}`,
+      ).catch(() => undefined);
+      return NO_SESSION_PROXY_TOKEN;
+    }
+    const hostRootConfigured = Boolean(this.config.credentialsRootHost);
+    const capability = delivery.capability({
+      retained: options.retained,
+      hostRootConfigured,
+      // AX Sessions launch through Guest and do not run the Docker mount or entrypoint.
+      imageSupportsTokenFile: hostRootConfigured && !options.session && !options.retained && method === "copilot"
+        ? await this.runnerImageSupportsTokenFile(task)
+        : false,
+    });
+    return {
+      issued,
+      token: issued.token,
+      delivery: delivery.deliveryFor({ capability, tokenAvailable: true }),
+    };
+  }
+
+  /** 与 worker 同口径的镜像能力探测，按 imageId 缓存。 */
+  private async runnerImageSupportsTokenFile(task: Task): Promise<boolean> {
+    const reference = runnerImageForAgent(this.config, task.agent);
+    if (typeof this.runner.imageId !== "function" || typeof this.runner.imageLabels !== "function") {
+      return false;
+    }
+    try {
+      const imageId = await this.runner.imageId(reference);
+      if (!imageId) return false;
+      const cached = this.proxyTokenFileImageSupport.get(imageId);
+      if (cached !== undefined) return cached;
+      const labels = await this.runner.imageLabels(reference);
+      const supported = labels?.[RUNNER_PROXY_TOKEN_FILE_LABEL] === "1";
+      this.proxyTokenFileImageSupport.set(imageId, supported);
+      return supported;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 令牌交付收口：provider-config 在签发之后拿到明文，已经把正确的键写进
+   * injection.env；这里只处理「选中文件交付但写文件失败」的回退，以及本次路由最终
+   * 不是 copilot（预检降级 native）时把令牌作废。
+   *
+   * 返回的 env 直接覆盖到 startInteractive 的 env 上；mount 追加到 volumeMounts。
+   */
+  private async deliverSessionProxyToken(
+    task: Task,
+    proxyToken: SessionProxyToken,
+    launch: { provider: ResolvedLaunchProvider["provider"]; proxyTokenEnvKey?: string },
+  ): Promise<{ env: Record<string, string>; dropEnvKeys: string[]; volumeMounts: DockerVolumeMount[] }> {
+    // A token was only issued through the credential delivery, so an issued token implies one.
+    const delivery = this.credentialDelivery;
+    if (!proxyToken.issued || !delivery) return { env: {}, dropEnvKeys: [], volumeMounts: [] };
+    if (!routedThroughProxy(launch.provider)) {
+      // 预检把路由降级成 native：令牌永远不会被用到，留着只会延长有效窗口。
+      await delivery.revoke({ taskId: task.id }).catch(() => undefined);
+      return { env: {}, dropEnvKeys: [], volumeMounts: [] };
+    }
+    if (proxyToken.delivery !== "file") return { env: {}, dropEnvKeys: [], volumeMounts: [] };
+    try {
+      const handle = await delivery.writeTokenFile(task.id, proxyToken.issued.token);
+      this.proxyTokenCleanups.set(task.id, handle.cleanup);
+      return {
+        env: {},
+        dropEnvKeys: [],
+        volumeMounts: [{ source: handle.hostPath, destination: PROXY_TOKEN_CONTAINER_PATH, readOnly: true }],
+      };
+    } catch (error) {
+      await this.store.addLog(
+        task.id,
+        "system",
+        `代理令牌文件写入失败，回退 env 注入：${error instanceof Error ? error.message : String(error)}`,
+      ).catch(() => undefined);
+      // 留着两个路径 env 会让容器看到「指向不存在文件的路径」，违反 entrypoint
+      // 契约「路径 env 存在 ⟺ 文件已落盘」。
+      return {
+        env: launch.proxyTokenEnvKey ? { [launch.proxyTokenEnvKey]: proxyToken.issued.token } : {},
+        dropEnvKeys: [PROXY_TOKEN_FILE_ENV, PROXY_TOKEN_ENV_NAME_ENV],
+        volumeMounts: [],
+      };
+    }
+  }
+
+  /** 启动时注入的明文进本会话 redactor，stdout 与系统日志两条路径同时覆盖。 */
+  private sessionRedactor(
+    proxyToken: SessionProxyToken,
+    providerSecrets: readonly string[] = [],
+  ): SecretRedactor | undefined {
+    const secrets = [...(proxyToken.issued ? [proxyToken.issued.token] : []), ...providerSecrets];
+    return secrets.length > 0 ? createSecretRedactor(secrets) : undefined;
+  }
+
+  /**
+   * 作废本会话的每任务令牌并删掉宿主机令牌文件。幂等（`revoke` 是按 taskId 的
+   * UPDATE，重复调用只是匹配零行）。
+   */
+  private async releaseSessionProxyToken(taskId: string, expectedSessionId?: string): Promise<void> {
+    const cleanup = this.proxyTokenCleanups.get(taskId);
+    this.proxyTokenCleanups.delete(taskId);
+    await cleanup?.().catch(() => undefined);
+    if (this.axSessionTask(taskId)) {
+      // An AX Session shares the business Task id but owns a separate token
+      // scope. Never revoke an unrelated Worker token on Session failure/close.
+      const sessionId = expectedSessionId ?? (await this.store.getSession(taskId).catch(() => undefined))?.id;
+      if (sessionId) await this.credentialDelivery?.revoke({ taskId, sessionId }).catch(() => undefined);
+    } else await this.credentialDelivery?.revoke({ taskId }).catch(() => undefined);
+  }
+
+  /**
+   * 会话的 provider 路由。闸门 allowed 时按凭证 method 路由；其余分支
+   * （仅剩无闸门的 skipped——闸门抛错已拒绝开启）没有可信的 method，
+   * 回落今天的 providers.json 口径——与 worker 「credential 缺失即回落」同一取舍：
+   * 拒绝点晚一步，但 assertInjectionBeforeLaunch 与 attach 的容器标签比对仍兜底。
+   */
+  private providerLaunchFor(task: Task, credential: SessionCredentialResolution, proxyToken?: SessionProxyToken) {
+    const outcome = credential.outcome;
+    const launch = outcome.kind === "allowed"
+      ? providerLaunchForResolved(
+        this.providerInput(task, proxyToken, outcome.resolution.credentialId),
+        {
+          credentialId: outcome.resolution.credentialId,
+          method: outcome.resolution.method,
+          agent: task.agent,
+          ...(outcome.resolution.modelMapping ? { modelMapping: outcome.resolution.modelMapping } : {}),
+        },
+        launchPreferenceFromTask(this.store, task),
+      )
+      : providerLaunchForAgent(
+        this.providerInput(task, proxyToken),
+        task.agent,
+        providerRequestFromTask(task),
+        launchPreferenceFromTask(this.store, task),
+      );
+    // 与 assertInjectionBeforeLaunch 同口径：成因（凭证 id、部署配置项名）只进
+    // addLog，对外只给 userMessage。
+    return launch.catch(async (error: unknown) => {
+      if (error instanceof UnroutableCredentialError
+        || error instanceof CopilotRouteUnavailableError
+        || error instanceof ProviderAuthError
+        || error instanceof CustomProviderError) {
+        await this.store.addLog(task.id, "system", error.message).catch(() => undefined);
+        throw new SessionCredentialDeniedError(
+          error instanceof ProviderAuthError || error instanceof CustomProviderError ? error.message : error.userMessage,
+          credentialDeniedNote({
+            agent: task.agent,
+            consoleUrl: `${this.config.publicBaseUrl.replace(/\/$/, "")}/settings`,
+          }),
+        );
+      }
+      throw error;
+    });
+  }
+
+  closeUserSessions(gitlabUserId: number): Promise<void> {
+    return this.trackAxOperation(() => this.performCloseUserSessions(gitlabUserId));
+  }
+
+  private async performCloseUserSessions(gitlabUserId: number): Promise<void> {
+    await Promise.all(
+      [...this.authorizations.entries()]
+        .filter(([, authorization]) => authorization.gitlabUserId === gitlabUserId)
+        .map(([taskId]) => this.close(taskId)),
+    );
+  }
+
+  /**
+   * Close every pending or active session belonging to one merge request
+   * GENERATION. Called from the lifecycle-close and /cancel paths (a previous review
+   * review): an OAuth session survives cancelActiveMergeRequestTasks (its
+   * interactive container is separate from the persistent MR container) and
+   * would keep holding the generation-less MR lease into the reopened
+   * lifecycle, deferring every new-generation task until the session or
+   * token expired — while still being able to mutate the closed lifecycle's
+   * workspace.
+   *
+   * `generation` scopes the sweep exactly like cancelActiveMergeRequestTasks:
+   * a close request for generation 1 that is still running after the MR was
+   * reopened as generation 2 must not tear down the brand-new generation-2
+   * session (a previous review review). Tasks without a recorded generation are treated
+   * as belonging to the closing generation.
+   *
+   * Failures are NOT swallowed silently: an unreachable store while closing
+   * a candidate leaves a live container holding leases, so each failure is
+   * logged against the task and the sweep still attempts every candidate.
+   */
+  closeMergeRequestSessions(projectId: number | string, mergeRequestIid: number, generation?: number): Promise<void> {
+    return this.trackAxOperation(() => this.performCloseMergeRequestSessions(projectId, mergeRequestIid, generation));
+  }
+
+  private async performCloseMergeRequestSessions(
+    projectId: number | string,
+    mergeRequestIid: number,
+    generation?: number,
+  ): Promise<void> {
+    const candidateTaskIds = new Set<string>([
+      ...this.processes.keys(),
+      ...this.pendingTasks.keys(),
+      ...this.starts.keys(),
+      ...this.attachDetails.keys(),
+      // Token sessions register their MR identity BEFORE the awaits in
+      // open() (git identity, createSession, audit); until the process is
+      // registered they exist in no other map, and the sweep must still
+      // reach them (a previous review review).
+      ...this.sessionMergeRequests.keys(),
+    ]);
+    await Promise.all([...candidateTaskIds].map(async (taskId) => {
+      // MR identity comes from the runtime registry cached at open time —
+      // never from a task-row read (a previous review review): a transient store failure
+      // must neither keep a doomed session alive nor tear down sessions of
+      // OTHER merge requests. A tracked session without a registry entry is
+      // not an MR session (or predates MR tracking) and is left alone.
+      const identity = this.sessionMergeRequests.get(taskId) ?? mergeRequestIdentityOf(this.pendingTasks.get(taskId));
+      if (
+        identity &&
+        String(identity.projectId) === String(projectId) &&
+        identity.mergeRequestIid === mergeRequestIid &&
+        (generation === undefined || identity.generation === undefined || identity.generation === generation)
+      ) {
+        await this.close(taskId).catch((error) => {
+          this.recordLog(taskId, "system", `Session close failed during lifecycle close: ${error instanceof Error ? error.message : String(error)}`);
+        });
+      }
+    }));
+    if (!this.axLoaded) return;
+    // AX Sessions are durable and multi-replica: after a restart, or when
+    // another replica owns the runtime, the local maps above miss them. Close
+    // the durable row by its exact id; the owner's heartbeat (or reconcile
+    // after a restart) observes CLOSED and tears the runtime down.
+    const durable = await this.store.listOpenMergeRequestSessions(Number(projectId), mergeRequestIid).catch(() => []);
+    await Promise.all(durable.map(async ({ task, session }) => {
+      if (generation !== undefined && task.generation !== undefined && task.generation !== generation) return;
+      await this.close(task.id, session).catch((error) => {
+        this.recordLog(task.id, "system", `Session close failed during lifecycle close: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    }));
+  }
+
+  revalidateAuthorizations(): Promise<void> {
+    return this.trackAxOperation(() => this.performRevalidateAuthorizations());
+  }
+
+  private async performRevalidateAuthorizations(): Promise<void> {
+    if (!this.authorizationValidator) return;
+    await Promise.all([...this.authorizations.entries()].map(async ([taskId, authorization]) => {
+      let allowed = false;
+      try {
+        allowed = await this.authorizationValidator!(
+          authorization.gitlabUserId,
+          authorization.projectId,
+        );
+      } catch {
+        // Permission checks fail closed; credentials are managed by GitLabUserAuth.
+      }
+      // This permission check was admitted before drain. Finish its existing
+      // fail-closed teardown instead of treating it as a new public close.
+      if (!allowed) await this.performClose(taskId);
+    }));
+  }
+
+  open(task: Task, user?: AuthenticatedGitLabUser, source?: "gitlab"): Promise<SessionOpenResult> {
+    return this.trackAxOperation(() => this.performOpen(task, user, source));
+  }
+
+  private async performOpen(task: Task, user?: AuthenticatedGitLabUser, source?: "gitlab"): Promise<SessionOpenResult> {
+    if (user && (!this.oauthEnabled() || !this.axLoaded)) throw new SessionActionError("oauth_ax_required", 503, "AX OAuth Sessions are required");
+    if (user) assertAxBusinessTaskSessionAllowed(task);
+    if (this.oauthEnabled()) return this.openForOAuth(task, user, source);
+    const token = randomBytes(24).toString("base64url");
+    const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+    // Hold the SAME MR-identity lease the worker takes before touching the
+    // shared persistent container (see Worker.processTask). Without it a
+    // follow-up/auto-fix of this MR could pass its managed-mount check and
+    // delete-recreate the container while it is hosting this WebTTY session
+    // (a previous review review). Released when the interactive process closes.
+    let releaseMergeRequest: MergeRequestLeaseRelease | undefined;
+    let releaseWorkspace: (() => void) | undefined;
+    if (task.mergeRequest) {
+      releaseMergeRequest = tryAcquireMergeRequestLease(task.project.id, task.mergeRequest.iid, task.generation);
+      if (!releaseMergeRequest) {
+        throw new Error("Merge request is busy with another task or session; try again shortly");
+      }
+      this.sessionMergeRequests.set(task.id, {
+        projectId: task.project.id,
+        mergeRequestIid: task.mergeRequest.iid,
+        generation: task.generation,
+      });
+    }
+    try {
+      if (task.workspacePath) {
+        releaseWorkspace = tryAcquireWorkspaceLease(task.workspacePath);
+        if (!releaseWorkspace) throw new Error("Session workspace is busy");
+        await this.workspaceProvider?.configureLocalGitIdentity(
+          task.workspacePath,
+          resolveTaskGitIdentity(task, {
+            name: this.config.agentGitUserName,
+            email: this.config.agentGitUserEmail,
+          }),
+        );
+      }
+      const openedSession = await this.store.createSession(task.id, task.agent, hashToken(token), expiresAt, {
+        containerId: task.containerId,
+        workspacePath: task.workspacePath,
+      });
+      await this.audit(task, "session_open", task.triggerActor, "gitlab", "opened");
+      await this.promoteCodexSessionHistory(task);
+      // Re-check the session AFTER the awaits above: a concurrent
+      // `/session close` that ran between createSession and here sees no
+      // registered process yet, marks the row CLOSED, and returns — starting
+      // the interactive process anyway would create a ghost that no close or
+      // expiry path can reach while it holds the MR lease (a previous review review).
+      const session = await this.store.getSession(task.id);
+      if (session?.status !== "OPEN" || !sameSessionOpening(session, openedSession)) {
+        throw new Error("Session was closed before startup completed");
+      }
+      // Lifecycle re-check for the token path (a previous review review): the MR may
+      // have closed during the awaits above. The sweep sees this task via
+      // sessionMergeRequests and closes the session row, which the re-check
+      // above catches — but a lifecycle closed WITHOUT the sweep reaching us
+      // (e.g. closed before our registration was visible to it) must also
+      // refuse to start docker exec against the closed generation. A failed
+      // lifecycle query is not "no lifecycle": fail the open.
+      if (task.mergeRequest) {
+        const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
+        if (
+          lifecycle &&
+          (lifecycle.status !== "OPEN" ||
+            (task.generation !== undefined && lifecycle.generation !== task.generation))
+        ) {
+          throw new Error("Merge request lifecycle closed before the session could start");
+        }
+      }
+
+      // This path may reuse the retained container via docker exec, where new
+      // mounts are ignored because they already exist from create time.
+      const runnerImage = runnerImageForAgent(this.config, task.agent);
+      // One gate run per open: its result feeds the reuse comparison, the
+      // injection and the attribution stamp alike. Denied throws out of here.
+      const credential = await this.resolveSessionCredential(task);
+      const reuse = await this.reusableContainerFor(
+        task,
+        runnerImage,
+        credential.outcome.kind === "allowed" ? credential.outcome.resolution.credentialId : undefined,
+        task.agent === "codex" && credential.injection?.method === "apikey",
+      );
+      const containerName = reuse.containerName;
+      const gatewayHistory = !containerName ? await this.codexGatewayHistoryForSession(task, credential.injection) : undefined;
+      // 复用的老容器里挂的是切换前的全局凭证目录，与本次解析结果无关：按那条凭证
+      // 写 credential_used 或盖归属，会让审计聚合把这次运行算到某个 owner 头上。
+      const accountable = reuse.legacyContainer ? undefined : credential.attribution;
+      if (reuse.legacyContainer) {
+        await this.store.addLog(
+          task.id,
+          "system",
+          `复用的 retained 容器 ${task.containerId} 创建于凭证作用域启用之前，本次会话不按解析出的凭证记账`,
+        ).catch(() => undefined);
+      }
+      const artifactRuntime = await this.resolveArtifactRuntime(task, {
+        includeMount: !containerName,
+      });
+      // Sessions get the same per-launch provider routing as worker tasks —
+      // an interactive resume must talk to the same upstream the task used.
+      // 令牌先签发再解析路由：provider-config 只有拿到明文才能把它写进正确的键，
+      // 否则注入的仍是部署级静态令牌（即以部署账号调用，与归属记录矛盾）。
+      const proxyToken = await this.issueSessionProxyToken(task, credential, {
+        retained: Boolean(containerName),
+      });
+      const providerLaunch = await this.providerLaunchFor(task, credential, proxyToken);
+      const providerInjection = providerLaunch.injection;
+      const proxyTokenDelivery = await this.deliverSessionProxyToken(task, proxyToken, {
+        provider: providerLaunch.resolved.provider,
+        ...(providerInjection.proxyTokenEnvKey ? { proxyTokenEnvKey: providerInjection.proxyTokenEnvKey } : {}),
+      });
+      if (credential.injection) {
+        await this.assertInjectionBeforeLaunch(task, credential.injection, providerLaunch.resolved.provider);
+      }
+      const launchEnv: Record<string, string> = {
+        ...runnerEnvForMergeRequest(this.config, credential.injection),
+        ...artifactRuntime.env,
+        ...providerInjection.env,
+        ...gatewayHistory?.env,
+      };
+      for (const key of proxyTokenDelivery.dropEnvKeys) delete launchEnv[key];
+      Object.assign(launchEnv, proxyTokenDelivery.env);
+      let process: InteractiveProcessHandle;
+      try {
+        process = await this.runner.startInteractive({
+          taskId: task.id,
+          agent: task.agent,
+          projectPath: task.project.pathWithNamespace,
+          sourceBranch: task.mergeRequest?.sourceBranch,
+          runnerImage,
+          containerName,
+          workspaceHostPath: task.workspacePath,
+          workspaceContainerPath: workspaceContainerPathForTask(task),
+          env: launchEnv,
+          executables: runnerExecutables(this.config),
+          codexConfigOverrides: providerInjection.codexConfigOverrides,
+          extraArgs: providerInjection.extraArgs,
+          // Retained containers ignore new mounts (docker exec); ephemeral
+          // sessions still need the task capabilities parent when a pin exists.
+          volumeMounts: [
+            ...runnerVolumeMounts(this.config, {
+              agent: task.agent,
+              // Mounts and env must move together: passing the field means
+              // "this call site is wired", so the narrowed branch never falls
+              // back to the global directories.
+              ...(credential.injection ? { credentialInjection: { hostDir: credential.injection.hostDir } } : {}),
+            }),
+            ...(gatewayHistory ? [gatewayHistory.mount] : []),
+            ...artifactRuntime.volumeMounts,
+            ...proxyTokenDelivery.volumeMounts,
+          ],
+          // Ignored for docker exec; an ephemeral fallback container needs the
+          // Compose network to reach the provider proxy (`http://server:8787`).
+          dockerNetwork: this.config.runnerDockerNetwork,
+        });
+      } catch (error) {
+        await this.releaseSessionProxyToken(task.id);
+        await this.store.closeSession(task.id, openedSession.id, undefined, openedSession.createdAt);
+        throw error;
+      }
+      if (releaseMergeRequest) this.mergeRequestLeaseReleases.set(task.id, releaseMergeRequest);
+      if (releaseWorkspace) this.workspaceReleases.set(task.id, releaseWorkspace);
+      if (gatewayHistory) process.once("close", () => void gatewayHistory.release().catch(() => undefined));
+      this.registerProcess(task.id, process, this.sessionRedactor(proxyToken, providerLaunch.redactSecrets), false, openedSession);
+      // After the process is up so the record only ever describes a launch that
+      // happened. Purely informational: a failure here must not fail `open()`,
+      // which would mark the task FAILED while the WebTTY process is running.
+      await this.stampCredentialAttribution(task, providerLaunch.resolved, {
+        ...(accountable ? { attribution: accountable } : {}),
+        gateRan: credential.gateRan,
+      }).catch(() => undefined);
+      if (accountable) {
+        await this.recordCredentialUsed(task, accountable);
+      }
+      // Ownership transferred to the process close handler.
+      releaseMergeRequest = undefined;
+      releaseWorkspace = undefined;
+      const webUrl = `${this.config.publicBaseUrl}/web/tasks/${task.id}/terminal?token=${token}`;
+      const websocketUrl = `${this.config.publicBaseUrl.replace(/^http/, "ws")}/api/tasks/${task.id}/session`;
+      const cliCommand = sessionCliCommand(task.id, token, websocketUrl);
+      const itermUrl = buildItermCommandUrl(cliCommand);
+      // Publish the attach details BEFORE the final status await (a previous review
+      // review): registering them afterwards let a process that exited during
+      // the await write them back after the close handler had already cleared
+      // them, leaving a link whose attach answers "No active process".
+      this.attachDetails.set(task.id, { webUrl, cliCommand, itermUrl, expiresAt });
+      // Close the remaining registration race: a `/session close` that ran
+      // between the OPEN re-check above and processes.set() saw neither a
+      // start nor a process to terminate. Now that the process IS registered,
+      // one final status read catches that close and tears the process down
+      // through the normal path (releasing the MR lease via its close
+      // handler). The registry identity is re-checked too: a process that
+      // exited on its own during this await is already deregistered, and its
+      // asynchronous closeSession may not have landed yet — so an OPEN row is
+      // not proof that this process is still usable (a previous review review).
+      const finalSession = await this.store.getSession(task.id).catch(() => undefined);
+      if (finalSession?.status !== "OPEN" || !sameSessionOpening(finalSession, openedSession) || this.processes.get(task.id) !== process) {
+        await this.closeProcess(task.id, openedSession);
+        await this.store.closeSession(task.id, openedSession.id, undefined, openedSession.createdAt).catch(() => undefined);
+        throw new Error("Session was closed before startup completed");
+      }
+      // Gate passed: the details are no longer provisional and may be
+      // published to other requests (a previous review review).
+      this.readyAttachDetails.add(task.id);
+      this.scheduleProcessExpiry(openedSession, process);
+
+      return { token, webUrl, cliCommand, itermUrl };
+    } catch (error) {
+      // 签发之后、起容器之前抛错（凭证不可路由 / copilot 凭证却解析到原生路由）不会
+      // 经过 startInteractive 的 catch，令牌会挂到 24h TTL，让「活跃任务令牌数」与在跑
+      // 的会话对不上。幂等，与已有的两处撤销重复调用无冲突。
+      await this.releaseSessionProxyToken(task.id);
+      // enforce 下缺绑定是常规路径而非竞态：留一行 OPEN 的会话直到两小时后被
+      // closeExpiredOpenSessions 扫掉，会让任务详情显示会话开着、终端链接校验判
+      // 定「会话仍有效」，而任务本身已被调用方打成 FAILED。与 startInteractive
+      // 失败分支同样立刻收尾。
+      if (error instanceof SessionCredentialDeniedError) {
+        await this.store.closeSession(task.id).catch(() => undefined);
+      }
+      throw error;
+    } finally {
+      // Failed open: release the lease AND drop the identity registration so
+      // the aborted attempt doesn't linger as a sweep candidate.
+      releaseWorkspace?.();
+      if (releaseMergeRequest) {
+        releaseMergeRequest();
+        this.sessionMergeRequests.delete(task.id);
+      }
+    }
+  }
+
+  private async openForOAuth(task: Task, user?: AuthenticatedGitLabUser, source?: "gitlab"): Promise<SessionOpenResult> {
+    if (this.rememberAxSession(task) && (this.closings.has(task.id) || this.provisionalOpens.has(task.id) ||
+        (!user && (this.starts.has(task.id) || this.processes.has(task.id))))) throw new SessionActionError("session_busy", 409, "AX Session startup or cleanup is incomplete; cannot reopen the session");
+    const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+    // Refuse attaches / CLI tokens until this open settles (a previous review
+    // review). The token path needs no equivalent guard: it only runs when
+    // OAuth is disabled, and then both attaching and minting a CLI token
+    // require the attach token that open() returns only after its final gate.
+    this.provisionalOpens.add(task.id);
+    try {
+      if (user) {
+        const current = await this.store.getSession(task.id);
+        if (current?.status === "OPEN") {
+          await this.store.createSession(task.id, task.agent, undefined, current.expiresAt, {
+            freshAxIdentity: true, owner: { gitlabUserId: user.id, gitlabUsername: user.username }, expectedOpenSessionId: current.id,
+            axSource: { headSha: task.headSha!, executionId: task.runnerExecution!.execution.executionId, revision: task.runnerExecution!.revision },
+          });
+          await this.audit(task, "session_open", actorIdentityFromOAuth(user, this.config.gitlabUrl), source ?? "console", "reused");
+          return { token: "", webUrl: `${this.config.publicBaseUrl}/web/tasks/${task.id}/terminal`, cliCommand: "", itermUrl: "" };
+        }
+        if (current?.status === "CLOSED") await this.forgetReconciledAxProcess(task.id, current.id);
+        if (this.starts.has(task.id) || this.processes.has(task.id)) throw new SessionActionError("session_busy", 409, "AX Session startup or cleanup is incomplete; cannot reopen the session");
+      }
+      return await this.performOpenForOAuth(task, expiresAt, user, source);
+    } finally {
+      this.provisionalOpens.delete(task.id);
+    }
+  }
+
+  private async performOpenForOAuth(task: Task, expiresAt: string, user?: AuthenticatedGitLabUser, source?: "gitlab"): Promise<SessionOpenResult> {
+    const openedSession = await this.store.createSession(task.id, task.agent, undefined, expiresAt, {
+      workspacePath: task.workspacePath,
+      ...(this.axSessionTask(task.id) ? { freshAxIdentity: true } : {}),
+      ...(user ? { owner: { gitlabUserId: user.id, gitlabUsername: user.username },
+        axSource: { headSha: task.headSha!, executionId: task.runnerExecution!.execution.executionId, revision: task.runnerExecution!.revision } } : {}),
+    });
+    this.localSessionOpenings.set(task.id, openedSession);
+    await this.audit(task, "session_open", user ? actorIdentityFromOAuth(user, this.config.gitlabUrl) : task.triggerActor, user ? source ?? "console" : "gitlab", "opened");
+    this.pendingTasks.set(task.id, task);
+    if (task.mergeRequest) {
+      this.sessionMergeRequests.set(task.id, {
+        projectId: task.project.id,
+        mergeRequestIid: task.mergeRequest.iid,
+        generation: task.generation,
+      });
+    }
+    // Re-validate the lifecycle AFTER registration (a previous review review): a
+    // lifecycle close that swept sessions while this open was still awaiting
+    // createSession/audit found nothing to close — the task was not yet in
+    // any runtime map. Now that it IS registered, a lifecycle that closed (or
+    // moved to a newer generation) in the meantime must win: undo the session
+    // instead of publishing a link into the closed generation.
+    //
+    // A FAILED lifecycle QUERY is not "no lifecycle" (a previous review review): treating
+    // it as absent published a stale link that later attaches reject, and
+    // /session open kept reusing it for up to two hours. The query error
+    // undoes the session and fails the open — the caller marks the task
+    // FAILED with a retry hint. Only a successful query returning no record
+    // keeps the historical no-lifecycle behavior.
+    if (task.mergeRequest) {
+      let lifecycle;
+      try {
+        lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
+      } catch (error) {
+        this.pendingTasks.delete(task.id);
+        this.sessionMergeRequests.delete(task.id);
+        await this.store.closeSession(task.id, openedSession.id, undefined, openedSession.createdAt).catch(() => undefined);
+        throw new Error(`Could not verify merge request lifecycle: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (
+        lifecycle &&
+        (lifecycle.status !== "OPEN" ||
+          (user ? lifecycle.generation !== (task.generation ?? 1) : task.generation !== undefined && lifecycle.generation !== task.generation))
+      ) {
+        this.pendingTasks.delete(task.id);
+        this.sessionMergeRequests.delete(task.id);
+        await this.store.closeSession(task.id, openedSession.id, undefined, openedSession.createdAt).catch(() => undefined);
+        throw new Error("Merge request lifecycle closed before the session could start");
+      }
+    }
+    const webUrl = `${this.config.publicBaseUrl}/web/tasks/${task.id}/terminal`;
+    const details = { webUrl, cliCommand: "", expiresAt };
+    this.attachDetails.set(task.id, details);
+    // Final gate (a previous review review): the lifecycle query above can return
+    // a stale OPEN snapshot while an MR close / `/cancel` concurrently marks
+    // the lifecycle CLOSED and closeMergeRequestSessions clears this task's
+    // pending/runtime registration and the session row. The delayed original
+    // would then write attachDetails back and return success, leaving a
+    // COMPLETED task advertising a dead WebTTY link. Re-confirm the session
+    // row is still OPEN and that the runtime registration still belongs to
+    // THIS task and generation before publishing anything.
+    let finalSession;
+    try {
+      finalSession = await this.store.getSession(task.id);
+    } catch (error) {
+      await this.undoOAuthOpen(task, openedSession);
+      throw new Error(`Could not verify session state: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    const identity = this.sessionMergeRequests.get(task.id);
+    if (
+      finalSession?.status !== "OPEN" || !sameSessionOpening(finalSession, openedSession) ||
+      this.pendingTasks.get(task.id) !== task ||
+      (task.mergeRequest && (
+        !identity ||
+        String(identity.projectId) !== String(task.project.id) ||
+        identity.mergeRequestIid !== task.mergeRequest.iid ||
+        identity.generation !== task.generation
+      ))
+    ) {
+      await this.undoOAuthOpen(task, openedSession);
+      throw new Error("Session was closed before startup completed");
+    }
+    this.readyAttachDetails.add(task.id);
+    return { token: "", webUrl, cliCommand: "", itermUrl: "" };
+  }
+
+  private async undoOAuthOpen(task: Task, opening: SessionOpening): Promise<void> {
+    if (!sameSessionOpening(this.localSessionOpenings.get(task.id), opening)) return;
+    this.attachDetails.delete(task.id);
+    this.readyAttachDetails.delete(task.id);
+    // Backstop for any runtime that raced in before the gate failed (a previous review
+    // round-3 review): an attach that slipped through — or one already in
+    // flight when the guard was installed — may have started the interactive
+    // process, and dropping the maps below would strip the MR identity the
+    // lifecycle sweep needs to find it. closeProcess() aborts a pending start,
+    // terminates a live process and releases both leases; it is a no-op when
+    // nothing was ever started.
+    await this.closeProcess(task.id, opening).catch(() => undefined);
+    if (sameSessionOpening(this.localSessionOpenings.get(task.id), opening)) {
+      this.pendingTasks.delete(task.id);
+      this.sessionMergeRequests.delete(task.id);
+      this.localSessionOpenings.delete(task.id);
+    }
+    await this.store.closeSession(task.id, opening.id, undefined, opening.createdAt).catch(() => undefined);
+  }
+
+  close(taskId: string, opening?: SessionOpening): Promise<void> {
+    return this.trackAxOperation(() => this.performClose(taskId, opening));
+  }
+
+  private async performClose(taskId: string, opening?: SessionOpening): Promise<void> {
+    // Internal AX expiry callbacks must not close a replacement opened by a
+    // different server worker while the old process's close event is in flight.
+    let closedSession = opening ? await this.store.closeSession(taskId, opening.id, undefined, opening.createdAt) : undefined;
+    if (opening && !closedSession) return;
+    // Runtime teardown starts FIRST and never waits on a task-row read
+    // (a previous review review): the row is only needed for the best-effort audit event,
+    // but a slow or stalled store would otherwise keep the interactive
+    // container — and with it the workspace and MR leases — alive after a
+    // webhook already reported the lifecycle closed, letting users keep
+    // editing a closed MR's workspace.
+    const closing = this.closeProcess(taskId, opening);
+    const taskRead = this.store.getTask(taskId).catch(() => undefined);
+    if (!opening) closedSession = await this.store.closeSession(taskId);
+    await closing;
+    // 在 closeProcess 之后：close handler 也会调，两次都幂等。进程从未起来的会话
+    // （启动中被关、pending）没有 close handler 可依赖，只有这里能兜住。
+    // 2.9 R5: under the rollout a durable AX Session this process never tracked (another replica, a restart) is known
+    // from its Task; the read already started above. A Docker deployment or an AX main backend never waits on it here.
+    const ax = this.axSessionTask(taskId) || (this.axOAuthSessions !== undefined && this.rememberAxSession(await taskRead));
+    if (!ax || closedSession) await this.releaseSessionProxyToken(taskId, ax ? closedSession!.id : undefined);
+    const task = await taskRead;
+    if (task) await this.audit(task, "session_close", undefined, "system", "closed");
+  }
+
+  /** Owner and observed UUID are checked atomically before any runtime teardown. */
+  closeForUser(taskId: string, expectedSessionId: string, user: AuthenticatedGitLabUser): Promise<void> {
+    return this.trackAxOperation(() => this.performCloseForUser(taskId, expectedSessionId, user));
+  }
+
+  private async performCloseForUser(taskId: string, expectedSessionId: string, user: AuthenticatedGitLabUser): Promise<void> {
+    if (!this.oauthEnabled() || !this.axLoaded) throw new SessionActionError("oauth_ax_required", 503, "AX OAuth Sessions are required");
+    if (this.closings.has(taskId) || this.provisionalOpens.has(taskId)) throw new SessionActionError("session_busy", 409, "Session startup or cleanup is in progress");
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    // Register before the first await: CLOSED must never expose a local reopen
+    // gap while the old process, history archive or credentials are still live.
+    this.closings.set(taskId, gate);
+    try {
+      // 2.9 R5: under the rollout, which kind of Session this is comes from its Task (an AX main backend skips the read).
+      if (!this.axSessionTask(taskId)) this.rememberAxSession(await this.store.getTask(taskId));
+      const current = await this.store.getSession(taskId);
+      if (!current || current.id !== expectedSessionId) throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
+      if (current.gitlabUserId !== user.id) throw new SessionActionError("session_owned_by_other_user", 403, "Session belongs to another GitLab user");
+      const closed = await this.store.closeSession(taskId, expectedSessionId, user.id);
+      if (!closed) throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
+      try {
+        if (current.status === "CLOSED") await this.forgetReconciledAxProcess(taskId, closed.id);
+        try { await this.performCloseProcess(taskId, closed); }
+        catch (error) {
+          if (!(await this.forgetReconciledAxProcess(taskId, closed.id))) throw error;
+        }
+      }
+      finally { await this.releaseSessionProxyToken(taskId, closed.id); }
+      if (await this.store.hasAxSessionRuntime(taskId, closed.id)) throw new SessionActionError("cleanup_pending", 409, "Session is closed; AX cleanup is pending confirmation");
+      const task = await this.store.getTask(taskId);
+      if (task) await this.audit(task, "session_close", actorIdentityFromOAuth(user, this.config.gitlabUrl), "console", "closed");
+    } finally {
+      release();
+      if (this.closings.get(taskId) === gate) this.closings.delete(taskId);
+    }
+  }
+
+  getAttachDetails(taskId: string): SessionAttachDetails | undefined {
+    // Provisional details (registered before an open's final gate) are never
+    // exposed: only details marked ready survived that gate (a previous review).
+    if (!this.readyAttachDetails.has(taskId)) return undefined;
+    return this.attachDetails.get(taskId);
+  }
+
+  hasActiveProcess(taskId: string): boolean {
+    return this.processes.has(taskId);
+  }
+
+  hasPendingProcess(taskId: string): boolean {
+    return this.pendingTasks.has(taskId);
+  }
+
+  closeExpired(now: Date = new Date(), logger?: SessionExpiryLogger): Promise<string[]> {
+    return this.trackAxOperation(() => this.performCloseExpired(now, undefined, logger));
+  }
+
+  private async performCloseExpired(now: Date, target?: ExpiringSessionTarget, logger?: SessionExpiryLogger): Promise<string[]> {
+    const rowFailure = (taskId: string, stage: "expiry-audit" | "expiry-cleanup", message: string) => {
+      logger?.warn({ taskId, stage }, message);
+      this.recordLog(taskId, "system", message);
+    };
+    const closed = await this.store.closeExpiredOpenSessions(now.toISOString(), target, target ? undefined : taskId => {
+      rowFailure(taskId, "expiry-audit", "Session expiry could not be recorded; background sweep will retry");
+    });
+    await Promise.all(closed.map(opening => this.closeProcess(opening.taskId, opening).catch(error => {
+      if (target) throw error;
+      rowFailure(opening.taskId, "expiry-cleanup", "Expired Session runtime cleanup failed");
+    })));
+    return closed.map(({ taskId }) => taskId);
+  }
+
+  startExpirySweep(logger?: SessionExpiryLogger): void {
+    if (this.axLoaded && this.axDraining) return;
+    if (this.expirySweep) return;
+    const intervalMs = Math.min(this.config.retention?.sweepIntervalMs ?? 60_000, 60_000);
+    const reportScanFailure = () => logger?.warn({ stage: "expiry-scan" }, "Could not scan expired Sessions; authorization revalidation will continue");
+    const timer = setInterval(() => {
+      if (this.expirySweep !== timer || this.authorizationSweep) return;
+      // Admit the whole AX round once. Drain must not fence off the second
+      // authorization step after its expiry cleanup has already begun.
+      const sweep = (this.axLoaded
+        ? this.trackAxOperation(async () => {
+          await this.performCloseExpired(new Date(), undefined, logger).catch(reportScanFailure);
+          await this.performRevalidateAuthorizations();
+        })
+        : (async () => {
+          await this.closeExpired(new Date(), logger).catch(reportScanFailure);
+          await this.revalidateAuthorizations();
+        })()).catch(() => undefined);
+      this.authorizationSweep = sweep;
+      void sweep.finally(() => {
+        if (this.authorizationSweep === sweep) this.authorizationSweep = undefined;
+      });
+    }, intervalMs);
+    this.expirySweep = timer;
+    this.expirySweep.unref?.();
+  }
+
+  stopExpirySweep(): Promise<void> {
+    if (this.expirySweep) clearInterval(this.expirySweep);
+    this.expirySweep = undefined;
+    return this.authorizationSweep ?? Promise.resolve();
+  }
+
+  /**
+   * `options.terminalProtocol` is set only when the client negotiated a
+   * WebSocket subprotocol. Without it the socket carries the legacy raw stream:
+   * output and input are unframed text, exactly as before. `terminalResize`
+   * (AX only) additionally opts into resize control frames.
+   */
+  attach(taskId: string, userOrToken: AuthenticatedGitLabUser | string, socket: SocketLike,
+    options?: SessionAttachOptions): Promise<void> {
+    if (this.axLoaded && this.axDraining) {
+      socket.close(1012, "Server is restarting; reconnect");
+      return Promise.resolve();
+    }
+    return this.trackAxOperation(() => this.performAttach(taskId, userOrToken, socket, options));
+  }
+
+  private async performAttach(taskId: string, userOrToken: AuthenticatedGitLabUser | string, socket: SocketLike,
+    options?: SessionAttachOptions): Promise<void> {
+    // AX only: a socket that went away during an await must not start or bind
+    // a durable remote process. Docker keeps its existing attach sequence.
+    // 2.9 R5: under the rollout an AX Session not seen yet is recognised once its Task is read below.
+    let ax = this.axSessionTask(taskId);
+    let closed = false;
+    if (this.axLoaded) socket.on("close", () => { closed = true; });
+    const disconnected = () => ax && (closed || (socket.readyState !== undefined && socket.readyState !== 1));
+    // An open that has not passed its final gate is not attachable: starting
+    // the interactive process here would leave a container holding the
+    // workspace and MR leases behind a session the gate may still fail
+    // (a previous review review).
+    if (this.provisionalOpens.has(taskId)) {
+      socket.close(4404, "No active session");
+      return;
+    }
+    const session = await this.store.getSession(taskId);
+    if (this.axLoaded && this.axDraining) {
+      socket.close(1012, "Server is restarting; reconnect");
+      return;
+    }
+    if (disconnected()) return;
+    if (!session || session.status !== "OPEN") {
+      socket.close(4404, "No active session");
+      return;
+    }
+    if (new Date(session.expiresAt).getTime() <= Date.now()) {
+      socket.close(4401, "Session token expired");
+      return;
+    }
+    let attachedSession = session;
+    let fixedSize: { cols: number; rows: number } | undefined;
+    let axAuthorization: { gitlabUserId: number; projectId: number } | undefined;
+    if (typeof userOrToken === "string") {
+      if (session.attachTokenHash !== hashToken(userOrToken)) {
+        socket.close(4401, "Invalid session token");
+        return;
+      }
+    } else {
+      const bound = await this.store.bindSessionUser(taskId, userOrToken.id, userOrToken.username);
+      if (!bound) {
+        socket.close(4403, "Session belongs to another GitLab user");
+        return;
+      }
+      if (!sameSessionOpening(bound, session)) {
+        socket.close(4404, "Session changed; reconnect");
+        return;
+      }
+      attachedSession = bound;
+      const task = this.pendingTasks.get(taskId) ?? await this.store.getTask(taskId);
+      if (!task) {
+        socket.close(4404, "No active session");
+        return;
+      }
+      if (!session.gitlabUserId) {
+        await this.audit(
+          task,
+          "session_bind",
+          actorIdentityFromOAuth(userOrToken, this.config.gitlabUrl),
+          "session",
+          "bound",
+        );
+      }
+      if (this.rememberAxSession(task)) ax = true;
+      if (ax) axAuthorization = { gitlabUserId: userOrToken.id, projectId: task.project.id };
+      else this.trackAuthorization(taskId, userOrToken.id, task.project.id, socket);
+      if (disconnected()) return;
+      if (this.axLoaded && this.axDraining) {
+        socket.close(1012, "Server is restarting; reconnect");
+        return;
+      }
+      try {
+        await this.ensureOAuthProcess(taskId, userOrToken, attachedSession);
+      } catch (error) {
+        // The credential denial is the one startup failure a user can act on,
+        // so it gets its own close code instead of the generic 1011 the route
+        // falls back to.
+        if (error instanceof SessionCredentialDeniedError) {
+          socket.close(4409, error instanceof SessionCustomGatewayTokenIssueError ? "custom_gateway_token_issue_failed" : error.reason);
+          return;
+        }
+        throw error;
+      }
+    }
+
+    if (this.axLoaded && this.axDraining) {
+      socket.close(1012, "Server is restarting; reconnect");
+      return;
+    }
+    if (disconnected()) return;
+    const process = this.processes.get(taskId);
+    if (!process || !sameSessionOpening(this.processSessionOpenings.get(process), attachedSession)) {
+      socket.close(4404, "No active process");
+      return;
+    }
+    if (this.unconfirmedAxProcesses.has(process)) {
+      socket.close(1011, "AX Session transport is unconfirmed; reconnect");
+      return;
+    }
+    let fixedV2 = ax && options?.terminalProtocol === "ci-agent-terminal.v2" && !options.terminalResize;
+    if (ax) {
+      const current = await this.store.getSession(taskId);
+      if (this.axDraining) {
+        socket.close(1012, "Server is restarting; reconnect");
+        return;
+      }
+      if (this.processes.get(taskId) !== process || this.unconfirmedAxProcesses.has(process) ||
+          !sameSessionOpening(this.processSessionOpenings.get(process), attachedSession) || current?.status !== "OPEN" || !sameSessionOpening(current, attachedSession) ||
+          (axAuthorization && current.gitlabUserId !== axAuthorization.gitlabUserId)) {
+        socket.close(4404, "Session changed; reconnect");
+        return;
+      }
+      if (disconnected()) return;
+      if (axAuthorization) this.trackAuthorization(taskId, axAuthorization.gitlabUserId, axAuthorization.projectId, socket);
+    }
+
+    let resize = false;
+    const assertGeometryOwner = async () => {
+      const current = await this.store.getSession(taskId);
+      if (disconnected() || this.axDraining || this.processes.get(taskId) !== process || this.unconfirmedAxProcesses.has(process)
+          || this.terminalGeometryOwners.get(process) !== socket || !sameSessionOpening(this.processSessionOpenings.get(process), attachedSession)
+          || current?.status !== "OPEN" || !sameSessionOpening(current, attachedSession) || Date.parse(current.expiresAt) <= Date.now()
+          || (axAuthorization && current.gitlabUserId !== axAuthorization.gitlabUserId)) throw new Error("Session terminal geometry owner changed");
+    };
+    if (ax && options?.terminalProtocol && options.terminalResize && process.resize && process.prepareTerminalResize) {
+      const preparation = new AbortController();
+      socket.on("close", () => preparation.abort());
+      if (disconnected()) return;
+      try {
+        const prepared = await process.prepareTerminalResize(preparation.signal);
+        resize = prepared === true;
+        if (prepared === "verified-no-tty" && options.terminalProtocol === "ci-agent-terminal.v2" &&
+            options.allowFixedFallback && axAuthorization && !disconnected()) {
+          const { gitlabUserId, projectId } = axAuthorization;
+          if (!await this.authorizationValidator?.(gitlabUserId, projectId)) {
+            socket.close(4403, "Session authorization revoked");
+            return;
+          }
+          const current = await this.store.getSession(taskId);
+          if (disconnected()) return;
+          if (this.axDraining || this.processes.get(taskId) !== process || this.unconfirmedAxProcesses.has(process)
+            || !sameSessionOpening(this.processSessionOpenings.get(process), attachedSession) || current?.status !== "OPEN"
+            || !sameSessionOpening(current, attachedSession) || Date.parse(current.expiresAt) <= Date.now()
+            || current.gitlabUserId !== gitlabUserId) {
+            socket.close(4404, "Session changed; reconnect");
+            return;
+          }
+          if (!process.readFixedTerminalSize) throw new Error("AX Session fixed input gate is unavailable");
+          fixedV2 = true;
+        }
+      } catch (error) {
+        if (disconnected()) return;
+        throw error;
+      }
+      if (disconnected()) return;
+      if (resize) {
+        const previous = this.terminalGeometryOwners.get(process);
+        this.terminalGeometryOwners.set(process, socket);
+        previous?.close(1000, "Terminal geometry moved to another attachment");
+        try { await assertGeometryOwner(); } catch { socket.close(4404, "Session changed; reconnect"); return; }
+      }
+    }
+
+    if (fixedV2) {
+      try {
+        fixedSize = process.readFixedTerminalSize?.();
+      } catch {
+        socket.close(1011, "Session input is closed or unconfirmed; reconnect");
+        return;
+      }
+    }
+
+    // 实时终端与 scrollback / 任务日志用同一个脱敏器：否则同一段 stdout 在三个出口
+    // 的口径不一致，实时画面里仍是明文令牌。
+    let scrollback: string | undefined;
+    try {
+      scrollback = this.scrollback.get(taskId)?.read();
+    } catch {
+      // The replay refuses to guess terminal modes it could not parse (an
+      // oversized mode control). Attach without history rather than fail.
+      scrollback = undefined;
+    }
+    const fixedSockets = fixedV2 ? this.fixedTerminalSockets.get(process) ?? new Set<SocketLike>() : undefined;
+    if (fixedSockets) {
+      fixedSockets.add(socket);
+      this.fixedTerminalSockets.set(process, fixedSockets);
+    }
+    const redactor = this.redactors.get(taskId);
+    const sendOutput = (data: string) => socket.send(options?.terminalProtocol
+      ? JSON.stringify({ type: "data", data }) : data);
+    const onData = (chunk: string) => {
+      if (fixedSockets && !fixedSockets.has(socket)) return;
+      if (ax && (this.axDraining || this.processes.get(taskId) !== process || this.unconfirmedAxProcesses.has(process))) return;
+      sendOutput(redactor ? redactor.redact(chunk) : chunk);
+    };
+    process.on("data", onData);
+    let inputClosed = false;
+    let resizeSequence = 0, resizing = false;
+    const closeExpiredSocket = () => {
+      if (inputClosed) return;
+      inputClosed = true;
+      socket.close(4401, "Session token expired");
+    };
+    const onExit = () => { if (this.expiringDockerProcesses.has(process)) closeExpiredSocket(); };
+    if (!ax) process.once("close", onExit);
+    socket.on("message", (message, isBinary) => {
+      if (inputClosed || (fixedSockets && !fixedSockets.has(socket))) return;
+      if (Date.parse(attachedSession.expiresAt) <= Date.now()) return closeExpiredSocket();
+      if (ax && (this.axDraining || this.processes.get(taskId) !== process || this.unconfirmedAxProcesses.has(process))) return;
+      if (resize && this.terminalGeometryOwners.get(process) !== socket) return;
+      // ws delivers binary frames as Buffer; legacy mouse coordinates need those exact bytes.
+      let data: string | Buffer = isBinary && Buffer.isBuffer(message) ? message : message.toString(), wheel = false;
+      // Control frames are opt-in text only. v1 binary terminal bytes remain
+      // byte-exact; a pasted JSON string in a legacy stream is still input.
+      if (resize && !isBinary) {
+        let packet: { type?: unknown; sequence?: unknown; cols?: unknown; rows?: unknown } | undefined;
+        try { packet = JSON.parse(data.toString()); } catch { /* v1 text input stays input */ }
+        if (packet?.type === "resize") {
+          if (resizing || Object.keys(packet).length !== 4 || !Number.isSafeInteger(packet.sequence) || (packet.sequence as number) <= resizeSequence
+              || !Number.isSafeInteger(packet.cols) || (packet.cols as number) < 2 || (packet.cols as number) > 500
+              || !Number.isSafeInteger(packet.rows) || (packet.rows as number) < 2 || (packet.rows as number) > 400) {
+            inputClosed = true; socket.close(1002, "Invalid terminal resize packet"); return;
+          }
+          resizeSequence = packet.sequence as number; resizing = true;
+          const sequence = resizeSequence, cols = packet.cols as number, rows = packet.rows as number;
+          void (async () => {
+            try {
+              // A fixed observer has no resize readback. Fence it before the
+              // new dimensions can affect output or input interpretation.
+              const observers = this.fixedTerminalSockets.get(process);
+              if (observers?.size) {
+                const stale = [...observers];
+                observers.clear();
+                for (const observer of stale) observer.close(1000, "Terminal size changed in another connection");
+              }
+              const size = await process.resize!(cols, rows, assertGeometryOwner);
+              await assertGeometryOwner();
+              if (size.cols !== cols || size.rows !== rows) throw new Error("Terminal readback differs");
+              socket.send(JSON.stringify({ type: "resized", sequence, cols, rows }));
+            } catch { inputClosed = true; socket.close(1011, "Terminal resize is unconfirmed; reconnect"); }
+            finally { resizing = false; }
+          })();
+          return;
+        }
+      }
+      if (resizing) { inputClosed = true; socket.close(1002, "Terminal resize acknowledgement is pending"); return; }
+      if (options?.terminalProtocol === "ci-agent-terminal.v2") {
+        let packet: { type?: unknown; data?: unknown } | undefined;
+        try { packet = JSON.parse(data.toString()); } catch { /* Invalid v2 input is never raw terminal input. */ }
+        if (!packet || typeof packet !== "object" || Array.isArray(packet) || Object.keys(packet).length !== 2
+          || typeof packet.data !== "string" || (packet.type !== "input" && packet.type !== "wheel")
+          || (packet.type === "wheel" && !/^\u001b(?:\[|O)[AB]$/.test(packet.data))) {
+          inputClosed = true;
+          socket.close(1002, "Invalid terminal input packet");
+          return;
+        }
+        data = packet.data;
+        wheel = packet.type === "wheel";
+      }
+      try {
+        if (wheel) process.write(data, { kind: "wheel" });
+        else process.write(data);
+      } catch {
+        // A closing handle can reject synchronously before its close event arrives.
+        inputClosed = true;
+        socket.close(1011, "Session input is closed or unconfirmed; reconnect");
+      }
+    });
+    socket.on("close", () => {
+      if (this.terminalGeometryOwners.get(process) === socket) this.terminalGeometryOwners.delete(process);
+      fixedSockets?.delete(socket);
+      process.off("data", onData);
+      if (!ax) process.off("close", onExit);
+      this.authorizations.get(taskId)?.sockets.delete(socket);
+    });
+    // Ready confirms authorized input binding, not that the CLI passed its trust prompt.
+    // Only opted-in clients receive packets; existing raw CLI/Docker streams are unchanged.
+    if (options?.terminalProtocol) socket.send(JSON.stringify({
+      type: "ready", ...(resize ? { resize: true } : {}), ...(fixedSize ? { size: fixedSize } : {}),
+    }));
+    if (scrollback) sendOutput(scrollback);
+  }
+
+  async createCliToken(taskId: string, user: AuthenticatedGitLabUser): Promise<SessionAttachDetails | undefined> {
+    // Same gate as attach(): a token minted against a provisional open would
+    // let the CLI start the process the failed open can no longer reach.
+    if (this.provisionalOpens.has(taskId)) return undefined;
+    const session = await this.store.bindSessionUser(taskId, user.id, user.username);
+    if (!session) return undefined;
+    const token = randomBytes(24).toString("base64url");
+    const expiresAt = new Date(Math.min(Date.now() + 5 * 60_000, new Date(session.expiresAt).getTime())).toISOString();
+    if (!(await this.store.setSessionAttachToken(taskId, hashToken(token), user.id, expiresAt))) return undefined;
+    const websocketUrl = `${this.config.publicBaseUrl.replace(/^http/, "ws")}/api/tasks/${taskId}/session`;
+    const cliCommand = sessionCliCommand(taskId, token, websocketUrl);
+    return { webUrl: `${this.config.publicBaseUrl}/web/tasks/${taskId}/terminal`, cliCommand, itermUrl: buildItermCommandUrl(cliCommand), expiresAt };
+  }
+
+  async consumeCliToken(taskId: string, token: string): Promise<number | undefined> {
+    const session = await this.store.consumeSessionAttachToken(taskId, hashToken(token), new Date().toISOString());
+    return session?.gitlabUserId;
+  }
+
+  private async ensureOAuthProcess(taskId: string, user: AuthenticatedGitLabUser, opening: SessionOpening): Promise<InteractiveProcessHandle> {
+    if (this.axLoaded && this.axDraining) throw new SessionActionError("server_draining", 503, "Server is restarting; reconnect");
+    const active = this.processes.get(taskId);
+    if (active && !sameSessionOpening(this.processSessionOpenings.get(active), opening)) {
+      throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
+    }
+    if (active && !this.unconfirmedAxProcesses.has(active)) {
+      // A lifecycle close handled elsewhere reaches this handle only through its
+      // heartbeat; never attach a new socket to it in the meantime.
+      if (this.axSessionTask(taskId)) await this.assertAxSessionLifecycle(this.pendingTasks.get(taskId) ?? await this.store.getTask(taskId));
+      return active;
+    }
+    const starting = this.starts.get(taskId);
+    if (starting) {
+      if (!sameSessionOpening(starting.opening, opening)) throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
+      return starting.promise;
+    }
+    this.localSessionOpenings.set(taskId, opening);
+    const controller = new AbortController();
+    const promise = this.trackAxOperation(() => this.startOAuthProcess(taskId, user, controller.signal, opening));
+    const start = { promise, controller, opening };
+    this.starts.set(taskId, start);
+    try {
+      return await promise;
+    } finally {
+      if (this.starts.get(taskId) === start) this.starts.delete(taskId);
+    }
+  }
+
+  private async startOAuthProcess(
+    taskId: string,
+    user: AuthenticatedGitLabUser,
+    signal: AbortSignal,
+    opening: SessionOpening,
+  ): Promise<InteractiveProcessHandle> {
+    const task = this.pendingTasks.get(taskId) ?? await this.store.getTask(taskId);
+    // 2.9 R5: the most consequential check — a Docker main backend must never start an AX-routed Session locally.
+    if (this.axSessionTask(taskId) || this.rememberAxSession(task)) {
+      if (!task) throw new Error("Session task is unavailable");
+      const sessionId = opening.id;
+      try { return await this.startAxOAuthProcess(task, user, signal, sessionId); }
+      catch (error) {
+        // startAxOAuthProcess revokes only the exact token this attempt issued;
+        // the Session scope may hold the live token of another replica's claim.
+        if (error instanceof SessionCredentialDeniedError) {
+          if (error instanceof SessionCustomGatewayTokenIssueError) {
+            // Issuance precedes the durable AX claim. Never close a Session
+            // already claimed by another replica or revoke its token scope.
+            const closed = await this.store.closeUnclaimedAxSession(taskId, sessionId, user.id).catch(() => undefined);
+            if (!closed) throw new Error("AX Session startup ownership could not be closed", { cause: error });
+          } else {
+            await this.store.closeSession(taskId, sessionId).catch(() => undefined);
+          }
+          await this.releaseSessionProxyToken(taskId, sessionId);
+          this.cleanupRuntime(taskId);
+        }
+        // Ambiguous native launches keep their durable runtime/reservations.
+        throw error;
+      }
+    }
+    if (!task?.workspacePath) throw new Error("Session workspace is unavailable");
+    // Same acquisition order as Worker.processTask: MR-identity lease first,
+    // then the workspace lease. Without the MR lease an OAuth session held
+    // only the workspace lease, which the worker checks AFTER its Git
+    // preparation (checkout -B / reset --hard) has already rewritten the
+    // shared workspace under the user's uncommitted changes (a previous review review).
+    let releaseMergeRequest: MergeRequestLeaseRelease | undefined;
+    if (task.mergeRequest) {
+      releaseMergeRequest = tryAcquireMergeRequestLease(task.project.id, task.mergeRequest.iid, task.generation);
+      if (!releaseMergeRequest) throw new Error("Merge request is busy with another task or session");
+      this.mergeRequestLeaseReleases.set(taskId, releaseMergeRequest);
+    }
+    const releaseWorkspace = tryAcquireWorkspaceLease(task.workspacePath);
+    if (!releaseWorkspace) {
+      releaseMergeRequest?.();
+      this.mergeRequestLeaseReleases.delete(taskId);
+      throw new Error("Session workspace is busy");
+    }
+    this.workspaceReleases.set(taskId, releaseWorkspace);
+    try {
+      await this.workspaceProvider?.configureLocalGitIdentity(
+        task.workspacePath,
+        resolveTaskGitIdentity(task, {
+          name: this.config.agentGitUserName,
+          email: this.config.agentGitUserEmail,
+        }, actorIdentityFromOAuth(user, this.config.gitlabUrl)),
+      );
+      await this.promoteCodexSessionHistory(task);
+      const session = await this.store.getSession(task.id);
+      if (
+        signal.aborted ||
+        session?.status !== "OPEN" ||
+        !sameSessionOpening(session, opening) ||
+        session.gitlabUserId !== user.id ||
+        new Date(session.expiresAt).getTime() <= Date.now() ||
+        new Date(user.accessTokenExpiresAt).getTime() <= Date.now()
+      ) {
+        throw new Error("Session startup cancelled");
+      }
+      // Lifecycle generation gate (a previous review review): a session link minted
+      // before the MR was closed and reopened must not start against the new
+      // lifecycle — its task belongs to the closed generation's workspace.
+      // No lifecycle record at all keeps the historical behavior (sessions
+      // opened outside the lifecycle bookkeeping).
+      if (task.mergeRequest) {
+        const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
+        if (
+          lifecycle &&
+          (lifecycle.status !== "OPEN" ||
+            (task.generation !== undefined && lifecycle.generation !== task.generation))
+        ) {
+          throw new Error("Session belongs to a closed merge request lifecycle");
+        }
+      }
+      // Gate runs before anything is started: a denied session must not reach
+      // startInteractive at all.
+      const credential = await this.resolveSessionCredential(task);
+      const gatewayHistory = await this.codexGatewayHistoryForSession(task, credential.injection);
+      const sessionEnv = runnerEnvForSession(this.config, user, credential.injection);
+      const { GITLAB_TOKEN, ...env } = sessionEnv;
+      // The OAuth path always starts a fresh ephemeral container — it passes no
+      // containerName — so it must carry the artifact mounts itself even when
+      // the task has a retained container from its worker run.
+      const artifactRuntime = await this.resolveArtifactRuntime(task, { includeMount: true });
+      // The full launch rather than the providerInjectionForAgent thin wrapper:
+      // enforce's second line of defence needs the route actually resolved for
+      // this launch, not just the injection.
+      // OAuth 路径永远起临时容器（不传 containerName），故 retained 恒 false。
+      const proxyToken = await this.issueSessionProxyToken(task, credential, { retained: false });
+      const providerLaunch = await this.providerLaunchFor(task, credential, proxyToken);
+      const providerInjection = providerLaunch.injection;
+      const proxyTokenDelivery = await this.deliverSessionProxyToken(task, proxyToken, {
+        provider: providerLaunch.resolved.provider,
+        ...(providerInjection.proxyTokenEnvKey ? { proxyTokenEnvKey: providerInjection.proxyTokenEnvKey } : {}),
+      });
+      if (credential.injection) {
+        await this.assertInjectionBeforeLaunch(task, credential.injection, providerLaunch.resolved.provider);
+      }
+      const launchEnv: Record<string, string> = {
+        ...env,
+        ...artifactRuntime.env,
+        ...providerInjection.env,
+        ...gatewayHistory?.env,
+      };
+      for (const key of proxyTokenDelivery.dropEnvKeys) delete launchEnv[key];
+      Object.assign(launchEnv, proxyTokenDelivery.env);
+      const process = await this.runner.startInteractive({
+        taskId: task.id,
+        agent: task.agent,
+        projectPath: task.project.pathWithNamespace,
+        sourceBranch: task.mergeRequest?.sourceBranch,
+        runnerImage: runnerImageForAgent(this.config, task.agent),
+        workspaceHostPath: task.workspacePath,
+        workspaceContainerPath: workspaceContainerPathForTask(task),
+        env: launchEnv,
+        secretEnv: { GITLAB_TOKEN },
+        executables: runnerExecutables(this.config),
+        codexConfigOverrides: providerInjection.codexConfigOverrides,
+        extraArgs: providerInjection.extraArgs,
+        volumeMounts: [
+          ...runnerVolumeMounts(this.config, {
+            agent: task.agent,
+            ...(credential.injection ? { credentialInjection: { hostDir: credential.injection.hostDir } } : {}),
+          }),
+          ...(gatewayHistory ? [gatewayHistory.mount] : []),
+          ...artifactRuntime.volumeMounts,
+          ...proxyTokenDelivery.volumeMounts,
+        ],
+        dockerNetwork: this.config.runnerDockerNetwork,
+      });
+      if (gatewayHistory) process.once("close", () => void gatewayHistory.release().catch(() => undefined));
+      this.registerProcess(task.id, process, this.sessionRedactor(proxyToken, providerLaunch.redactSecrets), false, session);
+      if (credential.attribution) {
+        await this.recordCredentialUsed(task, credential.attribution);
+      }
+      this.scheduleProcessExpiry(session, process, user.accessTokenExpiresAt);
+      return process;
+    } catch (error) {
+      // 启动失败的会话不会有 close 走到撤销点：就地作废，否则令牌要一直挂到 24h TTL。
+      await this.releaseSessionProxyToken(taskId);
+      if (error instanceof SessionCredentialDeniedError) {
+        await this.store.closeSession(taskId).catch(() => undefined);
+        // No process was created. Clear the pending link and authorization
+        // registrations directly: closeProcess would await this same start.
+        this.cleanupRuntime(taskId);
+      }
+      releaseWorkspace();
+      if (this.workspaceReleases.get(taskId) === releaseWorkspace) {
+        this.workspaceReleases.delete(taskId);
+      }
+      releaseMergeRequest?.();
+      if (releaseMergeRequest && this.mergeRequestLeaseReleases.get(taskId) === releaseMergeRequest) {
+        this.mergeRequestLeaseReleases.delete(taskId);
+      }
+      throw error;
+    }
+  }
+
+  /** Lifecycle status and generation only; ordinary same-generation HEAD changes stay attachable. */
+  private async assertAxSessionLifecycle(task: Task | undefined): Promise<void> {
+    if (!task) throw new Error("Session task is unavailable");
+    if (!task.mergeRequest) return;
+    const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
+    if (lifecycle && (lifecycle.status !== "OPEN" || (task.generation ?? 1) !== lifecycle.generation)) {
+      throw new Error("Session belongs to a closed merge request lifecycle");
+    }
+  }
+
+  private async startAxOAuthProcess(task: Task, user: AuthenticatedGitLabUser, signal: AbortSignal, expectedSessionId: string): Promise<InteractiveProcessHandle> {
+    if (!this.axOAuthSessions) throw new Error("AX OAuth session adapter is unavailable");
+    const session = await this.store.getSession(task.id);
+    if (signal.aborted || session?.id !== expectedSessionId || session?.status !== "OPEN" || session.gitlabUserId !== user.id ||
+        Date.parse(session.expiresAt) <= Date.now() || Date.parse(user.accessTokenExpiresAt) <= Date.now()) {
+      throw new Error("Session startup cancelled");
+    }
+    await this.assertAxSessionLifecycle(task);
+    // Resolve using the attached human, not the Task's earlier trigger/approver.
+    // This projection never writes provider or actor facts back to the Task.
+    const launchTask = { ...task, approvalActor: undefined, triggerActor: actorIdentityFromOAuth(user, this.config.gitlabUrl) };
+    let issuedProxyTokenHash: string | undefined;
+    const revokeIssuedProxyToken = () => issuedProxyTokenHash
+      ? this.credentialDelivery?.revoke({ tokenHash: issuedProxyTokenHash }).catch(() => 0) : undefined;
+    let started: Awaited<ReturnType<AxOAuthSessionAdapter["start"]>>;
+    try {
+      started = await this.axOAuthSessions.start({ task: launchTask, sessionId: session.id, user, signal,
+        resolveLaunch: async () => {
+          const credential = await this.resolveSessionCredential(launchTask);
+          const proxy = await this.issueSessionProxyToken(launchTask, credential, { retained: false,
+            session: { id: session.id, gitlabUserId: user.id, accessTokenExpiresAt: user.accessTokenExpiresAt } });
+          if (proxy.issued) issuedProxyTokenHash = proxy.issued.tokenHash;
+          const provider = await this.providerLaunchFor(launchTask, credential, proxy);
+          if (proxy.issued && !routedThroughProxy(provider.resolved.provider)) await revokeIssuedProxyToken();
+          // phase2 2.8 N7a: a custom gateway's upstream key never enters the AX sandbox (the launch carries the token instead).
+          if (provider.resolved.provider === "custom") {
+            // The key the CLI presents must be this attempt's own token (so a launch without one is refused here too).
+            const tokenKey = provider.injection.proxyTokenEnvKey;
+            if (!proxy.issued || !tokenKey || provider.injection.env[tokenKey] !== proxy.issued.token) {
+              throw new Error("AX Session launch for a custom gateway must carry its per-session proxy token");
+            }
+            (await import("./ax-task-agent.ts")).assertAxLaunchWithholdsSecrets({ env: provider.injection.env,
+              codexConfigOverrides: provider.injection.codexConfigOverrides, extraArgs: provider.injection.extraArgs }, provider.redactSecrets ?? []);
+          }
+          if (credential.injection) await this.assertInjectionBeforeLaunch(launchTask, credential.injection, provider.resolved.provider);
+          // 2.9 R5: an AX Session off an AX main backend is the rollout's; it warns as the rollout's AX tasks do (worker R4a).
+          const rolloutWarning = this.config.runnerBackend !== "ax" ? axRolloutCredentialWarning({ agent: task.agent,
+            provider: provider.resolved.provider,
+            credential: credential.outcome.kind === "allowed" ? credential.outcome.resolution : credential.attribution }) : undefined;
+          if (rolloutWarning) this.recordLog(task.id, "system", rolloutWarning);
+          const method = credential.outcome.kind === "allowed"
+            ? credential.outcome.resolution.method
+            : (await getAgentAuthStatuses(this.config)).find(s => s.agent === task.agent)?.method;
+          return { injection: credential.injection, actualProvider: provider.resolved.provider,
+            ...(routedThroughProxy(provider.resolved.provider) && proxy.issued ? { proxyTokenHash: proxy.issued.tokenHash } : {}),
+            nativeMethod: method === "oauth" ? "oauth" : method === "apikey" || method === "apiKey" ? "apiKey" : "unknown",
+            // 2.9 R5: an AX Session gets the AX egress proxy under the rollout too (runner-options.ts axProxyEnv).
+            env: { ...runnerEnvForSession(this.config, user, credential.injection, true), ...provider.injection.env },
+            command: { executable: runnerExecutables(this.config)[task.agent], extraArgs: provider.injection.extraArgs,
+              codexConfigOverrides: provider.injection.codexConfigOverrides } };
+        },
+      });
+    } catch (error) {
+      // A retained runtime may have sealed this token; cleanup revokes it by hash.
+      // Otherwise (including losing the claim to another replica) revoke only
+      // the exact token this attempt issued, never the Session scope.
+      if (!(error && typeof error === "object" && "axSessionRuntimeRetained" in error)) await revokeIssuedProxyToken();
+      throw error;
+    }
+    if (started.detach) this.axDetachers.set(started.process, started.detach);
+    this.registerProcess(task.id, started.process, started.redactor, started.logsPersisted, session);
+    const finalSession = await this.store.getSession(task.id);
+    if (signal.aborted || finalSession?.id !== session.id || finalSession?.status !== "OPEN" || finalSession.gitlabUserId !== user.id) {
+      await started.process.terminate();
+      throw new Error("Session startup cancelled");
+    }
+    if (!this.axDraining) this.scheduleProcessExpiry(session, started.process, user.accessTokenExpiresAt);
+    return started.process;
+  }
+
+  private scheduleProcessExpiry(session: ExpiredSession, process: InteractiveProcessHandle, oauthExpiresAt?: string): void {
+    const { taskId, id, expiresAt, createdAt } = session;
+    const naturalExpiry = Date.parse(expiresAt);
+    const oauthExpiry = oauthExpiresAt === undefined ? Infinity : Date.parse(oauthExpiresAt);
+    const timer = setTimeout(() => {
+      if (this.axDraining || this.processes.get(taskId) !== process || !sameSessionOpening(this.localSessionOpenings.get(taskId), session)) return;
+      void this.trackAxOperation(async () => {
+        if (naturalExpiry <= oauthExpiry) {
+          if (Date.now() < naturalExpiry) return this.scheduleProcessExpiry(session, process, oauthExpiresAt);
+          const docker = !this.axSessionTask(taskId);
+          if (docker) this.expiringDockerProcesses.add(process);
+          const expiry = this.performCloseExpired(new Date(), { taskId, id, createdAt, via: "timer" });
+          if (docker) {
+            await Promise.all([expiry, this.closeProcess(taskId, session)]);
+            return;
+          }
+          if ((await expiry).length > 0) return;
+          // A different replica may have committed the expiry without stopping this handle.
+          const current = await this.store.getSession(taskId);
+          if (current?.status !== "OPEN" || !sameSessionOpening(current, session)) await this.closeProcess(taskId, session);
+        } else await this.performClose(taskId, session);
+      }).catch(() => {
+        if (naturalExpiry > oauthExpiry && this.axSessionTask(taskId) &&
+            this.processes.get(taskId) === process && sameSessionOpening(this.localSessionOpenings.get(taskId), session)) {
+          return process.terminate().catch(() => undefined);
+        }
+      });
+    }, Math.max(0, Math.min(naturalExpiry, oauthExpiry) - Date.now()));
+    timer.unref?.();
+    const previousTimer = this.expiryTimers.get(taskId);
+    if (previousTimer) clearTimeout(previousTimer);
+    this.expiryTimers.set(taskId, timer);
+  }
+
+  private registerProcess(taskId: string, process: InteractiveProcessHandle, redactor?: SecretRedactor, persistedOutput = false, opening?: SessionOpening): void {
+    const ax = this.axSessionTask(taskId);
+    if (ax) this.axHandles.add(process);
+    if (opening) {
+      this.localSessionOpenings.set(taskId, opening);
+      this.processSessionOpenings.set(process, opening);
+    }
+    const replay = new SessionTerminalReplay();
+    replay.append(process.getInitialTerminalModes?.() ?? "");
+    this.scrollback.set(taskId, replay);
+    if (redactor) this.redactors.set(taskId, redactor);
+    else this.redactors.delete(taskId);
+    process.on("data", (chunk) => {
+      if (opening && (this.processes.get(taskId) !== process || this.unconfirmedAxProcesses.has(process))) return;
+      const text = redactor ? redactor.redact(chunk) : chunk;
+      this.appendScrollback(taskId, text);
+      if (!persistedOutput) this.recordLog(taskId, "stdout", text);
+    });
+    process.on("close", () => {
+      this.axHandles.delete(process);
+      if (this.processes.get(taskId) !== process || (opening && !sameSessionOpening(this.localSessionOpenings.get(taskId), opening))) return;
+      this.cleanupRuntime(taskId);
+      if (ax) {
+        void this.trackAxOperation(async () => {
+          await Promise.all([this.releaseSessionProxyToken(taskId, opening?.id),
+            this.store.closeSession(taskId, opening?.id, undefined, opening?.createdAt).catch(() => undefined)]);
+        }, true).catch(() => undefined);
+      } else {
+        void this.releaseSessionProxyToken(taskId);
+        if (!this.expiringDockerProcesses.has(process)) {
+          void this.store.closeSession(taskId, opening?.id, undefined, opening?.createdAt).catch(() => undefined);
+        }
+      }
+      this.recordLog(taskId, "system", "Interactive session closed");
+    });
+    process.on("transportError", () => {
+      if (opening && this.processes.get(taskId) !== process) return;
+      // A lost remote stream or input reply leaves the process unconfirmed.
+      // Keep its active ownership; only actual cleanup failure quarantines it.
+      // The durable adapter reclaims the same saved process after its observer
+      // lease expires; never reuse this handle's potentially failed input queue.
+      if (ax) {
+        this.unconfirmedAxProcesses.add(process);
+        this.closeTrackedSockets(taskId, 1011, "AX Session transport is unconfirmed; reconnect");
+      }
+      this.recordLog(taskId, "system", "Interactive session transport is unconfirmed; reconnect or close to reconcile the saved process");
+    });
+    process.on("cleanupError", (error) => {
+      if (opening && this.processes.get(taskId) !== process) return;
+      this.quarantinedWorkspaces.add(taskId);
+      this.recordLog(taskId, "system", `Interactive session cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+    });
+    this.processes.set(taskId, process);
+    if (!ax || !this.axDraining) process.attach?.();
+  }
+
+  /**
+   * Re-inject original design pins into interactive sessions when the task's
+   * immutable capabilities file still exists (same hash as the worker run).
+   *
+   * A session may be the first thing to touch a task after an upgrade, so it
+   * applies the same legacy-path rewrite the worker does — otherwise it would
+   * hand the agent a manifest whose `pin.path` is empty while the prompt says
+   * to open it and not download. Anything unreadable, malformed, or
+   * un-upgradable yields no injection at all.
+   */
+  private async resolveArtifactRuntime(
+    task: Task,
+    options: { includeMount: boolean },
+  ): Promise<{
+    env: Record<string, string>;
+    volumeMounts: ReturnType<typeof artifactSessionInjection>["volumeMounts"];
+  }> {
+    // Whether to mount is decided by how the container is actually started, not
+    // by whether the task has a retained one: only a docker exec into that
+    // container can rely on mounts made at create time.
+    const injection = artifactSessionInjection(task, this.config, {
+      includeMount: options.includeMount,
+    });
+    if (!injection.hostFile) {
+      return { env: {}, volumeMounts: [] };
+    }
+    let capabilities: ArtifactWorkspaceCapabilities | undefined;
+    try {
+      capabilities = parseArtifactWorkspaceCapabilities(
+        JSON.parse(await readFile(injection.hostFile, "utf8")),
+      );
+    } catch {
+      return { env: {}, volumeMounts: [] };
+    }
+    if (!capabilities || capabilities.artifact_workspace.pins.length === 0) {
+      return { env: {}, volumeMounts: [] };
+    }
+    const upgraded = upgradeLegacyCapabilityPaths(capabilities);
+    if (upgraded) {
+      const hostDir = taskCapabilitiesHostDir(task.id, this.config);
+      if (!hostDir) {
+        return { env: {}, volumeMounts: [] };
+      }
+      try {
+        await writeCapabilitiesFile(hostDir, upgraded);
+      } catch {
+        // Only the on-disk file reaches the container; without a successful
+        // rewrite the agent would read empty paths.
+        this.recordLog(task.id, "system", "Artifact pins could not be upgraded; design sources unavailable in this session");
+        return { env: {}, volumeMounts: [] };
+      }
+    }
+    return {
+      env: injection.env,
+      volumeMounts: injection.volumeMounts,
+    };
+  }
+
+  private oauthEnabled(): boolean {
+    return Boolean(this.config.gitlabOAuthClientId && this.config.gitlabOAuthClientSecret && this.config.gitlabUserTokenEncryptionKey);
+  }
+
+  private recordLog(taskId: string, stream: "stdout" | "system", message: string): void {
+    if (this.axLoaded) {
+      void this.trackAxOperation(async () => { await this.store.addLog(taskId, stream, message).catch(() => undefined); }, true).catch(() => undefined);
+    } else void this.store.addLog(taskId, stream, message).catch(() => undefined);
+  }
+
+  private async audit(
+    task: Task,
+    action: "session_open" | "session_close" | "session_bind",
+    actor: Task["triggerActor"],
+    source: "gitlab" | "console" | "session" | "system",
+    result: string,
+  ): Promise<void> {
+    await this.store.createAuditEvent({
+      actor,
+      action,
+      source,
+      result,
+      taskId: task.id,
+      projectId: task.project.id,
+      mergeRequestIid: task.mergeRequest?.iid,
+      issueIid: task.issue?.iid,
+    }).catch(() => undefined);
+  }
+
+  private async codexGatewayHistoryForSession(task: Task, injection: CredentialInjection | undefined) {
+    if (task.agent !== "codex" || injection?.method !== "apikey" || !this.codexGatewayHistory) return;
+    const sourceTask = task.trigger === "SESSION_OPEN" && task.mergeRequest
+      ? await this.store.getLatestStartedMergeRequestTask(task.project.id, task.mergeRequest.iid) : task;
+    if (!sourceTask || sourceTask.agent !== "codex" || sourceTask.project.id !== task.project.id ||
+        sourceTask.mergeRequest?.iid !== task.mergeRequest?.iid || (sourceTask.generation ?? 1) !== (task.generation ?? 1) ||
+        sourceTask.workspacePath !== task.workspacePath || (task.headSha && sourceTask.headSha !== task.headSha)) return;
+    const source = providerResolvedFromTask(sourceTask);
+    if (source?.gateway !== "codex-apikey" || source.credentialId !== injection.credentialId) return;
+    const session = await this.store.getSession(task.id);
+    if (!session || session.status !== "OPEN") return;
+    const history = await this.codexGatewayHistory.prepare(injection.credentialId, { taskId: task.id, sessionId: session.id });
+    if (!history) return;
+    await this.promoteCodexSessionHistory(sourceTask, history.home);
+    const mount = codexGatewayHistoryMount(this.config, history.sessionsHostPath);
+    return { mount, env: { CODEX_HOME: path.posix.dirname(mount.destination) },
+      release: () => history.release({ kind: "stopped" }) };
+  }
+
+  private async promoteCodexSessionHistory(task: Task, gatewayDir?: string): Promise<void> {
+    if (task.agent !== "codex" || (!gatewayDir && providerResolvedFromTask(task)?.gateway === "codex-apikey")) {
+      return;
+    }
+    // 目录来源恒等于 session 容器当前实际挂的目录。session.ts 的 runnerVolumeMounts
+    // 尚未接 credentialInjection（整体缺省 → 回落全局 CODEX_HOME），改读凭证目录会制造
+    // 读写分叉。切换与接线一起放在 P2-6 的同一个 commit。
+    try {
+      const result = await promoteLatestCodexExecSession({
+        codexHome: gatewayDir ?? this.config.codexHome,
+        cwd: workspaceContainerPathForTask(task),
+      });
+      if (result.status === "promoted") {
+        this.recordLog(task.id, "system", `Promoted Codex exec session for interactive resume: ${result.filePath}`);
+      }
+    } catch (error) {
+      this.recordLog(task.id, "system", `Codex exec session promotion failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private async closeProcess(taskId: string, opening?: SessionOpening): Promise<void> {
+    if (opening && !sameSessionOpening(this.localSessionOpenings.get(taskId), opening)) return;
+    const activeClosing = this.closings.get(taskId);
+    if (activeClosing) return activeClosing;
+    const closing = this.performCloseProcess(taskId, opening);
+    this.closings.set(taskId, closing);
+    try {
+      await closing;
+    } finally {
+      if (this.closings.get(taskId) === closing) this.closings.delete(taskId);
+    }
+  }
+
+  private async performCloseProcess(taskId: string, opening?: SessionOpening): Promise<void> {
+    const belongsToSession = () => opening === undefined || sameSessionOpening(this.localSessionOpenings.get(taskId), opening);
+    if (!belongsToSession()) return;
+    this.closeTrackedSockets(taskId);
+    const start = this.starts.get(taskId);
+    if (start && (!opening || sameSessionOpening(start.opening, opening))) {
+      start.controller.abort();
+      await start.promise.catch(() => undefined);
+    }
+    if (!belongsToSession()) return;
+    const process = this.processes.get(taskId);
+    if (opening && process && !sameSessionOpening(this.processSessionOpenings.get(process), opening)) return;
+    await process?.terminate();
+    if (belongsToSession()) this.cleanupRuntime(taskId);
+  }
+
+  private async forgetReconciledAxProcess(taskId: string, sessionId: string): Promise<boolean> {
+    if (!this.axSessionTask(taskId) || this.starts.has(taskId)) return false;
+    const process = this.processes.get(taskId);
+    if (!process || this.processSessionOpenings.get(process)?.id !== sessionId) return false;
+    const current = await this.store.getSession(taskId);
+    if (current?.id !== sessionId || current.status !== "CLOSED") return false;
+    // A transport failure is not an exit. Only the coordinator's removal of
+    // this exact durable runtime confirms that stop/archive/cleanup completed.
+    if (await this.store.hasAxSessionRuntime(taskId, sessionId)) return false;
+    if (this.processes.get(taskId) !== process || this.starts.has(taskId)) return false;
+    this.closeTrackedSockets(taskId);
+    this.cleanupRuntime(taskId);
+    return true;
+  }
+
+  private cleanupRuntime(taskId: string): void {
+    this.localSessionOpenings.delete(taskId);
+    this.processes.delete(taskId);
+    this.attachDetails.delete(taskId);
+    this.readyAttachDetails.delete(taskId);
+    this.scrollback.delete(taskId);
+    this.redactors.delete(taskId);
+    this.pendingTasks.delete(taskId);
+    const timer = this.expiryTimers.get(taskId);
+    if (timer) clearTimeout(timer);
+    this.expiryTimers.delete(taskId);
+    // A quarantined workspace (container cleanup failed while it may hold
+    // uncommitted session changes) keeps BOTH leases. Releasing only the MR
+    // lease let a rerun task — which starts without a workspacePath — pass
+    // the MR gate and run checkout -B / reset --hard before ever checking the
+    // workspace lease, destroying the very changes quarantine protects
+    // (a previous review review). The leases are only reclaimed by process restart,
+    // matching the workspace lease's existing semantics.
+    //
+    // The MR lease is marked QUARANTINED instead (a previous review review):
+    // this holder's process is confirmed gone (cleanupRuntime runs from the
+    // process close handler / after terminate), only its container removal
+    // failed. That is the ONLY state in which a newer generation may
+    // supersede the lease — an active holder must never be superseded, or two
+    // generations would push the same MR source branch concurrently.
+    if (!this.quarantinedWorkspaces.has(taskId)) {
+      this.workspaceReleases.get(taskId)?.();
+      this.workspaceReleases.delete(taskId);
+      this.mergeRequestLeaseReleases.get(taskId)?.();
+      this.mergeRequestLeaseReleases.delete(taskId);
+    } else {
+      this.mergeRequestLeaseReleases.get(taskId)?.quarantine();
+    }
+    this.sessionMergeRequests.delete(taskId);
+    this.authorizations.delete(taskId);
+  }
+
+  private trackAuthorization(
+    taskId: string,
+    gitlabUserId: number,
+    projectId: number,
+    socket: SocketLike,
+  ): void {
+    const current = this.authorizations.get(taskId);
+    if (current) {
+      current.sockets.add(socket);
+      return;
+    }
+    this.authorizations.set(taskId, {
+      gitlabUserId,
+      projectId,
+      sockets: new Set([socket]),
+    });
+  }
+
+  private closeTrackedSockets(taskId: string, code = 4403, reason = "Session authorization revoked"): void {
+    const authorization = this.authorizations.get(taskId);
+    if (!authorization) return;
+    for (const socket of authorization.sockets) {
+      socket.close(code, reason);
+    }
+  }
+
+  private appendScrollback(taskId: string, chunk: string): void {
+    this.scrollback.get(taskId)?.append(chunk);
+  }
+}
+
+export function hashToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+/**
+ * The attach command shown in the console, the MR note and the iTerm link.
+ * The token travels as CI_AGENT_SESSION_TOKEN, an environment assignment for
+ * this one command, instead of a `--token` argument: it no longer appears in
+ * the client's argv (process listings). Both clients read it — the Go CLI
+ * (`cli/main.go`) and the Node script (`scripts/ci-agent.mjs`) — and both still
+ * accept `--token`, so commands copied before this change keep working.
+ */
+export function sessionCliCommand(taskId: string, token: string, websocketUrl: string): string {
+  return `CI_AGENT_SESSION_TOKEN=${shellQuote(token)} ci-agent attach ${shellQuote(taskId)} --url ${shellQuote(websocketUrl)}`;
+}
+
+/**
+ * iTerm link for the attach command. Prefixed with `env`: a leading
+ * `VAR=value` assignment is shell syntax, and if iTerm2 ever splits the
+ * command itself instead of handing it to a shell, `env` (an ordinary program)
+ * still sets CI_AGENT_SESSION_TOKEN and runs ci-agent. Under a shell the two
+ * forms are equivalent.
+ */
+export function buildItermCommandUrl(cliCommand: string): string {
+  return `iterm2:/command?c=${encodeURIComponent(`env ${cliCommand}`)}`;
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+function mergeRequestIdentityOf(task: Task | undefined): {
+  projectId: number | string;
+  mergeRequestIid: number;
+  generation?: number;
+} | undefined {
+  return task?.mergeRequest
+    ? { projectId: task.project.id, mergeRequestIid: task.mergeRequest.iid, generation: task.generation }
+    : undefined;
+}

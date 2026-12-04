@@ -1,0 +1,19 @@
+审查结果如下，先给出结构化评论：
+
+```json
+{
+  "comments": [
+    {
+      "category": "issue",
+      "severity": "high",
+      "body": "未处理的 Promise rejection 可能导致进程崩溃。",
+      "path": "apps/server/src/worker.ts",
+      "line": 88
+    }
+  ]
+}
+```typescript
+async function run() {
+  await doWork();
+}
+```

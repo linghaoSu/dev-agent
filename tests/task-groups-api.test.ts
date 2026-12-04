@@ -1,0 +1,265 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { createEnforceServerApp } from "./helpers/enforce-app.ts";
+import type { AppConfig } from "../apps/server/src/config.ts";
+import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts";
+import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
+import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
+import type { TaskStatusCounts } from "../apps/server/src/store.ts";
+import type { Task, TaskGroupRow, TaskGroupSummary } from "../packages/shared/src/index.ts";
+
+interface GroupPageResponse {
+  groups: TaskGroupSummary[];
+  nextCursor?: string;
+  statusCounts: TaskStatusCounts;
+}
+
+interface GroupTasksResponse {
+  group: TaskGroupSummary | null;
+  tasks: TaskGroupRow[];
+}
+
+/**
+ * The grouped queue endpoints (docs/design/task-list-grouping.md): a page of
+ * whole groups, a group's rows with review-view tasks folded into their
+ * reviews, and the deep-link lookup.
+ */
+describe("task group API", () => {
+  it("pages whole groups and walks the queue exactly once", async () => {
+    const { store, seed } = await seededStore();
+    const app = await createApp(store);
+    try {
+      const seen: string[] = [];
+      let cursor: string | undefined;
+      let counted = 0;
+      for (let page = 0; page < 10; page += 1) {
+        const query = new URLSearchParams({ limit: "1", ...(cursor ? { cursor } : {}) });
+        const body = (await app.inject({ method: "GET", url: `/api/task-groups?${query}` })).json<GroupPageResponse>();
+        expect(body.groups.length).toBeLessThanOrEqual(1);
+        seen.push(...body.groups.map((group) => group.key));
+        counted += body.groups.reduce((sum, group) => sum + group.taskCount, 0);
+        cursor = body.nextCursor;
+        if (!cursor) break;
+      }
+      expect(seen.sort()).toEqual(["issue:123:7", "mr:123:45", "project:123:SKILL_COMMAND"].sort());
+      // The view task is neither a row nor counted.
+      expect(counted).toBe(5);
+      const head = (await app.inject({ method: "GET", url: "/api/task-groups" })).json<GroupPageResponse>();
+      expect(head.statusCounts.all).toBe(5);
+      expect(head.groups.find((group) => group.key === "mr:123:45")).toMatchObject({
+        kind: "mr",
+        iid: 45,
+        title: "Add feature",
+        taskCount: 3,
+        latestTask: { id: seed.fix.id },
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("folds the review-view task into its review row with the view's status", async () => {
+    const { store, seed } = await seededStore();
+    const app = await createApp(store);
+    try {
+      const body = (await app.inject({ method: "GET", url: "/api/task-groups/mr%3A123%3A45/tasks" })).json<GroupTasksResponse>();
+      expect(body.tasks.map((row) => row.task.id)).toEqual([seed.fix.id, seed.failedReview.id, seed.review.id]);
+      expect(body.tasks.find((row) => row.task.id === seed.review.id)?.reviewView).toEqual({
+        viewId: seed.viewId,
+        status: "READY",
+        viewTaskId: seed.viewTask.id,
+        viewTaskStatus: "COMPLETED",
+      });
+      expect(body.tasks.find((row) => row.task.id === seed.failedReview.id)?.reviewView).toBeUndefined();
+      expect(body.group).toMatchObject({ key: "mr:123:45", taskCount: 3 });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("returns only the matching rows of a group under a filter", async () => {
+    const { store, seed } = await seededStore();
+    const app = await createApp(store);
+    try {
+      const body = (await app.inject({ method: "GET", url: "/api/task-groups/mr%3A123%3A45/tasks?filter=failed" })).json<GroupTasksResponse>();
+      expect(body.tasks.map((row) => row.task.id)).toEqual([seed.failedReview.id]);
+      expect(body.group).toMatchObject({ taskCount: 1, latestTask: { id: seed.failedReview.id } });
+
+      const page = (await app.inject({ method: "GET", url: "/api/task-groups?filter=failed" })).json<GroupPageResponse>();
+      expect(page.groups.map((group) => group.key)).toEqual(["mr:123:45"]);
+      expect(page.statusCounts.failed).toBe(1);
+
+      const empty = (await app.inject({ method: "GET", url: "/api/task-groups/issue%3A123%3A7/tasks?filter=failed" })).json<GroupTasksResponse>();
+      expect(empty).toEqual({ group: null, tasks: [] });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("locates a deep-linked task, resolving a view task to its review row", async () => {
+    const { store, seed } = await seededStore();
+    const app = await createApp(store);
+    try {
+      const view = (await app.inject({ method: "GET", url: `/api/task-groups/locate?task=${seed.viewTask.id}` })).json();
+      expect(view).toMatchObject({ groupKey: "mr:123:45", rowTaskId: seed.review.id, group: { key: "mr:123:45" } });
+
+      // Under a filter that hides the group the row is still named; the group is not.
+      const filtered = (await app.inject({ method: "GET", url: `/api/task-groups/locate?task=${seed.plan.id}&filter=failed` })).json();
+      expect(filtered).toEqual({ groupKey: "issue:123:7", rowTaskId: seed.plan.id, group: null });
+
+      const standalone = (await app.inject({ method: "GET", url: `/api/task-groups/locate?task=${seed.standalone.id}` })).json();
+      expect(standalone).toMatchObject({ groupKey: "project:123:SKILL_COMMAND", rowTaskId: seed.standalone.id });
+
+      expect((await app.inject({ method: "GET", url: "/api/task-groups/locate?task=missing" })).statusCode).toBe(404);
+      expect((await app.inject({ method: "GET", url: "/api/task-groups/locate" })).statusCode).toBe(400);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("rejects malformed group keys and hides unknown groups", async () => {
+    const { store } = await seededStore();
+    const app = await createApp(store);
+    try {
+      expect((await app.inject({ method: "GET", url: "/api/task-groups/nonsense/tasks" })).statusCode).toBe(400);
+      expect((await app.inject({ method: "GET", url: "/api/task-groups/mr%3A999%3A1/tasks" })).statusCode).toBe(404);
+      // A malformed cursor reads from the head instead of failing the poll.
+      const body = (await app.inject({ method: "GET", url: "/api/task-groups?cursor=junk" })).json<GroupPageResponse>();
+      expect(body.groups).toHaveLength(3);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe("a review view still running after its review finished", () => {
+  it("keeps its group under 运行中 and lists it there so it can be cancelled on its own", async () => {
+    const store = new InMemoryStore();
+    const base = {
+      project: { id: 123, pathWithNamespace: "group/project" },
+      mergeRequest: { iid: 46, title: "View only", sourceBranch: "feature", targetBranch: "main" },
+      agent: "codex" as const,
+      headSha: "sha-v",
+    };
+    const review = await store.createTask({ ...base, trigger: "MR_UPDATED_REVIEW", payload: {} });
+    await store.updateTask(review.id, { status: "COMPLETED" });
+    const { view } = await store.createReviewView({
+      projectId: 123, mergeRequestIid: 46, generation: 1, headSha: "sha-v", baseSha: "b", startSha: "b", reviewTaskId: review.id, status: "GENERATING",
+    });
+    const viewTask = await store.createTask({
+      ...base, trigger: "MR_REVIEW_VIEW", payload: { reviewView: { viewId: view.id, reviewTaskId: review.id, coldStart: false } },
+    });
+    await store.updateTask(viewTask.id, { status: "RUNNING" });
+    await store.updateReviewView(view.id, { viewTaskId: viewTask.id });
+    const app = await createApp(store);
+    try {
+      const running = (await app.inject({ method: "GET", url: "/api/task-groups?filter=running" })).json<GroupPageResponse>();
+      expect(running.groups.map((group) => group.key)).toEqual(["mr:123:46"]);
+      expect(running.statusCounts.running).toBe(1);
+      const rows = (await app.inject({ method: "GET", url: "/api/task-groups/mr%3A123%3A46/tasks?filter=running" })).json<GroupTasksResponse>();
+      expect(rows.group).not.toBeNull();
+      expect(rows.tasks.map((row) => row.task.id)).toEqual([viewTask.id]);
+      // Under "all" the view stays folded into its review and is not counted.
+      const all = (await app.inject({ method: "GET", url: "/api/task-groups" })).json<GroupPageResponse>();
+      expect(all.groups.find((group) => group.key === "mr:123:46")?.taskCount).toBe(1);
+      expect(all.statusCounts.all).toBe(1);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+async function seededStore() {
+  const store = new InMemoryStore();
+  let counter = 0;
+  const create = async (patch: Partial<CreateTaskInput>, status: Task["status"]): Promise<Task> => {
+    counter += 1;
+    const task = await store.createTask({
+      trigger: "MR_UPDATED_REVIEW",
+      project: { id: 123, pathWithNamespace: "group/project" },
+      mergeRequest: { iid: 45, title: "Add feature", sourceBranch: "feature", targetBranch: "main" },
+      agent: "codex",
+      payload: {},
+      headSha: `sha-${counter}`,
+      rerunReason: `group-api-${counter}`,
+      ...patch,
+    });
+    // Spaced creation times so "newest first" is unambiguous.
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    return store.updateTask(task.id, { status });
+  };
+  const plan = await create({
+    trigger: "ISSUE_ASSIGNED_PLAN",
+    mergeRequest: undefined,
+    issue: { iid: 7, title: "Plan rollout" },
+  }, "COMPLETED");
+  const review = await create({}, "COMPLETED");
+  const { view } = await store.createReviewView({
+    projectId: 123,
+    mergeRequestIid: 45,
+    generation: 1,
+    headSha: review.headSha!,
+    baseSha: "base",
+    startSha: "start",
+    reviewTaskId: review.id,
+    status: "GENERATING",
+  });
+  await store.updateReviewView(view.id, { status: "READY" });
+  const viewTask = await create({
+    trigger: "MR_REVIEW_VIEW",
+    headSha: review.headSha,
+    payload: { reviewView: { viewId: view.id, reviewTaskId: review.id, coldStart: false } },
+  }, "COMPLETED");
+  const failedReview = await create({}, "FAILED");
+  const fix = await create({ trigger: "SLASH_FIX" }, "RUNNING");
+  const standalone = await create({ trigger: "SKILL_COMMAND", mergeRequest: undefined }, "COMPLETED");
+  return { store, seed: { plan, review, viewId: view.id, viewTask, failedReview, fix, standalone } };
+}
+
+async function createApp(store: InMemoryStore) {
+  return createEnforceServerApp({
+    config: createConfig(),
+    store,
+    queue: {
+      enqueue: vi.fn(async () => undefined),
+      enqueueReportRetry: vi.fn(async () => undefined),
+      start: vi.fn(),
+      close: vi.fn(async () => undefined),
+    } satisfies TaskQueueAdapter,
+    runner: {
+      ensurePersistentContainer: vi.fn(async () => "ci-agent-mr-123-45"),
+      stopPersistentContainer: vi.fn(async () => undefined),
+    } as unknown as DockerAgentRunner,
+  });
+}
+
+function createConfig(): AppConfig {
+  return {
+    port: 8787,
+    publicBaseUrl: "https://ci-agent.example",
+    gitlabUrl: "https://gitlab.example",
+    gitlabToken: "token",
+    botUsername: "labmate",
+    agentGitUserName: "dev-agent-bot",
+    agentGitUserEmail: "dev-agent@users.noreply.github.com",
+    ignoredUsers: [],
+    mrAutoFixEnabled: true,
+    defaultAgent: "codex",
+    runnerImage: "runner:latest",
+    workspaceRoot: "/tmp/ci-agent",
+    defaultBranch: "main",
+    retention: {
+      workspaceTtlDays: 30,
+      terminalTaskTtlDays: 30,
+      closedLifecycleTtlDays: 30,
+      closedSessionTtlDays: 7,
+      maxLogsPerTask: 1000,
+      promptTextTtlDays: 7,
+      sweepIntervalMs: 21_600_000,
+      browserArtifactTtlDays: 30,
+      browserVideoTtlDays: 7,
+      workspaceDeletesPerSweep: 5,
+      workspaceDeletePauseMs: 5_000,
+    },
+  } as AppConfig;
+}

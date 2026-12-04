@@ -1,0 +1,17 @@
+{
+  "comments": [
+    {
+      "body": "`refs` 可能为 undefined，直接解引用会抛错。",
+      "title": "潜在空指针",
+      "location": {
+        "path": "apps/server/src/reporter.ts",
+        "line": 275
+      }
+    }
+  ],
+  "funnel": {
+    "candidateBlocks": 1,
+    "parsedBlocks": 1,
+    "extractedComments": 1
+  }
+}

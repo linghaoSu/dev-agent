@@ -1,0 +1,19 @@
+{
+  "comments": [
+    {
+      "body": "打开的文件句柄未在 finally 中关闭。",
+      "category": "issue",
+      "severity": "high",
+      "title": "资源泄漏",
+      "location": {
+        "path": "apps/server/src/workspace.ts",
+        "line": 145
+      }
+    }
+  ],
+  "funnel": {
+    "candidateBlocks": 3,
+    "parsedBlocks": 2,
+    "extractedComments": 1
+  }
+}

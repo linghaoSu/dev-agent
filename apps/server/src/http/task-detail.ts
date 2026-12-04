@@ -1,0 +1,310 @@
+import type { CodexGatewayHistory } from "../codex-gateway-history.ts";
+import { providerResolvedFromTask } from "../provider-config.ts";
+// Console task detail: the task with its logs, usage, subagent threads and
+// browser artifacts, plus the on-demand sub-resources (a skill's SKILL.md, a
+// prompt block, the rebuilt prompt segments, a browser artifact file, the
+// logs alone). Moved out of createServerApp (app.ts)
+// (consolidation-plan-2026-11 §5 1.1).
+import { access } from "node:fs/promises";
+import path from "node:path";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { agentTokenUsageBaseline, parseAgentThreadId, parseAgentTokenUsage, parseSkillContent, type ReviewViewProfileFiltered, type SecretRedactor, type Task } from "@ci-agent/shared";
+import type { ServerAppDependencies } from "../app.ts";
+import { browserArtifactsWithUrls, browserPreviewUrlForTask, openBrowserArtifactFile, readBrowserArtifacts, resolveBrowserTaskArtifactDir } from "../browser-artifacts.ts";
+import { codexHistoryDirForTask } from "../codex-history-dir.ts";
+import { readCodexSubagentThreads } from "../codex-subagent-history.ts";
+import { browserTaskArtifactDirCandidates } from "../runner-options.ts";
+import { runnerContextReuseFromPayload } from "../context-reuse.ts";
+import type { TaskSnapshotStore } from "../store.ts";
+import { rebuildPromptFromBlocks } from "../prompt-preview.ts";
+import { auditForOperatorApi, browserArtifactContentType, browserArtifactUrl, logsForOperatorApi, parseByteRange, taskForOperatorApi, type TaskApiOptions } from "./operator-api.ts";
+import { oauthUserFromRequest } from "./gitlab-user-auth.ts";
+import { REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
+
+export interface TaskDetailRouteDeps {
+  codexGatewayHistory?: CodexGatewayHistory;
+  config: ServerAppDependencies["config"];
+  store: ServerAppDependencies["store"];
+  sessions: Pick<NonNullable<ServerAppDependencies["sessions"]>, "hasConfirmedTerminalResize">;
+  taskForUser: RouteAccess["taskForUser"];
+  taskApiOptions: () => TaskApiOptions;
+  operatorLogRedactor: SecretRedactor;
+  /**
+   * What the project profile output filter kept off GitLab for this task,
+   * passed in so this kernel file does not import the project profile module.
+   */
+  taskProfileFiltered(request: FastifyRequest, task: Task): Promise<{ profileFiltered?: ReviewViewProfileFiltered }>;
+}
+
+export function registerTaskDetailRoutes(fastify: FastifyInstance, {
+  config, store, sessions, codexGatewayHistory, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
+}: TaskDetailRouteDeps): void {
+  fastify.get("/api/tasks/:taskId", async (request, reply) => {
+    const taskId = (request.params as { taskId: string }).taskId;
+    const task = await taskForUser(request, reply, taskId, REPORTER_ACCESS);
+    if (!task) return reply;
+    const logs = await store.getLogs(taskId);
+    const previousTaskId = runnerContextReuseFromPayload(task.payload)?.previous?.taskId;
+    const baselineLogs = previousTaskId ? await store.getLogs(previousTaskId) : [];
+    const browserTaskDir = await resolveBrowserTaskArtifactDir(browserTaskArtifactDirCandidates(task, config));
+    const browserArtifacts = await readBrowserArtifacts(browserTaskDir);
+    // `codex exec --json` projects the ROOT thread only, so a delegation shows
+    // up on the stream as an empty `wait` and the child's work is invisible.
+    // The child threads write their own rollout files naming this thread as
+    // their parent, which is the only place that work can be recovered from.
+    // The task window is required, not decorative: a resumed Codex session
+    // keeps its root thread id, so without it an old task would show children
+    // spawned by a LATER run of that same session.
+    // enforce 下历史任务的会话在它当时那个凭证目录里；目录解不出来（凭证已删、
+    // 旧行的 storageDir 与 id 不一致）就读空，绝不回落全局目录。
+    const route = providerResolvedFromTask(task);
+    const codexHistoryDir = route?.gateway === "codex-apikey" && route.credentialId
+      ? await codexGatewayHistory?.homeForTask(route.credentialId, task.id).catch(() => undefined)
+      : codexHistoryDirForTask(config, task);
+    const subagentThreads = codexHistoryDir
+      ? await readCodexSubagentThreads({
+        codexHome: codexHistoryDir,
+        parentThreadId: parseAgentThreadId(logs) ?? "",
+        startedAt: task.startedAt ?? task.createdAt,
+        completedAt: task.completedAt,
+      }).catch(() => [])
+      : [];
+    // 目录是按 credentialId 重建的，可能与运行时 `storageDir ?? id` 的回退不一致。
+    // readCodexSubagentThreads 对缺目录静默返回空，这条日志是运维区分「凭证已删」
+    // 与「storageDir 不一致」的唯一线索。探测只在空结果时做，且必须异步：
+    // CREDENTIALS_ROOT 可能落在网络文件系统上，同步探测会阻塞整个事件循环。
+    if (codexHistoryDir && subagentThreads.length === 0) {
+      const missing = await access(path.join(codexHistoryDir, "sessions")).then(() => false, () => true);
+      if (missing) {
+        request.log.debug(
+          { taskId, codexHistoryDir },
+          "codex subagent history dir missing (rebuilt from credentialId)",
+        );
+      }
+    }
+    const session = await store.getSession(taskId);
+    const gitlabUserId = oauthUserFromRequest(request)?.id;
+    const sessionTerminalResize = gitlabUserId !== undefined && session?.status === "OPEN" &&
+      session.gitlabUserId === gitlabUserId &&
+      await sessions.hasConfirmedTerminalResize(task, session.id, gitlabUserId).catch(() => false);
+    return {
+      task: taskForOperatorApi(task, taskApiOptions()),
+      logs: logsForOperatorApi(logs, operatorLogRedactor),
+      tokenUsage: parseAgentTokenUsage(logs, { baselineLogs }),
+      // Codex reports usage as a running SESSION total, so a resumed task must
+      // subtract where the previous one left off. The browser recomputes
+      // per-turn usage and needs the same carry-over — the derived baseline
+      // rather than the previous task's whole log.
+      tokenUsageBaseline: agentTokenUsageBaseline(baselineLogs),
+      subagentThreads,
+      browserArtifacts: await browserArtifactsWithUrls(
+        browserTaskDir,
+        browserArtifacts,
+        (relativePath) => browserArtifactUrl(taskId, relativePath),
+      ),
+      browserPreviewUrl: task.status === "RUNNING" ? browserPreviewUrlForTask(config, task.id) : undefined,
+      auditEvents: (await store.listAuditEvents({ taskId })).map(auditForOperatorApi),
+      session,
+      ...(sessionTerminalResize ? { sessionTerminalResize: true } : {}),
+      // Frontmatter is parsed from the FULL content, not the preview: the
+      // 240-character cut usually lands inside the block, before its closing
+      // `---`, so parsing browser-side would fail on most skills. The body
+      // preview stays truncated — the whole file is served on demand by
+      // /api/tasks/:taskId/skills/:skillId.
+      // Ordinals whose text is still retained. The composition on the task row
+      // lists every block forever; the text expires far sooner, so the console
+      // needs to know which blocks are actually openable rather than offering
+      // a click that 404s.
+      // Only blocks whose stored text still matches the task's recorded
+      // composition. The two are written separately and either write can fail
+      // on its own, so a rebuilt prompt can leave old text sitting under the
+      // new composition's ordinals — text that was never sent, presented as an
+      // audit record. Comparing hashes makes that mismatch invisible instead
+      // of misleading.
+      promptBlocksAvailable: await currentPromptBlockOrdinals(task, store, taskId),
+      // project-profile-design §2.2.10: what the output filter kept off GitLab, so it can be
+      // read and restored from the task detail too (a review without a review view).
+      ...(await taskProfileFiltered(request, task)),
+      skills: (await store.getSkills(taskId)).map(({ content, ...skill }) => {
+        const parsed = parseSkillContent(content);
+        return {
+          ...skill,
+          ...(parsed.frontmatter ? { frontmatter: parsed.frontmatter } : {}),
+          bodyPreview: parsed.body.slice(0, 240),
+          contentBytes: Buffer.byteLength(content, "utf8"),
+        };
+      }),
+    };
+  });
+
+  /**
+   * A skill's full `SKILL.md`.
+   *
+   * Served on demand rather than inlined into the task detail: a task carries
+   * 15 skills and detail is polled every 5 seconds while a task runs, so
+   * shipping every file on every poll would dwarf the rest of the response.
+   * The content is already stored (SkillSnapshot.content); this only exposes
+   * what the console needs to show it, behind the same project access check as
+   * the task itself.
+   */
+  fastify.get("/api/tasks/:taskId/skills/:skillId", async (request, reply) => {
+    const { taskId, skillId } = request.params as { taskId: string; skillId: string };
+    const task = await taskForUser(request, reply, taskId, REPORTER_ACCESS);
+    if (!task) return reply;
+    // Looked up within the task's own skills, so a skill id from another task
+    // cannot be read through a task the caller happens to have access to.
+    const skill = (await store.getSkills(taskId)).find((entry) => entry.id === skillId);
+    if (!skill) {
+      return reply.code(404).send({ error: "Skill not found" });
+    }
+    const parsed = parseSkillContent(skill.content);
+    return {
+      id: skill.id,
+      name: skill.name,
+      source: skill.source,
+      contentHash: skill.contentHash,
+      ...(parsed.frontmatter ? { frontmatter: parsed.frontmatter } : {}),
+      body: parsed.body,
+      content: skill.content,
+    };
+  });
+
+  /**
+   * The verbatim text of one prompt block.
+   *
+   * Served per block and on demand: an assembled prompt runs to hundreds of
+   * kilobytes, and the provenance panel only ever shows one block at a time.
+   *
+   * The text was redacted before it was stored (see Worker.persistPromptComposition),
+   * so no scrubbing happens here — but it still carries the MR diff and the
+   * GitLab context, so it sits behind the same project access check as the task
+   * and is dropped by its own short retention sweep.
+   */
+  fastify.get("/api/tasks/:taskId/prompt-blocks/:ordinal", async (request, reply) => {
+    const { taskId, ordinal } = request.params as { taskId: string; ordinal: string };
+    const task = await taskForUser(request, reply, taskId, REPORTER_ACCESS);
+    if (!task) return reply;
+    const parsedOrdinal = Number(ordinal);
+    const block = Number.isInteger(parsedOrdinal)
+      ? await store.getPromptBlock(taskId, parsedOrdinal)
+      : undefined;
+    // Same check as the listing: text whose hash is not in the task's current
+    // composition did not come from the prompt that ran.
+    const currentHashes = new Set(task.promptComposition?.blocks.map((entry) => entry.hash) ?? []);
+    if (!block || !currentHashes.has(block.contentHash)) {
+      // Also the expired case: prompt text ages out well before the task does,
+      // so a task page older than the TTL has blocks listed with no text.
+      return reply.code(404).send({ error: "Prompt block not found or expired" });
+    }
+    return {
+      ordinal: block.ordinal,
+      blockId: block.blockId,
+      contentHash: block.contentHash,
+      content: block.content,
+      createdAt: block.createdAt,
+    };
+  });
+
+  /**
+   * The task's whole prompt, rebuilt from its stored block texts and cut into
+   * layered segments (slot-prompt-preview-plan Q9) — the same view the
+   * binding preview shows. The prompt itself is not stored, only its blocks;
+   * same access check and same retention as a single block.
+   */
+  fastify.get("/api/tasks/:taskId/prompt-segments", async (request, reply) => {
+    const { taskId } = request.params as { taskId: string };
+    const task = await taskForUser(request, reply, taskId, REPORTER_ACCESS);
+    if (!task) return reply;
+    const currentHashes = new Set(task.promptComposition?.blocks.map((entry) => entry.hash) ?? []);
+    const blocks = (await store.getPromptBlocks(taskId)).filter((block) => currentHashes.has(block.contentHash));
+    if (blocks.length === 0) {
+      return reply.code(404).send({ error: "Prompt text not found or expired" });
+    }
+    const { segments } = rebuildPromptFromBlocks(blocks);
+    return {
+      segments,
+      // Some block texts expired or failed to store: what is shown is partial.
+      complete: blocks.length === (task.promptComposition?.blocks.length ?? 0),
+      // Tasks from before every block was tracked (stage A) lack the task lines and result contracts.
+      fullyTracked: blocks.some((block) => block.blockId === "task-statement"),
+    };
+  });
+
+  fastify.get("/api/tasks/:taskId/browser-artifacts/file", async (request, reply) => {
+    const { taskId } = request.params as { taskId: string };
+    const relativePath = typeof (request.query as { path?: unknown }).path === "string"
+      ? (request.query as { path: string }).path
+      : "";
+    const task = await taskForUser(request, reply, taskId, REPORTER_ACCESS);
+    if (!task) return reply;
+    try {
+      const browserTaskDir = await resolveBrowserTaskArtifactDir(browserTaskArtifactDirCandidates(task, config));
+      const artifacts = await readBrowserArtifacts(browserTaskDir);
+      const opened = await openBrowserArtifactFile(browserTaskDir, relativePath, artifacts);
+      if (!opened) {
+        return reply.code(404).send({ error: "Browser artifact not found" });
+      }
+      let streamOwnsFile = false;
+      try {
+        const range = parseByteRange(request.headers.range, opened.stat.size);
+        if (range === "unsatisfiable") {
+          return reply
+            .code(416)
+            .header("Content-Range", `bytes */${opened.stat.size}`)
+            .send();
+        }
+        reply.type(browserArtifactContentType(opened.filePath)).header("Accept-Ranges", "bytes");
+        const stream = opened.file.createReadStream({
+          ...(range ? { start: range.start, end: range.end } : {}),
+          autoClose: true,
+        });
+        streamOwnsFile = true;
+        if (range) {
+          return reply
+            .code(206)
+            .header("Content-Length", range.end - range.start + 1)
+            .header("Content-Range", `bytes ${range.start}-${range.end}/${opened.stat.size}`)
+            .send(stream);
+        }
+        return reply
+          .header("Content-Length", opened.stat.size)
+          .send(stream);
+      } finally {
+        if (!streamOwnsFile) {
+          await opened.file.close().catch(() => undefined);
+        }
+      }
+    } catch {
+      return reply.code(404).send({ error: "Browser artifact not found" });
+    }
+  });
+
+  fastify.get("/api/tasks/:taskId/logs", async (request, reply) => {
+    const taskId = (request.params as { taskId: string }).taskId;
+    if (!(await taskForUser(request, reply, taskId, REPORTER_ACCESS))) return reply;
+    return { logs: logsForOperatorApi(await store.getLogs(taskId), operatorLogRedactor) };
+  });
+}
+
+/**
+ * Ordinals whose stored text belongs to the task's current prompt.
+ *
+ * The composition (on the task row) and the block text (its own table) are
+ * written separately, and each swallows its own failure so a transient
+ * database error cannot fail a task before the agent runs. That leaves a
+ * window where one succeeded and the other did not. Matching on hash closes it
+ * at the read side, which covers every combination rather than just the one
+ * ordering a transaction would fix.
+ */
+async function currentPromptBlockOrdinals(
+  task: Task,
+  store: Pick<TaskSnapshotStore, "listPromptBlockOrdinals">,
+  taskId: string,
+): Promise<number[]> {
+  const hashes = new Set(task.promptComposition?.blocks.map((block) => block.hash) ?? []);
+  if (hashes.size === 0) {
+    return [];
+  }
+  const stored = await store.listPromptBlockOrdinals(taskId);
+  return stored.filter((block) => hashes.has(block.contentHash)).map((block) => block.ordinal);
+}

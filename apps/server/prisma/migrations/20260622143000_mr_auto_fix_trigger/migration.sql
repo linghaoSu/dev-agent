@@ -1,0 +1,1 @@
+ALTER TYPE "TriggerType" ADD VALUE 'MR_AUTO_FIX';

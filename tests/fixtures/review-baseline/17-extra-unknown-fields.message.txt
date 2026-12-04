@@ -1,0 +1,21 @@
+```json
+{
+  "changeSummary": "包含额外未知字段的载荷",
+  "schemaVersion": 3,
+  "generatedBy": "legacy-skill-pack",
+  "comments": [
+    {
+      "category": "issue",
+      "severity": "high",
+      "title": "并发写入未加锁",
+      "body": "两个 worker 可能同时写入同一 task 行。",
+      "path": "apps/server/src/worker.ts",
+      "line": 1940,
+      "confidence": 0.92,
+      "ruleId": "concurrency/unlocked-write",
+      "tags": ["concurrency", "data-race"]
+    }
+  ],
+  "metrics": { "durationMs": 41200 }
+}
+```

@@ -1,0 +1,308 @@
+import { randomBytes } from "node:crypto";
+import { get as httpGet } from "node:http";
+import { Writable } from "node:stream";
+
+import Fastify from "fastify";
+import { describe, expect, it } from "vitest";
+
+import type { Task } from "../packages/shared/src/index.ts";
+import type { ActorWriteAuthUser } from "../apps/server/src/actor-identity.ts";
+import {
+  createActorTokenFeed,
+  GIT_CREDENTIAL_GRANT_ENV,
+  GIT_CREDENTIAL_GRANT_PREFIX,
+  GIT_CREDENTIAL_PATH,
+  GIT_CREDENTIAL_URL_ENV,
+  gitCredentialEnv,
+  issueGitCredentialGrant,
+  readGitCredentialGrant,
+} from "../apps/server/src/git-credential-grant.ts";
+import { registerGitCredentialRoute } from "../apps/server/src/http/git-credential.ts";
+
+const key = randomBytes(32);
+const otherKey = randomBytes(32);
+const now = new Date("2026-11-17T06:39:12.000Z");
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((complete) => { resolve = complete; });
+  return { promise, resolve };
+}
+
+describe("git credential grant", () => {
+  it("round-trips task and actor, and rejects tampering, other keys and expiry", () => {
+    const grant = issueGitCredentialGrant({ taskId: "task-1", gitlabUserId: 2017, runOwner: "owner-a", now }, key);
+    expect(grant.startsWith(GIT_CREDENTIAL_GRANT_PREFIX)).toBe(true);
+    expect(readGitCredentialGrant(grant, key, now)).toEqual({ taskId: "task-1", gitlabUserId: 2017, runOwner: "owner-a" });
+
+    expect(readGitCredentialGrant(grant, otherKey, now)).toBeUndefined();
+    // Flip one ciphertext byte so the grant is always actually altered.
+    const [iv, tag, cipher] = grant.slice(GIT_CREDENTIAL_GRANT_PREFIX.length).split(".");
+    const flipped = Buffer.from(cipher!, "base64url");
+    flipped[0] = flipped[0]! ^ 0xff;
+    expect(readGitCredentialGrant(`${GIT_CREDENTIAL_GRANT_PREFIX}${iv}.${tag}.${flipped.toString("base64url")}`, key, now)).toBeUndefined();
+    expect(readGitCredentialGrant(grant.slice(GIT_CREDENTIAL_GRANT_PREFIX.length), key, now)).toBeUndefined();
+    expect(readGitCredentialGrant(undefined, key, now)).toBeUndefined();
+    expect(readGitCredentialGrant(grant, key, new Date(now.getTime() + 24 * 60 * 60 * 1000))).toBeUndefined();
+  });
+
+  it("builds container env with the credential URL under the given base", () => {
+    expect(gitCredentialEnv("http://127.0.0.1:8080/", "ci-agent-git-x")).toEqual({
+      [GIT_CREDENTIAL_URL_ENV]: `http://127.0.0.1:8080${GIT_CREDENTIAL_PATH}`,
+      [GIT_CREDENTIAL_GRANT_ENV]: "ci-agent-git-x",
+    });
+  });
+});
+
+describe("git credential route", () => {
+  const actor = { gitlabUserId: 2017, username: "sample-maintainer" };
+  const runningFix = {
+    id: "task-1",
+    trigger: "SLASH_FIX",
+    status: "RUNNING",
+    triggerActor: actor,
+    runOwner: "owner-a",
+    runClaimUntil: new Date(now.getTime() + 60_000).toISOString(),
+  } as unknown as Task;
+  const user = (overrides: Partial<ActorWriteAuthUser> = {}): ActorWriteAuthUser => ({
+    id: 2017,
+    username: "sample-maintainer",
+    scopes: ["api", "write_repository"],
+    accessToken: "current-oauth-token",
+    ...overrides,
+  });
+
+  async function setup(options: {
+    task?: Task;
+    /** Task rows returned after the GitLab round trip (the second lookup). */
+    taskAfterAuth?: Task;
+    authenticate?: () => Promise<ActorWriteAuthUser | undefined>;
+    loggerUnavailable?: boolean;
+    onResponseClose?: () => void;
+    onTokenServed?: () => void;
+  } = {}) {
+    const redemptions: Record<string, unknown>[] = [];
+    const app = Fastify({
+      genReqId: () => "git-credential-request",
+      disableRequestLogging: true,
+      logger: { stream: new Writable({
+        write(chunk, _encoding, done) {
+          const event = JSON.parse(String(chunk));
+          if (event.event === "git_credential_redeemed") redemptions.push(event);
+          done();
+        },
+      }) },
+    });
+    if (options.onResponseClose) {
+      const onResponseClose = options.onResponseClose;
+      app.addHook("onRequest", async (_request, reply) => {
+        reply.raw.once("close", onResponseClose);
+      });
+    }
+    if (options.loggerUnavailable) {
+      app.addHook("onRequest", async request => {
+        request.log.info = () => { throw new Error("log sink unavailable"); };
+      });
+    }
+    const calls: number[] = [];
+    const served: Array<[number, string]> = [];
+    let authenticated = false;
+    registerGitCredentialRoute(app, {
+      key,
+      getTask: async (id) => {
+        if (id !== "task-1") return undefined;
+        return authenticated && options.taskAfterAuth ? options.taskAfterAuth : options.task ?? runningFix;
+      },
+      onTokenServed: (gitlabUserId, token) => {
+        served.push([gitlabUserId, token]);
+        options.onTokenServed?.();
+      },
+      authenticateUserId: async (gitlabUserId) => {
+        calls.push(gitlabUserId);
+        authenticated = true;
+        return options.authenticate ? options.authenticate() : user();
+      },
+      hasWriteScope: (candidate) => candidate.scopes.includes("write_repository") || candidate.scopes.includes("api"),
+      now: () => now,
+    });
+    await app.ready();
+    const get = (grant?: string) => app.inject({
+      method: "GET",
+      url: GIT_CREDENTIAL_PATH,
+      headers: grant ? { authorization: `Bearer ${grant}` } : {},
+    });
+    return { app, get, calls, served, redemptions };
+  }
+
+  const grantFor = (gitlabUserId = 2017, taskId = "task-1", runOwner = "owner-a") =>
+    issueGitCredentialGrant({ taskId, gitlabUserId, runOwner, now }, key);
+
+  it("returns the actor's current token for a running write task", async () => {
+    const { app, get, calls, served, redemptions } = await setup();
+    const grant = grantFor();
+    const response = await get(grant);
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toBe("current-oauth-token");
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(calls).toEqual([2017]);
+    // Published for redaction before the container ever sees it.
+    expect(served).toEqual([[2017, "current-oauth-token"]]);
+    expect(redemptions).toEqual([expect.objectContaining({
+      reqId: "git-credential-request", event: "git_credential_redeemed", taskId: "task-1",
+    })]);
+    for (const value of [grant, "current-oauth-token", "owner-a", "authorization"]) {
+      expect(JSON.stringify(redemptions)).not.toContain(value);
+    }
+    await app.close();
+  });
+
+  it("does not audit an authorized HEAD with no credential body", async () => {
+    const { app, redemptions } = await setup();
+    try {
+      const response = await app.inject({
+        method: "HEAD",
+        url: GIT_CREDENTIAL_PATH,
+        headers: { authorization: `Bearer ${grantFor()}` },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.body).toBe("");
+      expect(redemptions).toEqual([]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("does not audit a GET that disconnects while OAuth is pending", async () => {
+    const authStarted = deferred<void>();
+    const authorization = deferred<ActorWriteAuthUser>();
+    const responseClosed = deferred<void>();
+    const tokenServed = deferred<void>();
+    const { app, redemptions } = await setup({
+      authenticate: () => {
+        authStarted.resolve();
+        return authorization.promise;
+      },
+      onResponseClose: responseClosed.resolve,
+      onTokenServed: tokenServed.resolve,
+    });
+    try {
+      const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+      const request = httpGet(new URL(GIT_CREDENTIAL_PATH, origin), { headers: { authorization: `Bearer ${grantFor()}` } });
+      request.on("error", () => {});
+      await authStarted.promise;
+      request.destroy();
+      await responseClosed.promise;
+      authorization.resolve(user());
+      await tokenServed.promise;
+      expect(redemptions).toEqual([]);
+    } finally {
+      authorization.resolve(user());
+      await app.close();
+    }
+  });
+
+  it("serves the credential even when the audit logger throws", async () => {
+    const { app, get } = await setup({ loggerUnavailable: true });
+    const response = await get(grantFor());
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toBe("current-oauth-token");
+    await app.close();
+  });
+
+  it("uses the approval actor when there is one", async () => {
+    const task = { ...runningFix, triggerActor: { gitlabUserId: 1 }, approvalActor: actor } as unknown as Task;
+    const { app, get } = await setup({ task });
+    expect((await get(grantFor())).statusCode).toBe(200);
+    expect((await get(grantFor(1))).statusCode).toBe(403);
+    await app.close();
+  });
+
+  it("rejects missing, forged and foreign-key grants without touching GitLab", async () => {
+    const { app, get, calls, redemptions } = await setup();
+    expect((await get()).statusCode).toBe(401);
+    expect((await get("ci-agent-git-forged")).statusCode).toBe(401);
+    expect((await get(issueGitCredentialGrant({ taskId: "task-1", gitlabUserId: 2017, runOwner: "owner-a", now }, otherKey))).statusCode).toBe(401);
+    expect(calls).toEqual([]);
+    expect(redemptions).toEqual([]);
+    await app.close();
+  });
+
+  it("refuses once the task stopped running, for read-only tasks, unknown tasks and other users", async () => {
+    for (const task of [
+      { ...runningFix, status: "COMPLETED" },
+      { ...runningFix, trigger: "MR_UPDATED_REVIEW" },
+      // Writes to the repo, but the server pushes it; the container never needs the token.
+      { ...runningFix, trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION" },
+      // Reclaimed by another worker after the lease lapsed: the old run's grant must die.
+      { ...runningFix, runOwner: "owner-b" },
+      { ...runningFix, runClaimUntil: new Date(now.getTime() - 1).toISOString() },
+    ] as unknown as Task[]) {
+      const { app, get, calls } = await setup({ task });
+      expect((await get(grantFor())).statusCode).toBe(403);
+      expect(calls).toEqual([]);
+      await app.close();
+    }
+    const { app, get } = await setup();
+    expect((await get(grantFor(2017, "task-2"))).statusCode).toBe(403);
+    expect((await get(grantFor(80))).statusCode).toBe(403);
+    await app.close();
+  });
+
+  it("re-checks the run after the GitLab round trip and serves nothing if it changed", async () => {
+    for (const taskAfterAuth of [
+      { ...runningFix, runOwner: "owner-b" },
+      { ...runningFix, status: "FAILED" },
+    ] as unknown as Task[]) {
+      const { app, get, served, redemptions } = await setup({ taskAfterAuth });
+      const response = await get(grantFor());
+      expect(response.statusCode).toBe(403);
+      expect(response.body).not.toContain("current-oauth-token");
+      expect(served).toEqual([]);
+      expect(redemptions).toEqual([]);
+      await app.close();
+    }
+  });
+
+  it("maps missing OAuth or scope to 403 and an auth outage to 503", async () => {
+    let result = await setup({ authenticate: async () => undefined });
+    expect((await result.get(grantFor())).statusCode).toBe(403);
+    expect(result.redemptions).toEqual([]);
+    await result.app.close();
+    result = await setup({ authenticate: async () => user({ scopes: ["read_user"] }) });
+    expect((await result.get(grantFor())).statusCode).toBe(403);
+    expect(result.redemptions).toEqual([]);
+    await result.app.close();
+    result = await setup({ authenticate: async () => { throw new Error("gitlab down"); } });
+    expect((await result.get(grantFor())).statusCode).toBe(503);
+    expect(result.redemptions).toEqual([]);
+    await result.app.close();
+  });
+
+  it("is not registered without an encryption key", async () => {
+    const app = Fastify();
+    registerGitCredentialRoute(app, {
+      key: undefined,
+      getTask: async () => runningFix,
+      authenticateUserId: async () => user(),
+      hasWriteScope: () => true,
+    });
+    await app.ready();
+    expect((await app.inject({ method: "GET", url: GIT_CREDENTIAL_PATH })).statusCode).toBe(404);
+    await app.close();
+  });
+});
+
+describe("actor token feed", () => {
+  it("delivers to subscribers of that user only, until they unsubscribe", () => {
+    const feed = createActorTokenFeed();
+    const seen: string[] = [];
+    const other: string[] = [];
+    const stop = feed.subscribe(2017, (token) => seen.push(token));
+    feed.subscribe(80, (token) => other.push(token));
+    feed.publish(2017, "t1");
+    stop();
+    feed.publish(2017, "t2");
+    expect(seen).toEqual(["t1"]);
+    expect(other).toEqual([]);
+  });
+});

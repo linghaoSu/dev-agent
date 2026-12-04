@@ -1,0 +1,254 @@
+import type { GitLabContextSnapshot, Task } from "@ci-agent/shared";
+import {
+  BROWSER_ARTIFACT_WIRE_FORMAT_LINES,
+  REVIEW_JSON_WIRE_FORMAT_LINES,
+} from "./prompt-contract.ts";
+import { hasIntegrationParams, renderPrefixList } from "./integration-params.ts";
+
+/**
+ * Stack-neutral prompt text the shell injects (prompt-skill-separation-plan).
+ *
+ * Two kinds of block live here:
+ *
+ * - **generic methodology** (`reviewMethodology`, `fixMethodology`,
+ *   `planMethodology`) — how to reach a result, for any language or stack.
+ *   A skill bound to the task's role slot replaces it (see `skill-roles.ts`).
+ * - **shell guidance** that no skill can know or replace: the runtime
+ *   validation contract, integration-flag semantics, the browser tool pointer,
+ *   and the context budget.
+ *
+ * Nothing here names a frontend framework, a design tool, or a CSS concept.
+ * Stack-specific validation (browser testing policy, visual regression against
+ * design sources) belongs in skills.
+ *
+ * The wire-format constants spliced in below (review JSON, browser artifact
+ * layout) are owned by `prompt-contract.ts` because server code parses them
+ * back. They must never be copied into a skill.
+ */
+
+export function reviewCommentInstructions(): string {
+  return [
+    "Use one of these review output modes:",
+    "1. If your runtime provides an approved GitLab comment helper, post MR comments directly with the project/MR identifiers above and summarize what you posted in the final message.",
+    // Wire format owned by the shell (reporter.ts parses these fields back).
+    ...REVIEW_JSON_WIRE_FORMAT_LINES,
+    // Output shape, not methodology: it binds a skill-driven review too.
+    "Write every comment body so a reader who does not open the code can tell whether they are affected and whether to act: the concrete trigger (an input, configuration, or operation that can be substituted), the observable consequence (the exact error text when known), the blast radius (which users, deployments, or flows, and how badly), and an actionable fix direction. Do not describe only how the code is written.",
+    "Use the MR comments/discussions context as review history. Do not submit a new comment for the same finding when an existing discussion already covers it, especially when it is marked [resolved] or a maintainer reply says it will not be fixed (for example: 不修复, 不处理, 暂不处理, won't fix, wontfix, as designed, accepted risk). Treat resolved discussions as maintainer decisions even if the code still looks unchanged; only comment again when the current diff introduces a clearly new, materially different risk.",
+    "Natural-language findings are for humans only and will not be parsed into MR discussions.",
+  ].join("\n");
+}
+
+/**
+ * Generic review methodology: the `review` slot's replaceable layer.
+ */
+export function reviewMethodology(): string {
+  return [
+    "Review methodology:",
+    "Scale the depth to the risk: a small, low-risk change needs a focused pass; a large change, or one touching authentication, permissions, secrets, persisted data or migrations, CI/CD, shared libraries, public interfaces, or concurrency, needs a deep pass that follows callers and data flow beyond the diff.",
+    "Audit the diff before reading the discussion history, so earlier comments do not anchor your judgment; then use the history to drop findings it already covers.",
+    "Review the change for correctness first: logic errors, unhandled edge cases (empty, null, boundary, concurrent, failure paths), and behavior that no longer matches the stated intent of the merge request.",
+    "Then check security and data safety: injection, authorization gaps, secrets in code or logs, and unsafe handling of untrusted input.",
+    "Then check compatibility: public interfaces, persisted data, configuration, and migrations that callers or deployments depend on.",
+    "Check that tests cover the changed behavior; point out missing or misleading tests when the risk justifies it.",
+    "Follow the conventions already used in the surrounding code rather than introducing your own preferences.",
+    "Report a finding only when you can describe a concrete trigger and its consequence; state uncertainty explicitly instead of guessing, and do not pad the review with style nitpicks the project does not enforce.",
+  ].join("\n");
+}
+
+/**
+ * Generic fix methodology: the `fix` slot's replaceable layer.
+ */
+export function fixMethodology(): string {
+  return [
+    "Fix methodology:",
+    "Before editing, restate each requested change and confirm it against the current code; skip or refuse items that are already addressed, out of scope, or unsafe, and say why.",
+    "Make the smallest change that resolves each item, following the conventions of the surrounding code.",
+    "Verify with the project's own checks — the relevant tests, type checks, or linters — scoped to what you changed; if a check cannot run, say so rather than claiming it passed.",
+  ].join("\n");
+}
+
+/**
+ * Generic planning methodology: the `plan` slot's replaceable layer.
+ */
+export function planMethodology(): string {
+  return [
+    "Planning methodology:",
+    "Ground the plan in the current code: name the files, modules, and interfaces involved, and cite what you read rather than assuming structure.",
+    "Break the work into small, independently verifiable steps, each with the check that proves it is done.",
+    "Call out risks, open questions, and anything you could not verify, instead of presenting assumptions as facts.",
+  ].join("\n");
+}
+
+/**
+ * Each generic methodology block by its prompt block id (the ids a slot lists
+ * in `genericMethodologyBlockIds`), so the console can show the exact text a
+ * bound skill or text replaces.
+ */
+export const GENERIC_METHODOLOGY_BLOCKS: Readonly<Record<string, () => string>> = {
+  "review-methodology": reviewMethodology,
+  "fix-methodology": fixMethodology,
+  "plan-methodology": planMethodology,
+};
+
+/**
+ * Runtime validation contract: shell-owned, injected for every trigger.
+ *
+ * Replaces the old frontend-specific browser block. Running the project,
+ * hitting an integration environment, or driving a browser are all "runtime
+ * validation"; which of them applies is the job of an installed skill.
+ */
+export function runtimeValidationContract(): string {
+  return [
+    "Runtime validation contract:",
+    "Runtime validation (running the project, hitting an integration environment, driving a browser) is optional unless task-specific instructions below require it; static review and the project's own test suite are the default evidence.",
+    "Never invent validation results. If a required environment, entry point, or dependency is unavailable, report the exact reason and the affected confidence or plan risk.",
+    "Validation is verification only: if it finds no problem, do not create a commit for validation itself, and never commit validation artifacts such as screenshots, videos, logs, or timeline files.",
+    "Secrets found in env or in the issue/MR description are inputs only: use them for the requested validation target and never print their values.",
+    "When a visual or browser check was expected but the browser environment is missing, the final report MUST state `visualVerification: not_run` together with the exact names of the missing environment variables.",
+    "Installed skills may extend this contract with stack-specific validation steps; follow them when present, and fall back to static review plus tests when none apply.",
+  ].join("\n");
+}
+
+/**
+ * Browser tool contract: shell-owned facts about `ci-agent-selenium`, the
+ * browser session lifecycle, and the artifact wire format
+ * `browser-artifacts.ts` reads back.
+ *
+ * Injected only when a skill that owns browser methodology is in play (Q2):
+ * the runner env cannot gate it, because `BROWSER_TASK_ARTIFACT_DIR` is set
+ * for every task once a deployment enables the browser stack. Testing policy
+ * (what to assert, which states to drive) is not here — that is the skill's.
+ */
+export function browserToolContract(): string {
+  return [
+    "Browser tool contract:",
+    "Run `ci-agent-selenium --help` for the full command set, flags and exit codes; it is installed in this container and is the authoritative reference. Do not guess flags — read it once when you first need the browser, and not at all when you do not.",
+    "Start with `ci-agent-selenium status` to check Grid readiness and `ci-agent-selenium start <url>` to open a persistent Chrome session; use `SELENIUM_REMOTE_URL` for Chrome/WebDriver and `SELENIUM_PREVIEW_URL` for noVNC/live preview when those env vars are present.",
+    "`ci-agent-selenium click <css>` and `ci-agent-selenium fill <css> <value>` append their own timeline entry once the interaction has succeeded (so do not hand-write a row for it), and both accept `--shot` when that interaction is itself a key moment worth a screenshot.",
+    "Inject auth tokens via the `cookie`/`storage` subcommands, never by echoing tokens into page UI or logs.",
+    "Before finishing browser validation, run `ci-agent-selenium end` to close the session; when session recording is enabled, that is also what writes the session video to artifacts. Do not rely on implicit cleanup.",
+    ...BROWSER_ARTIFACT_WIRE_FORMAT_LINES,
+  ].join("\n");
+}
+
+/**
+ * Integration validation: shell-owned semantics of `--integration` /
+ * `--no-integration` and of detected integration parameters. Stack-neutral —
+ * what "validate in the integration environment" means for a given project is
+ * the job of an installed skill.
+ */
+export type IntegrationValidationBranch =
+  | "disabled"
+  | "mandatory"
+  | "plan-static"
+  | "default";
+
+export interface IntegrationValidationBlock {
+  readonly branch: IntegrationValidationBranch;
+  readonly lines: readonly string[];
+}
+
+function isPlanTrigger(task: Task): boolean {
+  return task.trigger === "ISSUE_ASSIGNED_PLAN" ||
+    task.trigger === "ISSUE_PLAN_REVISED" ||
+    task.trigger === "MR_FIX_PLAN" ||
+    task.trigger === "MR_FIX_PLAN_REVISED";
+}
+
+export function integrationValidationBlock(
+  task: Task,
+  runnerEnv: Record<string, string> | undefined,
+  contextSnapshot: GitLabContextSnapshot | undefined,
+  prefixes: readonly string[],
+): IntegrationValidationBlock {
+  const forced = task.command?.kind === "review" && task.command.integration === true;
+  const disabled = task.command?.kind === "review" && task.command.integration === false;
+  const isPlan = isPlanTrigger(task);
+  const automatic = contextSnapshot?.integrationParametersDetected === true || hasIntegrationParams(runnerEnv, prefixes);
+  const prefixList = renderPrefixList(prefixes);
+  if (disabled) {
+    return {
+      branch: "disabled",
+      lines: [
+        "Integration validation requirement:",
+        "The reviewer explicitly disabled integration validation with `--no-integration`.",
+        "Do not use any integration or browser environment for this review, even if it is available, and do not require runtime artifacts.",
+        "Complete the review with static analysis and available non-integration tests only; mention this constraint if it affects confidence.",
+      ],
+    };
+  }
+  if (forced || automatic) {
+    return {
+      branch: "mandatory",
+      lines: [
+        "Integration validation requirement:",
+        forced
+          ? "The reviewer explicitly requested integration validation with `--integration`."
+          : `Non-empty integration parameters${prefixList ? ` (${prefixList})` : ""} were detected, so integration validation is mandatory without an explicit flag.`,
+        isPlan
+          ? "Use the integration environment to reproduce or investigate the current behavior and include the resulting evidence in the plan; do not present current-version validation as proof that an unimplemented change works."
+          : "You MUST use the provided integration environment to validate the newly developed behavior before finishing the review.",
+        "If the integration environment or a runnable entry point is unavailable, report the reason and the affected confidence or plan risk; never invent validation results.",
+      ],
+    };
+  }
+  if (isPlan) {
+    return {
+      branch: "plan-static",
+      lines: [
+        "Integration validation guidance:",
+        "No integration parameters were detected. Continue with static investigation and do not claim integration validation was completed.",
+        "If the current behavior cannot be reproduced, record that limitation in the plan risks rather than treating it as proof of the proposed change.",
+      ],
+    };
+  }
+  return {
+    branch: "default",
+    lines: [
+      "Integration validation guidance:",
+      "Default review is not required to run integration validation, but you SHOULD use a provided integration environment when the diff touches behavior that static review cannot confidently validate.",
+      "If you run integration validation, preserve the evidence as task artifacts and mention it in the final review.",
+    ],
+  };
+}
+
+export function integrationValidationInstructions(
+  task: Task,
+  runnerEnv: Record<string, string> | undefined,
+  contextSnapshot: GitLabContextSnapshot | undefined,
+  prefixes: readonly string[],
+): string {
+  return integrationValidationBlock(task, runnerEnv, contextSnapshot, prefixes).lines.join("\n");
+}
+
+/**
+ * Help code-reading tasks retrieve focused diffs and avoid resending the same
+ * source in later turns.
+ */
+export function evidenceBudgetInstructions(): string {
+  return [
+    "Context budget:",
+    "Every turn re-sends this entire conversation, so code you pull into context is billed again on each later turn. Retrieve the least that answers the question.",
+    // A clean checkout has no worktree diff. Survey against the target ref.
+    "Start wide and cheap, then narrow. Survey first with `git diff --stat <base>` and `git diff --name-status <base>`, then pull hunks for the files that matter — one file at a time.",
+    "Choose `<base>` deliberately: to review a branch or merge request, use the `Target remote ref` named above as `<target-remote-ref>...HEAD`. A bare `git diff` with no base only shows UNCOMMITTED work, which on a freshly prepared workspace is nothing at all — if a survey prints no output, you have the wrong base, not an empty change set.",
+    "Keep `git diff` at its default context (`-U3`); use at most `--unified=20`, and only for a single file whose hunks genuinely interlock. Never `--unified=80`: that is a full-file read, not a diff.",
+    "Do not run `codegraph explore` and `git diff` over the same files in one command. Both print verbatim source, so together they bill the same code twice — explore to find where call paths go, diff to see what changed.",
+    "Never re-read what is already in context. Before `sed -n`/`nl -ba` on a file, check whether its hunks were already shown; if so, read only the specific ranges the diff did not cover.",
+    "Prefer one batched command over many small ones: each separate turn re-sends everything before it.",
+  ].join("\n");
+}
+
+export function commitlintCommitInstructions(): string {
+  return "Commit message requirement: follow commitlint / Conventional Commits format `type(scope?): subject`; use a valid type such as `fix`, `feat`, `chore`, `docs`, `test`, `refactor`, `perf`, `ci`, `build`, `style`, or `revert`; write a semantic subject that describes the actual code change; do not use issue/MR references as the primary subject, for example avoid `fix: resolve issue #123`; put `Refs:`, `Fixes:`, `Related:`, or other issue/MR links in the commit body/footer; keep the subject concise. CI Agent may add its required bot `Co-authored-by` trailer for human-authored commits; preserve that system trailer, but do not add other AI/tool attribution.";
+}
+
+export function issuePlanSubagentCompletionInstructions(): string {
+  return [
+    "Mandatory subagent completion requirement:",
+    "If you start any subagents or helper tasks while preparing the issue plan, you MUST wait for every one of them to finish and incorporate all returned results before outputting the final complete plan.",
+    "You MUST NOT return the final plan while any subagent/helper task is still pending, running, or in progress.",
+    "This is a prompt-level requirement: the CI Agent will warn in logs but will not fail artifact publication solely for this condition.",
+  ].join("\n");
+}

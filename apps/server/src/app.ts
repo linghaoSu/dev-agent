@@ -1,0 +1,535 @@
+import type { CodexGatewayHistory } from "./codex-gateway-history.ts";
+import type { PrismaClient } from "@prisma/client";
+import cors from "@fastify/cors";
+import websocket from "@fastify/websocket";
+import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
+import { type CreateNoteRequest, type CreateIssueNoteRequest, type GitLabProject, type GitLabMergeRequestDetails, type GitLabMergeRequestDiff, type GitLabTokenScopes, type GitLabMergeRequestDiscussion, type GitLabMergeRequestNote, type GitLabNote, type GitLabPipelineJob, type GitLabUserDetails } from "@ci-agent/gitlab";
+import type { AgentRunner } from "@ci-agent/runner";
+import type { Task } from "@ci-agent/shared";
+import type { AppConfig } from "./config.ts";
+import { permissiveMergeRequestAutoFixDecider, type MergeRequestAutoFixDecider } from "./auto-fix-decider.ts";
+import type { LocalPlannotatorProxy } from "./local-plannotator.ts";
+import { SessionManager } from "./session.ts";
+import type { TaskStore } from "./store.ts";
+import { REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS, type StatusReporter } from "./status-note.ts";
+
+/**
+ * Every GitLab webhook arm below answers a delivery that GitLab abandons at
+ * ~10s. Cap the status-note writeback there; background retries keep 45s.
+ */
+const REQUEST_PATH_WRITEBACK = { writebackTimeoutMs: REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS } as const;
+import type { TaskQueueAdapter } from "./task-queue.ts";
+import { cancelActiveMergeRequestTasks, cancelTaskIfActive, type CancelTaskOptions } from "./http/task-enqueue.ts";
+import type { TaskApiOptions } from "./http/operator-api.ts";
+import { GitLabUserAuth, hasWriteScope } from "./http/gitlab-user-auth.ts";
+import type { ProjectConnectGitLab } from "./http/gitlab-project-connect.ts";
+import { GitLabClient } from "@ci-agent/gitlab";
+import type { TaskLaunchGate } from "./task-launch-request.ts";
+import { createProxyTaskTokenService, type ProxyTaskTokenService } from "./proxy-task-token.ts";
+import { createCopilotCredentialDelivery, type CredentialDelivery } from "./credential-delivery.ts";
+import type { DefaultAgentSelection } from "./default-agent.ts";
+import type { AuthConfigurableAgent } from "./agent-auth.ts";
+import { InteractiveLoginManager } from "./interactive-login.ts";
+import { WebhookInboxReplayer } from "./webhook-inbox.ts";
+import type { CopilotAuthManager } from "./provider-auth.ts";
+import { providerConfigInput } from "./provider-config.ts";
+import { systemRowPreferred } from "./run-preference.ts";
+import { registerGitCredentialRoute } from "./http/git-credential.ts";
+import type { ActorTokenFeed } from "./git-credential-grant.ts";
+import { createProviderAssembly } from "./http/provider-assembly.ts";
+import type { ModelUpstream } from "./outbound-http.ts";
+import type { ArtifactService } from "./artifacts/service.ts";
+import { registerArtifactRoutes } from "./http/artifacts-api.ts";
+import { registerCredentialBindingRoutes } from "./http/credential-bindings.ts";
+import { createModuleOutputFilter, moduleEffectiveSettings, moduleLifecycleHooks, moduleRequestHooks, moduleTaskConsoleHooks, registerCapabilityModules } from "./modules/index.ts";
+import { headMovedDispatcher, lifecycleClosedDispatcher, mergedDispatcher, readerPostClassifier } from "./module-request-hooks.ts";
+import { createTaskConsoleRegistry } from "./task-handlers.ts";
+import type { ModulePorts } from "./ports/capability-module.ts";
+import type { ModuleGitLabClient } from "./ports/gitlab-access.ts";
+import { createCliPairing } from "./http/cli-pairing.ts";
+import type { CliControlDependencies } from "./http/cli-control.ts";
+import { createCredentialContainerInvalidator } from "./credential-container-invalidation.ts";
+import type { OwnerCacheInvalidator } from "./credential-owner-sweep.ts";
+import { registerCredentialRoutes } from "./http/credentials.ts";
+import { createSystemCredentialRouting } from "./http/system-credential-routing.ts";
+import { DEVELOPER_ACCESS, createRouteAccess } from "./http/route-access.ts";
+import { registerGitLabWebhookRoute } from "./http/gitlab-webhook.ts";
+import { registerTaskListRoutes } from "./http/task-list.ts";
+import { createModuleConsole } from "./http/module-console.ts";
+import { registerHealthRoute } from "./http/health.ts";
+import { registerTaskDetailRoutes } from "./http/task-detail.ts";
+import { registerTaskActionRoutes } from "./http/task-actions.ts";
+import { registerTaskSessionRoutes } from "./http/task-session.ts";
+import { registerCliRoutes } from "./http/cli-routes.ts";
+import { registerGitLabLoginRoutes } from "./http/gitlab-login.ts";
+import { registerApprovalRoutes, registerPlanArchiveRoutes } from "./http/plan-archive-routes.ts";
+import { registerGitLabProjectConnectRoutes } from "./http/gitlab-project-connect-routes.ts";
+import { registerRunnerRoutes } from "./http/runners.ts";
+import { createCredentialVerification, registerCredentialVerifyRoutes } from "./http/credential-verification.ts";
+import { registerAuthSourceRoutes } from "./http/auth-source-routes.ts";
+import { registerTokenUsageRoute } from "./http/token-usage.ts";
+import { registerRequestGuards } from "./http/request-guards.ts";
+import { registerCopilotCredentialRoutes } from "./http/copilot-credentials.ts";
+import { discoverCustomProviderModels, isCustomProviderMethod, loadCustomProvider } from "./custom-provider.ts";
+import { registerPreferenceRoutes } from "./http/preferences.ts";
+import { registerSettingsEffectiveRoutes } from "./http/settings-effective.ts";
+import { registerSystemVersionRoutes } from "./http/system-version.ts";
+import { createSystemVersionReader } from "./system-version.ts";
+import { outputFilterResultOf } from "./review-task-payload.ts";
+import type { ReviewViewProfileFiltered } from "@ci-agent/shared";
+import type { GitLabReporter } from "./reporter.ts";
+import { registerSkillRoutes } from "./http/skills-api.ts";
+import type { SkillRegistry } from "./skills/registry.ts";
+import type { SkillStore } from "./skills/store.ts";
+import type { SkillResolver } from "./skills/resolver.ts";
+import { registerCredentialTargetRoutes, type CredentialTargetsGitLab } from "./http/credential-targets.ts";
+
+export interface ServerAppDependencies {
+  config: AppConfig;
+  store: TaskStore;
+  queue: TaskQueueAdapter;
+  runner: AgentRunner;
+  /** AX assembly only. Omitted by Docker; native writers then keep their existing path. */
+  axCredentialDb?: PrismaClient;
+  hoverDiffPostgres?: Parameters<typeof moduleTaskConsoleHooks>[0]["hoverDiffPostgres"];
+  /**
+   * consolidation-plan-2026-11 2.9 R4a: the AX credential lock for console credential writes whenever AX is loaded, the
+   * rollout under docker included (an AX task of a listed project may hold the credential). Defaults to `axCredentialDb`.
+   * Interactive logins and verification probes keep reading `axCredentialDb` (they run on the main backend).
+   */
+  axCredentialLockDb?: PrismaClient;
+  axConfirmLoginStopped?: (resourceName: string, options?: { discardAuth?: boolean }) => Promise<void>;
+  axNativeCredentialAgents?: readonly ("codex" | "claude" | "opencode" | "cursor")[];
+  axConfirmProbeStopped?: (resourceName: string) => Promise<void>;
+  artifacts?: ArtifactService;
+  /** Skill package registry; absent only when SKILL_REGISTRY_ENABLED=0. */
+  skillRegistry?: SkillRegistry;
+  /** Published skill versions; binding saves read pinned manifests from it, and the binding preview checks versions in it. */
+  skillStore?: Pick<SkillStore, "readVersionManifest" | "versionPath" | "hasVersion">;
+  /** Resolves bound skill packages for tasks; absent with the registry. */
+  skillResolver?: Pick<SkillResolver, "resolve">;
+  gitlabClient?: {
+    getMergeRequest(projectId: number | string, mergeRequestIid: number): Promise<GitLabMergeRequestDetails>;
+    listMergeRequestNotes?(projectId: number | string, mergeRequestIid: number): Promise<GitLabMergeRequestNote[]>;
+    listMergeRequestDiscussions?(
+      projectId: number | string,
+      mergeRequestIid: number,
+    ): Promise<GitLabMergeRequestDiscussion[]>;
+    deleteMergeRequestNote?(request: {
+      projectId: number | string;
+      mergeRequestIid: number;
+      noteId: number | string;
+    }): Promise<void>;
+    listPipelineJobs?(
+      projectId: number | string,
+      pipelineId: number | string,
+      scope: "failed",
+    ): Promise<GitLabPipelineJob[]>;
+    getJobTrace?(projectId: number | string, jobId: number | string): Promise<string>;
+    retryPipeline?(projectId: number | string, pipelineId: number | string): Promise<void>;
+    createMergeRequestNote?(request: CreateNoteRequest): Promise<GitLabNote | void>;
+    createIssueNote?(request: CreateIssueNoteRequest): Promise<GitLabNote | void>;
+    getCurrentUser?(): Promise<GitLabUserDetails>;
+    getCurrentTokenScopes?(): Promise<GitLabTokenScopes>;
+    getUserByUsername?(username: string): Promise<GitLabUserDetails | undefined>;
+    getProjectMemberAccessLevel?(projectId: number | string, userId: number): Promise<number>;
+    getVersion?(): Promise<{ version: string; revision?: string }>;
+    listRecentMergeRequests?(projectId: number | string, limit?: number): Promise<GitLabMergeRequestDetails[]>;
+    /** project-profile-design §2.2.9: 「立即收集」 names the harvest task's project from it. */
+    getProject?(projectId: number | string): Promise<GitLabProject>;
+    listMergeRequestDiffs?(
+      projectId: number | string,
+      mergeRequestIid: number,
+      options?: { maxPages?: number },
+    ): Promise<{ items: GitLabMergeRequestDiff[]; truncated: boolean }>;
+    updateMergeRequestReviewers?(request: {
+      projectId: number | string;
+      mergeRequestIid: number;
+      reviewerIds: number[];
+    }): Promise<GitLabMergeRequestDetails | undefined>;
+  };
+  statusReporter?: StatusReporter;
+  sessions?: SessionManager;
+  plannotatorProxy?: LocalPlannotatorProxy;
+  autoFixDecider?: MergeRequestAutoFixDecider;
+  userAuth?: GitLabUserAuth;
+  /** Builds a GitLab client acting as the signed-in operator; overridable for tests. */
+  gitlabUserClientFactory?: (accessToken: string) => ProjectConnectGitLab & Pick<CredentialTargetsGitLab, "listMemberGroups" | "getGroupMemberAll"> & Partial<Pick<GitLabClient, "getMergeRequest">>;
+  /** Live default-agent selection; when absent the runner overview is read-only. */
+  defaultAgentSelection?: DefaultAgentSelection;
+  /**
+   * Creation-time credential gate (#82 P2-2). Required: `createServerApp`
+   * throws when it is absent, so a deployment can never silently degrade
+   * into zero interception. Optional in the type only for that error path.
+   */
+  launchGate?: TaskLaunchGate;
+  /**
+   * Resolver cache shared with the launch gate, the worker gate and the owner
+   * sweep. Handed to the credential routes so re-enabling a credential drops
+   * the owner's cached verdicts immediately (#82 P2-11).
+   */
+  credentialCache?: OwnerCacheInvalidator;
+  /**
+   * Per-task proxy tokens (#82 P3-2). Shared with the worker so a token issued
+   * at launch is resolvable by the proxy in the same process; when absent, one
+   * is built from `store`.
+   */
+  proxyTaskTokens?: ProxyTaskTokenService;
+  /**
+   * The credential delivery (credential-delivery.ts, consolidation-plan-2026-11「1.6 的 MR 拆分」C4): the proxy's
+   * token check and every revocation in the app go through it. index.ts hands in the one it built over the same
+   * `proxyTaskTokens` (also given to the AX backend and the sessions, C3); when absent, one is built over `proxyTaskTokens`.
+   */
+  credentialDelivery?: CredentialDelivery;
+  codexGatewayHistory?: CodexGatewayHistory;
+  /** Shared with the worker so tokens the git credential route serves are redacted before they leave. */
+  actorTokenFeed?: ActorTokenFeed;
+  /**
+   * Copilot 链路的唯一 manager。`index.ts` 把同一个实例也交给闸门的路由探测：
+   * per-credential 的 bearer 缓存与失效都挂在实例上，两份实例意味着探测换来的
+   * bearer 暖不了代理的缓存，disconnect 也只清得掉一侧。省略则自建（测试与
+   * 不接探测的装配路径）。
+   */
+  copilotAuth?: CopilotAuthManager;
+  /**
+   * consolidation-plan-2026-11 2.8 N1: the model-upstream fetch index.ts built (outbound-http.ts) for the Copilot proxy route and
+   * a self-built Copilot manager, plus the proxy password the operator log redactor hides. Omitted: the global fetch, as before.
+   */
+  modelUpstream?: ModelUpstream;
+  /** Explicit controlled-runtime assembly. Omitted by ordinary Compose and
+   * legacy executions (the control routes are then not registered); watching
+   * remains available independently. */
+  cliControl?: Pick<CliControlDependencies, "store" | "available">;
+  /** project-profile-design §2.2.8: shared with the worker; absent = built here from the app's own Copilot manager. */
+  profileOutputFilter?: ReturnType<typeof createModuleOutputFilter>;
+  /** Publishes 「这条不该被过滤」 restores; the GitLab reporter in production. */
+  restoredFindingReporter?: Pick<GitLabReporter, "publishRestoredFinding">;
+  /**
+   * The platform's ports for capability modules (module-ports.ts). index.ts builds one set for the whole
+   * process and hands the same one to the worker's review hooks (M8a); without it (tests) the composition root's
+   * registerCapabilityModules builds its own (modules/index.ts, consolidation-plan-2026-11「阶段一零散退出项」S4).
+   */
+  modulePorts?: ModulePorts;
+  /**
+   * The bot-identity GitLab client for the module ports registerCapabilityModules builds when `modulePorts` is not passed
+   * (consolidation-plan-2026-11「P2 的 MR 拆分」P2-0). index.ts passes the production client (the same one its own
+   * `modulePorts` was built with); tests pass a complete fake when a module calls `asBot`. Absent: `asBot` refuses.
+   */
+  gitlabBot?: ModuleGitLabClient;
+}
+
+declare module "fastify" {
+  interface FastifyInstance {
+    /** Live interactive-login sessions (#82 P2-9); read by the fatal-error teardown. */
+    interactiveLogin: InteractiveLoginManager;
+    /** Replays parked webhooks (docs/operations/webhook-inbox.md); `index.ts` starts it once the listener is up. */
+    webhookInbox: WebhookInboxReplayer;
+  }
+}
+
+const SESSION_TERMINAL_PROTOCOLS: ReadonlySet<string> = new Set(["ci-agent-terminal.v1", "ci-agent-terminal.v2"]);
+
+export async function createServerApp({
+  config,
+  store,
+  queue,
+  runner,
+  axCredentialDb,
+  hoverDiffPostgres,
+  axCredentialLockDb,
+  axConfirmLoginStopped,
+  axNativeCredentialAgents,
+  axConfirmProbeStopped,
+  artifacts,
+  skillRegistry,
+  skillStore,
+  skillResolver,
+  gitlabClient,
+  statusReporter,
+  sessions = new SessionManager(store, config, runner),
+  plannotatorProxy,
+  autoFixDecider = permissiveMergeRequestAutoFixDecider,
+  userAuth = new GitLabUserAuth(config, store),
+  gitlabUserClientFactory = (accessToken) => new GitLabClient({ baseUrl: config.gitlabUrl, token: accessToken, authType: "bearer" }),
+  defaultAgentSelection,
+  launchGate,
+  credentialCache,
+  proxyTaskTokens = createProxyTaskTokenService(store),
+  credentialDelivery = createCopilotCredentialDelivery({ tokens: proxyTaskTokens, config }),
+  codexGatewayHistory,
+  copilotAuth: injectedCopilotAuth,
+  modelUpstream,
+  actorTokenFeed,
+  cliControl,
+  profileOutputFilter: injectedOutputFilter,
+  restoredFindingReporter,
+  modulePorts: injectedModulePorts,
+  gitlabBot,
+}: ServerAppDependencies): Promise<FastifyInstance> {
+  // AX only: a system credential write waits out (and blocks) any AX writer of
+  // the same native credential. Docker assembly omits the database and writes as before.
+  const credentialLockDb = axCredentialLockDb ?? axCredentialDb;
+  const nativeCredentialWrite = async <T>(agent: AuthConfigurableAgent, write: () => Promise<T>): Promise<T> => {
+    if (!credentialLockDb) return write();
+    const { axNativeCredentialKey, withAxManualCredentialWrite } = await import("./ax-credential-reservation.ts");
+    return withAxManualCredentialWrite(credentialLockDb, axNativeCredentialKey(agent), write);
+  };
+  if (!launchGate) {
+    // `preflightLaunch(undefined, ...)` admits unconditionally, so an assembly
+    // path that forgets the gate turns a scoped deployment into one
+    // that intercepts nothing while still reporting scoped credentials. That
+    // is the single failure this rollout cannot tolerate, and it is only
+    // detectable here — where the dependency is actually consumed.
+    throw new Error(
+      "Credential scope requires a credential launch gate, but none was provided to createServerApp",
+    );
+  }
+  const fastify = Fastify({ logger: true });
+  if (credentialLockDb) {
+    const defaultErrorHandler = fastify.errorHandler;
+    fastify.setErrorHandler((error, request, reply) => {
+      if (error.code === "credential_in_use" || error.code === "probe_completion_unconfirmed") {
+        return reply.code(error.code === "credential_in_use" ? 409 : 503).send({ error: error.message, code: error.code });
+      }
+      return defaultErrorHandler.call(fastify, error, request, reply);
+    });
+  }
+  // The console must read the model choice through the same confluence a
+  // launch uses, or it shows a value the next task will not get.
+  const systemPreference = { store, logger: fastify.log };
+  /**
+   * Deployment facts every task response carries. `preferenceDisabled` answers
+   * "would a configured project/group model have been injected at all": the
+   * same gate a launch applies (`systemRowPreferred` for reading the rows).
+   * Evaluated per request rather than once at
+   * boot because the mirror can degrade mid-process, which flips the answer.
+   */
+  const taskApiOptions = (): TaskApiOptions => ({
+    preferenceDisabled: !systemRowPreferred(systemPreference),
+  });
+  // Upstream provider plumbing, operator log redaction and the provider / gateway proxies
+  // (http/provider-assembly.ts, consolidation-plan-2026-11「阶段一零散退出项」S3): before cors and every other route, as before.
+  const { operatorLogRedactor, credentialEncryptionKey, copilotAuth } = await createProviderAssembly({
+    fastify, config, store, credentialDelivery, injectedCopilotAuth, modelUpstream,
+  });
+  // 每一条取消路径都要带上它：用户在控制台点「取消任务」走的正是 http/task-actions.ts 取消路由里的三个调用点，
+  // 漏传会让被取消任务的容器在 TTL 到期前仍能用原凭证转发。
+  const REVOKE_PROXY_TASK_TOKENS: CancelTaskOptions = {
+    revokeProxyTaskTokens: (id) => credentialDelivery.revoke({ taskId: id }).then(() => undefined),
+  };
+  if (userAuth.enabled && typeof sessions.setAuthorizationValidator === "function") {
+    sessions.setAuthorizationValidator(async (gitlabUserId, projectId) => {
+      const user = await userAuth.authenticateUserId(gitlabUserId);
+      return Boolean(user && await userAuth.hasProjectAccess(user, projectId, DEVELOPER_ACCESS));
+    });
+  }
+  const { hasProjectAccess, isSystemManager, taskForUser, filterByProjectAccess } = createRouteAccess({ userAuth, store, config });
+  const taskProfileFiltered = async (request: FastifyRequest, task: Task): Promise<{ profileFiltered?: ReviewViewProfileFiltered }> => {
+    const findings = outputFilterResultOf(task.payload)?.filteredFindings ?? [];
+    if (findings.length === 0) return {};
+    return { profileFiltered: { taskId: task.id, projectId: task.project.id, findings, canRestore: await hasProjectAccess(request, task.project.id, 40) } };
+  };
+  // CLI watch / control pairing (http/cli-pairing.ts, consolidation-plan-2026-11「阶段一零散退出项」S4). Called here on purpose:
+  // its two onClose hooks (the pairing stores) must still be registered before cors and before the capability modules' hooks.
+  const { cliAction, requireCliPairing, requireCliControlPairing } = createCliPairing(fastify, { config, store, userAuth, cliControl });
+  await fastify.register(cors, { origin: true });
+  // Confirm only subprotocols the server speaks, in the client's order. ws's
+  // default echoes the client's first entry, which would let a client believe
+  // an unknown protocol was accepted while it receives the legacy raw stream.
+  await fastify.register(websocket, {
+    options: {
+      handleProtocols: (protocols: Set<string>) => [...protocols].find((protocol) => SESSION_TERMINAL_PROTOCOLS.has(protocol)) ?? false,
+    },
+  });
+  // CLI pairing grants, poll secrets and watched logs must not be cached or
+  // leak through a Referer, on every deployment.
+  // 只读身份可发的 POST 由各模块的请求分类钩子决定（ports/module-hooks.ts，1.3 H6b-1）。
+  registerRequestGuards(fastify, { userAuth, config, cliControl, isReaderPost: readerPostClassifier(moduleRequestHooks(), fastify.log) });
+
+  registerHealthRoute(fastify);
+  if (userAuth.enabled) {
+    registerGitCredentialRoute(fastify, {
+      key: credentialEncryptionKey,
+      getTask: (id) => store.getTask(id),
+      authenticateUserId: (gitlabUserId) => userAuth.authenticateUserId(gitlabUserId),
+      hasWriteScope,
+      ...(actorTokenFeed ? { onTokenServed: (gitlabUserId: number, token: string) => actorTokenFeed.publish(gitlabUserId, token) } : {}),
+    });
+  }
+
+  registerGitLabLoginRoutes(fastify, { config, userAuth, sessions, artifacts, skillRegistry });
+
+  registerPlanArchiveRoutes(fastify, {
+    config, store, queue, gitlabClient, statusReporter, launchGate, userAuth, plannotatorProxy, hasProjectAccess,
+  });
+
+  // The capability modules' MR lifecycle hooks (ports/module-hooks.ts): close, head move and, since P2-6, merge
+  // (the profile's change notice draft, created and queued through the module ports since phase 2 2.0 E2b-1; read when an MR merges).
+  const lifecycleHooks = moduleLifecycleHooks({ store, config, tasks: () => modulePorts.tasks });
+  registerGitLabWebhookRoute(fastify, {
+    config, store, queue, runner, gitlabClient, statusReporter, skillResolver, sessions, autoFixDecider, launchGate,
+    userAuth, gitlabUserClientFactory,
+    revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, onLifecycleClosed: lifecycleClosedDispatcher(lifecycleHooks),
+    onHeadMoved: headMovedDispatcher(lifecycleHooks), onMerged: mergedDispatcher(lifecycleHooks),
+  });
+
+  // 模块任务在控制台的展示与单独取消（ports/task-handler.ts 的 TaskConsoleHooks，consolidation-plan-2026-11「1.3 的 MR 拆分」H6）。
+  // 平台侧接线在 http/module-console.ts（consolidation-plan-2026-11「阶段一零散退出项」S1）；带代理令牌吊销的取消在这里交进去。
+  const {
+    describeModuleChildTask, moduleParentTaskId, moduleParentRowFields, moduleRerunnable, moduleCancelRequiresSystemManager, cancelModuleTaskOnly,
+  } = createModuleConsole({
+    taskConsole: createTaskConsoleRegistry(moduleTaskConsoleHooks({ store, config, hoverDiffPostgres })),
+    ports: () => modulePorts,
+    cancelTask: (task, errorMessage) => cancelTaskIfActive(task.id, store, errorMessage, queue, statusReporter, runner, config, REVOKE_PROXY_TASK_TOKENS),
+  });
+
+  registerTaskListRoutes(fastify, {
+    store, userAuth, hasProjectAccess, isSystemManager, taskForUser, taskApiOptions,
+    moduleParentTaskId, moduleParentRowFields, describeModuleChildTask,
+  });
+
+  registerTokenUsageRoute(fastify, { store, userAuth, filterByProjectAccess });
+
+  registerGitLabProjectConnectRoutes(fastify, { config, store, userAuth, gitlabClient, gitlabUserClientFactory });
+
+  // ---- Unified auth sources (D1) ----------------------------------------
+  //
+  // One resource over the native credential store + the provider selection.
+  // The legacy write routes it replaced (agent-auth, providers/selection,
+  // auth-sources/:agent/model, runners/default) were removed in the
+  // consolidation phase; the default agent and models are written through
+  // PUT /api/preferences/system.
+
+  // Agent auth managers and the system layer's credential routes (http/system-credential-routing.ts, consolidation-plan-2026-11「阶段一零散退出项」S2):
+  // shared by the runner and version routes, the auth source routes and the settings-effective route.
+  const { isAgentAuthManager, resolveSystemCredentialRoute, systemCredentialRoutes } = createSystemCredentialRouting({ config, store, userAuth, launchGate });
+
+  registerRunnerRoutes(fastify, { config, store, defaultAgentSelection, filterByProjectAccess, isAgentAuthManager });
+  // 系统设置 · 版本信息 (consolidation-plan-2026-11 exception, 内核 · 设置): same managers as above.
+  registerSystemVersionRoutes(fastify, {
+    isManager: isAgentAuthManager,
+    read: createSystemVersionReader({ config, store, runner, ...(gitlabClient ? { gitlab: gitlabClient } : {}), log: (message) => fastify.log.warn(message) }),
+  });
+
+  const { interactiveLogin, verifyCredentialById, runNativeProbe } = createCredentialVerification({
+    config, store, runner, copilotAuth, credentialEncryptionKey, fastify: { log: fastify.log },
+    axCredentialDb, axConfirmLoginStopped, axNativeCredentialAgents, axConfirmProbeStopped,
+  });
+  registerCredentialVerifyRoutes(fastify, { store, userAuth, interactiveLogin, verifyCredentialById });
+
+  registerAuthSourceRoutes(fastify, {
+    config, store, userAuth, copilotAuth, systemPreference, nativeCredentialWrite, isAgentAuthManager,
+    resolveSystemCredentialRoute, systemCredentialRoutes, verifyCredentialById, runNativeProbe,
+  });
+
+  registerApprovalRoutes(fastify, { config, store, plannotatorProxy, hasProjectAccess, filterByProjectAccess, taskApiOptions });
+
+  registerTaskDetailRoutes(fastify, { config, store, sessions, codexGatewayHistory, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered });
+
+  registerCliRoutes(fastify, {
+    store, userAuth, cliControl, operatorLogRedactor, taskForUser, cliAction, requireCliPairing, requireCliControlPairing,
+  });
+
+  registerTaskActionRoutes(fastify, {
+    config, store, queue, runner, gitlabClient, statusReporter, sessions, launchGate, userAuth, taskForUser,
+    revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, cancelModuleTaskOnly, moduleRerunnable, moduleCancelRequiresSystemManager,
+  });
+
+  registerTaskSessionRoutes(fastify, { store, userAuth, sessions, gitlabUserClientFactory, taskForUser });
+
+  registerArtifactRoutes(fastify, {
+    artifacts,
+    store,
+    gitlabUrl: config.gitlabUrl,
+  });
+  if (skillRegistry) {
+    registerSkillRoutes(fastify, {
+      registry: skillRegistry,
+      store,
+      config,
+      userAuth,
+      projectPath: async (user, projectId) => (await gitlabUserClientFactory(user.accessToken).getProject(projectId)).path_with_namespace,
+      ...(skillStore ? { skillStore } : {}),
+    });
+  }
+  // 解绑 / 删除后仍挂着该凭证目录的 retained 容器必须停掉。
+  const credentialContainers = createCredentialContainerInvalidator({
+    store,
+    runner,
+    cancelActiveTasks: (projectId, mergeRequestIid, generation) =>
+      cancelActiveMergeRequestTasks(projectId, mergeRequestIid, generation, store, queue, statusReporter, runner, config, REQUEST_PATH_WRITEBACK),
+    logger: fastify.log,
+  });
+  registerCredentialBindingRoutes(fastify, {
+    store,
+    config,
+    userAuth,
+    gitlabUserClientFactory,
+    copilotCatalog: (credentialId, options) => copilotAuth.listModelsForCredential(credentialId, options),
+    customProviderCatalog: async (credentialId) => {
+      const provider = await loadCustomProvider(store, credentialId, credentialEncryptionKey);
+      return discoverCustomProviderModels(provider.method, provider.secret);
+    },
+    ...(launchGate?.resolveTargetCredential
+      ? { resolveTargetCredential: launchGate.resolveTargetCredential }
+      : {}),
+    // 先作废令牌再动容器：反过来会留下一个「容器已停但令牌仍有效」的窗口。
+    onCredentialBindingRemoved: async ({ credentialId }) => {
+      await credentialDelivery.revoke({ credentialId }).catch(() => undefined);
+      await credentialContainers.invalidate({ credentialId, trigger: "unbind" });
+    },
+  });
+  registerCredentialRoutes(fastify, {
+    store,
+    config,
+    userAuth,
+    ...(credentialLockDb ? { axCredentialDb: credentialLockDb } : {}),
+    copilot: copilotAuth,
+    credentialContainers,
+    interactiveLogin,
+    proxyTokens: credentialDelivery,
+    ...(codexGatewayHistory && config.runnerBackend !== "ax" ? {
+      removeCodexGatewayHistory: (id) => codexGatewayHistory.removeCredential(id),
+    } : {}),
+    ...(credentialCache ? { credentialCache } : {}),
+  });
+  registerCopilotCredentialRoutes(fastify, { store, config, userAuth, copilot: copilotAuth });
+  registerSettingsEffectiveRoutes(fastify, {
+    store,
+    config,
+    userAuth,
+    moduleSettings: moduleEffectiveSettings({ store, config }),
+    ...(launchGate?.resolveScopeCredential ? { resolveScopeCredential: launchGate.resolveScopeCredential } : {}),
+    projectPath: async (user, projectId, signal) => (await gitlabUserClientFactory(user.accessToken).getProject(projectId, signal)).path_with_namespace,
+  });
+  // The output filter shared by the profile module's routes; index.ts hands in the one the worker uses too.
+  const outputFilter = injectedOutputFilter ?? createModuleOutputFilter({
+    store,
+    gitlabUrl: config.gitlabUrl,
+    publicBaseUrl: config.publicBaseUrl,
+    // The module ports below (one set for every module); read only when a credential is chosen, after they exist.
+    ports: () => modulePorts,
+  });
+  registerPreferenceRoutes(fastify, {
+    store,
+    config,
+    userAuth,
+    ...(defaultAgentSelection ? { defaultAgentSelection } : {}),
+    providerInput: () => providerConfigInput(config),
+    ...(launchGate?.resolveScopeCredential ? { resolveScopeCredential: launchGate.resolveScopeCredential } : {}),
+    projectPath: async (user, projectId) => (await gitlabUserClientFactory(user.accessToken).getProject(projectId)).path_with_namespace,
+    systemOpencodeModelMapped: async () => {
+      const route = (await systemCredentialRoutes()).opencode;
+      return Boolean(route && isCustomProviderMethod(route.method) && route.model);
+    },
+  });
+  registerCredentialTargetRoutes(fastify, { userAuth, gitlabUserClientFactory, store });
+  // Capability modules: ports and module registration in the composition root (modules/index.ts registerCapabilityModules,
+  // consolidation-plan-2026-11「阶段一零散退出项」S4), still last, so their onClose hooks follow the CLI pairing ones.
+  const modulePorts = registerCapabilityModules(fastify, {
+    injectedModulePorts, store, config, userAuth, queue, gitlabBot, copilotAuth, hasProjectAccess, gitlabClient, outputFilter, restoredFindingReporter,
+    credentialEncryptionKey,
+  });
+
+  return fastify;
+}

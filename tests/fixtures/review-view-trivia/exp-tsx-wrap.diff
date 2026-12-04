@@ -1,0 +1,43 @@
+diff --git a/apps/web/src/views/review/StatePages.tsx b/apps/web/src/views/review/StatePages.tsx
+index d61963ee..faa96715 100644
+--- a/apps/web/src/views/review/StatePages.tsx
++++ b/apps/web/src/views/review/StatePages.tsx
+@@ -31,13 +31,15 @@ function StateShell({
+ }) {
+   return (
+     <section className="rv-state-page">
+-      <div className="rv-eyebrow">{eyebrow}</div>
+-      <div className={glyphTone ? `rv-state-glyph ${glyphTone}` : "rv-state-glyph"}>
+-        <Icon name={glyph} />
++      <div className="rv-state-body">
++        <div className="rv-eyebrow">{eyebrow}</div>
++        <div className={glyphTone ? `rv-state-glyph ${glyphTone}` : "rv-state-glyph"}>
++          <Icon name={glyph} />
++        </div>
++        <h1>{title}</h1>
++        <p className="rv-state-desc">{description}</p>
++        {children}
+       </div>
+-      <h1>{title}</h1>
+-      <p className="rv-state-desc">{description}</p>
+-      {children}
+     </section>
+   );
+ }
+@@ -51,10 +53,12 @@ function TaskList({ response, withStart }: { response: ReviewViewResponse; withS
+         <TaskLink id={view.reviewTaskId} />
+       </div>
+       {view.viewTaskId ? (
+-        <div>
+-          <span className="rv-muted">视图任务</span>
+-          <TaskLink id={view.viewTaskId} />
+-        </div>
++        <>
++          <div>
++            <span className="rv-muted">视图任务</span>
++            <TaskLink id={view.viewTaskId} />
++          </div>
++        </>
+       ) : null}
+       {withStart ? (
+         <div>

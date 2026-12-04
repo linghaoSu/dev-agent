@@ -1,0 +1,794 @@
+import { Activity, Bell, ChevronDown, ClipboardList, Database, ExternalLink, FolderOpen, ListChecks, Moon, Package, RefreshCw, Server, Settings, Sun, UserRound } from "lucide-react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { NavLink, Navigate, Route, Routes, matchPath, useLocation, useSearchParams } from "react-router-dom";
+import { ApiError, archiveApproval, cancelTask, fetchApprovals, fetchAuthSession, fetchTaskDetail, fetchTokenUsageDashboard, logout, rerunTask, type ApprovalItem, type AuthSession, type Task, type TaskDetail, type TokenUsageDashboard } from "./api.ts";
+import { isTaskDetailStable } from "./components/shared.ts";
+import { useTheme, usePolling } from "./hooks.ts";
+import { approvalNotificationBody, filterApprovals, groupApprovals, isApprovalMine, type ApprovalActorFilter, type ApprovalGroupBy, type ApprovalTypeFilter, type Filter } from "./task-status.ts";
+import { ApprovalsView } from "./views/ApprovalsView.tsx";
+import { ArtifactSourcesView } from "./views/ArtifactSourcesView.tsx";
+import { ProjectProfileView } from "./views/profile/ProjectProfileView.tsx";
+import { PersonalSettingsPage } from "./views/settings/PersonalSettingsPage.tsx";
+import { SkillPackagesView } from "./views/skills/SkillPackagesView.tsx";
+import { ProjectSettingsPage } from "./views/settings/ProjectSettingsPage.tsx";
+import { SettingsLayout } from "./views/settings/SettingsLayout.tsx";
+import { SystemSettingsPage } from "./views/settings/SystemSettingsPage.tsx";
+import { TasksView } from "./views/TasksView.tsx";
+import { knownTasks } from "./task-groups.ts";
+import { useTaskGroupQueue } from "./use-task-groups.ts";
+import { TokenUsageDashboardView } from "./views/TokenUsageDashboardView.tsx";
+
+export { BrowserArtifactsPanel } from "./components/BrowserArtifactsPanel.tsx";
+export { RawLogStream } from "./components/RawLogStream.tsx";
+export { TokenUsagePanel } from "./components/TokenUsagePanel.tsx";
+export { TokenUsageDashboardView } from "./views/TokenUsageDashboardView.tsx";
+export { TranscriptStream, turnStaysOpen } from "./components/transcript.tsx";
+
+type View = "tasks" | "dashboard" | "approvals" | "sources" | "skills" | "profile" | "settings";
+
+const navItems = [
+  { to: "/tasks", label: "任务", icon: ListChecks },
+  { to: "/dashboard", label: "Token 消耗", icon: Activity },
+  { to: "/approvals", label: "待审批", icon: Bell },
+  { to: "/sources", label: "制品源", icon: Database },
+  { to: "/skills", label: "技能包", icon: Package },
+  { to: "/profile", label: "项目画像", icon: ClipboardList },
+];
+
+/** Children of the 设置 parent; the sidebar is the only navigation between them. */
+const settingsNavItems = [
+  { to: "/settings/personal", label: "个人设置", icon: UserRound },
+  { to: "/settings/project", label: "项目设置", icon: FolderOpen },
+  { to: "/settings/system", label: "系统管理", icon: Server },
+];
+
+const viewCopy: Record<View, { title: string }> = {
+  tasks: { title: "任务" },
+  dashboard: { title: "Token 消耗" },
+  approvals: { title: "待审批" },
+  sources: { title: "制品源" },
+  skills: { title: "技能包" },
+  profile: { title: "项目画像" },
+  settings: { title: "设置" },
+};
+
+const APPROVAL_NOTIFICATION_KEY = "ci-agent.approvalNotificationsEnabled";
+const APPROVAL_NOTIFICATION_SCOPE_KEY = "ci-agent.approvalNotificationScope";
+const filterValues = new Set<Filter>(["all", "running", "blocked", "failed", "completed"]);
+const approvalTypeValues = new Set<ApprovalTypeFilter>(["all", "issue", "merge_request"]);
+const approvalGroupValues = new Set<ApprovalGroupBy>(["project", "type"]);
+const approvalActorValues = new Set<ApprovalActorFilter>(["mine", "all"]);
+
+export type ApprovalNotificationScope = ApprovalActorFilter;
+
+function readNotificationScope(): ApprovalNotificationScope {
+  const stored = window.localStorage.getItem(APPROVAL_NOTIFICATION_SCOPE_KEY);
+  return stored === "all" ? "all" : "mine";
+}
+
+function viewFromPath(pathname: string): View {
+  if (pathname.startsWith("/dashboard")) {
+    return "dashboard";
+  }
+  if (pathname.startsWith("/approvals")) {
+    return "approvals";
+  }
+  if (pathname.startsWith("/sources")) {
+    return "sources";
+  }
+  if (pathname.startsWith("/skills")) {
+    return "skills";
+  }
+  if (pathname.startsWith("/profile")) {
+    return "profile";
+  }
+  if (pathname.startsWith("/settings")) {
+    return "settings";
+  }
+  return "tasks";
+}
+
+const settingsSubTitles: Array<[string, string]> = [
+  ["/settings/project", "项目设置"],
+  ["/settings/system", "系统管理"],
+];
+
+function settingsTitle(pathname: string): string {
+  return settingsSubTitles.find(([prefix]) => pathname.startsWith(prefix))?.[1] ?? "个人设置";
+}
+
+function readParam<T extends string>(params: URLSearchParams, key: string, allowed: Set<T>, fallback: T): T {
+  const value = params.get(key);
+  return value && allowed.has(value as T) ? (value as T) : fallback;
+}
+
+/** Two-letter monogram for the avatar fallback in the topbar. */
+function initials(username: string): string {
+  return username.slice(0, 2).toUpperCase();
+}
+
+// The GitLab host is never sent to the browser on its own; profileUrl is the only
+// field that carries it, so fall back to the username alone when it is absent.
+function instanceCrumb(user: AuthSession["user"]): string {
+  if (!user.profileUrl) {
+    return user.username;
+  }
+  try {
+    return `${new URL(user.profileUrl).host} · ${user.username}`;
+  } catch {
+    return user.username;
+  }
+}
+
+// The review view is a standalone full-width page reached from GitLab notes
+// (docs/design/review-view-design.md §7); it keeps the console shell, its
+// pollers and its navigation out of the way. Loaded on demand.
+const ReviewViewPage = lazy(() => import("./views/review/ReviewViewPage.tsx").then((module) => ({ default: module.ReviewViewPage })));
+
+export function Root() {
+  const location = useLocation();
+  const compareId = matchPath("/reviews/:id/compare", location.pathname)?.params.id;
+  const reviewId = compareId ?? matchPath("/reviews/:id", location.pathname)?.params.id;
+  if (reviewId) {
+    return (
+      <Suspense fallback={null}>
+        <ReviewViewPage compare={Boolean(compareId)} id={reviewId} key={reviewId} />
+      </Suspense>
+    );
+  }
+  return <App />;
+}
+
+export function App() {
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [theme, toggleTheme] = useTheme();
+
+  /** For the 404 fallback, which runs from a poll callback that must not depend on the queue. */
+  const tasksRef = useRef<Task[]>([]);
+  /** The queue hook is created after the 401 handler it needs; this lets the handler reach its reset. */
+  const resetQueueRef = useRef<() => void>(() => undefined);
+  const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
+  const [detail, setDetail] = useState<TaskDetail | null>(null);
+  const [approvalNotificationsEnabled, setApprovalNotificationsEnabled] = useState(() =>
+    window.localStorage.getItem(APPROVAL_NOTIFICATION_KEY) === "true",
+  );
+  const [approvalNotificationScope, setApprovalNotificationScope] = useState<ApprovalNotificationScope>(readNotificationScope);
+  const [auth, setAuth] = useState<AuthSession | null>();
+  /** Notification callbacks are created before `auth` settles; read the latest via ref. */
+  const authRef = useRef<AuthSession | null | undefined>(undefined);
+  const [rerunningTaskId, setRerunningTaskId] = useState<string | null>(null);
+  const [tasksError, setTasksError] = useState<string | null>(null);
+  const [approvalsError, setApprovalsError] = useState<string | null>(null);
+  const [tokenUsageDashboard, setTokenUsageDashboard] = useState<TokenUsageDashboard | null>(null);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
+  const [sourcesRefreshToken, setSourcesRefreshToken] = useState(0);
+  const [runnersRefreshToken, setRunnersRefreshToken] = useState(0);
+  const knownApprovalIds = useRef<Set<string> | null>(null);
+
+  const requestedView = viewFromPath(location.pathname);
+  // Expanded while a settings page is open; the user may fold it by hand and
+  // it re-opens on the next visit to /settings.
+  const [settingsNavOpen, setSettingsNavOpen] = useState(() => requestedView === "settings");
+  useEffect(() => {
+    if (requestedView === "settings") setSettingsNavOpen(true);
+  }, [requestedView]);
+  const activeView = (requestedView === "sources" && auth && !auth.canManageArtifacts) ||
+    (requestedView === "skills" && auth && !auth.skillRegistryEnabled)
+    ? "tasks"
+    : requestedView;
+  const selectedId = searchParams.get("task");
+  const filter = readParam(searchParams, "filter", filterValues, "all");
+  const approvalProjectFilter = searchParams.get("aproject") ?? "all";
+  const approvalTypeFilter = readParam(searchParams, "atype", approvalTypeValues, "all");
+  const approvalGroupBy = readParam(searchParams, "agroup", approvalGroupValues, "project");
+  const approvalActorFilter = readParam(searchParams, "aactor", approvalActorValues, "mine");
+  const selectedIdRef = useRef(selectedId);
+
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
+
+  useEffect(() => {
+    authRef.current = auth;
+  }, [auth]);
+
+  useEffect(() => {
+    void fetchAuthSession().then(setAuth).catch(() => setAuth(null));
+  }, []);
+
+  // react-router hands out a new `setSearchParams` on every URL change. Anything
+  // memoised on it (and, transitively, the polling callbacks) would be rebuilt
+  // each time `?task=` is written, restarting the pollers mid-request. Route
+  // through a ref so the update helpers stay stable for the app's lifetime.
+  const setSearchParamsRef = useRef(setSearchParams);
+  useEffect(() => {
+    setSearchParamsRef.current = setSearchParams;
+  }, [setSearchParams]);
+
+  const updateParams = useCallback(
+    (mutate: (params: URLSearchParams) => void, options?: { replace?: boolean }) => {
+      setSearchParamsRef.current(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          mutate(next);
+          return next;
+        },
+        options,
+      );
+    },
+    [],
+  );
+
+  const setDefaultedParam = useCallback(
+    (key: string, value: string, fallback: string) => {
+      updateParams((params) => {
+        if (value === fallback) {
+          params.delete(key);
+        } else {
+          params.set(key, value);
+        }
+      });
+    },
+    [updateParams],
+  );
+
+  const selectTask = useCallback(
+    (taskId: string, options?: { replace?: boolean }) => {
+      selectedIdRef.current = taskId;
+      updateParams((params) => params.set("task", taskId), options);
+    },
+    [updateParams],
+  );
+
+  const handleUnauthorized = useCallback((loadError: unknown) => {
+    if (!(loadError instanceof ApiError) || loadError.status !== 401) {
+      return false;
+    }
+    setAuth(null);
+    resetQueueRef.current();
+    setApprovals([]);
+    setDetail(null);
+    setTasksError(null);
+    setApprovalsError(null);
+    setTokenUsageDashboard(null);
+    setDashboardError(null);
+    return true;
+  }, []);
+
+  const handleArtifactUnauthorized = useCallback(() => {
+    setAuth(null);
+    resetQueueRef.current();
+    setApprovals([]);
+    setDetail(null);
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    selectedIdRef.current = null;
+    updateParams((params) => params.delete("task"), { replace: true });
+  }, [updateParams]);
+
+  const queue = useTaskGroupQueue({
+    enabled: Boolean(auth),
+    filter,
+    selectedId,
+    selectTask,
+    clearSelection,
+    onUnauthorized: handleUnauthorized,
+  });
+  resetQueueRef.current = queue.reset;
+  tasksRef.current = knownTasks(queue.groups);
+  const refreshTasks = queue.refresh;
+
+  const notifyNewApprovals = useCallback(
+    (next: ApprovalItem[]) => {
+      const known = knownApprovalIds.current;
+      knownApprovalIds.current = new Set(next.map((approval) => approval.id));
+      if (!known || !approvalNotificationsEnabled || !("Notification" in window) || Notification.permission !== "granted") {
+        return;
+      }
+      const viewer = authRef.current?.user;
+      for (const approval of next) {
+        if (known.has(approval.id)) {
+          continue;
+        }
+        if (approvalNotificationScope === "mine" && viewer && !isApprovalMine(approval, viewer)) {
+          continue;
+        }
+        new Notification(`新待审批计划: ${approval.project.pathWithNamespace}`, {
+          body: approvalNotificationBody(approval),
+        });
+      }
+    },
+    [approvalNotificationScope, approvalNotificationsEnabled],
+  );
+
+  const applyApprovals = useCallback(
+    (next: ApprovalItem[]) => {
+      setApprovals(next);
+      notifyNewApprovals(next);
+      setApprovalsError(null);
+    },
+    [notifyNewApprovals],
+  );
+
+  const handleApprovalsError = useCallback(
+    (loadError: unknown) => {
+      if (handleUnauthorized(loadError)) return;
+      setApprovalsError(loadError instanceof Error ? loadError.message : String(loadError));
+    },
+    [handleUnauthorized],
+  );
+
+  const loadApprovals = useCallback(() => fetchApprovals(), []);
+
+  const refreshApprovals = useCallback(async () => {
+    try {
+      applyApprovals(await loadApprovals());
+    } catch (loadError) {
+      handleApprovalsError(loadError);
+    }
+  }, [applyApprovals, handleApprovalsError, loadApprovals]);
+
+  const archivePendingApproval = useCallback(async (approval: ApprovalItem) => {
+    try {
+      await archiveApproval(approval.id);
+      await refreshApprovals();
+    } catch (archiveError) {
+      handleApprovalsError(archiveError);
+    }
+  }, [handleApprovalsError, refreshApprovals]);
+
+  const loadTokenUsageDashboard = useCallback(() => fetchTokenUsageDashboard(), []);
+
+  const applyTokenUsageDashboard = useCallback((next: TokenUsageDashboard) => {
+    setTokenUsageDashboard(next);
+    setDashboardError(null);
+  }, []);
+
+  const handleDashboardError = useCallback(
+    (loadError: unknown) => {
+      if (handleUnauthorized(loadError)) return;
+      setDashboardError(loadError instanceof Error ? loadError.message : String(loadError));
+    },
+    [handleUnauthorized],
+  );
+
+  const refreshDashboard = useCallback(async () => {
+    try {
+      applyTokenUsageDashboard(await loadTokenUsageDashboard());
+    } catch (loadError) {
+      handleDashboardError(loadError);
+    }
+  }, [applyTokenUsageDashboard, handleDashboardError, loadTokenUsageDashboard]);
+
+  usePolling({ enabled: Boolean(auth), intervalMs: 60_000, load: loadApprovals, onData: applyApprovals, onError: handleApprovalsError });
+  usePolling({
+    enabled: Boolean(auth) && activeView === "dashboard",
+    intervalMs: 60_000,
+    load: loadTokenUsageDashboard,
+    onData: applyTokenUsageDashboard,
+    onError: handleDashboardError,
+  });
+
+  const toggleApprovalNotifications = useCallback(async (enabled: boolean) => {
+    if (enabled && "Notification" in window && Notification.permission === "default") {
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        setApprovalNotificationsEnabled(false);
+        window.localStorage.setItem(APPROVAL_NOTIFICATION_KEY, "false");
+        return;
+      }
+    }
+    setApprovalNotificationsEnabled(enabled);
+    window.localStorage.setItem(APPROVAL_NOTIFICATION_KEY, String(enabled));
+  }, []);
+
+  const changeApprovalNotificationScope = useCallback((scope: ApprovalNotificationScope) => {
+    setApprovalNotificationScope(scope);
+    window.localStorage.setItem(APPROVAL_NOTIFICATION_SCOPE_KEY, scope);
+  }, []);
+
+  const changeFilter = useCallback((next: Filter) => setDefaultedParam("filter", next, "all"), [setDefaultedParam]);
+  const changeApprovalProjectFilter = useCallback((project: string) => setDefaultedParam("aproject", project, "all"), [setDefaultedParam]);
+  const changeApprovalTypeFilter = useCallback((type: ApprovalTypeFilter) => setDefaultedParam("atype", type, "all"), [setDefaultedParam]);
+  const changeApprovalGroupBy = useCallback((groupBy: ApprovalGroupBy) => setDefaultedParam("agroup", groupBy, "project"), [setDefaultedParam]);
+  const changeApprovalActorFilter = useCallback((actor: ApprovalActorFilter) => setDefaultedParam("aactor", actor, "mine"), [setDefaultedParam]);
+
+  const rerunSelectedTask = useCallback(
+    async (task: Task, agent?: Task["agent"]) => {
+      setRerunningTaskId(task.id);
+      try {
+        const result = await rerunTask(task.id, agent ? { agent } : {});
+        setTasksError(null);
+        await refreshTasks();
+        selectTask(result.taskId);
+      } catch (rerunError) {
+        setTasksError(rerunError instanceof Error ? rerunError.message : String(rerunError));
+      } finally {
+        setRerunningTaskId(null);
+      }
+    },
+    [refreshTasks, selectTask],
+  );
+
+  const loadDetail = useCallback(async () => {
+    if (!selectedId) {
+      return null;
+    }
+    return fetchTaskDetail(selectedId);
+  }, [selectedId]);
+
+  /**
+   * A stale `?task=` (deleted by retention, or copied from another
+   * deployment) would otherwise pin a "Task not found" banner on every poll
+   * with nothing to dismiss it. Fall back to the head of the loaded queue;
+   * merely clearing is not enough, because the list usually landed first
+   * and the poller drops identical responses, so `applyTasks` would not run
+   * again to pick a selection.
+   */
+  const handleMissingTask = useCallback(
+    (loadError: unknown, taskId: string | null) => {
+      if (!(loadError instanceof ApiError) || loadError.status !== 404) return false;
+      if (selectedIdRef.current === taskId) {
+        const head = tasksRef.current.find((task) => task.id !== taskId);
+        if (head) {
+          selectTask(head.id, { replace: true });
+        } else {
+          selectedIdRef.current = null;
+          updateParams((params) => params.delete("task"), { replace: true });
+        }
+      }
+      return true;
+    },
+    [selectTask, updateParams],
+  );
+
+  const handleDetailError = useCallback(
+    (loadError: unknown) => {
+      if (handleUnauthorized(loadError) || handleMissingTask(loadError, selectedId)) return;
+      setTasksError(loadError instanceof Error ? loadError.message : String(loadError));
+    },
+    [handleMissingTask, handleUnauthorized, selectedId],
+  );
+
+  const refreshDetail = useCallback(async (requireFreshState = false) => {
+    const taskId = selectedId;
+    try {
+      const next = await loadDetail();
+      if (selectedIdRef.current === taskId) setDetail(next);
+    } catch (loadError) {
+      if (handleUnauthorized(loadError) || handleMissingTask(loadError, taskId) || selectedIdRef.current !== taskId) return;
+      setTasksError(loadError instanceof Error ? loadError.message : String(loadError));
+      if (requireFreshState) throw loadError;
+    }
+  }, [handleMissingTask, handleUnauthorized, loadDetail, selectedId]);
+
+  const refreshAll = useCallback(async () => {
+    await Promise.all([
+      refreshTasks(),
+      refreshApprovals(),
+      refreshDetail(),
+      ...(activeView === "dashboard" ? [refreshDashboard()] : []),
+    ]);
+    if (activeView === "sources") {
+      setSourcesRefreshToken((value) => value + 1);
+    }
+    if (activeView === "settings") {
+      setRunnersRefreshToken((value) => value + 1);
+    }
+  }, [activeView, refreshApprovals, refreshDashboard, refreshDetail, refreshTasks]);
+
+  useEffect(() => {
+    setDetail(null);
+  }, [selectedId]);
+
+  usePolling({
+    enabled: Boolean(auth && selectedId && (!detail || !isTaskDetailStable(detail.task))),
+    intervalMs: 5_000,
+    load: loadDetail,
+    onData: setDetail,
+    onError: handleDetailError,
+  });
+
+  const visibleApprovals = useMemo(
+    () => filterApprovals(approvals, {
+      project: approvalProjectFilter,
+      type: approvalTypeFilter,
+      actor: approvalActorFilter,
+      viewer: auth?.user,
+    }),
+    [approvalActorFilter, approvalProjectFilter, approvalTypeFilter, approvals, auth?.user],
+  );
+  const approvalGroups = useMemo(() => groupApprovals(visibleApprovals, approvalGroupBy), [approvalGroupBy, visibleApprovals]);
+  // Project pills follow the actor scope so "mine" doesn't offer projects with nothing in them.
+  const approvalProjects = useMemo(
+    () => [...new Set(
+      filterApprovals(approvals, { project: "all", type: "all", actor: approvalActorFilter, viewer: auth?.user })
+        .map((approval) => approval.project.pathWithNamespace),
+    )].sort(),
+    [approvalActorFilter, approvals, auth?.user],
+  );
+  const myApprovalCount = useMemo(
+    () => (auth ? approvals.filter((approval) => isApprovalMine(approval, auth.user)).length : 0),
+    [approvals, auth],
+  );
+
+  const selectedTask = detail?.task
+    ?? (queue.selectedRow?.row.task.id === selectedId ? queue.selectedRow.row.task : undefined)
+    ?? tasksRef.current.find((task) => task.id === selectedId)
+    ?? null;
+  const activeCopy = activeView === "settings"
+    ? { title: settingsTitle(location.pathname) }
+    : viewCopy[activeView];
+  const visibleError = activeView === "approvals"
+    ? approvalsError
+    : activeView === "dashboard"
+      ? dashboardError
+      : activeView === "sources" || activeView === "skills" || activeView === "profile"
+        ? null
+      // With nothing loaded the queue shows its own error and retry in the list.
+      : tasksError ?? (queue.groups.length ? queue.error : null);
+  const approvalCount = approvals.length;
+
+  if (auth === undefined) {
+    return (
+      <main className="oauth-login">
+        <p>正在验证 GitLab 身份…</p>
+      </main>
+    );
+  }
+  if (auth === null) {
+    const returnTo = encodeURIComponent(`${window.location.pathname}${window.location.search}`);
+    return (
+      <main className="oauth-login">
+        <h1>使用 GitLab 登录</h1>
+        <p>授权 CI Agent 读取项目并以你的身份执行写操作；项目权限仍由你的 GitLab 成员权限决定。</p>
+        <a className="text-button" href={`/api/auth/gitlab/start?returnTo=${returnTo}`}>使用 GitLab 登录</a>
+      </main>
+    );
+  }
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-mark">
+            <img alt="" height={30} src={theme === "dark" ? "/logo-dark.svg" : "/logo.svg"} width={30} />
+          </div>
+          <div>
+            <strong>CI Agent</strong>
+            <span>GitLab 机器人</span>
+          </div>
+        </div>
+        <nav className="nav-list" aria-label="主导航">
+          {navItems.filter((item) =>
+            (item.to !== "/sources" || auth.canManageArtifacts) &&
+            (item.to !== "/skills" || auth.skillRegistryEnabled)).map((item) => (
+            <NavLink
+              className={({ isActive }) => (isActive ? "nav-item active" : "nav-item")}
+              key={item.to}
+              to={{ pathname: item.to, search: location.search }}
+            >
+              <item.icon size={15} />
+              <span>{item.label}</span>
+              {item.to === "/approvals" && approvalCount > 0 ? <em className="nav-badge">{approvalCount}</em> : null}
+            </NavLink>
+          ))}
+          <div className="nav-group">
+            <button
+              aria-controls="nav-settings-sub"
+              aria-expanded={settingsNavOpen}
+              className={activeView === "settings" ? "nav-item nav-parent active-parent" : "nav-item nav-parent"}
+              onClick={() => setSettingsNavOpen((open) => !open)}
+              type="button"
+            >
+              <Settings size={15} />
+              <span>设置</span>
+              <ChevronDown aria-hidden="true" className="nav-chev" size={13} />
+            </button>
+            {settingsNavOpen ? (
+              <div aria-label="设置" className="nav-sub" id="nav-settings-sub" role="group">
+                {settingsNavItems.map((item) => (
+                  <NavLink
+                    className={({ isActive }) => (isActive ? "nav-item active" : "nav-item")}
+                    key={item.to}
+                    to={{ pathname: item.to, search: location.search }}
+                  >
+                    <item.icon size={13} />
+                    <span>{item.label}</span>
+                  </NavLink>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        </nav>
+        <div className="sidebar-footer">
+          <span aria-hidden="true" className="sidebar-footer-dot" />
+          <span>机器人运行凭证已挂载</span>
+        </div>
+      </aside>
+
+      <section className="workspace">
+        <header className="topbar">
+          <div className="topbar-copy">
+            <h1>{activeCopy.title}</h1>
+            <p>{instanceCrumb(auth.user)}</p>
+          </div>
+          <div className="topbar-actions">
+            <a
+              aria-label="文档（在新标签页打开）"
+              className="text-button topbar-docs"
+              href={auth.docsUrl}
+              rel="noopener noreferrer"
+              target="_blank"
+              title="文档（在新标签页打开）"
+            >
+              文档
+              <ExternalLink aria-hidden="true" size={12} />
+            </a>
+            <button className="icon-button" onClick={() => void refreshAll()} aria-label="刷新" type="button">
+              <RefreshCw size={15} />
+            </button>
+            <button
+              className="icon-button"
+              onClick={toggleTheme}
+              aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+              type="button"
+            >
+              {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+            </button>
+            <div className="topbar-identity">
+              {auth.user.profileUrl ? (
+                <a className="operator-identity" href={auth.user.profileUrl} target="_blank" rel="noreferrer">
+                  {auth.user.avatarUrl ? (
+                    <img alt="" className="operator-avatar" src={auth.user.avatarUrl} />
+                  ) : (
+                    <span aria-hidden="true" className="operator-initials">{initials(auth.user.username)}</span>
+                  )}
+                  <span>@{auth.user.username}</span>
+                </a>
+              ) : (
+                <span className="operator-identity">
+                  <span aria-hidden="true" className="operator-initials">{initials(auth.user.username)}</span>
+                  <span>@{auth.user.username}</span>
+                </span>
+              )}
+              {!auth.canWrite ? (
+                <a
+                  className="text-button"
+                  href={`/api/auth/gitlab/start?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`}
+                >
+                  提升授权
+                </a>
+              ) : null}
+              <button
+                className="text-button"
+                onClick={() =>
+                  void logout().then(
+                    () => setAuth(null),
+                    (logoutError: unknown) => setTasksError(logoutError instanceof Error ? logoutError.message : String(logoutError)),
+                  )
+                }
+                type="button"
+              >
+                退出
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {visibleError ? <div className="notice error topbar-notice">{visibleError}</div> : null}
+
+        <div className="view-scroll">
+          <Routes>
+            <Route path="/" element={<Navigate to={{ pathname: "/tasks", search: location.search }} replace />} />
+            <Route
+              path="/tasks"
+              element={
+                <TasksView
+                  detail={detail}
+                  filter={filter}
+                  logs={detail?.logs ?? []}
+                  selectedTask={selectedTask}
+                  rerunningTaskId={rerunningTaskId}
+                  queue={queue}
+                  selectedId={selectedId}
+                  onCancelTask={(task) => void cancelTask(task.id)}
+                  onFilterChange={changeFilter}
+                  onRerunTask={(task, agent) => void rerunSelectedTask(task, agent)}
+                  onSelectTask={selectTask}
+                  onSessionChange={() => refreshDetail(true)}
+                  currentUsername={auth.user.username}
+                />
+              }
+            />
+            <Route
+              path="/dashboard"
+              element={<TokenUsageDashboardView dashboard={tokenUsageDashboard} />}
+            />
+            <Route
+              path="/approvals"
+              element={
+                <ApprovalsView
+                  actorFilter={approvalActorFilter}
+                  actorCounts={{ mine: myApprovalCount, all: approvals.length }}
+                  groupBy={approvalGroupBy}
+                  groups={approvalGroups}
+                  projectFilter={approvalProjectFilter}
+                  projects={approvalProjects}
+                  typeFilter={approvalTypeFilter}
+                  onActorFilterChange={changeApprovalActorFilter}
+                  onGroupByChange={changeApprovalGroupBy}
+                  onArchive={archivePendingApproval}
+                  onProjectFilterChange={changeApprovalProjectFilter}
+                  onTypeFilterChange={changeApprovalTypeFilter}
+                />
+              }
+            />
+            {auth.canManageArtifacts ? (
+              <Route
+                path="/sources"
+                element={
+                  <ArtifactSourcesView
+                    refreshToken={sourcesRefreshToken}
+                    onUnauthorized={handleArtifactUnauthorized}
+                  />
+                }
+              />
+            ) : null}
+            {auth.skillRegistryEnabled ? (
+              <Route
+                path="/skills/*"
+                element={
+                  <SkillPackagesView
+                    userId={auth.user.id}
+                    canAdmin={Boolean(auth.canAdminSkills)}
+                    onUnauthorized={handleArtifactUnauthorized}
+                  />
+                }
+              />
+            ) : null}
+            <Route path="/profile/*" element={<ProjectProfileView />} />
+            <Route
+              path="/settings"
+              element={
+                <SettingsLayout
+                  approvalNotificationsEnabled={approvalNotificationsEnabled}
+                  approvalNotificationScope={approvalNotificationScope}
+                  canManageAgentAuth={auth.canManageAgentAuth}
+                  skillRegistryEnabled={Boolean(auth.skillRegistryEnabled)}
+                  gitlabUserId={auth.user?.id}
+                  gitlabUsername={auth.user?.username}
+                  runnersRefreshToken={runnersRefreshToken}
+                  theme={theme}
+                  onApprovalNotificationsChange={(enabled) => void toggleApprovalNotifications(enabled)}
+                  onApprovalNotificationScopeChange={changeApprovalNotificationScope}
+                  onToggleTheme={toggleTheme}
+                  onUnauthorized={handleUnauthorized}
+                />
+              }
+            >
+              {/* `*` does not match an empty remainder, so bare /settings
+                  needs its own index route; without it the layout renders with
+                  an empty <Outlet/>. Both are needed: index covers /settings
+                  and /settings/, `*` covers stale sub-paths. */}
+              <Route
+                index
+                element={<Navigate to={{ pathname: "/settings/personal", search: location.search }} replace />}
+              />
+              <Route path="personal" element={<PersonalSettingsPage />} />
+              <Route path="project" element={<ProjectSettingsPage />} />
+              <Route path="system" element={<SystemSettingsPage />} />
+              <Route
+                path="*"
+                element={<Navigate to={{ pathname: "/settings/personal", search: location.search }} replace />}
+              />
+            </Route>
+            <Route path="*" element={<Navigate to={{ pathname: "/tasks", search: location.search }} replace />} />
+          </Routes>
+        </div>
+      </section>
+    </div>
+  );
+}

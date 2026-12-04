@@ -1,0 +1,4108 @@
+{
+  "$comment": "Synthetic Dev Agent review fixture.",
+  "status": "ready",
+  "headSha": "0000000000000000000000000000000000000003",
+  "vue": [
+    {
+      "id": "sample-1",
+      "fullPath": "/synthetic/route-141",
+      "name": "demoSymbol1",
+      "component": {
+        "path": "src/demo/part-142.vue",
+        "name": "demoSymbol1"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 423
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-2",
+      "fullPath": "/synthetic/route-143",
+      "name": "demoSymbol2",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 41
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol5",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 41
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-145",
+      "change": {
+        "kind": "modified",
+        "hunkId": "f2.h2",
+        "unitId": "g1.u3",
+        "unitTitle": "Synthetic text 6"
+      }
+    },
+    {
+      "id": "sample-3",
+      "fullPath": "/synthetic/route-143",
+      "name": "demoSymbol6",
+      "component": {
+        "path": "src/demo/part-26.vue",
+        "name": "demoSymbol6"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 50
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol5",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 41
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-4",
+      "fullPath": "/synthetic/route-146",
+      "name": "demoSymbol7",
+      "component": {
+        "path": "src/demo/part-147.vue",
+        "name": "demoSymbol7"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 55
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol5",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 41
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol8",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 55
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f2.h3",
+        "unitId": "g1.u3",
+        "unitTitle": "Synthetic text 6"
+      }
+    },
+    {
+      "id": "sample-5",
+      "fullPath": "/synthetic/route-148",
+      "name": "demoSymbol9",
+      "component": {
+        "path": "src/demo/part-149.vue",
+        "name": "demoSymbol9"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 61
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol5",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 41
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol8",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 61
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f2.h3",
+        "unitId": "g1.u3",
+        "unitTitle": "Synthetic text 6"
+      }
+    },
+    {
+      "id": "sample-6",
+      "fullPath": "/synthetic/route-150",
+      "name": "demoSymbol10",
+      "component": {
+        "path": "src/demo/part-147.vue",
+        "name": "demoSymbol7"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 67
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol5",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 41
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol11",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 67
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f2.h3",
+        "unitId": "g1.u3",
+        "unitTitle": "Synthetic text 6"
+      }
+    },
+    {
+      "id": "sample-7",
+      "fullPath": "/synthetic/route-151",
+      "name": "demoSymbol12",
+      "component": {
+        "path": "src/demo/part-152.vue",
+        "name": "demoSymbol13"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 76
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol5",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 41
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol11",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 76
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f2.h4",
+        "unitId": "g1.u3",
+        "unitTitle": "Synthetic text 6"
+      }
+    },
+    {
+      "id": "sample-8",
+      "fullPath": "/synthetic/route-153",
+      "name": "demoSymbol14",
+      "component": {
+        "path": "src/demo/part-152.vue",
+        "name": "demoSymbol13"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 85
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol5",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 41
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol11",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 85
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f2.h5",
+        "unitId": "g1.u3",
+        "unitTitle": "Synthetic text 6"
+      }
+    },
+    {
+      "id": "sample-9",
+      "fullPath": "/synthetic/route-154",
+      "name": "demoSymbol15",
+      "component": {
+        "path": "src/demo/part-155.vue",
+        "name": "demoSymbol16"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 95
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol5",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 41
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol11",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 95
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f2.h6",
+        "unitId": "g1.u3",
+        "unitTitle": "Synthetic text 6"
+      }
+    },
+    {
+      "id": "sample-10",
+      "fullPath": "/synthetic/route-156",
+      "name": "demoSymbol17",
+      "component": {
+        "path": "src/demo/part-157.vue",
+        "name": "demoSymbol18"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 104
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol5",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 41
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol11",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 104
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f2.h7",
+        "unitId": "g1.u3",
+        "unitTitle": "Synthetic text 6"
+      }
+    },
+    {
+      "id": "sample-11",
+      "fullPath": "/synthetic/route-158",
+      "name": "demoSymbol19",
+      "component": {
+        "path": "src/demo/part-25.vue",
+        "name": "demoSymbol19"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 114
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol5",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 41
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-159"
+    },
+    {
+      "id": "sample-12",
+      "fullPath": "/synthetic/route-160",
+      "name": "demoSymbol20",
+      "component": {
+        "path": "src/demo/part-28.vue",
+        "name": "demoSymbol21"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 125
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol5",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 41
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-13",
+      "fullPath": "/synthetic/route-161",
+      "name": "demoSymbol22",
+      "component": {
+        "path": "src/demo/part-27.vue",
+        "name": "demoSymbol23"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 133
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol5",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 41
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-14",
+      "fullPath": "/synthetic/route-162",
+      "name": "demoSymbol24",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 146
+      },
+      "permissions": [],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-163"
+    },
+    {
+      "id": "sample-15",
+      "fullPath": "/synthetic/route-162",
+      "name": "demoSymbol25",
+      "component": {
+        "path": "src/demo/part-164.vue",
+        "name": "demoSymbol24"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 154
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-16",
+      "fullPath": "/synthetic/route-165",
+      "name": "demoSymbol26",
+      "component": {
+        "path": "src/demo/part-166.vue",
+        "name": "demoSymbol26"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 159
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-17",
+      "fullPath": "/synthetic/route-167",
+      "name": "demoSymbol27",
+      "component": {
+        "path": "src/demo/part-168.vue",
+        "name": "demoSymbol27"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 164
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-18",
+      "fullPath": "/synthetic/route-169",
+      "name": "demoSymbol28",
+      "component": {
+        "path": "src/demo/part-166.vue",
+        "name": "demoSymbol26"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 169
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-19",
+      "fullPath": "/synthetic/route-170",
+      "name": "demoSymbol29",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 180
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol30",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 180
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-171",
+      "change": {
+        "kind": "modified",
+        "hunkId": "f2.h8",
+        "unitId": "g1.u3",
+        "unitTitle": "Synthetic text 6"
+      }
+    },
+    {
+      "id": "sample-20",
+      "fullPath": "/synthetic/route-170",
+      "name": "demoSymbol31",
+      "component": {
+        "path": "src/demo/part-24.vue",
+        "name": "demoSymbol31"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 189
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol30",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 180
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-21",
+      "fullPath": "/synthetic/route-172",
+      "name": "demoSymbol32",
+      "component": {
+        "path": "src/demo/part-23.vue",
+        "name": "demoSymbol32"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 194
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol30",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 180
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-22",
+      "fullPath": "/synthetic/route-173",
+      "name": "demoSymbol33",
+      "component": {
+        "path": "src/demo/part-174.vue",
+        "name": "demoSymbol33"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 202
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol30",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 180
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol34",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 202
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f2.h9",
+        "unitId": "g1.u3",
+        "unitTitle": "Synthetic text 6"
+      }
+    },
+    {
+      "id": "sample-23",
+      "fullPath": "/synthetic/route-175",
+      "name": "demoSymbol35",
+      "component": {
+        "path": "src/demo/part-174.vue",
+        "name": "demoSymbol33"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 208
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol30",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 180
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol36",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 208
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f2.h9",
+        "unitId": "g1.u3",
+        "unitTitle": "Synthetic text 6"
+      }
+    },
+    {
+      "id": "sample-24",
+      "fullPath": "/synthetic/route-176",
+      "name": "demoSymbol37",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 219
+      },
+      "permissions": [],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-177"
+    },
+    {
+      "id": "sample-25",
+      "fullPath": "/synthetic/route-176",
+      "name": "demoSymbol38",
+      "component": {
+        "path": "src/demo/part-178.vue",
+        "name": "demoSymbol39"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 227
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-26",
+      "fullPath": "/synthetic/route-179",
+      "name": "demoSymbol40",
+      "component": {
+        "path": "src/demo/part-180.vue",
+        "name": "demoSymbol41"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 232
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-27",
+      "fullPath": "/synthetic/route-181",
+      "name": "demoSymbol42",
+      "component": {
+        "path": "src/demo/part-180.vue",
+        "name": "demoSymbol41"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 237
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-28",
+      "fullPath": "/synthetic/route-182",
+      "name": "demoSymbol43",
+      "component": {
+        "path": "src/demo/part-183.vue",
+        "name": "demoSymbol44"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 245
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-29",
+      "fullPath": "/synthetic/route-184",
+      "name": "demoSymbol45",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 255
+      },
+      "permissions": [],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-185"
+    },
+    {
+      "id": "sample-30",
+      "fullPath": "/synthetic/route-184",
+      "name": "demoSymbol46",
+      "component": {
+        "path": "src/demo/part-186.vue",
+        "name": "demoSymbol45"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 263
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-31",
+      "fullPath": "/synthetic/route-187",
+      "name": "demoSymbol47",
+      "component": {
+        "path": "src/demo/part-188.vue",
+        "name": "demoSymbol48"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 268
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-32",
+      "fullPath": "/synthetic/route-189",
+      "name": "demoSymbol49",
+      "component": {
+        "path": "src/demo/part-190.vue",
+        "name": "demoSymbol50"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 273
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-33",
+      "fullPath": "/synthetic/route-191",
+      "name": "demoSymbol51",
+      "component": {
+        "path": "src/demo/part-192.vue",
+        "name": "demoSymbol52"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 282
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-34",
+      "fullPath": "/synthetic/route-193",
+      "name": "demoSymbol53",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 293
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol54",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 293
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-194",
+      "change": {
+        "kind": "modified",
+        "hunkId": "f2.h10",
+        "unitId": "g1.u3",
+        "unitTitle": "Synthetic text 6"
+      }
+    },
+    {
+      "id": "sample-35",
+      "fullPath": "/synthetic/route-193",
+      "name": "demoSymbol55",
+      "component": {
+        "path": "src/demo/part-20.vue",
+        "name": "demoSymbol56"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 302
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol54",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 293
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-36",
+      "fullPath": "/synthetic/route-195",
+      "name": "demoSymbol57",
+      "component": {
+        "path": "src/demo/part-196.vue",
+        "name": "demoSymbol57"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 307
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol54",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 293
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol58",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 307
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f2.h11",
+        "unitId": "g1.u3",
+        "unitTitle": "Synthetic text 6"
+      }
+    },
+    {
+      "id": "sample-37",
+      "fullPath": "/synthetic/route-197",
+      "name": "demoSymbol59",
+      "component": {
+        "path": "src/demo/part-19.vue",
+        "name": "demoSymbol59"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 313
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol54",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 293
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-198"
+    },
+    {
+      "id": "sample-38",
+      "fullPath": "/synthetic/route-199",
+      "name": "demoSymbol60",
+      "component": {
+        "path": "src/demo/part-21.vue",
+        "name": "demoSymbol61"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 324
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol54",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 293
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-39",
+      "fullPath": "/synthetic/route-200",
+      "name": "demoSymbol62",
+      "component": {
+        "path": "src/demo/part-22.vue",
+        "name": "demoSymbol63"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 333
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol54",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 293
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-40",
+      "fullPath": "/synthetic/route-201",
+      "name": "demoSymbol64",
+      "component": {
+        "path": "src/demo/part-202.vue",
+        "name": "demoSymbol65"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 343
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol54",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 293
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol58",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 343
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f2.h12",
+        "unitId": "g1.u3",
+        "unitTitle": "Synthetic text 6"
+      }
+    },
+    {
+      "id": "sample-41",
+      "fullPath": "/synthetic/route-203",
+      "name": "demoSymbol66",
+      "component": {
+        "path": "src/demo/part-204.vue",
+        "name": "demoSymbol67"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 352
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol54",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 293
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol4",
+          "value": "demoSymbol68",
+          "at": {
+            "path": "src/demo/part-17.ts",
+            "line": 352
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f2.h13",
+        "unitId": "g1.u3",
+        "unitTitle": "Synthetic text 6"
+      }
+    },
+    {
+      "id": "sample-42",
+      "fullPath": "/synthetic/route-205",
+      "name": "demoSymbol69",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 365
+      },
+      "permissions": [],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-206"
+    },
+    {
+      "id": "sample-43",
+      "fullPath": "/synthetic/route-207",
+      "name": "demoSymbol70",
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 373
+      },
+      "permissions": [],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-208"
+    },
+    {
+      "id": "sample-44",
+      "fullPath": "/synthetic/route-207",
+      "name": "demoSymbol71",
+      "component": {
+        "path": "src/demo/part-209.vue",
+        "name": "demoSymbol71"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 380
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-45",
+      "fullPath": "/synthetic/route-210",
+      "name": "demoSymbol72",
+      "component": {
+        "path": "src/demo/part-211.vue",
+        "name": "demoSymbol72"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 385
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-46",
+      "fullPath": "/synthetic/route-212",
+      "name": "demoSymbol73",
+      "component": {
+        "path": "src/demo/part-213.vue",
+        "name": "demoSymbol73"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 393
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-47",
+      "fullPath": "/synthetic/route-214",
+      "name": "demoSymbol74",
+      "component": {
+        "path": "src/demo/part-215.vue",
+        "name": "demoSymbol75"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 403
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-48",
+      "fullPath": "/synthetic/route-216",
+      "name": "demoSymbol76",
+      "component": {
+        "path": "src/demo/part-217.vue",
+        "name": "demoSymbol77"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 411
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-49",
+      "fullPath": "/synthetic/route-218",
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 429
+      },
+      "permissions": [],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-219"
+    },
+    {
+      "id": "sample-50",
+      "fullPath": "/synthetic/route-141",
+      "name": "demoSymbol1",
+      "component": {
+        "path": "src/demo/part-220.vue",
+        "name": "demoSymbol1"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 423
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-51",
+      "fullPath": "/synthetic/route-221",
+      "name": "demoSymbol78",
+      "component": {
+        "path": "src/demo/part-222.vue",
+        "name": "demoSymbol78"
+      },
+      "definedAt": {
+        "path": "src/demo/part-17.ts",
+        "line": 34
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-52",
+      "fullPath": "/synthetic/route-223",
+      "name": "demoSymbol79",
+      "component": {
+        "path": "src/demo/part-224.vue",
+        "name": "demoSymbol79"
+      },
+      "definedAt": {
+        "path": "src/demo/part-225.ts",
+        "line": 17
+      },
+      "permissions": [],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-226"
+    },
+    {
+      "id": "sample-53",
+      "fullPath": "/synthetic/route-227",
+      "name": "demoSymbol80",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-228.ts",
+        "line": 6
+      },
+      "permissions": [],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-229"
+    },
+    {
+      "id": "sample-54",
+      "fullPath": "/synthetic/route-227",
+      "name": "demoSymbol81",
+      "component": {
+        "path": "src/demo/part-230.vue",
+        "name": "demoSymbol82"
+      },
+      "definedAt": {
+        "path": "src/demo/part-228.ts",
+        "line": 14
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-55",
+      "fullPath": "/synthetic/route-231",
+      "name": "demoSymbol83",
+      "component": {
+        "path": "src/demo/part-232.vue",
+        "name": "demoSymbol83"
+      },
+      "definedAt": {
+        "path": "src/demo/part-228.ts",
+        "line": 19
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-56",
+      "fullPath": "/synthetic/route-233",
+      "name": "demoSymbol84",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-228.ts",
+        "line": 28
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-57",
+      "fullPath": "/synthetic/route-234",
+      "name": "demoSymbol85",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-228.ts",
+        "line": 33
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-58",
+      "fullPath": "/synthetic/route-235",
+      "name": "demoSymbol86",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-236.ts",
+        "line": 7
+      },
+      "permissions": [],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-237"
+    },
+    {
+      "id": "sample-59",
+      "fullPath": "/synthetic/route-235",
+      "name": "demoSymbol87",
+      "component": {
+        "path": "src/demo/part-30.vue",
+        "name": "demoSymbol86"
+      },
+      "definedAt": {
+        "path": "src/demo/part-236.ts",
+        "line": 15
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-60",
+      "fullPath": "/synthetic/route-238",
+      "name": "demoSymbol88",
+      "component": {
+        "path": "src/demo/part-239.vue",
+        "name": "demoSymbol88"
+      },
+      "definedAt": {
+        "path": "src/demo/part-236.ts",
+        "line": 20
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-61",
+      "fullPath": "/synthetic/route-240",
+      "name": "demoSymbol89",
+      "component": {
+        "path": "src/demo/part-241.vue",
+        "name": "demoSymbol89"
+      },
+      "definedAt": {
+        "path": "src/demo/part-236.ts",
+        "line": 28
+      },
+      "permissions": [],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-242"
+    },
+    {
+      "id": "sample-62",
+      "fullPath": "/synthetic/route-243",
+      "name": "demoSymbol90",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-236.ts",
+        "line": 40
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-63",
+      "fullPath": "/synthetic/route-244",
+      "name": "demoSymbol91",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-236.ts",
+        "line": 45
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-64",
+      "fullPath": "/synthetic/route-245",
+      "name": "demoSymbol92",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-236.ts",
+        "line": 50
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-65",
+      "fullPath": "/synthetic/route-246",
+      "name": "demoSymbol93",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-247.ts",
+        "line": 16
+      },
+      "permissions": [],
+      "beforeEnter": [
+        {
+          "name": "demoSymbol94",
+          "at": {
+            "path": "src/demo/part-248.ts",
+            "line": 16
+          },
+          "inherited": false
+        }
+      ],
+      "redirect": "src/demo/part-249"
+    },
+    {
+      "id": "sample-66",
+      "fullPath": "/synthetic/route-246",
+      "name": "demoSymbol95",
+      "component": {
+        "path": "src/demo/part-250.vue",
+        "name": "demoSymbol93"
+      },
+      "definedAt": {
+        "path": "src/demo/part-247.ts",
+        "line": 23
+      },
+      "permissions": [],
+      "beforeEnter": [
+        {
+          "name": "demoSymbol94",
+          "at": {
+            "path": "src/demo/part-248.ts",
+            "line": 16
+          },
+          "inherited": true
+        }
+      ]
+    },
+    {
+      "id": "sample-67",
+      "fullPath": "/synthetic/route-251",
+      "name": "demoSymbol96",
+      "component": {
+        "path": "src/demo/part-252.vue",
+        "name": "demoSymbol96"
+      },
+      "definedAt": {
+        "path": "src/demo/part-247.ts",
+        "line": 28
+      },
+      "permissions": [],
+      "beforeEnter": [
+        {
+          "name": "demoSymbol94",
+          "at": {
+            "path": "src/demo/part-248.ts",
+            "line": 16
+          },
+          "inherited": true
+        }
+      ]
+    },
+    {
+      "id": "sample-68",
+      "fullPath": "/synthetic/route-253",
+      "name": "demoSymbol97",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-247.ts",
+        "line": 39
+      },
+      "permissions": [],
+      "beforeEnter": [
+        {
+          "name": "demoSymbol98",
+          "at": {
+            "path": "src/demo/part-248.ts",
+            "line": 5
+          },
+          "inherited": false
+        }
+      ],
+      "redirect": "src/demo/part-254"
+    },
+    {
+      "id": "sample-69",
+      "fullPath": "/synthetic/route-253",
+      "name": "demoSymbol99",
+      "component": {
+        "path": "src/demo/part-255.vue",
+        "name": "demoSymbol100"
+      },
+      "definedAt": {
+        "path": "src/demo/part-247.ts",
+        "line": 51
+      },
+      "permissions": [],
+      "beforeEnter": [
+        {
+          "name": "demoSymbol98",
+          "at": {
+            "path": "src/demo/part-248.ts",
+            "line": 5
+          },
+          "inherited": true
+        }
+      ]
+    },
+    {
+      "id": "sample-70",
+      "fullPath": "/synthetic/route-256",
+      "name": "demoSymbol101",
+      "component": {
+        "path": "src/demo/part-257.vue",
+        "name": "demoSymbol102"
+      },
+      "definedAt": {
+        "path": "src/demo/part-247.ts",
+        "line": 56
+      },
+      "permissions": [],
+      "beforeEnter": [
+        {
+          "name": "demoSymbol98",
+          "at": {
+            "path": "src/demo/part-248.ts",
+            "line": 5
+          },
+          "inherited": true
+        }
+      ]
+    },
+    {
+      "id": "sample-71",
+      "fullPath": "/synthetic/route-258",
+      "name": "demoSymbol103",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-247.ts",
+        "line": 67
+      },
+      "permissions": [],
+      "beforeEnter": [
+        {
+          "name": "demoSymbol94",
+          "at": {
+            "path": "src/demo/part-248.ts",
+            "line": 16
+          },
+          "inherited": false
+        }
+      ],
+      "redirect": "src/demo/part-259"
+    },
+    {
+      "id": "sample-72",
+      "fullPath": "/synthetic/route-258",
+      "name": "demoSymbol104",
+      "component": {
+        "path": "src/demo/part-260.vue",
+        "name": "demoSymbol103"
+      },
+      "definedAt": {
+        "path": "src/demo/part-247.ts",
+        "line": 79
+      },
+      "permissions": [],
+      "beforeEnter": [
+        {
+          "name": "demoSymbol94",
+          "at": {
+            "path": "src/demo/part-248.ts",
+            "line": 16
+          },
+          "inherited": true
+        }
+      ]
+    },
+    {
+      "id": "sample-73",
+      "fullPath": "/synthetic/route-261",
+      "name": "demoSymbol105",
+      "component": {
+        "path": "src/demo/part-262.vue",
+        "name": "demoSymbol105"
+      },
+      "definedAt": {
+        "path": "src/demo/part-247.ts",
+        "line": 84
+      },
+      "permissions": [],
+      "beforeEnter": [
+        {
+          "name": "demoSymbol94",
+          "at": {
+            "path": "src/demo/part-248.ts",
+            "line": 16
+          },
+          "inherited": true
+        }
+      ]
+    },
+    {
+      "id": "sample-74",
+      "fullPath": "/synthetic/route-263",
+      "name": "demoSymbol106",
+      "component": {
+        "path": "src/demo/part-264.vue",
+        "name": "demoSymbol106"
+      },
+      "definedAt": {
+        "path": "src/demo/part-247.ts",
+        "line": 95
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-75",
+      "fullPath": "/synthetic/route-265",
+      "name": "demoSymbol107",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-266.ts",
+        "line": 9
+      },
+      "permissions": [],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-267"
+    },
+    {
+      "id": "sample-76",
+      "fullPath": "/synthetic/route-265",
+      "name": "demoSymbol108",
+      "component": {
+        "path": "src/demo/part-29.vue",
+        "name": "demoSymbol107"
+      },
+      "definedAt": {
+        "path": "src/demo/part-266.ts",
+        "line": 17
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-77",
+      "fullPath": "/synthetic/route-268",
+      "name": "demoSymbol109",
+      "component": {
+        "path": "src/demo/part-269.vue",
+        "name": "demoSymbol109"
+      },
+      "definedAt": {
+        "path": "src/demo/part-266.ts",
+        "line": 22
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-78",
+      "fullPath": "/synthetic/route-270",
+      "name": "demoSymbol110",
+      "component": {
+        "path": "src/demo/part-271.vue",
+        "name": "demoSymbol110"
+      },
+      "definedAt": {
+        "path": "src/demo/part-266.ts",
+        "line": 27
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-79",
+      "fullPath": "/synthetic/route-272",
+      "name": "demoSymbol111",
+      "component": {
+        "path": "src/demo/part-273.vue",
+        "name": "demoSymbol112"
+      },
+      "definedAt": {
+        "path": "src/demo/part-266.ts",
+        "line": 37
+      },
+      "permissions": [],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-80",
+      "fullPath": "/synthetic/route-274",
+      "definedAt": {
+        "path": "src/demo/part-225.ts",
+        "line": 26
+      },
+      "permissions": [],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-275"
+    },
+    {
+      "id": "sample-81",
+      "fullPath": "/synthetic/route-274",
+      "definedAt": {
+        "path": "src/demo/part-225.ts",
+        "line": 33
+      },
+      "permissions": [],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-275"
+    },
+    {
+      "id": "sample-82",
+      "fullPath": "/synthetic/route-223",
+      "name": "demoSymbol79",
+      "definedAt": {
+        "path": "src/demo/part-13.ts",
+        "line": 28
+      },
+      "permissions": [],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-276"
+    },
+    {
+      "id": "sample-83",
+      "fullPath": "/synthetic/route-277",
+      "name": "demoSymbol113",
+      "component": {
+        "path": "src/demo/part-6.vue",
+        "name": "demoSymbol79"
+      },
+      "definedAt": {
+        "path": "src/demo/part-13.ts",
+        "line": 36
+      },
+      "permissions": [],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-226"
+    },
+    {
+      "id": "sample-84",
+      "fullPath": "/synthetic/route-278",
+      "name": "demoSymbol80",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-38.ts",
+        "line": 7
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-38.ts",
+            "line": 7
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-229",
+      "change": {
+        "kind": "modified",
+        "hunkId": "f29.h2",
+        "unitId": "g2.u1",
+        "unitTitle": "Synthetic text 14"
+      }
+    },
+    {
+      "id": "sample-85",
+      "fullPath": "/synthetic/route-278",
+      "name": "demoSymbol81",
+      "component": {
+        "path": "src/demo/part-279.vue",
+        "name": "demoSymbol82"
+      },
+      "definedAt": {
+        "path": "src/demo/part-38.ts",
+        "line": 18
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-38.ts",
+            "line": 7
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-86",
+      "fullPath": "/synthetic/route-280",
+      "name": "demoSymbol83",
+      "component": {
+        "path": "src/demo/part-281.vue",
+        "name": "demoSymbol83"
+      },
+      "definedAt": {
+        "path": "src/demo/part-38.ts",
+        "line": 23
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-38.ts",
+            "line": 7
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-87",
+      "fullPath": "/synthetic/route-282",
+      "name": "demoSymbol84",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-38.ts",
+        "line": 33
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-38.ts",
+            "line": 7
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-88",
+      "fullPath": "/synthetic/route-283",
+      "name": "demoSymbol85",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-38.ts",
+        "line": 38
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-38.ts",
+            "line": 7
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-89",
+      "fullPath": "/synthetic/route-284",
+      "name": "demoSymbol116",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-37.ts",
+        "line": 8
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-37.ts",
+            "line": 8
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-285",
+      "change": {
+        "kind": "modified",
+        "hunkId": "f28.h2",
+        "unitId": "g2.u2",
+        "unitTitle": "Synthetic text 16"
+      }
+    },
+    {
+      "id": "sample-90",
+      "fullPath": "/synthetic/route-284",
+      "name": "demoSymbol117",
+      "component": {
+        "path": "src/demo/part-55.vue",
+        "name": "demoSymbol116"
+      },
+      "definedAt": {
+        "path": "src/demo/part-37.ts",
+        "line": 19
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-37.ts",
+            "line": 8
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-91",
+      "fullPath": "/synthetic/route-286",
+      "name": "demoSymbol118",
+      "component": {
+        "path": "src/demo/part-287.vue",
+        "name": "demoSymbol119"
+      },
+      "definedAt": {
+        "path": "src/demo/part-37.ts",
+        "line": 24
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-37.ts",
+            "line": 8
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol120",
+          "at": {
+            "path": "src/demo/part-37.ts",
+            "line": 24
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f28.h3",
+        "unitId": "g2.u2",
+        "unitTitle": "Synthetic text 16"
+      }
+    },
+    {
+      "id": "sample-92",
+      "fullPath": "/synthetic/route-288",
+      "name": "demoSymbol121",
+      "component": {
+        "path": "src/demo/part-287.vue",
+        "name": "demoSymbol119"
+      },
+      "definedAt": {
+        "path": "src/demo/part-37.ts",
+        "line": 32
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-37.ts",
+            "line": 8
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol122",
+          "at": {
+            "path": "src/demo/part-37.ts",
+            "line": 32
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f28.h3",
+        "unitId": "g2.u2",
+        "unitTitle": "Synthetic text 16"
+      }
+    },
+    {
+      "id": "sample-93",
+      "fullPath": "/synthetic/route-289",
+      "name": "demoSymbol123",
+      "component": {
+        "path": "src/demo/part-54.vue",
+        "name": "demoSymbol123"
+      },
+      "definedAt": {
+        "path": "src/demo/part-37.ts",
+        "line": 43
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-37.ts",
+            "line": 8
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-290"
+    },
+    {
+      "id": "sample-94",
+      "fullPath": "/synthetic/route-291",
+      "name": "demoSymbol124",
+      "component": {
+        "path": "src/demo/part-57.vue",
+        "name": "demoSymbol21"
+      },
+      "definedAt": {
+        "path": "src/demo/part-37.ts",
+        "line": 54
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-37.ts",
+            "line": 8
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-95",
+      "fullPath": "/synthetic/route-292",
+      "name": "demoSymbol125",
+      "component": {
+        "path": "src/demo/part-56.vue",
+        "name": "demoSymbol23"
+      },
+      "definedAt": {
+        "path": "src/demo/part-37.ts",
+        "line": 62
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-37.ts",
+            "line": 8
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-96",
+      "fullPath": "/synthetic/route-293",
+      "name": "demoSymbol126",
+      "component": {
+        "path": "src/demo/part-294.vue",
+        "name": "demoSymbol16"
+      },
+      "definedAt": {
+        "path": "src/demo/part-37.ts",
+        "line": 72
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-37.ts",
+            "line": 8
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol122",
+          "at": {
+            "path": "src/demo/part-37.ts",
+            "line": 72
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f28.h4",
+        "unitId": "g2.u2",
+        "unitTitle": "Synthetic text 16"
+      }
+    },
+    {
+      "id": "sample-97",
+      "fullPath": "/synthetic/route-295",
+      "name": "demoSymbol127",
+      "component": {
+        "path": "src/demo/part-296.vue",
+        "name": "demoSymbol18"
+      },
+      "definedAt": {
+        "path": "src/demo/part-37.ts",
+        "line": 83
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-37.ts",
+            "line": 8
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol122",
+          "at": {
+            "path": "src/demo/part-37.ts",
+            "line": 83
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f28.h5",
+        "unitId": "g2.u2",
+        "unitTitle": "Synthetic text 16"
+      }
+    },
+    {
+      "id": "sample-98",
+      "fullPath": "/synthetic/route-297",
+      "name": "demoSymbol128",
+      "component": {
+        "path": "src/demo/part-298.vue",
+        "name": "demoSymbol13"
+      },
+      "definedAt": {
+        "path": "src/demo/part-37.ts",
+        "line": 95
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-37.ts",
+            "line": 8
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol122",
+          "at": {
+            "path": "src/demo/part-37.ts",
+            "line": 95
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f28.h6",
+        "unitId": "g2.u2",
+        "unitTitle": "Synthetic text 16"
+      }
+    },
+    {
+      "id": "sample-99",
+      "fullPath": "/synthetic/route-299",
+      "name": "demoSymbol129",
+      "component": {
+        "path": "src/demo/part-298.vue",
+        "name": "demoSymbol13"
+      },
+      "definedAt": {
+        "path": "src/demo/part-37.ts",
+        "line": 106
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-37.ts",
+            "line": 8
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol122",
+          "at": {
+            "path": "src/demo/part-37.ts",
+            "line": 106
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f28.h7",
+        "unitId": "g2.u2",
+        "unitTitle": "Synthetic text 16"
+      }
+    },
+    {
+      "id": "sample-100",
+      "fullPath": "/synthetic/route-300",
+      "name": "demoSymbol86",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-39.ts",
+        "line": 9
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol130",
+          "at": {
+            "path": "src/demo/part-39.ts",
+            "line": 9
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-237",
+      "change": {
+        "kind": "modified",
+        "hunkId": "f30.h2",
+        "unitId": "g2.u5",
+        "unitTitle": "Synthetic text 22"
+      }
+    },
+    {
+      "id": "sample-101",
+      "fullPath": "/synthetic/route-300",
+      "name": "demoSymbol87",
+      "component": {
+        "path": "src/demo/part-59.vue",
+        "name": "demoSymbol86"
+      },
+      "definedAt": {
+        "path": "src/demo/part-39.ts",
+        "line": 20
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol130",
+          "at": {
+            "path": "src/demo/part-39.ts",
+            "line": 9
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-102",
+      "fullPath": "/synthetic/route-301",
+      "name": "demoSymbol88",
+      "component": {
+        "path": "src/demo/part-14.vue",
+        "name": "demoSymbol88"
+      },
+      "definedAt": {
+        "path": "src/demo/part-39.ts",
+        "line": 25
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol130",
+          "at": {
+            "path": "src/demo/part-39.ts",
+            "line": 9
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol131",
+          "at": {
+            "path": "src/demo/part-39.ts",
+            "line": 25
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f30.h3",
+        "unitId": "g2.u5",
+        "unitTitle": "Synthetic text 22"
+      }
+    },
+    {
+      "id": "sample-103",
+      "fullPath": "/synthetic/route-302",
+      "name": "demoSymbol89",
+      "component": {
+        "path": "src/demo/part-58.vue",
+        "name": "demoSymbol89"
+      },
+      "definedAt": {
+        "path": "src/demo/part-39.ts",
+        "line": 37
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol130",
+          "at": {
+            "path": "src/demo/part-39.ts",
+            "line": 9
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-242"
+    },
+    {
+      "id": "sample-104",
+      "fullPath": "/synthetic/route-303",
+      "name": "demoSymbol90",
+      "definedAt": {
+        "path": "src/demo/part-39.ts",
+        "line": 52
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol130",
+          "at": {
+            "path": "src/demo/part-39.ts",
+            "line": 9
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-105",
+      "fullPath": "/synthetic/route-304",
+      "name": "demoSymbol91",
+      "definedAt": {
+        "path": "src/demo/part-39.ts",
+        "line": 56
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol130",
+          "at": {
+            "path": "src/demo/part-39.ts",
+            "line": 9
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-106",
+      "fullPath": "/synthetic/route-305",
+      "name": "demoSymbol132",
+      "definedAt": {
+        "path": "src/demo/part-39.ts",
+        "line": 60
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol130",
+          "at": {
+            "path": "src/demo/part-39.ts",
+            "line": 9
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-107",
+      "fullPath": "/synthetic/route-306",
+      "name": "demoSymbol92",
+      "definedAt": {
+        "path": "src/demo/part-39.ts",
+        "line": 64
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol130",
+          "at": {
+            "path": "src/demo/part-39.ts",
+            "line": 9
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-108",
+      "fullPath": "/synthetic/route-307",
+      "name": "demoSymbol133",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-34.ts",
+        "line": 9
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol134",
+          "at": {
+            "path": "src/demo/part-34.ts",
+            "line": 9
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-308",
+      "change": {
+        "kind": "modified",
+        "hunkId": "f23.h2",
+        "unitId": "g4.u2",
+        "unitTitle": "Synthetic text 34"
+      }
+    },
+    {
+      "id": "sample-109",
+      "fullPath": "/synthetic/route-307",
+      "name": "demoSymbol135",
+      "component": {
+        "path": "src/demo/part-52.vue",
+        "name": "demoSymbol136"
+      },
+      "definedAt": {
+        "path": "src/demo/part-34.ts",
+        "line": 20
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol134",
+          "at": {
+            "path": "src/demo/part-34.ts",
+            "line": 9
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-110",
+      "fullPath": "/synthetic/route-309",
+      "name": "demoSymbol137",
+      "component": {
+        "path": "src/demo/part-310.vue",
+        "name": "demoSymbol137"
+      },
+      "definedAt": {
+        "path": "src/demo/part-34.ts",
+        "line": 25
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol134",
+          "at": {
+            "path": "src/demo/part-34.ts",
+            "line": 9
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol138",
+          "at": {
+            "path": "src/demo/part-34.ts",
+            "line": 25
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f23.h3",
+        "unitId": "g4.u2",
+        "unitTitle": "Synthetic text 34"
+      }
+    },
+    {
+      "id": "sample-111",
+      "fullPath": "/synthetic/route-311",
+      "name": "demoSymbol139",
+      "component": {
+        "path": "src/demo/part-51.vue",
+        "name": "demoSymbol139"
+      },
+      "definedAt": {
+        "path": "src/demo/part-34.ts",
+        "line": 33
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol134",
+          "at": {
+            "path": "src/demo/part-34.ts",
+            "line": 9
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-112",
+      "fullPath": "/synthetic/route-312",
+      "name": "demoSymbol140",
+      "component": {
+        "path": "src/demo/part-313.vue",
+        "name": "demoSymbol140"
+      },
+      "definedAt": {
+        "path": "src/demo/part-34.ts",
+        "line": 41
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol134",
+          "at": {
+            "path": "src/demo/part-34.ts",
+            "line": 9
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol141",
+          "at": {
+            "path": "src/demo/part-34.ts",
+            "line": 41
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f23.h4",
+        "unitId": "g4.u2",
+        "unitTitle": "Synthetic text 34"
+      }
+    },
+    {
+      "id": "sample-113",
+      "fullPath": "/synthetic/route-314",
+      "name": "demoSymbol142",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-35.ts",
+        "line": 14
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol134",
+          "at": {
+            "path": "src/demo/part-35.ts",
+            "line": 14
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-315",
+      "change": {
+        "kind": "modified",
+        "hunkId": "f24.h2",
+        "unitId": "g4.u3",
+        "unitTitle": "Synthetic text 36"
+      }
+    },
+    {
+      "id": "sample-114",
+      "fullPath": "/synthetic/route-314",
+      "name": "demoSymbol143",
+      "component": {
+        "path": "src/demo/part-48.vue",
+        "name": "demoSymbol143"
+      },
+      "definedAt": {
+        "path": "src/demo/part-35.ts",
+        "line": 25
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol134",
+          "at": {
+            "path": "src/demo/part-35.ts",
+            "line": 14
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-115",
+      "fullPath": "/synthetic/route-316",
+      "name": "demoSymbol144",
+      "component": {
+        "path": "src/demo/part-317.vue",
+        "name": "demoSymbol144"
+      },
+      "definedAt": {
+        "path": "src/demo/part-35.ts",
+        "line": 31
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol134",
+          "at": {
+            "path": "src/demo/part-35.ts",
+            "line": 14
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol138",
+          "at": {
+            "path": "src/demo/part-35.ts",
+            "line": 31
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f24.h3",
+        "unitId": "g4.u3",
+        "unitTitle": "Synthetic text 36"
+      }
+    },
+    {
+      "id": "sample-116",
+      "fullPath": "/synthetic/route-318",
+      "name": "demoSymbol145",
+      "component": {
+        "path": "src/demo/part-319.vue",
+        "name": "demoSymbol145"
+      },
+      "definedAt": {
+        "path": "src/demo/part-35.ts",
+        "line": 39
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol134",
+          "at": {
+            "path": "src/demo/part-35.ts",
+            "line": 14
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol138",
+          "at": {
+            "path": "src/demo/part-35.ts",
+            "line": 39
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f24.h3",
+        "unitId": "g4.u3",
+        "unitTitle": "Synthetic text 36"
+      }
+    },
+    {
+      "id": "sample-117",
+      "fullPath": "/synthetic/route-320",
+      "name": "demoSymbol146",
+      "component": {
+        "path": "src/demo/part-321.vue",
+        "name": "demoSymbol146"
+      },
+      "definedAt": {
+        "path": "src/demo/part-35.ts",
+        "line": 50
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol134",
+          "at": {
+            "path": "src/demo/part-35.ts",
+            "line": 14
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol138",
+          "at": {
+            "path": "src/demo/part-35.ts",
+            "line": 50
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f24.h4",
+        "unitId": "g4.u3",
+        "unitTitle": "Synthetic text 36"
+      }
+    },
+    {
+      "id": "sample-118",
+      "fullPath": "/synthetic/route-322",
+      "name": "demoSymbol147",
+      "component": {
+        "path": "src/demo/part-47.vue",
+        "name": "demoSymbol147"
+      },
+      "definedAt": {
+        "path": "src/demo/part-35.ts",
+        "line": 61
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol134",
+          "at": {
+            "path": "src/demo/part-35.ts",
+            "line": 14
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-323"
+    },
+    {
+      "id": "sample-119",
+      "fullPath": "/synthetic/route-324",
+      "name": "demoSymbol148",
+      "component": {
+        "path": "src/demo/part-49.vue",
+        "name": "demoSymbol148"
+      },
+      "definedAt": {
+        "path": "src/demo/part-35.ts",
+        "line": 72
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol134",
+          "at": {
+            "path": "src/demo/part-35.ts",
+            "line": 14
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-120",
+      "fullPath": "/synthetic/route-325",
+      "name": "demoSymbol149",
+      "component": {
+        "path": "src/demo/part-50.vue",
+        "name": "demoSymbol149"
+      },
+      "definedAt": {
+        "path": "src/demo/part-35.ts",
+        "line": 80
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol134",
+          "at": {
+            "path": "src/demo/part-35.ts",
+            "line": 14
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-121",
+      "fullPath": "/synthetic/route-326",
+      "name": "demoSymbol150",
+      "component": {
+        "path": "src/demo/part-327.vue",
+        "name": "demoSymbol150"
+      },
+      "definedAt": {
+        "path": "src/demo/part-35.ts",
+        "line": 88
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol134",
+          "at": {
+            "path": "src/demo/part-35.ts",
+            "line": 14
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-122",
+      "fullPath": "/synthetic/route-328",
+      "name": "demoSymbol151",
+      "component": {
+        "path": "src/demo/part-329.vue",
+        "name": "demoSymbol151"
+      },
+      "definedAt": {
+        "path": "src/demo/part-35.ts",
+        "line": 93
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol134",
+          "at": {
+            "path": "src/demo/part-35.ts",
+            "line": 14
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-123",
+      "fullPath": "/synthetic/route-330",
+      "name": "demoSymbol152",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-33.ts",
+        "line": 9
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol153",
+          "at": {
+            "path": "src/demo/part-33.ts",
+            "line": 9
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-331",
+      "change": {
+        "kind": "modified",
+        "hunkId": "f22.h2",
+        "unitId": "g3.u1",
+        "unitTitle": "Synthetic text 26"
+      }
+    },
+    {
+      "id": "sample-124",
+      "fullPath": "/synthetic/route-330",
+      "name": "demoSymbol154",
+      "component": {
+        "path": "src/demo/part-44.vue",
+        "name": "demoSymbol152"
+      },
+      "definedAt": {
+        "path": "src/demo/part-33.ts",
+        "line": 20
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol153",
+          "at": {
+            "path": "src/demo/part-33.ts",
+            "line": 9
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-125",
+      "fullPath": "/synthetic/route-332",
+      "name": "demoSymbol155",
+      "component": {
+        "path": "src/demo/part-333.vue",
+        "name": "demoSymbol155"
+      },
+      "definedAt": {
+        "path": "src/demo/part-33.ts",
+        "line": 25
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol153",
+          "at": {
+            "path": "src/demo/part-33.ts",
+            "line": 9
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol156",
+          "at": {
+            "path": "src/demo/part-33.ts",
+            "line": 25
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f22.h3",
+        "unitId": "g3.u1",
+        "unitTitle": "Synthetic text 26"
+      }
+    },
+    {
+      "id": "sample-126",
+      "fullPath": "/synthetic/route-334",
+      "name": "demoSymbol157",
+      "component": {
+        "path": "src/demo/part-43.vue",
+        "name": "demoSymbol157"
+      },
+      "definedAt": {
+        "path": "src/demo/part-33.ts",
+        "line": 33
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol153",
+          "at": {
+            "path": "src/demo/part-33.ts",
+            "line": 9
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-335"
+    },
+    {
+      "id": "sample-127",
+      "fullPath": "/synthetic/route-336",
+      "name": "demoSymbol158",
+      "component": {
+        "path": "src/demo/part-45.vue",
+        "name": "demoSymbol61"
+      },
+      "definedAt": {
+        "path": "src/demo/part-33.ts",
+        "line": 44
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol153",
+          "at": {
+            "path": "src/demo/part-33.ts",
+            "line": 9
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-128",
+      "fullPath": "/synthetic/route-337",
+      "name": "demoSymbol159",
+      "component": {
+        "path": "src/demo/part-46.vue",
+        "name": "demoSymbol63"
+      },
+      "definedAt": {
+        "path": "src/demo/part-33.ts",
+        "line": 53
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol153",
+          "at": {
+            "path": "src/demo/part-33.ts",
+            "line": 9
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-129",
+      "fullPath": "/synthetic/route-338",
+      "name": "demoSymbol160",
+      "component": {
+        "path": "src/demo/part-339.vue",
+        "name": "demoSymbol65"
+      },
+      "definedAt": {
+        "path": "src/demo/part-33.ts",
+        "line": 63
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol153",
+          "at": {
+            "path": "src/demo/part-33.ts",
+            "line": 9
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol156",
+          "at": {
+            "path": "src/demo/part-33.ts",
+            "line": 63
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f22.h4",
+        "unitId": "g3.u3",
+        "unitTitle": "Synthetic text 30"
+      }
+    },
+    {
+      "id": "sample-130",
+      "fullPath": "/synthetic/route-340",
+      "name": "demoSymbol161",
+      "component": {
+        "path": "src/demo/part-341.vue",
+        "name": "demoSymbol67"
+      },
+      "definedAt": {
+        "path": "src/demo/part-33.ts",
+        "line": 74
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol153",
+          "at": {
+            "path": "src/demo/part-33.ts",
+            "line": 9
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol162",
+          "at": {
+            "path": "src/demo/part-33.ts",
+            "line": 74
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f22.h5",
+        "unitId": "g3.u3",
+        "unitTitle": "Synthetic text 30"
+      }
+    },
+    {
+      "id": "sample-131",
+      "fullPath": "/synthetic/route-342",
+      "name": "demoSymbol163",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-32.ts",
+        "line": 10
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol164",
+          "at": {
+            "path": "src/demo/part-32.ts",
+            "line": 10
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-343",
+      "change": {
+        "kind": "modified",
+        "hunkId": "f21.h2",
+        "unitId": "g4.u1",
+        "unitTitle": "Synthetic text 32"
+      }
+    },
+    {
+      "id": "sample-132",
+      "fullPath": "/synthetic/route-342",
+      "name": "demoSymbol165",
+      "component": {
+        "path": "src/demo/part-42.vue",
+        "name": "demoSymbol166"
+      },
+      "definedAt": {
+        "path": "src/demo/part-32.ts",
+        "line": 21
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol164",
+          "at": {
+            "path": "src/demo/part-32.ts",
+            "line": 10
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-133",
+      "fullPath": "/synthetic/route-344",
+      "name": "demoSymbol167",
+      "component": {
+        "path": "src/demo/part-345.vue",
+        "name": "demoSymbol167"
+      },
+      "definedAt": {
+        "path": "src/demo/part-32.ts",
+        "line": 26
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol164",
+          "at": {
+            "path": "src/demo/part-32.ts",
+            "line": 10
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol168",
+          "at": {
+            "path": "src/demo/part-32.ts",
+            "line": 26
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f21.h3",
+        "unitId": "g4.u1",
+        "unitTitle": "Synthetic text 32"
+      }
+    },
+    {
+      "id": "sample-134",
+      "fullPath": "/synthetic/route-346",
+      "name": "demoSymbol169",
+      "component": {
+        "path": "src/demo/part-347.vue",
+        "name": "demoSymbol169"
+      },
+      "definedAt": {
+        "path": "src/demo/part-32.ts",
+        "line": 34
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol164",
+          "at": {
+            "path": "src/demo/part-32.ts",
+            "line": 10
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-135",
+      "fullPath": "/synthetic/route-348",
+      "name": "demoSymbol170",
+      "component": {
+        "path": "src/demo/part-349.vue",
+        "name": "demoSymbol171"
+      },
+      "definedAt": {
+        "path": "src/demo/part-32.ts",
+        "line": 42
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol164",
+          "at": {
+            "path": "src/demo/part-32.ts",
+            "line": 10
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol168",
+          "at": {
+            "path": "src/demo/part-32.ts",
+            "line": 42
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f21.h4",
+        "unitId": "g4.u1",
+        "unitTitle": "Synthetic text 32"
+      }
+    },
+    {
+      "id": "sample-136",
+      "fullPath": "/synthetic/route-350",
+      "name": "demoSymbol172",
+      "component": {
+        "path": "src/demo/part-351.vue",
+        "name": "demoSymbol173"
+      },
+      "definedAt": {
+        "path": "src/demo/part-32.ts",
+        "line": 53
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol164",
+          "at": {
+            "path": "src/demo/part-32.ts",
+            "line": 10
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol174",
+          "at": {
+            "path": "src/demo/part-32.ts",
+            "line": 53
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f21.h5",
+        "unitId": "g4.u1",
+        "unitTitle": "Synthetic text 32"
+      }
+    },
+    {
+      "id": "sample-137",
+      "fullPath": "/synthetic/route-352",
+      "name": "demoSymbol93",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-36.ts",
+        "line": 15
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-36.ts",
+            "line": 15
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [
+        {
+          "name": "demoSymbol94",
+          "at": {
+            "path": "src/demo/part-248.ts",
+            "line": 16
+          },
+          "inherited": false
+        }
+      ],
+      "redirect": "src/demo/part-249",
+      "change": {
+        "kind": "modified",
+        "hunkId": "f27.h2",
+        "unitId": "g2.u1",
+        "unitTitle": "Synthetic text 14"
+      }
+    },
+    {
+      "id": "sample-138",
+      "fullPath": "/synthetic/route-352",
+      "name": "demoSymbol95",
+      "component": {
+        "path": "src/demo/part-353.vue",
+        "name": "demoSymbol93"
+      },
+      "definedAt": {
+        "path": "src/demo/part-36.ts",
+        "line": 28
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-36.ts",
+            "line": 15
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": [
+        {
+          "name": "demoSymbol94",
+          "at": {
+            "path": "src/demo/part-248.ts",
+            "line": 16
+          },
+          "inherited": true
+        }
+      ]
+    },
+    {
+      "id": "sample-139",
+      "fullPath": "/synthetic/route-354",
+      "name": "demoSymbol96",
+      "component": {
+        "path": "src/demo/part-355.vue",
+        "name": "demoSymbol96"
+      },
+      "definedAt": {
+        "path": "src/demo/part-36.ts",
+        "line": 33
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-36.ts",
+            "line": 15
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": [
+        {
+          "name": "demoSymbol94",
+          "at": {
+            "path": "src/demo/part-248.ts",
+            "line": 16
+          },
+          "inherited": true
+        }
+      ]
+    },
+    {
+      "id": "sample-140",
+      "fullPath": "/synthetic/route-356",
+      "name": "demoSymbol97",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-36.ts",
+        "line": 45
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-36.ts",
+            "line": 45
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [
+        {
+          "name": "demoSymbol98",
+          "at": {
+            "path": "src/demo/part-248.ts",
+            "line": 5
+          },
+          "inherited": false
+        }
+      ],
+      "redirect": "src/demo/part-254",
+      "change": {
+        "kind": "modified",
+        "hunkId": "f27.h3",
+        "unitId": "g2.u1",
+        "unitTitle": "Synthetic text 14"
+      }
+    },
+    {
+      "id": "sample-141",
+      "fullPath": "/synthetic/route-356",
+      "name": "demoSymbol99",
+      "component": {
+        "path": "src/demo/part-357.vue",
+        "name": "demoSymbol100"
+      },
+      "definedAt": {
+        "path": "src/demo/part-36.ts",
+        "line": 63
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-36.ts",
+            "line": 45
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": [
+        {
+          "name": "demoSymbol98",
+          "at": {
+            "path": "src/demo/part-248.ts",
+            "line": 5
+          },
+          "inherited": true
+        }
+      ]
+    },
+    {
+      "id": "sample-142",
+      "fullPath": "/synthetic/route-358",
+      "name": "demoSymbol101",
+      "component": {
+        "path": "src/demo/part-359.vue",
+        "name": "demoSymbol102"
+      },
+      "definedAt": {
+        "path": "src/demo/part-36.ts",
+        "line": 68
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-36.ts",
+            "line": 45
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": [
+        {
+          "name": "demoSymbol98",
+          "at": {
+            "path": "src/demo/part-248.ts",
+            "line": 5
+          },
+          "inherited": true
+        }
+      ]
+    },
+    {
+      "id": "sample-143",
+      "fullPath": "/synthetic/route-360",
+      "name": "demoSymbol103",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-36.ts",
+        "line": 80
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-36.ts",
+            "line": 80
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [
+        {
+          "name": "demoSymbol94",
+          "at": {
+            "path": "src/demo/part-248.ts",
+            "line": 16
+          },
+          "inherited": false
+        }
+      ],
+      "redirect": "src/demo/part-259",
+      "change": {
+        "kind": "modified",
+        "hunkId": "f27.h4",
+        "unitId": "g2.u1",
+        "unitTitle": "Synthetic text 14"
+      }
+    },
+    {
+      "id": "sample-144",
+      "fullPath": "/synthetic/route-360",
+      "name": "demoSymbol104",
+      "component": {
+        "path": "src/demo/part-361.vue",
+        "name": "demoSymbol103"
+      },
+      "definedAt": {
+        "path": "src/demo/part-36.ts",
+        "line": 98
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-36.ts",
+            "line": 80
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": [
+        {
+          "name": "demoSymbol94",
+          "at": {
+            "path": "src/demo/part-248.ts",
+            "line": 16
+          },
+          "inherited": true
+        }
+      ]
+    },
+    {
+      "id": "sample-145",
+      "fullPath": "/synthetic/route-362",
+      "name": "demoSymbol105",
+      "component": {
+        "path": "src/demo/part-363.vue",
+        "name": "demoSymbol105"
+      },
+      "definedAt": {
+        "path": "src/demo/part-36.ts",
+        "line": 103
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol115",
+          "at": {
+            "path": "src/demo/part-36.ts",
+            "line": 80
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": [
+        {
+          "name": "demoSymbol94",
+          "at": {
+            "path": "src/demo/part-248.ts",
+            "line": 16
+          },
+          "inherited": true
+        }
+      ]
+    },
+    {
+      "id": "sample-146",
+      "fullPath": "/synthetic/route-364",
+      "name": "demoSymbol107",
+      "component": {
+        "path": "src/demo/part-144.vue",
+        "name": "demoSymbol3"
+      },
+      "definedAt": {
+        "path": "src/demo/part-5.ts",
+        "line": 10
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol175",
+          "at": {
+            "path": "src/demo/part-5.ts",
+            "line": 10
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-267",
+      "change": {
+        "kind": "modified",
+        "hunkId": "f25.h2",
+        "unitId": "g5.u1",
+        "unitTitle": "Synthetic text 38"
+      }
+    },
+    {
+      "id": "sample-147",
+      "fullPath": "/synthetic/route-364",
+      "name": "demoSymbol108",
+      "component": {
+        "path": "src/demo/part-40.vue",
+        "name": "demoSymbol107"
+      },
+      "definedAt": {
+        "path": "src/demo/part-5.ts",
+        "line": 21
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol175",
+          "at": {
+            "path": "src/demo/part-5.ts",
+            "line": 10
+          },
+          "inherited": true
+        }
+      ],
+      "beforeEnter": []
+    },
+    {
+      "id": "sample-148",
+      "fullPath": "/synthetic/route-365",
+      "name": "demoSymbol109",
+      "component": {
+        "path": "src/demo/part-366.vue",
+        "name": "demoSymbol109"
+      },
+      "definedAt": {
+        "path": "src/demo/part-5.ts",
+        "line": 26
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol175",
+          "at": {
+            "path": "src/demo/part-5.ts",
+            "line": 10
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol176",
+          "at": {
+            "path": "src/demo/part-5.ts",
+            "line": 26
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f25.h3",
+        "unitId": "g5.u1",
+        "unitTitle": "Synthetic text 38"
+      }
+    },
+    {
+      "id": "sample-149",
+      "fullPath": "/synthetic/route-367",
+      "name": "demoSymbol110",
+      "component": {
+        "path": "src/demo/part-368.vue",
+        "name": "demoSymbol110"
+      },
+      "definedAt": {
+        "path": "src/demo/part-5.ts",
+        "line": 34
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol175",
+          "at": {
+            "path": "src/demo/part-5.ts",
+            "line": 10
+          },
+          "inherited": true
+        },
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol177",
+          "at": {
+            "path": "src/demo/part-5.ts",
+            "line": 34
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f25.h3",
+        "unitId": "g5.u1",
+        "unitTitle": "Synthetic text 38"
+      }
+    },
+    {
+      "id": "sample-150",
+      "fullPath": "/synthetic/route-369",
+      "name": "demoSymbol111",
+      "component": {
+        "path": "src/demo/part-370.vue",
+        "name": "demoSymbol112"
+      },
+      "definedAt": {
+        "path": "src/demo/part-5.ts",
+        "line": 47
+      },
+      "permissions": [
+        {
+          "key": "demoSymbol114",
+          "value": "demoSymbol175",
+          "at": {
+            "path": "src/demo/part-5.ts",
+            "line": 47
+          },
+          "inherited": false
+        }
+      ],
+      "beforeEnter": [],
+      "change": {
+        "kind": "modified",
+        "hunkId": "f25.h4",
+        "unitId": "g5.u1",
+        "unitTitle": "Synthetic text 38"
+      }
+    },
+    {
+      "id": "sample-151",
+      "fullPath": "/synthetic/route-371",
+      "definedAt": {
+        "path": "src/demo/part-13.ts",
+        "line": 45
+      },
+      "permissions": [],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-372"
+    },
+    {
+      "id": "sample-152",
+      "fullPath": "/synthetic/route-274",
+      "definedAt": {
+        "path": "src/demo/part-13.ts",
+        "line": 52
+      },
+      "permissions": [],
+      "beforeEnter": [],
+      "redirect": "src/demo/part-275"
+    }
+  ],
+  "permissionKeys": [
+    {
+      "key": "demoSymbol114",
+      "routes": 32,
+      "changedRoutes": 32,
+      "readers": [
+        {
+          "symbol": "demoSymbol178",
+          "at": {
+            "path": "src/demo/part-12.ts",
+            "line": 14
+          },
+          "usedBy": [],
+          "change": {
+            "kind": "modified",
+            "hunkId": "f26.h1",
+            "unitId": "g1.u2",
+            "unitTitle": "Synthetic text 4"
+          }
+        },
+        {
+          "symbol": "demoSymbol179",
+          "at": {
+            "path": "src/demo/part-12.ts",
+            "line": 25
+          },
+          "usedBy": [
+            {
+              "symbol": "demoSymbol180",
+              "at": {
+                "path": "src/demo/part-4.vue",
+                "line": 1
+              },
+              "distance": 1
+            },
+            {
+              "symbol": "demoSymbol79",
+              "at": {
+                "path": "src/demo/part-6.vue",
+                "line": 1
+              },
+              "distance": 2
+            },
+            {
+              "symbol": "demoSymbol181",
+              "at": {
+                "path": "src/demo/part-13.ts",
+                "line": 1
+              },
+              "distance": 3
+            }
+          ],
+          "change": {
+            "kind": "modified",
+            "hunkId": "f26.h1",
+            "unitId": "g1.u2",
+            "unitTitle": "Synthetic text 4"
+          }
+        }
+      ]
+    },
+    {
+      "key": "demoSymbol4",
+      "routes": 15,
+      "changedRoutes": 15,
+      "readers": [
+        {
+          "symbol": "demoSymbol182",
+          "at": {
+            "path": "src/demo/part-2.ts",
+            "line": 13
+          },
+          "usedBy": [],
+          "change": {
+            "kind": "modified",
+            "hunkId": "f3.h1",
+            "unitId": "g1.u3",
+            "unitTitle": "Synthetic text 6"
+          }
+        },
+        {
+          "symbol": "demoSymbol183",
+          "at": {
+            "path": "src/demo/part-2.ts",
+            "line": 27
+          },
+          "usedBy": [
+            {
+              "symbol": "demoSymbol184",
+              "at": {
+                "path": "src/demo/part-1.vue",
+                "line": 1
+              },
+              "distance": 1
+            },
+            {
+              "symbol": "demoSymbol185",
+              "at": {
+                "path": "src/demo/part-3.vue",
+                "line": 1
+              },
+              "distance": 2
+            },
+            {
+              "symbol": "demoSymbol1",
+              "at": {
+                "path": "src/demo/part-142.vue",
+                "line": 1
+              },
+              "distance": 3
+            },
+            {
+              "symbol": "demoSymbol1",
+              "at": {
+                "path": "src/demo/part-220.vue",
+                "line": 1
+              },
+              "distance": 3
+            }
+          ],
+          "change": {
+            "kind": "modified",
+            "hunkId": "f3.h1",
+            "unitId": "g1.u3",
+            "unitTitle": "Synthetic text 6"
+          }
+        },
+        {
+          "symbol": "demoSymbol186",
+          "at": {
+            "path": "src/demo/part-2.ts",
+            "line": 39
+          },
+          "usedBy": [
+            {
+              "symbol": "demoSymbol184",
+              "at": {
+                "path": "src/demo/part-1.vue",
+                "line": 1
+              },
+              "distance": 1
+            },
+            {
+              "symbol": "demoSymbol185",
+              "at": {
+                "path": "src/demo/part-3.vue",
+                "line": 1
+              },
+              "distance": 2
+            },
+            {
+              "symbol": "demoSymbol1",
+              "at": {
+                "path": "src/demo/part-142.vue",
+                "line": 1
+              },
+              "distance": 3
+            },
+            {
+              "symbol": "demoSymbol1",
+              "at": {
+                "path": "src/demo/part-220.vue",
+                "line": 1
+              },
+              "distance": 3
+            }
+          ],
+          "change": {
+            "kind": "modified",
+            "hunkId": "f3.h1",
+            "unitId": "g1.u3",
+            "unitTitle": "Synthetic text 6"
+          }
+        }
+      ]
+    }
+  ],
+  "http": []
+}

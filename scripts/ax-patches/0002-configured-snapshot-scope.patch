@@ -1,0 +1,331 @@
+--- a/internal/substrate/client.go
++++ b/internal/substrate/client.go
+@@ -277,9 +277,16 @@
+ 
+ // EnsureActorTemplateWithImage creates an ActorTemplate using the specified container image and optional environment variables.
+ func (c *Client) EnsureActorTemplateWithImage(ctx context.Context, baseAtespace, baseTemplate, targetAtespace, targetTemplate, image string, extraEnv ...map[string]string) (*ateapipb.ActorTemplate, error) {
++	scope, explicit, err := configuredSnapshotScope()
++	if err != nil {
++		return nil, err
++	}
+ 	existing, err := c.GetActorTemplate(ctx, targetAtespace, targetTemplate)
+ 	if err == nil && existing != nil {
+-		return existing, nil
++		return checkTemplateSnapshotScope(existing, targetAtespace, targetTemplate, scope, explicit)
++	}
++	if err != nil && status.Code(err) != codes.NotFound {
++		return nil, fmt.Errorf("looking up actor template %s/%s: %w", targetAtespace, targetTemplate, err)
+ 	}
+ 
+ 	envMap := make(map[string]string)
+@@ -290,6 +297,8 @@
+ 	}
+ 
+ 	tmpl := BuildActorTemplate(targetAtespace, targetTemplate, image, envMap, nil, "")
++	tmpl.SnapshotsConfig.OnPause = scope
++	tmpl.SnapshotsConfig.OnCommit = scope
+ 	req := &ateapipb.CreateActorTemplateRequest{
+ 		ActorTemplate: tmpl,
+ 	}
+@@ -298,9 +307,13 @@
+ 		return nil, fmt.Errorf("creating actor template %s/%s: %w", targetAtespace, targetTemplate, err)
+ 	}
+ 	if created != nil {
+-		return created, nil
+-	}
+-	return c.GetActorTemplate(ctx, targetAtespace, targetTemplate)
++		return checkTemplateSnapshotScope(created, targetAtespace, targetTemplate, scope, explicit)
++	}
++	existing, err = c.GetActorTemplate(ctx, targetAtespace, targetTemplate)
++	if err != nil {
++		return nil, err
++	}
++	return checkTemplateSnapshotScope(existing, targetAtespace, targetTemplate, scope, explicit)
+ }
+ 
+ // EnsureActor creates an Actor in the specified atespace deriving from an ActorTemplate.
+--- /dev/null
++++ b/internal/substrate/snapshots.go
+@@ -0,0 +1,32 @@
++package substrate
++
++import (
++	"fmt"
++	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
++	"os"
++)
++
++// The unset value retains the pinned upstream DATA behavior. An explicit scope
++// must match existing immutable templates: never silently adopt or overwrite one.
++func configuredSnapshotScope() (ateapipb.SnapshotContentScope, bool, error) {
++	switch os.Getenv("AX_SNAPSHOT_SCOPE") {
++	case "":
++		return ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_DATA, false, nil
++	case "DATA":
++		return ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_DATA, true, nil
++	case "FULL":
++		return ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_FULL, true, nil
++	default:
++		return 0, true, fmt.Errorf("AX_SNAPSHOT_SCOPE must be DATA or FULL")
++	}
++}
++
++func checkTemplateSnapshotScope(tmpl *ateapipb.ActorTemplate, atespace, name string, scope ateapipb.SnapshotContentScope, explicit bool) (*ateapipb.ActorTemplate, error) {
++	if tmpl == nil {
++		return nil, fmt.Errorf("actor template %s/%s was not returned", atespace, name)
++	}
++	if explicit && (tmpl.GetMetadata().GetName() != name || tmpl.GetMetadata().GetAtespace() != atespace || tmpl.GetSnapshotsConfig().GetOnPause() != scope || tmpl.GetSnapshotsConfig().GetOnCommit() != scope) {
++		return nil, fmt.Errorf("actor template %s/%s does not match AX_SNAPSHOT_SCOPE; retain existing tasks under their original configuration and create new task names for the new scope", atespace, name)
++	}
++	return tmpl, nil
++}
+--- /dev/null
++++ b/internal/substrate/snapshots_test.go
+@@ -0,0 +1,117 @@
++package substrate
++
++import (
++	"context"
++	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
++	"google.golang.org/grpc"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++	"google.golang.org/protobuf/proto"
++	"testing"
++)
++
++type snapshotControl struct {
++	ateapipb.ControlClient
++	existing                 *ateapipb.ActorTemplate
++	lookupErr, createErr     error
++	lookupCalls, createCalls int
++	created                  *ateapipb.ActorTemplate
++}
++
++func (m *snapshotControl) GetActorTemplate(context.Context, *ateapipb.GetActorTemplateRequest, ...grpc.CallOption) (*ateapipb.ActorTemplate, error) {
++	m.lookupCalls++
++	if m.lookupErr != nil {
++		if status.Code(m.lookupErr) != codes.NotFound || m.lookupCalls == 1 {
++			return nil, m.lookupErr
++		}
++	}
++	if m.existing == nil {
++		return nil, status.Error(codes.NotFound, "absent")
++	}
++	return m.existing, nil
++}
++func (m *snapshotControl) CreateActorTemplate(_ context.Context, r *ateapipb.CreateActorTemplateRequest, _ ...grpc.CallOption) (*ateapipb.ActorTemplate, error) {
++	m.createCalls++
++	m.created = proto.CloneOf(r.ActorTemplate)
++	if m.createErr != nil {
++		return nil, m.createErr
++	}
++	return m.created, nil
++}
++func TestSnapshotScope(t *testing.T) {
++	for _, mode := range []string{"", "DATA", "FULL", "full", " FULL", "FULL ", "invalid-private-value"} {
++		t.Run(mode, func(t *testing.T) {
++			t.Setenv("AX_SNAPSHOT_SCOPE", mode)
++			m := &snapshotControl{}
++			c := &Client{control: m}
++			got, err := c.EnsureActorTemplateWithImage(t.Context(), "", "", "test", "probe", "image")
++			valid := mode == "" || mode == "DATA" || mode == "FULL"
++			if !valid {
++				if err == nil || got != nil || m.lookupCalls != 0 || m.createCalls != 0 {
++					t.Fatal("invalid config must fail before RPC")
++				}
++				if err.Error() != "AX_SNAPSHOT_SCOPE must be DATA or FULL" {
++					t.Fatal("raw config leaked")
++				}
++				return
++			}
++			if err != nil {
++				t.Fatal(err)
++			}
++			want := ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_DATA
++			if mode == "FULL" {
++				want = ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_FULL
++			}
++			if got.SnapshotsConfig.OnPause != want || got.SnapshotsConfig.OnCommit != want {
++				t.Fatal("scope mismatch")
++			}
++		})
++	}
++}
++func TestSnapshotTemplateReuse(t *testing.T) {
++	for _, mode := range []string{"matching", "pause mismatch", "commit mismatch", "missing config", "wrong identity", "lookup failure", "create failure", "concurrent matching", "concurrent mismatch", "unset legacy"} {
++		t.Run(mode, func(t *testing.T) {
++			t.Setenv("AX_SNAPSHOT_SCOPE", "FULL")
++			m := &snapshotControl{existing: BuildActorTemplate("test", "probe", "image", nil, nil, "")}
++			m.existing.SnapshotsConfig.OnPause = ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_FULL
++			m.existing.SnapshotsConfig.OnCommit = ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_FULL
++			switch mode {
++			case "pause mismatch":
++				m.existing.SnapshotsConfig.OnPause = ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_DATA
++			case "commit mismatch":
++				m.existing.SnapshotsConfig.OnCommit = ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_DATA
++			case "missing config":
++				m.existing.SnapshotsConfig = nil
++			case "wrong identity":
++				m.existing.Metadata.Name = "another"
++			case "lookup failure":
++				m.lookupErr = status.Error(codes.Unavailable, "offline")
++			case "create failure":
++				m.existing = nil
++				m.createErr = status.Error(codes.Unavailable, "lost reply")
++			case "concurrent matching", "concurrent mismatch":
++				m.lookupErr = status.Error(codes.NotFound, "absent")
++				m.createErr = status.Error(codes.AlreadyExists, "exists")
++				if mode == "concurrent mismatch" {
++					m.existing.SnapshotsConfig.OnPause = ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_DATA
++				}
++			case "unset legacy":
++				t.Setenv("AX_SNAPSHOT_SCOPE", "")
++				m.existing.SnapshotsConfig = nil
++			}
++			c := &Client{control: m}
++			got, err := c.EnsureActorTemplateWithImage(t.Context(), "", "", "test", "probe", "image")
++			failed := mode != "matching" && mode != "unset legacy" && mode != "concurrent matching"
++			if failed {
++				if err == nil || got != nil {
++					t.Fatal("unexpected usable template")
++				}
++			} else if err != nil || got != m.existing {
++				t.Fatal("same template was not reused")
++			}
++			if mode != "create failure" && mode != "concurrent matching" && mode != "concurrent mismatch" && m.createCalls != 0 {
++				t.Fatal("unexpected template mutation")
++			}
++		})
++	}
++}
+--- a/internal/controller/reconciler.go
++++ b/internal/controller/reconciler.go
+@@ -174,7 +174,9 @@
+ 
+ 		tmpl, err := r.client.EnsureActorTemplateWithImage(ctx, templateAtespace, templateName, atespace, customTemplateName, task.Spec.Image, extraEnv)
+ 		if err != nil {
+-			slog.Warn("could not create custom ActorTemplate, falling back to default template", "error", err)
++			r.setNotReady(task, "ActorTemplateCreationFailed", err.Error(), now)
++			task.Status.Phase = "Failed"
++			return task, fmt.Errorf("ensuring actor template: %w", err)
+ 		} else if tmpl != nil && tmpl.Metadata != nil {
+ 			templateAtespace = tmpl.Metadata.Atespace
+ 			templateName = tmpl.Metadata.Name
+@@ -194,7 +196,9 @@
+ 	if task.Status.Phase == "Suspended" || task.Status.Phase == "" {
+ 		slog.Info("suspending actor on Substrate", "actor", actorName)
+ 		if err := r.client.SuspendActor(ctx, atespace, actorName); err != nil {
+-			slog.Warn("could not suspend actor on Substrate", "error", err)
++			r.setNotReady(task, "ActorSuspendFailed", err.Error(), now)
++			task.Status.Phase = "Failed"
++			return task, fmt.Errorf("suspending actor: %w", err)
+ 		}
+ 		task.Status.WorkerIp = ""
+ 		task.Status.Phase = "Suspended"
+--- a/internal/controller/reconciler_test.go
++++ b/internal/controller/reconciler_test.go
+@@ -35,17 +35,18 @@
+ 
+ type mockControlServer struct {
+ 	ateapipb.UnimplementedControlServer
+-	workerIP         string
+-	createdAtespaces []string
+-	createdActors    []string
+-	resumedActors    []string
+-	suspendedActors  []string
+-	deletedActors    []string
+-	actorTemplates   map[string]bool
+-	deletedTemplates []string
+-	getActorFunc     func(ctx context.Context, req *ateapipb.GetActorRequest) (*ateapipb.Actor, error)
+-	crashedActor     string
+-	revertedActors   []string
++	templateErr, suspendErr error
++	workerIP                string
++	createdAtespaces        []string
++	createdActors           []string
++	resumedActors           []string
++	suspendedActors         []string
++	deletedActors           []string
++	actorTemplates          map[string]bool
++	deletedTemplates        []string
++	getActorFunc            func(ctx context.Context, req *ateapipb.GetActorRequest) (*ateapipb.Actor, error)
++	crashedActor            string
++	revertedActors          []string
+ }
+ 
+ // noSecrets is a SecretResolver for tests: it never finds a key and never touches a cluster.
+@@ -64,6 +65,9 @@
+ func (m *mockControlServer) CreateActorTemplate(_ context.Context, req *ateapipb.CreateActorTemplateRequest) (*ateapipb.ActorTemplate, error) {
+ 	if m.actorTemplates == nil {
+ 		m.actorTemplates = make(map[string]bool)
++	}
++	if m.templateErr != nil {
++		return nil, m.templateErr
+ 	}
+ 	tmpl := req.GetActorTemplate()
+ 	m.actorTemplates[tmpl.GetMetadata().GetName()] = true
+@@ -122,6 +126,9 @@
+ }
+ 
+ func (m *mockControlServer) SuspendActor(ctx context.Context, req *ateapipb.SuspendActorRequest) (*ateapipb.SuspendActorResponse, error) {
++	if m.suspendErr != nil {
++		return nil, m.suspendErr
++	}
+ 	name := ""
+ 	if req.Actor != nil {
+ 		name = req.Actor.Name
+@@ -129,7 +136,6 @@
+ 	m.suspendedActors = append(m.suspendedActors, name)
+ 	return &ateapipb.SuspendActorResponse{}, nil
+ }
+-
+ 
+ func (m *mockControlServer) RevertActor(_ context.Context, req *ateapipb.RevertActorRequest) (*ateapipb.RevertActorResponse, error) {
+ 	name := req.GetActor().GetName()
+@@ -623,3 +629,45 @@
+ 		t.Errorf("crashed actor: reverted %v, deleted %v; want reverted only", mockSrv.revertedActors, mockSrv.deletedActors)
+ 	}
+ }
++
++func TestReconcileLifecycleErrorsDoNotReportSuccess(t *testing.T) {
++	for _, stage := range []string{"template", "suspend"} {
++		t.Run(stage, func(t *testing.T) {
++			t.Setenv("AX_SNAPSHOT_SCOPE", "")
++			t.Setenv("AX_EGRESS_POLICY_JSON", "")
++			lis, err := net.Listen("tcp", "127.0.0.1:0")
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer lis.Close()
++			mock := &mockControlServer{}
++			if stage == "template" {
++				mock.templateErr = status.Error(codes.Unavailable, "template offline")
++			} else {
++				mock.suspendErr = status.Error(codes.Unavailable, "checkpoint failed")
++			}
++			server := grpc.NewServer()
++			ateapipb.RegisterControlServer(server, mock)
++			go server.Serve(lis)
++			defer server.Stop()
++			c, err := substrate.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer c.Close()
++			r := controller.NewTaskReconciler(c, "fallback", "ax-system")
++			r.SecretResolver = noSecrets
++			task := &v1alpha1.Task{Metadata: &v1alpha1.ObjectMeta{Name: "probe", Atespace: "test"}, Spec: &v1alpha1.TaskSpec{Image: "image"}}
++			got, err := r.Reconcile(t.Context(), task)
++			if err == nil || got.Status.Phase != "Failed" {
++				t.Fatal("failed lifecycle reported success")
++			}
++			if len(mock.resumedActors) != 0 {
++				t.Fatal("failure resumed an actor")
++			}
++			if stage == "template" && len(mock.createdActors) != 0 {
++				t.Fatal("template failure fell back to a different actor")
++			}
++		})
++	}
++}

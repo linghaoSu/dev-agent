@@ -1,0 +1,19 @@
+{
+  "comments": [
+    {
+      "body": "两个 worker 可能同时写入同一 task 行。",
+      "category": "issue",
+      "severity": "high",
+      "title": "并发写入未加锁",
+      "location": {
+        "path": "apps/server/src/worker.ts",
+        "line": 1940
+      }
+    }
+  ],
+  "funnel": {
+    "candidateBlocks": 1,
+    "parsedBlocks": 1,
+    "extractedComments": 1
+  }
+}

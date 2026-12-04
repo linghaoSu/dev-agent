@@ -1,0 +1,1 @@
+{"changeSummary":"本次改动整体清晰，但存在一处未处理的 Promise rejection。","comments":[{"category":"issue","severity":"high","path":"apps/server/src/worker.ts","line":88,"body":"未处理

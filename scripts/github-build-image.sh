@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+component=${1:?Specify an image component}
+image=${2:?Specify an image reference}
+args=(--platform linux/amd64 --build-arg DOCKERHUB_MIRROR=docker.io/
+      --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY:?}"
+      --label "org.opencontainers.image.revision=${GITHUB_SHA:?}")
+case "$component" in
+  server|web|ci-tools|postgres)
+    args+=(--build-arg ALPINE_REPOSITORY_HOST=dl-cdn.alpinelinux.org)
+    ;;
+  runner)
+    args+=(--build-arg DEBIAN_REPOSITORY_HOST=deb.debian.org
+           --build-arg "GOPROXY=${GOPROXY:-https://proxy.golang.org,direct}")
+    ;;
+  *) printf 'Unknown image component: %s\n' "$component" >&2; exit 2 ;;
+esac
+
+case "$component" in
+  server)
+    args+=(--build-arg NPM_REGISTRY=https://registry.npmjs.org
+           --build-arg PRISMA_ENGINES_MIRROR=https://binaries.prisma.sh
+           --build-arg "BUILD_SHA=$GITHUB_SHA"
+           --build-arg "BUILD_TIME=$(git show -s --format=%cI HEAD)")
+    ;;
+  web)
+    args+=(--build-arg NPM_REGISTRY=https://registry.npmjs.org
+           --build-arg REQUIRE_CLI=1 --build-arg "BUILD_SHA=${GITHUB_SHA:?}")
+    ;;
+  runner)
+    args+=(--build-arg NPM_REGISTRY=https://registry.npmjs.org
+           --build-arg CODEX_CLI_VERSION=0.174.0
+           --build-arg OPENCODE_CLI_VERSION=1.19.6)
+    ;;
+esac
+
+docker build "${args[@]}" -f "docker/$component.Dockerfile" -t "$image" .
+
+case "$component" in
+  server)
+    docker run --rm "$image" sh -ec 'test ! -e /opt/plannotator; test ! -e /usr/local/bin/bun; test ! -e /usr/local/bin/plannotator; test -s /app/build-info.json'
+    ;;
+  web)
+    docker run --rm --add-host server:127.0.0.1 "$image" nginx -t
+    ;;
+  runner)
+    docker run --rm -e CI_AGENT_RUNNER_AGENT=codex "$image" sh -ec 'command -v script; rtk --version; codex --version; opencode --version; if command -v claude || command -v cursor-agent || test -e /opt/cursor-agent; then exit 1; fi; codegraph version; git --version; glab --version; python3 --version; ci-agent-goindex version; /usr/local/go/bin/go version'
+    ;;
+  ci-tools)
+    docker run --rm "$image" sh -ec 'node --version; git --version; command -v sshpass; nginx -v'
+    ;;
+esac

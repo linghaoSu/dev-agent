@@ -1,0 +1,240 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { DEFAULT_REVIEW_VIEW_CONFIG, type AppConfig } from "../apps/server/src/config.ts";
+import { harvestResultOf } from "../apps/server/src/modules/project-profile/harvest-apply.ts";
+import type { ProfileHarvestGitLab } from "../apps/server/src/modules/project-profile/harvest-collect.ts";
+import { enqueueProfileHarvest } from "../apps/server/src/modules/project-profile/harvest-scheduler.ts";
+import { projectProfileScope } from "../apps/server/src/project-profile.ts";
+import { taskEnqueuePort } from "../apps/server/src/module-ports.ts";
+import { InMemoryStore } from "../apps/server/src/store.ts";
+import { createEnforceWorker } from "./helpers/enforce-worker.ts";
+import type { DockerAgentRunner, RunnerEvents } from "../packages/runner/src/index.ts";
+
+/**
+ * A PROFILE_HARVEST task through the real Worker (project-profile-design
+ * §2.2.9): phase 1 writes harvest-input.json into a scratch directory the
+ * runner mounts, phase 3 reads the agent's JSON. The cursor moves only when
+ * the whole run succeeded; the directory is gone afterwards either way.
+ */
+
+let root: string | undefined;
+afterEach(() => {
+  if (root) rmSync(root, { recursive: true, force: true });
+  root = undefined;
+});
+
+const PROJECT_ID = 2048;
+const MR_URL = "https://gitlab.example/fe/app/-/merge_requests/12";
+const CURSOR = { cursorAt: "2026-11-10T00:00:00.000Z", cursorIid: 5 };
+
+function config(workspaceRoot: string): AppConfig {
+  return {
+    port: 8787,
+    publicBaseUrl: "https://agent.example",
+    gitlabUrl: "https://gitlab.example",
+    gitlabToken: "token",
+    botUsername: "dev-agent-bot",
+    agentGitUserName: "CI Agent",
+    agentGitUserEmail: "ci-agent@example.com",
+    ignoredUsers: [],
+    mrAutoFixEnabled: false,
+    defaultAgent: "codex",
+    runnerImage: "runner:latest",
+    workspaceRoot,
+    defaultBranch: "main",
+    reviewView: { ...DEFAULT_REVIEW_VIEW_CONFIG },
+  };
+}
+
+const agentMessage = (text: string) => `${JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } })}\n`;
+
+function harvestGitLab(noteBody: string): ProfileHarvestGitLab {
+  return {
+    listEndedMergeRequests: vi.fn(async (_project: number | string, options: { state: string }) => ({
+      items: options.state === "merged"
+        ? [{ iid: 12, title: "金额", merged_at: "2026-11-16T08:00:00.000Z", updated_at: "2026-11-16T08:00:00.000Z", web_url: MR_URL, sha: "head12" }]
+        : [],
+      truncated: false,
+    })),
+    listAllMergeRequestDiscussions: vi.fn(async () => [{ id: "d1", notes: [{ id: 9912, body: noteBody, author: { username: "li.wei" }, created_at: "2026-11-12T00:00:00.000Z" }] }]),
+    listMergeRequestCommits: vi.fn(async () => []),
+    getCommitDiff: vi.fn(async () => []),
+    getFileBlame: vi.fn(async () => []),
+    compareRefs: vi.fn(async () => ({ diffs: [] })),
+    getProjectFileRaw: vi.fn(async () => ""),
+    listRepositoryTree: vi.fn(async () => ({ items: [], truncated: false })),
+    getProject: vi.fn(async () => ({ id: PROJECT_ID, path_with_namespace: "fe/app", web_url: "https://gitlab.example/fe/app", default_branch: "main" })),
+  };
+}
+
+async function setup(options: {
+  noteBody?: string;
+  answer?: string;
+  modelOverride?: { model: string };
+  /** consolidation-plan-2026-11 1.3 H5b: the runner throws this instead of answering. */
+  runnerError?: string;
+  /** H5b: done inside the runner, before it answers or throws. */
+  during?: (store: InMemoryStore, taskId: string) => Promise<void>;
+  /** H5b: harvest state written before the task is queued. */
+  state?: Parameters<InMemoryStore["updateProfileHarvestState"]>[1];
+} = {}) {
+  root = mkdtempSync(path.join(tmpdir(), "profile-harvest-worker-"));
+  const store = new InMemoryStore();
+  await store.updateProfileHarvestState(PROJECT_ID, { enabled: true, ...CURSOR, ...options.state });
+  let runningTaskId = "";
+  const gitlab = harvestGitLab(options.noteBody ?? "接口层的金额字段一律用 string 传输，不要用 number，避免精度丢失");
+  const seen: Array<{ prompt: string; workspaceHostPath?: string; workspaceContainerPath?: string; input?: unknown; codexConfigOverrides?: string[] }> = [];
+  const answer = options.answer ?? JSON.stringify({
+    candidates: [
+      { action: "new", title: "接口金额字段用 string", body: "接口层表示金额的字段必须用 string。", category: "correctness", strength: "must", globs: ["src/api/**"], evidence: ["note:12:9912"], confidence: 0.8 },
+      { action: "new", title: "编造的规则", body: "没有证据。", category: "style", strength: "should", evidence: ["note:99:1"], confidence: 0.9 },
+    ],
+    replies: [],
+  });
+  const runner = {
+    executePrompt: vi.fn(async (runOptions: { prompt: string; workspaceHostPath?: string; workspaceContainerPath?: string; codexConfigOverrides?: string[] }, events: RunnerEvents) => {
+      const file = runOptions.workspaceHostPath ? path.join(runOptions.workspaceHostPath, "harvest-input.json") : undefined;
+      seen.push({
+        prompt: runOptions.prompt,
+        workspaceHostPath: runOptions.workspaceHostPath,
+        workspaceContainerPath: runOptions.workspaceContainerPath,
+        codexConfigOverrides: runOptions.codexConfigOverrides,
+        input: file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined,
+      });
+      await options.during?.(store, runningTaskId);
+      if (options.runnerError) throw new Error(options.runnerError);
+      events.onStdout?.(agentMessage(answer));
+      return 0;
+    }),
+  } as unknown as DockerAgentRunner;
+  const worker = await createEnforceWorker(store, config(root), runner, undefined, { harvestGitLab: gitlab, enqueueTask: async () => undefined });
+  const queued = await enqueueProfileHarvest(
+    { store, gitlab, tasks: taskEnqueuePort({ store, enqueue: async () => undefined }), config: { defaultAgent: "codex" } },
+    { state: { projectId: PROJECT_ID, ...(options.modelOverride ? { modelOverride: options.modelOverride } : {}) }, now: new Date() },
+  );
+  if ("refused" in queued) throw new Error(queued.refused);
+  const { task } = queued;
+  runningTaskId = task.id;
+  return { store, worker, runner, seen, taskId: task.id };
+}
+
+describe("PROFILE_HARVEST through the worker", () => {
+  it("runs the agent on harvest-input.json mounted at /work and folds its candidates in", async () => {
+    const { store, worker, runner, seen, taskId } = await setup();
+
+    await worker.processTask(taskId);
+
+    const task = (await store.getTask(taskId))!;
+    expect(task.status).toBe("COMPLETED");
+    expect(runner.executePrompt).toHaveBeenCalledTimes(1);
+    expect(seen[0]!.workspaceContainerPath).toBe("/work");
+    expect(seen[0]!.workspaceHostPath).toBe(path.join(root!, ".profile-harvest", taskId));
+    expect(seen[0]!.input).toMatchObject({ comments: [expect.objectContaining({ key: "note:12:9912" })], window: { mergeRequests: [12] } });
+    expect(seen[0]!.prompt).toContain("/work/harvest-input.json");
+    expect(seen[0]!.prompt).toContain("Scope: the whole project");
+    // The scratch directory is removed once the task is done.
+    expect(existsSync(seen[0]!.workspaceHostPath!)).toBe(false);
+
+    const rules = await store.listProfileRules(projectProfileScope(PROJECT_ID));
+    expect(rules).toEqual([expect.objectContaining({ status: "candidate", origin: "harvest_comment", title: "接口金额字段用 string" })]);
+    expect(rules[0]!.evidence).toEqual([expect.objectContaining({ url: `${MR_URL}#note_9912` })]);
+    expect(harvestResultOf(task.payload)).toMatchObject({ mergeRequests: 1, candidatesCreated: 1, droppedEntries: 1, agentRan: true });
+    expect(await store.getProfileHarvestState(PROJECT_ID)).toMatchObject({
+      cursorAt: "2026-11-16T08:00:00.000Z",
+      cursorIid: 12,
+      lastTaskId: taskId,
+      consecutiveFailures: 0,
+    });
+  });
+
+  it("launches the agent with the project's harvest model override", async () => {
+    const { store, worker, seen, taskId } = await setup({ modelOverride: { model: "gpt-harvest-mini" } });
+
+    await worker.processTask(taskId);
+
+    expect((await store.getTask(taskId))!.status).toBe("COMPLETED");
+    expect(seen[0]!.codexConfigOverrides).toContain("model=gpt-harvest-mini");
+  });
+
+  it("completes without a runner and without tokens when nothing is worth extracting", async () => {
+    const { store, worker, runner, taskId } = await setup({ noteBody: "LGTM" });
+
+    await worker.processTask(taskId);
+
+    const task = (await store.getTask(taskId))!;
+    expect(task.status).toBe("COMPLETED");
+    expect(runner.executePrompt).not.toHaveBeenCalled();
+    expect(harvestResultOf(task.payload)).toMatchObject({ agentRan: false, tokens: 0, mergeRequests: 1, candidatesCreated: 0 });
+    // The MR was looked at: the cursor moves past it.
+    expect(await store.getProfileHarvestState(PROJECT_ID)).toMatchObject({ cursorIid: 12, monthTokens: 0 });
+    expect(existsSync(path.join(root!, ".profile-harvest", taskId))).toBe(false);
+  });
+
+  it("fails on output that is not the JSON, leaves the cursor and counts the failure (acceptance 3)", async () => {
+    const { store, worker, taskId } = await setup({ answer: "没有找到可以推广的约定。" });
+
+    await worker.processTask(taskId);
+
+    const task = (await store.getTask(taskId))!;
+    expect(task.status).toBe("FAILED");
+    expect(task.errorMessage).toContain("没有合法的候选 JSON");
+    const state = await store.getProfileHarvestState(PROJECT_ID);
+    expect(state).toMatchObject({ ...CURSOR, consecutiveFailures: 1, lastError: expect.stringContaining("没有合法的候选 JSON") });
+    expect(state.pausedReason).toBeUndefined();
+    expect(await store.listProfileRules(projectProfileScope(PROJECT_ID))).toEqual([]);
+    expect(existsSync(path.join(root!, ".profile-harvest", taskId))).toBe(false);
+  });
+});
+
+describe("PROFILE_HARVEST through its agent handler (consolidation-plan-2026-11 1.3 H5b)", () => {
+  it("blocks on an auth failure and fails on anything else, with the same cursor and failure count either way", async () => {
+    for (const [message, status] of [["codex auth expired", "BLOCKED_AUTH"], ["container crashed", "FAILED"]] as const) {
+      const { store, worker, taskId } = await setup({ runnerError: message });
+
+      await worker.processTask(taskId);
+
+      const task = (await store.getTask(taskId))!;
+      expect(task).toMatchObject({ status, errorMessage: message });
+      const logs = (await store.getLogs(taskId)).map((log) => log.message);
+      expect(logs).toContain(`Task failed: ${message}`);
+      expect(logs).toContain("画像收集连续失败 1 次，游标未推进");
+      expect(await store.getProfileHarvestState(PROJECT_ID)).toMatchObject({ ...CURSOR, consecutiveFailures: 1 });
+      expect(existsSync(path.join(root!, ".profile-harvest", taskId))).toBe(false);
+    }
+  });
+
+  it("stays CANCELLED when it is cancelled while the agent runs, and writes no completion", async () => {
+    const { store, worker, taskId } = await setup({
+      during: async (runStore, id) => {
+        await runStore.updateTask(id, { status: "CANCELLED" });
+      },
+    });
+
+    await worker.processTask(taskId);
+
+    const task = (await store.getTask(taskId))!;
+    expect(task.status).toBe("CANCELLED");
+    const logs = (await store.getLogs(taskId)).map((log) => log.message);
+    expect(logs.some((message) => message.startsWith("Task cancelled: "))).toBe(true);
+    expect(logs.some((message) => message.startsWith("Task failed"))).toBe(false);
+    expect(logs).not.toContain("Task completed");
+    expect(existsSync(path.join(root!, ".profile-harvest", taskId))).toBe(false);
+  });
+
+  it("counts a failed run's tokens against the month and pauses the project once the month's cap is reached", async () => {
+    const { store, worker, taskId } = await setup({ runnerError: "container crashed", state: { monthlyTokenCap: 100 } });
+    vi.spyOn(store, "listTokenUsageEvents").mockResolvedValue([
+      { id: "e1", logId: "l1", frameIndex: 0, taskId, projectPath: "fe/app", timestamp: new Date().toISOString(), inputTokens: 150, outputTokens: 0, cachedInputTokens: 0, totalTokens: 150 },
+    ]);
+
+    await worker.processTask(taskId);
+
+    expect((await store.getTask(taskId))!.status).toBe("FAILED");
+    expect((await store.getLogs(taskId)).map((log) => log.message)).toContain("画像收集：失败任务消耗的 150 token 已计入本月额度");
+    expect(await store.getProfileHarvestState(PROJECT_ID)).toMatchObject({ monthTokens: 150, pausedReason: "monthly_cap" });
+  });
+});

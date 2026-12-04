@@ -1,0 +1,18 @@
+{
+  "comments": [
+    {
+      "body": "建议给这个函数补充单元测试。",
+      "category": "suggestion",
+      "severity": "low",
+      "location": {
+        "path": "apps/server/src/utils/retry.ts",
+        "line": 88
+      }
+    }
+  ],
+  "funnel": {
+    "candidateBlocks": 1,
+    "parsedBlocks": 1,
+    "extractedComments": 1
+  }
+}

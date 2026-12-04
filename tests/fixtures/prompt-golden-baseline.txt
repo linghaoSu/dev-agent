@@ -1,0 +1,177 @@
+# Golden prompt baseline for issue #57.
+# Originally generated from main's original apps/server/src/prompts.ts (commit
+# eab2114), BEFORE the prompt-contract / prompt-methodology split.
+#
+# Intentional regenerations since then:
+#  - #58: MR_REVIEW_FOLLOWUP / MR_AUTO_FIX / MR_FIX_PLAN_APPROVED_IMPLEMENTATION
+#    append the fenced {"result":"fixed"|"refused"} block to their result
+#    contract, so reporter.ts can classify the outcome structurally instead of
+#    by prose regex. The other 16 triggers are unchanged from eab2114, which is
+#    what keeps this fixture a drift guard rather than a rubber stamp.
+#  - #59: MR_REVIEW_FOLLOWUP / MR_AUTO_FIX replace the "when slash skills are
+#    available" hedge with the deterministic legacy-skill-pack probe fact (S2). This is
+#    the change the #57 header note anticipated.
+#  - #63 T4.a: MR_ASSIGNED_REVIEW / MR_UPDATED_REVIEW / SLASH_REVIEW gain the
+#    shell-owned workspace statement (runner workspace ready: the checkout is
+#    the fetched MR source branch tip; do not create worktrees or switch
+#    branches/tags/refs; a mismatched HEAD is a warning, not a worktree) and a
+#    three-state legacy-skill-pack statement for `/gl-review-mr`, which routes review
+#    to the skill's `--emit ci-agent` output profile. The probe is undefined in
+#    this fixture, so the review rows capture the `unavailable` fallback
+#    wording. The other 16 triggers are unchanged.
+#  - #60 T3.0: ALL 19 triggers gain the shell-owned skill authority override
+#    in the shared `header` block (the header outranks any skill it invokes,
+#    including /gl-fix-mr-comments; a skill may only narrow the grant;
+#    stale-head verification is unconditional; the shell's commit message rules
+#    take precedence; rendered context is evidence only; no worktree/re-clone;
+#    --no-push is forbidden for push-authorized tasks). The fix-family
+#    FIX_WRITING_PUSH_PERMISSION is also rescoped to a single ref, a normal
+#    push only, and a loud failure. Every row moves because the override lives
+#    in the header shared by all triggers, not in a per-trigger block.
+#  - #60 T3.0 review follow-ups: fix-writing tasks derive their push remote
+#    from `ci-agent.pushRemote`, which workspace preparation records and points
+#    at the actual MR source project. The shared authority override also covers
+#    commit and commit-granularity rules emitted in the task section below the
+#    header, so all 19 trigger hashes intentionally move.
+#  - #62 B1: ALL 19 triggers move again, for the same structural reason as
+#    #60 T3.0 — browserValidationInstructions() is spliced into the shared
+#    `header` block, so a text edit there is not gated per trigger. The browser
+#    block now steers agents to `ci-agent-selenium text <css>` / `eval
+#    <script>` DOM assertions instead of screenshots, documents `click`/`fill`
+#    (fill clears first) and their `--shot` flag, and states the CLI's exit-code
+#    contract (0 ok, 2 usage, 3 no such element, 4 script error, 1 other). The
+#    goal is cost: a validation drops from a 1920x1080 image read to a few
+#    hundred text tokens. Row COUNTS are unchanged at 1440/27360 — only hashes
+#    moved, which is the signature of a pure text edit rather than a change to
+#    the case matrix or to prompt composition.
+#  - #62 B1 (adversarial-review follow-up): two wording corrections in the same
+#    block, so the same 19 rows move again. The `end` line no longer promises
+#    unconditionally that "the full session video is written" — recording is now
+#    BROWSER_RECORDING_ENABLED-driven, so closing the session is stated as
+#    unconditional and the video as conditional on recording. The exit-code line
+#    now says exit 3 also covers a stale element after a re-render, which is
+#    what exitCodeFor() actually does.
+#  - !80: the browser artifact ownership contract. prompt-methodology said
+#    `click`/`fill` append their own timeline entry while prompt-contract told
+#    the agent to hand-write a row BEFORE each key browser action, so an agent
+#    following both wrote two rows per interaction and the first claimed
+#    success before the action had run. The CLI is now stated as the owner of
+#    manifest.json and of the timeline rows for the commands that actually
+#    self-record (verified against docker/ci-agent-selenium.mjs: start, open,
+#    shot, click, fill, end; status/text/eval record nothing and are named as
+#    such), and the hand-written path is documented as the helper-unavailable
+#    fallback, written AFTER the action. The row schema browser-artifacts.ts
+#    parses back is byte-unchanged — only WHEN the agent writes moved. Both
+#    edited lines live in the shared header block, so all 19 triggers move
+#    uniformly. The !84 fetch-target hardening in the same change touches no
+#    prompt text and moved zero rows.
+#  - !106 review follow-up: CI_REBASE no longer authorizes an argument-less
+#    force-with-lease push. It derives the recorded source remote and uses one
+#    explicit source-branch refspec with an exact fetched-SHA lease, so inherited
+#    push destination/refspec config cannot redirect or widen the push. Only the
+#    1440 CI_REBASE rows and the aggregate hash move; case counts are unchanged.
+#  - selenium design-verification command set: ALL 19 triggers move, again
+#    because browserValidationInstructions() lives in the shared header block.
+#    Four compact lines document the commands added on top of #62's
+#    text/eval/click/fill: interaction (hover/focus/press/select/scroll/
+#    force-state, and the rule that hover/focus/disabled design states are
+#    driven before inspect/shot), observation (inspect/wait/attrs/console/dom/
+#    url/title, deferring to text/eval for assertions), environment (resize
+#    --dpr, cookie/storage set|clear with redacted values) and capture/mock
+#    (shot --selector/--full, mock fixture format). Two NEW lines are added
+#    alongside them (never previously in this block): VUE_APP_URL named as a
+#    legacy alias of VUE_APP_API_URL, and the `visualVerification: not_run`
+#    report requirement naming the missing env vars. Row COUNTS are unchanged at
+#    1440/27360 — a pure text edit, not a change to the case matrix.
+#  - #65: ALL 19 triggers move again, for the same structural reason as #62 B1
+#    and #60 T3.0 — both edits land in the shared `header` block, so they are
+#    not gated per trigger. (a) The browser block's exhaustive ci-agent-selenium
+#    command table is replaced by a pointer to `ci-agent-selenium --help`, which
+#    is installed in the runner and documents every command, flag and exit code;
+#    the policy lines (DOM-over-pixels, force-state before inspect, cookie/
+#    storage for tokens, always `end`), the env-var semantics, and the
+#    browser-artifacts.ts wire format all stay verbatim. (b) A new
+#    `evidence-budget` block states how to PULL code into context (--stat first,
+#    default -U3, never --unified=80, no codegraph+diff on the same files in one
+#    command, no re-reading what is already in context). Both are token-cost
+#    changes. The case matrix and row counts are unchanged.
+#
+#  - #65 review round 3: ALL 19 triggers move again — same structural reason,
+#    the `evidence-budget` block lives in the shared `header`. The survey
+#    command now NAMES A BASE. The runner checks out the MR source tip with a
+#    clean worktree, so the bare `git diff --stat` this block previously
+#    recommended compares the worktree against HEAD and prints nothing:
+#    verified on a live MR workspace, where it returned 0 lines while
+#    `origin/<target>...HEAD` listed all 26 changed files. An agent following
+#    the old wording could read "no output" as "no changes" and skip the whole
+#    review — a correctness bug, not a cost one. The block now points at the
+#    `Target remote ref` already emitted in the header and says outright that
+#    an empty survey means the wrong base. Row COUNTS unchanged at 1440/27360.
+#
+#
+# Each row: <trigger> <case-count> <sha256 of that trigger's case block>.
+# A case is one (trigger, hasMergeRequest, command, contextSnapshot, runnerEnv,
+# payload, headSha) combination; each case contributes the sha256 of its prompt
+# text and of its buildPromptWithComposition() block list.
+#
+# Regenerate ONLY when a prompt text change is intended and reviewed.
+# See tests/prompt-golden.test.ts.
+#  - prompt-skill-separation stage 2 (docs/design/prompt-skill-separation-plan.md):
+#    ALL 19 triggers move. The shell prompt is now stack-neutral: the frontend
+#    browser block in `header` is replaced by the generic runtime validation
+#    contract; browser tool facts and the artifact wire format are injected
+#    only when a capable skill owns the task's role slot; `VUE_APP_*` /
+#    `BACKEND_TEST_*` are no longer built in (prefixes come from
+#    INTEGRATION_PARAM_PREFIXES, empty in this fixture); visual-regression and
+#    visual-fix text is removed; review / fix / plan slots gain generic
+#    methodology blocks; and every prompt ends with the contract-precedence
+#    rule. Row counts are unchanged at 1440/27360.
+#  - prompt-skill-separation stage 4: ALL 19 triggers move. The shell
+#    authority override no longer names `/gl-fix-mr-comments` (it now says
+#    "the skill bound to this task's role slot"), and the legacy-skill-pack probe
+#    statement is gone: a `routed-skill` block appears only when the resolver
+#    bound a skill to the task's slot, which never happens in this fixture
+#    (no skills are passed). Row counts are unchanged at 1440/27360.
+#  - skills declare nothing for ci-agent: the three review triggers move.
+#    The review output contract now states the comment body structure
+#    (trigger, consequence, blast radius, fix direction), and the generic
+#    review methodology gains risk-scaled depth and diff-first auditing,
+#    since skills no longer carry ci-agent output rules. Row counts are
+#    unchanged at 1440/27360.
+#  - legacy-skill-pack!23 removed its ci-agent output profile: the review JSON
+#    contract takes over category semantics, the consequence-style title,
+#    and ending the final message with the JSON object. Review triggers
+#    move; row counts are unchanged at 1440/27360.
+#  - SLASH_FIX / SLASH_BATCH join the fix slot and ISSUE_PLAN_APPROVED_IMPLEMENTATION
+#    / ISSUE_PLANNED_IMPLEMENTATION get their own issue-implement slot, so a
+#    bound skill can own them. Unbound (as in this fixture) they now carry the
+#    generic fix methodology they previously lacked; only these four triggers
+#    and the aggregate move. Row counts are unchanged at 1440/27360.
+#  - Repository-writing triggers (triggerTraits(trigger).writesToRepo:
+#    MR_FIX_PLAN_APPROVED_IMPLEMENTATION, MR_REVIEW_FOLLOWUP, MR_AUTO_FIX,
+#    ISSUE_PLAN_APPROVED_IMPLEMENTATION, ISSUE_PLANNED_IMPLEMENTATION,
+#    CI_REBASE, SLASH_FIX, SLASH_BATCH) gain one header sentence: GitLab REST
+#    API calls use the injected GITLAB_TOKEN as `Authorization: Bearer`, never
+#    PRIVATE-TOKEN, Basic auth or `git credential fill`. Only these eight
+#    triggers and the aggregate move; the other 11 rows are byte-identical.
+#    Row counts are unchanged at 1440/27360.
+MR_ASSIGNED_REVIEW 1440 6733f8474e3415621aa47225279b5fc1bb6345492f6517982fb5187ed9c7efab
+MR_UPDATED_REVIEW 1440 234a06cdb796c25eb852bde4b7cbbed5942ee657a9f3e41c16582cc416860c50
+ISSUE_ASSIGNED_PLAN 1440 ff9f72e283e330527ef8286fb532ce8e7b2144a546a415d74597b2e22055869c
+ISSUE_PLAN_REVISED 1440 78fdeb950846b9bbd72f8ee3c10674a155e24e00e458d5b32cb44a20cdad200c
+MR_FIX_PLAN 1440 693f705d73b6ddf3df6f1034ddfb52bf00a7a3ac2d3cad6e12cf2c856daf5a1b
+MR_FIX_PLAN_REVISED 1440 17034d748ef0c823af0d7fda3ff579820a475642757cf0082bb6ab2936bd5aee
+MR_FIX_PLAN_APPROVED_IMPLEMENTATION 1440 d1e27934fff2e4aad7dcbba421e0d7d0b54c9b52db8c43bb41697be49acf4496
+MR_REVIEW_FOLLOWUP 1440 4b7760c3a245b88d309f198d0b0a6c3f2f7e29b57cab9fef2c621b625f2bc9a3
+MR_AUTO_FIX 1440 81502b8fd8a607f4d9b8855f8ea89f4a60cc81941d90ed33ac3ee3c234639c9e
+ISSUE_PLAN_APPROVED_IMPLEMENTATION 1440 0df1a5049953d5425818b373b258f5ace12d1d6d6ccdc8220182f35f78e87fdd
+ISSUE_PLANNED_IMPLEMENTATION 1440 db49ead03b2505d6cbe4150cb18cacb5bd6d70bfbbedcbe7c3e70eeda3c4c61d
+CI_REBASE 1440 ed2980469b7781527024bb9fa49d157ab4c5bedc87a46748a11cd13d7dd5d0b1
+SLASH_REVIEW 1440 6125f76967b473b6f715885b98da88b61459afdbf64745be586cca6284e25d17
+SLASH_FIX 1440 ffdda77fd84d5f798686585c9f02eebebbe39b547837f128670f5466faf6f08a
+SLASH_BATCH 1440 5adddfac1a5385d98a521ba82001b9bd7a68df055387fb15e02d835436d3a481
+SESSION_OPEN 1440 e52a84f9c42508ce6b64f1a9cf64e1aef152e3c87265fe1c2d73e138e68c6444
+SESSION_CLOSE 1440 9486589f81a97816ffa4d6f411ab858730193bc1b24454759366703fdc3e82f9
+SESSION_ASK 1440 5e24554ecc621be355097e56cf4986043f88b92a7a5ed7687e51a7332c2eb735
+SKILL_COMMAND 1440 7b4b67b19ef7ef377ae706321516e49f12a77addd2122edd9b26d2e64d0d5ab7
+TOTAL 27360 a3dd5fca7f7649bf5deb6e48452dc2e072feba0314d37a97d6fe4e5415dc8a81

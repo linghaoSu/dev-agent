@@ -1,0 +1,218 @@
+diff --git a/cmd/ateapi/internal/scheduling/scheduling.go b/cmd/ateapi/internal/scheduling/scheduling.go
+--- a/cmd/ateapi/internal/scheduling/scheduling.go
++++ b/cmd/ateapi/internal/scheduling/scheduling.go
+@@ -27,6 +27,8 @@
+ 	"go.opentelemetry.io/otel/metric"
+ 	"k8s.io/apimachinery/pkg/labels"
+ )
++
++const workerOptInLabel = "ate.dev/worker-opt-in"
+ 
+ // Constraints describes what a worker must satisfy to host an actor.
+ type Constraints struct {
+@@ -137,6 +139,14 @@
+ 		return false
+ 	}
+ 
++	// Marked workers accept only an explicit selector for this chain. Merely
++	// matching an empty or unrelated selector must not admit ordinary actors.
++	if value := worker.GetLabels()[workerOptInLabel]; value != "" &&
++		!explicitWorkerOptIn(constraints.TemplateSelector, value) &&
++		!explicitWorkerOptIn(constraints.ActorSelector, value) {
++		return false
++	}
++
+ 	set := labels.Set(worker.GetLabels())
+ 	if constraints.TemplateSelector != nil && !constraints.TemplateSelector.Matches(set) {
+ 		return false
+@@ -146,6 +156,16 @@
+ 	}
+ 
+ 	return len(constraints.RequiredNodes) == 0 || slices.Contains(constraints.RequiredNodes, worker.GetNodeName())
++}
++
++// explicitWorkerOptIn requires equality with the worker's nonempty opt-in
++// value; general selector compatibility does not constitute an opt-in.
++func explicitWorkerOptIn(selector labels.Selector, value string) bool {
++	if selector == nil {
++		return false
++	}
++	selected, exact := selector.RequiresExactMatch(workerOptInLabel)
++	return exact && selected == value
+ }
+ 
+ // HasRoom reports whether what the worker has left admits one more actor of
+diff --git a/cmd/ateapi/internal/scheduling/worker_opt_in_test.go b/cmd/ateapi/internal/scheduling/worker_opt_in_test.go
+new file mode 100644
+--- /dev/null
++++ b/cmd/ateapi/internal/scheduling/worker_opt_in_test.go
+@@ -0,0 +1,169 @@
++// Copyright 2026 Google LLC
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++// Package scheduling decides which worker should host an actor.
++package scheduling
++
++import (
++	"context"
++	"errors"
++	"testing"
++
++	"github.com/agent-substrate/substrate/internal/resources"
++	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
++	"google.golang.org/protobuf/proto"
++	"k8s.io/apimachinery/pkg/labels"
++)
++
++const testWorkerOptInKey = "ate.dev/worker-opt-in"
++const testWorkerOptInValue = "strict-chain-6d8c3f2a"
++
++func TestWorkerOptInApplies(t *testing.T) {
++	exact := labels.SelectorFromSet(labels.Set{testWorkerOptInKey: testWorkerOptInValue})
++	wrong := labels.SelectorFromSet(labels.Set{testWorkerOptInKey: "different-chain"})
++	unrelated := labels.SelectorFromSet(labels.Set{"tier": "test"})
++	parse := func(input string) labels.Selector {
++		t.Helper()
++		selector, err := labels.Parse(input)
++		if err != nil {
++			t.Fatal(err)
++		}
++		return selector
++	}
++	tests := []struct {
++		name     string
++		marker   string
++		template labels.Selector
++		actor    labels.Selector
++		class    string
++		state    ateapipb.WorkerState
++		nodes    []string
++		full     bool
++		want     bool
++	}{
++		{name: "legacy worker accepts selectorless actor", want: true},
++		{name: "empty marker preserves legacy behavior", marker: "", want: true},
++		{name: "marked worker refuses nil selectors", marker: testWorkerOptInValue},
++		{name: "marked worker refuses empty selectors", marker: testWorkerOptInValue, template: labels.Everything(), actor: labels.Everything()},
++		{name: "unrelated matching selector is not an opt in", marker: testWorkerOptInValue, template: unrelated},
++		{name: "wrong chain cannot opt in", marker: testWorkerOptInValue, actor: wrong},
++		{name: "actor explicit equality admits", marker: testWorkerOptInValue, actor: exact, want: true},
++		{name: "template explicit equality admits golden actor", marker: testWorkerOptInValue, template: exact, want: true},
++		{name: "both explicit equality admit", marker: testWorkerOptInValue, template: exact, actor: exact, want: true},
++		{name: "template equality and unrelated matching actor retain AND", marker: testWorkerOptInValue, template: exact, actor: unrelated, want: true},
++		{name: "actor equality cannot override conflicting template", marker: testWorkerOptInValue, template: wrong, actor: exact},
++		{name: "template equality cannot override conflicting actor", marker: testWorkerOptInValue, template: exact, actor: wrong},
++		{name: "label existence is not explicit equality", marker: testWorkerOptInValue, actor: parse(testWorkerOptInKey)},
++		{name: "negative selector is not explicit equality", marker: testWorkerOptInValue, actor: parse(testWorkerOptInKey + "!=different-chain")},
++		{name: "multi value membership is not explicit equality", marker: testWorkerOptInValue, actor: parse(testWorkerOptInKey + " in (" + testWorkerOptInValue + ",different-chain)")},
++		{name: "one value membership has exact equality meaning", marker: testWorkerOptInValue, actor: parse(testWorkerOptInKey + " in (" + testWorkerOptInValue + ")"), want: true},
++		{name: "opt in does not relax sandbox class", marker: testWorkerOptInValue, actor: exact, class: "microvm"},
++		{name: "opt in does not relax draining state", marker: testWorkerOptInValue, actor: exact, state: ateapipb.WorkerState_WORKER_STATE_DRAINING},
++		{name: "opt in does not relax required node", marker: testWorkerOptInValue, actor: exact, nodes: []string{"other-node"}},
++		{name: "occupied worker remains eligible for assignment revalidation", marker: testWorkerOptInValue, actor: exact, full: true, want: true},
++		{name: "occupied worker rejects selectorless assignment revalidation", marker: testWorkerOptInValue, full: true},
++	}
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			// The empty-marker case deliberately carries the key; absence and
++			// an empty value are distinct deployment states with legacy behavior.
++			workerLabels := map[string]string{"tier": "test"}
++			if tc.marker != "" || tc.name == "empty marker preserves legacy behavior" {
++				workerLabels[testWorkerOptInKey] = tc.marker
++			}
++			class := "gvisor"
++			if tc.class != "" {
++				class = tc.class
++			}
++			w := worker("strict-worker", class, "test-node", workerLabels)
++			if tc.state != ateapipb.WorkerState_WORKER_STATE_UNSPECIFIED {
++				w.Status.State = tc.state
++			}
++			if tc.full {
++				assigned("test", "already-assigned")(w)
++			}
++			before := proto.Clone(w).(*ateapipb.Worker)
++			constraints := Constraints{SandboxClass: "gvisor", TemplateSelector: tc.template, ActorSelector: tc.actor, RequiredNodes: tc.nodes}
++			if got := New(fleet{}).Applies(w, constraints); got != tc.want {
++				t.Fatalf("Applies = %v, want %v", got, tc.want)
++			}
++			if !proto.Equal(w, before) {
++				t.Fatal("eligibility check mutated worker or assignment")
++			}
++		})
++	}
++}
++
++func TestWorkerOptInScheduleDoesNotBorrowDedicatedCapacity(t *testing.T) {
++	strict := worker("strict-worker", "gvisor", "test-node", map[string]string{testWorkerOptInKey: testWorkerOptInValue})
++	ordinary := worker("ordinary-worker", "gvisor", "old-node", nil)
++	source := fleet{strict, ordinary} // strict comes first so random order cannot hide the filter.
++	s := New(source, WithIntn(firstIntn))
++	beforeStrict := proto.Clone(strict).(*ateapipb.Worker)
++	beforeOrdinary := proto.Clone(ordinary).(*ateapipb.Worker)
++	old := Constraints{SandboxClass: "gvisor"}
++	got, err := s.Schedule(context.Background(), old)
++	if err != nil || got.GetWorkerPod() != "ordinary-worker" {
++		t.Fatalf("ordinary actor selected %v, error %v", got, err)
++	}
++	assigned("old", "protected")(ordinary)
++	beforeOrdinary = proto.Clone(ordinary).(*ateapipb.Worker)
++	if got, err = s.Schedule(context.Background(), old); !errors.Is(err, ErrNoCapacity) || got != nil {
++		t.Fatalf("ordinary actor borrowed dedicated capacity: worker %v, error %v", got, err)
++	}
++	opted := Constraints{SandboxClass: "gvisor", TemplateSelector: labels.SelectorFromSet(labels.Set{testWorkerOptInKey: testWorkerOptInValue})}
++	got, err = s.Schedule(context.Background(), opted)
++	if err != nil || got.GetWorkerPod() != "strict-worker" {
++		t.Fatalf("explicit golden/template selected %v, error %v", got, err)
++	}
++	if !proto.Equal(strict, beforeStrict) {
++		t.Fatal("scheduler changed dedicated worker")
++	}
++	if !proto.Equal(ordinary, beforeOrdinary) {
++		t.Fatal("scheduler changed ordinary identity/labels")
++	}
++}
++
++func TestWorkerOptInSchedulePreservesCapacity(t *testing.T) {
++	w := worker("strict-worker", "gvisor", "test-node", map[string]string{testWorkerOptInKey: testWorkerOptInValue}, withCapacity(1000, 1<<30))
++	opted := Constraints{SandboxClass: "gvisor", ActorSelector: labels.SelectorFromSet(labels.Set{testWorkerOptInKey: testWorkerOptInValue}), Limits: resources.CPUMemory(2000, 0)}
++	if got, err := New(fleet{w}).Schedule(context.Background(), opted); !errors.Is(err, ErrNoCapacity) || got != nil {
++		t.Fatalf("opt in bypassed resource capacity: worker %v, error %v", got, err)
++	}
++	opted.Limits = nil
++	assigned("test", "already-assigned")(w)
++	if got, err := New(fleet{w}).Schedule(context.Background(), opted); !errors.Is(err, ErrNoCapacity) || got != nil {
++		t.Fatalf("opt in bypassed actor ceiling: worker %v, error %v", got, err)
++	}
++	// Existing assignments may revalidate without asking for another slot.
++	if !New(fleet{}).Applies(w, opted) {
++		t.Fatal("full opted worker cannot revalidate its existing assignment")
++	}
++}
++
++func TestWorkerOptInFreshAdmissionRejectsChangedLabel(t *testing.T) {
++	w := worker("strict-worker", "gvisor", "test-node", map[string]string{testWorkerOptInKey: testWorkerOptInValue})
++	opted := Constraints{SandboxClass: "gvisor", ActorSelector: labels.SelectorFromSet(labels.Set{testWorkerOptInKey: testWorkerOptInValue})}
++	s := New(fleet{w}, WithIntn(firstIntn))
++	if _, err := s.Schedule(context.Background(), opted); err != nil {
++		t.Fatal(err)
++	}
++	fresh := proto.Clone(w).(*ateapipb.Worker)
++	fresh.Labels[testWorkerOptInKey] = "changed-chain"
++	// workflow_resume's store admission callback invokes Applies on this
++	// fresh row under its lock; the cached candidate is not sufficient.
++	if s.Applies(fresh, opted) {
++		t.Fatal("fresh worker label change was still admitted")
++	}
++}

@@ -1,0 +1,506 @@
+diff --git a/cmd/ax-server/main.go b/cmd/ax-server/main.go
+--- a/cmd/ax-server/main.go
++++ b/cmd/ax-server/main.go
+@@ -45,6 +45,7 @@
+ 		substratePlaintext      bool
+ 		defaultTemplate         string
+ 		defaultTemplateAtespace string
++		nativeAuthWorkerOptIn   string
+ 	)
+ 
+ 	flag.StringVar(&listenAddr, "addr", ":8080", "HTTP listen address")
+@@ -58,7 +59,12 @@
+ 	flag.BoolVar(&substratePlaintext, "substrate-plaintext", false, "Use insecure plaintext gRPC connection to Substrate")
+ 	flag.StringVar(&defaultTemplate, "template", "default-template", "Default Substrate ActorTemplate name")
+ 	flag.StringVar(&defaultTemplateAtespace, "template-atespace", "ax-system", "Default Substrate ActorTemplate atespace")
++	flag.StringVar(&nativeAuthWorkerOptIn, "native-auth-worker-opt-in", "", "Dedicated Worker opt-in label value for generated native auth tasks; empty retains legacy placement")
+ 	flag.Parse()
++	if err := substrate.ValidateNativeAuthWorkerOptIn(nativeAuthWorkerOptIn); err != nil {
++		slog.Error("invalid native auth placement configuration", "error", err)
++		os.Exit(2)
++	}
+ 
+ 	if envAddr := os.Getenv("ADDR"); envAddr != "" {
+ 		listenAddr = envAddr
+@@ -102,7 +108,9 @@
+ 		slog.Warn("could not initialize substrate client; running without substrate reconciliation", "error", err)
+ 	} else {
+ 		defer subClient.Close()
+-		reconciler = controller.NewTaskReconciler(subClient, defaultTemplate, defaultTemplateAtespace)
++		r := controller.NewTaskReconciler(subClient, defaultTemplate, defaultTemplateAtespace)
++		r.NativeAuthWorkerOptIn = nativeAuthWorkerOptIn
++		reconciler = r
+ 	}
+ 
+ 	srv := server.NewServer(rStore, server.Options{
+diff --git a/internal/controller/reconciler.go b/internal/controller/reconciler.go
+--- a/internal/controller/reconciler.go
++++ b/internal/controller/reconciler.go
+@@ -28,6 +28,7 @@
+ 	"strings"
+ 	"time"
+ 
++	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
+ 	"github.com/google/ax/internal/model"
+ 	"github.com/google/ax/internal/substrate"
+ 	"github.com/google/ax/pkg/apis/v1alpha1"
+@@ -56,6 +57,8 @@
+ // SecretResolver looks up a key from a Kubernetes secret in the given namespace.
+ type SecretResolver func(ctx context.Context, namespace, secretName, key string) (string, error)
+ 
++var nativeAuthTaskName = regexp.MustCompile(`^ci-agent-auth-[0-9a-f]{32}$`)
++
+ // TaskReconciler reconciles Task resources by provisioning and orchestrating
+ // sandboxed Actors on Agent Substrate.
+ type TaskReconciler struct {
+@@ -63,6 +66,8 @@
+ 	httpClient              *http.Client
+ 	defaultTemplate         string
+ 	defaultTemplateAtespace string
++	// Placement classification only; credential ownership remains in ci-agent.
++	NativeAuthWorkerOptIn string
+ 
+ 	// SecretResolver resolves the Gemini API key for task containers. It defaults
+ 	// to the Kubernetes secret lookup; tests replace it to avoid touching a cluster.
+@@ -176,7 +181,13 @@
+ 		slog.Info("ensuring custom ActorTemplate for task", "image", task.Spec.Image)
+ 		customTemplateName := taskTemplateName(task.Metadata.Name, task.Spec.Image, extraEnv)
+ 
+-		tmpl, err := r.client.EnsureActorTemplateWithImage(ctx, templateAtespace, templateName, atespace, customTemplateName, task.Spec.Image, extraEnv)
++		var tmpl *ateapipb.ActorTemplate
++		var err error
++		if r.NativeAuthWorkerOptIn != "" && nativeAuthTaskName.MatchString(task.Metadata.Name) {
++			tmpl, err = r.client.EnsureActorTemplateWithWorkerOptIn(ctx, templateAtespace, templateName, atespace, customTemplateName, task.Spec.Image, r.NativeAuthWorkerOptIn, extraEnv)
++		} else {
++			tmpl, err = r.client.EnsureActorTemplateWithImage(ctx, templateAtespace, templateName, atespace, customTemplateName, task.Spec.Image, extraEnv)
++		}
+ 		if err != nil {
+ 			r.setNotReady(task, "ActorTemplateCreationFailed", err.Error(), now)
+ 			task.Status.Phase = "Failed"
+diff --git a/internal/substrate/client.go b/internal/substrate/client.go
+--- a/internal/substrate/client.go
++++ b/internal/substrate/client.go
+@@ -22,6 +22,7 @@
+ 	"fmt"
+ 	"log/slog"
+ 	"os"
++	"regexp"
+ 	"strings"
+ 	"time"
+ 
+@@ -279,13 +280,48 @@
+ 
+ // EnsureActorTemplateWithImage creates an ActorTemplate using the specified container image and optional environment variables.
+ func (c *Client) EnsureActorTemplateWithImage(ctx context.Context, baseAtespace, baseTemplate, targetAtespace, targetTemplate, image string, extraEnv ...map[string]string) (*ateapipb.ActorTemplate, error) {
++	return c.ensureActorTemplateWithImage(ctx, baseAtespace, baseTemplate, targetAtespace, targetTemplate, image, "", extraEnv...)
++}
++
++const nativeAuthWorkerOptInKey = "ate.dev/worker-opt-in"
++
++var nativeAuthWorkerOptInValue = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$`)
++
++// ValidateNativeAuthWorkerOptIn does not echo configuration values.
++func ValidateNativeAuthWorkerOptIn(value string) error {
++	if value != "" && !nativeAuthWorkerOptInValue.MatchString(value) {
++		return fmt.Errorf("native auth worker opt-in must be a Kubernetes label value")
++	}
++	return nil
++}
++
++// EnsureActorTemplateWithWorkerOptIn never rewrites an existing template selector.
++func (c *Client) EnsureActorTemplateWithWorkerOptIn(ctx context.Context, baseAtespace, baseTemplate, targetAtespace, targetTemplate, image, workerOptIn string, extraEnv ...map[string]string) (*ateapipb.ActorTemplate, error) {
++	return c.ensureActorTemplateWithImage(ctx, baseAtespace, baseTemplate, targetAtespace, targetTemplate, image, workerOptIn, extraEnv...)
++}
++
++func (c *Client) ensureActorTemplateWithImage(ctx context.Context, baseAtespace, baseTemplate, targetAtespace, targetTemplate, image, workerOptIn string, extraEnv ...map[string]string) (*ateapipb.ActorTemplate, error) {
++	if err := ValidateNativeAuthWorkerOptIn(workerOptIn); err != nil {
++		return nil, err
++	}
+ 	scope, explicit, err := configuredSnapshotScope()
+ 	if err != nil {
+ 		return nil, err
++	}
++	checked := func(tmpl *ateapipb.ActorTemplate) (*ateapipb.ActorTemplate, error) {
++		result, err := checkTemplateSnapshotScope(tmpl, targetAtespace, targetTemplate, scope, explicit)
++		if err != nil || workerOptIn == "" {
++			return result, err
++		}
++		selector := result.GetWorkerSelector()
++		if result.GetMetadata().GetName() != targetTemplate || result.GetMetadata().GetAtespace() != targetAtespace || result.GetMetadata().GetUid() == "" || len(selector.GetMatchLabels()) != 1 || selector.GetMatchLabels()[nativeAuthWorkerOptInKey] != workerOptIn || len(selector.ProtoReflect().GetUnknown()) != 0 {
++			return nil, fmt.Errorf("native auth actor template does not match its configured dedicated Worker selector")
++		}
++		return result, nil
+ 	}
+ 	existing, err := c.GetActorTemplate(ctx, targetAtespace, targetTemplate)
+ 	if err == nil && existing != nil {
+-		return checkTemplateSnapshotScope(existing, targetAtespace, targetTemplate, scope, explicit)
++		return checked(existing)
+ 	}
+ 	if err != nil && status.Code(err) != codes.NotFound {
+ 		return nil, fmt.Errorf("looking up actor template %s/%s: %w", targetAtespace, targetTemplate, err)
+@@ -299,6 +335,9 @@
+ 	}
+ 
+ 	tmpl := BuildActorTemplate(targetAtespace, targetTemplate, image, envMap, nil, "")
++	if workerOptIn != "" {
++		tmpl.WorkerSelector = &ateapipb.Selector{MatchLabels: map[string]string{nativeAuthWorkerOptInKey: workerOptIn}}
++	}
+ 	tmpl.SnapshotsConfig.OnPause = scope
+ 	tmpl.SnapshotsConfig.OnCommit = scope
+ 	req := &ateapipb.CreateActorTemplateRequest{
+@@ -309,13 +348,13 @@
+ 		return nil, fmt.Errorf("creating actor template %s/%s: %w", targetAtespace, targetTemplate, err)
+ 	}
+ 	if created != nil {
+-		return checkTemplateSnapshotScope(created, targetAtespace, targetTemplate, scope, explicit)
++		return checked(created)
+ 	}
+ 	existing, err = c.GetActorTemplate(ctx, targetAtespace, targetTemplate)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	return checkTemplateSnapshotScope(existing, targetAtespace, targetTemplate, scope, explicit)
++	return checked(existing)
+ }
+ 
+ // EnsureActor creates an Actor in the specified atespace deriving from an ActorTemplate.
+diff --git a/internal/substrate/native_auth_worker_opt_in_test.go b/internal/substrate/native_auth_worker_opt_in_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/substrate/native_auth_worker_opt_in_test.go
+@@ -0,0 +1,170 @@
++package substrate
++
++import (
++	"context"
++	"strings"
++	"testing"
++
++	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
++	"google.golang.org/grpc"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++	"google.golang.org/protobuf/proto"
++)
++
++// Embed the existing snapshot fixture; only simulate the UID assigned by Create.
++type nativeAuthTemplateControl struct {
++	snapshotControl
++	changeCreated func(*ateapipb.ActorTemplate)
++}
++
++func (m *nativeAuthTemplateControl) CreateActorTemplate(ctx context.Context, req *ateapipb.CreateActorTemplateRequest, opts ...grpc.CallOption) (*ateapipb.ActorTemplate, error) {
++	tmpl, err := m.snapshotControl.CreateActorTemplate(ctx, req, opts...)
++	if err != nil {
++		return nil, err
++	}
++	tmpl = proto.CloneOf(tmpl)
++	tmpl.Metadata.Uid = "679581a8-c3b5-4a37-bd05-bb5ab5a65fda"
++	if m.changeCreated != nil {
++		m.changeCreated(tmpl)
++	}
++	return tmpl, nil
++}
++
++func TestNativeAuthWorkerOptInValidation(t *testing.T) {
++	valid := []string{"", "a", "auth-20261011", "A_b.c-1", strings.Repeat("a", 63)}
++	for _, value := range valid {
++		if err := ValidateNativeAuthWorkerOptIn(value); err != nil {
++			t.Errorf("valid label value rejected: %v", err)
++		}
++	}
++	for _, value := range []string{" ", "auth\nprivate-value", "auth/value", "-auth", "auth-", ".auth", "auth_", strings.Repeat("a", 64), "登录"} {
++		t.Run("invalid-"+strings.ReplaceAll(value, "\n", "newline"), func(t *testing.T) {
++			t.Setenv("AX_SNAPSHOT_SCOPE", "FULL")
++			m := &nativeAuthTemplateControl{}
++			c := &Client{control: m}
++			got, err := c.EnsureActorTemplateWithWorkerOptIn(t.Context(), "base", "base-template", "test", "probe", "image", value)
++			if got != nil || err == nil || m.lookupCalls != 0 || m.createCalls != 0 {
++				t.Fatal("invalid configuration must fail before any RPC")
++			}
++			if err.Error() != "native auth worker opt-in must be a Kubernetes label value" {
++				t.Fatal("invalid configuration exposed its value")
++			}
++		})
++	}
++}
++
++func TestNativeAuthWorkerOptInTemplateFlows(t *testing.T) {
++	for _, flow := range []string{"create", "get", "already-exists"} {
++		for _, test := range []struct {
++			name   string
++			change func(*ateapipb.ActorTemplate)
++		}{
++			{name: "matching"},
++			{name: "missing-selector", change: func(x *ateapipb.ActorTemplate) { x.WorkerSelector = nil }},
++			{name: "wrong-marker", change: func(x *ateapipb.ActorTemplate) { x.WorkerSelector.MatchLabels[nativeAuthWorkerOptInKey] = "another" }},
++			{name: "extra-label", change: func(x *ateapipb.ActorTemplate) { x.WorkerSelector.MatchLabels["other"] = "label" }},
++			{name: "unknown-selector-field", change: func(x *ateapipb.ActorTemplate) { x.WorkerSelector.ProtoReflect().SetUnknown([]byte{0x10, 0x01}) }},
++			{name: "wrong-name", change: func(x *ateapipb.ActorTemplate) { x.Metadata.Name = "another" }},
++			{name: "wrong-atespace", change: func(x *ateapipb.ActorTemplate) { x.Metadata.Atespace = "another" }},
++			{name: "absent-uid", change: func(x *ateapipb.ActorTemplate) { x.Metadata.Uid = "" }},
++			{name: "snapshot-pause-mismatch", change: func(x *ateapipb.ActorTemplate) {
++				x.SnapshotsConfig.OnPause = ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_DATA
++			}},
++			{name: "snapshot-commit-mismatch", change: func(x *ateapipb.ActorTemplate) {
++				x.SnapshotsConfig.OnCommit = ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_DATA
++			}},
++		} {
++			t.Run(flow+"/"+test.name, func(t *testing.T) {
++				t.Setenv("AX_SNAPSHOT_SCOPE", "FULL")
++				m := &nativeAuthTemplateControl{}
++				if flow == "create" {
++					m.changeCreated = test.change
++				} else {
++					m.existing = BuildActorTemplate("test", "probe", "image", nil, nil, "")
++					m.existing.Metadata.Uid = "679581a8-c3b5-4a37-bd05-bb5ab5a65fda"
++					m.existing.WorkerSelector = &ateapipb.Selector{MatchLabels: map[string]string{nativeAuthWorkerOptInKey: "native-auth"}}
++					m.existing.SnapshotsConfig.OnPause = ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_FULL
++					m.existing.SnapshotsConfig.OnCommit = ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_FULL
++					if test.change != nil {
++						test.change(m.existing)
++					}
++					if flow == "already-exists" {
++						m.lookupErr = status.Error(codes.NotFound, "absent")
++						m.createErr = status.Error(codes.AlreadyExists, "concurrent create")
++					}
++				}
++				before := proto.CloneOf(m.existing)
++				c := &Client{control: m}
++				got, err := c.EnsureActorTemplateWithWorkerOptIn(t.Context(), "base", "base-template", "test", "probe", "image", "native-auth")
++				if test.name == "matching" {
++					if err != nil || got.GetMetadata().GetUid() == "" {
++						t.Fatalf("positive template was not accepted: %v", err)
++					}
++					if flow != "create" && got != m.existing {
++						t.Fatal("adoption replaced the existing template")
++					}
++				} else if err == nil || got != nil {
++					t.Fatal("mismatched template was accepted")
++				}
++				wantGet, wantCreate := 1, 0
++				if flow == "create" {
++					wantCreate = 1
++				}
++				if flow == "already-exists" {
++					wantGet, wantCreate = 2, 1
++				}
++				if m.lookupCalls != wantGet || m.createCalls != wantCreate || !proto.Equal(before, m.existing) {
++					t.Fatal("unexpected retry or existing-template mutation")
++				}
++				if m.created != nil {
++					if m.created.GetWorkerSelector().GetMatchLabels()[nativeAuthWorkerOptInKey] != "native-auth" || len(m.created.GetWorkerSelector().GetMatchLabels()) != 1 {
++						t.Fatal("selector was not attached before Create")
++					}
++					if m.created.GetSnapshotsConfig().GetOnPause() != ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_FULL || m.created.GetSnapshotsConfig().GetOnCommit() != ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_FULL {
++						t.Fatal("creation changed configured snapshot scope")
++					}
++				}
++			})
++		}
++	}
++}
++
++func TestNativeAuthWorkerOptInLostCreateReply(t *testing.T) {
++	m := &nativeAuthTemplateControl{snapshotControl: snapshotControl{createErr: status.Error(codes.Unavailable, "lost reply")}}
++	c := &Client{control: m}
++	got, err := c.EnsureActorTemplateWithWorkerOptIn(t.Context(), "", "", "test", "probe", "image", "native-auth")
++	if got != nil || err == nil || m.lookupCalls != 1 || m.createCalls != 1 {
++		t.Fatal("unknown create must not be retried or adopted")
++	}
++}
++
++func TestNativeAuthWorkerOptInDefaultAndSnapshotScope(t *testing.T) {
++	for _, mode := range []string{"", "DATA", "FULL"} {
++		t.Run(mode, func(t *testing.T) {
++			t.Setenv("AX_SNAPSHOT_SCOPE", mode)
++			m := &nativeAuthTemplateControl{}
++			c := &Client{control: m}
++			got, err := c.EnsureActorTemplateWithWorkerOptIn(t.Context(), "", "", "test", "probe", "image", "native-auth")
++			want := ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_DATA
++			if mode == "FULL" {
++				want = ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_FULL
++			}
++			if err != nil || got.GetSnapshotsConfig().GetOnPause() != want || got.GetSnapshotsConfig().GetOnCommit() != want {
++				t.Fatalf("native placement changed snapshot scope: %v", err)
++			}
++			legacy := &snapshotControl{}
++			old := &Client{control: legacy}
++			oldGot, err := old.EnsureActorTemplateWithImage(t.Context(), "", "", "test", "probe", "image", map[string]string{"native-auth-worker-opt-in": "caller-cannot-enable"})
++			if err != nil || oldGot.GetWorkerSelector() != nil || oldGot.GetMetadata().GetUid() != "" {
++				t.Fatal("legacy path acquired new adoption or placement requirements")
++			}
++			empty := &snapshotControl{}
++			emptyClient := &Client{control: empty}
++			emptyGot, err := emptyClient.EnsureActorTemplateWithWorkerOptIn(t.Context(), "", "", "test", "probe", "image", "", map[string]string{"native-auth-worker-opt-in": "caller-cannot-enable"})
++			if err != nil || !proto.Equal(oldGot, emptyGot) || legacy.lookupCalls != empty.lookupCalls || legacy.createCalls != empty.createCalls {
++				t.Fatal("empty configuration differs from the original method")
++			}
++		})
++	}
++}
+diff --git a/internal/controller/native_auth_worker_opt_in_test.go b/internal/controller/native_auth_worker_opt_in_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/controller/native_auth_worker_opt_in_test.go
+@@ -0,0 +1,160 @@
++package controller_test
++
++import (
++	"context"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
++	"github.com/google/ax/internal/controller"
++	"github.com/google/ax/internal/substrate"
++	"github.com/google/ax/pkg/apis/v1alpha1"
++	"google.golang.org/grpc"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/credentials/insecure"
++	"google.golang.org/grpc/status"
++	"google.golang.org/grpc/test/bufconn"
++	"google.golang.org/protobuf/proto"
++	"google.golang.org/protobuf/types/known/timestamppb"
++	"net"
++)
++
++type nativeAuthControlServer struct {
++	*mockControlServer
++	lookupCalls, templateCreates int
++	existing                     bool
++	wrongMarker                  bool
++	created                      *ateapipb.ActorTemplate
++}
++
++func (m *nativeAuthControlServer) GetActorTemplate(_ context.Context, req *ateapipb.GetActorTemplateRequest) (*ateapipb.ActorTemplate, error) {
++	m.lookupCalls++
++	if !m.existing {
++		return nil, status.Error(codes.NotFound, "absent")
++	}
++	return &ateapipb.ActorTemplate{
++		Metadata: &ateapipb.ResourceMetadata{Name: req.ActorTemplate.Name, Atespace: req.ActorTemplate.Atespace, Uid: "679581a8-c3b5-4a37-bd05-bb5ab5a65fda"},
++		WorkerSelector: &ateapipb.Selector{MatchLabels: map[string]string{
++			"ate.dev/worker-opt-in": "another",
++		}},
++	}, nil
++}
++
++func (m *nativeAuthControlServer) CreateActorTemplate(_ context.Context, req *ateapipb.CreateActorTemplateRequest) (*ateapipb.ActorTemplate, error) {
++	m.templateCreates++
++	m.created = proto.CloneOf(req.ActorTemplate)
++	result := proto.CloneOf(req.ActorTemplate)
++	result.Metadata.Uid = "679581a8-c3b5-4a37-bd05-bb5ab5a65fda"
++	if m.wrongMarker {
++		result.WorkerSelector = nil
++	}
++	return result, nil
++}
++
++func nativeAuthReconciler(t *testing.T, m *nativeAuthControlServer) *controller.TaskReconciler {
++	t.Helper()
++	listener := bufconn.Listen(1 << 20)
++	s := grpc.NewServer()
++	ateapipb.RegisterControlServer(s, m)
++	go s.Serve(listener)
++	t.Cleanup(func() { s.Stop(); listener.Close() })
++	c, err := substrate.NewClient("passthrough:///native-auth-fixture", grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }))
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { c.Close() })
++	r := controller.NewTaskReconciler(c, "test-template", "ax-system")
++	r.SecretResolver = noSecrets
++	return r
++}
++
++func nativeAuthTask(name string, env []*v1alpha1.EnvVar) *v1alpha1.Task {
++	return &v1alpha1.Task{
++		ApiVersion: v1alpha1.APIVersion,
++		Kind:       v1alpha1.KindTask,
++		Metadata: &v1alpha1.ObjectMeta{
++			Name: name, Atespace: "native-auth-fixture", CreationTimestamp: timestamppb.New(time.Date(2026, 10, 11, 0, 0, 0, 0, time.UTC)),
++		},
++		Spec:   &v1alpha1.TaskSpec{Image: "fixed-synthetic-image", Command: []string{"sleep", "3600"}, Env: env},
++		Status: &v1alpha1.TaskStatus{Phase: "Suspended"},
++	}
++}
++
++func TestTaskReconciler_NativeAuthPlacementRouting(t *testing.T) {
++	exact := "ci-agent-auth-0123456789abcdef0123456789abcdef"
++	for _, test := range []struct {
++		name, taskName, config string
++		env                    []*v1alpha1.EnvVar
++		wantPlacement          bool
++	}{
++		{name: "exact", taskName: exact, config: "dedicated-auth", wantPlacement: true},
++		{name: "empty-config", taskName: exact},
++		{name: "ordinary", taskName: "business-task", config: "dedicated-auth"},
++		{name: "similar-prefix", taskName: "other-" + exact, config: "dedicated-auth"},
++		{name: "uppercase", taskName: strings.ToUpper(exact), config: "dedicated-auth"},
++		{name: "short", taskName: exact[:len(exact)-1], config: "dedicated-auth"},
++		{name: "long", taskName: exact + "0", config: "dedicated-auth"},
++		{name: "nonhex", taskName: exact[:len(exact)-1] + "g", config: "dedicated-auth"},
++		{name: "ordinary-env-cannot-enable", taskName: "business-task", config: "dedicated-auth", env: []*v1alpha1.EnvVar{{Name: "native-auth-worker-opt-in", Value: "caller-marker"}}},
++		{name: "empty-config-env-cannot-enable", taskName: exact, env: []*v1alpha1.EnvVar{{Name: "ATE_WORKER_OPT_IN", Value: "caller-marker"}}},
++		{name: "env-cannot-override", taskName: exact, config: "dedicated-auth", wantPlacement: true, env: []*v1alpha1.EnvVar{{Name: "ate.dev/worker-opt-in", Value: "caller-marker"}}},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			t.Setenv("AX_SNAPSHOT_SCOPE", "DATA")
++			m := &nativeAuthControlServer{mockControlServer: &mockControlServer{}}
++			r := nativeAuthReconciler(t, m)
++			r.NativeAuthWorkerOptIn = test.config
++			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
++			defer cancel()
++			got, err := r.Reconcile(ctx, nativeAuthTask(test.taskName, test.env))
++			if err != nil || got.GetStatus().GetPhase() != "Suspended" {
++				t.Fatalf("unexpected reconciliation failure: %v", err)
++			}
++			if m.templateCreates != 1 || len(m.createdActors) != 1 || len(m.suspendedActors) != 1 || len(m.resumedActors) != 0 {
++				t.Fatal("routing changed the normal suspended-task lifecycle")
++			}
++			selector := m.created.GetWorkerSelector()
++			if test.wantPlacement {
++				if len(selector.GetMatchLabels()) != 1 || selector.GetMatchLabels()["ate.dev/worker-opt-in"] != test.config {
++					t.Fatal("configured selector was missing before template creation")
++				}
++			} else if selector != nil {
++				t.Fatal("ordinary or disabled route acquired a selector")
++			}
++		})
++	}
++}
++
++func TestTaskReconciler_NativeAuthPlacementFailureBeforeActor(t *testing.T) {
++	for _, test := range []struct {
++		name, config         string
++		existing, wrongReply bool
++		wantGet, wantCreate  int
++	}{
++		{name: "invalid-config", config: "bad/private-value", wantGet: 0, wantCreate: 0},
++		{name: "existing-mismatch", config: "dedicated-auth", existing: true, wantGet: 1, wantCreate: 0},
++		{name: "created-mismatch", config: "dedicated-auth", wrongReply: true, wantGet: 1, wantCreate: 1},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			t.Setenv("AX_SNAPSHOT_SCOPE", "")
++			m := &nativeAuthControlServer{mockControlServer: &mockControlServer{}, existing: test.existing, wrongMarker: test.wrongReply}
++			r := nativeAuthReconciler(t, m)
++			r.NativeAuthWorkerOptIn = test.config
++			task := nativeAuthTask("ci-agent-auth-0123456789abcdef0123456789abcdef", nil)
++			task.Status.Phase = "Running"
++			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
++			defer cancel()
++			got, err := r.Reconcile(ctx, task)
++			if err == nil || got.GetStatus().GetPhase() != "Failed" {
++				t.Fatal("invalid placement did not fail reconciliation")
++			}
++			if m.lookupCalls != test.wantGet || m.templateCreates != test.wantCreate || len(m.createdActors) != 0 || len(m.resumedActors) != 0 || len(m.suspendedActors) != 0 || len(m.deletedActors) != 0 || len(m.deletedTemplates) != 0 {
++				t.Fatal("invalid placement performed an Actor lifecycle operation")
++			}
++			if strings.Contains(err.Error(), test.config) {
++				t.Fatal("placement error exposed the configuration value")
++			}
++		})
++	}
++}

@@ -1,0 +1,17 @@
+这是本次评审的详细结果：
+
+```json
+{
+  "comments": [
+    {
+      "category": "suggestion",
+      "severity": "low",
+      "body": "建议给这个函数补充单元测试。",
+      "file": "apps/server/src/utils/retry.ts",
+      "new_line": 88
+    }
+  ]
+}
+```
+
+以上就是全部意见。

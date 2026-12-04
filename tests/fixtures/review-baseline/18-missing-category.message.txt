@@ -1,0 +1,13 @@
+```json
+{
+  "changeSummary": "评论缺少 category / severity 字段",
+  "comments": [
+    {
+      "title": "潜在空指针",
+      "body": "`refs` 可能为 undefined，直接解引用会抛错。",
+      "path": "apps/server/src/reporter.ts",
+      "line": 275
+    }
+  ]
+}
+```

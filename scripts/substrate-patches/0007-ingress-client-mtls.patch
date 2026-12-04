@@ -1,0 +1,450 @@
+diff --git a/cmd/atenet/internal/router/cmd.go b/cmd/atenet/internal/router/cmd.go
+index d01dca4c..19baebea 100644
+--- a/cmd/atenet/internal/router/cmd.go
++++ b/cmd/atenet/internal/router/cmd.go
+@@ -59,6 +59,8 @@ func NewRouterCmd() *cobra.Command {
+ 	cmd.Flags().DurationVar(&cfg.HealthInterval, "health-interval", 1*time.Second, "Interval for checking health of dependent services")
+ 	cmd.Flags().IntVar(&cfg.HttpsPort, "port-https", 8443, "TCP port for HTTPS workload traffic entering through the router dataplane")
+ 	cmd.Flags().StringVar(&cfg.EnvoyCertPath, "envoy-cert-path", "", "Path to the Envoy certificate file.")
++	cmd.Flags().StringVar(&cfg.IngressClientCAPath, "ingress-client-ca-file", "", "PEM CA bundle every ingress client certificate must chain to. When set, ingress listeners require a client certificate and the plaintext HTTP/CONNECT ingress listeners are not served. Empty (the default) leaves ingress unauthenticated: any caller that can reach it may address any actor by its ate-target-actor header")
++	cmd.Flags().StringVar(&cfg.IngressClientURISAN, "ingress-client-uri-san", "", "Exact URI SAN an ingress client certificate must carry; requires --ingress-client-ca-file. Empty accepts any certificate from that CA")
+ 	cmd.Flags().StringVar(&cfg.UpstreamCredentialBundlePath, "upstream-credential-bundle", "/run/podidentity.podcert.ate.dev/credential-bundle.pem", "PEM credential bundle (cert+key) the router presents as the client cert when dialing the actor's atunnel ingress server over mTLS. Empty disables upstream mTLS (legacy plaintext pod-IP:80).")
+ 	cmd.Flags().StringVar(&cfg.UpstreamTrustBundlePath, "upstream-trust-bundle", "/run/podidentity.podcert.ate.dev/trust-bundle.pem", "PEM trust bundle used to validate the actor's atunnel ingress server certificate.")
+ 	cmd.Flags().StringVar(&cfg.UpstreamSpiffePrefix, "upstream-spiffe-prefix", "spiffe://cluster.local/", "SPIFFE URI SAN prefix (trust domain) the actor's atunnel server cert must match. Empty falls back to default SAN check against the dialed pod IP (which SPIFFE-only certs never match).")
+diff --git a/cmd/atenet/internal/router/config.go b/cmd/atenet/internal/router/config.go
+index fc7cd3bd..64b10f4b 100644
+--- a/cmd/atenet/internal/router/config.go
++++ b/cmd/atenet/internal/router/config.go
+@@ -116,6 +116,12 @@ type routerConfig struct {
+ 	ConnectTLSPort       int
+ 	EnvoyCertPath        string
+ 
++	// IngressClientCAPath, when set, requires every ingress client to present
++	// a certificate chaining to this PEM bundle and drops the plaintext
++	// ingress listeners. IngressClientURISAN optionally pins the exact URI SAN.
++	IngressClientCAPath string
++	IngressClientURISAN string
++
+ 	// UpstreamCredentialBundlePath is the router's podidentity credential bundle
+ 	// (cert+key) presented as the client cert when dialing the actor's atunnel
+ 	// ingress server over mTLS. UpstreamTrustBundlePath is the CA bundle used to
+@@ -257,6 +263,17 @@ func (c routerConfig) validate() error {
+ 	if err := c.ParkedRequest.Validate(); err != nil {
+ 		return err
+ 	}
++	if c.IngressClientURISAN != "" && c.IngressClientCAPath == "" {
++		return fmt.Errorf("--ingress-client-uri-san requires --ingress-client-ca-file")
++	}
++	if c.IngressClientCAPath != "" {
++		if c.atenetRouter() != atenetRouterEnvoy {
++			return fmt.Errorf("--ingress-client-ca-file is supported only with --atenet-dataplane=%s", atenetRouterEnvoy)
++		}
++		if c.EnvoyCertPath == "" || (c.HttpsPort <= 0 && c.ConnectTLSPort <= 0) {
++			return fmt.Errorf("--ingress-client-ca-file requires a TLS ingress listener (--port-https or --port-connect-tls with --envoy-cert-path)")
++		}
++	}
+ 
+ 	if c.ExtProcMaxRequests < 0 {
+ 		return fmt.Errorf("--extproc-max-requests must not be negative, got %d (0 derives it from --parked-request-max)", c.ExtProcMaxRequests)
+diff --git a/cmd/atenet/internal/router/dataplane.go b/cmd/atenet/internal/router/dataplane.go
+index 1169b93d..244f6148 100644
+--- a/cmd/atenet/internal/router/dataplane.go
++++ b/cmd/atenet/internal/router/dataplane.go
+@@ -76,6 +76,7 @@ func (s *RouterServer) startEnvoyDataplane(ctx context.Context, g *errgroup.Grou
+ 	}
+ 
+ 	xdsSrv.SetTlsConfig(s.cfg.HttpsPort, s.cfg.EnvoyCertPath)
++	xdsSrv.SetIngressClientAuth(s.cfg.IngressClientCAPath, s.cfg.IngressClientURISAN)
+ 	xdsSrv.SetUpstreamTls(s.cfg.UpstreamCredentialBundlePath, s.cfg.UpstreamTrustBundlePath, s.cfg.UpstreamSpiffePrefix)
+ 
+ 	// The snapshot is a pure function of the configuration applied above, so it
+diff --git a/cmd/atenet/internal/router/ingress_client_auth_test.go b/cmd/atenet/internal/router/ingress_client_auth_test.go
+new file mode 100644
+index 00000000..ea5b8915
+--- /dev/null
++++ b/cmd/atenet/internal/router/ingress_client_auth_test.go
+@@ -0,0 +1,213 @@
++// Copyright 2026 Google LLC
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package router
++
++import (
++	"strings"
++	"testing"
++
++	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
++	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
++	cachev3 "github.com/envoyproxy/go-control-plane/pkg/cache/v3"
++	resourcev3 "github.com/envoyproxy/go-control-plane/pkg/resource/v3"
++
++	"github.com/agent-substrate/substrate/cmd/atenet/internal/router/ingress"
++)
++
++const (
++	ingressTestCertPath = "/run/servicedns.podcert.ate.dev/credential-bundle.pem"
++	ingressTestCAPath   = "/run/ci-agent-client-ca/ca.pem"
++	ingressTestURISAN   = "spiffe://ci-agent.example/server"
++)
++
++func ingressClientAuthSnapshot(t *testing.T, configure func(*XdsServer)) *cachev3.Snapshot {
++	t.Helper()
++	server := NewXdsServer(18000)
++	server.SetConfig(8080, 50053, "127.0.0.1")
++	server.SetConnectPorts(8081, 8444)
++	server.SetTlsConfig(8443, ingressTestCertPath)
++	configure(server)
++	if err := server.UpdateSnapshot(); err != nil {
++		t.Fatalf("UpdateSnapshot failed: %v", err)
++	}
++	res, err := server.snapshot.GetSnapshot(NodeID)
++	if err != nil {
++		t.Fatalf("Failed to get snapshot: %v", err)
++	}
++	return res.(*cachev3.Snapshot)
++}
++
++func downstreamTlsContext(t *testing.T, l *listenerv3.Listener) *tlsv3.DownstreamTlsContext {
++	t.Helper()
++	dtc := &tlsv3.DownstreamTlsContext{}
++	if err := l.GetFilterChains()[0].GetTransportSocket().GetTypedConfig().UnmarshalTo(dtc); err != nil {
++		t.Fatalf("listener %s: unmarshal DownstreamTlsContext: %v", l.GetName(), err)
++	}
++	return dtc
++}
++
++// Without the flag the router behaves exactly as upstream: the plaintext
++// ingress listeners exist and no TLS listener asks for a client certificate.
++// This is the state in which any caller that reaches ingress can address any
++// actor by its ate-target-actor header.
++func TestIngressClientAuth_DisabledKeepsUpstreamListeners(t *testing.T) {
++	snap := ingressClientAuthSnapshot(t, func(*XdsServer) {})
++	listeners := snap.GetResources(resourcev3.ListenerType)
++	for _, name := range []string{IngressHTTPListener, "connect_terminate", IngressHTTPSListener, "connect_terminate_tls"} {
++		if _, ok := listeners[name]; !ok {
++			t.Errorf("listener %q missing without ingress client auth", name)
++		}
++	}
++	for _, name := range []string{IngressHTTPSListener, "connect_terminate_tls"} {
++		dtc := downstreamTlsContext(t, listeners[name].(*listenerv3.Listener))
++		if dtc.GetRequireClientCertificate().GetValue() {
++			t.Errorf("listener %q requires a client certificate without ingress client auth", name)
++		}
++	}
++	if _, ok := snap.GetResources(resourcev3.SecretType)[IngressClientTrustSecretName]; ok {
++		t.Errorf("secret %q present without ingress client auth", IngressClientTrustSecretName)
++	}
++}
++
++func TestIngressClientAuth_RequiresClientCertificateOnEveryIngressListener(t *testing.T) {
++	snap := ingressClientAuthSnapshot(t, func(x *XdsServer) { x.SetIngressClientAuth(ingressTestCAPath, ingressTestURISAN) })
++	listeners := snap.GetResources(resourcev3.ListenerType)
++
++	// Plaintext ingress cannot carry a client certificate: it must not exist.
++	for _, name := range []string{IngressHTTPListener, "connect_terminate"} {
++		if _, ok := listeners[name]; ok {
++			t.Errorf("plaintext ingress listener %q is still served with ingress client auth", name)
++		}
++	}
++	for _, name := range []string{IngressHTTPSListener, "connect_terminate_tls"} {
++		raw, ok := listeners[name]
++		if !ok {
++			t.Fatalf("TLS ingress listener %q missing", name)
++		}
++		dtc := downstreamTlsContext(t, raw.(*listenerv3.Listener))
++		if !dtc.GetRequireClientCertificate().GetValue() {
++			t.Errorf("listener %q does not require a client certificate", name)
++		}
++		combined := dtc.GetCommonTlsContext().GetCombinedValidationContext()
++		if combined == nil {
++			t.Fatalf("listener %q has no combined validation context", name)
++		}
++		if got := combined.GetValidationContextSdsSecretConfig().GetName(); got != IngressClientTrustSecretName {
++			t.Errorf("listener %q validates against SDS secret %q, want %q", name, got, IngressClientTrustSecretName)
++		}
++		if combined.GetValidationContextSdsSecretConfig().GetSdsConfig().GetAds() == nil {
++			t.Errorf("listener %q trust secret does not use the ADS config source", name)
++		}
++		sans := combined.GetDefaultValidationContext().GetMatchTypedSubjectAltNames()
++		if len(sans) != 1 || sans[0].GetSanType() != tlsv3.SubjectAltNameMatcher_URI || sans[0].GetMatcher().GetExact() != ingressTestURISAN {
++			t.Errorf("listener %q SAN matchers = %v, want exact URI %q", name, sans, ingressTestURISAN)
++		}
++		// The serving certificate is unchanged.
++		if sds := dtc.GetCommonTlsContext().GetTlsCertificateSdsSecretConfigs(); len(sds) != 1 || sds[0].GetName() != HTTPSCertSecretName {
++			t.Errorf("listener %q serving certificate changed: %v", name, sds)
++		}
++	}
++
++	raw, ok := snap.GetResources(resourcev3.SecretType)[IngressClientTrustSecretName]
++	if !ok {
++		t.Fatalf("secret %q missing", IngressClientTrustSecretName)
++	}
++	vc := raw.(*tlsv3.Secret).GetValidationContext()
++	if got := vc.GetTrustedCa().GetFilename(); got != ingressTestCAPath {
++		t.Errorf("trusted CA filename = %q, want %q", got, ingressTestCAPath)
++	}
++	if got, want := vc.GetWatchedDirectory().GetPath(), "/run/ci-agent-client-ca"; got != want {
++		t.Errorf("trusted CA watched directory = %q, want %q", got, want)
++	}
++}
++
++func TestIngressClientAuth_WithoutSANAcceptsAnyCertificateFromTheCA(t *testing.T) {
++	snap := ingressClientAuthSnapshot(t, func(x *XdsServer) { x.SetIngressClientAuth(ingressTestCAPath, "") })
++	dtc := downstreamTlsContext(t, snap.GetResources(resourcev3.ListenerType)[IngressHTTPSListener].(*listenerv3.Listener))
++	if !dtc.GetRequireClientCertificate().GetValue() {
++		t.Fatal("client certificate not required")
++	}
++	if sans := dtc.GetCommonTlsContext().GetCombinedValidationContext().GetDefaultValidationContext().GetMatchTypedSubjectAltNames(); len(sans) != 0 {
++		t.Errorf("unexpected SAN matchers %v", sans)
++	}
++}
++
++// Enabling client auth must never leave a plaintext fallback: with no TLS
++// ingress listener to serve, building the snapshot fails instead.
++func TestIngressClientAuth_RefusesWithoutTlsIngress(t *testing.T) {
++	for name, configure := range map[string]func(*XdsServer){
++		"no serving certificate": func(x *XdsServer) { x.SetTlsConfig(8443, "") },
++		"no TLS ports": func(x *XdsServer) {
++			x.SetTlsConfig(0, ingressTestCertPath)
++			x.SetConnectPorts(8081, 0)
++		},
++	} {
++		t.Run(name, func(t *testing.T) {
++			server := NewXdsServer(18000)
++			server.SetConfig(8080, 50053, "127.0.0.1")
++			server.SetConnectPorts(8081, 8444)
++			server.SetTlsConfig(8443, ingressTestCertPath)
++			configure(server)
++			server.SetIngressClientAuth(ingressTestCAPath, ingressTestURISAN)
++			err := server.UpdateSnapshot()
++			if err == nil || !strings.Contains(err.Error(), "requires a TLS ingress listener") {
++				t.Fatalf("UpdateSnapshot error = %v, want TLS ingress listener requirement", err)
++			}
++		})
++	}
++}
++
++func TestRouterConfigValidate_IngressClientAuth(t *testing.T) {
++	base := routerConfig{ParkedRequest: ingress.ParkedRequestConfig{Max: ingress.DefaultParkedRequestMax}, HttpsPort: 8443, EnvoyCertPath: ingressTestCertPath}
++	tests := []struct {
++		name    string
++		mutate  func(*routerConfig)
++		wantErr string
++	}{
++		{name: "unset is valid", mutate: func(*routerConfig) {}},
++		{name: "CA with HTTPS is valid", mutate: func(c *routerConfig) {
++			c.IngressClientCAPath = ingressTestCAPath
++			c.IngressClientURISAN = ingressTestURISAN
++		}},
++		{name: "CA with only CONNECT-TLS is valid", mutate: func(c *routerConfig) {
++			c.IngressClientCAPath = ingressTestCAPath
++			c.HttpsPort = 0
++			c.ConnectTLSPort = 8444
++		}},
++		{name: "SAN without CA", mutate: func(c *routerConfig) { c.IngressClientURISAN = ingressTestURISAN }, wantErr: "requires --ingress-client-ca-file"},
++		{name: "CA without serving certificate", mutate: func(c *routerConfig) { c.IngressClientCAPath = ingressTestCAPath; c.EnvoyCertPath = "" }, wantErr: "requires a TLS ingress listener"},
++		{name: "CA without TLS ports", mutate: func(c *routerConfig) { c.IngressClientCAPath = ingressTestCAPath; c.HttpsPort = 0 }, wantErr: "requires a TLS ingress listener"},
++		{name: "CA with agentgateway", mutate: func(c *routerConfig) {
++			c.IngressClientCAPath = ingressTestCAPath
++			c.AtenetRouter = string(atenetRouterAgentgateway)
++		}, wantErr: "supported only with --atenet-dataplane=envoy"},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			cfg := base
++			tt.mutate(&cfg)
++			err := cfg.validate()
++			if tt.wantErr == "" {
++				if err != nil {
++					t.Fatalf("validate() = %v, want nil", err)
++				}
++				return
++			}
++			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
++				t.Fatalf("validate() = %v, want error containing %q", err, tt.wantErr)
++			}
++		})
++	}
++}
+diff --git a/cmd/atenet/internal/router/xds.go b/cmd/atenet/internal/router/xds.go
+index e56ec79d..3ce60eef 100644
+--- a/cmd/atenet/internal/router/xds.go
++++ b/cmd/atenet/internal/router/xds.go
+@@ -92,6 +92,11 @@ const (
+ 	UpstreamCertSecretName  = "upstream_client_cert"
+ 	UpstreamTrustSecretName = "upstream_trust_bundle"
+ 
++	// IngressClientTrustSecretName is the SDS secret holding the CA bundle that
++	// downstream (ingress) client certificates must chain to when ingress
++	// client authentication is enabled (see SetIngressClientAuth).
++	IngressClientTrustSecretName = "ingress_client_trust"
++
+ 	// httpProtocolOptionsName is the well-known extension key Envoy looks for in
+ 	// a cluster's typed_extension_protocol_options. It must match the message's
+ 	// full proto type name exactly; a typo is silently ignored rather than
+@@ -209,6 +214,16 @@ type XdsServer struct {
+ 	// SAN check against the dialed IP fails ("verify SAN list").
+ 	upstreamSpiffePrefix string
+ 
++	// Ingress (client-facing) authentication. The ingress ext_proc handler
++	// treats every request as unauthenticated input and routes on the
++	// forgeable ate-target-actor header, so anyone who can reach an ingress
++	// listener can drive any actor. When ingressClientCAPath is set, every
++	// ingress listener requires a client certificate chaining to that bundle
++	// (and, when ingressClientURISAN is set, carrying exactly that URI SAN),
++	// and the plaintext ingress listeners are not served at all.
++	ingressClientCAPath string
++	ingressClientURISAN string
++
+ 	otlpHost string
+ 	otlpPort uint32
+ 
+@@ -334,6 +349,20 @@ func (x *XdsServer) SetTlsConfig(httpsPort int, certPath string) {
+ 	x.certPath = certPath
+ }
+ 
++// SetIngressClientAuth requires a client certificate on every ingress listener.
++// caPath is a PEM CA bundle (delivered to Envoy over SDS and watched for
++// rotation); uriSAN, when non-empty, is the exact URI SAN the client
++// certificate must carry. Empty caPath leaves ingress unauthenticated, which is
++// the upstream default. With caPath set, the plaintext HTTP and CONNECT ingress
++// listeners are omitted and UpdateSnapshot fails unless a TLS ingress listener
++// can be served.
++func (x *XdsServer) SetIngressClientAuth(caPath, uriSAN string) {
++	x.mu.Lock()
++	defer x.mu.Unlock()
++	x.ingressClientCAPath = caPath
++	x.ingressClientURISAN = uriSAN
++}
++
+ // otlpDefaultPort is the OTLP/gRPC default port, used when the collector
+ // endpoint names no port.
+ const otlpDefaultPort = "4317"
+@@ -472,16 +501,26 @@ func (x *XdsServer) UpdateSnapshot() error {
+ 	}
+ 
+ 	// Listeners
+-	listeners := []types.Resource{
+-		x.buildListener(),
++	clientAuth := x.ingressClientCAPath != ""
++	if clientAuth && (x.certPath == "" || (x.httpsPort <= 0 && x.connectTLSPort <= 0)) {
++		return fmt.Errorf("ingress client authentication requires a TLS ingress listener (--port-https or --port-connect-tls with --envoy-cert-path)")
++	}
++	var listeners []types.Resource
++	// Plaintext ingress cannot carry a client certificate, so it is not
++	// served at all once ingress client authentication is enabled.
++	if !clientAuth {
++		listeners = append(listeners, x.buildListener())
+ 	}
+ 	if connectEnabled {
+ 		listeners = append(listeners, x.buildMainInternalListener())
+ 	}
+-	if x.connectPlainTextPort > 0 {
++	if x.connectPlainTextPort > 0 && !clientAuth {
+ 		listeners = append(listeners, x.buildConnectTerminateListener())
+ 	}
+ 	var secrets []types.Resource
++	if clientAuth {
++		secrets = append(secrets, x.buildIngressClientTrustSecret())
++	}
+ 	needsCert := x.certPath != "" && (x.httpsPort > 0 || x.connectTLSPort > 0)
+ 	if x.httpsPort > 0 && x.certPath != "" {
+ 		listeners = append(listeners, x.buildHttpsListener())
+@@ -1243,7 +1282,7 @@ func (x *XdsServer) buildListener() *listenerv3.Listener {
+ // includes whenever any TLS listener (HTTPS or CONNECT-TLS) is configured.
+ // alpnProtocols, when non-empty, is offered during the handshake; empty
+ // advertises nothing, leaving clients on HTTP/1.1.
+-func buildDownstreamTlsTransportSocket(alpnProtocols []string) *corev3.TransportSocket {
++func (x *XdsServer) buildDownstreamTlsTransportSocket(alpnProtocols []string) *corev3.TransportSocket {
+ 	tlsConfig := &tlsv3.DownstreamTlsContext{
+ 		CommonTlsContext: &tlsv3.CommonTlsContext{
+ 			AlpnProtocols: alpnProtocols,
+@@ -1255,6 +1294,32 @@ func buildDownstreamTlsTransportSocket(alpnProtocols []string) *corev3.Transport
+ 			},
+ 		},
+ 	}
++	if x.ingressClientCAPath != "" {
++		// Envoy rejects the handshake before any request reaches ext_proc, so
++		// the ate-target-actor header is only ever read from authenticated
++		// callers. The CA arrives over SDS (rotation), the SAN matcher inline.
++		tlsConfig.RequireClientCertificate = wrapperspb.Bool(true)
++		defaultCtx := &tlsv3.CertificateValidationContext{}
++		if x.ingressClientURISAN != "" {
++			defaultCtx.MatchTypedSubjectAltNames = []*tlsv3.SubjectAltNameMatcher{
++				{
++					SanType: tlsv3.SubjectAltNameMatcher_URI,
++					Matcher: &matcherv3.StringMatcher{
++						MatchPattern: &matcherv3.StringMatcher_Exact{Exact: x.ingressClientURISAN},
++					},
++				},
++			}
++		}
++		tlsConfig.CommonTlsContext.ValidationContextType = &tlsv3.CommonTlsContext_CombinedValidationContext{
++			CombinedValidationContext: &tlsv3.CommonTlsContext_CombinedCertificateValidationContext{
++				DefaultValidationContext: defaultCtx,
++				ValidationContextSdsSecretConfig: &tlsv3.SdsSecretConfig{
++					Name:      IngressClientTrustSecretName,
++					SdsConfig: adsConfigSource(),
++				},
++			},
++		}
++	}
+ 	tlsConfigAny := newAny(tlsConfig)
+ 	return &corev3.TransportSocket{
+ 		Name: "envoy.transport_sockets.tls",
+@@ -1297,7 +1362,7 @@ func (x *XdsServer) buildHttpsListener() *listenerv3.Listener {
+ 						},
+ 					},
+ 				},
+-				TransportSocket: buildDownstreamTlsTransportSocket(alpn),
++				TransportSocket: x.buildDownstreamTlsTransportSocket(alpn),
+ 			},
+ 		},
+ 	}
+@@ -1366,7 +1431,7 @@ func (x *XdsServer) buildConnectTerminateTLSListener() *listenerv3.Listener {
+ 				// No ALPN: CONNECT-TLS clients speak HTTP/1.1 CONNECT
+ 				// today, and the HTTPS listener's h2 offer deliberately
+ 				// leaves this listener alone.
+-				TransportSocket: buildDownstreamTlsTransportSocket(nil),
++				TransportSocket: x.buildDownstreamTlsTransportSocket(nil),
+ 			},
+ 		},
+ 	}
+@@ -1447,6 +1512,26 @@ func (x *XdsServer) buildUpstreamTrustSecret() *tlsv3.Secret {
+ 	}
+ }
+ 
++// buildIngressClientTrustSecret serves the CA bundle ingress client
++// certificates must chain to, watched for rotation like the upstream bundle.
++func (x *XdsServer) buildIngressClientTrustSecret() *tlsv3.Secret {
++	return &tlsv3.Secret{
++		Name: IngressClientTrustSecretName,
++		Type: &tlsv3.Secret_ValidationContext{
++			ValidationContext: &tlsv3.CertificateValidationContext{
++				TrustedCa: &corev3.DataSource{
++					Specifier: &corev3.DataSource_Filename{
++						Filename: x.ingressClientCAPath,
++					},
++				},
++				WatchedDirectory: &corev3.WatchedDirectory{
++					Path: filepath.Dir(x.ingressClientCAPath),
++				},
++			},
++		},
++	}
++}
++
+ func newAny(msg proto.Message) *anypb.Any {
+ 	aMsg, _ := anypb.New(msg)
+ 	return aMsg

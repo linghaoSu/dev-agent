@@ -1,0 +1,18 @@
+评审结果如下：
+
+```json
+{
+  "changeSummary": "输出在 comments 数组中途被 token 预算截断。",
+  "comments": [
+    {
+      "category": "issue",
+      "severity": "high",
+      "title": "未处理的 promise rejection",
+      "body": "异步调用没有 await 也没有 catch。",
+      "path": "apps/server/src/task-queue.ts",
+      "line": 88
+    },
+    {
+      "category": "issue",
+      "severity": "medium",
+      "title": "重复计算

@@ -1,0 +1,60 @@
+export interface StartServerInput {
+  reconcile: () => Promise<void>;
+  startQueue: () => void;
+  listen: () => Promise<unknown>;
+  onError: (error: unknown) => Promise<void>;
+  /**
+   * Called every `slowReconcileWarnMs` while `reconcile()` is still running,
+   * with the elapsed time. Startup reconciliation runs BEFORE the HTTP
+   * listener, so a slow step is externally indistinguishable from a crash
+   * (nginx keeps answering 502 with nothing in the container log). Emitting a
+   * periodic warning turns "the server is dead" into "the server is stuck in
+   * <step> for N minutes", which is what an operator needs.
+   */
+  onSlowReconcile?: (elapsedMs: number) => void;
+  slowReconcileWarnMs?: number;
+}
+
+export const DEFAULT_SLOW_RECONCILE_WARN_MS = 30_000;
+
+export async function startServer({
+  reconcile,
+  startQueue,
+  listen,
+  onError,
+  onSlowReconcile,
+  slowReconcileWarnMs = DEFAULT_SLOW_RECONCILE_WARN_MS,
+}: StartServerInput): Promise<void> {
+  try {
+    await withSlowWarning(reconcile, onSlowReconcile, slowReconcileWarnMs);
+    startQueue();
+    await listen();
+  } catch (error) {
+    await onError(error);
+  }
+}
+
+/**
+ * Runs `run()` while emitting `onSlow(elapsedMs)` every `intervalMs` for as
+ * long as it is still running. The periodic shape is the whole point: any
+ * pre-listener step that only reports its duration *after* finishing leaves
+ * the operator with a silent log and an nginx 502 for the entire time it is
+ * actually stuck. Shared with the startup credential migration in `index.ts`.
+ */
+export async function withSlowWarning<T>(
+  run: () => Promise<T>,
+  onSlow: ((elapsedMs: number) => void) | undefined,
+  intervalMs: number,
+): Promise<T> {
+  if (!onSlow) {
+    return run();
+  }
+  const startedAt = Date.now();
+  const timer = setInterval(() => onSlow(Date.now() - startedAt), intervalMs);
+  timer.unref?.();
+  try {
+    return await run();
+  } finally {
+    clearInterval(timer);
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.base.json",
+  "include": [
+    "apps/**/*.ts",
+    "apps/**/*.tsx",
+    "packages/**/*.ts",
+    "tests/**/*.ts",
+    // The root vitest config sets the suite-wide timeout floor. Without it in
+    // `include`, `tsc --noEmit` never reads it and a typo'd key (e.g.
+    // `testTimeoutz`) silently reverts the whole suite to vitest's 5s default
+    // with a red pipeline months later as the only symptom.
+    "vitest.config.ts"
+  ],
+  "exclude": ["node_modules", "dist"]
+}

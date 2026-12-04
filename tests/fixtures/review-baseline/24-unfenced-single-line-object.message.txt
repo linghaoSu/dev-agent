@@ -1,0 +1,1 @@
+{"changeSummary":"legacy-skill-pack --emit ci-agent profile 的裸 JSON 单对象输出（无围栏、单行）。","comments":[{"category":"issue","severity":"high","title":"缺少输入校验","body":"webhook payload 未校验 project.id 类型。","path":"apps/server/src/app.ts","line":710},{"category":"nitpick","severity":"low","title":"多余的空行","body":"函数末尾有两个连续空行。","path":"apps/server/src/app.ts","line":840}]}

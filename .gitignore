@@ -1,0 +1,15 @@
+node_modules
+dist
+.DS_Store
+.env
+.env.local
+coverage
+*.log
+apps/server/data
+apps/server/.runtime
+apps/web/dist
+tests/e2e/fixtures/fake-agent/fake-codex-bundled
+.cache
+.pnpm-store
+docs/.vitepress/cache
+docs/.vitepress/dist

@@ -1,0 +1,19 @@
+{
+  "comments": [
+    {
+      "body": "用户名 «Ünïcödé» 未做 HTML 转义，存在 XSS 风险。参见「注入」一节 → 第 3 段。",
+      "category": "issue",
+      "severity": "medium",
+      "title": "🚨 未转义的用户输入",
+      "location": {
+        "path": "apps/web/src/render.tsx",
+        "line": 88
+      }
+    }
+  ],
+  "funnel": {
+    "candidateBlocks": 1,
+    "parsedBlocks": 1,
+    "extractedComments": 1
+  }
+}

@@ -1,0 +1,167 @@
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { validateAxTaskRef, validateAxWorkerOptIn, type AxClient, type AxTask, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
+import type { Task } from "@ci-agent/shared";
+import type { TaskQueueStore } from "./store.ts";
+import { AxWorkerCapacityWaitError, axRefusal, readAxWorkerCapacityWait } from "./ax-refusal.ts";
+
+type SandboxBinding = { version: 1; backend: "ax"; name: string; atespace: string; image: string; workerOptIn?: string; command?: string[]; resources?: AxTask["spec"]["resources"] };
+const sandboxName = (taskId: string) => `ci-agent-${createHash("sha256").update(taskId).digest("hex").slice(0, 40)}`;
+
+/** Read the saved launch, never derive a replacement route for an existing execution. */
+export function taskAxSandboxRef(task: Task): AxTaskRef {
+  const binding = readBinding(task);
+  if (!binding) throw new Error("AX Task has no saved sandbox launch");
+  return { name: binding.name, atespace: binding.atespace };
+}
+
+/** This condition identifies failed actor allocation before a worker ever ran. */
+export function axSandboxFailedToAllocateWorker(sandbox: AxTask): boolean {
+  return sandbox.status?.phase === "Failed" &&
+    (sandbox.status.conditions?.some(condition => condition.type === "Ready" && condition.status === "False" &&
+      condition.reason === "ActorResumeFailed" && condition.message?.includes("ResourceExhausted")) ?? false);
+}
+
+// The pinned control plane returns INTERNAL around the original substrate
+// ResourceExhausted status. The task Ready condition retains the inner detail.
+const NO_WORKERS = "no free workers available";
+const FINAL_CAPACITY_CHECK_TIMEOUT_MS = 15_000;
+function capacityCondition(sandbox: AxTask | undefined, ref: AxTaskRef): string | undefined {
+  if (sandbox?.metadata.name !== ref.name || sandbox.metadata.atespace !== ref.atespace ||
+      sandbox.status?.phase !== "Failed" || sandbox.status.strictStop) return undefined;
+  const detail = `resuming actor ${ref.atespace}/${ref.name}: rpc error: code = ResourceExhausted desc = ${NO_WORKERS}`;
+  return sandbox.status.conditions?.some(condition => condition.type === "Ready" && condition.status === "False" &&
+    condition.reason === "ActorResumeFailed" && condition.message === detail) ? detail : undefined;
+}
+
+/** A Resume error and the same AX Task must both attest that allocation failed. */
+export async function confirmAxResumeCapacityRejection(
+  client: Pick<AxClient, "getTask">, ref: AxTaskRef, error: unknown, signal?: AbortSignal,
+): Promise<boolean> {
+  if (!error || typeof error !== "object" || !("code" in error) || !("details" in error) ||
+      (error.code !== 8 && error.code !== 13) || signal?.aborted) return false;
+  const observed = await client.getTask(ref, signal).catch(() => undefined);
+  const condition = capacityCondition(observed, ref);
+  if (!condition || signal?.aborted) return false;
+  return (error.code === 13 && error.details === `resuming task on substrate: resuming actor: ${condition}`) ||
+    (error.code === 8 && error.details === NO_WORKERS);
+}
+
+/** Commit the stable launch before CreateTask. No credentials go into Task.spec. */
+export async function ensureTaskAxSandbox(input: {
+  store: Pick<TaskQueueStore, "getTask" | "updateTaskIfStatusAndRunOwner">;
+  client: Pick<AxClient, "getTask" | "ensureTask" | "resumeTask" | "waitForReady">;
+  taskId: string; runOwner: string; atespace: string; image: string; resources?: AxTask["spec"]["resources"]; timeoutMs: number; signal?: AbortSignal;
+  /** Backend-owned dedicated anchor; never supplied by a CLI/request. */
+  command?: readonly string[];
+  /** Default for a fresh business Task only; retained launches keep their value. */
+  workerOptIn?: string;
+}): Promise<AxTaskRef> {
+  validateAxTaskRef({ name: sandboxName(input.taskId), atespace: input.atespace });
+  validateAxWorkerOptIn(input.workerOptIn);
+  if (!input.image.trim() || input.image.includes("\0") || !Number.isSafeInteger(input.timeoutMs) || input.timeoutMs <= 0) {
+    throw new Error("Invalid AX sandbox launch or readiness budget");
+  }
+  const resources = structuredClone(input.resources);
+  const command = [...(input.command ?? ["sleep", "infinity"])];
+  if (!validCommand(command)) throw new Error("Invalid AX sandbox anchor command");
+  const deadline = Date.now() + input.timeoutMs;
+  let task = await claimed();
+  let binding = readBinding(task);
+  if (!binding) {
+    if (task.runnerExecution || task.containerId) throw new Error("AX refuses to create a replacement for an existing execution or Docker container");
+    binding = { version: 1, backend: "ax", name: sandboxName(task.id), atespace: input.atespace, image: input.image,
+      ...(input.workerOptIn ? { workerOptIn: input.workerOptIn } : {}),
+      ...(input.command ? { command } : {}), ...(resources ? { resources } : {}) };
+    const payload = task.payload && typeof task.payload === "object" && !Array.isArray(task.payload) ? task.payload : {};
+    const saved = await input.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", input.runOwner, {
+      payload: { ...payload, runnerSandbox: binding },
+    });
+    if (!saved) throw new Error("AX sandbox binding lost its Task claim");
+    task = await claimed();
+    binding = readBinding(task)!;
+  }
+  // The configuration is a default for new launches. A saved digest keeps its
+  // original image across upgrades; mutable references still require a match.
+  if (binding.atespace !== input.atespace || (binding.image !== input.image && !immutableImage(binding.image)) || !isDeepStrictEqual(binding.resources, resources)
+      || !isDeepStrictEqual(binding.command ?? ["sleep", "infinity"], command)) {
+    // D-72 MR-4 (R3b): the saved launch and this process's configuration do not change while it runs.
+    throw axRefusal("AX 运行环境的沙箱配置在这次任务运行期间改变了，无法继续使用原来的沙箱。",
+      "AX saved sandbox launch differs from runtime configuration");
+  }
+  const ref = { name: binding.name, atespace: binding.atespace };
+  const execution = task.runnerExecution?.execution.task;
+  if (execution && (execution.name !== ref.name || execution.atespace !== ref.atespace)) throw new Error("AX sandbox differs from the saved execution route");
+  const sandbox = await input.client.ensureTask({ apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: ref,
+    spec: { image: binding.image, command, debug: true, ...(binding.workerOptIn ? { workerOptIn: binding.workerOptIn } : {}), ...(binding.resources ? { resources: binding.resources } : {}) } });
+  await claimed();
+  // The pinned AX server creates every new Task suspended. Resume the Guest
+  // sandbox; the execution coordinator still owns agent receipt recovery and
+  // refuses to replay an unconfirmed agent process.
+  const beforeExecution = !task.runnerExecution && !task.workspacePath && !task.containerId;
+  const capacityFailureBeforeExecution = beforeExecution && axSandboxFailedToAllocateWorker(sandbox);
+  if (sandbox.status?.phase === "Suspended" || capacityFailureBeforeExecution) {
+    const wait = beforeExecution ? readAxWorkerCapacityWait(task.payload) : undefined;
+    // A saved failure describes a previous ResumeTask, not current capacity.
+    // Even at the deadline, allow one bounded ResumeTask to check the pool again.
+    const resumeBudget = wait ? Math.max(wait.deadlineMs - Date.now(), FINAL_CAPACITY_CHECK_TIMEOUT_MS) : Infinity;
+    const timeoutMs = Math.min(remaining(), resumeBudget);
+    try {
+      await input.client.resumeTask(ref, { timeoutMs, signal: input.signal });
+    } catch (error) {
+      if (beforeExecution && await confirmAxResumeCapacityRejection(input.client, ref, error, input.signal)) {
+        const latest = await claimed();
+        if (!latest.runnerExecution && !latest.workspacePath && !latest.containerId) {
+          throw new AxWorkerCapacityWaitError(error);
+        }
+      }
+      throw error;
+    }
+    await claimed();
+  }
+  const ready = await input.client.waitForReady(ref, { timeoutMs: remaining(), signal: input.signal });
+  if (ready.metadata?.name !== ref.name || ready.metadata?.atespace !== ref.atespace) throw new Error("AX readiness returned another sandbox");
+  if (binding.workerOptIn && (ready.spec.workerOptIn !== binding.workerOptIn || ready.status?.workerOptIn !== binding.workerOptIn)) {
+    throw new Error("AX sandbox worker opt-in changed during readiness");
+  }
+  const latest = await claimed();
+  const latestRef = taskAxSandboxRef(latest);
+  if (latestRef.name !== ref.name || latestRef.atespace !== ref.atespace || readBinding(latest)!.image !== binding.image || !isDeepStrictEqual(readBinding(latest)!.resources, resources)
+      || readBinding(latest)!.workerOptIn !== binding.workerOptIn) {
+    throw new Error("AX sandbox binding changed during readiness");
+  }
+  return ref;
+
+  function remaining(): number {
+    const budget = deadline - Date.now();
+    if (budget <= 0) throw new Error("AX sandbox readiness budget expired");
+    return budget;
+  }
+
+  async function claimed(): Promise<Task> {
+    input.signal?.throwIfAborted();
+    const current = await input.store.getTask(input.taskId);
+    if (!current || current.status !== "RUNNING" || current.runOwner !== input.runOwner ||
+        !(Date.parse(current.runClaimUntil ?? "") > Date.now())) throw new Error("AX sandbox requires a live Task claim");
+    return current;
+  }
+}
+
+function readBinding(task: Task): SandboxBinding | undefined {
+  const value = (task.payload as { runnerSandbox?: unknown } | undefined)?.runnerSandbox;
+  if (value === undefined) return undefined;
+  const binding = value as SandboxBinding;
+  if (!binding || binding.version !== 1 || binding.backend !== "ax" || binding.name !== sandboxName(task.id) ||
+      typeof binding.image !== "string" || !binding.image.trim() || binding.image.includes("\0") || (binding.command !== undefined && !validCommand(binding.command))) throw new Error("Invalid AX saved sandbox launch");
+  validateAxTaskRef({ name: binding.name, atespace: binding.atespace });
+  validateAxWorkerOptIn(binding.workerOptIn);
+  return binding;
+}
+
+function validCommand(command: unknown): command is string[] {
+  return Array.isArray(command) && command.length > 0 && command.length <= 16 && command.every(value => typeof value === "string" && value.length > 0 && Buffer.byteLength(value) <= 4096 && !/[\x00-\x1f\x7f]/.test(value));
+}
+
+function immutableImage(image: string): boolean {
+  return image.length <= 512 && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$/.test(image);
+}

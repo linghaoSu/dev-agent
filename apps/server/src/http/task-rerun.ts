@@ -1,0 +1,731 @@
+import { commandInheritsContext, mergeRunnerContextReusePayload, runnerContextReuseDisabled, runnerContextReuseEnabled, runnerContextReuseFromPayload } from "../context-reuse.ts";
+import { enqueueWithQueuedStatusNote, isRecord } from "./task-enqueue.ts";
+import { issueImplementationRetryDedupeSuffix, taskPlanContext } from "./plan-chain.ts";
+import { isAutomaticMergeRequestReviewTrigger, isMatchingManualReviewRerunTask } from "./merge-request-review.ts";
+import { agentNames, reviewScopes } from "./slash-commands.ts";
+import { payloadWithoutProviderPreResolved, payloadWithoutProviderResolved } from "../provider-config.ts";
+import {
+  buildRerunProviderRequest,
+  deniedLaunchBody,
+  explicitLaunchFromSourceTask,
+  preflightLaunch,
+  type TaskLaunchGate,
+} from "../task-launch-request.ts";
+import { MANUAL_REVIEW_RERUN_REASON } from "@ci-agent/shared";
+import type { ServerAppDependencies } from "../app.ts";
+import type { AppConfig } from "../config.ts";
+import type { PlanRevisionContext, RunnerContextReuse } from "../context-reuse.ts";
+import type { StatusReporter } from "../status-note.ts";
+import { isNoPlanTask, type ContextClearMarker, type CreateTaskInput, type IssuePlanArtifact, type MergeRequestPlanArtifact, type TaskStore } from "../store.ts";
+import type { TaskQueueAdapter } from "../task-queue.ts";
+import type { ActorIdentity, AgentName, ReviewScope, SlashCommand, Task, TriggerType } from "@ci-agent/shared";
+
+import { isRetryableIssuePlanImplementationTask } from "../worker-support/issue-plan.ts";
+
+import { launchRouteConfig } from "../launch-runner-support.ts";
+import { decideRunnerRoute, payloadWithRunnerRoute } from "../runner-route.ts";
+
+export const MANUAL_TASK_RERUN_REASON = "manual_task_rerun";
+
+export interface ReviewRerunOptions {
+  agent?: AgentName;
+  scope?: ReviewScope;
+  integration?: boolean;
+}
+
+export interface TaskRerunResult {
+  statusCode: number;
+  body: Record<string, unknown>;
+}
+
+export function parseReviewRerunRequestBody(body: unknown): ReviewRerunOptions {
+  if (body === undefined || body === null) {
+    return {};
+  }
+  if (typeof body !== "object" || Array.isArray(body)) {
+    throw new Error("Review rerun body must be an object");
+  }
+  const record = body as Record<string, unknown>;
+  const options: ReviewRerunOptions = {};
+  if (record.agent !== undefined) {
+    if (typeof record.agent !== "string" || !agentNames.has(record.agent as AgentName)) {
+      throw new Error("agent must be codex, claude, opencode, or cursor");
+    }
+    options.agent = record.agent as AgentName;
+  }
+  if (record.scope !== undefined) {
+    if (typeof record.scope !== "string" || !reviewScopes.has(record.scope as ReviewScope)) {
+      throw new Error("scope must be diff or full");
+    }
+    options.scope = record.scope as ReviewScope;
+  }
+  if (record.integration !== undefined) {
+    if (typeof record.integration !== "boolean") {
+      throw new Error("integration must be a boolean");
+    }
+    options.integration = record.integration;
+  }
+  return options;
+}
+
+export interface TaskRerunOptions {
+  /** Run the copy on a different agent than the source task. */
+  agent?: AgentName;
+}
+
+export function parseTaskRerunRequestBody(body: unknown): TaskRerunOptions {
+  if (body === undefined || body === null) {
+    return {};
+  }
+  if (typeof body !== "object" || Array.isArray(body)) {
+    throw new Error("Task rerun body must be an object");
+  }
+  const record = body as Record<string, unknown>;
+  if (record.agent === undefined) {
+    return {};
+  }
+  if (typeof record.agent !== "string" || !agentNames.has(record.agent as AgentName)) {
+    throw new Error("agent must be codex, claude, opencode, or cursor");
+  }
+  return { agent: record.agent as AgentName };
+}
+
+/** The `/review` focus a task carries; undefined for a bare or automatic review. */
+export function reviewInstructionOf(task: Pick<Task, "command">): string | undefined {
+  return task.command?.kind === "review" ? task.command.instruction : undefined;
+}
+
+export function sourceReviewScope(task: Task): ReviewScope {
+  return task.command?.kind === "review" ? task.command.scope : "diff";
+}
+
+export async function rerunReviewTask(input: {
+  sourceTask: Task;
+  options: ReviewRerunOptions;
+  config: AppConfig;
+  store: TaskStore;
+  queue: TaskQueueAdapter;
+  statusReporter?: StatusReporter;
+  actor?: ActorIdentity;
+  launchGate?: TaskLaunchGate;
+}): Promise<TaskRerunResult> {
+  const { sourceTask, options, config, store, queue, statusReporter } = input;
+  if (!sourceTask.mergeRequest) {
+    return { statusCode: 400, body: { error: "Task is not a merge request task" } };
+  }
+  if (!isTerminalTaskStatus(sourceTask.status)) {
+    return { statusCode: 409, body: { error: "Task is still active" } };
+  }
+
+  const agent = options.agent ?? sourceTask.agent ?? config.defaultAgent;
+  const scope = options.scope ?? sourceReviewScope(sourceTask);
+  const lifecycle = await store.getMergeRequestLifecycle(sourceTask.project.id, sourceTask.mergeRequest.iid);
+  if (lifecycle?.status === "CLOSED") {
+    return { statusCode: 409, body: { error: "Merge request lifecycle is closed" } };
+  }
+  const generation = lifecycle?.status === "OPEN" ? lifecycle.generation : undefined;
+  const activeTasks = await store.listActiveMergeRequestTasks(sourceTask.project.id, sourceTask.mergeRequest.iid);
+  // A rerun repeats the same review: the reviewer's focus carries over, and an
+  // active rerun only stands in for this one when its focus is the same.
+  const instruction = reviewInstructionOf(sourceTask);
+  const matchingRerun = activeTasks.find((task) =>
+    isMatchingManualReviewRerunTask(task, agent, generation) && reviewInstructionOf(task) === instruction
+  );
+  if (matchingRerun) {
+    return {
+      statusCode: 200,
+      body: {
+        status: matchingRerun.status === "RUNNING" ? "running" : "queued",
+        taskId: matchingRerun.id,
+        deduped: true,
+      },
+    };
+  }
+  const activeTask = activeTasks.find((task) => task.status === "PENDING" || task.status === "RUNNING");
+  if (activeTask) {
+    return {
+      statusCode: 409,
+      body: {
+        error: "Merge request review already active",
+        taskId: activeTask.id,
+      },
+    };
+  }
+
+  const command: SlashCommand = {
+    kind: "review",
+    scope,
+    ...(options.agent ? { agent } : {}),
+    ...(options.integration !== undefined ? { integration: options.integration } : {}),
+    ...(instruction ? { instruction } : {}),
+  };
+  const explicit = explicitLaunchFromSourceTask(sourceTask, options.agent ? { agent: options.agent } : {});
+  const preflight = await preflightLaunch(input.launchGate, {
+    project: sourceTask.project,
+    mergeRequest: sourceTask.mergeRequest,
+    agent,
+    trigger: "SLASH_REVIEW",
+    explicit,
+    // A rerun re-runs the same failure with the same CLI: its agent comes from
+    // the source task or the operator's override, never from the preference
+    // layer. `explicit` already pins the normal case; the lock also covers
+    // legacy rows with an empty agent column, where nothing pins it.
+    lockAgent: true,
+    ...(input.actor ? { triggerActor: input.actor } : {}),
+    ...(sourceTask.headSha !== undefined ? { headSha: sourceTask.headSha } : {}),
+  });
+  if (!preflight.admit) {
+    return { statusCode: 409, body: deniedLaunchBody(preflight) };
+  }
+
+  const basePayload = payloadWithoutProviderPreResolved(payloadWithoutProviderResolved(sourceTask.payload));
+  const reservation = await store.tryCreateTask({
+    trigger: "SLASH_REVIEW",
+    project: sourceTask.project,
+    mergeRequest: sourceTask.mergeRequest,
+    agent,
+    command,
+    payload: isRecord(basePayload)
+      ? { ...basePayload, ...buildRerunProviderRequest(sourceTask, explicit), ...preflight.payload }
+      : basePayload,
+    triggerActor: input.actor,
+    approvalActor: sourceTask.approvalActor,
+    generation,
+    rerunReason: MANUAL_REVIEW_RERUN_REASON,
+  });
+  if (!reservation.created) {
+    if (reviewInstructionOf(reservation.task) !== instruction) {
+      // The active review this deduped onto looks at something else; landing
+      // on it would report a rerun that never happens.
+      return {
+        statusCode: 409,
+        body: {
+          error: "Merge request review with a different focus already active",
+          taskId: reservation.task.id,
+        },
+      };
+    }
+    return {
+      statusCode: 200,
+      body: {
+        status: reservation.task.status === "RUNNING" ? "running" : "queued",
+        taskId: reservation.task.id,
+        deduped: true,
+      },
+    };
+  }
+
+  await store.addLog(reservation.task.id, "system", `Review re-triggered from task ${sourceTask.id}`);
+  await enqueueWithQueuedStatusNote(reservation.task.id, queue, store, statusReporter);
+  return { statusCode: 200, body: { status: "queued", taskId: reservation.task.id, deduped: false } };
+}
+
+export async function rerunTask(input: {
+  sourceTask: Task;
+  /** 模块触发类型能否重跑（控制台钩子的 rerunnable，1.3 H6b-2）；返回 undefined 时由下面的内核排除表判断。 */
+  moduleRerunnable: (trigger: TriggerType) => boolean | undefined;
+  options?: TaskRerunOptions;
+  config: AppConfig;
+  store: TaskStore;
+  queue: TaskQueueAdapter;
+  gitlabClient?: ServerAppDependencies["gitlabClient"];
+  statusReporter?: StatusReporter;
+  actor?: ActorIdentity;
+  launchGate?: TaskLaunchGate;
+}): Promise<TaskRerunResult> {
+  const { sourceTask, config, store, queue, gitlabClient, statusReporter } = input;
+  if (!isTerminalTaskStatus(sourceTask.status)) {
+    return { statusCode: 409, body: { error: "Task is still active" } };
+  }
+  if (!(input.moduleRerunnable(sourceTask.trigger) ?? isRerunnableTaskTrigger(sourceTask.trigger))) {
+    return { statusCode: 400, body: { error: "Task trigger cannot be rerun" } };
+  }
+  if (isAutomaticMergeRequestReviewTrigger(sourceTask.trigger)) {
+    return rerunReviewTask({
+      sourceTask,
+      options: input.options ?? {},
+      config,
+      store,
+      queue,
+      statusReporter,
+      actor: input.actor,
+      launchGate: input.launchGate,
+    });
+  }
+
+  const generation = await rerunGeneration(sourceTask, store, gitlabClient);
+  if (generation === "closed") {
+    return { statusCode: 409, body: { error: "Merge request lifecycle is closed" } };
+  }
+  const approvedPlan = sourceTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION"
+    ? approvedPlanRerunPayload(sourceTask)
+    : undefined;
+  const approvedPlanArtifact = approvedPlan
+    ? await store.getIssuePlanArtifact(approvedPlan.artifactId)
+    : undefined;
+  if (sourceTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
+    if (!approvedPlan) {
+      return { statusCode: 400, body: { error: "Approved plan implementation payload is invalid" } };
+    }
+    if (!approvedPlanArtifact || approvedPlanArtifact.planHash !== approvedPlan.planHash ||
+        approvedPlanArtifact.projectId !== sourceTask.project.id || approvedPlanArtifact.issueIid !== sourceTask.issue?.iid) {
+      return {
+        statusCode: 409,
+        body: { error: "Approved plan implementation cannot be rerun because the plan artifact changed" },
+      };
+    }
+    if (approvedPlanArtifact.implementationTaskId !== sourceTask.id) {
+      return {
+        statusCode: 409,
+        body: { error: "Approved plan implementation cannot be rerun because a newer task is bound", taskId: approvedPlanArtifact.implementationTaskId },
+      };
+    }
+    if (!isRetryableIssuePlanImplementationTask(sourceTask) || sourceTask.mergeRequest || approvedPlanArtifact.approvalStatus !== "APPROVED" ||
+        approvedPlanArtifact.draftMergeRequestIid) {
+      return { statusCode: 409, body: { error: "Only a failed or cancelled implementation without a Draft MR can be retried" } };
+    }
+  }
+
+  const noPlan = isNoPlanTask(sourceTask);
+  const createInput = rerunTaskInput(sourceTask, config, generation, input.options);
+  const routeConfig = launchRouteConfig(config);
+  const axEnabled = routeConfig.primary === "ax" || routeConfig.axProjects.length > 0;
+  const priorContext = approvedPlan ? runnerContextReuseFromPayload(createInput.payload)?.previous : undefined;
+  if (approvedPlan && approvedPlanArtifact && sourceTask.issue && (axEnabled || priorContext)) {
+    const handlers = { forTrigger: () => undefined };
+    const previousId = priorContext?.taskId;
+    const previous = previousId ? await store.getTask(previousId) : undefined;
+    const oldRoute = decideRunnerRoute(createInput, routeConfig, handlers, previous);
+    const reuse = await buildIssueImplementationRetryContext(store, sourceTask, sourceTask.issue.iid);
+    const payload = mergeRunnerContextReusePayload({
+      ...(isRecord(createInput.payload) ? createInput.payload : {}),
+      approvedPlan: {
+        ...approvedPlan,
+        plannotatorUrl: approvedPlanArtifact.plannotatorUrl,
+        publicSourceUrl: approvedPlanArtifact.publicSourceUrl,
+        previousTaskId: reuse.previous?.taskId,
+        previousContextSource: reuse.previous?.source,
+        inheritContext: reuse.inheritContext,
+      },
+    }, reuse);
+    const currentRoute = decideRunnerRoute({ ...createInput, payload }, routeConfig, handlers, sourceTask);
+    // An AX rerun either follows the current implementation or keeps an AX
+    // route already selected by the console. Freeze that route before replacing
+    // ancestry. A cold retry follows the route without inherited context.
+    if (axEnabled && (currentRoute.route === "ax" || (reuse.previous && oldRoute.route === "ax"))) {
+      createInput.payload = payloadWithRunnerRoute(payload, "ax");
+    } else if (!reuse.previous && (oldRoute.route === "ax" || priorContext)) {
+      createInput.payload = payloadWithRunnerRoute(payload, "docker");
+    }
+  }
+  const explicit = explicitLaunchFromSourceTask(
+    sourceTask,
+    input.options?.agent ? { agent: input.options.agent } : {},
+  );
+  // Before tryCreateTask and before retryIssuePlanArtifactImplementation: a
+  // denial here must not leave an artifact bound to a task that was refused.
+  const preflight = await preflightLaunch(input.launchGate, {
+    project: sourceTask.project,
+    ...(sourceTask.mergeRequest ? { mergeRequest: sourceTask.mergeRequest } : {}),
+    ...(sourceTask.issue ? { issue: sourceTask.issue } : {}),
+    agent: createInput.agent,
+    trigger: sourceTask.trigger,
+    explicit,
+    payload: createInput.payload,
+    // Same rule as the review rerun: the rerun's agent is inherited from the
+    // source task, never re-resolved from the preference layer. The lock
+    // covers the legacy empty-agent rows `explicit` cannot pin.
+    lockAgent: true,
+    ...(input.actor ? { triggerActor: input.actor } : {}),
+    ...(createInput.headSha !== undefined ? { headSha: createInput.headSha } : {}),
+  });
+  if (!preflight.admit) {
+    return { statusCode: 409, body: deniedLaunchBody(preflight) };
+  }
+  const reservation = await store.tryCreateTask({
+    ...createInput,
+    ...(approvedPlan ? { dedupeSuffix: issueImplementationRetryDedupeSuffix(approvedPlan.artifactId, sourceTask.id) } : {}),
+    payload: isRecord(createInput.payload)
+      ? { ...createInput.payload, ...buildRerunProviderRequest(sourceTask, explicit), ...preflight.payload }
+      : createInput.payload,
+    triggerActor: input.actor,
+    approvalActor: noPlan ? input.actor : sourceTask.approvalActor,
+  });
+  if (reservation.conflict) {
+    return {
+      statusCode: 409,
+      body: { error: "Merge request plan or write task already active", taskId: reservation.task.id },
+    };
+  }
+  if (approvedPlan && approvedPlanArtifact) {
+    const retry = await store.retryIssuePlanArtifactImplementation({
+      artifactId: approvedPlan.artifactId,
+      expectedPreviousImplementationTaskId: sourceTask.id,
+      approvalNoteId: approvedPlan.approvalNoteId ?? approvedPlanArtifact.approvalNoteId ?? "operator-rerun",
+      approvedByUsername: approvedPlanArtifact.approvedByUsername,
+      implementationTaskId: reservation.task.id,
+    });
+    if (!retry || retry.planHash !== approvedPlan.planHash || retry.implementationTaskId !== reservation.task.id) {
+      if (reservation.created) {
+        await supersedeRejectedRerun(reservation.task.id, store, "Approved plan implementation rerun rejected");
+      }
+      return {
+        statusCode: 409,
+        body: { error: "Approved plan implementation cannot be rerun after the plan changed or Draft MR was created" },
+      };
+    }
+  }
+
+  if (!reservation.created) {
+    return {
+      statusCode: 200,
+      body: {
+        status: reservation.task.status === "RUNNING" ? "running" : "queued",
+        taskId: reservation.task.id,
+        deduped: true,
+      },
+    };
+  }
+
+  if (noPlan) {
+    try {
+      await store.createAuditEvent({
+        actor: input.actor,
+        action: "fix_approve",
+        source: "console",
+        result: "skipped_plan",
+        taskId: reservation.task.id,
+        projectId: sourceTask.project.id,
+        mergeRequestIid: sourceTask.mergeRequest?.iid,
+      });
+    } catch (error) {
+      const errorMessage = `No-plan rerun audit failed: ${error instanceof Error ? error.message : String(error)}`;
+      await store.updateTask(reservation.task.id, {
+        status: "FAILED",
+        completedAt: new Date().toISOString(),
+        errorMessage,
+      });
+      await store.addLog(reservation.task.id, "system", errorMessage).catch(() => undefined);
+      return { statusCode: 500, body: { error: "No-plan rerun audit failed", taskId: reservation.task.id } };
+    }
+  }
+
+  await store.addLog(reservation.task.id, "system", `Task re-triggered from task ${sourceTask.id}`);
+  await enqueueWithQueuedStatusNote(reservation.task.id, queue, store, statusReporter);
+  return { statusCode: 200, body: { status: "queued", taskId: reservation.task.id, deduped: false } };
+}
+
+export async function rerunGeneration(
+  sourceTask: Task,
+  store: TaskStore,
+  gitlabClient: ServerAppDependencies["gitlabClient"],
+): Promise<number | undefined | "closed"> {
+  if (!sourceTask.mergeRequest) {
+    return undefined;
+  }
+  const lifecycle = await store.getMergeRequestLifecycle(sourceTask.project.id, sourceTask.mergeRequest.iid);
+  if (lifecycle?.status === "CLOSED") {
+    if (isFixOnlyMergeRequestTask(sourceTask) && await isMergeRequestStillOpen(sourceTask, gitlabClient)) {
+      const generation = lifecycle.generation + 1;
+      await store.upsertMergeRequestLifecycle({
+        projectId: sourceTask.project.id,
+        mergeRequestIid: sourceTask.mergeRequest.iid,
+        generation,
+        generationStartedAt: new Date().toISOString(),
+        containerId: "",
+        workspacePath: "",
+        headSha: sourceTask.headSha ?? lifecycle.headSha,
+        lastReviewedSha: lifecycle.lastReviewedSha,
+        activeTaskId: undefined,
+        activeHeadSha: undefined,
+        pendingTaskId: undefined,
+        pendingHeadSha: undefined,
+        status: "OPEN",
+      });
+      return generation;
+    }
+    return "closed";
+  }
+  return lifecycle?.status === "OPEN" ? lifecycle.generation : sourceTask.generation;
+}
+
+export function rerunTaskInput(
+  sourceTask: Task,
+  config: AppConfig,
+  generation: number | undefined,
+  options: TaskRerunOptions = {},
+): CreateTaskInput {
+  return {
+    trigger: sourceTask.trigger,
+    project: sourceTask.project,
+    ...(sourceTask.mergeRequest ? { mergeRequest: sourceTask.mergeRequest } : {}),
+    ...(sourceTask.issue ? { issue: sourceTask.issue } : {}),
+    agent: options.agent ?? sourceTask.agent ?? config.defaultAgent,
+    command: sourceTask.command,
+    payload: payloadWithoutProviderPreResolved(payloadWithoutProviderResolved(sourceTask.payload)),
+    ...(isHeadBoundMergeRequestFixTask(sourceTask) && sourceTask.headSha ? { headSha: sourceTask.headSha } : {}),
+    ...(isHeadBoundMergeRequestFixTask(sourceTask) && sourceTask.lastReviewedSha ? { lastReviewedSha: sourceTask.lastReviewedSha } : {}),
+    ...(generation !== undefined ? { generation } : {}),
+    ...(isNoPlanTask(sourceTask) ? { dedupeSuffix: `rerun:${sourceTask.id}` } : {}),
+    rerunReason: MANUAL_TASK_RERUN_REASON,
+  };
+}
+
+export async function supersedeRejectedRerun(taskId: string, store: TaskStore, errorMessage: string): Promise<void> {
+  await store.updateTask(taskId, {
+    status: "SUPERSEDED",
+    completedAt: new Date().toISOString(),
+    errorMessage,
+  });
+}
+
+export function isTerminalTaskStatus(status: Task["status"]): boolean {
+  return status !== "PENDING" && status !== "RUNNING";
+}
+
+/**
+ * 内核的重跑排除表。审查视图的三种触发类型改由它的控制台钩子（rerunnable: false，modules/review-view/console.ts）决定，
+ * 不在这里（1.3 H6b-2）；画像的依赖扫描与变更须知由画像的控制台钩子决定（modules/project-profile/console.ts，P2-6）。
+ */
+export function isRerunnableTaskTrigger(trigger: TriggerType): boolean {
+  return trigger !== "SESSION_OPEN" && trigger !== "SESSION_CLOSE";
+}
+
+export async function isMergeRequestStillOpen(
+  task: Task,
+  gitlabClient: ServerAppDependencies["gitlabClient"],
+): Promise<boolean> {
+  if (!task.mergeRequest || !gitlabClient) {
+    return false;
+  }
+  const details = await gitlabClient.getMergeRequest(task.project.id, task.mergeRequest.iid).catch(() => undefined);
+  return details?.state === "opened" || details?.state === "open";
+}
+
+export function isFixOnlyMergeRequestTask(task: Pick<Task, "trigger" | "command">): boolean {
+  // MR_REVIEW_VIEW holds no review reservation either, so cancelling it must
+  // not touch the lifecycle's active/pending pointers.
+  return task.trigger === "MR_REVIEW_VIEW" ||
+    task.trigger === "MR_REVIEW_VIEW_COMPARE" ||
+    task.trigger === "MR_REVIEW_VIEW_HOVER" ||
+    task.trigger === "MR_AUTO_FIX" ||
+    task.trigger === "MR_REVIEW_FOLLOWUP" ||
+    task.trigger === "MR_FIX_PLAN" ||
+    task.trigger === "MR_FIX_PLAN_REVISED" ||
+    task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" ||
+    task.trigger === "CI_REBASE" ||
+    task.trigger === "SLASH_BATCH" ||
+    (task.trigger === "SLASH_FIX" && task.command?.kind === "fix");
+}
+
+export function isHeadBoundMergeRequestFixTask(task: Pick<Task, "trigger" | "command">): boolean {
+  return task.trigger === "MR_AUTO_FIX" ||
+    task.trigger === "MR_REVIEW_FOLLOWUP" ||
+    task.trigger === "MR_FIX_PLAN" ||
+    task.trigger === "MR_FIX_PLAN_REVISED" ||
+    task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" ||
+    task.trigger === "CI_REBASE" ||
+    ((task.trigger === "SLASH_FIX" || task.trigger === "SLASH_BATCH") &&
+      (task.command?.kind === "fix" || task.command?.kind === "batch") &&
+      task.command.noPlan === true);
+}
+
+export function approvedPlanRerunPayload(task: Task): {
+  artifactId: string;
+  planHash: string;
+  approvalNoteId?: string;
+} | undefined {
+  const payload = task.payload;
+  if (!isRecord(payload) || !isRecord(payload["approvedPlan"])) {
+    return undefined;
+  }
+  const plan = payload["approvedPlan"];
+  const artifactId = plan["artifactId"];
+  const planHash = plan["planHash"];
+  const approvalNoteId = plan["approvalNoteId"];
+  if (typeof artifactId !== "string" || typeof planHash !== "string") {
+    return undefined;
+  }
+  return {
+    artifactId,
+    planHash,
+    ...(typeof approvalNoteId === "string" ? { approvalNoteId } : {}),
+  };
+}
+
+async function buildIssueImplementationRetryContext(store: TaskStore, sourceTask: Task, issueIid: number): Promise<RunnerContextReuse> {
+  const payload = isRecord(sourceTask.payload) ? sourceTask.payload : {};
+  const priorReuse = payload["runnerContextReuse"];
+  const priorApproval = payload["approvedPlan"];
+  if (!commandInheritsContext(sourceTask.command) ||
+      (isRecord(priorReuse) && priorReuse["inheritContext"] === false) ||
+      (isRecord(priorApproval) && priorApproval["inheritContext"] === false)) {
+    return runnerContextReuseDisabled("issue_plan");
+  }
+  const clearMarker = await store.getLatestContextClearMarker({ projectId: sourceTask.project.id, issueIid, scope: "fix" });
+  const previous = await taskPlanContext(store, sourceTask, false);
+  return runnerContextReuseEnabled("issue_plan", contextAfterClearMarker(previous, clearMarker));
+}
+
+export async function buildIssueRunnerContextReuse(input: {
+  store: TaskStore;
+  command?: SlashCommand;
+  projectId: number;
+  issueIid: number;
+  latestArtifact?: IssuePlanArtifact;
+  finishedOnly?: boolean;
+}): Promise<RunnerContextReuse> {
+  if (!commandInheritsContext(input.command)) {
+    return runnerContextReuseDisabled("issue_plan");
+  }
+  const clearMarker = await input.store.getLatestContextClearMarker({
+    projectId: input.projectId,
+    issueIid: input.issueIid,
+    scope: "fix",
+  });
+  const previous = input.latestArtifact
+    ? await issuePlanArtifactContext(input.store, input.latestArtifact)
+    : await issueTaskContext(input.store, input.projectId, input.issueIid, { finishedOnly: input.finishedOnly });
+  return runnerContextReuseEnabled("issue_plan", contextAfterClearMarker(previous, clearMarker));
+}
+
+export async function buildMergeRequestRunnerContextReuse(input: {
+  store: TaskStore;
+  command?: SlashCommand;
+  projectId: number;
+  mergeRequestIid: number;
+  headSha?: string;
+  generation?: number;
+  latestArtifact?: MergeRequestPlanArtifact;
+}): Promise<RunnerContextReuse> {
+  if (!commandInheritsContext(input.command)) {
+    return runnerContextReuseDisabled("mr_fix_plan");
+  }
+  const clearMarker = await input.store.getLatestContextClearMarker({
+    projectId: input.projectId,
+    mergeRequestIid: input.mergeRequestIid,
+    scope: "fix",
+  });
+  if (input.latestArtifact) {
+    const previous = await mergeRequestPlanArtifactContext(input.store, input.latestArtifact, false);
+    return runnerContextReuseEnabled(
+      "mr_fix_plan",
+      contextAfterClearMarker(previous, clearMarker),
+    );
+  }
+  const currentArtifact = input.headSha
+    ? await input.store.getLatestMergeRequestPlanArtifact(
+        input.projectId,
+        input.mergeRequestIid,
+        input.headSha,
+        input.generation,
+      )
+    : undefined;
+  if (currentArtifact) {
+    const previous = await mergeRequestPlanArtifactContext(input.store, currentArtifact, false);
+    return runnerContextReuseEnabled(
+      "mr_fix_plan",
+      contextAfterClearMarker(previous, clearMarker),
+    );
+  }
+  const fallbackArtifact = await input.store.getLatestMergeRequestPlanArtifact(input.projectId, input.mergeRequestIid);
+  if (fallbackArtifact) {
+    const staleLifecycleReference = input.generation !== undefined && fallbackArtifact.generation !== input.generation;
+    const previous = await mergeRequestPlanArtifactContext(input.store, fallbackArtifact, staleLifecycleReference);
+    return runnerContextReuseEnabled(
+      "mr_fix_plan",
+      contextAfterClearMarker(previous, clearMarker),
+    );
+  }
+  const latestTask = await input.store.getLatestMergeRequestContextTask(
+    input.projectId,
+    input.mergeRequestIid,
+    input.headSha,
+    input.generation,
+  );
+  const previous = latestTask
+    ? await taskPlanContext(input.store, latestTask.task, latestTask.staleLifecycleReference)
+    : undefined;
+  return runnerContextReuseEnabled(
+    "mr_fix_plan",
+    contextAfterClearMarker(previous, clearMarker),
+  );
+}
+
+export async function issuePlanArtifactContext(
+  store: TaskStore,
+  artifact: IssuePlanArtifact,
+): Promise<PlanRevisionContext> {
+  return {
+    ...(await taskPlanContextById(store, artifact.taskId, false)),
+    source: "plan_artifact",
+    taskId: artifact.taskId,
+    contextCreatedAt: artifact.createdAt,
+    projectId: artifact.projectId,
+    issueIid: artifact.issueIid,
+    artifactId: artifact.id,
+    planHash: artifact.planHash,
+    planSourceUrl: artifact.publicSourceUrl,
+    planAnnotationUrl: artifact.plannotatorUrl,
+  };
+}
+
+export async function mergeRequestPlanArtifactContext(
+  store: TaskStore,
+  artifact: MergeRequestPlanArtifact,
+  staleLifecycleReference: boolean,
+): Promise<PlanRevisionContext> {
+  return {
+    ...(await taskPlanContextById(store, artifact.taskId, staleLifecycleReference)),
+    source: "plan_artifact",
+    staleLifecycleReference,
+    taskId: artifact.taskId,
+    contextCreatedAt: artifact.createdAt,
+    headSha: artifact.headSha,
+    generation: artifact.generation,
+    projectId: artifact.projectId,
+    mergeRequestIid: artifact.mergeRequestIid,
+    artifactId: artifact.id,
+    planHash: artifact.planHash,
+    planSourceUrl: artifact.publicSourceUrl,
+    planAnnotationUrl: artifact.plannotatorUrl,
+  };
+}
+
+export async function issueTaskContext(
+  store: TaskStore,
+  projectId: number,
+  issueIid: number,
+  options?: { finishedOnly?: boolean },
+): Promise<PlanRevisionContext | undefined> {
+  const task = await store.getLatestIssueContextTask(projectId, issueIid, options);
+  return task ? taskPlanContext(store, task, false) : undefined;
+}
+
+export function contextAfterClearMarker(
+  previous: PlanRevisionContext | undefined,
+  marker: ContextClearMarker | undefined,
+): PlanRevisionContext | undefined {
+  if (!previous || !marker) {
+    return previous;
+  }
+  if (!previous.contextCreatedAt) {
+    return undefined;
+  }
+  return previous.contextCreatedAt > marker.createdAt ? previous : undefined;
+}
+
+export async function taskPlanContextById(
+  store: TaskStore,
+  taskId: string,
+  staleLifecycleReference: boolean,
+): Promise<PlanRevisionContext> {
+  const task = await store.getTask(taskId);
+  return task
+    ? taskPlanContext(store, task, staleLifecycleReference)
+    : {
+        source: "task",
+        taskId,
+        staleLifecycleReference,
+      };
+}

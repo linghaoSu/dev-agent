@@ -1,0 +1,578 @@
+import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from "react";
+
+import {
+  bindingErrorMessage,
+  createCredentialBinding,
+  deleteCredentialBinding,
+  fetchCredentialBindingModels,
+  fetchCredentialBindings,
+  fetchMyCredentials,
+  prioritizeCredentialBinding,
+  saveBindingModelMapping,
+  CodedApiError,
+  type BindingTarget,
+  type CopilotCatalogModel,
+  type CredentialBinding,
+  type CredentialView,
+} from "../api.ts";
+import { formatTimestamp, labelForAgent } from "./shared.ts";
+import { InlineNotice } from "./ui/inline-notice.tsx";
+
+type RunnerAgent = NonNullable<CredentialView["agent"]>;
+
+export const RUNNER_AGENTS: readonly RunnerAgent[] = ["codex", "claude", "opencode", "cursor"];
+
+export function cancelModelMapping(event: Pick<SyntheticEvent, "preventDefault">, busy: boolean, onCancel: () => void): void {
+  if (busy) event.preventDefault();
+  else onCancel();
+}
+
+export function bindingMatchesRunner(binding: CredentialBinding, runner: RunnerAgent): boolean {
+  if (binding.runnerAgent) return binding.runnerAgent === runner;
+  return binding.method === "copilot" ? runner === "codex" || runner === "claude" : binding.agent === runner;
+}
+
+export function credentialMatchesRunner(credential: CredentialView, runner: RunnerAgent): boolean {
+  if (credential.method === "copilot") return runner === "codex" || runner === "claude";
+  if (credential.method === "openai_responses") return runner === "codex";
+  if (credential.method === "openai_chat") return runner === "codex" || runner === "opencode";
+  if (credential.method === "anthropic_messages") return runner === "claude" || runner === "opencode";
+  return credential.agent === runner;
+}
+
+export function selectedRunnerBinding(
+  bindings: readonly CredentialBinding[],
+  runner: RunnerAgent,
+): CredentialBinding | undefined {
+  const serverResolved = bindings.some((binding) => binding.effectiveForAgents !== undefined || binding.effective !== undefined);
+  return bindings.find((binding) =>
+    (binding.effectiveForAgents !== undefined
+      ? binding.effectiveForAgents.includes(runner)
+      : !serverResolved || binding.effective === true) &&
+    binding.disabledReason === undefined &&
+    !bindingNeedsModelMapping(binding) &&
+    bindingMatchesRunner(binding, runner));
+}
+
+function bindingNeedsModelMapping(binding: CredentialBinding): boolean {
+  return binding.modelSlots?.some((slot) => slot.required && !(slot.model ?? "").trim()) ?? false;
+}
+
+function methodText(method: CredentialBinding["method"]): string {
+  if (method === "copilot") return "GitHub Copilot";
+  if (method === "openai_responses") return "OpenAI Responses";
+  if (method === "openai_chat") return "OpenAI Chat Completions";
+  if (method === "anthropic_messages") return "Anthropic Messages";
+  return method === "apikey" ? "API Key" : "登录产物";
+}
+
+function optionText(binding: CredentialBinding, currentUserId?: number): string {
+  const mine = binding.ownerGitlabUserId === currentUserId ? "我" : `@${binding.ownerUsername}`;
+  return `${binding.label} · ${mine} · ${methodText(binding.method)}`;
+}
+
+/** Fixed runner routes shared by project, group and system scopes. */
+export function CredentialBindingsSection({
+  target,
+  targetLabel,
+  heading,
+  hint,
+  currentUserId,
+  initialCanUnbindOthers = false,
+  refreshToken = 0,
+  initialBindings,
+  initialBindingsError,
+  initialCredentials,
+  onBindingsChanged,
+  onChanged,
+}: {
+  target: BindingTarget;
+  targetLabel: string;
+  heading: string;
+  hint?: string;
+  currentUserId?: number;
+  /** Ready-data companion for static rendering in tests; live requests replace it. */
+  initialCanUnbindOthers?: boolean;
+  refreshToken?: number;
+  initialBindings?: CredentialBinding[];
+  /** Failed-snapshot companion for static rendering; a successful read clears it. */
+  initialBindingsError?: string;
+  initialCredentials?: CredentialView[];
+  onBindingsChanged?: (target: BindingTarget, delta: 1 | -1) => void;
+  onChanged?: () => void;
+}) {
+  const [bindings, setBindings] = useState<CredentialBinding[]>(initialBindings ?? []);
+  const [bindingsError, setBindingsError] = useState<string | null>(initialBindingsError ?? null);
+  const [bindingsLoading, setBindingsLoading] = useState(initialBindings === undefined && !initialBindingsError);
+  const [credentials, setCredentials] = useState<CredentialView[]>(initialCredentials ?? []);
+  const [credentialsError, setCredentialsError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [oauthMissing, setOauthMissing] = useState(false);
+  const [success, setSuccess] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState<CredentialBinding | null>(null);
+  const [mapping, setMapping] = useState<{ binding: CredentialBinding; prioritizeAfterSave: boolean } | null>(null);
+  const [canUnbindOthers, setCanUnbindOthers] = useState(initialCanUnbindOthers);
+  const requestSeq = useRef(0);
+  const targetKey = target.kind === "system" ? "system" : `${target.kind}:${target.ref}`;
+
+  const load = useCallback(() => {
+    const seq = ++requestSeq.current;
+    setBindingsLoading(true);
+    setError(null);
+    setCanUnbindOthers(target.kind === "system");
+    void Promise.allSettled([fetchCredentialBindings(target), fetchMyCredentials()]).then(([list, mine]) => {
+      if (seq !== requestSeq.current) return;
+      setBindingsLoading(false);
+      if (list.status === "fulfilled") {
+        setBindings(list.value.bindings);
+        setBindingsError(null);
+        setCanUnbindOthers(list.value.canUnbindOthers);
+        setOauthMissing(false);
+      } else {
+        setOauthMissing(list.reason instanceof CodedApiError && list.reason.code === "oauth_required");
+        setBindingsError(bindingErrorMessage(list.reason));
+      }
+      if (mine.status === "fulfilled") {
+        setCredentials(mine.value);
+        setCredentialsError(null);
+      } else {
+        setCredentials([]);
+        setCredentialsError(bindingErrorMessage(mine.reason));
+      }
+    });
+    // target is an object literal at every call site; targetKey is its stable identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetKey]);
+
+  useEffect(() => load(), [load, refreshToken]);
+
+  const selectCredential = async (runner: RunnerAgent, value: string) => {
+    if (!value) return;
+    setBusy(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      if (value.startsWith("binding:")) {
+        const binding = bindings.find((item) => item.id === value.slice("binding:".length));
+        if (!binding) throw new Error("绑定已变化，请刷新后重试");
+        if (bindingNeedsModelMapping(binding)) {
+          setMapping({ binding, prioritizeAfterSave: true });
+          return;
+        }
+        await prioritizeCredentialBinding(target, binding.id);
+        setSuccess(`${labelForAgent(runner)} 已切换为「${binding.label}」`);
+        onChanged?.();
+      } else {
+        const credential = credentials.find((item) => item.id === value.slice("credential:".length));
+        if (!credential) throw new Error("凭证已变化，请刷新后重试");
+        const created = await createCredentialBinding(target, credential.id, runner);
+        if (bindingNeedsModelMapping(created)) {
+          setMapping({ binding: created, prioritizeAfterSave: false });
+          setSuccess(`请先为 ${labelForAgent(runner)} 完成模型映射`);
+        } else {
+          setSuccess(`${labelForAgent(runner)} 已使用「${credential.label}」`);
+        }
+        onBindingsChanged?.(target, 1);
+        onChanged?.();
+      }
+      load();
+    } catch (caught) {
+      setError(bindingErrorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const unbind = async (binding: CredentialBinding) => {
+    setBusy(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      await deleteCredentialBinding(target, binding.id);
+      setSuccess(`已移除「${binding.label}」`);
+      onBindingsChanged?.(target, -1);
+      onChanged?.();
+      load();
+    } catch (caught) {
+      setError(bindingErrorMessage(caught));
+    } finally {
+      setBusy(false);
+      setConfirming(null);
+    }
+  };
+
+  const canUnbind = (binding: CredentialBinding) =>
+    target.kind === "system" ||
+    canUnbindOthers ||
+    (currentUserId !== undefined && binding.boundByUserId === currentUserId);
+
+  if (oauthMissing) {
+    return (
+      <div className="settings-card" data-testid="credential-bindings">
+        <InlineNotice tone="warning">本部署未启用 GitLab OAuth，凭证路由不可用。</InlineNotice>
+      </div>
+    );
+  }
+
+  return (
+    <div className="settings-card runner-routes" data-testid="credential-bindings">
+      <div className="binding-head">
+        <strong>{heading}</strong>
+        <span>{targetLabel}</span>
+      </div>
+      {hint ? <p className="binding-hint">{hint}</p> : null}
+
+      {bindingsError ? (
+        <InlineNotice
+          action={<button className="btn" disabled={bindingsLoading} onClick={load} type="button">{bindingsLoading ? "重试中…" : "重试"}</button>}
+          title="无法确认凭证路由"
+          tone="error"
+        >
+          {bindingsError}
+        </InlineNotice>
+      ) : bindingsLoading ? <p className="binding-hint">正在读取凭证路由…</p> : null}
+
+      {!bindingsLoading && !bindingsError ? <>
+      <div className="runner-route-list">
+        {RUNNER_AGENTS.map((runner) => {
+          const runnerBindings = bindings.filter((binding) => bindingMatchesRunner(binding, runner));
+          const current = selectedRunnerBinding(bindings, runner);
+          const boundIds = new Set(runnerBindings.map((binding) => binding.credentialId));
+          const candidates = credentials.filter((credential) =>
+            credential.disabledReason === undefined &&
+            credentialMatchesRunner(credential, runner) &&
+            !boundIds.has(credential.id));
+          return (
+            <div className="runner-route" data-runner={runner} data-testid={`runner-route-${runner}`} key={runner}>
+              <span aria-hidden="true" className="runner-route-rail" />
+              <div className="runner-route-name">
+                <strong>{labelForAgent(runner)}</strong>
+                <span className="mono">ci/{runner === "claude" ? "claude-runner" : `${runner}-runner`}</span>
+              </div>
+              <div className="runner-route-control">
+                <label>
+                  <span className="runner-route-control-label">当前凭证</span>
+                  <span className="runner-route-select">
+                    <select
+                      aria-label={`${labelForAgent(runner)} 使用的凭证`}
+                      data-testid={`runner-credential-${runner}`}
+                      disabled={busy}
+                      onChange={(event) => void selectCredential(runner, event.currentTarget.value)}
+                      value={current ? `binding:${current.id}` : ""}
+                    >
+                      <option value="">未选择凭证</option>
+                      {runnerBindings.map((binding) => (
+                        <option
+                          disabled={binding.disabledReason !== undefined}
+                          key={binding.id}
+                          value={`binding:${binding.id}`}
+                        >
+                          {optionText(binding, currentUserId)}{binding.disabledReason ? " · 已失效" : ""}
+                        </option>
+                      ))}
+                      {candidates.map((credential) => (
+                        <option key={credential.id} value={`credential:${credential.id}`}>
+                          {credential.label} · 我的未绑定凭证 · {methodText(credential.method)}
+                        </option>
+                      ))}
+                    </select>
+                  </span>
+                </label>
+                {current ? (
+                  <div className="runner-route-meta">
+                    <span className="route-status ok">当前生效</span>
+                    <span>@{current.ownerUsername}</span>
+                    <span>{methodText(current.method)}</span>
+                    <span>切换于 {formatTimestamp(current.boundAt)}</span>
+                    {canUnbind(current) ? (
+                      <button
+                        aria-label={`解绑「${current.label}」`}
+                        className="runner-route-unbind"
+                        data-testid={`unbind-${current.id}`}
+                        disabled={busy}
+                        onClick={() => setConfirming(current)}
+                        type="button"
+                      >
+                        解绑
+                      </button>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="runner-route-meta"><span className="route-status off">未配置</span></div>
+                )}
+                {current?.modelSlots ? (
+                  <div className="runner-route-mapping">
+                    <span className="runner-route-mapping-label">模型映射</span>
+                    <span className="runner-route-mapping-value mono">
+                      {current.modelSlots.map((slot) => `${slot.label} ${(slot.model ?? slot.defaultModel) || "未配置"}`).join(" · ")}
+                    </span>
+                    <button
+                      className="runner-route-map-edit"
+                      disabled={busy}
+                      onClick={() => setMapping({ binding: current, prioritizeAfterSave: false })}
+                      type="button"
+                    >
+                      模型映射
+                    </button>
+                  </div>
+                ) : null}
+                {runnerBindings.some((binding) => binding.id !== current?.id) ? (
+                  <details className="runner-route-pool">
+                    <summary>已绑定 {runnerBindings.length} 份凭证</summary>
+                    <div>
+                      {runnerBindings.map((binding) => (
+                        <span key={binding.id}>
+                          {binding.label}{bindingNeedsModelMapping(binding) ? " · 需模型映射" : ""}
+                          {binding.modelSlots ? (
+                            <button
+                              disabled={busy}
+                              onClick={() => setMapping({ binding, prioritizeAfterSave: false })}
+                              type="button"
+                            >
+                              模型映射
+                            </button>
+                          ) : null}
+                          {canUnbind(binding) ? (
+                            <button
+                              data-testid={`unbind-${binding.id}`}
+                              disabled={busy}
+                              onClick={() => setConfirming(binding)}
+                              type="button"
+                            >
+                              移除
+                            </button>
+                          ) : null}
+                        </span>
+                      ))}
+                    </div>
+                  </details>
+                ) : null}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {credentialsError ? (
+        <InlineNotice title="无法读取你的凭证" tone="error">{credentialsError}</InlineNotice>
+      ) : credentials.length === 0 && bindings.length === 0 ? (
+        <InlineNotice tone="info">还没有可选凭证，请先到「个人设置」创建。</InlineNotice>
+      ) : null}
+      </> : null}
+      {error && error !== credentialsError ? <InlineNotice title="操作失败" tone="error">{error}</InlineNotice> : null}
+      {success && !bindingsLoading && !bindingsError ? <InlineNotice tone="success">{success}</InlineNotice> : null}
+
+      {confirming ? (
+        <UnbindConfirmDialog
+          binding={confirming}
+          busy={busy}
+          onCancel={() => setConfirming(null)}
+          onConfirm={() => void unbind(confirming)}
+        />
+      ) : null}
+      {mapping ? (
+        <ModelMappingDialog
+          binding={mapping.binding}
+          onCancel={() => setMapping(null)}
+          prioritizeAfterSave={mapping.prioritizeAfterSave}
+          onSaved={(updated) => {
+            setBindings((items) => items.some((item) => item.id === updated.id)
+              ? items.map((item) => item.id === updated.id ? updated : item)
+              : [updated, ...items]);
+            setMapping(null);
+            setSuccess(mapping.prioritizeAfterSave
+              ? `${labelForAgent(updated.runnerAgent!)} 已切换为「${updated.label}」`
+              : `${labelForAgent(updated.runnerAgent!)} 的模型映射已保存`);
+            onChanged?.();
+            load();
+          }}
+          target={target}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function ModelMappingDialog({
+  binding,
+  target,
+  onCancel,
+  onSaved,
+  prioritizeAfterSave,
+}: {
+  binding: CredentialBinding;
+  target: BindingTarget;
+  onCancel: () => void;
+  onSaved: (binding: CredentialBinding) => void;
+  prioritizeAfterSave: boolean;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const slots = binding.modelSlots ?? [];
+  const [draft, setDraft] = useState<Record<string, string>>(() =>
+    Object.fromEntries(slots.map((slot) => [slot.key, slot.model ?? ""])),
+  );
+  const [catalog, setCatalog] = useState<CopilotCatalogModel[]>([]);
+  const [catalogState, setCatalogState] = useState<"loading" | "loaded" | "error">("loading");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const missingRequired = slots.some((slot) => slot.required && !(draft[slot.key] ?? "").trim());
+  const listId = `binding-models-${binding.id}`;
+
+  const loadCatalog = useCallback(async (refresh: boolean) => {
+    setCatalogState("loading");
+    setError(null);
+    try {
+      const result = await fetchCredentialBindingModels(target, binding.id, refresh);
+      setCatalog(result.models);
+      setCatalogState("loaded");
+    } catch (caught) {
+      setCatalogState("error");
+      setError(bindingErrorMessage(caught));
+    }
+  }, [binding.id, target]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || dialog.open) return;
+    dialog.showModal();
+    void loadCatalog(false);
+    return () => dialog.close();
+  }, [loadCatalog]);
+
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const models = Object.fromEntries(
+        slots.flatMap((slot) => {
+          const model = (draft[slot.key] ?? "").trim();
+          return model ? [[slot.key, model]] : [];
+        }),
+      );
+      onSaved(await saveBindingModelMapping(target, binding.id, models, prioritizeAfterSave));
+    } catch (caught) {
+      setError(bindingErrorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <dialog
+      aria-label={`${labelForAgent(binding.runnerAgent!)} 模型映射`}
+      className="skill-dialog route-mapping-dialog"
+      onCancel={(event) => cancelModelMapping(event, busy, onCancel)}
+      ref={dialogRef}
+    >
+      <div className="skill-dialog-inner">
+        <header className="skill-dialog-head route-mapping-head">
+          <span className="skill-dialog-title">
+            <strong>{labelForAgent(binding.runnerAgent!)} · {methodText(binding.method)}</strong>
+            <span>凭证「{binding.label}」</span>
+          </span>
+          <button className="btn" disabled={busy || catalogState === "loading"} onClick={() => void loadCatalog(true)} type="button">
+            {catalogState === "loading" ? "获取中…" : "刷新模型列表"}
+          </button>
+        </header>
+        <div className="skill-dialog-body route-mapping-body">
+          <datalist id={listId}>
+            {catalog.map((model) => <option key={model.id} value={model.id}>{model.name ?? model.id}</option>)}
+          </datalist>
+          {slots.map((slot) => (
+            <label className="route-mapping-field" key={slot.key}>
+              <span>
+                <strong>{slot.label}</strong>
+              </span>
+              <input
+                className="agent-auth-input mono"
+                disabled={busy}
+                list={listId}
+                onChange={(event) => {
+                  const value = event.currentTarget.value;
+                  setDraft((current) => ({ ...current, [slot.key]: value }));
+                }}
+                placeholder={slot.defaultModel || "输入或选择模型 ID"}
+                spellCheck={false}
+                value={draft[slot.key] ?? ""}
+              />
+              <small>{slot.required
+                ? "此 Provider 需要明确选择一个模型。"
+                : <>留空使用建议值：<span className="mono">{slot.defaultModel}</span></>}</small>
+            </label>
+          ))}
+          <p className="route-mapping-catalog-state">
+            {catalogState === "loaded"
+              ? `已获取 ${catalog.length} 个可用模型，也可以手动输入模型 ID。`
+              : catalogState === "error"
+                ? "模型列表暂不可用，仍可手动输入模型 ID。"
+                : "正在获取此凭证可用的模型列表…"}
+          </p>
+          {error ? <InlineNotice title="模型映射操作失败" tone="error">{error}</InlineNotice> : null}
+        </div>
+        <footer className="skill-dialog-foot auth-confirm-foot">
+          {slots.some((slot) => !slot.required) ? (
+            <button
+              className="btn"
+              disabled={busy}
+              onClick={() => setDraft(Object.fromEntries(slots.map((slot) => [slot.key, ""])))}
+              type="button"
+            >
+              恢复建议值
+            </button>
+          ) : null}
+          <span className="route-mapping-spacer" />
+          <button className="btn" disabled={busy} onClick={onCancel} type="button">取消</button>
+          <button className="btn btn-primary" disabled={busy || missingRequired} onClick={() => void save()} type="button">
+            {busy ? "保存中…" : "保存映射"}
+          </button>
+        </footer>
+      </div>
+    </dialog>
+  );
+}
+
+function UnbindConfirmDialog({
+  binding,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  binding: CredentialBinding;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || dialog.open) return;
+    dialog.showModal();
+    cancelRef.current?.focus();
+    return () => dialog.close();
+  }, []);
+
+  return (
+    <dialog
+      aria-label={`解绑「${binding.label}」？`}
+      className="skill-dialog auth-confirm"
+      onCancel={onCancel}
+      ref={dialogRef}
+    >
+      <div className="skill-dialog-inner">
+        <header className="skill-dialog-head">
+          <span className="skill-dialog-title"><strong>解绑「{binding.label}」？</strong></span>
+        </header>
+        <div className="skill-dialog-body">
+          <p>会立即停止使用该凭证的保留容器并取消相关运行中任务；后续新任务改用下一份可用凭证。</p>
+        </div>
+        <footer className="skill-dialog-foot auth-confirm-foot">
+          <button className="btn" disabled={busy} onClick={onCancel} ref={cancelRef} type="button">取消</button>
+          <button className="btn btn-danger" disabled={busy} onClick={onConfirm} type="button">确认解绑</button>
+        </footer>
+      </div>
+    </dialog>
+  );
+}

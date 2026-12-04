@@ -1,0 +1,29 @@
+我已完成对本次 MR 的评审。整体变更集中在 reporter 的解析路径上，覆盖了 JSON 提取与漏斗指标两部分。
+
+下面是结构化结果：
+
+```json
+{
+  "changeSummary": "重构 review JSON 提取路径，新增解析漏斗指标。",
+  "comments": [
+    {
+      "category": "issue",
+      "severity": "high",
+      "title": "空 catch 吞掉解析错误",
+      "body": "`parseJson` 的 catch 分支直接返回 undefined，解析失败无任何记录。",
+      "path": "apps/server/src/reporter.ts",
+      "line": 853
+    },
+    {
+      "category": "nitpick",
+      "severity": "low",
+      "title": "命名可更明确",
+      "body": "`values` 这个名字过于泛化，建议改为 `jsonCandidates`。",
+      "path": "apps/server/src/reporter.ts",
+      "line": 799
+    }
+  ]
+}
+```
+
+如需我按上述建议直接修复，请回复 `/fix`。

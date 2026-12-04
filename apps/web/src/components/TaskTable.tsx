@@ -1,0 +1,440 @@
+import { AlertTriangle, CheckCircle2, ChevronRight, CornerDownRight, SearchX } from "lucide-react";
+import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import type { ReviewViewStatus, Task } from "@ci-agent/shared";
+
+import { formatTimestamp, getTaskActor, relativeTime } from "./shared.ts";
+import { ActorBadge } from "./ActorBadge.tsx";
+import { StatusChip } from "./status.tsx";
+import {
+  isExpandableGroup,
+  projectTaskRowLabel,
+  PROJECT_TRIGGER_LABELS,
+  reviewViewChildStatusText,
+  scanBatchProgress,
+  scanBatchTitle,
+  taskGroupTargetLabel,
+  visibleChildRows,
+  type ReviewViewChildTask,
+  type TaskGroup,
+  type TaskGroupChildRow,
+} from "../task-groups.ts";
+import { reviewViewStatusLabel } from "../views/review/model.ts";
+
+/**
+ * How close to the bottom (in px) the list must be before the next page is
+ * requested. Roughly a screenful, so the rows are usually already there by the
+ * time the operator reaches them.
+ */
+const LOAD_MORE_THRESHOLD_PX = 400;
+
+const SKELETON_ROWS = 7;
+
+export type TaskTableState = "loading" | "error" | "ready";
+
+/**
+ * The task queue, one parent row per MR / issue with its tasks beneath, laid
+ * out by the parent object's activity. A task with neither MR nor
+ * issue is a row of its own.
+ */
+export function TaskTable({
+  emptyAction,
+  expanded,
+  groups,
+  hasMore = false,
+  loadingMore = false,
+  loadMoreFailed = false,
+  matchingCount,
+  rowsByKey,
+  selectedId,
+  selectedRowTaskId,
+  state = "ready",
+  unloadedKeys = new Set(),
+  onGroupClick,
+  onLoadMore,
+  onRetry,
+  onSelectTask,
+}: {
+  /** Shown on the empty state when a filter hides everything: back to 全部. */
+  emptyAction?: () => void;
+  expanded: ReadonlySet<string>;
+  groups: TaskGroup[];
+  /** Whether the server reported another page after the current one. */
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  loadMoreFailed?: boolean;
+  /** Matching tasks across the whole queue, for the load-more hint. */
+  matchingCount?: number;
+  rowsByKey: ReadonlyMap<string, TaskGroupChildRow[]>;
+  selectedId: string | null;
+  /** The row the selection resolves to — a review-view task highlights its review. */
+  selectedRowTaskId?: string;
+  state?: TaskTableState;
+  /** Groups a deep link placed beyond the loaded pages. */
+  unloadedKeys?: ReadonlySet<string>;
+  onGroupClick: (group: TaskGroup) => void;
+  onLoadMore?: () => void;
+  onRetry?: () => void;
+  onSelectTask: (taskId: string) => void;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  /** Set while the list scrolls itself to a selection, so that scroll does not page. */
+  const programmaticScrollRef = useRef(false);
+
+  const onScroll = useCallback(() => {
+    if (programmaticScrollRef.current) {
+      programmaticScrollRef.current = false;
+      return;
+    }
+    const node = scrollRef.current;
+    // A failed page waits for the explicit retry rather than re-firing on every scroll.
+    if (!node || !hasMore || loadingMore || loadMoreFailed || !onLoadMore) {
+      return;
+    }
+    if (node.scrollHeight - node.scrollTop - node.clientHeight <= LOAD_MORE_THRESHOLD_PX) {
+      onLoadMore();
+    }
+  }, [hasMore, loadMoreFailed, loadingMore, onLoadMore]);
+
+  const activeRowId = selectedRowTaskId ?? selectedId;
+
+  // A deep-linked task can sit in a group far down the list (or one appended
+  // for it), so bring its row into view once it renders — once per selection,
+  // so polling and scrolling afterwards are left alone.
+  const scrolledForRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!activeRowId || scrolledForRef.current === activeRowId) return;
+    const row = scrollRef.current?.querySelector<HTMLElement>(`[data-task-id="${CSS.escape(activeRowId)}"]`);
+    if (!row) return;
+    scrolledForRef.current = activeRowId;
+    const list = scrollRef.current!;
+    const before = list.scrollTop;
+    row.scrollIntoView({ block: "nearest" });
+    // Only a scroll that actually happened produces an event to swallow; a
+    // stale flag would eat the operator's next real scroll.
+    programmaticScrollRef.current = list.scrollTop !== before;
+  });
+
+  return (
+    <div aria-busy={state === "loading" || loadingMore} aria-label="Tasks" className="task-table" onScroll={onScroll} ref={scrollRef}>
+      {state === "loading" ? (
+        <>
+          <p className="queue-loading-label" role="status">正在加载任务队列…</p>
+          <div aria-hidden="true" className="queue-skeleton">
+            {Array.from({ length: SKELETON_ROWS }, (_, index) => (
+              <div className="queue-skeleton-row" key={index}>
+                <span className="skeleton square" />
+                <span className="queue-skeleton-stack">
+                  <span className="skeleton medium" />
+                  <span className="skeleton short" />
+                  <span className="skeleton tiny" />
+                </span>
+                <span className="skeleton" />
+              </div>
+            ))}
+          </div>
+        </>
+      ) : state === "error" && groups.length === 0 ? (
+        <div role="alert">
+          <QueueEmptyState
+            action={onRetry ? { label: "重新加载", onClick: onRetry } : undefined}
+            hint="请稍后重试；已选任务与筛选会保留。"
+            icon={<AlertTriangle size={28} strokeWidth={1.6} />}
+            title="任务队列加载失败"
+          />
+        </div>
+      ) : groups.length === 0 ? (
+        <QueueEmptyState
+          action={emptyAction ? { label: "查看全部任务", onClick: emptyAction, primary: true } : undefined}
+          hint={emptyAction ? "切换其他状态，或点击「全部」查看完整队列" : "机器人还没有执行过任务。"}
+          icon={<SearchX size={28} strokeWidth={1.6} />}
+          title={emptyAction ? "当前筛选无匹配任务" : "任务队列为空"}
+        />
+      ) : (
+        <>
+          <div className="queue-caption">
+            <span>目标 / 最新任务</span>
+            <span>任务数 · 最近活动</span>
+          </div>
+          {groups.map((group) => (
+            <GroupBlock
+              activeRowId={activeRowId}
+              expanded={expanded.has(group.key)}
+              group={group}
+              key={group.key}
+              loadingMore={loadingMore}
+              rowsByKey={rowsByKey}
+              unloaded={unloadedKeys.has(group.key) && hasMore}
+              onGroupClick={onGroupClick}
+              onLoadMore={onLoadMore}
+              onSelectTask={onSelectTask}
+            />
+          ))}
+          {hasMore ? (
+            // Also a button, not just a spinner: scroll-triggered loading fails
+            // silently for keyboard navigation and when the list is shorter than
+            // its container, so the explicit action has to stay reachable.
+            <button
+              aria-busy={loadingMore}
+              className="show-more-row"
+              disabled={loadingMore}
+              onClick={() => onLoadMore?.()}
+              type="button"
+            >
+              {loadingMore ? (
+                <>
+                  <b><span aria-hidden="true" className="loading-dots"><i /><i /><i /></span>正在加载更多…</b>
+                  <small>正在读取下一页完整分组</small>
+                </>
+              ) : loadMoreFailed ? (
+                <>
+                  <b>下一页加载失败 · 重新加载</b>
+                  <small>已加载的分组与当前选中任务已保留</small>
+                </>
+              ) : (
+                <>
+                  <b>加载更多 <ChevronRight aria-hidden="true" size={14} /></b>
+                  {typeof matchingCount === "number" ? <small>当前筛选共 {matchingCount} 个任务</small> : null}
+                </>
+              )}
+            </button>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+}
+
+function GroupBlock({
+  activeRowId,
+  expanded,
+  group,
+  loadingMore,
+  rowsByKey,
+  unloaded,
+  onGroupClick,
+  onLoadMore,
+  onSelectTask,
+}: {
+  activeRowId: string | null;
+  expanded: boolean;
+  group: TaskGroup;
+  loadingMore: boolean;
+  rowsByKey: ReadonlyMap<string, TaskGroupChildRow[]>;
+  /** Placed by a deep link with unloaded groups between it and the loaded pages. */
+  unloaded: boolean;
+  onGroupClick: (group: TaskGroup) => void;
+  onLoadMore?: () => void;
+  onSelectTask: (taskId: string) => void;
+}) {
+  const latest = group.latestTask;
+  const lone = !isExpandableGroup(group);
+  const label = taskGroupTargetLabel(group);
+  const holdsSelection = !lone && !expanded && (
+    latest.id === activeRowId ||
+    Boolean(rowsByKey.get(group.key)?.some((row) =>
+      row.task.id === activeRowId || row.viewTasks?.some((child) => child.task.id === activeRowId)))
+  );
+  const gap = unloaded ? (
+    <div className="unloaded-gap">
+      <span>中间还有未加载的分组</span>
+      <span aria-hidden="true">·</span>
+      <button disabled={loadingMore} onClick={() => onLoadMore?.()} type="button">加载更多</button>
+    </div>
+  ) : null;
+
+  if (lone) {
+    const active = latest.id === activeRowId;
+    return (
+      <>
+        {gap}
+        <section aria-label={group.project.pathWithNamespace} className="task-group">
+          <button
+            aria-current={active ? "true" : undefined}
+            className={`task-row group-parent solo-row${active ? " active" : ""}`}
+            data-task-id={latest.id}
+            onClick={() => onGroupClick(group)}
+            type="button"
+          >
+            <span className="group-info">
+              <strong className="solo-title">{group.project.pathWithNamespace}</strong>
+              <span className="group-meta">
+                <code className="cell-trigger">{latest.trigger}</code>
+                {PROJECT_TRIGGER_LABELS[latest.trigger] ? <span className="solo-trigger-label">{PROJECT_TRIGGER_LABELS[latest.trigger]}</span> : null}
+                <StatusChip task={latest} />
+              </span>
+            </span>
+            <span className="group-side">
+              <span className="activity-time" title={formatTimestamp(group.lastActivityAt)}>{relativeTime(group.lastActivityAt)}</span>
+            </span>
+          </button>
+        </section>
+      </>
+    );
+  }
+
+  const children = expanded ? visibleChildRows(group, rowsByKey) : [];
+  const childrenId = `task-group-children-${group.key.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+  return (
+    <>
+      {gap}
+      <section aria-label={`${label} ${group.title ?? ""}`.trim()} className="task-group">
+        <button
+          aria-controls={childrenId}
+          aria-expanded={expanded}
+          className={`task-row group-parent${holdsSelection ? " contains-current" : ""}`}
+          onClick={() => onGroupClick(group)}
+          type="button"
+        >
+          <ChevronRight aria-hidden="true" className="group-chevron" size={14} />
+          <span className="group-info">
+            <span className="target-line">
+              <span className="target-number">{label}</span>
+              {group.kind === "scan" ? <strong className="group-title">{scanBatchTitle(group)}</strong> : group.title ? <strong className="group-title">{group.title}</strong> : null}
+            </span>
+            {group.kind === "scan" ? (
+              <span className="project-path">{scanBatchProgress(group)}</span>
+            ) : (
+              <span className="project-path">{group.project.pathWithNamespace}</span>
+            )}
+            <span className="group-meta">
+              <code className="cell-trigger">{latest.trigger}</code>
+              <StatusChip task={latest} />
+              {holdsSelection ? <span className="contains-selection">含当前任务</span> : null}
+            </span>
+          </span>
+          <span className="group-side">
+            <span className="task-count">{group.taskCount} 个任务</span>
+            <span className="activity-time" title={formatTimestamp(group.lastActivityAt)}>{relativeTime(group.lastActivityAt)}</span>
+          </span>
+        </button>
+        <div className="group-children" hidden={!expanded} id={childrenId}>
+          {children.map((row) => (
+            <div className="child-row-block" key={row.task.id}>
+              <ChildRow active={row.task.id === activeRowId} row={row} onSelect={onSelectTask} />
+              {row.viewTasks?.length ? (
+                <div aria-label={`${row.task.trigger} 的审查视图任务`} className="nested-view-rows" role="group">
+                  {row.viewTasks.map((child) => (
+                    <NestedViewRow active={child.task.id === activeRowId} child={child} key={child.task.id} onSelect={onSelectTask} />
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      </section>
+    </>
+  );
+}
+
+function ChildRow({ active, row, onSelect }: { active: boolean; row: TaskGroupChildRow; onSelect: (taskId: string) => void }) {
+  const { task } = row;
+  const actor = getTaskActor(task);
+  return (
+    <button
+      aria-current={active ? "true" : undefined}
+      className={`task-row child-row${active ? " active" : ""}`}
+      data-task-id={task.id}
+      onClick={() => onSelect(task.id)}
+      type="button"
+    >
+      <span className="child-main">
+        <span className="child-top">
+          <code className="cell-trigger">{task.trigger}</code>
+          <StatusChip task={task} />
+        </span>
+        <span className="child-bottom">
+          {row.reviewView ? (
+            <span className="review-indicator">
+              <CheckCircle2 aria-hidden="true" size={13} />
+              审查视图 · {reviewViewStatusLabel(row.reviewView.status as ReviewViewStatus)}
+            </span>
+          ) : task.trigger === "PROFILE_DEPENDENCY_SCAN" ? (
+            <span className="project-path">{scanRowLabel(task)}</span>
+          ) : projectTaskRowLabel(task) ? (
+            <span className="project-path">{projectTaskRowLabel(task)}</span>
+          ) : (
+            <code>{task.headSha ? task.headSha.slice(0, 12) : task.id.slice(0, 8)}</code>
+          )}
+        </span>
+      </span>
+      <span className="child-actor">
+        <span className="child-column-label">负责人</span>
+        {actor ? <ActorBadge identity={actor.identity} roleLabel={actor.roleLabel} /> : <span className="actor-empty">-</span>}
+      </span>
+      <span className="child-agent">
+        <span className="child-column-label">Agent</span>
+        <span className="agent-name">{task.agent}</span>
+      </span>
+      <span className="child-time" title={formatTimestamp(task.createdAt)}>{relativeTime(task.createdAt)}</span>
+    </button>
+  );
+}
+
+/** A row of a dependency-scan batch: what kind of scan, of which project (the sweep scans none in particular). */
+function scanRowLabel(task: Task): string {
+  const kind = (task.payload as { profileDependencyScan?: { kind?: string } } | undefined)?.profileDependencyScan?.kind;
+  if (kind === "manifest-sweep") return "每日巡扫 · 清单";
+  if (kind === "manifest") return `手动扫描 · ${task.project.pathWithNamespace}`;
+  return `符号扫描 · ${task.project.pathWithNamespace}`;
+}
+
+/** Tasks with neither MR nor issue are listed alone; name the ones whose trigger code says little on its own. */
+/**
+ * A view or comparison task under the review that produced it: its own task
+ * (selectable, cancellable on its own), drawn as belonging to that review.
+ */
+function NestedViewRow({ active, child, onSelect }: { active: boolean; child: ReviewViewChildTask; onSelect: (taskId: string) => void }) {
+  const { task } = child;
+  return (
+    <button
+      aria-current={active ? "true" : undefined}
+      className={`task-row child-row nested-view-row${active ? " active" : ""}`}
+      data-task-id={task.id}
+      onClick={() => onSelect(task.id)}
+      type="button"
+    >
+      <CornerDownRight aria-hidden="true" className="nested-view-mark" size={13} />
+      <span className="child-main">
+        <span className="child-top">
+          <code className="cell-trigger">{task.trigger}</code>
+          <StatusChip task={task} />
+        </span>
+        <span className="child-bottom">
+          <span className="review-indicator" title={child.statusReason}>
+            {child.kind === "compare" ? "版本对比" : child.kind === "diff" ? "提交对比" : child.kind === "hover" ? (child.viewId ? "类型信息" : "依赖预热") : "审查视图"} · {reviewViewChildStatusText(child)}
+          </span>
+        </span>
+      </span>
+      <span className="child-agent">
+        <span className="child-column-label">Agent</span>
+        <span className="agent-name">{task.agent}</span>
+      </span>
+      <span className="child-time" title={formatTimestamp(task.createdAt)}>{relativeTime(task.createdAt)}</span>
+    </button>
+  );
+}
+
+function QueueEmptyState({
+  action,
+  hint,
+  icon,
+  title,
+}: {
+  action?: { label: string; onClick: () => void; primary?: boolean };
+  hint: string;
+  icon: ReactNode;
+  title: string;
+}) {
+  return (
+    <div className="empty-state queue-empty">
+      {icon}
+      <div className="empty-title">{title}</div>
+      <div className="empty-hint">{hint}</div>
+      {action ? (
+        <button className={`text-button${action.primary ? " primary-button" : ""}`} onClick={action.onClick} type="button">
+          {action.label}
+        </button>
+      ) : null}
+    </div>
+  );
+}

@@ -1,0 +1,104 @@
+import { GitLabResponseTooLargeError, type GitLabClient, type GitLabMergeRequestDetails, type GitLabMergeRequestDiffVersion } from "@ci-agent/gitlab";
+import type { Task } from "@ci-agent/shared";
+
+type GitLabAskReader = Pick<GitLabClient, "getMergeRequest" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">;
+const maxFileBytes = 64 * 1024;
+const maxContextBytes = 256 * 1024;
+const isSha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
+const isId = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+export async function loadAxMrAskContext(input: {
+  task: Task;
+  gitlab: GitLabAskReader;
+  stillCurrent: () => Promise<boolean>;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const { task, gitlab } = input;
+  const deadline = AbortSignal.timeout(30_000);
+  const signal = input.signal ? AbortSignal.any([input.signal, deadline]) : deadline;
+  const projectId = task.project.id;
+  const iid = task.mergeRequest?.iid;
+  const headSha = task.headSha;
+  if (task.trigger !== "SESSION_ASK" || task.agent !== "codex" || !isId(projectId) || !isId(iid) ||
+      !isSha(headSha) || !isId(task.generation)) {
+    throw new Error("AX /ask requires a pinned merge request and generation");
+  }
+  const assertCurrent = async () => {
+    signal.throwIfAborted();
+    if (!await input.stillCurrent()) throw new Error("AX /ask merge request generation or task claim changed");
+    signal.throwIfAborted();
+  };
+  await assertCurrent();
+  const mr = await gitlab.getMergeRequest(projectId, iid, signal);
+  const mergeRequestId = mr.id;
+  const refs = mr.diff_refs;
+  if (!isId(mergeRequestId) || !sameOpenMr(mr) || !isSha(refs?.base_sha) || !isSha(refs?.start_sha)) {
+    throw new Error("AX /ask merge request diff refs do not match the pinned head");
+  }
+  const matches = (version: GitLabMergeRequestDiffVersion) => version.merge_request_id === mergeRequestId &&
+    version.head_commit_sha === headSha && version.base_commit_sha === refs.base_sha && version.start_commit_sha === refs.start_sha;
+  const listed = await gitlab.listMergeRequestDiffVersions(projectId, iid, signal);
+  const version = Array.isArray(listed) && listed.find(item => isId(item?.id) && matches(item));
+  if (!version) throw new Error("AX /ask has no diff version for the pinned merge request");
+  const response = await gitlab.getMergeRequestDiffVersion(projectId, iid, version.id, signal).then(
+    detail => ({ detail, omittedAll: false } as const),
+    (error: unknown) => {
+      if (!(error instanceof GitLabResponseTooLargeError) || !["collected", "overflow"].includes(version.state)) throw error;
+      return { omittedAll: true } as const;
+    },
+  );
+  if (!response.omittedAll && (!response.detail || response.detail.id !== version.id || !matches(response.detail) ||
+      !["collected", "overflow"].includes(response.detail.state) || !Array.isArray(response.detail.diffs))) {
+    throw new Error("AX /ask diff response does not match the pinned merge request version");
+  }
+  const current = await gitlab.getMergeRequest(projectId, iid, signal);
+  if (!sameOpenMr(current) || current.id !== mergeRequestId || current.diff_refs?.base_sha !== refs.base_sha ||
+      current.diff_refs?.start_sha !== refs.start_sha) {
+    throw new Error("AX /ask merge request changed while preparing its diff");
+  }
+  await assertCurrent();
+
+  const binding = { projectId, iid, generation: task.generation, versionId: version.id, headSha,
+    baseSha: refs.base_sha, startSha: refs.start_sha };
+  if (response.omittedAll) {
+    return JSON.stringify({
+      mergeRequest: { ...binding, incomplete: true, omittedFiles: null, omittedReason: "gitlab_response_too_large" },
+      files: [],
+    }) + "\n";
+  }
+
+  const files: string[] = [];
+  let bytes = 0;
+  let omittedFiles = 0;
+  for (const file of response.detail.diffs!) {
+    if (!file || file.collapsed || file.too_large || typeof file.diff !== "string" ||
+        typeof file.old_path !== "string" || !file.old_path || typeof file.new_path !== "string" || !file.new_path) {
+      omittedFiles++;
+      continue;
+    }
+    const metadata = {
+      ...(file.renamed_file === true && file.old_path !== file.new_path ? { renamedFile: true } : {}),
+      ...(file.new_file === true ? { newFile: true } : {}),
+      ...(file.deleted_file === true ? { deletedFile: true } : {}),
+    };
+    if (!file.diff && (file.collapsed !== false || file.too_large !== false || Object.keys(metadata).length !== 1)) {
+      omittedFiles++;
+      continue;
+    }
+    const entry = JSON.stringify({ oldPath: file.old_path, newPath: file.new_path, diff: file.diff, ...metadata });
+    const size = Buffer.byteLength(entry) + 1;
+    if (size > maxFileBytes || bytes + size > maxContextBytes) {
+      omittedFiles++;
+      continue;
+    }
+    files.push(entry);
+    bytes += size;
+  }
+  const header = JSON.stringify({ ...binding, incomplete: response.detail.state === "overflow" || omittedFiles > 0, omittedFiles });
+  return `{"mergeRequest":${header},"files":[${files.join(",")}]}\n`;
+
+  function sameOpenMr(value: GitLabMergeRequestDetails) {
+    return (value.target_project_id ?? value.project_id) === projectId && value.iid === iid &&
+      value.state === "opened" && value.sha === headSha && value.diff_refs?.head_sha === headSha;
+  }
+}

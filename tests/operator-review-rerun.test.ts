@@ -1,0 +1,1114 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { createEnforceServerApp } from "./helpers/enforce-app.ts";
+import type { AppConfig } from "../apps/server/src/config.ts";
+import { mergeRunnerContextReusePayload, runnerContextReuseEnabled } from "../apps/server/src/context-reuse.ts";
+import { decideRunnerRoute } from "../apps/server/src/runner-route.ts";
+import { rerunTask } from "../apps/server/src/http/task-rerun.ts";
+import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts";
+import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
+import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
+import { MANUAL_REVIEW_RERUN_REASON } from "../packages/shared/src/index.ts";
+
+describe("operator review rerun API", () => {
+  it("refuses to rerun the review view's and the profile's scan / notice tasks through the real route wiring (module console hooks, 1.3 H6b-2, P2-6)", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const app = await createEnforceServerApp({
+      config: createConfig(),
+      store,
+      queue,
+      runner: createRunner() as unknown as DockerAgentRunner,
+    });
+    for (const trigger of ["MR_REVIEW_VIEW", "MR_REVIEW_VIEW_COMPARE", "MR_REVIEW_VIEW_HOVER", "PROFILE_DEPENDENCY_SCAN", "PROFILE_CHANGE_NOTICE"] as const) {
+      const sourceTask = await store.createTask(createReviewInput({ trigger, payload: {}, dedupeSuffix: trigger }));
+      await store.updateTask(sourceTask.id, { status: "COMPLETED", completedAt: new Date(20_000).toISOString() });
+      const response = await app.inject({ method: "POST", url: `/api/tasks/${sourceTask.id}/rerun` });
+      expect(response.statusCode, trigger).toBe(400);
+      expect(response.json(), trigger).toEqual({ error: "Task trigger cannot be rerun" });
+    }
+    expect(queue.enqueue).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it("does not let a rerun inherit the source task's provider launch record", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const app = await createEnforceServerApp({
+      config: createConfig(),
+      store,
+      queue,
+      runner: createRunner() as unknown as DockerAgentRunner,
+    });
+    const sourceTask = await store.createTask(createReviewInput({
+      trigger: "SLASH_FIX",
+      command: { kind: "fix", instruction: "Implement the requested fix." },
+      payload: {
+        webhook: 1,
+        providerResolved: { actual: "copilot", requested: "copilot" },
+        providerRequest: { provider: "copilot" },
+      },
+    }));
+    await store.updateTask(sourceTask.id, {
+      status: "COMPLETED",
+      completedAt: new Date(20_000).toISOString(),
+    });
+
+    const response = await app.inject({ method: "POST", url: `/api/tasks/${sourceTask.id}/rerun` });
+    expect(response.statusCode).toBe(200);
+    const task = await store.getTask(response.json<{ taskId: string }>().taskId);
+    const payload = task?.payload as Record<string, unknown>;
+    // The rerun is PENDING and has contacted no upstream. Inheriting the
+    // record made it claim it had already run on copilot — and it may not even
+    // resolve to copilot when it launches.
+    expect(payload.providerResolved).toBeUndefined();
+    // Everything else about the payload rides along, including the reserved
+    // per-task request channel, which is intent rather than outcome. The rerun
+    // also records the source task's agent as its own explicit choice (#82
+    // P2-2), while the legacy `provider` channel survives untouched.
+    expect(payload.webhook).toBe(1);
+    expect(payload.providerRequest).toEqual({ agent: "codex", provider: "copilot" });
+
+    await app.close();
+  });
+
+  it("keeps a slash fix task as fix work when run again is clicked", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const app = await createEnforceServerApp({
+      config: createConfig(),
+      store,
+      queue,
+      runner: createRunner() as unknown as DockerAgentRunner,
+    });
+    const sourceTask = await store.createTask(createReviewInput({
+      trigger: "SLASH_FIX",
+      command: { kind: "fix", instruction: "Implement the requested fix." },
+      generation: 2,
+    }));
+    await store.updateTask(sourceTask.id, {
+      status: "COMPLETED",
+      completedAt: new Date(20_000).toISOString(),
+    });
+    await store.upsertMergeRequestLifecycle({
+      projectId: 123,
+      mergeRequestIid: 45,
+      generation: 2,
+      generationStartedAt: new Date(10_000).toISOString(),
+      containerId: "ci-agent-mr-123-45-g2",
+      workspacePath: "/tmp/ci-agent/123-mr-45-g2",
+      headSha: "sha-1",
+      lastReviewedSha: "sha-1",
+      status: "OPEN",
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/tasks/${sourceTask.id}/rerun`,
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json<{ status: string; taskId: string; deduped: boolean }>();
+    expect(body).toMatchObject({ status: "queued", deduped: false });
+    expect(queue.enqueue).toHaveBeenCalledWith(body.taskId);
+    const task = await store.getTask(body.taskId);
+    expect(task).toMatchObject({
+      trigger: "SLASH_FIX",
+      agent: "codex",
+      command: { kind: "fix", instruction: "Implement the requested fix." },
+      generation: 2,
+      rerunReason: "manual_task_rerun",
+      payload: sourceTask.payload,
+    });
+    expect(task?.headSha).toBeUndefined();
+    await expect(store.getLogs(body.taskId)).resolves.toEqual([
+      expect.objectContaining({
+        stream: "system",
+        message: `Task re-triggered from task ${sourceTask.id}`,
+      }),
+    ]);
+
+    await app.close();
+  });
+
+  it("audits no-plan reruns before enqueueing with the current operator", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const order: string[] = [];
+    const createAuditEvent = store.createAuditEvent.bind(store);
+    vi.spyOn(store, "createAuditEvent").mockImplementation(async (input) => {
+      order.push("audit");
+      return createAuditEvent(input);
+    });
+    vi.mocked(queue.enqueue).mockImplementation(async () => {
+      order.push("enqueue");
+    });
+    const approvalActor = {
+      gitlabUserId: 7,
+      username: "alice",
+      email: "alice@example.test",
+    };
+    const currentActor = {
+      gitlabUserId: 8,
+      username: "bob",
+      email: "bob@example.test",
+    };
+    const sourceTask = await store.createTask(createReviewInput({
+      trigger: "SLASH_FIX",
+      command: { kind: "fix", instruction: "Implement now.", noPlan: true },
+      headSha: "sha-no-plan",
+      lastReviewedSha: "sha-reviewed",
+      generation: 2,
+      approvalActor,
+    }));
+    const completedSourceTask = await store.updateTask(sourceTask.id, {
+      status: "COMPLETED",
+      completedAt: new Date(20_000).toISOString(),
+    });
+
+    const response = await rerunTask({
+      moduleRerunnable: () => undefined,
+      sourceTask: completedSourceTask,
+      config: createConfig(),
+      store,
+      queue,
+      actor: currentActor,
+    });
+
+    expect(response).toMatchObject({ statusCode: 200, body: { status: "queued", deduped: false } });
+    const task = await store.getTask(response.body["taskId"] as string);
+    expect(task).toMatchObject({
+      trigger: "SLASH_FIX",
+      command: { kind: "fix", noPlan: true },
+      headSha: "sha-no-plan",
+      lastReviewedSha: "sha-reviewed",
+      generation: 2,
+      triggerActor: currentActor,
+      approvalActor: currentActor,
+    });
+    expect(order).toEqual(["audit", "enqueue"]);
+    await expect(store.listAuditEvents({ taskId: task?.id })).resolves.toEqual([
+      expect.objectContaining({
+        actor: currentActor,
+        action: "fix_approve",
+        source: "console",
+        result: "skipped_plan",
+      }),
+    ]);
+  });
+
+  it("dedupes an active no-plan rerun but creates another round after it finishes", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const app = await createEnforceServerApp({
+      config: createConfig(),
+      store,
+      queue,
+      runner: createRunner() as unknown as DockerAgentRunner,
+    });
+    const sourceTask = await store.createTask(createReviewInput({
+      trigger: "SLASH_FIX",
+      command: { kind: "fix", instruction: "Implement now.", noPlan: true },
+      headSha: "sha-no-plan",
+      generation: 2,
+    }));
+    await store.updateTask(sourceTask.id, { status: "COMPLETED", completedAt: new Date(20_000).toISOString() });
+
+    const [first, duplicate] = await Promise.all([
+      app.inject({ method: "POST", url: `/api/tasks/${sourceTask.id}/rerun` }),
+      app.inject({ method: "POST", url: `/api/tasks/${sourceTask.id}/rerun` }),
+    ]);
+    const firstBody = first.json<{ taskId: string; deduped: boolean }>();
+    expect(duplicate.json()).toMatchObject({ taskId: firstBody.taskId, deduped: true });
+    await store.updateTask(firstBody.taskId, {
+      status: "COMPLETED",
+      completedAt: new Date(30_000).toISOString(),
+    });
+
+    const second = await app.inject({ method: "POST", url: `/api/tasks/${sourceTask.id}/rerun` });
+    const secondBody = second.json<{ taskId: string; deduped: boolean }>();
+    expect(secondBody).toMatchObject({ deduped: false });
+    expect(secondBody.taskId).not.toBe(firstBody.taskId);
+    expect(queue.enqueue).toHaveBeenCalledTimes(2);
+
+    await app.close();
+  });
+
+  it("reports a no-plan rerun conflict instead of claiming it was queued", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const app = await createEnforceServerApp({
+      config: createConfig(),
+      store,
+      queue,
+      runner: createRunner() as unknown as DockerAgentRunner,
+    });
+    const sourceTask = await store.createTask(createReviewInput({
+      trigger: "SLASH_FIX",
+      command: { kind: "fix", instruction: "Implement now.", noPlan: true },
+      headSha: "sha-no-plan",
+      generation: 2,
+    }));
+    await store.updateTask(sourceTask.id, { status: "COMPLETED", completedAt: new Date(20_000).toISOString() });
+    const activePlan = await store.createTask(createReviewInput({
+      trigger: "MR_FIX_PLAN",
+      command: { kind: "fix", instruction: "Plan it." },
+      headSha: "sha-no-plan",
+      generation: 2,
+      dedupeSuffix: "active-plan",
+    }));
+
+    const response = await app.inject({ method: "POST", url: `/api/tasks/${sourceTask.id}/rerun` });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toEqual({
+      error: "Merge request plan or write task already active",
+      taskId: activePlan.id,
+    });
+    expect(queue.enqueue).not.toHaveBeenCalled();
+    expect(await store.listTasks()).toHaveLength(2);
+
+    await app.close();
+  });
+
+  it("fails a no-plan rerun without enqueueing when its mandatory audit fails", async () => {
+    const store = new InMemoryStore();
+    vi.spyOn(store, "createAuditEvent").mockRejectedValue(new Error("audit unavailable"));
+    const queue = createQueue();
+    const sourceTask = await store.createTask(createReviewInput({
+      trigger: "SLASH_BATCH",
+      command: { kind: "batch", items: ["Implement now."], raw: "Implement now.", noPlan: true },
+      headSha: "sha-no-plan",
+      generation: 2,
+    }));
+    const failedSourceTask = await store.updateTask(sourceTask.id, {
+      status: "FAILED",
+      completedAt: new Date(20_000).toISOString(),
+    });
+
+    const response = await rerunTask({ sourceTask: failedSourceTask, moduleRerunnable: () => undefined, config: createConfig(), store, queue });
+    const taskId = response.body["taskId"] as string;
+
+    expect(response).toMatchObject({ statusCode: 500, body: { error: "No-plan rerun audit failed" } });
+    expect(queue.enqueue).not.toHaveBeenCalled();
+    await expect(store.getTask(taskId)).resolves.toMatchObject({
+      status: "FAILED",
+      errorMessage: expect.stringContaining("audit unavailable"),
+    });
+  });
+
+  it("reopens a closed MR lifecycle for an auto-fix rerun when the GitLab MR is still open", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const gitlabClient = {
+      getMergeRequest: vi.fn(async () => ({ state: "opened", sha: "sha-1" })),
+    };
+    const app = await createEnforceServerApp({
+      config: createConfig(),
+      store,
+      queue,
+      runner: createRunner() as unknown as DockerAgentRunner,
+      gitlabClient,
+    });
+    const sourceTask = await store.createTask(createReviewInput({
+      trigger: "MR_AUTO_FIX",
+      payload: {
+        autoFix: {
+          source: { kind: "discussion", discussionId: "discussion-1" },
+        },
+      },
+      headSha: "sha-1",
+      lastReviewedSha: "sha-reviewed",
+      generation: 2,
+    }));
+    await store.updateTask(sourceTask.id, {
+      status: "CANCELLED",
+      completedAt: new Date(20_000).toISOString(),
+    });
+    await store.upsertMergeRequestLifecycle({
+      projectId: 123,
+      mergeRequestIid: 45,
+      generation: 2,
+      generationStartedAt: new Date(10_000).toISOString(),
+      containerId: "ci-agent-mr-123-45-g2",
+      workspacePath: "/tmp/ci-agent/123-mr-45-g2",
+      headSha: "sha-1",
+      lastReviewedSha: "sha-reviewed",
+      status: "CLOSED",
+      closedAt: new Date(30_000).toISOString(),
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/tasks/${sourceTask.id}/rerun`,
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json<{ status: string; taskId: string; deduped: boolean }>();
+    expect(body).toMatchObject({ status: "queued", deduped: false });
+    expect(gitlabClient.getMergeRequest).toHaveBeenCalledWith(123, 45);
+    expect(queue.enqueue).toHaveBeenCalledWith(body.taskId);
+    const task = await store.getTask(body.taskId);
+    expect(task).toMatchObject({
+      trigger: "MR_AUTO_FIX",
+      generation: 3,
+      headSha: "sha-1",
+      lastReviewedSha: "sha-reviewed",
+      rerunReason: "manual_task_rerun",
+      payload: sourceTask.payload,
+    });
+    await expect(store.getMergeRequestLifecycle(123, 45)).resolves.toMatchObject({
+      status: "OPEN",
+      generation: 3,
+      containerId: "",
+      workspacePath: "",
+      headSha: "sha-1",
+      lastReviewedSha: "sha-reviewed",
+    });
+
+    await app.close();
+  });
+
+  it("keeps rejecting auto-fix rerun when the GitLab MR is closed", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const gitlabClient = {
+      getMergeRequest: vi.fn(async () => ({ state: "closed" })),
+    };
+    const app = await createEnforceServerApp({
+      config: createConfig(),
+      store,
+      queue,
+      runner: createRunner() as unknown as DockerAgentRunner,
+      gitlabClient,
+    });
+    const sourceTask = await store.createTask(createReviewInput({
+      trigger: "MR_AUTO_FIX",
+      payload: { autoFix: { source: { kind: "discussion", discussionId: "discussion-1" } } },
+      headSha: "sha-1",
+      generation: 1,
+    }));
+    await store.updateTask(sourceTask.id, {
+      status: "CANCELLED",
+      completedAt: new Date(20_000).toISOString(),
+    });
+    await store.closeMergeRequestLifecycle(123, 45);
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/tasks/${sourceTask.id}/rerun`,
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json<{ error: string }>()).toEqual({ error: "Merge request lifecycle is closed" });
+    expect(queue.enqueue).not.toHaveBeenCalled();
+
+    await app.close();
+  });
+
+  it("keeps rejecting auto-fix rerun when the GitLab MR lookup fails", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const gitlabClient = {
+      getMergeRequest: vi.fn(async () => {
+        throw new Error("GitLab unavailable");
+      }),
+    };
+    const app = await createEnforceServerApp({
+      config: createConfig(),
+      store,
+      queue,
+      runner: createRunner() as unknown as DockerAgentRunner,
+      gitlabClient,
+    });
+    const sourceTask = await store.createTask(createReviewInput({
+      trigger: "MR_AUTO_FIX",
+      payload: { autoFix: { source: { kind: "discussion", discussionId: "discussion-1" } } },
+      headSha: "sha-1",
+      generation: 1,
+    }));
+    await store.updateTask(sourceTask.id, {
+      status: "CANCELLED",
+      completedAt: new Date(20_000).toISOString(),
+    });
+    await store.closeMergeRequestLifecycle(123, 45);
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/tasks/${sourceTask.id}/rerun`,
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json<{ error: string }>()).toEqual({ error: "Merge request lifecycle is closed" });
+    expect(queue.enqueue).not.toHaveBeenCalled();
+    await expect(store.getMergeRequestLifecycle(123, 45)).resolves.toMatchObject({ status: "CLOSED" });
+
+    await app.close();
+  });
+
+  it("queues a manual review rerun for the selected merge request task", async () => {
+    const store = new InMemoryStore();
+    vi.spyOn(store, "createAuditEvent").mockRejectedValue(new Error("audit unavailable"));
+    const queue = createQueue();
+    const app = await createEnforceServerApp({
+      config: createConfig(),
+      store,
+      queue,
+      runner: createRunner() as unknown as DockerAgentRunner,
+    });
+    const sourceTask = await store.createTask(createReviewInput({
+      trigger: "SLASH_REVIEW",
+      command: { kind: "review", scope: "full", instruction: "重点看权限校验" },
+      generation: 2,
+    }));
+    await store.updateTask(sourceTask.id, {
+      status: "COMPLETED",
+      completedAt: new Date(20_000).toISOString(),
+    });
+    await store.upsertMergeRequestLifecycle({
+      projectId: 123,
+      mergeRequestIid: 45,
+      generation: 2,
+      generationStartedAt: new Date(10_000).toISOString(),
+      containerId: "ci-agent-mr-123-45-g2",
+      workspacePath: "/tmp/ci-agent/123-mr-45-g2",
+      headSha: "sha-1",
+      lastReviewedSha: "sha-1",
+      status: "OPEN",
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/tasks/${sourceTask.id}/review`,
+      payload: { agent: "claude", integration: false },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json<{ status: string; taskId: string; deduped: boolean }>();
+    expect(body).toMatchObject({ status: "queued", deduped: false });
+    expect(queue.enqueue).toHaveBeenCalledWith(body.taskId);
+    const task = await store.getTask(body.taskId);
+    expect(task).toMatchObject({
+      trigger: "SLASH_REVIEW",
+      agent: "claude",
+      command: { kind: "review", agent: "claude", scope: "full", integration: false, instruction: "重点看权限校验" },
+      generation: 2,
+      rerunReason: MANUAL_REVIEW_RERUN_REASON,
+      payload: sourceTask.payload,
+    });
+    expect(task?.headSha).toBeUndefined();
+    await expect(store.getLogs(body.taskId)).resolves.toEqual([
+      expect.objectContaining({
+        stream: "system",
+        message: `Review re-triggered from task ${sourceTask.id}`,
+      }),
+    ]);
+
+    await app.close();
+  });
+
+  it("routes an automatic review rerun through manual review semantics with the selected agent", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const app = await createEnforceServerApp({
+      config: createConfig(),
+      store,
+      queue,
+      runner: createRunner() as unknown as DockerAgentRunner,
+    });
+    const sourceTask = await store.createTask(createReviewInput({
+      agent: "opencode",
+      payload: {
+        object_kind: "merge_request",
+        providerPreResolved: { agent: "opencode", resolvedAt: new Date(10_000).toISOString() },
+      },
+    }));
+    await store.updateTask(sourceTask.id, {
+      status: "BLOCKED_CREDENTIAL_SCOPE",
+      completedAt: new Date(20_000).toISOString(),
+      errorMessage: "no_credential_bound",
+    });
+    await store.upsertMergeRequestLifecycle({
+      projectId: 123,
+      mergeRequestIid: 45,
+      generation: 1,
+      generationStartedAt: new Date(10_000).toISOString(),
+      containerId: "ci-agent-mr-123-45-g1",
+      workspacePath: "/tmp/ci-agent/123-mr-45-g1",
+      headSha: "sha-1",
+      activeTaskId: sourceTask.id,
+      activeHeadSha: "sha-1",
+      status: "OPEN",
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/tasks/${sourceTask.id}/rerun`,
+      payload: { agent: "codex" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json<{ status: string; taskId: string; deduped: boolean }>();
+    expect(body).toMatchObject({ status: "queued", deduped: false });
+    expect(queue.enqueue).toHaveBeenCalledWith(body.taskId);
+    const task = await store.getTask(body.taskId);
+    expect(task).toMatchObject({
+      trigger: "SLASH_REVIEW",
+      agent: "codex",
+      command: { kind: "review", agent: "codex", scope: "diff" },
+      generation: 1,
+      rerunReason: MANUAL_REVIEW_RERUN_REASON,
+      payload: {
+        object_kind: "merge_request",
+        providerRequest: { agent: "codex" },
+      },
+    });
+    expect(task?.headSha).toBeUndefined();
+    // The source task's stale opencode snapshot is not carried over. Under enforce
+    // the rerun's own preflight resolves the selected agent afresh instead.
+    const preResolved = (task?.payload as Record<string, unknown>).providerPreResolved as Record<string, unknown> | undefined;
+    expect(preResolved).toMatchObject({ agent: "codex", source: "system" });
+    expect(preResolved?.resolvedAt).not.toBe(new Date(10_000).toISOString());
+
+    await app.close();
+  });
+
+  it("queues a generic rerun for a selected issue task", async () => {
+    const store = new InMemoryStore();
+    vi.spyOn(store, "createAuditEvent").mockRejectedValue(new Error("audit unavailable"));
+    const queue = createQueue();
+    const app = await createEnforceServerApp({
+      config: createConfig(),
+      store,
+      queue,
+      runner: createRunner() as unknown as DockerAgentRunner,
+    });
+    const sourceTask = await store.createTask(createIssueInput({
+      trigger: "ISSUE_ASSIGNED_PLAN",
+      payload: { object_kind: "issue", action: "update" },
+    }));
+    await store.updateTask(sourceTask.id, {
+      status: "FAILED",
+      completedAt: new Date(20_000).toISOString(),
+      errorMessage: "plan generation failed",
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/tasks/${sourceTask.id}/rerun`,
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json<{ status: string; taskId: string; deduped: boolean }>();
+    expect(body).toMatchObject({ status: "queued", deduped: false });
+    expect(queue.enqueue).toHaveBeenCalledWith(body.taskId);
+    const task = await store.getTask(body.taskId);
+    expect(task).toMatchObject({
+      trigger: "ISSUE_ASSIGNED_PLAN",
+      issue: sourceTask.issue,
+      agent: "codex",
+      payload: sourceTask.payload,
+      rerunReason: "manual_task_rerun",
+    });
+    expect(task?.headSha).toBeUndefined();
+    expect(task?.workspacePath).toBeUndefined();
+    await expect(store.getLogs(body.taskId)).resolves.toEqual([
+      expect.objectContaining({
+        stream: "system",
+        message: `Task re-triggered from task ${sourceTask.id}`,
+      }),
+    ]);
+
+    await app.close();
+  });
+
+  it("rebinds an approved issue plan implementation when rerun from the task detail", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const app = await createEnforceServerApp({
+      config: { ...createConfig(), axProjects: ["123"] },
+      store,
+      queue,
+      runner: createRunner() as unknown as DockerAgentRunner,
+    });
+    const planTask = await store.createTask(createIssueInput());
+    const artifact = await store.createIssuePlanArtifact({
+      taskId: planTask.id,
+      projectId: 123,
+      issueIid: 7,
+      planHash: "plan-sha",
+      sourcePath: "/tmp/ci-agent/plan-artifacts/source.md",
+      sourceTokenHash: "source-token-hash",
+      publicSourceUrl: "https://ci-agent.example/web/plans/artifact-1/source.md?token=raw-token",
+      plannotatorUrl: "https://plannotator.example/a/plan",
+      plannotatorJson: { url: "https://plannotator.example/a/plan" },
+    });
+    const sourceTask = await store.createTask(createIssueInput({
+      trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
+      payload: {
+        runnerRoute: "docker",
+        approvedPlan: {
+          artifactId: artifact.id,
+          planHash: "plan-sha",
+          plannotatorUrl: "https://plannotator.example/a/plan",
+          publicSourceUrl: "https://ci-agent.example/web/plans/artifact-1/source.md?token=raw-token",
+          approvalNoteId: "455",
+        },
+      },
+      rerunReason: "plan_approved",
+    }));
+    await store.updateTask(sourceTask.id, {
+      status: "FAILED_POLICY",
+      completedAt: new Date(20_000).toISOString(),
+      errorMessage: "workspace contains credential token material",
+    });
+    await store.approveIssuePlanArtifact({
+      artifactId: artifact.id,
+      approvalNoteId: "455",
+      approvedByUsername: "alice",
+      implementationTaskId: sourceTask.id,
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/tasks/${sourceTask.id}/rerun`,
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json<{ status: string; taskId: string; deduped: boolean }>();
+    expect(body).toMatchObject({ status: "queued", deduped: false });
+    const task = await store.getTask(body.taskId);
+    expect(task).toMatchObject({
+      trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
+      issue: sourceTask.issue,
+      payload: {
+        runnerRoute: "ax",
+        approvedPlan: { artifactId: artifact.id, planHash: artifact.planHash, previousTaskId: sourceTask.id },
+        runnerContextReuse: { target: "issue_plan", previous: { taskId: sourceTask.id } },
+      },
+      rerunReason: "manual_task_rerun",
+    });
+    await expect(store.getIssuePlanArtifact(artifact.id)).resolves.toMatchObject({
+      implementationTaskId: body.taskId,
+      approvalNoteId: "455",
+      approvedByUsername: "alice",
+    });
+    expect(queue.enqueue).toHaveBeenCalledWith(body.taskId);
+    expect(decideRunnerRoute(task!, { primary: "docker", axProjects: ["123"] }, { forTrigger: () => undefined }, sourceTask).route).toBe("ax");
+
+    await store.updateTask(body.taskId, { status: "FAILED", completedAt: new Date(30_000).toISOString() });
+    const stale = await app.inject({
+      method: "POST",
+      url: `/api/tasks/${sourceTask.id}/rerun`,
+    });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toMatchObject({ taskId: body.taskId });
+    expect(queue.enqueue).toHaveBeenCalledTimes(1);
+
+    const rerunLatest = await app.inject({
+      method: "POST",
+      url: `/api/tasks/${body.taskId}/rerun`,
+    });
+    expect(rerunLatest.statusCode).toBe(200);
+    const latestTaskId = rerunLatest.json<{ taskId: string }>().taskId;
+    expect(latestTaskId).not.toBe(body.taskId);
+    await expect(store.getTask(latestTaskId)).resolves.toMatchObject({
+      payload: {
+        approvedPlan: { previousTaskId: body.taskId },
+        runnerContextReuse: { previous: { taskId: body.taskId, taskStatus: "FAILED" } },
+      },
+    });
+    await expect(store.getIssuePlanArtifact(artifact.id)).resolves.toMatchObject({ implementationTaskId: latestTaskId });
+    expect(queue.enqueue).toHaveBeenCalledWith(latestTaskId);
+
+    await store.updateTask(latestTaskId, { status: "FAILED", completedAt: new Date(40_000).toISOString() });
+    const winner = await store.createTask(createIssueInput({
+      trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
+      payload: sourceTask.payload,
+    }));
+    await store.updateTask(winner.id, { status: "FAILED", completedAt: new Date(50_000).toISOString() });
+    const compareAndSwap = store.retryIssuePlanArtifactImplementation.bind(store);
+    const retryBinding = vi.spyOn(store, "retryIssuePlanArtifactImplementation").mockImplementationOnce(async (input) => {
+      await compareAndSwap({ ...input, implementationTaskId: winner.id });
+      const retryWinner = await app.inject({ method: "POST", url: `/api/tasks/${winner.id}/rerun` });
+      expect(retryWinner.statusCode).toBe(200);
+      expect(retryWinner.json()).toMatchObject({ deduped: false });
+      return compareAndSwap(input);
+    });
+    const lost = await app.inject({ method: "POST", url: `/api/tasks/${latestTaskId}/rerun` });
+    expect(lost.statusCode).toBe(409);
+    const orphanId = retryBinding.mock.calls[0]![0].implementationTaskId;
+    await expect(store.getTask(orphanId)).resolves.toMatchObject({ status: "SUPERSEDED" });
+    await expect(store.getTask(winner.id)).resolves.toMatchObject({ status: "FAILED" });
+    const successorId = retryBinding.mock.calls[1]![0].implementationTaskId;
+    expect(successorId).not.toBe(orphanId);
+    await expect(store.getTask(successorId)).resolves.toMatchObject({ status: "PENDING" });
+    await expect(store.getIssuePlanArtifact(artifact.id)).resolves.toMatchObject({ implementationTaskId: successorId });
+    expect(queue.enqueue).toHaveBeenCalledTimes(3);
+    expect(queue.enqueue).toHaveBeenLastCalledWith(successorId);
+
+    await app.close();
+  });
+
+  it.each(["runnerContextReuse", "approvedPlan", "docker"] as const)(
+    "preserves original console retry context semantics for %s",
+    async legacyFlag => {
+      const store = new InMemoryStore();
+      const queue = createQueue();
+      const planTask = await store.createTask(createIssueInput());
+      const artifact = await store.createIssuePlanArtifact({
+        taskId: planTask.id, projectId: 123, issueIid: 7,
+        planHash: "fixture-plan-hash", sourcePath: "/tmp/fixture-plan.md", sourceTokenHash: "fixture-token-hash",
+        publicSourceUrl: "https://ci-agent.example/source.md", plannotatorUrl: "https://ci-agent.example/plan",
+      });
+      const source = await store.createTask(createIssueInput({
+        trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
+        payload: {
+          approvedPlan: {
+            artifactId: artifact.id, planHash: artifact.planHash,
+            ...(legacyFlag === "approvedPlan" ? { inheritContext: false } : {}),
+          },
+          ...(legacyFlag === "runnerContextReuse" ? { runnerContextReuse: { inheritContext: false } } : {}),
+        },
+      }));
+      await store.updateTask(source.id, { status: "FAILED", completedAt: new Date(20_000).toISOString() });
+      await store.approveIssuePlanArtifact({ artifactId: artifact.id, approvalNoteId: "455", implementationTaskId: source.id });
+      const preflight = vi.fn(async (_intent: { payload?: unknown }) => ({ admit: true as const, payload: {} }));
+      const app = await createEnforceServerApp({
+        config: { ...createConfig(), ...(legacyFlag === "docker" ? {} : { axProjects: ["123"] }) }, store, queue, runner: createRunner() as unknown as DockerAgentRunner, launchGate: { preflight, resolvePreferredAgent: async () => undefined },
+      });
+      try {
+        const response = await app.inject({ method: "POST", url: `/api/tasks/${source.id}/rerun` });
+        expect(response.statusCode).toBe(200);
+        expect(preflight).toHaveBeenCalledOnce();
+        const task = await store.getTask(response.json<{ taskId: string }>().taskId);
+        const beforeLaunch = preflight.mock.calls[0]![0].payload as Record<string, unknown>;
+        const persisted = task?.payload as Record<string, unknown>;
+        if (legacyFlag === "docker") {
+          expect(beforeLaunch.runnerContextReuse).toBeUndefined();
+          expect(beforeLaunch.approvedPlan).toEqual({ artifactId: artifact.id, planHash: artifact.planHash });
+        } else {
+          expect(beforeLaunch.runnerContextReuse).toEqual({
+            target: "issue_plan", inheritContext: false, disabledReason: "no_inherit_context_flag",
+          });
+          expect(beforeLaunch.approvedPlan).toMatchObject({ artifactId: artifact.id, planHash: artifact.planHash, inheritContext: false });
+          expect(beforeLaunch.approvedPlan).not.toHaveProperty("previousTaskId", expect.any(String));
+        }
+        expect(persisted.runnerContextReuse).toEqual(beforeLaunch.runnerContextReuse);
+        expect(persisted.approvedPlan).toEqual(beforeLaunch.approvedPlan);
+      } finally {
+        await app.close();
+      }
+    },
+  );
+
+  it("keeps the selected AX route while replacing historical ancestry with the current failed task", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const ancestor = await store.createTask(createIssueInput({ payload: { runnerRoute: "ax" } }));
+    const artifact = await store.createIssuePlanArtifact({
+      taskId: ancestor.id, projectId: 123, issueIid: 7, planHash: "plan-hash", sourcePath: "/tmp/plan.md",
+      sourceTokenHash: "source-hash", publicSourceUrl: "https://ci-agent.example/source.md", plannotatorUrl: "https://ci-agent.example/plan",
+    });
+    const source = await store.createTask(createIssueInput({
+      trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
+      payload: mergeRunnerContextReusePayload({
+        runnerRoute: "docker", approvedPlan: { artifactId: artifact.id, planHash: artifact.planHash },
+      }, runnerContextReuseEnabled("issue_plan", { source: "task", taskId: ancestor.id, projectId: 123, issueIid: 7 })),
+    }));
+    await store.updateTask(source.id, { status: "FAILED" });
+    await store.approveIssuePlanArtifact({ artifactId: artifact.id, approvalNoteId: "approval", implementationTaskId: source.id });
+    const preflight = vi.fn(async (_intent: { payload?: unknown }) => ({ admit: true as const, payload: {} }));
+    const app = await createEnforceServerApp({
+      config: { ...createConfig(), axProjects: ["0"] }, store, queue,
+      runner: createRunner() as unknown as DockerAgentRunner, launchGate: { preflight, resolvePreferredAgent: async () => undefined },
+    });
+    try {
+      const response = await app.inject({ method: "POST", url: `/api/tasks/${source.id}/rerun` });
+      expect(response.statusCode).toBe(200);
+      const next = await store.getTask(response.json<{ taskId: string }>().taskId);
+      const pin = { runnerRoute: "ax", approvedPlan: { previousTaskId: source.id }, runnerContextReuse: { previous: { taskId: source.id } } };
+      expect(preflight.mock.calls[0]?.[0].payload).toMatchObject(pin);
+      expect(next?.payload).toMatchObject(pin);
+      expect(decideRunnerRoute(next!, { primary: "docker", axProjects: ["0"] }, { forTrigger: () => undefined }, source).route).toBe("ax");
+      // The project is out of rollout. The previous saved AX rerun carried a
+      // Docker source, so both route calculations now choose Docker after clear.
+      await store.updateTask(next!.id, { status: "FAILED", completedAt: new Date(20_000).toISOString() });
+      await store.createContextClearMarker({ projectId: 123, issueIid: 7, scope: "fix", actorUsername: "alice", gitlabNoteId: "clear" });
+      const cold = await app.inject({ method: "POST", url: `/api/tasks/${next!.id}/rerun` });
+      expect(cold.statusCode).toBe(200);
+      const coldTask = await store.getTask(cold.json<{ taskId: string }>().taskId);
+      const cleared = { runnerRoute: "docker", runnerContextReuse: { target: "issue_plan" } };
+      expect(preflight.mock.calls[1]?.[0].payload).toMatchObject(cleared);
+      expect(coldTask?.payload).toMatchObject(cleared);
+      expect((coldTask?.payload as { runnerContextReuse: { previous?: unknown } }).runnerContextReuse.previous).toBeUndefined();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("reruns a task on a different agent when the body names one, and rejects unknown agents", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const app = await createEnforceServerApp({
+      config: createConfig(),
+      store,
+      queue,
+      runner: createRunner() as unknown as DockerAgentRunner,
+    });
+    const sourceTask = await store.createTask(createIssueInput({
+      trigger: "ISSUE_ASSIGNED_PLAN",
+      payload: { object_kind: "issue", action: "update" },
+    }));
+    await store.updateTask(sourceTask.id, { status: "FAILED", completedAt: new Date(20_000).toISOString() });
+
+    const bad = await app.inject({
+      method: "POST",
+      url: `/api/tasks/${sourceTask.id}/rerun`,
+      headers: { origin: "http://localhost:8787" },
+      payload: { agent: "gemini" },
+    });
+    expect(bad.statusCode).toBe(400);
+    expect(queue.enqueue).not.toHaveBeenCalled();
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/tasks/${sourceTask.id}/rerun`,
+      headers: { origin: "http://localhost:8787" },
+      payload: { agent: "claude" },
+    });
+    expect(response.statusCode).toBe(200);
+    const body = response.json<{ taskId: string }>();
+    // The agent override is the only difference; the trigger and payload copy over.
+    expect(await store.getTask(body.taskId)).toMatchObject({
+      trigger: "ISSUE_ASSIGNED_PLAN",
+      agent: "claude",
+      payload: sourceTask.payload,
+    });
+
+    await app.close();
+  });
+
+  it("dedupes generic rerun requests behind an active matching task", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const app = await createEnforceServerApp({
+      config: createConfig(),
+      store,
+      queue,
+      runner: createRunner() as unknown as DockerAgentRunner,
+    });
+    const sourceTask = await store.createTask(createIssueInput());
+    await store.updateTask(sourceTask.id, {
+      status: "FAILED",
+      completedAt: new Date(20_000).toISOString(),
+      errorMessage: "plan generation failed",
+    });
+    const activeTask = await store.createTask(createIssueInput());
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/tasks/${sourceTask.id}/rerun`,
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json<{ status: string; taskId: string; deduped: boolean }>()).toEqual({
+      status: "queued",
+      taskId: activeTask.id,
+      deduped: true,
+    });
+    expect(queue.enqueue).not.toHaveBeenCalled();
+
+    await app.close();
+  });
+
+  it("rejects generic rerun requests for active tasks", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const app = await createEnforceServerApp({
+      config: createConfig(),
+      store,
+      queue,
+      runner: createRunner() as unknown as DockerAgentRunner,
+    });
+    const task = await store.createTask(createIssueInput());
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/tasks/${task.id}/rerun`,
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json<{ error: string }>()).toEqual({ error: "Task is still active" });
+    expect(queue.enqueue).not.toHaveBeenCalled();
+
+    await app.close();
+  });
+
+  it("does not start a second rerun while the merge request already has active review work", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const app = await createEnforceServerApp({
+      config: createConfig(),
+      store,
+      queue,
+      runner: createRunner() as unknown as DockerAgentRunner,
+    });
+    const sourceTask = await store.createTask(createReviewInput());
+    await store.updateTask(sourceTask.id, {
+      status: "COMPLETED",
+      completedAt: new Date(20_000).toISOString(),
+    });
+    const activeTask = await store.createTask(createReviewInput({ headSha: "sha-active" }));
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/tasks/${sourceTask.id}/review`,
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json<{ error: string; taskId: string }>()).toEqual({
+      error: "Merge request review already active",
+      taskId: activeTask.id,
+    });
+    expect(queue.enqueue).not.toHaveBeenCalled();
+
+    await app.close();
+  });
+
+  it("only reuses an active review rerun when its /review focus matches", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const app = await createEnforceServerApp({
+      config: createConfig(),
+      store,
+      queue,
+      runner: createRunner() as unknown as DockerAgentRunner,
+    });
+    const reviewInput = (instruction: string) => createReviewInput({
+      trigger: "SLASH_REVIEW",
+      command: { kind: "review", scope: "diff", instruction },
+      headSha: undefined,
+      generation: undefined,
+    });
+    const permissions = await store.createTask(reviewInput("重点看权限"));
+    await store.updateTask(permissions.id, { status: "COMPLETED", completedAt: new Date(20_000).toISOString() });
+    const concurrency = await store.createTask({ ...reviewInput("重点看并发"), rerunReason: MANUAL_REVIEW_RERUN_REASON });
+
+    const different = await app.inject({ method: "POST", url: `/api/tasks/${permissions.id}/review` });
+    expect(different.statusCode).toBe(409);
+    expect(different.json()).toEqual({ error: "Merge request review already active", taskId: concurrency.id });
+
+    const samePermissions = await store.createTask({ ...reviewInput("重点看权限"), rerunReason: MANUAL_REVIEW_RERUN_REASON, dedupeSuffix: "second" });
+    await store.updateTask(concurrency.id, { status: "COMPLETED", completedAt: new Date(30_000).toISOString() });
+    const same = await app.inject({ method: "POST", url: `/api/tasks/${permissions.id}/review` });
+    expect(same.statusCode).toBe(200);
+    expect(same.json()).toMatchObject({ taskId: samePermissions.id, deduped: true });
+    expect(queue.enqueue).not.toHaveBeenCalled();
+
+    await app.close();
+  });
+
+  it("rejects rerun requests for non-merge-request tasks", async () => {
+    const store = new InMemoryStore();
+    const app = await createEnforceServerApp({
+      config: createConfig(),
+      store,
+      queue: createQueue(),
+      runner: createRunner() as unknown as DockerAgentRunner,
+    });
+    const task = await store.createTask({
+      trigger: "ISSUE_ASSIGNED_PLAN",
+      project: { id: 123, pathWithNamespace: "group/project" },
+      issue: { iid: 7, title: "Plan rollout", state: "opened" },
+      agent: "codex",
+      payload: { object_kind: "issue" },
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/tasks/${task.id}/review`,
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json<{ error: string }>()).toEqual({ error: "Task is not a merge request task" });
+
+    await app.close();
+  });
+});
+
+function createQueue(): TaskQueueAdapter {
+  return {
+    enqueue: vi.fn(async () => undefined),
+    enqueueReportRetry: vi.fn(async () => undefined),
+    start: vi.fn(),
+    close: vi.fn(async () => undefined),
+  };
+}
+
+function createRunner(): Pick<DockerAgentRunner, "ensurePersistentContainer" | "stopPersistentContainer"> {
+  return {
+    ensurePersistentContainer: vi.fn(async () => "ci-agent-mr-123-45"),
+    stopPersistentContainer: vi.fn(async () => undefined),
+  };
+}
+
+function createReviewInput(patch: Partial<CreateTaskInput> = {}): CreateTaskInput {
+  return {
+    trigger: "MR_ASSIGNED_REVIEW",
+    project: {
+      id: 123,
+      pathWithNamespace: "group/project",
+      defaultBranch: "main",
+    },
+    mergeRequest: {
+      iid: 45,
+      title: "Add feature",
+      sourceBranch: "feature",
+      targetBranch: "main",
+    },
+    agent: "codex",
+    payload: { object_kind: "merge_request" },
+    headSha: "sha-1",
+    generation: 1,
+    ...patch,
+  };
+}
+
+function createIssueInput(patch: Partial<CreateTaskInput> = {}): CreateTaskInput {
+  return {
+    trigger: "ISSUE_ASSIGNED_PLAN",
+    project: {
+      id: 123,
+      pathWithNamespace: "group/project",
+      defaultBranch: "main",
+    },
+    issue: {
+      iid: 7,
+      title: "Plan rollout",
+      state: "opened",
+    },
+    agent: "codex",
+    payload: { object_kind: "issue" },
+    ...patch,
+  };
+}
+
+function createConfig(): AppConfig {
+  return {
+    port: 8787,
+    publicBaseUrl: "http://localhost:8787",
+    gitlabUrl: "https://gitlab.example",
+    gitlabToken: "token",
+    botUsername: "labmate",
+    agentGitUserName: "dev-agent-bot",
+    agentGitUserEmail: "dev-agent@users.noreply.github.com",
+    ignoredUsers: [],
+    mergeRequestReviewTrigger: "assignee",
+    mrAutoFixEnabled: true,
+    defaultAgent: "codex",
+    runnerImage: "runner:latest",
+    workspaceRoot: "/tmp/ci-agent",
+    defaultBranch: "main",
+  };
+}

@@ -1,0 +1,319 @@
+import { readFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+
+import * as grpc from "@grpc/grpc-js";
+import { loadSync } from "@grpc/proto-loader";
+import { unaryRpc } from "./grpc.ts";
+
+export interface AxTaskRef {
+  name: string;
+  atespace: string;
+}
+
+export interface AxBackendStopIdentity {
+  operationId: string;
+  actorUid: string;
+  workerUid: string;
+  workerPodUid: string;
+  actorTemplateUid: string;
+}
+
+export interface AxBackendStopReceipt { identity: AxBackendStopIdentity; completed: true; }
+
+export interface AxTask {
+  apiVersion: "ax.io/v1alpha1";
+  kind: "Task";
+  metadata: AxTaskRef;
+  spec: {
+    image: string;
+    command: string[];
+    env?: Array<{ name: string; value: string }>;
+    resources?: {
+      requests?: { cpu?: string; memory?: string };
+      limits?: { cpu?: string; memory?: string };
+    };
+    workspaces?: Array<{ name: string; path?: string; goal?: string }>;
+    debug?: boolean;
+    /** New-launch opt-in for Workers labelled ate.dev/worker-opt-in. */
+    workerOptIn?: string;
+  };
+  status?: {
+    phase?: string;
+    actor?: string;
+    conditions?: Array<{ type: string; status: string; reason?: string; message?: string }>;
+    strictStop?: { identity?: AxBackendStopIdentity; completed?: boolean };
+    /** Server-owned acknowledgment after validating the actual template selector. */
+    workerOptIn?: string;
+  };
+}
+
+export interface AxClientOptions {
+  address: string;
+  /** TLS is the default. Plaintext is an explicit in-cluster/test choice. */
+  insecure?: boolean;
+  rpcTimeoutMs?: number;
+  /** PEM trust root for the server certificate; system roots when absent. */
+  caFile?: string;
+  /**
+   * PEM client certificate and key, presented as this client's identity
+   * (mTLS). Both or neither; never combined with `insecure`.
+   */
+  certFile?: string;
+  keyFile?: string;
+  /** Expected TLS server name when it differs from the dialed host. */
+  authority?: string;
+}
+
+/**
+ * Channel credentials and options for an AX gRPC channel. Throws before any
+ * connection when the identity settings contradict each other, so a
+ * misconfiguration can never silently fall back to an unauthenticated channel.
+ */
+export function axChannelSettings(options: AxClientOptions): { credentials: grpc.ChannelCredentials; channelOptions?: Record<string, string> } {
+  const identity = [options.caFile, options.certFile, options.keyFile, options.authority].some((value) => value !== undefined);
+  if (options.insecure && identity) throw new Error("AX plaintext channel cannot use TLS identity settings");
+  if ((options.certFile === undefined) !== (options.keyFile === undefined)) {
+    throw new Error("AX client certificate and key must be configured together");
+  }
+  if (options.authority !== undefined && !/^[A-Za-z0-9_.-]+$/.test(options.authority)) throw new Error("AX authority must be a hostname");
+  if (options.insecure) return { credentials: grpc.credentials.createInsecure() };
+  const read = (file: string | undefined) => file === undefined ? undefined : readFileSync(file);
+  return {
+    credentials: grpc.credentials.createSsl(read(options.caFile), read(options.keyFile), read(options.certFile)),
+    ...(options.authority ? { channelOptions: {
+      "grpc.ssl_target_name_override": options.authority, "grpc.default_authority": options.authority,
+    } } : {}),
+  };
+}
+
+/** Load only from the AX module; Docker startup never loads the AX schema. */
+export function loadAxServiceDefinition(): grpc.ServiceDefinition {
+  const definitions = loadSync(fileURLToPath(new URL("./ax.proto", import.meta.url)), {
+    defaults: true,
+    longs: String,
+    enums: String,
+  });
+  return definitions["ax.v1alpha1.AX"] as grpc.ServiceDefinition;
+}
+
+export class AxClient {
+  private readonly client: grpc.Client;
+  private readonly service = loadAxServiceDefinition();
+  private readonly timeoutMs: number;
+
+  constructor(options: AxClientOptions) {
+    if (!options.address.trim()) throw new Error("AX address is required");
+    this.timeoutMs = options.rpcTimeoutMs ?? 10_000;
+    if (!Number.isSafeInteger(this.timeoutMs) || this.timeoutMs <= 0) {
+      throw new Error("AX rpcTimeoutMs must be a positive integer");
+    }
+    const Client = grpc.makeGenericClientConstructor(this.service, "AX");
+    const channel = axChannelSettings(options);
+    this.client = new Client(options.address, channel.credentials, channel.channelOptions);
+  }
+
+  close(): void {
+    this.client.close();
+  }
+
+  async getTask(ref: AxTaskRef, signal?: AbortSignal): Promise<AxTask | undefined> {
+    validateAxTaskRef(ref);
+    try {
+      return await this.unary<AxTask>("GetTask", ref, signal);
+    } catch (error) {
+      if (hasCode(error, grpc.status.NOT_FOUND)) return undefined;
+      throw error;
+    }
+  }
+
+  /** Recover an uncertain create by querying the same name, never by renaming. */
+  async ensureTask(task: AxTask, options?: { onInitialLookupError(): void }): Promise<AxTask> {
+    validateAxTaskRef(task.metadata);
+    validateAxWorkerOptIn(task.spec.workerOptIn);
+    if (!task.spec.image || !task.spec.command.length) {
+      throw new Error("AX task image and command are required");
+    }
+    const existing = await this.getTask(task.metadata).catch(error => {
+      options?.onInitialLookupError();
+      throw error;
+    });
+    if (existing) return assertSameTask(existing, task);
+    try {
+      const created = assertSameTask(await this.unary<AxTask>("CreateTask", { task }), task);
+      // Older servers may echo unknown spec fields. Require the independent
+      // server acknowledgment and durable placement before any ResumeTask.
+      if (task.spec.workerOptIn) {
+        const persisted = await this.getTask(task.metadata);
+        if (!persisted) throw new Error("AX task worker opt-in was not persisted");
+        return assertSameTask(persisted, task);
+      }
+      return created;
+    } catch (error) {
+      if (!hasCode(error, grpc.status.ALREADY_EXISTS, grpc.status.UNAVAILABLE, grpc.status.DEADLINE_EXCEEDED)) {
+        throw error;
+      }
+      const recovered = await this.getTask(task.metadata);
+      if (!recovered) throw error;
+      return assertSameTask(recovered, task);
+    }
+  }
+
+  /** Ready means the sandbox is available; it never means the agent succeeded. */
+  async waitForReady(
+    ref: AxTaskRef,
+    options: { timeoutMs: number; pollMs?: number; signal?: AbortSignal },
+  ): Promise<AxTask> {
+    validateAxTaskRef(ref);
+    // ponytail: readiness polls at 4 Hz per waiting task; use WatchTask when this loads the control plane.
+    const pollMs = options.pollMs ?? 250;
+    if (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs <= 0 ||
+        !Number.isSafeInteger(pollMs) || pollMs <= 0) {
+      throw new Error("AX readiness timeoutMs and pollMs must be positive integers");
+    }
+    const signal = options.signal
+      ? AbortSignal.any([options.signal, AbortSignal.timeout(options.timeoutMs)])
+      : AbortSignal.timeout(options.timeoutMs);
+    while (true) {
+      signal.throwIfAborted();
+      const task = await this.unary<AxTask>("GetTask", ref, signal);
+      if (task.status?.phase === "Running" &&
+          task.status.conditions?.some((condition) => condition.type === "Ready" && condition.status === "True")) {
+        return task;
+      }
+      if (["Failed", "Terminating", "Suspended"].includes(task.status?.phase ?? "")) {
+        throw new Error(`AX task ${ref.atespace}/${ref.name} is ${task.status?.phase}`);
+      }
+      await delay(pollMs, undefined, { signal });
+    }
+  }
+
+  /** Suspend checkpoints and uploads the sandbox's snapshot within this call's
+   * deadline; a short deadline cancels a large upload and loses the snapshot. */
+  async suspendTask(ref: AxTaskRef, options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<AxTask> {
+    validateAxTaskRef(ref);
+    const timeoutMs = options?.timeoutMs ?? this.timeoutMs;
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error("AX suspend timeoutMs must be a positive integer");
+    return unaryRpc(this.client, this.service.SuspendTask!, ref, { timeoutMs, signal: options?.signal });
+  }
+
+  async resumeTask(ref: AxTaskRef, options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<AxTask> {
+    validateAxTaskRef(ref);
+    const timeoutMs = options?.timeoutMs ?? this.timeoutMs;
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error("AX resume timeoutMs must be a positive integer");
+    return unaryRpc(this.client, this.service.ResumeTask!, ref, { timeoutMs, signal: options?.signal });
+  }
+
+  /** A lost reply is success only if a subsequent query confirms removal. */
+  async deleteTask(ref: AxTaskRef, signal?: AbortSignal): Promise<void> {
+    validateAxTaskRef(ref);
+    try {
+      await this.unary("DeleteTask", ref, signal);
+    } catch (error) {
+      if (hasCode(error, grpc.status.NOT_FOUND)) return;
+      if (hasCode(error, grpc.status.UNAVAILABLE, grpc.status.DEADLINE_EXCEEDED) &&
+          !(await this.getTask(ref, signal))) return;
+      throw error;
+    }
+  }
+
+  /** One dispatch; callers reconcile an unknown reply using GetTask only. */
+  async stopTaskBackend(ref: AxTaskRef, identity: AxBackendStopIdentity): Promise<AxBackendStopReceipt> {
+    return this.backendStopRpc("StopTaskBackend", ref, identity);
+  }
+
+  /** Retires only the original stopped Task; no ref-only DeleteTask fallback. */
+  async retireStoppedTask(ref: AxTaskRef, identity: AxBackendStopIdentity): Promise<AxBackendStopReceipt> {
+    return this.backendStopRpc("RetireStoppedTask", ref, identity);
+  }
+
+  private async backendStopRpc(method: "StopTaskBackend" | "RetireStoppedTask", ref: AxTaskRef,
+    identity: AxBackendStopIdentity): Promise<AxBackendStopReceipt> {
+    validateAxTaskRef(ref);
+    validateStopIdentity(identity);
+    const response = await this.unary<{ strictStop?: { identity?: AxBackendStopIdentity; completed?: boolean } }>(
+      method, { ...ref, strictStop: identity }).catch(() => { throw new Error("AX backend stop receipt is unconfirmed"); });
+    if (!response.strictStop?.completed || !isDeepStrictEqual(response.strictStop.identity, identity)) {
+      throw new Error("AX backend stop receipt is unconfirmed");
+    }
+    return { identity, completed: true };
+  }
+
+  async readBackendStopReceipt(ref: AxTaskRef, identity: AxBackendStopIdentity): Promise<AxBackendStopReceipt | undefined> {
+    validateStopIdentity(identity);
+    const task = await this.getTask(ref).catch(() => { throw new Error("AX backend stop receipt is unconfirmed"); });
+    if (!task?.status?.strictStop) return undefined;
+    if (task.metadata.name !== ref.name || task.metadata.atespace !== ref.atespace
+      || task.status.phase !== "Terminating" || !isDeepStrictEqual(task.status.strictStop.identity, identity)) {
+      throw new Error("AX backend stop receipt identity changed");
+    }
+    return task.status.strictStop.completed ? { identity, completed: true } : undefined;
+  }
+
+  private unary<T>(method: string, request: unknown, signal?: AbortSignal): Promise<T> {
+    return unaryRpc(this.client, this.service[method]!, request, { timeoutMs: this.timeoutMs, signal });
+  }
+}
+
+export function isNonZeroAxUuid(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+    && value !== "00000000-0000-0000-0000-000000000000";
+}
+
+function validateStopIdentity(identity: AxBackendStopIdentity): void {
+  if (!identity || ![identity.operationId, identity.actorUid, identity.workerUid, identity.workerPodUid, identity.actorTemplateUid].every(isNonZeroAxUuid)) {
+    throw new Error("Invalid AX backend stop identity");
+  }
+}
+
+export function validateAxTaskRef(ref: AxTaskRef): void {
+  for (const value of [ref.name, ref.atespace]) {
+    if (typeof value !== "string" || value.length > 63 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(value)) {
+      throw new Error("AX task name and atespace must be RFC 1123 labels (1–63 characters)");
+    }
+  }
+}
+
+export function validateAxWorkerOptIn(value: unknown): asserts value is string | undefined {
+  if (value !== undefined && (typeof value !== "string" || (value !== "" &&
+      !/^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$/.test(value)))) {
+    throw new Error("AX worker opt-in must be a Kubernetes label value (1–63 characters)");
+  }
+}
+
+function hasCode(error: unknown, ...codes: number[]): boolean {
+  return typeof error === "object" && error !== null && "code" in error && codes.includes(Number(error.code));
+}
+
+function assertSameTask(actual: AxTask, expected: AxTask): AxTask {
+  if (!isDeepStrictEqual(actual.metadata.name, expected.metadata.name) ||
+      actual.metadata.atespace !== expected.metadata.atespace ||
+      !isDeepStrictEqual(normalizeSpec(actual.spec), normalizeSpec(expected.spec))) {
+    throw new Error(`AX task ${expected.metadata.atespace}/${expected.metadata.name} already has a different launch configuration`);
+  }
+  if (expected.spec.workerOptIn && actual.status?.workerOptIn !== expected.spec.workerOptIn) {
+    throw new Error("AX task worker opt-in is not acknowledged by the server");
+  }
+  return actual;
+}
+
+/** Proto decoding adds defaults; compare launch values rather than JS shape. */
+function normalizeSpec(spec: AxTask["spec"]): unknown {
+  return {
+    image: spec.image,
+    command: spec.command,
+    env: spec.env ?? [],
+    workspaces: (spec.workspaces ?? []).map((workspace) => ({
+      name: workspace.name, path: workspace.path ?? "", goal: workspace.goal ?? "",
+    })),
+    requests: {
+      cpu: spec.resources?.requests?.cpu ?? "", memory: spec.resources?.requests?.memory ?? "",
+    },
+    limits: {
+      cpu: spec.resources?.limits?.cpu ?? "", memory: spec.resources?.limits?.memory ?? "",
+    },
+    debug: spec.debug ?? false,
+    workerOptIn: spec.workerOptIn ?? "",
+  };
+}
