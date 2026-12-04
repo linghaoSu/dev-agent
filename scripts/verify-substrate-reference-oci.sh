@@ -6,6 +6,8 @@ output=${2:?Supply the build directory}
 version=${3:?Supply the pinned Substrate version}
 base="$(awk '$1 == "defaultBaseImage:" {print $2}' "$ko_config")"
 [[ "$base" =~ ^gcr\.io/distroless/static-debian13:[a-z0-9.-]+@sha256:[0-9a-f]{64}$ ]]
+base_name="${base%@*}"
+base="${base_name%:*}@${base#*@}"
 temp="$(mktemp -d)"
 trap 'rm -rf -- "$temp"' EXIT
 
