@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -114,10 +115,15 @@ try {
   const control = await backend.worker.controlled.store.get(task.id);
   assert.equal(control?.launch.backend, "ax");
   assert(control?.completion);
-  const payload = terminal?.payload as { runnerControlledBackend?: { receipt?: { creation?: { actorUid?: string; templateUid?: string; image?: string } } } } | undefined;
+  const payload = terminal?.payload as { runnerControlledBackend?: { ref?: { name: string }; receipt?: { creation?: { actorUid?: string; templateUid?: string; image?: string } } } } | undefined;
   const creation = payload?.runnerControlledBackend?.receipt?.creation;
+  const actorName = payload?.runnerControlledBackend?.ref?.name;
+  const egressCheck = process.env.FIXTURE_EGRESS_CHECK;
+  assert(actorName && egressCheck);
+
   assert(creation?.actorUid && creation.templateUid);
   assert.equal(creation.image, config.ax.image);
+  execFileSync(egressCheck, [actorName, creation.actorUid], { stdio: "inherit", timeout: 25_000 });
   const wire = await fetch(`${fixtureWire}/receipt`).then(response => response.json());
   assert.deepEqual(wire, { responseCount: 1 });
   const reservations = await prisma.axCredentialReservation.count({ where: { taskId: task.id } });
@@ -134,7 +140,7 @@ try {
   assert.equal(await backend.worker.controlled.store.get(unlisted.id), undefined);
   assert.deepEqual(await fetch(`${fixtureWire}/receipt`).then(response => response.json()), { responseCount: 1 });
 
-  console.log(`Controlled Worker turn completed head=${fixture.head} image=${creation.image} backend=ax requests=1 reservations=0; unlisted route=docker, no controlled launch`);
+  console.log(`Controlled Worker turn completed head=${fixture.head} image=${creation.image} backend=ax requests=1 reservations=0 policy=verified; unlisted route=docker, no controlled launch`);
 } finally {
   await queue.close();
   await backend?.close();

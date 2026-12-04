@@ -8,6 +8,7 @@ on:
       - 'fixtures/ax-cache/**'
       - 'fixtures/ax-workspace/**'
       - 'fixtures/ax-controlled-rollout/Dockerfile'
+      - 'fixtures/ax-controlled-rollout/*.go'
       - 'fixtures/ax-controlled-rollout/*.mjs'
       - 'fixtures/ax-controlled-rollout/*.mts'
       - 'fixtures/ax-controlled-rollout/*.sh'
@@ -199,6 +200,7 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           controlled_inputs=(
             fixtures/ax-controlled-rollout/Dockerfile
+            ':(glob)fixtures/ax-controlled-rollout/*.go'
             ':(glob)fixtures/ax-controlled-rollout/*.mjs'
             ':(glob)fixtures/ax-controlled-rollout/*.mts'
             ':(glob)fixtures/ax-controlled-rollout/*.sh'

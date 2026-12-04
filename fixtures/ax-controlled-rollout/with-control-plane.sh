@@ -260,5 +260,7 @@ if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
   forward "$namespace" git-fixture 8080 FIXTURE_GITLAB_ADDRESS
   forward "$namespace" redis 6379 FIXTURE_REDIS_ADDRESS
   export GITLAB_URL=http://git-fixture.ax-controlled-rollout.svc.cluster.local:8080
-  pnpm exec tsx "$fixture_source/worker-turn.mts"
+  cp "$fixture_source/check-egress.go" "$GITHUB_WORKSPACE/substrate/controlled-rollout-check-egress.go"
+  (cd "$GITHUB_WORKSPACE/substrate" && go build -o "$tmp/check-egress" controlled-rollout-check-egress.go)
+  FIXTURE_EGRESS_CHECK="$tmp/check-egress" pnpm exec tsx "$fixture_source/worker-turn.mts"
 fi
