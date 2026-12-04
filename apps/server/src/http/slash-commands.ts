@@ -606,9 +606,9 @@ export function formatSessionAgentMismatchNote(activeAgent: AgentName, requested
   ].join("\n");
 }
 
-export function formatSessionUrlNote(details: Pick<SessionAttachDetails, "webUrl" | "cliCommand" | "itermUrl">): string {
+export function formatSessionUrlNote(details: Pick<SessionAttachDetails, "webUrl" | "cliCommand" | "itermUrl" | "waitingForAttach">): string {
   const lines = [
-    "当前 MR 有一个可用的交互会话：",
+    details.waitingForAttach ? "通过 GitLab 登录后首次连接 WebTTY 将启动 Agent：" : "当前 MR 有一个可用的交互会话：",
     "",
     `WebTTY：${details.webUrl}`,
     "",

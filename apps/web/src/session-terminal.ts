@@ -26,6 +26,7 @@ export function sessionTerminalCloseMessage({ code, reason }: Pick<CloseEvent, "
   if (code === 4401) return "登录或连接凭据无效，请确认登录和会话状态后重试。";
   if (code === 4403 && reason === "Session authorization revoked") return "会话已结束或访问权限已撤销，请刷新任务查看状态，需要时重新开启会话。";
   if (code === 4403) return "当前登录用户不能连接这条会话。";
+  if (code === 4410 && reason === "agent_executable_unavailable") return "Runner 镜像找不到所选 Agent 的可执行文件。请联系管理员安装对应的 Agent 或配置可用的可执行文件，然后开启新会话。";
   if (code === 4404) return "当前会话不可连接，请刷新任务查看会话状态。";
   if (code === 4409 && reason === "custom_gateway_token_issue_failed") return "自定义网关的代理令牌签发失败。请稍后开启新会话，或在 MR 中重新执行 /session open。";
   if (code === 4409 && reason === "credential_lookup_error") return "凭证门禁或凭证注入查询异常，请稍后重试连接。";
