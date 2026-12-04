@@ -43,6 +43,7 @@ on:
       - 'apps/server/src/session-terminal-replay.ts'
       - 'apps/server/src/credential-*.ts'
       - 'apps/server/src/ax-credential-refresh.ts'
+      - 'apps/server/src/ax-controlled-request-environment.ts'
       - 'apps/server/src/proxy-task-token.ts'
       - 'apps/server/src/provider-config.ts'
       - 'apps/server/src/runner-options.ts'
@@ -222,7 +223,7 @@ jobs:
             apps/server/src/config.ts apps/server/src/startup-steps.ts apps/server/src/ax-backend.ts
             apps/server/src/credential-delivery.ts apps/server/src/prisma-store.ts apps/server/src/proxy-task-token.ts
             apps/server/src/task-controlled-backend.ts apps/server/src/runner-route.ts
-            apps/server/src/ax-credential-refresh.ts docker/codex-controlled-environment.mjs
+            apps/server/src/ax-credential-refresh.ts apps/server/src/ax-controlled-request-environment.ts docker/codex-controlled-environment.mjs
             apps/server/src/worker.ts apps/server/src/task-queue.ts ':(glob)apps/server/src/task-control*.ts'
             apps/server/src/ax-task-controlled-agent.ts apps/server/src/gitlab-context.ts tests/helpers/enforce-worker.ts
             ':(glob)packages/runner/src/ax/substrate-read*'

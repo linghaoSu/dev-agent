@@ -9,7 +9,8 @@ import { CodexControlledBridgeClient, codexBridgeBindingHash, codexControlledNat
   type CodexBridgeJournalRecord, type CodexBridgeOperation, type CodexBridgeProcessBirth, type CodexBridgeStatus, type CodexBridgeTransport, type CodexBridgeQuietFence, type CodexBridgeExecutionExit } from "@ci-agent/runner/src/codex-controlled-bridge.ts";
 import { assertRunnerExecutionCheckpoint, type TaskQueueStore } from "./store.ts";
 import { isBootstrapNotification, taskControlHash, type PrismaTaskControlStore, type TaskControlClaim, type TaskControlLaunch, type TaskControlNative } from "./task-control.ts";
-import { createCodexControlledEnvironment, codexControlledEnvironmentFile, codexControlledTransportEnvironment } from "../../../docker/codex-controlled-environment.mjs";
+import { createCodexControlledEnvironment, codexControlledEnvironmentFile } from "../../../docker/codex-controlled-environment.mjs";
+import { controlledRequestEnvironment } from "./ax-controlled-request-environment.ts";
 import type { ControlledDockerTarget, ControlledRuntimePins, ControlledRuntimeIsolationPolicy, ControlledRuntimePlan, ControlledRuntimeRecord, ControlledRuntimeBootstrapFailure, ControlledRuntimeShutdown, ControlledProcessReference, ControlledIsolationRoles, ControlledRuntimeSnapshot, ControlledHelperReceipt } from "./task-control-types.ts";
 // Defined in task-control-types.ts so task-control.ts can use them without this
 // module; re-exported here under the same names.
@@ -139,7 +140,7 @@ export function prepareControlledRuntime(input: {
   // container. Its synthetic TaskRef is never sent to an AX service.
   const task = input.backend === "ax" ? input.route as AxTaskRef : { name: "controlled-docker", atespace: "docker" };
   const daemon = ["node", BRIDGE, "daemon", "--root", root];
-  const transport = capsule && codexControlledTransportEnvironment(capsule, envScope);
+  const transport = capsule && controlledRequestEnvironment(capsule, envScope);
   const upload = planAxExecution(task, { executionId: input.executionId, workspace: input.executionRoot, cwd: binding.cwd,
     command: input.backend === "ax" ? withAxNodeGypCache(daemon, home, path.posix.join(home, ".cache")) : daemon,
     ...(transport ? { env: transport } : {}),
