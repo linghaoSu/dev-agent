@@ -86,6 +86,15 @@ func TestFixedRevisionGuestRouter(t *testing.T) {
 		}
 	}
 
+	interactive := exec.CommandContext(ctx, "pnpm", "exec", "tsx", "fixtures/ax-workspace/session-lifecycle.mts",
+		"ax", router, ref.Atespace, ref.Name)
+	interactive.Dir = root
+	output, err := interactive.CombinedOutput()
+	t.Logf("Guest Router interactive session:\n%s", output)
+	if err != nil || !strings.Contains(string(output), "Interactive ax owner reconnect preserved process and input order") {
+		t.Fatalf("Guest Router interactive session had no expected receipt: %v", err)
+	}
+
 	if _, err := api.DeleteActor(ctx, &ateapipb.DeleteActorRequest{Actor: ref, AnyState: true}); err != nil {
 		t.Fatal(err)
 	}

@@ -11,6 +11,11 @@ on:
       - 'packages/runner/src/commands.ts'
       - 'packages/runner/src/ax/execution.ts'
       - 'packages/runner/src/ax/client.ts'
+      - 'packages/runner/src/agent-runner.ts'
+      - 'packages/runner/src/ax/interactive.ts'
+      - 'apps/server/src/session.ts'
+      - 'tests/helpers/enforce-session.ts'
+      - 'tests/helpers/enforce-fixture.ts'
       - 'packages/runner/src/ax/guest*'
       - 'packages/runner/src/ax/grpc.ts'
       - 'docker/ax-runner.Dockerfile'
@@ -89,8 +94,9 @@ jobs:
           docker_image=fixed-revision-docker:fixture
           docker build --target runtime -t "$docker_image" fixtures/ax-workspace
           pnpm exec tsx fixtures/ax-workspace/prepare-host.mts "$fixture" "$docker_image"
+          pnpm exec tsx fixtures/ax-workspace/session-lifecycle.mts docker
           node scripts/bundle-ax-workspace.mjs "$fixture/image/workspace.mjs"
-          cp fixtures/ax-workspace/{Dockerfile,guest.mjs,lifecycle-process.mjs} docker/ci-agent-hover-ts.mjs "$fixture/image/"
+          cp fixtures/ax-workspace/{Dockerfile,guest.mjs,lifecycle-process.mjs,interactive-child.mjs} docker/ci-agent-hover-ts.mjs "$fixture/image/"
           cp fixtures/ax-workspace/router-bootstrap.mjs "$fixture/image/"
           docker build --target guest-smoke -f docker/ax-runner.Dockerfile -t fixed-revision-ax-guest:fixture .
           guest=$(docker create fixed-revision-ax-guest:fixture)
