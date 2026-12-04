@@ -170,4 +170,4 @@ The 审查视图 (review view) card is visible to every signed-in user and edita
 
 ## Interactive sessions (WebTTY)
 
-On an AX deployment with GitLab OAuth, open a resumable task and use its **Terminal** tab to start or reconnect to your session. An AX merge request comment can open a session when the deployment verifies GitLab webhooks. On Docker, availability depends on the deployment's session settings. See [Interactive sessions](session.md) for permissions, fixed-size terminals, CLI, and iTerm.
+On an AX deployment with GitLab OAuth, open a resumable task and use its **Terminal** tab to start or reconnect to your session. You can also post `/session open` on a merge request to open an AX session. On Docker, availability depends on the deployment's session settings. See [Interactive sessions](session.md) for permissions, fixed-size terminals, CLI, and iTerm.

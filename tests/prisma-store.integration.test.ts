@@ -72,6 +72,21 @@ afterEach(async () => {
   await Promise.all(openClients.splice(0).map((client) => client.$disconnect()));
 });
 
+describePrisma("AX MR session note consumption", () => {
+  it("allows exactly one replica to consume a note and preserves MR scope", async () => {
+    const first = new PrismaTaskStore(await freshPrismaClient());
+    const second = new PrismaTaskStore(await freshPrismaClient({ truncate: false }));
+    const attempts = await Promise.all([
+      first.consumeAxMrSessionNote(7, 3, 4_294_967_296),
+      second.consumeAxMrSessionNote(7, 3, 4_294_967_296),
+    ]);
+    expect(attempts.sort()).toEqual([false, true]);
+    expect(await second.consumeAxMrSessionNote(7, 3, 4_294_967_296)).toBe(false);
+    expect(await second.consumeAxMrSessionNote(7, 4, 4_294_967_296)).toBe(true);
+    expect(await second.consumeAxMrSessionNote(8, 3, 4_294_967_296)).toBe(true);
+  });
+});
+
 describePrisma("private review view questions", () => {
   it("recovers a completed answer for the same viewer and keeps it private after stale or cancelled writes", async () => {
     const db = await freshPrismaClient();

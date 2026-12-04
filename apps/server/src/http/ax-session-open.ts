@@ -30,6 +30,7 @@ export async function openAxTaskSession(
   task: Task,
   user: AuthenticatedGitLabUser,
   source?: "gitlab",
+  beforeOpen?: () => Promise<void>,
 ) {
   assertAxBusinessTaskSessionAllowed(task);
   if (task.mergeRequest) {
@@ -46,6 +47,7 @@ export async function openAxTaskSession(
       throw new SessionActionError("merge_request_changed", 409, "Merge request lifecycle changed; refresh the task");
     }
   }
+  await beforeOpen?.();
   const { webUrl } = source ? await sessions.open(task, user, source) : await sessions.open(task, user);
   const current = await store.getSession(task.id);
   if (!current || current.status !== "OPEN" || current.gitlabUserId !== user.id) throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
