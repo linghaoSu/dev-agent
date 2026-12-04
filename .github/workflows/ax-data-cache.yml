@@ -95,6 +95,10 @@ on:
         description: Verify isolated AX Control, native TLS, and Worker rollout
         type: boolean
         default: false
+      native-webtty:
+        description: Exercise signed-in task detail and the pinned native AX terminal
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -170,7 +174,8 @@ jobs:
           printf 'FIXED_REVISION_IMAGE=%s\nFIXED_REVISION_HOST_RECEIPT=%s\n' "$digest" "$fixture/host.json" >> "$GITHUB_ENV"
       - name: Verify DATA Tag reuse and fixed workspace lifecycle
         env:
-          RUN_CONTROLLED_PREFLIGHT: ${{ inputs.controlled-rollout-preflight }}
+          RUN_CONTROLLED_PREFLIGHT: ${{ inputs.controlled-rollout-preflight || inputs.native-webtty }}
+          FIXTURE_NATIVE_WEBTTY: ${{ inputs.native-webtty && '1' || '0' }}
         working-directory: substrate
         run: |
           set -o pipefail

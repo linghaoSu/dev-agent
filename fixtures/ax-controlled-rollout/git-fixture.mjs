@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { basename, join } from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -64,8 +65,59 @@ for (const [endpoint, data] of supplied) {
   }
 }
 
-createServer((request, reply) => {
+const fixtureOauthUsers = new Map([
+  ["owner", { id: 1, username: "fixture", state: "active" }],
+  ["other", { id: 2, username: "fixture-other", state: "active" }],
+]);
+const fixtureOauthCodes = new Map();
+const oauthJson = (reply, status, value) =>
+  reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+
+createServer(async (request, reply) => {
   const url = new URL(request.url, origin);
+  if (process.env.FIXTURE_NATIVE_WEBTTY === "1") {
+    if (request.method === "GET" && url.pathname === "/oauth/authorize") {
+      const username = url.searchParams.get("fixture_user");
+      const callback = new URL(url.searchParams.get("redirect_uri") ?? origin);
+      const challenge = url.searchParams.get("code_challenge");
+      const state = url.searchParams.get("state");
+      if (!fixtureOauthUsers.has(username) || callback.hostname !== "127.0.0.1" || callback.protocol !== "http:" ||
+          callback.pathname !== "/api/auth/gitlab/callback" || !callback.port || callback.username || callback.password ||
+          url.searchParams.get("client_id") !== "fixture-session-client" ||
+          url.searchParams.get("code_challenge_method") !== "S256" || !challenge || !state) return reply.writeHead(400).end();
+      const code = randomUUID();
+      fixtureOauthCodes.set(code, { username, challenge, callback: callback.href });
+      callback.searchParams.set("code", code);
+      callback.searchParams.set("state", state);
+      return reply.writeHead(302, { location: callback.href }).end();
+    }
+    if (request.method === "POST" && url.pathname === "/oauth/token") {
+      let body = "";
+      for await (const fragment of request) {
+        body += fragment.toString();
+        if (body.length > 4096) return reply.writeHead(413).end();
+      }
+      const fields = new URLSearchParams(body);
+      const code = fields.get("code");
+      const receipt = fixtureOauthCodes.get(code);
+      fixtureOauthCodes.delete(code);
+      if (!receipt || fields.get("client_id") !== "fixture-session-client" ||
+          fields.get("client_secret") !== "fixture-session-secret" ||
+          fields.get("grant_type") !== "authorization_code" || fields.get("redirect_uri") !== receipt.callback ||
+          createHash("sha256").update(fields.get("code_verifier") ?? "").digest("base64url") !== receipt.challenge)
+        return oauthJson(reply, 400, { error: "invalid_grant" });
+      return oauthJson(reply, 200, { access_token: `fixture-oauth-${receipt.username}`,
+        refresh_token: `fixture-refresh-${receipt.username}`, expires_in: 1800, scope: "api write_repository" });
+    }
+    if (request.method === "GET" && url.pathname === "/api/v4/user") {
+      const match = /^Bearer fixture-oauth-(owner|other)$/.exec(request.headers.authorization ?? "");
+      if (!match) return oauthJson(reply, 401, { error: "fixture identity required" });
+      return oauthJson(reply, 200, fixtureOauthUsers.get(match[1]));
+    }
+    if (request.method === "GET" && url.pathname === "/api/v4/projects/123/members/all/2") {
+      return oauthJson(reply, 200, { id: 2, username: "fixture-other", access_level: 40 });
+    }
+  }
   if (request.method === "GET" && supplied.has(url.pathname)) {
     return reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(supplied.get(url.pathname)));
   }

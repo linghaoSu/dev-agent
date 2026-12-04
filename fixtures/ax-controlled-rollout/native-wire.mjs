@@ -10,14 +10,20 @@ const syntheticKey = "fixture-native-api-key";
 const model = "gpt-5.4";
 const authority = "api.openai.com:443";
 const answer = "SYNTHETIC_CONTROLLED_RESULT";
-function stream() {
+function stream(replyText = answer) {
   const item = { id: "msg_fixture", type: "message", role: "assistant", status: "completed",
-    content: [{ type: "output_text", text: answer, annotations: [] }] };
+    content: [{ type: "output_text", text: replyText, annotations: [] }] };
   const response = { id: "resp_fixture", object: "response", status: "completed", model, output: [item],
     usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } };
   return [
     { type: "response.created", response: { ...response, output: [] } },
     { type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress", content: [] } },
+    ...(replyText === answer ? [] : [
+      { type: "response.content_part.added", item_id: item.id, output_index: 0, content_index: 0,
+        part: { type: "output_text", text: "", annotations: [] } },
+      { type: "response.output_text.delta", item_id: item.id, output_index: 0, content_index: 0, delta: replyText },
+      { type: "response.output_text.done", item_id: item.id, output_index: 0, content_index: 0, text: replyText },
+    ]),
     { type: "response.output_item.done", output_index: 0, item },
     { type: "response.completed", response },
   ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
@@ -120,13 +126,16 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false } = {}) 
     if (!bytes) return reply.writeHead(400).end();
     // The complete bounded body is inspected only for fixed comparisons.
     // The counters never contain a prompt, header, hostname or model string.
+    let replyText = answer;
     try {
-      const parsed = JSON.parse(Buffer.concat(body).toString("utf8"));
+      const requestText = Buffer.concat(body).toString("utf8");
+      const parsed = JSON.parse(requestText);
+      if (requestText.includes("WEBTTY_FIXTURE_REQUEST")) replyText = "WEBTTY_FIXTURE_RESPONSE";
       if (parsed?.model === model) wire.postModelMatch++;
       if (parsed?.type === "response.create") wire.postResponseCreateType++;
     } catch { /* Preserve the fixture's existing HTTP response. */ }
     responseCount++;
-    reply.writeHead(200, { "content-type": "text/event-stream" }).end(stream());
+    reply.writeHead(200, { "content-type": "text/event-stream" }).end(stream(replyText));
   });
   upstream.on("secureConnection", socket => {
     wire.tls++;

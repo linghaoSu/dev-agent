@@ -72,6 +72,17 @@ base_hash=$(native_hash "$AX_ROLLOUT_NATIVE_BASE")
 runner_hash=$(native_hash "$AX_RUNNER_IMAGE")
 [[ "$base_hash" =~ ^[a-f0-9]{64}$ && "$base_hash" == "$runner_hash" ]]
 printf "Native fixture image=%s verified-codex-sha256=%s\n" "$AX_RUNNER_IMAGE" "$runner_hash"
+if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
+  docker run --pull=never --rm --network none --entrypoint node "$AX_RUNNER_IMAGE" -e '
+    const assert = require("node:assert/strict"), fs = require("node:fs"), crypto = require("node:crypto");
+    const pins = require("/opt/ci-agent/codex-controlled-image-pins.json").sessionPty;
+    assert(pins, "AX image does not ship the terminal helper pins");
+    for (const [path, expected] of [["/opt/ci-agent/ax-session-pty.mjs", pins.moduleHash], ["/usr/bin/stty", pins.sttyHash]]) {
+      assert.equal(crypto.createHash("sha256").update(fs.readFileSync(path)).digest("hex"), expected);
+    }
+    console.log("Pinned AX image includes the exact terminal helper and stty");
+  '
+fi
 # The hosted checkout owns the openssl outputs, while the image opens them
 # as its own UID with no DAC override. Keep the fixture copies owner-only.
 wire_identity=$(docker run --pull=never --rm --network none --cap-drop ALL \
@@ -119,6 +130,8 @@ spec:
         - name: git-fixture
           image: $AX_RUNNER_IMAGE
           command: ["node", "/opt/fixture/git-fixture.mjs"]
+          env:
+            - {name: FIXTURE_NATIVE_WEBTTY, value: "${FIXTURE_NATIVE_WEBTTY:-0}"}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
           readinessProbe: {httpGet: {path: /receipt, port: $wire_receipt_port}}
           volumeMounts:

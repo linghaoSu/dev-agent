@@ -611,6 +611,12 @@ try {
   assert.equal(await backend.worker.controlled.store.get(unlisted.id), undefined);
   assert.deepEqual(await fetch(`${fixtureWire}/receipt`).then(response => response.json()), { responseCount: 1 });
 
+  if (process.env.FIXTURE_NATIVE_WEBTTY === "1") {
+    const { verifyHostedWebtty } = await import("./webtty-session.mts");
+    await verifyHostedWebtty({ config, taskId: task.id, hostGitLab, backend, db: prisma, store,
+      queue, runner: docker, workspace: workspaceProvider, delivery: credentialDelivery });
+  }
+
   console.log(`Controlled Worker turn completed head=${fixture.head} image=${creation.image} backend=ax requests=1 reservations=0 policy=verified; unbound refused before route claim, eligible unlisted route=docker, no controlled launch`);
 } catch (error) {
   failed = true;
