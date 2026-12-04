@@ -5,12 +5,13 @@
  * 默认分支快照与 git archive 不在端口里，由组合根交入（P2 待定 4，阶段二再定工作区端口）。
  */
 import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { reviewViewHoverConfig, type AppConfig } from "../../config.ts";
 import type { ModulePorts } from "../../ports/capability-module.ts";
 import { GOINDEX_PATH, HOVER_FALLBACK_TYPESCRIPT_DIR } from "../../runner-image-paths.ts";
+import { CODE_INDEX_EXTRACTOR_PATH } from "../../services/code-index/code-index-run.ts";
 import { CodeIndexService } from "../../services/code-index/service.ts";
 import type { DependencyScanGitLab } from "./dependency-scan.ts";
 import type { SymbolScanDeps } from "./dependency-symbols.ts";
@@ -18,12 +19,15 @@ import type { SymbolScanDeps } from "./dependency-symbols.ts";
 /** 存储区名：符号扫描的临时目录（storage-area.ts 映射到悬停根目录下原来的 `work`）。 */
 export const SYMBOL_SCAN_WORK_AREA = "symbol-scan-work";
 
+const TYPESCRIPT_INDEX_FILE = "index.json.gz";
+const AX_INDEX_MAX_CLEAR_BYTES = 128 * 1024 * 1024;
+
 // The scratch cwd and final repository argv come from the owned AX tool invocation.
-export const SCAN_AX_GO_REFS = `
+const ARCHIVE_AX_PROJECT = `
   const { execFileSync } = require("node:child_process");
-  const { mkdirSync, readFileSync, writeFileSync } = require("node:fs");
+  const { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } = require("node:fs");
   const path = require("node:path");
-  const [goindex, commit, repository] = process.argv.slice(1);
+  const [tool, commit, repository] = process.argv.slice(2);
   const options = { stdio: ["ignore", "ignore", "inherit"] };
   const cwd = process.cwd();
   const tree = path.join(cwd, "tree");
@@ -33,9 +37,33 @@ export const SCAN_AX_GO_REFS = `
   mkdirSync(tree);
   execFileSync("git", ["-C", repository, "archive", "--format=tar", "--output", archive, commit], options);
   execFileSync("tar", ["-xf", archive, "-C", tree], options);
+  unlinkSync(archive);
+`;
+
+export const SCAN_AX_GO_REFS = `${ARCHIVE_AX_PROJECT}
   const { modules } = JSON.parse(readFileSync("modules.json", "utf8"));
   writeFileSync("refs.json", JSON.stringify({ dir: tree, modules }));
-  execFileSync(goindex, ["refs", "refs.json"], { stdio: ["ignore", "inherit", "inherit"] });
+  execFileSync(tool, ["refs", "refs.json"], { stdio: ["ignore", "inherit", "inherit"] });
+`;
+
+export const SCAN_AX_TYPESCRIPT_INDEX = `${ARCHIVE_AX_PROJECT}
+  function removeSymlinks(dir) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const leaf = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) unlinkSync(leaf);
+      else if (entry.isDirectory()) removeSymlinks(leaf);
+    }
+  }
+  removeSymlinks(tree);
+  (async () => {
+    const { buildBundledCodeIndex } = await import(require("node:url").pathToFileURL(tool).href);
+    if (typeof buildBundledCodeIndex !== "function") {
+      process.exitCode = 65;
+      return;
+    }
+    const summary = buildBundledCodeIndex({ dir: tree, out: "${TYPESCRIPT_INDEX_FILE}", fallbackTypescript: readFileSync("compiler-dir", "utf8") });
+    if (!summary.ok) throw new Error("Bundled index build failed");
+  })().catch(() => { process.exitCode = 1; });
 `;
 
 function parseGoRefs(outcome: Awaited<ReturnType<ModulePorts["containers"]["runOnce"]>>):
@@ -90,16 +118,41 @@ export function profileSymbolScanDeps(deps: ProfileSymbolScanDeps, ports: Pick<M
       return outcome.status === "failed" ? outcome.reason : undefined;
     },
     ...(scopedAxRun && canRunScopedAxTool && gitlab ? {
-      projectGoRefs: (project) => canRunScopedAxTool(project) ? {
+      projectSymbolScan: (project) => canRunScopedAxTool(project) ? {
         resolveHead: () => gitlab.getBranchHeadSha(project.id, project.defaultBranch),
-        scan: async (commit, modules) => parseGoRefs(await scopedAxRun({
+        goRefs: async (commit, modules) => parseGoRefs(await scopedAxRun({
           project: { id: project.id, pathWithNamespace: project.pathWithNamespace },
           commit,
           checkout: { kind: "project" },
-          command: ["node", "--input-type=commonjs", "-e", SCAN_AX_GO_REFS, GOINDEX_PATH, commit],
+          command: ["node", "--input-type=commonjs", "-e", SCAN_AX_GO_REFS, "ax-project-go", GOINDEX_PATH, commit],
           inputFiles: { "modules.json": Buffer.from(JSON.stringify({ modules })) },
           timeoutMs: hover.codeIndexTimeoutMs,
         })),
+        buildIndex: async (commit, workDir) => {
+          try {
+            const result = await scopedAxRun({
+              project: { id: project.id, pathWithNamespace: project.pathWithNamespace },
+              commit,
+              checkout: { kind: "project" },
+              command: ["node", "--max-old-space-size=3072", "--input-type=commonjs", "-e",
+                SCAN_AX_TYPESCRIPT_INDEX, "ax-project-typescript", CODE_INDEX_EXTRACTOR_PATH, commit],
+              inputFiles: { "compiler-dir": Buffer.from(HOVER_FALLBACK_TYPESCRIPT_DIR) },
+              outputFiles: [TYPESCRIPT_INDEX_FILE],
+              timeoutMs: hover.codeIndexTimeoutMs,
+            });
+            if (result.timedOut) return "AX TypeScript 索引超时";
+            if (result.exitCode === 65) return "AX runner 镜像尚不支持项目 TypeScript 索引";
+            const index = result.files.get(TYPESCRIPT_INDEX_FILE);
+            if (result.exitCode !== 0 || !index) return "AX TypeScript 索引未完整返回";
+            await mkdir(workDir, { recursive: true });
+            const built = path.join(workDir, TYPESCRIPT_INDEX_FILE);
+            await writeFile(built, index, { flag: "wx" });
+            if (await symbolScanIndex.saveTransferred(project.id, commit, built, AX_INDEX_MAX_CLEAR_BYTES)) return;
+            return "AX TypeScript 索引格式无效或解压超过上限";
+          } catch {
+            return "AX TypeScript 索引构建或传输失败";
+          }
+        },
       } : undefined,
     } : {}),
     // project-profile-design §2.6.6: Go consumers, syntactic, in the runner image's goindex; no network, read-only checkout.

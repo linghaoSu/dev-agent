@@ -326,10 +326,10 @@ export class CodeIndexStore {
   }
 
   /** The parsed file when it is of this format version; no side effects. */
-  private async read(file: string): Promise<CodeIndexData | undefined> {
+  private async read(file: string, maxOutputLength?: number): Promise<CodeIndexData | undefined> {
     let data: CodeIndexData;
     try {
-      data = JSON.parse(gunzipSync(await readFile(file)).toString("utf8")) as CodeIndexData;
+      data = JSON.parse(gunzipSync(await readFile(file), { maxOutputLength }).toString("utf8")) as CodeIndexData;
     } catch {
       return undefined;
     }
@@ -360,6 +360,13 @@ export class CodeIndexStore {
     this.memory.set(key, index);
     while (this.memory.size > MEMORY_SLOTS) this.memory.delete(this.memory.keys().next().value!);
     return index;
+  }
+
+  /** Accepts a transferred index only after its complete payload validates. */
+  async saveTransferred(projectId: number, headSha: string, built: string, maxOutputLength: number): Promise<boolean> {
+    if (!(await this.read(built, maxOutputLength))) return false;
+    await this.save(projectId, headSha, built);
+    return true;
   }
 
   /** Moves a freshly built file into place, then prunes. */

@@ -105,6 +105,11 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 			StaleRejected bool
 			RetryNoop     bool
 		}
+		TSIndex struct {
+			PinnedHead          string
+			MatchedDocker       bool
+			RepoCompilerIgnored bool
+		}
 		GoSymbols struct {
 			PinnedHead    string
 			MatchedDocker bool
@@ -122,12 +127,14 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 		guest.Pid <= 0 || guest.Content != host.Docker.Content ||
 		guest.ProjectInput.PinnedHead != host.Head || guest.ProjectInput.RecoveredInstalls != 2 ||
 		!guest.ProjectInput.CrossScopeRejected || guest.GoSymbols.PinnedHead != host.Head ||
-		!guest.GoSymbols.MatchedDocker || !guest.GoSymbols.ExportIgnored {
+		!guest.GoSymbols.MatchedDocker || !guest.GoSymbols.ExportIgnored || guest.TSIndex.PinnedHead != host.Head ||
+		!guest.TSIndex.MatchedDocker || !guest.TSIndex.RepoCompilerIgnored {
 		t.Fatalf("Guest did not match the host pinned revision and advanced branch: %v", err)
 	}
 	t.Logf("AX project inputs image=%s pinned-head=%s recovered-installs=%d cross-scope-rejected=true",
 		image, guest.ProjectInput.PinnedHead, guest.ProjectInput.RecoveredInstalls)
 	t.Logf("AX Go symbols image=%s pinned-head=%s matched-Docker=true export-ignored=true", image, guest.GoSymbols.PinnedHead)
+	t.Logf("AX TypeScript index image=%s pinned-head=%s matched-Docker=true repo-compiler-ignored=true", image, guest.TSIndex.PinnedHead)
 	rebase := guest.Rebase
 	if rebase.Source != host.Head || rebase.Stale != host.Base || rebase.Target == rebase.Source ||
 		rebase.Candidate == rebase.Source || rebase.Candidate == rebase.Target ||

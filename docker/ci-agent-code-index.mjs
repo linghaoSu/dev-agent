@@ -107,8 +107,8 @@ export function listSources(repo) {
  * tsconfig.json, solution-style references, Volar for Vue): the same Program as §18.8's types.
  */
 class Projects {
-  constructor(repo, fallbackDir) {
-    this.side = new Side(repo, fallbackDir, true);
+  constructor(repo, fallbackDir, bundledOnly) {
+    this.side = new Side(repo, fallbackDir, true, bundledOnly);
     this.ts = this.side.ts;
     this.vue = this.side.vue;
   }
@@ -239,8 +239,8 @@ function qualifiedName(ts, node) {
 }
 
 /** Module resolution; `.vue` specifiers TS does not resolve go through `paths` / relative paths by hand. */
-function resolveModule(ts, spec, containingFile, options) {
-  const resolved = ts.resolveModuleName(spec, containingFile, options, ts.sys).resolvedModule;
+function resolveModule(ts, spec, containingFile, options, sys) {
+  const resolved = ts.resolveModuleName(spec, containingFile, options, sys).resolvedModule;
   if (resolved) return resolved.resolvedFileName;
   if (!/\.vue$/.test(spec)) return undefined;
   const candidates = [];
@@ -251,14 +251,15 @@ function resolveModule(ts, spec, containingFile, options) {
       for (const target of targets) candidates.push(join(options.pathsBasePath ?? options.baseUrl ?? "", target.replace(/\*$/, "") + spec.slice(prefix.length)));
     }
   }
-  return candidates.find((file) => ts.sys.fileExists(file));
+  return candidates.find((file) => sys.fileExists(file));
 }
 
 /** One per checkout; `index()` builds cold, or incrementally from a previous index. */
 export class Indexer {
-  constructor(repo, { fallbackTypescript } = {}) {
+  constructor(repo, { fallbackTypescript, bundledOnly = false } = {}) {
     this.repo = realpathSync(repo);
     this.fallbackTypescript = fallbackTypescript;
+    this.bundledOnly = bundledOnly;
   }
 
   /**
@@ -292,7 +293,7 @@ export class Indexer {
     let rewalked = 0;
     // A deletion alone walks nothing itself, but its dependents must be walked again (!233 review).
     if (changed.size) {
-      const projects = new Projects(this.repo, this.fallbackTypescript);
+      const projects = new Projects(this.repo, this.fallbackTypescript, this.bundledOnly);
       this.projects = projects;
       const walkAll = (list) => {
         // Asked again on every pass: a pass may add files outside every tsconfig as extra roots,
@@ -690,7 +691,7 @@ export class Indexer {
       if (ts.isCallExpression(node) && node.arguments.length && ts.isStringLiteralLike(node.arguments[0])
         && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) {
         const line = lineOf(node.getStart(sourceFile));
-        const resolved = resolveModule(ts, node.arguments[0].text, abs, program.getCompilerOptions());
+        const resolved = resolveModule(ts, node.arguments[0].text, abs, program.getCompilerOptions(), this.projects.side.sys);
         const targetFile = resolved ? this.rel(resolved) : undefined;
         if (line !== undefined && targetFile) {
           resolvedInto.add(targetFile);
@@ -766,7 +767,7 @@ export class Indexer {
   /** Whether an import specifier names a package (not a path or an alias into this repository). */
   isExternalSpec(ts, spec, containingFile, options) {
     if (!spec || spec.startsWith(".") || spec.startsWith("/")) return false;
-    const resolved = resolveModule(ts, spec, containingFile, options);
+    const resolved = resolveModule(ts, spec, containingFile, options, this.projects.side.sys);
     if (!resolved) return !/^[@~#]\//.test(spec);
     // In the repository (an alias like `@/x`): not a package. `rel` also maps symlinks and drops node_modules.
     return resolved.includes("/node_modules/") || this.rel(resolved) === undefined;
@@ -1014,7 +1015,7 @@ export class Indexer {
             if (lazy) {
               const call = ts.isCallExpression(lazy.body) ? lazy.body : undefined;
               if (call && call.expression.kind === ts.SyntaxKind.ImportKeyword && ts.isStringLiteralLike(call.arguments[0])) {
-                const resolved = resolveModule(ts, call.arguments[0].text, sourceFile.fileName, program.getCompilerOptions());
+                const resolved = resolveModule(ts, call.arguments[0].text, sourceFile.fileName, program.getCompilerOptions(), this.projects.side.sys);
                 const file = resolved ? this.rel(resolved) : undefined;
                 record.component = file ? fileNodeId(file) : call.arguments[0].text;
               }
@@ -1336,7 +1337,12 @@ export function vueSyntacticRefs(ts, text, isExternal) {
   return out;
 }
 
-export function buildCodeIndex(request) {
+/** Fixed project snapshots use only the bundled compiler and their own tree. */
+export function buildBundledCodeIndex({ dir, out, fallbackTypescript }) {
+  return buildCodeIndex({ dir, out, fallbackTypescript }, true);
+}
+
+export function buildCodeIndex(request, bundledOnly = false) {
   let previous;
   if (request.previous) {
     try {
@@ -1345,7 +1351,7 @@ export function buildCodeIndex(request) {
       previous = undefined;
     }
   }
-  const indexer = new Indexer(request.dir, { fallbackTypescript: request.fallbackTypescript });
+  const indexer = new Indexer(request.dir, { fallbackTypescript: request.fallbackTypescript, bundledOnly });
   const { index, stats } = indexer.index(previous);
   // Paths stay repo-relative; the checkout's own location is not part of the index.
   delete index.repo;

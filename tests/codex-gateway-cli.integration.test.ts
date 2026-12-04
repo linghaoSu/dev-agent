@@ -16,6 +16,7 @@ import { registerCodexApiKeyGateway } from "../apps/server/src/http/gateway-prox
 import { codexApiKeyGatewayOverrides } from "../apps/server/src/provider-config.ts";
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
 import { buildCodexEvidenceCommand } from "../packages/runner/src/commands.ts";
+import { responseStream as syntheticResponseStream } from "./helpers/codex-responses-fixture.mjs";
 import { axMrAskEvidencePrompt } from "../apps/server/src/ax-mr-ask-readonly.ts";
 
 const codex = process.env.CODEX_GATEWAY_TEST_CLI;
@@ -36,19 +37,7 @@ const businessBearer = "synthetic-scoped-token";
 const gatewayKey = "synthetic-server-only-key";
 const terminalKey = "synthetic-terminal-native-key";
 const model = "gpt-5.4";
-
-function responseStream(answer: string) {
-  const item = { id: "msg_fixture", type: "message", role: "assistant", status: "completed",
-    content: [{ type: "output_text", text: answer, annotations: [] }] };
-  const response = { id: "resp_fixture", object: "response", status: "completed", model, output: [item],
-    usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } };
-  return [
-    { type: "response.created", response: { ...response, output: [] } },
-    { type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress", content: [] } },
-    { type: "response.output_item.done", output_index: 0, item },
-    { type: "response.completed", response },
-  ].map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
-}
+const responseStream = (answer: string) => syntheticResponseStream(answer, model);
 
 async function startNginx(root: string, upstream: string, endpoint: string) {
   const nginx = await readFile(path.resolve("apps/web/nginx.conf"), "utf8");
