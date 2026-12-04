@@ -19,6 +19,13 @@ export interface GridCreateReceipt {
   displayId: string;
 }
 
+/** Stable operator slot and deployment epoch, with a unique lease per use. */
+export interface AxBrowserSlot {
+  slotId: string;
+  slotEpoch: string;
+  displayId: string;
+}
+
 const safeHandle = /^[a-zA-Z0-9_-]{1,128}$/;
 
 function executionHash(execution: AxExecutionIdentity): string {
@@ -59,21 +66,50 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
 
   return {
     /** The broker may dispatch only when this returns true. */
-    async reserve(input: PendingBrowserSession): Promise<boolean> {
-      if (!safeHandle.test(input.requestId)) return false;
+    async reserve(input: PendingBrowserSession, slot?: AxBrowserSlot): Promise<boolean> {
+      if (!safeHandle.test(input.requestId) || slot &&
+          ![slot.slotId, slot.slotEpoch, slot.displayId].every(value => safeHandle.test(value))) return false;
       return db.$transaction(async (tx) => {
         const hash = await currentExecution(tx, input);
         if (!hash) return false;
         const key = { taskId: input.taskId, generation: input.generation };
         const result = await tx.axBrowserSessionBinding.createMany({
-          data: { ...key, runOwner: input.runOwner, executionHash: hash, requestId: input.requestId },
+          data: { ...key, runOwner: input.runOwner, executionHash: hash, requestId: input.requestId, ...slot },
           skipDuplicates: true,
         });
         return result.count === 1;
       });
     },
+    /** Record the first dispatch before calling Grid. A stale owner or duplicate may not call it. */
+    async beginSlotDispatch(input: PendingBrowserSession, slot: AxBrowserSlot): Promise<boolean> {
+      return db.$transaction(async tx => {
+        const hash = await currentExecution(tx, input);
+        if (!hash) return false;
+        const updated = await tx.axBrowserSessionBinding.updateMany({
+          where: {
+            taskId: input.taskId, generation: input.generation, runOwner: input.runOwner, executionHash: hash,
+            requestId: input.requestId, slotId: slot.slotId, slotEpoch: slot.slotEpoch, displayId: slot.displayId,
+            dispatchStartedAt: null, gridSessionId: null, closedAt: null,
+          },
+          data: { dispatchStartedAt: await databaseClock(tx) },
+        });
+        return updated.count === 1;
+      });
+    },
+    /** Resolve a durable lease independently of a broker's in-memory state. */
+    async readSlot(input: PendingBrowserSession, displayId: string) {
+      return db.axBrowserSessionBinding.findFirst({
+        where: {
+          taskId: input.taskId, generation: input.generation, runOwner: input.runOwner,
+          executionHash: executionHash(input.execution), requestId: input.requestId, displayId, closedAt: null,
+          slotId: { not: null }, slotEpoch: { not: null },
+        },
+        select: { slotId: true, slotEpoch: true, gridSessionId: true, dispatchStartedAt: true },
+      });
+    },
     /** Called only with the exact successful Grid response and broker-owned display. */
-    async confirm(input: PendingBrowserSession, receipt: GridCreateReceipt): Promise<boolean> {
+    async confirm(input: PendingBrowserSession, receipt: GridCreateReceipt, slot?: AxBrowserSlot): Promise<boolean> {
+      if (slot && receipt.displayId !== slot.displayId) return false;
       if (!safeHandle.test(receipt.gridSessionId) || !safeHandle.test(receipt.displayId)) return false;
       try {
         // Record an authoritative response even if the owner lapsed while Grid
@@ -82,6 +118,8 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
           where: {
             taskId: input.taskId, generation: input.generation, runOwner: input.runOwner,
             executionHash: executionHash(input.execution), requestId: input.requestId, gridSessionId: null, closedAt: null,
+            ...(slot ? { slotId: slot.slotId, slotEpoch: slot.slotEpoch, displayId: slot.displayId, dispatchStartedAt: { not: null } }
+              : { slotId: null }),
           },
           data: receipt,
         });
@@ -93,13 +131,17 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
     },
     /** Only after the trusted caller proves dispatch did not occur or the
      * original request was definitively rejected before creating a session. */
-    async retireRejected(input: PendingBrowserSession, evidence: "not-dispatched" | "confirmed-no-session"): Promise<boolean> {
+    async retireRejected(input: PendingBrowserSession, evidence: "not-dispatched" | "confirmed-no-session", slot?: AxBrowserSlot): Promise<boolean> {
       if (evidence !== "not-dispatched" && evidence !== "confirmed-no-session") return false;
       const result = await db.axBrowserSessionBinding.updateMany({
         where: {
           taskId: input.taskId, generation: input.generation, runOwner: input.runOwner,
           executionHash: executionHash(input.execution), requestId: input.requestId,
-          gridSessionId: null, displayId: null, closedAt: null,
+          gridSessionId: null, closedAt: null,
+          ...(slot ? {
+            slotId: slot.slotId, slotEpoch: slot.slotEpoch, displayId: slot.displayId,
+            dispatchStartedAt: evidence === "not-dispatched" ? null : { not: null },
+          } : { slotId: null, displayId: null }),
         },
         data: { closedAt: new Date() },
       });
