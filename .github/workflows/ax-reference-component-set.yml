@@ -9,6 +9,11 @@ on:
       - scripts/verify-substrate-reference-runtime.sh
       - scripts/substrate-patches/**
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the successfully verified component set to GHCR
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,6 +22,8 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      inputs_sha256: ${{ steps.stage.outputs.sha256 }}
     env:
       KIND_CLUSTER_NAME: ax-reference-oci
       KUBECTL_CONTEXT: kind-ax-reference-oci
@@ -38,6 +45,40 @@ jobs:
         env:
           KUBECONFIG: ${{ runner.temp }}/ax-reference-oci.kubeconfig
         run: bash scripts/verify-substrate-reference-runtime.sh
+      - name: Stage the verified OCI layouts and upstream license
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'linghaoSu/dev-agent' && inputs.publish
+        id: stage
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/reference-release"
+          cp .substrate-source/LICENSE "$RUNNER_TEMP/reference-release/LICENSE"
+          for notice in NOTICE NOTICE.txt NOTICE.md; do
+            if [[ -f ".substrate-source/$notice" ]]; then
+              cp ".substrate-source/$notice" "$RUNNER_TEMP/reference-release/"
+            fi
+          done
+          revision=$(sed -n 's/^SUBSTRATE_REVISION=//p' substrate-build/build.env)
+          [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
+          printf 'https://github.com/agent-substrate/substrate/tree/%s\n' "$revision" > "$RUNNER_TEMP/reference-release/SOURCE"
+          printf 'build_workflow=https://github.com/%s/actions/runs/%s\nsource_commit=%s\n' \
+            "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_SHA" >> "$RUNNER_TEMP/reference-release/SOURCE"
+          sed -E 's|  .*/|  |' substrate-build/patch.sha256 > "$RUNNER_TEMP/reference-release/patch.sha256"
+          cp substrate-build/build.env substrate-build/components.sha256 substrate-build/*.oci.json \
+            substrate-build/*.runtime.json substrate-build/runtime-fixture substrate-build/reference-runtime.txt \
+            "$RUNNER_TEMP/reference-release/"
+          mv substrate-build/oci "$RUNNER_TEMP/reference-release/oci"
+          tar -C "$RUNNER_TEMP/reference-release" -cf "$RUNNER_TEMP/reference-release.tar" .
+          tar_digest=$(sha256sum "$RUNNER_TEMP/reference-release.tar" | cut -d ' ' -f1)
+          printf 'sha256=%s\n' "$tar_digest" >> "$GITHUB_OUTPUT"
+      - name: Upload publishable OCI layouts from this verified run
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'linghaoSu/dev-agent' && inputs.publish
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-reference-release
+          path: ${{ runner.temp }}/reference-release.tar
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -52,3 +93,98 @@ jobs:
             substrate-build/*.runtime.json
             substrate-build/runtime-fixture
             substrate-build/reference-runtime.txt
+
+
+  publish:
+    name: Publish the verified reference mount components
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'linghaoSu/dev-agent' && inputs.publish
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-reference-release
+          path: ${{ runner.temp }}
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        with:
+          version: 1.4.0
+      - name: Install OCI layout tooling
+        run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Publish and verify the four digests and their companion record
+        env:
+          INPUTS_SHA256: ${{ needs.verify.outputs.inputs_sha256 }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$INPUTS_SHA256" =~ ^[a-f0-9]{64}$ && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          printf '%s  %s\n' "$INPUTS_SHA256" "$RUNNER_TEMP/reference-release.tar" | sha256sum -c -
+          directory=$(mktemp -d)
+          auth=$(mktemp -d)
+          trap 'rm -rf "$auth"' EXIT
+          tar -C "$directory" -xf "$RUNNER_TEMP/reference-release.tar"
+          cd "$directory"
+          grep -q 'Apache License' LICENSE
+          grep -q '^--- PASS: TestDurableReferenceReadOnly' reference-runtime.txt
+          grep -q 'runtime-worker actor=' reference-runtime.txt
+
+          registry=ghcr.io/linghaosu/dev-agent-substrate
+          tag="sha-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          components=(ateapi atecontroller atelet ateom-gvisor)
+          # Validate every layout before giving this run registry write access.
+          for component in "${components[@]}"; do
+            expected=$(jq -er '.manifestDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$component.oci.json")
+            layout="oci:oci/$component"
+            skopeo inspect --raw "$layout" > "$auth/$component.manifest"
+            received=$(sha256sum "$auth/$component.manifest" | cut -d ' ' -f1)
+            [[ "sha256:$received" == "$expected" ]]
+            config=$(jq -er '.config.digest | select(test("^sha256:[a-f0-9]{64}$"))' "$auth/$component.manifest")
+            jq -e --arg component "$component" --arg config "$config" \
+              '.component == $component and .entrypoint == ("/ko-app/" + $component) and .configDigest == $config' \
+              "$component.oci.json" >/dev/null
+          done
+
+          printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$auth/config.json" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          unset GHCR_TOKEN
+          : > components.jsonl
+          for component in "${components[@]}"; do
+            expected=$(jq -er .manifestDigest "$component.oci.json")
+            image="$registry-$component"
+            if skopeo inspect --authfile "$auth/config.json" --raw "docker://$image:$tag" > "$auth/existing"; then
+              [[ "sha256:$(sha256sum "$auth/existing" | cut -d ' ' -f1)" == "$expected" ]]
+            else
+              skopeo copy --authfile "$auth/config.json" --preserve-digests "oci:oci/$component" "docker://$image:$tag"
+            fi
+            for ref in "$image:$tag" "$image@$expected"; do
+              actual=$(skopeo inspect --authfile "$auth/config.json" --raw "docker://$ref" | sha256sum | cut -d ' ' -f1)
+              [[ "sha256:$actual" == "$expected" ]]
+            done
+            jq -n --arg component "$component" --arg image "$image@$expected" '{key: $component, value: $image}' >> components.jsonl
+          done
+          jq -s --arg commit "$GITHUB_SHA" --arg tag "$tag" --arg inputsSha256 "sha256:$INPUTS_SHA256" \
+            '{version: 1, commit: $commit, tag: $tag, inputsSha256: $inputsSha256, images: from_entries}' \
+            components.jsonl > release.json
+
+          # A predictable companion tag keeps the license and exact source record
+          # discoverable without depending on OCI referrer support.
+          evidence="$registry-evidence:$tag"
+          files=(release.json:application/json SOURCE:text/plain LICENSE:text/plain)
+          for notice in NOTICE NOTICE.txt NOTICE.md; do
+            if [[ -f "$notice" ]]; then files+=("$notice:text/plain"); fi
+          done
+          files+=(patch.sha256:text/plain runtime-fixture:text/plain reference-runtime.txt:text/plain)
+          oras push --registry-config "$auth/config.json" --artifact-type application/vnd.dev-agent.substrate.evidence.v1 \
+            --annotation "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            "$evidence" "${files[@]}"
+          evidence_digest=$(oras manifest fetch --registry-config "$auth/config.json" --descriptor "$evidence" | jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$"))')
+          immutable_evidence="${evidence%:*}@$evidence_digest"
+          oras pull --registry-config "$auth/config.json" --output "$auth/evidence" "$immutable_evidence"
+          for file in "${files[@]}"; do
+            name="${file%:*}"
+            cmp -- "$name" "$auth/evidence/$name"
+          done
+          printf 'Companion artifact: `%s`\n\n' "$immutable_evidence" >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.images | to_entries[] | "- `\(.key)` `\(.value)`"' release.json >> "$GITHUB_STEP_SUMMARY"
