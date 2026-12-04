@@ -83,9 +83,9 @@ const checkLayout = String.raw`
       cursor.top >= Math.max(0, pane.top, box.top) - 1 &&
       cursor.bottom <= Math.min(innerHeight, pane.bottom, box.bottom) + 1;
   }
-  function liveAnswerInView(frame, marker) {
+  function markerBounds(frame, marker) {
     const row = [...frame.querySelectorAll(".xterm-rows > div")].find(line => line.textContent.includes(marker));
-    if (!row) return false;
+    if (!row) return undefined;
     const text = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
     let node;
     while ((node = text.nextNode())) {
@@ -94,13 +94,17 @@ const checkLayout = String.raw`
       const range = document.createRange();
       range.setStart(node, start);
       range.setEnd(node, start + marker.length);
-      const glyphs = range.getBoundingClientRect();
-      const pane = viewport(panel()), box = viewport(frame);
-      return glyphs.width > 0 && glyphs.height > 0 &&
-        glyphs.left >= Math.max(0, pane.left, box.left) - 1 && glyphs.right <= Math.min(innerWidth, pane.right, box.right) + 1 &&
-        glyphs.top >= Math.max(0, pane.top, box.top) - 1 && glyphs.bottom <= Math.min(innerHeight, pane.bottom, box.bottom) + 1;
+      return range.getBoundingClientRect();
     }
-    return false;
+    return undefined;
+  }
+  function liveAnswerInView(frame, marker) {
+    const glyphs = markerBounds(frame, marker);
+    if (!glyphs) return false;
+    const pane = viewport(panel()), box = viewport(frame);
+    return glyphs.width > 0 && glyphs.height > 0 &&
+      glyphs.left >= Math.max(0, pane.left, box.left) - 1 && glyphs.right <= Math.min(innerWidth, pane.right, box.right) + 1 &&
+      glyphs.top >= Math.max(0, pane.top, box.top) - 1 && glyphs.bottom <= Math.min(innerHeight, pane.bottom, box.bottom) + 1;
   }
   const focused = frame => document.activeElement === frame.querySelector(".xterm-helper-textarea");
   async function terminalReady() {
@@ -169,11 +173,32 @@ const checkLayout = String.raw`
     await fetch("/release-prompt", { method: "POST" });
     await waitFor(() => frame.querySelector(".xterm-rows").textContent.includes("delayed prompt>"), "paint the live prompt");
     await paint();
+    const redrawGeometry = [];
+    function recordRedraw(stage, marker) {
+      const cursor = frame.querySelector(".xterm-cursor");
+      const screen = frame.querySelector(".xterm-screen").getBoundingClientRect();
+      const rows = [...frame.querySelectorAll(".xterm-rows > div")];
+      redrawGeometry.push({
+        stage, marker, glyphs: markerBounds(frame, marker)?.toJSON(),
+        cursor: cursor?.getBoundingClientRect().toJSON(), cursorRow: rows.indexOf(cursor?.parentElement),
+        focused: focused(frame), devicePixelRatio,
+        fontFamily: getComputedStyle(rows[0] ?? frame).fontFamily,
+        screen: screen.toJSON(), cellHeight: screen.height / 40, cellWidth: screen.width / 120,
+        rows: rows.map(row => {
+          const bounds = row.getBoundingClientRect();
+          return [bounds.top, bounds.bottom];
+        }),
+        window: [innerWidth, innerHeight], pane: viewport(panel()), frame: viewport(frame),
+        detailScroll: panel().scrollTop, frameTop: frame.scrollTop, frameLeft: frame.scrollLeft,
+      });
+    }
+    recordRedraw("replayed prompt", "delayed prompt>");
     const replayedCursorVisibleWithoutInput = liveCursorVisible() && focused(frame);
 
     await fetch("/finish-turn", { method: "POST" });
     await waitFor(() => frame.querySelector(".xterm-rows").textContent.includes("finished prompt>"), "paint the completion redraw");
     await paint();
+    recordRedraw("completed turn", "fresh answer");
     const answerAndCaretVisible = liveAnswerInView(frame, "fresh answer") && liveCursorVisible() && focused(frame);
 
     // Scroll away without leaving the live xterm buffer, then return with
@@ -193,6 +218,7 @@ const checkLayout = String.raw`
     await fetch("/finish-next-turn", { method: "POST" });
     await waitFor(() => frame.querySelector(".xterm-rows").textContent.includes("next prompt>"), "paint the next completion");
     await paint();
+    recordRedraw("return to live", "second answer");
     const returnedToLiveFollow = returnedBeforeRedraw && liveAnswerInView(frame, "second answer") && liveCursorVisible();
 
     await fetch("/show-multiline-edit", { method: "POST" });
@@ -219,6 +245,7 @@ const checkLayout = String.raw`
     await fetch("/confirm-completion", { method: "POST" });
     await waitFor(() => frame.querySelector(".xterm-rows").textContent.includes("completion chosen"), "paint the completion echo");
     await paint();
+    recordRedraw("completion echo", "later input line");
     const completionPreservesDraft = liveAnswerInView(frame, "later input line") && liveCursorVisible() &&
       panel().scrollTop === beforeNavigation;
     // Move within the still-live view so two inserted rows can fit. The same
@@ -233,6 +260,7 @@ const checkLayout = String.raw`
     await fetch("/echo-paste", { method: "POST" });
     await waitFor(() => frame.querySelector(".xterm-rows").textContent.includes("second pasted row"), "paint the pasted draft");
     await paint();
+    recordRedraw("paste echo", "later input line");
     const pastePreservesMovedDraft = liveCursorVisible() && liveAnswerInView(frame, "later input line") &&
       panel().scrollTop === beforePaste;
     // Move above the visible region while the later draft line is still
@@ -328,7 +356,7 @@ const checkLayout = String.raw`
       observed, detailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
       overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll,
       reconnectToolbarVisible, fixedToolbarVisible, readyBeforeReplay, replayedCursorVisibleWithoutInput, answerAndCaretVisible, manualPositionPreserved, returnedToLiveFollow, preservesLaterInput, completionPreservesDraft, pastePreservesMovedDraft, prioritizesOffscreenCaret, followsAfterSubmission, replayHistoryPreserved,
-      historyBefore, historyAfter, replayLiveOffset, rowHeight,
+      historyBefore, historyAfter, replayLiveOffset, rowHeight, redrawGeometry,
     }) });
   }
   run().catch(error => fetch("/result", { method: "POST", body: JSON.stringify({ error: error.message }) }));
@@ -454,7 +482,9 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
         browserClosed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
         new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No browser layout receipt")), 30_000); }),
       ]);
-      console.log("Task detail WebTTY browser receipt", { ...(observed as object), resizeRequests, acknowledgedConnections: [...acknowledgedConnections] });
+      const { redrawGeometry, ...receipt } = observed as { redrawGeometry?: unknown };
+      console.log("Task detail WebTTY redraw geometry", JSON.stringify(redrawGeometry));
+      console.log("Task detail WebTTY browser receipt", { ...receipt, resizeRequests, acknowledgedConnections: [...acknowledgedConnections] });
       expect(observed).toMatchObject({
         observed: [720, 600].map(height => ({ height, overflow: "auto", promptReachable: true, focused: true })),
         detailRefreshes: 1, fixedOnOpen: true, canConnect: true, canClose: true, historyPreserved: true, resumedAfterInput: true,
