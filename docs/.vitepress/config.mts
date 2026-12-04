@@ -9,6 +9,15 @@ const guides = [
   { link: '/roadmap', en: 'Roadmap', zh: '路线图' },
 ]
 
+const userPages = [
+  { link: '/guide/connect-repository', en: 'Connect a repository', zh: '接入仓库' },
+  { link: '/guide/commands', en: 'Command reference', zh: '命令参考' },
+  { link: '/guide/console', en: 'Web console', zh: 'Web 控制台' },
+  { link: '/guide/credentials', en: 'Credentials', zh: '接入凭证' },
+  { link: '/guide/session', en: 'Interactive sessions', zh: '交互会话' },
+  { link: '/guide/cli-watch', en: 'Command-line watching', zh: '命令行查看与控制' },
+]
+
 const handbook = [
   { link: '/development/', en: 'Developer handbook', zh: '开发者手册' },
   { link: '/development/architecture', en: 'Architecture', zh: '架构' },
@@ -32,19 +41,29 @@ const operatorPages = [
 function navigation(locale: 'en' | 'zh') {
   const prefix = locale === 'zh' ? '/zh' : ''
   const overview = { text: locale === 'zh' ? '文档总览' : 'Overview', link: prefix + '/overview' }
+  const design = { text: locale === 'zh' ? '设计资料' : 'Design', link: prefix + '/design/feature-brief' }
+  const consoleGuide = { text: locale === 'zh' ? '控制台指南' : 'Console guide', link: prefix + '/guide/console' }
   const localizedLink = (page: (typeof guides)[number]) => ({ text: page[locale], link: prefix + page.link })
   const guideItems = guides.map(localizedLink)
   const [handbookHome, ...handbookItems] = handbook.map(localizedLink)
   const [quickStart, usage, deployment, ...otherGuides] = guideItems
   return {
-    nav: [overview, quickStart, usage, handbookHome, guideItems[5]],
+    nav: [
+      overview,
+      { ...quickStart, text: locale === 'zh' ? '使用指南' : 'User guide' },
+      { ...deployment, text: locale === 'zh' ? '运维手册' : 'Operations' },
+      handbookHome,
+      design,
+      consoleGuide,
+    ],
     sidebar: [
       overview,
       quickStart,
-      usage,
+      { ...usage, collapsed: false, items: userPages.map(localizedLink) },
       { ...deployment, collapsed: false, items: operatorPages.map(localizedLink) },
       ...otherGuides,
       { ...handbookHome, collapsed: false, items: handbookItems },
+      design,
     ],
   }
 }
@@ -53,6 +72,13 @@ export default defineConfig({
   title: 'Dev Agent',
   description: 'Deploy Dev Agent and use it to review changes and work on GitLab issues.',
   base: process.env.DOCS_BASE_PATH || '/',
+  head: [['link', { rel: 'icon', type: 'image/png', href: (process.env.DOCS_BASE_PATH || '/') + 'logo-mark.png' }]],
+  markdown: {
+    config(md) {
+      md.renderer.rules.table_open = () => '<div class="ca-table-scroll"><table>'
+      md.renderer.rules.table_close = () => '</table></div>'
+    },
+  },
   // Keep the registry fixture in source; the old public URL redirects to the canonical page.
   srcExclude: ['en/operations/environment-variables.md'],
   locales: {
@@ -69,11 +95,35 @@ export default defineConfig({
         sidebarMenuLabel: '目录',
         darkModeSwitchLabel: '外观',
         langMenuLabel: '选择语言',
+        footer: { message: '页面中的任务、数字和配置均为示例数据。', copyright: 'Dev Agent · GitLab' },
       },
     },
   },
   themeConfig: {
     i18nRouting: true,
+    logo: { src: '/logo-mark.png', alt: '' },
+    search: {
+      provider: 'local',
+      options: {
+        locales: {
+          zh: {
+            translations: {
+              button: { buttonText: '搜索文档', buttonAriaLabel: '搜索文档' },
+              modal: {
+                noResultsText: '没有找到相关内容',
+                resetButtonTitle: '清除',
+                footer: { selectText: '打开', navigateText: '切换', closeText: '关闭' },
+              },
+            },
+          },
+        },
+      },
+    },
+    editLink: {
+      pattern: 'https://github.com/linghaoSu/dev-agent/edit/main/docs/:path',
+      text: 'Edit this page on GitHub',
+    },
+    footer: { message: 'Tasks, counts, and settings shown here are examples.', copyright: 'Dev Agent · GitLab' },
     socialLinks: [{ icon: 'github', link: 'https://github.com/linghaoSu/dev-agent' }],
   },
 })

@@ -19,7 +19,7 @@ class Page(HTMLParser):
         if tag == "html":
             self.language = attrs.get("lang", "")
         if tag == "div":
-            if self.content_depth or {"VPHome", "vp-doc"}.intersection(attrs.get("class", "").split()):
+            if self.content_depth or {"VPHome", "vp-doc", "ca-landing"}.intersection(attrs.get("class", "").split()):
                 self.content_depth += 1
         if self.content_depth and tag == "a" and attrs.get("href"):
             self.links.add(attrs["href"])
@@ -46,7 +46,7 @@ def verify(site):
         overview = urljoin(home, "overview.html")
         destinations = {
             urljoin(home, route)
-            for route in ("guide/using-dev-agent.html", "operations/deploy.html", "development/")
+            for route in ("guide/getting-started.html", "operations/deploy.html", "development/")
         }
         required_links = {home: destinations | {overview}, overview: destinations}
         for location in (home, overview, *sorted(destinations)):

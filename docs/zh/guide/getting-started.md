@@ -119,7 +119,7 @@ test "$web_status" = 200
 
 [GitHub Actions 全新环境演练](https://github.com/linghaoSu/dev-agent/actions/runs/47285625485/job/144881514236)从源码构建了四个镜像，在空数据库上应用了 91 项迁移，服务端健康探针返回成功，Web 控制台返回 HTTP 200。演练使用同一台隔离 Runner 验证构建和启动，未执行镜像仓库交付步骤。下面的 GitLab 登录和首次评审需要使用你自己的账号。
 
-## 接入项目并完成首次审查
+## 接入项目并完成首次审查 {#connect-project}
 
 1. 用 GitLab Maintainer 账号登录控制台，从项目设置接入一次性项目。手动配置时，在 GitLab 项目添加 `<PUBLIC_BASE_URL>/gitlab/webhook`，Secret Token 使用 `GITLAB_WEBHOOK_SECRET`。HTTPS 下启用 SSL 验证，选择合并请求、议题、评论和流水线事件。
 2. 在控制台个人凭证设置中授权 Codex，再进入「项目设置 → Runner 凭证路由」，选择该项目，并在 Codex 行的「当前凭证」下拉框选中这份已授权的凭证。发起 `/review` 前确认显示「当前生效」。标准 Runner 自带 Codex 和 OpenCode。模型提供方授权、GitLab OAuth 和机器人令牌各自独立。
