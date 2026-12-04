@@ -40,7 +40,7 @@ jobs:
         run: |
           pnpm docs:build
           for locale in '' 'zh/'; do
-            for page in index guide/getting-started guide/using-dev-agent roadmap operations/deploy operations/agent-addons operations/environment-variables development/pinned-project-workspaces; do
+            for page in index overview guide/getting-started guide/using-dev-agent roadmap operations/deploy operations/agent-addons operations/environment-variables development/index development/pinned-project-workspaces; do
               test -s "docs/.vitepress/dist/${locale}${page}.html"
             done
           done
@@ -65,3 +65,16 @@ jobs:
       - name: Publish to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  verify-publication:
+    needs: deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181307dcccce4
+        with:
+          persist-credentials: false
+      - name: Check public homepages, navigation and assets
+        env:
+          SITE_URL: ${{ needs.deploy.outputs.site_url }}
+        run: python3 scripts/verify-published-docs.py "$SITE_URL"

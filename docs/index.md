@@ -1,4 +1,10 @@
 ---
+
+## How a task runs
+
+1. A GitLab merge request, issue, or comment triggers a task.
+2. The agent works in an isolated Docker or AX workspace. You can follow progress in the console.
+3. Dev Agent sends the result back to GitLab. Implementation work can go through plan approval before the agent starts making changes.
 layout: home
 
 hero:
