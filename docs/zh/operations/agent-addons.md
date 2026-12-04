@@ -1,7 +1,5 @@
 # 部署者自建 Agent 镜像
 
-[English](../../operations/agent-addons.md)
-
 公共 Runner 内置 Codex 和 OpenCode，公共 AX Runner 继承同一组 Agent。启用 Claude Code 或 Cursor 前，需要提供兼容的自建镜像。
 
 ## 经授权构建

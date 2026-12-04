@@ -1,7 +1,5 @@
 # Deployment environment variable reference
 
-[简体中文](../zh/operations/environment-variables.md)
-
 ## Environment Variables
 
 | Setting | Module |
