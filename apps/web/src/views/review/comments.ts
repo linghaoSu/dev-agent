@@ -58,6 +58,17 @@ export interface LineSelection {
    * lines that column shows; unset in the stacked view, where a row is a line.
    */
   side?: "old" | "new";
+  questionSide?: "old" | "new";
+}
+
+export function extendLineSelection(
+  previous: LineSelection | undefined, hunkId: string, row: number, extend: boolean,
+  side?: LineSelection["side"], questionSide?: LineSelection["questionSide"],
+): LineSelection {
+  if (extend && previous?.hunkId === hunkId && previous.side === side) {
+    return { ...previous, end: row };
+  }
+  return { hunkId, start: row, end: row, side, questionSide };
 }
 
 /** The line shows in that column of the split view: deleted or context on the left, added or context on the right. */
@@ -86,16 +97,20 @@ export function orderedSelection(selection: LineSelection): LineSelection {
 }
 
 /** The anchor `POST …/comments` takes for a selection; null when a row is missing. */
-export function selectionAnchor(hunk: DiffHunk, selection: LineSelection): ReviewViewCommentAnchor | null {
+export function selectionAnchor(hunk: DiffHunk, selection: LineSelection, preferSide = false): ReviewViewCommentAnchor | null {
   const lines = hunkLines(hunk);
   const { start, end } = orderedSelection(selection);
   const first = lines[start];
   const last = lines[end];
   if (!first || !last) return null;
-  const from = sideOf(first);
+  const side = preferSide ? selection.questionSide ?? selection.side : undefined;
+  const address = (line: DiffLine) => side && showsOn(line, side) ? { side, line: side === "old" ? line.oldLine : line.newLine } : sideOf(line);
+  const from = address(first);
+  if (from.line === undefined) return null;
   const anchor: ReviewViewCommentAnchor = { hunkId: hunk.hunkId, side: from.side, line: from.line };
   if (end > start) {
-    const to = sideOf(last);
+    const to = address(last);
+    if (to.line === undefined) return null;
     anchor.endLine = to.line;
     if (to.side !== from.side) anchor.endSide = to.side;
   }

@@ -57,6 +57,14 @@ After the bot writes its review back to GitLab it runs one more task, `MR_REVIEW
 - AX returns hover types for TypeScript-only changes in one batch and skips precomputing exact references. Unresolved external imports and missing Node types explicitly requested by the project are coverage gaps. Renames between Vue and TypeScript use the server extractor for both sides.
 - **After the MR ends**: once the MR is merged, closed, or `/cancel`ed the view becomes read-only with its content kept and can no longer be regenerated; it is retained for 15 days by default, capped by the merge request lifecycle retention, after which the link stops working.
 
+### Ask the agent privately
+
+In the current, ready review view, select a line or range in the diff using the line numbers. Click one line, drag over a range, or hold Shift to extend your selection. With the keyboard, focus a line number and press Enter, or Shift+Enter to extend the selection. Choose **询问 Agent** (Ask Agent), enter your question, and submit it. Open **私有提问** (Private questions) in the review view to check progress or read your answer.
+
+Only the GitLab account that asked the question can read it and its answer in the review view. They are not posted to the merge request. This feature is available to eligible signed-in viewers, including Reporters, when the deployment enables private questions for the project's AX route. The action is separate from the permission to post a GitLab comment.
+
+A question is tied to the selected lines and the exact review version. If the MR changes before submission, open its new ready review view and select the lines again. If a temporary error occurs, retry from the same selection and draft.
+
 ## Token usage
 
 View token and cost trends over a time range, the distribution by model / by agent, task throughput and composition, and the most expensive tasks. Useful for answering "who spent the most this week".

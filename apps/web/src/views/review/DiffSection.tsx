@@ -73,6 +73,7 @@ export interface ComposerState {
   selection: LineSelection;
   fileId: string;
   text: string;
+  commentOpen: boolean;
 }
 
 /** Everything the diff needs, from the workspace; shared by the unit page and the file view. */
@@ -134,13 +135,14 @@ export interface DiffEnv {
    * Pointer down on a line number or「＋」: starts a drag (Shift extends the open composer's selection).
    * `side` is the split-view column the drag starts in; the stacked view leaves it out.
    */
-  selectStart: (hunkId: string, row: number, extend: boolean, side?: "old" | "new") => void;
+  selectStart: (hunkId: string, row: number, extend: boolean, side?: "old" | "new", questionSide?: "old" | "new") => void;
   /** Keyboard activation: selects (or with Shift extends to) one line and opens the composer at once. */
-  selectLine: (hunkId: string, row: number, extend: boolean) => void;
+  selectLine: (hunkId: string, row: number, extend: boolean, side?: "old" | "new", questionSide?: "old" | "new") => void;
   /** The pointer entered a row (stacked) or one column of a row (split, `side`) during a drag. */
   selectEnter: (hunkId: string, row: number, side?: "old" | "new") => void;
   composer: ComposerState | null;
   composerTarget: ComposerTarget | null;
+  askQuestion?: { target: ComposerTarget | null; open: (target: ComposerTarget) => void };
   setComposerText: (text: string) => void;
   closeComposer: () => void;
   suggestion: () => Promise<string | null>;
@@ -426,7 +428,7 @@ function LineNumber({ hunk, row, number, side, plain = false, path }: { hunk: Di
   if (number === undefined) return null;
   // §2.2.10 方案 A: a grey dot beside a new-side line a filtered finding was on.
   const dot = side === "new" && path && env.profileFiltered ? <FilteredDot items={env.profileFiltered.get(`${path}\0${number}`)} /> : null;
-  if (plain || !env.controls.comment.enabled) return <>{dot}<span className="rv-line-number">{number}</span></>;
+  if (plain || (!env.controls.comment.enabled && !env.askQuestion)) return <>{dot}<span className="rv-line-number">{number}</span></>;
   return (
     <>
     {dot}
@@ -435,12 +437,12 @@ function LineNumber({ hunk, row, number, side, plain = false, path }: { hunk: Di
       className="rv-line-select"
       onClick={(event) => {
         // Keyboard activation: pointer events never fired.
-        if (event.detail === 0) env.selectLine(hunk.hunkId, row, event.shiftKey);
+        if (event.detail === 0) env.selectLine(hunk.hunkId, row, event.shiftKey, env.mode === "split" ? side : undefined, env.askQuestion ? side : undefined);
       }}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
         event.preventDefault();
-        env.selectStart(hunk.hunkId, row, event.shiftKey, env.mode === "split" ? side : undefined);
+        env.selectStart(hunk.hunkId, row, event.shiftKey, env.mode === "split" ? side : undefined, env.askQuestion ? side : undefined);
       }}
       type="button"
     >
@@ -564,36 +566,39 @@ function RowExtras({
 }) {
   const env = useDiffEnv();
   const comments = env.comments;
-  if (!comments) return null;
+  if (!comments && !env.askQuestion) return null;
   const rowThreads = keys.flatMap((key) => threads.get(key) ?? []);
   const rowDrafts = keys.flatMap((key) => drafts.get(key) ?? []);
   const lines = hunkLines(hunk);
   const composerHere =
     env.composer !== null &&
-    env.composerTarget !== null &&
     env.composer.selection.hunkId === hunk.hunkId &&
     keys.includes(rowKey(lines[orderedSelection(env.composer.selection).end]!));
-  if (rowThreads.length === 0 && rowDrafts.length === 0 && !composerHere) return null;
+  const question = composerHere ? env.askQuestion : undefined;
+  const questionTarget = question?.target;
+  const commentTarget = composerHere && env.composer?.commentOpen ? env.composerTarget : null;
+  if (!questionTarget && (!comments || (!commentTarget && rowThreads.length === 0 && rowDrafts.length === 0))) return null;
   return (
     <tr className="rv-thread-row">
       <td className="rv-thread-cell" colSpan={colSpan}>
         {/* §13.8: the composer sits right under the selected lines, before any existing thread there. */}
-        {composerHere ? (
+        {question && questionTarget && <button className="rv-btn" onClick={() => question.open(questionTarget)} type="button">询问 Agent</button>}
+        {comments && commentTarget ? (
           <Composer
             env={comments}
-            key={`${file.fileId}-${env.composerTarget!.label}`}
+            key={`${file.fileId}-${commentTarget.label}`}
             onCancel={env.closeComposer}
             onDone={env.closeComposer}
             onTextChange={env.setComposerText}
             suggestion={env.suggestion}
-            target={env.composerTarget!}
+            target={commentTarget}
             text={env.composer!.text}
           />
         ) : null}
-        {rowThreads.map((discussion) => (
+        {comments && rowThreads.map((discussion) => (
           <Thread discussion={discussion} env={comments} key={discussion.discussionId} />
         ))}
-        {rowDrafts.map((draft) => (
+        {comments && rowDrafts.map((draft) => (
           <section className="rv-discussion rv-draft-discussion" key={draft.draftId}>
             <DraftNote draft={draft} env={comments} />
           </section>

@@ -1,0 +1,105 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { DiffHunk } from "../packages/shared/src/index.ts";
+import { dragTo, extendLineSelection, selectionAnchor } from "../apps/web/src/views/review/comments.ts";
+import { listPrivateQuestions, postPrivateQuestion, questionAnchorLabel, questionAttempt, questionRevision, sameQuestionRevision } from "../apps/web/src/views/review/private-questions.ts";
+
+const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
+const diff = { headSha, baseSha, startSha };
+const view = { id: "view", headSha, viewTaskId: "view-task", status: "READY" as const };
+const currentUser = { username: "reader", name: "Reader" };
+const hunk = { hunkId: "f1.h1", lines: [
+  { kind: "context", oldLine: 7, newLine: 9, text: "first" },
+  { kind: "context", oldLine: 8, newLine: 10, text: "last" },
+] } as DiffHunk;
+
+function response(privateQuestions?: boolean) {
+  return { currentUser, view, diff, capabilities: { comment: false, privateQuestions } };
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("review view private question contract", () => {
+  it("honors the explicit server capability even when comments are unavailable", () => {
+    expect(questionRevision(response())).toBeNull();
+    expect(questionRevision(response(false))).toBeNull();
+    expect(questionRevision({ ...response(true), currentUser: null })).toBeNull();
+    expect(questionRevision(response(true))).toEqual({ ...diff, viewTaskId: view.viewTaskId });
+    expect(questionRevision({ ...response(true), view: { ...response(true).view, status: "SUPERSEDED" } })).toBeNull();
+  });
+
+  it.each(["old", "new"] as const)("keeps the selected %s side when the same lines exist on both sides", side => {
+    const selection = dragTo(hunk, { hunkId: hunk.hunkId, start: 0, end: 0, questionSide: side }, hunk.hunkId, 1);
+    expect(selectionAnchor(hunk, selection, true)).toEqual({
+      hunkId: hunk.hunkId, side, line: side === "old" ? 7 : 9, endLine: side === "old" ? 8 : 10,
+    });
+    expect(selectionAnchor(hunk, selection)?.side).toBe("new");
+  });
+
+  it("shares a stacked deletion-to-addition range without locking it to the question's first side", () => {
+    const replacement = { ...hunk, lines: [
+      { kind: "del", oldLine: 7, text: "old" },
+      { kind: "add", newLine: 9, text: "new" },
+    ] } satisfies DiffHunk;
+    const start = { hunkId: hunk.hunkId, start: 0, end: 0, questionSide: "old" } as const;
+    const stacked = dragTo(replacement, start, hunk.hunkId, 1);
+    expect(stacked.end).toBe(1);
+    const mixed = { hunkId: hunk.hunkId, side: "old", line: 7, endSide: "new", endLine: 9 };
+    expect(selectionAnchor(replacement, stacked)).toEqual(mixed);
+    expect(selectionAnchor(replacement, stacked, true)).toEqual(mixed);
+    const split = { ...start, side: "old" } as const;
+    expect(dragTo(replacement, split, hunk.hunkId, 1, "new")).toBe(split);
+  });
+
+  it("restarts a split Shift selection across columns and extends it within a column", () => {
+    const prior = { hunkId: hunk.hunkId, start: 0, end: 0, side: "old", questionSide: "old" } as const;
+    expect(extendLineSelection(prior, hunk.hunkId, 1, true, "new", "new")).toEqual({
+      hunkId: hunk.hunkId, start: 1, end: 1, side: "new", questionSide: "new",
+    });
+    expect(extendLineSelection(prior, hunk.hunkId, 1, true, "old", "old")).toEqual({ ...prior, end: 1 });
+  });
+
+  it("labels a previous-side answer with the path that owned the selected line", () => {
+    const renamed = { oldPath: "previous.ts", newPath: "current.ts" };
+    expect(questionAnchorLabel(renamed, "file", { hunkId: hunk.hunkId, side: "old", line: 7 })).toContain("previous.ts");
+    expect(questionAnchorLabel(renamed, "file", { hunkId: hunk.hunkId, side: "new", line: 9 })).toContain("current.ts");
+  });
+
+  it("generates a version 4 UUID without randomUUID and reuses it on retry", () => {
+    const getRandomValues = vi.fn()
+      .mockImplementationOnce((bytes: Uint8Array) => bytes.fill(0xff))
+      .mockImplementationOnce((bytes: Uint8Array) => bytes.fill(0));
+    vi.stubGlobal("crypto", { getRandomValues });
+
+    const first = questionAttempt(null, "first selection and question");
+    expect(first.id).toBe("ffffffff-ffff-4fff-bfff-ffffffffffff");
+    expect(questionAttempt(first, "first selection and question")).toBe(first);
+    expect(getRandomValues).toHaveBeenCalledTimes(1);
+    expect(questionAttempt(first, "different selection or question").id).toBe("00000000-0000-4000-8000-000000000000");
+    expect(getRandomValues).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends only the requested anchor, original revision, question and retry ID", async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, id: "question" }), { status: 202 }));
+    vi.stubGlobal("fetch", fetch);
+    const revision = questionRevision(response(true))!;
+    const anchor = { hunkId: "f1.h1", side: "old" as const, line: 7, endLine: 8 };
+    const requestId = "c35975bf-e286-48d6-8648-5c4f58602b91";
+    const selection = { ...revision, label: "previous.ts:−7–−8", fileId: "f1", anchor };
+    await expect(postPrivateQuestion("test/view", selection, "Why?", requestId)).resolves.toBe("question");
+    const [url, opts] = fetch.mock.calls[0]!;
+    expect(url).toBe("/api/review-views/test%2Fview/questions");
+    expect(JSON.parse(opts.body)).toEqual({ ...revision, fileId: "f1", anchor, question: "Why?", requestId });
+    expect(sameQuestionRevision(selection, { ...revision, startSha: "d".repeat(40) })).toBe(false);
+  });
+
+  it("loads the account-scoped history without browser caching", async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, questions: [] })));
+    vi.stubGlobal("fetch", fetch);
+    const controller = new AbortController();
+    await expect(listPrivateQuestions("view", controller.signal)).resolves.toEqual([]);
+    expect(fetch).toHaveBeenCalledWith("/api/review-views/view/questions", {
+      credentials: "same-origin", cache: "no-store", signal: controller.signal,
+    });
+  });
+});

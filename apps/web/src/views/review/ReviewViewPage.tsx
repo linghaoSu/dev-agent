@@ -28,6 +28,8 @@ import { EvidenceCodeDialog, EvidenceHoverLayer } from "./EvidenceCode.tsx";
 import { evidenceGroup, groupIdsAround, isSourceEvidence } from "./evidence-source.ts";
 import { applyComparisonViewed, withoutHunks, comparisonFileSearch, comparisonHoverSummary, comparisonOf, comparisonSearch, comparisonViewed, partlySeen, unmappedHunks, type Comparison } from "./comparison.ts";
 import { DiffProvider, DiffToolbar, FilesDiff, GuideDiff, UnitDiff, type DiffEnv } from "./DiffSection.tsx";
+import { PrivateReviewQuestions } from "./PrivateReviewQuestions.tsx";
+import { questionRevision, type QuestionSelection } from "./private-questions.ts";
 import { fileFetcher, useComments, useHoverFiles, useLazyLines, type CommentActions, type CommentsState } from "./hooks.ts";
 import { fileWithLines } from "./lazy.ts";
 import { currentHover, hoverToolbarState, hoverTurnedFinal, isHistoricalView, probeApplies, probePollDelay, reconcileHover, showsHistoricalHoverLine } from "./hover.ts";
@@ -856,8 +858,14 @@ function ReviewWorkspace({
   const previousCard = (compact: boolean) =>
     previous ? <PreviousSuggestions compact={compact} comparison={previous} evidenceById={evidenceOf} onOpenEvidence={openEvidence} versions={versions} /> : null;
 
-  const lines = useLineComposer(index, omitted, lazy);
+  const questionVersion = comparison ? null : questionRevision(data);
+  const lines = useLineComposer(index, omitted, lazy, !comparison && comments.controls.comment.enabled);
   const { composer, composerTarget, dragging } = lines;
+  const questionScope = JSON.stringify([data.currentUser?.username, view.id, view.headSha, view.viewTaskId, fullDiff.baseSha, fullDiff.startSha]);
+  const [questionDialog, setQuestionDialog] = useState<{ scope: string; open: boolean; selection: QuestionSelection | null } | null>(null);
+  const privateDialog = questionDialog?.scope === questionScope ? questionDialog : null;
+  const openQuestion = (selection: QuestionSelection | null) => setQuestionDialog({ scope: questionScope, open: true, selection });
+  const closeQuestion = () => setQuestionDialog((current) => current && { ...current, open: false });
 
   // ---- comment environment --------------------------------------------------------
   const fullCommentEnv = useCommentEnv(comments, commentActions, backend, view.id, data.mergeRequest.webUrl, view.agent, setToast);
@@ -959,6 +967,10 @@ function ReviewWorkspace({
     selectEnter: lines.selectEnter,
     composer,
     composerTarget,
+    ...(questionVersion ? { askQuestion: {
+      target: lines.questionTarget,
+      open: ({ fileId, anchor, label }) => openQuestion({ ...questionVersion, fileId, anchor, label }),
+    } } : {}),
     setComposerText: lines.setComposerText,
     closeComposer: lines.closeComposer,
     suggestion: lines.suggestion,
@@ -1250,6 +1262,15 @@ function ReviewWorkspace({
           <JumpReturnBar />
           <ViewBanners data={data} filesOnly={progressRoute ? null : (filesOnly?.state ?? null)} />
           <div className="rv-main-inner">
+            {(questionVersion || privateDialog) && <>
+              <button className="rv-btn" onClick={() => openQuestion(privateDialog?.selection ?? null)} type="button">私有提问</button>
+              <PrivateReviewQuestions
+                key={questionScope} viewId={view.id} revision={questionVersion} open={privateDialog?.open ?? false}
+                selection={privateDialog?.selection ?? null}
+                files={new Map(fullDiff.files.map((file) => [file.fileId, file]))}
+                onClose={closeQuestion}
+              />
+            </>}
             {home && !fullscreen ? (
               <div className="rv-home-bar">
                 <div className="rv-home-title">

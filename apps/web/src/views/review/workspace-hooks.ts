@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import { hunkLines, type DiffHunk } from "@ci-agent/shared";
 
 import type { ComposerTarget } from "./Comments.tsx";
-import { anchorLabel, anchorLineCount, dragTo, orderedSelection, rowDomId, selectionAnchor, suggestionBlock, type LineSelection } from "./comments.ts";
+import { anchorLabel, anchorLineCount, dragTo, extendLineSelection, orderedSelection, rowDomId, selectionAnchor, suggestionBlock, type LineSelection } from "./comments.ts";
 import type { ComposerState } from "./DiffSection.tsx";
 import type { LazyLines } from "./hooks.ts";
 import { flashRow } from "./keylines.ts";
@@ -18,7 +18,7 @@ import { isFolded, refRowIndex } from "./trivia.ts";
  * composer right under the selection; Shift extends the open selection.
  * The composer keeps its text when the selection moves.
  */
-export function useLineComposer(index: ReviewIndex, omitted: boolean, lazy: LazyLines) {
+export function useLineComposer(index: ReviewIndex, omitted: boolean, lazy: LazyLines, canComment: boolean) {
   const [composer, setComposer] = useState<ComposerState | null>(null);
   const [dragging, setDragging] = useState<LineSelection | null>(null);
 
@@ -28,22 +28,24 @@ export function useLineComposer(index: ReviewIndex, omitted: boolean, lazy: Lazy
         selection: orderedSelection(selection),
         fileId: index.hunkById.get(selection.hunkId)?.file.fileId ?? "",
         text: previous?.text ?? "",
+        commentOpen: previous?.commentOpen || canComment,
       })),
-    [index],
+    [canComment, index],
   );
   const extended = useCallback(
-    (hunkId: string, row: number, extend: boolean): LineSelection =>
-      extend && composer?.selection.hunkId === hunkId ? { hunkId, start: composer.selection.start, end: row } : { hunkId, start: row, end: row },
+    (hunkId: string, row: number, extend: boolean, side?: "old" | "new", questionSide?: "old" | "new") =>
+      extendLineSelection(composer?.selection, hunkId, row, extend, side, questionSide),
     [composer],
   );
   const selectStart = useCallback(
-    (hunkId: string, row: number, extend: boolean, side?: "old" | "new") => {
-      if (extend && composer?.selection.hunkId === hunkId) openComposer(extended(hunkId, row, true));
-      else setDragging(side ? { hunkId, start: row, end: row, side } : { hunkId, start: row, end: row });
+    (hunkId: string, row: number, extend: boolean, side?: "old" | "new", questionSide?: "old" | "new") => {
+      if (extend && composer?.selection.hunkId === hunkId) openComposer(extended(hunkId, row, true, side, questionSide));
+      else setDragging(extended(hunkId, row, false, side, questionSide));
     },
     [composer, extended, openComposer],
   );
-  const selectLine = useCallback((hunkId: string, row: number, extend: boolean) => openComposer(extended(hunkId, row, extend)), [extended, openComposer]);
+  const selectLine = useCallback((hunkId: string, row: number, extend: boolean, side?: "old" | "new", questionSide?: "old" | "new") =>
+    openComposer(extended(hunkId, row, extend, side, questionSide)), [extended, openComposer]);
   useEffect(() => {
     if (!dragging) return;
     const finish = () => {
@@ -76,13 +78,17 @@ export function useLineComposer(index: ReviewIndex, omitted: boolean, lazy: Lazy
       }),
     [linedHunk],
   );
-  const composerTarget = useMemo<ComposerTarget | null>(() => {
-    if (!composer) return null;
-    const hunk = linedHunk(composer.selection.hunkId);
-    const located = index.hunkById.get(composer.selection.hunkId);
-    const anchor = hunk ? selectionAnchor(hunk, composer.selection) : null;
-    if (!hunk || !located || !anchor) return null;
-    return { anchor, fileId: located.file.fileId, label: anchorLabel(filePath(located.file), anchor), lineCount: anchorLineCount(hunk, anchor) };
+  const { composerTarget, questionTarget } = useMemo(() => {
+    const hunk = composer ? linedHunk(composer.selection.hunkId) : undefined;
+    const located = composer ? index.hunkById.get(composer.selection.hunkId) : undefined;
+    if (!composer || !hunk || !located) return { composerTarget: null, questionTarget: null };
+    const target = (preferSide: boolean): ComposerTarget | null => {
+      const anchor = selectionAnchor(hunk, composer.selection, preferSide);
+      if (!anchor) return null;
+      const name = preferSide && anchor.side === "old" ? located.file.oldPath ?? filePath(located.file) : filePath(located.file);
+      return { anchor, fileId: located.file.fileId, label: anchorLabel(name, anchor), lineCount: anchorLineCount(hunk, anchor) };
+    };
+    return { composerTarget: target(false), questionTarget: target(true) };
   }, [composer, index, linedHunk]);
   /** §13.8-7:「插入建议」fetches the file's lines first when they are not here yet. */
   const suggestion = useCallback(async () => {
@@ -96,6 +102,7 @@ export function useLineComposer(index: ReviewIndex, omitted: boolean, lazy: Lazy
   return {
     composer,
     composerTarget,
+    questionTarget,
     dragging,
     selectStart,
     selectLine,
