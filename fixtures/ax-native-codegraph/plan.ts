@@ -17,13 +17,13 @@ for (const mode of ["enabled", "disabled"] as const) {
     codexConfigOverrides: [
       // The synthetic endpoint uses the standard Responses tool wire format.
       "model=gpt-5.5", "cli_auth_credentials_store=file",
-      "mcp_optional_startup_grace_ms=6000",
+      ...(mode === "enabled" ? ["mcp_servers.codegraph.required=true"] : []),
       `openai_base_url=http://127.0.0.1:14189/${mode}/v1`,
     ],
     env: {
       CODEGRAPH_INSTALL_ENABLED: mode === "enabled" ? "1" : "0",
       CODEGRAPH_INIT_ENABLED: "1", CODEGRAPH_TELEMETRY: "0",
-      RUST_LOG: "warn,codex_core::mcp=debug,codex_rmcp_client=debug",
+      RUST_LOG: "warn,codex_mcp_startup=debug,codex_mcp=debug,rmcp=debug",
       CODEX_HOME: `${executionRoot}/.ci-agent/executions/${executionId}/private/.codex`,
     },
     privateFiles: [{ path: ".codex/auth.json", content: JSON.stringify({ OPENAI_API_KEY: "synthetic-codegraph-fixture-key" }) }],
