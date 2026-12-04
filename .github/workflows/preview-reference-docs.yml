@@ -21,6 +21,10 @@ jobs:
           node-version: '26'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Install Chinese system fonts for the screenshots
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
       - name: Capture English and Chinese layouts
         run: |
           DOCS_BASE_PATH=/dev-agent/ pnpm docs:build
