@@ -27,6 +27,14 @@ const socksHello = Buffer.from([5, 1, 0]);
 const socksHostname = Buffer.from("api.openai.com");
 const socksReply = status => Buffer.from([5, status, 0, 1, 0, 0, 0, 0, 0, 0]);
 
+function countDeniedHostname(hostname, wire) {
+  const normalized = hostname.toLowerCase().replace(/[.]$/, "");
+  if (normalized === "api.openai.com") wire.deniedExpectedModel++;
+  else if (normalized === "ab.chatgpt.com") wire.deniedKnownTelemetry++;
+  else if (normalized === "chatgpt.com" || normalized === "chat.openai.com") wire.deniedAlternateModel++;
+  else wire.deniedOtherHostname++;
+}
+
 function createSocksResponder(upstream, wire, connections) {
   return createTcpServer(socket => {
     connections.add(socket);
@@ -57,7 +65,11 @@ function createSocksResponder(upstream, wire, connections) {
       }
       const requestLength = 7 + buffer[4];
       if (buffer.length < requestLength) return;
-      if (!buffer.subarray(5, requestLength - 2).equals(socksHostname)) return deny("deniedHostname");
+      const hostname = buffer.subarray(5, requestLength - 2);
+      if (!hostname.equals(socksHostname)) {
+        countDeniedHostname(hostname.toString("ascii"), wire);
+        return deny("deniedHostname");
+      }
       if (buffer.readUInt16BE(requestLength - 2) !== 443) return deny("deniedPort");
       socket.pause();
       socket.off("data", receive);
@@ -80,6 +92,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false } = {}) 
   let responseCount = 0;
   const wire = {
     connect: 0, denied: 0, deniedProtocol: 0, deniedHostname: 0, deniedPort: 0,
+    deniedExpectedModel: 0, deniedKnownTelemetry: 0, deniedAlternateModel: 0, deniedOtherHostname: 0,
     tls: 0, tlsErrors: 0, tlsHttp1OrDefault: 0, requests: 0, postResponses: 0,
     postModelMatch: 0, postResponseCreateType: 0, unauthorized: 0,
     upgrades: 0, upgradeResponses: 0, upgradeAuthenticated: 0,
@@ -157,6 +170,8 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false } = {}) 
     // can connect only to its own in-process HTTPS fixture on loopback.
     if (request.url !== authority) {
       wire.denied++;
+      const host = /^([A-Za-z0-9.-]+):(\d+)$/.exec(request.url ?? "")?.[1];
+      if (host) countDeniedHostname(host, wire);
       return socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
     }
     wire.connect++;

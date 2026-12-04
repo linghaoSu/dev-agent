@@ -168,7 +168,7 @@ try {
     }).catch(() => undefined);
     const [transport, receipt] = await Promise.all([
       read("diagnostics", ["connect", "denied", "deniedProtocol", "deniedHostname", "deniedPort",
-        "tls", "tlsErrors", "tlsHttp1OrDefault", "requests", "postResponses", "postModelMatch",
+        "deniedExpectedModel", "deniedKnownTelemetry", "deniedAlternateModel", "deniedOtherHostname", "tls", "tlsErrors", "tlsHttp1OrDefault", "requests", "postResponses", "postModelMatch",
         "postResponseCreateType", "unauthorized", "upgrades", "upgradeResponses", "upgradeAuthenticated",
         "upgradeWebSocket13", "upgradeUnexpectedBytes", "upgrade426Flushed", "upgradeCleanClose", "upgradeUncleanClose"]),
       read("receipt", ["responseCount"]),
@@ -257,6 +257,7 @@ try {
         effectiveNoProxyMatches: false, effectiveSystemTrust: false, effectiveCwdMatches: false,
         bridgeTurnStarted: false, bridgeTurnCompleted: false, bridgeErrorEvent: false, bridgeNativeExit: false,
         bridgeRuntimeUnknown: false, bridgeJournalRead: false, turnErrors: [] };
+      let brokerPort;
       try {
         result.matchedNativeBirth = matchesBirth();
         const owner = fs.readFileSync(dir + "/status", "utf8").match(/^Uid:\\s+(\\d+)\\s+(\\d+)/m);
@@ -283,6 +284,10 @@ try {
             Boolean(ca) && fs.readFileSync("/etc/ssl/certs/ca-certificates.crt", "utf8").includes(ca);
           result.effectiveCwdMatches = fs.readlinkSync(dir + "/cwd") === cwd;
           if (!matchesBirth()) throw Error("process birth changed");
+          if (result.effectiveProxyMatches && result.effectiveNoProxyMatches && result.effectiveSystemTrust) {
+            const port = Number(new URL(selected.HTTP_PROXY).port);
+            if (port > 0 && port <= 65535) brokerPort = port;
+          }
         }
       } catch { result.matchedNativeBirth = false; }
       try {
@@ -320,7 +325,59 @@ try {
           result.bridgeJournalRead = true;
         } finally { fs.closeSync(fd); }
       } catch {}
-      process.stdout.write(JSON.stringify(result));
+      async function probeBrokerClose() {
+        // Check the actual Actor-local broker in the frozen synthetic process
+        // environment. Send no model data or auth header and keep the target fixed.
+        if (!brokerPort || !result.matchedNativeBirth || !result.matchedNativeUid) return undefined;
+        const http = require("node:http"), tls = require("node:tls");
+        return new Promise(resolve => {
+          const observation = { connect: false, tls: false, full426: false, close: "timeout" };
+          let transport, encrypted, done = false;
+          function finish(close) {
+            if (done) return;
+            done = true;
+            observation.close = close;
+            clearTimeout(timer);
+            request.destroy();
+            encrypted?.destroy();
+            transport?.destroy();
+            resolve(observation);
+          }
+          const timer = setTimeout(() => finish("timeout"), 1_800);
+          const request = http.request({
+            hostname: "127.0.0.1", port: brokerPort, method: "CONNECT", path: "api.openai.com:443",
+            headers: { Host: "api.openai.com:443" },
+          });
+          request.once("error", () => finish("transport-error"));
+          request.once("response", response => { response.resume(); finish("proxy-refused"); });
+          request.once("connect", (response, socket, head) => {
+            transport = socket;
+            observation.connect = response.statusCode === 200 && !head.length;
+            if (!observation.connect) return finish("proxy-refused");
+            encrypted = tls.connect({ socket, servername: "api.openai.com",
+              ca: fs.readFileSync("/etc/ssl/certs/ca-certificates.crt"), rejectUnauthorized: true });
+            encrypted.once("error", () => finish(observation.tls ? "transport-error" : "tls-error"));
+            encrypted.once("secureConnect", () => {
+              observation.tls = encrypted.authorized;
+              encrypted.write([
+                "GET /v1/responses HTTP/1.1", "Host: api.openai.com", "Connection: Upgrade", "Upgrade: websocket",
+                "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "", "",
+              ].join("\r\n"));
+            });
+            let bytes = "";
+            encrypted.on("data", value => {
+              bytes += value.toString("ascii");
+              if (bytes.length > 1_024) return finish("over-budget");
+              observation.full426 = bytes ===
+                "HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+            });
+            encrypted.once("end", () => finish("eof"));
+            encrypted.once("close", () => finish("closed"));
+          });
+          request.end();
+        });
+      }
+      probeBrokerClose().then(brokerClose => process.stdout.write(JSON.stringify({ ...result, brokerClose })));
     `;
     try {
       const probeSignal = AbortSignal.timeout(4_500);
@@ -340,6 +397,7 @@ try {
       assert.equal(result.process.exitCode, 0);
       const observed = JSON.parse(receipt) as Record<string, unknown> & {
         turnErrors?: Array<{ kind?: unknown; retry?: unknown; status?: unknown }>;
+        brokerClose?: { connect?: unknown; tls?: unknown; full426?: unknown; close?: unknown };
       };
       const fields = ["matchedNativeBirth", "matchedNativeUid", "effectiveProxyMatches", "effectiveNoProxyMatches",
         "effectiveSystemTrust", "effectiveCwdMatches", "bridgeTurnStarted", "bridgeTurnCompleted",
@@ -351,7 +409,13 @@ try {
         kind: typeof error?.kind === "string" && allowed.includes(error.kind) ? error.kind : "unclassified",
         retry: error?.retry === true, status: httpStatus(error?.status),
       })) : [];
-      return { ...verified, nativeInspection: Object.fromEntries(fields.map(key => [key, observed[key] === true])), errors };
+      const close = observed.brokerClose;
+      const closeKinds = ["eof", "closed", "timeout", "transport-error", "tls-error", "proxy-refused", "over-budget"];
+      const brokerClose = close ? {
+        connect: close.connect === true, tls: close.tls === true, full426: close.full426 === true,
+        close: typeof close.close === "string" && closeKinds.includes(close.close) ? close.close : "unavailable",
+      } : undefined;
+      return { ...verified, nativeInspection: Object.fromEntries(fields.map(key => [key, observed[key] === true])), errors, brokerClose };
     } catch {
       return { ...verified, nativeInspection: "unavailable" };
     }
@@ -379,6 +443,7 @@ try {
       readWire(),
       within("terminal control record", 5_000, backend.worker.controlled.store.get(task.id)).catch(() => undefined),
     ]);
+    // Snapshot native counters before the optional credential-free diagnostic sends traffic.
     const nativeRoute = runtime?.phase === "running" && runtime.frozen
       ? await observeNativeRoute(runtime, control.activeTurn?.id).catch(() => ({ status: "unavailable" }))
       : undefined;
