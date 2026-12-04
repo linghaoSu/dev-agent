@@ -61,6 +61,21 @@ describe("isolated AX Selenium broker", () => {
     expect(await broker.resolveCdp(request, gridSessionId)).toBeUndefined();
   });
 
+  it("drains old control sockets and rechecks a still-live session after close fails", async () => {
+    const { broker, bindings, grid } = fixture({ cdpUrlForSession: id => `ws://broker.invalid/session/${id}/se/cdp` });
+    await broker.forward(request, "POST", "/session");
+    bindings.permitsCommand.mockResolvedValue(true);
+    const before = await broker.resolveCdp(request, gridSessionId);
+    grid.mockResolvedValueOnce(Response.json({ value: { error: "unavailable" } }, { status: 503 }));
+    await expect(broker.forward(request, "DELETE", `/session/${gridSessionId}`)).rejects.toThrow("Grid did not confirm browser close");
+    expect(before?.closed.aborted).toBe(true);
+    const reconnected = await broker.resolveCdp(request, gridSessionId);
+    expect(reconnected?.closed.aborted).toBe(false);
+    expect(reconnected?.closed).not.toBe(before?.closed);
+    bindings.permitsCommand.mockResolvedValue(false);
+    expect(await broker.resolveCdp(request, gridSessionId)).toBeUndefined();
+  });
+
   it("returns legacy capacity when reservation throws before dispatch", async () => {
     const { bindings, broker, lease, grid } = fixture();
     bindings.reserve.mockRejectedValueOnce(new Error("database offline"));

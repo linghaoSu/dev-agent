@@ -102,6 +102,11 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
     })();
     try {
       await entry.closing;
+    } catch (error) {
+      // Old control sockets stay closed. If Grid still owns the session, an
+      // independently authorized new handshake can use its original binding.
+      if (entry.cdp) entry.cdp.closed = new AbortController();
+      throw error;
     } finally {
       entry.closing = undefined;
     }

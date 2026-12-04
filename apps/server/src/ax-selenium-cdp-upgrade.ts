@@ -6,7 +6,9 @@ import type { PendingBrowserSession } from "./ax-browser-session-binding.ts";
 import type { createAxSeleniumBroker } from "./ax-selenium-broker.ts";
 
 const handshakeMs = 5_000;
-const maxPayload = 4 * 1024 * 1024;
+const maxCommandPayload = 4 * 1024 * 1024;
+// Page.captureScreenshot wraps a supported 8 MiB PNG as base64 in one JSON reply.
+const maxReplyPayload = 12 * 1024 * 1024;
 
 export function createAxSeleniumCdpUpgrade(options: {
   /** The HTTP/CDP listener accepts only the sealed task grant, never a viewer cookie. */
@@ -14,7 +16,7 @@ export function createAxSeleniumCdpUpgrade(options: {
   broker: Pick<ReturnType<typeof createAxSeleniumBroker>, "resolveCdp">;
   basePath: string;
 }) {
-  const listener = new WebSocketServer({ noServer: true, maxPayload, perMessageDeflate: false });
+  const listener = new WebSocketServer({ noServer: true, maxPayload: maxCommandPayload, perMessageDeflate: false });
   const prefix = options.basePath.replace(/\/$/u, "");
 
   return async function upgrade(request: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
@@ -43,7 +45,7 @@ export function createAxSeleniumCdpUpgrade(options: {
       }
       signal.throwIfAborted();
       target.closed.throwIfAborted();
-      const remote = upstream = new WebSocket(target.endpoint, { maxPayload, handshakeTimeout: handshakeMs, perMessageDeflate: false });
+      const remote = upstream = new WebSocket(target.endpoint, { maxPayload: maxReplyPayload, handshakeTimeout: handshakeMs, perMessageDeflate: false });
       const abort = () => remote.terminate();
       target.closed.addEventListener("abort", abort, { once: true });
       remote.once("close", () => target.closed.removeEventListener("abort", abort));
@@ -82,14 +84,14 @@ export function createAxSeleniumCdpUpgrade(options: {
         }, handshakeMs);
         timer.unref();
         untilClosed.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
-        const relay = (from: InstanceType<typeof WebSocket>, to: InstanceType<typeof WebSocket>) => {
+        const relay = (from: InstanceType<typeof WebSocket>, to: InstanceType<typeof WebSocket>, maxBuffered: number) => {
           from.on("message", (data: Buffer, isBinary: boolean) => {
-            if (to.readyState !== WebSocket.OPEN || to.bufferedAmount > maxPayload) stop();
+            if (to.readyState !== WebSocket.OPEN || to.bufferedAmount + data.length > maxBuffered) stop();
             else to.send(data, { binary: isBinary }, (error?: Error) => { if (error) stop(); });
           });
         };
-        relay(client, remote);
-        relay(remote, client);
+        relay(client, remote, maxCommandPayload);
+        relay(remote, client, maxReplyPayload);
       });
     } catch {
       upstream?.terminate();
