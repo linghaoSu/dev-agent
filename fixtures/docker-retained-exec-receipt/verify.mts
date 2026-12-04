@@ -8,7 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { createLocalDockerControlledDriver } from "../../apps/server/src/task-control-runtime.ts";
-import { createRetainedExecReceipts, retainedExecCommandHash, type RetainedExecBinding } from "../../apps/server/src/runtime/docker/retained-exec-receipt.ts";
+import { captureRetainedExecOutput, createRetainedExecReceipts, retainedExecCommandHash, type RetainedExecBinding } from "../../apps/server/src/runtime/docker/retained-exec-receipt.ts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const url = process.env.DATABASE_URL;
@@ -60,7 +60,17 @@ async function observe(spool: string, taskId: string) {
     WHERE b."taskId" = t.id AND t.id = ${taskId} AND t.status = 'RUNNING'
       AND t."runOwner" = b.claim AND t."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC') AND NOT b.dispatched`;
   assert.equal(dispatched, 1);
-  const output = await engine.runAttachedStreams(binding.execId);
+  let firstBytes = 0;
+  const capture = captureRetainedExecOutput(async (source, chunk) => {
+    if (source !== "stdout" || firstBytes >= Buffer.byteLength("opened\n")) return;
+    firstBytes += chunk.length;
+    if (firstBytes >= Buffer.byteLength("opened\n")) {
+      await writeFile(join(spool, "live-output"), "seen", { flag: "wx", mode: 0o600 });
+    }
+  }, limit);
+  await engine.runAttachedOutput(binding.execId, { signal: AbortSignal.timeout(55_000) }, capture.observe);
+  const output = capture.result();
+  assert(output);
   await wait("exact Engine exit", async () => {
     const value = await inspect(binding);
     return value.Running ? undefined : value;
@@ -146,6 +156,11 @@ async function run() {
     assert(await claim(task.id, "replacement"));
     await assert.rejects(readResult(spool, binding, binding.originalOwner), /claim was replaced/u);
     assert.equal(await readResult(spool, binding, "replacement"), undefined);
+    await wait("live output before Engine exit", () => readFile(join(spool, "live-output"), "utf8").catch(() => undefined));
+    // The old short RPC helper timed out after 15 seconds of silence. The
+    // attached observer must preserve the original Exec through this gap.
+    await sleep(16_000);
+    assert.deepEqual(await inspect(binding), running);
     docker("exec", containerId, "/usr/bin/touch", "/tmp/release");
     const result = await wait("published receipt", () => readResult(spool, binding, "replacement"));
     assert.equal(result.stdout.toString(), "opened\nclosed\n");
@@ -160,7 +175,14 @@ async function run() {
     assert.equal((await stat(receipt)).mode & 0o777, 0o600);
     await writeFile(receipt, Buffer.alloc(32 * 1024));
     await assert.rejects(readResult(spool, binding, "replacement"), /exceeded its read budget/u);
-    console.log("exact Engine exec, surviving observer, private bounded stdout/stderr, exit=23, second owner verified, stale owner/wrong exec/oversized output refused");
+    const verbose = await engine.createExec(containerId,
+      ["/usr/local/bin/node", "-e", "process.stdout.write(Buffer.alloc(8192)); process.stderr.write('done');"], cwd, false, true);
+    const live = { stdout: 0, stderr: 0 };
+    const bounded = captureRetainedExecOutput((source, chunk) => { live[source] += chunk.length; }, limit);
+    await engine.runAttachedOutput(verbose, { signal: AbortSignal.timeout(8_000) }, bounded.observe);
+    assert.deepEqual(live, { stdout: 8192, stderr: 4 });
+    assert.equal(bounded.result(), undefined);
+    console.log("exact Engine exec, 16s silent gap, live dual streams preserved, exit=23, second owner verified, stale owner/wrong exec/oversized recovery refused");
   } finally {
     if (first?.exitCode === null && first.signalCode === null) {
       const closed = once(first, "exit");
