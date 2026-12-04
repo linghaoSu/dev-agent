@@ -77,7 +77,7 @@ describe("AX interactive transport", () => {
     let complete!: () => void;
     f.cleanup.mockImplementationOnce(() => new Promise<void>(resolve => { complete = resolve; }));
     vi.mocked(f.guest.followProcess).mockResolvedValueOnce({ process: exit, offsets: { stdout: 0, stderr: 0 } });
-    f.process.attach(); await flush();
+    f.process.resumeOutput(); await flush();
     expect(f.cleanup).toHaveBeenCalledOnce();
     const detached = f.process.detach();
     expect(() => f.process.write("new input")).toThrow("closed");
@@ -98,7 +98,7 @@ describe("AX interactive transport", () => {
       await new Promise<void>(resolve => { followDone = resolve; });
       throw signal?.reason;
     });
-    f.process.attach();
+    f.process.resumeOutput();
     f.process.write("already sent"); await flush();
     f.process.write("still queued");
     expect(f.guest.writeProcessInput).toHaveBeenCalledOnce();
@@ -117,7 +117,7 @@ describe("AX interactive transport", () => {
     expect(f.cleanup).not.toHaveBeenCalled();
     expect(f.close).not.toHaveBeenCalled();
     expect(f.error).not.toHaveBeenCalled();
-    f.process.attach();
+    f.process.resumeOutput();
     expect(f.guest.followProcess).toHaveBeenCalledOnce();
   });
 
@@ -310,7 +310,7 @@ describe("AX interactive transport", () => {
       await options.onOutput?.("stdout", bytes.subarray(2), { stdout: 6, stderr: 1 });
       return { process: exit, offsets: { stdout: 6, stderr: 1 } };
     });
-    f.process.attach(); await flush();
+    f.process.resumeOutput(); await flush();
     expect(f.data.mock.calls.map(([text]) => text).join("")).toBe("!你好");
     expect(f.process.getOutputOffsets()).toEqual({ stdout: 6, stderr: 1 });
     expect(f.close.mock.calls).toEqual([[7]]); expect(f.cleanup).toHaveBeenCalledTimes(1);
@@ -319,12 +319,23 @@ describe("AX interactive transport", () => {
     const f = fixture();
     vi.mocked(f.guest.followProcess).mockImplementationOnce(async (_r, _id, o) => { await o.onOutput?.("stdout", Buffer.from("a"), { stdout: 1, stderr: 0 }); throw new Error("disconnected"); })
       .mockResolvedValueOnce({ process: exit, offsets: { stdout: 1, stderr: 0 } });
-    f.process.attach(); await flush(); expect(f.close).not.toHaveBeenCalled(); expect(f.cleanup).not.toHaveBeenCalled(); expect(f.error).toHaveBeenCalledTimes(1);
-    f.process.attach(); await flush(); expect(vi.mocked(f.guest.followProcess).mock.calls[1][2].offsets).toEqual({ stdout: 1, stderr: 0 }); expect(f.close.mock.calls).toEqual([[7]]);
+    f.process.resumeOutput();
+    f.process.resumeOutput();
+    expect(f.guest.followProcess).toHaveBeenCalledTimes(1);
+    await flush();
+    expect(f.close).not.toHaveBeenCalled();
+    expect(f.cleanup).not.toHaveBeenCalled();
+    expect(f.error).toHaveBeenCalledTimes(1);
+    f.process.resumeOutput();
+    await flush();
+    expect(f.guest.followProcess).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(f.guest.followProcess).mock.calls[1].slice(0, 2)).toEqual([ref, exit.processId]);
+    expect(vi.mocked(f.guest.followProcess).mock.calls[1][2].offsets).toEqual({ stdout: 1, stderr: 0 });
+    expect(f.close.mock.calls).toEqual([[7]]);
   });
   it("never closes on a mismatching process receipt", async () => {
     const f = fixture(); vi.mocked(f.guest.followProcess).mockResolvedValue({ process: { ...exit, processId: "another" }, offsets: { stdout: 0, stderr: 0 } });
-    f.process.attach(); await flush(); expect(f.close).not.toHaveBeenCalled(); expect(f.cleanup).not.toHaveBeenCalled(); expect(f.error).toHaveBeenCalledTimes(1);
+    f.process.resumeOutput(); await flush(); expect(f.close).not.toHaveBeenCalled(); expect(f.cleanup).not.toHaveBeenCalled(); expect(f.error).toHaveBeenCalledTimes(1);
   });
   it("serializes input and never retries an ambiguous write or sends queued later input", async () => {
     const f = fixture(); vi.mocked(f.guest.writeProcessInput).mockRejectedValueOnce(new Error("lost reply"));

@@ -2332,7 +2332,7 @@ integration("AX Session durable ownership", () => {
         offsets: { stdout: a.length + b.length, stderr: 0 } };
     });
     const closed = new Promise<void>(resolve => started.process.once("close", () => resolve()));
-    started.process.attach?.();
+    started.process.resumeOutput?.();
     await closed;
     expect(visible.join("")).not.toContain(token);
     const logs = await first.agentLog.findMany({ where: { taskId: h.f.task.id }, orderBy: { sequence: "asc" } });
@@ -2359,7 +2359,7 @@ integration("AX Session durable ownership", () => {
     const visible: string[] = [];
     started.process.on("data", text => visible.push(text));
     const failed = new Promise<void>(resolve => started.process.once("transportError", () => resolve()));
-    started.process.attach?.(); await failed;
+    started.process.resumeOutput?.(); await failed;
     expect(visible).toEqual([]);
     expect((await h.saved()).offsets.stdout).toBe(0);
     expect((await h.saved()).phase).toBe("running");
@@ -2385,7 +2385,7 @@ integration("AX Session durable ownership", () => {
     const visible: string[] = [];
     started.process.on("data", text => visible.push(text));
     const failed = new Promise<void>(resolve => started.process.once("transportError", () => resolve()));
-    started.process.attach?.(); await failed;
+    started.process.resumeOutput?.(); await failed;
     expect(visible).toEqual([]);
     expect((await h.saved()).offsets.stdout).toBe(0);
     expect(await first.agentLog.count({ where: { taskId: h.f.task.id, stream: { in: ["stdout", "stderr"] } } })).toBe(before);
@@ -2687,7 +2687,7 @@ integration("AX Session durable ownership", () => {
       throw new Error("Output disconnect");
     });
     const disconnected = new Promise<void>(resolve => recovered.once("transportError", () => resolve()));
-    recovered.attach(); await disconnected;
+    recovered.resumeOutput(); await disconnected;
     expect(readAxSessionCheckpoint((await first.axSessionRuntime.findUnique({ where: { sessionId: f.session.id } }))!.checkpointJson).offsets.stdout).toBe(0);
     await first.axSessionRuntime.update({ where: { sessionId: f.session.id }, data: { runClaimUntil: new Date(0) } });
     const next = await startOrRecoverAxSession({ ...input, prepared: undefined }); processes.push(next);
@@ -2698,7 +2698,7 @@ integration("AX Session durable ownership", () => {
       return { process: g.exit, offsets: { stdout: bytes.length, stderr: 0 } };
     });
     let output = ""; next.on("data", data => { output += data; });
-    const done = new Promise<void>(resolve => next.once("close", () => resolve())); next.attach(); await done;
+    const done = new Promise<void>(resolve => next.once("close", () => resolve())); next.resumeOutput(); await done;
     expect(output).toBe("你好"); expect(g.start).toHaveBeenCalledTimes(1); expect(cleanup).toHaveBeenCalledTimes(1);
   });
 
@@ -2727,7 +2727,7 @@ integration("AX Session durable ownership", () => {
       return { process: g.exit, offsets: { stdout: g.files.stdout.length, stderr: 0 } };
     });
     let output = ""; process.on("data", data => { output += data; });
-    const done = new Promise<void>(resolve => process.once("close", () => resolve())); process.attach(); await done;
+    const done = new Promise<void>(resolve => process.once("close", () => resolve())); process.resumeOutput(); await done;
     expect(output).toBe("fresh terminal text"); expect(cleanup).toHaveBeenCalledOnce();
     expect((await f.store.getLogs(f.task.id)).filter(log => log.stream === "stdout").map(log => log.message)).toEqual(["fresh terminal text"]);
     expect(g.start).not.toHaveBeenCalled(); expect(g.write).not.toHaveBeenCalled(); expect(g.stop).not.toHaveBeenCalled();

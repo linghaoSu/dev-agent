@@ -2160,7 +2160,7 @@ export class SessionManager {
       this.recordLog(taskId, "system", `Interactive session cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
     });
     this.processes.set(taskId, process);
-    if (!ax || !this.axDraining) process.attach?.();
+    if (!ax || !this.axDraining) process.resumeOutput?.();
   }
 
   /**

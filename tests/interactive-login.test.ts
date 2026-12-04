@@ -472,14 +472,21 @@ describe("InteractiveLoginManager", () => {
 
   it("awaits remote startup and installs redaction before attaching its output", async () => {
     const h = await harness();
-    const process = Object.assign(new FakeProcess(), { attach: vi.fn(() => {
+    const process = Object.assign(new FakeProcess(), { resumeOutput: vi.fn(() => {
       process.emit("data", "Go to https://example.test/device\n");
     }) });
     h.startInteractiveLogin.mockImplementationOnce(() => Promise.resolve(process) as never);
     await h.manager.start(h.credential, USER);
     const socket = new FakeSocket(); await h.manager.attach(h.credential.id, USER, socket as never);
-    expect(process.attach).toHaveBeenCalledTimes(2);
+    expect(process.resumeOutput).toHaveBeenCalledTimes(2);
     expect(socket.sent.join("")).toContain("https://example.test/device");
+    socket.emit("close");
+    const reconnect = new FakeSocket();
+    await h.manager.attach(h.credential.id, USER, reconnect as never);
+    expect(h.startInteractiveLogin).toHaveBeenCalledTimes(1);
+    expect(process.resumeOutput).toHaveBeenCalledTimes(3);
+    expect(reconnect.sent.join("")).toContain("https://example.test/device");
+    expect(process.terminated).toBe(0);
     await h.manager.closeAll();
   });
 
@@ -493,9 +500,9 @@ describe("InteractiveLoginManager", () => {
     const rejected = expect(starting).rejects.toMatchObject({ code: "credential_unavailable" });
     await launched;
     const stopping = h.manager.stop(h.credential.id, USER, { abandon: true });
-    const process = Object.assign(new FakeProcess(), { attach: vi.fn() }); resolve(process);
+    const process = Object.assign(new FakeProcess(), { resumeOutput: vi.fn() }); resolve(process);
     await rejected; await stopping;
-    expect(process.terminated).toBe(1); expect(process.attach).not.toHaveBeenCalled();
+    expect(process.terminated).toBe(1); expect(process.resumeOutput).not.toHaveBeenCalled();
   });
 
   /**

@@ -50,8 +50,7 @@ export class AxInteractiveProcess extends EventEmitter implements InteractivePro
     // Caller must install session redaction and lifecycle listeners first.
   }
 
-  /** Explicit attach/reconnect; a disconnected stream does not prove process exit. */
-  attach(): void {
+  resumeOutput(): void {
     if (this.finished || this.following || this.detaching) return;
     this.following = true;
     this.follow = this.guest.followProcess(this.task, this.processId, {

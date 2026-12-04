@@ -26,8 +26,11 @@ export type TerminalResizePreparation = boolean | "verified-no-tty";
 
 /** Interactive IO contract shared by local and remote process transports. */
 export interface InteractiveProcessHandle extends EventEmitter {
-  /** Begin remote IO only after session redaction and close listeners are installed. */
-  attach?(): void;
+  /** Pull-based transports resume output for this same process from the last observed offset.
+   * Install data, redaction and close handlers first. An active observer is reused.
+   * A lost observer reports transportError; only confirmed termination emits close.
+   * Push-based transports deliver output without this capability. */
+  resumeOutput?(): void;
   /** Confirmed output modes at a recovered stream offset; contains no historical text. */
   getInitialTerminalModes?(): string;
   /** Read the last confirmed size; reject if a prior terminal operation is unconfirmed. */
