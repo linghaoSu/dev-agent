@@ -1,0 +1,22 @@
+# Merge a reviewed pull request
+
+Use a trusted checkout of the Dev Agent main branch and authenticate the GitHub
+CLI as a maintainer. Run the tool with Python 3:
+
+```sh
+python3 scripts/merge-reviewed-pr.py 123
+python3 scripts/merge-reviewed-pr.py 123 --merge
+```
+
+The first command is read-only. The second checks again, then requests a squash
+merge with GitHub's expected head SHA. The tool requires Copilot approval of
+that specific commit, no unresolved review discussions, and successful
+required jobs in the latest attempt of the pull request's normal CI workflow.
+It stops on failed, pending, or missing evidence.
+
+This is a maintainer tool. Repository rules still enforce their configured
+protections for every merge path. Other callers do not inherit the tool's
+checks. GitHub's expected-head check rejects a changed PR head. A review
+dismissal or rerun without a head change still relies on GitHub's configured
+rules at merge time. Use the tool from trusted main, never from the PR being
+evaluated.
