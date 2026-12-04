@@ -7,7 +7,7 @@ import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { AxInteractiveProcess } from "@ci-agent/runner/src/ax/interactive.ts";
 import { axNodeGypCacheInitialization, planAxExecution, uploadAxExecution, startAxExecution, startAxInteractiveExecution, recoverAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
-import { buildAuthCheckCommand, buildLiveAuthCheckCommand, buildModelCatalogCommand } from "@ci-agent/runner/src/auth.ts";
+import { agentProbeCommand, type AgentProbeKind } from "@ci-agent/runner/src/auth.ts";
 import type { AppConfig } from "./config.ts";
 import type { AgentCredentialStore } from "./store.ts";
 import { assertRunnerExecutionCheckpoint } from "./store.ts";
@@ -51,15 +51,10 @@ export class AxOpencodeLogin {
     });
   }
 
-  async probe(options: AuthCheckOptions, events: RunnerEvents, kind: "auth" | "models") {
+  async probe(options: AuthCheckOptions, events: RunnerEvents, kind: AgentProbeKind) {
     const agent = nativeAgent(options.agent);
-    const executable = options.executables?.[agent];
-    // A live check may let Codex refresh the login; the private copy it writes
-    // is synced back by confirmStopped's writeback, like an interactive login.
-    const command = kind === "auth"
-      ? (options.live ? buildLiveAuthCheckCommand(agent, executable) : undefined) ?? buildAuthCheckCommand(agent, executable)
-      : buildModelCatalogCommand(agent, executable);
-    if (!command) throw new Error(`${agent} has no model catalog command`);
+    // Live Codex auth may refresh the private copy; confirmStopped syncs it back.
+    const command = agentProbeCommand({ agent, kind, executable: options.executables?.[agent], live: options.live });
     const runtime = await this.prepare(options.taskId, "native-probe", agent, command, false, options.abortSignal);
     const state = await this.launch(runtime, false, options.abortSignal);
     const result = await this.deps.guest.followProcess(state.execution.task, state.processId!, {

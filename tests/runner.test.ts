@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -6,6 +6,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  agentProbeCommand,
   buildPersistentContainerArgs,
   buildAuthCheckArgs,
   buildAuthCheckCommand,
@@ -357,6 +358,31 @@ describe("runner commands", () => {
     expect(buildAuthCheckCommand("cursor", "/opt/bin/agent")).toEqual([
       "/opt/bin/agent", "--disable-auto-update", "models",
     ]);
+  });
+
+  it("selects supported CLI probes without involving a sandbox backend", async () => {
+    expect(agentProbeCommand({ agent: "codex", kind: "auth", live: true, executable: "/opt/codex" }))
+      .toEqual(["node", "-e", expect.stringContaining("account/rateLimits/read"), "/opt/codex"]);
+    expect(agentProbeCommand({ agent: "claude", kind: "auth", live: true })).toEqual(["claude", "doctor"]);
+    expect(agentProbeCommand({ agent: "cursor", kind: "auth" })).toEqual(["agent", "--disable-auto-update", "models"]);
+    expect(agentProbeCommand({ agent: "opencode", kind: "models" })).toEqual(["opencode", "models", "--verbose"]);
+    await expect(new DockerAgentRunner().listModels({
+      agent: "codex", runnerImage: "unused", taskId: "unsupported-catalog",
+    }, { onStdout: vi.fn(), onStderr: vi.fn() })).rejects.toThrow("codex has no model catalog command");
+  });
+
+  it("preserves auth failure when the selected optional OpenCode executable is missing", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "ci-agent-missing-cli-"));
+    try {
+      const executable = path.join(directory, "missing-opencode");
+      const [shell, ...args] = agentProbeCommand({ agent: "opencode", kind: "auth", live: true, executable });
+      const outcome = spawnSync(shell!, args, { encoding: "utf8" });
+      expect(outcome.status).toBe(1);
+      expect(outcome.stderr).toContain(executable);
+      expect(outcome.stdout).not.toContain("0 credentials");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("passes the opencode auth check only when auth list reports saved credentials", () => {
