@@ -1,4 +1,4 @@
-import { GitLabRequestError, isGitLabNotFoundError, type GitLabClient } from "@ci-agent/gitlab";
+import { GitLabRequestError, isGitLabNotFoundError, type GitLabClient, type GitLabMergeRequestDetails } from "@ci-agent/gitlab";
 import type { FastifyRequest } from "fastify";
 
 import { hasReadScope, oauthUserFromRequest, type AuthenticatedGitLabUser } from "../../http/gitlab-user-auth.ts";
@@ -58,7 +58,7 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
     if ((access ?? 0) < REPORTER_ACCESS) return { ok: false, error: "review_view_not_found" } as const;
     if (original.status !== "READY" || !original.viewTaskId) return { ok: false, error: "review_view_stale" } as const;
 
-    let mr;
+    let mr: GitLabMergeRequestDetails | undefined;
     try {
       mr = await readAuthorizedResource(() => gitlab.getMergeRequest(original.projectId, original.mergeRequestIid));
     } catch (error) {

@@ -181,6 +181,8 @@ it("requires actual AX routing before writing or enqueueing a private review que
     expect((await view(21)).json().capabilities.privateQuestions).toBeUndefined();
     test.getMergeRequest.mockRejectedValueOnce(new GitLabRequestError(404, "fixture missing MR"));
     expect((await submit(21)).statusCode).toBe(404);
+    test.getMergeRequest.mockRejectedValueOnce(new GitLabRequestError(403, "fixture permission revoked"));
+    expect((await submit(21)).statusCode).toBe(404);
     test.getMergeRequest.mockRejectedValueOnce(new GitLabRequestError(502, "fixture upstream unavailable"));
     expect((await submit(21)).statusCode).toBe(503);
     test.getMergeRequest.mockRejectedValueOnce(new Error("fixture upstream timeout"));
