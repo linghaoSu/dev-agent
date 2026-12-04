@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { AxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import type { Task } from "@ci-agent/shared";
+import { axBrowserExecutionHash } from "./ax-browser-session-binding.ts";
 import { sameAxExecution } from "./ax-execution.ts";
 import { AX_TERMINAL_CLEANUP_STATUSES, assertRunnerExecutionCheckpoint, hasRecoverableReportState, hasTerminalStatusNoteRecoveryState,
   isAxTerminalCleanupStatus, type AxTerminalCleanupStatus } from "./store.ts";
@@ -136,6 +137,14 @@ export async function claimAxSandboxRetirement(db: PrismaClient, taskId: string,
     if (completedBefore > await databaseClock(tx)) throw new Error("Invalid AX retirement cutoff");
     const row = await lockIdleAxSandboxTask(tx, taskId, completedBefore, true);
     if (!row) return undefined;
+    const checkpoint = taskFromRow(row).runnerExecution;
+    if (checkpoint?.backend === "ax" && await tx.axBrowserSessionBinding.findFirst({
+      where: {
+        taskId, generation: row.generation ?? 0, executionHash: axBrowserExecutionHash(checkpoint.execution),
+        closedAt: null, gridSessionId: { not: null }, displayId: { not: null },
+      },
+      select: { requestId: true },
+    })) return undefined;
     const now = await databaseClock(tx);
     return taskFromRow(await tx.task.update({ where: { id: taskId }, data: {
       runOwner: `ax-retirement-${randomUUID()}`, runClaimUntil: new Date(now.getTime() + 60_000),

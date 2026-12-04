@@ -10,10 +10,11 @@ import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/
 import { axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, checkpointAxSessionRuntime, completeAxSessionCleanup, ownedAxSessionRuntime, readAxSessionCheckpoint, renewAxSessionRuntime, setAxSessionWorkspace,
   type AxSessionCheckpoint, type AxSessionCleanupFailedAttempt } from "../apps/server/src/ax-session-runtime.ts";
 import { prepareAxSessionWorkspace } from "../apps/server/src/runtime/ax/session/workspace.ts";
+import { axBrowserExecutionHash } from "../apps/server/src/ax-browser-session-binding.ts";
 import { retireTaskAxSandbox } from "../apps/server/src/ax-retention.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
-import { acquireAxCredentialReservation, axNativeCredentialKey, axMergeRequestWriterKey, bindAxCredentialExecution, claimAxSandboxRetirement,
-  releaseAxCredentialReservation, releaseAxUnstartedCredentialReservation, releaseAxWorkspaceWriter, writeAxReservedCredential } from "../apps/server/src/ax-credential-reservation.ts";
+import { acquireAxCredentialReservation, axNativeCredentialKey, axMergeRequestWriterKey, bindAxCredentialExecution, claimAxSandboxIdleSuspend, claimAxSandboxRetirement,
+  releaseAxCredentialReservation, releaseAxSandboxIdleSuspend, releaseAxUnstartedCredentialReservation, releaseAxWorkspaceWriter, writeAxReservedCredential } from "../apps/server/src/ax-credential-reservation.ts";
 import { reconcileExitedAxSession, startOrRecoverAxSession } from "../apps/server/src/runtime/ax/session/execution.ts";
 import { createAxSessionOutput } from "../apps/server/src/runtime/ax/session/output.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
@@ -2587,6 +2588,35 @@ integration("AX Session durable ownership", () => {
     // Removing only the test fixture proves the runtime row was the blocking predicate.
     await first.axSessionRuntime.delete({ where: { sessionId: f.session.id } });
     expect(await claimAxSandboxRetirement(second, f.task.id, new Date())).toBeDefined();
+  });
+
+  it("keeps the exact browser checkpoint until closure without blocking idle suspend", async () => {
+    const f = await fixture();
+    await f.store.closeSession(f.task.id);
+    const name = `ci-agent-${createHash("sha256").update(f.task.id).digest("hex").slice(0, 40)}`;
+    const route = { name, atespace: "ci-agent-validation" };
+    const execution = { ...f.prepared.execution, task: route };
+    const taskId = f.task.id;
+    await first.task.update({ where: { id: taskId }, data: {
+      status: "COMPLETED", completedAt: new Date(0),
+      payloadJson: { runnerSandbox: { ...route, version: 1, backend: "ax", image: "test-image" } },
+      runnerExecutionJson: { ...f.prepared, execution },
+    } });
+    const binding = await first.axBrowserSessionBinding.create({ data: {
+      taskId, generation: f.task.generation ?? 0, runOwner: "browser-owner",
+      executionHash: axBrowserExecutionHash(execution), requestId: "browser-retirement",
+      gridSessionId: "fixture-grid", displayId: "fixture-display",
+    } });
+    expect(await claimAxSandboxRetirement(second, taskId, new Date())).toBeUndefined();
+    const idle = await claimAxSandboxIdleSuspend(second, taskId, new Date());
+    expect(idle).toBeDefined();
+    await releaseAxSandboxIdleSuspend(second, idle!);
+    expect(await claimAxSandboxRetirement(second, taskId, new Date())).toBeUndefined();
+    await first.axBrowserSessionBinding.update({
+      where: { taskId_generation_requestId: { taskId, generation: binding.generation, requestId: binding.requestId } },
+      data: { closedAt: new Date() },
+    });
+    expect(await claimAxSandboxRetirement(second, taskId, new Date())).toBeDefined();
   });
 
   it("retention skips unresolved closed runtimes and continues deleting ordinary expired sessions", async () => {
