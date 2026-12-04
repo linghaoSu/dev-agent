@@ -135,7 +135,7 @@ it("resolves retained-view fork routing only with the authorized requester's Git
       iid: 7, sourceBranch: "fork-edits", targetBranch: "main", sourceProject: { id: 4, pathWithNamespace: "sample/fork" },
     } });
     test.getProject.mockImplementation(async id => {
-      if (id === 4) throw new Error("fork not authorized");
+      if (id === 4) throw new GitLabRequestError(403, "fixture fork not authorized");
       return { id: Number(id), path_with_namespace: "sample/review" };
     });
     expect((await test.use(21, test.input)).json()).toEqual({ ok: false, error: "review_view_question_rejected" });
