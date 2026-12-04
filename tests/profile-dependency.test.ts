@@ -1,3 +1,5 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 
 import { defaultReviewViewHoverConfig } from "../apps/server/src/config.ts";
@@ -662,6 +664,58 @@ describe("symbol scan (§2.5.3)", () => {
       ["@acme/ui", "./modal", "default", 1, 1, "symbol"],
       ["@acme-proto/account", "./v1/user.pb", "ListUsersRequest.pageSize", 1, 1, "field"],
     ]);
+  });
+
+  it("publishes a complete AX TypeScript-only index for one fixed SHA and keeps it after an invalid transfer", async () => {
+    const store = new InMemoryStore();
+    const project = { id: 27, pathWithNamespace: "acme/frontend", defaultBranch: "main" };
+    await store.replaceProjectManifest(project.id, {
+      scan: {
+        projectId: project.id, pathWithNamespace: project.pathWithNamespace, scopeGroup: "acme", visibility: "internal",
+        repositoryAccess: "enabled", forkedFromId: null, defaultBranch: "main", manifestStatus: "ok", manifestSha: "manifest",
+        manifestScannedAt: null, rawDeps: [], resolvedCatalogVersion: null, symbolStatus: null, symbolSha: null,
+        symbolScannedAt: null, lastError: null,
+      },
+      apiRoots: [], packages: [],
+      dependencies: [{ consumerProjectId: project.id, ecosystem: "npm", packageName: "@acme/ui", providerProjectId: 1,
+        versionSpec: "^4", manifestPath: "package.json", depKind: "dependencies", scannedSha: "manifest",
+        scannedAt: "2026-11-18T00:00:00.000Z" }],
+    });
+    const head = "a".repeat(40);
+    const advanced = "b".repeat(40);
+    const getBranchHeadSha = vi.fn().mockResolvedValueOnce(head).mockResolvedValueOnce(advanced);
+    const prepareCheckout = vi.fn();
+    const exportTree = vi.fn();
+    const runOnce = vi.fn();
+    const completed = gzipSync(JSON.stringify(index({ "a.ts": [{ spec: "@acme/ui", name: "Button", line: 3 }] }).data));
+    const response = (bytes: Buffer) => ({ exitCode: 0, timedOut: false, stdout: "", stderr: "",
+      files: new Map([["index.json.gz", bytes]]) });
+    const scopedAxRun = vi.fn().mockResolvedValueOnce(response(completed)).mockResolvedValueOnce(response(completed.subarray(0, 16)));
+    const root = await mkdtemp(path.join(os.tmpdir(), "ax-typescript-project-"));
+    try {
+      const deps = profileSymbolScanDeps({
+        store, config: { reviewViewHover: defaultReviewViewHoverConfig(root) }, prepareCheckout, exportTree, log: () => {},
+      }, {
+        containers: { runOnce, scopedAxRun, canRunScopedAxTool: candidate => candidate.id === project.id,
+          cancellable: vi.fn(), startSession: vi.fn(), sweepSessions: vi.fn(), runnerImage: () => "fixture:runner" },
+        storage: { dataRoot: (name: string) => path.join(root, name) } as ModulePorts["storage"],
+      }, { getBranchHeadSha })!;
+      expect(await scanConsumerSymbols(deps, project)).toEqual({ status: "ok", usages: 1, reused: false });
+      expect(scopedAxRun.mock.calls[0]?.[0]).toMatchObject({ project: { id: project.id, pathWithNamespace: project.pathWithNamespace },
+        commit: head, checkout: { kind: "project" }, outputFiles: ["index.json.gz"] });
+      expect(await scanConsumerSymbols(deps, project)).toMatchObject({ status: "failed" });
+      expect(scopedAxRun.mock.calls[1]?.[0]).toMatchObject({ commit: advanced });
+      expect(getBranchHeadSha.mock.calls).toEqual([[project.id, "main"], [project.id, "main"]]);
+      expect(prepareCheckout).not.toHaveBeenCalled();
+      expect(exportTree).not.toHaveBeenCalled();
+      expect(runOnce).not.toHaveBeenCalled();
+      expect(await deps.codeIndex.has(project.id, head)).toBe(true);
+      expect(await deps.codeIndex.has(project.id, advanced)).toBe(false);
+      expect(await store.listDependencySymbolUsage({ packageName: "@acme/ui" }))
+        .toEqual([expect.objectContaining({ exportName: "Button", scannedSha: head })]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("builds the index only when the store has none for the head, then replaces the usage rows", async () => {

@@ -9,6 +9,7 @@ on:
       - 'fixtures/ax-workspace/**'
       - 'apps/server/src/modules/project-profile/*symbol*.ts'
       - 'docker/ci-agent-goindex/**'
+      - 'docker/ci-agent-code-index.mjs'
       - 'packages/runner/src/docker-runner.ts'
       - 'packages/runner/src/commands.ts'
       - 'packages/runner/src/ax/execution.ts'
@@ -111,7 +112,9 @@ jobs:
           pnpm install --frozen-lockfile
           fixture="$RUNNER_TEMP/fixed-revision"
           docker_image=fixed-revision-docker:fixture
-          mkdir -p "$fixture/image"
+          mkdir -p "$fixture/image/node_modules"
+          cp docker/{ci-agent-code-index,ci-agent-hover-ts}.mjs "$fixture/image/"
+          cp -RL node_modules/typescript "$fixture/image/node_modules/typescript"
           (
             cd docker/ci-agent-goindex
             CGO_ENABLED=0 go build -o "$fixture/image/ci-agent-goindex" .
@@ -120,15 +123,14 @@ jobs:
           pnpm exec tsx fixtures/ax-workspace/prepare-host.mts "$fixture" "$docker_image"
           pnpm exec tsx fixtures/ax-workspace/session-lifecycle.mts docker
           node scripts/bundle-ax-workspace.mjs "$fixture/image/workspace.mjs"
-          cp fixtures/ax-workspace/{Dockerfile,guest.mjs,lifecycle-process.mjs,interactive-child.mjs} docker/ci-agent-hover-ts.mjs "$fixture/image/"
+          cp fixtures/ax-workspace/{Dockerfile,guest.mjs,lifecycle-process.mjs,interactive-child.mjs} "$fixture/image/"
           cp fixtures/ax-workspace/router-bootstrap.mjs "$fixture/image/"
           docker build --target guest-smoke -f docker/ax-runner.Dockerfile -t fixed-revision-ax-guest:fixture .
           guest=$(docker create fixed-revision-ax-guest:fixture)
           trap 'docker rm "$guest" >/dev/null' EXIT
           docker cp "$guest:/usr/local/bin/ax-task-runner" "$fixture/image/ax-task-runner"
-          mkdir -p "$fixture/image/node_modules" "$fixture/image/ax-helpers"
+          mkdir -p "$fixture/image/ax-helpers"
           cp docker/{ax-execute.mjs,ax-socks-proxy.mjs,ax-session-history.mjs} "$fixture/image/ax-helpers/"
-          cp -RL node_modules/typescript "$fixture/image/node_modules/typescript"
           image=localhost:5001/fixed-revision:fixture
           docker build -t "$image" "$fixture/image"
           docker push "$image"
