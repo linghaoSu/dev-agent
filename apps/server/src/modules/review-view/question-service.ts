@@ -41,8 +41,9 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
 
     const gitlab = deps.gitlabForUser(user);
     const access = await (deps.projectAccess?.(user, original.projectId) ??
-      gitlab.getProjectAccessLevel?.(original.projectId, user.id))?.catch(() => 0);
-    if (access === "unavailable" || (access ?? 0) < REPORTER_ACCESS) return { ok: false, error: "review_view_not_found" } as const;
+      gitlab.getProjectAccessLevel?.(original.projectId, user.id))?.catch(() => "unavailable" as const);
+    if (access === "unavailable") return { ok: false, error: "gitlab_unavailable" } as const;
+    if ((access ?? 0) < REPORTER_ACCESS) return { ok: false, error: "review_view_not_found" } as const;
     if (original.status !== "READY" || !original.viewTaskId) return { ok: false, error: "review_view_stale" } as const;
 
     const mr = await gitlab.getMergeRequest(original.projectId, original.mergeRequestIid).catch(() => undefined);

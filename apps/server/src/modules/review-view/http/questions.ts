@@ -55,6 +55,7 @@ const requestSchema = {
 function statusFor(error: string) {
   switch (error) {
     case "gitlab_login_required": return 401;
+    case "gitlab_unavailable": return 503;
     case "review_view_not_found": return 404;
     case "review_view_stale":
     case "review_view_question_changed": return 409;

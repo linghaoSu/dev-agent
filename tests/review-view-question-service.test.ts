@@ -39,6 +39,7 @@ async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestio
     diff_refs: { head_sha: headSha, base_sha: baseSha, start_sha: startSha } };
   const getMergeRequest = vi.fn(async () => mr);
   const getProjectAccessLevel = vi.fn(async (_project: number | string, userId?: number) => userId === 23 ? 10 : 20);
+  const projectAccess = vi.fn(async (project: number, userId: number): Promise<number | "unavailable"> => getProjectAccessLevel(project, userId));
   const getProject = vi.fn(async (id: number | string) => ({
     id: Number(id), path_with_namespace: id === projectId ? "sample/review" : "sample/fork",
   }));
@@ -66,7 +67,7 @@ async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestio
   if (http) {
     const privateQuestionsAvailable = registerReviewViewQuestionRoutes(app, {
       ...http, views: store, questions, handlers: { forTrigger: () => ({ kind: "agent" }) },
-      gitlab: { asUser: gitlabForUser, projectAccess: (user, id) => getProjectAccessLevel(id, user.id) },
+      gitlab: { asUser: gitlabForUser, projectAccess: (user, id) => projectAccess(id, user.id) },
       expiresAt: () => new Date(Date.now() + 60_000),
     });
     registerReviewViewRoutes(app, {
@@ -79,7 +80,7 @@ async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestio
   app.get("/", request => service.list(request, view.id));
   const use = (userId: number, payload?: typeof input) =>
     app.inject({ method: payload ? "POST" : "GET", url: "/", headers: { "test-user": String(userId) }, payload });
-  return { app, store, view, lifecycle, input, use, mr, getMergeRequest, getProjectAccessLevel, gitlabForUser, getProject };
+  return { app, store, view, lifecycle, input, use, mr, getMergeRequest, getProjectAccessLevel, projectAccess, gitlabForUser, getProject };
 }
 
 it("takes the owner from the read-only OAuth session and prevents another authorized viewer from reading the question", async () => {
@@ -165,6 +166,18 @@ it("requires actual AX routing before writing or enqueueing a private review que
     expect((await view(21)).json().capabilities.privateQuestions).toBe(true);
     expect((await view(23)).json().capabilities.privateQuestions).toBeUndefined();
     expect((await submit(23)).statusCode).toBe(404);
+    test.projectAccess.mockResolvedValueOnce("unavailable");
+    const unavailable = await submit(21);
+    expect(unavailable.statusCode).toBe(503);
+    expect(unavailable.json()).toEqual({ ok: false, error: "gitlab_unavailable" });
+    test.projectAccess.mockResolvedValueOnce("unavailable");
+    const polling = await test.app.inject({
+      method: "GET", url: `/api/review-views/${test.view.id}/questions`, headers: { "test-user": "21" },
+    });
+    expect(polling.statusCode).toBe(503);
+    expect(polling.headers["cache-control"]).toBe("private, no-store");
+    test.projectAccess.mockResolvedValueOnce("unavailable");
+    expect((await view(21)).json().capabilities.privateQuestions).toBeUndefined();
     expect((await submit(21, test.view.startSha, "https://other.example.test")).statusCode).toBe(403);
     expect((await submit(21, "e".repeat(40))).statusCode).toBe(409);
     expect(create).not.toHaveBeenCalled();
