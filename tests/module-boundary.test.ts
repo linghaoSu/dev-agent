@@ -109,7 +109,9 @@ describe("runner AX transport boundary", () => {
     const root = mkdtempSync(path.join(tmpdir(), "runner-boundary-"));
     try {
       mkdirSync(path.join(root, "ax"));
+      mkdirSync(path.join(root, "shared"));
       writeFileSync(path.join(root, "ax/client.ts"), 'import "@grpc/grpc-js";');
+      writeFileSync(path.join(root, "shared/options.ts"), 'import "../ax/client";');
       writeFileSync(path.join(root, "index.ts"), 'export * from "./ax/client.js";');
       writeFileSync(path.join(root, "docker-runner.ts"), 'void import("./ax/client.ts");');
       writeFileSync(path.join(root, "commands.ts"), 'import type { Client } from "@ci-agent/runner/src/ax/client.ts";');
@@ -120,6 +122,7 @@ describe("runner AX transport boundary", () => {
         "commands.ts -> ax/client.ts",
         "docker-runner.ts -> ax/client.ts",
         "index.ts -> ax/client.ts",
+        "shared/options.ts -> ax/client.ts",
       ]);
     } finally {
       rmSync(root, { recursive: true, force: true });
