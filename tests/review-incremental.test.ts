@@ -146,7 +146,7 @@ describe("§19.6.2 incremental re-review", () => {
   });
 
   it("uses the claimed AX Actor for exact Git and both missing indexes, and rejects a mismatched range receipt", async () => {
-    const { git, base, reviewed, head } = repo();
+    const { cwd, git, base, reviewed, head } = repo();
     const project = { id: 7, pathWithNamespace: "fixture/review" };
     const mergeRequest = { iid: 11, title: "Scoped review", sourceBranch: "topic", targetBranch: "main" };
     const store = new InMemoryStore();
