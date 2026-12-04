@@ -104,11 +104,17 @@ def check_ci(repo, number):
     }
     require(CORE_CHECKS <= required, "The main ruleset does not require all three core CI checks.")
     checks = gh_json("pr", "checks", str(number), "--repo", f"github.com/{repo}",
-                     "--required", "--json", "name,state")
+                     "--json", "name,state,workflow")
     missing = sorted(required - {check["name"] for check in checks})
     require(not missing, "Required checks have not reported: " + ", ".join(missing))
-    unsuccessful = sorted({check["name"] for check in checks if check["state"] != "SUCCESS"})
+    require(any(check["name"] == "docs-build" and check["workflow"] == "Documentation" for check in checks),
+            "Documentation has not reported its build decision.")
+    unsuccessful = sorted({check["name"] for check in checks
+                           if check["name"] in required and check["state"] != "SUCCESS"})
     require(not unsuccessful, "Required checks need success: " + ", ".join(unsuccessful))
+    incomplete = sorted({f'{check["workflow"]}/{check["name"]}: {check["state"]}'
+                         for check in checks if check["state"] not in {"SUCCESS", "SKIPPED"}})
+    require(not incomplete, "Checks need success or an explicit skip: " + ", ".join(incomplete))
 
 
 def main():
