@@ -8,7 +8,7 @@ import { memoryReviewViewQuestions } from "../apps/server/src/modules/review-vie
 import { reviewViewQuestionService } from "../apps/server/src/modules/review-view/question-service.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 
-async function fixture() {
+async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestionService>[0]["enqueue"]>) {
   const store = new InMemoryStore();
   const projectId = 3;
   const mergeRequestIid = 7;
@@ -28,11 +28,15 @@ async function fixture() {
   await store.updateReviewView(view.id, { status: "READY", viewTaskId: "producer", diff });
   const questions = memoryReviewViewQuestions(store);
   const mr = { id: 8, iid: mergeRequestIid, project_id: projectId, sha: headSha, state: "opened",
+    source_project_id: 4, source_branch: "fork-edits", target_branch: "main",
     diff_refs: { head_sha: headSha, base_sha: baseSha, start_sha: startSha } };
   const getMergeRequest = vi.fn(async () => mr);
   const getProjectAccessLevel = vi.fn(async (_project: number | string, userId?: number) => userId === 23 ? 10 : 20);
-  const gitlabForUser = vi.fn((_user: AuthenticatedGitLabUser) => ({ getMergeRequest, getProjectAccessLevel }));
-  const service = reviewViewQuestionService({ views: store, questions, gitlabForUser, expiresAt: () => new Date(Date.now() + 60_000) });
+  const getProject = vi.fn(async (id: number | string) => ({
+    id: Number(id), path_with_namespace: id === projectId ? "sample/review" : "sample/fork",
+  }));
+  const gitlabForUser = vi.fn((_user: AuthenticatedGitLabUser) => ({ getMergeRequest, getProjectAccessLevel, getProject }));
+  const service = reviewViewQuestionService({ views: store, questions, gitlabForUser, enqueue, expiresAt: () => new Date(Date.now() + 60_000) });
   const input = { fileId: "file", headSha, baseSha, requestId: randomUUID(), question: "Why this change?",
     anchor: { hunkId: "hunk", side: "old", line: 1 } } as const;
   const app = Fastify();
@@ -47,7 +51,7 @@ async function fixture() {
   app.get("/", request => service.list(request, view.id));
   const use = (userId: number, payload?: typeof input) =>
     app.inject({ method: payload ? "POST" : "GET", url: "/", headers: { "test-user": String(userId) }, payload });
-  return { app, store, view, lifecycle, input, use, mr, getMergeRequest, getProjectAccessLevel, gitlabForUser };
+  return { app, store, view, lifecycle, input, use, mr, getMergeRequest, getProjectAccessLevel, gitlabForUser, getProject };
 }
 
 it("takes the owner from the read-only OAuth session and prevents another authorized viewer from reading the question", async () => {
@@ -81,6 +85,31 @@ it("refuses a live base/start change or a replacement during authorization befor
       return test.mr;
     });
     expect((await test.use(21)).json()).toEqual({ ok: false, error: "review_view_stale" });
+  } finally {
+    await test.app.close();
+  }
+});
+
+it("resolves retained-view fork routing only with the authorized requester's GitLab client", async () => {
+  const routes: unknown[] = [];
+  const test = await fixture(async (_scope, requestId, _selection, _question, _expiresAt, readRoute) => {
+    const route = await readRoute();
+    routes.push(route);
+    return route ? { id: requestId } : undefined;
+  });
+  try {
+    expect((await test.use(23, test.input)).json()).toEqual({ ok: false, error: "review_view_not_found" });
+    expect(test.getProject).not.toHaveBeenCalled();
+    expect((await test.use(21, test.input)).json()).toEqual({ ok: true, id: test.input.requestId });
+    expect(routes[0]).toMatchObject({ project: { id: 3 }, mergeRequest: {
+      iid: 7, sourceBranch: "fork-edits", targetBranch: "main", sourceProject: { id: 4, pathWithNamespace: "sample/fork" },
+    } });
+    test.getProject.mockImplementation(async id => {
+      if (id === 4) throw new Error("fork not authorized");
+      return { id: Number(id), path_with_namespace: "sample/review" };
+    });
+    expect((await test.use(21, test.input)).json()).toEqual({ ok: false, error: "review_view_question_rejected" });
+    expect(routes[1]).toBeUndefined();
   } finally {
     await test.app.close();
   }
