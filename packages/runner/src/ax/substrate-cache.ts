@@ -372,7 +372,9 @@ export class AxSubstrateCacheClient {
         }
         metadata.set("authorization", `Bearer ${contents.trimEnd()}`);
       } catch {
-        throw new Error("Invalid Substrate cache credential");
+        const error = new Error("Invalid Substrate cache credential");
+        if (method === "CreateTag") throw new CachePublicationNotSentError(error);
+        throw error;
       }
     }
     try {
