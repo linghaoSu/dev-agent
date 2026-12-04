@@ -1,5 +1,6 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
+import { Script } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 import { defaultReviewViewHoverConfig } from "../apps/server/src/config.ts";
@@ -776,6 +777,7 @@ describe("symbol scan (§2.5.3)", () => {
       expect(await saved()).toEqual([["go", "ThirdGo", third], ["ts", "SecondTs", second]]);
       expect(await deps.codeIndex.has(project.id, fourth!)).toBe(false);
       expect(scopedAxRun.mock.calls.map(([call]) => call.commit)).toEqual([first, second, third, fourth]);
+      expect(() => new Script(scopedAxRun.mock.calls[0]![0].command[3])).not.toThrow();
       expect(scopedAxRun.mock.calls[0]?.[0]).toMatchObject({
         project: { id: project.id, pathWithNamespace: project.pathWithNamespace }, checkout: { kind: "project" },
         outputFiles: ["mixed-result.json", "go-refs.json", "index.json.gz"],

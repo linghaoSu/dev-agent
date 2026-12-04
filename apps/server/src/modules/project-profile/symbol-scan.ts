@@ -86,10 +86,10 @@ export const SCAN_AX_MIXED_SYMBOLS = `${ARCHIVE_AX_PROJECT}${REMOVE_ARCHIVE_SYML
   const { statSync } = require("node:fs");
   const { spawnSync } = require("node:child_process");
   const { goindex, timeoutMs, modules } = JSON.parse(readFileSync("mixed-request.json", "utf8"));
-  const options = { timeout: timeoutMs, killSignal: "SIGKILL" };
+  const analyzerOptions = { timeout: timeoutMs, killSignal: "SIGKILL" };
   const result = { go: "failed", typescript: "failed" };
   writeFileSync("refs.json", JSON.stringify({ dir: tree, modules }));
-  const go = spawnSync(goindex, ["refs", "refs.json"], { ...options, maxBuffer: ${MIXED_FILE_MAX_BYTES},
+  const go = spawnSync(goindex, ["refs", "refs.json"], { ...analyzerOptions, maxBuffer: ${MIXED_FILE_MAX_BYTES},
     stdio: ["ignore", "pipe", "ignore"] });
   let refs = Buffer.alloc(0);
   if (go.status === 0 && go.stdout.length <= ${MIXED_FILE_MAX_BYTES}) {
@@ -105,7 +105,7 @@ export const SCAN_AX_MIXED_SYMBOLS = `${ARCHIVE_AX_PROJECT}${REMOVE_ARCHIVE_SYML
   writeFileSync("${GO_REFS_FILE}", refs);
   const typescript = spawnSync(process.execPath, [
     "--max-old-space-size=3072", "--input-type=commonjs", "-e", ${JSON.stringify(BUNDLED_INDEX_COMMAND)}, "bundled-index", tool, tree,
-  ], { ...options, stdio: "ignore" });
+  ], { ...analyzerOptions, stdio: "ignore" });
   if (typescript.status === 65) result.typescript = "unsupported";
   if (typescript.status === 0) {
     const index = statSync("${TYPESCRIPT_INDEX_FILE}", { throwIfNoEntry: false });
