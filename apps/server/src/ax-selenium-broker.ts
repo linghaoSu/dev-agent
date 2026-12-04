@@ -62,6 +62,17 @@ function upstreamCdp(grid: string, id: string, candidate: unknown): URL | undefi
   }
 }
 
+function brokerCdpUrl(url: string, sessionId: string): string | undefined {
+  try {
+    const endpoint = new URL(url);
+    if (["ws:", "wss:"].includes(endpoint.protocol) && !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash &&
+        endpoint.pathname.endsWith(`/session/${sessionId}/se/cdp`)) return endpoint.href;
+  } catch {
+    // A deployment whose control URL is invalid must not advertise CDP.
+  }
+  return undefined;
+}
+
 /** Single service process assembly. Terminal sweeps must resolve an exact task
  * request, never a writable Guest session file. Restart-safe allocator recovery
  * is needed before switching an existing shared deployment to this broker. */
@@ -91,6 +102,11 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
     })();
     try {
       await entry.closing;
+    } catch (error) {
+      // Old control sockets stay closed. If Grid still owns the session, an
+      // independently authorized new handshake can use its original binding.
+      if (entry.cdp) entry.cdp.closed = new AbortController();
+      throw error;
     } finally {
       entry.closing = undefined;
     }
@@ -162,7 +178,8 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
           const value = payload.value?.capabilities?.[name];
           if (typeof value === "string") capabilities[name] = value;
         }
-        if (options && cdp) capabilities["se:cdp"] = options.cdpUrlForSession(id);
+        const publicCdp = options && cdp && brokerCdpUrl(options.cdpUrlForSession(id), id);
+        if (publicCdp) capabilities["se:cdp"] = publicCdp;
         return Response.json({ value: { sessionId: id, capabilities } }, { status: response.status });
       }
 

@@ -1,5 +1,6 @@
 #!/usr/local/bin/node
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -50,6 +51,7 @@ async function checkDirectGrid(base) {
 
 const emit = (record) => console.log(JSON.stringify(record));
 let stage = "environment";
+let cdpPoint = "node-version";
 try {
   const remote = new URL(process.env.SELENIUM_REMOTE_URL ?? "");
   if (remote.protocol !== "http:" || remote.pathname !== "/fixture-browser/wd/hub" ||
@@ -71,9 +73,11 @@ try {
   }
   stage = "webdriver-cdp";
   if (!process.versions.node.startsWith("26.")) throw new Error("Expected the Node 26 runner");
+  cdpPoint = "baseline";
   const dimensions = "1280x800";
   const baselineDpr = JSON.parse(invoke("eval", "return window.devicePixelRatio"));
   const changedDpr = baselineDpr === 1.5 ? 2 : 1.5;
+  cdpPoint = "resize-command";
   invoke("resize", dimensions, "--dpr", String(changedDpr));
   const dpr = async expected => {
     const deadline = Date.now() + 8_000;
@@ -83,9 +87,23 @@ try {
     }
     throw new Error("The real browser did not report the expected device pixel ratio");
   };
+  cdpPoint = "changed-dpr";
   await dpr(changedDpr);
+  cdpPoint = "clear-dpr";
   invoke("resize", dimensions, "--clear-dpr");
+  cdpPoint = "restored-dpr";
   await dpr(baselineDpr);
+  cdpPoint = "full-shot";
+  const full = JSON.parse(invoke("shot", "cdp-full", "--full"));
+  if (full.sessionId !== started.seleniumSessionId ||
+      !/^sessions\/[a-zA-Z0-9_-]+\/screenshots\/op_[a-zA-Z0-9_-]+[.]png$/u.test(full.screenshotPath)) {
+    throw new Error("Full screenshot lacked the exact CDP session");
+  }
+  const png = readFileSync(join(process.env.BROWSER_TASK_ARTIFACT_DIR, full.screenshotPath));
+  if (!png.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) ||
+      png.readUInt32BE(16) < 960 || png.readUInt32BE(20) < 400) {
+    throw new Error("The full CDP screenshot was not a viewport-sized PNG");
+  }
   stage = "direct-grid-denial";
   const direct = readFileSync("/opt/ci-agent/fixture-grid-direct", "utf8").trim();
   const access = await checkDirectGrid(direct);
@@ -118,8 +136,16 @@ try {
   invoke("end");
   emit({ type: "item.completed", item: { id: "browser-proof", type: "agent_message", text: marker } });
   emit({ type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 2 } });
-} catch {
-  // Error details can include driver endpoints or child environment.
+} catch (error) {
+  // Only the static failure classification reaches CI, never child output.
+  if (stage === "webdriver-cdp") {
+    const detail = String(error?.stderr ?? error?.message ?? "");
+    const cause = /exact session endpoint/u.test(detail) ? "endpoint"
+      : /establish|handshake|network error|websocket connect/u.test(detail) ? "handshake"
+      : /CDP.*timed out/u.test(detail) ? "cdp-timeout"
+      : /CDP endpoint|via CDP/u.test(detail) ? "cdp-command" : "fixture";
+    console.error(`Synthetic AX CDP point=${cdpPoint} cause=${cause}`);
+  }
   console.error(`Synthetic AX Selenium stage=${stage}`);
   process.exitCode = 1;
 }

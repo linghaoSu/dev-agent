@@ -66,9 +66,10 @@ export async function hostTaskBrowser(input: {
   let relay: ReturnType<typeof createPreviewRelay> | undefined;
   let displayPort: number | undefined;
   let released = false;
+  let grantRevoked = false;
   let leased = false;
   let closed = false;
-  const diagnostic = { attempts: 0, create: 0, commands: 0, checkpointReady: false, rejected: 0, errors: 0 };
+  const diagnostic = { attempts: 0, create: 0, commands: 0, checkpointReady: false, rejected: 0, errors: 0, cdpUpgrades: 0, cdpAuthentications: 0, cdpResolved: 0 };
   const broker = createAxSeleniumBroker(input.bindings, {
     async acquire(request) {
       if (leased || !playback) return undefined;
@@ -99,11 +100,20 @@ export async function hostTaskBrowser(input: {
   }, { cdpUrlForSession: sessionId => `ws://${input.bind}:${port}${basePath}/session/${sessionId}/se/cdp` });
 
   const upgrade = createAxSeleniumCdpUpgrade({
-    basePath, broker,
+    basePath,
+    broker: {
+      async resolveCdp(request, sessionId) {
+        const target = await broker.resolveCdp(request, sessionId);
+        if (target) diagnostic.cdpResolved++;
+        return target;
+      },
+    },
     async authenticate(candidate, signal) {
-      if (signal.aborted || candidate !== grant || !issued || !taskId) return undefined;
+      if (signal.aborted || grantRevoked || candidate !== grant || !issued || !taskId) return undefined;
       const running = await input.readTask(taskId);
-      return running?.status === "RUNNING" && running.runOwner === issued.runOwner ? issued : undefined;
+      if (running?.status !== "RUNNING" || running.runOwner !== issued.runOwner) return undefined;
+      diagnostic.cdpAuthentications++;
+      return issued;
     },
   });
 
@@ -116,6 +126,7 @@ export async function hostTaskBrowser(input: {
         response.writeHead(released ? 204 : 409).end();
         return;
       }
+      if (grantRevoked) { response.writeHead(403).end(); return; }
       const prefix = `${basePath}/wd/hub`;
       const isStatus = request.method === "GET" && url === prefix + "/status";
       if ((!isStatus && !url.startsWith(prefix + "/session")) || !request.method) { response.writeHead(404).end(); return; }
@@ -151,13 +162,24 @@ export async function hostTaskBrowser(input: {
       response.writeHead(502, { "Content-Type": "application/json" }).end(JSON.stringify({ value: { error: "isolated browser broker failed" } }));
     }
   });
-  server.on("upgrade", (request, socket, head) => { void upgrade(request, socket, head); });
+  server.on("upgrade", (request, socket, head) => { diagnostic.cdpUpgrades++; void upgrade(request, socket, head); });
   server.listen(0, input.bind);
   await once(server, "listening");
   const port = (server.address() as AddressInfo).port;
   return {
     remote: `http://${input.bind}:${port}${basePath}/wd/hub`,
     grant,
+    revokeControlGrant() { grantRevoked = true; },
+    async holdExactCdp(sessionId: string) {
+      const address = `ws://${input.bind}:${port}${basePath}/session/${sessionId}/se/cdp`;
+      const socket = new WebSocket(address, {
+        headers: { authorization: `Bearer ${grant}` }, handshakeTimeout: 3_000,
+      });
+      const closed = once(socket, "close");
+      void closed.catch(() => undefined);
+      await once(socket, "open", { signal: AbortSignal.timeout(4_000) });
+      return { closed, stop: () => socket.terminate() };
+    },
     async assertCdpDenied(sessionId: string, cookie: string) {
       const address = `ws://${input.bind}:${port}${basePath}/session/`;
       for (const [id, headers] of [[sessionId, { cookie }], [

@@ -180,13 +180,15 @@ try {
         if (current.status !== "RUNNING" && current.status !== "PENDING") {
           const logs = await store.getLogs(task.id);
           const safeProbeInput = JSON.stringify(logs);
-          const stages = safeProbeInput.matchAll(/Synthetic AX Selenium stage=(environment|webdriver-start|webdriver-page|direct-grid-denial|webdriver-screenshot|viewer-release|webdriver-end)(?=[^a-z-]|$)/gu);
+          const stages = safeProbeInput.matchAll(/Synthetic AX Selenium stage=(environment|webdriver-start|webdriver-page|webdriver-cdp|direct-grid-denial|webdriver-screenshot|viewer-release|webdriver-end)(?=[^a-z-]|$)/gu);
           const direct = safeProbeInput.match(/Synthetic AX direct Grid outcome=(grid-response|blocked-http|blocked-transport|uncertain) status=([0-9]{1,3}) grid=(true|false)/u);
+          const cdp = safeProbeInput.match(/Synthetic AX CDP point=(node-version|baseline|resize-command|changed-dpr|clear-dpr|restored-dpr|full-shot) cause=(endpoint|handshake|cdp-timeout|cdp-command|fixture)/u);
           console.error(JSON.stringify({
             terminal: current.status, phase: current.workerPhase, route: savedRunnerRoute(current),
             checkpoint: current.runnerExecution?.phase, process: Boolean(current.runnerExecution?.processId),
             exit: current.runnerExecution?.exitCode, cause: failureCategory(current.errorMessage),
             agentStage: [...stages].map(match => match[1]), browser: browser.diagnostic(),
+            ...(cdp ? { cdp: { point: cdp[1], cause: cdp[2] } } : {}),
             ...(direct ? { directGrid: { outcome: direct[1], status: Number(direct[2]), grid: direct[3] === "true" } } : {}),
           }));
           throw new Error("Task ended before its browser receipt");
@@ -206,10 +208,13 @@ try {
       assert.equal(new URL(live.browserPreviewUrl!).searchParams.get("path"), `web/browser-preview/${task.id}/websockify`);
       const viewer = await watchBrowser({ api, origin, cookie, taskId: task.id, relayPort: browser.displayPort!,
         noVnc: process.env.FIXTURE_BROWSER_VNC!, directory: root });
+      const control = await browser.holdExactCdp(receipt.gridSessionId);
       try {
         await browser.assertCdpDenied(receipt.gridSessionId, cookie);
         if (expected === "COMPLETED") browser.openReleaseGate();
         else {
+          browser.revokeControlGrant();
+          await Promise.race([control.closed, sleep(12_000).then(() => { throw new Error("Revoked Task grant did not close its live CDP connection"); })]);
           const url = `/api/tasks/${task.id}/cancel`;
           const missingOrigin = await app.inject({ method: "POST", url, headers: { cookie: initiatorCookie } });
           assert.equal(missingOrigin.statusCode, 403);
@@ -232,6 +237,9 @@ try {
         await browser.retire();
         assert(browser.closed);
         await viewer.closed;
+        if (expected === "COMPLETED") {
+          await Promise.race([control.closed, sleep(5_000).then(() => { throw new Error("Exact browser closure did not revoke its CDP socket"); })]);
+        }
         const gone = await fetch(`${process.env.FIXTURE_BROWSER_GRID}/session/${receipt.gridSessionId}/url`);
         assert.equal(gone.status, 404);
         const playback = await browser.range().assertRange(app, { cookie });
@@ -239,8 +247,9 @@ try {
         assert(playback.videoTimeMs <= Number(duration.stdout.trim()) * 1_000 + 1_000);
         await promisify(execFile)("ffmpeg", ["-v", "error", "-xerror", "-i", playback.video, "-map", "0:v:0", "-f", "null", "-"], { timeout: 20_000 });
         console.log(JSON.stringify({ task: iid, terminal: expected, route: "ax", controlled: false,
-          exactSessionClosed: true, range: playback.range, playbackDecoded: true, cdpWrongSessionDenied: true, cdpReaderDenied: true, pngSha256: playback.pngSha256 }));
+          exactSessionClosed: true, range: playback.range, playbackDecoded: true, cdpFullScreenshot: true, cdpWrongSessionDenied: true, cdpReaderDenied: true, cdpClosedWithSession: expected === "COMPLETED", cdpClosedAfterGrantRevocation: expected === "CANCELLED", pngSha256: playback.pngSha256 }));
       } finally {
+        control.stop();
         await viewer.stop();
       }
     } finally {
