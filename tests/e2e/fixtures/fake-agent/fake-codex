@@ -167,17 +167,17 @@ function main() {
     debug("scenario matched: implementation");
     if (matches("e2e issue retry scenario")) {
       if (!workspace) {
-        debug("issue retry could not inspect its workspace");
+        writeFileSync(2, "[fake-codex] issue retry could not inspect its workspace\n");
         process.exit(24);
       }
       const marker = path.join(workspace, ".failed-issue-implementation");
       if (!matches("Previous status: FAILED")) {
         writeFileSync(marker, "Synthetic uncommitted state from the failed implementation.\n", "utf8");
-        debug("issue retry fixture stopped before writeback");
+        writeFileSync(2, "[fake-codex] issue retry fixture stopped before writeback\n");
         process.exit(23);
       }
       if (existsSync(marker)) {
-        debug("issue retry retained uncommitted state from the failed implementation");
+        writeFileSync(2, "[fake-codex] issue retry retained uncommitted state from the failed implementation\n");
         process.exit(24);
       }
       debug("issue retry observed a clean workspace");

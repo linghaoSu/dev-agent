@@ -148,8 +148,14 @@ describe("issue-plan e2e", () => {
 });
 
 
+// Four serial commands and two annotation waits each retain their existing budget.
+const retryScenarioTimeout = 4 * (taskTimeout(env.mode, "enqueue") + taskTimeout(env.mode, "completion"))
+  + 2 * taskTimeout(env.mode, "approvalReady") + 90_000; // Draft lookup, HTTP and cleanup.
+
 it("retries an approved Issue in a clean Docker workspace and creates one Draft", async () => {
   const manifest = createManifest(env.projectId);
+  let branchPrefix: string | undefined;
+  let scenarioFailed = false;
   try {
     const issue = await gitlab.createIssue({
       title: `E2E issue retry scenario (${manifest.runId})`,
@@ -157,7 +163,7 @@ it("retries an approved Issue in a clean Docker workspace and creates one Draft"
     });
     const issueIid = issue.iid;
     trackIssue(manifest, issueIid);
-    const branchPrefix = `ci-agent/issue-${issueIid}-task-`;
+    branchPrefix = `ci-agent/issue-${issueIid}-task-`;
 
     async function runCommand(note: string, trigger: TriggerType, status: TaskStatus) {
       const before = await server.snapshotTaskIds({ issueIid });
@@ -238,8 +244,33 @@ it("retries an approved Issue in a clean Docker workspace and creates one Draft"
       expect(mrs).toHaveLength(1);
       expect(mrs[0]).toMatchObject({ draft: true, source_branch: `${branchPrefix}${retry.id.slice(0, 8)}` });
     }, { attempts: 10, delayMs: 3_000, label: "single Draft for the retried Issue" });
+  } catch (error) {
+    scenarioFailed = true;
+    throw error;
   } finally {
-    const result = await cleanup(manifest, gitlab);
-    expect(result.ok, "isolated Issue and Draft cleanup").toBe(true);
+    const cleanupErrors: string[] = [];
+    if (branchPrefix) {
+      const discovery = await Promise.allSettled([
+        gitlab.findMrs({ sourceBranchStartsWith: branchPrefix }).then(mrs => {
+          for (const mr of mrs) trackMr(manifest, mr.iid);
+        }),
+        gitlab.findBranchesByPrefix(branchPrefix).then(branches => {
+          for (const branch of branches) trackBranch(manifest, branch);
+        }),
+      ]);
+      if (discovery[0]?.status === "rejected") cleanupErrors.push("Draft discovery failed");
+      if (discovery[1]?.status === "rejected") cleanupErrors.push("branch discovery failed");
+    }
+    try {
+      const result = await cleanup(manifest, gitlab);
+      if (!result.ok) cleanupErrors.push(`cleanup failed for ${result.errors.length} objects`);
+    } catch {
+      cleanupErrors.push("sandbox cleanup could not start");
+    }
+    if (cleanupErrors.length) {
+      const message = `Isolated Issue cleanup: ${cleanupErrors.join(", ")}`;
+      if (scenarioFailed) console.error(message);
+      else throw new Error(message);
+    }
   }
-});
+}, retryScenarioTimeout);
