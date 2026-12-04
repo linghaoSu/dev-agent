@@ -2,6 +2,8 @@
 
 [English](../roadmap.md)
 
+各阶段的当前状态见 [GitHub Projects 看板](https://github.com/users/linghaoSu/projects/4)。
+
 ## 源码已提供
 
 - Docker Compose 部署包含 PostgreSQL、Redis、浏览器控制台，并由服务端按任务启动容器。

@@ -18,7 +18,7 @@ CI_AGENT_SKIP_TESTS=1 CI_AGENT_VERSION="0.1.0-${source_sha:0:12}" sh cli/build.s
 umask 077
 push_output="$(mktemp)"
 trap 'rm -f "$push_output"' EXIT
-printf 'SOURCE_SHA=%s\n' "$source_sha" > images.env
+printf 'SOURCE_REPOSITORY=%s\nSOURCE_SHA=%s\n' "$GITHUB_REPOSITORY" "$source_sha" > images.env
 for component in server web runner postgres; do
   repository="$image_prefix-$component"
   tag="$repository:$source_sha"
@@ -33,7 +33,7 @@ done
 )
 ```
 
-将这次 CI 生成的 `images.env` 作为工作流制品保存，再复制到部署主机。文件只记录源码提交和四个不可变镜像引用。部署主机先登录同一个镜像仓库，再将下方示例路径改为该文件的实际绝对路径。后续命令在新建的 `dev-agent` 目录中执行。
+将这次 CI 生成的 `images.env` 作为工作流制品保存，再复制到部署主机。文件只记录源码仓库、提交和四个不可变镜像引用。部署主机先登录同一个镜像仓库，再将下方示例路径改为该文件的实际绝对路径。后续命令在新建的 `dev-agent` 目录中执行。
 
 ## 准备 GitLab 权限与部署配置
 
@@ -46,9 +46,11 @@ done
 set -eCu
 umask 077
 image_receipt=/path/to/images.env
+source_repository="$(sed -n 's/^SOURCE_REPOSITORY=//p' "$image_receipt")"
+[[ "$source_repository" =~ ^[a-zA-Z0-9_-]+/[a-zA-Z0-9._-]+$ ]]
 source_sha="$(sed -n 's/^SOURCE_SHA=//p' "$image_receipt")"
 [[ "$source_sha" =~ ^[a-f0-9]{40}$ ]]
-git clone https://github.com/linghaoSu/dev-agent.git
+git clone "https://github.com/$source_repository.git" dev-agent
 cd dev-agent
 git checkout --detach "$source_sha"
 

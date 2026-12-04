@@ -2,6 +2,9 @@
 
 [简体中文](zh/roadmap.md)
 
+See the [GitHub Projects board](https://github.com/users/linghaoSu/projects/4)
+for the current status of each stage.
+
 ## Available in source
 
 - Docker Compose deployment with PostgreSQL, Redis, a web console, and

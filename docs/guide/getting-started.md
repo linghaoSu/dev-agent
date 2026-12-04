@@ -30,7 +30,7 @@ CI_AGENT_SKIP_TESTS=1 CI_AGENT_VERSION="0.1.0-${source_sha:0:12}" sh cli/build.s
 umask 077
 push_output="$(mktemp)"
 trap 'rm -f "$push_output"' EXIT
-printf 'SOURCE_SHA=%s\n' "$source_sha" > images.env
+printf 'SOURCE_REPOSITORY=%s\nSOURCE_SHA=%s\n' "$GITHUB_REPOSITORY" "$source_sha" > images.env
 for component in server web runner postgres; do
   repository="$image_prefix-$component"
   tag="$repository:$source_sha"
@@ -46,7 +46,7 @@ done
 ```
 
 Save `images.env` as an artifact from this job and copy it to the deployment
-host. It contains the source commit and four verified digest references.
+host. It contains the source repository, its commit, and four verified digest references.
 Authenticate the deployment host to the same registry and set the absolute
 path to the receipt in the next step. Run subsequent commands from the new
 `dev-agent` checkout.
@@ -70,9 +70,11 @@ path to the receipt in the next step. Run subsequent commands from the new
 set -eCu
 umask 077
 image_receipt=/path/to/images.env
+source_repository="$(sed -n 's/^SOURCE_REPOSITORY=//p' "$image_receipt")"
+[[ "$source_repository" =~ ^[a-zA-Z0-9_-]+/[a-zA-Z0-9._-]+$ ]]
 source_sha="$(sed -n 's/^SOURCE_SHA=//p' "$image_receipt")"
 [[ "$source_sha" =~ ^[a-f0-9]{40}$ ]]
-git clone https://github.com/linghaoSu/dev-agent.git
+git clone "https://github.com/$source_repository.git" dev-agent
 cd dev-agent
 git checkout --detach "$source_sha"
 
