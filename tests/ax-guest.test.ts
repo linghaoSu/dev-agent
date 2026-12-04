@@ -32,6 +32,7 @@ describe("AX guest process contract", () => {
   }>();
   const starts = vi.fn();
   const signals = vi.fn();
+  let killPrecondition: "exited" | "running" | undefined;
   const routes: string[] = [];
   // Child process startup/exit uses real OS scheduling; match the fixture RPC
   // budget instead of vi.waitFor's implicit 1s under full-suite CI contention.
@@ -61,6 +62,7 @@ describe("AX guest process contract", () => {
     omitExit = false;
     loseStartReply = false;
     failSignal = false;
+    killPrecondition = undefined;
     fileRoot = await realpath(await mkdtemp(path.join(tmpdir(), "ci-agent-ax-guest-")));
     fileWriteFrames = 0;
     loseInputReply = false;
@@ -150,6 +152,14 @@ describe("AX guest process contract", () => {
           return;
         }
         const record = processes.get(call.request.processId)!;
+        if (call.request.signal === "SIGNAL_KILL" && killPrecondition) {
+          const reject = () => done({ code: grpc.status.FAILED_PRECONDITION, details: "signal precondition failed" });
+          if (killPrecondition === "exited") {
+            record.child.once("close", reject);
+            process.kill(-record.child.pid!, "SIGKILL");
+          } else reject();
+          return;
+        }
         process.kill(-record.child.pid!, call.request.signal === "SIGNAL_KILL" ? "SIGKILL" : "SIGTERM");
         done(null, record.process);
       },
@@ -569,6 +579,21 @@ describe("AX guest process contract", () => {
     expect(stopped.exitCode).toBe(137);
     expect(signals.mock.calls.map(([signal]) => signal)).toEqual(["SIGNAL_TERM", "SIGNAL_KILL"]);
     expect((await client.getProcess(task, current.processId)).state).toBe("PROCESS_STATE_EXITED");
+  });
+
+  it.each(["exited", "running"] as const)("checks the exact process after a rejected escalation when it is %s", async state => {
+    const current = await start('process.on("SIGTERM",()=>{});process.stdout.write("ready");setInterval(()=>{},1000);');
+    await vi.waitFor(() => expect(Buffer.concat(processes.get(current.processId)!.stdout).toString()).toBe("ready"), fixtureWait);
+    killPrecondition = state;
+    const stopping = client.stopProcess(task, current.processId, 100);
+    if (state === "exited") {
+      await expect(stopping).resolves.toMatchObject({ processId: current.processId, state: "PROCESS_STATE_EXITED", exitCode: 137 });
+    } else {
+      await expect(stopping).rejects.toMatchObject({ code: grpc.status.FAILED_PRECONDITION });
+      expect((await client.getProcess(task, current.processId)).state).toBe("PROCESS_STATE_RUNNING");
+    }
+    expect(signals.mock.calls.map(([signal]) => signal)).toEqual(["SIGNAL_TERM", "SIGNAL_KILL"]);
+    expect(routes.every(route => route === `${task.atespace}/${task.name}`)).toBe(true);
   });
 
   it("detaches on abort and requires explicit cancellation to stop the remote process", async () => {
