@@ -1,4 +1,4 @@
-import type { GitLabClient } from "@ci-agent/gitlab";
+import { GitLabRequestError, isGitLabNotFoundError, type GitLabClient } from "@ci-agent/gitlab";
 import type { FastifyRequest } from "fastify";
 
 import { hasReadScope, oauthUserFromRequest, type AuthenticatedGitLabUser } from "../../http/gitlab-user-auth.ts";
@@ -31,6 +31,18 @@ function sameSnapshot(a: ReviewViewRecord, b: ReviewViewRecord) {
     a.headSha === b.headSha && a.baseSha === b.baseSha && a.startSha === b.startSha;
 }
 
+class ReviewQuestionGitLabUnavailable extends Error {}
+
+async function readAuthorizedResource<T>(read: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await read();
+  } catch (error) {
+    if (isGitLabNotFoundError(error) ||
+        (error instanceof GitLabRequestError && [401, 403].includes(error.statusCode))) return undefined;
+    throw new ReviewQuestionGitLabUnavailable();
+  }
+}
+
 /** Internal service. The HTTP route can expose it once a private executor is available. */
 export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
   async function authorize(request: FastifyRequest, viewId: string) {
@@ -46,7 +58,13 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
     if ((access ?? 0) < REPORTER_ACCESS) return { ok: false, error: "review_view_not_found" } as const;
     if (original.status !== "READY" || !original.viewTaskId) return { ok: false, error: "review_view_stale" } as const;
 
-    const mr = await gitlab.getMergeRequest(original.projectId, original.mergeRequestIid).catch(() => undefined);
+    let mr;
+    try {
+      mr = await readAuthorizedResource(() => gitlab.getMergeRequest(original.projectId, original.mergeRequestIid));
+    } catch (error) {
+      if (error instanceof ReviewQuestionGitLabUnavailable) return { ok: false, error: "gitlab_unavailable" } as const;
+      throw error;
+    }
     if (!mr) return { ok: false, error: "review_view_not_found" } as const;
     const refs = mr.diff_refs;
     if ((mr.target_project_id ?? mr.project_id) !== original.projectId || mr.iid !== original.mergeRequestIid ||
@@ -67,7 +85,7 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
     async function readRoute(): Promise<PrivateQuestionRoute | undefined> {
       if (!mr?.source_branch || !mr.target_branch || !mr.source_project_id || !gitlab.getProject) return;
       const readProject = async (id: number) => {
-        const project = await gitlab.getProject!(id).catch(() => undefined);
+        const project = await readAuthorizedResource(() => gitlab.getProject!(id));
         if (project?.id !== id || !project.path_with_namespace) return;
         return { id, pathWithNamespace: project.path_with_namespace, webUrl: project.web_url,
           defaultBranch: project.default_branch ?? undefined };
@@ -89,8 +107,13 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
       if (!deps.acceptsRoute) return false;
       const owner = await authorize(request, viewId);
       if (!owner.ok || !owner.view.diff) return false;
-      const route = await owner.readRoute();
-      return Boolean(route && deps.acceptsRoute(route));
+      try {
+        const route = await owner.readRoute();
+        return Boolean(route && deps.acceptsRoute(route));
+      } catch (error) {
+        if (error instanceof ReviewQuestionGitLabUnavailable) return false;
+        throw error;
+      }
     },
     async submit(request: FastifyRequest, viewId: string, input: QuestionRequest) {
       const owner = await authorize(request, viewId);
@@ -106,6 +129,7 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
         const saved = deps.enqueue ? await deps.enqueue(...args, owner.readRoute) : await deps.questions.create?.(...args);
         return saved ? { ok: true, id: saved.id } as const : { ok: false, error: "review_view_question_rejected" } as const;
       } catch (error) {
+        if (error instanceof ReviewQuestionGitLabUnavailable) return { ok: false, error: "gitlab_unavailable" } as const;
         if (error instanceof ReviewViewQuestionConflictError) return { ok: false, error: "review_view_question_changed" } as const;
         throw error;
       }

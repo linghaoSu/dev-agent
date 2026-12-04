@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { GitLabRequestError } from "../packages/gitlab/src/client.ts";
 import Fastify from "fastify";
 import { expect, it, vi } from "vitest";
 
@@ -178,6 +179,17 @@ it("requires actual AX routing before writing or enqueueing a private review que
     expect(polling.headers["cache-control"]).toBe("private, no-store");
     test.projectAccess.mockResolvedValueOnce("unavailable");
     expect((await view(21)).json().capabilities.privateQuestions).toBeUndefined();
+    test.getMergeRequest.mockRejectedValueOnce(new GitLabRequestError(404, "fixture missing MR"));
+    expect((await submit(21)).statusCode).toBe(404);
+    test.getMergeRequest.mockRejectedValueOnce(new GitLabRequestError(502, "fixture upstream unavailable"));
+    expect((await submit(21)).statusCode).toBe(503);
+    test.getMergeRequest.mockRejectedValueOnce(new Error("fixture upstream timeout"));
+    const retryPolling = await test.app.inject({
+      method: "GET", url: `/api/review-views/${test.view.id}/questions`, headers: { "test-user": "21" },
+    });
+    expect(retryPolling.statusCode).toBe(503);
+    test.getProject.mockRejectedValueOnce(new GitLabRequestError(429, "fixture rate limited"));
+    expect((await submit(21)).statusCode).toBe(503);
     expect((await submit(21, test.view.startSha, "https://other.example.test")).statusCode).toBe(403);
     expect((await submit(21, "e".repeat(40))).statusCode).toBe(409);
     expect(create).not.toHaveBeenCalled();
