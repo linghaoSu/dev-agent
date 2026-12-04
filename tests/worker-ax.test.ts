@@ -60,7 +60,12 @@ async function fixture(trigger: "SLASH_REVIEW" | "SLASH_FIX" | "MR_FIX_PLAN_REVI
   const stopProcess = vi.fn(async (_ref: { atespace: string; name: string }, _processId: string) => ({
     state: "PROCESS_STATE_EXITED", exitCode: 0,
   }));
-  const cancelSavedProcess = vi.fn(async (_taskId: string, _revision: number) => true);
+  const cancelSavedProcess = vi.fn(async (taskId: string, revision: number) => {
+    const checkpoint = (await store.getTask(taskId))?.runnerExecution;
+    if (checkpoint?.revision !== revision || !checkpoint.processId) throw new Error("Expected the fixture's saved process");
+    await stopProcess(checkpoint.execution.task, checkpoint.processId);
+    return true;
+  });
   const sandboxes = new Map<string, AxTask>();
   // main judges AX leases on the database clock (databaseClock); the fake answers it.
   const ax = { guest: { stopProcess }, cancelSavedProcess, db: { $queryRaw: databaseNow }, atespace: "ci-agent", image: "ci-agent-ax-runner:local",
