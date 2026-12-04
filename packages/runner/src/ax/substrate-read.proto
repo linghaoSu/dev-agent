@@ -37,4 +37,5 @@ message Container {
   repeated string args = 4;
   repeated VolumeMount volume_mounts = 7;
 }
-message VolumeMount { string name = 1; string mount_path = 2; }
+// Field 3 is additive in the verified read-only durable-dir component set.
+message VolumeMount { string name = 1; string mount_path = 2; bool read_only = 3; }
