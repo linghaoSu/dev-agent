@@ -1,49 +1,55 @@
 # Deploy Dev Agent with Compose
 
-Use a fresh test database for the first deployment. Select one GitHub release and
-download its `deployment-manifest.json`. Verify the repository, release tag, source
-commit, and immutable image references before configuring your environment.
+[简体中文](../zh/operations/deploy.md)
 
-The manifest's server image is the public base. Build the full server in your own
-remote CI before the first deployment. Check out the commit named by the verified
-manifest in that CI job:
+Follow [the source-build guide](../guide/getting-started.md) for a first
+deployment. This page covers releases and optional components.
+See the [environment variable reference](environment-variables.md) for
+additional settings.
 
-```sh
+## Deploy images from a release
+
+When a GitHub release publishes `deployment-manifest.json`, verify the
+repository, tag, source commit and immutable image references against that
+release. Set `SERVER_IMAGE`, `WEB_IMAGE`, `RUNNER_IMAGE`, and `POSTGRES_IMAGE`
+from the same manifest. Pull all four on the Compose host, including the
+runner, which does not have a Compose service:
+
+```bash
 manifest=/path/to/verified/deployment-manifest.json
-test "$(git rev-parse HEAD)" = "$(jq -er .commit "$manifest")"
-base=$(jq -er .images.server "$manifest")
-derived=registry.example.test/your-team/dev-agent-server:with-annotations
-bash scripts/build-server-with-plannotator.sh "$base" "$derived"
-bash scripts/verify-server-with-plannotator.sh "$derived"
-docker push "$derived"
-docker buildx imagetools inspect "$derived"
+for component in server web runner postgres; do
+  image=$(jq -er ".images.$component" "$manifest") || exit 1
+  docker pull "$image" || exit 1
+done
 ```
 
-Use the digest returned by your registry for the derived server. Replace the
-example registry and authenticate to your own registry using your normal CI
-setup. Keep the derived image and its build cache inside that deployment's
-registry, or build directly on the deployment host with a local tag and pull only
-the other named Compose services (`postgres` and `web`). The derived build requires access to the pinned upstream
-Bun release, Plannotator source and npm dependencies. The public base and
-its build never fetch or include Plannotator or Bun.
+Use the [same database, migration and health-check steps as the source build](../guide/getting-started.md#start-and-check-the-stack).
+Back up PostgreSQL, credentials and persistent directories before upgrades.
+Keep the previous image references and check migration compatibility before
+rolling back. Replacing application images alone does not undo a database
+migration.
 
-1. Copy `deploy/.env.example` to `deploy/.env`. Set `SERVER_IMAGE` to the
-   derived server digest. Use the manifest digests for `WEB_IMAGE`, `RUNNER_IMAGE`,
-   and `POSTGRES_IMAGE`. If interactive annotation is unnecessary, you can use
-   the manifest's server base directly. Tasks and built-in approval still work
-   with that base. Use the derived image to enable interactive annotation.
-2. Set a PostgreSQL password and `DATABASE_URL` to the Compose PostgreSQL service,
-   for example `postgresql://ci_agent:<url-escaped-password>@postgres:5432/ci_agent`.
-3. Set `PUBLIC_BASE_URL` and configure the GitLab OAuth application, webhook secret,
-   bot access and token encryption key for your own instance. Keep `deploy/.env`
-   local and set restrictive file permissions. If credentials are unavailable,
-   create a disposable integration project first.
-4. Pull the release images with `docker compose --project-name dev-agent --env-file deploy/.env -f deploy/docker-compose.yml pull` when using a private registry. If the derived server was built directly on this host, use `pull postgres web` instead.
-   Apply migrations with
-   `docker compose --project-name dev-agent --env-file deploy/.env -f deploy/docker-compose.yml run --rm server pnpm --filter @ci-agent/server exec prisma migrate deploy`.
-   Start the stack with
-   `docker compose --project-name dev-agent --env-file deploy/.env -f deploy/docker-compose.yml up -d`.
-   Confirm the web console and server health before configuring a webhook.
+## Add interactive annotations with Plannotator
+
+The standard server supports built-in approval. For interactive annotations,
+build a derived server from its verified release digest. Check out the commit
+named by the manifest in your build job:
+
+```bash
+manifest=/path/to/verified/deployment-manifest.json
+test "$(git rev-parse HEAD)" = "$(jq -er .commit "$manifest")" || exit 1
+base=$(jq -er .images.server "$manifest") || exit 1
+derived=registry.example.com/team/dev-agent-server:with-annotations
+bash scripts/build-server-with-plannotator.sh "$base" "$derived" &&
+  bash scripts/verify-server-with-plannotator.sh "$derived" &&
+  docker push "$derived" &&
+  docker buildx imagetools inspect "$derived"
+```
+
+Use your registry and its normal authentication. Set `SERVER_IMAGE` to the
+verified derived digest. The derived build downloads the pinned upstream Bun
+release, Plannotator source, and npm dependencies. The public server base
+contains neither Bun nor Plannotator.
 
 ### Verify annotations in a disposable deployment
 

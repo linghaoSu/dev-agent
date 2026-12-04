@@ -1,5 +1,7 @@
 # Deployment environment variable reference
 
+[简体中文](../zh/operations/environment-variables.md)
+
 ## Environment Variables
 
 | Setting | Module |
@@ -233,4 +235,5 @@
 
 ## Configuration
 
-See the Compose deployment guide and the example environment files.
+See [deploying with Compose](deploy.md) and the
+`deploy/.env.example`.
