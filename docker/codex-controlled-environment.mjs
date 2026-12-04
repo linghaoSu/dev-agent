@@ -83,8 +83,10 @@ export function codexControlledTaskChildEnvironment(capsule, input, brokerEnviro
 export function codexControlledTransportEnvironment(capsule, input) {
   const env = validateCodexControlledEnvironment(capsule, input);
   if (env.CI_AGENT_AX_SOCKS_PROXY_FILE === undefined) return undefined;
-  return Object.freeze(Object.fromEntries(["CI_AGENT_AX_SOCKS_PROXY_FILE", "NO_PROXY", "GITLAB_HOST"]
-    .filter(key => env[key] !== undefined).map(key => [key, env[key]])));
+  // The marker belongs only to the sealed capsule. The execution request
+  // carries the hash of its separate SOCKS input, never the marker or URL.
+  const keys = ["NO_PROXY", "GITLAB_HOST"].filter(key => env[key] !== undefined);
+  return keys.length ? Object.freeze(Object.fromEntries(keys.map(key => [key, env[key]]))) : undefined;
 }
 
 export function validateCodexControlledTransportEnvironment(transport, capsule, input) {

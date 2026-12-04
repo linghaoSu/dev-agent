@@ -140,9 +140,10 @@ export function prepareControlledRuntime(input: {
   // container. Its synthetic TaskRef is never sent to an AX service.
   const task = input.backend === "ax" ? input.route as AxTaskRef : { name: "controlled-docker", atespace: "docker" };
   const daemon = ["node", BRIDGE, "daemon", "--root", root];
+  const transport = capsule && codexControlledTransportEnvironment(capsule, envScope);
   const upload = planAxExecution(task, { executionId: input.executionId, workspace: input.executionRoot, cwd: binding.cwd,
     command: input.backend === "ax" ? withAxNodeGypCache(daemon, home, path.posix.join(home, ".cache")) : daemon,
-    ...requestEnvironment(capsule && codexControlledTransportEnvironment(capsule, envScope)),
+    ...(transport ? { env: transport } : {}),
     ...(input.socksProxyUrl !== undefined ? { socksProxyUrl: input.socksProxyUrl } : {}), privateFiles: [
       { path: "bridge/launch.json", content: JSON.stringify(bridgeLaunch) },
       ...(environmentFile ? [{ path: environmentFile.path, content: environmentFile.content }] : []),
@@ -161,14 +162,6 @@ export function prepareControlledRuntime(input: {
       initialize: { opId: initializeId, bodyHash: taskControlHash({ version: 1, bindingHash, kind: "initialize", opId: initializeId }) },
       threadStart: { opId: threadId, bodyHash: taskControlHash({ version: 1, bindingHash, kind: "thread-start", opId: threadId }) },
     } } };
-}
-
-/** The transport environment minus the proxy-file pointer, which ax-execute
- * refuses inside the request; it stays in the sealed capsule as a marker. */
-function requestEnvironment(transport: Readonly<Record<string, string>> | undefined): { env?: Record<string, string> } {
-  if (!transport) return {};
-  const env = Object.fromEntries(Object.entries(transport).filter(([key]) => key !== "CI_AGENT_AX_SOCKS_PROXY_FILE"));
-  return Object.keys(env).length ? { env } : {};
 }
 
 /** JSON extension remains private and passes the original AX checkpoint/claim
