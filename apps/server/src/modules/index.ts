@@ -63,6 +63,8 @@ import { closeReviewViewsOfLifecycle, isReviewViewReaderPost } from "./review-vi
 import { preemptStaleReviewViews } from "./review-view/task.ts";
 import { reviewViewConsoleHooks, type ReviewViewConsoleDeps } from "./review-view/console.ts";
 
+export { composePrivateReviewQuestions as modulePrivateReviewQuestions } from "./review-view/private-question-composition.ts";
+
 export interface CapabilityModuleDeps {
   /** 端口之外、模块仍按现状拿的依赖；端口由 registerCapabilityModules 用 createModulePorts 构造后交给 registerRoutes / start。 */
   reviewView: ReviewViewModuleDeps;

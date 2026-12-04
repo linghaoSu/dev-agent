@@ -29,8 +29,7 @@ import { startProcessTaskReclaim } from "./reconciliation.ts";
 import { buildReconcileSteps, loadAxBackend, workerCredentialHooks } from "./startup-steps.ts";
 import { startStoredStateRetentionSweep } from "./retention.ts";
 import { createRateLimiter } from "./gitlab-rate-limit.ts";
-import { composePrivateReviewQuestions } from "./modules/review-view/private-question-composition.ts";
-import { createModuleOutputFilter, interruptModuleBackfills, moduleLifecycleHooks, moduleRetentionRules, moduleReviewContext, moduleReviewLifecycleHooks, moduleReviewViewHoverDiffStore, moduleTaskHandlers, profileWorkerDeps, startModuleSchedulers, startModuleStartupCleanup } from "./modules/index.ts";
+import { createModuleOutputFilter, interruptModuleBackfills, moduleLifecycleHooks, modulePrivateReviewQuestions, moduleRetentionRules, moduleReviewContext, moduleReviewLifecycleHooks, moduleReviewViewHoverDiffStore, moduleTaskHandlers, profileWorkerDeps, startModuleSchedulers, startModuleStartupCleanup } from "./modules/index.ts";
 import { createTaskHandlerRegistry } from "./task-handlers.ts";
 import { sweepProxyTokenDirs } from "./proxy-token-file.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
@@ -410,7 +409,7 @@ const reviewLifecycle = {
   hooks: moduleReviewLifecycleHooks({ store, config, mergeRequestClient: () => gitlabClient, profileOutputFilter: () => profileOutputFilter }),
   ports: modulePorts,
 };
-const privateReviewQuestions = composePrivateReviewQuestions({
+const privateReviewQuestions = modulePrivateReviewQuestions({
   db: prisma,
   axAvailable: Boolean(loadedAxBackend),
   userAuth,
