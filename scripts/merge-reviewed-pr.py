@@ -80,6 +80,13 @@ def check_reviews(repo, number, head):
         fields = fields[:8] + ["-f", "after=" + cursor]
 
 
+def linked_to_pr(run, pr):
+    return any(candidate["number"] == pr["number"]
+               and candidate["base"]["ref"] == pr["base"]["ref"]
+               and candidate["head"]["sha"] == pr["head"]["sha"]
+               for candidate in run["pull_requests"])
+
+
 def check_ci(repo, pr):
     rules = [rule for page in api_pages(repo, "rules/branches/main") for rule in page]
     checks = {
@@ -102,44 +109,44 @@ def check_ci(repo, pr):
         if run["head_sha"] == head and run["head_branch"] == pr["head"]["ref"]
         and (run.get("head_repository") or {}).get("id") == pr["head"]["repo"]["id"]
     ]
-    latest_workflow = max(workflows, key=lambda run: run["id"], default=None)
+    matching_workflows = [run for run in workflows if linked_to_pr(run, pr)]
+    latest_workflow = max(matching_workflows, key=lambda run: run["id"], default=None)
     require(latest_workflow and latest_workflow["status"] == "completed"
             and latest_workflow["conclusion"] == "success",
             "The latest current-head pull-request workflow is missing, unsuccessful or pending.")
+    require(not any(run["id"] > latest_workflow["id"] and not run["pull_requests"] for run in workflows),
+            "GitHub has not yet linked a newer same-head workflow to a pull request.")
     run_id = str(latest_workflow["id"])
 
     runs = [run for page in api_pages(repo, f"commits/{head}/check-runs", filter="all")
             for run in page["check_runs"]]
+    job_url = re.compile(
+        rf"https://github\.com/{re.escape(repo)}/actions/runs/{run_id}/job/(\d+)", re.IGNORECASE)
     jobs = {}
     for context, app in sorted(checks):
         matching = [
-            run for run in runs
+            (run, job)
+            for run in runs
             if run["name"] == context and run["head_sha"] == head and (run.get("app") or {}).get("id") == app
+            if (job := job_url.fullmatch(run["details_url"] or ""))
         ]
-        latest = max(matching, key=lambda run: run["id"], default=None)
-        require(latest and latest["status"] == "completed" and latest["conclusion"] == "success",
+        require(matching, f"Required check {context} has no job receipt in the matching workflow.")
+        latest, job = max(matching, key=lambda entry: entry[0]["id"])
+        require(latest["status"] == "completed" and latest["conclusion"] == "success",
                 f"Required check {context} is not successful on the current head.")
-        link = re.fullmatch(rf"https://github\.com/{re.escape(repo)}/actions/runs/(\d+)/job/(\d+)",
-                            latest["details_url"] or "", re.IGNORECASE)
-        require(link, f"Required check {context} has no GitHub Actions job receipt.")
-        jobs[context] = link.groups()
+        jobs[context] = job[1]
 
-    require(all(job_run_id == run_id for job_run_id, _ in jobs.values()),
-            "Required jobs do not come from the latest current-head workflow run.")
     run = api(repo, f"actions/runs/{run_id}")
     require(run["event"] == "pull_request" and run["path"] == WORKFLOW_PATH
             and run["head_sha"] == head and run["head_branch"] == pr["head"]["ref"]
             and run["head_repository"]["id"] == pr["head"]["repo"]["id"]
             and run["status"] == "completed" and run["conclusion"] == "success",
             "The required jobs do not belong to a successful current-head pull-request workflow.")
-    require(any(candidate["number"] == pr["number"]
-                and candidate["base"]["ref"] == "main"
-                and candidate["head"]["sha"] == head for candidate in run["pull_requests"]),
-            "GitHub does not link the workflow run to this exact pull request head.")
+    require(linked_to_pr(run, pr), "GitHub no longer links the workflow run to this pull request head.")
     attempt = api_pages(repo, f"actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs")
     successful = {(job["name"], str(job["id"])) for page in attempt for job in page["jobs"]
                   if job["status"] == "completed" and job["conclusion"] == "success"}
-    require(all((name, job_id) in successful for name, (_, job_id) in jobs.items()),
+    require(all((name, job_id) in successful for name, job_id in jobs.items()),
             "The latest workflow attempt does not contain all the successful required jobs.")
     return run_id
 
