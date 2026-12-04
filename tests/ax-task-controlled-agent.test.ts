@@ -331,7 +331,8 @@ describe("AX original controlled agent reservation adapter", () => {
     expect(h.prepare.mock.calls[0][0].environment.BROWSER_TASK_ARTIFACT_DIR).toBe(
       `${h.record.plan.execution.directory}/browser-artifacts`,
     );
-    expect(h.importScreenshot).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    expect(h.importScreenshot).toHaveBeenCalledTimes(1);
+    expect(h.importScreenshot).toHaveBeenCalledWith(expect.objectContaining({
       execution: h.record.plan.execution, task: expect.objectContaining({ id: f.taskId }), runOwner: f.runOwner,
     }));
     expect(previousEvent).toBe("persist-stop");
