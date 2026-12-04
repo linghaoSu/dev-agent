@@ -10,6 +10,18 @@ def replace_once(path, original, updated):
 
 
 source = Path(sys.argv[1])
+image = sys.argv[2]
+ko = source / ".ko.yaml"
+replace_once(
+    ko,
+    "defaultPlatforms:\n  - linux/amd64\n  - linux/arm64\n",
+    "defaultPlatforms:\n  - linux/amd64\n",
+)
+replace_once(
+    ko,
+    "baseImageOverrides:\n",
+    f"baseImageOverrides:\n  github.com/agent-substrate/substrate/internal/e2e/fixtures/probe: {image}\n",
+)
 probe = source / "internal/e2e/fixtures/probe/main.go"
 test = source / "internal/e2e/suites/combinedvolumes/read_only_reference_test.go"
 replace_once(probe, '\t"os"\n', '\t"os"\n\t"os/exec"\n')
@@ -54,6 +66,26 @@ replace_once(
 	}
 	t.Logf("locked Vue caller parity runner=%s receipt=%s", image, expected)
 	if got["proof"] != "read-only-reference-writable-output" {''',
+)
+replace_once(
+    test,
+    '\t\t\tt.Errorf("delete synthetic reference actor: %v", err)\n\t\t}',
+    """			t.Errorf("delete synthetic reference actor: %v", err)
+			return
+		}
+		for {
+			_, err := clients.SubstrateAPI.GetActor(cleanup, &ateapipb.GetActorRequest{Actor: ref.ToObjectRef()})
+			if status.Code(err) == codes.NotFound {
+				t.Log("synthetic reference actor released")
+				break
+			}
+			select {
+			case <-cleanup.Done():
+				t.Errorf("could not confirm synthetic Actor removal: %v", err)
+				return
+			case <-time.After(250 * time.Millisecond):
+			}
+		}""",
 )
 if '"os"' not in test.read_text():
     replace_once(test, '\t"net/url"\n', '\t"net/url"\n\t"os"\n')

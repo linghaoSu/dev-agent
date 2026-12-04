@@ -41,12 +41,7 @@ digest="$(skopeo inspect --tls-verify=false --raw "docker://$registry:fixture" |
 [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
 printf '%s@sha256:%s\n' "$registry" "$digest" > "$out/fixture-image"
 readonly source="$project/.substrate-source"
-python3 "$fixture/extend-probe.py" "$source"
-cat > "$out/ko.yaml" <<CONFIG
-baseImageOverrides:
-  github.com/agent-substrate/substrate/internal/e2e/fixtures/probe: $registry@sha256:$digest
-CONFIG
-export KO_CONFIG_PATH="$out/ko.yaml"
+python3 "$fixture/extend-probe.py" "$source" "$registry@sha256:$digest"
 export AX_REFERENCE_INDEX_EXPECTED
 AX_REFERENCE_INDEX_EXPECTED="$(cat "$out/docker.json")"
 cd "$source"
@@ -54,3 +49,4 @@ hack/run-readonly-reference-kind.sh 2>&1 | tee "$out/gvisor.log"
 LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$out/gvisor.log" > "$out/gvisor.txt"
 grep -E '^--- PASS: TestDurableReferenceReadOnly( |$)' "$out/gvisor.txt"
 grep -F 'locked Vue caller parity runner=' "$out/gvisor.txt"
+grep -F 'synthetic reference actor released' "$out/gvisor.txt"
