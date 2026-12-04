@@ -68,7 +68,7 @@ function axSettings(): SettingDefinition[] {
     ax("memoryLimit", "AX_MEMORY_LIMIT", "沙箱的内存 limit。"),
     ax("taskWorkerOptIn", "AX_TASK_WORKER_OPT_IN", "任务沙箱调度到带此 label 值的节点（Kubernetes label 值）。"),
     ax("sessionWorkerOptIn", "AX_SESSION_WORKER_OPT_IN", "会话沙箱调度到带此 label 值的节点（Kubernetes label 值）。"),
-    d({ key: "task.controlEnabled", owner: "kernel.task", env: "TASK_CONTROL_ENABLED", default: value(false), effect: "开启受控的原生 Codex 任务；要求 RUNNER_BACKEND=ax。" }),
+    d({ key: "task.controlEnabled", owner: "kernel.task", env: "TASK_CONTROL_ENABLED", default: value(false), effect: "开启受控的原生 Codex 任务。支持 AX 主后端，或 Docker 主后端配置明确的 RUNNER_AX_PROJECTS 项目；灰度只对名单内已固定走 AX 的任务生效。" }),
     d({ key: "task.controlCodexModel", owner: "kernel.task", env: "TASK_CONTROL_CODEX_MODEL", default: UNSET, effect: "受控原生 Codex 任务用的模型；开启受控任务时必填。" }),
     ax("substrateAddress", "AX_SUBSTRATE_ADDRESS", "受控任务做沙箱校验用的 substrate 地址（host:port）；开启受控任务时必填。"),
     ax("substrateAuthority", "AX_SUBSTRATE_AUTHORITY", "校验 substrate 证书用的主机名。"),

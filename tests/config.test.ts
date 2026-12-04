@@ -457,9 +457,21 @@ describe("server config", () => {
       expect(loadConfig({ ...ax, RUNNER_BACKEND: "ax", RUNNER_AX_PROJECTS: "" }).runnerBackend).toBe("ax");
     });
 
-    it("does not open controlled tasks: TASK_CONTROL_ENABLED still requires RUNNER_BACKEND=ax", () => {
-      expect(() => loadConfig({ ...ax, RUNNER_AX_PROJECTS: "123", TASK_CONTROL_ENABLED: "true", TASK_CONTROL_CODEX_MODEL: "m",
-        AX_SUBSTRATE_ADDRESS: "substrate:8080" })).toThrow("TASK_CONTROL_ENABLED requires RUNNER_BACKEND=ax");
+    it("requires an explicit real project selector, model and Substrate reader for controlled Docker rollouts", () => {
+      const controlled = { ...ax, RUNNER_BACKEND: "docker", TASK_CONTROL_ENABLED: "true", TASK_CONTROL_CODEX_MODEL: "m",
+        AX_SUBSTRATE_ADDRESS: "substrate:8080" };
+      for (const list of ["", "0", "0,00", "invalid-selector"]) {
+        expect(() => loadConfig({ ...controlled, RUNNER_AX_PROJECTS: list })).toThrow("TASK_CONTROL_ENABLED requires");
+      }
+      for (const list of ["123", "group/project", "0,group/nested/project"]) {
+        const env = { ...controlled, RUNNER_AX_PROJECTS: list };
+        const config = loadConfig(env);
+        expect(config).toMatchObject({ runnerBackend: "docker", taskControl: { codexModel: "m" },
+          ax: { substrateAddress: "substrate:8080" } });
+        expect(config.runnerImage).toBe(loadConfig({}).runnerImage);
+        expect(() => loadConfig({ ...env, AX_SUBSTRATE_ADDRESS: "" })).toThrow("AX_SUBSTRATE_ADDRESS");
+        expect(() => loadConfig({ ...env, TASK_CONTROL_CODEX_MODEL: "" })).toThrow("TASK_CONTROL_CODEX_MODEL");
+      }
     });
   });
 

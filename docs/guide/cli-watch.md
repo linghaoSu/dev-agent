@@ -117,7 +117,7 @@ ci-agent connect <task-id> --server https://ci-agent.example.com
 
 `connect` first shows the original task's output, like `attach`. Blank lines, whitespace-only input and EOF never request takeover; the task keeps running automatically.
 
-**Takeover requires a deployment with the AX runtime enabled**: only a deployment that assembles the controlled Codex runtime offers takeover pairing and the control routes. Without it (the default today), the first real input prints `ci-agent: control pairing unavailable`, that line is not sent, and watching continues; the CLI never starts a new execution instead.
+**Takeover requires a deployment with the AX runtime enabled**: only a deployment that assembles the controlled Codex runtime offers takeover pairing and the control routes. With Docker as the primary backend, takeover is available only for eligible Codex tasks in listed AX rollout projects that were claimed on AX. Without it (the default today), the first real input prints `ci-agent: control pairing unavailable`, that line is not sent, and watching continues; the CLI never starts a new execution instead.
 
 On a deployment with the AX runtime:
 

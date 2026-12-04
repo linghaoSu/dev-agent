@@ -81,6 +81,21 @@ export function savedRunnerRoute(task: Pick<Task, "payload"> & Partial<Pick<Task
   return value === "docker" || value === "ax" ? value : undefined;
 }
 
+/** A fresh controlled rollout launch and its public controls require the
+ * explicitly frozen route. An existing AX record alone cannot grant control. */
+export function hasControlledAxRolloutRoute(
+  task: Pick<Task, "containerId" | "payload" | "project">,
+  axProjects: readonly string[],
+): boolean {
+  return Number.isSafeInteger(task.project.id) && task.project.id > 0 && !task.containerId
+    && payloadRecord(task.payload)?.[RUNNER_ROUTE_PAYLOAD_KEY] === "ax" &&
+    matchesAxProject(task.project, axProjects);
+}
+
+function matchesAxProject(project: Task["project"], axProjects: readonly string[]): boolean {
+  return axProjects.includes(String(project.id)) || axProjects.includes(project.pathWithNamespace);
+}
+
 export function isAxMergeRequestAsk(task: Pick<Task, "trigger" | "mergeRequest" | "payload" | "runnerExecution">): boolean {
   return task.trigger === "SESSION_ASK" && Boolean(task.mergeRequest) && savedRunnerRoute(task) === "ax";
 }
@@ -114,6 +129,6 @@ export function decideRunnerRoute(
   const reuse = runnerContextReuseFromPayload(task.payload);
   const followed = reuse?.inheritContext && reuse.previous && previous ? previousRoute(previous) : undefined;
   if (followed) return decide(followed, "follows_previous");
-  const listed = config.axProjects.includes(String(task.project.id)) || config.axProjects.includes(task.project.pathWithNamespace);
+  const listed = matchesAxProject(task.project, config.axProjects);
   return listed ? { route: "ax", reason: "allowlisted" } : decide("docker", "not_allowlisted");
 }

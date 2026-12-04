@@ -847,8 +847,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const taskControlEnabled = parseBooleanWithDefault(env.TASK_CONTROL_ENABLED, false);
   let taskControl: AppConfig["taskControl"];
   if (taskControlEnabled) {
-    if (runnerBackend !== "ax") {
-      throw new Error("TASK_CONTROL_ENABLED requires RUNNER_BACKEND=ax");
+    const controlledRollout = runnerBackend === "docker" && axProjects.some(project =>
+      (/^[1-9][0-9]*$/.test(project) && Number.isSafeInteger(Number(project))) ||
+      /^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+$/.test(project));
+    if (runnerBackend !== "ax" && !controlledRollout) {
+      throw new Error("TASK_CONTROL_ENABLED requires RUNNER_BACKEND=ax or Docker with an explicit RUNNER_AX_PROJECTS project");
     }
     const codexModel = env.TASK_CONTROL_CODEX_MODEL?.trim();
     if (!codexModel || Buffer.byteLength(codexModel) > 256 || /[\x00-\x1f\x7f]/.test(codexModel)) {

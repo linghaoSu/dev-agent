@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Task } from "@ci-agent/shared";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
+import { hasControlledAxRolloutRoute } from "./runner-route.ts";
 import { providerResolvedFromTask } from "./provider-config.ts";
 import { assertControlledRuntimeTransition, type ControlledRuntimeRecord } from "./task-control-runtime.ts";
 import { assertTaskControlTaskSnapshot, reduceTaskControl, type TaskControlState } from "./task-control.ts";
@@ -10,8 +11,9 @@ import { controlledMrStop } from "./task-controlled-writer.ts";
 /** Public capability derives from the original durable launch and actual
  * managed owner. Native input still passes the coordinator's quiet fence;
  * this predicate never starts a helper, turn, replacement or new Session. */
-export function createAxTaskControlAvailability(guest: Pick<AxGuestClient, "getProcess">) {
+export function createAxTaskControlAvailability(guest: Pick<AxGuestClient, "getProcess">, rolloutProjects?: readonly string[]) {
   return async (task: Task, state: TaskControlState, purpose: "approve" | "read" | "write", operationId?: string): Promise<boolean> => {
+    if (rolloutProjects !== undefined && !hasControlledAxRolloutRoute(task, rolloutProjects)) return false;
     const checkpoint = task.runnerExecution as (NonNullable<Task["runnerExecution"]> & { controlledRuntime?: ControlledRuntimeRecord }) | undefined;
     const record = checkpoint?.controlledRuntime, provider = providerResolvedFromTask(task);
     if (task.agent !== "codex" || state.taskId !== task.id || state.launch.backend !== "ax"
