@@ -179,7 +179,7 @@ describe.skipIf(!codex)("Codex gateway history compatibility", () => {
       const [, ...args] = buildCodexEvidenceCommand({ workspace });
       const prompt = axMrAskEvidencePrompt("What changed?", JSON.stringify({ files: [evidenceMarker] }));
       const apiBase = mode === "oauth" ? `${url}/backend-api/codex` : `${url}/native/v1`;
-      const invoke = (command: string[]) => runCodex(["-c", "check_for_update_on_startup=false", "-c", "cli_auth_credentials_store=file",
+      const invoke = (command: string[]) => runCodex(["-c", "cli_auth_credentials_store=file",
         "-c", `openai_base_url=${apiBase}`, "-c", `chatgpt_base_url=${url}/backend-api`,
         ...command], {
         cwd: workspace, timeout: 30_000,

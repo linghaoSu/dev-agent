@@ -1197,6 +1197,20 @@ function createAskTask(): Task {
   };
 }
 
+it("keeps MR metadata out of the sealed AX question prompt", () => {
+  const task = createAskTask();
+  task.mergeRequest!.title = "Unexpected release announcement";
+  task.mergeRequest!.sourceBranch = "unexpected-release-branch";
+  const evidence = "Use only this fixed diff: synthetic evidence";
+  const sealed = buildPrompt(task, [], undefined, undefined, undefined, [], { axAskEvidencePrompt: evidence });
+
+  expect(sealed).toContain(evidence);
+  expect(sealed).not.toContain(task.mergeRequest!.title);
+  expect(sealed).not.toContain(task.mergeRequest!.sourceBranch);
+  expect(sealed).not.toContain("use available subagents");
+  expect(buildPrompt(task, [])).toContain(task.mergeRequest!.title);
+});
+
 function createFallbackTask(): Task {
   return createReviewTask("SESSION_OPEN");
 }

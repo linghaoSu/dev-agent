@@ -84,7 +84,7 @@ export function prepareAxCodexEvidenceExecution(
     return value === undefined ? [] : [[key, value]];
   }));
   const allowed = ["HOME", "CODEX_HOME", ...proxyKeys.filter(key => input.socksProxyUrl || Object.hasOwn(proxyEnv, key))];
-  const cleanEnv = ['exec env -i PATH=/usr/local/bin:/usr/bin:/bin', ...allowed.map(key => key + '="$' + key + '"'), '"$@"'].join(" ");
+  const cleanEnv = ['exec env -i PATH=/usr/local/bin:/usr/bin:/bin DISABLE_AUTOUPDATER=1', ...allowed.map(key => key + '="$' + key + '"'), '"$@"'].join(" ");
   return prepareAxExecution(guest, task, {
     executionId: input.executionId, workspace: input.executionRoot, cwd: input.workspace, prompt: input.prompt,
     command: ["/bin/sh", "-c", cleanEnv, "ax-codex-question",

@@ -53,9 +53,10 @@ it("uploads only native authentication and sealed stdin evidence, with a cleared
   await expect(readAxExecutionCredentialTokens(guestReader as unknown as AxGuestClient, execution, "codex"))
     .resolves.toContain("synthetic-native-credential");
   expect(request.files.map((file: { path: string }) => file.path)).toEqual([".codex/auth.json"]);
-  expect(request.command).toContain('exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" CODEX_HOME="$CODEX_HOME" HTTPS_PROXY="$HTTPS_PROXY" NO_PROXY="$NO_PROXY" "$@"');
+  expect(request.command).toContain('exec env -i PATH=/usr/local/bin:/usr/bin:/bin DISABLE_AUTOUPDATER=1 HOME="$HOME" CODEX_HOME="$CODEX_HOME" HTTPS_PROXY="$HTTPS_PROXY" NO_PROXY="$NO_PROXY" "$@"');
   expect(request.command).toContain('model="gpt-6.2-sol"');
   expect(request.command).toContain("read-only");
+  expect(request.command).toContain("check_for_update_on_startup=false");
   expect(request.command).not.toContain("--yolo");
   expect(request.command).not.toContain('model_provider="untrusted"');
 });
