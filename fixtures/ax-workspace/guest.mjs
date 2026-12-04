@@ -82,9 +82,9 @@ function checkRebaseLease(root, { head, base }) {
 
 async function check() {
   const root = mkdtempSync("/tmp/fixed-revision-");
-  const run = (name, request, command = "prepare") => {
-    const receipt = `${root}/state/.ci-agent/executions/${name}/workspace.json`;
-    const operation = spawnSync(process.execPath, ["/fixture/workspace.mjs", command, root, receipt], {
+  const run = (name, request, command = "prepare", workspaceRoot = root) => {
+    const receipt = `${workspaceRoot}/state/.ci-agent/executions/${name}/workspace.json`;
+    const operation = spawnSync(process.execPath, ["/fixture/workspace.mjs", command, workspaceRoot, receipt], {
       input: JSON.stringify(request), encoding: "utf8", timeout: 10_000,
     });
     return { operation, receipt };
@@ -168,9 +168,35 @@ async function check() {
   assert.deepEqual(JSON.parse(noTs.go.toString("utf8")), input.dockerGoRefs);
   assert.equal(noTs.ts.length, 0);
   const mixedSymbols = { pinnedHead: head, matchedDocker: true, independentFailure: true };
+  const runtimeRoot = "/workspace/.ci-agent-runtime";
+  const prepareReviewHead = (to, ownerId) => {
+    const { operation, receipt } = run(ownerId, {
+      ...input, expectedHeadSha: to, source: { ...input.source, ownerId, shas: [...new Set([to, tip, head, input.baseSha])] },
+    }, "prepare", runtimeRoot);
+    assert.equal(operation.status, 0, operation.stderr);
+    return JSON.parse(readFileSync(receipt, "utf8")).workspacePath;
+  };
+  const probe = (workspace, from, to) => spawnSync(process.execPath, [
+    "--input-type=commonjs", "-e", input.reviewGitCommand, "ax-review-git", workspace, from, to, input.baseSha,
+  ], { encoding: "utf8", timeout: 30_000 });
+  const latestReview = prepareReviewHead(tip, "latest-review");
+  const range = probe(latestReview, head, tip);
+  assert.equal(range.status, 0, range.stderr);
+  const evidence = JSON.parse(range.stdout);
+  assert.equal(evidence.ancestor, true);
+  assert.equal(evidence.fromHeadSha, head);
+  assert.equal(evidence.toHeadSha, tip);
+  assert.equal(evidence.baseSha, input.baseSha);
+  assert.deepEqual([evidence.incremental.trim(), evidence.full.trim()], input.expectedReviewDiffs);
+  assert.equal(probe(latestReview, input.baseSha, head).status, 2);
+  const oldReview = prepareReviewHead(head, "old-review");
+  const forcePush = probe(oldReview, tip, head);
+  assert.equal(forcePush.status, 0, forcePush.stderr);
+  assert.deepEqual(JSON.parse(forcePush.stdout), { fromHeadSha: tip, toHeadSha: head, baseSha: input.baseSha, ancestor: false });
+  const reviewGit = { from: head, to: tip, base: input.baseSha, matchesHost: true, wrongHeadRejected: true, nonAncestor: true };
   const rebase = checkRebaseLease(root, { head, base: input.baseSha });
   const { proof, stop } = await lifecycle.launchAxLifecycle(root, result.workspacePath, head);
-  return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, ...hover, projectInput, goSymbols, tsIndex, mixedSymbols, rebase } };
+  return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, ...hover, projectInput, goSymbols, tsIndex, mixedSymbols, reviewGit, rebase } };
 }
 
 createServer(async (request, response) => {

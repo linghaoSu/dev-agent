@@ -4,6 +4,10 @@ on:
   pull_request:
     paths:
       - ".github/workflows/docker-private-evidence.yml"
+      - "apps/server/src/modules/review-view/question-task-postgres.ts"
+      - "apps/server/src/modules/review-view/ask-store-postgres.ts"
+      - "apps/server/prisma/migrations/**"
+      - "docker/postgres.Dockerfile"
       - "docker/runner.Dockerfile"
       - "fixtures/docker-private-evidence/**"
       - "packages/runner/src/docker-private-evidence.ts"
@@ -18,7 +22,7 @@ permissions:
 jobs:
   docker-private-evidence:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,5 +45,21 @@ jobs:
           COPY fixtures/docker-private-evidence/provider.mjs tests/helpers/codex-responses-fixture.mjs /fixture/
           DOCKERFILE
           printf "EVIDENCE_FIXTURE_IMAGE=%s\n" "$(docker image inspect --format "{{.Id}}" private-evidence-fixture)" >> "$GITHUB_ENV"
-      - name: Check fixed evidence, isolation and actual container removal
-        run: pnpm exec tsx fixtures/docker-private-evidence/verify.ts
+      - name: Verify the Docker claim against migrated PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build -f docker/postgres.Dockerfile -t private-evidence-postgres .
+          postgres="$(docker run -d --rm -p 127.0.0.1::5432 \
+            -e POSTGRES_PASSWORD=integration -e POSTGRES_DB=ci_agent_test private-evidence-postgres)"
+          trap 'docker stop "$postgres" >/dev/null' EXIT
+          port="$(docker port "$postgres" 5432/tcp)"
+          for attempt in {1..30}; do
+            if docker exec "$postgres" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
+            test "$attempt" -lt 30
+            sleep 1
+          done
+          export TEST_DATABASE_URL="postgresql://postgres:integration@127.0.0.1:${port##*:}/ci_agent_test"
+          export ALLOW_TEST_DATABASE_RESET=1
+          pnpm --filter @ci-agent/server prisma:generate
+          pnpm exec tsx fixtures/docker-private-evidence/verify.ts

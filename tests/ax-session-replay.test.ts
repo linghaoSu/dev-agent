@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { readAxSessionTerminalModes } from "../apps/server/src/ax-session-replay.ts";
+import { readAxSessionTerminalModes } from "../apps/server/src/runtime/ax/session/replay.ts";
 import { SessionTerminalReplay } from "../apps/server/src/session-terminal-replay.ts";
 import type { AxExecution } from "../packages/runner/src/ax/execution.ts";
 

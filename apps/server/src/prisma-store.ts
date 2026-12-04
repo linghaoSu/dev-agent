@@ -5469,17 +5469,16 @@ export class PrismaTaskStore implements TaskStore {
   }
 
   async createProxyTaskToken(input: CreateProxyTaskTokenInput): Promise<ProxyTaskTokenRecord> {
-    const row = await this.prisma.proxyTaskToken.create({
-      data: {
-        tokenHash: input.tokenHash,
-        sessionId: input.sessionId ?? null,
-        gitlabUserId: input.gitlabUserId ?? null,
-        taskId: input.taskId,
-        credentialId: input.credentialId,
-        containerId: input.containerId ?? null,
-        expiresAt: new Date(input.expiresAt),
-      },
-    });
+    // Same Task row lock as private question settlement. Ordinary callers may
+    // still issue before a Task exists, as in the legacy gateway path.
+    const [row] = await this.prisma.$queryRaw<PrismaProxyTaskTokenRow[]>(Prisma.sql`
+      WITH task_scope AS MATERIALIZED (SELECT "privateReviewQuestion" FROM "Task" WHERE id = ${input.taskId} FOR UPDATE)
+      INSERT INTO "ProxyTaskToken" ("tokenHash", "sessionId", "gitlabUserId", "taskId", "credentialId", "containerId", "expiresAt")
+      SELECT ${input.tokenHash}, ${input.sessionId ?? null}, ${input.gitlabUserId ?? null}, ${input.taskId},
+        ${input.credentialId}, ${input.containerId ?? null}, ${new Date(input.expiresAt)}
+      WHERE NOT EXISTS (SELECT 1 FROM task_scope WHERE "privateReviewQuestion")
+      RETURNING *`);
+    if (!row) throw new Error("Business tokens are unavailable for private review questions");
     return proxyTaskTokenFromRow(row);
   }
 

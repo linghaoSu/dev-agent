@@ -105,6 +105,14 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 			StaleRejected bool
 			RetryNoop     bool
 		}
+		ReviewGit struct {
+			From              string
+			To                string
+			Base              string
+			MatchesHost       bool
+			WrongHeadRejected bool
+			NonAncestor       bool
+		}
 		MixedSymbols struct {
 			PinnedHead         string
 			MatchedDocker      bool
@@ -134,7 +142,9 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 		!guest.ProjectInput.CrossScopeRejected || guest.GoSymbols.PinnedHead != host.Head ||
 		!guest.GoSymbols.MatchedDocker || !guest.GoSymbols.ExportIgnored || guest.TSIndex.PinnedHead != host.Head ||
 		!guest.TSIndex.MatchedDocker || !guest.TSIndex.RepoCompilerIgnored || guest.MixedSymbols.PinnedHead != host.Head ||
-		!guest.MixedSymbols.MatchedDocker || !guest.MixedSymbols.IndependentFailure {
+		!guest.MixedSymbols.MatchedDocker || !guest.MixedSymbols.IndependentFailure ||
+		guest.ReviewGit.From != host.Head || guest.ReviewGit.To != host.Tip || guest.ReviewGit.Base != host.Base ||
+		!guest.ReviewGit.MatchesHost || !guest.ReviewGit.WrongHeadRejected || !guest.ReviewGit.NonAncestor {
 		t.Fatalf("Guest did not match the host pinned revision and advanced branch: %v", err)
 	}
 	t.Logf("AX project inputs image=%s pinned-head=%s recovered-installs=%d cross-scope-rejected=true",
@@ -142,6 +152,8 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 	t.Logf("AX Go symbols image=%s pinned-head=%s matched-Docker=true export-ignored=true", image, guest.GoSymbols.PinnedHead)
 	t.Logf("AX TypeScript index image=%s pinned-head=%s matched-Docker=true repo-compiler-ignored=true", image, guest.TSIndex.PinnedHead)
 	t.Logf("AX mixed symbols image=%s pinned-head=%s matched-Docker=true independent-failure=true", image, guest.MixedSymbols.PinnedHead)
+	t.Logf("AX review Git image=%s from=%s to=%s base=%s matches-host=true wrong-head-rejected=true non-ancestor=true",
+		image, guest.ReviewGit.From, guest.ReviewGit.To, guest.ReviewGit.Base)
 	rebase := guest.Rebase
 	if rebase.Source != host.Head || rebase.Stale != host.Base || rebase.Target == rebase.Source ||
 		rebase.Candidate == rebase.Source || rebase.Candidate == rebase.Target ||
