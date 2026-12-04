@@ -62,7 +62,7 @@ export const AX_TERMINAL_CLEANUP_HEARTBEAT_MS = 20_000;
  */
 export async function listAxTerminalCleanupTaskIds(db: Pick<PrismaClient, "$queryRaw" | "axCredentialReservation" | "task">): Promise<string[]> {
   const rows = await db.axCredentialReservation.findMany({
-    where: { attemptId: { not: "manual" }, NOT: { attemptId: { startsWith: AX_SESSION_EXECUTION_PREFIX } } },
+    where: { backend: "ax", attemptId: { not: "manual" }, NOT: { attemptId: { startsWith: AX_SESSION_EXECUTION_PREFIX } } },
     select: { taskId: true }, distinct: ["taskId"],
   });
   // A task ended while one of its workspace stages ran holds no row (a workspace preparation takes none), and nothing
@@ -314,7 +314,7 @@ export async function acquireAxCredentialReservation(db: PrismaClient, input: Re
         // Session and business executions can share a Task id, but never an
         // unbound reservation. Only ordinary business workspace stages advance.
         const mayAdvance = !input.session && !/^session-agent-[a-f0-9]{64}$/.test(existing.attemptId) && (input.mrWriter || input.issueWriter);
-        return existing.taskId === input.taskId && (existing.attemptId === input.attemptId || mayAdvance) ? existing : undefined;
+        return existing.backend === "ax" && existing.taskId === input.taskId && (existing.attemptId === input.attemptId || mayAdvance) ? existing : undefined;
       }
       return tx.axCredentialReservation.create({ data: { key: input.key, taskId: input.taskId, attemptId: input.attemptId } });
     });
@@ -351,7 +351,7 @@ export async function bindAxCredentialExecution(db: PrismaClient, input: OwnedRe
       (input.issueWriter ? readAxMrAgentResult(((task.payload as { axNativeResult?: unknown } | undefined)?.axNativeResult ?? null) as Prisma.JsonValue) : undefined) : undefined;
     if (input.issueWriter && (!agentResult || agentResult.execution.task.name !== execution.task.name ||
         agentResult.execution.task.atespace !== execution.task.atespace)) throw new Error("AX Issue postflight requires its completed native execution");
-    await tx.axCredentialReservation.update({ where: { key: input.key }, data: { attemptId: input.attemptId,
+    await tx.axCredentialReservation.update({ where: { key: input.key, backend: "ax" }, data: { attemptId: input.attemptId,
       executionJson: { ...execution, ...(agentResult ? { agentResult } : {}) } as unknown as Prisma.InputJsonValue } });
   });
 }
@@ -367,7 +367,7 @@ export async function writeAxReservedCredential(db: PrismaClient, input: OwnedRe
     await confirmedBootstrapFailure(tx, task, input.session);
     if (row.syncComplete) return false;
     if (row.syncOperationToken) throw new Error("AX credential write is unconfirmed; inspect the original writer before recovery");
-    await tx.axCredentialReservation.update({ where: { key: input.key }, data: { syncOperationToken: operation } });
+    await tx.axCredentialReservation.update({ where: { key: input.key, backend: "ax" }, data: { syncOperationToken: operation } });
     return true;
   });
   if (!begin) return "already-completed";
@@ -377,14 +377,14 @@ export async function writeAxReservedCredential(db: PrismaClient, input: OwnedRe
     // D-72 MR-6: a refusal before any write leaves nothing unconfirmed; clear this operation's mark so the reservation can be
     // written or discarded again instead of waiting forever for an inspection.
     if (error instanceof AxCredentialWritebackRefusedError) {
-      await db.axCredentialReservation.updateMany({ where: { key: input.key, token: input.token, taskId: input.taskId,
+      await db.axCredentialReservation.updateMany({ where: { key: input.key, backend: "ax", token: input.token, taskId: input.taskId,
         attemptId: input.attemptId, syncOperationToken: operation, syncComplete: false }, data: { syncOperationToken: null } });
     }
     throw error;
   }
   // Even if this Worker lost its claim DURING the write, it may record the
   // completion of this exact operation. It cannot release or start anything.
-  const saved = await db.axCredentialReservation.updateMany({ where: { key: input.key, token: input.token,
+  const saved = await db.axCredentialReservation.updateMany({ where: { key: input.key, backend: "ax", token: input.token,
     taskId: input.taskId, attemptId: input.attemptId, syncOperationToken: operation, syncComplete: false }, data: { syncComplete: true } });
   if (saved.count !== 1) throw new Error("AX credential write completion lost its reservation");
   return "written";
@@ -405,7 +405,7 @@ export async function releaseAxCredentialReservation(db: PrismaClient, input: Ow
     if (input.session) {
       if (writer) throw new Error("AX Session releases its workspace writer separately");
       // Session cleanup must not replace the business Task's native result.
-      await tx.axCredentialReservation.delete({ where: { key: input.key } });
+      await tx.axCredentialReservation.delete({ where: { key: input.key, backend: "ax" } });
       return;
     }
     const execution = boundExecution(row.executionJson!);
@@ -418,14 +418,14 @@ export async function releaseAxCredentialReservation(db: PrismaClient, input: Ow
       const mr = await owned(tx, writer);
       confirmed(task, mr.executionJson);
       await confirmedBootstrapFailure(tx, task, input.session);
-      await tx.axCredentialReservation.update({ where: { key: writer.key }, data: { executionJson: completed } });
+      await tx.axCredentialReservation.update({ where: { key: writer.key, backend: "ax" }, data: { executionJson: completed } });
     }
     const payload: Record<string, unknown> = task.payload && typeof task.payload === "object" && !Array.isArray(task.payload) ? task.payload as Record<string, unknown> : {};
     const stageResults = options?.keepStageResult ? { axNativeStageResults: {
       ...(payload.axNativeStageResults && typeof payload.axNativeStageResults === "object" ? payload.axNativeStageResults as Record<string, unknown> : {}),
       [execution.executionId]: completed } } : {};
     await tx.task.update({ where: { id: input.taskId }, data: { payloadJson: { ...payload, axNativeResult: completed, ...stageResults } as Prisma.InputJsonValue } });
-    await tx.axCredentialReservation.delete({ where: { key: input.key } });
+    await tx.axCredentialReservation.delete({ where: { key: input.key, backend: "ax" } });
   });
 }
 
@@ -462,7 +462,7 @@ export async function recordAxProviderAgentResult(
     const agentResult = { execution, exitCode: task.runnerExecution!.exitCode!,
       providerResolved: (task.payload as { providerResolved?: unknown } | undefined)?.providerResolved ?? {} };
     const completed = { ...execution, agentResult } as unknown as Prisma.InputJsonValue;
-    if (writer) await tx.axCredentialReservation.update({ where: { key: writer.key }, data: { executionJson: completed } });
+    if (writer) await tx.axCredentialReservation.update({ where: { key: writer.key, backend: "ax" }, data: { executionJson: completed } });
     const payload: Record<string, unknown> = task.payload && typeof task.payload === "object" && !Array.isArray(task.payload) ? task.payload as Record<string, unknown> : {};
     await tx.task.update({ where: { id: claim.taskId }, data: { payloadJson: { ...payload, axNativeResult: completed } as Prisma.InputJsonValue } });
   });
@@ -518,7 +518,7 @@ export async function restoreAxNativeAgentResult(db: PrismaClient, input: Reserv
     if (writer && row && !readAxMrAgentResult(row.executionJson)) {
       const execution = row.executionJson ? boundExecution(row.executionJson) : task.runnerExecution?.execution;
       if (!execution || execution.task.name !== result.execution.task.name || execution.task.atespace !== result.execution.task.atespace) throw new Error("AX completed native result cannot move sandbox");
-      await tx.axCredentialReservation.update({ where: { key: writer.key }, data: { attemptId: execution.executionId,
+      await tx.axCredentialReservation.update({ where: { key: writer.key, backend: "ax" }, data: { attemptId: execution.executionId,
         executionJson: { ...execution, agentResult: result } as unknown as Prisma.InputJsonValue } });
     }
     await tx.task.update({ where: { id: input.taskId }, data: { payloadJson: { ...payload, providerResolved: result.providerResolved } as Prisma.InputJsonValue } });
@@ -548,7 +548,7 @@ export async function releaseAxWorkspaceWriter(db: PrismaClient, input: OwnedRes
         FROM "MergeRequestLifecycle" WHERE "projectId" = ${task.project.id} AND "mergeRequestIid" = ${task.mergeRequest.iid} FOR SHARE NOWAIT`);
       if (lifecycle[0]?.status !== "OPEN" || lifecycle[0]?.generation !== controlledMr.generation) throw new Error("Controlled MR release changed its lifecycle generation");
       if (controlledMr.kind === "handoff-failure" && lifecycle[0].headSha !== controlledMr.finalHeadSha) throw new Error("Controlled MR failed handoff changed its canonical HEAD");
-      const native = await tx.axCredentialReservation.findFirst({ where: { taskId: task.id, key: axNativeCredentialKey("codex", state.launch.credentialId) }, select: { key: true } });
+      const native = await tx.axCredentialReservation.findFirst({ where: { taskId: task.id, backend: "ax", key: axNativeCredentialKey("codex", state.launch.credentialId) }, select: { key: true } });
       if (native) throw new Error("Controlled MR release still holds the native credential");
       const live = await tx.$queryRaw<Array<{ live: boolean }>>(Prisma.sql`SELECT EXISTS(SELECT 1 FROM "Task" WHERE id = ${task.id}
         AND status::text = 'RUNNING' AND "runOwner" = ${input.runOwner} AND "runClaimUntil" > clock_timestamp()) AS live`);
@@ -557,7 +557,7 @@ export async function releaseAxWorkspaceWriter(db: PrismaClient, input: OwnedRes
     const row = await owned(tx, input);
     confirmed(task, row.executionJson, input.session);
     await confirmedBootstrapFailure(tx, task, input.session);
-    await tx.axCredentialReservation.delete({ where: { key: input.key } });
+    await tx.axCredentialReservation.delete({ where: { key: input.key, backend: "ax" } });
   }, controlledMr ? { isolationLevel: "Serializable" } : undefined);
 }
 
@@ -585,7 +585,7 @@ export async function releaseAxUnstartedCredentialReservation(db: PrismaClient, 
         bound.task.name === state.execution.task.name && bound.task.atespace === state.execution.task.atespace));
     let controlledPrelaunch = false;
     if (input.cleanupStatus !== undefined && !input.session && row.executionJson === null && state?.execution.executionId === input.attemptId
-      && await tx.axCredentialReservation.count({ where: { key: input.key, token: input.token, taskId: task.id, attemptId: input.attemptId,
+      && await tx.axCredentialReservation.count({ where: { key: input.key, backend: "ax", token: input.token, taskId: task.id, attemptId: input.attemptId,
         executionJson: { equals: Prisma.DbNull } } }) === 1) {
       const controls = await tx.$queryRaw<TaskControlledRetentionRow[]>(Prisma.sql`SELECT * FROM "TaskControl" WHERE "taskId" = ${task.id} FOR UPDATE`);
       controlledPrelaunch = isTaskControlledPrelaunch(task, controls[0]);
@@ -596,7 +596,7 @@ export async function releaseAxUnstartedCredentialReservation(db: PrismaClient, 
       || (!(terminalPrelaunch || sessionPrelaunch || controlledPrelaunch) && (row.executionJson || state?.execution.executionId === input.attemptId))) {
       throw new Error("AX credential preparation already has execution or write state");
     }
-    await tx.axCredentialReservation.delete({ where: { key: input.key } });
+    await tx.axCredentialReservation.delete({ where: { key: input.key, backend: "ax" } });
   });
 }
 
@@ -637,7 +637,7 @@ export async function acquireAxManualCredentialReservation(db: PrismaClient, key
 export async function releaseAxManualCredentialReservation(db: PrismaClient,
   row: Pick<Awaited<ReturnType<typeof acquireAxManualCredentialReservation>>, "key" | "token" | "taskId" | "attemptId">): Promise<void> {
   if (row.attemptId !== "manual" || !/^manual[-:]/.test(row.taskId)) throw new Error("AX manual credential reservation ownership changed");
-  const deleted = await db.axCredentialReservation.deleteMany({ where: { key: row.key, token: row.token, taskId: row.taskId, attemptId: "manual",
+  const deleted = await db.axCredentialReservation.deleteMany({ where: { key: row.key, backend: "ax", token: row.token, taskId: row.taskId, attemptId: "manual",
     executionJson: { equals: Prisma.DbNull } } });
   if (deleted.count !== 1) throw new Error("AX manual credential write lost its reservation");
 }
@@ -645,14 +645,14 @@ export async function releaseAxManualCredentialReservation(db: PrismaClient,
 /** One child writer at a time; persist its resource BEFORE invoking the runner. */
 export async function bindAxManualProbe(db: PrismaClient, row: Parameters<typeof releaseAxManualCredentialReservation>[1], resourceName: string): Promise<void> {
   if (row.attemptId !== "manual" || !/^manual[-:]/.test(row.taskId) || !/^[A-Za-z0-9_.-]{1,240}$/.test(resourceName)) throw new Error("Invalid AX manual probe identity");
-  const saved = await db.axCredentialReservation.updateMany({ where: { key: row.key, token: row.token, taskId: row.taskId, attemptId: "manual",
+  const saved = await db.axCredentialReservation.updateMany({ where: { key: row.key, backend: "ax", token: row.token, taskId: row.taskId, attemptId: "manual",
     executionJson: { equals: Prisma.DbNull } }, data: { executionJson: { kind: "native-probe", resourceName } } });
   if (saved.count !== 1) throw new AxCredentialBusyError();
 }
 
 /** Only after the exact child's remote stop receipt. Failure keeps its identity. */
 export async function completeAxManualProbe(db: PrismaClient, row: Parameters<typeof releaseAxManualCredentialReservation>[1], resourceName: string): Promise<void> {
-  const saved = await db.axCredentialReservation.updateMany({ where: { key: row.key, token: row.token, taskId: row.taskId, attemptId: "manual",
+  const saved = await db.axCredentialReservation.updateMany({ where: { key: row.key, backend: "ax", token: row.token, taskId: row.taskId, attemptId: "manual",
     executionJson: { equals: { kind: "native-probe", resourceName } } }, data: { executionJson: Prisma.DbNull } });
   if (saved.count !== 1) throw new Error("AX manual probe completion lost its reservation");
 }
@@ -699,7 +699,7 @@ async function lockClaimedTask(tx: Prisma.TransactionClient, input: { taskId: st
   return task;
 }
 async function owned(tx: Prisma.TransactionClient, input: OwnedReservation, matchAttempt = true) {
-  const row = await tx.axCredentialReservation.findUnique({ where: { key: input.key } });
+  const row = await tx.axCredentialReservation.findUnique({ where: { key: input.key, backend: "ax" } });
   if (!row || row.token !== input.token || row.taskId !== input.taskId || (matchAttempt && row.attemptId !== input.attemptId)) throw new Error("AX credential reservation ownership changed");
   return row;
 }

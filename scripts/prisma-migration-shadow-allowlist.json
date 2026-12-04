@@ -85,6 +85,13 @@
     },
     {
       "kind": "check",
+      "table": "AxCredentialReservation",
+      "name": "AxCredentialReservation_backend_check",
+      "definition": "CHECK ((backend = ANY (ARRAY['ax'::text, 'docker'::text])))",
+      "migration": "20261205201500_credential_reservation_backend"
+    },
+    {
+      "kind": "check",
       "table": "AxSessionHistoryArchive",
       "name": "AxSessionHistoryArchive_provider_check",
       "definition": "CHECK ((provider = ANY (ARRAY['default'::text, 'copilot'::text, 'custom'::text])))",
