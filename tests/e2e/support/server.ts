@@ -68,6 +68,7 @@ export interface ApprovalItem {
   id: string;
   type: "issue" | "merge_request";
   approvalStatus: string;
+  planHash: string;
   task: Task;
   target: { iid?: number; kind: string; title?: string; webUrl?: string };
   links: { plannotatorUrl?: string; plannotatorPending: boolean; planArchiveUrl: string; gitlabTargetUrl?: string };

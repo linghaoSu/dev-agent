@@ -11,10 +11,10 @@
 //     packages/runner/src/docker-runner.ts:514-552,761-797 shell preflight
 //     wrapping: `cat > "$prompt_file"` then `... < "$prompt_file"`).
 //
-// This script never fails: unmatched prompts get a generic completion
-// message so it never blocks the pipeline it is standing in for.
+// Unmatched prompts complete normally. The issue retry scenario fails once
+// when the normal approval prompt has no failed-implementation context.
 
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -165,6 +165,23 @@ function main() {
     // Checked before `plan`: the approved-implementation prompt also talks
     // about the plan it implements.
     debug("scenario matched: implementation");
+    if (matches("e2e issue retry scenario")) {
+      if (!workspace) {
+        debug("issue retry could not inspect its workspace");
+        process.exit(24);
+      }
+      const marker = path.join(workspace, ".failed-issue-implementation");
+      if (!matches("Previous status: FAILED")) {
+        writeFileSync(marker, "Synthetic uncommitted state from the failed implementation.\n", "utf8");
+        debug("issue retry fixture stopped before writeback");
+        process.exit(23);
+      }
+      if (existsSync(marker)) {
+        debug("issue retry retained uncommitted state from the failed implementation");
+        process.exit(24);
+      }
+      debug("issue retry observed a clean workspace");
+    }
     if (workspace) {
       mkdirSync(workspace, { recursive: true });
       writeFileSync(path.join(workspace, IMPLEMENTATION_FILE_NAME), IMPLEMENTATION_FILE_CONTENT, "utf8");
