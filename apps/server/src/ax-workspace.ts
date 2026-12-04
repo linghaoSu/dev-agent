@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { PreparedWorkspace } from "./workspace.ts";
-import { assertAxCommitsSource } from "./ax-workspace-commits.ts";
+import { assertAxCommitsSource, assertAxProjectSource } from "./ax-workspace-commits.ts";
 import { assertAxInstallInputs } from "./ax-agent-inputs.ts";
 import type { AxWorkspaceInput, AxWorkspaceOperation, AxWorkspaceOperationInput, AxWorkspaceOperationResult } from "./ax-workspace-types.ts";
 import { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
@@ -37,6 +37,7 @@ export async function prepareAxWorkspaceExecution(
   }
   // Phase 2 2.3-3: checked here before upload, and again by the in-sandbox command before any Git.
   if (input.source.kind === "commits") assertAxCommitsSource(input.source, input.expectedHeadSha);
+  if (input.source.kind === "project") assertAxProjectSource(input.source, input.project, input.expectedHeadSha);
   return prepareWorkspaceCommand(guest, task, executionId, "prepare", input, signal);
 }
 

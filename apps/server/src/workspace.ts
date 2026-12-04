@@ -8,6 +8,7 @@ import { performance } from "node:perf_hooks";
 import { DEFAULT_AGENT_GIT_USER_EMAIL, DEFAULT_AGENT_GIT_USER_NAME } from "./agent-git-identity.ts";
 import type { IssueRef, MergeRequestRef, ProjectRef } from "@ci-agent/shared";
 import type { GitIdentity } from "./actor-identity.ts";
+import { assertAxProjectSource, type AxProjectSource } from "./ax-workspace-commits.ts";
 import { parseGitStatusPorcelain, type WorkspaceChangeSummary } from "./workspace-changes.ts";
 import { logWorkspaceGit, withWorkspaceGitRetry } from "./workspace-git-retry.ts";
 
@@ -267,9 +268,24 @@ export class WorkspaceProvider {
     if (mergeRequest.sourceProject && hasConflictingProjectIdentity(mergeRequest.sourceProject, project)) {
       throw new Error("merge request source project conflicts with task project");
     }
+    return this.preparePinnedCommits(this.projectWorkspacePath(project, `commits-${ownerId}`), shas,
+      (workspacePath, sha) => this.fetchMergeRequestCommits(workspacePath, project, mergeRequest, [sha]));
+  }
+
+  async prepareProjectCommit(project: ProjectRef, source: AxProjectSource, sha: string): Promise<PreparedWorkspace> {
+    assertAxProjectSource(source, project, sha);
+    const target = this.projectWorkspacePath(project, `project-${source.ownerId}-${sha}`);
+    return this.preparePinnedCommits(target, [sha], (workspacePath, commit) =>
+      withWorkspaceGitRetry("fetch pinned project commit", () => runGit([
+        "fetch", "-q", "--depth", "1", "--no-tags", repoUrl(this.config.gitlabUrl, project.pathWithNamespace), commit,
+      ], workspacePath, this.preparationGitAuth(true))).then(() => undefined));
+  }
+
+  private async preparePinnedCommits(workspacePath: string, shas: readonly string[],
+    fetchCommit: (workspacePath: string, sha: string) => Promise<void>,
+  ): Promise<PreparedWorkspace> {
     const [headSha, ...others] = shas;
     if (!headSha) throw new Error("commits workspace requires its head");
-    const workspacePath = this.projectWorkspacePath(project, `commits-${ownerId}`);
     await this.discardIssueWorkspace(workspacePath);
     try {
       await mkdir(workspacePath, { recursive: true });
@@ -277,14 +293,14 @@ export class WorkspaceProvider {
       await runGit(["init", "--quiet", workspacePath], undefined, auth);
       const isCommit = (sha: string) => runGit(["cat-file", "-e", `${sha}^{commit}`], workspacePath, auth).then(() => true, () => false);
       const missing = await this.measureGit("commits_fetch", async () => {
-        await this.fetchMergeRequestCommits(workspacePath, project, mergeRequest, [headSha]);
+        await fetchCommit(workspacePath, headSha);
         if (!await isCommit(headSha)) throw new Error(`commits workspace head ${headSha} is not a commit`);
         // One fetch per commit: a batch fails as a whole when one of them is gone (a force-pushed old head, say).
         const unavailable: string[] = [];
         for (const sha of others) {
           // Only what is still missing: base and start usually came along with the head's history.
           if (await isCommit(sha)) continue;
-          await this.fetchMergeRequestCommits(workspacePath, project, mergeRequest, [sha]).catch(() => undefined);
+          await fetchCommit(workspacePath, sha).catch(() => undefined);
           if (!await isCommit(sha)) unavailable.push(sha);
         }
         return unavailable;
