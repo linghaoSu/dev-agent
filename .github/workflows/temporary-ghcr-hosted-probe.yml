@@ -1,0 +1,41 @@
+name: Verify the anonymous GHCR probe
+
+on:
+  push:
+    branches: [codex/ghcr-hosted-probe]
+    paths: [.github/workflows/temporary-ghcr-hosted-probe.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run the release script's registry probe against GHCR
+        shell: bash
+        env:
+          DOCKER_AUTH_CONFIG: '{"auths":{"ghcr.io":{"auth":"fixture-only"}}}'
+        run: |
+          set -euo pipefail
+          public=ghcr.io/actions/actions-runner@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300
+          missing=ghcr.io/actions/actions-runner@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          probe="$RUNNER_TEMP/registry-probe.sh"
+          {
+            printf '%s\n' 'set -euo pipefail' 'manifest=$1'
+            sed -n '/^docker_config=/,$p' scripts/github-release-manifest.sh
+          } > "$probe"
+          grep -F 'docker --config "$docker_config" buildx imagetools inspect' "$probe"
+          jq -n --arg digest "$public" '{images: {runner: $digest}}' > "$RUNNER_TEMP/public.json"
+          jq -n --arg digest "$missing" '{images: {runner: $digest}}' > "$RUNNER_TEMP/missing.json"
+          docker buildx version
+          bash "$probe" "$RUNNER_TEMP/public.json"
+          if bash "$probe" "$RUNNER_TEMP/missing.json" >"$RUNNER_TEMP/missing.log" 2>&1; then
+            echo "The probe accepted a missing digest" >&2
+            exit 1
+          fi
+          grep -F "Cannot read $missing anonymously" "$RUNNER_TEMP/missing.log"
