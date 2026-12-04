@@ -1,0 +1,48 @@
+# 使用 Compose 部署 Dev Agent
+
+[English](../../operations/deploy.md)
+
+首次部署请先阅读[源码构建指南](../guide/getting-started.md)。本页介绍发布镜像和可选组件，其他配置见[环境变量参考](environment-variables.md)。
+
+## 从发布安装镜像
+
+GitHub Release 提供 `deployment-manifest.json` 时，对照发布本身核验仓库、标签、源码提交和不可变镜像引用。将同一份 manifest 的镜像引用填入 `SERVER_IMAGE`、`WEB_IMAGE`、`RUNNER_IMAGE` 和 `POSTGRES_IMAGE`。在 Compose 主机拉取四枚镜像，其中 Runner 不对应 Compose 服务：
+
+```bash
+manifest=/path/to/verified/deployment-manifest.json
+for component in server web runner postgres; do
+  image=$(jq -er ".images.$component" "$manifest") || exit 1
+  docker pull "$image" || exit 1
+done
+```
+
+使用[源码部署的数据库、迁移和健康检查步骤](../guide/getting-started.md#启动并检查服务)。升级前备份 PostgreSQL、凭证和持久化目录，留好原镜像引用并验证迁移兼容性。更换应用镜像并不会撤销数据库迁移。
+
+## 用 Plannotator 增加文档批注
+
+标准服务端已经提供内置审批。若需要互动批注，从核验过的发布 digest 构建派生服务端，并在构建任务中检出 manifest 对应的提交：
+
+```bash
+manifest=/path/to/verified/deployment-manifest.json
+test "$(git rev-parse HEAD)" = "$(jq -er .commit "$manifest")" || exit 1
+base=$(jq -er .images.server "$manifest") || exit 1
+derived=registry.example.com/team/dev-agent-server:with-annotations
+bash scripts/build-server-with-plannotator.sh "$base" "$derived" &&
+  bash scripts/verify-server-with-plannotator.sh "$derived" &&
+  docker push "$derived" &&
+  docker buildx imagetools inspect "$derived"
+```
+
+使用自己的镜像仓库和正常认证方式，把核验过的派生 digest 填入 `SERVER_IMAGE`。派生构建会下载固定的上游 Bun 发行版、Plannotator 源码和 npm 依赖。公共服务端基础镜像不包含 Bun 或 Plannotator。
+
+### 在一次性环境验证批注
+
+用已授权的一次性项目、临时数据库和上述派生 digest，记录基础与派生镜像摘要。运行时 smoke 会在断网环境启动真实 Plannotator。浏览器和任务生命周期验收再使用两个不同的待审批计划：
+
+1. 在第一个计划打开批注，选中一句，添加唯一评论并提交修订。核对仅记录一次修订，而且保留了选文和评论。
+2. 在第二个计划通过批注界面批准。核对仅批准正确计划一次。刷新两个页面确认结果已持久化。
+3. 记录构建 SHA、镜像摘要、浏览器结果和两个决策的回执，保留测试环境至复核完成。私有链接和报告应留在内部。
+
+AX 是可选运行环境，需要独立验证的 AX 镜像摘要、AX 服务端点和 Guest 端点、AteSpace、TLS 配置与明确的项目范围。切换镜像时，新任务使用新建 Actor。部署侧可以在 GitHub 仓之外验证并消费发布 manifest。选择 Claude Code 或 Cursor 前，请阅读[部署者自建 Agent 镜像](agent-addons.md)。
+
+业务集成测试使用一次性 GitLab 项目，并同时配置数字 `E2E_GITLAB_PROJECT_ID` 和完整 `E2E_GITLAB_PROJECT_PATH`。测试更改分支、合并请求或议题前会核对实际项目路径。默认工作流无需连接真实 GitLab 项目即可检查应用与浏览器契约。

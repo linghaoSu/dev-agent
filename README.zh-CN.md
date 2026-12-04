@@ -1,0 +1,36 @@
+# Dev Agent
+
+[中文文档](https://linghaosu.github.io/dev-agent/zh/) · [English](README.md)
+
+Dev Agent 为 GitLab 项目执行代码评审和开发任务。你可以在合并请求中发起评审，在浏览器里查看进展，并在同一条合并请求里读到结果。源码、文档和构建工作流托管在 GitHub。
+
+## 自行部署
+
+[Docker Compose 快速开始](docs/zh/guide/getting-started.md)从检出源码讲到在一次性 GitLab 项目中完成首次评审。准备一台 Linux amd64 Docker 主机、GitLab 能访问的域名、GitLab OAuth 应用、机器人账号以及所选编码 Agent 的凭证。指南说明如何从源码构建镜像，并启动控制台、服务端、PostgreSQL 和 Redis。
+
+标准 Runner 包含 Codex 和 OpenCode。发布镜像的使用方法见[部署与运维](docs/zh/operations/deploy.md)，其他运行环境见[可选 Agent 扩展](docs/zh/operations/agent-addons.md)。
+
+## 发起评审
+
+1. 使用 GitLab 账号登录控制台，接入项目，为 Agent 配置凭证。
+2. 在项目中打开合并请求，发表评论 `/review`。
+3. 在控制台跟踪任务，回到原合并请求查看报告。
+
+[日常使用指南](docs/zh/guide/using-dev-agent.md)还介绍了如何生成和批准修复计划，以及如何通过 CLI 跟踪任务输出。
+
+## 路线图
+
+当前优先验证自托管部署，并补全 AX 的工作区恢复、评审问答和悬停数据支持。后续会整理运行环境接口并重新设计控制台。[路线图](docs/zh/roadmap.md)列出了已有能力和各项工作的验收条件。
+
+## 本地开发
+
+使用 Node.js 26、`package.json` 指定的 pnpm 和 Go 1.25.0。运行完整集成环境还需 PostgreSQL、Redis 和已授权的 GitLab 实例。自建 GitLab 请设置 `GITLAB_URL`。
+
+```sh
+npm install --global --ignore-scripts corepack@0.36.0
+corepack enable
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+修改文档时可运行 `pnpm docs:dev`。GitHub Actions 验证应用、CLI、数据库、浏览器交互和镜像构建。
