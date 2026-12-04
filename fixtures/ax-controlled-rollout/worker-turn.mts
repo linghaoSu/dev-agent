@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import { Script } from "node:vm";
 
 import { taskAxAgentExecutionId } from "../../apps/server/src/ax-task-agent.ts";
 import { createTaskRedactor, type Task } from "../../packages/shared/src/index.ts";
@@ -362,14 +363,14 @@ try {
               encrypted.write([
                 "GET /v1/responses HTTP/1.1", "Host: api.openai.com", "Connection: Upgrade", "Upgrade: websocket",
                 "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "", "",
-              ].join("\r\n"));
+              ].join("\\r\\n"));
             });
             let bytes = "";
             encrypted.on("data", value => {
               bytes += value.toString("ascii");
               if (bytes.length > 1_024) return finish("over-budget");
               observation.full426 = bytes ===
-                "HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+                "HTTP/1.1 426 Upgrade Required\\r\\nConnection: close\\r\\nContent-Length: 0\\r\\n\\r\\n";
             });
             encrypted.once("end", () => finish("eof"));
             encrypted.once("close", () => finish("closed"));
@@ -379,7 +380,10 @@ try {
       }
       probeBrokerClose().then(brokerClose => process.stdout.write(JSON.stringify({ ...result, brokerClose })));
     `;
+    let probeStage = "compile";
     try {
+      new Script(probe);
+      probeStage = "start";
       const probeSignal = AbortSignal.timeout(4_500);
       const started = await guest.startProcess(execution.task, {
         command: ["/usr/local/bin/node", "-e", probe, String(birth.pid), birth.startTicks, birth.bootId,
@@ -387,6 +391,7 @@ try {
           hash(env.NO_PROXY ?? ""), hash(env.no_proxy ?? "")],
         cwd: plan.launch.cwd, timeoutMs: 3_000,
       }, probeSignal);
+      probeStage = "follow";
       let receipt = "";
       const result = await guest.followProcess(execution.task, started.processId, { timeoutMs: 3_500,
         signal: probeSignal, onOutput(source, bytes) {
@@ -394,7 +399,9 @@ try {
           assert(receipt.length <= 2_048);
         },
       });
+      probeStage = "exit";
       assert.equal(result.process.exitCode, 0);
+      probeStage = "parse";
       const observed = JSON.parse(receipt) as Record<string, unknown> & {
         turnErrors?: Array<{ kind?: unknown; retry?: unknown; status?: unknown }>;
         brokerClose?: { connect?: unknown; tls?: unknown; full426?: unknown; close?: unknown };
@@ -417,7 +424,7 @@ try {
       } : undefined;
       return { ...verified, nativeInspection: Object.fromEntries(fields.map(key => [key, observed[key] === true])), errors, brokerClose };
     } catch {
-      return { ...verified, nativeInspection: "unavailable" };
+      return { ...verified, nativeInspection: "unavailable", probeStage };
     }
   }
 
