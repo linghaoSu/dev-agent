@@ -12,7 +12,6 @@ import { runnerContextReuseFromPayload } from "../../apps/server/src/context-reu
 import { planHash } from "../../apps/server/src/plan-artifacts.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
-import { createAgentRunner } from "../../apps/server/src/runner-backend.ts";
 import { loadAxBackend } from "../../apps/server/src/startup-steps.ts";
 import { InMemoryStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
@@ -64,7 +63,7 @@ async function connectAx() {
   const store = new PrismaTaskStore(db as unknown as PrismaTaskStoreClient);
   const credentialDelivery = createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store) });
   const backend = await loadAxBackend(config, store, { credentialDelivery });
-  assert(backend);
+  assert(backend?.runner && backend.worker && !backend.worker.controlled, "Ordinary AX backend assembly was not ready");
   // Substrate provenance is a fixture read. Keep the normal Issue Worker out of controlled mode.
   const substrate = new AxSubstrateReadClient({ address, caFile, tokenFile, authority });
   return { store, backend, substrate, close: async () => {
@@ -76,7 +75,7 @@ async function connectAx() {
 const ax = axHost ? await connectAx() : undefined;
 const store = ax?.store ?? new InMemoryStore();
 const queue = createTaskQueue(undefined);
-const runner = ax ? createAgentRunner("ax") : new DockerAgentRunner();
+const runner = ax?.backend.runner ?? new DockerAgentRunner();
 const workspaceProvider = new WorkspaceProvider({
   gitlabUrl: git.origin, gitlabToken: config.gitlabToken, gitlabUsername: config.botUsername,
   workspaceRoot: config.workspaceRoot, defaultBranch: "main",
