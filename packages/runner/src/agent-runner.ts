@@ -46,10 +46,10 @@ export interface InteractiveProcessHandle extends EventEmitter {
   terminate(): Promise<void>;
 }
 
-export type BatchExecutionContinuation = { kind: "fork"; id: string };
+export type BatchExecutionContinuation = { kind: "resume" | "fork"; id: string };
 
 /** Batch requests use a continuation intent. Concrete adapters may also accept their legacy option. */
-export type BatchExecutionOptions = Omit<ExecutePromptOptions, "codexForkSessionId">;
+export type BatchExecutionOptions = Omit<ExecutePromptOptions, "codexResumeSessionId" | "codexForkSessionId">;
 
 export interface AgentRunner {
   /** Launch facts of a retained sandbox; undefined when it does not exist. */

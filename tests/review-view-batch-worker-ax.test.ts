@@ -241,7 +241,7 @@ async function setup(options: { withComparison?: boolean; afterRun?: (kind: "pla
   });
   const { taskAxAgentExecutionId } = await import("../apps/server/src/ax-task-agent.ts");
   lower.agent.mockImplementation(async (input: { store: InMemoryStore; guest: never; taskRef: { name: string; atespace: string }; taskId: string;
-    runOwner: string; stage: string; timeoutMs: number; redactor: never; options: { prompt: string; abortSignal?: AbortSignal; continuation?: { kind: "fork"; id: string } };
+    runOwner: string; stage: string; timeoutMs: number; redactor: never; options: { prompt: string; abortSignal?: AbortSignal; continuation?: { kind: "resume" | "fork"; id: string } };
     tokenPhase?: string; onFinalizing?: () => void; onOutput?: (stream: "stdout" | "stderr", chunk: string) => void }) => {
     const executionId = taskAxAgentExecutionId(input.taskId, input.stage);
     const execution = { task: { ...input.taskRef }, executionId, requestHash: "e".repeat(64),
@@ -249,12 +249,13 @@ async function setup(options: { withComparison?: boolean; afterRun?: (kind: "pla
       directory: `/workspace/.ci-agent-runtime/state/.ci-agent/executions/${executionId}` };
     prompts.set(executionId, input.options.prompt);
     const kind = input.options.prompt.includes("Review view plan contract:") ? "plan" : input.options.prompt.includes("Review view result contract:") ? "group" : "other";
-    runs.push({ executionId, kind, ...(input.options.continuation?.id ? { forked: input.options.continuation?.id } : {}) });
+    const fork = input.options.continuation?.kind === "fork" ? input.options.continuation.id : undefined;
+    runs.push({ executionId, kind, ...(fork ? { forked: fork } : {}) });
     // As the real stage: the execution runs through the checkpoint coordinator with the Worker's output callback.
     const exitCode = await runAxExecution({ store: input.store, guest: input.guest, taskId: input.taskId, runOwner: input.runOwner, execution,
       timeoutMs: input.timeoutMs, redactor: input.redactor, signal: input.options.abortSignal, onPersistedOutput: input.onOutput,
-      ...(input.tokenPhase || input.options.continuation?.id ? {
-        agentUsage: { tokenPhase: input.tokenPhase, forkedFrom: input.options.continuation?.id },
+      ...(input.tokenPhase || fork ? {
+        agentUsage: { tokenPhase: input.tokenPhase, forkedFrom: fork },
       } : {}),
     });
     const result = { ...execution, agentResult: { execution, exitCode, providerResolved: { actual: "default" } } };

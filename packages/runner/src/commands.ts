@@ -9,6 +9,7 @@ export interface RunnerCommandOptions {
   workspace: string;
   supportsYolo?: boolean;
   executable?: string;
+  /** Explicit native TUI session ID, or the legacy batch resume alias. */
   codexResumeSessionId?: string;
   /** AX private HOME may have no conversation. Default keeps Docker resume-last. */
   codexInteractiveFresh?: boolean;
@@ -29,16 +30,24 @@ export interface RunnerCommandOptions {
   extraArgs?: string[];
 }
 
-/** Normalize the requested parent, including requests the selected command will not use. */
+export function requestedBatchResumeId(options: Pick<RunnerCommandOptions, "continuation" | "codexResumeSessionId">): string | undefined {
+  return options.continuation?.kind === "resume" ? options.continuation.id : options.codexResumeSessionId;
+}
+
 export function requestedBatchForkId(options: Pick<RunnerCommandOptions, "continuation" | "codexForkSessionId">): string | undefined {
   return options.continuation?.kind === "fork" ? options.continuation.id : options.codexForkSessionId;
 }
 
-/** The parent used by the actual batch command, also used for fork accounting. */
-export function selectedBatchForkId(
-  options: Pick<RunnerCommandOptions, "agent" | "codexResumeSessionId" | "continuation" | "codexForkSessionId">,
-): string | undefined {
-  return options.agent === "codex" && !options.codexResumeSessionId ? requestedBatchForkId(options) : undefined;
+type BatchContinuationInput = Pick<RunnerCommandOptions, "agent" | "continuation" | "codexResumeSessionId" | "codexForkSessionId">;
+
+/** Resolve the concrete batch command and the continuation used by its accounting. */
+export function selectBatchContinuation(options: BatchContinuationInput): BatchExecutionContinuation | undefined {
+  if (options.agent !== "codex") return undefined;
+  const resume = requestedBatchResumeId(options);
+  if (resume) return { kind: "resume", id: resume };
+  const fork = requestedBatchForkId(options);
+  if (fork) return { kind: "fork", id: fork };
+  return undefined;
 }
 
 export function buildRunnerCommand(options: RunnerCommandOptions): string[] {
@@ -89,9 +98,8 @@ function buildCodexCommand(options: RunnerCommandOptions): string[] {
 
   const exec = [...prefix, "exec", ...bypass];
   // -C belongs to exec rather than resume/fork. A requested resume takes precedence over a fork.
-  if (options.codexResumeSessionId) return [...exec, ...workspace, "resume", options.codexResumeSessionId, "--json", "-"];
-  const fork = selectedBatchForkId(options);
-  if (fork) return [...exec, ...workspace, "fork", fork, "--json", "-"];
+  const continuation = selectBatchContinuation(options);
+  if (continuation) return [...exec, ...workspace, continuation.kind, continuation.id, "--json", "-"];
   return [...exec, "--json", ...workspace, "-"];
 }
 

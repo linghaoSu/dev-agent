@@ -8,7 +8,7 @@ import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { prepareAxAgentExecution, prepareAxCodexEvidenceExecution, readAxExecutionReceipt, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
 import type { ExecutePromptOptions } from "@ci-agent/runner";
-import { requestedBatchForkId, selectedBatchForkId } from "@ci-agent/runner/src/commands.ts";
+import { requestedBatchForkId, requestedBatchResumeId, selectBatchContinuation } from "@ci-agent/runner/src/commands.ts";
 import { composeRedactors, createTaskRedactor, finalAssistantMessage, parseAgentTranscript, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { isAxTerminalCleanupStatus, type TaskQueueStore, type TaskStore } from "./store.ts";
 import type { AppConfig } from "./config.ts";
@@ -136,8 +136,8 @@ export async function runTaskAxNativeAgent(input: {
    */
   onOutput?: (stream: "stdout" | "stderr", chunk: string) => void;
 }): Promise<number> {
-  const fork = requestedBatchForkId(input.options);
-  const forkedFrom = selectedBatchForkId(input.options);
+  const continuation = selectBatchContinuation(input.options);
+  const forkedFrom = continuation?.kind === "fork" ? continuation.id : undefined;
   const signal = input.options.abortSignal;
   signal?.throwIfAborted();
   const task = await input.store.getTask(input.taskId);
@@ -234,7 +234,7 @@ export async function runTaskAxNativeAgent(input: {
         executionRoot: AX_WORKSPACE_ROOT, executionId, actualProvider: "default" });
       if (input.evidenceOnly) {
         if (task.agent !== "codex" || task.trigger !== "SESSION_ASK" || method !== "oauth" ||
-            input.options.codexResumeSessionId || fork || input.privateFiles?.length ||
+            requestedBatchResumeId(input.options) || requestedBatchForkId(input.options) || input.privateFiles?.length ||
             credentials.privateFiles.length !== 1 || !credentials.privateFiles[0]) {
           throw new AxDeterministicRefusalError("AX 公开问答需要独立的 Codex OAuth 只读执行");
         }
@@ -246,8 +246,7 @@ export async function runTaskAxNativeAgent(input: {
       } else execution = await prepareAxAgentExecution(input.guest, input.taskRef, {
         agent: task.agent, workspace: task.workspacePath!, executionRoot: AX_WORKSPACE_ROOT, executionId,
         projectPath: task.project.pathWithNamespace, sourceBranch: input.options.sourceBranch, prompt: input.options.prompt,
-        executable: input.options.executables?.[task.agent], codexResumeSessionId: input.options.codexResumeSessionId,
-        ...(fork ? { continuation: { kind: "fork", id: fork } } : {}),
+        executable: input.options.executables?.[task.agent], ...(continuation ? { continuation } : {}),
         codexConfigOverrides: input.options.codexConfigOverrides, extraArgs: input.options.extraArgs,
         env: { ...input.options.env, ...credentials.env }, privateFiles: [...credentials.privateFiles, ...input.privateFiles ?? []],
         // The configured upstream SOCKS proxy (AX_SOCKS_PROXY_FILE) as its own hash-bound input: docker/ax-execute.mjs
@@ -407,8 +406,8 @@ export async function runTaskAxProviderAgent(input: {
   /** Secrets this launch must not hand to the sandbox: a custom gateway's real upstream key, for one. */
   withheldSecrets: readonly string[];
 }): Promise<number> {
-  const fork = requestedBatchForkId(input.options);
-  const forkedFrom = selectedBatchForkId(input.options);
+  const continuation = selectBatchContinuation(input.options);
+  const forkedFrom = continuation?.kind === "fork" ? continuation.id : undefined;
   const signal = input.options.abortSignal;
   signal?.throwIfAborted();
   const task = await input.store.getTask(input.taskId);
@@ -497,8 +496,7 @@ export async function runTaskAxProviderAgent(input: {
       execution = await prepareAxAgentExecution(input.guest, input.taskRef, {
         agent: task.agent, workspace: task.workspacePath!, executionRoot: AX_WORKSPACE_ROOT, executionId,
         projectPath: task.project.pathWithNamespace, sourceBranch: input.options.sourceBranch, prompt: input.options.prompt,
-        executable: input.options.executables?.[task.agent], codexResumeSessionId: input.options.codexResumeSessionId,
-        ...(fork ? { continuation: { kind: "fork", id: fork } } : {}),
+        executable: input.options.executables?.[task.agent], ...(continuation ? { continuation } : {}),
         codexConfigOverrides: input.options.codexConfigOverrides, extraArgs: input.options.extraArgs,
         env: { ...input.options.env }, privateFiles,
       }, signal);

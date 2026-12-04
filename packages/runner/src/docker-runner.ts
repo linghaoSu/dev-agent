@@ -48,8 +48,9 @@ export interface ExecutePromptOptions {
   workspaceHostPath?: string;
   workspaceContainerPath?: string;
   abortSignal?: AbortSignal;
-  codexResumeSessionId?: string;
   continuation?: BatchExecutionContinuation;
+  /** @deprecated Use the batch continuation intent. Docker still accepts this field at its launch edge. */
+  codexResumeSessionId?: string;
   /** @deprecated Use the batch continuation intent. Docker still accepts this field at its launch edge. */
   codexForkSessionId?: string;
   /** Per-launch `-c` overrides for codex; see RunnerCommandOptions. */

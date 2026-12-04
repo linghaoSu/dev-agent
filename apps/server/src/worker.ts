@@ -1744,7 +1744,7 @@ export class Worker {
           ? profileBlock.compositionRecord.value as ProfileInjectionRecord : undefined;
         const upstreamImpact = promptContext.find((contribution) => contribution.slot === "upstreamImpact")?.text;
         const upstreamNotice = promptContext.find((contribution) => contribution.slot === "upstreamNotice")?.text;
-        const buildRunnerOptions = (taskForRun: Task, codexResumeSessionId?: string, stageFiles: AxStageFiles | undefined = axFiles) => {
+        const buildRunnerOptions = (taskForRun: Task, resumeSessionId?: string, stageFiles: AxStageFiles | undefined = axFiles): BatchExecutionOptions => {
           const env: Record<string, string> = {
             ...runnerEnvForTask(taskForRun, this.config, injection, Boolean(admitted.ax)),
             ...actorEnvOverride,
@@ -1818,7 +1818,7 @@ export class Worker {
             workspaceHostPath: taskForRun.workspacePath,
             workspaceContainerPath: ax ? taskForRun.workspacePath : workspaceContainerPathForTask(taskForRun),
             abortSignal: runnerAbortController.signal,
-            codexResumeSessionId,
+            ...(resumeSessionId ? { continuation: { kind: "resume", id: resumeSessionId } } : {}),
             codexConfigOverrides: providerInjection.codexConfigOverrides,
             extraArgs: providerInjection.extraArgs,
           };
