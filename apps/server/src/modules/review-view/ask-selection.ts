@@ -1,5 +1,6 @@
 import type { ReviewViewCommentAnchor } from "@ci-agent/shared";
 
+import type { ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import type { ReviewViewRecord } from "../../store.ts";
 import { anchorToPosition } from "./anchor.ts";
 
@@ -26,19 +27,17 @@ export function reviewViewAskSelection(view: ReviewViewRecord, input: SelectionR
   const anchor: ReviewViewCommentAnchor = { hunkId, side, line, ...(endLine === undefined ? {} : { endLine, ...(endSide ? { endSide } : {}) }) };
   const mapped = anchorToPosition({ ...diff, files: [file] }, anchor);
   if (!mapped.ok) return { ok: false, error: mapped.error } as const;
-  return {
-    ok: true,
-    selection: {
-      viewId: view.id,
-      viewTaskId: view.viewTaskId,
-      projectId: view.projectId,
-      iid: view.mergeRequestIid,
-      generation: view.generation,
-      fileId: file.fileId,
-      anchor,
-      position: mapped.position,
-    },
-  } as const;
+  const selection: ReviewViewAskSelection = {
+    viewId: view.id,
+    viewTaskId: view.viewTaskId,
+    projectId: view.projectId,
+    iid: view.mergeRequestIid,
+    generation: view.generation,
+    fileId: file.fileId,
+    anchor,
+    position: mapped.position,
+  };
+  return { ok: true, selection } as const;
 }
 
-export type ReviewViewAskSelection = Extract<ReturnType<typeof reviewViewAskSelection>, { ok: true }>["selection"];
+export type { ReviewViewAskSelection } from "../../ports/review-view-question.ts";

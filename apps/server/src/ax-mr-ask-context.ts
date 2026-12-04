@@ -1,8 +1,8 @@
 import { GitLabResponseTooLargeError, type GitLabClient, type GitLabFileDiff, type GitLabMergeRequestDetails, type GitLabMergeRequestDiffVersion } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
 
-import type { ReviewViewAskSelection } from "./modules/review-view/ask-selection.ts";
-import { parseUnifiedDiff } from "./modules/project-profile/harvest-diff.ts";
+import type { ReviewViewAskSelection } from "./ports/review-view-question.ts";
+import { parseUnifiedDiff } from "./gitlab-unified-diff.ts";
 
 type GitLabAskReader = Pick<GitLabClient, "getMergeRequest" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">;
 const maxFileBytes = 64 * 1024;
