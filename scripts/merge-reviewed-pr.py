@@ -109,10 +109,17 @@ def check_reviews(repo, number, head):
 
 
 def check_ci(repo, number):
+    required = {
+        check["context"]
+        for page in api_pages(repo, "rules/branches/main")
+        for rule in page if rule["type"] == "required_status_checks"
+        for check in rule["parameters"]["required_status_checks"]
+    }
+    require(CORE_CHECKS <= required, "The main ruleset does not require all three core CI checks.")
     checks = gh_json("pr", "checks", str(number), "--repo", f"github.com/{repo}",
                      "--required", "--json", "name,state")
-    require(CORE_CHECKS <= {check["name"] for check in checks},
-            "GitHub did not report all three core checks as required.")
+    missing = sorted(required - {check["name"] for check in checks})
+    require(not missing, "Required checks have not reported: " + ", ".join(missing))
     unsuccessful = sorted({check["name"] for check in checks if check["state"] != "SUCCESS"})
     require(not unsuccessful, "Required checks need success: " + ", ".join(unsuccessful))
 
