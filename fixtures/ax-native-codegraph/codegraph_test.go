@@ -20,6 +20,7 @@ type codegraphReceipt struct {
 	Mode        string
 	SHA         string
 	Requests    int
+	Discovered  bool
 	Advertised  bool
 	Called      bool
 	SourceProof bool
@@ -93,8 +94,8 @@ func TestAXNativeCodeGraph(t *testing.T) {
 	}
 	on, off := receipts[0], receipts[1]
 	if !regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(on.SHA) || on.SHA != off.SHA ||
-		on.Mode != "enabled" || !on.Advertised || !on.Called || !on.SourceProof || on.Requests != 2 || on.ExitCode != 0 ||
-		off.Mode != "disabled" || off.Advertised || off.Called || off.SourceProof || off.Requests != 1 || off.ExitCode != 0 {
+		on.Mode != "enabled" || !on.Advertised || !on.Called || !on.SourceProof || on.Requests != 2+boolCount(on.Discovered) || on.ExitCode != 0 ||
+		off.Mode != "disabled" || off.Advertised || off.Called || off.SourceProof || off.Requests != 1+boolCount(off.Discovered) || off.ExitCode != 0 {
 		t.Fatalf("CodeGraph proof did not bind both launch modes: %+v", receipts)
 	}
 	if _, err := api.DeleteActor(ctx, &ateapipb.DeleteActorRequest{Actor: ref.ToObjectRef(), AnyState: true}); err != nil {
@@ -103,6 +104,13 @@ func TestAXNativeCodeGraph(t *testing.T) {
 	if _, err := api.GetActor(ctx, &ateapipb.GetActorRequest{Actor: ref.ToObjectRef()}); status.Code(err) != codes.NotFound {
 		t.Fatalf("Actor removal unconfirmed: %v", err)
 	}
-	t.Logf("ax-native-codegraph sha=%s actor=%s worker_pod=%s tool=codegraph_explore source=verified disabled=absent actor=removed",
-		on.SHA, actor.GetMetadata().GetUid(), placement.GetWorkerPodUid())
+	t.Logf("ax-native-codegraph sha=%s actor=%s worker_pod=%s tool=codegraph_explore discovery=%t source=verified disabled=absent actor=removed",
+		on.SHA, actor.GetMetadata().GetUid(), placement.GetWorkerPodUid(), on.Discovered)
+}
+
+func boolCount(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
 }

@@ -24,17 +24,20 @@ function graphTool(tools) {
   }
 }
 
-function callTool(tool, model) {
-  const item = { id: "fc_graph", type: "function_call", call_id: "call_graph", ...tool,
-    status: "completed", arguments: JSON.stringify({ query: "graphProof" }) };
-  const response = { id: "resp_graph", object: "response", status: "completed", model, output: [item],
+function toolStream(item, model) {
+  const response = { id: `resp_${item.id}`, object: "response", status: "completed", model, output: [item],
     usage: { input_tokens: 12, output_tokens: 4, total_tokens: 16 } };
   return [
     { type: "response.created", response: { ...response, output: [] } },
-    { type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress", arguments: "" } },
+    { type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress" } },
     { type: "response.output_item.done", output_index: 0, item },
     { type: "response.completed", response },
   ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
+}
+
+function callTool(tool, model) {
+  return toolStream({ id: "fc_graph", type: "function_call", call_id: "call_graph", ...tool,
+    status: "completed", arguments: JSON.stringify({ query: "graphProof" }) }, model);
 }
 
 const upstream = createServer(async (request, reply) => {
@@ -55,13 +58,23 @@ const upstream = createServer(async (request, reply) => {
     const responded = stream => reply.writeHead(200, { "Content-Type": "text/event-stream" }).end(stream);
     if (receipt.requests === 1) {
       assert(!body.includes(marker));
-      receipt.advertised = Boolean(tool);
+      if (!tool && parsed.tools?.some(entry => entry.type === "tool_search" && entry.execution === "client")) {
+        receipt.discovered = true;
+        return responded(toolStream({ type: "tool_search_call", id: "tsc_graph", call_id: "search_graph",
+          execution: "client", status: "completed", arguments: { query: "CodeGraph codegraph_explore" } }, parsed.model));
+      }
+    }
+    if (receipt.requests === (receipt.discovered ? 2 : 1)) {
+      const discovery = parsed.input?.find(item => item.type === "tool_search_output" && item.call_id === "search_graph");
+      if (receipt.discovered) assert(discovery, "Expected Codex tool discovery output");
+      const available = tool ?? graphTool(discovery?.tools);
+      receipt.advertised = Boolean(available);
       if (mode === "disabled") {
-        assert.equal(tool, undefined, "CodeGraph was advertised with install disabled");
+        assert.equal(available, undefined, "CodeGraph was available with install disabled");
         return responded(responseStream("No CodeGraph tool.", parsed.model));
       }
-      assert(tool, "CodeGraph missing from model tools");
-      return responded(callTool(tool, parsed.model));
+      assert(available, "CodeGraph missing from model tools after discovery");
+      return responded(callTool(available, parsed.model));
     }
     const output = parsed.input?.find(item => item.type === "function_call_output" && item.call_id === "call_graph");
     assert(output && JSON.stringify(output).includes(marker), "The actual CodeGraph response did not contain the fixed source");
@@ -116,10 +129,10 @@ async function testLaunch(launch) {
     assert.equal(receipt.advertised, mode === "enabled");
     assert.equal(receipt.called, mode === "enabled");
     assert.equal(receipt.sourceProof, mode === "enabled");
-    assert.equal(receipt.requests, mode === "enabled" ? 2 : 1);
+    assert.equal(receipt.requests, (mode === "enabled" ? 2 : 1) + Number(Boolean(receipt.discovered)));
     return { ...receipt, exitCode: exit.exitCode };
   } catch (error) {
-    throw new Error(`${mode}: ${receipt.failure ?? String(error.stderr ?? error.message).slice(-1800)}`);
+    throw new Error(`${mode}: ${receipt.failure ?? error.message}; ${String(error.stderr ?? "").slice(-1200)}`);
   } finally {
     await rm(execution.directory, { recursive: true, force: true });
     await rm(workspace, { recursive: true, force: true });
