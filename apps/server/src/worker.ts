@@ -32,7 +32,7 @@ import { buildPublicPlanSourceUrl, generateArtifactAccessToken, getPlanArtifactP
 import { buildPromptWithComposition, promptOptionsFromResolved, type PromptBlockText, type PromptOptions } from "./prompts.ts";
 import { classifyGitLabReportError, nextReportDelayMs, taskConsoleUrl, type GitLabReporter, type ReviewReportOutcome } from "./reporter.ts";
 import { reviewResultOfLogs } from "./review-result.ts";
-import { decideIncrementalReview, incrementalReviewStatement, previousCompletedReview, REVIEW_INCREMENTAL_PAYLOAD_KEY } from "./review-incremental.ts";
+import { decideIncrementalReview, incrementalReviewMarkerOf, incrementalReviewStatement, previousCompletedReview, REVIEW_INCREMENTAL_PAYLOAD_KEY } from "./review-incremental.ts";
 import {
   applyReviewAutoResolve,
   decideReviewAutoResolve,
@@ -1732,7 +1732,7 @@ export class Worker {
         const axFiles = axInitialFiles && runnerContextPreparation.axResumeFiles
           ? { ...axInitialFiles, privateFiles: [...axInitialFiles.privateFiles, ...runnerContextPreparation.axResumeFiles] } : axInitialFiles;
         // §19.6.2: an MR_UPDATED_REVIEW may review only what changed since the last completed review.
-        const incrementalReview = executionTask.trigger === "MR_UPDATED_REVIEW"
+        const incrementalReview = executionTask.trigger === "MR_UPDATED_REVIEW" && !axResumedExecution
           ? await this.incrementalReviewFor(executionTask, runOwner, runnerAbortController.signal, admitted.ax)
           : undefined;
         // Auto-resolve: the bot's open review threads, for the re-review to verify on this head.
@@ -6424,6 +6424,19 @@ export class Worker {
    * Never fails the review: any error reviews it all.
    */
   private async incrementalReviewFor(task: Task, runOwner: string, signal: AbortSignal, ax?: WorkerAxRuntime): Promise<string | undefined> {
+    if (ax && incrementalReviewMarkerOf(task.payload)) {
+      const current = await this.ensureTaskStillRunning(task.id, "AX review scope lost its task claim", runOwner);
+      const checkpoint = current.runnerExecution;
+      const payload = { ...current.payload as Record<string, unknown> };
+      const { AX_WORKSPACE_EXECUTION_PREFIX } = await import("./ax-workspace.ts");
+      // A prior claim may have picked a scope before Start. Its sealed request,
+      // if one exists, must keep the recorded scope when the new owner observes it.
+      if (checkpoint?.phase !== "exited" || !checkpoint.execution.executionId.startsWith(AX_WORKSPACE_EXECUTION_PREFIX) ||
+          Object.hasOwn(checkpoint, "controlledRuntime") ||
+          (payload.runnerControlledBackend && (!ax.controlled || (await ax.controlled.store.get(task.id))?.initial))) return undefined;
+      delete payload[REVIEW_INCREMENTAL_PAYLOAD_KEY];
+      if (!await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { payload })) return undefined;
+    }
     const config = reviewIncrementalConfig(this.config);
     if (!config.enabled || !task.mergeRequest || !task.workspacePath || !task.headSha) return undefined;
     const log = (message: string) => this.store.addLog(task.id, "system", message).catch(() => undefined);

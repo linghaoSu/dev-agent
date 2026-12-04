@@ -132,7 +132,7 @@ describe("§19.6.2 incremental re-review", () => {
       payload: { runnerSandbox: { ...actor, version: 1, backend: "ax", image: "fixture:runner" } },
     });
     const checkpoint = { backend: "ax" as const, revision: 0, offsets: { stdout: 0, stderr: 0 },
-      execution: { task: actor, requestHash: "c".repeat(64), executionId: "prepared", requestPath: "/fixture/request", directory: "/fixture" } };
+      execution: { task: actor, requestHash: "c".repeat(64), executionId: "ws-fixture-prepare", requestPath: "/fixture/request", directory: "/fixture" } };
     await store.checkpointRunnerExecution({ taskId: task.id, runOwner, expectedRevision: -1, checkpoint: { ...checkpoint, phase: "prepared" } });
     await store.checkpointRunnerExecution({ taskId: task.id, runOwner, expectedRevision: 0, checkpoint: { ...checkpoint, revision: 1, phase: "starting" } });
     const claimed = (await store.checkpointRunnerExecution({ taskId: task.id, runOwner, expectedRevision: 1,
@@ -168,11 +168,17 @@ describe("§19.6.2 incremental re-review", () => {
     expect(startProcess.mock.calls[0]?.[0]).toEqual(actor);
     expect(startProcess.mock.calls[0]?.[1].command.slice(-4)).toEqual([workspace, reviewed, head, base]);
     expect(incrementalReviewMarkerOf((await store.getTask(task.id))?.payload)).toEqual({ fromHeadSha: reviewed });
-    await store.updateTask(task.id, { payload: claimed.payload });
     receipt.fromHeadSha = base;
-    expect(await decision(claimed)).toBeUndefined();
+    expect(await decision((await store.getTask(task.id))!)).toBeUndefined();
     expect(incrementalReviewMarkerOf((await store.getTask(task.id))?.payload)).toBeUndefined();
     expect((await store.getLogs(task.id)).some(log => log.message.includes("无法验证 AX 工作区范围，全量审查"))).toBe(true);
+    receipt.fromHeadSha = reviewed;
+    expect(await decision((await store.getTask(task.id))!)).toContain("Incremental re-review");
+    const sealed = (await store.checkpointRunnerExecution({ taskId: task.id, runOwner, expectedRevision: 2,
+      checkpoint: { ...checkpoint, revision: 3, phase: "prepared",
+        execution: { ...checkpoint.execution, executionId: "agent-fixture" } } }))!;
+    expect(await decision(sealed)).toBeUndefined();
+    expect(incrementalReviewMarkerOf((await store.getTask(task.id))?.payload)).toEqual({ fromHeadSha: reviewed });
   });
 
   it("reviews it all when off, not an update, without a previous review or index, after a force push, or when too much changed", async () => {
