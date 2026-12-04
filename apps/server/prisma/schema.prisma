@@ -885,6 +885,7 @@ model ReviewView {
   closedAt               DateTime?
   updatedAt              DateTime  @updatedAt
   viewerStates           ReviewViewViewerState[]
+  questions              ReviewViewQuestion[]
   comparisonsFrom        ReviewViewComparison[] @relation("ComparisonFrom")
   comparisonsTo          ReviewViewComparison[] @relation("ComparisonTo")
   hoverIndex             ReviewViewHoverIndex?
@@ -914,6 +915,32 @@ model ReviewViewViewerState {
   view           ReviewView @relation(fields: [viewId], references: [id], onDelete: Cascade)
 
   @@id([viewId, gitlabUserId])
+}
+
+/// Private, OAuth-owner-bound question about one published view execution.
+model ReviewViewQuestion {
+  id           String     @id @default(uuid())
+  requestId    String
+  viewId       String
+  gitlabUserId Int
+  viewTaskId   String
+  generation   Int
+  baseSha      String
+  startSha     String
+  headSha      String
+  selection    Json
+  question     String
+  answer       String?
+  status       String     @default("PENDING")
+  runOwner     String?
+  claimUntil   DateTime?
+  createdAt    DateTime   @default(now())
+  expiresAt    DateTime
+  view         ReviewView @relation(fields: [viewId], references: [id], onDelete: Cascade)
+
+  @@index([viewId, gitlabUserId, createdAt])
+  @@unique([viewId, gitlabUserId, requestId])
+  @@index([expiresAt])
 }
 
 /// §15.3: one comparison of two review views of the same lifecycle — the
