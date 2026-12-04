@@ -315,8 +315,47 @@ describe("AX execution checkpoint coordinator", () => {
     expect(again).toEqual([]);
   });
 
-  it("recovers a lost start reply from persisted identity and never restarts an unknown process", async () => {
+  it("checkpoints private output bytes without publishing lines or calling the ordinary output callback", async () => {
     const input = await claimedTask();
+    await input.store.updateTask(input.taskId, { status: "RUNNING", ...{ privateReviewQuestion: true } });
+    const execution = await prepareAxExecution(client, task, { executionId: "private-run", workspace: fileRoot, cwd: fileRoot,
+      command: [process.execPath, "-e", 'process.stdout.write("私人回答\\nEOF"); process.stderr.write("private diagnostic");'],
+    });
+    const onPersistedOutput = vi.fn();
+    expect(await runAxExecution({ ...input, execution, onPersistedOutput, agentUsage: { tokenPhase: "fixture" } })).toBe(0);
+    expect((await input.store.getTask(input.taskId))?.runnerExecution).toMatchObject({
+      phase: "exited", exitCode: 0, offsets: { stdout: Buffer.byteLength("私人回答\nEOF"), stderr: Buffer.byteLength("private diagnostic") },
+    });
+    expect((await input.store.getTask(input.taskId))?.runnerExecution).not.toHaveProperty("agentUsage");
+    expect(await input.store.getLogs(input.taskId)).toEqual([]);
+    expect(onPersistedOutput).not.toHaveBeenCalled();
+  });
+
+  it("keeps sealed output private during terminal cleanup with a saved process", async () => {
+    const { input, execution } = await cancelledRunningStage("private-cleanup");
+    await input.store.updateTask(input.taskId, { status: "SUPERSEDED", ...{ privateReviewQuestion: true } });
+    await client.writeFile(task, `${execution.directory}/result.json`, JSON.stringify({
+      version: 1, executionId: execution.executionId, requestHash: execution.requestHash, exitCode: 143,
+    }));
+    await client.writeFile(task, `${execution.directory}/stdout.log`, "private cleanup answer");
+    await client.writeFile(task, `${execution.directory}/stderr.log`, "private cleanup stderr");
+    const stop = vi.spyOn(client, "stopProcess").mockResolvedValue({ processId: "saved-process", state: "PROCESS_STATE_EXITED", exitCode: 143 });
+    const onPersistedOutput = vi.fn();
+    try {
+      expect(await runAxExecution({ ...input, cleanupStatus: "SUPERSEDED", onPersistedOutput })).toBe(143);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(starts).not.toHaveBeenCalled();
+      expect(await input.store.getLogs(input.taskId)).toEqual([]);
+      expect(onPersistedOutput).not.toHaveBeenCalled();
+      expect((await input.store.getTask(input.taskId))?.runnerExecution).toMatchObject({
+        phase: "exited", exitCode: 143, offsets: { stdout: Buffer.byteLength("private cleanup answer"), stderr: Buffer.byteLength("private cleanup stderr") },
+      });
+    } finally { stop.mockRestore(); }
+  });
+
+  it.each([false, true])("recovers a lost start reply without restarting an unknown process (private: %s)", async (privateOutput) => {
+    const input = await claimedTask();
+    if (privateOutput) await input.store.updateTask(input.taskId, { status: "RUNNING", ...{ privateReviewQuestion: true } });
     const execution = await prepareAxExecution(client, task, { executionId: "attempt-1", workspace: fileRoot, cwd: fileRoot,
       command: [process.execPath, "-e", 'const fs=require("node:fs");fs.appendFileSync("effects","once");process.stdout.write("你好\\n");const timer=setInterval(()=>{if(fs.existsSync("release"))clearInterval(timer)},10);'],
     });
@@ -331,7 +370,7 @@ describe("AX execution checkpoint coordinator", () => {
     await writeFile(path.join(fileRoot, "release"), "continue");
     await vi.waitFor(() => expect(processes.get("process-1")!.process.state).toBe("PROCESS_STATE_EXITED"), fixtureWait);
     expect(await runAxExecution(input)).toBe(0);
-    expect((await input.store.getLogs(input.taskId)).map((log) => log.message).join("")).toBe("你好\n");
+    expect((await input.store.getLogs(input.taskId)).map((log) => log.message).join("")).toBe(privateOutput ? "" : "你好\n");
     expect(await readFile(path.join(fileRoot, "effects"), "utf8")).toBe("once");
     expect(starts).toHaveBeenCalledTimes(1);
   });
