@@ -115,6 +115,8 @@ export function needsCodeIndex(path: string): boolean {
     || /^(?:vite|vitest|webpack|rollup)\.config\./u.test(name);
 }
 
+export type IncrementalReviewGitEvidence = { ancestor: false } | { ancestor: true; incremental: string; full: string };
+
 export interface DecideIncrementalReviewInput {
   config: ReviewIncrementalConfig;
   task: Pick<Task, "trigger" | "headSha">;
@@ -127,6 +129,7 @@ export interface DecideIncrementalReviewInput {
    */
   codeImpact?: CodeImpactSnapshotResult;
   git?: (args: string[]) => Promise<string>;
+  readGitEvidence?: () => Promise<IncrementalReviewGitEvidence>;
 }
 
 export async function decideIncrementalReview(input: DecideIncrementalReviewInput): Promise<IncrementalReviewDecision> {
@@ -140,14 +143,24 @@ export async function decideIncrementalReview(input: DecideIncrementalReviewInpu
   if (!impact || !impact.ok) {
     return { kind: "full", reason: `${impact?.missing === "previous" ? "上次审查的提交" : "当前 head "}没有代码索引，无法可靠找出受影响的调用方` };
   }
-  const git = input.git ?? (async (args: string[]) => (await execFileAsync("git", ["-c", "core.quotePath=false", ...args], { cwd: input.cwd, maxBuffer: 256 * 1024 * 1024, timeout: 60_000 })).stdout);
-  try {
-    await git(["merge-base", "--is-ancestor", previous.headSha, task.headSha]);
-  } catch {
+  const readLocalGit = async (): Promise<IncrementalReviewGitEvidence> => {
+    const git = input.git ?? (async (args: string[]) => (await execFileAsync("git", ["-c", "core.quotePath=false", ...args], { cwd: input.cwd, maxBuffer: 256 * 1024 * 1024, timeout: 60_000 })).stdout);
+    const head = task.headSha!;
+    try {
+      await git(["merge-base", "--is-ancestor", previous.headSha, head]);
+    } catch {
+      return { ancestor: false };
+    }
+    const diff = (from: string) => git(["diff", "-U0", "--no-color", "--no-ext-diff", "--find-renames",
+      "--src-prefix=a/", "--dst-prefix=b/", from, head, "--"]);
+    return { ancestor: true, incremental: await diff(previous.headSha), full: await diff(input.baseSha) };
+  };
+  const evidence = await (input.readGitEvidence ?? readLocalGit)();
+  if (!evidence.ancestor) {
     return { kind: "full", reason: `上一次审查的提交 ${previous.headSha.slice(0, 8)} 不是当前 head 的祖先（强推或已回收）` };
   }
-  const range = parseChangedRanges(await git(["diff", "-U0", "--no-color", "--no-ext-diff", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", previous.headSha, task.headSha, "--"]));
-  const total = parseChangedRanges(await git(["diff", "-U0", "--no-color", "--no-ext-diff", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", input.baseSha, task.headSha, "--"]));
+  const range = parseChangedRanges(evidence.incremental);
+  const total = parseChangedRanges(evidence.full);
   // A moved file changes every import of it, and `-U0` shows a pure move with no lines (!254 review).
   if (range.renames.length > 0) {
     return { kind: "full", reason: `有文件被移动或重命名（${range.renames[0]!.from} → ${range.renames[0]!.to}${range.renames.length > 1 ? ` 等 ${range.renames.length} 个` : ""}）` };
