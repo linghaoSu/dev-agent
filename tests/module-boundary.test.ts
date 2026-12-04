@@ -8,13 +8,14 @@
  *
  * 放在 validate job 的 `pnpm test` 里运行，不加依赖、不改 CI 配置。
  */
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { boundaryAreaOf, boundaryRuleOf, portValueImports, scanBoundaryViolations } from "./helpers/module-boundary.ts";
+import { boundaryAreaOf, boundaryRuleOf, portValueImports, runnerAxTransportImports, scanBoundaryViolations } from "./helpers/module-boundary.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SRC_ROOT = path.join(here, "../apps/server/src");
@@ -95,5 +96,33 @@ describe("module boundary", () => {
     expect(boundaryRuleOf(kernel, index)).toBe("kernel-imports-service");
     expect(boundaryRuleOf(view, profile)).toBe("module-imports-module");
     expect(boundaryRuleOf(index, view)).toBe("service-imports-module");
+  });
+});
+
+
+describe("runner AX transport boundary", () => {
+  it("keeps AX transport out of the neutral runner and Docker implementation", () => {
+    expect(runnerAxTransportImports(path.join(here, "../packages/runner/src"))).toEqual([]);
+  });
+
+  it("rejects static, dynamic, and package-path AX imports outside the adapter", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "runner-boundary-"));
+    try {
+      mkdirSync(path.join(root, "ax"));
+      writeFileSync(path.join(root, "ax/client.ts"), 'import "@grpc/grpc-js";');
+      writeFileSync(path.join(root, "index.ts"), 'export * from "./ax/client.js";');
+      writeFileSync(path.join(root, "docker-runner.ts"), 'void import("./ax/client.ts");');
+      writeFileSync(path.join(root, "commands.ts"), 'import type { Client } from "@ci-agent/runner/src/ax/client.ts";');
+      writeFileSync(path.join(root, "agent-runner.ts"), 'import "@grpc/proto-loader";');
+
+      expect(runnerAxTransportImports(root)).toEqual([
+        "agent-runner.ts -> @grpc/proto-loader",
+        "commands.ts -> ax/client.ts",
+        "docker-runner.ts -> ax/client.ts",
+        "index.ts -> ax/client.ts",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
