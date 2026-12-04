@@ -997,15 +997,15 @@ export class Worker {
       await this.store.addLog(task.id, "system", "Process claim missing run owner");
       return undefined;
     }
+    if (!privateQuestion && !runnerAbortController.signal.aborted && task.status === "RUNNING" && await this.classifyRecoveredMergeRequestTask(runningTask)) {
+      return undefined;
+    }
     if (retainedDocker && runningTask.workerPhase === "EXECUTING") {
       const reason = "A previous retained Docker execution is unconfirmed. Its workspace was preserved without restarting it.";
       if (task.errorMessage !== reason &&
           await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { errorMessage: reason })) {
         await this.store.addLog(task.id, "system", reason);
       }
-      return undefined;
-    }
-    if (!privateQuestion && !runnerAbortController.signal.aborted && task.status === "RUNNING" && await this.classifyRecoveredMergeRequestTask(runningTask)) {
       return undefined;
     }
     if (unstartedAxClaim) return this.requeueUnstartedAxClaim(runningTask, runOwner);
