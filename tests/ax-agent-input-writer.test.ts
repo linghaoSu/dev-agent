@@ -1,17 +1,23 @@
 // Phase 2 2.3-5b: the AX agent input writer on the server side, the shared checks, and the guard that it has no
 // production caller until 2.3-5c. `operateTaskAxWorkspace` is replaced (vi.mock of ../apps/server/src/ax-task-workspace.ts,
 // the module the writer imports as "./ax-task-workspace.ts"); the Guest and store are stand-ins whose calls are recorded.
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Task } from "../packages/shared/src/index.ts";
+import type { ChangeNoticeInput } from "../apps/server/src/modules/project-profile/change-notice.ts";
+import type { HarvestInputFile } from "../apps/server/src/modules/project-profile/harvest-collect.ts";
+import { InMemoryStore } from "../apps/server/src/store.ts";
+import { runAxExecution } from "../apps/server/src/ax-execution.ts";
+import { planAxExecution } from "../packages/runner/src/ax/execution.ts";
+import { createSecretRedactor, type Task } from "../packages/shared/src/index.ts";
 
 const operate = vi.hoisted(() => vi.fn(async () => ({ kind: "installInputs", value: null })));
 vi.mock("../apps/server/src/ax-task-workspace.ts", async (original) => ({ ...await original<object>(), operateTaskAxWorkspace: operate }));
 
-const { axAgentInputWriter } = await import("../apps/server/src/ax-agent-input-writer.ts");
-const { AX_INPUT_MAX_TOTAL_BYTES, assertAxInputSize, assertAxInstallInputs } = await import("../apps/server/src/ax-agent-inputs.ts");
+const { axAgentInputWriter, axPlatformAgentInputWriter } = await import("../apps/server/src/ax-agent-input-writer.ts");
+const { AX_INPUT_MAX_TOTAL_BYTES, assertAxInputSize, assertAxInstallInputs, axPlatformInputExecutionId, axPlatformInputWorkspacePath } = await import("../apps/server/src/ax-agent-inputs.ts");
 
 const ROOT = "/workspace/.ci-agent-runtime";
 const workspacePath = `${ROOT}/repositories/1-commits-view-task`;
@@ -149,6 +155,95 @@ describe("assertAxInstallInputs / assertAxInputSize", () => {
   });
   it("refuses a total size over the budget", () => {
     expect(() => assertAxInputSize(AX_INPUT_MAX_TOTAL_BYTES + 1)).toThrow("AX agent inputs exceed the transfer budget");
+  });
+});
+
+describe("AX project platform inputs", () => {
+  const preparation = "ws-platform-preparation";
+  const ref = { name: "own-sandbox", atespace: "ci-agent" };
+  const taskId = "project-task";
+  const scratch = axPlatformInputWorkspacePath(ROOT, taskId);
+  const harvest: HarvestInputFile = { version: 1, project: { id: 7, path: "group/project" }, window: { mergeRequests: [19] },
+    comments: [], rules: [], rejectedFindings: [], fixRewrites: [], repliesToClassify: [] };
+  const notice: ChangeNoticeInput = { mergeRequest: { iid: 19, title: "API change", description: "Migration" }, packageName: "api", goModule: null, changes: [] };
+
+  it.each([
+    ["PROFILE_HARVEST", "harvest-input.json", harvest],
+    ["PROFILE_CHANGE_NOTICE", "change-notice-input.json", notice],
+  ] as const)("installs the real %s input without a Git token", async (trigger, name, input) => {
+    const writeFile = vi.fn();
+    const task = { id: taskId, status: "RUNNING", runOwner: "owner", runClaimUntil: new Date(Date.now() + 60_000).toISOString(),
+      trigger, workspacePath: scratch, runnerExecution: { phase: "exited", exitCode: 0, execution: { task: ref, executionId: preparation } } };
+    const writer = axPlatformAgentInputWriter({ store: { getTask: async () => task }, config: { gitlabToken: "never-upload-this" },
+      guest: { writeFile }, taskRef: ref, taskId, runOwner: "owner" } as never, preparation, trigger);
+    await writer.writeInput(input);
+    expect(writer.path).toBe(`${scratch}/inputs/${name}`);
+    expect(writeFile).toHaveBeenCalledOnce();
+    expect(writeFile).toHaveBeenCalledWith(ref, expect.stringMatching(new RegExp(`/input-staging/[a-f0-9]{32}/${name}$`)),
+      `${JSON.stringify(input, null, 2)}\n`, undefined);
+    expect(operate).toHaveBeenCalledWith(expect.objectContaining({ config: { gitlabUrl: "", gitlabToken: "", defaultBranch: "" } }), expect.objectContaining({
+      kind: "installInputs", workspacePath: scratch, directory: "inputs", files: [name], remove: [], platform: { taskId, trigger, preparation,
+        inputSha256: createHash("sha256").update(`${JSON.stringify(input, null, 2)}\n`).digest("hex") },
+    }));
+  });
+
+  it.each(["lost Start reply", "already exited"] as const)("recovers the sealed install after %s without another Guest write or start", async outcome => {
+    const store = new InMemoryStore();
+    const trigger = "PROFILE_CHANGE_NOTICE";
+    const task = await store.createTask({ trigger, agent: "codex", project: { id: 7, pathWithNamespace: "group/project" }, payload: {} });
+    const workspace = axPlatformInputWorkspacePath(ROOT, task.id);
+    const until = new Date(Date.now() + 60_000).toISOString();
+    await store.updateTask(task.id, { status: "RUNNING", runOwner: "first", runClaimUntil: until, workspacePath: workspace });
+    const digest = createHash("sha256").update(`${JSON.stringify(notice, null, 2)}\n`).digest("hex");
+    const executionId = axPlatformInputExecutionId(task.id, trigger, preparation, digest);
+    const { execution } = planAxExecution(ref, { executionId, workspace: `${ROOT}/state`, cwd: workspace, command: ["node", "install"] });
+    let hasReceipt = outcome === "already exited";
+    const writeFile = vi.fn();
+    const startProcess = vi.fn(async () => {
+      if (!hasReceipt) throw new Error("Guest accepted the install but its RPC reply was lost");
+      return { processId: "original-process", state: "PROCESS_STATE_RUNNING", exitCode: 0 };
+    });
+    const readFile = vi.fn(async function* (taskRef: typeof ref, filename: string) {
+      expect(taskRef).toEqual(ref);
+      if (filename === `${execution.directory}/result.json`) {
+        if (!hasReceipt) throw Object.assign(new Error("receipt not yet available"), { code: 5 });
+        yield Buffer.from(JSON.stringify({ version: 1, executionId, requestHash: execution.requestHash, exitCode: 0 }));
+      }
+      if (filename === `${execution.directory}/workspace.json`) {
+        yield Buffer.from(JSON.stringify({ version: 1, kind: "installInputs", value: null }));
+      }
+    });
+    const guest = { startProcess, writeFile, readFile } as never;
+    const runtime = { guest, store, timeoutMs: 1_000, redactor: createSecretRedactor([]), taskId: task.id };
+    const initial = runAxExecution({ ...runtime, runOwner: "first", execution });
+    if (hasReceipt) await expect(initial).resolves.toBe(0);
+    else await expect(initial).rejects.toThrow("RPC reply was lost");
+    await store.updateTask(task.id, { runOwner: "second", runClaimUntil: until });
+    const writer = axPlatformAgentInputWriter({ ...runtime, taskRef: ref, runOwner: "second", config: {
+      gitlabUrl: "https://changed.example", gitlabToken: "other-token", defaultBranch: "changed",
+    } }, undefined, trigger);
+    if (!hasReceipt) await expect(writer.writeInput(notice)).rejects.toThrow("AX start is unconfirmed");
+    hasReceipt = true;
+    await writer.writeInput(notice);
+    await expect(writer.writeInput({ ...notice, packageName: "different" })).rejects.toThrow("differs from the sealed installation");
+    expect(await store.getTask(task.id)).toMatchObject({ runnerExecution: { phase: "exited", execution, exitCode: 0 } });
+    expect(startProcess).toHaveBeenCalledOnce();
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(operate).not.toHaveBeenCalled();
+    expect(readFile).toHaveBeenCalledWith(ref, `${execution.directory}/workspace.json`, undefined);
+  });
+
+  it.each(["other-owner", "reference-repository", "unconfirmed-preparation"] as const)("does not stage inputs for %s", async kind => {
+    const writeFile = vi.fn();
+    const task = { id: taskId, status: "RUNNING", runOwner: kind === "other-owner" ? "other" : "owner",
+      runClaimUntil: new Date(Date.now() + 60_000).toISOString(), trigger: "PROFILE_CHANGE_NOTICE",
+      workspacePath: kind === "reference-repository" ? workspacePath : scratch,
+      runnerExecution: { phase: kind === "unconfirmed-preparation" ? "unconfirmed" : "exited", exitCode: 0, execution: { task: ref, executionId: preparation } } };
+    const writer = axPlatformAgentInputWriter({ store: { getTask: async () => task }, config: { gitlabToken: "" },
+      guest: { writeFile }, taskRef: ref, taskId, runOwner: "owner" } as never, preparation, "PROFILE_CHANGE_NOTICE");
+    await expect(writer.writeInput(notice)).rejects.toThrow(/task claim|confirmed preparation/);
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(operate).not.toHaveBeenCalled();
   });
 });
 

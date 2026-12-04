@@ -7,6 +7,8 @@ import { runAxExecution } from "./ax-execution.ts";
 import { databaseClock } from "./prisma-store.ts";
 import { acquireAxCredentialReservation, bindAxCredentialExecution } from "./ax-credential-reservation.ts";
 import { acquireAxWorkspaceWriter, axWorkspaceWriterClaim, readAxMrAgentResult, releaseAxWorkspaceWriter } from "./ax-workspace-writer.ts";
+import { axPlatformInputExecutionId, axPlatformInputExecutionPrefix, axPlatformInputWorkspacePath,
+  axPlatformPreparationMatches, type AxPlatformInputTrigger } from "./ax-agent-inputs.ts";
 import { AxAgentExecutionPendingError } from "./ax-task-agent.ts";
 import { axRefusal } from "./ax-refusal.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT, prepareAxWorkspaceExecution, prepareAxWorkspaceOperation,
@@ -26,7 +28,7 @@ export interface AxTaskWorkspaceContext extends Omit<Parameters<typeof runAxExec
 export async function prepareTaskAxWorkspace(context: AxTaskWorkspaceContext & { expectedHeadSha?: string; identity?: GitIdentity;
   /** Phase 2 2.3-5c: a read-only snapshot task's "commits" source (ax-workspace-commits.ts); otherwise the task's MR or Issue. */
   source?: Extract<AxWorkspaceInput["source"], { kind: "commits" }> }) {
-  const task = await claimedTask(context);
+  const task = await readClaimedAxWorkspaceTask(context);
   if (task.headSha && task.headSha !== context.expectedHeadSha) throw new Error("AX preparation SHA differs from the task snapshot");
   const source: AxWorkspaceInput["source"] = context.source ?? (task.mergeRequest
     ? { kind: "mergeRequest", mergeRequest: task.mergeRequest, generation: task.generation }
@@ -36,7 +38,7 @@ export async function prepareTaskAxWorkspace(context: AxTaskWorkspaceContext & {
     expectedHeadSha: context.expectedHeadSha, identity: context.identity };
   const execution = await workspaceExecution(context, task, input, "prepare");
   const workspace = await readAxPreparedWorkspace(context.guest, execution, context.expectedHeadSha, context.signal);
-  const latest = await claimedTask(context);
+  const latest = await readClaimedAxWorkspaceTask(context);
   const state = latest.runnerExecution;
   if (!state || state.execution.executionId !== execution.executionId) throw new Error("AX workspace checkpoint changed before metadata commit");
   const saved = await context.store.checkpointRunnerExecution({
@@ -49,10 +51,15 @@ export async function prepareTaskAxWorkspace(context: AxTaskWorkspaceContext & {
 }
 
 export async function operateTaskAxWorkspace(context: AxTaskWorkspaceContext, operation: AxWorkspaceOperation) {
-  const task = await claimedTask(context);
+  const task = await readClaimedAxWorkspaceTask(context);
   const workspace = operation.kind === "commitIssue" ? operation.input.workspacePath : operation.workspacePath;
   if (!task.workspacePath || workspace !== task.workspacePath || !workspace.startsWith(`${AX_WORKSPACE_ROOT}/repositories/`)) {
     throw new Error("AX workspace operation differs from the task workspace");
+  }
+  if (operation.kind === "installInputs" && operation.platform &&
+      (operation.platform.taskId !== task.id || context.config.gitlabToken ||
+        !axPlatformPreparationMatches(task, AX_WORKSPACE_ROOT, operation.platform.trigger, operation.platform.preparation))) {
+    throw new Error("AX project inputs differ from the claimed platform task");
   }
   if (operation.kind === "changes" && operation.preparedHeadSha !== task.headSha) throw new Error("AX change query differs from the task SHA");
   if (operation.kind === "commitIssue" && (!task.issue || operation.input.issue.iid !== task.issue.iid ||
@@ -64,11 +71,35 @@ export async function operateTaskAxWorkspace(context: AxTaskWorkspaceContext, op
   }
   const execution = await workspaceExecution(context, task, { config: context.config, operation }, "operate");
   const result = await readAxWorkspaceOperationResult(context.guest, execution, operation.kind, context.signal);
-  await claimedTask(context);
+  await readClaimedAxWorkspaceTask(context);
   return result;
 }
 
-async function claimedTask(context: AxTaskWorkspaceContext): Promise<Task> {
+/** A reclaimed platform install observes only its existing sealed execution. */
+export async function recoverAxPlatformInputInstall(context: Omit<AxTaskWorkspaceContext, "stage">, trigger: AxPlatformInputTrigger,
+  digest: string, preparation?: string, beforeExecution?: () => void): Promise<boolean> {
+  const task = await readClaimedAxWorkspaceTask(context);
+  const checkpoint = task.runnerExecution;
+  const prefix = axPlatformInputExecutionPrefix(task.id, trigger);
+  if (!checkpoint?.execution.executionId.startsWith(prefix)) return false;
+  const executionId = checkpoint.execution.executionId;
+  const suffix = executionId.slice(prefix.length);
+  if (task.trigger !== trigger || task.mergeRequest || task.issue ||
+      task.workspacePath !== axPlatformInputWorkspacePath(AX_WORKSPACE_ROOT, task.id) ||
+      !/^[a-f0-9]{24}-[a-f0-9]{64}$/.test(suffix) || suffix.slice(25) !== digest ||
+      (preparation !== undefined && executionId !== axPlatformInputExecutionId(task.id, trigger, preparation, digest))) {
+    throw new Error("AX platform input differs from the sealed installation");
+  }
+  beforeExecution?.();
+  const exitCode = await runAxExecution({ ...context, execution: checkpoint.execution, resumeOnly: true });
+  if (exitCode !== 0) throw new Error(`AX workspace execution failed with exit code ${exitCode}`);
+  await readAxWorkspaceOperationResult(context.guest, checkpoint.execution, "installInputs", context.signal);
+  const latest = await readClaimedAxWorkspaceTask(context);
+  if (latest.runnerExecution?.execution.executionId !== executionId) throw new Error("AX platform input lost its confirmed installation");
+  return true;
+}
+
+export async function readClaimedAxWorkspaceTask(context: Omit<AxTaskWorkspaceContext, "stage">): Promise<Task> {
   context.signal?.throwIfAborted();
   const task = await context.store.getTask(context.taskId);
   // The lease is stamped by the database clock; compare against the same clock
@@ -111,9 +142,12 @@ async function workspaceExecution(context: AxTaskWorkspaceContext, task: Task,
   const serialized = canonical(input);
   const normalized = JSON.parse(serialized);
   const hash = (value: string) => createHash("sha256").update(value).digest("hex");
-  const prefix = `${AX_WORKSPACE_EXECUTION_PREFIX}${hash(`${task.id}\0${context.stage}\0${command}`).slice(0, 24)}-`;
-  // The upload carries the whole input; the identity leaves out the Issue push's token (workspaceIdentityInput).
-  const executionId = `${prefix}${hash(canonical(workspaceIdentityInput(input)))}`;
+  const platform = "operation" in input && input.operation.kind === "installInputs" ? input.operation.platform : undefined;
+  const prefix = platform ? axPlatformInputExecutionPrefix(task.id, platform.trigger)
+    : `${AX_WORKSPACE_EXECUTION_PREFIX}${hash(`${task.id}\0${context.stage}\0${command}`).slice(0, 24)}-`;
+  // The Issue push excludes its rotating token. The platform stage binds the prior preparation and staged byte digest.
+  const executionId = platform ? axPlatformInputExecutionId(task.id, platform.trigger, platform.preparation, platform.inputSha256)
+    : `${prefix}${hash(canonical(workspaceIdentityInput(input)))}`;
   const previous = task.runnerExecution;
   if (previous?.execution.executionId.startsWith(prefix) && previous.execution.executionId !== executionId) {
     // D-72 MR-4 (R4b): the stage's input (the deployment's configuration, or the task's parameters) differs from the one
