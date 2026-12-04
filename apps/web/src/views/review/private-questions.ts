@@ -45,7 +45,7 @@ interface QuestionAvailability {
   currentUser: Pick<NonNullable<ReviewViewResponse["currentUser"]>, "username"> | null;
   view: Pick<ReviewViewResponse["view"], "headSha" | "viewTaskId" | "status">;
   diff?: Pick<NonNullable<ReviewViewResponse["diff"]>, "headSha" | "baseSha" | "startSha"> | null;
-  capabilities: Pick<ReviewViewResponse["capabilities"], "comment"> & { privateQuestions?: boolean };
+  capabilities: Pick<ReviewViewResponse["capabilities"], "comment" | "privateQuestions">;
 }
 
 export function questionRevision({ currentUser, view, diff, capabilities }: QuestionAvailability): QuestionRevision | null {
