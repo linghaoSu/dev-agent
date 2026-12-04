@@ -1627,7 +1627,10 @@ export class SessionManager {
     };
     if (options?.terminalProtocol && options.terminalResize && resizeCapability.kind === "probe") {
       const preparation = new AbortController();
-      socket.on("close", () => preparation.abort());
+      socket.on("close", () => {
+        preparation.abort();
+        this.authorizations.get(taskId)?.sockets.delete(socket);
+      });
       if (socketDisconnected()) return;
       try {
         const prepared = await resizeCapability.prepare(preparation.signal);
