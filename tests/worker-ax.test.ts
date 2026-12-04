@@ -1682,7 +1682,12 @@ describe("Worker optional AX path", () => {
     const base = "b".repeat(40);
     const start = "c".repeat(40);
     const workspacePath = "/workspace/.ci-agent-runtime/repositories/mr-1";
-    await f.store.updateTask(f.task.id, { generation: 1 });
+    await f.store.updateTask(f.task.id, { generation: 1,
+      triggerActor: { gitlabUserId: 31, username: "fixture", email: "fixture@example.com" },
+      payload: { ...(f.task.payload as Record<string, unknown>), axPublicMrQuestion: {
+        gitlabUserId: 31, noteId: 32, reviewTaskId: "fixture-published-review", credentialId: enforceCredentialId("codex"),
+      } },
+    });
     await f.store.upsertMergeRequestLifecycle({ projectId: 1, mergeRequestIid: 1, generation: 1, status: "OPEN",
       headSha: head, containerId: "", workspacePath });
     const version = { id: 9, merge_request_id: 32, state: "collected",
@@ -1699,9 +1704,14 @@ describe("Worker optional AX path", () => {
     };
     const worker = await createEnforceWorker(f.store, f.config, f.docker as unknown as AgentRunner, f.reporter as unknown as GitLabReporter,
       { ...f.preparation, gitlabClient });
-    // This one test supplies the initial workspace a future admission path
-    // would provide. The production admission still explicitly refuses it.
-    const workspace = worker as unknown as { prepareAxTask(task: Task): Promise<Task> };
+    // Keep this fixture focused on the exact diff and the evidence-only runner.
+    const workspace = worker as unknown as {
+      prepareAxTask(task: Task): Promise<Task>;
+      prepareAxAskPublishedReview(): Promise<string>;
+      axPublicMrQuestionAuthorized(): Promise<boolean>;
+    };
+    vi.spyOn(workspace, "prepareAxAskPublishedReview").mockResolvedValue("fixture-published-text");
+    vi.spyOn(workspace, "axPublicMrQuestionAuthorized").mockResolvedValue(true);
     vi.spyOn(workspace, "prepareAxTask").mockImplementation(task => {
       const payload = task.payload && typeof task.payload === "object" && !Array.isArray(task.payload) ? task.payload : {};
       return f.store.updateTask(task.id, { workspacePath, payload: { ...payload, runnerSandbox: {
@@ -1716,6 +1726,7 @@ describe("Worker optional AX path", () => {
       expect(input.evidenceOnly).toBe(true);
       expect(input.options.prompt).toContain(version.head_commit_sha);
       expect(input.options.prompt).toContain("Pinned GitLab diff:");
+      expect(input.options.prompt).toContain("fixture-published-text");
       return 0;
     });
 

@@ -5435,6 +5435,9 @@ export class Worker {
     signal?.throwIfAborted();
     const ax = this.axFor(task)!;
     const publicQuestion = axPublicMrQuestionFromTask(task);
+    if (task.trigger === "SESSION_ASK" && !publicQuestion) {
+      throw new AxDeterministicRefusalError("旧 AX /ask 任务只能恢复原有执行");
+    }
     if (task.trigger === "SESSION_ASK" && (this.config.taskControl || !publicQuestion || credential?.method !== "oauth" ||
         credential.credentialId !== publicQuestion.credentialId || !await this.axAskScopeCurrent(task, runOwner))) {
       throw new AxDeterministicRefusalError("AX /ask 缺少当前公开评审、登录授权或原凭证");
