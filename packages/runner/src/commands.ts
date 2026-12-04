@@ -65,51 +65,22 @@ export function buildCodexEvidenceCommand(input: { executable?: string; workspac
 
 function buildCodexCommand(options: RunnerCommandOptions): string[] {
   const executable = options.executable ?? "codex";
-  // -c flags are root-level (like --yolo) and valid before any subcommand.
-  const overrides = (options.codexConfigOverrides ?? []).flatMap((pair) => ["-c", pair]);
-  if (options.supportsYolo !== false) {
-    if (options.mode === "nonInteractive" && options.codexResumeSessionId) {
-      // -C must precede the `resume` subcommand: it is an `exec`-level flag, not a
-      // `resume` flag. Without it the resumed agent runs in the image WORKDIR (/work)
-      // instead of the MR/issue workspace, since docker exec passes no -w / cd.
-      return [executable, "--yolo", ...overrides, "exec", "-C", options.workspace, "resume", options.codexResumeSessionId, "--json", "-"];
-    }
-    if (options.mode === "nonInteractive" && options.codexForkSessionId) {
-      // Same placement as `resume`: -C is an `exec`-level flag.
-      return [executable, "--yolo", ...overrides, "exec", "-C", options.workspace, "fork", options.codexForkSessionId, "--json", "-"];
-    }
-    if (options.mode === "interactive") {
-      if (options.codexInteractiveFresh) return [executable, "--yolo", ...overrides, "-C", options.workspace];
-      return [executable, "--yolo", ...overrides, "resume", ...(options.codexResumeSessionId ? [options.codexResumeSessionId] : ["--last"]), "--include-non-interactive", "-C", options.workspace];
-    }
-    return [executable, "--yolo", ...overrides, "exec", "--json", "-C", options.workspace, "-"];
-  }
-
-  const bypass = [
-    "--dangerously-bypass-approvals-and-sandbox",
-    "-s",
-    "danger-full-access",
-    "-a",
-    "never",
-  ];
-
+  // Config overrides and --yolo are root-level flags.
+  const overrides = (options.codexConfigOverrides ?? []).flatMap(pair => ["-c", pair]);
+  const legacy = options.supportsYolo === false;
+  const prefix = [executable, ...(legacy ? [] : ["--yolo"]), ...overrides];
+  const bypass = legacy ? ["--dangerously-bypass-approvals-and-sandbox", "-s", "danger-full-access", "-a", "never"] : [];
+  const workspace = ["-C", options.workspace];
   if (options.mode === "interactive") {
-    if (options.codexInteractiveFresh) return [executable, ...overrides, ...bypass, "-C", options.workspace];
-    return [executable, ...overrides, "resume", ...bypass, ...(options.codexResumeSessionId ? [options.codexResumeSessionId] : ["--last"]), "--include-non-interactive", "-C", options.workspace];
+    if (options.codexInteractiveFresh) return [...prefix, ...bypass, ...workspace];
+    return [...prefix, "resume", ...bypass, options.codexResumeSessionId || "--last", "--include-non-interactive", ...workspace];
   }
 
-  if (options.codexResumeSessionId) {
-    // Same as the yolo branch: bypass flags and -C are `exec`-level and must precede
-    // the `resume` subcommand. The previous order put them after `resume`, which codex
-    // rejects (they are not `resume` flags), and dropped -C entirely.
-    return [executable, ...overrides, "exec", ...bypass, "-C", options.workspace, "resume", options.codexResumeSessionId, "--json", "-"];
-  }
-
-  if (options.codexForkSessionId) {
-    return [executable, ...overrides, "exec", ...bypass, "-C", options.workspace, "fork", options.codexForkSessionId, "--json", "-"];
-  }
-
-  return [executable, ...overrides, "exec", ...bypass, "--json", "-C", options.workspace, "-"];
+  const exec = [...prefix, "exec", ...bypass];
+  // -C belongs to exec rather than resume/fork. A requested resume takes precedence over a fork.
+  if (options.codexResumeSessionId) return [...exec, ...workspace, "resume", options.codexResumeSessionId, "--json", "-"];
+  if (options.codexForkSessionId) return [...exec, ...workspace, "fork", options.codexForkSessionId, "--json", "-"];
+  return [...exec, "--json", ...workspace, "-"];
 }
 
 function buildClaudeCommand(mode: RunnerMode, executable = "claude", extraArgs: string[] = []): string[] {

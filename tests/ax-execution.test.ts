@@ -11,11 +11,26 @@ import * as grpc from "@grpc/grpc-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AxGuestClient, loadAxGuestServiceDefinition, type AxProcess } from "../packages/runner/src/ax/guest.ts";
-import { prepareAxExecution, prepareAxAgentExecution } from "../packages/runner/src/ax/execution.ts";
+import { prepareAxExecution, prepareAxAgentExecution, planAxInteractiveExecution } from "../packages/runner/src/ax/execution.ts";
 import { buildRunnerCommand } from "../packages/runner/src/commands.ts";
 import { runAxExecution } from "../apps/server/src/ax-execution.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
+
+it.each([
+  [{ codexResumeSessionId: "verified-history", codexInteractiveFresh: true }, "-C /workspace/review"],
+  [{ codexResumeSessionId: "verified-history" }, "resume verified-history --include-non-interactive -C /workspace/review"],
+  [{}, "resume --last --include-non-interactive -C /workspace/review"],
+] as const)("seals the Codex interactive continuation in the AX wrapper (%j)", (continuation, argv) => {
+  const upload = planAxInteractiveExecution({ atespace: "fixture", name: "review" }, {
+    agent: "codex", workspace: "/workspace/review", executionRoot: "/workspace/state", projectPath: "fixture/repo",
+    executionId: "interactive", executable: "/opt/bin/custom-codex", ...continuation,
+  });
+  const request = JSON.parse(upload.request);
+  expect(request.stdinMode).toBe("interactive");
+  expect(request.command[2]).toContain(`exec /opt/bin/custom-codex --no-daemon --yolo ${argv}`);
+  if ("codexInteractiveFresh" in continuation) expect(request.command[2]).not.toContain("verified-history");
+});
 
 describe("AX execution checkpoint coordinator", () => {
   let server: grpc.Server;
@@ -541,16 +556,17 @@ describe("AX execution checkpoint coordinator", () => {
     await expect(prepareAxAgentExecution(client, task, { ...options, executionRoot: repository })).rejects.toThrow("outside the repository");
   });
 
-  it("seals a Codex fork into the request: `exec ... fork <session>` (2.3-6b-2)", async () => {
-    const repository = path.join(fileRoot, "repo-fork");
+  it.each([
+    [{ codexForkSessionId: "parent-session" }, "fork parent-session"],
+    [{ codexResumeSessionId: "chosen-session", codexForkSessionId: "ignored-parent" }, "resume chosen-session"],
+  ] as const)("seals the Codex noninteractive continuation in the AX request (%j)", async (continuation, argv) => {
+    const repository = path.join(fileRoot, "repo-continuation");
     await mkdir(repository);
-    const execution = await prepareAxAgentExecution(client, task, { agent: "codex", executionId: "attempt-fork", workspace: repository,
-      executionRoot: fileRoot, projectPath: "test/project", prompt: "fork round", codexForkSessionId: "parent-session" });
+    const execution = await prepareAxAgentExecution(client, task, { agent: "codex", executionId: "attempt-continuation", workspace: repository,
+      executionRoot: fileRoot, projectPath: "test/project", prompt: "continuation round", ...continuation });
     const request = JSON.parse(await readFile(execution.requestPath, "utf8"));
-    const argv = buildRunnerCommand({ agent: "codex", workspace: repository, codexForkSessionId: "parent-session", mode: "nonInteractive", supportsYolo: true });
-    expect(argv).toEqual(expect.arrayContaining(["exec", "fork", "parent-session"]));
-    expect(argv.indexOf("fork")).toBeGreaterThan(argv.indexOf("exec"));
-    // The sealed wrapper script carries the agent argv as shell words (docker-runner.ts shellQuoteArgs).
-    expect(request.command[2]).toContain("fork parent-session --json -");
+    // The sealed wrapper script carries the argv as shell words.
+    expect(request.command[2]).toContain(`codex --yolo exec -C ${repository} ${argv} --json -`);
+    expect(request.command[2]).not.toContain("ignored-parent");
   });
 });
