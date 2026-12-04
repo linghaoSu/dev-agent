@@ -534,13 +534,23 @@ async function isAlive(sessionId) {
   }
 }
 
+async function brokerGrantHeaders() {
+  const file = process.env.CI_AGENT_SELENIUM_GRANT_FILE;
+  if (!file) return undefined;
+  const grant = (await readFile(file, "utf8")).trim();
+  if (!/^[a-f0-9]{64}$/u.test(grant)) throw new Error("Invalid Selenium task grant");
+  return { authorization: `Bearer ${grant}` };
+}
+
 export async function wd(method, route, body, doFetch = globalThis.fetch, baseUrl = remote) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), Number(process.env.SELENIUM_REQUEST_TIMEOUT_MS ?? 30000));
   try {
+    const headers = baseUrl === remote ? await brokerGrantHeaders() : undefined;
     const response = await doFetch(`${baseUrl}${route}`, {
       method,
-      headers: body ? { "content-type": "application/json" } : undefined,
+      headers: body ? { ...headers, "content-type": "application/json" } : headers,
+      ...(headers ? { redirect: "error" } : {}),
       body: body ? JSON.stringify(body) : undefined,
       signal: controller.signal,
     });
@@ -1410,8 +1420,8 @@ export async function loadWebSocket(globalImpl = globalThis.WebSocket) {
   // `null` is an explicit "no global" (tests); `undefined` takes the default.
   if (typeof globalImpl === "function") {
     return class BuiltinSocket {
-      constructor(url) {
-        this.raw = new globalImpl(url);
+      constructor(url, options) {
+        this.raw = options ? new globalImpl(url, options) : new globalImpl(url);
         this.raw.binaryType = "arraybuffer";
       }
 
@@ -1456,9 +1466,17 @@ export async function loadWebSocket(globalImpl = globalThis.WebSocket) {
   return WebSocketImpl;
 }
 
-function openCdp(cdpUrl, WebSocketImpl, timeoutMs = Number(process.env.CDP_CONNECT_TIMEOUT_MS ?? 6000)) {
+async function openCdp(cdpUrl, WebSocketImpl, timeoutMs = Number(process.env.CDP_CONNECT_TIMEOUT_MS ?? 6000)) {
+  const headers = await brokerGrantHeaders();
+  if (headers) {
+    const endpoint = new URL(cdpUrl);
+    const sessionId = /\/session\/([a-f0-9]{32})\/se\/cdp$/u.exec(endpoint.pathname)?.[1];
+    if (!sessionId || endpoint.href !== new URL(deriveCdpUrl(remote, sessionId)).href) {
+      throw new Error("CDP requires the Task broker's exact session endpoint");
+    }
+  }
   return new Promise((resolve, reject) => {
-    const socket = new WebSocketImpl(cdpUrl);
+    const socket = headers ? new WebSocketImpl(cdpUrl, { headers }) : new WebSocketImpl(cdpUrl);
     const timer = setTimeout(() => {
       socket.terminate?.();
       reject(new Error(`CDP websocket connect timed out after ${timeoutMs}ms`));

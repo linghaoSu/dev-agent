@@ -25,6 +25,7 @@ import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { defaultTaskHandlers } from "../../tests/helpers/enforce-worker.ts";
 import { hostTaskBrowser } from "./hosting.mts";
+import { fixtureBrowserGrants } from "./private-grants.mts";
 import { watchBrowser } from "./watch.mts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -88,6 +89,7 @@ try {
       videoRoot: process.env.FIXTURE_BROWSER_VIDEO_DIR!,
       artifactRoot, bindings, readTask: id => store.getTask(id),
     });
+    fixtureBrowserGrants.set(browser.remote, browser.grant);
     const config = loadConfig({
       ...process.env, GITLAB_FE_PR_TOKEN: gitlabToken,
       PUBLIC_BASE_URL: origin, CREDENTIALS_ROOT: credentialRoot, CREDENTIALS_ROOT_HOST: credentialRoot,
@@ -205,6 +207,7 @@ try {
       const viewer = await watchBrowser({ api, origin, cookie, taskId: task.id, relayPort: browser.displayPort!,
         noVnc: process.env.FIXTURE_BROWSER_VNC!, directory: root });
       try {
+        await browser.assertCdpDenied(receipt.gridSessionId, cookie);
         if (expected === "COMPLETED") browser.openReleaseGate();
         else {
           const url = `/api/tasks/${task.id}/cancel`;
@@ -236,11 +239,12 @@ try {
         assert(playback.videoTimeMs <= Number(duration.stdout.trim()) * 1_000 + 1_000);
         await promisify(execFile)("ffmpeg", ["-v", "error", "-xerror", "-i", playback.video, "-map", "0:v:0", "-f", "null", "-"], { timeout: 20_000 });
         console.log(JSON.stringify({ task: iid, terminal: expected, route: "ax", controlled: false,
-          exactSessionClosed: true, range: playback.range, playbackDecoded: true, pngSha256: playback.pngSha256 }));
+          exactSessionClosed: true, range: playback.range, playbackDecoded: true, cdpWrongSessionDenied: true, cdpReaderDenied: true, pngSha256: playback.pngSha256 }));
       } finally {
         await viewer.stop();
       }
     } finally {
+      fixtureBrowserGrants.delete(browser.remote);
       await browser.close();
       await queue.close();
       await app.close();

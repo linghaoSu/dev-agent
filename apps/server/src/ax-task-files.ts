@@ -8,6 +8,7 @@ import { readAxPrivateSourceFile } from "./ax-credential-files.ts";
 import { artifactCapabilitiesEnv, taskCapabilitiesHostDir } from "./runner-options.ts";
 import { parseArtifactWorkspaceCapabilities } from "./artifacts/pin.ts";
 import { blobFileNameForDigest, stripSha256Prefix } from "./artifacts/types.ts";
+import { fixtureBrowserGrants } from "../../../fixtures/ax-selenium-worker/private-grants.mts";
 import { RUNNER_SKILL_ROOT } from "./skills/resolver.ts";
 
 /** Return task-local prompt paths; never overwrite the server's skill snapshots. */
@@ -94,6 +95,12 @@ export async function prepareAxTaskFiles(input: {
     const target = "artifacts/agent-capabilities.json";
     add({ path: target, content: JSON.stringify({ artifact_workspace: { ...capabilities.artifact_workspace, root: blobRoot, pins } }) });
     env = artifactCapabilitiesEnv(`${home}/${target}`);
+  }
+  const browserGrant = fixtureBrowserGrants.get(input.config.seleniumRemoteUrl ?? "");
+  if (browserGrant) {
+    const target = "browser/grant";
+    add({ path: target, content: browserGrant });
+    env.CI_AGENT_SELENIUM_GRANT_FILE = `${home}/${target}`;
   }
   const publishedReviewPath = "mr-ask/published-review.json";
   const askContextPath = "mr-ask/context.json";

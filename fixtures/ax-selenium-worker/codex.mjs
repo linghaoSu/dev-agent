@@ -52,7 +52,7 @@ const emit = (record) => console.log(JSON.stringify(record));
 let stage = "environment";
 try {
   const remote = new URL(process.env.SELENIUM_REMOTE_URL ?? "");
-  if (remote.protocol !== "http:" || !/^\/[a-f0-9]{48}\/wd\/hub$/u.test(remote.pathname) ||
+  if (remote.protocol !== "http:" || remote.pathname !== "/fixture-browser/wd/hub" ||
       process.env.BROWSER_RECORDING_ENABLED !== "1" ||
       !process.env.BROWSER_TASK_ARTIFACT_DIR?.endsWith("/browser-artifacts")) {
     throw new Error("Expected the normal isolated browser environment");
@@ -69,6 +69,23 @@ try {
   if (!/^[a-f0-9]{32}$/u.test(started.seleniumSessionId) || invoke("text", "#proof") !== marker) {
     throw new Error("The real browser did not load its proof page");
   }
+  stage = "webdriver-cdp";
+  if (!process.versions.node.startsWith("26.")) throw new Error("Expected the Node 26 runner");
+  const dimensions = "1280x800";
+  const baselineDpr = JSON.parse(invoke("eval", "return window.devicePixelRatio"));
+  const changedDpr = baselineDpr === 1.5 ? 2 : 1.5;
+  invoke("resize", dimensions, "--dpr", String(changedDpr));
+  const dpr = async expected => {
+    const deadline = Date.now() + 8_000;
+    while (Date.now() < deadline) {
+      if (JSON.parse(invoke("eval", "return window.devicePixelRatio")) === expected) return;
+      await sleep(100);
+    }
+    throw new Error("The real browser did not report the expected device pixel ratio");
+  };
+  await dpr(changedDpr);
+  invoke("resize", dimensions, "--clear-dpr");
+  await dpr(baselineDpr);
   stage = "direct-grid-denial";
   const direct = readFileSync("/opt/ci-agent/fixture-grid-direct", "utf8").trim();
   const access = await checkDirectGrid(direct);
@@ -82,10 +99,12 @@ try {
   stage = "viewer-release";
   const gate = new URL(remote);
   gate.pathname = remote.pathname.replace(/\/wd\/hub$/u, "/fixture-release");
+  const grant = readFileSync(process.env.CI_AGENT_SELENIUM_GRANT_FILE, "utf8").trim();
+  if (!/^[a-f0-9]{64}$/u.test(grant)) throw new Error("Expected a sealed Task browser grant");
   const deadline = Date.now() + 65_000;
   let released = false;
   while (Date.now() < deadline) {
-    const response = await fetch(gate, { signal: AbortSignal.timeout(2_000), redirect: "error" });
+    const response = await fetch(gate, { headers: { authorization: `Bearer ${grant}` }, signal: AbortSignal.timeout(2_000), redirect: "error" });
     await response.body?.cancel();
     if (response.status === 204) {
       released = true;

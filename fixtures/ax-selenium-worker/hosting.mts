@@ -7,6 +7,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 // @ts-expect-error The standalone relay script is JavaScript.
 import { createPreviewRelay } from "../../scripts/selenium-preview-relay.mjs";
 import { taskAxAgentExecutionId } from "../../apps/server/src/ax-task-agent.ts";
+import { createAxSeleniumCdpUpgrade } from "../../apps/server/src/ax-selenium-cdp-upgrade.ts";
+// @ts-expect-error ws is used directly in this integration harness.
+import WebSocket from "ws";
 import { createAxSeleniumBroker } from "../../apps/server/src/ax-selenium-broker.ts";
 import type { GridCreateReceipt, PendingBrowserSession, postgresAxBrowserSessions } from "../../apps/server/src/ax-browser-session-binding.ts";
 import type { Task } from "../../packages/shared/src/index.ts";
@@ -54,8 +57,8 @@ export async function hostTaskBrowser(input: {
   viewerBridge.listen(0, "127.0.0.1");
   await once(viewerBridge, "listening");
   const viewerPort = (viewerBridge.address() as AddressInfo).port;
-  const token = randomBytes(24).toString("hex");
-  console.log(`::add-mask::${token}`);
+  const grant = randomBytes(32).toString("hex");
+  const basePath = "/fixture-browser";
   let taskId: string | undefined;
   let issued: PendingBrowserSession | undefined;
   let bound: GridCreateReceipt | undefined;
@@ -93,17 +96,27 @@ export async function hostTaskBrowser(input: {
         async release() { closed = Boolean(bound); leased = false; },
       };
     },
+  }, { cdpUrlForSession: sessionId => `ws://${input.bind}:${port}${basePath}/session/${sessionId}/se/cdp` });
+
+  const upgrade = createAxSeleniumCdpUpgrade({
+    basePath, broker,
+    async authenticate(candidate, signal) {
+      if (signal.aborted || candidate !== grant || !issued || !taskId) return undefined;
+      const running = await input.readTask(taskId);
+      return running?.status === "RUNNING" && running.runOwner === issued.runOwner ? issued : undefined;
+    },
   });
 
   const server = createServer(async (request, response) => {
     try {
       const url = request.url;
-      if (!url?.startsWith(`/${token}/`) || !taskId) { response.writeHead(404).end(); return; }
-      if (url === `/${token}/fixture-release` && request.method === "GET") {
+      if (!url?.startsWith(`${basePath}/`) || !taskId) { response.writeHead(404).end(); return; }
+      if (request.headers.authorization !== `Bearer ${grant}`) { response.writeHead(403).end(); return; }
+      if (url === `${basePath}/fixture-release` && request.method === "GET") {
         response.writeHead(released ? 204 : 409).end();
         return;
       }
-      const prefix = `/${token}/wd/hub`;
+      const prefix = `${basePath}/wd/hub`;
       const isStatus = request.method === "GET" && url === prefix + "/status";
       if ((!isStatus && !url.startsWith(prefix + "/session")) || !request.method) { response.writeHead(404).end(); return; }
       diagnostic.attempts++;
@@ -138,11 +151,29 @@ export async function hostTaskBrowser(input: {
       response.writeHead(502, { "Content-Type": "application/json" }).end(JSON.stringify({ value: { error: "isolated browser broker failed" } }));
     }
   });
+  server.on("upgrade", (request, socket, head) => { void upgrade(request, socket, head); });
   server.listen(0, input.bind);
   await once(server, "listening");
   const port = (server.address() as AddressInfo).port;
   return {
-    remote: `http://${input.bind}:${port}/${token}/wd/hub`,
+    remote: `http://${input.bind}:${port}${basePath}/wd/hub`,
+    grant,
+    async assertCdpDenied(sessionId: string, cookie: string) {
+      const address = `ws://${input.bind}:${port}${basePath}/session/`;
+      for (const [id, headers] of [[sessionId, { cookie }], [
+        sessionId === "f".repeat(32) ? "a".repeat(32) : "f".repeat(32), { authorization: `Bearer ${grant}` },
+      ]] as const) {
+        const socket = new WebSocket(address + id + "/se/cdp", { headers, handshakeTimeout: 3_000 });
+        try {
+          const [, reply] = await once(socket, "unexpected-response", { signal: AbortSignal.timeout(4_000) });
+          assert.equal(reply.statusCode, 403);
+          reply.resume();
+        } finally {
+          socket.on("error", () => {});
+          socket.terminate();
+        }
+      }
+    },
     get receipt() { return bound; },
     get displayPort() { return displayPort; },
     get screenshot() { return playback?.screenshot; },

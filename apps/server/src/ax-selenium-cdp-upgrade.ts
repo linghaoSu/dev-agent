@@ -1,0 +1,98 @@
+import type { IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
+// @ts-expect-error ws is installed without declarations in this repository.
+import WebSocket, { WebSocketServer } from "ws";
+import type { PendingBrowserSession } from "./ax-browser-session-binding.ts";
+import type { createAxSeleniumBroker } from "./ax-selenium-broker.ts";
+
+const handshakeMs = 5_000;
+const maxPayload = 4 * 1024 * 1024;
+
+export function createAxSeleniumCdpUpgrade(options: {
+  /** The HTTP/CDP listener accepts only the sealed task grant, never a viewer cookie. */
+  authenticate: (grant: string, signal: AbortSignal) => Promise<PendingBrowserSession | undefined>;
+  broker: Pick<ReturnType<typeof createAxSeleniumBroker>, "resolveCdp">;
+  basePath: string;
+}) {
+  const listener = new WebSocketServer({ noServer: true, maxPayload, perMessageDeflate: false });
+  const prefix = options.basePath.replace(/\/$/u, "");
+
+  return async function upgrade(request: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    const path = request.url;
+    const route = path?.startsWith(prefix + "/session/") && /^\/session\/([a-f0-9]{32})\/se\/cdp$/u.exec(path.slice(prefix.length));
+    const grant = /^Bearer ([a-f0-9]{64})$/u.exec(request.headers.authorization ?? "")?.[1];
+    if (!route || !grant) {
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    const sessionId = route[1]!;
+    const handshake = AbortSignal.timeout(handshakeMs);
+    const caller = new AbortController();
+    const disconnect = () => caller.abort();
+    socket.once("close", disconnect);
+    const signal = AbortSignal.any([handshake, caller.signal]);
+    const cancelHandshake = () => socket.destroy();
+    signal.addEventListener("abort", cancelHandshake, { once: true });
+    let upstream: InstanceType<typeof WebSocket> | undefined;
+    try {
+      const input = await options.authenticate(grant, signal);
+      const target = input && await options.broker.resolveCdp(input, sessionId);
+      if (!input || !target) {
+        socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        return;
+      }
+      signal.throwIfAborted();
+      target.closed.throwIfAborted();
+      const remote = upstream = new WebSocket(target.endpoint, { maxPayload, handshakeTimeout: handshakeMs, perMessageDeflate: false });
+      const abort = () => remote.terminate();
+      target.closed.addEventListener("abort", abort, { once: true });
+      remote.once("close", () => target.closed.removeEventListener("abort", abort));
+      await new Promise<void>((resolve, reject) => {
+        remote.once("open", resolve);
+        remote.on("error", reject);
+        remote.once("close", () => reject(new Error("CDP upstream closed")));
+      });
+      const refreshed = await options.authenticate(grant, signal);
+      const same = refreshed && await options.broker.resolveCdp(refreshed, sessionId);
+      if (!same || same.closed !== target.closed || same.endpoint !== target.endpoint) throw new Error("CDP lease changed during upgrade");
+      signal.throwIfAborted();
+      target.closed.throwIfAborted();
+      listener.handleUpgrade(request, socket, head, (client: InstanceType<typeof WebSocket>) => {
+        const untilClosed = new AbortController();
+        const stop = () => {
+          if (untilClosed.signal.aborted) return;
+          untilClosed.abort();
+          client.terminate();
+          remote.terminate();
+        };
+        client.on("close", stop).on("error", stop);
+        remote.on("close", stop).on("error", stop);
+        let checking = false;
+        const timer = setInterval(() => {
+          if (checking) return;
+          checking = true;
+          const deadline = AbortSignal.any([untilClosed.signal, AbortSignal.timeout(handshakeMs)]);
+          void options.authenticate(grant, deadline).then(current => current && options.broker.resolveCdp(current, sessionId)).then(current => {
+            if (deadline.aborted || !current || current.closed !== target.closed || current.endpoint !== target.endpoint) stop();
+          }, stop).finally(() => { checking = false; });
+        }, handshakeMs);
+        timer.unref();
+        untilClosed.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+        const relay = (from: InstanceType<typeof WebSocket>, to: InstanceType<typeof WebSocket>) => {
+          from.on("message", (data: Buffer, isBinary: boolean) => {
+            if (to.readyState !== WebSocket.OPEN || to.bufferedAmount > maxPayload) stop();
+            else to.send(data, { binary: isBinary }, (error?: Error) => { if (error) stop(); });
+          });
+        };
+        relay(client, remote);
+        relay(remote, client);
+      });
+    } catch {
+      upstream?.terminate();
+      socket.destroy();
+    } finally {
+      socket.removeListener("close", disconnect);
+      signal.removeEventListener("abort", cancelHandshake);
+    }
+  };
+}
