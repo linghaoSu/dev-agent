@@ -37,6 +37,10 @@ export async function verifyPrivateQuestionApplication(input: {
   userAuth.authenticateUserId = input.providerAccess.userAuth.authenticateUserId;
   userAuth.authenticate = request => userAuth.authenticateUserId(Number(request.headers["x-fixture-owner"]));
   userAuth.projectAccessLevel = input.providerAccess.projectAccess;
+  userAuth.hasProjectAccess = async (user, projectId, minimum) => {
+    const access = await userAuth.projectAccessLevel(user, projectId);
+    return typeof access === "number" && access >= minimum;
+  };
   const queue = createTaskQueue(undefined);
   const runner = createAgentRunner("docker");
   const queued = Promise.withResolvers<string>();
