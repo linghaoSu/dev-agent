@@ -249,7 +249,8 @@ export class AxGuestClient {
     if (!Number.isSafeInteger(graceMs) || graceMs <= 0) throw new Error("AX stop graceMs must be positive");
     const current = await this.getProcess(task, processId);
     if (current.state === "PROCESS_STATE_EXITED") return current;
-    await this.unary(task, "SignalProcess", { processId, signal: "SIGNAL_TERM" });
+    const exitedBeforeTerm = await this.signalForStop(task, processId, "SIGNAL_TERM");
+    if (exitedBeforeTerm) return exitedBeforeTerm;
     try {
       return (await this.followProcess(task, processId, { timeoutMs: graceMs })).process;
     } catch (error) {
@@ -257,8 +258,22 @@ export class AxGuestClient {
         throw error;
       }
     }
-    await this.unary(task, "SignalProcess", { processId, signal: "SIGNAL_KILL" });
-    return (await this.followProcess(task, processId, { timeoutMs: graceMs })).process;
+    const exitedBeforeKill = await this.signalForStop(task, processId, "SIGNAL_KILL");
+    return exitedBeforeKill ?? (await this.followProcess(task, processId, { timeoutMs: graceMs })).process;
+  }
+
+  private async signalForStop(task: AxTaskRef, processId: string, signal: "SIGNAL_TERM" | "SIGNAL_KILL"): Promise<AxProcess | undefined> {
+    try {
+      await this.unary(task, "SignalProcess", { processId, signal });
+      return undefined;
+    } catch (error) {
+      if (!(typeof error === "object" && error !== null && "code" in error && error.code === grpc.status.FAILED_PRECONDITION)) throw error;
+      // The process may exit while the stop signal is in flight. Only the
+      // same Guest process's exit observation can resolve that rejection.
+      const current = await this.getProcess(task, processId).catch(() => undefined);
+      if (current?.processId === processId && current.state === "PROCESS_STATE_EXITED") return current;
+      throw error;
+    }
   }
 
   private unary<T>(task: AxTaskRef, method: string, request: unknown, signal?: AbortSignal): Promise<T> {
