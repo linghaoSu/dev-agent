@@ -1,0 +1,97 @@
+import { mergeRequestFromPayload, projectFromPayload, type WebhookDecisionConfig } from "@ci-agent/gitlab";
+import type { GitLabWebhookPayload, SlashCommand } from "@ci-agent/shared";
+
+import { actorIdentityFromOAuth } from "../actor-identity.ts";
+import type { AxPublicMrQuestion } from "../ax-public-mr-question.ts";
+import { providerResolvedFromTask } from "../provider-config.ts";
+import { savedRunnerRoute } from "../runner-route.ts";
+import { buildProviderRequest, preflightLaunch } from "../task-launch-request.ts";
+import type { GitLabWebhookRouteDeps } from "./gitlab-webhook.ts";
+import { hasReadScope } from "./gitlab-user-auth.ts";
+import { readAxSessionMergeRequest } from "./ax-session-open.ts";
+import { commentMatchesCurrentDiff, verifyUnsignedSessionNote } from "./ax-mr-session.ts";
+import { REPORTER_ACCESS } from "./route-access.ts";
+import { enqueueWithQueuedStatusNote } from "./task-enqueue.ts";
+
+export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps,
+  "config" | "store" | "gitlabClient" | "userAuth" | "gitlabUserClientFactory" | "launchGate" | "queue" | "statusReporter"> & {
+  payload: GitLabWebhookPayload;
+  command: Extract<SlashCommand, { kind: "ask" }>;
+  webhookAuthenticated: boolean;
+  webhookDecisionConfig: WebhookDecisionConfig;
+}): Promise<Record<string, unknown>> {
+  const { payload, command, gitlabClient, store, userAuth } = input;
+  const project = projectFromPayload(payload);
+  const mergeRequest = mergeRequestFromPayload(payload);
+  const { id: projectId } = project;
+  const { iid: mergeRequestIid } = mergeRequest;
+  const noteId = payload.object_attributes?.id;
+  const userId = payload.user?.id;
+  const refused = (reason: string) => ({ status: "ask_skipped", reason });
+  if ((!input.webhookAuthenticated && input.config.webhookSecret) || !noteId || !userId || !Number.isSafeInteger(noteId) || noteId <= 0 ||
+      !Number.isSafeInteger(userId) || userId <= 0 || !gitlabClient?.getMergeRequestNote) return refused("gitlab_webhook_auth_required");
+  const unsigned = input.webhookAuthenticated ? undefined : await verifyUnsignedSessionNote({
+    payload, gitlabClient, projectId, mergeRequestIid, webhookDecisionConfig: input.webhookDecisionConfig,
+  });
+  const note = input.webhookAuthenticated
+    ? await gitlabClient.getMergeRequestNote(projectId, mergeRequestIid, noteId).catch(() => undefined)
+    : unsigned?.note;
+  if (!note || String(note.id) !== String(noteId) || note.author?.id !== userId || note.body !== payload.object_attributes?.note ||
+      note.system !== false || note.internal === true || note.confidential === true ||
+      (note.internal !== false && note.confidential !== false)) return refused("public_note_unverified");
+  const refuse = async (reason: string, body: string) => {
+    await gitlabClient.createMergeRequestNote?.({ projectId, mergeRequestIid, body });
+    return refused(reason);
+  };
+  const user = await userAuth.authenticateUserId(userId);
+  if (!user || user.id !== userId || !hasReadScope(user) || Date.parse(user.accessTokenExpiresAt) <= Date.now() ||
+      !(await userAuth.hasProjectAccess(user, projectId, REPORTER_ACCESS))) {
+    return refuse("gitlab_login_required", "请先在控制台用发表评论的 GitLab 账号登录，并确认有权读取此 MR，然后重新发送 /ask。");
+  }
+  if (command.agent && command.agent !== "codex") return refuse("agent_unsupported", "AX 的 MR /ask 目前需要本人绑定的 Codex OAuth。");
+  const headSha = payload.merge_request?.last_commit?.id;
+  const mr = await readAxSessionMergeRequest(input.gitlabUserClientFactory, user, projectId, mergeRequestIid).catch(() => undefined);
+  const lifecycle = await store.getMergeRequestLifecycle(projectId, mergeRequestIid);
+  if (!headSha || !/^[a-f0-9]{40}$/.test(headSha) || mr?.state !== "opened" || mr.iid !== mergeRequestIid ||
+      mr.project_id !== projectId || mr.sha !== headSha || lifecycle?.status !== "OPEN" || lifecycle.headSha !== headSha) {
+    return refuse("merge_request_changed", "无法确认这条问题属于当前 MR 提交。请在当前版本重新发送 /ask。");
+  }
+  if (unsigned && !await commentMatchesCurrentDiff({ gitlabClient, projectId, mergeRequestIid }, mr, headSha, unsigned.createdAt)) {
+    return refused("public_note_head_unverified");
+  }
+  const generation = lifecycle.generation;
+  const view = await store.getLatestReviewView(projectId, mergeRequestIid, generation);
+  const source = view && await store.getTask(view.reviewTaskId);
+  const provider = source && providerResolvedFromTask(source);
+  const credential = provider?.credentialId ? await store.getCredential(provider.credentialId) : undefined;
+  if (view?.headSha !== headSha || !view.findingDiscussions?.length || source?.agent !== "codex" || source.status !== "COMPLETED" ||
+      source.reportStatus !== "REPORTED" || source.reportableGeneration !== generation || source.reportableHeadSha !== headSha ||
+      source.headSha !== headSha || source.generation !== generation || source.project.id !== projectId ||
+      source.mergeRequest?.iid !== mergeRequestIid || source.triggerActor?.gitlabUserId !== userId ||
+      provider?.actual !== "default" || provider.nativeMethod !== "oauth" || !credential ||
+      credential.agent !== "codex" || credential.method !== "oauth" || credential.ownerGitlabUserId !== userId || credential.disabledReason) {
+    return refuse("published_review_required", "请先用本人绑定的 Codex OAuth 在当前提交完成一次带公开意见的评审。AX /ask 只读取这些已公开意见和当前差异。");
+  }
+  const active = await store.listOpenMergeRequestSessions(projectId, mergeRequestIid);
+  if (active.some(({ session, task }) => session.gitlabUserId === userId && Date.parse(session.expiresAt) > Date.now() && savedRunnerRoute(task) === "ax")) {
+    return refuse("ax_session_active", "请先在控制台关闭当前 AX 终端，再重新发送 /ask。此命令只读取公开评审，不会读取终端会话。");
+  }
+  const pin: AxPublicMrQuestion = { reviewTaskId: source.id, noteId, gitlabUserId: userId, credentialId: credential.id };
+  const triggerActor = actorIdentityFromOAuth(user, input.config.gitlabUrl);
+  const explicit = { credentialId: credential.id };
+  const route = { runnerRoute: "ax", axPublicMrQuestion: pin };
+  const preflight = await preflightLaunch(input.launchGate, {
+    project, mergeRequest, agent: "codex", trigger: "SESSION_ASK", lockAgent: true,
+    explicit, triggerActor, headSha, payload: route,
+  });
+  if (!preflight.admit || preflight.payload.providerPreResolved?.credentialId !== credential.id ||
+      preflight.payload.providerPreResolved.method !== "oauth") {
+    return refuse("credential_scope_changed", "当前项目无法使用此前评审时本人绑定的 Codex OAuth。请检查凭证绑定后重新发送 /ask。");
+  }
+  const { task, created } = await store.tryCreateTask({ project, mergeRequest, headSha, generation, agent: "codex", trigger: "SESSION_ASK",
+    command, triggerActor, dedupeSuffix: "public-ask-note-" + noteId,
+    payload: { ...route, ...buildProviderRequest(explicit), ...preflight.payload },
+  });
+  if (created) await enqueueWithQueuedStatusNote(task.id, input.queue, store, input.statusReporter);
+  return { status: "queued", taskId: task.id };
+}

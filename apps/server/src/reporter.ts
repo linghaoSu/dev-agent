@@ -1,4 +1,5 @@
 import { isAxMergeRequestAsk, savedRunnerRoute } from "./runner-route.ts";
+import { axPublicMrQuestionFromTask } from "./ax-public-mr-question.ts";
 
 import { GitLabRequestError } from "@ci-agent/gitlab";
 import type {
@@ -236,7 +237,10 @@ export class GitLabReporter {
     if (isAxMergeRequestAsk(task)) {
       const answer = finalAssistantMessage(parseAgentTranscript(logs))?.trim();
       if (!answer) throw new Error("AX question completed without a final answer");
-      await this.writeTaskNote(task, renderAxAskAnswer(answer));
+      const publicQuestion = axPublicMrQuestionFromTask(task);
+      const written = await this.writeTaskNote(task, renderAxAskAnswer(answer), publicQuestion
+        ? { createIfMissing: false, confirmLostUpdateAck: true } : undefined);
+      if (publicQuestion && !written) throw new Error("AX question status note was not confirmed");
       return undefined;
     }
     const taskUrl = this.taskUrl(task.id);

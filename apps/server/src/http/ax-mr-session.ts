@@ -56,7 +56,7 @@ function isGitLabId(id: unknown): id is number {
   return typeof id === "number" && Number.isSafeInteger(id) && id > 0;
 }
 
-async function verifyUnsignedSessionNote({ payload, gitlabClient, projectId, mergeRequestIid, webhookDecisionConfig }:
+export async function verifyUnsignedSessionNote({ payload, gitlabClient, projectId, mergeRequestIid, webhookDecisionConfig }:
   Pick<AxMrSessionInput, "payload" | "gitlabClient" | "projectId" | "mergeRequestIid" | "webhookDecisionConfig">) {
   const noteId = payload.object_attributes?.id;
   const body = payload.object_attributes?.note;
@@ -68,10 +68,10 @@ async function verifyUnsignedSessionNote({ payload, gitlabClient, projectId, mer
   if (note?.id !== noteId || note.body !== body || note.system !== false ||
       !isGitLabId(authorId) || authorId !== payload.user?.id ||
       !shouldProcessSlashCommand({ ...payload, user: { id: authorId, username: note.author?.username } }, webhookDecisionConfig)) return;
-  return { noteId, authorId, createdAt: gitLabTimestamp(note.created_at) };
+  return { noteId, authorId, createdAt: gitLabTimestamp(note.created_at), note };
 }
 
-async function commentMatchesCurrentDiff(input: Pick<AxMrSessionInput, "gitlabClient" | "projectId" | "mergeRequestIid">,
+export async function commentMatchesCurrentDiff(input: Pick<AxMrSessionInput, "gitlabClient" | "projectId" | "mergeRequestIid">,
   mergeRequest: GitLabMergeRequestDetails, headSha: string, noteCreatedAt: number): Promise<boolean> {
   const { gitlabClient, projectId, mergeRequestIid } = input;
   if (!isGitLabId(mergeRequest.id)) return false;

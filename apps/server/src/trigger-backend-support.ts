@@ -117,13 +117,14 @@ const AX_SUPPORT = {
   SLASH_FIX: SUPPORTED,
   SLASH_BATCH: SUPPORTED,
 
-  // MR 上的会话与 `/ask` 在 AX 下不支持（主环境 AX 与灰度名单相同，2.9 R5）：控制台能开会话时说明指过去，否则不指。
+  // 会话的 OAuth 入口单独处理。问答只接受入队时固定的公开评审来源。
   SESSION_OPEN: (_payload, context) => context.consoleSessions === false ? NO_CONSOLE_SESSION_OPEN : rejected(
     "AX 运行环境下不能用 `/session open` 打开会话。请在控制台打开这条 MR 的评审或修复任务，在任务详情里打开会话（需要先用 GitLab 登录控制台）。",
   ),
   // 不建任务，直接关闭当前会话；拒绝会让远端会话关不掉，所以按支持填。远端拆除待集群第一轮验证确认。
   SESSION_CLOSE: SUPPORTED,
-  SESSION_ASK: (_payload, context) => context.consoleSessions === false ? NO_CONSOLE_SESSION_ASK : rejected(
+  SESSION_ASK: (payload, context) => (payload as { axPublicMrQuestion?: unknown } | undefined)?.axPublicMrQuestion
+    ? SUPPORTED : context.consoleSessions === false ? NO_CONSOLE_SESSION_ASK : rejected(
     "AX 运行环境暂不支持 `/ask`。请在控制台的任务详情里打开会话后直接提问，或改用 `/review` 让 agent 评审这条 MR。",
   ),
   // 已停用的类型，只为解析旧任务行保留（ports/task-handler.ts）。

@@ -26,6 +26,7 @@ import { DEVELOPER_ACCESS } from "./route-access.ts";
 import { gitLabRetryErrorCategory } from "../gitlab-retry.ts";
 import { explainClosedCommand, isClosedCommandAnswer } from "./closed-lifecycle-reply.ts";
 import { createUnsignedAxMrSessionAdmission, handleAxMrSessionCommand } from "./ax-mr-session.ts";
+import { queueAxPublicMrQuestion } from "./ax-public-mr-question.ts";
 import { launchRouteConfig } from "../launch-runner-support.ts";
 import { decideRunnerRoute, savedRunnerRoute } from "../runner-route.ts";
 
@@ -548,6 +549,20 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       let askAgent: AgentName | undefined;
       let askAgentFromSession = false;
       if (command.kind === "ask") {
+        const route = decideRunnerRoute({ trigger: "SESSION_ASK", project: projectFromPayload(payload), payload: {} },
+          launchRouteConfig(config), { forTrigger: () => undefined }).route;
+        if (route === "ax") {
+          const release = webhookAuthenticated ? undefined : tryAdmitUnsignedAxMrSession();
+          if (!webhookAuthenticated && !release) return commandReply.send({ status: "ask_skipped", reason: "session_note_rate_limited" });
+          try {
+            return commandReply.send(await queueAxPublicMrQuestion({
+              payload, command, webhookAuthenticated, webhookDecisionConfig, config, store, gitlabClient, userAuth, gitlabUserClientFactory,
+              launchGate, queue, statusReporter,
+            }));
+          } finally {
+            release?.();
+          }
+        }
         const resolved = await resolveAskAgent({
           payload,
           store,

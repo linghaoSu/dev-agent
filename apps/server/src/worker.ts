@@ -4,7 +4,7 @@ import path from "node:path";
 import { hostAgentInputWriter } from "./agent-input-writer.ts";
 import { GitLabClient, type CreateDraftMergeRequestRequest, type GitLabCreatedMergeRequest } from "@ci-agent/gitlab";
 import { RetainedDockerExecUnconfirmedError, type AgentRunner, type BatchExecutionOptions } from "@ci-agent/runner";
-import { codexForkFrame, codexStartedThreadId, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
+import { codexForkFrame, codexStartedThreadId, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, parseSlashCommand, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
@@ -142,7 +142,8 @@ import type { ResolvedTaskSkills, SkillResolver } from "./skills/resolver.ts";
 import { secretIntegrationValues } from "./integration-params.ts";
 import { isDueReportSend, isReportFailureStatus, isReportSuccessStatus, isReportableStatus } from "./worker-support/report-status.ts";
 import { actorOAuthExpiredComment, actorOAuthPromptComment, actorOAuthTimeoutComment, actorOAuthUnavailableComment } from "./worker-support/actor-oauth.ts";
-import { GitLabUserAuthUnavailableError } from "./http/gitlab-user-auth.ts";
+import { GitLabUserAuthUnavailableError, hasReadScope } from "./http/gitlab-user-auth.ts";
+import { axPublicMrQuestionFromTask } from "./ax-public-mr-question.ts";
 // Type-only: the controlled modules are imported dynamically on the AX path, so
 // a Docker Worker never loads them.
 import type { TaskControlAxMrWriteScope, TaskControlState } from "./task-control.ts";
@@ -1242,7 +1243,7 @@ export class Worker {
     if (isApprovedMergeRequestPlanImplementationTask(runnableTask)) {
       await this.ensureApprovedMergeRequestPlanFresh(runnableTask, runOwner);
     }
-    const gitLabContextSnapshot = await this.prepareGitLabContext(runnableTask);
+    const gitLabContextSnapshot = axPublicMrQuestionFromTask(runnableTask) ? undefined : await this.prepareGitLabContext(runnableTask);
     const runnerContextPreparation = await this.prepareRunnerContextReuse(runnableTask, runOwner,
       axSnapshot ? { ax: admitted.ax!, signal: runnerAbortController.signal } : undefined);
     const executionTask = runnerContextPreparation.task;
@@ -1747,8 +1748,13 @@ export class Worker {
           if (executionTask.command?.kind !== "ask" || provenance?.actual !== "default" || provenance.nativeMethod !== "oauth") {
             throw new AxDeterministicRefusalError("AX 公开问答需要原生 Codex OAuth");
           }
+          const pin = axPublicMrQuestionFromTask(executionTask);
+          if (!pin || provenance.credentialId !== pin.credentialId) {
+            throw new AxDeterministicRefusalError("AX 公开问答缺少原始评论或凭证绑定");
+          }
           const { axMrAskEvidencePrompt } = await import("./ax-mr-ask-readonly.ts");
-          const published = await this.prepareAxAskPublishedReview(executionTask, runnerAbortController.signal);
+          const published = await this.prepareAxAskPublishedReview(executionTask, runnerAbortController.signal, pin.reviewTaskId);
+          if (!published) throw new AxDeterministicRefusalError("之前的公开评审意见已变更，请在当前提交重新评审后提问");
           const context = await this.loadAxAskContext(executionTask, runOwner, runnerAbortController.signal);
           axAskEvidencePrompt = axMrAskEvidencePrompt(executionTask.command.message, context, published);
         }
@@ -3550,13 +3556,13 @@ export class Worker {
     return saved as MergeRequestContextSnapshot;
   }
 
-  private async prepareAxAskPublishedReview(task: Task, signal: AbortSignal): Promise<string | undefined> {
+  private async prepareAxAskPublishedReview(task: Task, signal: AbortSignal, reviewTaskId?: string): Promise<string | undefined> {
     const gitlab = this.preparation.gitlabClient;
     if (!gitlab?.getCurrentUser || !gitlab.getMergeRequest || !gitlab.getMergeRequestDiscussion) return;
     const { loadAxMrAskPublishedReview } = await import("./ax-mr-ask-published-review.ts");
     const redactor = this.persistRedactorFor([]);
     return loadAxMrAskPublishedReview({
-      task, signal, store: this.store, botUsername: this.config.botUsername, redact: value => redactor.redact(value),
+      task, signal, reviewTaskId, store: this.store, botUsername: this.config.botUsername, redact: value => redactor.redact(value),
       gitlab: {
         getCurrentUser: gitlab.getCurrentUser.bind(gitlab),
         getMergeRequest: gitlab.getMergeRequest.bind(gitlab),
@@ -5322,6 +5328,9 @@ export class Worker {
     alreadyPersisted = false,
     hooks?: Pick<ReviewHooksBeforeWriteback, "entryLink" | "dropCommentIndexes" | "summaryLines">,
   ): Promise<ReviewReportOutcome | undefined> {
+    if (axPublicMrQuestionFromTask(task) && !await this.axPublicMrQuestionAuthorized(task)) {
+      throw new AxDeterministicRefusalError("AX 公开问答的 MR、评论或登录授权已变更");
+    }
     const baselineLogs = await this.tokenUsageBaselineLogs(task);
     const reviewViewUrl = hooks?.entryLink?.url;
     // The modules' writeback hooks decided before the window which findings stay off GitLab and which lines end
@@ -5425,7 +5434,11 @@ export class Worker {
   private async prepareAxTask(task: Task, runOwner: string, credential?: CredentialAttributionWithMethod, signal?: AbortSignal): Promise<Task> {
     signal?.throwIfAborted();
     const ax = this.axFor(task)!;
-    if (task.trigger === "SESSION_ASK") throw new AxDeterministicRefusalError("AX /ask 尚未开放新任务，只能恢复原有执行");
+    const publicQuestion = axPublicMrQuestionFromTask(task);
+    if (task.trigger === "SESSION_ASK" && (!publicQuestion || credential?.method !== "oauth" ||
+        credential.credentialId !== publicQuestion.credentialId || !await this.axAskScopeCurrent(task, runOwner))) {
+      throw new AxDeterministicRefusalError("AX /ask 缺少当前公开评审、登录授权或原凭证");
+    }
     const issuePlan = task.issue && !task.mergeRequest && isIssueContextTask(task);
     // Slash tasks do not carry an initial SHA. Pin GitLab's current HEAD before
     // remote preparation, which verifies that the fetched branch still matches it.
@@ -5435,7 +5448,7 @@ export class Worker {
     const lifecycleWorkspace = Boolean(task.workspacePath) && !task.runnerExecution && !task.containerId &&
       !["runnerSandbox", "runnerControlledBackend"].some(key => Object.prototype.hasOwnProperty.call(task.payload ?? {}, key));
     const canPrepareSlashHead = ["SLASH_REVIEW", "SLASH_FIX"].includes(task.trigger) && (!task.workspacePath || lifecycleWorkspace);
-    const mrTask = task.mergeRequest && (task.headSha || canPrepareSlashHead) && (["SLASH_REVIEW", "MR_ASSIGNED_REVIEW", "MR_UPDATED_REVIEW", "MR_REVIEW_FOLLOWUP"].includes(task.trigger) ||
+    const mrTask = task.mergeRequest && (task.headSha || canPrepareSlashHead) && (publicQuestion || ["SLASH_REVIEW", "MR_ASSIGNED_REVIEW", "MR_UPDATED_REVIEW", "MR_REVIEW_FOLLOWUP"].includes(task.trigger) ||
       isMergeRequestPlanTask(task) || (isStandaloneMergeRequestFixTask(task) && taskWritesToRepo(task)));
     const contextReuse = runnerContextReuseFromPayload(task.payload);
     const textPlanRevision = task.trigger === "MR_FIX_PLAN_REVISED" && contextReuse?.target === "mr_fix_plan" && contextReuse.previous?.source === "plan_artifact";
@@ -5479,10 +5492,10 @@ export class Worker {
     // Controlled Codex tasks (TASK_CONTROL on, native OAuth / API-key
     // credential) get the backend-owned controlled sandbox; a task that already
     // recorded one keeps it. Without the controlled backend the route is retained.
-    const controlledSandbox = (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined
+    const controlledSandbox = !publicQuestion && ((task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined
       || Boolean(this.config.taskControl && task.agent === "codex" && credential?.method && ["oauth", "apikey"].includes(credential.method)
         && !(task.payload as { runnerSandbox?: unknown } | undefined)?.runnerSandbox
-        && (this.preparation.ax || hasControlledAxRolloutRoute(task, this.config.axProjects ?? [])));
+        && (this.preparation.ax || hasControlledAxRolloutRoute(task, this.config.axProjects ?? []))));
     if (controlledSandbox && !ax.controlled) {
       const { AxAgentExecutionPendingError } = await import("./ax-task-agent.ts");
       throw new AxAgentExecutionPendingError(new Error("Controlled AX backend configuration is unavailable; retaining its original route"));
@@ -5492,6 +5505,13 @@ export class Worker {
       : await (await import("./ax-task-sandbox.ts")).ensureTaskAxSandbox({ store: this.store, client: ax.client, taskId: task.id, runOwner,
           atespace: ax.atespace, image: ax.image, workerOptIn: ax.workerOptIn, resources: ax.resources, timeoutMs: ax.timeoutMs, signal });
     task = (await this.store.getTask(task.id))!;
+    if (publicQuestion) {
+      const { createAxMrAskWorkspace } = await import("./ax-mr-ask-readonly.ts");
+      const workspacePath = await createAxMrAskWorkspace({ taskId: task.id, taskRef, guest: ax.guest, signal });
+      const saved = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { workspacePath });
+      if (!saved) throw new Error("Public question workspace lost its claim");
+      return saved;
+    }
     let lifecycleBeforePrepare: MergeRequestLifecycle | undefined;
     if (!task.workspacePath) {
       if (task.mergeRequest) lifecycleBeforePrepare = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
@@ -6010,7 +6030,36 @@ export class Worker {
         current.mergeRequest.sourceBranch !== task.mergeRequest?.sourceBranch || current.mergeRequest.targetBranch !== task.mergeRequest?.targetBranch ||
         current.headSha !== task.headSha || current.generation !== task.generation) return false;
     const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, iid);
-    return lifecycle?.status === "OPEN" && lifecycle.generation === task.generation && lifecycle.headSha === task.headSha;
+    if (lifecycle?.status !== "OPEN" || lifecycle.generation !== task.generation || lifecycle.headSha !== task.headSha) return false;
+    const pin = axPublicMrQuestionFromTask(current);
+    if (!pin) return !axPublicMrQuestionFromTask(task);
+    const original = axPublicMrQuestionFromTask(task);
+    if (!original || JSON.stringify(pin) !== JSON.stringify(original)) return false;
+    return this.axPublicMrQuestionAuthorized(current);
+  }
+
+  private async axPublicMrQuestionAuthorized(task: Task): Promise<boolean> {
+    const pin = axPublicMrQuestionFromTask(task);
+    const iid = task.mergeRequest?.iid;
+    if (!pin || !iid) return false;
+    const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, iid);
+    if (lifecycle?.status !== "OPEN" || lifecycle.generation !== task.generation || lifecycle.headSha !== task.headSha) return false;
+    const credential = await this.store.getCredential(pin.credentialId);
+    const user = await this.preparation.userAuth?.authenticateUserId(pin.gitlabUserId);
+    if (!credential || credential.agent !== "codex" || credential.method !== "oauth" || credential.disabledReason ||
+        credential.ownerGitlabUserId !== pin.gitlabUserId || !user || user.id !== pin.gitlabUserId || !hasReadScope(user)) return false;
+    const client = new GitLabClient({ baseUrl: this.config.gitlabUrl, token: user.accessToken, authType: "bearer" });
+    const [live, note] = await Promise.all([
+      client.getMergeRequest(task.project.id, iid),
+      client.getMergeRequestNote(task.project.id, iid, pin.noteId),
+    ]).catch(() => [undefined, undefined] as const);
+    const command = note?.body ? parseSlashCommand(note.body) : undefined;
+    return live?.state === "opened" && live.iid === iid && live.project_id === task.project.id &&
+      live.sha === task.headSha && String(note?.id) === String(pin.noteId) && note?.author?.id === pin.gitlabUserId &&
+      command?.kind === "ask" && task.command?.kind === "ask" && command.message === task.command.message &&
+      command.agent === task.command.agent &&
+      note.system === false && note.internal !== true && note.confidential !== true &&
+      (note.internal === false || note.confidential === false);
   }
 
   private async ensureMergeRequestTaskRunnable(

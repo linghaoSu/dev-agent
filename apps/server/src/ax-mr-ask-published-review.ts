@@ -13,6 +13,7 @@ export async function loadAxMrAskPublishedReview(input: {
   store: PublishedReviewStore;
   gitlab: PublishedReviewReader;
   botUsername: string;
+  reviewTaskId?: string;
   signal?: AbortSignal;
   redact: (value: string) => string;
 }): Promise<string | undefined> {
@@ -27,6 +28,7 @@ export async function loadAxMrAskPublishedReview(input: {
   if (!view || view.projectId !== projectId || view.mergeRequestIid !== iid || view.generation !== generation ||
       view.headSha !== headSha || !view.findingDiscussions?.length) return;
   const reportTaskId = view.reviewTaskId;
+  if (input.reviewTaskId !== undefined && reportTaskId !== input.reviewTaskId) return;
   const source = await store.getTask(reportTaskId);
   if (!stillReported(source)) return;
 
