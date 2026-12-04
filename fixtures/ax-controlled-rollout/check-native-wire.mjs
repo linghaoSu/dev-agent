@@ -28,7 +28,17 @@ try {
     cwd: folder, timeout: 45_000, env: { HOME: folder, CODEX_HOME: codexHome,
       PATH: "/usr/local/bin:/usr/bin:/bin", HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: proxy,
       NO_PROXY: "localhost,127.0.0.1" },
-  }).catch(() => { throw new Error("Pinned native Codex did not complete over the isolated TLS fixture"); });
+  }).catch(async error => {
+    const { responseCount } = await receipt();
+    const termination = error.killed ? "timeout" : Number.isInteger(error.code) ? `exit-${error.code}` : "spawn-error";
+    const stderr = typeof error.stderr === "string" ? error.stderr : "";
+    const category = /unknown (?:feature|option)|unexpected argument/i.test(stderr) ? "cli-options"
+      : /invalid peer certificate|certificate verify failed|unknown issuer/i.test(stderr) ? "tls-trust"
+        : /proxy connect|connection refused|failed to connect/i.test(stderr) ? "connection"
+          : /HTTP (?:status )?401|status code: 401/i.test(stderr) ? "authorization"
+            : "unclassified";
+    throw new Error(`Pinned native Codex failed (${termination}, ${category}, fixture responses=${responseCount})`);
+  });
   assert(stdout.includes("SYNTHETIC_CONTROLLED_RESULT"));
   assert.deepEqual(await receipt(), { responseCount: 1 });
   console.log("Pinned native Codex accepted the fixture CA and completed one synthetic API-key request on a networkless container");

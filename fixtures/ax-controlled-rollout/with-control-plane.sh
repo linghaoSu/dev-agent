@@ -72,16 +72,17 @@ base_hash=$(native_hash "$AX_ROLLOUT_NATIVE_BASE")
 runner_hash=$(native_hash "$AX_RUNNER_IMAGE")
 [[ "$base_hash" =~ ^[a-f0-9]{64}$ && "$base_hash" == "$runner_hash" ]]
 printf "Native fixture image=%s verified-codex-sha256=%s\n" "$AX_RUNNER_IMAGE" "$runner_hash"
-# The hosted checkout owns the openssl key, while the image opens it as its
-# own UID with no DAC override. Give only that UID access to a fixture copy.
+# The hosted checkout owns the openssl outputs, while the image opens them
+# as its own UID with no DAC override. Keep the fixture copies owner-only.
 wire_identity=$(docker run --pull=never --rm --network none --cap-drop ALL \
   --entrypoint node "$AX_RUNNER_IMAGE" -e 'process.stdout.write(process.getuid() + ":" + process.getgid())')
 [[ "$wire_identity" =~ ^[0-9]+:[0-9]+$ ]]
 install -m 0600 "$tmp/leaf.key" "$tmp/native-wire.key"
-sudo chown "$wire_identity" "$tmp/native-wire.key"
+install -m 0600 "$tmp/leaf.pem" "$tmp/native-wire.pem"
+sudo chown "$wire_identity" "$tmp/native-wire.key" "$tmp/native-wire.pem"
 docker run --pull=never --rm --network none --read-only --cap-drop ALL \
   --tmpfs /tmp:mode=1777 --entrypoint node \
-  --mount "type=bind,source=$tmp/leaf.pem,target=/run/fixture/leaf.pem,readonly" \
+  --mount "type=bind,source=$tmp/native-wire.pem,target=/run/fixture/leaf.pem,readonly" \
   --mount "type=bind,source=$tmp/native-wire.key,target=/run/fixture/leaf.key,readonly" \
   --mount "type=bind,source=$fixture_source,target=/opt/fixture,readonly" \
   "$AX_RUNNER_IMAGE" /opt/fixture/check-native-wire.mjs
