@@ -252,6 +252,7 @@ export interface ClaimProcessTaskInput {
   runOwner: string;
   claimUntil: string;
   workerPhase: WorkerPhase;
+  preserveDockerRetainedPhase?: boolean;
   now: string;
 }
 
@@ -2502,7 +2503,19 @@ export interface WebhookInboxStore {
   pruneWebhookInboxEntries(completedBefore: string): Promise<number>;
 }
 
+/** Dispatch fence for an ordinary exec inside a retained Docker workspace. */
+export interface DockerRetainedExecutionIntent {
+  taskId: string;
+  runOwner: string;
+  containerName: string;
+  containerId: string;
+  imageId: string;
+  workspacePath: string;
+  headSha: string;
+}
+
 export interface TaskQueueStore {
+  recordDockerRetainedExecution(input: DockerRetainedExecutionIntent): Promise<boolean>;
   /** Applied Prisma migrations (系统设置 · 版本信息); absent on stores without a migration table. */
   appliedMigrations?(): Promise<{ count: number; latest: string } | undefined>;
   createTask(input: CreateTaskInput): Promise<Task>;
@@ -2694,6 +2707,7 @@ function statusCountsByProject(tasks: Task[], countAll: (task: Task) => boolean 
 
 export class InMemoryStore implements TaskStore {
   private readonly tasks = new Map<string, Task>();
+  private readonly dockerRetainedExecutions = new Map<string, DockerRetainedExecutionIntent>();
   private readonly proxyTaskTokens = new Map<string, ProxyTaskTokenRecord>();
   private readonly auditEvents = new Map<string, AuditEvent>();
   private readonly logs = new Map<string, AgentLog[]>();
@@ -3335,6 +3349,17 @@ export class InMemoryStore implements TaskStore {
     return next;
   }
 
+  async recordDockerRetainedExecution(input: DockerRetainedExecutionIntent): Promise<boolean> {
+    const task = this.tasks.get(input.taskId);
+    if (!task || task.status !== "RUNNING" || task.workerPhase !== "EXECUTING" || task.runOwner !== input.runOwner ||
+        !task.runClaimUntil || Date.parse(task.runClaimUntil) <= Date.now() || task.runnerExecution ||
+        task.containerId !== input.containerName || task.workspacePath !== input.workspacePath || task.headSha !== input.headSha) return false;
+    const prior = this.dockerRetainedExecutions.get(input.taskId);
+    if (prior && (Object.keys(input) as Array<keyof DockerRetainedExecutionIntent>).some(key => input[key] !== prior[key])) return false;
+    this.dockerRetainedExecutions.set(input.taskId, { ...input });
+    return true;
+  }
+
   async checkpointRunnerExecution(input: CheckpointRunnerExecutionInput): Promise<Task | undefined> {
     const task = this.tasks.get(input.taskId);
     if (!task || task.status !== (input.cleanupStatus ?? "RUNNING") || task.runOwner !== input.runOwner ||
@@ -3373,7 +3398,8 @@ export class InMemoryStore implements TaskStore {
       startedAt: task.startedAt ?? input.now,
       runOwner: input.runOwner,
       runClaimUntil: input.claimUntil,
-      workerPhase: input.workerPhase,
+      workerPhase: input.preserveDockerRetainedPhase && (this.dockerRetainedExecutions.has(task.id) ||
+        (task.status === "RUNNING" && task.workerPhase === "EXECUTING" && task.containerId)) ? "EXECUTING" : input.workerPhase,
     };
     this.tasks.set(task.id, next);
     return next;
@@ -5320,6 +5346,7 @@ export class InMemoryStore implements TaskStore {
       this.promptBlocks.delete(taskId);
       this.tokenUsageStates.delete(taskId);
       this.tasks.delete(taskId);
+      this.dockerRetainedExecutions.delete(taskId);
     }
 
     const closedSessionCutoff = new Date(input.closedSessionExpiredBefore).getTime();

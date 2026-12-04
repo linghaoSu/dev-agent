@@ -247,6 +247,7 @@ export class DockerAgentRunner implements AgentRunner {
   ): Promise<{
     image: string;
     imageId?: string;
+    containerId?: string;
     agent?: string;
     running: boolean;
     /** `Config.Labels` as inspected. Optional so existing test doubles and callers need no change. */
@@ -257,6 +258,7 @@ export class DockerAgentRunner implements AgentRunner {
       const result = JSON.parse(await this.runDockerCommand(["container", "inspect", containerName])) as unknown;
       const inspection = Array.isArray(result)
         ? result[0] as {
+          Id?: string;
           Image?: string;
           Config?: { Image?: string; Env?: string[]; Labels?: Record<string, string> | null };
           State?: { Status?: string };
@@ -268,6 +270,7 @@ export class DockerAgentRunner implements AgentRunner {
       const labels = inspection.Config?.Labels;
       return {
         image: inspection.Config?.Image ?? "",
+        ...(inspection.Id ? { containerId: inspection.Id } : {}),
         ...(inspection.Image ? { imageId: inspection.Image } : {}),
         running: inspection.State?.Status === "running",
         ...(agent ? { agent } : {}),
@@ -504,9 +507,19 @@ export class DockerAgentRunner implements AgentRunner {
   }
 
   async executePromptInContainer(
-    options: ExecutePromptOptions & { containerName: string },
+    options: ExecutePromptOptions & { containerName: string; beforeRetainedDispatch?: (identity: { containerId: string; imageId: string }) => Promise<boolean> },
     events: RunnerEvents,
   ): Promise<number> {
+    let container = options.containerName;
+    if (options.beforeRetainedDispatch) {
+      const inspected = await this.containerLaunch(container);
+      if (!inspected?.running || !inspected.containerId || !/^[0-9a-f]{64}$/.test(inspected.containerId) ||
+          !inspected.imageId || !/^sha256:[0-9a-f]{64}$/.test(inspected.imageId) ||
+          !await options.beforeRetainedDispatch({ containerId: inspected.containerId, imageId: inspected.imageId })) {
+        throw new Error("Retained Docker launch identity could not be recorded");
+      }
+      container = inspected.containerId;
+    }
     const workspace = resolveWorkspaceContainerPath(options);
     const command = buildRunnerCommand({
       ...options, mode: "nonInteractive", workspace, supportsYolo: true,
@@ -514,7 +527,7 @@ export class DockerAgentRunner implements AgentRunner {
     });
     const child = spawnDocker(
       buildDockerExecArgs({
-        containerName: options.containerName,
+        containerName: container,
         env: options.env,
         command: buildGitLabAuthPreflightRunnerCommand(command, {
           consumePromptStdin: true,
@@ -535,7 +548,7 @@ export class DockerAgentRunner implements AgentRunner {
           }
           cancelled = true;
           terminateChildProcess(child, () => closed);
-          terminateContainerTask(options.containerName, executionNameOf(options));
+          terminateContainerTask(container, executionNameOf(options));
         },
       },
       options.abortSignal,

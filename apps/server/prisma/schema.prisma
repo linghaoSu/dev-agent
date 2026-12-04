@@ -112,6 +112,7 @@ model Task {
   reviewParseFailureJson Json?
   feSkillsProbeJson Json?
   runnerExecutionJson Json?
+  dockerRetainedExecutionJson Json?
   /// Console queue group: `mr:<projectId>:<iid>`, `issue:<projectId>:<iid>` or
   /// `task:<id>` (packages/shared/src/task-groups.ts). Nullable only so the
   /// migration can add it before the backfill; every row has one.

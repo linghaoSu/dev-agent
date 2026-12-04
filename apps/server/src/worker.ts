@@ -977,12 +977,16 @@ export class Worker {
     }
 
     if (this.axLoaded && runnerAbortController.signal.aborted) return undefined;
+    // PostgreSQL preserves the original retained Docker phase inside the claim
+    // transaction. A stale pre-claim read must not permit checkout or redispatch.
+    const retainedDocker = !axRuntime && Boolean(task.mergeRequest);
     const now = new Date();
     const runningTask = await this.store.claimProcessTask({
       taskId: task.id,
       runOwner: processTaskRunOwner(),
       claimUntil: new Date(now.getTime() + PROCESS_TASK_CLAIM_TIMEOUT_MS).toISOString(),
       workerPhase: "PREPARING",
+      preserveDockerRetainedPhase: retainedDocker,
       now: now.toISOString(),
     });
     if (!runningTask) {
@@ -991,6 +995,14 @@ export class Worker {
     const runOwner = runningTask.runOwner;
     if (!runOwner) {
       await this.store.addLog(task.id, "system", "Process claim missing run owner");
+      return undefined;
+    }
+    if (retainedDocker && runningTask.workerPhase === "EXECUTING") {
+      const reason = "A previous retained Docker execution is unconfirmed. Its workspace was preserved without restarting it.";
+      if (task.errorMessage !== reason &&
+          await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { errorMessage: reason })) {
+        await this.store.addLog(task.id, "system", reason);
+      }
       return undefined;
     }
     if (!privateQuestion && !runnerAbortController.signal.aborted && task.status === "RUNNING" && await this.classifyRecoveredMergeRequestTask(runningTask)) {
@@ -1965,7 +1977,14 @@ export class Worker {
             onStderr: (line: string) => sink("stderr", line),
           };
           return executionTask.containerId
-            ? await this.runner.executePromptInContainer({ ...options, containerName: executionTask.containerId }, events)
+            ? await this.runner.executePromptInContainer({ ...options, containerName: executionTask.containerId,
+              beforeRetainedDispatch: async ({ containerId, imageId }) => {
+                const { id, containerId: containerName, workspacePath, headSha } =
+                  await this.ensureTaskRunnableForRunner(executionTask, runOwner);
+                return Boolean(containerName && workspacePath && headSha &&
+                  await this.store.recordDockerRetainedExecution({ taskId: id, runOwner, containerName,
+                    containerId, imageId, workspacePath, headSha }));
+              } }, events)
             : await this.runner.executePrompt(options, events);
         };
 
