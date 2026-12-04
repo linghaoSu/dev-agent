@@ -16,6 +16,7 @@ export async function verifyDockerQuestionAdmission(
   authorizeAdmission: (admission: Readonly<DockerPrivateQuestionAdmission>, signal?: AbortSignal) => Promise<DockerQuestionRelayFactory | undefined>,
   grants: Parameters<DockerQuestionRelayFactory>[1],
   run: (scope: DockerQuestionScope, question: string, relay: ReturnType<typeof createDockerQuestionResponsesRelay>) => Promise<void>,
+  exerciseExecution: (taskId: string, question: string, fail: boolean) => Promise<void>,
 ) {
   const question = "A confidential fixture question";
   const { selection, viewer, tasks, project, mergeRequest, questions } = database;
@@ -117,6 +118,18 @@ export async function verifyDockerQuestionAdmission(
     assert.equal(otherSnapshot?.credentialId, `fixture-credential-${other}`);
     assert(otherSnapshot);
     assert.equal(await authorizeAdmission({ ...otherSnapshot, credentialId: expected.credentialId }), undefined);
+
+    for (const fail of [false, true]) {
+      const response = await submit(0, primary, randomUUID());
+      assert.equal(response.status, 202);
+      const accepted = await response.json();
+      await exerciseExecution(enqueued.at(-1)!, question, fail);
+      const visible = (await (await read(0, primary)).json()).questions.find((item: { id: string }) => item.id === accepted.id);
+      assert.equal(visible?.status, fail ? "FAILED" : "COMPLETED");
+      if (fail) assert.equal(visible.answer, null);
+      else assert.equal(typeof visible.answer, "string");
+      assert.equal((await (await read(1, other)).json()).questions.some((item: { id: string }) => item.id === accepted.id), false);
+    }
 
     await setModel("chosen-after-change");
     const changed = await submit(1, primary, requestId);

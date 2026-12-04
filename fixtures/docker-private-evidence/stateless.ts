@@ -1,12 +1,13 @@
 import { strict as assert } from "node:assert";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer, request as openRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { createDockerPrivateQuestionExecution } from "../../apps/server/src/modules/review-view/docker-question-execution.ts";
 import { createDockerPrivateQuestionProvider } from "../../apps/server/src/modules/review-view/docker-question-provider.ts";
 import { createDockerQuestionResponsesRelay } from "../../apps/server/src/modules/review-view/docker-question-relay.ts";
 import type { createDockerQuestionResponsesGrants } from "../../apps/server/src/modules/review-view/docker-question-responses.ts";
@@ -162,14 +163,56 @@ export async function verifyStatelessQuestions(input: {
     assert.equal(posts, 2);
     returnTool = false;
     expectedKey = `synthetic-owner-key-${userId}`;
+    const socketRoot = path.join(directory, "runtime");
+    await mkdir(socketRoot, { mode: 0o700 });
+    let launched: string | undefined;
+    let failedReceipt: string | undefined;
+    const executeClaimed = createDockerPrivateQuestionExecution({
+      ...input.providerAccess, store: database.tasks, questions: database.privateTasks, authorize: authorizeAdmission,
+      grants, socketRoot, imageId: input.imageId,
+      receipts: { ...database.primary,
+        async claim(scope, identity) {
+          launched = identity.containerId;
+          const { stdout } = await exec("docker", ["inspect", identity.containerId]);
+          const [container] = JSON.parse(stdout);
+          assert.equal(container.State.Status, "created");
+          assert.equal(container.HostConfig.NetworkMode, "none");
+          assert(!JSON.stringify(container.Config).includes(expectedKey));
+          return database.primary.claim(scope, identity);
+        },
+        async fail(scope, receipt) {
+          assert.equal(receipt.removed, true);
+          failedReceipt = receipt.containerId;
+          return database.secondary.fail(scope, receipt);
+        },
+      },
+    });
     await verifyDockerQuestionAdmission(database, authorizeAdmission, grants, async (scope, question, relay) => {
       const dispatched = await execute(scope, "admission.sock", question, relay);
       assert.equal(dispatched.answer, answer);
       assert.equal(await database.primary.stage(scope, dispatched.receipt, dispatched.answer), true);
       assert.equal(await database.secondary.settle(scope, dispatched.receipt), true);
+    }, async (taskId, question, fail) => {
+      const snapshot = await database.privateTasks.readPendingDockerAdmission(taskId);
+      assert(snapshot);
+      expectedPrompt = await input.promptFor(taskId, question, snapshot.selection);
+      returnTool = fail;
+      launched = undefined;
+      failedReceipt = undefined;
+      const before = proxyPosts;
+      const task = { taskId, runOwner: "fixture-execution", claimUntil: new Date(Date.now() + 60_000) };
+      assert.equal(await executeClaimed(task), fail ? "failed" : "completed");
+      assert(launched);
+      await assert.rejects(exec("docker", ["inspect", launched]));
+      assert.deepEqual(await readdir(socketRoot), []);
+      assert.equal(failedReceipt, fail ? launched : undefined);
+      assert.equal(await executeClaimed({ ...task, runOwner: "fixture-second-dispatch" }), undefined);
+      assert.equal(proxyPosts, before + 1);
+      returnTool = false;
     });
-    assert.equal(posts, 3);
-    assert.equal(proxyPosts, 1);
+    assert.equal(posts, 5);
+    assert.equal(proxyPosts, 3);
+    console.log("docker-private-execution completed=verified failure=exact_removed no_second_dispatch=verified socket_cleanup=verified owner_only=verified");
     console.log("docker-private-stateless network=none mount=one_readonly_socket exact_input=verified fixed_model=verified duplicate_grant=denied grant=revoked owner_only=verified tool_output=refused host_credential=verified model_upstream=verified");
   } finally {
     provider.closeAllConnections();
