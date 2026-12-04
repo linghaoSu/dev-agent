@@ -31,12 +31,10 @@ const MAX_RETURN_RESERVE_MS = 15_000;
 // Archive and extraction never need the checkout credentials.
 const EXTRACT_SNAPSHOTS = String.raw`
   const started = performance.now();
-  const { execFileSync, spawn } = require("node:child_process");
-  const { once } = require("node:events");
+  const { execFileSync } = require("node:child_process");
   const { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } = require("node:fs");
   const { resolve } = require("node:path");
   const { pathToFileURL } = require("node:url");
-  const { pipeline } = require("node:stream/promises");
   // argv[1] is a wrapper name. The imported extractor uses it to detect
   // whether Node invoked the extractor directly as a CLI script.
   const [extractor, fallbackTypescript, repo, remainingArgument] = process.argv.slice(2);
@@ -64,17 +62,19 @@ const EXTRACT_SNAPSHOTS = String.raw`
       if (entry.isDirectory()) unlinkSnapshotSymlinks(leaf);
     }
   }
-  async function snapshot(name, side) {
+  function snapshot(name, side) {
     const dir = resolve(name);
     mkdirSync(dir, { mode: 0o700 });
-    const archive = spawn("git", ["--no-replace-objects", "--git-dir", archiveRepo, "archive", "--format=tar", side.sha],
-      { stdio: ["ignore", "pipe", "inherit"] });
-    const tar = spawn("tar", ["-x", "-C", dir], { stdio: ["pipe", "ignore", "inherit"] });
-    const [gitDone, tarDone, copied] = await Promise.allSettled([
-      once(archive, "close"), once(tar, "close"), pipeline(archive.stdout, tar.stdin),
-    ]);
-    if (gitDone.status !== "fulfilled" || gitDone.value[0] !== 0 || tarDone.status !== "fulfilled" ||
-        tarDone.value[0] !== 0 || copied.status !== "fulfilled") throw new Error("AX hover snapshot export failed");
+    // tar can finish at the archive end marker while git is still writing padding.
+    // Keep the read end open and drain the remaining bytes before collecting both exits.
+    execFileSync("bash", ["-o", "pipefail", "-c", [
+      'git --no-replace-objects --git-dir "$1" archive --format=tar "$2" | {',
+      '  tar -x -f - -C "$3"',
+      '  tar_status=$?',
+      '  cat >/dev/null || exit "$?"',
+      '  exit "$tar_status"',
+      '}',
+    ].join("\n"), "hover-archive", archiveRepo, side.sha, dir], { stdio: ["ignore", "ignore", "inherit"] });
     unlinkSnapshotSymlinks(dir);
     return { dir, files: side.files };
   }
@@ -279,8 +279,8 @@ const EXTRACT_SNAPSHOTS = String.raw`
       return;
     }
     prepareArchiveRepo();
-    const head = await snapshot("hover-head", request.head);
-    const base = request.base && await snapshot("hover-base", request.base);
+    const head = snapshot("hover-head", request.head);
+    const base = request.base && snapshot("hover-base", request.base);
     const remaining = Number(remainingArgument);
     const reserve = Math.min(${MAX_RETURN_RESERVE_MS}, Math.floor(remaining / 4));
     const budgetMs = Math.min(request.budgetMs, remaining - reserve - Math.ceil(performance.now() - started));
