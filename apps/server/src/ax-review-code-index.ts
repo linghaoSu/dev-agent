@@ -13,7 +13,7 @@ const SHA = /^[a-f0-9]{40}$/u;
 export const AX_REVIEW_INDEX_COMMAND = String.raw`
 const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
-const { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync } = require("node:fs");
+const { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { tmpdir } = require("node:os");
 const { pathToFileURL } = require("node:url");
@@ -25,16 +25,16 @@ if (!/^[A-Za-z0-9_.-]+$/.test(leaf) || [".", ".."].includes(leaf) ||
     shas.length < 1 || shas.length > 2 || new Set(shas).size !== shas.length ||
     ![head, ...shas].every(sha => /^[a-f0-9]{40}$/.test(sha)) ||
     realpathSync(workspace) !== workspace || !lstatSync(join(workspace, ".git")).isDirectory()) process.exit(2);
-const git = (args) => execFileSync("/usr/bin/git", ["--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "credential.helper=", ...args], {
-  cwd: workspace, encoding: "utf8", timeout: 15_000,
-  env: { PATH: "/usr/bin:/bin", HOME: "/nonexistent", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" },
-});
-function removeSymlinks(directory) {
+const gitEnv = { PATH: "/usr/bin:/bin", HOME: "/nonexistent", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" };
+const git = (args, cwd = workspace, env = gitEnv) => execFileSync("/usr/bin/git",
+  ["--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "credential.helper=", ...args],
+  { cwd, encoding: "utf8", timeout: 15_000, env, stdio: ["ignore", "pipe", "pipe"] });
+function assertNoSymlinks(directory) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const leaf = join(directory, entry.name);
-    if (entry.isSymbolicLink()) unlinkSync(leaf);
-    else if (entry.isDirectory()) removeSymlinks(leaf);
+    if (entry.isSymbolicLink()) throw new Error("index checkout has a tracked symlink");
+    if (entry.isDirectory()) assertNoSymlinks(leaf);
   }
 }
 (async () => {
@@ -48,10 +48,17 @@ function removeSymlinks(directory) {
     try {
       const tree = join(scratch, "tree"), archive = join(scratch, "tree.tar"), out = join(scratch, "index.json.gz");
       mkdirSync(tree, { mode: 0o700 });
-      git(["archive", "--format=tar", "--output=" + archive, sha]);
+      // A release export may omit or substitute tracked sources. Only read objects from the
+      // prepared repository, and override export attributes in private Git metadata.
+      const gitDir = join(scratch, "git");
+      git(["init", "--quiet", "--bare", "--template=", gitDir], scratch);
+      mkdirSync(join(gitDir, "info"), { recursive: true, mode: 0o700 });
+      writeFileSync(join(gitDir, "info", "attributes"), "* -export-ignore -export-subst\n");
+      git(["archive", "--format=tar", "--output=" + archive, sha], gitDir,
+        { ...gitEnv, GIT_OBJECT_DIRECTORY: join(workspace, ".git", "objects") });
       execFileSync("/usr/bin/tar", ["-xf", archive, "-C", tree], { timeout: 15_000, stdio: "ignore" });
       unlinkSync(archive);
-      removeSymlinks(tree);
+      assertNoSymlinks(tree);
       const built = buildBundledCodeIndex({ dir: tree, out, fallbackTypescript: compiler, requireLocalPackages: true });
       if (!built.ok || built.localPackagesVerified !== true) throw new Error("index build failed");
       const index = lstatSync(out);

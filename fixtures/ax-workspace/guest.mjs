@@ -206,7 +206,11 @@ async function check() {
     assert.equal(createHash("sha256").update(bytes).digest("hex"), index.digest);
     return JSON.parse(gunzipSync(bytes).toString("utf8"));
   });
-  assert.deepEqual(previousIndex, input.dockerTypeScriptIndex);
+  assert(previousIndex.files["ignored.ts"]);
+  assert(currentIndex.files["ignored.ts"]);
+  assert(!input.dockerTypeScriptIndex.files["ignored.ts"]);
+  const { "ignored.ts": _exportIgnored, ...previousExportedFiles } = previousIndex.files;
+  assert.deepEqual({ ...previousIndex, files: previousExportedFiles }, input.dockerTypeScriptIndex);
   assert.notEqual(currentIndex.files["current.ts"].hash, previousIndex.files["current.ts"].hash);
   assert(currentIndex.files["imports.ts"].externalRefs.some(ref => ref.spec === "@fixture/widgets" && ref.name === "Button"));
   const reviewIndexes = { current: tip, previous: head, previousMatchesDocker: true, currentIndexesMovedTree: true };
