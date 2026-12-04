@@ -7,6 +7,13 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      publish-nightly:
+        description: Publish the verified nightly from main
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 18 * * *" # 02:17 Asia/Shanghai
 
 permissions:
   contents: read
@@ -17,7 +24,7 @@ defaults:
 
 # A retry of one release must not race the original attempt.
 concurrency:
-  group: ci-and-release-${{ github.event.release.id || github.run_id }}
+  group: ci-and-release-${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish-nightly == true && github.ref == 'refs/heads/main')) && 'nightly' || github.event.release.id || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -115,6 +122,7 @@ jobs:
         if: env.RUN_PRODUCT == 'true'
         with:
           name: cli-dist
+          overwrite: ${{ github.event_name == 'schedule' || inputs.publish-nightly == true }}
           path: cli/dist/
           if-no-files-found: error
 
@@ -199,7 +207,9 @@ jobs:
         run: bash scripts/github-build-ax-image.sh ax-control "dev-agent-ax-control:$GITHUB_SHA" "$GITHUB_SHA"
 
   release-state:
-    if: github.event_name == 'release' && github.repository == 'linghaoSu/dev-agent'
+    if: >-
+      github.event_name == 'release' && github.repository == 'linghaoSu/dev-agent' &&
+      !startsWith(github.event.release.tag_name, 'v0.0.0-nightly.')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -234,9 +244,37 @@ jobs:
             echo "published=false" >> "$GITHUB_OUTPUT"
           fi
 
+  nightly-state:
+    if: >-
+      github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish-nightly == true))
+    needs: [validate, cli, postgres]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    outputs:
+      tag: ${{ steps.nightly.outputs.tag }}
+      id: ${{ steps.nightly.outputs.id }}
+      published: ${{ steps.nightly.outputs.published }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: nightly
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_MANUAL: ${{ inputs.publish-nightly }}
+        run: bash scripts/github-nightly-release.sh state
+
   images:
-    if: github.event_name == 'release' && needs.release-state.outputs.published == 'false'
-    needs: [validate, cli, postgres, release-state]
+    if: >-
+      ${{ !cancelled() && needs.validate.result == 'success' && needs.cli.result == 'success' &&
+          needs.postgres.result == 'success' &&
+          ((github.event_name == 'release' && needs.release-state.outputs.published == 'false') ||
+           (needs.nightly-state.result == 'success' && needs.nightly-state.outputs.published == 'false')) }}
+    needs: [validate, cli, postgres, release-state, nightly-state]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -248,7 +286,7 @@ jobs:
         component: [server, web, runner, postgres, ci-tools]
     env:
       COMPONENT: ${{ matrix.component }}
-      RELEASE_ID: ${{ github.event.release.id }}
+      RELEASE_ID: ${{ github.event.release.id || needs.nightly-state.outputs.id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -292,11 +330,14 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-${{ matrix.component }}
+          overwrite: ${{ github.event_name == 'schedule' || inputs.publish-nightly == true }}
           path: image.json
           if-no-files-found: error
 
   deployment-manifest:
-    if: github.event_name == 'release' && github.repository == 'linghaoSu/dev-agent'
+    if: >-
+      github.event_name == 'release' && github.repository == 'linghaoSu/dev-agent' &&
+      !startsWith(github.event.release.tag_name, 'v0.0.0-nightly.')
     needs: images
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -324,3 +365,85 @@ jobs:
           else
             gh release upload --repo "$GITHUB_REPOSITORY" "$RELEASE_TAG" deployment-manifest.json
           fi
+
+  nightly-ax-runner:
+    if: github.repository == 'linghaoSu/dev-agent' && needs.nightly-state.outputs.published == 'false'
+    needs: [nightly-state, images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      RELEASE_ID: ${{ needs.nightly-state.outputs.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-runner
+      - name: Verify and publish the AX runner derived from the core runner digest
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          core=$(jq -er .runner image.json)
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}-ax-runner"
+          tagged="$repo:$GITHUB_SHA-r$RELEASE_ID"
+          [[ "$core" =~ ^ghcr[.]io/linghaosu/dev-agent-runner@sha256:[a-f0-9]{64}$ ]]
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          pull_error=$(mktemp)
+          if docker pull --platform linux/amd64 "$tagged" >"$pull_error" 2>&1; then
+            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$tagged")" = "$GITHUB_SHA"
+            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.source" }}' "$tagged")" = "https://github.com/$GITHUB_REPOSITORY"
+            test "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.core-runner" }}' "$tagged")" = "$core"
+            test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$tagged")" = linux/amd64
+          else
+            cat "$pull_error" >&2
+            grep -Eq 'manifest unknown|failed to resolve reference .*: not found' "$pull_error"
+            bash scripts/github-build-ax-image.sh ax-runner "$tagged" "$GITHUB_SHA" "$core"
+            docker push "$tagged"
+            docker pull --platform linux/amd64 "$tagged"
+          fi
+          docker image inspect "$tagged" | jq -er --arg prefix "$repo@" '
+            .[0].RepoDigests | map(select(startswith($prefix))) |
+            if length == 1 then .[0] else error("Expected one AX runner digest") end
+          ' > ax-runner.ref
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-ax-runner-ref
+          overwrite: true
+          path: ax-runner.ref
+          if-no-files-found: error
+
+  publish-nightly:
+    if: github.repository == 'linghaoSu/dev-agent' && needs.nightly-state.outputs.published == 'false'
+    needs: [nightly-state, images, nightly-ax-runner]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ needs.nightly-state.outputs.tag }}
+      RELEASE_ID: ${{ needs.nightly-state.outputs.id }}
+      NIGHTLY_MANUAL: ${{ inputs.publish-nightly }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          path: image-results
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-ax-runner-ref
+      - name: Attach the verified manifest and publish the nightly prerelease
+        run: |
+          jq -s --arg repository "$GITHUB_REPOSITORY" --arg tag "$RELEASE_TAG" --arg commit "$GITHUB_SHA" \
+            --arg axRunner "$(cat ax-runner.ref)" \
+            '{version: 1, repository: $repository, tag: $tag, commit: $commit, images: add, axRunner: $axRunner}' \
+            image-results/*/image.json > deployment-manifest.json
+          bash scripts/github-nightly-release.sh publish

@@ -41,6 +41,22 @@ Keep the previous image references and check migration compatibility before
 rolling back. Replacing application images alone does not undo a database
 migration.
 
+### Daily test images
+
+GitHub Actions schedules a build from `main` at 02:17 Asia/Shanghai every day.
+The resulting prerelease is identified by `v0.0.0-nightly.YYYYMMDD`, using that
+run's creation date in Shanghai. A rerun keeps the original date and source
+commit. Maintainers can run **CI and release images** from `main` with
+**Publish the verified nightly from main** enabled to make up a missed run. The
+release becomes public after verification of all six image
+references, including the optional AX runner built from the exact core runner
+digest. Read its immutable reference from the manifest's top-level `axRunner`;
+the five `images` entries have the same format as stable releases.
+
+Nightlies are intended for test deployments and never become the latest stable
+release. Selecting and deploying a build still requires the deployment
+environment's normal approval.
+
 ## Add interactive annotations with Plannotator
 
 The standard server supports built-in approval. For interactive annotations,
