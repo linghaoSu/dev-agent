@@ -182,6 +182,7 @@ WORKDIR /work
 COPY docker/third-party/codex.LICENSE docker/third-party/opencode.LICENSE docker/third-party/codegraph.LICENSE docker/third-party/rtk.LICENSE docker/third-party/glab.LICENSE /usr/share/licenses/dev-agent/
 COPY docker/runner-entrypoint.sh /usr/local/bin/ci-agent-runner-entrypoint
 COPY docker/private-evidence-responses.mjs /opt/ci-agent/private-evidence-responses.mjs
+LABEL io.dev-agent.private-question.responses="1"
 COPY docker/ci-agent-selenium.mjs /usr/local/bin/ci-agent-selenium
 COPY docker/ci-agent-hover-ts.mjs /usr/local/lib/ci-agent/ci-agent-hover-ts.mjs
 # §18.5 code index: imports the hover extractor next to it (same project discovery and Volar wiring).

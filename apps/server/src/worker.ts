@@ -11,7 +11,7 @@ import type { PromptContribution, ReviewContextPort } from "./ports/review-conte
 import type { ModulePorts } from "./ports/capability-module.ts";
 import type { TaskExecutionCancellation } from "./ports/task-execution-cancellation.ts";
 import type { SavedTaskExecutionRecovery } from "./ports/task-execution-recovery.ts";
-import type { PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
+import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
 import type { ReviewLifecycleHooks } from "./ports/review-lifecycle.ts";
 import {
   reviewHooksAfterWriteback as dispatchAfterWriteback,
@@ -317,6 +317,7 @@ export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionReco
 };
 
 type PrivateQuestionRuntime = PrivateReviewQuestionTask & {
+  dispatchDocker?: DispatchDockerPrivateQuestion;
   readEvidence(task: Task, runOwner: string, signal: AbortSignal): Promise<string | undefined>;
 };
 
@@ -897,6 +898,22 @@ export class Worker {
       return undefined;
     }
     const privateQuestion = task.privateReviewQuestion === true;
+    if (privateQuestion && savedRunnerRoute(task) === "docker") {
+      if (task.trigger === "SESSION_ASK" && task.agent === "codex" && !task.command &&
+          (task.status === "PENDING" || task.runOwner)) {
+        const runOwner = processTaskRunOwner();
+        await this.preparation.privateQuestions?.dispatchDocker?.({
+          taskId, runOwner, signal: runnerAbortController.signal,
+          expiredRunOwner: task.status === "RUNNING" ? task.runOwner : undefined,
+          claimUntil: new Date(Date.now() + PROCESS_TASK_CLAIM_TIMEOUT_MS),
+          watchClaim: () => this.startRunnerCancellationWatcher(taskId, runOwner, runnerAbortController, () => undefined, undefined, true),
+        }).catch(async () => {
+          // The database owns retries. A failed BullMQ job retains this task's stable job ID.
+          await this.store.addLog(taskId, "system", "Private Docker question delivery interrupted; waiting for recovery").catch(() => undefined);
+        });
+      }
+      return undefined;
+    }
     if (privateQuestion && (!this.preparation.privateQuestions || savedRunnerRoute(task) !== "ax" || !this.axFor(task) ||
         task.trigger !== "SESSION_ASK" || task.agent !== "codex" || task.command !== undefined)) return undefined;
     const laneHandler = privateQuestion ? undefined : this.preparation.taskHandlers?.registry.forTrigger(task.trigger);

@@ -100,16 +100,19 @@ export function createDockerQuestionResponsesRelay(options: {
   scope: DockerQuestionScope;
   grants: ReturnType<typeof createDockerQuestionResponsesGrants>;
   upstream: URL;
-  upstreamAuthorization: string;
+  upstreamAuthorization: string | ((signal: AbortSignal) => Promise<string | undefined>);
+  fetchUpstream?: typeof fetch;
   stateless?: { model: string };
 }) {
   const upstreamUrl = new URL(options.upstream);
   const upstreamAuthorization = options.upstreamAuthorization;
+  const fetchUpstream = options.fetchUpstream ?? fetch;
+  const validAuthorization = (value: string) => /^Bearer [!-~]{1,4096}$/.test(value);
   const statelessModel = options.stateless?.model;
   const localHttp = upstreamUrl.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(upstreamUrl.hostname);
   if ((!localHttp && upstreamUrl.protocol !== "https:") || upstreamUrl.pathname !== "/v1/responses" ||
       upstreamUrl.username || upstreamUrl.password || upstreamUrl.search || upstreamUrl.hash ||
-      !/^Bearer [!-~]{1,4096}$/.test(upstreamAuthorization) ||
+      (typeof upstreamAuthorization === "string" && !validAuthorization(upstreamAuthorization)) ||
       (statelessModel !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(statelessModel))) {
     throw new Error("Invalid private question Responses upstream");
   }
@@ -158,13 +161,16 @@ export function createDockerQuestionResponsesRelay(options: {
       }
       if (!body) return reject(response, 400);
       if (!await authorized() || signal.aborted) return reject(response, 401);
+      const authorization = typeof upstreamAuthorization === "string"
+        ? upstreamAuthorization : await upstreamAuthorization(signal);
+      if (!authorization || !validAuthorization(authorization) || signal.aborted) return reject(response, 401);
       forwarding = new Promise<void>(resolve => { finishForwarding = resolve; });
-      const upstream = await fetch(upstreamUrl, {
+      const upstream = await fetchUpstream(upstreamUrl, {
         method: "POST", redirect: "error", signal, body,
         headers: {
           "Content-Type": "application/json",
           Accept: statelessModel === undefined ? "text/event-stream, application/json" : "application/json",
-          Authorization: upstreamAuthorization,
+          Authorization: authorization,
         },
       });
       const contentType = upstream.headers.get("content-type")?.split(";", 1)[0];

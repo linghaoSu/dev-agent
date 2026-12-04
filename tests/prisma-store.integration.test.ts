@@ -297,11 +297,11 @@ describePrisma("private review view questions", () => {
         projectAccess: async () => 10,
       },
     };
-    expect(composePrivateReviewQuestions({ ...productionInputs, axAvailable: false }).worker).toBeUndefined();
-    expect(composePrivateReviewQuestions({
+    expect((await composePrivateReviewQuestions({ ...productionInputs, axAvailable: false })).worker).toBeUndefined();
+    expect((await composePrivateReviewQuestions({
       ...productionInputs, userAuth: { ...productionInputs.userAuth, enabled: false },
-    }).worker).toBeUndefined();
-    const { questions, worker, privateTasks } = composePrivateReviewQuestions(productionInputs);
+    })).worker).toBeUndefined();
+    const { questions, worker, privateTasks } = await composePrivateReviewQuestions(productionInputs);
     if (!worker || !privateTasks) throw new Error("Private question runtime was not composed");
     const project = { id: 7, pathWithNamespace: "sample/review" };
     const mergeRequest = { iid: 3, sourceBranch: "feature", targetBranch: "main",

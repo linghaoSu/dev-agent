@@ -61,7 +61,7 @@ After the bot writes its review back to GitLab it runs one more task, `MR_REVIEW
 
 In the current, ready review view, select a line or range in the diff using the line numbers. Click one line, drag over a range, or hold Shift to extend your selection. With the keyboard, focus a line number and press Enter, or Shift+Enter to extend the selection. Choose **询问 Agent** (Ask Agent), enter your question, and submit it. Open **私有提问** (Private questions) in the review view to check progress or read your answer.
 
-Only the GitLab account that asked the question can read it and its answer in the review view. They are not posted to the merge request. This feature is available to eligible signed-in viewers, including Reporters, when the deployment enables private questions for the project's AX route. The action is separate from the permission to post a GitLab comment.
+Only the GitLab account that asked the question can read it and its answer in the review view. They are not posted to the merge request. Eligible signed-in viewers, including Reporters, can ask when the project has a supported private-question route. Docker needs a compatible local runner and a Codex API-key credential bound to the viewer. The action is separate from the permission to post a GitLab comment.
 
 A question is tied to the selected lines and the exact review version. If the MR changes before submission, open its new ready review view and select the lines again. If a temporary error occurs, retry from the same selection and draft.
 
