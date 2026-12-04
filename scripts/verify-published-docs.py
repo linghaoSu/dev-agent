@@ -46,7 +46,7 @@ def verify(site):
         overview = urljoin(home, "overview.html")
         destinations = {
             urljoin(home, route)
-            for route in ("guide/using-dev-agent.html", "operations/deploy.html", "development/")
+            for route in ("guide/getting-started.html", "operations/deploy.html", "development/")
         }
         required_links = {home: destinations | {overview}, overview: destinations}
         for location in (home, overview, *sorted(destinations)):

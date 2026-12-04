@@ -17,8 +17,8 @@ const content = {
       {
         title: 'Browser and CLI sessions',
         detail: 'Use the browser terminal for an available session or follow a task from the CLI. Session controls depend on the runtime and the signed-in identity.',
-        label: 'Console guide',
-        path: '/guide/using-dev-agent#console',
+        label: 'Interactive sessions',
+        path: '/guide/session',
       },
       {
         title: 'AX runtime progress',
@@ -40,8 +40,8 @@ const content = {
       {
         title: '浏览器和 CLI 会话',
         detail: '从浏览器连接已开启的终端，或从 CLI 跟进任务。具体会话操作由运行后端和当前登录身份决定。',
-        label: '控制台指南',
-        path: '/guide/using-dev-agent#console',
+        label: '交互会话',
+        path: '/guide/session',
       },
       {
         title: 'AX 运行时进度',
