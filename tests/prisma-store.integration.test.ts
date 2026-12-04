@@ -120,8 +120,12 @@ describePrisma("AX browser session binding", () => {
     expect(await second.confirm(otherAttempt, { ...response, gridSessionId: "other-session" })).toBe(false);
     expect(await second.previewStatus((await tasks.getTask(otherTask.id))!)).toBe("pending");
     expect(await second.previewStatus(running)).toBe("ready");
+    expect(await second.matchesLiveDisplay(running, response)).toBe(true);
+    expect(await second.matchesLiveDisplay(running, { ...response, displayId: "unbound" })).toBe(false);
+    expect(await second.matchesLiveDisplay((await tasks.getTask(otherTask.id))!, response)).toBe(false);
     await db.$executeRawUnsafe('UPDATE "Task" SET "runOwner" = $2 WHERE id = $1', task.id, "replacement-owner");
     expect(await second.previewStatus(running)).toBeUndefined();
+    expect(await second.matchesLiveDisplay(running, response)).toBe(false);
     expect(await second.previewStatus((await tasks.getTask(task.id))!)).toBeUndefined();
     expect(await first.markClosed(attempt, { ...response, displayId: "foreign" })).toBe(false);
     expect(await first.markClosed(attempt, response)).toBe(true);

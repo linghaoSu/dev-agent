@@ -44,6 +44,19 @@ async function currentExecution(tx: Prisma.TransactionClient, input: BrowserExec
 }
 
 export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" | "axBrowserSessionBinding">) {
+  async function activeBinding(task: Task): Promise<{ gridSessionId: string | null; displayId: string | null } | null> {
+    const { id, generation, runOwner, runnerExecution } = task;
+    if (!runOwner || runnerExecution?.backend !== "ax") return null;
+    return db.$transaction(async (tx) => {
+      const hash = await currentExecution(tx, { taskId: id, generation: generation ?? 0, runOwner, execution: runnerExecution.execution });
+      if (!hash) return null;
+      return tx.axBrowserSessionBinding.findFirst({
+        where: { taskId: id, generation: generation ?? 0, runOwner, executionHash: hash, closedAt: null },
+        select: { gridSessionId: true, displayId: true },
+      });
+    });
+  }
+
   return {
     /** The broker may dispatch only when this returns true. */
     async reserve(input: PendingBrowserSession): Promise<boolean> {
@@ -89,21 +102,14 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
       return result.count === 1;
     },
     async previewStatus(task: Task): Promise<"pending" | "ready" | undefined> {
-      const { id, generation, runOwner, runnerExecution } = task;
-      if (!runOwner || runnerExecution?.backend !== "ax") return undefined;
-      return db.$transaction(async (tx) => {
-        const hash = await currentExecution(tx, { taskId: id, generation: generation ?? 0, runOwner, execution: runnerExecution.execution });
-        if (!hash) return undefined;
-        const binding = await tx.axBrowserSessionBinding.findFirst({
-          where: {
-            taskId: id, generation: generation ?? 0, runOwner, executionHash: hash,
-            closedAt: null,
-          },
-          select: { gridSessionId: true, displayId: true },
-        });
-        if (!binding) return undefined;
-        return binding.gridSessionId && binding.displayId ? "ready" : "pending";
-      });
+      const binding = await activeBinding(task);
+      if (!binding) return undefined;
+      return binding.gridSessionId && binding.displayId ? "ready" : "pending";
+    },
+    /** Used for each authenticated upgrade, even after the detail URL was issued. */
+    async matchesLiveDisplay(task: Task, display: GridCreateReceipt): Promise<boolean> {
+      const binding = await activeBinding(task);
+      return Boolean(binding?.gridSessionId === display.gridSessionId && binding.displayId === display.displayId);
     },
   };
 }
