@@ -5,6 +5,7 @@ import argparse
 import json
 import re
 import subprocess
+from datetime import datetime
 from urllib.parse import urlencode
 
 ACTIONS_APP_ID = 15368
@@ -53,8 +54,10 @@ def check_reviews(repo, number, head):
         review for review in reviews
         if review.get("commit_id") == head and (review.get("user") or {}).get("id") == COPILOT_USER_ID
     ]
-    require(copilot and max(copilot, key=lambda review: review["id"])["state"] == "APPROVED",
-            "Copilot has not approved the current head.")
+    require(copilot and all(review.get("submitted_at") for review in copilot),
+            "Copilot has no completed review for the current head, or a review is still pending.")
+    latest = max(copilot, key=lambda review: (datetime.fromisoformat(review["submitted_at"]), review["id"]))
+    require(latest["state"] == "APPROVED", "Copilot has not approved the current head.")
 
     owner, name = repo.split("/")
     fields = ["-f", "query=" + REVIEW_QUERY, "-f", "owner=" + owner,
