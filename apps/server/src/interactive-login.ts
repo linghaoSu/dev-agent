@@ -345,7 +345,7 @@ export class InteractiveLoginManager {
       // Awaited so the returned view — and therefore the console's handshake —
       // never precedes the first literal sample.
       await this.wireProcess(session);
-      session.process.attach?.();
+      session.process.resumeOutput?.();
       this.arm(session, setTimeout(() => void this.finish(session), timeoutMs));
       this.arm(
         session,
@@ -501,7 +501,7 @@ export class InteractiveLoginManager {
         }, SOCKET_REATTACH_GRACE_MS),
       );
     });
-    process.attach?.(); // Resume observation of the same saved process after a transport disconnect.
+    process.resumeOutput?.();
   }
 
   /** Stops every live session. Used by tests and by the existing fatal-error path. */

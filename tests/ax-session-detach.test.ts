@@ -83,7 +83,7 @@ describe("AX Session local observer drain", () => {
       } else yield Buffer.alloc(0);
     });
     const process = await startOrRecoverAxSession(h.input), closed = deferred<void>();
-    process.once("close", () => closed.resolve()); process.attach(); await flush();
+    process.once("close", () => closed.resolve()); process.resumeOutput(); await flush();
     try {
       await vi.advanceTimersByTimeAsync(20_000);
       expect(h.guest.stopProcess).not.toHaveBeenCalled();
@@ -124,7 +124,7 @@ describe("AX Session local observer drain", () => {
     });
     h.cleanup.mockImplementationOnce(async () => { cleanupEntered.resolve(); await cleanupDone.promise; });
     const process = await startOrRecoverAxSession(h.input), closed = deferred<void>(), close = vi.fn();
-    process.once("close", () => { close(); closed.resolve(); }); process.attach(); await flush();
+    process.once("close", () => { close(); closed.resolve(); }); process.resumeOutput(); await flush();
     const owner = h.row().runOwner;
     exitReady.resolve(); await cleanupEntered.promise;
     h.session.status = "CLOSED";
@@ -145,7 +145,7 @@ describe("AX Session local observer drain", () => {
     vi.useFakeTimers();
     const h = harness(), process = await startOrRecoverAxSession(h.input), transport = vi.fn(), close = vi.fn();
     const failure = new Error("native Stop reply lost");
-    process.on("transportError", transport).on("close", close); process.attach(); await flush();
+    process.on("transportError", transport).on("close", close); process.resumeOutput(); await flush();
     h.guest.stopProcess.mockRejectedValueOnce(failure);
     h.session.status = "CLOSED";
     try {
@@ -176,7 +176,7 @@ describe("AX Session local observer drain", () => {
         executionId: h.input.prepared.execution.executionId, requestHash: h.input.prepared.execution.requestHash, exitCode: 0 })) : Buffer.alloc(0);
     });
     const process = await startOrRecoverAxSession(h.input), close = vi.fn(), owner = h.row().runOwner;
-    process.on("close", close); process.attach(); await flush();
+    process.on("close", close); process.resumeOutput(); await flush();
     h.session.status = "CLOSED";
     const terminating = process.terminate(); await flush();
     try {
@@ -196,7 +196,7 @@ describe("AX Session local observer drain", () => {
   it("does not Stop when a committed CLOSED renewal reply arrives after observer detach", async () => {
     vi.useFakeTimers();
     const h = harness(), process = await startOrRecoverAxSession(h.input), close = vi.fn();
-    process.on("close", close); process.attach(); await flush();
+    process.on("close", close); process.resumeOutput(); await flush();
     h.session.status = "CLOSED";
     const entered = deferred<void>(), reply = deferred<void>(), update = h.tx.axSessionRuntime.update.getMockImplementation()!;
     h.tx.axSessionRuntime.update.mockImplementationOnce(async arg => {
@@ -287,7 +287,7 @@ describe("AX Session local observer drain", () => {
   it("waits already-issued input, heartbeat and checkpoint operations and retains the native identity", async () => {
     vi.useFakeTimers();
     const h = harness(), process = await startOrRecoverAxSession(h.input), close = vi.fn();
-    process.on("close", close); process.attach(); await flush();
+    process.on("close", close); process.resumeOutput(); await flush();
     const savedExecution = structuredClone(h.row().checkpointJson.execution);
     const inputEntered = deferred<void>(), inputDone = deferred<void>();
     h.guest.writeProcessInput.mockImplementationOnce(async () => { inputEntered.resolve(); await inputDone.promise; });
@@ -364,7 +364,7 @@ describe("AX Session local observer drain", () => {
       else yield Buffer.alloc(0);
     });
     const process = await startOrRecoverAxSession({ ...h.input, output, persistOutput: true }), closed = deferred<void>();
-    process.once("close", () => closed.resolve()); process.attach(); await flush();
+    process.once("close", () => closed.resolve()); process.resumeOutput(); await flush();
     try {
       // The live stream delivers only a secret prefix, which the filter holds.
       await h.output(Buffer.from("live private-ses"));
@@ -382,7 +382,7 @@ describe("AX Session local observer drain", () => {
   it("rejects a failed durable output checkpoint while retaining its last confirmed offsets", async () => {
     vi.useFakeTimers();
     const h = harness(), process = await startOrRecoverAxSession(h.input);
-    process.attach(); await flush();
+    process.resumeOutput(); await flush();
     const entered = deferred<void>(), done = deferred<void>(), failure = new Error("checkpoint unavailable");
     h.tx.axSessionRuntime.update.mockImplementationOnce(async () => { entered.resolve(); await done.promise; throw failure; });
     const output = h.output(Buffer.from("must remain unread"));

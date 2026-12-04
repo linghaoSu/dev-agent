@@ -288,7 +288,7 @@ describe("SessionManager runtime ownership", () => {
     const task = await store.createTask({ ...createReviewInput(), workspacePath: undefined });
     const process = new FakeInteractiveProcess(), starting = createDeferred<void>(), release = createDeferred<void>();
     const trust = "\u001b[2JFolder access: 1. Trust and continue";
-    Object.assign(process, { attach: () => process.emit("data", trust) });
+    Object.assign(process, { resumeOutput: () => process.emit("data", trust) });
     const start = vi.fn<AxOAuthSessionAdapter["start"]>(async () => {
       starting.resolve(); await release.promise; return { process, redactor: createSecretRedactor([]) };
     });
@@ -1194,7 +1194,7 @@ describe("SessionManager runtime ownership", () => {
     const store = new InMemoryStore(), task = await store.createTask({ ...createReviewInput(), workspacePath: undefined });
     const process = new FakeInteractiveProcess();
     Object.assign(process, { getInitialTerminalModes: () => "\u001b[?1049h\u001b[?1003;1006h",
-      attach: () => process.emit("data", "discarded private history" + "x".repeat(200_050)) });
+      resumeOutput: () => process.emit("data", "discarded private history" + "x".repeat(200_050)) });
     const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
       undefined, undefined, undefined, undefined, { start: async () => ({ process, redactor: createSecretRedactor([]), logsPersisted: true }) });
     try {
@@ -1475,7 +1475,8 @@ describe("SessionManager runtime ownership", () => {
   it("recovers an unconfirmed AX handle once under the same Session and fences its delayed socket events", async () => {
     const store = new InMemoryStore();
     const task = await store.createTask({ ...createReviewInput(), workspacePath: undefined });
-    const original = new FakeInteractiveProcess(), recovered = new FakeInteractiveProcess();
+    const original = Object.assign(new FakeInteractiveProcess(), { resumeOutput: vi.fn() });
+    const recovered = Object.assign(new FakeInteractiveProcess(), { resumeOutput: vi.fn() });
     const recovering = createDeferred<void>();
     const release = createDeferred<void>();
     const start = vi.fn<AxOAuthSessionAdapter["start"]>()
@@ -1504,6 +1505,8 @@ describe("SessionManager runtime ownership", () => {
     release.resolve(); await Promise.all([firstAttach, secondAttach]);
     expect(start).toHaveBeenCalledTimes(2);
     expect(start.mock.calls.map(([input]) => input.sessionId)).toEqual([identity, identity]);
+    expect(original.resumeOutput).toHaveBeenCalledTimes(1);
+    expect(recovered.resumeOutput).toHaveBeenCalledTimes(1);
     original.emit("data", "old output"); original.emit("transportError", new Error("late failure"));
     original.emit("cleanupError", new Error("late cleanup")); original.emit("close");
     expect(first.close).not.toHaveBeenCalled(); expect(second.close).not.toHaveBeenCalled();
