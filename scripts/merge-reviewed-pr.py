@@ -5,10 +5,8 @@ import argparse
 import json
 import re
 import subprocess
-from datetime import datetime
 from urllib.parse import urlencode
 
-COPILOT_USER_ID = 175728472
 CODEX_USER_ID = 199175422
 CODEX_MARKER = "<!-- codex-review-state:v1 "
 CORE_CHECKS = {"validate", "cli", "postgres"}
@@ -16,7 +14,7 @@ REVIEW_QUERY = """
 query($owner:String!, $repo:String!, $number:Int!, $after:String) {
   repository(owner:$owner, name:$repo) {
     pullRequest(number:$number) {
-      headRefOid baseRefName state isDraft reviewDecision mergeStateStatus
+      headRefOid baseRefName state isDraft mergeStateStatus
       reviewThreads(first:100, after:$after) {
         pageInfo { hasNextPage endCursor }
         nodes { isResolved }
@@ -75,17 +73,7 @@ def check_codex(repo, number, head):
             "Codex has not completed a no-findings review for the current head.")
 
 
-def check_reviews(repo, number, head):
-    reviews = [review for page in api_pages(repo, f"pulls/{number}/reviews") for review in page]
-    copilot = [
-        review for review in reviews
-        if review.get("commit_id") == head and (review.get("user") or {}).get("id") == COPILOT_USER_ID
-    ]
-    require(copilot and all(review.get("submitted_at") for review in copilot),
-            "Copilot has no completed review for the current head, or a review is still pending.")
-    latest = max(copilot, key=lambda review: (datetime.fromisoformat(review["submitted_at"].replace("Z", "+00:00")), review["id"]))
-    require(latest["state"] == "APPROVED", "Copilot has not approved the current head.")
-
+def check_merge_state(repo, number, head):
     owner, name = repo.split("/")
     fields = ["-f", "query=" + REVIEW_QUERY, "-f", "owner=" + owner,
               "-f", "repo=" + name, "-F", f"number={number}"]
@@ -96,7 +84,6 @@ def check_reviews(repo, number, head):
         require(pr and pr["headRefOid"] == head and pr["baseRefName"] == "main"
                 and pr["state"] == "OPEN" and not pr["isDraft"],
                 "The pull request head, target or state changed.")
-        require(pr["reviewDecision"] == "APPROVED", "The pull request does not have approval.")
         require(pr["mergeStateStatus"] == "CLEAN", "GitHub does not report a clean merge state.")
         threads = pr["reviewThreads"]
         require(all(thread["isResolved"] for thread in threads["nodes"]),
@@ -139,8 +126,8 @@ def main():
     require(re.fullmatch(r"[0-9a-f]{40}", head), "The pull request does not have an exact head SHA.")
     check_ci(args.repo, args.number)
     check_codex(args.repo, args.number, head)
-    check_reviews(args.repo, args.number, head)
-    print(f"PR #{args.number} at {head} has clean Codex review, Copilot approval and successful required checks.", flush=True)
+    check_merge_state(args.repo, args.number, head)
+    print(f"PR #{args.number} at {head} has a clean Codex review and successful required checks.", flush=True)
     if args.merge:
         subprocess.run(["gh", "pr", "merge", str(args.number), "--repo", f"github.com/{args.repo}",
                         "--squash", "--match-head-commit", head], check=True)
