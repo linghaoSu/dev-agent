@@ -505,18 +505,11 @@ export class DockerAgentRunner implements AgentRunner {
     options: ExecutePromptOptions & { containerName: string },
     events: RunnerEvents,
   ): Promise<number> {
-    const command = buildRunnerCommand({
-      agent: options.agent,
-      mode: "nonInteractive",
-      workspace: resolveWorkspaceContainerPath(options),
-      supportsYolo: true,
-      executable: options.executables?.[options.agent],
-      codexResumeSessionId: options.codexResumeSessionId,
-      codexForkSessionId: options.codexForkSessionId,
-      codexConfigOverrides: options.codexConfigOverrides,
-      extraArgs: options.extraArgs,
-    });
     const workspace = resolveWorkspaceContainerPath(options);
+    const command = buildRunnerCommand({
+      ...options, mode: "nonInteractive", workspace, supportsYolo: true,
+      executable: options.executables?.[options.agent],
+    });
     const child = spawnDocker(
       buildDockerExecArgs({
         containerName: options.containerName,
@@ -632,20 +625,11 @@ export class DockerAgentRunner implements AgentRunner {
     startupMarker?: string,
   ): DockerInvocation {
     const workspace = resolveWorkspaceContainerPath(options);
-    const command = buildRunnerCommand({
-      agent: options.agent,
-      mode,
-      workspace,
-      supportsYolo: true,
-      executable: options.executables?.[options.agent],
-      codexResumeSessionId: mode === "nonInteractive" && "codexResumeSessionId" in options
-        ? options.codexResumeSessionId
-        : undefined,
-      codexForkSessionId: mode === "nonInteractive" && "codexForkSessionId" in options
-        ? options.codexForkSessionId
-        : undefined,
-      codexConfigOverrides: options.codexConfigOverrides,
-      extraArgs: options.extraArgs,
+    const command = buildRunnerCommand(mode === "nonInteractive" ? {
+      ...options, mode, workspace, supportsYolo: true, executable: options.executables?.[options.agent],
+    } : {
+      agent: options.agent, mode, workspace, supportsYolo: true, executable: options.executables?.[options.agent],
+      codexConfigOverrides: options.codexConfigOverrides, extraArgs: options.extraArgs,
     });
     const wrappedCommand = mode === "interactive"
       ? buildInteractiveRunnerCommand(command, workspace, startupMarker)

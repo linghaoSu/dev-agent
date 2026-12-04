@@ -161,6 +161,13 @@ describe("runner commands", () => {
     ).toEqual(["codex", "--yolo", "exec", "-C", "/work", "resume", "a", "--json", "-"]);
   });
 
+  it.each(["claude", "opencode", "cursor"] as const)("keeps Codex continuation out of %s launches", (agent) => {
+    const launch = { agent, mode: "nonInteractive" as const, workspace: "/work", executable: "/opt/bin/custom-agent",
+      extraArgs: ["--model", "fixture-model"] };
+    expect(buildRunnerCommand({ ...launch, codexResumeSessionId: "resume-only", codexForkSessionId: "fork-only",
+      codexConfigOverrides: ["model=codex-only"] })).toEqual(buildRunnerCommand(launch));
+  });
+
   it("resumes the latest Codex session for interactive mode", () => {
     expect(
       buildRunnerCommand({
