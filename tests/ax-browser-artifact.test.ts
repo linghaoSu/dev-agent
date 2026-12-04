@@ -1,5 +1,5 @@
 import path from "node:path";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { expect, it, vi } from "vitest";
 import type { Task } from "../packages/shared/src/types.ts";
@@ -16,17 +16,24 @@ it("publishes one PNG for the exact AX claim through the existing browser artifa
       task: { atespace: "test", name: "test-actor" },
     };
     const task = {
-      id: "test-task", status: "RUNNING", runOwner: "owner", runClaimUntil: new Date(Date.now() + 60_000).toISOString(),
+      id: "test-task", project: { id: 7 } as Task["project"], mergeRequest: { iid: 5 } as Task["mergeRequest"], status: "RUNNING", runOwner: "owner", runClaimUntil: new Date(Date.now() + 60_000).toISOString(),
       runnerExecution: { backend: "ax", revision: 1, execution, phase: "exited", exitCode: 0, offsets: { stdout: 0, stderr: 0 } },
     } satisfies Pick<Task, "id" | "status" | "runOwner" | "runClaimUntil" | "runnerExecution">;
     const row = {
       ...task, runClaimUntil: new Date(task.runClaimUntil), runnerExecutionJson: task.runnerExecution,
     };
     const db = {
-      $transaction: async (callback: (tx: unknown) => Promise<void>) => callback({
-        $queryRaw: async () => [{ now: new Date() }],
-        task: { findUnique: async () => row },
-      }),
+      $transaction: async (callback: (tx: unknown) => Promise<void>) => {
+        const staging = (await readdir(root)).filter((name) => name.startsWith(".ax-screenshot-"));
+        expect(staging).toHaveLength(1);
+        expect((await stat(path.join(root, staging[0]!))).mode & 0o777).toBe(0o700);
+        const mrEntries = await readdir(path.join(root, "mr", "7", "5"));
+        expect(mrEntries.every((entry) => entry === task.id)).toBe(true);
+        return callback({
+          $queryRaw: async () => [{ now: new Date() }],
+          task: { findUnique: async () => row },
+        });
+      },
     } as unknown as Parameters<typeof importAxBrowserScreenshot>[0]["db"];
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=", "base64");
     const startProcess = vi.fn().mockResolvedValue({ processId: "collector" });
@@ -40,7 +47,7 @@ it("publishes one PNG for the exact AX claim through the existing browser artifa
       guest: { startProcess, followProcess }, db, store: { getTask: async () => task as Task },
       execution, runOwner: task.runOwner,
     };
-    const dir = path.join(root, task.id);
+    const dir = path.join(root, "mr", "7", "5", task.id);
     row.runOwner = "replacement";
     await importAxBrowserScreenshot(input);
     expect((await readBrowserArtifacts(dir)).available).toBe(false);
@@ -60,6 +67,9 @@ it("publishes one PNG for the exact AX claim through the existing browser artifa
     }
     expect(await readFile(path.join(dir, "manifest.json"), "utf8")).toBe(`{"sessions":["ax"]}`);
     expect(await openBrowserArtifactFile(dir, "sessions/ax/session.json")).toBeUndefined();
+    await expect(importAxBrowserScreenshot(input)).rejects.toMatchObject({ code: expect.stringMatching(/^(EEXIST|ENOTEMPTY)$/) });
+    expect(await readFile(path.join(dir, relative!))).toEqual(png);
+    expect((await readdir(root)).filter((name) => name.startsWith(".ax-screenshot-"))).toEqual([]);
     expect(startProcess).toHaveBeenCalledWith(execution.task, expect.objectContaining({
       command: ["/usr/local/bin/node", "/opt/ci-agent/ax-browser-screenshot.mjs", execution.executionId],
     }), undefined);

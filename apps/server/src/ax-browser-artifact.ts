@@ -26,8 +26,9 @@ export async function importAxBrowserScreenshot(input: {
   signal?: AbortSignal;
 }): Promise<void> {
   const { config, execution, guest, runOwner, signal, store, task } = input;
+  const root = config.browserArtifactRoot;
   const target = browserTaskArtifactDir(task, config);
-  if (!target || !config.seleniumRemoteUrl || !/^agent-[a-f0-9]{64}$/.test(execution.executionId) ||
+  if (!root || !target || !config.seleniumRemoteUrl || !/^agent-[a-f0-9]{64}$/.test(execution.executionId) ||
       execution.directory !== axExecutionDirectory(AX_WORKSPACE_ROOT, execution.executionId)) return;
 
   function stillOwned(current: Pick<Task, "status" | "runOwner" | "runClaimUntil" | "runnerExecution"> | undefined, now: number): boolean {
@@ -65,7 +66,9 @@ export async function importAxBrowserScreenshot(input: {
 
   const parent = path.dirname(target);
   await mkdir(parent, { recursive: true });
-  const stage = await mkdtemp(path.join(parent, ".ax-screenshot-"));
+  // mkdtemp creates a 0700 directory outside the Docker task and retained MR mounts.
+  // Keep the final rename atomic and let a cross-device layout fail closed.
+  const stage = await mkdtemp(path.join(root, ".ax-screenshot-"));
   try {
     // Generate the evidence index on the server. No Grid ID or guest-controlled
     // manifest, timeline, session marker, or path reaches the host.
