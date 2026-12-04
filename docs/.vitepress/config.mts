@@ -31,13 +31,15 @@ const operatorPages = [
 
 function navigation(locale: 'en' | 'zh') {
   const prefix = locale === 'zh' ? '/zh' : ''
+  const overview = { text: locale === 'zh' ? '文档总览' : 'Overview', link: prefix + '/overview' }
   const localizedLink = (page: (typeof guides)[number]) => ({ text: page[locale], link: prefix + page.link })
   const guideItems = guides.map(localizedLink)
   const [handbookHome, ...handbookItems] = handbook.map(localizedLink)
   const [quickStart, usage, deployment, ...otherGuides] = guideItems
   return {
-    nav: [quickStart, usage, handbookHome, guideItems[5]],
+    nav: [overview, quickStart, usage, handbookHome, guideItems[5]],
     sidebar: [
+      overview,
       quickStart,
       usage,
       { ...deployment, collapsed: false, items: operatorPages.map(localizedLink) },

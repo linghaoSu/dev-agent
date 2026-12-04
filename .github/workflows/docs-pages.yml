@@ -11,6 +11,7 @@ on:
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
       - '.github/workflows/docs-pages.yml'
+      - 'scripts/verify-published-docs.py'
   workflow_dispatch:
 
 permissions:
@@ -40,10 +41,21 @@ jobs:
         run: |
           pnpm docs:build
           for locale in '' 'zh/'; do
-            for page in index guide/getting-started guide/using-dev-agent roadmap operations/deploy operations/agent-addons operations/environment-variables development/pinned-project-workspaces; do
+            for page in index overview guide/getting-started guide/using-dev-agent roadmap operations/deploy operations/agent-addons operations/environment-variables development/index development/pinned-project-workspaces; do
               test -s "docs/.vitepress/dist/${locale}${page}.html"
             done
           done
+      - name: Verify the rendered site under its Pages base path
+        env:
+          SITE_PATH: ${{ github.event.repository.name }}
+        run: |
+          preview="$RUNNER_TEMP/pages-preview"
+          mkdir -p "$preview"
+          ln -s "$GITHUB_WORKSPACE/docs/.vitepress/dist" "$preview/$SITE_PATH"
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$preview" > "$RUNNER_TEMP/pages-preview.log" 2>&1 &
+          preview_pid=$!
+          trap 'kill "$preview_pid"' EXIT
+          python3 scripts/verify-published-docs.py "http://127.0.0.1:8765/$SITE_PATH/"
       - name: Archive the site for publication
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
@@ -53,6 +65,8 @@ jobs:
   deploy:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: docs-build
+    outputs:
+      site_url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -65,3 +79,16 @@ jobs:
       - name: Publish to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  verify-publication:
+    needs: deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check public homepages, navigation and assets
+        env:
+          SITE_URL: ${{ needs.deploy.outputs.site_url }}
+        run: python3 scripts/verify-published-docs.py "$SITE_URL"

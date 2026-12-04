@@ -1,11 +1,32 @@
-# Dev Agent
+---
+layout: home
 
-Dev Agent 将自托管服务接入 GitLab。团队成员可以在合并请求中发起代码评审、处理议题，并在浏览器控制台查看每个任务的进展。
+hero:
+  name: Dev Agent
+  text: 在 GitLab 中审查代码、处理议题
+  tagline: 在你控制的基础设施上，让编程 Agent 在隔离工作区中执行任务。
+  actions:
+    - theme: brand
+      text: 部署 Dev Agent
+      link: /zh/guide/getting-started
+    - theme: alt
+      text: 浏览文档
+      link: /zh/overview
 
-## 部署第一个实例
+features:
+  - title: 日常使用
+    details: 发起审查、批准方案，或在控制台跟进任务。
+    link: /zh/guide/using-dev-agent
+  - title: 部署与运维
+    details: 配置 GitLab 权限、Runner 镜像、存储和升级。
+    link: /zh/operations/deploy
+  - title: 参与开发
+    details: 了解从 Webhook 到 Runner 的任务链路，并验证你的改动。
+    link: /zh/development/
+---
 
-[快速开始](./guide/getting-started.md)介绍如何从源码启动 Docker Compose 服务并接入一个 GitLab 项目。[部署与运维](./operations/deploy.md)说明配置项和可选组件。
+## 任务如何运行
 
-## 使用已部署的实例
-
-[日常使用](./guide/using-dev-agent.md)介绍如何在 GitLab 发起任务、找到结果并使用控制台。[路线图](./roadmap.md)列出了已可用的功能和仍在推进的工作。
+1. GitLab 的合并请求、议题或评论触发任务。
+2. Agent 在隔离的 Docker 或 AX 工作区中执行。可在控制台查看进展。
+3. Dev Agent 将结果回写到 GitLab。实施任务可先经过方案审批，再由 Agent 修改代码。
