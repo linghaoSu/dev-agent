@@ -10,11 +10,12 @@
  * an issue or MR checkout. The directory is removed when the task ends,
  * whatever the outcome.
  */
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 
 import type { ProfileHarvestResult, Task } from "@ci-agent/shared";
 
+import { hostProjectPlatformInputWriter } from "../../agent-input-writer.ts";
 import type { AppConfig } from "../../config.ts";
 import { profileBackfillLimits } from "../../config.ts";
 import { backfillBatchList, finishProfileBackfillBatch, profileHarvestFloor, withGitLabRetry } from "./backfill.ts";
@@ -107,7 +108,7 @@ export async function prepareProfileHarvestRun(
   for (const note of collection.notes) await deps.log?.(`画像收集：${note}`);
   const dir = profileHarvestDir(deps.config.workspaceRoot, task.id);
   await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, PROFILE_HARVEST_INPUT_FILE), `${JSON.stringify(collection.input, null, 2)}\n`, "utf8");
+  await hostProjectPlatformInputWriter(dir, PROFILE_HARVEST_INPUT_FILE).writeInput(collection.input);
   return { dir, collection, needsAgent, backfill: batch !== undefined };
 }
 
