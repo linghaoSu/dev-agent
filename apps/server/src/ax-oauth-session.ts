@@ -19,7 +19,7 @@ import { axSessionExecutionId, claimAxSessionRuntime, ownedAxSessionRuntime, own
   renewAxSessionRuntime, checkpointAxSessionRuntime, completeAxUnstartedSessionCleanup,
   completeAxSessionCleanup, axSessionStoppedForCleanup, assertAxSessionSandbox, type AxSessionCheckpoint } from "./ax-session-runtime.ts";
 import { recoverClosedAxSessionHistory } from "./ax-session-cleanup-recovery.ts";
-import { createAxSessionOutput } from "./ax-session-output.ts";
+import { createAxSessionOutput } from "./runtime/ax/session/output.ts";
 import { startOrRecoverAxSession } from "./ax-session-execution.ts";
 import { recoverAxSessionTerminalResize } from "./ax-session-terminal.ts";
 import { prepareAxCredentialFiles, readAxSocksProxyUrl } from "./ax-credential-files.ts";
