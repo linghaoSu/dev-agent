@@ -49,7 +49,7 @@ export function createDockerPrivateQuestionProvider(deps: Omit<PrivateQuestionEv
       const resolved = await resolveCredential({
         agent: "codex", projectId: admission.selection.projectId, projectPath: currentProject.path_with_namespace,
         explicitCredentialId: admission.credentialId, agentAuthManagerUsers: deps.config.agentAuthManagerUsers,
-        store: deps.store, gitlab: deps.credentialGitLab,
+        store: deps.store, gitlab: deps.credentialGitLab, requireLiveAccess: true,
       });
       if (!resolved.ok || resolved.method !== "apikey" || resolved.ownerGitlabUserId !== admission.gitlabUserId ||
           resolved.credentialId !== admission.credentialId) return;

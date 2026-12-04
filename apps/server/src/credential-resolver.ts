@@ -222,15 +222,17 @@ export interface ResolveCredentialInput {
   agentAuthManagerUsers?: readonly string[];
   store: CredentialResolverStore;
   gitlab: CredentialResolverGitLab;
-  /** Omit for a live decision with no cached verdict or stale fallback. */
-  cache?: CredentialResolverCache;
+  cache: CredentialResolverCache;
   /** Single clock for this resolution; shared with the cache. */
   now?: () => number;
   logger?: { warn(obj: unknown, msg: string): void };
 }
 
+/** Private callers may explicitly opt out of cached and stale decisions. */
+type LiveCredentialResolution = Omit<ResolveCredentialInput, "cache"> & { cache?: never; requireLiveAccess: true };
+
 interface ResolveContext {
-  input: ResolveCredentialInput;
+  input: ResolveCredentialInput | LiveCredentialResolution;
   now: () => number;
   managers?: readonly string[];
   exclusions: CredentialExclusion[];
@@ -399,7 +401,7 @@ function aggregateDenied(exclusions: CredentialExclusion[]): CredentialResolutio
   return { ok: false, reason, retryable: reason === "access_check_unavailable", exclusions };
 }
 
-export async function resolveCredential(input: ResolveCredentialInput): Promise<CredentialResolution> {
+export async function resolveCredential(input: ResolveCredentialInput | LiveCredentialResolution): Promise<CredentialResolution> {
   const now = input.now ?? Date.now;
   const actorless = input.actorless === true;
   const managerList = input.agentAuthManagerUsers?.map(normalizeUsername).filter((name) => name !== "") ?? [];
