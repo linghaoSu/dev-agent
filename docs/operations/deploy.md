@@ -5,6 +5,15 @@ deployment. This page covers releases and optional components.
 See the [environment variable reference](environment-variables.md) for
 additional settings.
 
+## Operator handbook
+
+- [Authentication and credentials](./auth)
+- [Disk, images, and rollback](./disk-and-images)
+- [Tasks and sessions](./task-control)
+- [Webhook deliveries](./webhook-inbox)
+- [Browser preview](./selenium-preview)
+- [AX connectivity](./ax-guest-channel)
+
 ## Deploy images from a release
 
 When a GitHub release publishes `deployment-manifest.json`, verify the
