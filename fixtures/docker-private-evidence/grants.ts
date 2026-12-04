@@ -9,6 +9,7 @@ import { axMrAskEvidencePrompt } from "../../apps/server/src/ax-mr-ask-readonly.
 import { createDockerQuestionResponsesRelay } from "../../apps/server/src/modules/review-view/docker-question-relay.ts";
 import { createDockerQuestionResponsesGrants } from "../../apps/server/src/modules/review-view/docker-question-responses.ts";
 import type { DockerPrivateEvidenceIdentity } from "../../packages/runner/src/docker-private-evidence.ts";
+import { verifySocketQuestion } from "./socket-proof.ts";
 import type { prepareDockerPrivateQuestions } from "./questions.ts";
 
 export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<typeof prepareDockerPrivateQuestions>>, imageId: string) {
@@ -41,13 +42,16 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
   const primary = createDockerQuestionResponsesGrants({ ...access, grants: database.primaryGrants });
   const secondary = createDockerQuestionResponsesGrants({ ...access, grants: database.secondaryGrants });
   const signal = new AbortController().signal;
-  async function identityFor(taskId: string, containerId: string): Promise<DockerPrivateEvidenceIdentity> {
+  async function promptFor(taskId: string) {
     const task = await access.getTask(taskId);
     assert(task);
     const evidence = await loadAxMrAskContext({ gitlab, task, selection: scope.selection, selectionOnly: true,
       stillCurrent: async () => true });
+    return axMrAskEvidencePrompt("Synthetic private question", evidence);
+  }
+  async function identityFor(taskId: string, containerId: string): Promise<DockerPrivateEvidenceIdentity> {
     return { backend: "docker", taskId, attemptId: "grant", imageId, containerId,
-      inputSha256: createHash("sha256").update(axMrAskEvidencePrompt("Synthetic private question", evidence)).digest("hex") };
+      inputSha256: createHash("sha256").update(await promptFor(taskId)).digest("hex") };
   }
   const identity = await identityFor(scope.taskId, "f".repeat(64));
   assert.equal(await primary.authorize(scope, identity, signal), null);
@@ -274,5 +278,9 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     provider.closeAllConnections();
     provider.close();
   }
+  const socketScope = await database.create();
+  await verifySocketQuestion({
+    scope: socketScope, prompt: await promptFor(socketScope.taskId), imageId, grants: primary, database,
+  });
   console.log("docker-private-responses fixed_owner_and_diff=verified two_connections=one_grant revoked=denied expired=denied settlement=verified relay=exact reauthorized_after_upload=verified opaque_continuation=denied upload_slot=verified upstream_cancelled=verified slow_auth_revoke=verified encoded_prompt=verified");
 }
