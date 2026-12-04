@@ -149,6 +149,8 @@ describe("private native output", () => {
     const f = await runStage(async () => 0, { privateOutput: output });
     await expect(f.stage).resolves.toBe(0);
     expect(f.storeAnswer).toHaveBeenCalledWith("view-task", "owner", f.execution, "private final [REDACTED]");
+    expect(h.acquire).toHaveBeenCalledOnce();
+    expect(h.acquire.mock.calls[0]?.[1]).not.toHaveProperty("mrWriter");
     expect(f.storeAnswer.mock.invocationCallOrder[0]).toBeLessThan(h.refresh.mock.invocationCallOrder[0]!);
     expect(h.refresh.mock.invocationCallOrder[0]).toBeLessThan(h.release.mock.invocationCallOrder[0]!);
     expect(f.redactStoredTaskText).not.toHaveBeenCalled();
@@ -170,6 +172,8 @@ describe("private native output", () => {
     expect(h.bind).not.toHaveBeenCalled();
     expect(h.run).not.toHaveBeenCalled();
     expect(h.unstarted).toHaveBeenCalledOnce();
+    expect(h.acquire).toHaveBeenCalledOnce();
+    expect(h.unstarted.mock.calls[0]?.[1]).not.toHaveProperty("mrWriter");
     expect(f.storeAnswer).not.toHaveBeenCalled();
   });
 
