@@ -27,10 +27,14 @@ x11vnc -display "$DISPLAY" -localhost -viewonly -nopw -forever -shared -rfbport 
 vnc_pid=$!
 websockify --web /usr/share/novnc 127.0.0.1:7900 127.0.0.1:5900 >"$receipt/websockify.log" 2>&1 &
 web_pid=$!
+preview_ready() {
+  curl -fsS --max-time 1 http://127.0.0.1:7900/vnc.html >/dev/null &&
+    timeout 2 bash -c 'IFS= read -r banner < /dev/tcp/127.0.0.1/5900 && [[ "$banner" == "RFB 003.008" ]]' 2>/dev/null
+}
 for ((attempt=0;attempt<50;attempt++)); do
-  if curl -fsS --max-time 1 http://127.0.0.1:7900/vnc.html >/dev/null 2>&1; then break; fi
+  if preview_ready; then break; fi
   sleep 0.1
 done
-curl -fsS --max-time 1 http://127.0.0.1:7900/vnc.html >/dev/null
+preview_ready
 SELENIUM_TEST_LIVE_DISPLAY=1 pnpm exec vitest run tests/selenium-preview-nginx.integration.test.ts \
   --no-file-parallelism -t 'lets a non-initiator' | tee "$receipt/test.log"
