@@ -71,7 +71,8 @@ def receive(reader, size):
 
 
 def assert_viewer_input_ignored(display):
-    with socket.create_connection(("127.0.0.1", 5900), timeout=5) as connection:
+    port = int(os.environ.get("PREVIEW_RFB_PORT", "5900"))
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as connection:
         with connection.makefile("rb") as reader:
             assert receive(reader, 12) == b"RFB 003.008\n", "Expected RFB 3.8 viewer protocol"
             connection.sendall(b"RFB 003.008\n")

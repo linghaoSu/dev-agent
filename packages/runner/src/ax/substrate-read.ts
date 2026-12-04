@@ -16,7 +16,7 @@ export interface SubstrateWorker { metadata: SubstrateMetadata; workerPodUid: st
 export interface SubstrateActorTemplate {
   metadata: SubstrateMetadata;
   workerSelector?: { matchLabels: Record<string, string> };
-  containers: Array<{ name: string; image: string; command: string[]; args: string[]; volumeMounts: Array<{ name: string; mountPath: string }> }>;
+  containers: Array<{ name: string; image: string; command: string[]; args: string[]; volumeMounts: Array<{ name: string; mountPath: string; readOnly?: boolean }> }>;
   sandboxConfig: { sandboxClass: number; configName: string };
 }
 export interface AxSubstrateReader {
