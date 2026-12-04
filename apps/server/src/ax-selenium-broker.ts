@@ -1,0 +1,122 @@
+import type { GridCreateReceipt, PendingBrowserSession, postgresAxBrowserSessions } from "./ax-browser-session-binding.ts";
+
+type BrowserBindings = Pick<ReturnType<typeof postgresAxBrowserSessions>, "reserve" | "confirm" | "permitsCommand" | "markClosed">;
+
+/** Leased by the trusted allocator. None of these values come from the Guest. */
+export interface AxSeleniumDisplayLease {
+  readonly nodeId: string;
+  readonly displayId: string;
+  readonly gridEndpoint: string;
+  stopPreview(): Promise<void>;
+  /** Complete recording or reject while the lease is still retained. */
+  finalizeRecording(gridSessionId: string): Promise<void>;
+  release(): Promise<void>;
+}
+
+interface AxSeleniumAllocator {
+  /** No bound capacity must return undefined, with no fallback display. */
+  acquire(request: PendingBrowserSession): Promise<AxSeleniumDisplayLease | undefined>;
+}
+
+interface ActiveSession {
+  readonly request: PendingBrowserSession;
+  readonly receipt: GridCreateReceipt;
+  readonly lease: AxSeleniumDisplayLease;
+  closing?: Promise<void>;
+  gridClosed?: true;
+  bindingClosed?: true;
+}
+
+const commandPath = /^\/session\/([a-f0-9]{32})(?:\/(?!\.{1,2}(?:\/|$))[a-zA-Z0-9_.-]+)*$/u;
+
+function reject(status: number, message: string): Response {
+  return Response.json({ value: { error: message } }, { status });
+}
+
+function dispatch(endpoint: string, method: string, path: string, body?: Uint8Array<ArrayBuffer>): Promise<Response> {
+  return fetch(endpoint.replace(/\/$/u, "") + path, {
+    method, body, headers: body ? { "Content-Type": "application/json" } : undefined,
+    redirect: "error", signal: AbortSignal.timeout(15_000),
+  });
+}
+
+/** Single service process assembly. Terminal sweeps must resolve an exact task
+ * request, never a writable Guest session file. Restart-safe allocator recovery
+ * is needed before switching an existing shared deployment to this broker. */
+export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxSeleniumAllocator) {
+  const active = new Map<string, ActiveSession>();
+  const key = (input: PendingBrowserSession) => JSON.stringify([
+    input.taskId, input.generation, input.runOwner, input.execution.task.atespace, input.execution.task.name,
+    input.execution.executionId, input.execution.requestHash, input.execution.requestPath, input.execution.directory, input.requestId,
+  ]);
+  const sameSession = (entry: ActiveSession, id: string) => entry.receipt.gridSessionId === id;
+
+  async function close(entry: ActiveSession): Promise<void> {
+    if (entry.closing) return entry.closing;
+    entry.closing = (async () => {
+      const { lease, receipt, request } = entry;
+      await lease.stopPreview();
+      if (!entry.gridClosed) {
+        const closed = await dispatch(lease.gridEndpoint, "DELETE", `/session/${receipt.gridSessionId}`);
+        const details: unknown = await closed.json();
+        const invalid = closed.status === 404 && (details as { value?: { error?: unknown } })?.value?.error === "invalid session id";
+        if (!closed.ok && !invalid) throw new Error("Grid did not confirm browser close");
+        entry.gridClosed = true;
+      }
+      if (!entry.bindingClosed) {
+        await lease.finalizeRecording(receipt.gridSessionId);
+        if (!await bindings.markClosed(request, receipt)) throw new Error("Browser close binding was not confirmed");
+        entry.bindingClosed = true;
+      }
+      await lease.release();
+      active.delete(key(request));
+    })();
+    try {
+      await entry.closing;
+    } finally {
+      entry.closing = undefined;
+    }
+  }
+
+  return {
+    async forward(input: PendingBrowserSession, method: string, path: string, body?: Uint8Array<ArrayBuffer>): Promise<Response> {
+      if (method === "POST" && path === "/session") {
+        const lease = await allocator.acquire(input);
+        if (!lease) return reject(503, "no browser display available");
+        if (!await bindings.reserve(input)) {
+          await lease.release();
+          return reject(409, "browser request already reserved or task is not ready");
+        }
+        const response = await dispatch(lease.gridEndpoint, method, path, body);
+        // Keep uncertain dispatch fenced; release only after exact Grid close.
+        if (!response.ok) return response;
+        const payload = await response.clone().json() as { value?: { sessionId?: unknown } };
+        const id = payload?.value?.sessionId;
+        if (typeof id !== "string" || !/^[a-f0-9]{32}$/u.test(id)) return reject(502, "unknown Grid session");
+        const receipt = { gridSessionId: id, displayId: lease.displayId };
+        if (!await bindings.confirm(input, receipt)) return reject(409, "browser binding not applied");
+        active.set(key(input), { lease, request: input, receipt });
+        return response;
+      }
+
+      const matched = commandPath.exec(path);
+      const session = active.get(key(input));
+      if (!session || !matched || !sameSession(session, matched[1]!) ||
+          !await bindings.permitsCommand(input, session.receipt) || session.closing || session.gridClosed) {
+        return reject(404, "invalid session id");
+      }
+      if (method === "DELETE" && path === `/session/${session.receipt.gridSessionId}`) {
+        await close(session);
+        return Response.json({ value: null });
+      }
+      return dispatch(session.lease.gridEndpoint, method, path, body);
+    },
+
+    async retireTerminal(taskId: string, isTerminal: (request: PendingBrowserSession) => Promise<boolean>): Promise<void> {
+      const entries = [...active.values()].filter(entry => entry.request.taskId === taskId);
+      for (const session of entries) {
+        if (await isTerminal(session.request)) await close(session);
+      }
+    },
+  };
+}
