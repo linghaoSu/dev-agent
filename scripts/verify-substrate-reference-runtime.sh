@@ -67,11 +67,20 @@ receipt = json.loads((output / "ateom-gvisor.oci.json").read_text())
 manifest = receipt["manifestDigest"]
 config = receipt["configDigest"]
 expected = f"localhost:5001/reference-oci/ateom-gvisor@{manifest}"
-proof = f'''\tverifiedWorker := false
+proof = f'''\tdeclaredWorker := false
+\tfor _, container := range pod.Spec.Containers {{
+\t\tif container.Name == "ateom" && container.Image == "{expected}" {{
+\t\t\tdeclaredWorker = true
+\t\t}}
+\t}}
+\tverifiedWorker := false
 \tfor _, container := range pod.Status.ContainerStatuses {{
 \t\timageID := strings.TrimPrefix(container.ImageID, "containerd://")
-\t\tif container.Name == "ateom" && container.Ready && container.Image == "{expected}" &&
-\t\t\t(strings.HasSuffix(imageID, "@{manifest}") || imageID == "{config}") {{
+\t\tif container.Name == "ateom" {{
+\t\t\tt.Logf("observed worker image=%s image_id=%s", container.Image, container.ImageID)
+\t\t}}
+\t\tif container.Name == "ateom" && container.Ready && declaredWorker &&
+\t\t\t(strings.HasSuffix(imageID, "@{manifest}") || imageID == "{manifest}" || imageID == "{config}") {{
 \t\t\tt.Logf("runtime-worker actor=%s pod=%s/%s pod_uid=%s image_id=%s", actor.GetMetadata().GetUid(), namespace, pod.Name, pod.UID, container.ImageID)
 \t\t\tverifiedWorker = true
 \t\t}}
@@ -91,14 +100,20 @@ for pair in ateapi:ate-api-server atecontroller:ate-controller atelet:atelet; do
   container="${pair##*:}"
   manifest="$(jq -er .manifestDigest "$output/$component.oci.json")"
   config="$(jq -er .configDigest "$output/$component.oci.json")"
+  receipt="$output/$component.runtime.json"
   kubectl --context "$KUBECTL_CONTEXT" -n ate-system get pods -o json |
-    jq -e --arg name "$container" --arg ref "localhost:5001/reference-oci/$component@$manifest" \
-      --arg manifest "$manifest" --arg config "$config" '
-        [.items[] as $pod | $pod.status.containerStatuses[]? | select(.name == $name) |
-          {pod: $pod.metadata.name, podUid: $pod.metadata.uid, image, imageID, ready}] |
-        select(length >= 1 and all(.[]; .ready and .image == $ref and
-          ((.imageID | endswith("@" + $manifest)) or
-           (.imageID | sub("^containerd://"; "") == $config))))' > "$output/$component.runtime.json"
+    jq --arg name "$container" '
+      [.items[] as $pod | $pod.status.containerStatuses[]? | select(.name == $name) |
+        {pod: $pod.metadata.name, podUid: $pod.metadata.uid, image, imageID, ready,
+          declaredImage: ($pod.spec.containers[] | select(.name == $name) | .image)}]' > "$receipt"
+  if ! jq -e --arg ref "localhost:5001/reference-oci/$component@$manifest" \
+    --arg manifest "$manifest" --arg config "$config" '
+      length >= 1 and all(.[]; .ready and .declaredImage == $ref and
+        (.imageID | sub("^containerd://"; "") |
+          endswith("@" + $manifest) or . == $manifest or . == $config))' "$receipt" >/dev/null; then
+    cat "$receipt"
+    exit 1
+  fi
 done
 
 hack/run-readonly-reference-kind.sh 2>&1 | tee "$output/reference-runtime.log"
