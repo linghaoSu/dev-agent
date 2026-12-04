@@ -1,0 +1,73 @@
+import { randomUUID } from "node:crypto";
+import type { DockerPrivateEvidenceIdentity } from "../../packages/runner/src/docker-private-evidence.ts";
+import { postgresReviewViewQuestions } from "../../apps/server/src/modules/review-view/ask-store-postgres.ts";
+import {
+  postgresDockerPrivateQuestionReceipts,
+  postgresPrivateQuestionTasks,
+} from "../../apps/server/src/modules/review-view/question-task-postgres.ts";
+import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { requireSafeTestDatabaseUrl, resetPrismaDatabase } from "../../tests/helpers/test-database.ts";
+
+type FixtureClient = PrismaTaskStoreClient & {
+  $disconnect(): Promise<void>;
+  $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
+};
+const prismaClientModule = "../../apps/server/node_modules/@prisma/client/index.js";
+
+export async function prepareDockerPrivateQuestions() {
+  const url = requireSafeTestDatabaseUrl();
+  await resetPrismaDatabase(url);
+  const { PrismaClient } = await import(prismaClientModule) as {
+    PrismaClient: new (options: { datasources: { db: { url: string } } }) => FixtureClient;
+  };
+  const db = new PrismaClient({ datasources: { db: { url } } });
+  const replica = new PrismaClient({ datasources: { db: { url } } });
+  const close = () => Promise.all([db.$disconnect(), replica.$disconnect()]);
+  try {
+    const tasks = new PrismaTaskStore(db);
+    const primary = postgresDockerPrivateQuestionReceipts(db as Parameters<typeof postgresDockerPrivateQuestionReceipts>[0]);
+    const secondary = postgresDockerPrivateQuestionReceipts(replica as Parameters<typeof postgresDockerPrivateQuestionReceipts>[0]);
+    const privateTasks = postgresPrivateQuestionTasks(db as unknown as Parameters<typeof postgresPrivateQuestionTasks>[0]);
+    const questions = postgresReviewViewQuestions({
+      $queryRaw: db.$queryRaw.bind(db), $executeRaw: db.$executeRaw!.bind(db),
+    });
+    const project = { id: 7, pathWithNamespace: "sample/review" };
+    const mergeRequest = { iid: 3, sourceBranch: "feature", targetBranch: "main" };
+    const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
+    const mr = { projectId: project.id, mergeRequestIid: mergeRequest.iid, generation: 1, headSha };
+    await tasks.upsertMergeRequestLifecycle({ ...mr, status: "OPEN", containerId: "", workspacePath: "" });
+    const producer = await tasks.createTask({
+      trigger: "MR_REVIEW_VIEW", agent: "codex", project, mergeRequest, generation: 1, headSha, payload: {},
+    });
+    const { view } = await tasks.createReviewView({ ...mr, baseSha, startSha, reviewTaskId: producer.id, status: "GENERATING" });
+    await tasks.updateReviewView(view.id, { status: "READY", viewTaskId: producer.id });
+    const viewer = { viewId: view.id, projectId: project.id, gitlabUserId: 31 };
+    const selection = {
+      viewId: view.id, viewTaskId: producer.id, projectId: project.id, generation: 1, iid: mergeRequest.iid, fileId: "renamed",
+      anchor: { hunkId: "hunk", side: "old" as const, line: 12 },
+      position: { oldPath: "src/previous.ts", newPath: "src/example.ts", oldLine: 12, baseSha, startSha, headSha },
+    };
+
+    return {
+      close, primary, secondary, tasks, viewer, questions,
+      async create() {
+        const expiresAt = new Date(Date.now() + 120_000);
+        const binding = await privateTasks.create(viewer, randomUUID(), selection, "Synthetic private question", expiresAt);
+        if (!binding) throw new Error("Fixture question was not created");
+        const runOwner = "fixture-worker";
+        await db.$executeRawUnsafe(`
+          UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = $3, "payloadJson" = '{"runnerRoute":"docker"}'::jsonb
+          WHERE id = $1`, binding.taskId, runOwner, expiresAt);
+        return { ...binding, runOwner, gitlabUserId: viewer.gitlabUserId, selection };
+      },
+      async assertNoTaskContext(taskId: DockerPrivateEvidenceIdentity["taskId"], text: string) {
+        const task = await tasks.getTask(taskId);
+        if (!task?.privateReviewQuestion || task.runnerExecution || JSON.stringify(task).includes(text) ||
+            (await tasks.getLogs(taskId)).length) throw new Error("Private data leaked to the generic task");
+      },
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}

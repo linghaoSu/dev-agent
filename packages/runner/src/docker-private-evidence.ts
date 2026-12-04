@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { addAbortListener } from "node:events";
 import { createTaskRedactor, finalAssistantMessage, parseAgentTranscript } from "@ci-agent/shared";
 import { buildCodexEvidenceCommand } from "./commands.ts";
 
@@ -17,18 +18,27 @@ interface EvidenceDockerRuntime {
   apiKey: string;
 }
 
+export interface DockerPrivateEvidenceIdentity {
+  backend: "docker";
+  taskId: string;
+  attemptId: string;
+  inputSha256: string;
+  imageId: string;
+  containerId: string;
+}
+
 export interface DockerPrivateEvidenceResult {
   answer: string;
-  receipt: {
-    backend: "docker";
-    taskId: string;
-    attemptId: string;
-    inputSha256: string;
-    imageId: string;
-    containerId: string;
-    exitCode: 0;
-    removed: true;
-  };
+  receipt: DockerPrivateEvidenceIdentity & { exitCode: 0; removed: true };
+}
+
+export type DockerPrivateEvidenceFailureReceipt =
+  DockerPrivateEvidenceIdentity & { outcome: "failed"; removed: true };
+
+export class DockerPrivateEvidenceFailedError extends Error {
+  constructor(readonly receipt: DockerPrivateEvidenceFailureReceipt) {
+    super("Private Docker evidence did not complete");
+  }
 }
 
 function docker(args: string[], options: {
@@ -61,6 +71,9 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   prompt: string;
   timeoutMs: number;
   signal?: AbortSignal;
+  // The caller must atomically bind this inert container to the running Task.
+  // Rejection or a lost reply never authorizes starting it.
+  claimContainer(identity: Readonly<DockerPrivateEvidenceIdentity>): Promise<boolean>;
 }): Promise<DockerPrivateEvidenceResult> {
   const imageId = runtime.image;
   if (!/^sha256:[a-f0-9]{64}$/.test(imageId) || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(runtime.network) ||
@@ -90,7 +103,8 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   const name = `dev-agent-private-evidence-${randomUUID()}`;
   const [cli, ...args] = buildCodexEvidenceCommand({ executable: "/usr/local/bin/codex", workspace });
   let containerId: string | undefined;
-  let answer: string;
+  let claimedIdentity: DockerPrivateEvidenceIdentity | undefined;
+  let answer: string | undefined;
   try {
     const id = await docker([
       "create", "--name", name, "--interactive", "--pull", "never", "--network", networkId,
@@ -106,6 +120,35 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     ], { stage: "container creation", signal });
     if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("Invalid private Docker container receipt");
     containerId = id;
+    const identity: DockerPrivateEvidenceIdentity = {
+      backend: "docker", taskId: input.taskId, attemptId: input.attemptId,
+      inputSha256: createHash("sha256").update(input.prompt).digest("hex"),
+      imageId, containerId: id,
+    };
+    signal?.throwIfAborted();
+    const deadline = AbortSignal.timeout(controlTimeout);
+    const claimSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    let rejectClaim!: (reason: unknown) => void;
+    const interrupted = new Promise<never>((_resolve, reject) => { rejectClaim = reject; });
+    const onAbort = addAbortListener(claimSignal, () => rejectClaim(claimSignal.reason));
+    try {
+      const claimed = await Promise.race([
+        Promise.resolve().then(() => {
+          claimSignal.throwIfAborted();
+          return input.claimContainer(Object.freeze(identity));
+        }),
+        interrupted,
+      ]);
+      if (claimed !== true) throw new Error("Claim refused");
+    } catch {
+      // A pending callback may commit later. It no longer owns this launch,
+      // and only a confirmed claim can yield a terminal execution receipt.
+      throw new Error("Private Docker evidence claim is unconfirmed");
+    } finally {
+      onAbort[Symbol.dispose]();
+    }
+    claimedIdentity = identity;
+    signal?.throwIfAborted();
     const stdout = await docker(["start", "--attach", "--interactive", id], {
       stage: "Codex execution", signal, timeout: input.timeoutMs, stdin: `${runtime.apiKey}\n${input.prompt}`,
     });
@@ -116,6 +159,10 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     const safe = output && createTaskRedactor({ secrets: [runtime.apiKey] }).redact(output).trim();
     if (!safe || safe.length > 24_000) throw new Error("Private Docker evidence has no bounded answer");
     answer = safe;
+  } catch (error) {
+    if (!claimedIdentity) throw error;
+    // An acknowledged claim can become terminal only after its exact container
+    // is removed below. Never include native stdout/stderr in the failure.
   } finally {
     // The random name is reserved for this invocation. It lets cleanup reconcile
     // an interrupted create even when Docker did not return the new ID.
@@ -127,12 +174,7 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
       await docker(["rm", "-f", name], { stage: "unconfirmed container removal" }).catch(() => undefined);
     }
   }
-  return {
-    answer,
-    receipt: {
-      backend: "docker", taskId: input.taskId, attemptId: input.attemptId,
-      inputSha256: createHash("sha256").update(input.prompt).digest("hex"),
-      imageId, containerId: containerId!, exitCode: 0, removed: true,
-    },
-  };
+  if (!claimedIdentity) throw new Error("Private Docker evidence claim is unconfirmed");
+  if (!answer || signal?.aborted) throw new DockerPrivateEvidenceFailedError({ ...claimedIdentity, outcome: "failed", removed: true });
+  return { answer, receipt: { ...claimedIdentity, exitCode: 0, removed: true } };
 }
