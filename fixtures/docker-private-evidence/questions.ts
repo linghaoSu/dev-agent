@@ -60,7 +60,17 @@ export async function prepareDockerPrivateQuestions() {
           (id, agent, method, label, "ownerGitlabUserId", "ownerUsername", "updatedAt")
           VALUES ($1, 'codex', 'apikey', 'synthetic', $2, 'fixture', CURRENT_TIMESTAMP)
           ON CONFLICT (id) DO NOTHING`, id, gitlabUserId);
+        await tasks.createCredentialBinding({ credentialId: id, runnerAgent: "codex", targetKind: "project",
+          targetRef: String(project.id), boundByUserId: gitlabUserId });
         return id;
+      },
+      async removeOwnerBinding(gitlabUserId: number) {
+        const bindings = await tasks.listCredentialBindingsByCredential(`fixture-credential-${gitlabUserId}`);
+        for (const binding of bindings) await tasks.deleteCredentialBinding(binding.id);
+      },
+      async setOwnerCredentialMethod(gitlabUserId: number, method: string) {
+        await db.$executeRawUnsafe('UPDATE "AgentCredential" SET method = $2 WHERE id = $1',
+          `fixture-credential-${gitlabUserId}`, method);
       },
       async revokeOwnerCredential(gitlabUserId: number) {
         await db.$executeRawUnsafe(`UPDATE "AgentCredential" SET "disabledReason" = 'manual' WHERE id = $1`,

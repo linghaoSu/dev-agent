@@ -10,7 +10,6 @@ import { createDockerQuestionResponsesRelay } from "../../apps/server/src/module
 import { createDockerQuestionResponsesGrants } from "../../apps/server/src/modules/review-view/docker-question-responses.ts";
 import type { DockerPrivateEvidenceIdentity } from "../../packages/runner/src/docker-private-evidence.ts";
 import type { ReviewViewAskSelection } from "../../apps/server/src/ports/review-view-question.ts";
-import { readAuthorizedPrivateQuestionEvidence } from "../../apps/server/src/modules/review-view/question-evidence.ts";
 import { verifyStatelessQuestions } from "./stateless.ts";
 import type { prepareDockerPrivateQuestions } from "./questions.ts";
 
@@ -280,21 +279,14 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     provider.closeAllConnections();
     provider.close();
   }
-  await verifyStatelessQuestions({ promptFor, imageId, grants: primary, database,
-    async authorizeAdmission(admission, signal) {
-      const task = await access.getTask(admission.taskId);
-      if (!task) return false;
-      const evidence = await readAuthorizedPrivateQuestionEvidence({
-        ...access,
-        userAuth: { authenticateUserId: async id => {
-          const original = await access.userAuth.authenticateUserId();
-          return id === original.id || id === original.id + 1 ? { ...original, id } : undefined;
-        } },
-      }, {
-        task, gitlabUserId: admission.gitlabUserId, selection: admission.selection, signal,
-        stillCurrent: async () => Boolean(await database.privateTasks.readPendingDockerAdmission(task.id)),
-      });
-      return evidence !== undefined;
+  await verifyStatelessQuestions({
+    promptFor, imageId, grants: primary, database,
+    providerAccess: {
+      ...access,
+      userAuth: { authenticateUserId: async id => {
+        const original = await access.userAuth.authenticateUserId();
+        return id === original.id || id === original.id + 1 ? { ...original, id } : undefined;
+      } },
     },
   });
   console.log("docker-private-responses fixed_owner_and_diff=verified two_connections=one_grant revoked=denied expired=denied settlement=verified relay=exact reauthorized_after_upload=verified opaque_continuation=denied upload_slot=verified upstream_cancelled=verified slow_auth_revoke=verified encoded_prompt=verified");
