@@ -906,7 +906,7 @@ export interface PrismaTaskStoreClient {
   skillImport: PrismaSkillImportDelegate;
   skillBinding: PrismaSkillBindingDelegate;
   $queryRaw<T = unknown>(query: TemplateStringsArray | Prisma.Sql, ...values: unknown[]): Promise<T>;
-  /** Only the output filter's raw DDL and writes use it (store-profile-embeddings.ts); test doubles may leave it out. */
+  /** Fixed internal SQL writes. Tests with narrow fake delegates may omit this method. */
   $executeRaw?(query: TemplateStringsArray | Prisma.Sql, ...values: unknown[]): Promise<number>;
   $transaction<R>(
     fn: (prisma: PrismaTaskStoreTransactionClient) => Promise<R>,
@@ -1665,6 +1665,18 @@ export class PrismaTaskStore implements TaskStore {
     return this.getTask(id);
   }
 
+  async recordDockerRetainedExecution(input: import("./store.ts").DockerRetainedExecutionIntent): Promise<boolean> {
+    if (!this.prisma.$executeRaw) return false;
+    const intent = JSON.stringify(input);
+    const updated = await this.prisma.$executeRaw`UPDATE "Task" SET "dockerRetainedExecutionJson" = ${intent}::jsonb
+      WHERE id = ${input.taskId} AND status = 'RUNNING' AND "workerPhase" = 'EXECUTING'
+        AND "runOwner" = ${input.runOwner} AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+        AND "containerId" = ${input.containerName} AND "workspacePath" = ${input.workspacePath} AND "headSha" = ${input.headSha}
+        AND "runnerExecutionJson" IS NULL
+        AND ("dockerRetainedExecutionJson" IS NULL OR "dockerRetainedExecutionJson" = ${intent}::jsonb)`;
+    return updated === 1;
+  }
+
   async claimStatusNoteCreation(id: string): Promise<Task | undefined> {
     const result = await this.prisma.task.updateMany({
       where: {
@@ -1717,7 +1729,8 @@ export class PrismaTaskStore implements TaskStore {
             startedAt: optionalIso(row.startedAt) ?? input.now,
             runOwner: input.runOwner,
             runClaimUntil: input.claimUntil,
-            workerPhase: input.workerPhase,
+            workerPhase: input.preserveDockerRetainedPhase && (row.dockerRetainedExecutionJson !== null ||
+              (row.status === "RUNNING" && row.workerPhase === "EXECUTING" && row.containerId)) ? "EXECUTING" : input.workerPhase,
           }),
         });
         return taskFromRow(claimed);

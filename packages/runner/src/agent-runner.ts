@@ -75,7 +75,7 @@ export interface AgentRunner {
   removeContainersByLabel(key: string, value: string): Promise<number>;
   ensurePersistentContainer(options: PersistentContainerOptions): Promise<string>;
   executePromptInContainer(
-    options: BatchExecutionOptions & { containerName: string },
+    options: BatchExecutionOptions & { containerName: string; beforeRetainedDispatch?: (identity: { containerId: string; imageId: string }) => Promise<boolean> },
     events: RunnerEvents,
   ): Promise<number>;
   cancelTask(taskId: string, reason?: string): Promise<void>;

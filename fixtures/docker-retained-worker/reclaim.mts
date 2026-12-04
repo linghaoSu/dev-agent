@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -114,13 +114,15 @@ async function scenario() {
       }
       assert(current && ["PENDING", "RUNNING"].includes(current.status),
         `First Worker ended before the synthetic start: ${current?.status}${authFailure ? ` (${authFailure})` : ""}`);
-      if (!current.containerId || !current.runOwner) return;
+      if (!current.containerId || !current.runOwner || !current.workspacePath) return;
       const lines = docker("exec", current.containerId, "sh", "-c", "cat /tmp/retained-worker-starts 2>/dev/null || true");
       if (!lines.endsWith(git.head)) return;
-      return { owner: current.runOwner, name: current.containerId, id: docker("inspect", "--format", "{{.Id}}", current.containerId), lines };
+      return { owner: current.runOwner, workspace: current.workspacePath, id: docker("inspect", "--format", "{{.Id}}", current.containerId), lines };
     });
     assert.match(original.lines, /^[1-9][0-9]* [a-f0-9]{40}$/);
     const [pid] = original.lines.split(" ");
+    const sentinel = join(original.workspace, "retained-worker-untracked.txt");
+    await writeFile(sentinel, "original working tree", { flag: "wx" });
     const contender = start("enqueue");
     assert.deepEqual(await contender.exit, [0, null]);
     assert.equal((await store.getTask(task.id))?.runOwner, original.owner);
@@ -137,28 +139,26 @@ async function scenario() {
       return current?.runOwner && current.runOwner !== original.owner ? current : undefined;
     });
     assert.equal(await store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", original.owner, { status: "COMPLETED" }), undefined);
-    const observed = await observe("launch replay or terminal refusal", async () => {
-      const current = await store.getTask(task.id);
-      assert.equal(current?.headSha, git.head);
-      assert(current && ["PENDING", "RUNNING"].includes(current.status),
-        `Replacement Worker ended before the replay was observed: ${current?.status}`);
-      const lines = docker("exec", original.id, "sh", "-c", "cat /tmp/retained-worker-starts");
-      const starts = lines.split("\n");
-      if (starts.length < 2) return;
-      assert.equal(starts.length, 2);
-      assert.equal(starts[0], original.lines);
-      assert(starts.every(line => line.endsWith(` ${git.head}`)));
-      const [secondPid] = starts[1]!.split(" ");
-      assert.match(secondPid!, /^[1-9][0-9]*$/);
-      assert.notEqual(secondPid, pid);
-      assert.equal(docker("exec", original.id, "sh", "-c",
-        'kill -0 "$1" && kill -0 "$2" && echo overlapping', "sh", pid!, secondPid!), "overlapping");
-      docker("exec", original.id, "touch", "/tmp/retained-worker-release");
-      return { status: "redispatched", starts: starts.length };
-    });
+    // A duplicate would block in the synthetic agent. The Worker must instead
+    // return after recording refusal, without altering the original checkout.
+    await observe("completed recovery observation", async () => second.child.exitCode ?? undefined);
     assert.deepEqual(await second.exit, [0, null]);
+    const retained = await store.getTask(task.id);
+    assert(retained?.errorMessage?.startsWith("A previous retained Docker execution is unconfirmed"));
+    assert.equal(retained.status, "RUNNING");
+    assert.equal(retained.workerPhase, "EXECUTING");
+    assert.equal(retained.headSha, git.head);
+    assert.equal(await readFile(sentinel, "utf8"), "original working tree");
+    assert.equal(docker("exec", original.id, "cat", "/tmp/retained-worker-starts"), original.lines);
+    assert.equal(docker("exec", original.id, "sh", "-c", 'kill -0 "$1" && echo yes', "sh", pid!), "yes");
+    const [stored] = await db.$queryRaw<Array<{ saved: boolean }>>`SELECT
+      "dockerRetainedExecutionJson" ->> 'containerId' = ${original.id} AND
+      "dockerRetainedExecutionJson" ->> 'runOwner' = ${original.owner} AS saved
+      FROM "Task" WHERE id = ${task.id}`;
+    assert.equal(stored?.saved, true);
     console.log(JSON.stringify({ ordinaryRetainedWorker: true, liveOwnerRefused: true, firstWorkerKilled: true,
-      originalAlive, staleOwnerSettleRefused: true, outcome: observed }));
+      originalAlive, staleOwnerSettleRefused: true, starts: 1, checkoutPreserved: true, originalIntentPreserved: true,
+      outcome: "retained-unconfirmed" }));
   } finally {
     await Promise.all([...children].map(async child => {
       const exit = once(child, "exit");
