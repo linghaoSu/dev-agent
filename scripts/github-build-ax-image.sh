@@ -28,7 +28,7 @@ case "$component" in
     test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$runner")" = "$source_sha"
     test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.source" }}' "$runner")" = "https://github.com/$GITHUB_REPOSITORY"
     test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$runner")" = linux/amd64
-    args+=(--build-arg "AX_AGENT_IMAGE=$runner")
+    args+=(--build-arg "AX_AGENT_IMAGE=$runner" --label "io.dev-agent.core-runner=$runner")
     ;;
   *) printf 'Unknown AX image component: %s\n' "$component" >&2; exit 2 ;;
 esac
