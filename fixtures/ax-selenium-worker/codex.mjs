@@ -60,6 +60,10 @@ try {
   emit({ type: "thread.started", thread_id: "617615d4-afde-4fcc-9514-1c5e9a0a8984" });
   emit({ type: "turn.started" });
   stage = "webdriver-start";
+  const status = JSON.parse(invoke("status"));
+  if (status.ready !== true || JSON.stringify(Object.keys(status).sort()) !== '["message","ready"]') {
+    throw new Error("Expected a broker-only readiness response");
+  }
   const started = JSON.parse(invoke("start", page));
   stage = "webdriver-page";
   if (!/^[a-f0-9]{32}$/u.test(started.seleniumSessionId) || invoke("text", "#proof") !== marker) {

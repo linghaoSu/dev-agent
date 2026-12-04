@@ -104,11 +104,12 @@ export async function hostTaskBrowser(input: {
         return;
       }
       const prefix = `/${token}/wd/hub`;
-      if (!url.startsWith(prefix + "/session") || !request.method) { response.writeHead(404).end(); return; }
+      const isStatus = request.method === "GET" && url === prefix + "/status";
+      if ((!isStatus && !url.startsWith(prefix + "/session")) || !request.method) { response.writeHead(404).end(); return; }
       diagnostic.attempts++;
       if (url === prefix + "/session" && request.method === "POST") diagnostic.create++;
       else diagnostic.commands++;
-      if (!issued && url === prefix + "/session" && request.method === "POST") {
+      if (!issued && (isStatus || url === prefix + "/session" && request.method === "POST")) {
         const deadline = performance.now() + 4_000;
         do {
           const task = await input.readTask(taskId);

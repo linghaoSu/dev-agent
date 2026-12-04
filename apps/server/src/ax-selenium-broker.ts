@@ -1,6 +1,6 @@
 import type { GridCreateReceipt, PendingBrowserSession, postgresAxBrowserSessions } from "./ax-browser-session-binding.ts";
 
-type BrowserBindings = Pick<ReturnType<typeof postgresAxBrowserSessions>, "reserve" | "confirm" | "permitsCommand" | "markClosed">;
+type BrowserBindings = Pick<ReturnType<typeof postgresAxBrowserSessions>, "reserve" | "confirm" | "permitsCommand" | "markClosed" | "hasClosed" | "retireRejected">;
 
 /** Leased by the trusted allocator. None of these values come from the Guest. */
 export interface AxSeleniumDisplayLease {
@@ -26,6 +26,7 @@ interface ActiveSession {
   readonly lease: AxSeleniumDisplayLease;
   closing?: Promise<void>;
   gridClosed?: true;
+  recordingFinalized?: true;
   bindingClosed?: true;
   retiring?: Promise<void>;
 }
@@ -78,9 +79,14 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
     entry.retiring = (async () => {
       await close(entry);
       const { lease, receipt, request } = entry;
-      if (!entry.bindingClosed) {
+      if (!entry.recordingFinalized) {
         await lease.finalizeRecording(receipt.gridSessionId);
-        if (!await bindings.markClosed(request, receipt)) throw new Error("Browser close binding was not confirmed");
+        entry.recordingFinalized = true;
+      }
+      if (!entry.bindingClosed) {
+        if (!await bindings.markClosed(request, receipt) &&
+            !await bindings.retireRejected(request, "confirmed-no-session") &&
+            !await bindings.hasClosed(request, receipt)) throw new Error("Browser close binding was not confirmed");
         entry.bindingClosed = true;
       }
       await lease.release();
@@ -95,24 +101,38 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
 
   return {
     async forward(input: PendingBrowserSession, method: string, path: string, body?: Uint8Array<ArrayBuffer>): Promise<Response> {
+      if (method === "GET" && path === "/status") {
+        return Response.json({ value: { ready: true, message: "Browser broker available. Display capacity is checked on session creation." } });
+      }
       if (method === "POST" && path === "/session") {
         const lease = await allocator.acquire(input);
         if (!lease) return reject(503, "no browser display available");
-        if (!await bindings.reserve(input)) {
+        const reserved = await bindings.reserve(input).catch(async error => {
+          await lease.release();
+          throw error;
+        });
+        if (!reserved) {
           await lease.release();
           return reject(409, "browser request already reserved or task is not ready");
         }
         const response = await dispatch(lease.gridEndpoint, method, path, body);
         // Keep uncertain dispatch fenced; release only after exact Grid close.
-        if (!response.ok) return response;
-        const payload = await response.clone().json() as { value?: { sessionId?: unknown } };
+        if (!response.ok) return reject(response.status, "Grid did not confirm browser creation");
+        const payload = await response.json() as { value?: { sessionId?: unknown; capabilities?: Record<string, unknown> } };
         const id = payload?.value?.sessionId;
         if (typeof id !== "string" || !/^[a-f0-9]{32}$/u.test(id)) return reject(502, "unknown Grid session");
         const receipt = { gridSessionId: id, displayId: lease.displayId };
-        if (!await bindings.confirm(input, receipt)) return reject(409, "browser binding not applied");
         active.set(key(input), { lease, request: input, receipt });
+        if (!await bindings.confirm(input, receipt)) return reject(409, "browser binding not applied");
         await lease.observeCreated(receipt);
-        return response;
+        // The transport has no authenticated CDP/BiDi upgrade yet. Return
+        // browser identity only; Grid/debugger/viewer URLs stay server-side.
+        const capabilities: Record<string, string> = {};
+        for (const name of ["browserName", "browserVersion", "platformName"]) {
+          const value = payload.value?.capabilities?.[name];
+          if (typeof value === "string") capabilities[name] = value;
+        }
+        return Response.json({ value: { sessionId: id, capabilities } }, { status: response.status });
       }
 
       const matched = commandPath.exec(path);
