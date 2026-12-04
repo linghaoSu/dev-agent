@@ -56,7 +56,7 @@ describe("public release workflow", () => {
       writeFileSync(join(directory, "docker"), `#!/usr/bin/env bash
 set -euo pipefail
 [[ "$#" == 6 && "$1" == --config && "$2" != "$DOCKER_CONFIG" && "$3 $4 $5" == "buildx imagetools inspect" ]]
-[[ -z "${DOCKER_AUTH_CONFIG+x}" ]]
+if printenv DOCKER_AUTH_CONFIG >/dev/null; then exit 1; fi
 [[ "$BUILDX_CONFIG" == "$2/buildx" ]]
 jq -e '. == {"auths":{"ghcr.io":{}}}' "$2/config.json" >/dev/null
 printf '%s\\n' "$6" >> "$RECEIPT"
