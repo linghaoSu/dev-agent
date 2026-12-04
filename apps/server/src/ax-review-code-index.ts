@@ -2,8 +2,7 @@ import { createHash } from "node:crypto";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import { AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
-import { HOVER_FALLBACK_TYPESCRIPT_DIR } from "./runner-image-paths.ts";
-import { CODE_INDEX_EXTRACTOR_PATH } from "./services/code-index/code-index-run.ts";
+import { CODE_INDEX_EXTRACTOR_PATH, HOVER_FALLBACK_TYPESCRIPT_DIR } from "./runner-image-paths.ts";
 
 // Base64 and receipt metadata must fit within the Guest's 10 MiB stdout spool.
 const INDEX_BYTES = 7 * 1024 * 1024;
