@@ -17,18 +17,18 @@ interface EvidenceDockerRuntime {
   apiKey: string;
 }
 
+export interface DockerPrivateEvidenceIdentity {
+  backend: "docker";
+  taskId: string;
+  attemptId: string;
+  inputSha256: string;
+  imageId: string;
+  containerId: string;
+}
+
 export interface DockerPrivateEvidenceResult {
   answer: string;
-  receipt: {
-    backend: "docker";
-    taskId: string;
-    attemptId: string;
-    inputSha256: string;
-    imageId: string;
-    containerId: string;
-    exitCode: 0;
-    removed: true;
-  };
+  receipt: DockerPrivateEvidenceIdentity & { exitCode: 0; removed: true };
 }
 
 function docker(args: string[], options: {
@@ -61,6 +61,9 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   prompt: string;
   timeoutMs: number;
   signal?: AbortSignal;
+  // The caller must atomically bind this inert container to the running Task.
+  // Rejection or a lost reply never authorizes starting it.
+  claimContainer(identity: Readonly<DockerPrivateEvidenceIdentity>): Promise<boolean>;
 }): Promise<DockerPrivateEvidenceResult> {
   const imageId = runtime.image;
   if (!/^sha256:[a-f0-9]{64}$/.test(imageId) || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(runtime.network) ||
@@ -90,7 +93,7 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   const name = `dev-agent-private-evidence-${randomUUID()}`;
   const [cli, ...args] = buildCodexEvidenceCommand({ executable: "/usr/local/bin/codex", workspace });
   let containerId: string | undefined;
-  let answer: string;
+  let result: DockerPrivateEvidenceResult;
   try {
     const id = await docker([
       "create", "--name", name, "--interactive", "--pull", "never", "--network", networkId,
@@ -106,6 +109,20 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     ], { stage: "container creation", signal });
     if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("Invalid private Docker container receipt");
     containerId = id;
+    const identity: DockerPrivateEvidenceIdentity = {
+      backend: "docker", taskId: input.taskId, attemptId: input.attemptId,
+      inputSha256: createHash("sha256").update(input.prompt).digest("hex"),
+      imageId, containerId: id,
+    };
+    signal?.throwIfAborted();
+    let claimed: boolean;
+    try {
+      claimed = await input.claimContainer(Object.freeze(identity));
+    } catch {
+      throw new Error("Private Docker evidence claim is unconfirmed");
+    }
+    if (claimed !== true) throw new Error("Private Docker evidence claim is unconfirmed");
+    signal?.throwIfAborted();
     const stdout = await docker(["start", "--attach", "--interactive", id], {
       stage: "Codex execution", signal, timeout: input.timeoutMs, stdin: `${runtime.apiKey}\n${input.prompt}`,
     });
@@ -115,7 +132,7 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     const output = finalAssistantMessage(parseAgentTranscript(stdout.split("\n").map(message => ({ stream: "stdout" as const, timestamp: "", message }))));
     const safe = output && createTaskRedactor({ secrets: [runtime.apiKey] }).redact(output).trim();
     if (!safe || safe.length > 24_000) throw new Error("Private Docker evidence has no bounded answer");
-    answer = safe;
+    result = { answer: safe, receipt: { ...identity, exitCode: 0, removed: true } };
   } finally {
     // The random name is reserved for this invocation. It lets cleanup reconcile
     // an interrupted create even when Docker did not return the new ID.
@@ -127,12 +144,5 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
       await docker(["rm", "-f", name], { stage: "unconfirmed container removal" }).catch(() => undefined);
     }
   }
-  return {
-    answer,
-    receipt: {
-      backend: "docker", taskId: input.taskId, attemptId: input.attemptId,
-      inputSha256: createHash("sha256").update(input.prompt).digest("hex"),
-      imageId, containerId: containerId!, exitCode: 0, removed: true,
-    },
-  };
+  return result;
 }

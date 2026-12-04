@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { prepareDockerPrivateQuestions } from "./questions.ts";
 import { runDockerPrivateEvidence } from "../../packages/runner/src/docker-private-evidence.ts";
 
 const exec = promisify(execFile);
@@ -29,6 +30,7 @@ function activeContainers() {
 async function requestCount() {
   return (await run("logs", provider)).split("\n").filter(line => line === "private-evidence-request-accepted").length;
 }
+const database = await prepareDockerPrivateQuestions();
 try {
   await run("network", "create", "--internal", network);
   await run("run", "-d", "--name", provider, "--network", network, "--entrypoint", "node", image, "/fixture/provider.mjs");
@@ -36,9 +38,36 @@ try {
     "fetch(\"http://127.0.0.1:8080/health\").then(r=>{if(r.status!==204)process.exitCode=1},()=>{process.exitCode=1})")
     .then(() => true, () => false));
 
-  const capture = runDockerPrivateEvidence(runtime, task);
+  const scope = await database.create();
+  const firstCreated = Promise.withResolvers<string>();
+  const allowDispatch = Promise.withResolvers<void>();
+  const capture = runDockerPrivateEvidence(runtime, {
+    ...task, taskId: scope.taskId,
+    async claimContainer(identity) {
+      assert.equal(await run("inspect", "--format", "{{.State.Status}}", identity.containerId), "created");
+      const won = await database.primary.claim(scope, identity);
+      assert.equal(won, true);
+      firstCreated.resolve(identity.containerId);
+      await allowDispatch.promise;
+      return won;
+    },
+  });
   let captureError: unknown;
-  capture.catch(error => { captureError = error; });
+  capture.catch(error => { captureError = error; firstCreated.reject(error); });
+  const firstId = await firstCreated.promise;
+  let rejectedId: string | undefined;
+  await assert.rejects(runDockerPrivateEvidence(runtime, {
+    ...task, taskId: scope.taskId, attemptId: "second-connection",
+    async claimContainer(identity) {
+      rejectedId = identity.containerId;
+      assert.equal(await run("inspect", "--format", "{{.State.Status}}", identity.containerId), "created");
+      return database.secondary.claim(scope, identity);
+    },
+  }), /Private Docker evidence claim is unconfirmed/);
+  assert(rejectedId && rejectedId !== firstId);
+  assert.equal(await activeContainers(), firstId);
+  assert.equal(await requestCount(), 0);
+  allowDispatch.resolve();
   await until(async () => {
     if (captureError) throw captureError;
     const rejection = (await run("logs", provider)).split("\n").find(line => /^rejected-fixture-request bearer=(?:true|false) evidence=(?:true|false) tools=(?:true|false)$/.test(line));
@@ -46,7 +75,7 @@ try {
     return await requestCount() === 1;
   });
   const id = await activeContainers();
-  assert.match(id, /^[a-f0-9]{64}$/);
+  assert.equal(id, firstId);
   const [state] = JSON.parse(await run("inspect", id));
   assert.equal(state.Id, id);
   assert.equal(state.Image, image);
@@ -63,25 +92,61 @@ try {
   const result = await capture;
   assert.equal(result.answer, `The fixed old-side symbol is ${marker}.`);
   assert.deepEqual(result.receipt, {
-    backend: "docker", taskId: task.taskId, attemptId: task.attemptId,
+    backend: "docker", taskId: scope.taskId, attemptId: task.attemptId,
     inputSha256: createHash("sha256").update(prompt).digest("hex"),
     imageId: image, containerId: id, exitCode: 0, removed: true,
   });
   assert.equal(await activeContainers(), "");
 
-  // The second process is cancelled only after a verified native Responses request.
+  assert.equal(await database.primary.stage({ ...scope, runOwner: "other-worker" }, result.receipt, result.answer), false);
+  assert.equal(await database.primary.stage(scope, { ...result.receipt, containerId: rejectedId }, result.answer), false);
+  assert.equal(await database.primary.stage(scope, result.receipt, result.answer), true);
+  assert.equal((await database.questions.listForOwner(database.viewer)).find(question => question.id === scope.questionId)?.answer, null);
+  assert.equal(await database.secondary.settle({ ...scope, gitlabUserId: 32 }, result.receipt), false);
+  assert.equal(await database.secondary.settle(scope, result.receipt), true);
+  assert.equal(await database.primary.settle(scope, result.receipt), false);
+  assert.equal((await database.questions.listForOwner(database.viewer)).find(question => question.id === scope.questionId)?.answer, result.answer);
+  assert.deepEqual(await database.questions.listForOwner({ ...database.viewer, gitlabUserId: 32 }), []);
+  await database.assertNoTaskContext(scope.taskId, marker);
+
+  // A real database commit with a deliberately lost callback reply is not
+  // authority to start. The exact claim remains and a second attempt loses.
+  const unknown = await database.create();
+  let lostId: string | undefined;
+  await assert.rejects(runDockerPrivateEvidence(runtime, {
+    ...task, taskId: unknown.taskId,
+    async claimContainer(identity) {
+      assert.equal(await database.primary.claim(unknown, identity), true);
+      lostId = identity.containerId;
+      throw new Error("Simulated lost PostgreSQL acknowledgement");
+    },
+  }), /Private Docker evidence claim is unconfirmed/);
+  assert(lostId);
+  await assert.rejects(runDockerPrivateEvidence(runtime, {
+    ...task, taskId: unknown.taskId, attemptId: "after-unknown",
+    claimContainer: identity => database.secondary.claim(unknown, identity),
+  }), /Private Docker evidence claim is unconfirmed/);
+  assert.equal(await activeContainers(), "");
+  assert.equal(await requestCount(), 1);
+
+  // Cancel only after the accepted container makes a real Responses request.
   await run("exec", provider, "rm", "/tmp/release-provider");
   const abort = new AbortController();
-  const cancelled = runDockerPrivateEvidence(runtime, { ...task, attemptId: "cancelled", signal: abort.signal });
+  const stopped = await database.create();
+  const cancelled = runDockerPrivateEvidence(runtime, {
+    ...task, taskId: stopped.taskId, attemptId: "cancelled", signal: abort.signal,
+    claimContainer: identity => database.primary.claim(stopped, identity),
+  });
   cancelled.catch(() => {});
   await until(async () => await requestCount() === 2);
   abort.abort();
   await assert.rejects(cancelled, /^Error: Private Docker evidence failed at Codex execution$/);
   assert.equal(await activeContainers(), "");
-  console.log(`docker-private-evidence container=${id} image=${image} result=verified cancelled_container=removed`);
+  console.log(`docker-private-evidence container=${id} image=${image} result=verified two_connections=verified lost_ack=no_start cancelled_container=removed`);
 } finally {
   const remaining = await activeContainers().catch(() => "");
   for (const id of remaining.split("\n").filter(Boolean)) await run("rm", "-f", id).catch(() => "");
   await run("rm", "-f", provider).catch(() => "");
   await run("network", "rm", network).catch(() => "");
+  await database.close();
 }
