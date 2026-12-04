@@ -39,6 +39,7 @@ const loopback = (address: string | undefined) => {
   return `http://${address}`;
 };
 const hostGitLab = loopback(process.env.FIXTURE_GITLAB_ADDRESS);
+const fixtureAtespace = config.ax.atespace;
 const fixtureWire = loopback(process.env.FIXTURE_NATIVE_RECEIPT_ADDRESS);
 const redis = new URL(loopback(process.env.FIXTURE_REDIS_ADDRESS));
 const queue = createTaskQueue(`redis://${redis.host}/1`, { name: "ax-controlled-rollout", concurrency: 1 });
@@ -122,11 +123,31 @@ try {
   await within(stage, 15_000, queue.enqueue(task.id));
 
   const awaitTerminal = async (id: string) => {
-    let last = "";
+    let last = "", lastSide = "";
+    const safe = (value?: string) => value && /^[a-zA-Z0-9_-]{1,50}$/.test(value) ? value : "none";
     for (let attempt = 0; attempt < 120; attempt++) {
       const current = await within("Task state read", 5_000, store.getTask(id));
       assert(current, "Queued fixture task must remain queryable");
-      const state = `${current.status}/${current.workerPhase ?? "none"}`;
+      const payload = current.payload as {
+        runnerControlledBackend?: { state?: string };
+        runnerSandbox?: { name?: string; atespace?: string };
+      } | undefined;
+      const checkpoint = current.runnerExecution;
+      const state = `${current.status}/${current.workerPhase ?? "none"} controlled=${safe(payload?.runnerControlledBackend?.state)}`
+        + ` sandbox=${Boolean(payload?.runnerSandbox)} workspace=${Boolean(current.workspacePath)}`
+        + ` execution=${safe(checkpoint?.phase)}`;
+      const route = payload?.runnerSandbox;
+      if (attempt % 12 === 0 && route?.name && /^ci-agent-[0-9a-f]{40}$/.test(route.name) && route.atespace === fixtureAtespace) {
+        const observed = await within("AX Task state", 3_000, backend!.worker.client.getTask({
+          name: route.name, atespace: route.atespace,
+        }, AbortSignal.timeout(2_500))).then(task => ({
+          phase: safe(task?.status?.phase),
+          conditions: task?.status?.conditions?.map(condition => safe(condition.reason)) ?? [],
+        }), () => ({ error: "AX Task status unavailable" }));
+        const side = JSON.stringify(observed);
+        if (side !== lastSide) console.log(`Worker fixture: ${stage} AX Task ${side}`);
+        lastSide = side;
+      }
       if (state !== last) console.log(`Worker fixture: ${stage} state=${state}`);
       last = state;
       if (!["PENDING", "RUNNING"].includes(current.status)) return current;
