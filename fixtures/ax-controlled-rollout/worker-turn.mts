@@ -250,7 +250,7 @@ try {
       const result = { matchedNativeBirth: false, matchedNativeUid: false, effectiveProxyMatches: false,
         effectiveNoProxyMatches: false, effectiveSystemTrust: false, effectiveCwdMatches: false,
         bridgeTurnStarted: false, bridgeTurnCompleted: false, bridgeErrorEvent: false, bridgeNativeExit: false,
-        bridgeRuntimeUnknown: false, bridgeJournalRead: false };
+        bridgeRuntimeUnknown: false, bridgeJournalRead: false, turnErrors: [] };
       try {
         result.matchedNativeBirth = matchesBirth();
         const owner = fs.readFileSync(dir + "/status", "utf8").match(/^Uid:\\s+(\\d+)\\s+(\\d+)/m);
@@ -293,7 +293,19 @@ try {
             result.bridgeRuntimeUnknown ||= event.kind === "runtime-unknown";
             if (event.kind !== "native-notification") continue;
             const method = event.message?.method, params = event.message?.params;
-            if (method === "error" && params?.turnId === turn) result.bridgeErrorEvent = true;
+            if (method === "error" && params?.turnId === turn) {
+              result.bridgeErrorEvent = true;
+              if (result.turnErrors.length < 8) {
+                const info = params.error?.codexErrorInfo;
+                const name = typeof info === "string" ? info : info && typeof info === "object" ? Object.keys(info)[0] : undefined;
+                const allowed = ["httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected",
+                  "responseTooManyFailedAttempts", "unauthorized", "badRequest", "sandboxError", "modelNotFound", "other"];
+                const kind = allowed.includes(name) ? name : "unclassified";
+                const status = kind !== "unclassified" && typeof info === "object" && info ? info[kind]?.httpStatusCode : null;
+                result.turnErrors.push({ kind, retry: params.willRetry === true,
+                  status: Number.isInteger(status) && status >= 100 && status <= 599 ? status : null });
+              }
+            }
             if (params?.turn?.id !== turn) continue;
             result.bridgeTurnStarted ||= method === "turn/started";
             result.bridgeTurnCompleted ||= method === "turn/completed";
@@ -301,7 +313,51 @@ try {
           result.bridgeJournalRead = true;
         } finally { fs.closeSync(fd); }
       } catch {}
-      process.stdout.write(JSON.stringify(result));
+      // The single manual CONNECT is separate from the native wire counts already
+      // sampled by the Worker. The endpoint is fixed and receives no credential.
+      function syntheticConnect() {
+        const http = require("node:http"), tls = require("node:tls");
+        return new Promise(resolve => {
+          const receipt = { connect: null, tls: "not-attempted", http: null };
+          let socket, encrypted;
+          const done = () => {
+            clearTimeout(timer);
+            request.destroy();
+            encrypted?.destroy();
+            socket?.destroy();
+            resolve(receipt);
+          };
+          const timer = setTimeout(done, 1800);
+          const request = http.request({ host: "native-wire.ax-controlled-rollout.svc.cluster.local", port: 8080,
+            method: "CONNECT", path: "api.openai.com:443", headers: { Host: "api.openai.com:443" } });
+          request.once("error", done);
+          request.once("connect", (response, connection, head) => {
+            socket = connection;
+            receipt.connect = response.statusCode;
+            if (response.statusCode !== 200 || head.length) return done();
+            encrypted = tls.connect({ socket, servername: "api.openai.com",
+              ca: fs.readFileSync("/etc/ssl/certs/ca-certificates.crt"), rejectUnauthorized: true });
+            encrypted.once("error", error => {
+              receipt.tls = ["UNABLE_TO_VERIFY_LEAF_SIGNATURE", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+                "CERT_HAS_EXPIRED", "ERR_TLS_CERT_ALTNAME_INVALID"].includes(error.code) ? "certificate-refused" : "transport-failed";
+              done();
+            });
+            encrypted.once("secureConnect", () => {
+              receipt.tls = "verified";
+              encrypted.write("GET /v1/responses HTTP/1.1\\r\\nHost: api.openai.com\\r\\nConnection: close\\r\\n\\r\\n");
+            });
+            let headers = "";
+            encrypted.on("data", chunk => {
+              headers += chunk.toString("ascii");
+              if (headers.length > 1024) return done();
+              const line = headers.match(/^HTTP\\/1[.]1 ([1-5][0-9]{2}) [^\\r]+\\r\\n/);
+              if (line) { receipt.http = Number(line[1]); done(); }
+            });
+          });
+          request.end();
+        });
+      }
+      syntheticConnect().then(connect => process.stdout.write(JSON.stringify({ ...result, connect })));
     `;
     try {
       const probeSignal = AbortSignal.timeout(4_500);
@@ -319,11 +375,25 @@ try {
         },
       });
       assert.equal(result.process.exitCode, 0);
-      const observed = JSON.parse(receipt) as Record<string, unknown>;
+      const observed = JSON.parse(receipt) as Record<string, unknown> & {
+        connect?: { connect?: unknown; tls?: unknown; http?: unknown };
+        turnErrors?: Array<{ kind?: unknown; retry?: unknown; status?: unknown }>;
+      };
       const fields = ["matchedNativeBirth", "matchedNativeUid", "effectiveProxyMatches", "effectiveNoProxyMatches",
         "effectiveSystemTrust", "effectiveCwdMatches", "bridgeTurnStarted", "bridgeTurnCompleted",
         "bridgeErrorEvent", "bridgeNativeExit", "bridgeRuntimeUnknown", "bridgeJournalRead"];
-      return { ...verified, nativeInspection: Object.fromEntries(fields.map(key => [key, observed[key] === true])) };
+      const httpStatus = (value: unknown) => typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599 ? value : null;
+      const allowed = ["httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected",
+        "responseTooManyFailedAttempts", "unauthorized", "badRequest", "sandboxError", "modelNotFound", "other"];
+      const errors = Array.isArray(observed.turnErrors) ? observed.turnErrors.slice(0, 8).map(error => ({
+        kind: typeof error?.kind === "string" && allowed.includes(error.kind) ? error.kind : "unclassified",
+        retry: error?.retry === true, status: httpStatus(error?.status),
+      })) : [];
+      const tls = observed.connect?.tls;
+      return { ...verified, nativeInspection: Object.fromEntries(fields.map(key => [key, observed[key] === true])),
+        errors, manualWire: { connect: httpStatus(observed.connect?.connect),
+          tls: typeof tls === "string" && ["not-attempted", "verified", "certificate-refused", "transport-failed"].includes(tls) ? tls : "unavailable",
+          http: httpStatus(observed.connect?.http) } };
     } catch {
       return { ...verified, nativeInspection: "unavailable" };
     }
