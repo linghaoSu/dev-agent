@@ -91,10 +91,6 @@ export async function handleAxMrSessionCommand({
 }: AxMrSessionInput): Promise<Record<string, unknown>> {
   const post = async (body: string) => gitlabClient?.createMergeRequestNote?.({ projectId, mergeRequestIid, body });
   const failureStatus = action === "open" ? "session_open_failed" : "session_url_failed";
-  const refuse = async (reason: string, message: string) => {
-    await post(message);
-    return { status: failureStatus, reason };
-  };
   const receipt = webhookAuthenticated || action !== "open" || !store.consumeAxMrSessionNote
     ? undefined
     : await verifyUnsignedSessionNote({ payload, projectId, mergeRequestIid, gitlabClient, webhookDecisionConfig });
@@ -102,6 +98,20 @@ export async function handleAxMrSessionCommand({
   if (receipt && !canUseNoteAt(receipt.createdAt, Date.now())) {
     return { status: failureStatus, reason: "session_note_stale" };
   }
+  let consumed = false;
+  const consumeOnce = async () => {
+    if (!receipt || consumed) return;
+    if (!canUseNoteAt(receipt.createdAt, Date.now())) return "session_note_stale";
+    consumed = Boolean(await store.consumeAxMrSessionNote?.(projectId, mergeRequestIid, receipt.noteId));
+    if (!consumed) return "session_note_already_consumed";
+  };
+  const refuse = async (reason: string, message: string) => {
+    if (!gitlabClient?.createMergeRequestNote) return { status: failureStatus, reason };
+    const rejection = await consumeOnce();
+    if (rejection) return { status: failureStatus, reason: rejection };
+    await post(message);
+    return { status: failureStatus, reason };
+  };
   if (!userAuth.enabled || (action === "open" && !sessions.axSessionsAvailable())) {
     return refuse("oauth_ax_required", "此部署未提供 AX GitLab 登录会话，请联系部署方。");
   }
@@ -150,16 +160,14 @@ export async function handleAxMrSessionCommand({
       if (!(await commentMatchesCurrentDiff({ gitlabClient, projectId, mergeRequestIid }, details, headSha, receipt.createdAt))) {
         throw new SessionActionError("session_note_head_unverified", 409, "Post a new session command for the current merge request revision");
       }
-      if (!(await store.consumeAxMrSessionNote?.(projectId, mergeRequestIid, receipt.noteId))) {
-        throw new SessionActionError("session_note_already_consumed", 409, "This note already requested a session");
-      }
+      const rejection = await consumeOnce();
+      if (rejection) throw new SessionActionError(rejection, 409, "Post a new command to request a session");
     });
     ({ webUrl } = await openAxTaskSession({ store, sessions, gitlabUserClientFactory }, task, user, "gitlab", consumeNote));
   } catch (error) {
     if (!(error instanceof SessionActionError)) throw error;
-    if (error.reason === "session_note_already_consumed") return { status: failureStatus, reason: error.reason };
-    if (error.reason === "session_note_head_unverified") {
-      return refuse(error.reason, "无法确认这条会话命令对应当前 MR 版本。请重新发表评论，或在控制台的任务详情打开终端。");
+    if (receipt && ["session_note_already_consumed", "session_note_stale", "session_note_head_unverified", "gitlab_unavailable"].includes(error.reason)) {
+      return { status: failureStatus, reason: error.reason };
     }
     if (error.reason === "task_not_resumable" || error.reason === "merge_request_changed") {
       return refuse(error.reason, "当前 MR 的最新任务无法恢复 AX 会话，请确认 MR 仍开启并在当前提交执行 `/review`。");

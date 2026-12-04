@@ -106,9 +106,6 @@ describe("MR AX /session open", () => {
     try {
       f.getMergeRequestNote.mockResolvedValue({ ...realNote, created_at: new Date().toISOString() });
       await f.store.updateTask(f.task.id, { startedAt: new Date().toISOString() });
-      f.access.mockResolvedValueOnce(false);
-      expect((await f.command(realNote.body)).json()).toMatchObject({ reason: "insufficient_project_access" });
-      expect(f.store.consumeAxMrSessionNote).not.toHaveBeenCalled();
       expect((await f.command(realNote.body)).json()).toMatchObject({ status: "session_opened" });
       expect(f.getMergeRequestNote).toHaveBeenCalledWith(123, 45, 301);
       expect(f.authenticateUserId).toHaveBeenCalledWith(1);
@@ -117,6 +114,22 @@ describe("MR AX /session open", () => {
       await f.sessions.close(f.task.id);
       expect((await f.command(realNote.body)).json()).toMatchObject({ reason: "session_note_already_consumed" });
       expect(await f.store.getSession(f.task.id)).toMatchObject({ status: "CLOSED", gitlabUserId: 1 });
+    } finally { await f.app.close(); }
+  });
+
+  it.each(["login", "source"])("only posts one unsigned failure reply when %s is missing", async (missing) => {
+    const f = await fixture();
+    try {
+      f.getMergeRequestNote.mockResolvedValue({ ...realNote, created_at: new Date().toISOString() });
+      if (missing === "login") f.setUser(undefined);
+      else vi.spyOn(f.store, "findAxMergeRequestSessionSource").mockResolvedValue(undefined);
+      const responses = await Promise.all([f.command(realNote.body), f.command(realNote.body)]);
+      expect(responses.map(response => response.json().reason)).toEqual(expect.arrayContaining([
+        missing === "login" ? "gitlab_login_required" : "no_resumable_context",
+        "session_note_already_consumed",
+      ]));
+      expect(f.createMergeRequestNote).toHaveBeenCalledTimes(1);
+      expect(await f.store.getSession(f.task.id)).toBeUndefined();
     } finally { await f.app.close(); }
   });
 
@@ -191,6 +204,7 @@ describe("MR AX /session open", () => {
         .mockResolvedValueOnce([f.diffVersion, otherHead, returnedHead]);
       expect((await f.command(realNote.body)).json()).toMatchObject({ reason: "session_note_head_unverified" });
       expect((await f.command(realNote.body)).json()).toMatchObject({ reason: "session_note_head_unverified" });
+      expect(f.createMergeRequestNote).not.toHaveBeenCalled();
       expect(f.store.consumeAxMrSessionNote).not.toHaveBeenCalled();
       expect(await f.store.getSession(f.task.id)).toBeUndefined();
     } finally { await f.app.close(); }
