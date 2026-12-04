@@ -1,0 +1,108 @@
+# Interactive Sessions (Users)
+
+::: warning Availability
+MR sessions for AX projects require the operator to configure GitLab webhook verification and console sign-in. Legacy Docker WebTTY behavior below depends on the deployment.
+:::
+
+Commenting `/session open` on an MR gets you a terminal connected to the agent container. This page explains how to connect, who can connect, and what you can change inside a session. For command options see [Command reference](commands.md#session).
+
+## Opening a session
+
+Comment `/session open` on a Merge Request. With GitLab OAuth enabled, the bot creates a protected WebTTY link. It does not start the process immediately or publish a shareable CLI token in the comment. An open-mode Docker deployment without OAuth starts the process during `/session open` and posts token-bearing WebTTY and CLI details. Anyone with the token can attach until the session expires or closes, so keep those details private.
+
+On AX, sign in to the console with the same GitLab account you use to comment and hold Developer access or higher on the project. `/session open` posts a terminal link without a token in the MR comments for the latest resumable task at the current commit. Connecting requires signing in to GitLab as the session owner. The signed-in owner can retrieve the terminal link with `/session url` and can close the session in the console while they have Developer access or higher.
+
+For Docker sessions with OAuth, visitors first log in through the GitLab OAuth "Session / write operations" tier. The first user to attach is atomically bound as the session's actual user; the same user can reconnect, and other users are rejected. A session does not require the actual user to be the comment author, but every operation can be attributed to the actually logged-in user.
+
+## Credential and container isolation
+
+For Docker with OAuth, an isolated temporary runner container is started only on first attach; it does not reuse the retained container that holds the background bot token. The container receives only the current user's OAuth access token, the GitLab host, and the Git author/committer identity:
+
+- the token is passed in via an env-file on an extra Docker file descriptor, and never appears in the Docker argv, logs, Git remote, or workspace;
+- a temporary `GIT_ASKPASS` inside the container reads the token from the environment;
+- bot credentials such as `GITLAB_FE_PR_TOKEN` do not exist in the session environment;
+- the container and the askpass are deleted together when the session closes.
+
+A session lasts at most two hours and terminates when the OAuth access token expires. After logging in again, use `/session open` to create a new session; it never falls back to bot permissions.
+
+The two-hour window starts when you open the session, and reconnecting does not extend it.
+
+When a session reaches its own deadline, the task audit records the expiry with the original session ID, opening time, and deadline. Manual closure and earlier credential expiry follow their existing close paths.
+
+## Web, CLI, and iTerm
+
+To only follow a task's log without a writable Session, use [command-line watching](cli-watch.md).
+
+With OAuth enabled, the browser WebTTY connects to `/api/tasks/:id/session` using an HttpOnly OAuth cookie. A logged-in user can call `POST /api/tasks/:id/session/token` to generate a one-time CLI attach token valid for five minutes. Generating a new token invalidates the previous one. The server consumes the token as soon as it verifies that the token is valid, before checking the user and project access and attaching to the terminal. If attachment fails and the session is still open, generate a new CLI/iTerm token from the task’s Terminal tab and use the new command. iTerm uses the same one-time CLI command and needs no PAT.
+
+The standalone Docker terminal uses the remote terminal’s 120 columns and 40 rows. An AX link opens at the current session’s last confirmed remote size, or uses the remote default of 120 columns and 40 rows when no size has been confirmed. Fixed-size terminals scroll in smaller windows, preserve your position when you scroll away or read history, and resume following the cursor when you scroll back to it or type.
+
+After you generate a token on the Terminal tab, the CLI command has a Copy button that copies the exact command; when the browser refuses clipboard access it falls back to another copy method, and asks you to copy by hand if that also fails.
+
+The CLI command shown in the console, the MR comment and the iTerm link carries the token in the `CI_AGENT_SESSION_TOKEN` environment variable instead of a `--token` argument, so the token does not appear in the CLI process's arguments (process listings):
+
+```bash
+CI_AGENT_SESSION_TOKEN='<one-time-token>' ci-agent attach '<task-id>' --url 'wss://robot.example.com/api/tasks/<task-id>/session'
+```
+
+The repository CLI works the same way:
+
+```bash
+CI_AGENT_SESSION_TOKEN='<one-time-token>' pnpm attach <task-id> --url wss://robot.example.com/api/tasks/<task-id>/session
+```
+
+The CLI sends the token in the WebSocket handshake's `Authorization: Bearer` header, never in the URL; a self-managed reverse proxy must forward that header. The older `--token <one-time-token>` form still works (it wins when both are given), so previously copied commands keep connecting. The whole command line still goes into shell history; to keep the token out of it, paste it with `read -rs CI_AGENT_SESSION_TOKEN && export CI_AGENT_SESSION_TOKEN` first and then run the command without it.
+
+`/session url` merely re-publishes the current OAuth WebTTY link. `/session close` terminates the process and closes a Docker session. To close an AX session, use the task’s Terminal tab as the session owner with current Developer access or higher.
+
+On the console Terminal tab, the toolbar first shows that the connection is opening. Once connected, it shows that session verification and terminal preparation are still in progress. If preparation takes longer, keep waiting or try reconnecting to the same session. The terminal accepts input once ready and discards keys pressed during preparation. Older Docker servers fall back to the direct stream and accept input once connected.
+
+The standalone terminal page linked from an MR reply displays a connection message when its WebSocket opens. Wait until a terminal prompt appears before typing. If a console session ends or access is revoked, refresh the task to check its status and reopen the session if needed.
+
+When Docker starts a new terminal container, RTK and CodeGraph initialize without requiring keyboard input. The terminal still displays warnings when a tool fails and errors when startup is blocked.
+
+Scrolling ordinary history in the web terminal moves only the local view. Inside an agent's full-screen interface, the wheel sends at most one navigation command per 50 ms, so scrolling stops when the gesture stops and a large wheel event does not expand into many arrow keys. Ctrl, Shift, and horizontal gestures stay with the browser. Keyboard arrows, paste, and mouse clicks keep their order. The CLI sends terminal input as unchanged bytes, so legacy mouse coordinates and Chinese input split across frames are not rewritten.
+
+While task detail follows the cursor in a fixed-size terminal, it keeps more recent output in view above the cursor after an answer completes. Scrolling back through history preserves your reading position.
+
+## Console sessions on AX deployments
+
+Available when GitLab OAuth is enabled and the deployment sets `RUNNER_BACKEND=ax` or an AX rollout list (`RUNNER_AX_PROJECTS`); on any other deployment both endpoints below always return 503 with reason `oauth_ax_required`. Under the rollout only a task that ran on AX can get such a session; a task that ran on Docker returns 409 `task_not_resumable`.
+
+On AX a Session runs in a remote sandbox and continues from the task's confirmed execution (a verified Codex history is resumed).
+
+On the task's Terminal tab in the console, a finished task with a confirmed AX execution shows an "open session" button. Once open, the terminal connects with your current GitLab login, with no token to paste; the button becomes "close session", and a closed session can be reopened. Close is disabled when the session belongs to another user. When remote cleanup after a close is not yet confirmed, the page says so and offers to retry the close or refresh the session state; after an uncertain result the page never replays an action by itself, so refresh the state before acting again.
+
+When the AX console terminal supports size synchronization, it shows "syncing terminal size" after connecting and enables input after the remote side confirms. When no resize is awaiting confirmation, a fixed-size connection uses the last confirmed remote size, or 120 columns by 40 rows if none is saved. When you sign in with GitLab in a browser and the first probe verifies that the native process has no controlling terminal, the server rechecks session ownership and the input state, then continues directly at a fixed size. Reconnecting does not replay a resize whose result is still uncertain.
+
+If the AX console terminal fails before it is ready and offers **Reconnect at a fixed size**, use it to reconnect to the current session with the same GitLab login. The terminal uses the last confirmed remote size, or 120 columns by 40 rows if the session has no confirmed size. Input is enabled once the server confirms readiness. If another connection changes the remote size, the fixed-size connection asks you to reconnect.
+
+On first connecting from task details, the browser uses a fixed size if this session has no confirmed remote size. Once the fixed terminal is ready, **Try size synchronization** reconnects to the same session and attempts to negotiate size. Input waits for the remote size acknowledgment. If negotiation fails, you can use **Reconnect at a fixed size**.
+
+The console buttons call these endpoints:
+
+- `POST /api/tasks/:id/session/open`: empty body. Requires Developer or higher on the project. The server re-checks, with your own GitLab identity, that the MR is still open and its branches and head match the task; your existing OPEN Session is reused. Returns `{ "session": { "id", "status", "expiresAt", "gitlabUsername" } }`.
+- `POST /api/tasks/:id/session/close`: the body must be `{"sessionId": "<id returned by open>"}`. Closing requires both Session ownership and current Developer access or higher; a sessionId that no longer matches is refused, so a newer Session is never closed by mistake.
+
+A refusal carries a `reason`:
+
+| reason | Status | Meaning |
+| --- | --- | --- |
+| `oauth_ax_required` | 503 | Neither an AX deployment nor one with an AX rollout list, or OAuth is not enabled |
+| `invalid_request` | 400 | The body does not have the format above |
+| `merge_request_changed` | 409 | The MR closed or its branches/head changed; refresh the task |
+| `gitlab_unavailable` | 503 | The MR could not be re-checked with GitLab; retry later |
+| `task_not_resumable` / `task_retiring` | 409 | The task has not finished, has no confirmed AX execution to continue, or its sandbox is being retired |
+| `session_busy` | 409 | A previous startup or cleanup is still in progress |
+| `session_changed` | 409 | The Session was closed or replaced; refresh the task |
+| `session_owned_by_other_user` | 403 | The Session belongs to another GitLab user |
+| `cleanup_pending` | 409 | Closed, but sandbox, history archive or credential release is not yet confirmed; cleanup continues in the background |
+| `server_draining` | 503 | The server is restarting; reconnect shortly |
+
+A server restart does **not** close AX Sessions: the process stays in its remote sandbox and reconnecting after the restart resumes it; the WebSocket closes with 1012 "Server is restarting; reconnect". Closed or expired AX Sessions are stopped, archived, released and deleted by the server's reconciliation every 30 seconds. Under the rollout list (Docker still the main backend) there is one exception: an AX Session opened but not yet connected to a terminal is closed by the restart (it has no remote process yet); open it again afterwards.
+
+When a Claude Copilot session on AX closes or expires, the server can finish cleanup if it confirms the original process exited, even if the exit result file is missing. You can still view the saved, redacted terminal logs. Any final output that was still unsaved when the process exited may be unavailable.
+
+## Write boundaries
+
+New, explicit requests within a session can authorize modifications, Conventional Commits, and ordinary pushes under the current MR rules. Before pushing, it must confirm the remote source branch has not moved; force pushes and writes to the target branch or protected branches are forbidden. The MR description, historical comments, and `/ask` only provide context and grant no write permission.
