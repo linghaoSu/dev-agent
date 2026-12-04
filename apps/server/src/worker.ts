@@ -23,7 +23,7 @@ import type { TaskHandlerRegistry } from "./task-handlers.ts";
 import { applyTaskPrecheck, runLaneTask, type LaneTaskRunnerDeps } from "./lane-task-runner.ts";
 import type { AgentInputWriter, AgentMainRoundInput, AgentRoundOutcome, AgentRoundRunner, AgentTaskContext, AgentTaskHandler } from "./ports/task-handler.ts";
 import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./codex-session-history.ts";
-import { decideRunnerRoute, isAxMergeRequestAsk, payloadWithRunnerRoute, savedRunnerRoute, type RunnerRoute } from "./runner-route.ts";
+import { decideRunnerRoute, hasControlledAxRolloutRoute, isAxMergeRequestAsk, payloadWithRunnerRoute, savedRunnerRoute, type RunnerRoute } from "./runner-route.ts";
 import { backendSupport } from "./trigger-backend-support.ts";
 import { mergeRunnerContextReusePayload, NATIVE_RESUME_FALLBACK_PREFIX, runnerContextReuseFromPayload, type NativeResumeStatus, type PlanRevisionContext, type ResolvedPlanRevisionContext, type ResolvedRunnerContextReuse, type RunnerContextReuse } from "./context-reuse.ts";
 import type { GitLabContextProviderLike } from "./gitlab-context.ts";
@@ -5433,7 +5433,8 @@ export class Worker {
     // recorded one keeps it. Without the controlled backend the route is retained.
     const controlledSandbox = (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined
       || Boolean(this.config.taskControl && task.agent === "codex" && credential?.method && ["oauth", "apikey"].includes(credential.method)
-        && !(task.payload as { runnerSandbox?: unknown } | undefined)?.runnerSandbox);
+        && !(task.payload as { runnerSandbox?: unknown } | undefined)?.runnerSandbox
+        && (this.preparation.ax || hasControlledAxRolloutRoute(task, this.config.axProjects ?? [])));
     if (controlledSandbox && !ax.controlled) {
       const { AxAgentExecutionPendingError } = await import("./ax-task-agent.ts");
       throw new AxAgentExecutionPendingError(new Error("Controlled AX backend configuration is unavailable; retaining its original route"));

@@ -1,5 +1,7 @@
 # Deployment environment variable reference
 
+Controlled Codex tasks require AX as the primary backend or Docker with explicit AX rollout projects. The Docker rollout offers control only for listed projects whose tasks were claimed on AX. Configure the controlled Codex model and the read-only Substrate address, and use an immutable AX runner image digest. Finish any controlled tasks before removing the last rollout project.
+
 ## Environment Variables
 
 | Setting | Module |

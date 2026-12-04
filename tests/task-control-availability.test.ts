@@ -32,6 +32,24 @@ describe("public AX task control capability", () => {
     f.process.pid = 2; f.process.command = ["replacement-owner"];
     expect(await f.available(f.task, f.state, "read")).toBe(false);
   });
+  it("limits rollout access to the frozen AX route of a listed project without probing other tasks", async () => {
+    const f = fixture();
+    f.task.project = { id: 123, pathWithNamespace: "synthetic/project" };
+    const available = createAxTaskControlAvailability({ getProcess: f.getProcess }, ["synthetic/project"]);
+    for (const route of [undefined, "docker"]) {
+      f.task.payload.runnerRoute = route;
+      for (const purpose of ["approve", "read", "write"] as const) expect(await available(f.task, f.state, purpose)).toBe(false);
+    }
+    f.task.payload.runnerRoute = "ax";
+    expect(await createAxTaskControlAvailability({ getProcess: f.getProcess }, ["0", "999"])(f.task, f.state, "approve")).toBe(false);
+    f.task.containerId = "retained-docker";
+    expect(await available(f.task, f.state, "write")).toBe(false);
+    expect(f.getProcess).not.toHaveBeenCalled();
+    delete f.task.containerId;
+    expect(await available(f.task, f.state, "approve")).toBe(true);
+    expect(f.getProcess).toHaveBeenCalledOnce();
+  });
+
   it.each(["actor", "credential", "legacy", "expired", "native"])("does not advertise control after %s binding drift", async kind => {
     const f = fixture();
     if (kind === "actor") f.task.triggerActor.gitlabUserId = 80;

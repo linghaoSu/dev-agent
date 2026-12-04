@@ -117,7 +117,7 @@ ci-agent connect <task-id> --server https://ci-agent.example.com
 
 `connect` 先像 `attach` 一样显示原任务输出。空行、只含空白的输入和输入结束（EOF）都不会申请接管，原任务照常自动执行。
 
-**接管需要部署启用 AX 运行时**：只有部署装配了受控 Codex 运行时，服务端才会提供接管配对与控制接口。未启用时（目前的默认部署即如此），首次实际输入后命令显示 `ci-agent: control pairing unavailable`，这一行不会发送，观看照常继续；CLI 不会为此创建新的执行。
+**接管需要部署启用 AX 运行时**：只有部署装配了受控 Codex 运行时，服务端才会提供接管配对与控制接口。 Docker 作为主后端时，仅 AX 灰度名单内且首次领取走 AX 的合格 Codex 任务可接管。未启用时（目前的默认部署即如此），首次实际输入后命令显示 `ci-agent: control pairing unavailable`，这一行不会发送，观看照常继续；CLI 不会为此创建新的执行。
 
 在启用了 AX 运行时的部署上：
 

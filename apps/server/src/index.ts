@@ -474,9 +474,11 @@ const app = await createServerApp({
   queue,
   // AX controlled tasks only: CLI takeover of a controlled Codex turn. Without
   // a controlled AX backend the routes answer 503, exactly as before.
-  ...(axBackend?.worker.controlled ? { cliControl: {
-    store: axBackend.worker.controlled.store,
-    available: (await import("./task-control-availability.ts")).createAxTaskControlAvailability(axBackend.worker.guest),
+  ...(loadedAxBackend?.worker.controlled ? { cliControl: {
+    store: loadedAxBackend.worker.controlled.store,
+    available: (await import("./task-control-availability.ts")).createAxTaskControlAvailability(
+      loadedAxBackend.worker.guest, axBackend ? undefined : config.axProjects ?? [],
+    ),
   } } : {}),
   runner,
   axCredentialDb: axBackend?.worker.db,
