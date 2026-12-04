@@ -44,7 +44,7 @@ openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj "/CN=Disposable Codex fi
   -keyout "$tmp/ca.key" -out "$tmp/image/fixture-ca.crt" 2>/dev/null
 openssl req -new -newkey rsa:2048 -noenc -subj "/CN=api.openai.com" \
   -keyout "$tmp/leaf.key" -out "$tmp/leaf.csr" 2>/dev/null
-printf "subjectAltName=DNS:api.openai.com\nextendedKeyUsage=serverAuth\n" > "$tmp/leaf.ext"
+printf "subjectAltName=DNS:api.openai.com,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n" > "$tmp/leaf.ext"
 openssl x509 -req -days 1 -in "$tmp/leaf.csr" -CA "$tmp/image/fixture-ca.crt" -CAkey "$tmp/ca.key" \
   -CAcreateserial -extfile "$tmp/leaf.ext" -out "$tmp/leaf.pem" 2>/dev/null
 kubectl_kind -n "$namespace" create secret generic native-wire-tls --from-file=leaf.key="$tmp/leaf.key" --from-file=leaf.pem="$tmp/leaf.pem"
@@ -85,7 +85,7 @@ docker run --pull=never --rm --network none --read-only --cap-drop ALL \
   --mount "type=bind,source=$tmp/native-wire.pem,target=/run/fixture/leaf.pem,readonly" \
   --mount "type=bind,source=$tmp/native-wire.key,target=/run/fixture/leaf.key,readonly" \
   --mount "type=bind,source=$fixture_source,target=/opt/fixture,readonly" \
-  "$AX_RUNNER_IMAGE" /opt/fixture/check-native-wire.mjs
+  "$AX_RUNNER_IMAGE" /opt/fixture/probe/app-server.mjs
 
 
 cat <<YAML | kubectl_kind -n "$namespace" create -f -
