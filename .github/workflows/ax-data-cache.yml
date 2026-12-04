@@ -1,4 +1,4 @@
-name: Verify AX DATA cache reuse
+name: Verify isolated AX lifecycle
 
 on:
   pull_request:
@@ -6,6 +6,24 @@ on:
     paths:
       - '.github/workflows/ax-data-cache.yml'
       - 'fixtures/ax-cache/**'
+      - 'fixtures/ax-workspace/**'
+      # Runtime imports of the two snapshot entry points and the bundler inputs.
+      - 'apps/server/src/agent-git-identity.ts'
+      - 'apps/server/src/agent-input-writer.ts'
+      - 'apps/server/src/ax-agent-inputs.ts'
+      - 'apps/server/src/codegraph-seed.ts'
+      - 'apps/server/src/ports/project-platform-input.ts'
+      - 'apps/server/src/workspace-changes.ts'
+      - 'apps/server/src/workspace-container-path.ts'
+      - 'apps/server/src/workspace.ts'
+      - 'apps/server/src/workspace-snapshot.ts'
+      - 'apps/server/src/workspace-git-retry.ts'
+      - 'apps/server/src/fixed-revision-workspace.ts'
+      - 'apps/server/src/ax-workspace*.ts'
+      - 'scripts/bundle-ax-workspace.mjs'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
   workflow_dispatch:
 
 permissions:
@@ -33,7 +51,7 @@ jobs:
           printf '%s  %s\n' "$SUBSTRATE_ARCHIVE_SHA256" "$RUNNER_TEMP/substrate.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
           git -C substrate init --quiet
-          cp fixtures/ax-cache/data_tag_reuse_test.go substrate/internal/e2e/suites/demo/
+          cp fixtures/ax-cache/data_tag_reuse_test.go fixtures/ax-workspace/fixed_revision_test.go substrate/internal/e2e/suites/demo/
           printf 'KUBECONFIG=%s/ax-data-cache.kubeconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
@@ -44,16 +62,35 @@ jobs:
         run: |
           hack/create-kind-cluster.sh
           hack/install-ate-kind.sh --deploy-ate-system --deploy-demo-counter --atenet-dataplane=envoy
-      - name: Publish and reuse a private DATA Tag
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - name: Prepare and verify the host snapshot
+        run: |
+          pnpm install --frozen-lockfile
+          fixture="$RUNNER_TEMP/fixed-revision"
+          pnpm exec tsx fixtures/ax-workspace/prepare-host.mts "$fixture"
+          node scripts/bundle-ax-workspace.mjs "$fixture/image/workspace.mjs"
+          cp fixtures/ax-workspace/{Dockerfile,guest.mjs} "$fixture/image/"
+          image=localhost:5001/fixed-revision:fixture
+          docker build -t "$image" "$fixture/image"
+          docker push "$image"
+          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")
+          [[ "$digest" =~ ^localhost:5001/fixed-revision@sha256:[0-9a-f]{64}$ ]]
+          cp "$fixture/host.json" "$RUNNER_TEMP/ax-cache-receipt/fixed-revision-host.json"
+          printf 'FIXED_REVISION_IMAGE=%s\nFIXED_REVISION_HOST_RECEIPT=%s\n' "$digest" "$fixture/host.json" >> "$GITHUB_ENV"
+      - name: Verify DATA Tag reuse and fixed workspace lifecycle
         working-directory: substrate
         run: |
           set -o pipefail
           receipt="$RUNNER_TEMP/ax-cache-receipt"
           endpoint=$(kubectl --context "$KUBECTL_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
           [[ "$endpoint" =~ ^https://127\.0\.0\.1:[0-9]+$ ]]
-          hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^TestPrivateDataTagReuse$' -count=1 2>&1 | tee "$receipt/test.log"
+          hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^(TestPrivateDataTagReuse|TestFixedRevisionWorkspace)$' -count=1 2>&1 | tee "$receipt/test.log"
           LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$receipt/test.log" > "$receipt/test-plain.log"
           grep -E '^--- PASS: TestPrivateDataTagReuse( |$)' "$receipt/test-plain.log"
+          grep -E '^--- PASS: TestFixedRevisionWorkspace( |$)' "$receipt/test-plain.log"
           printf '%s\n' "$SUBSTRATE_REVISION" > "$receipt/substrate-revision"
           sha256sum "$GITHUB_WORKSPACE/fixtures/ax-cache/data_tag_reuse_test.go" |
             sed 's|  .*/|  |' > "$receipt/fixture.sha256"
