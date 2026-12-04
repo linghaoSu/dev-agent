@@ -102,7 +102,9 @@ async function scenario() {
     const first = start("enqueue");
     const original = await observe("first retained launch", async () => {
       const current = await store.getTask(task.id);
-      assert(current && ["PENDING", "RUNNING"].includes(current.status), `First Worker ended before the synthetic start: ${current?.status}`);
+      const authFailure = /^(codex (?:auth check|preflight) failed with exit code [0-9]+)$/.exec(current?.errorMessage ?? "")?.[1];
+      assert(current && ["PENDING", "RUNNING"].includes(current.status),
+        `First Worker ended before the synthetic start: ${current?.status}${authFailure ? ` (${authFailure})` : ""}`);
       if (!current.containerId || !current.runOwner) return;
       const lines = docker("exec", current.containerId, "sh", "-c", "cat /tmp/retained-worker-starts 2>/dev/null || true");
       if (!lines.endsWith(git.head)) return;
