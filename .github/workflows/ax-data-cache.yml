@@ -11,6 +11,16 @@ on:
       - 'fixtures/ax-controlled-rollout/*.mjs'
       - 'fixtures/ax-controlled-rollout/*.mts'
       - 'fixtures/ax-controlled-rollout/*.sh'
+      - 'apps/server/src/config.ts'
+      - 'apps/server/src/startup-steps.ts'
+      - 'apps/server/src/ax-backend.ts'
+      - 'apps/server/src/task-controlled-backend.ts'
+      - 'packages/runner/src/ax/substrate-read*'
+      - 'docker/ax-control.Dockerfile'
+      - 'scripts/ax-patches/*.patch'
+      - 'scripts/substrate-patches/0001-terminate-never-started-actor.patch'
+      - 'scripts/substrate-patches/0004-strict-backend-stop.patch'
+      - 'scripts/github-build-ax-image.sh'
       - 'packages/runner/src/docker-runner.ts'
       - 'packages/runner/src/commands.ts'
       - 'packages/runner/src/ax/execution.ts'
@@ -41,8 +51,6 @@ on:
       - 'docker/postgres.Dockerfile'
       - 'docker/ax-runner.Dockerfile'
       - 'docker/ax-guest-image-read*'
-      - 'scripts/ax-patches/0003-strict-backend-stop.patch'
-      - 'scripts/ax-patches/0005-task-worker-opt-in.patch'
       - 'docker/ax-execute.mjs'
       - 'docker/ax-socks-proxy.mjs'
       - 'docker/ax-session-history.mjs'
@@ -67,6 +75,11 @@ on:
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
   workflow_dispatch:
+    inputs:
+      controlled-rollout-preflight:
+        description: Verify the isolated AX Control and native TLS prerequisites
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -135,6 +148,8 @@ jobs:
           cp "$fixture/host.json" "$RUNNER_TEMP/ax-cache-receipt/fixed-revision-host.json"
           printf 'FIXED_REVISION_IMAGE=%s\nFIXED_REVISION_HOST_RECEIPT=%s\n' "$digest" "$fixture/host.json" >> "$GITHUB_ENV"
       - name: Verify DATA Tag reuse and fixed workspace lifecycle
+        env:
+          RUN_CONTROLLED_PREFLIGHT: ${{ inputs.controlled-rollout-preflight }}
         working-directory: substrate
         run: |
           set -o pipefail
@@ -176,9 +191,20 @@ jobs:
           sha256sum "$GITHUB_WORKSPACE/fixtures/ax-cache/data_tag_reuse_test.go" |
             sed 's|  .*/|  |' > "$receipt/fixture.sha256"
           cd "$GITHUB_WORKSPACE"
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && ! git diff --quiet HEAD^1 HEAD -- \
-            fixtures/ax-controlled-rollout/Dockerfile ':(glob)fixtures/ax-controlled-rollout/*.mjs' \
-            ':(glob)fixtures/ax-controlled-rollout/*.mts' ':(glob)fixtures/ax-controlled-rollout/*.sh'; then
+          controlled_inputs=(
+            fixtures/ax-controlled-rollout/Dockerfile
+            ':(glob)fixtures/ax-controlled-rollout/*.mjs'
+            ':(glob)fixtures/ax-controlled-rollout/*.mts'
+            ':(glob)fixtures/ax-controlled-rollout/*.sh'
+            apps/server/src/config.ts apps/server/src/startup-steps.ts apps/server/src/ax-backend.ts
+            apps/server/src/task-controlled-backend.ts apps/server/src/runner-route.ts
+            ':(glob)packages/runner/src/ax/substrate-read*'
+            docker/ax-control.Dockerfile ':(glob)scripts/ax-patches/*.patch'
+            scripts/substrate-patches/0001-terminate-never-started-actor.patch
+            scripts/substrate-patches/0004-strict-backend-stop.patch scripts/github-build-ax-image.sh
+          )
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$RUN_CONTROLLED_PREFLIGHT" == true ]] ||
+             { [[ "$GITHUB_EVENT_NAME" == pull_request ]] && ! git diff --quiet HEAD^1 HEAD -- "${controlled_inputs[@]}"; }; then
             control=localhost:5001/ax-controlled-rollout-control:fixture
             bash scripts/github-build-ax-image.sh ax-control "$control" "$GITHUB_SHA"
             docker push "$control"
