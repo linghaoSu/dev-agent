@@ -25,6 +25,7 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 	}
 	var host struct {
 		Head     string
+		Base     string
 		Tip      string
 		Released bool
 	}
@@ -33,7 +34,8 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err = json.Unmarshal(raw, &host); err != nil || !host.Released ||
-		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(host.Head) || host.Head == host.Tip {
+		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(host.Head) ||
+		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(host.Base) || host.Head == host.Tip || host.Base == host.Head {
 		t.Fatalf("Invalid host snapshot receipt: %v", err)
 	}
 	ns := e2e.CreateNamespace(t)
@@ -75,11 +77,16 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 	}
 	var guest struct {
 		Head                 string
+		Base                 string
 		Tip                  string
 		InvalidOwnerRejected bool
+		HeadPath             string
+		BasePath             string
+		Unavailable          bool
 	}
 	if err := json.Unmarshal([]byte(body), &guest); err != nil || !guest.InvalidOwnerRejected ||
-		guest.Head != host.Head || guest.Tip != host.Tip {
+		guest.Head != host.Head || guest.Base != host.Base || guest.Tip != host.Tip ||
+		guest.HeadPath != "current.ts" || guest.BasePath != "previous.ts" || !guest.Unavailable {
 		t.Fatalf("Guest did not match the host pinned revision and advanced branch: %v", err)
 	}
 	if _, err := api.DeleteActor(ctx, &ateapipb.DeleteActorRequest{Actor: ref, AnyState: true}); err != nil {
@@ -88,6 +95,6 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 	if _, err := api.GetActor(ctx, &ateapipb.GetActorRequest{Actor: ref}); status.Code(err) != codes.NotFound {
 		t.Fatalf("Actor still present after cleanup: %v", err)
 	}
-	t.Logf("fixed-revision head=%s advanced=%s host-released=true guest-invalid-owner-rejected=true actor-not-found=true",
-		host.Head, host.Tip)
+	t.Logf("fixed-revision image=%s head=%s base=%s advanced=%s head-definition=%s base-definition=%s unavailable=true host-released=true actor-not-found=true",
+		image, host.Head, host.Base, host.Tip, guest.HeadPath, guest.BasePath)
 }
