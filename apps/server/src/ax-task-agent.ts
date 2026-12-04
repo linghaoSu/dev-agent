@@ -127,7 +127,7 @@ export async function runTaskAxNativeAgent(input: {
   guest: AxGuestClient; taskRef: AxTaskRef; taskId: string; runOwner: string; stage: string;
   options: ExecutePromptOptions; injection?: CredentialInjection; privateFiles?: AxPrivateFile[]; resumeExecution?: AxExecution;
   evidenceOnly?: true;
-  privateQuestion?: Pick<PrivateReviewQuestionTask, "stage">;
+  privateQuestion?: Pick<PrivateReviewQuestionTask, "stage"> & { stillCurrent(): Promise<boolean> };
   timeoutMs: number; redactor: SecretRedactor; onFinalizing?: () => void; tokenPhase?: string;
   /**
    * The agent's output as persisted (ax-execution.ts onPersistedOutput), for a caller that parses the round: handed on
@@ -261,6 +261,9 @@ export async function runTaskAxNativeAgent(input: {
     await bindAxCredentialExecution(input.db, reservation, execution);
     if (writer) await bindAxCredentialExecution(input.db, writer, execution);
     await checkCredential();
+    if (input.privateQuestion && !await input.privateQuestion.stillCurrent()) {
+      throw new Error("Private question scope changed before AX execution");
+    }
     const redactor = composeRedactors(input.redactor, createTaskRedactor({ secrets: await readAxExecutionCredentialTokens(input.guest, execution, task.agent) }));
     // Held until the sweep below: a token the agent refreshed during the run is known only at its end, and the caller
     // parses this output into content of its own (the review view's rounds), which the log sweep never reaches (!662 review).
@@ -285,7 +288,7 @@ export async function runTaskAxNativeAgent(input: {
           throw new Error("Private AX answer has no matching successful checkpoint");
         }
         const answer = await readSealedPrivateAnswer(input.guest, execution, checkpoint.offsets.stdout, completedRedactor, signal);
-        if (answer && answer.length <= 24_000) await input.privateQuestion.stage(task.id, input.runOwner, execution, answer);
+        if (answer) await input.privateQuestion.stage(task.id, input.runOwner, execution, answer);
       }
     } else {
       const swept = await input.store.redactStoredTaskText(task.id, { text: completedRedactor, snapshot: completedRedactor });
