@@ -83,12 +83,13 @@ describePrisma("AX browser session binding", () => {
     const first = connect(db);
     const second = connect(await freshPrismaClient({ truncate: false }));
     const tasks = new PrismaTaskStore(db);
-    const createTask = () => tasks.createTask({
+    const createTask = (dedupeSuffix: string) => tasks.createTask({
       trigger: "SLASH_FIX", agent: "codex", project: { id: 123, pathWithNamespace: "test/browser" },
-      payload: { runnerRoute: "ax" },
+      payload: { runnerRoute: "ax" }, dedupeSuffix,
     });
-    const task = await createTask();
-    const otherTask = await createTask();
+    const task = await createTask("primary");
+    const otherTask = await createTask("other");
+    expect(task.id).not.toBe(otherTask.id);
     const execution = {
       task: { atespace: "test-ax", name: "synthetic-task" },
       executionId: "browser-agent", requestHash: "b".repeat(64),
