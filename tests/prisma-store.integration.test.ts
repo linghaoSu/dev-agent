@@ -195,13 +195,15 @@ describePrisma("AX browser terminal retirement", () => {
     const unknown = await seed("unknown", "CANCELLED", { unknown: true });
     const replacement = await seed("replaced", "CANCELLED", { replacement: true });
     const calls: AxBrowserRetirementTarget[] = [];
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    let entered!: () => void;
+    let release!: () => void;
+    const atRetirement = new Promise<void>(resolve => { entered = resolve; });
+    const allowRetirement = new Promise<void>(resolve => { release = resolve; });
     const driver = { async retire(target: AxBrowserRetirementTarget) {
       calls.push(target);
       if (target.taskId === done) {
-        entered.resolve();
-        await release.promise;
+        entered();
+        await allowRetirement;
         return target;
       }
       return { ...target, displayId: "replacement-display" };
@@ -210,13 +212,13 @@ describePrisma("AX browser terminal retirement", () => {
     const second = createAxBrowserRetirement(other as unknown as Parameters<typeof createAxBrowserRetirement>[0], driver);
     const pending = first();
     await Promise.race([
-      entered.promise,
+      atRetirement,
       pending.then(() => { throw new Error("The completed browser was not claimed"); }),
     ]);
     try {
       await second();
     } finally {
-      release.resolve();
+      release();
     }
     await pending;
     expect(calls.map(call => call.taskId).sort()).toEqual([done, cancelled].sort());
