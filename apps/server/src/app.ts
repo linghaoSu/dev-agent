@@ -3,7 +3,7 @@ import type { PrismaClient } from "@prisma/client";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
-import { type CreateNoteRequest, type CreateIssueNoteRequest, type GitLabProject, type GitLabMergeRequestDetails, type GitLabMergeRequestDiff, type GitLabTokenScopes, type GitLabMergeRequestDiscussion, type GitLabMergeRequestNote, type GitLabNote, type GitLabPipelineJob, type GitLabUserDetails } from "@ci-agent/gitlab";
+import { type CreateNoteRequest, type CreateIssueNoteRequest, type GitLabProject, type GitLabMergeRequestDetails, type GitLabMergeRequestDiff, type GitLabMergeRequestDiffVersion, type GitLabTokenScopes, type GitLabMergeRequestDiscussion, type GitLabMergeRequestNote, type GitLabNote, type GitLabPipelineJob, type GitLabUserDetails } from "@ci-agent/gitlab";
 import type { AgentRunner } from "@ci-agent/runner";
 import type { Task } from "@ci-agent/shared";
 import type { AppConfig } from "./config.ts";
@@ -112,6 +112,7 @@ export interface ServerAppDependencies {
   gitlabClient?: {
     getMergeRequest(projectId: number | string, mergeRequestIid: number): Promise<GitLabMergeRequestDetails>;
     getMergeRequestNote?(projectId: number | string, mergeRequestIid: number, noteId: number | string): Promise<GitLabMergeRequestNote>;
+    listMergeRequestDiffVersions?(projectId: number, mergeRequestIid: number): Promise<GitLabMergeRequestDiffVersion[]>;
     listMergeRequestNotes?(projectId: number | string, mergeRequestIid: number): Promise<GitLabMergeRequestNote[]>;
     listMergeRequestDiscussions?(
       projectId: number | string,

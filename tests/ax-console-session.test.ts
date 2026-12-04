@@ -12,7 +12,7 @@ import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { createSecretRedactor } from "../packages/shared/src/index.ts";
 import type { AgentRunner } from "../packages/runner/src/index.ts";
-import type { GitLabMergeRequestDetails, GitLabMergeRequestNote } from "../packages/gitlab/src/index.ts";
+import type { GitLabMergeRequestDetails, GitLabMergeRequestDiffVersion, GitLabMergeRequestNote } from "../packages/gitlab/src/index.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
 import { confirmedAxBusinessTask } from "./helpers/ax-console-session.ts";
 
@@ -68,13 +68,17 @@ async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: 
   const authenticateUserId = vi.spyOn(userAuth, "authenticateUserId").mockImplementation(async (id) => signedIn?.id === id ? signedIn : undefined);
   const getMergeRequestNote = vi.fn<(...args: [number | string, number, number | string]) => Promise<GitLabMergeRequestNote>>();
   const createMergeRequestNote = vi.fn(async () => ({ id: 45 }));
-  const mr: GitLabMergeRequestDetails = { iid: task.mergeRequest!.iid, project_id: 123, source_branch: "feature", target_branch: "main", state: "opened", sha: task.headSha };
+  const mr: GitLabMergeRequestDetails = { id: 1045, iid: task.mergeRequest!.iid, project_id: 123, source_branch: "feature", target_branch: "main", state: "opened", sha: task.headSha };
   const getMergeRequest = vi.fn(async (): Promise<GitLabMergeRequestDetails> => ({ ...mr }));
+  const diffVersion: GitLabMergeRequestDiffVersion = { id: 401, merge_request_id: 1045, head_commit_sha: task.headSha!,
+    base_commit_sha: "b".repeat(40), start_commit_sha: "c".repeat(40), state: "collected",
+    created_at: new Date(Date.now() - 60_000).toISOString() };
+  const listMergeRequestDiffVersions = vi.fn(async () => [diffVersion]);
   const factory = vi.fn((_token: string) => ({ getMergeRequest }));
   const queue = { enqueue: vi.fn(), enqueueReportRetry: vi.fn(), start: vi.fn(), close: vi.fn() } as unknown as TaskQueueAdapter;
   // The session manager above switched cfg to enforce, so the app gets the gate too.
   const app = await createEnforceServerApp({ config: cfg, store, queue, runner, sessions, userAuth,
-    gitlabClient: { createMergeRequestNote, getMergeRequestNote, getMergeRequest: async () => ({ ...mr }) },
+    gitlabClient: { createMergeRequestNote, getMergeRequestNote, listMergeRequestDiffVersions, getMergeRequest: async () => ({ ...mr }) },
     gitlabUserClientFactory: factory as unknown as NonNullable<Parameters<typeof createServerApp>[0]["gitlabUserClientFactory"]> });
   const post = (action: "open" | "close", payload: Record<string, unknown> = {}, origin = cfg.publicBaseUrl) => app.inject({
     method: "POST", url: `/api/tasks/${task.id}/session/${action}`, payload, headers: { origin, cookie: "synthetic-test-cookie" },
@@ -90,7 +94,7 @@ async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: 
     payload: commandPayload(note, id),
   });
   return { app, store, task, sessions, process, runner, proxy, start, access, factory, getMergeRequest, mr, post,
-    command, commandPayload, authenticateUserId, createMergeRequestNote, getMergeRequestNote, readTerminalSize,
+    command, commandPayload, authenticateUserId, createMergeRequestNote, getMergeRequestNote, listMergeRequestDiffVersions, diffVersion, readTerminalSize,
     setUser: (next: AuthenticatedGitLabUser | undefined) => { signedIn = next; } };
 }
 
@@ -100,7 +104,7 @@ describe("MR AX /session open", () => {
   it("opens once for the verified commenter even if the unsigned delivery repeats after close", async () => {
     const f = await fixture();
     try {
-      f.getMergeRequestNote.mockResolvedValue(realNote);
+      f.getMergeRequestNote.mockResolvedValue({ ...realNote, created_at: new Date().toISOString() });
       await f.store.updateTask(f.task.id, { startedAt: new Date().toISOString() });
       f.access.mockResolvedValueOnce(false);
       expect((await f.command(realNote.body)).json()).toMatchObject({ reason: "insufficient_project_access" });
@@ -113,6 +117,38 @@ describe("MR AX /session open", () => {
       await f.sessions.close(f.task.id);
       expect((await f.command(realNote.body)).json()).toMatchObject({ reason: "session_note_already_consumed" });
       expect(await f.store.getSession(f.task.id)).toMatchObject({ status: "CLOSED", gitlabUserId: 1 });
+    } finally { await f.app.close(); }
+  });
+
+  it("leaves an old unconsumed note untouched even when the webhook claims it is new", async () => {
+    const f = await fixture();
+    try {
+      f.getMergeRequestNote.mockResolvedValue({ ...realNote, created_at: new Date(Date.now() - 16 * 60_000).toISOString() });
+      const payload = f.commandPayload(realNote.body);
+      const response = await f.app.inject({ method: "POST", url: "/gitlab/webhook",
+        payload: { ...payload, object_attributes: { ...payload.object_attributes, created_at: new Date().toISOString() } } });
+      expect(response.json()).toMatchObject({ reason: "session_note_stale" });
+      expect(f.authenticateUserId).not.toHaveBeenCalled();
+      expect(f.store.consumeAxMrSessionNote).not.toHaveBeenCalled();
+      expect(await f.store.getSession(f.task.id)).toBeUndefined();
+    } finally { await f.app.close(); }
+  });
+
+  it("rejects a fresh note from before a newer diff version, including when the same head returns", async () => {
+    const f = await fixture();
+    try {
+      await f.store.updateTask(f.task.id, { startedAt: new Date().toISOString() });
+      const now = Date.now();
+      f.getMergeRequestNote.mockResolvedValue({ ...realNote, created_at: new Date(now - 30_000).toISOString() });
+      const otherHead = { ...f.diffVersion, id: 402, head_commit_sha: "f".repeat(40),
+        created_at: new Date(now - 20_000).toISOString() };
+      const returnedHead = { ...f.diffVersion, id: 403, created_at: new Date(now - 10_000).toISOString() };
+      f.listMergeRequestDiffVersions.mockResolvedValueOnce([f.diffVersion, otherHead])
+        .mockResolvedValueOnce([f.diffVersion, otherHead, returnedHead]);
+      expect((await f.command(realNote.body)).json()).toMatchObject({ reason: "session_note_head_unverified" });
+      expect((await f.command(realNote.body)).json()).toMatchObject({ reason: "session_note_head_unverified" });
+      expect(f.store.consumeAxMrSessionNote).not.toHaveBeenCalled();
+      expect(await f.store.getSession(f.task.id)).toBeUndefined();
     } finally { await f.app.close(); }
   });
 
