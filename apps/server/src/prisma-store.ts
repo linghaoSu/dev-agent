@@ -1541,7 +1541,7 @@ export class PrismaTaskStore implements TaskStore {
 
   async listTaskGroupTasks(groupKey: string): Promise<Task[]> {
     const rows = await this.prisma.task.findMany({
-      where: { groupKey },
+      where: { groupKey, privateReviewQuestion: false },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     });
     return rows.map(taskFromRow);
@@ -1555,7 +1555,7 @@ export class PrismaTaskStore implements TaskStore {
     // that status, view tasks included, as the status filters list them.
     const scoped = (filter: TaskQueueFilter): Prisma.TaskWhereInput => taskFilterWhere(filter);
     const [all, running, blocked, failed, completed] = await Promise.all([
-      this.prisma.task.groupBy({ by: ["projectId"], _count: { _all: true }, ...(Object.keys(scope).length ? { where: scope } : {}) }),
+      this.prisma.task.groupBy({ by: ["projectId"], _count: { _all: true }, where: { ...scope, privateReviewQuestion: false } }),
       this.prisma.task.groupBy({ by: ["projectId"], _count: { _all: true }, where: scoped("running") }),
       this.prisma.task.groupBy({ by: ["projectId"], _count: { _all: true }, where: scoped("blocked") }),
       this.prisma.task.groupBy({ by: ["projectId"], _count: { _all: true }, where: scoped("failed") }),
@@ -5948,7 +5948,7 @@ function groupCursorHaving(cursor: TaskGroupCursor): Prisma.TaskScalarWhereWithA
 /** Translates the shared filter rules into a Prisma `where`. */
 function taskFilterWhere(filter: TaskQueueFilter): Prisma.TaskWhereInput {
   const clauses = taskFilterClauses(filter);
-  return clauses ? { OR: clauses.map(clauseWhere) } : {};
+  return { privateReviewQuestion: false, ...(clauses ? { OR: clauses.map(clauseWhere) } : {}) };
 }
 
 function clauseWhere(clause: TaskFilterClause): Prisma.TaskWhereInput {
@@ -5979,6 +5979,7 @@ function promptBlockFromRow(row: PrismaPromptBlockSnapshotRow): PromptBlockSnaps
 export function taskFromRow(row: PrismaTaskRow): Task {
   return {
     id: row.id,
+    ...(row.privateReviewQuestion ? { privateReviewQuestion: true } : {}),
     trigger: row.trigger,
     status: row.status,
     project: {

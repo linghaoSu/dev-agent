@@ -57,6 +57,8 @@ enum AgentName {
 }
 
 model Task {
+  privateReviewQuestion Boolean @default(false)
+  reviewQuestion ReviewViewQuestion?
   id              String      @id @default(uuid())
   trigger         TriggerType
   status          TaskStatus  @default(PENDING)
@@ -919,6 +921,10 @@ model ReviewViewViewerState {
 
 /// Private, OAuth-owner-bound question about one published view execution.
 model ReviewViewQuestion {
+  taskId       String? @unique
+  task         Task? @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  stagedAnswer String?
+  stagedExecution Json?
   id           String     @id @default(uuid())
   requestId    String
   viewId       String
