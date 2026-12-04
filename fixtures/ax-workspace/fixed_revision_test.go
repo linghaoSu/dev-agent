@@ -47,7 +47,7 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 			container.Command = []string{"node", "/fixture/guest.mjs"}
 			container.Args = nil
 			container.Readyz = &ateapipb.ContainerReadyz{
-				HttpGet: &ateapipb.HTTPGetAction{Path: "/readyz", Port: 8080},
+				HttpGet: &ateapipb.HTTPGetAction{Path: "/readyz", Port: 80},
 			}
 		})
 	if err != nil {

@@ -45,4 +45,4 @@ createServer((request, response) => {
   } catch (error) {
     response.writeHead(500).end(String(error));
   }
-}).listen(8080, "0.0.0.0");
+}).listen(80, "0.0.0.0");
