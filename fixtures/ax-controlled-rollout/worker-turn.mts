@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { Script } from "node:vm";
 
 import { taskAxAgentExecutionId } from "../../apps/server/src/ax-task-agent.ts";
@@ -108,6 +108,61 @@ try {
   backend = await within(stage, 45_000, loadAxBackend(config, store, { credentialDelivery }));
   assert(backend?.worker.controlled);
   let fixtureTaskId: string | undefined;
+  const kubectl = promisify(execFile);
+  const failedReadSamples = new Set<number>();
+  let initialFailureActorUid: string | undefined;
+  let initialFailurePodUid: string | undefined;
+  let failureSamples: Promise<void> = Promise.resolve();
+  function sampleReadFailure(actorName: string, code: 13 | 14) {
+    if (!fixtureTaskId || failedReadSamples.has(code) || !/^ci-agent-[a-f0-9]{40}$/.test(actorName)) return;
+    const taskId = fixtureTaskId;
+    failedReadSamples.add(code);
+    failureSamples = failureSamples.then(async () => {
+      const task = await within("Guest failure task lookup", 2_500, store.getTask(taskId));
+      const sandbox = (task?.payload as { runnerSandbox?: { name?: string; atespace?: string } } | undefined)?.runnerSandbox;
+      if (sandbox?.name !== actorName || sandbox.atespace !== fixtureAtespace) return;
+      const signal = AbortSignal.timeout(2_500);
+      const actor = await substrate.getActor({ name: actorName, atespace: fixtureAtespace }, signal);
+      const assignment = actor?.status.workerAssignment;
+      if (actor?.metadata.name !== actorName || actor.metadata.atespace !== fixtureAtespace || !actor.metadata.uid || !assignment) {
+        console.log(`Worker Guest read failure routing grpcCode=${code} exactAssignment=false`);
+        return;
+      }
+      const worker = await substrate.getWorker(assignment.worker.name, signal);
+      const uid = worker?.workerPodUid;
+      if (!uid || uid !== assignment.workerPodUid || !/^[a-f0-9-]{36}$/.test(uid)) return;
+      const sameActor = initialFailureActorUid === undefined ? null : initialFailureActorUid === actor.metadata.uid;
+      initialFailureActorUid ??= actor.metadata.uid;
+      const sameWorkerPod = initialFailurePodUid === undefined ? null : initialFailurePodUid === uid;
+      initialFailurePodUid ??= uid;
+      const get = async (resource: string, selector?: string) => {
+        const args = ["--context", "kind-ax-data-cache", "-n", "ate-system", "get", resource, "-o", "json"];
+        if (selector) args.push("--field-selector", selector);
+        const { stdout } = await kubectl("kubectl", args, { timeout: 2_500, maxBuffer: 2 * 1024 * 1024 });
+        return JSON.parse(stdout);
+      };
+      const [pods, events] = await Promise.all([get("pods"), get("events", `involvedObject.uid=${uid}`).catch(() => undefined)]);
+      type Termination = { reason?: string; exitCode?: number };
+      const pod = (pods.items as Array<{ metadata: { uid: string }; status?: { phase?: string; reason?: string; containerStatuses?: Array<{
+        ready?: boolean; restartCount?: number; state?: { terminated?: Termination }; lastState?: { terminated?: Termination };
+      }> } }>).find(item => item.metadata.uid === uid);
+      const reason = (value?: string) => value && [
+        "OOMKilled", "Error", "Completed", "ContainerCannotRun", "Evicted", "Killing",
+        "BackOff", "Unhealthy", "NodeNotReady", "Preempting", "Failed", "MemoryPressure",
+      ].includes(value) ? value : value ? "other" : "none";
+      const termination = (state?: Termination) => state ? { reason: reason(state.reason), exitCode: state.exitCode } : undefined;
+      console.log("Worker Guest read failure routing", JSON.stringify({
+        grpcCode: code, exactAssignment: true, actorState: actor.status.state, sameActor, sameWorkerPod,
+        workerPodPresent: Boolean(pod), podReason: reason(pod?.status?.reason),
+        podRunning: pod?.status?.phase === "Running",
+        containers: pod?.status?.containerStatuses?.map(container => ({
+          ready: container.ready === true, restarts: container.restartCount,
+          terminated: termination(container.state?.terminated), previousTermination: termination(container.lastState?.terminated),
+        })),
+        events: events?.items.map((event: { reason?: string }) => reason(event.reason)),
+      }));
+    }).catch(() => console.log(`Worker Guest read failure routing grpcCode=${code} status=unavailable`));
+  }
   const controlStore = backend.worker.controlled.store;
   const registerInitialTurn = controlStore.registerInitialTurn.bind(controlStore);
   controlStore.registerInitialTurn = async input => {
@@ -147,6 +202,9 @@ try {
       const candidate = error && typeof error === "object" && "code" in error ? error.code : undefined;
       const code = typeof candidate === "number" && Number.isInteger(candidate) && candidate >= 0 && candidate <= 16 ? candidate : "unknown";
       if (attestation) console.log(`Worker Guest ReadFile failed target=${filename} grpcCode=${code}`);
+      if (attestation && (code === 13 || code === 14) && args[0].atespace === fixtureAtespace) {
+        sampleReadFailure(args[0].name, code);
+      }
       if (stageFile) console.log(`Worker Guest ReadFile failed kind=${stageFile} grpcCode=${code} aborted=${args[2]?.aborted === true} elapsedMs=${Math.round(performance.now() - started)}`);
       throw error;
     }
@@ -485,6 +543,7 @@ try {
       if (!["PENDING", "RUNNING"].includes(current.status)) return current;
       await sleep(1000);
     }
+    if (latest && id === task.id) await failureSamples;
     if (latest && id === task.id) await observeCompletion(latest).catch(() => console.error("Worker completion evidence unavailable"));
     throw new Error("Synthetic Worker task did not reach a terminal state");
   };
