@@ -1,5 +1,6 @@
 import { isAxMergeRequestAsk, savedRunnerRoute } from "./runner-route.ts";
 
+import { GitLabRequestError } from "@ci-agent/gitlab";
 import type {
   CreateIssueDiscussionNoteRequest,
   CreateIssueNoteRequest,
@@ -282,8 +283,8 @@ export class GitLabReporter {
   /**
    * 「这条不该被过滤」(§2.2.10): publishes a filtered finding as the review
    * would have, plus a small line naming who restored it. Anchored on its line
-   * when GitLab still accepts that position, otherwise as a general
-   * discussion. Throws when GitLab refuses both.
+   * when GitLab still accepts that position. A clear position rejection can
+   * fall back to a general discussion. An unconfirmed submission throws.
    */
   async publishRestoredFinding(
     task: Task,
@@ -305,13 +306,7 @@ export class GitLabReporter {
     const refs = await this.loadDiscussionRefs(task).catch(() => undefined);
     const position = refs && comment.location ? buildCommentPosition(refs, comment.location.path, comment.location.line) : undefined;
     const request = { projectId: task.project.id, mergeRequestIid: task.mergeRequest.iid, body, position } satisfies CreateMergeRequestDiscussionRequest;
-    let created: GitLabCreatedDiscussion | undefined | void;
-    try {
-      created = await this.client.createMergeRequestDiscussion(request);
-    } catch (error) {
-      if (!position) throw error;
-      created = await this.client.createMergeRequestDiscussion({ ...request, position: undefined });
-    }
+    const created = await this.createFindingDiscussion(request);
     const discussion = findingDiscussionOf(0, created, task.mergeRequest.webUrl);
     return discussion?.noteUrl ? { noteUrl: discussion.noteUrl } : {};
   }
@@ -528,17 +523,10 @@ export class GitLabReporter {
       // Whether the comment reached the MR at all; a client may resolve without a body.
       let published = false;
       try {
-        created = await this.client.createMergeRequestDiscussion(request);
+        created = await this.createFindingDiscussion(request);
         published = true;
       } catch {
-        if (position) {
-          try {
-            created = await this.client.createMergeRequestDiscussion({ ...request, position: undefined });
-            published = true;
-          } catch {
-            created = undefined;
-          }
-        }
+        created = undefined;
       }
       // §4.4: a rule counts as cited only by a finding that was actually published.
       if (published) for (const seq of seqs) cited.add(seq);
@@ -548,6 +536,17 @@ export class GitLabReporter {
       }
     }
     return { ...outcome, findingDiscussions, ...(cited.size > 0 ? { profileCitedSeqs: [...cited].sort((a, b) => a - b) } : {}) };
+  }
+
+  private async createFindingDiscussion(request: CreateMergeRequestDiscussionRequest): Promise<GitLabCreatedDiscussion | undefined | void> {
+    if (!this.client.createMergeRequestDiscussion) throw new Error("GitLab merge request discussion API is unavailable");
+    try {
+      return await this.client.createMergeRequestDiscussion(request);
+    } catch (error) {
+      // An uncertain POST may already have created the inline discussion.
+      if (!request.position || !isGitLabPositionRejection(error)) throw error;
+      return this.client.createMergeRequestDiscussion({ ...request, position: undefined });
+    }
   }
 
   private async writeReviewFollowupReply(
@@ -1405,6 +1404,24 @@ function formatTokenUsageTotals(usage: {
     `cached ${usage.cachedInputTokens}`,
     `total ${usage.totalTokens}`,
   ].join(" / ");
+}
+
+function isGitLabPositionRejection(error: unknown): boolean {
+  if (!(error instanceof GitLabRequestError) || (error.statusCode !== 400 && error.statusCode !== 422) ||
+      error.responseText.length > 4096) return false;
+  try {
+    const message: unknown = JSON.parse(error.responseText)?.message;
+    // GitLab's Discussions API wraps DiffNote validation errors as "Note {:field=>[...]}".
+    if (typeof message === "string") {
+      return /^Note \{:(?:line_code|position|original_position)=>\[/u.test(message);
+    }
+    if (!message || typeof message !== "object" || Array.isArray(message)) return false;
+    const fields = Object.entries(message);
+    return fields.length > 0 && fields.every(([field, errors]) =>
+      ["line_code", "position", "original_position"].includes(field) && Array.isArray(errors) && errors.length > 0);
+  } catch {
+    return false;
+  }
 }
 
 export function classifyGitLabReportError(error: unknown): { retryable: boolean; statusCode?: number } {
