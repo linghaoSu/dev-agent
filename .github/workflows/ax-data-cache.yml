@@ -15,6 +15,12 @@ on:
       - 'apps/server/src/startup-steps.ts'
       - 'apps/server/src/ax-backend.ts'
       - 'apps/server/src/task-controlled-backend.ts'
+      - 'apps/server/src/worker.ts'
+      - 'apps/server/src/task-queue.ts'
+      - 'apps/server/src/task-control*.ts'
+      - 'apps/server/src/ax-task-controlled-agent.ts'
+      - 'apps/server/src/gitlab-context.ts'
+      - 'tests/helpers/enforce-worker.ts'
       - 'packages/runner/src/ax/substrate-read*'
       - 'docker/ax-control.Dockerfile'
       - 'scripts/ax-patches/*.patch'
@@ -77,7 +83,7 @@ on:
   workflow_dispatch:
     inputs:
       controlled-rollout-preflight:
-        description: Verify the isolated AX Control and native TLS prerequisites
+        description: Verify isolated AX Control, native TLS, and Worker rollout
         type: boolean
         default: false
 
@@ -198,6 +204,8 @@ jobs:
             ':(glob)fixtures/ax-controlled-rollout/*.sh'
             apps/server/src/config.ts apps/server/src/startup-steps.ts apps/server/src/ax-backend.ts
             apps/server/src/task-controlled-backend.ts apps/server/src/runner-route.ts
+            apps/server/src/worker.ts apps/server/src/task-queue.ts ':(glob)apps/server/src/task-control*.ts'
+            apps/server/src/ax-task-controlled-agent.ts apps/server/src/gitlab-context.ts tests/helpers/enforce-worker.ts
             ':(glob)packages/runner/src/ax/substrate-read*'
             docker/ax-control.Dockerfile ':(glob)scripts/ax-patches/*.patch'
             scripts/substrate-patches/0001-terminate-never-started-actor.patch
@@ -212,7 +220,7 @@ jobs:
             export AX_ROLLOUT_NATIVE_BASE=ghcr.io/linghaosu/dev-agent-ax-runner@sha256:7d6a0220f59474132c1d695801f858fa8d438cbb6c5941b93a54b8c6dbfccd4b
             export AX_ROLLOUT_REDIS_IMAGE=docker.io/library/redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
             export AX_GUEST_ADDRESS="$FIXTURE_GUEST_ROUTER"
-            bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-controlled-rollout/preflight.mts |
+            FIXTURE_CONTROLLED_WORKER_TURN=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-controlled-rollout/preflight.mts |
               tee "$receipt/controlled-rollout-preflight.log"
           fi
       - name: Upload fixture evidence

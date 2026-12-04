@@ -1,0 +1,143 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
+import { loadConfig } from "../../apps/server/src/config.ts";
+import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
+import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
+import { writeCredentialMaterial } from "../../apps/server/src/credential-storage.ts";
+import { GitLabContextProvider } from "../../apps/server/src/gitlab-context.ts";
+import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
+import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
+import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
+import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
+import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
+import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
+import { GitLabClient } from "../../packages/gitlab/src/client.ts";
+import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
+import { defaultTaskHandlers } from "../../tests/helpers/enforce-worker.ts";
+
+assert.equal(process.env.GITHUB_ACTIONS, "true");
+const appTemp = await mkdtemp(path.join(tmpdir(), "controlled-rollout-worker-"));
+const config = loadConfig({
+  ...process.env, GITLAB_FE_PR_TOKEN: "synthetic-gitlab-key", CREDENTIALS_ROOT: path.join(appTemp, "credentials"), WORKSPACE_ROOT: path.join(appTemp, "workspaces"),
+});
+assert(config.credentialsRoot && config.databaseUrl && config.ax && config.taskControl);
+assert.equal(config.runnerBackend, "docker");
+assert.deepEqual(config.axProjects, ["123"]);
+assert.equal(config.gitlabUrl, "http://git-fixture.ax-controlled-rollout.svc.cluster.local:8080");
+assert.equal(new URL(config.databaseUrl).hostname, "127.0.0.1");
+assert.equal(config.ax.atespace, "ax-controlled-rollout");
+assert.match(config.ax.image, /^localhost:5001\/ax-controlled-rollout-native@sha256:[a-f0-9]{64}$/);
+const loopback = (address: string | undefined) => {
+  assert(address && /^127[.]0[.]0[.]1:[0-9]+$/.test(address));
+  return `http://${address}`;
+};
+const hostGitLab = loopback(process.env.FIXTURE_GITLAB_ADDRESS);
+const fixtureWire = loopback(process.env.FIXTURE_NATIVE_RECEIPT_ADDRESS);
+const redis = new URL(loopback(process.env.FIXTURE_REDIS_ADDRESS));
+const queue = createTaskQueue(`redis://${redis.host}/1`, { name: "ax-controlled-rollout", concurrency: 1 });
+const prisma = new PrismaClient({ datasources: { db: { url: config.databaseUrl } } });
+const store = new PrismaTaskStore(prisma as unknown as PrismaTaskStoreClient);
+const client = new GitLabClient({ baseUrl: hostGitLab, token: config.gitlabToken });
+const contextProvider = new GitLabContextProvider(client);
+const credentialDelivery = createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store) });
+let backend: Awaited<ReturnType<typeof loadAxBackend>>;
+try {
+  const fixture = await fetch(`${hostGitLab}/receipt`).then(async response => {
+    assert(response.ok);
+    return response.json() as Promise<{ head: string; base: string }>;
+  });
+  assert.match(fixture.head, /^[a-f0-9]{40}$/);
+  assert.notEqual(fixture.head, fixture.base);
+  const credential = await store.createCredential({ method: "apikey", agent: "codex", label: "Synthetic native key",
+    ownerGitlabUserId: 1, ownerUsername: "fixture", storageDir: "native-fixture", verifiedOk: true,
+    verifiedAt: new Date().toISOString() });
+  await writeCredentialMaterial(path.join(config.credentialsRoot, "native-fixture"), "codex", "apiKey", "fixture-native-api-key");
+  await store.createCredentialBinding({ credentialId: credential.id, runnerAgent: "codex",
+    targetKind: "project", targetRef: "123", boundByUserId: 1 });
+
+  backend = await loadAxBackend(config, store, { credentialDelivery });
+  assert(backend?.worker.controlled);
+  let dockerCommands = 0;
+  const docker = new DockerAgentRunner(async () => {
+    dockerCommands++;
+    throw new Error("Synthetic rollout fixture does not run Docker commands");
+  });
+  // This leg tests an AX controlled turn. A Docker attempt for the listed task
+  // is an unexpected side effect and must fail before it launches.
+  const unexpectedDocker = () => {
+    dockerCommands++;
+    throw new Error("Synthetic rollout fixture does not launch a Docker agent");
+  };
+  docker.executePrompt = unexpectedDocker;
+  docker.executePromptInContainer = unexpectedDocker;
+  docker.ensurePersistentContainer = unexpectedDocker;
+
+  const workspaceProvider = new WorkspaceProvider({ gitlabUrl: hostGitLab, gitlabToken: config.gitlabToken,
+    gitlabUsername: config.botUsername, defaultBranch: config.defaultBranch, workspaceRoot: config.workspaceRoot });
+  const worker = createWorkerForQueue({ store, config, runner: docker, queue, axRollout: backend.worker,
+    credentialDelivery, gitlabClient: client, contextProvider, workspaceProvider,
+    taskHandlers: defaultTaskHandlers(store, config, { gitlabClient: client }),
+    ...workerCredentialHooks({ store, gitlab: client, cache: createCredentialResolverCache(), config }),
+  });
+  queue.start(taskId => worker.processTask(taskId));
+
+  const project = { id: 123, pathWithNamespace: "synthetic/project", defaultBranch: "main" };
+  const mergeRequest = { iid: 1, title: "Synthetic controlled rollout", sourceBranch: "fixture-change", targetBranch: "main" };
+  const { task } = await store.reserveMergeRequestReviewTask({
+    trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" }, project, mergeRequest,
+    triggerActor: { gitlabUserId: 1, username: "fixture" }, payload: { object_kind: "merge_request" }, headSha: fixture.head,
+  });
+  assert.equal(task.status, "PENDING");
+  assert.equal(savedRunnerRoute(task), undefined);
+  await queue.enqueue(task.id);
+
+  const awaitTerminal = async (id: string) => {
+    for (let attempt = 0; attempt < 120; attempt++) {
+      const current = await store.getTask(id);
+      assert(current, "Queued fixture task must remain queryable");
+      if (!["PENDING", "RUNNING"].includes(current.status)) return current;
+      await sleep(1000);
+    }
+    throw new Error("Synthetic Worker task did not reach a terminal state");
+  };
+  const terminal = await awaitTerminal(task.id);
+  assert.equal(terminal.status, "COMPLETED");
+  assert.equal(dockerCommands, 0);
+  assert.equal(savedRunnerRoute(terminal), "ax");
+  assert.equal(terminal?.headSha, fixture.head);
+  const control = await backend.worker.controlled.store.get(task.id);
+  assert.equal(control?.launch.backend, "ax");
+  assert(control?.completion);
+  const payload = terminal?.payload as { runnerControlledBackend?: { receipt?: { creation?: { actorUid?: string; templateUid?: string; image?: string } } } } | undefined;
+  const creation = payload?.runnerControlledBackend?.receipt?.creation;
+  assert(creation?.actorUid && creation.templateUid);
+  assert.equal(creation.image, config.ax.image);
+  const wire = await fetch(`${fixtureWire}/receipt`).then(response => response.json());
+  assert.deepEqual(wire, { responseCount: 1 });
+  const reservations = await prisma.axCredentialReservation.count({ where: { taskId: task.id } });
+  assert.equal(reservations, 0);
+  const { task: unlisted } = await store.reserveMergeRequestReviewTask({
+    trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" },
+    project: { ...project, id: 456, pathWithNamespace: "synthetic/unlisted" }, mergeRequest,
+    triggerActor: { gitlabUserId: 1, username: "fixture" }, payload: { object_kind: "merge_request" }, headSha: fixture.head,
+  });
+  assert.equal(savedRunnerRoute(unlisted), undefined);
+  await queue.enqueue(unlisted.id);
+  const unlistedResult = await awaitTerminal(unlisted.id);
+  assert.equal(savedRunnerRoute(unlistedResult), "docker");
+  assert.equal(await backend.worker.controlled.store.get(unlisted.id), undefined);
+  assert.deepEqual(await fetch(`${fixtureWire}/receipt`).then(response => response.json()), { responseCount: 1 });
+
+  console.log(`Controlled Worker turn completed head=${fixture.head} image=${creation.image} backend=ax requests=1 reservations=0; unlisted route=docker, no controlled launch`);
+} finally {
+  await queue.close();
+  await backend?.close();
+  await prisma.$disconnect();
+  await rm(appTemp, { recursive: true, force: true });
+}

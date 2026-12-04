@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { basename, join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+
+const root = "/tmp/git-fixture";
+const working = join(root, "working");
+const repositories = join(root, "repositories");
+const projectPath = "synthetic/project";
+const origin = "http://git-fixture.ax-controlled-rollout.svc.cluster.local:8080";
+const route = `/${projectPath}.git`;
+const env = { PATH: process.env.PATH, HOME: root,
+  GIT_AUTHOR_NAME: "Synthetic Fixture", GIT_AUTHOR_EMAIL: "synthetic@example.com",
+  GIT_COMMITTER_NAME: "Synthetic Fixture", GIT_COMMITTER_EMAIL: "synthetic@example.com",
+  GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+const git = (cwd, ...args) => execFileSync("/usr/bin/git", args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+mkdirSync(working, { recursive: true, mode: 0o700 });
+mkdirSync(join(repositories, "synthetic"), { recursive: true, mode: 0o700 });
+git(working, "init", "-b", "main");
+writeFileSync(join(working, "example.ts"), "export const value = 1;\n");
+git(working, "add", "example.ts");
+git(working, "commit", "-m", "Synthetic base");
+const base = git(working, "rev-parse", "HEAD");
+git(working, "switch", "-c", "fixture-change");
+writeFileSync(join(working, "example.ts"), "export const value = 2;\n");
+git(working, "add", "example.ts");
+git(working, "commit", "-m", "Synthetic change");
+const head = git(working, "rev-parse", "HEAD");
+const bare = join(repositories, route.slice(1));
+git(working, "clone", "--bare", working, bare);
+git(bare, "update-ref", "refs/merge-requests/1/head", head);
+const file = "example.ts";
+const diff = git(working, "diff", base, head, "--", file);
+const project = { id: 123, name: basename(projectPath), path_with_namespace: projectPath, web_url: `${origin}/${projectPath}`,
+  http_url_to_repo: `${origin}${route}`, default_branch: "main" };
+const mr = { iid: 1, project_id: 123, source_project_id: 123, target_project_id: 123, state: "opened",
+  title: "Synthetic controlled rollout", description: "Synthetic one-turn fixture", source_branch: "fixture-change", target_branch: "main",
+  sha: head, diff_refs: { base_sha: base, start_sha: base, head_sha: head }, web_url: `${project.web_url}/-/merge_requests/1` };
+const changes = [{ old_path: file, new_path: file, new_file: false, renamed_file: false, deleted_file: false, diff }];
+const supplied = new Map([
+  ["/receipt", { project, mergeRequest: mr, head, base }],
+  ["/api/v4/projects/123", project],
+  ["/api/v4/projects/123/merge_requests/1", mr],
+  ["/api/v4/projects/123/merge_requests/1/diffs", changes],
+  ["/api/v4/projects/123/merge_requests/1/changes", { ...mr, changes }],
+  ["/api/v4/projects/123/merge_requests/1/notes", []],
+  ["/api/v4/projects/123/merge_requests/1/discussions", []],
+  ["/api/v4/projects/123/repository/branches/fixture-change", { name: "fixture-change", commit: { id: head } }],
+  ["/api/v4/projects/123/members/all/1", { id: 1, username: "fixture", access_level: 40 }],
+]);
+
+createServer((request, reply) => {
+  const url = new URL(request.url, origin);
+  if (request.method === "GET" && supplied.has(url.pathname)) {
+    return reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(supplied.get(url.pathname)));
+  }
+  const permitted = request.method === "GET" && url.pathname === `${route}/info/refs` &&
+    url.searchParams.get("service") === "git-upload-pack" || request.method === "POST" && url.pathname === `${route}/git-upload-pack`;
+  if (!permitted) return reply.writeHead(404).end();
+  const child = spawn("/usr/bin/git", ["http-backend"], { env: { ...env, REQUEST_METHOD: request.method,
+    GIT_PROJECT_ROOT: repositories, GIT_HTTP_EXPORT_ALL: "1", PATH_INFO: url.pathname, QUERY_STRING: url.search.slice(1),
+    CONTENT_TYPE: request.headers["content-type"] ?? "", CONTENT_LENGTH: request.headers["content-length"] ?? "",
+    HTTP_GIT_PROTOCOL: request.headers["git-protocol"] ?? "" }, stdio: ["pipe", "pipe", "ignore"] });
+  child.on("error", () => reply.destroy());
+  child.stdin.on("error", () => reply.destroy());
+  request.pipe(child.stdin);
+  let header = Buffer.alloc(0);
+  child.stdout.on("data", chunk => {
+    if (reply.headersSent) return reply.write(chunk);
+    header = Buffer.concat([header, chunk]);
+    const end = header.indexOf("\r\n\r\n");
+    if (end === -1) {
+      if (header.length > 8192) child.kill();
+      return;
+    }
+    for (const line of header.subarray(0, end).toString().split("\r\n")) {
+      const colon = line.indexOf(":");
+      assert(colon > 0, "Invalid synthetic git CGI header");
+      const name = line.slice(0, colon), value = line.slice(colon + 1).trim();
+      if (name.toLowerCase() === "status") reply.statusCode = Number(value.split(" ")[0]);
+      else reply.setHeader(name, value);
+    }
+    reply.write(header.subarray(end + 4));
+  });
+  child.once("close", code => { if (code !== 0 && !reply.headersSent) reply.writeHead(500); reply.end(); });
+}).listen(8080, "0.0.0.0");

@@ -88,6 +88,49 @@ docker run --pull=never --rm --network none --read-only --cap-drop ALL \
   "$AX_RUNNER_IMAGE" /opt/fixture/check-native-wire.mjs
 
 
+egress='{"hostnames":["native-wire.ax-controlled-rollout.svc.cluster.local"]}'
+if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
+  kubectl_kind -n "$namespace" create configmap synthetic-git-code --from-file=git-fixture.mjs="$fixture_source/git-fixture.mjs"
+  cat <<YAML | kubectl_kind -n "$namespace" create -f -
+apiVersion: v1
+kind: Service
+metadata:
+  name: git-fixture
+spec:
+  selector: {app: synthetic-git}
+  ports: [{port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: git-fixture
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: synthetic-git}
+  template:
+    metadata:
+      labels: {app: synthetic-git}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: git-fixture
+          image: $AX_RUNNER_IMAGE
+          command: ["node", "/opt/fixture/git-fixture.mjs"]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+          readinessProbe: {httpGet: {path: /receipt, port: 8080}}
+          volumeMounts:
+            - {name: code, mountPath: /opt/fixture, readOnly: true}
+            - {name: scratch, mountPath: /tmp}
+      volumes:
+        - {name: code, configMap: {name: synthetic-git-code}}
+        - {name: scratch, emptyDir: {}}
+YAML
+  kubectl_kind -n "$namespace" rollout status deployment/git-fixture --timeout=120s
+  egress='{"hostnames":["native-wire.ax-controlled-rollout.svc.cluster.local","git-fixture.ax-controlled-rollout.svc.cluster.local"]}'
+fi
+
+
 cat <<YAML | kubectl_kind -n "$namespace" create -f -
 apiVersion: v1
 kind: Service
@@ -170,7 +213,7 @@ spec:
           image: $AX_ROLLOUT_CONTROL_IMAGE
           env:
             - name: AX_EGRESS_POLICY_JSON
-              value: '{"hostnames":["native-wire.ax-controlled-rollout.svc.cluster.local"]}'
+              value: '$egress'
           args:
             - --redis-addr=redis:6379
             - --substrate-endpoint=api.ate-system.svc:443
@@ -213,3 +256,9 @@ export GITLAB_USER_TOKEN_ENCRYPTION_KEY="$(openssl rand -base64 32)"
 export AX_GUEST_UNAUTHENTICATED=isolated-network AX_INSECURE=true
 export RUNNER_BACKEND=docker RUNNER_AX_PROJECTS=123 TASK_CONTROL_ENABLED=true TASK_CONTROL_CODEX_MODEL=gpt-5.4
 "$@"
+if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
+  forward "$namespace" git-fixture 8080 FIXTURE_GITLAB_ADDRESS
+  forward "$namespace" redis 6379 FIXTURE_REDIS_ADDRESS
+  export GITLAB_URL=http://git-fixture.ax-controlled-rollout.svc.cluster.local:8080
+  pnpm exec tsx "$fixture_source/worker-turn.mts"
+fi
