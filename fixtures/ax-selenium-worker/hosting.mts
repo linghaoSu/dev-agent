@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type IncomingMessage } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createConnection, createServer as createTcpServer, type AddressInfo, type Socket } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 // @ts-expect-error The standalone relay script is JavaScript.
 import { createPreviewRelay } from "../../scripts/selenium-preview-relay.mjs";
@@ -33,9 +33,23 @@ export async function hostTaskBrowser(input: {
   readTask: (id: string) => Promise<Task | null | undefined>;
 }) {
   assert(/^172\.[0-9]+\.[0-9]+\.[0-9]+$/u.test(input.bind));
-  assert.match(input.grid, /^http:\/\/127\.0\.0\.1:[0-9]+\/wd\/hub$/u);
-  assert.match(input.noVnc, /^ws:\/\/127\.0\.0\.1:[0-9]+\/websockify$/u);
+  assert.match(input.grid, /^http:\/\/172(?:\.[0-9]+){3}:4444\/wd\/hub$/u);
+  assert.match(input.noVnc, /^ws:\/\/172(?:\.[0-9]+){3}:7900\/websockify$/u);
   assert.match(input.nodeId, /^[a-f0-9]{64}$/u);
+  const viewerTarget = new URL(input.noVnc);
+  const bridgeConnections = new Set<Socket>();
+  const viewerBridge = createTcpServer(connection => {
+    const display = createConnection({ host: viewerTarget.hostname, port: Number(viewerTarget.port) });
+    bridgeConnections.add(connection);
+    connection.pipe(display).pipe(connection);
+    connection.on("error", () => display.destroy());
+    display.on("error", () => connection.destroy());
+    connection.on("close", () => { bridgeConnections.delete(connection); display.destroy(); });
+    display.on("close", () => connection.destroy());
+  });
+  viewerBridge.listen(0, "127.0.0.1");
+  await once(viewerBridge, "listening");
+  const viewerPort = (viewerBridge.address() as AddressInfo).port;
   const token = randomBytes(24).toString("hex");
   console.log(`::add-mask::${token}`);
   let taskId: string | undefined;
@@ -58,7 +72,7 @@ export async function hostTaskBrowser(input: {
           bound = receipt;
           playback!.started();
           relay = createPreviewRelay({
-            taskId: request.taskId, upstreamUrl: input.noVnc,
+            taskId: request.taskId, upstreamUrl: `ws://127.0.0.1:${viewerPort}/websockify`,
             authorizeDisplay: async (signal: AbortSignal) => {
               const current = await input.readTask(request.taskId);
               return Boolean(current && !signal.aborted && await input.bindings.matchesLiveDisplay(current, receipt));
@@ -132,7 +146,11 @@ export async function hostTaskBrowser(input: {
     range: () => playback!,
     async close() {
       await relay?.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      for (const connection of bridgeConnections) connection.destroy();
+      await Promise.all([
+        new Promise<void>(resolve => viewerBridge.close(() => resolve())),
+        new Promise<void>(resolve => server.close(() => resolve())),
+      ]);
     },
   };
 }

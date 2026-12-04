@@ -1,4 +1,5 @@
 #!/usr/local/bin/node
+import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -27,6 +28,9 @@ try {
   if (!/^[a-f0-9]{32}$/u.test(started.seleniumSessionId) || invoke("text", "#proof") !== marker) {
     throw new Error("The real browser did not load its proof page");
   }
+  const direct = readFileSync("/opt/ci-agent/fixture-grid-direct", "utf8").trim();
+  const directReachable = await fetch(`${direct}/status`, { signal: AbortSignal.timeout(2_000), redirect: "error" }).then(() => true, () => false);
+  if (directReachable) throw new Error("Task bypassed its browser broker");
   const receipt = JSON.parse(invoke("shot", "worker-proof", "--selector", "#proof"));
   if (receipt.sessionId !== started.seleniumSessionId) throw new Error("Screenshot came from a different Grid session");
   const gate = new URL(remote);

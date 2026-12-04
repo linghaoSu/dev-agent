@@ -52,6 +52,8 @@ kubectl_kind -n "$namespace" create configmap native-wire-code --from-file=nativ
 
 if [[ "${FIXTURE_SELENIUM_WORKER:-}" == 1 ]]; then
   cp "$fixture_source/../ax-selenium-worker/codex.mjs" "$tmp/image/fixture-selenium-codex"
+  [[ "${FIXTURE_BROWSER_GRID:-}" =~ ^http://172([.][0-9]+){3}:4444/wd/hub$ ]]
+  printf "%s\n" "$FIXTURE_BROWSER_GRID" > "$tmp/image/fixture-grid-direct"
 fi
 runner_tag=localhost:5001/ax-controlled-rollout-native:fixture
 docker build --network none --platform linux/amd64 --build-arg "AX_BASE=$AX_ROLLOUT_NATIVE_BASE" \

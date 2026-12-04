@@ -10,11 +10,12 @@ docker run -d --network "$network" --name ax-selenium-worker-page \
       response.end("<title>Browser proof</title><div id=proof style=width:96px;height:64px;background:blue>worker-browser-proof</div>");
     }).listen(80, "0.0.0.0");'
 docker run -d --network "$network" --name ax-selenium-worker-grid --shm-size=2g \
-  -e SE_VNC_NO_PASSWORD=true -e SE_VNC_VIEW_ONLY=true \
-  --publish 127.0.0.1::4444 --publish 127.0.0.1::7900 selenium/standalone-chrome:4.27.0
-grid="$(docker port ax-selenium-worker-grid 4444/tcp)"
-vnc="$(docker port ax-selenium-worker-grid 7900/tcp)"
-[[ "$grid" =~ ^127\.0\.0\.1:[0-9]+$ && "$vnc" =~ ^127\.0\.0\.1:[0-9]+$ ]]
+  -e SE_VNC_NO_PASSWORD=true -e SE_VNC_VIEW_ONLY=true selenium/standalone-chrome:4.27.0
+grid_ip="$(docker inspect --format '{{(index .NetworkSettings.Networks "ax-selenium-worker-private").IPAddress}}' ax-selenium-worker-grid)"
+[[ "$grid_ip" =~ ^172\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+[[ -z "$(docker port ax-selenium-worker-grid)" ]]
+grid="$grid_ip:4444"
+vnc="$grid_ip:7900"
 for i in {1..40}; do
   if curl -fsS --max-time 2 "http://$grid/status" | jq -e '.value.ready' >/dev/null; then break; fi
   sleep 1
