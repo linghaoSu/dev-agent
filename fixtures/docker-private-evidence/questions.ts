@@ -16,14 +16,18 @@ type FixtureClient = PrismaTaskStoreClient & {
 };
 const prismaClientModule = "../../apps/server/node_modules/@prisma/client/index.js";
 
-export async function prepareDockerPrivateQuestions() {
+export async function openDockerPrivateQuestionDatabase() {
   const url = requireSafeTestDatabaseUrl();
-  await resetPrismaDatabase(url);
   const { PrismaClient } = await import(prismaClientModule) as {
     PrismaClient: new (options: { datasources: { db: { url: string } } }) => FixtureClient;
   };
-  const db = new PrismaClient({ datasources: { db: { url } } });
-  const replica = new PrismaClient({ datasources: { db: { url } } });
+  return new PrismaClient({ datasources: { db: { url } } });
+}
+
+export async function prepareDockerPrivateQuestions() {
+  await resetPrismaDatabase(requireSafeTestDatabaseUrl());
+  const db = await openDockerPrivateQuestionDatabase();
+  const replica = await openDockerPrivateQuestionDatabase();
   const close = () => Promise.all([db.$disconnect(), replica.$disconnect()]);
   try {
     const tasks = new PrismaTaskStore(db);
@@ -99,6 +103,11 @@ export async function prepareDockerPrivateQuestions() {
         assert.equal(await db.$executeRawUnsafe(`UPDATE "Task"
           SET "runClaimUntil" = clock_timestamp() AT TIME ZONE 'UTC' - interval '1 second'
           WHERE id = $1 AND "runOwner" = $2 AND status = 'RUNNING'`, taskId, runOwner), 1);
+      },
+      async readInterruptedExecution(taskId: string) {
+        const [row] = await db.$queryRaw<Array<{ stagedExecution: DockerPrivateEvidenceIdentity & { runOwner: string } }>>`
+          SELECT "stagedExecution" FROM "ReviewViewQuestion" WHERE "taskId" = ${taskId}`;
+        return row?.stagedExecution;
       },
       async create(runtimeId?: string) {
         const expiresAt = new Date(Date.now() + 120_000);

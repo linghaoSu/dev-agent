@@ -1,9 +1,11 @@
 import { strict as assert } from "node:assert";
-import { execFile, spawn } from "node:child_process";
+import { execFile, fork } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { lstat, rename } from "node:fs/promises";
 import path from "node:path";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { createAgentRunner } from "../../apps/server/src/runner-backend.ts";
@@ -16,6 +18,7 @@ import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
 import { createEnforceServerAppWithoutCredentials } from "../../tests/helpers/enforce-app.ts";
 import { localPrivateDockerEngineId } from "../../packages/runner/src/docker-private-evidence.ts";
+import type { RestartWorkerInput } from "./restart-worker.ts";
 import type { prepareDockerPrivateQuestions } from "./questions.ts";
 
 type Composition = Parameters<typeof composePrivateReviewQuestions>[0];
@@ -191,52 +194,90 @@ export async function verifyPrivateQuestionApplication(input: {
     await processed.promise;
     assert.equal((await tasks.getTask(transientTaskId))?.status, "COMPLETED");
 
-    const runtimeId = createHash("sha256").update(JSON.stringify([await localPrivateDockerEngineId(), root])).digest("hex");
-    const old = await database.create(runtimeId);
-    const attemptId = createHash("sha256").update(JSON.stringify([old.taskId, old.runOwner])).digest("hex").slice(0, 32);
-    const directory = path.join(root, attemptId);
-    const host = spawn(process.execPath, ["-e", `
-      const {mkdirSync} = require("node:fs");
-      const {createServer} = require("node:net");
-      mkdirSync(process.argv[1], {mode: 0o700});
-      createServer().listen(process.argv[1] + "/s", () => process.send("ready"));
-    `, directory], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
-    const exited = once(host, "exit");
+    await queue.close();
+    queue = createTaskQueue(redis, queueOptions);
+    const reachedProvider = Promise.withResolvers<void>();
+    const upstream = createServer(async (request, response) => {
+      try {
+        const body: Buffer[] = [];
+        for await (const chunk of request) body.push(chunk);
+        const forwarded = await input.modelUpstream("https://api.openai.com/v1/responses", {
+          method: "POST", redirect: "error", headers: { authorization: String(request.headers.authorization), "content-type": "application/json" },
+          body: Buffer.concat(body),
+        });
+        assert.equal(forwarded.status, 200);
+        await forwarded.arrayBuffer();
+        reachedProvider.resolve();
+        // Hold the reply until the Worker process exits with the container still active.
+        response.on("error", () => {});
+      } catch (error) {
+        reachedProvider.reject(error);
+        response.writeHead(500).end();
+      }
+    });
+    upstream.listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    const child = fork(new URL("./restart-worker.ts", import.meta.url), [], { execArgv: ["--import", "tsx"], serialization: "advanced" });
+    const exited = once(child, "exit");
     let containerId: string | undefined;
     try {
-      assert.deepEqual(await once(host, "message", { signal: AbortSignal.timeout(5000) }), ["ready"]);
-      containerId = (await exec("docker", ["create", "--network", "none",
-        "--label", `io.dev-agent.private-question.attempt=${attemptId}`,
-        "--mount", `type=bind,source=${directory}/s,target=/run/private-evidence.sock,readonly`,
-        "--entrypoint", "/bin/sh", input.imageId, "-c", "exec sleep 60"])).stdout.trim();
-      const execution = { backend: "docker" as const, taskId: old.taskId, attemptId,
-        imageId: input.imageId, containerId, inputSha256: "a".repeat(64) };
-      assert(await database.primary.claim(old, execution));
-      assert(await database.primaryGrants.issue(old, execution, "b".repeat(64)));
-      await exec("docker", ["start", containerId]);
-      host.kill("SIGKILL");
-      assert.deepEqual(await exited, [null, "SIGKILL"]);
-      await database.expireProcessClaim(old.taskId, old.runOwner);
-      processed = Promise.withResolvers<void>();
-      await recover(old.taskId);
-      await processed.promise;
-      assert.equal((await tasks.getTask(old.taskId))?.status, "RUNNING");
+      const user = await userAuth.authenticateUserId(owner);
+      assert(user);
+      const gitlab = ports.gitlab.asUser(user);
+      const versions = await gitlab.listMergeRequestDiffVersions(project.id, mergeRequest.iid);
+      assert(versions[0]);
+      const setup: RestartWorkerInput = { config, queueName: queueOptions.name,
+        upstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/v1/responses`, user,
+        project: await gitlab.getProject(project.id), mr: await gitlab.getMergeRequest(project.id, mergeRequest.iid),
+        versions, version: await gitlab.getMergeRequestDiffVersion(project.id, mergeRequest.iid, versions[0].id),
+      };
+      const ready = once(child, "message", { signal: AbortSignal.timeout(10_000) });
+      child.send(setup);
+      assert.equal((await ready)[0], "ready");
+      beforeEnqueue = undefined;
+      queued = Promise.withResolvers<string>();
+      const response = await submit(owner, randomUUID());
+      assert.equal(response.status, 202);
+      const { id: interruptedQuestionId } = await response.json();
+      const interruptedTaskId = await queued.promise;
+      await Promise.race([
+        reachedProvider.promise,
+        delay(25_000, undefined, { ref: false }).then(() => { throw new Error("Interrupted task never reached the provider"); }),
+      ]);
+      const execution = await database.readInterruptedExecution(interruptedTaskId);
+      assert(execution);
+      containerId = execution.containerId;
+      assert.match(containerId, /^[a-f0-9]{64}$/);
+      assert.equal(await tasks.getTask(interruptedTaskId).then(task => task?.runOwner), execution.runOwner);
+      const directory = path.join(root, execution.attemptId);
+      assert((await lstat(path.join(directory, "s"))).isSocket());
       assert((await exec("docker", ["ps", "-q", "--filter", `id=${containerId}`])).stdout.trim());
-      await queue.close();
-      queue = createTaskQueue(redis, queueOptions);
+      child.kill("SIGKILL");
+      assert.deepEqual(await exited, [null, "SIGKILL"]);
+      await database.expireProcessClaim(interruptedTaskId, execution.runOwner);
+      const runtimeId = createHash("sha256").update(JSON.stringify([await localPrivateDockerEngineId(), root])).digest("hex");
+      assert.equal(await database.primary.readExpired(interruptedTaskId, execution.runOwner, runtimeId), undefined);
+      await database.expireGrant(interruptedQuestionId);
       worker = createWorker();
       processed = Promise.withResolvers<void>();
       queue.start(handleDelivery);
-      await database.expireGrant(old.questionId);
-      await recover(old.taskId);
-      await processed.promise;
-      assert.equal((await tasks.getTask(old.taskId))?.status, "FAILED");
-      assert.equal((await read(owner)).questions.find((item: { id: string }) => item.id === old.questionId)?.answer, null);
+      await recover(interruptedTaskId);
+      // The restarted BullMQ consumer first waits for the dead worker's stable-job lock to expire.
+      await Promise.race([
+        processed.promise,
+        delay(90_000, undefined, { ref: false }).then(() => { throw new Error("Interrupted task never became recoverable"); }),
+      ]);
+      assert.equal((await tasks.getTask(interruptedTaskId))?.status, "FAILED");
+      const failed = (await read(owner)).questions.find((item: { id: string }) => item.id === interruptedQuestionId);
+      assert.equal(failed?.status, "FAILED");
+      assert.equal(failed.answer, null);
       assert.equal((await exec("docker", ["ps", "-aq", "--filter", `id=${containerId}`])).stdout.trim(), "");
       await assert.rejects(lstat(directory), { code: "ENOENT" });
     } finally {
-      host.kill("SIGKILL");
+      child.kill("SIGKILL");
       await exited;
+      upstream.closeAllConnections();
+      upstream.close();
       if (containerId) await exec("docker", ["rm", "-f", containerId]).catch(() => undefined);
     }
     console.log("docker-private-application capability=verified normal_http=verified queue_worker=verified owner_only=verified no_duplicate=verified revoked_terminal=verified temporary_pending=verified redis_rehydrate=verified interrupted_attempt_removed=verified");
