@@ -47,7 +47,7 @@ it("uploads only native authentication and sealed stdin evidence, with a cleared
   expect(Object.keys(request.env)).toEqual(["CI_AGENT_RUNNER_AGENT", "CODEX_HOME", "HOME", "HTTPS_PROXY", "NO_PROXY"]);
   const guestReader = {
     async *readFile(_task: typeof task, file: string) {
-      yield file === execution.requestPath ? requestBytes! : Buffer.from(authContent);
+      yield Buffer.from(file === execution.requestPath ? requestBytes!.toString() : authContent);
     },
   };
   await expect(readAxExecutionCredentialTokens(guestReader as unknown as AxGuestClient, execution, "codex"))
