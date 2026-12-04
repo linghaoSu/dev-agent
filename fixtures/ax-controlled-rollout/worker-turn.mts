@@ -513,6 +513,13 @@ try {
   execFileSync(egressCheck, [actorName, creation.actorUid], { stdio: "inherit", timeout: 25_000 });
   const wire = await fetch(`${fixtureWire}/receipt`).then(response => response.json());
   assert.deepEqual(wire, { responseCount: 1 });
+  const nativeCounts = (await readWire()).transport;
+  assert(nativeCounts && ["connect", "tls", "requests", "denied"]
+    .every(key => typeof nativeCounts[key] === "number" && nativeCounts[key] > 0),
+  "The bound proxy must record native CONNECT/TLS/HTTP and a rejected non-fixture authority");
+  assert.equal(nativeCounts.tlsErrors, 0);
+  assert((await store.getLogs(task.id)).some(log => log.stream === "stdout" && log.message.includes("SYNTHETIC_CONTROLLED_RESULT")),
+    "The synthetic model response did not reach the original Task log");
   const reservations = await prisma.axCredentialReservation.count({ where: { taskId: task.id } });
   assert.equal(reservations, 0);
   const { task: unlisted } = await store.reserveMergeRequestReviewTask({

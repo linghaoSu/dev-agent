@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"os"
 	"regexp"
 	"slices"
@@ -44,14 +45,19 @@ func run() error {
 	}
 	policy, err := client.GetActorEgressPolicy(ctx, &ateapipb.GetActorEgressPolicyRequest{Actor: ref})
 	if err != nil || policy.GetMetadata().GetAtespace() != namespace || policy.GetMetadata().GetName() != "default" ||
-		len(policy.GetRules()) != 1 {
-		return fmt.Errorf("did not read a single Actor egress rule for the expected fixture scope")
+		len(policy.GetRules()) != 2 {
+		return fmt.Errorf("did not read both Actor egress rules for the expected fixture scope")
 	}
-	rule := policy.GetRules()[0]
-	want := []string{"git-fixture.ax-controlled-rollout.svc.cluster.local", "native-wire.ax-controlled-rollout.svc.cluster.local"}
-	got := slices.Clone(rule.GetHostnames().GetPatterns())
-	slices.Sort(got)
-	if rule.GetAll() != nil || rule.GetCidrs() != nil || len(rule.ProtoReflect().GetUnknown()) != 0 || !slices.Equal(got, want) {
+	prefix := os.Getenv("FIXTURE_PROXY_SERVICE_CIDR")
+	parsed, err := netip.ParsePrefix(prefix)
+	if err != nil || !parsed.Addr().Is4() || parsed.Bits() != 32 || parsed.String() != prefix {
+		return fmt.Errorf("did not receive a single disposable proxy Service address")
+	}
+	hosts, addresses := policy.GetRules()[0], policy.GetRules()[1]
+	if hosts.GetAll() != nil || hosts.GetCidrs() != nil || len(hosts.ProtoReflect().GetUnknown()) != 0 ||
+		!slices.Equal(hosts.GetHostnames().GetPatterns(), []string{"git-fixture.ax-controlled-rollout.svc.cluster.local"}) ||
+		addresses.GetAll() != nil || addresses.GetHostnames() != nil || len(addresses.ProtoReflect().GetUnknown()) != 0 ||
+		!slices.Equal(addresses.GetCidrs().GetCidrs(), []string{prefix}) {
 		return fmt.Errorf("Actor egress permits a destination outside the fixture")
 	}
 	return nil

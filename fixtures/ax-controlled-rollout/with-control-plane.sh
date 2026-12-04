@@ -127,7 +127,6 @@ spec:
         - {name: scratch, emptyDir: {}}
 YAML
   kubectl_kind -n "$namespace" rollout status deployment/git-fixture --timeout=120s
-  egress='{"hostnames":["native-wire.ax-controlled-rollout.svc.cluster.local","git-fixture.ax-controlled-rollout.svc.cluster.local"]}'
 fi
 
 
@@ -139,7 +138,29 @@ metadata:
 spec:
   selector: {app: native-wire}
   ports: [{port: 8080}]
----
+YAML
+if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
+  # The ATE gateway handles a CONNECT authority as the final HTTP destination.
+  # Pin passthrough to this disposable Service instead of allowing the public
+  # hostname. The fixture proxy can only tunnel into its own loopback TLS server.
+  fixture_proxy_service_ip=$(kubectl_kind -n "$namespace" get svc native-wire -o json | node -e '
+    const assert = require("node:assert/strict"), { BlockList, isIPv4 } = require("node:net");
+    const privateAddresses = new BlockList();
+    privateAddresses.addSubnet("10.0.0.0", 8);
+    privateAddresses.addSubnet("172.16.0.0", 12);
+    privateAddresses.addSubnet("192.168.0.0", 16);
+    const service = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+    const { metadata, spec } = service;
+    assert(service.kind === "Service" && metadata.namespace === "ax-controlled-rollout" &&
+      metadata.name === "native-wire" && metadata.uid && spec.type === "ClusterIP" && !spec.externalIPs?.length);
+    assert(isIPv4(spec.clusterIP) && privateAddresses.check(spec.clusterIP) && spec.ports.length === 1 && spec.ports[0].port === 8080 &&
+      spec.ports[0].targetPort === 8080 && spec.ports[0].protocol === "TCP");
+    process.stdout.write(spec.clusterIP);
+  ')
+  export FIXTURE_PROXY_SERVICE_CIDR="$fixture_proxy_service_ip/32"
+  printf -v egress '{"hostnames":["git-fixture.ax-controlled-rollout.svc.cluster.local"],"cidrs":["%s"]}' "$FIXTURE_PROXY_SERVICE_CIDR"
+fi
+cat <<YAML | kubectl_kind -n "$namespace" create -f -
 apiVersion: apps/v1
 kind: Deployment
 metadata:
