@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
+import { checkPinnedHover } from "./hover.mjs";
 
 const input = JSON.parse(readFileSync("/fixture/input.json", "utf8"));
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
-function check() {
+async function check() {
   const root = mkdtempSync("/tmp/fixed-revision-");
   const run = (name, request) => {
     const receipt = `${root}/state/.ci-agent/executions/${name}/workspace.json`;
@@ -27,10 +28,14 @@ function check() {
   assert.notEqual(head, tip);
   assert.equal(git(result.workspacePath, "remote"), "");
   assert.equal(readFileSync(`${result.workspacePath}/tracked.txt`, "utf8"), "original\n");
-  return { head, tip, invalidOwnerRejected: true };
+  const hover = await checkPinnedHover(result.workspacePath, {
+    project: input.project, mergeRequest: input.source.mergeRequest,
+    headSha: input.expectedHeadSha, baseSha: input.baseSha,
+  }, root);
+  return { head, base: input.baseSha, tip, invalidOwnerRejected: true, ...hover };
 }
 
-createServer((request, response) => {
+createServer(async (request, response) => {
   if (request.method !== "GET" || !["/readyz", "/fixed-revision"].includes(request.url)) {
     response.writeHead(404).end();
     return;
@@ -40,7 +45,7 @@ createServer((request, response) => {
     return;
   }
   try {
-    const result = check();
+    const result = await check();
     response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(result));
   } catch (error) {
     response.writeHead(500).end(String(error));
