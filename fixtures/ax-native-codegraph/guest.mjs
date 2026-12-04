@@ -118,6 +118,7 @@ async function probeCodeGraphMcp(workspace, home) {
     stdio: ["pipe", "pipe", "ignore"],
   });
   const lines = createInterface({ input: child.stdout });
+  const startedAt = performance.now();
   let phase = "initialize";
   let timer;
   const send = value => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n");
@@ -135,7 +136,7 @@ async function probeCodeGraphMcp(workspace, home) {
           send({ method: "notifications/initialized" });
           send({ id: 2, method: "tools/list", params: {} });
         } else if (message.id === 2 && Array.isArray(message.result?.tools)) {
-          resolve(`initialized; tools=${message.result.tools.map(tool => tool.name).join(",")}`);
+          resolve(`initialized; elapsedMs=${Math.round(performance.now() - startedAt)}; tools=${message.result.tools.map(tool => tool.name).join(",")}`);
         } else if ((message.id === 1 || message.id === 2) && message.error) {
           resolve(`${phase}:error:${message.error.code}`);
         }
