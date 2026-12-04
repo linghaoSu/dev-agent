@@ -23,7 +23,7 @@ class Page(HTMLParser):
                 self.content_depth += 1
         if self.content_depth and tag == "a" and attrs.get("href"):
             self.links.add(attrs["href"])
-        if tag == "link" and attrs.get("rel") == "stylesheet" and attrs.get("href"):
+        if tag == "link" and "stylesheet" in attrs.get("rel", "").split() and attrs.get("href"):
             self.assets[attrs["href"]] = "stylesheet"
         if tag == "script" and attrs.get("type") == "module" and attrs.get("src"):
             self.assets[attrs["src"]] = "module"
