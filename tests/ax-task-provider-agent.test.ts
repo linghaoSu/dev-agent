@@ -247,6 +247,15 @@ describe("runTaskAxProviderAgent", () => {
     expect(h.prepare.mock.calls[0]![2].continuation).toBeUndefined();
   });
 
+  it("keeps the token phase but omits fork ancestry when Codex resumes", async () => {
+    const current = task();
+    const continuation = { kind: "fork", id: "ignored-parent" };
+    expect(await runTaskAxProviderAgent(input(current, { tokenPhase: "comparison",
+      options: options(current, { codexResumeSessionId: "selected-session", continuation }) }))).toBe(0);
+    expect(h.prepare.mock.calls[0]![2]).toMatchObject({ codexResumeSessionId: "selected-session", continuation });
+    expect(h.run).toHaveBeenLastCalledWith(expect.objectContaining({ agentUsage: { tokenPhase: "comparison" } }));
+  });
+
   it("hands its output callback to runAxExecution as onPersistedOutput, where a round's parser reads the output (!658 review)", async () => {
     const current = task();
     const onOutput = vi.fn();

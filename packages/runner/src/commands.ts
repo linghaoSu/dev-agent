@@ -29,9 +29,16 @@ export interface RunnerCommandOptions {
   extraArgs?: string[];
 }
 
-/** Normalize the requested parent before command selection or fork accounting. */
+/** Normalize the requested parent, including requests the selected command will not use. */
 export function requestedBatchForkId(options: Pick<RunnerCommandOptions, "continuation" | "codexForkSessionId">): string | undefined {
   return options.continuation?.kind === "fork" ? options.continuation.id : options.codexForkSessionId;
+}
+
+/** The parent used by the actual batch command, also used for fork accounting. */
+export function selectedBatchForkId(
+  options: Pick<RunnerCommandOptions, "agent" | "codexResumeSessionId" | "continuation" | "codexForkSessionId">,
+): string | undefined {
+  return options.agent === "codex" && !options.codexResumeSessionId ? requestedBatchForkId(options) : undefined;
 }
 
 export function buildRunnerCommand(options: RunnerCommandOptions): string[] {
@@ -83,7 +90,7 @@ function buildCodexCommand(options: RunnerCommandOptions): string[] {
   const exec = [...prefix, "exec", ...bypass];
   // -C belongs to exec rather than resume/fork. A requested resume takes precedence over a fork.
   if (options.codexResumeSessionId) return [...exec, ...workspace, "resume", options.codexResumeSessionId, "--json", "-"];
-  const fork = requestedBatchForkId(options);
+  const fork = selectedBatchForkId(options);
   if (fork) return [...exec, ...workspace, "fork", fork, "--json", "-"];
   return [...exec, "--json", ...workspace, "-"];
 }
