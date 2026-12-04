@@ -175,9 +175,8 @@ describe.skipIf(!codex)("Codex 0.172.0 gateway history compatibility", () => {
       const [, ...args] = buildCodexEvidenceCommand({ workspace });
       const prompt = axMrAskEvidencePrompt("What changed?", JSON.stringify({ files: [evidenceMarker] }));
       const apiBase = mode === "oauth" ? `${url}/backend-api/codex` : `${url}/native/v1`;
-      const invoke = (command: string[], imageProbe = false) => runCodex(["-c", "check_for_update_on_startup=false", "-c", "cli_auth_credentials_store=file",
+      const invoke = (command: string[]) => runCodex(["-c", "check_for_update_on_startup=false", "-c", "cli_auth_credentials_store=file",
         "-c", `openai_base_url=${apiBase}`, "-c", `chatgpt_base_url=${url}/backend-api`,
-        ...(imageProbe ? ["-c", 'features.code_mode.direct_only_tool_namespaces=["image_gen"]'] : []),
         ...command], {
         cwd: workspace, timeout: 30_000,
         env: { PATH: process.env.PATH, HOME: root, CODEX_HOME: codexHome, HTTP_PROXY: "http://127.0.0.1:1",
@@ -197,19 +196,25 @@ describe.skipIf(!codex)("Codex 0.172.0 gateway history compatibility", () => {
       expect(tools(raw).filter(tool => tool.type !== "function" || tool.name !== "update_plan")).toEqual([]);
       if (mode === "oauth") {
         expect(encoding).toBe("zstd");
-        // Keep the real model and expose image_gen at the top level for both control requests.
+        // The direct-tool model is rejected by the production command. Use
+        // it only in the fixture to observe image advertising without invoking a tool.
+        const directModel = args.map(arg => arg === 'model="gpt-6.2-sol"' ? 'model="gpt-5.5"' : arg);
+        const hasImageTool = (request: unknown) =>
+          tools(request).some(tool => tool.type === "namespace" && tool.name === "image_gen");
         native.mockClear();
-        await invoke(args, true);
+        await invoke(directModel);
         expect(native).toHaveBeenCalledOnce();
-        expect(tools(native.mock.calls[0]![2]).filter(tool => tool.type !== "function" || tool.name !== "update_plan")).toEqual([]);
-        const disabledImageGeneration = args.indexOf("image_generation");
-        expect(args[disabledImageGeneration - 1]).toBe("--disable");
-        const control = [...args];
-        control.splice(disabledImageGeneration - 1, 2);
+        expect(hasImageTool(native.mock.calls[0]![2])).toBe(false);
+
+        const disabledImageGeneration = directModel.indexOf("image_generation");
+        expect(directModel[disabledImageGeneration - 1]).toBe("--disable");
+        const control = [...directModel];
+        control.splice(disabledImageGeneration - 1, 2, "--enable", "image_generation");
         native.mockClear();
-        await invoke(control, true);
+        await invoke(control);
         expect(native).toHaveBeenCalledOnce();
-        expect(tools(native.mock.calls[0]![2])).toContainEqual(expect.objectContaining({ type: "namespace", name: "image_gen" }));
+        expect(tools(native.mock.calls[0]![2]).map(({type, name}) => ({type, name})))
+          .toContainEqual({ type: "namespace", name: "image_gen" });
       }
       expect((await readdir(codexHome, { recursive: true })).some(name => name.endsWith(".jsonl"))).toBe(false);
     } finally {
@@ -222,6 +227,7 @@ describe.skipIf(!codex)("Codex 0.172.0 gateway history compatibility", () => {
     const root = await mkdtemp(path.join(tmpdir(), "codex-evidence-sandbox-"));
     try {
       const evidence = path.join(root, "evidence.txt");
+      await mkdir(path.join(root, ".codex"), { mode: 0o700 });
       await writeFile(evidence, "original evidence");
       const { stdout } = await runCodex(["-c", 'sandbox_mode="read-only"', "sandbox", "--",
         "/bin/sh", "-c", "cat evidence.txt; if (printf changed > evidence.txt); then exit 7; fi; printf 'write denied'"], {
