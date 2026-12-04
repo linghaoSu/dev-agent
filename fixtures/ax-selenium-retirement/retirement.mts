@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { copyFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { createAxBrowserRetirement, type AxBrowserRetirementTarget } from "../../apps/server/src/ax-browser-retirement.ts";
 import { postgresAxBrowserSessions } from "../../apps/server/src/ax-browser-session-binding.ts";
-import { waitForStableVideo } from "../../apps/server/src/browser-cleanup.ts";
+import { cleanupTerminalBrowserResources } from "../../apps/server/src/browser-cleanup.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -32,6 +32,28 @@ function driver(method: string, endpoint: string, body?: unknown, signal?: Abort
   });
 }
 
+async function createGridSession(): Promise<string> {
+  const creation = await driver("POST", "/session", { capabilities: { alwaysMatch: {
+    browserName: "chrome", "se:recordVideo": true,
+    "goog:chromeOptions": { args: ["--no-sandbox", "--disable-dev-shm-usage"] },
+  } } });
+  assert(creation.ok);
+  const response = await creation.json() as { value: { sessionId: string } };
+  const session = response.value.sessionId;
+  assert.match(session, /^[a-f0-9]{32}$/u);
+  return session;
+}
+
+async function waitForRecorderStart(session: string): Promise<void> {
+  const file = path.join(videoRoot, `${session}.mp4`);
+  const deadline = Date.now() + 40_000;
+  while (Date.now() < deadline) {
+    if (await stat(file).then(info => info.isFile() && info.size > 0, () => false)) return;
+    await delay(250);
+  }
+  throw new Error("Recorder did not open the exact Grid recording");
+}
+
 async function openBrowser(tag: string) {
   const task = await tasks.createTask({ trigger: "SLASH_FIX", agent: "codex", dedupeSuffix: tag,
     project: { id: 123, pathWithNamespace: "synthetic/browser-retirement" }, payload: { runnerRoute: "ax" } });
@@ -42,20 +64,12 @@ async function openBrowser(tag: string) {
   await db.$executeRaw`UPDATE "Task" SET status = 'RUNNING', "runOwner" = ${input.runOwner}, "runClaimUntil" = NOW() + INTERVAL '3 minutes',
     "runnerExecutionJson" = ${JSON.stringify(checkpoint)}::jsonb WHERE id = ${task.id}`;
   assert(await bindings.reserve(input));
-  const creation = await driver("POST", "/session", { capabilities: { alwaysMatch: {
-    browserName: "chrome", "se:recordVideo": true,
-    "goog:chromeOptions": { args: ["--no-sandbox", "--disable-dev-shm-usage"] },
-  } } });
-  assert(creation.ok);
-  const response = await creation.json() as { value: { sessionId: string } };
-  const session = response.value.sessionId;
-  assert.match(session, /^[a-f0-9]{32}$/u);
+  const session = await createGridSession();
   const displayId = `display-${tag}`;
   assert(await bindings.confirm(input, { gridSessionId: session, displayId }));
   leaseByTask.set(task.id, { gridSessionId: session, displayId, requestId: input.requestId });
   assert((await driver("POST", `/session/${session}/url`, { url: `data:text/html,<h1>AX Selenium retirement ${tag}</h1>` })).ok);
-  const started = await waitForStableVideo(videoRoot, session, 40_000);
-  assert.equal(started, path.join(videoRoot, `${session}.mp4`));
+  await waitForRecorderStart(session);
   return { task, session };
 }
 
@@ -112,8 +126,30 @@ try {
   assert.deepEqual(await retire(), { closed: 1, retained: 0 });
   assert.deepEqual(driverRequests.map(request => request.gridSessionId), [first.session, second.session]);
   videos.push({ terminal: "CANCELLED", closed: true, decoded: true });
+  // The ordinary terminal cleanup uses its normal task-owned session marker
+  // and must recognize finalization itself. No fixture ffprobe runs first.
+  const ordinary = await createGridSession();
+  const ordinaryTaskId = "ordinary-docker-task";
+  const ordinaryBrowserRoot = path.join(process.env.RUNNER_TEMP!, "ordinary-browser-cleanup");
+  const directory = path.join(ordinaryBrowserRoot, ordinaryTaskId, "sessions", "selenium");
+  await mkdir(directory, { recursive: true });
+  const marker = path.join(directory, "session.json");
+  await writeFile(marker, JSON.stringify({ sessionName: "selenium", seleniumSessionId: ordinary, recording: true }));
+  assert((await driver("POST", `/session/${ordinary}/url`, { url: "data:text/html,<h1>Production recorder cleanup</h1>" })).ok);
+  await waitForRecorderStart(ordinary);
+  await cleanupTerminalBrowserResources({ id: ordinaryTaskId }, {
+    browserArtifactRoot: ordinaryBrowserRoot,
+    seleniumRemoteUrl: grid,
+    seleniumVideoDir: videoRoot,
+  });
+  assert.equal((await driver("GET", `/session/${ordinary}/url`)).status, 404);
+  assert.equal(await readFile(marker, "utf8"), "");
+  await assert.rejects(stat(path.join(videoRoot, `${ordinary}.mp4`)), { code: "ENOENT" });
+  const ordinaryPlayback = path.join(directory, "videos", "session.mp4");
+  await promisify(execFile)("ffmpeg", ["-v", "error", "-xerror", "-i", ordinaryPlayback, "-map", "0:v:0", "-f", "null", "-"], { timeout: 20_000 });
+  await copyFile(ordinaryPlayback, path.join(evidence, "ordinary-session.mp4"));
   await writeFile(path.join(evidence, "receipts.json"), JSON.stringify({
-    syntheticTerminalTasks: true, exclusiveGrid: true, exactRetirements: videos, laterSessionPreserved: true,
+    syntheticTerminalTasks: true, exclusiveGrid: true, exactRetirements: videos, laterSessionPreserved: true, ordinaryTerminalCleanupDecoded: true,
   }) + "\n");
 } finally {
   await db.$disconnect();
