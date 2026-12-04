@@ -64,6 +64,7 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
   createDocker(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
     route: PrivateQuestionRoute, launch: DockerPrivateQuestionLaunch): Promise<{ questionId: string; taskId: string } | undefined>;
   readPendingDockerAdmission(taskId: string): Promise<DockerPrivateQuestionAdmission | undefined>;
+  readClaimedDockerQuestion(scope: DockerQuestionScope): Promise<string | undefined>;
   claimPendingDockerAdmission(admission: DockerPrivateQuestionAdmission, runOwner: string, claimUntil: Date): Promise<boolean>;
 } {
   async function create(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
@@ -136,6 +137,13 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId" JOIN "Task" t ON t.id = q."taskId"
         WHERE t.id = ${taskId} AND ${pendingDockerBinding}`);
       return row && validDockerLaunch(row) ? row : undefined;
+    },
+    async readClaimedDockerQuestion(scope) {
+      const [row] = await db.$queryRaw<Array<{ question: string }>>(Prisma.sql`
+        SELECT q.question FROM "ReviewViewQuestion" q, "ReviewView" v, "Task" t
+        WHERE ${dockerScope(scope)} AND ${newestReadyView} AND ${dockerTokensReleased}
+          AND q."stagedExecution" IS NULL AND q."stagedAnswer" IS NULL`);
+      return row?.question;
     },
     async claimPendingDockerAdmission(admission, runOwner, claimUntil) {
       if (!runOwner || !validDockerLaunch(admission) || !Number.isFinite(claimUntil.getTime())) return false;
