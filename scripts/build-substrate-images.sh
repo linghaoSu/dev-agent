@@ -31,8 +31,9 @@ tar -xzf "$source_archive" --strip-components=1 -C "$source_dir"
 git init "$source_dir"
 export GOFLAGS="${GOFLAGS:-} -buildvcs=false"
 cd "$source_dir"
-if [ "${SUBSTRATE_BUILD_MODE:-full}" = "strict-backend-stop" ] ||
-   [ "${SUBSTRATE_BUILD_MODE:-full}" = "verify-read-only-volume" ]; then
+readonly build_mode="${SUBSTRATE_BUILD_MODE:-full}"
+if [[ "$build_mode" == strict-backend-stop || "$build_mode" == verify-read-only-volume ||
+      "$build_mode" == verify-read-only-volume-oci ]]; then
   patch_dir="$project_dir/scripts/substrate-patches"
   patch_files=(
     "$patch_dir/0001-terminate-never-started-actor.patch"
@@ -41,7 +42,7 @@ if [ "${SUBSTRATE_BUILD_MODE:-full}" = "strict-backend-stop" ] ||
     "$patch_dir/0006-worker-opt-in.patch"
     "$patch_dir/0007-data-tag-borrow-fence.patch"
   )
-  if [ "${SUBSTRATE_BUILD_MODE}" = "verify-read-only-volume" ]; then
+  if [[ "$build_mode" == verify-read-only-volume || "$build_mode" == verify-read-only-volume-oci ]]; then
     patch_files+=("$patch_dir/0008-volume-mount-read-only.patch")
   fi
   for patch_file in "${patch_files[@]}"; do
@@ -50,9 +51,9 @@ if [ "${SUBSTRATE_BUILD_MODE:-full}" = "strict-backend-stop" ] ||
   done
 fi
 
-if [ "${SUBSTRATE_BUILD_MODE:-full}" = "verify-read-only-volume" ]; then
-  printf 'SUBSTRATE_REVISION=%s\nSOURCE_ARCHIVE_SHA256=%s\nSUBSTRATE_BUILD_MODE=verify-read-only-volume\n' \
-    "$substrate_revision" "$source_checksum" > "$output_dir/build.env"
+if [[ "$build_mode" == verify-read-only-volume || "$build_mode" == verify-read-only-volume-oci ]]; then
+  printf 'SUBSTRATE_REVISION=%s\nSOURCE_ARCHIVE_SHA256=%s\nSUBSTRATE_BUILD_MODE=%s\n' \
+    "$substrate_revision" "$source_checksum" "$build_mode" > "$output_dir/build.env"
   sha256sum "${patch_files[@]}" > "$output_dir/patch.sha256"
   test_pattern='^(TestReadOnlyDurableMountValidationAndProjection|TestGVisorDurableReferenceMountKeepsWritablePreparationSeparate|TestBuild_VolumeMounts)$'
   if ! CGO_ENABLED=0 go test -json -count=1 -run "$test_pattern" \
@@ -76,6 +77,17 @@ if [ "${SUBSTRATE_BUILD_MODE:-full}" = "verify-read-only-volume" ]; then
     cd "$output_dir/verified-components"
     sha256sum ateapi atecontroller atelet ateom-gvisor
   ) > "$output_dir/components.sha256"
+  if [ "$build_mode" = verify-read-only-volume-oci ]; then
+    export KO_DOCKER_REPO=example.invalid/substrate-verification
+    export CGO_ENABLED=0
+    for component in ateapi atecontroller atelet ateom-gvisor; do
+      ./hack/run-tool.sh ko build --base-import-paths --platform=linux/amd64 --push=false \
+        --oci-layout-path "$output_dir/oci/$component" \
+        --ldflags="-X=github.com/agent-substrate/substrate/internal/version.Version=$substrate_version" \
+        "./cmd/$component"
+    done
+    bash "$project_dir/scripts/verify-substrate-reference-oci.sh" "$source_dir/.ko.yaml" "$output_dir" "$substrate_version"
+  fi
   exit 0
 fi
 
