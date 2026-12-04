@@ -50,6 +50,8 @@ jobs:
           export WORKSPACE_ROOT=/retained-workspaces
           export CREDENTIALS_ROOT="$(mktemp -d)"
           export CREDENTIALS_ROOT_HOST="$CREDENTIALS_ROOT"
+          export GITLAB_OAUTH_CLIENT_ID='synthetic-ci-client'
+          export GITLAB_OAUTH_CLIENT_SECRET='synthetic-ci-client-secret'
           export GITLAB_USER_TOKEN_ENCRYPTION_KEY="$(openssl rand -base64 32)"
           export GITLAB_WEBHOOK_SECRET="$(openssl rand -hex 32)"
           docker run --rm --network retained-verify -e DATABASE_URL retained-server:fixed \
@@ -67,7 +69,7 @@ jobs:
               -e DATABASE_URL -e REDIS_URL -e PUBLIC_BASE_URL -e GITLAB_URL \
               -e GITLAB_FE_PR_TOKEN -e GITLAB_FE_PR_TOKEN_NAME -e RUNNER_BACKEND -e RUNNER_DOCKER_NETWORK \
               -v "$CREDENTIALS_ROOT:$CREDENTIALS_ROOT" -e CREDENTIALS_ROOT -e CREDENTIALS_ROOT_HOST \
-              -e WORKSPACE_ROOT -e GITLAB_USER_TOKEN_ENCRYPTION_KEY -e GITLAB_WEBHOOK_SECRET "$2"
+              -e WORKSPACE_ROOT -e GITLAB_OAUTH_CLIENT_ID -e GITLAB_OAUTH_CLIENT_SECRET -e GITLAB_USER_TOKEN_ENCRYPTION_KEY -e GITLAB_WEBHOOK_SECRET "$2"
           }
           start retained-old "$old"
           for i in {1..40}; do
