@@ -6,7 +6,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { taskAxAgentExecutionId } from "../../apps/server/src/ax-task-agent.ts";
-import { createTaskRedactor } from "../../packages/shared/src/index.ts";
+import { createTaskRedactor, type Task } from "../../packages/shared/src/index.ts";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
@@ -17,6 +17,7 @@ import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/s
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
+import type { ControlledRuntimeRecord } from "../../apps/server/src/task-control-types.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
@@ -152,6 +153,21 @@ try {
   });
   assert.equal(task.status, "PENDING");
   assert.equal(savedRunnerRoute(task), undefined);
+  async function readWire() {
+    const read = async (endpoint: string, fields: string[]) => fetch(`${fixtureWire}/${endpoint}`, {
+      redirect: "error", signal: AbortSignal.timeout(3_000),
+    }).then(async response => {
+      if (!response.ok) return undefined;
+      const data = await response.json() as Record<string, unknown>;
+      return Object.fromEntries(fields.map(key => [key, Number.isSafeInteger(data[key]) ? data[key] : "unavailable"]));
+    }).catch(() => undefined);
+    const [transport, receipt] = await Promise.all([
+      read("diagnostics", ["connect", "denied", "tls", "tlsErrors", "requests", "upgrades", "unauthorized"]),
+      read("receipt", ["responseCount"]),
+    ]);
+    return { transport, receipt };
+  }
+  const wireBaseline = await readWire();
   stage = "listed task enqueue";
   console.log(`Worker fixture: ${stage}`);
   await within(stage, 15_000, queue.enqueue(task.id));
@@ -173,12 +189,44 @@ try {
       workerMatched: Boolean(worker?.workerPodUid && worker.workerPodUid === assignment?.workerPodUid),
     };
   }
+  async function observeCompletion(terminal: Task) {
+    const checkpoint = terminal.runnerExecution;
+    const runtime = (checkpoint as typeof checkpoint & { controlledRuntime?: ControlledRuntimeRecord })?.controlledRuntime;
+    const id = checkpoint?.execution.executionId;
+    const executionKind = id === taskAxAgentExecutionId(task.id, "initial") ? "initial" :
+      id?.startsWith("ws-") ? "workspace" : id ? "other" : "none";
+    const redactor = createTaskRedactor({ secrets: [
+      config.gitlabToken, "fixture-native-api-key", process.env.GITLAB_USER_TOKEN_ENCRYPTION_KEY,
+    ] });
+    const safeLine = (message: string) => redactor.redact(message)
+      .replace(/https?:\/\/[^\s]+/g, "[url]")
+      .replace(/[\x00-\x1f\x7f]/g, " ")
+      .slice(0, 350);
+    const logs = terminal.status === "RUNNING" || terminal.status === "PENDING" ? [] :
+      await within("terminal system logs", 5_000, store.getLogs(task.id)).then(
+      rows => rows.filter(({ stream }) => stream === "system").slice(-12).map(({ message }) => safeLine(message)),
+      () => [],
+    );
+    const wire = await readWire();
+    console.error("Worker fixture completion evidence", JSON.stringify({
+      status: terminal.status, executionKind, executionPhase: checkpoint?.phase,
+      exitCode: checkpoint?.exitCode, planRecorded: Boolean(await within("terminal control record", 5_000,
+        backend.worker.controlled.store.get(task.id)).catch(() => undefined)),
+      runtime: runtime ? { phase: runtime.phase, initialize: runtime.initialize?.state,
+        threadStart: runtime.threadStart?.state, frozen: Boolean(runtime.frozen), shutdown: runtime.shutdown?.state } : undefined,
+      wireBaseline, wire, error: terminal.errorMessage ? safeLine(terminal.errorMessage) : undefined,
+      system: logs,
+    }));
+  }
+
   const awaitTerminal = async (id: string) => {
     let last = "", lastSide = "";
     const safe = (value?: string) => value && /^[a-zA-Z0-9_-]{1,50}$/.test(value) ? value : "none";
+    let latest: Task | undefined;
     for (let attempt = 0; attempt < 120; attempt++) {
       const current = await within("Task state read", 5_000, store.getTask(id));
       assert(current, "Queued fixture task must remain queryable");
+      latest = current;
       const payload = current.payload as {
         runnerControlledBackend?: { state?: string };
         runnerSandbox?: { name?: string; atespace?: string };
@@ -221,39 +269,12 @@ try {
       if (!["PENDING", "RUNNING"].includes(current.status)) return current;
       await sleep(1000);
     }
+    if (latest && id === task.id) await observeCompletion(latest).catch(() => console.error("Worker completion evidence unavailable"));
     throw new Error("Synthetic Worker task did not reach a terminal state");
   };
   stage = "listed task completion";
   const terminal = await awaitTerminal(task.id);
-  if (terminal.status !== "COMPLETED") {
-    const checkpoint = terminal.runnerExecution;
-    const id = checkpoint?.execution.executionId;
-    const executionKind = id === taskAxAgentExecutionId(task.id, "initial") ? "initial" :
-      id?.startsWith("ws-") ? "workspace" : id ? "other" : "none";
-    const redactor = createTaskRedactor({ secrets: [
-      config.gitlabToken, "fixture-native-api-key", process.env.GITLAB_USER_TOKEN_ENCRYPTION_KEY,
-    ] });
-    const safeLine = (message: string) => redactor.redact(message)
-      .replace(/https?:\/\/[^\s]+/g, "[url]")
-      .replace(/[\x00-\x1f\x7f]/g, " ")
-      .slice(0, 350);
-    const logs = await within("terminal system logs", 5_000, store.getLogs(task.id)).then(
-      rows => rows.filter(({ stream }) => stream === "system").slice(-12).map(({ message }) => safeLine(message)),
-      () => [],
-    );
-    const count = await fetch(`${fixtureWire}/receipt`, { redirect: "error", signal: AbortSignal.timeout(3_000) })
-      .then(async response => {
-        const result = await response.json() as { responseCount?: unknown };
-        return response.ok && Number.isSafeInteger(result.responseCount) ? result.responseCount : "unavailable";
-      }).catch(() => "unavailable");
-    console.error("Worker fixture terminal evidence", JSON.stringify({
-      status: terminal.status, executionKind, executionPhase: checkpoint?.phase,
-      exitCode: checkpoint?.exitCode, planRecorded: Boolean(await within("terminal control record", 5_000,
-        backend.worker.controlled.store.get(task.id)).catch(() => undefined)),
-      nativeResponseCount: count, error: terminal.errorMessage ? safeLine(terminal.errorMessage) : undefined,
-      system: logs,
-    }));
-  }
+  if (terminal.status !== "COMPLETED") await observeCompletion(terminal);
   assert.equal(terminal.status, "COMPLETED");
   assert.equal(dockerCommands, 0);
   assert.equal(savedRunnerRoute(terminal), "ax");
