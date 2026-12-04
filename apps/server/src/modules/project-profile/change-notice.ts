@@ -13,7 +13,8 @@ import type { AgentName, ChangeNoticeItem, ChangeNoticeRecord, Task } from "@ci-
 
 import { hostProjectPlatformInputWriter } from "../../agent-input-writer.ts";
 import { extractBalancedJsonObjects, extractFencedJsonBlocks } from "../../json-extraction.ts";
-import { CHANGE_NOTICE_INPUT_FILE, dockerProjectPlatformInputPath } from "../../ports/project-platform-input.ts";
+import { CHANGE_NOTICE_INPUT_FILE } from "../../ports/project-platform-input.ts";
+import { dockerProjectPlatformInputPath } from "../../workspace-container-path.ts";
 import { impactTotals, impactedItems } from "./export-impact.ts";
 import { resolveProjectTaskAgent } from "../../project-task-agent.ts";
 import type { TaskEnqueuePort } from "../../ports/task-enqueue.ts";

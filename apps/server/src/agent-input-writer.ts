@@ -15,8 +15,9 @@ import { appendFile, lstat, mkdir, open, readFile, realpath, unlink } from "node
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { dockerProjectPlatformInputPath, type ProjectPlatformInputFile, type ProjectPlatformInputWriter } from "./ports/project-platform-input.ts";
+import type { ProjectPlatformInputFile, ProjectPlatformInputWriter } from "./ports/project-platform-input.ts";
 import type { AgentInputWriter } from "./ports/task-handler.ts";
+import { dockerProjectPlatformInputPath } from "./workspace-container-path.ts";
 
 const execFileAsync = promisify(execFileCallback);
 
