@@ -25,6 +25,7 @@ function fixture(overrides: { phase?: string; reservations?: number; sessions?: 
         Object.assign(bag.row, structuredClone(data)); return { count: 1 };
       },
       findMany: async () => [{ id: taskId }] },
+    axBrowserSessionBinding: { findFirst: async () => null },
     axCredentialReservation: { count: async () => bag.reservations },
     agentSession: { count: async () => bag.sessions }, axSessionRuntime: { count: async () => 0 },
   };

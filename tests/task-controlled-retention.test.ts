@@ -108,6 +108,7 @@ function database(row: any, control?: any) {
     gitLabContextSnapshot: { deleteMany: (args: any) => remove("contexts", args) }, mergeRequestLifecycle: { findMany: async () => [] },
     // No review view holds a task here; main's retention asks before deleting.
     reviewView: { findMany: async () => [] },
+    axBrowserSessionBinding: { findFirst: async () => null },
     axCredentialReservation: { count: async () => bag.reservations }, axSessionRuntime: { count: async () => bag.runtimes, findFirst: async () => null },
   };
   return { db, bag, sql, store: new PrismaTaskStore(db) };
