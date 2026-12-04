@@ -10,11 +10,11 @@ interface BrowserExecution {
   execution: AxExecutionIdentity;
 }
 
-interface PendingBrowserSession extends BrowserExecution {
+export interface PendingBrowserSession extends BrowserExecution {
   requestId: string;
 }
 
-interface GridCreateReceipt {
+export interface GridCreateReceipt {
   gridSessionId: string;
   displayId: string;
 }
@@ -105,6 +105,17 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
       });
       return result.count === 1;
     },
+    /** A close write may have committed before the database response was lost. */
+    async hasClosed(input: PendingBrowserSession, receipt: GridCreateReceipt): Promise<boolean> {
+      return Boolean(await db.axBrowserSessionBinding.findFirst({
+        where: {
+          taskId: input.taskId, generation: input.generation, runOwner: input.runOwner,
+          executionHash: executionHash(input.execution), requestId: input.requestId, closedAt: { not: null },
+          OR: [receipt, { gridSessionId: null, displayId: null }],
+        },
+        select: { requestId: true },
+      }));
+    },
     async markClosed(input: PendingBrowserSession, receipt: GridCreateReceipt): Promise<boolean> {
       const result = await db.axBrowserSessionBinding.updateMany({
         where: {
@@ -119,6 +130,20 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
       const binding = await activeBinding(task);
       if (!binding) return undefined;
       return binding.gridSessionId && binding.displayId ? "ready" : "pending";
+    },
+    /** WebDriver commands require the original running attempt and its exact Grid/display receipt. */
+    async permitsCommand(input: PendingBrowserSession, display: GridCreateReceipt): Promise<boolean> {
+      return db.$transaction(async tx => {
+        const hash = await currentExecution(tx, input);
+        if (!hash) return false;
+        return Boolean(await tx.axBrowserSessionBinding.findFirst({
+          where: {
+            taskId: input.taskId, generation: input.generation, runOwner: input.runOwner, executionHash: hash,
+            requestId: input.requestId, gridSessionId: display.gridSessionId, displayId: display.displayId, closedAt: null,
+          },
+          select: { requestId: true },
+        }));
+      });
     },
     /** Used for each authenticated upgrade, even after the detail URL was issued. */
     async matchesLiveDisplay(task: Task, display: GridCreateReceipt): Promise<boolean> {
