@@ -1,0 +1,92 @@
+name: Verify AX worker image cache
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/ax-worker-image-cache.yml'
+      - 'fixtures/ax-image-cache/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  worker-image-cache:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      KIND_CLUSTER_NAME: ax-image-cache
+      KUBECTL_CONTEXT: kind-ax-image-cache
+      SUBSTRATE_REVISION: 944abe3278b895ccbf5d45555a49dd0f2f6ceae7
+      SUBSTRATE_ARCHIVE_SHA256: e00705eb7276df62d883524421c7c22e2efc387e87c4748718a4c167afb8be33
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare pinned source and fixture
+        run: |
+          mkdir -p substrate "$RUNNER_TEMP/cache-receipt"
+          curl -fsSL --retry 3 --max-time 120 \
+            "https://codeload.github.com/agent-substrate/substrate/tar.gz/$SUBSTRATE_REVISION" \
+            -o "$RUNNER_TEMP/substrate.tar.gz"
+          printf '%s  %s\n' "$SUBSTRATE_ARCHIVE_SHA256" "$RUNNER_TEMP/substrate.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
+          git -C substrate init --quiet
+          cp fixtures/ax-image-cache/worker_image_cache_test.go substrate/internal/e2e/suites/demo/
+          printf 'KUBECONFIG=%s/ax-image-cache.kubeconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf '%s\n' "$SUBSTRATE_REVISION" > "$RUNNER_TEMP/cache-receipt/substrate"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v6.3.0
+        with:
+          go-version-file: substrate/go.mod
+          cache: false
+      - name: Start the disposable gVisor cluster
+        working-directory: substrate
+        run: |
+          hack/create-kind-cluster.sh
+          hack/install-ate-kind.sh --deploy-ate-system --deploy-demo-counter --atenet-dataplane=envoy
+      - name: Push the synthetic image to the local fixture registry
+        run: |
+          image=localhost:5001/ax-cache-probe:fixture
+          docker build --build-arg "FIXTURE_RUN=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -t "$image" fixtures/ax-image-cache
+          docker push "$image"
+          immutable=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")
+          [[ "$immutable" =~ ^localhost:5001/ax-cache-probe@sha256:[0-9a-f]{64}$ ]]
+          printf 'AX_CACHE_FIXTURE_IMAGE=%s\n' "$immutable" >> "$GITHUB_ENV"
+          printf '%s\n' "$immutable" > "$RUNNER_TEMP/cache-receipt/image"
+      - name: Verify cold pull and warm boot on the same AX worker
+        working-directory: substrate
+        run: |
+          set -o pipefail
+          endpoint=$(kubectl --context "$KUBECTL_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+          [[ "$endpoint" =~ ^https://127\.0\.0\.1:[0-9]+$ ]]
+          log="$RUNNER_TEMP/cache-receipt/test.log"
+          hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^TestWorkerImageCachePrewarm$' -count=1 2>&1 | tee "$log"
+          LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$log" |
+            grep -E '^--- PASS: TestWorkerImageCachePrewarm( |$)'
+      - name: Record cache event counts
+        if: always() && env.AX_CACHE_FIXTURE_IMAGE != ''
+        run: |
+          digest=${AX_CACHE_FIXTURE_IMAGE#*@}
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          kubectl --context "$KUBECTL_CONTEXT" -n ate-system get pods -l app=atelet -o name |
+            while read -r pod; do
+              kubectl --context "$KUBECTL_CONTEXT" -n ate-system logs "$pod" -c atelet --limit-bytes=8388608 |
+                awk -v digest="$digest" -v pod="$pod" '
+                  index($0,digest) {
+                    misses += /Image cache miss/
+                    pulled += /Image pulled into layer cache/
+                    hits += /Image cache hit/
+                    timeouts += /context deadline exceeded/
+                  }
+                  END {printf "%s miss=%d pull=%d hit=%d deadline=%d\n", pod,misses,pulled,hits,timeouts}
+                '
+            done > "$RUNNER_TEMP/cache-receipt/cache-events"
+      - name: Upload bounded evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: isolated-ax-worker-cache
+          path: ${{ runner.temp }}/cache-receipt/
+          if-no-files-found: ignore
+          retention-days: 14
