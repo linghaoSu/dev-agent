@@ -15,6 +15,7 @@ import { CodeIndexService } from "../../services/code-index/service.ts";
 import type { TaskStore } from "../../store.ts";
 import { registerReviewViewCommentRoutes } from "./http/comments.ts";
 import { registerReviewViewSettingsRoutes } from "./http/settings.ts";
+import { registerReviewViewQuestionRoutes, type ReviewViewQuestionRoutesDeps } from "./http/questions.ts";
 import { registerReviewViewRoutes } from "./http/views.ts";
 import { lookupPreparer } from "./lookup-prepare.ts";
 import { LookupService, cleanupLookupLeftovers, lookupOwner } from "./lookup.ts";
@@ -25,6 +26,7 @@ export interface ReviewViewModuleDeps {
   config: AppConfig;
   userAuth: GitLabUserAuth;
   hasProjectAccess: (request: FastifyRequest, projectId: number, minimumAccessLevel: number) => Promise<boolean>;
+  privateQuestions?: Pick<ReviewViewQuestionRoutesDeps, "questions" | "privateTasks" | "handlers" | "expiresAt">;
   /** Tells a merged MR from a closed one on the read-only banner; optional. */
   getMergeRequest?: (projectId: number, mergeRequestIid: number) => Promise<GitLabMergeRequestDetails>;
 }
@@ -69,6 +71,11 @@ export function createReviewViewModule(deps: ReviewViewModuleDeps): CapabilityMo
       const codeIndexStore = hover
         ? new CodeIndexService({ storage: ports.storage, enabled: hover.codeIndexEnabled, maxBytes: hover.codeIndexMaxBytes }).storeFor("review-view")
         : undefined;
+      if (deps.privateQuestions) {
+        registerReviewViewQuestionRoutes(fastify, {
+          ...deps.privateQuestions, views: store, config, gitlab: ports.gitlab, tasks: ports.tasks,
+        });
+      }
       registerReviewViewSettingsRoutes(fastify, { store, config, userAuth: deps.userAuth });
       registerReviewViewRoutes(fastify, {
         store,

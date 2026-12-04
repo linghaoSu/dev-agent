@@ -4,11 +4,16 @@ import { expect, it, vi } from "vitest";
 
 import type { DiffSnapshot } from "../packages/shared/src/index.ts";
 import { setOauthUser, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
+import type { AppConfig } from "../apps/server/src/config.ts";
+import { registerRequestGuards } from "../apps/server/src/http/request-guards.ts";
+import { moduleRequestHooks } from "../apps/server/src/modules/index.ts";
 import { memoryReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-memory.ts";
+import { registerReviewViewQuestionRoutes, type ReviewViewQuestionRoutesDeps } from "../apps/server/src/modules/review-view/http/questions.ts";
 import { reviewViewQuestionService } from "../apps/server/src/modules/review-view/question-service.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 
-async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestionService>[0]["enqueue"]>) {
+async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestionService>[0]["enqueue"]>,
+  http?: Pick<ReviewViewQuestionRoutesDeps, "config" | "privateTasks" | "tasks">) {
   const store = new InMemoryStore();
   const projectId = 3;
   const mergeRequestIid = 7;
@@ -40,12 +45,26 @@ async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestio
   const input = { fileId: "file", headSha, baseSha, requestId: randomUUID(), question: "Why this change?",
     anchor: { hunkId: "hunk", side: "old", line: 1 } } as const;
   const app = Fastify();
+  if (http) registerRequestGuards(app, {
+    config: { publicBaseUrl: "https://console.example.test" } as AppConfig,
+    userAuth: { enabled: true, async authenticate(request) {
+      if (!request.headers["test-user"]) return undefined;
+      return { id: Number(request.headers["test-user"]), username: "viewer", scopes: ["read_api"],
+        accessToken: "synthetic-oauth", accessTokenExpiresAt: "2030-01-01T00:00:00Z" };
+    } },
+    isReaderPost: (method, path) => moduleRequestHooks(true).some(hook => hook.isReaderPost?.(method, path)),
+  });
   // These endpoints only let the test exercise the request-scoped OAuth input.
   app.addHook("preHandler", async request => {
     if (!request.headers["test-user"]) return;
     const id = Number(request.headers["test-user"]);
     setOauthUser(request, { id, username: "viewer", scopes: id === 24 ? ["read_user"] : ["read_api"],
       accessToken: "synthetic-oauth", accessTokenExpiresAt: "2030-01-01T00:00:00Z" });
+  });
+  if (http) registerReviewViewQuestionRoutes(app, {
+    ...http, views: store, questions, handlers: { forTrigger: () => ({ kind: "agent" }) },
+    gitlab: { asUser: gitlabForUser, projectAccess: (user, id) => getProjectAccessLevel(id, user.id) },
+    expiresAt: () => new Date(Date.now() + 60_000),
   });
   app.post("/", request => service.submit(request, view.id, request.body as typeof input));
   app.get("/", request => service.list(request, view.id));
@@ -110,6 +129,44 @@ it("resolves retained-view fork routing only with the authorized requester's Git
     });
     expect((await test.use(21, test.input)).json()).toEqual({ ok: false, error: "review_view_question_rejected" });
     expect(routes[1]).toBeUndefined();
+  } finally {
+    await test.app.close();
+  }
+});
+
+
+it("requires actual AX routing before writing or enqueueing a private review question", async () => {
+  const config: ReviewViewQuestionRoutesDeps["config"] = { runnerBackend: "docker", axProjects: [] };
+  const create = vi.fn(async () => ({ questionId: "private-question", taskId: "hidden-task" }));
+  const submitTask = vi.fn(async () => {});
+  const test = await fixture(undefined, { config, privateTasks: { create }, tasks: { enqueue: submitTask } });
+  const submit = (user: number, startSha = test.view.startSha, origin = "https://console.example.test") => test.app.inject({
+    method: "POST", url: `/api/review-views/${test.view.id}/questions`,
+    headers: { origin, "test-user": String(user) }, payload: { ...test.input, startSha, viewTaskId: "producer" },
+  });
+  try {
+    expect((await submit(21)).statusCode).toBe(422);
+    config.axProjects = ["sample/unrelated"];
+    expect((await submit(21)).statusCode).toBe(422);
+    config.axProjects = ["sample/review"];
+    expect((await submit(23)).statusCode).toBe(404);
+    expect((await submit(21, test.view.startSha, "https://other.example.test")).statusCode).toBe(403);
+    expect((await submit(21, "e".repeat(40))).statusCode).toBe(409);
+    expect(create).not.toHaveBeenCalled();
+    expect(submitTask).not.toHaveBeenCalled();
+
+    const accepted = await submit(21);
+    expect(accepted.statusCode).toBe(202);
+    expect(accepted.headers["cache-control"]).toBe("private, no-store");
+    expect(accepted.json()).toEqual({ ok: true, id: "private-question" });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith(
+      { viewId: test.view.id, projectId: 3, gitlabUserId: 21 }, test.input.requestId,
+      expect.objectContaining({ projectId: 3, viewTaskId: "producer" }), test.input.question, expect.any(Date),
+      expect.objectContaining({ project: expect.objectContaining({ id: 3, pathWithNamespace: "sample/review" }) }),
+    );
+    expect(submitTask).toHaveBeenCalledTimes(1);
+    expect(submitTask).toHaveBeenCalledWith("hidden-task");
   } finally {
     await test.app.close();
   }
