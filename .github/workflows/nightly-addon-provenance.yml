@@ -1,0 +1,24 @@
+name: Nightly add-on provenance
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/nightly-addon-provenance.yml
+      - docker/runner-agent-addons.Dockerfile
+      - docker/agent-addons/**
+      - scripts/build-nightly-claude-addon.sh
+      - scripts/read-nightly-addon-provenance.sh
+      - scripts/github-test-nightly-addon-provenance.sh
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-provenance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/github-test-nightly-addon-provenance.sh

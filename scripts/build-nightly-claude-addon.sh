@@ -25,7 +25,14 @@ esac
 
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 recipe="$(git rev-parse HEAD)"
-git diff --quiet HEAD -- docker/runner-agent-addons.Dockerfile docker/agent-addons
+recipe_files=(
+  scripts/build-nightly-claude-addon.sh scripts/read-nightly-addon-provenance.sh
+  docker/runner-agent-addons.Dockerfile docker/agent-addons/package.json docker/agent-addons/package-lock.json
+)
+if ! git diff --quiet HEAD -- "${recipe_files[@]}"; then
+  printf 'The add-on build and verification recipe must match the checked-out commit.\n' >&2
+  exit 1
+fi
 temp="$(mktemp -d)"
 trap 'rm -rf -- "$temp"' EXIT
 
@@ -59,7 +66,7 @@ if [[ "$backend" == ax ]]; then
   [[ "$core" == "$target_core" ]]
 fi
 
-docker buildx build --platform linux/amd64 --target claude --provenance=mode=min \
+docker buildx build --platform linux/amd64 --target claude --attest type=provenance,mode=min,version=v0.2 \
   --build-arg "PUBLIC_RUNNER_IMAGE=$base" \
   --label "org.opencontainers.image.base.name=${base%@*}" \
   --label "org.opencontainers.image.base.digest=${base#*@}" \
@@ -86,8 +93,7 @@ jq -e --slurpfile old "$temp/base.json" --arg baseName "${base%@*}" --arg baseDi
   and $new.Config.Labels["org.opencontainers.image.base.name"] == $baseName
   and $new.Config.Labels["org.opencontainers.image.base.digest"] == $baseDigest
 ' "$temp/derived.json" >/dev/null
-docker buildx imagetools inspect "$image" --format '{{json .Provenance.SLSA}}' > "$temp/provenance.json"
-jq -e 'type == "object" and (.materials | type == "array")' "$temp/provenance.json" >/dev/null
+bash scripts/read-nightly-addon-provenance.sh "$image" > "$temp/provenance.json"
 
 version="$(jq -er '.[0].Config.Labels["io.dev-agent.claude-cli.version"] | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' "$temp/derived.json")"
 reported="$(docker run --rm --network none --entrypoint /usr/local/bin/claude "$image" --version)"

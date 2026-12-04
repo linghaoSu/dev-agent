@@ -65,7 +65,7 @@ derived image retains the selected base's ordered layers, platform, launcher,
 and user, and runs `claude --version` against the pushed image with networking
 disabled. Keep the resulting JSON receipt as a restricted CI artifact. It
 records the image digest, base digest, release and recipe commits, installed
-version, and BuildKit provenance.
+version, and the BuildKit SLSA v0.2 predicate.
 
 For a direct Compose deployment, set `CLAUDE_RUNNER_IMAGE` to the Docker
 receipt's `image` and, for AX, set `AX_RUNNER_IMAGE` to the AX receipt's
