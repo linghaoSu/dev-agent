@@ -428,6 +428,14 @@ integration("persistent AX hover cache generations", () => {
     await db.$disconnect();
     const newKey = { ...key, fingerprint: "f".repeat(64) };
     const replacement = { ...producer, template: { ...producer.template, uid: "new-template-uid" }, snapshotDigest: "e".repeat(64) };
+    await expect(publishAxHoverCacheGeneration(recovered, newKey, "writer", replacement, template => ({
+      ...clientFor(template), templateIdentity: replacement.template,
+    }))).rejects.toThrow("client template differs from the durable publication intent");
+    const priorDefault = await recovered.acquireReady(key, "default-before-verification");
+    expect(priorDefault?.source).toEqual(leaseSource(source));
+    expect((await recovered.findByOwner(key, "reader"))?.source).toEqual(leaseSource(source));
+    expect(await recovered.findPublicationByOwner("writer")).toMatchObject({ state: "dispatched", tagUid: null });
+    expect(await (await recovered.findReaderForReconciliation("default-before-verification"))?.releaseUnstarted()).toBe(true);
     await expect(publishAxHoverCacheGeneration(recovered, newKey, "writer", replacement, clientFor))
       .resolves.toEqual({ status: "recorded", key, generation: "ready", tagUid: verifiedTag.uid });
     expect(await recovered.acquireReady(newKey, "wrong-key")).toBeUndefined();
