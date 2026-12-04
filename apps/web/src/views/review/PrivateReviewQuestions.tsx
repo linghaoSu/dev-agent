@@ -15,33 +15,45 @@ export function PrivateReviewQuestions({ viewId, revision, open, selection, file
   onClose: () => void;
 }) {
   const ref = useModalDialog(open, onClose);
-  const [text, setText] = useState("");
+  const [draft, setDraft] = useState<{ selectionKey: string; text: string } | null>(null);
   const [questions, setQuestions] = useState<Awaited<ReturnType<typeof listPrivateQuestions>>>([]);
-  const [loadError, setLoadError] = useState(false);
+  const [loadError, setLoadError] = useState<"retrying" | "stopped" | null>(null);
   const [error, setError] = useState("");
   const [staleRevision, setStaleRevision] = useState<QuestionRevision | null>(null);
   const [busy, setBusy] = useState(false);
   const [submitted, setSubmitted] = useState<string | null>(null);
   const attempt = useRef<QuestionAttempt | null>(null);
   const selectionKey = JSON.stringify(selection);
-  useEffect(() => { attempt.current = null; }, [selectionKey]);
+  const text = draft?.selectionKey === selectionKey ? draft.text : "";
+  useEffect(() => {
+    attempt.current = null;
+    setError("");
+  }, [selectionKey]);
 
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
     let timer: number | undefined;
+    let retryDelay = 4000;
     const load = async () => {
       try {
         const rows = await listPrivateQuestions(viewId, controller.signal);
         if (controller.signal.aborted) return;
         setQuestions(rows);
-        setLoadError(false);
+        setLoadError(null);
+        retryDelay = 4000;
         if (rows.some(({ status }) => status === "PENDING" || status === "RUNNING") ||
             (submitted && !rows.some(({ id }) => id === submitted))) timer = window.setTimeout(load, 4000);
-      } catch {
+      } catch (failure) {
         if (controller.signal.aborted) return;
-        setQuestions([]);
-        setLoadError(true);
+        if (failure instanceof ApiError && failure.status < 500 && failure.status !== 429) {
+          setQuestions([]);
+          setLoadError("stopped");
+          return;
+        }
+        setLoadError("retrying");
+        timer = window.setTimeout(load, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 30_000);
       }
     };
     void load();
@@ -61,7 +73,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, selection, file
       const { id } = attempt.current;
       setSubmitted(await postPrivateQuestion(viewId, selection, question, id));
       if (attempt.current?.id === id) {
-        setText("");
+        setDraft(null);
         attempt.current = null;
       }
     } catch (failure) {
@@ -86,13 +98,14 @@ export function PrivateReviewQuestions({ viewId, revision, open, selection, file
             <div className="rv-composer-editor">
               <textarea aria-label="问题" maxLength={4000} onChange={event => {
                 attempt.current = null;
-                setText(event.target.value);
+                setDraft({ selectionKey, text: event.target.value });
               }} readOnly={busy} rows={4} value={text} />
             </div>
             {error && <p className="rv-composer-error" role="alert">{error}</p>}
             <button className="rv-btn rv-primary" disabled={unavailable || busy || !text.trim()} type="submit">提交私有提问</button>
           </form>}
-          {loadError && <p role="status">无法读取私有提问。关闭后重新打开可重试。</p>}
+          {loadError === "retrying" && <p role="status">暂时无法读取私有提问，正在重试。</p>}
+          {loadError === "stopped" && <p role="status">无法读取私有提问。关闭后重新打开可重试。</p>}
           {submitted && !questions.some(({ id }) => id === submitted) && <p role="status">等待处理</p>}
           {questions.map(question => (
             <section className="rv-discussion" key={question.id}>

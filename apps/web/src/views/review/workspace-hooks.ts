@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import { hunkLines, type DiffHunk } from "@ci-agent/shared";
 
 import type { ComposerTarget } from "./Comments.tsx";
-import { anchorLabel, anchorLineCount, dragTo, orderedSelection, rowDomId, selectionAnchor, suggestionBlock, type LineSelection } from "./comments.ts";
+import { anchorLabel, anchorLineCount, dragTo, extendLineSelection, orderedSelection, rowDomId, selectionAnchor, suggestionBlock, type LineSelection } from "./comments.ts";
 import type { ComposerState } from "./DiffSection.tsx";
 import type { LazyLines } from "./hooks.ts";
 import { flashRow } from "./keylines.ts";
@@ -33,24 +33,19 @@ export function useLineComposer(index: ReviewIndex, omitted: boolean, lazy: Lazy
     [canComment, index],
   );
   const extended = useCallback(
-    (hunkId: string, row: number, extend: boolean, questionSide?: "old" | "new"): LineSelection => {
-      const previous = composer?.selection;
-      if (extend && previous?.hunkId === hunkId) {
-        return { hunkId, start: previous.start, end: row, questionSide: previous.questionSide };
-      }
-      return { hunkId, start: row, end: row, questionSide };
-    },
+    (hunkId: string, row: number, extend: boolean, side?: "old" | "new", questionSide?: "old" | "new") =>
+      extendLineSelection(composer?.selection, hunkId, row, extend, side, questionSide),
     [composer],
   );
   const selectStart = useCallback(
     (hunkId: string, row: number, extend: boolean, side?: "old" | "new", questionSide?: "old" | "new") => {
-      if (extend && composer?.selection.hunkId === hunkId) openComposer(extended(hunkId, row, true, questionSide));
-      else setDragging({ ...extended(hunkId, row, false, questionSide), side });
+      if (extend && composer?.selection.hunkId === hunkId) openComposer(extended(hunkId, row, true, side, questionSide));
+      else setDragging(extended(hunkId, row, false, side, questionSide));
     },
     [composer, extended, openComposer],
   );
-  const selectLine = useCallback((hunkId: string, row: number, extend: boolean, questionSide?: "old" | "new") =>
-    openComposer(extended(hunkId, row, extend, questionSide)), [extended, openComposer]);
+  const selectLine = useCallback((hunkId: string, row: number, extend: boolean, side?: "old" | "new", questionSide?: "old" | "new") =>
+    openComposer(extended(hunkId, row, extend, side, questionSide)), [extended, openComposer]);
   useEffect(() => {
     if (!dragging) return;
     const finish = () => {

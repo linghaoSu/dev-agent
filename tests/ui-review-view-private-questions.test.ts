@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { DiffHunk } from "../packages/shared/src/index.ts";
-import { dragTo, selectionAnchor } from "../apps/web/src/views/review/comments.ts";
+import { dragTo, extendLineSelection, selectionAnchor } from "../apps/web/src/views/review/comments.ts";
 import { listPrivateQuestions, postPrivateQuestion, questionAnchorLabel, questionAttempt, questionRevision, sameQuestionRevision } from "../apps/web/src/views/review/private-questions.ts";
 
 const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
@@ -49,6 +49,14 @@ describe("review view private question contract", () => {
     expect(selectionAnchor(replacement, stacked, true)).toEqual(mixed);
     const split = { ...start, side: "old" } as const;
     expect(dragTo(replacement, split, hunk.hunkId, 1, "new")).toBe(split);
+  });
+
+  it("restarts a split Shift selection across columns and extends it within a column", () => {
+    const prior = { hunkId: hunk.hunkId, start: 0, end: 0, side: "old", questionSide: "old" } as const;
+    expect(extendLineSelection(prior, hunk.hunkId, 1, true, "new", "new")).toEqual({
+      hunkId: hunk.hunkId, start: 1, end: 1, side: "new", questionSide: "new",
+    });
+    expect(extendLineSelection(prior, hunk.hunkId, 1, true, "old", "old")).toEqual({ ...prior, end: 1 });
   });
 
   it("labels a previous-side answer with the path that owned the selected line", () => {

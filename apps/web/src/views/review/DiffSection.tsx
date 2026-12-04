@@ -137,7 +137,7 @@ export interface DiffEnv {
    */
   selectStart: (hunkId: string, row: number, extend: boolean, side?: "old" | "new", questionSide?: "old" | "new") => void;
   /** Keyboard activation: selects (or with Shift extends to) one line and opens the composer at once. */
-  selectLine: (hunkId: string, row: number, extend: boolean, side?: "old" | "new") => void;
+  selectLine: (hunkId: string, row: number, extend: boolean, side?: "old" | "new", questionSide?: "old" | "new") => void;
   /** The pointer entered a row (stacked) or one column of a row (split, `side`) during a drag. */
   selectEnter: (hunkId: string, row: number, side?: "old" | "new") => void;
   composer: ComposerState | null;
@@ -437,7 +437,7 @@ function LineNumber({ hunk, row, number, side, plain = false, path }: { hunk: Di
       className="rv-line-select"
       onClick={(event) => {
         // Keyboard activation: pointer events never fired.
-        if (event.detail === 0) env.selectLine(hunk.hunkId, row, event.shiftKey, env.askQuestion ? side : undefined);
+        if (event.detail === 0) env.selectLine(hunk.hunkId, row, event.shiftKey, env.mode === "split" ? side : undefined, env.askQuestion ? side : undefined);
       }}
       onPointerDown={(event) => {
         if (event.button !== 0) return;

@@ -61,6 +61,16 @@ export interface LineSelection {
   questionSide?: "old" | "new";
 }
 
+export function extendLineSelection(
+  previous: LineSelection | undefined, hunkId: string, row: number, extend: boolean,
+  side?: LineSelection["side"], questionSide?: LineSelection["questionSide"],
+): LineSelection {
+  if (extend && previous?.hunkId === hunkId && previous.side === side) {
+    return { ...previous, end: row };
+  }
+  return { hunkId, start: row, end: row, side, questionSide };
+}
+
 /** The line shows in that column of the split view: deleted or context on the left, added or context on the right. */
 function showsOn(line: DiffLine, side: "old" | "new"): boolean {
   return line.kind === "context" || line.kind === (side === "old" ? "del" : "add");
