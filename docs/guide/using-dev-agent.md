@@ -42,7 +42,7 @@ when its runtime supports a session and your account has access.
 | `/review` | Request a review of the merge request. |
 | `/fix` or `/batch` | Request a fix or a group of changes. |
 | `/plan status`, `/plan revise`, `/plan approve` | Inspect a plan, send feedback, or approve implementation. |
-| `/cancel` | Stop the current task when your project access permits it. |
+| `/cancel` | Close the current MR lifecycle, cancel the generation’s active tasks, and close its sessions. Use the console to cancel a single task. |
 | `/help` | See the commands available in the GitLab context. |
 
 For operations such as a session or rebase, verify that the selected runtime supports the command.

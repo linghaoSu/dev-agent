@@ -66,7 +66,7 @@ function onScenarioKey(event: KeyboardEvent) {
               <a class="ca-btn ca-btn-primary ca-btn-lg" :href="withBase('/guide/getting-started')">Getting started</a>
               <a class="ca-btn ca-btn-lg" :href="consoleUrl">Console guide</a>
             </div>
-            <p class="ca-hero-note">Tick a repository in the console to onboard it — no CI changes · Codex, Claude Code and opencode supported</p>
+            <p class="ca-hero-note">Connect a repository with its existing CI. Codex and OpenCode are bundled. Claude Code is an optional add-on.</p>
           </div>
 
           <div class="ca-panel ca-thread" aria-labelledby="ca-mock-title">
@@ -115,9 +115,9 @@ function onScenarioKey(event: KeyboardEvent) {
 
         <ul class="ca-points" aria-label="Highlights">
           <li><h3>Connect an existing project</h3><p>Tick a repository in the console: the bot adds itself as a project member and configures the webhook. Requesting it as reviewer is the trigger.</p></li>
-          <li><h3>Switchable agents</h3><p>Codex (default), Claude Code, opencode. Deployment default, per-command <code>--agent</code> override, and per-user / project / group preferences.</p></li>
+          <li><h3>Switchable agents</h3><p>Codex and OpenCode are bundled. Claude Code is optional. For supported commands, use <code>--agent</code> to select the agent.</p></li>
           <li><h3>Human-in-the-loop approvals</h3><p>Issue → implementation plan → Plannotator annotations → <code>/plan approve</code> → the bot implements and opens a Draft MR.</p></li>
-          <li><h3>Isolated runtime</h3><p>Every task runs in a Docker runner with a stable workspace path; the container is retained for the MR's lifetime so reruns and follow-up commands reuse the context.</p></li>
+          <li><h3>Isolated runtime</h3><p>Docker can retain a merge request workspace for follow-up work. Projects routed to AX execute in remote sandboxes.</p></li>
         </ul>
       </div>
     </section>
@@ -178,10 +178,10 @@ function onScenarioKey(event: KeyboardEvent) {
         </div>
         <ol class="ca-stages">
           <li class="ca-stage"><span class="ca-stage-n">01</span><h3>GitLab event</h3><p>A webhook arrives: the bot is requested as reviewer, an issue is assigned to it, or a comment contains a slash command. A new head commit re-runs review and supersedes the previous task.</p></li>
-          <li class="ca-stage"><span class="ca-stage-n">02</span><h3>Isolated agent run</h3><p>The task runs in a Docker runner with a stable workspace path; the container is retained for the MR's lifetime. RTK, CodeGraph and glab are preinstalled and the code index is initialised on start.</p></li>
+          <li class="ca-stage"><span class="ca-stage-n">02</span><h3>Isolated agent run</h3><p>The selected backend isolates the task. Docker can reuse a retained merge request workspace, and AX uses a remote sandbox.</p></li>
           <li class="ca-stage is-gate">
             <span class="ca-stage-n">03</span><h3>Write-back</h3>
-            <p>Review posts MR discussions plus one continuously updated status note; Fix commits and pushes to the source branch; Plan opens a Draft MR after approval.</p>
+            <p>Review posts MR discussions plus one continuously updated status note; Fix commits and pushes to the source branch; Approved issue plans can open a Draft MR. Approved MR plans update the existing source branch.</p>
             <span class="ca-gate-tag"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>Writes need <code>/plan approve</code> by default</span>
             <span class="ca-gate-tag"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg>Developer+ may <code>/fix --no-plan</code></span>
           </li>
@@ -234,11 +234,11 @@ function onScenarioKey(event: KeyboardEvent) {
               <tr><td><code>/fix &lt;instruction&gt;</code></td><td>Generate a fix plan; <code>--no-plan</code> edits, commits and pushes to the source branch directly</td></tr>
               <tr><td><code>/batch</code> + checklist</td><td>Several changes in one go</td></tr>
               <tr><td><code>/ci-rebase</code></td><td>Rebase the source branch onto the target and resolve conflicts</td></tr>
-              <tr><td><code>/plan status|revise|approve</code></td><td>Check progress, revise the plan, approve → implement and open a Draft MR</td></tr>
-              <tr><td><code>/session open|close|url</code></td><td>WebTTY session into the retained container</td></tr>
+              <tr><td><code>/plan status|revise|approve</code></td><td>Check or revise a plan. Approval updates the existing MR source branch, or can open a Draft MR for issue work.</td></tr>
+              <tr><td><code>/session open|close|url</code></td><td>Manage WebTTY for supported backends and authorized users.</td></tr>
               <tr><td><code>/ask &lt;question&gt;</code></td><td>Ask in the existing context; no code changes</td></tr>
               <tr><td><code>/help</code> <code>/clear-context</code> <code>/cancel</code></td><td>Help, clear context, cancel</td></tr>
-              <tr><td><code>--agent codex|claude|opencode</code></td><td>Before the command body: run this one task on a specific agent</td></tr>
+              <tr><td><code>--agent codex|claude|opencode</code></td><td>Select an agent on supported commands. Use /help for accepted options.</td></tr>
             </tbody>
           </table>
         </div>
@@ -297,7 +297,7 @@ function onScenarioKey(event: KeyboardEvent) {
       <div class="ca-wrap">
         <div class="ca-sec-head"><p class="ca-eyebrow">Platform</p><h2 id="ca-plat-title">Choose an agent and control its environment</h2></div>
         <div class="ca-plat">
-          <article class="ca-panel"><h3>Agents</h3><ul><li>Codex, Claude Code, and opencode</li><li>Set preferences per scope or pass <code>--agent</code> to a supported command.</li></ul></article>
+          <article class="ca-panel"><h3>Agents</h3><ul><li>Codex and OpenCode, with Claude Code as an <a :href="withBase('/operations/agent-addons')">optional add-on</a></li><li>Set preferences per scope or pass <code>--agent</code> to a supported command.</li></ul></article>
           <article class="ca-panel"><h3>Execution</h3><ul><li>Isolated Docker workspaces and optional AX routing</li><li>Terminal access where supported by the runtime</li></ul></article>
           <article class="ca-panel"><h3>Skills</h3><ul><li>Register and sync Git or npm skill packages.</li><li>Bind a skill to a role slot at the project or group level.</li></ul></article>
           <article class="ca-panel"><h3>Credentials</h3><ul><li>Use the GitLab user identity for console access.</li><li>Bind agent credentials at the authorized scope.</li></ul></article>
@@ -322,7 +322,7 @@ function onScenarioKey(event: KeyboardEvent) {
           <div class="ca-panel ca-code-card">
             <div class="ca-code-head"><span>MR comment examples</span><span class="ca-demo-tag">slash command</span></div>
             <pre class="ca-codeblock"><code><span class="c"># manual review on a specific agent, full scope</span>
-<span class="k">/review</span> --agent <span class="s">claude</span> --scope <span class="s">full</span>
+<span class="k">/review</span> --agent <span class="s">codex</span> --scope <span class="s">full</span>
 
 <span class="c"># edit, test, commit and push on the source branch directly</span>
 <span class="k">/fix</span> --no-plan replace the time-dependent assertion in orders_spec with a fixed clock
@@ -341,7 +341,7 @@ function onScenarioKey(event: KeyboardEvent) {
         <div class="ca-sec-head"><p class="ca-eyebrow">FAQ</p><h2 id="ca-faq-title">Before you connect a project</h2></div>
         <div class="ca-faq">
           <details><summary>Does a review change my code?</summary><p class="ca-faq-a">Reviews write feedback to GitLab. Use a fix or implementation command to request source changes.</p></details>
-          <details><summary>Can I cancel a running task?</summary><p class="ca-faq-a">Use the relevant task action in the console or <code>/cancel</code> in GitLab when allowed.</p></details>
+          <details><summary>Can I cancel a running task?</summary><p class="ca-faq-a">Use the task action in the console to cancel one run. In an MR comment, <code>/cancel</code> closes its current lifecycle, including active tasks and sessions.</p></details>
           <details><summary>Do I need to change the repository’s CI?</summary><p class="ca-faq-a">The bot receives GitLab events through a webhook. Connect it with project access and keep the repository’s own pipeline.</p></details>
           <details><summary>What if a task is blocked by authentication?</summary><p class="ca-faq-a">Check which credential was applied and ask your project maintainer if a binding is missing. <a :href="withBase('/operations/auth')">Authentication and credentials →</a></p></details>
           <details><summary>Why can’t I attach a terminal?</summary><p class="ca-faq-a">Check that the session is still open and the runtime supports the requested operation. <a :href="consoleUrl">Console guide →</a></p></details>
