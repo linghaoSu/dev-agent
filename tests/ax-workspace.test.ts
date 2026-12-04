@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { axPlatformInputWorkspacePath } from "../apps/server/src/ax-agent-inputs.ts";
 import type { AxWorkspaceInput, AxWorkspaceOperation } from "../apps/server/src/ax-workspace.ts";
 import { WorkspaceProvider, type WorkspaceGitTiming } from "../apps/server/src/workspace.ts";
 import type { MergeRequestRef } from "../packages/shared/src/index.ts";
@@ -583,6 +585,35 @@ describe("AX bundled workspace preparation", () => {
     expect(await readFile(path.join(repository, ".ci-agent/review-view/plan-manifest.json"), "utf8")).toBe("plan\n");
     await expect(lstat(path.join(repository, ".ci-agent/review-view/diff-manifest.json"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(git(repository, "status", "--porcelain")).toBe("");
+    await expect(lstat(staging)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(JSON.parse(await readFile(operationReceipt, "utf8"))).toEqual({ version: 1, kind: "installInputs", value: null });
+  });
+
+  it("installs a project platform input in separate scratch space without touching the source checkout", async () => {
+    const { root, repository, staging, operationReceipt, install } = await installFixture("platform-inputs");
+    const name = "change-notice-input.json";
+    const body = JSON.stringify({ mergeRequest: { iid: 19, title: "API change", description: "Migration" },
+      packageName: "api", goModule: null, changes: [] });
+    const platform = { taskId: "platform-test", trigger: "PROFILE_CHANGE_NOTICE", preparation: "ws-platform-prep",
+      inputSha256: createHash("sha256").update(body).digest("hex") };
+    const scratch = axPlatformInputWorkspacePath(root, platform.taskId);
+    await writeFile(path.join(staging, name), body);
+    const exclude = await readFile(path.join(repository, ".git/info/exclude"), "utf8").catch(() => "");
+    const blocked = install({ platform, directory: "inputs", files: [name] });
+    expect(blocked.status).toBe(1);
+    expect(blocked.stderr).toContain("Invalid AX project platform input installation");
+    const tampered = install({ platform: { ...platform, inputSha256: "f".repeat(64) }, workspacePath: scratch, directory: "inputs", files: [name] });
+    expect(tampered.status).toBe(1);
+    expect(tampered.stderr).toContain("does not match its sealed digest");
+    expect(await readdir(scratch)).toEqual([]);
+    await mkdir(staging, { recursive: true, mode: 0o700 });
+    await writeFile(path.join(staging, name), body);
+    const accepted = install({ platform, workspacePath: scratch, directory: "inputs", files: [name] });
+    expect(accepted.status, accepted.stderr).toBe(0);
+    expect(await readFile(path.join(scratch, "inputs", name), "utf8")).toBe(body);
+    expect(await readdir(scratch)).toEqual(["inputs"]);
+    expect(git(repository, "status", "--porcelain")).toBe("");
+    expect(await readFile(path.join(repository, ".git/info/exclude"), "utf8").catch(() => "")).toBe(exclude);
     await expect(lstat(staging)).rejects.toMatchObject({ code: "ENOENT" });
     expect(JSON.parse(await readFile(operationReceipt, "utf8"))).toEqual({ version: 1, kind: "installInputs", value: null });
   });

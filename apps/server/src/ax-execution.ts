@@ -13,6 +13,8 @@ export async function runAxExecution(input: {
   cleanupStatus?: AxTerminalCleanupStatus;
   /** Only supplied for a new prepared attempt; recovery uses persisted identity. */
   execution?: AxExecution;
+  /** Require this exact saved attempt, without replacing another checkpoint. */
+  resumeOnly?: true;
   agentUsage?: Omit<NonNullable<RunnerExecutionCheckpoint["agentUsage"]>, "forkRecorded">;
   timeoutMs: number;
   redactor: SecretRedactor;
@@ -42,6 +44,9 @@ export async function runAxExecution(input: {
     throw new Error("AX execution worker claim is no longer valid");
   }
   let state = task.runnerExecution;
+  if (input.resumeOnly && (!state || !input.execution || !sameAxExecution(state.execution, input.execution))) {
+    throw new Error("AX recovery requires its exact persisted execution");
+  }
   const save = async (patch: Partial<RunnerExecutionCheckpoint>, logs?: CheckpointRunnerExecutionInput["logs"], fresh = false): Promise<void> => {
     const checkpoint = { ...(fresh ? {} : state), ...patch, revision: (state?.revision ?? -1) + 1 } as RunnerExecutionCheckpoint;
     const saved = await input.store.checkpointRunnerExecution({

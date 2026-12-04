@@ -9,7 +9,7 @@
  *    checks again, installs them with the Docker side's own writer (no symlink followed, removals first,
  *    `info/exclude`) and removes its staging directory.
  *
- * Only for a read-only snapshot task (the review view and its comparison), which holds no workspace writer.
+ * The snapshot writer serves the review view and comparison. The project platform writer targets a separate task scratch path.
  *
  * Identity. The staging directory and the stage are named by the hash of [preparation, claim, round, call, directory,
  * files, removals]. A finished workspace stage is never run again: uploading an execution id the in-sandbox bridge has started
@@ -35,9 +35,11 @@
  */
 import { createHash } from "node:crypto";
 
+import type { ProjectPlatformInputWriter } from "./ports/project-platform-input.ts";
 import type { AgentInputWriter } from "./ports/task-handler.ts";
-import { AX_INPUT_STAGING_DIRECTORY, assertAxInputSize, assertAxInstallInputs, type AxInstallInputsOperation } from "./ax-agent-inputs.ts";
-import { operateTaskAxWorkspace, type AxTaskWorkspaceContext } from "./ax-task-workspace.ts";
+import { AX_INPUT_STAGING_DIRECTORY, AX_PLATFORM_INPUT_DIRECTORY, assertAxInputSize, assertAxInstallInputs,
+  axPlatformInputFile, axPlatformInputWorkspacePath, axPlatformPreparationMatches, type AxInstallInputsOperation, type AxPlatformInputTrigger } from "./ax-agent-inputs.ts";
+import { operateTaskAxWorkspace, readClaimedAxWorkspaceTask, recoverAxPlatformInputInstall, type AxTaskWorkspaceContext } from "./ax-task-workspace.ts";
 import { AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
 import { isAxReadOnlySnapshotTask } from "./ax-workspace-writer.ts";
 
@@ -47,20 +49,53 @@ import { isAxReadOnlySnapshotTask } from "./ax-workspace-writer.ts";
  */
 export function axAgentInputWriter(context: Omit<AxTaskWorkspaceContext, "stage">, preparation: string, claim: string,
   beforeExecution?: () => void): AgentInputWriter {
+  return agentInputWriter(context, preparation, claim, beforeExecution);
+}
+
+/** The next preparation slice supplies the confirmed task checkpoint and consumes the fixed input path. */
+export function axPlatformAgentInputWriter(context: Omit<AxTaskWorkspaceContext, "stage">,
+  preparation: string | undefined, trigger: AxPlatformInputTrigger, beforeExecution?: () => void): ProjectPlatformInputWriter {
+  const file = axPlatformInputFile(trigger);
+  if (!file) throw new Error("Unknown AX project platform input");
+  const workspace = axPlatformInputWorkspacePath(AX_WORKSPACE_ROOT, context.taskId);
+  const isolated = { ...context, config: { gitlabUrl: "", gitlabToken: "", defaultBranch: "" } };
+  return {
+    path: `${workspace}/${AX_PLATFORM_INPUT_DIRECTORY}/${file}`,
+    async writeInput(input) {
+      const content = `${JSON.stringify(input, null, 2)}\n`;
+      assertAxInputSize(Buffer.byteLength(content));
+      const digest = createHash("sha256").update(content).digest("hex");
+      if (await recoverAxPlatformInputInstall(isolated, trigger, digest, preparation, beforeExecution)) return;
+      if (!preparation) throw new Error("AX project inputs require the original task's confirmed preparation");
+      const writer = agentInputWriter(isolated, preparation, context.runOwner, beforeExecution, trigger);
+      await writer.writeFiles(AX_PLATFORM_INPUT_DIRECTORY, { [file]: content });
+    },
+  };
+}
+
+function agentInputWriter(context: Omit<AxTaskWorkspaceContext, "stage">, preparation: string, claim: string,
+  beforeExecution?: () => void, trigger?: AxPlatformInputTrigger): AgentInputWriter {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(preparation)) throw new Error("Invalid AX workspace preparation identity");
   if (!claim) throw new Error("Invalid AX task claim identity");
   let calls = 0;
   return {
     async writeFiles(directory, files, remove = [], round = "initial") {
-      const task = await context.store.getTask(context.taskId);
-      if (!task || !isAxReadOnlySnapshotTask(task)) throw new Error("AX agent inputs are installed only for a read-only snapshot task");
+      const task = trigger === undefined ? await context.store.getTask(context.taskId) : await readClaimedAxWorkspaceTask(context);
+      if (!task || (trigger === undefined && !isAxReadOnlySnapshotTask(task))) throw new Error("AX agent inputs are installed only for a read-only snapshot task");
+      if (trigger !== undefined && !axPlatformPreparationMatches(task, AX_WORKSPACE_ROOT, trigger, preparation)) {
+        throw new Error("AX project inputs require the original task's confirmed preparation and scratch workspace");
+      }
       if (!task.workspacePath) throw new Error("An agent task without a workspace has nowhere to write its inputs");
       const entries = Object.entries(files);
       const call = ++calls;
-      const id = createHash("sha256").update(JSON.stringify([preparation, claim, round, call, directory, entries, [...remove]])).digest("hex").slice(0, 32);
+      const stagingIdentity = trigger === undefined ? [preparation, claim, round, call, directory, entries, [...remove]]
+        : [task.id, trigger, preparation, entries];
+      const id = createHash("sha256").update(JSON.stringify(stagingIdentity)).digest("hex").slice(0, 32);
       const operation: AxInstallInputsOperation = {
         kind: "installInputs", workspacePath: task.workspacePath, directory,
         staging: `${AX_WORKSPACE_ROOT}/${AX_INPUT_STAGING_DIRECTORY}/${id}`, files: entries.map(([name]) => name), remove: [...remove],
+        ...(trigger !== undefined ? { platform: { taskId: task.id, trigger, preparation,
+          inputSha256: createHash("sha256").update(entries[0]![1]).digest("hex") } } : {}),
       };
       assertAxInstallInputs(operation, AX_WORKSPACE_ROOT);
       assertAxInputSize(entries.reduce((total, [, content]) => total + Buffer.byteLength(content), 0));
