@@ -5,7 +5,9 @@ action=${1:?Specify state or publish}
 repo=${GITHUB_REPOSITORY:?}
 sha=${GITHUB_SHA:?}
 [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
-[[ "${GITHUB_EVENT_NAME:?}" == schedule && "${GITHUB_REF:?}" == refs/heads/main ]]
+event=${GITHUB_EVENT_NAME:?}
+[[ "$event" == schedule || ( "$event" == workflow_dispatch && "${NIGHTLY_MANUAL:-}" == true ) ]]
+[[ "${GITHUB_REF:?}" == refs/heads/main ]]
 [[ "$(git rev-parse HEAD)" == "$sha" ]]
 
 manifest_asset_ids() {
@@ -32,8 +34,8 @@ check_tag() {
 case "$action" in
   state)
     run=$(gh api "repos/$repo/actions/runs/${GITHUB_RUN_ID:?}")
-    created_at=$(jq -er --arg sha "$sha" '
-      select(.event == "schedule" and .head_branch == "main" and .head_sha == $sha) |
+    created_at=$(jq -er --arg sha "$sha" --arg event "$event" '
+      select(.event == $event and .head_branch == "main" and .head_sha == $sha) |
       .created_at | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
     ' <<< "$run")
     export RELEASE_TAG="v0.0.0-nightly.$(TZ=Asia/Shanghai date -d "$created_at" +%Y%m%d)"
@@ -73,8 +75,8 @@ case "$action" in
   publish)
     [[ "${RELEASE_TAG:?}" =~ ^v0\.0\.0-nightly\.[0-9]{8}$ ]]
     [[ "${RELEASE_ID:?}" =~ ^[0-9]+$ ]]
-    gh api "repos/$repo/releases/$RELEASE_ID" |
-      jq -e --arg sha "$sha" --arg tag "$RELEASE_TAG"         '.target_commitish == $sha and .tag_name == $tag and .prerelease == true' >/dev/null
+    release=$(gh api "repos/$repo/releases/$RELEASE_ID")
+    jq -e --arg sha "$sha" --arg tag "$RELEASE_TAG"         '.target_commitish == $sha and .tag_name == $tag and .prerelease == true and (.draft | type == "boolean")' <<< "$release" >/dev/null
     check_tag
     bash scripts/github-release-manifest.sh deployment-manifest.json
     assets=$(manifest_asset_ids "$RELEASE_ID")
@@ -89,8 +91,10 @@ case "$action" in
     esac
     download_manifest "$assets" uploaded.json
     cmp deployment-manifest.json uploaded.json
-    gh api --method PATCH "repos/$repo/releases/$RELEASE_ID" -F draft=false -F prerelease=true -f make_latest=false |
-      jq -e '.draft == false and .prerelease == true' >/dev/null
+    if [[ "$(jq -r .draft <<< "$release")" == true ]]; then
+      gh api --method PATCH "repos/$repo/releases/$RELEASE_ID" -F draft=false -F prerelease=true -f make_latest=false |
+        jq -e '.draft == false and .prerelease == true' >/dev/null
+    fi
     test "$(gh api "repos/$repo/commits/$RELEASE_TAG" --jq .sha)" = "$sha"
     ;;
   *) exit 2 ;;

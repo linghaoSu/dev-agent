@@ -93,11 +93,14 @@ printf '%s\\n' "$6" >> "$RECEIPT"
 describe("nightly prerelease", () => {
   it("requires the verification, core build, and exact AX build jobs before it publishes", () => {
     expect(release.on.schedule).toEqual([{ cron: "17 18 * * *" }]);
-    expect(release.concurrency.group).toContain("github.event_name == 'schedule' && 'nightly'");
+    expect(release.concurrency.group).toContain("&& 'nightly'");
+    expect(release.on.workflow_dispatch.inputs["publish-nightly"].default).toBe(false);
+    expect(release.jobs["nightly-state"].if).toContain("github.ref == 'refs/heads/main'");
+    expect(release.jobs["nightly-state"].if).toContain("inputs.publish-nightly == true");
     expect(release.jobs["nightly-state"].needs).toEqual(["validate", "cli", "postgres"]);
     expect(release.jobs["nightly-ax-runner"].needs).toContain("images");
     expect(release.jobs["publish-nightly"].needs).toEqual(["nightly-state", "images", "nightly-ax-runner"]);
-    expect(release.jobs["publish-nightly"].if).toContain("github.event_name == 'schedule'");
+    expect(release.jobs["publish-nightly"].if).toContain("needs.nightly-state.outputs.published");
     expect(release.jobs["publish-nightly"].if).not.toMatch(/always\(|!cancelled\(/);
   });
 
@@ -122,9 +125,9 @@ describe("nightly prerelease", () => {
 set -euo pipefail
 ${script}
 `, { mode: 0o700 });
-    const run = (command: string, attempt: string, invisible = "") => spawnSync("bash", [
+    const run = (command: string, attempt: string, invisible = "", overrides = {}) => spawnSync("bash", [
       "scripts/github-nightly-release.sh", command,
-    ], { cwd: dir, encoding: "utf8", env: { ...env, GITHUB_RUN_ATTEMPT: attempt, INVISIBLE: invisible } });
+    ], { cwd: dir, encoding: "utf8", env: { ...env, GITHUB_RUN_ATTEMPT: attempt, INVISIBLE: invisible, ...overrides } });
     try {
       symlinkSync(fileURLToPath(new URL("../scripts", import.meta.url)), join(dir, "scripts"));
       files("git", `case "$1" in
@@ -135,7 +138,7 @@ esac`);
       files("docker", `[[ "$6" != "$INVISIBLE" ]]`);
       files("gh", `case "$1 $2" in
   "api repos/$GITHUB_REPOSITORY/actions/runs/1")
-    jq -n --arg sha "$GITHUB_SHA" '{event:"schedule",head_branch:"main",head_sha:$sha,created_at:"2026-12-03T18:17:00Z"}' ;;
+    jq -n --arg sha "$GITHUB_SHA" --arg event "$GITHUB_EVENT_NAME" '{event:$event,head_branch:"main",head_sha:$sha,created_at:"2026-12-03T18:17:00Z"}' ;;
   "api --paginate")
     case "$3" in
       */assets) if [[ -f stored.json ]]; then printf '%s\\n' '[{"name":"deployment-manifest.json","id":8}]'; else echo '[]'; fi ;;
@@ -168,8 +171,9 @@ esac`);
     cat stored.json ;;
   *) exit 2 ;;
 esac`);
+      expect(run("state", "1", "", { GITHUB_EVENT_NAME: "workflow_dispatch" }).status).not.toBe(0);
       expect(run("state", "1").status).toBe(0);
-      expect(run("state", "2").status).toBe(0);
+      expect(run("state", "2", "", { GITHUB_EVENT_NAME: "workflow_dispatch", NIGHTLY_MANUAL: "true" }).status).toBe(0);
       expect(readFileSync(output, "utf8").trim().split("\n")).toEqual(
         Array(2).fill([`tag=${tag}`, "id=7", "published=false"]).flat(),
       );
@@ -180,6 +184,7 @@ esac`);
       expect(readFileSync(trace, "utf8")).toBe("create\n");
 
       expect(run("publish", "2").status).toBe(0);
+      expect(run("publish", "3").status).toBe(0);
       expect(run("state", "3").status).toBe(0);
       expect(readFileSync(output, "utf8")).toMatch(/published=true\n$/);
       expect(readFileSync(trace, "utf8")).toBe("create\nupload\npublish\n");

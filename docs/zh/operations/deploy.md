@@ -31,7 +31,8 @@ done
 
 GitHub Actions 每天北京时间 02:17 从 `main` 开始构建。预发布标签为
 `v0.0.0-nightly.YYYYMMDD`，日期取该次运行创建时的上海日期。重跑沿用原日期和原提交。
-六枚镜像通过核验后才公开发布，其中可选 AX Runner 使用同次核心 Runner 的精确摘要构建。
+若定时运行错过，维护者可在 `main` 手动运行 **CI and release images** 并勾选
+**Publish the verified nightly from main**。六枚镜像通过核验后才公开发布，其中可选 AX Runner 使用同次核心 Runner 的精确摘要构建。
 从清单顶层 `axRunner` 读取其不可变引用，`images` 中五项与稳定发行版格式一致。
 
 Nightly 用于测试部署，不会成为最新稳定发行版。选择和部署镜像仍须经过目标环境原有审批。
