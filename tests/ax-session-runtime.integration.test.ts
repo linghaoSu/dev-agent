@@ -15,7 +15,7 @@ import { createTaskRedactor } from "../packages/shared/src/index.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey, axMergeRequestWriterKey, bindAxCredentialExecution, claimAxSandboxRetirement,
   releaseAxCredentialReservation, releaseAxUnstartedCredentialReservation, releaseAxWorkspaceWriter, writeAxReservedCredential } from "../apps/server/src/ax-credential-reservation.ts";
 import { reconcileExitedAxSession, startOrRecoverAxSession } from "../apps/server/src/ax-session-execution.ts";
-import { createAxSessionOutput } from "../apps/server/src/ax-session-output.ts";
+import { createAxSessionOutput } from "../apps/server/src/runtime/ax/session/output.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 import { recoverAxExecution } from "../packages/runner/src/ax/execution.ts";
 import type { AxInteractiveProcess } from "../packages/runner/src/ax/interactive.ts";
