@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { createAgentRunner } from "../../packages/runner/src/index.ts";
+import { createAgentRunner } from "../../apps/server/src/runner-backend.ts";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { createModulePorts } from "../../apps/server/src/module-ports.ts";
