@@ -38,7 +38,7 @@ docker build "${args[@]}" -f "docker/$component.Dockerfile" -t "$image" .
 
 case "$component" in
   server)
-    docker run --rm "$image" sh -ec 'test ! -e /opt/plannotator; test ! -e /usr/local/bin/bun; test ! -e /usr/local/bin/plannotator; test -s /app/build-info.json'
+    docker run --rm "$image" sh -ec 'git --version; test ! -e /opt/plannotator; test ! -e /usr/local/bin/bun; test ! -e /usr/local/bin/plannotator; test -s /app/build-info.json'
     ;;
   web)
     docker run --rm --add-host server:127.0.0.1 "$image" nginx -t

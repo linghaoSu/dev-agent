@@ -1,3 +1,6 @@
+import { lstat } from "node:fs/promises";
+import { join } from "node:path";
+
 import { CODEX_GATEWAY_HISTORY_LABEL } from "./codex-history-dir.ts";
 import type { AgentRunner } from "@ci-agent/runner";
 import { INTERACTIVE_LOGIN_PURPOSE, INTERACTIVE_LOGIN_PURPOSE_LABEL } from "@ci-agent/runner";
@@ -136,6 +139,21 @@ export async function reconcileOpenMergeRequestLifecycles({
     if (!lifecycle.containerId || !lifecycle.workspacePath) {
       continue;
     }
+    const workspaceMissing = () => lstat(join(lifecycle.workspacePath, ".git")).then(
+      entry => !entry.isDirectory(),
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT" || error.code === "ENOTDIR") return true;
+        throw error;
+      },
+    );
+    const warnMissingWorkspace = () => logger?.warn(
+      { projectId: lifecycle.projectId, mergeRequestIid: lifecycle.mergeRequestIid },
+      "Skipping retained container startup because its saved checkout is absent",
+    );
+    if (workspaceProvider && await workspaceMissing()) {
+      warnMissingWorkspace();
+      continue;
+    }
     const labels = degradedLabelRead
       ? { readable: true as const, credentialId: undefined, codexGateway: undefined }
       : await readCredentialLabel(runner, lifecycle.containerId, logger);
@@ -162,6 +180,7 @@ export async function reconcileOpenMergeRequestLifecycles({
       continue;
     }
     let credentialId: string | undefined;
+    let retainedCredential: Awaited<ReturnType<TaskStore["getCredential"]>>;
     if (labels.credentialId) {
       let credential;
       try {
@@ -182,6 +201,17 @@ export async function reconcileOpenMergeRequestLifecycles({
       // 标签必须原样写回：persistentContainerMismatchReason 逐键比对标签，少写一
       // 个键会把每个带凭证标签的容器判为 mismatch，每次重启全量重建。
       credentialId = labels.credentialId;
+      retainedCredential = credential;
+    }
+    try {
+      await workspaceProvider?.configureLocalGitIdentity(lifecycle.workspacePath);
+    } catch (error) {
+      // A checkout can disappear between the marker check and spawning Git.
+      if (!(await workspaceMissing())) throw error;
+      warnMissingWorkspace();
+      continue;
+    }
+    if (credentialId && retainedCredential) {
       // 启动期拉起一个挂着该凭证目录的容器，同样是一次「使用」，必须在审计里留痕，
       // 否则 P2-11 的聚合会看到一段没有任何使用记录、容器却在跑的窗口。
       // result 里刻意不写 source 层：本路径不做分层解析，凭证来自容器标签这一既成
@@ -194,15 +224,14 @@ export async function reconcileOpenMergeRequestLifecycles({
         credentialId: labels.credentialId,
         result: JSON.stringify({
           origin: "container_label",
-          ownerUsername: credential.ownerUsername,
+          ownerUsername: retainedCredential.ownerUsername,
           agent: config.defaultAgent,
-          method: credential.method,
+          method: retainedCredential.method,
         }),
       }).catch((error: unknown) => {
         logger?.warn({ err: error, containerId: lifecycle.containerId }, "写入 credential_used 审计失败");
       });
     }
-    await workspaceProvider?.configureLocalGitIdentity(lifecycle.workspacePath);
     const runnerImage = runnerImageForAgent(config, config.defaultAgent);
     const containerName = lifecycle.containerId;
     await runner.ensurePersistentContainer({
