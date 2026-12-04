@@ -194,7 +194,8 @@ describe("fake-boundary rollout smoke", () => {
       }));
       expect(workspaceProvider.discardIssueWorkspace).toHaveBeenCalledTimes(4);
       expect(workspaceProvider.commitAndPushIssueBranch).toHaveBeenCalledTimes(1);
-      expect(gitlabClient.createDraftMergeRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      expect(gitlabClient.createDraftMergeRequest).toHaveBeenCalledTimes(1);
+      expect(gitlabClient.createDraftMergeRequest).toHaveBeenCalledWith(expect.objectContaining({
         projectId: 123,
         sourceBranch: `ci-agent/issue-7-task-${completed.id.slice(0, 8)}`,
         title: "Draft: Plan rollout",
