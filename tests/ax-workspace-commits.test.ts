@@ -55,3 +55,13 @@ describe("prepareAxWorkspaceExecution with a commits source", () => {
     for (const method of Object.values(guest)) expect(method).not.toHaveBeenCalled();
   });
 });
+
+it("rejects an invalid pinned project before making any Guest requests", async () => {
+  const guest = { startProcess: vi.fn(), followProcess: vi.fn(), writeFile: vi.fn(), readFile: vi.fn() };
+  const input = { config: { gitlabUrl: "https://gitlab.example", gitlabToken: "token", defaultBranch: "main" },
+    project: { id: 1, pathWithNamespace: "group/../other" }, expectedHeadSha: head,
+    source: { kind: "project" as const, ownerId: "profile-task" } };
+  await expect(prepareAxWorkspaceExecution(guest as never, { name: "sandbox", atespace: "ci-agent" }, "prepare", input))
+    .rejects.toThrow("Invalid AX project workspace source");
+  for (const method of Object.values(guest)) expect(method).not.toHaveBeenCalled();
+});

@@ -517,6 +517,68 @@ describe("AX bundled workspace preparation", () => {
     expect(spawnSync("git", ["cat-file", "-e", `${foreign}^{commit}`], { cwd: repository }).status).not.toBe(0);
   });
 
+  it("prepares the pinned project commit after its default branch advances", async () => {
+    const { root, receipt } = await commitsRoot("project-runtime");
+    const project = { ...input.project, pathWithNamespace: "group/profile-project" };
+    const projectRepo = `${input.config.gitlabUrl}/${project.pathWithNamespace}.git`;
+    const author = path.join(temporary, "profile-project-author");
+    git(temporary, "clone", "--bare", `${input.config.gitlabUrl}/group/project.git`, projectRepo);
+    const sha = git(projectRepo, "rev-parse", "main");
+    git(temporary, "clone", projectRepo, author);
+    git(author, "config", "user.name", "fixture"); git(author, "config", "user.email", "fixture@example.com");
+    await writeFile(path.join(author, "tracked.txt"), "advanced default branch");
+    git(author, "commit", "-am", "advance default branch"); git(author, "push", "origin", "main");
+    expect(git(projectRepo, "rev-parse", "main")).not.toBe(sha);
+    const expected = path.join(root, `repositories/101-project-profile-task-${sha}`);
+    const request = { config: input.config, project, expectedHeadSha: sha,
+      source: { kind: "project", ownerId: "profile-task" } };
+    const result = invoke("prepare", root, receipt, request);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(await readFile(receipt, "utf8"))).toEqual({ version: 1, workspacePath: expected, headSha: sha });
+    expect(git(expected, "rev-parse", "HEAD")).toBe(sha);
+    expect(spawnSync("git", ["symbolic-ref", "-q", "HEAD"], { cwd: expected }).status).not.toBe(0);
+    expect(git(expected, "remote")).toBe("");
+    expect(await readFile(path.join(expected, "tracked.txt"), "utf8")).toBe("base");
+    expect(`${result.stdout}${result.stderr}`).not.toContain(input.config.gitlabToken);
+  });
+
+  it("refuses a project commit found only in a different project and writes no receipt", async () => {
+    const { root, receipt } = await commitsRoot("project-foreign");
+    const sha = input.expectedHeadSha!; // The existing fixture's fork-only head.
+    const request = { config: input.config, project: input.project, expectedHeadSha: sha,
+      source: { kind: "project", ownerId: "profile-task" } };
+    const result = invoke("prepare", root, receipt, request);
+    expect(result.status).toBe(1);
+    await expect(lstat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(lstat(path.join(root, `repositories/101-project-profile-task-${sha}`))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("isolates a pinned project fetch from a global rewrite", async () => {
+    const { root, receipt } = await commitsRoot("project-global-rewrite");
+    const selected = `${input.config.gitlabUrl}/group/project.git`;
+    const other = `${input.config.gitlabUrl}/fork/project.git`;
+    const home = path.join(root, "git-home");
+    await mkdir(home);
+    await writeFile(path.join(home, ".gitconfig"), `[url "${other}"]\n	insteadOf = ${selected}\n`);
+    const invokeProject = (headSha: string) => spawnSync(process.execPath, [bundle, "prepare", root, receipt], {
+      env: { ...process.env, HOME: home },
+      input: JSON.stringify({ config: input.config, project: input.project, expectedHeadSha: headSha,
+        source: { kind: "project", ownerId: "profile-task" } }),
+      encoding: "utf8",
+    });
+
+    const otherHead = input.expectedHeadSha!;
+    expect(invokeProject(otherHead).status).toBe(1);
+    await expect(lstat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
+
+    const selectedHead = git(selected, "rev-parse", "main");
+    const accepted = invokeProject(selectedHead);
+    expect(accepted.status, accepted.stderr).toBe(0);
+    const prepared = JSON.parse(await readFile(receipt, "utf8"));
+    expect(prepared.headSha).toBe(selectedHead);
+    expect(git(prepared.workspacePath, "remote")).toBe("");
+  });
+
   it("fetches only the commits the head's history did not bring, one by one", async () => {
     // In-process, with the same local repositories: the provider's own fetch is spied on, Git itself runs for real.
     const provider = new WorkspaceProvider({ ...input.config, workspaceRoot: path.join(temporary, "provider-commits") });

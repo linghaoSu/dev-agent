@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { DEFAULT_AGENT_GIT_USER_EMAIL, DEFAULT_AGENT_GIT_USER_NAME } from "./agent-git-identity.ts";
 import { assertRemoteTargets, isReusableWorkspace, WorkspaceProvider } from "./workspace.ts";
 import { withWorkspaceGitLog } from "./workspace-git-retry.ts";
-import { assertAxCommitsSource } from "./ax-workspace-commits.ts";
+import { assertAxCommitsSource, assertAxProjectSource } from "./ax-workspace-commits.ts";
 import { assertAxInputSize, assertAxInstallInputs, type AxInstallInputsOperation } from "./ax-agent-inputs.ts";
 import { hostAgentInputWriter } from "./agent-input-writer.ts";
 import type { AxWorkspaceInput, AxWorkspaceOperationInput, AxWorkspaceOperationResult } from "./ax-workspace.ts";
@@ -183,17 +183,21 @@ async function prepare(root: string, receipt: string): Promise<void> {
   const input = await readInput(root, receipt) as AxWorkspaceInput;
   if (!input?.config || !input.project ||
       (input.expectedHeadSha !== undefined ? !/^[a-f0-9]{40}$/.test(input.expectedHeadSha) : input.source?.kind !== "issue") ||
-      !["mergeRequest", "issue", "commits"].includes(input.source?.kind)) throw new Error("Invalid AX workspace preparation input");
+      !["mergeRequest", "issue", "commits", "project"].includes(input.source?.kind)) throw new Error("Invalid AX workspace preparation input");
   if (input.source.kind === "commits") assertAxCommitsSource(input.source, input.expectedHeadSha);
+  if (input.source.kind === "project") assertAxProjectSource(input.source, input.project, input.expectedHeadSha);
   const provider = new WorkspaceProvider({ ...input.config, workspaceRoot: path.join(root, "repositories") }, timing => {
     console.log(`AX workspace Git timings ${JSON.stringify(timing)}`);
   });
   const source = input.source;
-  const workspace = await withWorkspaceGitLog((message) => { console.log(message); }, () => source.kind === "mergeRequest"
-    ? provider.prepareMergeRequest(input.project, source.mergeRequest, source.generation, input.identity)
-    : source.kind === "commits"
-      ? provider.prepareMergeRequestCommits(input.project, source.mergeRequest, source.ownerId, source.shas)
-      : provider.prepareIssue(input.project, source.issue, source.ownerId, input.identity));
+  const workspace = await withWorkspaceGitLog((message) => { console.log(message); }, () => {
+    switch (source.kind) {
+      case "mergeRequest": return provider.prepareMergeRequest(input.project, source.mergeRequest, source.generation, input.identity);
+      case "commits": return provider.prepareMergeRequestCommits(input.project, source.mergeRequest, source.ownerId, source.shas);
+      case "project": return provider.prepareProjectCommit(input.project, source, input.expectedHeadSha!);
+      case "issue": return provider.prepareIssue(input.project, source.issue, source.ownerId, input.identity);
+    }
+  });
   if (input.expectedHeadSha !== undefined && workspace.headSha !== input.expectedHeadSha) throw new Error("AX workspace branch moved from the pinned commit; refresh task context before execution");
   const directory = await lstat(workspace.workspacePath);
   if (!directory.isDirectory() || directory.uid !== process.getuid?.() || await realpath(workspace.workspacePath) !== workspace.workspacePath) {

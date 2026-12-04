@@ -6,7 +6,7 @@
  * same names.
  */
 import type { IssueRef, MergeRequestRef, ProjectRef } from "@ci-agent/shared";
-import type { AxCommitsSource } from "./ax-workspace-commits.ts";
+import type { AxCommitsSource, AxProjectSource } from "./ax-workspace-commits.ts";
 import type { AxInstallInputsOperation } from "./ax-agent-inputs.ts";
 import type { GitIdentity } from "./actor-identity.ts";
 import type { CommitAndPushIssueBranchInput, CommitAndPushIssueBranchResult, WorkspaceProviderConfig } from "./workspace.ts";
@@ -22,7 +22,8 @@ export interface AxWorkspaceInput {
   source: { kind: "mergeRequest"; mergeRequest: MergeRequestRef; generation?: number }
     | { kind: "issue"; issue: IssueRef; ownerId: string }
     // Phase 2 2.3-3: a read-only snapshot task's own repository (ax-workspace-commits.ts).
-    | AxCommitsSource;
+    | AxCommitsSource
+    | AxProjectSource;
 }
 
 export type AxWorkspaceOperation =

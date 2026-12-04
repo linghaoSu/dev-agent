@@ -10,7 +10,7 @@
  * source and target projects only: a head that cannot be fetched fails the preparation; any other commit that cannot be
  * fetched is only logged, and the read that needs it reports its own error.
  */
-import type { MergeRequestRef, Task } from "@ci-agent/shared";
+import type { MergeRequestRef, ProjectRef, Task } from "@ci-agent/shared";
 
 export const AX_COMMITS_MAX = 16;
 
@@ -42,4 +42,19 @@ export function axCommitsWorkspaceSource(task: Pick<Task, "id" | "mergeRequest" 
     shas: [...new Set([task.headSha, ...requiredShas])] };
   assertAxCommitsSource(source, task.headSha);
   return source;
+}
+
+/** A task-owned snapshot of a server-pinned project commit. */
+export interface AxProjectSource {
+  kind: "project";
+  ownerId: string;
+}
+
+export function assertAxProjectSource(source: AxProjectSource, project: ProjectRef, headSha: string | undefined): void {
+  if (!source || source.kind !== "project" || typeof source.ownerId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(source.ownerId) ||
+      !Number.isSafeInteger(project?.id) || project.id <= 0 || typeof project.pathWithNamespace !== "string" ||
+      !project.pathWithNamespace.includes("/") || project.pathWithNamespace.split("/").some(part => !/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(part)) ||
+      typeof headSha !== "string" || !/^[a-f0-9]{40}$/.test(headSha)) {
+    throw new Error("Invalid AX project workspace source");
+  }
 }
