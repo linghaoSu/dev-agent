@@ -1,4 +1,4 @@
-import type { GitLabMergeRequestDetails } from "@ci-agent/gitlab";
+import { shouldProcessSlashCommand, type GitLabMergeRequestDetails, type WebhookDecisionConfig } from "@ci-agent/gitlab";
 import type { AgentName, GitLabWebhookPayload } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
 import { savedRunnerRoute } from "../runner-route.ts";
@@ -15,14 +15,32 @@ type AxMrSessionInput = Parameters<typeof openAxTaskSession>[0] & {
   mergeRequestIid: number;
   requestedAgent?: AgentName;
   webhookAuthenticated: boolean;
+  webhookDecisionConfig: WebhookDecisionConfig;
   store: Pick<ServerAppDependencies["store"], "findAxMergeRequestSessionSource" | "listOpenMergeRequestSessions" | "consumeAxMrSessionNote">;
   sessions: Pick<NonNullable<ServerAppDependencies["sessions"]>, "axSessionsAvailable">;
   gitlabClient: ServerAppDependencies["gitlabClient"];
   userAuth: Pick<GitLabUserAuth, "enabled" | "authenticateUserId" | "hasProjectAccess">;
 };
 
+const UNSIGNED_NOTE_REQUESTS_PER_MINUTE = 8;
+const UNSIGNED_NOTE_IN_FLIGHT = 2;
+const MINUTE_MS = 60_000;
 const UNSIGNED_NOTE_MAX_AGE_MS = 15 * 60 * 1000;
 const GITLAB_CLOCK_SKEW_MS = 60 * 1000;
+
+/** Unsigned attempts share an app-wide budget, independent of any claimed project or user. */
+export function createUnsignedAxMrSessionAdmission() {
+  const starts: number[] = [];
+  let inFlight = 0;
+  return () => {
+    const now = performance.now();
+    while (starts[0] !== undefined && starts[0] <= now - MINUTE_MS) starts.shift();
+    if (starts.length >= UNSIGNED_NOTE_REQUESTS_PER_MINUTE || inFlight >= UNSIGNED_NOTE_IN_FLIGHT) return;
+    starts.push(now);
+    inFlight += 1;
+    return () => { inFlight -= 1; };
+  };
+}
 
 function gitLabTimestamp(value?: string): number {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
@@ -38,7 +56,8 @@ function isGitLabId(id: unknown): id is number {
   return typeof id === "number" && Number.isSafeInteger(id) && id > 0;
 }
 
-async function verifyUnsignedSessionNote({ payload, gitlabClient, projectId, mergeRequestIid }: Pick<AxMrSessionInput, "payload" | "gitlabClient" | "projectId" | "mergeRequestIid">) {
+async function verifyUnsignedSessionNote({ payload, gitlabClient, projectId, mergeRequestIid, webhookDecisionConfig }:
+  Pick<AxMrSessionInput, "payload" | "gitlabClient" | "projectId" | "mergeRequestIid" | "webhookDecisionConfig">) {
   const noteId = payload.object_attributes?.id;
   const body = payload.object_attributes?.note;
   if (!isGitLabId(noteId) || typeof body !== "string") return;
@@ -47,7 +66,8 @@ async function verifyUnsignedSessionNote({ payload, gitlabClient, projectId, mer
   const note = await Promise.resolve().then(() => readNote(projectId, mergeRequestIid, noteId)).catch(() => undefined);
   const authorId = note?.author?.id;
   if (note?.id !== noteId || note.body !== body || note.system !== false ||
-      !isGitLabId(authorId) || authorId !== payload.user?.id) return;
+      !isGitLabId(authorId) || authorId !== payload.user?.id ||
+      !shouldProcessSlashCommand({ ...payload, user: { id: authorId, username: note.author?.username } }, webhookDecisionConfig)) return;
   return { noteId, authorId, createdAt: gitLabTimestamp(note.created_at) };
 }
 
@@ -66,7 +86,7 @@ async function commentMatchesCurrentDiff(input: Pick<AxMrSessionInput, "gitlabCl
 }
 
 export async function handleAxMrSessionCommand({
-  payload, action, publicBaseUrl, projectId, mergeRequestIid, requestedAgent, webhookAuthenticated,
+  payload, action, publicBaseUrl, projectId, mergeRequestIid, requestedAgent, webhookAuthenticated, webhookDecisionConfig,
   store, sessions, gitlabClient, gitlabUserClientFactory, userAuth,
 }: AxMrSessionInput): Promise<Record<string, unknown>> {
   const post = async (body: string) => gitlabClient?.createMergeRequestNote?.({ projectId, mergeRequestIid, body });
@@ -77,7 +97,7 @@ export async function handleAxMrSessionCommand({
   };
   const receipt = webhookAuthenticated || action !== "open" || !store.consumeAxMrSessionNote
     ? undefined
-    : await verifyUnsignedSessionNote({ payload, projectId, mergeRequestIid, gitlabClient });
+    : await verifyUnsignedSessionNote({ payload, projectId, mergeRequestIid, gitlabClient, webhookDecisionConfig });
   if (!webhookAuthenticated && !receipt) return { status: failureStatus, reason: "gitlab_webhook_auth_required" };
   if (receipt && !canUseNoteAt(receipt.createdAt, Date.now())) {
     return { status: failureStatus, reason: "session_note_stale" };

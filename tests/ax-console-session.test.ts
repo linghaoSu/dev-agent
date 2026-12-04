@@ -99,7 +99,7 @@ async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: 
 }
 
 describe("MR AX /session open", () => {
-  const realNote = { id: 301, body: "/session open", author: { id: 1 }, system: false };
+  const realNote = { id: 301, body: "/session open", author: { id: 1, username: "alice" }, system: false };
 
   it("opens once for the verified commenter even if the unsigned delivery repeats after close", async () => {
     const f = await fixture();
@@ -118,6 +118,50 @@ describe("MR AX /session open", () => {
       expect((await f.command(realNote.body)).json()).toMatchObject({ reason: "session_note_already_consumed" });
       expect(await f.store.getSession(f.task.id)).toMatchObject({ status: "CLOSED", gitlabUserId: 1 });
     } finally { await f.app.close(); }
+  });
+
+  it("bounds unsigned verification across arbitrary note IDs", async () => {
+    const f = await fixture();
+    try {
+      f.getMergeRequestNote.mockRejectedValue(new Error("Note not found"));
+      for (let id = 1; id <= 9; id++) {
+        const payload = f.commandPayload(realNote.body);
+        const response = await f.app.inject({ method: "POST", url: "/gitlab/webhook",
+          payload: { ...payload, object_attributes: { ...payload.object_attributes, id } } });
+        expect(response.json()).toMatchObject({
+          reason: id <= 8 ? "gitlab_webhook_auth_required" : "session_note_rate_limited",
+        });
+      }
+      expect(f.getMergeRequestNote).toHaveBeenCalledTimes(8);
+      expect(f.authenticateUserId).not.toHaveBeenCalled();
+      expect(f.store.consumeAxMrSessionNote).not.toHaveBeenCalled();
+    } finally { await f.app.close(); }
+  });
+
+  it("rejects a third concurrent unsigned verification while the first two are waiting on GitLab", async () => {
+    const f = await fixture();
+    const started = deferred<void>();
+    const waiting = deferred<GitLabMergeRequestNote>();
+    let readers = 0;
+    f.getMergeRequestNote.mockImplementation(() => {
+      if (++readers === 2) started.resolve();
+      return waiting.promise;
+    });
+    const first = f.command(realNote.body);
+    const second = f.command(realNote.body);
+    try {
+      await started.promise;
+      const response = await f.command(realNote.body);
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ reason: "session_note_rate_limited" });
+      expect(f.getMergeRequestNote).toHaveBeenCalledTimes(2);
+      expect(f.createMergeRequestNote).not.toHaveBeenCalled();
+      expect(f.authenticateUserId).not.toHaveBeenCalled();
+    } finally {
+      waiting.resolve({ ...realNote, system: true });
+      await Promise.all([first, second]);
+      await f.app.close();
+    }
   });
 
   it("leaves an old unconsumed note untouched even when the webhook claims it is new", async () => {
@@ -154,12 +198,14 @@ describe("MR AX /session open", () => {
 
   it.each([
     { ...realNote, id: 302 },
-    { ...realNote, author: { id: 2 } },
+    { ...realNote, author: { id: 2, username: "bob" } },
+    { ...realNote, author: { id: 1, username: "synthetic-bot" } },
+    { ...realNote, author: { id: 1, username: "ignored-user" } },
     { ...realNote, body: "/session open --agent claude" },
     { ...realNote, system: true },
     undefined,
   ])("rejects an unverifiable note before OAuth or session changes (%j)", async (note) => {
-    const f = await fixture();
+    const f = await fixture({ ignoredUsers: ["ignored-user"] });
     try {
       if (note) f.getMergeRequestNote.mockResolvedValue(note);
       else f.getMergeRequestNote.mockRejectedValue(new Error("GitLab unavailable"));

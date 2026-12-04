@@ -12,7 +12,7 @@ AX 项目的 MR 交互会话需要评论者先登录控制台。下文的旧版 
 
 Docker 会在实际容器中检查所选 Agent 的可执行文件。缺失时请管理员安装对应的 [Agent 附加组件](../operations/agent-addons.md)或设置镜像中可用的可执行文件，再开启新会话。OAuth 模式在首次连接才启动，GitLab 评论提供启动链接，WebTTY 会提示缺失的可执行文件。
 
-AX 项目须先用发表评论的本人 GitLab 账号登录控制台并拥有项目 Developer 或更高权限。`/session open` 在 MR 评论中回当前提交最新可恢复任务的不带 token 的终端链接。连接时会校验本人 GitLab 登录和会话归属。已登录的会话所有者可发 `/session url` 重取终端链接。仍拥有项目 Developer 或更高权限时可在控制台关闭会话。
+AX 项目须先用发表评论的本人 GitLab 账号登录控制台并拥有项目 Developer 或更高权限。`/session open` 在 MR 评论中回当前提交最新可恢复任务的不带 token 的终端链接。连接时会校验本人 GitLab 登录和会话归属。部署配置了 webhook 密钥时，已登录的会话所有者可发 `/session url` 重取终端链接。仍拥有项目 Developer 或更高权限时可在控制台关闭会话。
 
 启用 OAuth 的 Docker 会话中，访问者先用 GitLab OAuth 的“Session / 写操作”档登录。首位 attach 的用户会原子绑定为该 Session 的实际用户；同一用户可重连，其他用户会被拒绝。Session 不要求实际用户等于评论发起者，但所有操作都可归属到实际登录用户。
 
@@ -55,7 +55,7 @@ CI_AGENT_SESSION_TOKEN='<one-time-token>' pnpm attach <task-id> --url wss://robo
 
 CLI 连接时把 token 放在 WebSocket 握手的 `Authorization: Bearer` 头里，不出现在 URL 中；自建反向代理需要转发该请求头。旧形式 `--token <one-time-token>` 仍然可用（同时给出时以 `--token` 为准），已经复制的旧命令照常能连。命令整行仍会进入 shell 历史；不想留在历史里时，可以先 `read -rs CI_AGENT_SESSION_TOKEN && export CI_AGENT_SESSION_TOKEN` 粘贴 token，再执行不带 token 的命令。
 
-`/session url` 只重新发布当前 OAuth WebTTY 链接。`/session close` 终止进程并关闭 Docker 会话。AX 会话由仍拥有项目 Developer 或更高权限的会话所有者，在任务的「终端」页签关闭。
+`/session url` 重新发布当前 OAuth WebTTY 链接。AX 项目使用该命令须配置 webhook 密钥。`/session close` 终止进程并关闭 Docker 会话。AX 会话由仍拥有项目 Developer 或更高权限的会话所有者，在任务的「终端」页签关闭。
 
 控制台「终端」页的工具栏先显示「正在建立终端连接…」，连接建立后显示「连接已建立，等待会话验证与终端就绪…」。准备时间较长时，可继续等待或尝试重新连接同一会话。终端就绪后才接收输入，准备期间的按键不会保存或补发。旧版 Docker 服务回退到直连方式，连接后即可输入。
 
