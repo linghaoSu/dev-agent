@@ -54,7 +54,7 @@ export async function verifySocketQuestion(input: {
     provider.listen(0, "127.0.0.1");
     await once(provider, "listening");
     const relay = createDockerQuestionResponsesRelay({
-      scope, grants: input.grants,
+      scope, grants: input.grants, model: "gpt-5.5",
       upstream: new URL(`http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1/responses`),
       upstreamAuthorization: "Bearer synthetic-socket-upstream",
     });
@@ -64,7 +64,7 @@ export async function verifySocketQuestion(input: {
     await chmod(socketPath, 0o666);
 
     const command = buildCodexEvidenceCommand({
-      executable: "/usr/local/bin/codex", workspace: "/tmp",
+      executable: "/usr/local/bin/codex", workspace: "/tmp", model: "gpt-5.5",
     });
     containerId = await docker("create", "--interactive", "--pull", "never", "--network", "none",
       "--user", "65534:65534", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
@@ -73,7 +73,6 @@ export async function verifySocketQuestion(input: {
       "--mount", `type=bind,source=${socketPath},target=/fixture/private-responses.sock,readonly`,
       "--env", "HOME=/tmp", "--env", "CODEX_HOME=/tmp/codex-home", "--entrypoint", "node",
       imageId, "/fixture/socket-guest.mjs", command[0]!,
-      "--disable", "code_mode", "--disable", "code_mode_only",
       "-c", "cli_auth_credentials_store=file", "-c", "openai_base_url=http://127.0.0.1:14189/v1", ...command.slice(1));
     const [container] = JSON.parse(await docker("inspect", containerId));
     assert.equal(container.State.Status, "created");
@@ -123,7 +122,7 @@ export async function verifySocketQuestion(input: {
     assert.equal((await database.questions.listForOwner(database.viewer)).find(question => question.id === scope.questionId)?.answer, answer);
     assert.deepEqual(await database.questions.listForOwner({ ...database.viewer, gitlabUserId: scope.gitlabUserId + 1 }), []);
     await database.assertNoTaskContext(scope.taskId, "privateOld");
-    console.log("docker-private-socket network=none mount=one_readonly_socket native=verified fixed_selection=verified grant=revoked owner_only=verified removed=verified");
+    console.log("docker-private-socket network=none model=explicit_direct mount=one_readonly_socket native=verified fixed_selection=verified grant=revoked owner_only=verified removed=verified");
   } finally {
     if (containerId) await docker("rm", "-f", containerId).catch(() => undefined);
     await revoke?.().catch(() => undefined);

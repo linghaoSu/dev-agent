@@ -4,6 +4,7 @@ import { type IncomingMessage, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import type { CodexPrivateEvidenceModel } from "@ci-agent/runner/src/commands.ts";
 import type { DockerPrivateEvidenceIdentity } from "@ci-agent/runner/src/docker-private-evidence.ts";
 
 import type { createDockerQuestionResponsesGrants } from "./docker-question-responses.ts";
@@ -17,10 +18,6 @@ const maxRequestTimeMs = 120_000;
 
 function record(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
-}
-
-function planTool(tool: unknown) {
-  return record(tool) && tool.type === "function" && tool.name === "update_plan";
 }
 
 function normalizeTextInput(input: unknown) {
@@ -51,13 +48,6 @@ function normalizeTextInput(input: unknown) {
         } else return;
       }
       items.push({ type: "message", role: item.role, content });
-    } else if (item.type === "additional_tools" && item.role === "developer" &&
-        Array.isArray(item.tools) && item.tools.every(planTool)) {
-      if (item.tools.length) items.push({ type: item.type, role: "developer", tools: item.tools });
-    } else if (item.type === "configuration_update" && record(item.reasoning) &&
-        typeof item.reasoning.effort === "string" &&
-        ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].includes(item.reasoning.effort)) {
-      items.push({ type: item.type, reasoning: { effort: item.reasoning.effort } });
     } else if (typeof item.call_id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(item.call_id)) {
       if (item.type === "function_call" && item.name === "update_plan" && typeof item.arguments === "string" &&
           !planCalls.has(item.call_id)) {
@@ -71,7 +61,7 @@ function normalizeTextInput(input: unknown) {
   return items;
 }
 
-async function readPayload(request: IncomingMessage) {
+async function readPayload(request: IncomingMessage, model: CodexPrivateEvidenceModel) {
   if (!/^application\/json(?:;|$)/i.test(request.headers["content-type"] ?? "")) return;
   const chunks: Buffer[] = [];
   let size = 0;
@@ -81,9 +71,11 @@ async function readPayload(request: IncomingMessage) {
     chunks.push(buffer);
   }
   const body = JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
-  if (!body || typeof body !== "object" || Array.isArray(body) || body.model !== "gpt-6.2-sol" ||
+  if (!body || typeof body !== "object" || Array.isArray(body) || body.model !== model ||
       body.previous_response_id != null || body.conversation != null || body.prompt != null || body.background === true ||
-      (body.tools !== undefined && (!Array.isArray(body.tools) || !body.tools.every(planTool)))) return;
+      (body.tools !== undefined && (!Array.isArray(body.tools) ||
+       body.tools.some((tool: { type?: unknown; name?: unknown } | null) =>
+         tool?.type !== "function" || tool.name !== "update_plan")))) return;
   const input = normalizeTextInput(body.input);
   if (input === undefined) return;
   // Do not request opaque continuation state from the upstream.
@@ -104,8 +96,10 @@ export function createDockerQuestionResponsesRelay(options: {
   grants: ReturnType<typeof createDockerQuestionResponsesGrants>;
   upstream: URL;
   upstreamAuthorization: string;
+  model?: CodexPrivateEvidenceModel;
 }) {
   const upstreamUrl = new URL(options.upstream);
+  const model = options.model ?? "gpt-6.2-sol";
   const localHttp = upstreamUrl.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(upstreamUrl.hostname);
   if ((!localHttp && upstreamUrl.protocol !== "https:") || upstreamUrl.pathname !== "/v1/responses" ||
       upstreamUrl.username || upstreamUrl.password || upstreamUrl.search || upstreamUrl.hash ||
@@ -149,7 +143,7 @@ export function createDockerQuestionResponsesRelay(options: {
       if (!await authorized() || signal.aborted) return reject(response, 401);
       let body: string | undefined;
       try {
-        body = await readPayload(request);
+        body = await readPayload(request, model);
       } catch {
         return reject(response, 400);
       }
