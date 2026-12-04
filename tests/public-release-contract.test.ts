@@ -176,7 +176,7 @@ esac`);
       PATCH)
         [[ "$4" == "repos/$GITHUB_REPOSITORY/releases/7" && "$*" == *draft=false* && "$*" == *make_latest=false* && -f stored.json ]]
         [[ " $* " == *" tag_name=$RELEASE_TAG "* && " $* " == *" target_commitish=$GITHUB_SHA "* ]]
-        if [[ "${PATCH_RESPONSE_TAG:-}" ]]; then
+        if [[ "\${PATCH_RESPONSE_TAG:-}" ]]; then
           jq --arg tag "$PATCH_RESPONSE_TAG" '.draft=false | .tag_name=$tag' release.json
           exit
         fi
