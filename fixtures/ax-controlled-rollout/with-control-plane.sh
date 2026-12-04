@@ -262,5 +262,6 @@ if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
   export GITLAB_URL=http://git-fixture.ax-controlled-rollout.svc.cluster.local:8080
   cp "$fixture_source/check-egress.go" "$GITHUB_WORKSPACE/substrate/controlled-rollout-check-egress.go"
   (cd "$GITHUB_WORKSPACE/substrate" && go build -o "$tmp/check-egress" controlled-rollout-check-egress.go)
+  "$tmp/check-egress" --initialize
   FIXTURE_EGRESS_CHECK="$tmp/check-egress" pnpm exec tsx "$fixture_source/worker-turn.mts"
 fi

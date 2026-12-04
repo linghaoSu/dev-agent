@@ -15,9 +15,10 @@ import (
 const namespace = "ax-controlled-rollout"
 
 func run() error {
+	initialize := len(os.Args) == 2 && os.Args[1] == "--initialize"
 	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("KUBECTL_CONTEXT") != "kind-ax-data-cache" ||
-		len(os.Args) != 3 || !regexp.MustCompile(`^[a-z0-9-]{1,63}$`).MatchString(os.Args[1]) {
-		return fmt.Errorf("an isolated fixture Actor name and UID are required")
+		(!initialize && (len(os.Args) != 3 || !regexp.MustCompile(`^[a-z0-9-]{1,63}$`).MatchString(os.Args[1]))) {
+		return fmt.Errorf("an isolated fixture operation is required")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -27,6 +28,15 @@ func run() error {
 		return fmt.Errorf("isolated Substrate client setup failed")
 	}
 	defer client.Close()
+	if initialize {
+		space, err := client.CreateAtespace(ctx, &ateapipb.CreateAtespaceRequest{
+			Atespace: &ateapipb.Atespace{Metadata: &ateapipb.ResourceMetadata{Name: namespace}},
+		})
+		if err != nil || space.GetMetadata().GetName() != namespace {
+			return fmt.Errorf("could not create the Atespace in the disposable control plane")
+		}
+		return nil
+	}
 	ref := &ateapipb.ObjectRef{Atespace: namespace, Name: os.Args[1]}
 	actor, err := client.GetActor(ctx, &ateapipb.GetActorRequest{Actor: ref})
 	if err != nil || actor.GetMetadata().GetUid() != os.Args[2] || actor.GetMetadata().GetAtespace() != namespace {
