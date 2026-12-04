@@ -23,13 +23,10 @@ export function registerTokenUsageRoute(fastify: FastifyInstance, { store, userA
     return getTokenUsageDashboard({
       listTokenUsageEvents: async (startAt, endAt) => {
         const events = await store.listTokenUsageEvents(startAt, endAt);
-        const candidates = await store.listTasksByIds([...new Set(events.map(event => event.taskId))]);
-        const privateTasks = new Set(candidates.filter(task => task.privateReviewQuestion).map(task => task.id));
-        const visible = events.filter(event => !privateTasks.has(event.taskId));
-        if (!userAuth.enabled) return visible;
+        if (!userAuth.enabled) return events;
         return filterByProjectAccess(
           request,
-          visible.filter((event) => event.projectId !== undefined),
+          events.filter((event) => event.projectId !== undefined),
           (event) => event.projectId!,
           REPORTER_ACCESS,
         );

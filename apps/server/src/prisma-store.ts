@@ -2134,7 +2134,7 @@ export class PrismaTaskStore implements TaskStore {
     // (otherwise unbounded, per-task-N+1) backfill to those — it converges once
     // and stops re-scanning full history on every startup.
     const tasks = await this.prisma.task.findMany({
-      where: { tokenUsageIngestState: { is: null } },
+      where: { privateReviewQuestion: false, tokenUsageIngestState: { is: null } },
       orderBy: { createdAt: "asc" },
     });
     for (const task of tasks) {
@@ -6189,6 +6189,8 @@ async function ingestPrismaTokenUsage(
   task: PrismaTaskRow,
   logs: PrismaAgentLogRow[],
 ): Promise<number> {
+  // Usage events outlive Task retention, so visibility must be enforced before insertion.
+  if (task.privateReviewQuestion) return 0;
   const current = await tx.tokenUsageIngestState.findUnique({ where: { taskId: task.id } });
   let state: AgentTokenUsageParserState;
   if (current) {

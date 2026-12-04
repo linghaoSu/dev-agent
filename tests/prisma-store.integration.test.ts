@@ -228,6 +228,21 @@ describePrisma("private review view questions", () => {
     expect(await questions.listForOwner(scope)).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: pending!.questionId, status: "CANCELLED", answer: null }),
     ]));
+
+    const ordinary = await tasks.createTask({ trigger: "MR_REVIEW_VIEW", agent: "codex", project, mergeRequest,
+      generation: mr.generation, headSha: "d".repeat(40), payload: {} });
+    const usage = (threadId: string) => JSON.stringify({ type: "turn.completed", thread_id: threadId,
+      usage: { input_tokens: 40, output_tokens: 10, total_tokens: 50 },
+    }) + "\n";
+    const events = () => tasks.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z");
+    await tasks.addLog(taskId, "stdout", usage("unexpected-private-output"));
+    expect(await events()).toEqual([]);
+    await db.agentLog.create({ data: { taskId: pending!.taskId, stream: "stdout", message: usage("private-backfill") } });
+    await db.agentLog.create({ data: { taskId: ordinary.id, stream: "stdout", message: usage("ordinary-backfill") } });
+    expect(await tasks.backfillTokenUsage()).toBe(1);
+    await db.$executeRawUnsafe('DELETE FROM "Task" WHERE id IN ($1, $2, $3)', taskId, pending!.taskId, ordinary.id);
+    expect(await tasks.getTask(ordinary.id)).toBeUndefined();
+    expect(await events()).toMatchObject([{ taskId: ordinary.id, totalTokens: 50 }]);
   });
 
 });

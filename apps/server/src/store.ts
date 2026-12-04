@@ -6260,6 +6260,7 @@ export class InMemoryStore implements TaskStore {
   }
 
   private ingestTokenUsageLog(task: Task, log: AgentLog): void {
+    if (task.privateReviewQuestion) return;
     const existing = this.tokenUsageStates.get(task.id);
     if (!existing) {
       this.seedTokenUsageStateFromPrevious(task);
