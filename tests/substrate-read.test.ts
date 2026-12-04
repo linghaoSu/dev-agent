@@ -26,7 +26,10 @@ describe("Substrate backend provenance transport", () => {
       GetActorTemplate(call: grpc.ServerUnaryCall<any, any>, callback: grpc.sendUnaryData<any>) {
         auths.push(call.metadata.get("authorization").map(String)); requests.push(call.request);
         callback(null, { metadata: { ...call.request.actorTemplate, uid: "22222222-2222-4222-8222-222222222222", version: "7" },
-          containers: [{ name: "guest", image: `registry.test/runner@sha256:${"a".repeat(64)}`, command: ["/usr/local/bin/ax-task-runner"], volumeMounts: [{ name: "workspace", mountPath: "/workspace" }] }],
+          containers: [{ name: "guest", image: `registry.test/runner@sha256:${"a".repeat(64)}`, command: ["/usr/local/bin/ax-task-runner"], volumeMounts: [
+            { name: "workspace", mountPath: "/workspace" },
+            { name: "reference", mountPath: "/mnt/reference", readOnly: true },
+          ] }],
           workerSelector: { matchLabels: { "ate.dev/worker-opt-in": "strict-business-1" } },
           sandboxConfig: { sandboxClass: 1, configName: "gvisor-default" } });
       },
@@ -49,7 +52,10 @@ describe("Substrate backend provenance transport", () => {
       expect(actor?.status).toMatchObject({ state: 2, currentActorTemplateUid: template!.metadata.uid,
         workerAssignment: { workerPodUid: worker!.workerPodUid } });
       expect(worker?.metadata.uid).toBe("44444444-4444-4444-8444-444444444444");
-      expect(template?.containers[0]?.volumeMounts).toEqual([{ name: "workspace", mountPath: "/workspace" }]);
+      expect(template?.containers[0]?.volumeMounts).toEqual([
+        { name: "workspace", mountPath: "/workspace", readOnly: false },
+        { name: "reference", mountPath: "/mnt/reference", readOnly: true },
+      ]);
       expect(template?.sandboxConfig).toEqual({ sandboxClass: 1, configName: "gvisor-default" });
       expect(template?.workerSelector).toEqual({ matchLabels: { "ate.dev/worker-opt-in": "strict-business-1" } });
       expect(requests).toEqual([{ actor: { atespace: "test", name: "task-one" } }, { actorTemplate: { atespace: "test", name: "dedicated-template" } },
