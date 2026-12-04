@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { postgresAxBrowserSessions } from "../apps/server/src/ax-browser-session-binding.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { moduleTaskConsoleHooks } from "../apps/server/src/modules/index.ts";
 import { ensureReviewViewHoverTask } from "../apps/server/src/modules/review-view/hover-task.ts";
@@ -71,6 +72,53 @@ async function freshPrismaClient(options: { truncate: boolean } = { truncate: tr
 
 afterEach(async () => {
   await Promise.all(openClients.splice(0).map((client) => client.$disconnect()));
+});
+
+describePrisma("AX browser session binding", () => {
+  it("reserves the exact running execution once and exposes only its confirmed live display", async () => {
+    const db = await freshPrismaClient();
+    const connect = (client: PrismaClientForTest) => postgresAxBrowserSessions(
+      client as unknown as Parameters<typeof postgresAxBrowserSessions>[0],
+    );
+    const first = connect(db);
+    const second = connect(await freshPrismaClient({ truncate: false }));
+    const tasks = new PrismaTaskStore(db);
+    const task = await tasks.createTask({
+      trigger: "SLASH_FIX", agent: "codex", project: { id: 123, pathWithNamespace: "test/browser" },
+      payload: { runnerRoute: "ax" },
+    });
+    const execution = {
+      task: { atespace: "test-ax", name: "synthetic-task" },
+      executionId: "browser-agent", requestHash: "b".repeat(64),
+      requestPath: "/workspace/request.json", directory: "/workspace/execution",
+    };
+    const checkpoint = { backend: "ax", phase: "running", processId: "process", revision: 2, execution, offsets: { stdout: 0, stderr: 0 } };
+    const attempt = { taskId: task.id, generation: 0, runOwner: "owner", execution, requestId: "request" };
+    await db.$executeRawUnsafe(
+      `UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = clock_timestamp() + interval '1 minute',
+        "runnerExecutionJson" = $3::jsonb WHERE id = $1`, task.id, attempt.runOwner, JSON.stringify(checkpoint));
+    const running = (await tasks.getTask(task.id))!;
+    expect(await first.reserve({ ...attempt, runOwner: "foreign" })).toBe(false);
+    expect(await first.reserve({ ...attempt, generation: 1 })).toBe(false);
+    expect(await first.reserve({ ...attempt, execution: { ...execution, requestHash: "different" } })).toBe(false);
+    const reservations = await Promise.all([first.reserve(attempt), second.reserve(attempt)]);
+    expect(reservations.sort()).toEqual([false, true]);
+    expect(await second.reserve({ ...attempt, requestId: "different" })).toBe(false);
+    expect(await first.hasLivePreview(running)).toBe(false);
+    const response = { gridSessionId: "grid-session", displayId: "local-display" };
+    expect(await first.confirm({ ...attempt, requestId: "different" }, response)).toBe(false);
+    expect(await first.confirm(attempt, response)).toBe(true);
+    expect(await second.hasLivePreview(running)).toBe(true);
+    await db.$executeRawUnsafe('UPDATE "Task" SET "runOwner" = $2 WHERE id = $1', task.id, "replacement-owner");
+    expect(await second.hasLivePreview(running)).toBe(false);
+    expect(await second.hasLivePreview((await tasks.getTask(task.id))!)).toBe(false);
+    expect(await first.markClosed(attempt, { ...response, displayId: "foreign" })).toBe(false);
+    expect(await first.markClosed(attempt, response)).toBe(true);
+    const replacement = { ...attempt, runOwner: "replacement-owner" };
+    expect(await second.reserve(replacement)).toBe(false);
+    expect(await second.reserve({ ...replacement, requestId: "replacement-request" })).toBe(true);
+    expect(await second.hasLivePreview((await tasks.getTask(task.id))!)).toBe(false);
+  });
 });
 
 describePrisma("AX MR session note consumption", () => {

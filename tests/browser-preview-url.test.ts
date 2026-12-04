@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { runnerEnvForTask } from "../apps/server/src/runner-options.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
@@ -25,6 +25,7 @@ describe("the preview link for a task", () => {
   it("preserves the existing deployment URL and rejects an invalid task path for the relay", () => {
     const legacy = "http://legacy.example.test:7900";
     expect(browserPreviewUrlForTask({ publicBaseUrl, seleniumPreviewUrl: legacy }, "task-001")).toBe(legacy);
+    expect(browserPreviewUrlForTask({ publicBaseUrl, seleniumPreviewUrl: legacy }, "task-001", true)).toBeUndefined();
     expect(browserPreviewUrlForTask({ publicBaseUrl, seleniumPreviewUrl: page }, "../other")).toBeUndefined();
     expect(browserPreviewUrlForTask({ publicBaseUrl }, "task-001")).toBeUndefined();
   });
@@ -52,6 +53,36 @@ describe("the preview link for a task", () => {
       await store.updateTask(task.id, { status: "COMPLETED" });
       const completed = await app.inject({ method: "GET", url: `/api/tasks/${task.id}` });
       expect(completed.json().browserPreviewUrl).toBeUndefined();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("shows pending until the registered AX preview store confirms the current task", async () => {
+    const config = loadConfig({ PUBLIC_BASE_URL: publicBaseUrl, SELENIUM_PREVIEW_URL: page });
+    const store = new InMemoryStore();
+    const task = await store.createTask({
+      trigger: "SLASH_REVIEW", agent: "codex", project: { id: 123, pathWithNamespace: "test/preview" },
+      payload: { runnerRoute: "ax" },
+    });
+    await store.updateTask(task.id, { status: "RUNNING" });
+    const axBrowserSessions = { hasLivePreview: vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true) };
+    const app = await createEnforceServerApp({
+      config, store, axBrowserSessions, runner: {} as AgentRunner, queue: {} as TaskQueueAdapter,
+    });
+    try {
+      const url = `/api/tasks/${task.id}`;
+      const pending = (await app.inject({ method: "GET", url })).json();
+      expect(pending.browserPreviewStatus).toBe("pending");
+      expect(pending.browserPreviewUrl).toBeUndefined();
+      const ready = (await app.inject({ method: "GET", url })).json();
+      expect(ready.browserPreviewStatus).toBe("ready");
+      expect(new URL(ready.browserPreviewUrl).searchParams.get("path")).toBe(`web/browser-preview/${task.id}/websockify`);
+      await store.updateTask(task.id, { status: "CANCELLED" });
+      const cancelled = (await app.inject({ method: "GET", url })).json();
+      expect(cancelled.browserPreviewStatus).toBeUndefined();
+      expect(cancelled.browserPreviewUrl).toBeUndefined();
+      expect(axBrowserSessions.hasLivePreview).toHaveBeenCalledTimes(2);
     } finally {
       await app.close();
     }
