@@ -103,13 +103,14 @@ describePrisma("AX browser session binding", () => {
     await setRunning(task.id);
     await setRunning(otherTask.id);
     const running = (await tasks.getTask(task.id))!;
+    expect(await first.previewStatus(running)).toBeUndefined();
     expect(await first.reserve({ ...attempt, runOwner: "foreign" })).toBe(false);
     expect(await first.reserve({ ...attempt, generation: 1 })).toBe(false);
     expect(await first.reserve({ ...attempt, execution: { ...execution, requestHash: "different" } })).toBe(false);
     const reservations = await Promise.all([first.reserve(attempt), second.reserve(attempt)]);
     expect(reservations.sort()).toEqual([false, true]);
     expect(await second.reserve({ ...attempt, requestId: "different" })).toBe(false);
-    expect(await first.hasLivePreview(running)).toBe(false);
+    expect(await first.previewStatus(running)).toBe("pending");
     const response = { gridSessionId: "grid-session", displayId: "local-display" };
     expect(await first.confirm({ ...attempt, requestId: "different" }, response)).toBe(false);
     expect(await first.confirm(attempt, response)).toBe(true);
@@ -117,11 +118,11 @@ describePrisma("AX browser session binding", () => {
     expect(await second.reserve(otherAttempt)).toBe(true);
     expect(await second.confirm(otherAttempt, { ...response, displayId: "other-display" })).toBe(false);
     expect(await second.confirm(otherAttempt, { ...response, gridSessionId: "other-session" })).toBe(false);
-    expect(await second.hasLivePreview((await tasks.getTask(otherTask.id))!)).toBe(false);
-    expect(await second.hasLivePreview(running)).toBe(true);
+    expect(await second.previewStatus((await tasks.getTask(otherTask.id))!)).toBe("pending");
+    expect(await second.previewStatus(running)).toBe("ready");
     await db.$executeRawUnsafe('UPDATE "Task" SET "runOwner" = $2 WHERE id = $1', task.id, "replacement-owner");
-    expect(await second.hasLivePreview(running)).toBe(false);
-    expect(await second.hasLivePreview((await tasks.getTask(task.id))!)).toBe(false);
+    expect(await second.previewStatus(running)).toBeUndefined();
+    expect(await second.previewStatus((await tasks.getTask(task.id))!)).toBeUndefined();
     expect(await first.markClosed(attempt, { ...response, displayId: "foreign" })).toBe(false);
     expect(await first.markClosed(attempt, response)).toBe(true);
     const replacement = { ...attempt, runOwner: "replacement-owner" };
@@ -129,12 +130,14 @@ describePrisma("AX browser session binding", () => {
     const newAttempt = { ...replacement, requestId: "replacement-request" };
     expect(await second.reserve(newAttempt)).toBe(true);
     expect(await first.confirm(attempt, response)).toBe(false);
-    expect(await second.hasLivePreview((await tasks.getTask(task.id))!)).toBe(false);
+    expect(await second.previewStatus((await tasks.getTask(task.id))!)).toBe("pending");
     const newResponse = { gridSessionId: "replacement-session", displayId: "replacement-display" };
     expect(await second.confirm(newAttempt, newResponse)).toBe(true);
     expect(await first.markClosed(attempt, response)).toBe(false);
     expect(await first.markClosed(attempt, newResponse)).toBe(false);
-    expect(await second.hasLivePreview((await tasks.getTask(task.id))!)).toBe(true);
+    expect(await second.previewStatus((await tasks.getTask(task.id))!)).toBe("ready");
+    expect(await second.markClosed(newAttempt, newResponse)).toBe(true);
+    expect(await second.previewStatus((await tasks.getTask(task.id))!)).toBeUndefined();
   });
 });
 

@@ -66,12 +66,17 @@ describe("the preview link for a task", () => {
       payload: { runnerRoute: "ax" },
     });
     await store.updateTask(task.id, { status: "RUNNING" });
-    const axBrowserSessions = { hasLivePreview: vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true) };
+    const axBrowserSessions = {
+      previewStatus: vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce("pending").mockResolvedValueOnce("ready"),
+    };
     const app = await createEnforceServerApp({
       config, store, axBrowserSessions, runner: {} as AgentRunner, queue: {} as TaskQueueAdapter,
     });
     try {
       const url = `/api/tasks/${task.id}`;
+      const absent = (await app.inject({ method: "GET", url })).json();
+      expect(absent.browserPreviewStatus).toBeUndefined();
+      expect(absent.browserPreviewUrl).toBeUndefined();
       const pending = (await app.inject({ method: "GET", url })).json();
       expect(pending.browserPreviewStatus).toBe("pending");
       expect(pending.browserPreviewUrl).toBeUndefined();
@@ -82,7 +87,7 @@ describe("the preview link for a task", () => {
       const cancelled = (await app.inject({ method: "GET", url })).json();
       expect(cancelled.browserPreviewStatus).toBeUndefined();
       expect(cancelled.browserPreviewUrl).toBeUndefined();
-      expect(axBrowserSessions.hasLivePreview).toHaveBeenCalledTimes(2);
+      expect(axBrowserSessions.previewStatus).toHaveBeenCalledTimes(3);
     } finally {
       await app.close();
     }

@@ -88,19 +88,21 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
       });
       return result.count === 1;
     },
-    async hasLivePreview(task: Task): Promise<boolean> {
+    async previewStatus(task: Task): Promise<"pending" | "ready" | undefined> {
       const { id, generation, runOwner, runnerExecution } = task;
-      if (!runOwner || runnerExecution?.backend !== "ax") return false;
+      if (!runOwner || runnerExecution?.backend !== "ax") return undefined;
       return db.$transaction(async (tx) => {
         const hash = await currentExecution(tx, { taskId: id, generation: generation ?? 0, runOwner, execution: runnerExecution.execution });
-        if (!hash) return false;
-        return Boolean(await tx.axBrowserSessionBinding.findFirst({
+        if (!hash) return undefined;
+        const binding = await tx.axBrowserSessionBinding.findFirst({
           where: {
             taskId: id, generation: generation ?? 0, runOwner, executionHash: hash,
-            gridSessionId: { not: null }, displayId: { not: null }, closedAt: null,
+            closedAt: null,
           },
-          select: { taskId: true },
-        }));
+          select: { gridSessionId: true, displayId: true },
+        });
+        if (!binding) return undefined;
+        return binding.gridSessionId && binding.displayId ? "ready" : "pending";
       });
     },
   };

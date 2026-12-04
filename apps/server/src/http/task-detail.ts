@@ -52,7 +52,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const browserArtifacts = await readBrowserArtifacts(browserTaskDir);
     const verifiedAxPreview = axBrowserSessions && savedRunnerRoute(task) === "ax" ? axBrowserSessions : undefined;
     const preview = task.status === "RUNNING" ? browserPreviewUrlForTask(config, task.id, Boolean(verifiedAxPreview)) : undefined;
-    const previewReady = preview && verifiedAxPreview ? await verifiedAxPreview.hasLivePreview(task) : Boolean(preview);
+    const browserPreviewStatus = preview ? await verifiedAxPreview?.previewStatus(task) : undefined;
     // `codex exec --json` projects the ROOT thread only, so a delegation shows
     // up on the stream as an empty `wait` and the child's work is invisible.
     // The child threads write their own rollout files naming this thread as
@@ -107,8 +107,8 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
         browserArtifacts,
         (relativePath) => browserArtifactUrl(taskId, relativePath),
       ),
-      browserPreviewUrl: previewReady ? preview : undefined,
-      ...(preview && verifiedAxPreview ? { browserPreviewStatus: previewReady ? "ready" : "pending" } : {}),
+      browserPreviewUrl: !verifiedAxPreview || browserPreviewStatus === "ready" ? preview : undefined,
+      ...(browserPreviewStatus ? { browserPreviewStatus } : {}),
       auditEvents: (await store.listAuditEvents({ taskId })).map(auditForOperatorApi),
       session,
       ...(sessionTerminalResize ? { sessionTerminalResize: true } : {}),
