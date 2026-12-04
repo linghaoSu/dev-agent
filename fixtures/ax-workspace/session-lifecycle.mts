@@ -9,7 +9,7 @@ import { InMemoryStore } from "../../apps/server/src/store.ts";
 import type { AgentRunner, InteractiveProcessHandle } from "../../packages/runner/src/agent-runner.ts";
 import { AxGuestClient } from "../../packages/runner/src/ax/guest.ts";
 import { AxInteractiveProcess } from "../../packages/runner/src/ax/interactive.ts";
-import { InteractiveProcess } from "../../packages/runner/src/docker-runner.ts";
+import { buildInteractiveRunnerCommand, InteractiveProcess } from "../../packages/runner/src/docker-runner.ts";
 import { createSecretRedactor } from "../../packages/shared/src/index.ts";
 import { createEnforceSessionManager } from "../../tests/helpers/enforce-session.ts";
 
@@ -18,7 +18,7 @@ assert(backend === "docker" || backend === "ax");
 const ax = backend === "ax";
 const guest = ax ? new AxGuestClient({ address: isolatedAddress(), insecure: true }) : undefined;
 const actor = { atespace: atespace ?? "", name: name ?? "" };
-const fixture = "/fixture/interactive-child.mjs";
+const command = buildInteractiveRunnerCommand(["/usr/local/bin/node", "/fixture/interactive-child.mjs"]);
 const image = "fixed-revision-docker:fixture";
 const container = `interactive-conformance-${randomUUID()}`;
 let launches = 0;
@@ -33,13 +33,13 @@ async function start(): Promise<InteractiveProcessHandle> {
   launches++;
   if (guest) {
     const started = await guest.startProcess(actor, {
-      command: ["node", fixture], cwd: "/workspace/fixed-guest-router", timeoutMs: 30_000, stdin: true,
+      command, cwd: "/workspace/fixed-guest-router", timeoutMs: 30_000, stdin: true,
     });
     processId = started.processId;
     return new AxInteractiveProcess(guest, actor, processId, { followTimeoutMs: 25_000 });
   }
   return new InteractiveProcess(spawn("docker", ["run", "--rm", "--pull=never", "--name", container,
-    "--network", "none", "-i", "--entrypoint", "node", image, fixture]),
+    "--network", "none", "-i", "--entrypoint", command[0]!, image, ...command.slice(1)]),
   async () => { spawnSync("docker", ["rm", "-f", container], { stdio: "ignore", timeout: 5000 }); });
 }
 
@@ -92,7 +92,7 @@ try {
   assert.deepEqual(first.frames[0], { type: "ready" });
   assert.equal(launches, 1);
   first.input("first\n");
-  const firstReply = await until(() => /FIXTURE_REPLY (\d+) 1 first(?:\r)?\n/.exec(first.text()) ?? undefined);
+  const firstReply = await until(() => /FIXTURE_REPLY (\d+) 1 first 120x40(?:\r)?\n/.exec(first.text()) ?? undefined);
   const original = await store.getSession(task.id);
   assert(original && original.gitlabUserId === owner.id);
   first.close(1000);
@@ -105,13 +105,14 @@ try {
   assert.deepEqual(next.frames[0], { type: "ready" });
   assert.equal((await store.getSession(task.id))?.id, original.id);
   next.input("second\n");
-  const secondReply = await until(() => /FIXTURE_REPLY (\d+) 2 second(?:\r)?\n/.exec(next.text()) ?? undefined);
+  const secondReply = await until(() => /FIXTURE_REPLY (\d+) 2 second 120x40(?:\r)?\n/.exec(next.text()) ?? undefined);
   assert.equal(firstReply[1], secondReply[1]);
   assert(!first.text().includes("second"));
   assert.equal(launches, 1);
   next.input("end\n");
-  await until(() => next.text().includes("FIXTURE_DONE") ? true : undefined);
-  for (let i = 0; i < 100 && (await store.getSession(task.id))?.status !== "CLOSED"; i++) await sleep(100);
+  await until(() => next.text().includes("FIXTURE_END_READY") ? true : undefined);
+  assert(sessions.hasActiveProcess(task.id));
+  await sessions.closeForUser(task.id, original.id, owner);
   assert.equal((await store.getSession(task.id))?.status, "CLOSED");
   assert.equal(sessions.hasActiveProcess(task.id), false);
   const closed = new Attachment();
@@ -123,7 +124,7 @@ try {
   } else {
     assert.equal(spawnSync("docker", ["inspect", container], { stdio: "ignore" }).status, 1);
   }
-  console.log(`Interactive ${backend} owner reconnect preserved process and input order; resize capability unavailable; teardown confirmed`);
+  console.log(`Interactive ${backend} owner reconnect preserved process and input order; fixed PTY=120x40; native resize unavailable; owner close confirmed`);
 } finally {
   first.close(1000);
   next.close(1000);
