@@ -112,13 +112,16 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
     async settle(taskId, runOwner, execution) {
       const identity = executionIdentity(execution);
       return (await db.$executeRaw(Prisma.sql`
-        ${lockedTask(taskId)}
+        ${lockedTask(taskId)}, finished AS (
         UPDATE "ReviewViewQuestion" q
         SET status = 'COMPLETED', answer = q."stagedAnswer", "stagedAnswer" = NULL, "stagedExecution" = NULL
         FROM "ReviewView" v, t WHERE ${claimed(taskId, runOwner)}
           AND q.status = 'PENDING' AND ${currentBinding} AND q."stagedExecution" = ${identity}::jsonb AND ${endedExecution(identity, true)}
           AND (t."payloadJson"#>'{axNativeResult,agentResult,execution}') @> ${identity}::jsonb
-          AND ${credentialReleased}`)) === 1;
+          AND ${credentialReleased} RETURNING q."taskId")
+        UPDATE "Task" task SET status = 'COMPLETED', "completedAt" = (clock_timestamp() AT TIME ZONE 'UTC'),
+          "runOwner" = NULL, "runClaimUntil" = NULL
+        FROM finished WHERE task.id = finished."taskId"`)) === 1;
     },
     async fail(taskId, runOwner, outcome) {
       const identity = "execution" in outcome ? executionIdentity(outcome.execution) : undefined;
@@ -128,10 +131,13 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
           OR (t."runnerExecutionJson"->>'phase' = 'exited'
             AND starts_with(t."runnerExecutionJson"#>>'{execution,executionId}', ${AX_WORKSPACE_EXECUTION_PREFIX})))`;
       return (await db.$executeRaw(Prisma.sql`
-        ${lockedTask(taskId)}
+        ${lockedTask(taskId)}, finished AS (
         UPDATE "ReviewViewQuestion" q SET status = 'FAILED', "stagedAnswer" = NULL, "stagedExecution" = NULL
         FROM "ReviewView" v, t WHERE ${claimed(taskId, runOwner)}
-          AND q.status = 'PENDING' AND ${credentialReleased} AND ${evidence}`)) === 1;
+          AND q.status = 'PENDING' AND ${credentialReleased} AND ${evidence} RETURNING q."taskId")
+        UPDATE "Task" task SET status = 'FAILED', "completedAt" = (clock_timestamp() AT TIME ZONE 'UTC'),
+          "runOwner" = NULL, "runClaimUntil" = NULL
+        FROM finished WHERE task.id = finished."taskId"`)) === 1;
     },
   };
 }
