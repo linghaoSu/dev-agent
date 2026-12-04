@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { execFileSync, spawn, type ChildProcessByStdio } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Readable } from "node:stream";
 import { status } from "@grpc/grpc-js";
@@ -10,6 +11,10 @@ import {
   planAxExecution, recoverAxExecution, startAxExecution, uploadAxExecution, type AxExecution,
 } from "../../packages/runner/src/ax/execution.ts";
 import type { AxGuestClient } from "../../packages/runner/src/ax/guest.ts";
+import {
+  AX_PLATFORM_INPUT_DIRECTORY, axPlatformInputExecutionId, axPlatformInputFile, axPlatformInputWorkspacePath,
+  type AxInstallInputsOperation,
+} from "../../apps/server/src/ax-agent-inputs.ts";
 
 const deadline = () => AbortSignal.timeout(10_000);
 const files = {
@@ -105,4 +110,77 @@ export async function launchAxLifecycle(root: string, workspace: string, head: s
     bridge.kill("SIGTERM");
     throw error;
   }
+}
+
+/** Use the real execution bridge and sealed result, with only Guest transport adapted locally inside gVisor. */
+async function installAndRecoverProjectInput(root: string, executionId: string, operation: AxInstallInputsOperation) {
+  execFileSync(process.execPath, ["/fixture/workspace.mjs", "initialize", root, executionId], { timeout: 10_000 });
+  const upload = planAxExecution({ atespace: "fixture", name: "fixed-revision" }, {
+    executionId, workspace: `${root}/state`, cwd: root,
+    command: [process.execPath, "/fixture/workspace.mjs", "operate", root,
+      `${root}/state/.ci-agent/executions/${executionId}/workspace.json`],
+    prompt: JSON.stringify({ config: { gitlabUrl: "", gitlabToken: "", defaultBranch: "" }, operation }),
+  });
+  await uploadAxExecution(files, upload);
+  let exited: Promise<unknown[]> | undefined;
+  await assert.rejects(startAxExecution({
+    async startProcess(_task, { command, cwd }) {
+      const bridge = spawn(command[0]!, command.slice(1), { cwd, stdio: "ignore" });
+      exited = once(bridge, "close", { signal: deadline() });
+      await once(bridge, "spawn", { signal: deadline() });
+      throw new Error("Fixture lost the Start reply");
+    },
+  }, upload.execution, 10_000), /Fixture lost the Start reply/);
+  assert(exited);
+  assert.deepEqual(await exited, [0, null]);
+  const persisted: AxExecution = JSON.parse(JSON.stringify(upload.execution));
+  const recovered = await recoverAxExecution(files, persisted);
+  assert.equal(recovered?.exitCode, 0);
+  await assert.rejects(recoverAxExecution(files, { ...persisted, requestHash: "0".repeat(64) }), /Invalid AX execution result identity/);
+  const receipt = JSON.parse(await readFile(`${persisted.directory}/workspace.json`, "utf8"));
+  assert.deepEqual(receipt, { version: 1, kind: "installInputs", value: null });
+}
+
+export async function checkProjectInputs(root: string, project: { workspacePath: string; headSha: string },
+  git: (cwd: string, ...args: string[]) => string,
+  run: (name: string, request: unknown, command: "operate") => { operation: { status: number | null; stderr: string }; receipt: string }) {
+  const { workspacePath, headSha } = project;
+  const preparation = "project-input";
+  const config = { gitlabUrl: "", gitlabToken: "", defaultBranch: "" };
+  const cases = [
+    ["PROFILE_HARVEST", { version: 1, project: { id: 101, path: "synthetic/project" },
+      window: { mergeRequests: [7] }, comments: [], rules: [], rejectedFindings: [], fixRewrites: [], repliesToClassify: [] }],
+    ["PROFILE_CHANGE_NOTICE", { mergeRequest: { iid: 7, title: "API change", description: "Migration" },
+      packageName: "fixture-api", goModule: null, changes: [] }],
+  ] as const;
+  for (const [trigger, input] of cases) {
+    const taskId = `fixture-${trigger.toLowerCase()}`;
+    const file = axPlatformInputFile(trigger)!;
+    const scratch = axPlatformInputWorkspacePath(root, taskId);
+    const body = `${JSON.stringify(input, null, 2)}\n`;
+    const inputSha256 = createHash("sha256").update(body).digest("hex");
+    const staging = `${root}/state/.ci-agent/input-staging/${inputSha256.slice(0, 32)}`;
+    await mkdir(staging, { recursive: true, mode: 0o700 });
+    await writeFile(`${staging}/${file}`, body, { mode: 0o600 });
+    const operation: AxInstallInputsOperation = {
+      kind: "installInputs", workspacePath: scratch, staging, directory: AX_PLATFORM_INPUT_DIRECTORY,
+      files: [file], remove: [], platform: { taskId, trigger, preparation, inputSha256 },
+    };
+    for (const forbidden of [workspacePath, axPlatformInputWorkspacePath(root, "another-task")]) {
+      const rejected = run(`reject-${taskId}-${forbidden === workspacePath ? "checkout" : "other"}`,
+        { config, operation: { ...operation, workspacePath: forbidden } }, "operate");
+      assert.equal(rejected.operation.status, 1);
+      assert.match(rejected.operation.stderr, /Invalid AX project platform input installation/);
+      await assert.rejects(lstat(rejected.receipt), { code: "ENOENT" });
+    }
+    const executionId = axPlatformInputExecutionId(taskId, trigger, preparation, inputSha256);
+    await installAndRecoverProjectInput(root, executionId, operation);
+    assert.equal(await readFile(`${scratch}/inputs/${file}`, "utf8"), body);
+    await assert.rejects(lstat(staging), { code: "ENOENT" });
+  }
+  assert.equal(git(workspacePath, "rev-parse", "HEAD"), headSha);
+  assert.equal(git(workspacePath, "status", "--porcelain"), "");
+  assert.equal(git(workspacePath, "remote"), "");
+  assert.equal(await readFile(`${workspacePath}/tracked.txt`, "utf8"), "original\n");
+  return { pinnedHead: headSha, recoveredInstalls: cases.length, crossScopeRejected: true };
 }

@@ -55,6 +55,9 @@ try {
 }
 await assert.rejects(access(host.path), { code: "ENOENT" });
 git("clone", "-q", "--bare", seed, bare);
+const other = path.join(directory, "image", "repo", "synthetic", "other.git");
+git("init", "--bare", "-q", "-b", "main", other);
+git("--git-dir", other, "fetch", "--quiet", "--depth=1", seed, `${base}:refs/heads/main`);
 await writeFile(path.join(directory, "image", "input.json"), JSON.stringify({
   config: { gitlabUrl: "/fixture/repo", gitlabToken: "", defaultBranch: "main" },
   project, expectedHeadSha: head, baseSha: base,
