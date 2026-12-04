@@ -128,15 +128,16 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     signal?.throwIfAborted();
     const deadline = AbortSignal.timeout(controlTimeout);
     const claimSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-    const interrupted = Promise.withResolvers<never>();
-    const onAbort = addAbortListener(claimSignal, () => interrupted.reject(claimSignal.reason));
+    let rejectClaim!: (reason: unknown) => void;
+    const interrupted = new Promise<never>((_resolve, reject) => { rejectClaim = reject; });
+    const onAbort = addAbortListener(claimSignal, () => rejectClaim(claimSignal.reason));
     try {
       const claimed = await Promise.race([
         Promise.resolve().then(() => {
           claimSignal.throwIfAborted();
           return input.claimContainer(Object.freeze(identity));
         }),
-        interrupted.promise,
+        interrupted,
       ]);
       if (claimed !== true) throw new Error("Claim refused");
     } catch {
