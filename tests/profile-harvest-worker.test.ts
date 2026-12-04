@@ -87,7 +87,7 @@ async function setup(options: {
   await store.updateProfileHarvestState(PROJECT_ID, { enabled: true, ...CURSOR, ...options.state });
   let runningTaskId = "";
   const gitlab = harvestGitLab(options.noteBody ?? "接口层的金额字段一律用 string 传输，不要用 number，避免精度丢失");
-  const seen: Array<{ prompt: string; workspaceHostPath?: string; workspaceContainerPath?: string; input?: unknown; codexConfigOverrides?: string[] }> = [];
+  const seen: Array<{ prompt: string; workspaceHostPath?: string; workspaceContainerPath?: string; input?: unknown; inputBytes?: string; codexConfigOverrides?: string[] }> = [];
   const answer = options.answer ?? JSON.stringify({
     candidates: [
       { action: "new", title: "接口金额字段用 string", body: "接口层表示金额的字段必须用 string。", category: "correctness", strength: "must", globs: ["src/api/**"], evidence: ["note:12:9912"], confidence: 0.8 },
@@ -98,12 +98,14 @@ async function setup(options: {
   const runner = {
     executePrompt: vi.fn(async (runOptions: { prompt: string; workspaceHostPath?: string; workspaceContainerPath?: string; codexConfigOverrides?: string[] }, events: RunnerEvents) => {
       const file = runOptions.workspaceHostPath ? path.join(runOptions.workspaceHostPath, "harvest-input.json") : undefined;
+      const inputBytes = file && existsSync(file) ? readFileSync(file, "utf8") : undefined;
       seen.push({
         prompt: runOptions.prompt,
         workspaceHostPath: runOptions.workspaceHostPath,
         workspaceContainerPath: runOptions.workspaceContainerPath,
         codexConfigOverrides: runOptions.codexConfigOverrides,
-        input: file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined,
+        input: inputBytes === undefined ? undefined : JSON.parse(inputBytes),
+        inputBytes,
       });
       await options.during?.(store, runningTaskId);
       if (options.runnerError) throw new Error(options.runnerError);
@@ -134,6 +136,7 @@ describe("PROFILE_HARVEST through the worker", () => {
     expect(seen[0]!.workspaceContainerPath).toBe("/work");
     expect(seen[0]!.workspaceHostPath).toBe(path.join(root!, ".profile-harvest", taskId));
     expect(seen[0]!.input).toMatchObject({ comments: [expect.objectContaining({ key: "note:12:9912" })], window: { mergeRequests: [12] } });
+    expect(seen[0]!.inputBytes).toBe(`${JSON.stringify(seen[0]!.input, null, 2)}\n`);
     expect(seen[0]!.prompt).toContain("/work/harvest-input.json");
     expect(seen[0]!.prompt).toContain("Scope: the whole project");
     // The scratch directory is removed once the task is done.
