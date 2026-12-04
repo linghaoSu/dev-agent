@@ -1,0 +1,45 @@
+name: Verify Docker private evidence
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/docker-private-evidence.yml"
+      - "docker/runner.Dockerfile"
+      - "fixtures/docker-private-evidence/**"
+      - "packages/runner/src/docker-private-evidence.ts"
+      - "packages/runner/src/commands.ts"
+      - "packages/shared/src/agent-transcript.ts"
+      - "tests/helpers/codex-responses-fixture.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-private-evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - run: pnpm install --frozen-lockfile
+      - name: Build the disposable runner with the pinned Codex CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n "s/^ARG CODEX_CLI_VERSION=//p" docker/runner.Dockerfile)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          docker build --build-arg "CODEX_VERSION=$version" -t private-evidence-fixture -f - . <<'DOCKERFILE'
+          FROM node:26-bookworm-slim
+          ARG CODEX_VERSION
+          RUN npm install -g "@openai/codex@$CODEX_VERSION" && test "$(codex --version)" = "codex-cli $CODEX_VERSION"
+          COPY fixtures/docker-private-evidence/provider.mjs tests/helpers/codex-responses-fixture.mjs /fixture/
+          DOCKERFILE
+          printf "EVIDENCE_FIXTURE_IMAGE=%s\n" "$(docker image inspect --format "{{.Id}}" private-evidence-fixture)" >> "$GITHUB_ENV"
+      - name: Check fixed evidence, isolation and actual container removal
+        run: pnpm exec tsx fixtures/docker-private-evidence/verify.ts
