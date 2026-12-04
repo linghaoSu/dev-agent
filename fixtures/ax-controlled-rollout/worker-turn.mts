@@ -46,6 +46,7 @@ assert.deepEqual(config.axProjects, ["123"]);
 assert.equal(config.gitlabUrl, "http://git-fixture.ax-controlled-rollout.svc.cluster.local:8080");
 assert.equal(new URL(config.databaseUrl).hostname, "127.0.0.1");
 assert.equal(config.ax.atespace, "ax-controlled-rollout");
+assert(config.ax.socksProxyFile && !config.ax.httpProxy, "The Worker must use the existing private SOCKS setting");
 assert.match(config.ax.image, /^localhost:5001\/ax-controlled-rollout-native@sha256:[a-f0-9]{64}$/);
 const loopback = (address: string | undefined) => {
   assert(address && /^127[.]0[.]0[.]1:[0-9]+$/.test(address));
@@ -172,6 +173,8 @@ try {
     return { transport, receipt };
   }
   const wireBaseline = await readWire();
+  assert.equal(wireBaseline.transport?.denied, 1, "The fixed SOCKS responder must reject the non-fixture destination");
+  assert.equal(wireBaseline.transport?.connect, 0, "No tunnel may reach the TLS fixture before the Worker turn");
   stage = "listed task enqueue";
   console.log(`Worker fixture: ${stage}`);
   await within(stage, 15_000, queue.enqueue(task.id));
@@ -196,7 +199,7 @@ try {
   async function observeNativeRoute(runtime: ControlledRuntimeRecord, turnId?: string) {
     const { plan } = runtime;
     const { execution, bridgeLaunch } = plan;
-    const expectedProxy = "http://native-wire.ax-controlled-rollout.svc.cluster.local:8080";
+
     const descriptor = bridgeLaunch.environment;
     assert(execution.task.atespace === fixtureAtespace && /^ci-agent-[a-f0-9]{40}$/.test(execution.task.name));
     assert.equal(plan.root, `${execution.directory}/private/bridge`);
@@ -214,8 +217,7 @@ try {
     const env = validateCodexControlledEnvironment(JSON.parse(bytes.toString("utf8")), {
       bindingHash: codexBridgeBindingHash(bridgeLaunch.binding), home: bridgeLaunch.binding.home,
     });
-    const proxyMatches = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
-      .every(key => env[key] === expectedProxy);
+    const proxyMatches = env.CI_AGENT_AX_SOCKS_PROXY_FILE === `${execution.directory}/private/network/socks-proxy-url`;
     const officialBypass = [env.NO_PROXY, env.no_proxy].some(value => value?.split(",").some(entry => {
       const candidate = entry.trim().toLowerCase().replace(/^\./, "").replace(/:443$/, "");
       return candidate === "*" || candidate === "api.openai.com" || "api.openai.com".endsWith(`.${candidate}`);
@@ -240,7 +242,7 @@ try {
     const probe = `
       const fs = require("node:fs"), crypto = require("node:crypto");
       const hash = value => crypto.createHash("sha256").update(value).digest("hex");
-      const [pid, ticks, bootId, cwd, bridge, binding, turn, proxy, expectedNoProxy, expectedLowerNoProxy] = process.argv.slice(1);
+      const [pid, ticks, bootId, cwd, bridge, binding, turn, expectedNoProxy, expectedLowerNoProxy] = process.argv.slice(1);
       const dir = "/proc/" + pid;
       function matchesBirth() {
         const stat = fs.readFileSync(dir + "/stat", "utf8");
@@ -269,7 +271,8 @@ try {
             }
           } finally { fs.closeSync(fd); }
           result.effectiveProxyMatches = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
-            .every(name => selected[name] === proxy);
+            .every(name => selected[name] === selected.HTTP_PROXY) &&
+            /^http:\\/\\/127[.]0[.]0[.]1:[0-9]{1,5}$/.test(selected.HTTP_PROXY ?? "");
           result.effectiveNoProxyMatches = hash(selected.NO_PROXY ?? "") === expectedNoProxy && hash(selected.no_proxy ?? "") === expectedLowerNoProxy;
           const ca = fs.readFileSync("/usr/local/share/ca-certificates/ax-rollout-fixture.crt", "utf8").trim();
           result.effectiveSystemTrust = selected.SSL_CERT_FILE === undefined && selected.SSL_CERT_DIR === undefined &&
@@ -313,57 +316,13 @@ try {
           result.bridgeJournalRead = true;
         } finally { fs.closeSync(fd); }
       } catch {}
-      // The single manual CONNECT is separate from the native wire counts already
-      // sampled by the Worker. The endpoint is fixed and receives no credential.
-      function syntheticConnect() {
-        const http = require("node:http"), tls = require("node:tls");
-        return new Promise(resolve => {
-          const receipt = { connect: null, tls: "not-attempted", http: null };
-          let socket, encrypted;
-          const done = () => {
-            clearTimeout(timer);
-            request.destroy();
-            encrypted?.destroy();
-            socket?.destroy();
-            resolve(receipt);
-          };
-          const timer = setTimeout(done, 1800);
-          const request = http.request({ host: "native-wire.ax-controlled-rollout.svc.cluster.local", port: 8080,
-            method: "CONNECT", path: "api.openai.com:443", headers: { Host: "api.openai.com:443" } });
-          request.once("error", done);
-          request.once("connect", (response, connection, head) => {
-            socket = connection;
-            receipt.connect = response.statusCode;
-            if (response.statusCode !== 200 || head.length) return done();
-            encrypted = tls.connect({ socket, servername: "api.openai.com",
-              ca: fs.readFileSync("/etc/ssl/certs/ca-certificates.crt"), rejectUnauthorized: true });
-            encrypted.once("error", error => {
-              receipt.tls = ["UNABLE_TO_VERIFY_LEAF_SIGNATURE", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
-                "CERT_HAS_EXPIRED", "ERR_TLS_CERT_ALTNAME_INVALID"].includes(error.code) ? "certificate-refused" : "transport-failed";
-              done();
-            });
-            encrypted.once("secureConnect", () => {
-              receipt.tls = "verified";
-              encrypted.write("GET /v1/responses HTTP/1.1\\r\\nHost: api.openai.com\\r\\nConnection: close\\r\\n\\r\\n");
-            });
-            let headers = "";
-            encrypted.on("data", chunk => {
-              headers += chunk.toString("ascii");
-              if (headers.length > 1024) return done();
-              const line = headers.match(/^HTTP\\/1[.]1 ([1-5][0-9]{2}) [^\\r]+\\r\\n/);
-              if (line) { receipt.http = Number(line[1]); done(); }
-            });
-          });
-          request.end();
-        });
-      }
-      syntheticConnect().then(connect => process.stdout.write(JSON.stringify({ ...result, connect })));
+      process.stdout.write(JSON.stringify(result));
     `;
     try {
       const probeSignal = AbortSignal.timeout(4_500);
       const started = await guest.startProcess(execution.task, {
         command: ["/usr/local/bin/node", "-e", probe, String(birth.pid), birth.startTicks, birth.bootId,
-          plan.launch.cwd, plan.root, codexBridgeBindingHash(bridgeLaunch.binding), turnId ?? "", expectedProxy,
+          plan.launch.cwd, plan.root, codexBridgeBindingHash(bridgeLaunch.binding), turnId ?? "",
           hash(env.NO_PROXY ?? ""), hash(env.no_proxy ?? "")],
         cwd: plan.launch.cwd, timeoutMs: 3_000,
       }, probeSignal);
@@ -376,7 +335,6 @@ try {
       });
       assert.equal(result.process.exitCode, 0);
       const observed = JSON.parse(receipt) as Record<string, unknown> & {
-        connect?: { connect?: unknown; tls?: unknown; http?: unknown };
         turnErrors?: Array<{ kind?: unknown; retry?: unknown; status?: unknown }>;
       };
       const fields = ["matchedNativeBirth", "matchedNativeUid", "effectiveProxyMatches", "effectiveNoProxyMatches",
@@ -389,11 +347,7 @@ try {
         kind: typeof error?.kind === "string" && allowed.includes(error.kind) ? error.kind : "unclassified",
         retry: error?.retry === true, status: httpStatus(error?.status),
       })) : [];
-      const tls = observed.connect?.tls;
-      return { ...verified, nativeInspection: Object.fromEntries(fields.map(key => [key, observed[key] === true])),
-        errors, manualWire: { connect: httpStatus(observed.connect?.connect),
-          tls: typeof tls === "string" && ["not-attempted", "verified", "certificate-refused", "transport-failed"].includes(tls) ? tls : "unavailable",
-          http: httpStatus(observed.connect?.http) } };
+      return { ...verified, nativeInspection: Object.fromEntries(fields.map(key => [key, observed[key] === true])), errors };
     } catch {
       return { ...verified, nativeInspection: "unavailable" };
     }
@@ -516,7 +470,7 @@ try {
   const nativeCounts = (await readWire()).transport;
   assert(nativeCounts && ["connect", "tls", "requests", "denied"]
     .every(key => typeof nativeCounts[key] === "number" && nativeCounts[key] > 0),
-  "The bound proxy must record native CONNECT/TLS/HTTP and a rejected non-fixture authority");
+  "The fixed SOCKS responder must record the native tunnel, TLS, HTTP, and a rejected non-fixture destination");
   assert.equal(nativeCounts.tlsErrors, 0);
   assert((await store.getLogs(task.id)).some(log => log.stream === "stdout" && log.message.includes("SYNTHETIC_CONTROLLED_RESULT")),
     "The synthetic model response did not reach the original Task log");

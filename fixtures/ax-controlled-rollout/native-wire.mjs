@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createTlsServer } from "node:https";
-import { createConnection } from "node:net";
+import { createConnection, createServer as createTcpServer } from "node:net";
 import { pathToFileURL } from "node:url";
 
 const source = "/run/fixture";
@@ -23,7 +23,58 @@ function stream() {
   ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 }
 
-export async function startNativeWire(host = "0.0.0.0") {
+const socksHello = Buffer.from([5, 1, 0]);
+const socksConnect = Buffer.concat([Buffer.from([5, 1, 0, 3, 14]), Buffer.from("api.openai.com"), Buffer.from([1, 187])]);
+const socksReply = status => Buffer.from([5, status, 0, 1, 0, 0, 0, 0, 0, 0]);
+
+function createSocksResponder(upstream, wire, connections) {
+  return createTcpServer(socket => {
+    connections.add(socket);
+    socket.on("close", () => connections.delete(socket));
+    socket.on("error", () => socket.destroy());
+    socket.setTimeout(3_000, () => socket.destroy());
+    let buffer = Buffer.alloc(0);
+    let greeted = false;
+    function receive(chunk) {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (!greeted) {
+        if (buffer.length < socksHello.length) return;
+        if (!buffer.subarray(0, socksHello.length).equals(socksHello)) {
+          return socket.end(Buffer.from([5, 255]));
+        }
+        socket.write(Buffer.from([5, 0]));
+        buffer = buffer.subarray(socksHello.length);
+        greeted = true;
+      }
+      if (buffer.length < 5) return;
+      if (buffer[0] !== 5 || buffer[1] !== 1 || buffer[2] !== 0 || buffer[3] !== 3) {
+        wire.denied++;
+        return socket.end(socksReply(2));
+      }
+      const requestLength = 7 + buffer[4];
+      if (buffer.length < requestLength) return;
+      if (!buffer.subarray(0, requestLength).equals(socksConnect)) {
+        wire.denied++;
+        return socket.end(socksReply(2));
+      }
+      socket.pause();
+      socket.off("data", receive);
+      // Never pass a destination from a SOCKS frame to the host network.
+      const fixture = createConnection(upstream.address().port, "127.0.0.1", () => {
+        wire.connect++;
+        socket.write(socksReply(0));
+        if (buffer.length > requestLength) fixture.write(buffer.subarray(requestLength));
+        socket.setTimeout(0);
+        socket.pipe(fixture).pipe(socket);
+      });
+      fixture.on("error", () => socket.destroy());
+      socket.on("close", () => fixture.destroy());
+    }
+    socket.on("data", receive);
+  });
+}
+
+export async function startNativeWire(host = "0.0.0.0", { socks = false } = {}) {
   let responseCount = 0;
   const wire = { connect: 0, denied: 0, tls: 0, tlsErrors: 0, requests: 0, upgrades: 0, unauthorized: 0 };
   const upstream = createTlsServer({
@@ -64,6 +115,7 @@ export async function startNativeWire(host = "0.0.0.0") {
     reply.writeHead(404).end();
   });
   proxy.on("connect", (request, socket, head) => {
+    if (socks) return socket.destroy();
     socket.on("error", () => socket.destroy());
     // This test proxy cannot reach an upstream destination from user input. It
     // can connect only to its own in-process HTTPS fixture on loopback.
@@ -80,9 +132,17 @@ export async function startNativeWire(host = "0.0.0.0") {
     fixture.on("error", () => socket.destroy());
     socket.on("close", () => fixture.destroy());
   });
-  proxy.listen(8080, host);
+  const connections = new Set();
+  const responder = socks ? createSocksResponder(upstream, wire, connections) : undefined;
+  if (responder) {
+    responder.listen(8080, host);
+    await once(responder, "listening");
+  }
+  proxy.listen(socks ? 8081 : 8080, host);
   await once(proxy, "listening");
   return () => {
+    for (const socket of connections) socket.destroy();
+    responder?.close();
     proxy.closeAllConnections();
     upstream.closeAllConnections();
     proxy.close();
