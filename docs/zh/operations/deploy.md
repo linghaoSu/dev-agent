@@ -13,7 +13,7 @@
 
 ## 从发布安装镜像
 
-发布作业会先验证每个镜像摘要能否匿名拉取，再上传部署清单。首次发布 GHCR 包时，请在核对镜像内容后，从 Package settings 设为公开，再重跑失败的发布作业。[GitHub 镜像包可见性说明](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility#configuring-visibility-of-packages-for-your-personal-account)
+发布作业会先匿名读取每个镜像摘要对应的 OCI 清单，再上传部署清单。首次发布 GHCR 包时，请在核对镜像内容后，从 Package settings 设为公开，再重跑失败的发布作业。[GitHub 镜像包可见性说明](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility#configuring-visibility-of-packages-for-your-personal-account)
 
 GitHub Release 提供 `deployment-manifest.json` 时，对照发布本身核验仓库、标签、源码提交和不可变镜像引用。将同一份 manifest 的镜像引用填入 `SERVER_IMAGE`、`WEB_IMAGE`、`RUNNER_IMAGE` 和 `POSTGRES_IMAGE`。在 Compose 主机拉取四枚镜像，其中 Runner 不对应 Compose 服务：
 

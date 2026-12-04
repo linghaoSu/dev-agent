@@ -16,7 +16,7 @@ additional settings.
 
 ## Deploy images from a release
 
-The release job verifies anonymous access to every image digest before it
+The release job reads the OCI manifest for each image digest anonymously before it
 attaches the deployment manifest. On the first publication of a GHCR package,
 review its contents and make it public in Package settings, then rerun the
 failed release job. [GitHub package visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility#configuring-visibility-of-packages-for-your-personal-account)

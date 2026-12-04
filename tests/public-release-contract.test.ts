@@ -56,6 +56,8 @@ describe("public release workflow", () => {
       writeFileSync(join(directory, "docker"), `#!/usr/bin/env bash
 set -euo pipefail
 [[ "$#" == 6 && "$1" == --config && "$2" != "$DOCKER_CONFIG" && "$3 $4 $5" == "buildx imagetools inspect" ]]
+[[ -z "${DOCKER_AUTH_CONFIG+x}" ]]
+[[ "$BUILDX_CONFIG" == "$2/buildx" ]]
 jq -e '. == {"auths":{"ghcr.io":{}}}' "$2/config.json" >/dev/null
 printf '%s\\n' "$6" >> "$RECEIPT"
 [[ "$6" != "$HIDDEN_IMAGE" ]]
@@ -68,6 +70,8 @@ printf '%s\\n' "$6" >> "$RECEIPT"
           ...process.env,
           PATH: [directory, process.env.PATH].join(":"),
           DOCKER_CONFIG: join(directory, "authenticated-docker"),
+          DOCKER_AUTH_CONFIG: JSON.stringify({ auths: { "ghcr.io": { auth: "fixture-only" } } }),
+          BUILDX_CONFIG: join(directory, "authenticated-buildx"),
           GITHUB_REPOSITORY: repository,
           GITHUB_SHA: commit,
           RELEASE_TAG: tag,
