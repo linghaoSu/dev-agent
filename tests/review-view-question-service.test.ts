@@ -324,11 +324,12 @@ it.skipIf(!process.env.WEBTTY_TEST_CHROMIUM)("renders a selected-line question a
         expect(result).toEqual({
           marker: owner, ownAnswer: true, otherAnswer: false, questions: [`synthetic question ${owner}`], cache: "private, no-store",
         });
+        console.log("Private review browser receipt", { owner, ownAnswer: true, otherAnswer: false });
       } finally {
         clearTimeout(timeout);
         child.kill();
         await closed;
-        await rm(profile, { recursive: true, force: true });
+        await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       }
     }
     expect(submissions).toEqual([{ owner: 21, side: "old", line: 1 }, { owner: 22, side: "old", line: 1 }]);
