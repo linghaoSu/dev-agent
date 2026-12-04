@@ -7,7 +7,6 @@ if (process.argv[2] === "--version") {
   console.log("codex-cli 0.1.0");
   process.exit(0);
 }
-const remote = new URL(process.env.SELENIUM_REMOTE_URL ?? "");
 const marker = "worker-browser-proof";
 const page = "http://ax-selenium-worker-page/";
 const invoke = (...args) => execFileSync("/usr/local/bin/ci-agent-selenium", args, {
@@ -16,7 +15,9 @@ const invoke = (...args) => execFileSync("/usr/local/bin/ci-agent-selenium", arg
 }).trim();
 
 const emit = (record) => console.log(JSON.stringify(record));
+let stage = "environment";
 try {
+  const remote = new URL(process.env.SELENIUM_REMOTE_URL ?? "");
   if (remote.protocol !== "http:" || !/^\/[a-f0-9]{48}\/wd\/hub$/u.test(remote.pathname) ||
       process.env.BROWSER_RECORDING_ENABLED !== "1" ||
       !process.env.BROWSER_TASK_ARTIFACT_DIR?.endsWith("/browser-artifacts")) {
@@ -24,15 +25,20 @@ try {
   }
   emit({ type: "thread.started", thread_id: "617615d4-afde-4fcc-9514-1c5e9a0a8984" });
   emit({ type: "turn.started" });
+  stage = "webdriver-start";
   const started = JSON.parse(invoke("start", page));
+  stage = "webdriver-page";
   if (!/^[a-f0-9]{32}$/u.test(started.seleniumSessionId) || invoke("text", "#proof") !== marker) {
     throw new Error("The real browser did not load its proof page");
   }
+  stage = "direct-grid-denial";
   const direct = readFileSync("/opt/ci-agent/fixture-grid-direct", "utf8").trim();
   const directReachable = await fetch(`${direct}/status`, { signal: AbortSignal.timeout(2_000), redirect: "error" }).then(() => true, () => false);
   if (directReachable) throw new Error("Task bypassed its browser broker");
+  stage = "webdriver-screenshot";
   const receipt = JSON.parse(invoke("shot", "worker-proof", "--selector", "#proof"));
   if (receipt.sessionId !== started.seleniumSessionId) throw new Error("Screenshot came from a different Grid session");
+  stage = "viewer-release";
   const gate = new URL(remote);
   gate.pathname = remote.pathname.replace(/\/wd\/hub$/u, "/fixture-release");
   const deadline = Date.now() + 65_000;
@@ -48,11 +54,12 @@ try {
     await sleep(150);
   }
   if (!released) throw new Error("Timed out waiting for the fixture viewer");
+  stage = "webdriver-end";
   invoke("end");
   emit({ type: "item.completed", item: { id: "browser-proof", type: "agent_message", text: marker } });
   emit({ type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 2 } });
 } catch {
   // Error details can include driver endpoints or child environment.
-  console.error("Synthetic AX Selenium action failed");
+  console.error(`Synthetic AX Selenium stage=${stage}`);
   process.exitCode = 1;
 }

@@ -55,6 +55,17 @@ async function waitFor<T>(read: () => Promise<T | undefined>, description: strin
   throw new Error(`Timed out waiting for ${description}`);
 }
 
+function failureCategory(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  if (/fixture-selenium-codex|ENOENT|executable|not found/iu.test(value)) return "executable-or-file";
+  if (/credential|auth|scope/iu.test(value)) return "credential-or-auth";
+  if (/workspace|checkout|revision|git/iu.test(value)) return "workspace";
+  if (/sandbox|ready|atelet|worker pool/iu.test(value)) return "sandbox-readiness";
+  if (/timeout|deadline/iu.test(value)) return "timeout";
+  if (/exit|result|JSON/iu.test(value)) return "agent-exit";
+  return "unclassified";
+}
+
 try {
   const credentialRoot = path.join(root, "credentials");
   const artifactRoot = path.join(root, "trusted-browser-artifacts");
@@ -133,10 +144,31 @@ try {
       browser.attach(task);
       const api = await app.listen({ host: "127.0.0.1", port: 0 });
       await queue.enqueue(task.id);
+      let previous = "";
       const running = await waitFor(async () => {
         const current = await store.getTask(task.id);
         assert(current);
-        if (current.status !== "RUNNING" && current.status !== "PENDING") throw new Error("Task ended before its browser receipt");
+        const payload = current.payload as { runnerSandbox?: unknown } | undefined;
+        const state = JSON.stringify({
+          status: current.status, preparation: current.workerPhase, route: savedRunnerRoute(current),
+          claim: Boolean(current.runOwner && current.runClaimUntil), sandbox: Boolean(payload?.runnerSandbox),
+          workspace: Boolean(current.workspacePath), checkpoint: current.runnerExecution?.phase,
+        });
+        if (previous !== state) {
+          console.log(`Worker browser state ${state}`);
+          previous = state;
+        }
+        if (current.status !== "RUNNING" && current.status !== "PENDING") {
+          const logs = await store.getLogs(task.id);
+          const stages = JSON.stringify(logs).matchAll(/Synthetic AX Selenium stage=(environment|webdriver-start|webdriver-page|direct-grid-denial|webdriver-screenshot|viewer-release|webdriver-end)(?=[^a-z-]|$)/gu);
+          console.error(JSON.stringify({
+            terminal: current.status, phase: current.workerPhase, route: savedRunnerRoute(current),
+            checkpoint: current.runnerExecution?.phase, process: Boolean(current.runnerExecution?.processId),
+            exit: current.runnerExecution?.exitCode, cause: failureCategory(current.errorMessage),
+            agentStage: [...stages].map(match => match[1]), browser: browser.diagnostic(),
+          }));
+          throw new Error("Task ended before its browser receipt");
+        }
         return current.status === "RUNNING" && current.runnerExecution?.phase === "running" &&
           browser.receipt && browser.screenshot && browser.displayPort ? current : undefined;
       }, "real AX Worker and browser screenshot");

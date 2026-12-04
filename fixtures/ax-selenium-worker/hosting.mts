@@ -64,6 +64,7 @@ export async function hostTaskBrowser(input: {
   let released = false;
   let leased = false;
   let closed = false;
+  const diagnostic = { attempts: 0, create: 0, commands: 0, checkpointReady: false, rejected: 0, errors: 0 };
   const broker = createAxSeleniumBroker(input.bindings, {
     async acquire(request) {
       if (leased || !playback) return undefined;
@@ -103,12 +104,16 @@ export async function hostTaskBrowser(input: {
       }
       const prefix = `/${token}/wd/hub`;
       if (!url.startsWith(prefix + "/session") || !request.method) { response.writeHead(404).end(); return; }
+      diagnostic.attempts++;
+      if (url === prefix + "/session" && request.method === "POST") diagnostic.create++;
+      else diagnostic.commands++;
       if (!issued && url === prefix + "/session" && request.method === "POST") {
         const deadline = performance.now() + 4_000;
         do {
           const task = await input.readTask(taskId);
           const checkpoint = task?.runnerExecution;
           if (task?.runOwner && checkpoint?.backend === "ax" && checkpoint.phase === "running" && checkpoint.processId) {
+            diagnostic.checkpointReady = true;
             issued ??= { taskId, generation: task.generation ?? 0, runOwner: task.runOwner, execution: checkpoint.execution, requestId: randomUUID() };
             break;
           }
@@ -116,14 +121,17 @@ export async function hostTaskBrowser(input: {
         } while (performance.now() < deadline);
       }
       if (!issued) {
+        diagnostic.rejected++;
         response.writeHead(409).end(JSON.stringify({ value: { error: "task checkpoint not ready" } }));
         return;
       }
       const body = request.method === "POST" ? await readBody(request) : undefined;
       const upstream = await broker.forward(issued, request.method, url.slice(prefix.length), body);
+      if (!upstream.ok) diagnostic.rejected++;
       const bytes = Buffer.from(await upstream.arrayBuffer());
       response.writeHead(upstream.status, { "Content-Type": "application/json" }).end(bytes);
     } catch {
+      diagnostic.errors++;
       response.writeHead(502, { "Content-Type": "application/json" }).end(JSON.stringify({ value: { error: "isolated browser broker failed" } }));
     }
   });
@@ -136,6 +144,7 @@ export async function hostTaskBrowser(input: {
     get displayPort() { return displayPort; },
     get screenshot() { return playback?.screenshot; },
     get closed() { return closed; },
+    diagnostic: () => ({ ...diagnostic, sessionBound: Boolean(bound), screenshot: Boolean(playback?.screenshot), relay: Boolean(displayPort) }),
     attach(task: Task) { assert(!taskId); taskId = task.id; playback = browserPlayback(task, input.artifactRoot, input.videoRoot); },
     openReleaseGate() { released = true; },
     async retire() {
