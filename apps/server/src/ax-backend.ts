@@ -6,7 +6,7 @@ import { startAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import { AxSubstrateReadClient } from "@ci-agent/runner/src/ax/substrate-read.ts";
 import type { AppConfig } from "./config.ts";
 import type { CredentialDelivery } from "./credential-delivery.ts";
-import { PrismaTaskStore } from "./prisma-store.ts";
+import { PrismaTaskStore, TERMINAL_TASK_STATUSES } from "./prisma-store.ts";
 import type { TaskStore } from "./store.ts";
 import type { WorkerPreparationDependencies } from "./worker.ts";
 import { suspendIdleAxTaskSandboxes, sweepAxSandboxRetirement } from "./ax-retention.ts";
@@ -109,7 +109,18 @@ export async function createAxBackend(
     const worker: NonNullable<WorkerPreparationDependencies["ax"]> = {
       db, client, guest, atespace: config.ax.atespace, image: config.ax.image,
       workerOptIn: config.ax.workerOptIn,
-      cancelSavedProcess: async (ref, processId) => { await axGuest.stopProcess(ref, processId); },
+      cancelSavedProcess: async (taskId, expectedRevision) => {
+        // Cleanup may have advanced the checkpoint since the watcher detached.
+        // Only the observed terminal revision can supply the remote identity.
+        const task = await store.getTask(taskId);
+        const state = task?.runnerExecution;
+        if (!task || !TERMINAL_TASK_STATUSES.some(status => status === task.status) ||
+            state?.backend !== "ax" || state.revision !== expectedRevision ||
+            state.phase === "exited" || state.phase === "prepared") return false;
+        if (!state.processId) throw new Error("AX start is unconfirmed; cancellation retains its reservation for reconciliation");
+        await axGuest.stopProcess(state.execution.task, state.processId);
+        return true;
+      },
       recoverSavedExecution: ({ taskId, runOwner, redactor, signal }) =>
         runAxExecution({ store, guest: axGuest, taskId, runOwner, timeoutMs: worker.timeoutMs, redactor, signal }),
       resources: config.ax.resources, timeoutMs: config.ax.timeoutMs,
