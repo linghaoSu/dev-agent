@@ -73,10 +73,10 @@ const upstream = createServer(async (request, reply) => {
         assert.equal(available, undefined, "CodeGraph was available with install disabled");
         return responded(responseStream("No CodeGraph tool.", parsed.model));
       }
-      const names = [...parsed.tools ?? [], ...discovery?.tools ?? []].slice(0, 24).map(entry => ({
+      const describe = entries => (entries ?? []).slice(0, 20).map(entry => ({
         type: entry.type, name: entry.name, tools: entry.tools?.slice(0, 8).map(nested => nested.name),
       }));
-      assert(available, `CodeGraph missing from model tools after discovery: ${JSON.stringify(names).slice(0, 600)}`);
+      assert(available, `No CodeGraph tool; discovered=${JSON.stringify(describe(discovery?.tools))}; initial=${JSON.stringify(describe(parsed.tools)).slice(0, 400)}`);
       return responded(callTool(available, parsed.model));
     }
     const output = parsed.input?.find(item => item.type === "function_call_output" && item.call_id === "call_graph");
@@ -84,7 +84,7 @@ const upstream = createServer(async (request, reply) => {
     receipt.sourceProof = true;
     return responded(responseStream("Read the fixed graph symbol.", parsed.model));
   } catch (error) {
-    receipt.failure = error.message.slice(0, 160);
+    receipt.failure = error.message.slice(0, 900);
     return reply.writeHead(400).end();
   }
 });
@@ -138,8 +138,12 @@ async function testLaunch(launch) {
     const config = await readFile(path.join(execution.directory, "private/.codex/config.toml"), "utf8").catch(() => "");
     const mcpSection = config.includes("[mcp_servers.codegraph]");
     const setup = await readFile(path.join(execution.directory, "stdout.log"), "utf8").catch(() => "");
-    const diagnostic = setup.split("\n").filter(line => /mcp|codegraph/i.test(line)).slice(-4).join("\n").slice(-650);
-    throw new Error(`${mode}: ${receipt.failure ?? error.message}; configured=${mcpSection}; ${String(error.stderr ?? "").slice(-1000)}; events=${diagnostic}`);
+    const diagnostic = setup.split("\n").filter(line => /mcp|codegraph|warning|error/i.test(line)).slice(-5).join("\n").slice(-900);
+    const home = path.join(execution.directory, "private");
+    const mcp = await exec("codex", ["mcp", "get", "codegraph", "--json"], {
+      cwd: workspace, env: { ...process.env, HOME: home, CODEX_HOME: path.join(home, ".codex") }, timeout: 5000,
+    }).then(({ stdout }) => stdout.trim().slice(0, 300), ({ stderr }) => String(stderr).slice(0, 180));
+    throw new Error(`${mode}: ${receipt.failure ?? error.message}; configured=${mcpSection}; mcp=${mcp}; ${String(error.stderr ?? "").slice(-750)}; events=${diagnostic}`);
   } finally {
     await rm(execution.directory, { recursive: true, force: true });
     await rm(workspace, { recursive: true, force: true });
