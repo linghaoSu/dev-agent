@@ -9,6 +9,7 @@ import { axMrAskEvidencePrompt } from "../../apps/server/src/ax-mr-ask-readonly.
 import { createDockerQuestionResponsesRelay } from "../../apps/server/src/modules/review-view/docker-question-relay.ts";
 import { createDockerQuestionResponsesGrants } from "../../apps/server/src/modules/review-view/docker-question-responses.ts";
 import type { DockerPrivateEvidenceIdentity } from "../../packages/runner/src/docker-private-evidence.ts";
+import type { ReviewViewAskSelection } from "../../apps/server/src/ports/review-view-question.ts";
 import { readAuthorizedPrivateQuestionEvidence } from "../../apps/server/src/modules/review-view/question-evidence.ts";
 import { verifyStatelessQuestions } from "./stateless.ts";
 import type { prepareDockerPrivateQuestions } from "./questions.ts";
@@ -43,10 +44,10 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
   const primary = createDockerQuestionResponsesGrants({ ...access, grants: database.primaryGrants });
   const secondary = createDockerQuestionResponsesGrants({ ...access, grants: database.secondaryGrants });
   const signal = new AbortController().signal;
-  async function promptFor(taskId: string, question = "Synthetic private question") {
+  async function promptFor(taskId: string, question = "Synthetic private question", selection = scope.selection as ReviewViewAskSelection) {
     const task = await access.getTask(taskId);
     assert(task);
-    const evidence = await loadAxMrAskContext({ gitlab, task, selection: scope.selection, selectionOnly: true,
+    const evidence = await loadAxMrAskContext({ gitlab, task, selection, selectionOnly: true,
       stillCurrent: async () => true });
     return axMrAskEvidencePrompt(question, evidence);
   }

@@ -11,7 +11,7 @@ import { createDockerQuestionResponsesRelay } from "../../apps/server/src/module
 import type { createDockerQuestionResponsesGrants } from "../../apps/server/src/modules/review-view/docker-question-responses.ts";
 import type { DockerQuestionScope } from "../../apps/server/src/modules/review-view/question-task-postgres.ts";
 import { DockerPrivateEvidenceFailedError, runDockerPrivateEvidence } from "../../packages/runner/src/docker-private-evidence.ts";
-import type { DockerPrivateQuestionAdmission } from "../../apps/server/src/ports/review-view-question.ts";
+import type { DockerPrivateQuestionAdmission, ReviewViewAskSelection } from "../../apps/server/src/ports/review-view-question.ts";
 import { verifyDockerQuestionAdmission } from "./admission.ts";
 import type { prepareDockerPrivateQuestions } from "./questions.ts";
 
@@ -20,7 +20,7 @@ const model = "gpt-6.2-sol";
 const answer = "The selected old-side symbol is privateOld.";
 
 export async function verifyStatelessQuestions(input: {
-  promptFor(taskId: string, question?: string): Promise<string>;
+  promptFor(taskId: string, question?: string, selection?: ReviewViewAskSelection): Promise<string>;
   authorizeAdmission(admission: Readonly<DockerPrivateQuestionAdmission>, signal?: AbortSignal): Promise<boolean>;
   imageId: string;
   grants: ReturnType<typeof createDockerQuestionResponsesGrants>;
@@ -50,7 +50,7 @@ export async function verifyStatelessQuestions(input: {
     await once(provider, "listening");
     const upstream = new URL(`http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1/responses`);
     async function execute(scope: DockerQuestionScope, socketName: string, question?: string) {
-      expectedPrompt = await input.promptFor(scope.taskId, question);
+      expectedPrompt = await input.promptFor(scope.taskId, question, scope.selection);
       const socketPath = path.join(directory, socketName);
       const relay = createDockerQuestionResponsesRelay({
         scope, grants, stateless: { model }, upstream, upstreamAuthorization: "Bearer synthetic-stateless-upstream",
