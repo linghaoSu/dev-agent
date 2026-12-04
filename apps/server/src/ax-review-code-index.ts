@@ -53,7 +53,8 @@ function removeSymlinks(directory) {
       execFileSync("/usr/bin/tar", ["-xf", archive, "-C", tree], { timeout: 15_000, stdio: "ignore" });
       unlinkSync(archive);
       removeSymlinks(tree);
-      if (!buildBundledCodeIndex({ dir: tree, out, fallbackTypescript: compiler }).ok) throw new Error("index build failed");
+      const built = buildBundledCodeIndex({ dir: tree, out, fallbackTypescript: compiler, requireLocalPackages: true });
+      if (!built.ok || built.localPackagesVerified !== true) throw new Error("index build failed");
       const index = lstatSync(out);
       if (!index.isFile() || index.size <= 0 || index.size > remaining) throw new Error("index size exceeds output limit");
       const bytes = readFileSync(out);
@@ -69,7 +70,7 @@ function removeSymlinks(directory) {
 `;
 
 export async function buildAxReviewCodeIndexes(input: {
-  guest: Pick<AxGuestClient, "startProcess" | "followProcess">;
+  guest: Pick<AxGuestClient, "startProcess" | "followProcess" | "stopProcess">;
   task: AxTaskRef;
   workspace: string;
   head: string;
@@ -92,6 +93,9 @@ export async function buildAxReviewCodeIndexes(input: {
       if (stream !== "stdout" || size > RECEIPT_BYTES) throw new Error("AX code index receipt exceeded its output limit");
       chunks.push(chunk);
     },
+  }).catch(async error => {
+    await guest.stopProcess(task, started.processId).catch(() => undefined);
+    throw error;
   });
   if (finished.process.processId !== started.processId || finished.process.state !== "PROCESS_STATE_EXITED" ||
       finished.process.exitCode !== 0 || finished.offsets.stdout !== size) throw new Error("AX code index exit is unconfirmed");

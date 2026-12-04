@@ -256,10 +256,11 @@ function resolveModule(ts, spec, containingFile, options, sys) {
 
 /** One per checkout; `index()` builds cold, or incrementally from a previous index. */
 export class Indexer {
-  constructor(repo, { fallbackTypescript, bundledOnly = false } = {}) {
+  constructor(repo, { fallbackTypescript, bundledOnly = false, requireLocalPackages = false } = {}) {
     this.repo = realpathSync(repo);
     this.fallbackTypescript = fallbackTypescript;
     this.bundledOnly = bundledOnly;
+    this.requireLocalPackages = requireLocalPackages;
   }
 
   /**
@@ -270,6 +271,13 @@ export class Indexer {
     const t0 = performance.now();
     const scanned = scanCheckout(this.repo);
     const paths = scanned.sources;
+    const localPackages = new Set();
+    if (this.requireLocalPackages) {
+      for (const relative of scanned.configs.filter(path => path === "package.json" || path.endsWith("/package.json"))) {
+        const { name } = JSON.parse(readFileSync(join(this.repo, relative), "utf8"));
+        if (typeof name === "string") localPackages.add(name);
+      }
+    }
     // tsconfig paths, package exports, lockfiles, declaration files: when any changed, nothing cached is trusted.
     const config = sha1(scanned.configs.map((path) => `${path}\0${sha1(readFileSync(join(this.repo, path)))}`).join("\n"));
     const texts = new Map();
@@ -308,6 +316,8 @@ export class Indexer {
           const abs = join(this.repo, path);
           const project = projects.projectFor(abs);
           if (!project) {
+            if (localPackages.size > 0 && projects.ts.preProcessFile(texts.get(path), true, true).importedFiles
+              .some(({ fileName }) => localPackages.has(packageOfSpec(fileName)))) throw new Error("local package resolution unavailable");
             files[path] = { hash: hashes.get(path), symbols: [], edges: [], routes: [], http: [], metaReads: [], resolvedInto: [], note: "no tsconfig" };
             // A Vue project with only jsconfig.json: its components' package references, syntactically.
             if (path.endsWith(".vue")) {
@@ -327,7 +337,16 @@ export class Indexer {
           const program = programOf(project);
           if (tProgram === tList) tProgram = performance.now();
           const checker = program.getTypeChecker();
-          for (const path of group) files[path] = this.walkFile(projects, project, program, checker, path, texts.get(path), hashes.get(path));
+          for (const path of group) {
+            const abs = join(this.repo, path);
+            const source = program.getSourceFile(abs)?.text ?? texts.get(path);
+            if (localPackages.size > 0 && projects.ts.preProcessFile(source, true, true).importedFiles.some(({ fileName }) => {
+              if (!localPackages.has(packageOfSpec(fileName))) return false;
+              const resolved = resolveModule(projects.ts, fileName, abs, program.getCompilerOptions(), projects.side.sys);
+              return !resolved || !this.rel(resolved);
+            })) throw new Error("local package resolution unavailable");
+            files[path] = this.walkFile(projects, project, program, checker, path, texts.get(path), hashes.get(path));
+          }
         }
       };
       walkAll([...walk]);
@@ -1338,8 +1357,8 @@ export function vueSyntacticRefs(ts, text, isExternal) {
 }
 
 /** Fixed project snapshots use only the bundled compiler and their own tree. */
-export function buildBundledCodeIndex({ dir, out, fallbackTypescript }) {
-  return buildCodeIndex({ dir, out, fallbackTypescript }, true);
+export function buildBundledCodeIndex({ dir, out, fallbackTypescript, requireLocalPackages }) {
+  return buildCodeIndex({ dir, out, fallbackTypescript, requireLocalPackages }, true);
 }
 
 export function buildCodeIndex(request, bundledOnly = false) {
@@ -1351,7 +1370,8 @@ export function buildCodeIndex(request, bundledOnly = false) {
       previous = undefined;
     }
   }
-  const indexer = new Indexer(request.dir, { fallbackTypescript: request.fallbackTypescript, bundledOnly });
+  const indexer = new Indexer(request.dir, { fallbackTypescript: request.fallbackTypescript, bundledOnly,
+    requireLocalPackages: bundledOnly && request.requireLocalPackages === true });
   const { index, stats } = indexer.index(previous);
   // Paths stay repo-relative; the checkout's own location is not part of the index.
   delete index.repo;
@@ -1360,6 +1380,7 @@ export function buildCodeIndex(request, bundledOnly = false) {
   const projects = indexer.projects;
   return {
     ok: true,
+    ...(indexer.requireLocalPackages ? { localPackagesVerified: true } : {}),
     stats: { ...stats, symbols: countOf(index, "symbols"), edges: countOf(index, "edges"), bytes: bytes.length, cached: Boolean(previous) },
     ...(projects ? { typescript: { version: projects.ts.version, from: projects.side.tsFrom } } : {}),
     ...(projects?.vue ? { vue: { version: projects.vue.version } } : {}),

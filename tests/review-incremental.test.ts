@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentRunner } from "../packages/runner/src/index.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
+import { buildAxReviewCodeIndexes } from "../apps/server/src/ax-review-code-index.ts";
 import { AX_WORKSPACE_ROOT } from "../apps/server/src/ax-workspace.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { Worker, type WorkerAxRuntime } from "../apps/server/src/worker.ts";
@@ -143,6 +144,28 @@ describe("§19.6.2 incremental re-review", () => {
     expect(build).toHaveBeenCalledTimes(1);
     expect((await store.load(1, head))?.data).toEqual(index.data);
     expect((await store.load(1, reviewed))?.data).toEqual(previousIndex.data);
+
+    const corrupt = path.join(cwd, "corrupt.json.gz");
+    writeFileSync(corrupt, "not gzip");
+    await store.save(1, head, corrupt);
+    const rebuilt = await provider.snapshot(1, head, reviewed, async () => new Map([[head, compress(index)]]));
+    expect(rebuilt.ok).toBe(true);
+    expect(await store.load(1, head)).toBeUndefined();
+
+  });
+
+  it("stops only the index process it started when the receipt stream fails", async () => {
+    const failure = new Error("stream cancelled");
+    const task = { name: "fixture", atespace: "fixture" };
+    const process = { processId: "index-pid", state: "PROCESS_STATE_EXITED" as const, exitCode: 143 };
+    const stopProcess = vi.fn<AxGuestClient["stopProcess"]>().mockResolvedValue(process);
+    await expect(buildAxReviewCodeIndexes({
+      task, workspace: `${AX_WORKSPACE_ROOT}/repositories/fixture`, head: "a".repeat(40), shas: ["b".repeat(40)],
+      signal: new AbortController().signal,
+      guest: { startProcess: vi.fn<AxGuestClient["startProcess"]>().mockResolvedValue(process),
+        followProcess: vi.fn<AxGuestClient["followProcess"]>().mockRejectedValue(failure), stopProcess },
+    })).rejects.toBe(failure);
+    expect(stopProcess).toHaveBeenCalledExactlyOnceWith(task, process.processId);
   });
 
   it("uses the claimed AX Actor for exact Git and both missing indexes, and rejects a mismatched range receipt", async () => {

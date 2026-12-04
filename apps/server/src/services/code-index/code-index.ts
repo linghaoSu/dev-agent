@@ -370,7 +370,7 @@ export class CodeIndexStore {
   }
 
   /** Publishes a verified transferred index only if no concurrent builder has already published it. */
-  async publishNewTransferred(projectId: number, headSha: string, bytes: Buffer, maxOutputLength: number): Promise<void> {
+  async publishNewTransferred(projectId: number, headSha: string, bytes: Buffer, maxOutputLength: number): Promise<CodeIndex | undefined> {
     const destination = this.file(projectId, headSha);
     const project = this.projectDir(projectId);
     await mkdir(project, { recursive: true });
@@ -378,14 +378,15 @@ export class CodeIndexStore {
     try {
       const built = path.join(stage, "index.json.gz");
       await writeFile(built, bytes, { flag: "wx", mode: 0o600 });
-      if (!(await this.read(built, maxOutputLength))) return;
+      const data = await this.read(built, maxOutputLength);
+      if (!data) return undefined;
       try {
         await link(built, destination);
+        await this.prune(projectId);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "EEXIST") return;
-        throw error;
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }
-      await this.prune(projectId);
+      return new CodeIndex(data, headSha);
     } finally {
       await rm(stage, { recursive: true, force: true });
     }
