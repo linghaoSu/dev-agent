@@ -1,0 +1,38 @@
+name: AX reference mount component set
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/ax-reference-component-set.yml
+      - scripts/build-substrate-images.sh
+      - scripts/substrate-patches/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.1'
+          cache: false
+      - name: Verify read-only mount contracts and compile all four components
+        env:
+          SUBSTRATE_BUILD_MODE: verify-read-only-volume
+        run: bash scripts/build-substrate-images.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ax-reference-component-contract
+          if-no-files-found: error
+          path: |
+            substrate-build/build.env
+            substrate-build/patch.sha256
+            substrate-build/components.sha256
+            substrate-build/tests.jsonl
