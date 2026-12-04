@@ -9,7 +9,7 @@ import type { CredentialResolution } from "../../../credential-resolver.ts";
 import { groupPathFromProjectPath, resolveRunPreference, type PreferenceResolverStore } from "../../../preference-resolver.ts";
 import type { AskScope, ReviewViewQuestionStore } from "../ask-store.ts";
 import type { CurrentViewStore } from "../hover.ts";
-import type { PrivateQuestionRoute, ReviewViewAskSelection } from "../../../ports/review-view-question.ts";
+import type { DockerPrivateQuestionLaunch, PrivateQuestionRoute, ReviewViewAskSelection } from "../../../ports/review-view-question.ts";
 import type { postgresPrivateQuestionTasks } from "../question-task-postgres.ts";
 import { reviewViewQuestionService } from "../question-service.ts";
 
@@ -19,7 +19,7 @@ interface DockerQuestionAdmission {
   resolveOwnerCredential(scope: AskScope, route: PrivateQuestionRoute): Promise<CredentialResolution>;
   /** Supplied only once the same queue and Worker can consume this route. */
   create(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
-    route: PrivateQuestionRoute, launch: { model: string; credentialId: string }): Promise<{ questionId: string; taskId: string } | undefined>;
+    route: PrivateQuestionRoute, launch: DockerPrivateQuestionLaunch): Promise<{ questionId: string; taskId: string } | undefined>;
 }
 
 export interface ReviewViewQuestionRoutesDeps {
@@ -93,7 +93,7 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
     try {
       const chosen = await docker.resolveOwnerCredential(scope, route);
       // An unsupported choice does not authorize choosing a different account.
-      if (!chosen.ok || chosen.method !== "apikey") return;
+      if (!chosen.ok || chosen.method !== "apikey" || chosen.ownerGitlabUserId !== scope.gitlabUserId) return;
       const { model } = await resolveRunPreference({
         store: docker.preferences,
         explicit: { agent: "codex" },

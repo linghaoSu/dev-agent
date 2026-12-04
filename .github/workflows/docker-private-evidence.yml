@@ -10,6 +10,8 @@ on:
       - "apps/server/src/modules/review-view/docker-question-relay.ts"
       - "apps/server/src/modules/review-view/question-evidence.ts"
       - "apps/server/src/modules/review-view/question-task-postgres.ts"
+      - "apps/server/src/modules/review-view/http/questions.ts"
+      - "apps/server/src/modules/review-view/question-service.ts"
       - "apps/server/src/modules/review-view/ask-store-postgres.ts"
       - "apps/server/prisma/migrations/**"
       - "docker/postgres.Dockerfile"
