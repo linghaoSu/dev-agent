@@ -11,7 +11,7 @@ const scenarios = [
     id: "review", name: "MR Review", title: "Review a merge request",
     bullets: [
       "Request the bot as a reviewer or enter /review in a GitLab comment.",
-      "Open the review view to inspect findings, compare reviewed revisions, and use available hover context.",
+      "When review views are enabled for the project, open one to inspect findings, compare revisions, and use available hover context.",
       "Review leaves the source branch intact and writes feedback and task status to GitLab.",
     ],
     sample: "## Review status\nstatus: completed\nagent: codex\nscope: diff\nreviewed revision: a1f3c9e\ndiscussions: 2",
@@ -116,7 +116,7 @@ function onScenarioKey(event: KeyboardEvent) {
         <ul class="ca-points" aria-label="Highlights">
           <li><h3>Connect an existing project</h3><p>Tick a repository in the console: the bot adds itself as a project member and configures the webhook. Requesting it as reviewer is the trigger.</p></li>
           <li><h3>Switchable agents</h3><p>Codex and OpenCode are bundled. Claude Code is optional. For supported commands, use <code>--agent</code> to select the agent.</p></li>
-          <li><h3>Human-in-the-loop approvals</h3><p>Issue → implementation plan → Plannotator annotations → <code>/plan approve</code> → the bot implements and opens a Draft MR.</p></li>
+          <li><h3>Human approval</h3><p>Review an issue plan and use <code>/plan approve</code> to start implementation and open a Draft MR. The Plannotator add-on adds inline annotations.</p></li>
           <li><h3>Isolated runtime</h3><p>Docker can retain a merge request workspace for follow-up work. Projects routed to AX execute in remote sandboxes.</p></li>
         </ul>
       </div>
@@ -235,7 +235,7 @@ function onScenarioKey(event: KeyboardEvent) {
               <tr><td><code>/batch</code> + checklist</td><td>Several changes in one go</td></tr>
               <tr><td><code>/ci-rebase</code></td><td>Rebase the source branch onto the target and resolve conflicts</td></tr>
               <tr><td><code>/plan status|revise|approve</code></td><td>Check or revise a plan. Approval updates the existing MR source branch, or can open a Draft MR for issue work.</td></tr>
-              <tr><td><code>/session open|close|url</code></td><td>Manage WebTTY for supported backends and authorized users.</td></tr>
+              <tr><td><code>/session open|close|url</code></td><td>Manage Docker sessions. Use the <a :href="withBase('/guide/session')">console</a> to manage AX sessions. Eligible AX users can also open a session with <code>/session open</code>.</td></tr>
               <tr><td><code>/ask &lt;question&gt;</code></td><td>Ask in the existing context; no code changes</td></tr>
               <tr><td><code>/help</code> <code>/clear-context</code> <code>/cancel</code></td><td>Help, clear context, cancel</td></tr>
               <tr><td><code>--agent codex|claude|opencode</code></td><td>Select an agent on supported commands. Use /help for accepted options.</td></tr>
@@ -301,7 +301,7 @@ function onScenarioKey(event: KeyboardEvent) {
           <article class="ca-panel"><h3>Execution</h3><ul><li>Isolated Docker workspaces and optional AX routing</li><li>Terminal access where supported by the runtime</li></ul></article>
           <article class="ca-panel"><h3>Skills</h3><ul><li>Register and sync Git or npm skill packages.</li><li>Bind a skill to a role slot at the project or group level.</li></ul></article>
           <article class="ca-panel"><h3>Credentials</h3><ul><li>Use the GitLab user identity for console access.</li><li>Bind agent credentials at the authorized scope.</li></ul></article>
-          <article class="ca-panel"><h3>Storage and queues</h3><ul><li>PostgreSQL for persistent task data</li><li>Redis and BullMQ for queues, retries, and recovery</li></ul></article>
+          <article class="ca-panel"><h3>Storage and queues</h3><ul><li>PostgreSQL for persistent task data</li><li>Use an in-process queue or BullMQ with Redis</li></ul></article>
           <article class="ca-panel"><h3>Deployment</h3><ul><li>Build and verify images with GitHub Actions.</li><li><a :href="withBase('/operations/deploy')">Deploy on your infrastructure →</a></li></ul></article>
         </div>
       </div>
@@ -320,7 +320,7 @@ function onScenarioKey(event: KeyboardEvent) {
             <li class="ca-step"><span class="ca-step-n">3</span><div><h3>Request the bot as reviewer, or comment a command</h3><p>Requesting the bot on an MR triggers review; <code>/fix</code>, <code>/plan approve</code> and friends drive the rest. Results land in the MR / Issue and in the console.</p></div></li>
           </ol>
           <div class="ca-panel ca-code-card">
-            <div class="ca-code-head"><span>MR comment examples</span><span class="ca-demo-tag">slash command</span></div>
+            <div class="ca-code-head"><span>Merge request and issue comment examples</span><span class="ca-demo-tag">slash command</span></div>
             <pre class="ca-codeblock"><code><span class="c"># manual review on a specific agent, full scope</span>
 <span class="k">/review</span> --agent <span class="s">codex</span> --scope <span class="s">full</span>
 

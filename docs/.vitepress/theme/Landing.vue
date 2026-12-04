@@ -94,7 +94,7 @@ function onTabKey(e: KeyboardEvent) {
         <ul class="ca-points" aria-label="核心卖点">
           <li><h3>接入现有 GitLab 项目</h3><p>在控制台勾选仓库即可接入：机器人自动加为项目成员并配好 webhook，不改项目的 CI 配置。把 bot 加为 reviewer 即触发。</p></li>
           <li><h3>多 Agent 可切换</h3><p>标配 Codex 和 OpenCode，Claude Code 可选。部分命令支持 <code>--agent</code>，用 <code>/help</code> 查看对应选项。</p></li>
-          <li><h3>人在环路的审批流</h3><p>Issue → 生成实现方案 → Plannotator 批注 → <code>/plan approve</code> → 机器人实现并开 Draft MR。</p></li>
+          <li><h3>人工审批</h3><p>Issue → 生成并审阅实施方案 → <code>/plan approve</code> → 机器人实现并开 Draft MR。需要文档内批注时，可部署 Plannotator 扩展。</p></li>
           <li><h3>隔离的执行环境</h3><p>Docker 任务可沿用合并请求的工作区。选用 AX 的项目在远程沙箱中执行，支持的复用和恢复能力取决于运行后端。</p></li>
         </ul>
       </div>
@@ -145,7 +145,7 @@ function onTabKey(e: KeyboardEvent) {
               <li>请求 bot 为 reviewer（或 assignee 兼容模式）即创建 review 任务。对新 MR 自动自请求 reviewer 为可选项，默认关闭。</li>
               <li>机器人仍是配置的审查人或负责人时，新提交会触发重审并取代旧任务。</li>
               <li>只读：不改文件、不 push。结果以 MR discussion 加一条持续更新的状态评论回写。</li>
-              <li>支持 <code>--scope diff|full</code>。打开审查视图可以回看已审查提交的差异，比较两次审查并查看可用的悬停上下文。</li>
+              <li>支持 <code>--scope diff|full</code>。<a :href="withBase('/zh/guide/console#审查视图')">启用审查视图</a>后，可查看已审查提交的差异、历史版本和可用的悬停上下文。</li>
               <li>MR 合并、关闭、从已配置的审查人或负责人字段移除机器人，或在 MR 运行 <code>/cancel</code> 时，会清理当前轮次的任务与会话。</li>
             </ul>
           </div>
@@ -197,7 +197,7 @@ function onTabKey(e: KeyboardEvent) {
             <div class="ca-code-head"><span>Issue 时间线 · 示例</span><span class="ca-demo-tag">示例数据</span></div>
             <pre class="ca-codeblock"><code><span class="c">#214 结算页偶发重复下单</span>
 指派 → dev-agent          <span class="s">bot 回复引导说明</span>
-加标签 kind/bug          <span class="s">生成方案 v1（Plannotator）</span>
+加标签 kind/bug          <span class="s">生成方案 v1</span>
 /plan revise 补幂等键    <span class="s">方案 v2</span>
 /plan approve            <span class="s">创建分支 issue-214 · 打开 Draft MR !131</span></code></pre>
           </div>
@@ -224,7 +224,7 @@ function onTabKey(e: KeyboardEvent) {
               <tr><td><code>/batch</code> + checklist</td><td>一次完成多项改动</td></tr>
               <tr><td><code>/ci-rebase</code></td><td>把源分支 rebase 到目标分支并解冲突</td></tr>
               <tr><td><code>/plan status|revise|approve</code></td><td>查看或修订方案。批准后更新现有 MR 的源分支，议题实施可生成 Draft MR</td></tr>
-              <tr><td><code>/session open|close|url</code></td><td>打开保留容器的 WebTTY 会话</td></tr>
+              <tr><td><code>/session open|close|url</code></td><td>在 Docker 上管理交互会话。AX 用户从<a :href="withBase('/zh/guide/session')">控制台</a>管理会话，符合条件时也可用 <code>/session open</code> 打开。</td></tr>
               <tr><td><code>/ask &lt;问题&gt;</code></td><td>在已有上下文里追问，不改代码</td></tr>
               <tr><td><code>/help</code> <code>/clear-context</code> <code>/cancel</code></td><td>帮助、清上下文、取消</td></tr>
               <tr><td><code>--agent codex|claude|opencode</code></td><td>写在命令正文之前，让本次任务在指定 Agent 上执行</td></tr>
@@ -277,7 +277,7 @@ function onTabKey(e: KeyboardEvent) {
                 <li><span>#91 CI 缓存策略调整 · 方案 v1</span><code>/plan revise</code></li>
               </ul>
             </div>
-            <p class="ca-console-foot">等待人工审批的 Issue 计划与 MR 修复计划，可跳到 Plannotator 批注或归档页。</p>
+            <p class="ca-console-foot">查看待审批的 Issue 实施方案和 MR 修复方案。部署 Plannotator 扩展后可在方案内批注。</p>
           </article>
           <article class="ca-panel">
             <div class="ca-panel-head"><h3>设置</h3><span class="ca-demo-tag">示意</span></div>
@@ -307,7 +307,7 @@ function onTabKey(e: KeyboardEvent) {
           <article class="ca-panel"><h3>隔离的运行环境</h3><ul><li>隔离 Docker runner，稳定的 workspace 路径</li><li>MR 生命周期内保留容器与 workspace，后续任务复用上下文</li><li>WebTTY / CLI attach</li><li>镜像预装 RTK、CodeGraph、glab，启动时初始化代码索引</li><li>任务前自动认证检查，失败进入 <code>BLOCKED_AUTH</code> 并在 MR 上说明</li></ul></article>
           <article class="ca-panel"><h3>技能包与角色槽位</h3><ul><li>提示词与技术栈无关，评审 / 修复 / 计划各有内置通用方法</li><li>登记 git 仓库为技能包，按提交号锁定版本</li><li>项目 / group 按槽位绑定技能，替换通用方法；输出契约始终由 dev-agent 决定</li></ul></article>
           <article class="ca-panel"><h3>安全与凭据</h3><ul><li>bot token 只用于 webhook 与后台任务，不注入用户 session</li><li>凭据按每凭证目录管理，绑定项目 / group / 系统层级，镜像不烘焙个人凭据</li><li>可归因的变更使用触发人的 GitLab 授权，提交署名单独记录</li><li>webhook secret、忽略用户、项目 allowlist</li></ul></article>
-          <article class="ca-panel"><h3>存储与队列</h3><ul><li>存储：内存或 Prisma / Postgres</li><li>队列：进程内或 BullMQ / Redis，按需水平扩展</li><li>任务去重、重试、取消、保留策略；回写失败可重试</li></ul></article>
+          <article class="ca-panel"><h3>存储与队列</h3><ul><li>任务记录存储在 PostgreSQL</li><li>队列可用进程内实现或 BullMQ / Redis</li><li>支持任务去重、重试、取消和保留策略</li></ul></article>
           <article class="ca-panel"><h3>部署</h3><ul><li>GitHub Actions 构建并验证镜像</li><li>Docker Compose 自托管部署</li><li>发布镜像按摘要固定版本</li><li><a :href="withBase('/zh/operations/deploy')">阅读部署文档 →</a></li></ul></article>
         </div>
       </div>
@@ -328,7 +328,7 @@ function onTabKey(e: KeyboardEvent) {
             <li class="ca-step"><span class="ca-step-n">3</span><div><h3>在评论里下命令</h3><p>用 <code>/review</code>、<code>/fix</code>、<code>/plan approve</code> 等 slash command 推进后续工作，结果回写到 MR / Issue，并在控制台可见。</p></div></li>
           </ol>
           <div class="ca-panel ca-code-card">
-            <div class="ca-code-head"><span>MR 评论示例</span><span class="ca-demo-tag">slash command</span></div>
+            <div class="ca-code-head"><span>MR 与 Issue 评论示例</span><span class="ca-demo-tag">slash command</span></div>
             <pre class="ca-codeblock"><code><span class="c"># 手动 review，指定 agent 与范围</span>
 <span class="k">/review</span> --agent <span class="s">codex</span> --scope <span class="s">full</span>
 
