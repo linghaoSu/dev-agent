@@ -87,10 +87,16 @@ try {
   const initial = await command("/plan revise Draft an implementation plan.", 101, "COMPLETED");
   const initialArtifact = await store.getIssuePlanArtifactForTask(initial.id);
   assert(initialArtifact);
+  const artifactOnlyLine = `Task: ${initial.id}`;
+  assert((await readFile(initialArtifact.sourcePath, "utf8")).split("\n").includes(artifactOnlyLine));
+  assert(!(await store.getLogs(initial.id)).some(log => log.message.split("\n").includes(artifactOnlyLine)));
+  assert(!git.notes.some(note => note.body.split("\n").includes(artifactOnlyLine)));
   const second = await command("/plan revise Include a rollback step.", 102, "COMPLETED");
   const secondArtifact = await store.getIssuePlanArtifactForTask(second.id);
   assert(secondArtifact && secondArtifact.id !== initialArtifact.id);
   assert.deepEqual(runnerContextReuseFromPayload(second.payload)?.previous?.artifactId, initialArtifact.id);
+  assert((await store.getLogs(second.id)).some(log => log.message.includes("issue revision received the prior Markdown")),
+    "The second Docker revision received the artifact reference but not the prior Markdown-only line");
   const marker = "# Issue #7 Implementation Plan";
   const markdown = await readFile(secondArtifact.sourcePath, "utf8");
   assert(markdown.startsWith(marker));
