@@ -182,7 +182,7 @@ try {
     assert.equal(proof.content, "original\n");
     assert.equal(await guestFile(launchedPath), String(proof.pid));
     assert.equal(checkpoint.offsets.stdout, Buffer.byteLength(text));
-    console.log(`Router recovered from persisted request after caller process exit, head=${proof.head} request=${saved.requestHash} bytes=${checkpoint.offsets.stdout} exit=0`);
+    console.log(`Router recovered from persisted request after caller process exit, head=${proof.head} request=${execution.requestHash} bytes=${checkpoint.offsets.stdout} exit=0 active-claim-refused=true stale-owner-fenced=true`);
   }
 } finally {
   router.close();
