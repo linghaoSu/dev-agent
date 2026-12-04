@@ -25,7 +25,7 @@ let launches = 0;
 let processId: string | undefined;
 
 function isolatedAddress() {
-  assert(address && /^127\.0\.1:[0-9]+$/.test(address) && atespace && name);
+  assert(address && /^127\.0\.0\.1:[0-9]+$/.test(address) && atespace && name);
   return address;
 }
 
