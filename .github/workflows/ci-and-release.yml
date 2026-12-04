@@ -204,7 +204,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      packages: read
     outputs:
       published: ${{ steps.release.outputs.published }}
     env:
@@ -230,10 +229,6 @@ jobs:
             test "$count" = 1
             gh release download --repo "$GITHUB_REPOSITORY" "$RELEASE_TAG" --pattern deployment-manifest.json
             bash scripts/github-release-manifest.sh deployment-manifest.json
-            printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-            jq -r '.images[]' deployment-manifest.json | while IFS= read -r image; do
-              docker buildx imagetools inspect "$image"
-            done
             echo "published=true" >> "$GITHUB_OUTPUT"
           else
             echo "published=false" >> "$GITHUB_OUTPUT"
@@ -318,7 +313,7 @@ jobs:
         with:
           pattern: image-*
           path: image-results
-      - name: Attach the deployment manifest
+      - name: Verify public GHCR access and attach the deployment manifest
         run: |
           jq -s --arg repository "$GITHUB_REPOSITORY" --arg tag "$RELEASE_TAG" --arg commit "$GITHUB_SHA" \
             '{version: 1, repository: $repository, tag: $tag, commit: $commit, images: add}' \
