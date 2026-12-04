@@ -24,6 +24,7 @@ function fixture(options?: Parameters<typeof createAxSeleniumBroker>[2]) {
   };
   const grid = vi.fn(async (_url: string, init?: RequestInit) => {
     if (init?.method === "DELETE") return Response.json({ value: null });
+    if (_url.endsWith("/window")) return Response.json({ value: `CDwindow-${"d".repeat(32)}` });
     return Response.json({ value: { sessionId: gridSessionId, capabilities: {
       browserName: "chrome", "se:cdp": `ws://grid-advertisement.invalid/session/${gridSessionId}/se/cdp`, webSocketUrl: "ws://private-grid.invalid/bidi",
     } } });

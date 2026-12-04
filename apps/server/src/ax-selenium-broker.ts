@@ -143,7 +143,12 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
       const cdp = session?.cdp;
       if (!session || !cdp || !sameSession(session, sessionId) || session.closing || cdp.closed.signal.aborted ||
           !await bindings.permitsCommand(input, session.receipt) || cdp.closed.signal.aborted) return undefined;
-      return { endpoint: cdp.endpoint.href, closed: cdp.closed.signal };
+      const closed = cdp.closed.signal;
+      const window = await dispatch(session.lease.gridEndpoint, "GET", `/session/${sessionId}/window`);
+      const value: unknown = window.ok ? (await window.json() as { value?: unknown })?.value : undefined;
+      const pageTargetId = typeof value === "string" && /^(?:CDwindow-)?([a-f0-9]{32})$/iu.exec(value)?.[1];
+      if (!pageTargetId || closed.aborted || cdp.closed.signal !== closed) return undefined;
+      return { endpoint: cdp.endpoint.href, pageTargetId, closed };
     },
     async forward(input: PendingBrowserSession, method: string, path: string, body?: Uint8Array<ArrayBuffer>): Promise<Response> {
       if (method === "GET" && path === "/status") {

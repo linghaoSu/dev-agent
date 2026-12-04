@@ -10,6 +10,65 @@ const maxCommandPayload = 4 * 1024 * 1024;
 // Page.captureScreenshot wraps a supported 8 MiB PNG as base64 in one JSON reply.
 const maxReplyPayload = 12 * 1024 * 1024;
 
+const pageMethods = new Set([
+  "CSS.enable", "CSS.forcePseudoState", "DOM.enable", "DOM.getDocument", "DOM.querySelector",
+  "Emulation.setDeviceMetricsOverride", "Fetch.continueRequest", "Fetch.enable", "Fetch.fulfillRequest",
+  "Page.captureScreenshot", "Page.enable",
+]);
+
+function cdpFrame(data: Buffer, binary: boolean) {
+  if (binary) return undefined;
+  try {
+    const frame = JSON.parse(data.toString()) as { id?: unknown; method?: unknown; sessionId?: unknown;
+      params?: { targetId?: unknown; flatten?: unknown }; result?: { sessionId?: unknown } };
+    if (frame && typeof frame === "object" && !Array.isArray(frame)) return frame;
+  } catch {
+    // Invalid frames must never be forwarded to the private Grid.
+  }
+}
+
+function relayPage(targetId: string, client: InstanceType<typeof WebSocket>, remote: InstanceType<typeof WebSocket>, stop: () => void) {
+  let attachmentId: number | undefined;
+  let pageSession: string | undefined;
+  const pending = new Set<number>();
+  const send = (socket: InstanceType<typeof WebSocket>, body: string | Buffer, budget: number) => {
+    if (socket.readyState !== WebSocket.OPEN || socket.bufferedAmount + Buffer.byteLength(body) > budget) return stop();
+    socket.send(body, { binary: false }, (error?: Error) => { if (error) stop(); });
+  };
+  client.on("message", (data: Buffer, binary: boolean) => {
+    const frame = cdpFrame(data, binary);
+    if (!frame || typeof frame.id !== "number" || !Number.isSafeInteger(frame.id) || typeof frame.method !== "string") return stop();
+    if (!frame.sessionId && frame.method === "Target.getTargets") {
+      return send(client, JSON.stringify({ id: frame.id, result: { targetInfos: [{ targetId, type: "page" }] } }), maxReplyPayload);
+    }
+    if (!frame.sessionId && !pageSession && attachmentId === undefined && frame.method === "Target.attachToTarget" &&
+        frame.params?.targetId === targetId && frame.params.flatten === true) {
+      attachmentId = frame.id;
+      return send(remote, JSON.stringify({ id: frame.id, method: frame.method, params: { targetId, flatten: true } }), maxCommandPayload);
+    }
+    if (pageSession && frame.sessionId === pageSession && pageMethods.has(frame.method) && !pending.has(frame.id)) {
+      if (pending.size >= 128) return stop();
+      pending.add(frame.id);
+      return send(remote, JSON.stringify({ id: frame.id, method: frame.method, params: frame.params, sessionId: pageSession }), maxCommandPayload);
+    }
+    send(client, JSON.stringify({ id: frame.id, error: { code: -32602, message: "CDP command is outside the current browser page" } }), maxReplyPayload);
+  });
+  remote.on("message", (data: Buffer, binary: boolean) => {
+    const frame = cdpFrame(data, binary);
+    if (!frame) return stop();
+    if (attachmentId !== undefined && frame.id === attachmentId) {
+      attachmentId = undefined;
+      const sessionId = frame.result?.sessionId;
+      if (typeof sessionId === "string" && /^[a-f0-9]{32}$/iu.test(sessionId)) pageSession = sessionId;
+      return send(client, data, maxReplyPayload);
+    }
+    if (pageSession && frame.sessionId === pageSession &&
+        (typeof frame.id === "number" ? pending.delete(frame.id) : typeof frame.method === "string")) {
+      send(client, data, maxReplyPayload);
+    }
+  });
+}
+
 export function createAxSeleniumCdpUpgrade(options: {
   /** The HTTP/CDP listener accepts only the sealed task grant, never a viewer cookie. */
   authenticate: (grant: string, signal: AbortSignal) => Promise<PendingBrowserSession | undefined>;
@@ -56,7 +115,7 @@ export function createAxSeleniumCdpUpgrade(options: {
       });
       const refreshed = await options.authenticate(grant, signal);
       const same = refreshed && await options.broker.resolveCdp(refreshed, sessionId);
-      if (!same || same.closed !== target.closed || same.endpoint !== target.endpoint) throw new Error("CDP lease changed during upgrade");
+      if (!same || same.closed !== target.closed || same.endpoint !== target.endpoint || same.pageTargetId !== target.pageTargetId) throw new Error("CDP lease changed during upgrade");
       signal.throwIfAborted();
       target.closed.throwIfAborted();
       listener.handleUpgrade(request, socket, head, (client: InstanceType<typeof WebSocket>) => {
@@ -76,7 +135,7 @@ export function createAxSeleniumCdpUpgrade(options: {
           const deadline = AbortSignal.any([untilClosed.signal, AbortSignal.timeout(handshakeMs)]);
           deadline.addEventListener("abort", stop, { once: true });
           void options.authenticate(grant, deadline).then(current => current && options.broker.resolveCdp(current, sessionId)).then(current => {
-            if (deadline.aborted || !current || current.closed !== target.closed || current.endpoint !== target.endpoint) stop();
+            if (deadline.aborted || !current || current.closed !== target.closed || current.endpoint !== target.endpoint || current.pageTargetId !== target.pageTargetId) stop();
           }, stop).finally(() => {
             deadline.removeEventListener("abort", stop);
             checking = false;
@@ -84,14 +143,7 @@ export function createAxSeleniumCdpUpgrade(options: {
         }, handshakeMs);
         timer.unref();
         untilClosed.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
-        const relay = (from: InstanceType<typeof WebSocket>, to: InstanceType<typeof WebSocket>, maxBuffered: number) => {
-          from.on("message", (data: Buffer, isBinary: boolean) => {
-            if (to.readyState !== WebSocket.OPEN || to.bufferedAmount + data.length > maxBuffered) stop();
-            else to.send(data, { binary: isBinary }, (error?: Error) => { if (error) stop(); });
-          });
-        };
-        relay(client, remote, maxCommandPayload);
-        relay(remote, client, maxReplyPayload);
+        relayPage(target.pageTargetId, client, remote, stop);
       });
     } catch {
       upstream?.terminate();
