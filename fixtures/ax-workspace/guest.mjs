@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, mkdtempSync } from "node:fs";
+import { existsSync, readFileSync, mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
 import lifecycle from "./ax-lifecycle.cjs";
 import { checkPinnedHover } from "./hover.mjs";
@@ -12,9 +12,9 @@ const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" 
 
 async function check() {
   const root = mkdtempSync("/tmp/fixed-revision-");
-  const run = (name, request) => {
+  const run = (name, request, command = "prepare") => {
     const receipt = `${root}/state/.ci-agent/executions/${name}/workspace.json`;
-    const operation = spawnSync(process.execPath, ["/fixture/workspace.mjs", "prepare", root, receipt], {
+    const operation = spawnSync(process.execPath, ["/fixture/workspace.mjs", command, root, receipt], {
       input: JSON.stringify(request), encoding: "utf8", timeout: 10_000,
     });
     return { operation, receipt };
@@ -35,8 +35,21 @@ async function check() {
     project: input.project, mergeRequest: input.source.mergeRequest,
     headSha: input.expectedHeadSha, baseSha: input.baseSha,
   }, root);
+  const projectRequest = { config: input.config, project: input.project, expectedHeadSha: head,
+    source: { kind: "project", ownerId: "project-input" } };
+  const rejectedProject = run("other-project", {
+    ...projectRequest, project: { id: 102, pathWithNamespace: "synthetic/other" },
+  });
+  assert.equal(rejectedProject.operation.status, 1);
+  assert.equal(existsSync(rejectedProject.receipt), false);
+  const preparedProject = run("project-input", projectRequest);
+  assert.equal(preparedProject.operation.status, 0, preparedProject.operation.stderr);
+  const project = JSON.parse(readFileSync(preparedProject.receipt, "utf8"));
+  assert.equal(project.headSha, head);
+  assert.equal(git(project.workspacePath, "rev-parse", "HEAD"), head);
+  const projectInput = await lifecycle.checkProjectInputs(root, project, git, run);
   const { proof, stop } = await lifecycle.launchAxLifecycle(root, result.workspacePath, head);
-  return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, ...hover } };
+  return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, ...hover, projectInput } };
 }
 
 createServer(async (request, response) => {

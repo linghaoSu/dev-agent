@@ -96,13 +96,22 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 		Unavailable          bool
 		Pid                  int
 		Content              string
+		ProjectInput         struct {
+			PinnedHead         string
+			RecoveredInstalls  int
+			CrossScopeRejected bool
+		}
 	}
 	if err := json.Unmarshal([]byte(body), &guest); err != nil || !guest.InvalidOwnerRejected ||
 		guest.Head != host.Head || guest.Base != host.Base || guest.Tip != host.Tip ||
 		guest.HeadPath != "current.ts" || guest.BasePath != "previous.ts" || !guest.Unavailable ||
-		guest.Pid <= 0 || guest.Content != host.Docker.Content {
+		guest.Pid <= 0 || guest.Content != host.Docker.Content ||
+		guest.ProjectInput.PinnedHead != host.Head || guest.ProjectInput.RecoveredInstalls != 2 ||
+		!guest.ProjectInput.CrossScopeRejected {
 		t.Fatalf("Guest did not match the host pinned revision and advanced branch: %v", err)
 	}
+	t.Logf("AX project inputs image=%s pinned-head=%s recovered-installs=%d cross-scope-rejected=true",
+		image, guest.ProjectInput.PinnedHead, guest.ProjectInput.RecoveredInstalls)
 	cancelled, err := callActorPath(t, actor, "POST", "/stop-fixed-revision")
 	if err != nil {
 		t.Fatal(err)
