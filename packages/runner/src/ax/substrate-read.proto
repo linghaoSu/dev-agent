@@ -26,6 +26,7 @@ message ActorTemplate {
   ResourceMetadata metadata = 1;
   Selector worker_selector = 2;
   repeated Container containers = 3;
+  repeated Volume volumes = 4;
   SandboxConfig sandbox_config = 6;
 }
 message Selector { map<string, string> match_labels = 1; }
@@ -37,4 +38,14 @@ message Container {
   repeated string args = 4;
   repeated VolumeMount volume_mounts = 7;
 }
-message VolumeMount { string name = 1; string mount_path = 2; }
+// read_only is additive in the read-only durable-dir component set (#31).
+message VolumeMount { string name = 1; string mount_path = 2; bool read_only = 3; }
+message Volume {
+  string name = 1;
+  SourcePresence durable_dir = 2;
+  SourcePresence external_volume_template = 3;
+  SourcePresence system_info = 5;
+  SourcePresence image = 6;
+}
+// The verifier only needs source kind. It does not read external storage or trust data.
+message SourcePresence {}
