@@ -232,9 +232,16 @@ async function installInputs(operation: AxInstallInputsOperation): Promise<void>
       total += stat.size;
       assertAxInputSize(total);
       const handle = await open(filename, constants.O_RDONLY | constants.O_NOFOLLOW);
-      try { files[name] = await handle.readFile("utf8"); } finally { await handle.close(); }
+      try {
+        const data = await handle.readFile();
+        if (operation.platform && createHash("sha256").update(data).digest("hex") !== operation.platform.inputSha256) {
+          throw new Error("AX project platform input does not match its sealed digest");
+        }
+        files[name] = data.toString("utf8");
+      } finally { await handle.close(); }
     }
-    await hostAgentInputWriter(operation.workspacePath).writeFiles(operation.directory, files, operation.remove);
+    await hostAgentInputWriter(operation.workspacePath, operation.platform ? { skipGitExclude: true } : undefined)
+      .writeFiles(operation.directory, files, operation.remove);
   } finally {
     await rm(operation.staging, { recursive: true, force: true });
   }
@@ -256,13 +263,20 @@ async function operate(root: string, receipt?: string): Promise<void> {
       !/^[A-Za-z0-9_.-]+$/.test(workspace.slice(prefix.length)) || [".", ".."].includes(workspace.slice(prefix.length))) {
     throw new Error("AX workspace operation must target a direct managed repository");
   }
-  const exists = await lstat(workspace).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT" && operation.kind === "discardIssue") return undefined;
-    throw error;
-  });
   const auth = { token: "", username: "oauth2", hardenPreparation: true };
-  if (exists && (!exists.isDirectory() || (operation.kind !== "discardIssue" && !await isReusableWorkspace(workspace, auth)))) {
-    throw new Error("AX workspace operation requires a plain repository rooted at the managed path");
+  if (operation.kind === "installInputs" && operation.platform) {
+    await assertPrivateDirectory(root);
+    await assertPrivateDirectory(path.dirname(workspace));
+    await mkdir(workspace, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
+    await assertPrivateDirectory(workspace);
+  } else {
+    const exists = await lstat(workspace).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" && operation.kind === "discardIssue") return undefined;
+      throw error;
+    });
+    if (exists && (!exists.isDirectory() || (operation.kind !== "discardIssue" && !await isReusableWorkspace(workspace, auth)))) {
+      throw new Error("AX workspace operation requires a plain repository rooted at the managed path");
+    }
   }
   const provider = new WorkspaceProvider({ ...input.config, workspaceRoot: path.join(root, "repositories") });
   let result: AxWorkspaceOperationResult;

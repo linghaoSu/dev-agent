@@ -12,6 +12,7 @@ import path from "node:path";
 import type { AgentName, ChangeNoticeItem, ChangeNoticeRecord, Task } from "@ci-agent/shared";
 
 import { extractBalancedJsonObjects, extractFencedJsonBlocks } from "../../json-extraction.ts";
+import { CHANGE_NOTICE_INPUT_FILE } from "../../ports/project-platform-input.ts";
 import { DEFAULT_WORKSPACE_CONTAINER_PATH } from "../../workspace-container-path.ts";
 import { impactTotals, impactedItems } from "./export-impact.ts";
 import { resolveProjectTaskAgent } from "../../project-task-agent.ts";
@@ -19,7 +20,7 @@ import type { TaskEnqueuePort } from "../../ports/task-enqueue.ts";
 import type { PreferenceSettingsStore, ProjectProfileStore, TaskQueueStore } from "../../store.ts";
 
 export const CHANGE_NOTICE_PAYLOAD_KEY = "changeNotice";
-export const CHANGE_NOTICE_INPUT_FILE = "change-notice-input.json";
+export { CHANGE_NOTICE_INPUT_FILE } from "../../ports/project-platform-input.ts";
 /** `PROFILE_NOTICE_MONTHLY_LIMIT` default (§2.5.8). */
 export const DEFAULT_NOTICE_MONTHLY_LIMIT = 20;
 const MIGRATION_MAX = 400;

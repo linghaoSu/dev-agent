@@ -6,10 +6,11 @@
  */
 import { PROFILE_RULE_CATEGORIES, PROFILE_RULE_LIMITS, PROFILE_RULE_STRENGTHS, PROFILE_RULE_TRIGGERS } from "@ci-agent/shared";
 
+import { PROFILE_HARVEST_INPUT_FILE } from "../../ports/project-platform-input.ts";
 import { DEFAULT_WORKSPACE_CONTAINER_PATH } from "../../workspace-container-path.ts";
 
 /** The file phase 1 writes into the task's scratch directory. */
-export const PROFILE_HARVEST_INPUT_FILE = "harvest-input.json";
+export { PROFILE_HARVEST_INPUT_FILE } from "../../ports/project-platform-input.ts";
 /** §2.2.4: candidates kept from one run. */
 export const PROFILE_HARVEST_MAX_CANDIDATES = 15;
 

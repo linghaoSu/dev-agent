@@ -20,7 +20,7 @@ import type { AgentInputWriter } from "./ports/task-handler.ts";
 const execFileAsync = promisify(execFileCallback);
 
 /** Writes into `workspacePath` on this server's disk; the top level of each written directory is kept out of git. */
-export function hostAgentInputWriter(workspacePath: string): AgentInputWriter {
+export function hostAgentInputWriter(workspacePath: string, options?: { skipGitExclude?: true }): AgentInputWriter {
   return {
     async writeFiles(relativeDirectory, files, remove = []) {
       const directory = await ensureRealInputDirectory(workspacePath, relativeDirectory);
@@ -33,7 +33,7 @@ export function hostAgentInputWriter(workspacePath: string): AgentInputWriter {
       for (const [name, content] of Object.entries(files)) {
         await writeFileNoFollow(path.join(directory, name), content);
       }
-      await excludeFromGit(workspacePath, `/${relativeDirectory.split("/")[0]}/`);
+      if (!options?.skipGitExclude) await excludeFromGit(workspacePath, `/${relativeDirectory.split("/")[0]}/`);
     },
   };
 }
