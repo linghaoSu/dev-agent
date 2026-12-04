@@ -21,6 +21,7 @@ import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-to
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
 import type { ControlledRuntimeRecord } from "../../apps/server/src/task-control-types.ts";
+import { TaskControlError } from "../../apps/server/src/task-control.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
@@ -106,24 +107,47 @@ try {
   console.log(`Worker fixture: ${stage}`);
   backend = await within(stage, 45_000, loadAxBackend(config, store, { credentialDelivery }));
   assert(backend?.worker.controlled);
+  let fixtureTaskId: string | undefined;
+  const controlStore = backend.worker.controlled.store;
+  const registerInitialTurn = controlStore.registerInitialTurn.bind(controlStore);
+  controlStore.registerInitialTurn = async input => {
+    if (input.taskId !== fixtureTaskId) return registerInitialTurn(input);
+    const started = performance.now();
+    console.log("Worker TaskControl initial registration entered");
+    try {
+      const state = await registerInitialTurn(input);
+      console.log(`Worker TaskControl initial registration committed elapsedMs=${Math.round(performance.now() - started)}`);
+      return state;
+    } catch (error) {
+      const kind = error instanceof TaskControlError && /^[a-z_]{1,64}$/u.test(error.code) ? error.code :
+        error instanceof Error && /(?:timed out|deadline)/iu.test(error.message) ? "deadline" : "other";
+      console.log(`Worker TaskControl initial registration failed kind=${kind} elapsedMs=${Math.round(performance.now() - started)}`);
+      throw error;
+    }
+  };
   const guest = backend.worker.guest;
   const readGuest = guest.readFile.bind(guest);
   guest.readFile = async function* (...args: Parameters<typeof readGuest>) {
     const filename = path.posix.basename(args[1]);
     const attestation = /^(codex|node|ax-task-runner|git|codex-code-mode-host|codex-controlled-image-pins[.]json|(?:ax-(?:execute|workspace)|codex-controlled-(?:bridge|quiescence|environment))[.]mjs)$/.test(filename);
+    const stageFile = args[0].atespace === fixtureAtespace && args[1].startsWith("/workspace/") &&
+      (filename === "request.json" ? "sealed-request" : filename === "auth.json" && args[1].includes("/private/") ? "native-auth" : undefined);
+    const started = performance.now();
     if (attestation) console.log(`Worker Guest ReadFile start target=${filename}`);
+    if (stageFile) console.log(`Worker Guest ReadFile start kind=${stageFile}`);
     let bytes = 0;
     try {
       for await (const chunk of readGuest(...args)) {
-        bytes += chunk.length;
+        if (attestation) bytes += chunk.length;
         yield chunk;
       }
       if (attestation) console.log(`Worker Guest ReadFile complete target=${filename} bytes=${bytes}`);
+      if (stageFile) console.log(`Worker Guest ReadFile complete kind=${stageFile} elapsedMs=${Math.round(performance.now() - started)}`);
     } catch (error) {
-      if (attestation) {
-        const code = error && typeof error === "object" && "code" in error && Number.isSafeInteger(error.code) ? error.code : "unknown";
-        console.log(`Worker Guest ReadFile failed target=${filename} grpcCode=${code}`);
-      }
+      const candidate = error && typeof error === "object" && "code" in error ? error.code : undefined;
+      const code = typeof candidate === "number" && Number.isInteger(candidate) && candidate >= 0 && candidate <= 16 ? candidate : "unknown";
+      if (attestation) console.log(`Worker Guest ReadFile failed target=${filename} grpcCode=${code}`);
+      if (stageFile) console.log(`Worker Guest ReadFile failed kind=${stageFile} grpcCode=${code} aborted=${args[2]?.aborted === true} elapsedMs=${Math.round(performance.now() - started)}`);
       throw error;
     }
   };
@@ -157,6 +181,7 @@ try {
     trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" }, project, mergeRequest,
     triggerActor: { gitlabUserId: 1, username: "fixture" }, payload: { object_kind: "merge_request" }, headSha: fixture.head,
   });
+  fixtureTaskId = task.id;
   assert.equal(task.status, "PENDING");
   assert.equal(savedRunnerRoute(task), undefined);
   async function readWire() {
@@ -258,7 +283,6 @@ try {
         effectiveNoProxyMatches: false, effectiveSystemTrust: false, effectiveCwdMatches: false,
         bridgeTurnStarted: false, bridgeTurnCompleted: false, bridgeErrorEvent: false, bridgeNativeExit: false,
         bridgeRuntimeUnknown: false, bridgeJournalRead: false, turnErrors: [] };
-      let brokerPort;
       try {
         result.matchedNativeBirth = matchesBirth();
         const owner = fs.readFileSync(dir + "/status", "utf8").match(/^Uid:\\s+(\\d+)\\s+(\\d+)/m);
@@ -285,10 +309,7 @@ try {
             Boolean(ca) && fs.readFileSync("/etc/ssl/certs/ca-certificates.crt", "utf8").includes(ca);
           result.effectiveCwdMatches = fs.readlinkSync(dir + "/cwd") === cwd;
           if (!matchesBirth()) throw Error("process birth changed");
-          if (result.effectiveProxyMatches && result.effectiveNoProxyMatches && result.effectiveSystemTrust) {
-            const port = Number(new URL(selected.HTTP_PROXY).port);
-            if (port > 0 && port <= 65535) brokerPort = port;
-          }
+
         }
       } catch { result.matchedNativeBirth = false; }
       try {
@@ -326,59 +347,7 @@ try {
           result.bridgeJournalRead = true;
         } finally { fs.closeSync(fd); }
       } catch {}
-      async function probeBrokerClose() {
-        // Check the actual Actor-local broker in the frozen synthetic process
-        // environment. Send no model data or auth header and keep the target fixed.
-        if (!brokerPort || !result.matchedNativeBirth || !result.matchedNativeUid) return undefined;
-        const http = require("node:http"), tls = require("node:tls");
-        return new Promise(resolve => {
-          const observation = { connect: false, tls: false, full426: false, close: "timeout" };
-          let transport, encrypted, done = false;
-          function finish(close) {
-            if (done) return;
-            done = true;
-            observation.close = close;
-            clearTimeout(timer);
-            request.destroy();
-            encrypted?.destroy();
-            transport?.destroy();
-            resolve(observation);
-          }
-          const timer = setTimeout(() => finish("timeout"), 1_800);
-          const request = http.request({
-            hostname: "127.0.0.1", port: brokerPort, method: "CONNECT", path: "api.openai.com:443",
-            headers: { Host: "api.openai.com:443" },
-          });
-          request.once("error", () => finish("transport-error"));
-          request.once("response", response => { response.resume(); finish("proxy-refused"); });
-          request.once("connect", (response, socket, head) => {
-            transport = socket;
-            observation.connect = response.statusCode === 200 && !head.length;
-            if (!observation.connect) return finish("proxy-refused");
-            encrypted = tls.connect({ socket, servername: "api.openai.com",
-              ca: fs.readFileSync("/etc/ssl/certs/ca-certificates.crt"), rejectUnauthorized: true });
-            encrypted.once("error", () => finish(observation.tls ? "transport-error" : "tls-error"));
-            encrypted.once("secureConnect", () => {
-              observation.tls = encrypted.authorized;
-              encrypted.write([
-                "GET /v1/responses HTTP/1.1", "Host: api.openai.com", "Connection: Upgrade", "Upgrade: websocket",
-                "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "", "",
-              ].join("\\r\\n"));
-            });
-            let bytes = "";
-            encrypted.on("data", value => {
-              bytes += value.toString("ascii");
-              if (bytes.length > 1_024) return finish("over-budget");
-              observation.full426 = bytes ===
-                "HTTP/1.1 426 Upgrade Required\\r\\nConnection: close\\r\\nContent-Length: 0\\r\\n\\r\\n";
-            });
-            encrypted.once("end", () => finish("eof"));
-            encrypted.once("close", () => finish("closed"));
-          });
-          request.end();
-        });
-      }
-      probeBrokerClose().then(brokerClose => process.stdout.write(JSON.stringify({ ...result, brokerClose })));
+      process.stdout.write(JSON.stringify(result));
     `;
     let probeStage = "compile";
     try {
@@ -404,7 +373,6 @@ try {
       probeStage = "parse";
       const observed = JSON.parse(receipt) as Record<string, unknown> & {
         turnErrors?: Array<{ kind?: unknown; retry?: unknown; status?: unknown }>;
-        brokerClose?: { connect?: unknown; tls?: unknown; full426?: unknown; close?: unknown };
       };
       const fields = ["matchedNativeBirth", "matchedNativeUid", "effectiveProxyMatches", "effectiveNoProxyMatches",
         "effectiveSystemTrust", "effectiveCwdMatches", "bridgeTurnStarted", "bridgeTurnCompleted",
@@ -416,13 +384,7 @@ try {
         kind: typeof error?.kind === "string" && allowed.includes(error.kind) ? error.kind : "unclassified",
         retry: error?.retry === true, status: httpStatus(error?.status),
       })) : [];
-      const close = observed.brokerClose;
-      const closeKinds = ["eof", "closed", "timeout", "transport-error", "tls-error", "proxy-refused", "over-budget"];
-      const brokerClose = close ? {
-        connect: close.connect === true, tls: close.tls === true, full426: close.full426 === true,
-        close: typeof close.close === "string" && closeKinds.includes(close.close) ? close.close : "unavailable",
-      } : undefined;
-      return { ...verified, nativeInspection: Object.fromEntries(fields.map(key => [key, observed[key] === true])), errors, brokerClose };
+      return { ...verified, nativeInspection: Object.fromEntries(fields.map(key => [key, observed[key] === true])), errors };
     } catch {
       return { ...verified, nativeInspection: "unavailable", probeStage };
     }
@@ -471,6 +433,7 @@ try {
 
   const awaitTerminal = async (id: string) => {
     let last = "", lastSide = "";
+    let firstRetention = false;
     const safe = (value?: string) => value && /^[a-zA-Z0-9_-]{1,50}$/.test(value) ? value : "none";
     let latest: Task | undefined;
     for (let attempt = 0; attempt < 120; attempt++) {
@@ -510,9 +473,12 @@ try {
       if (state !== last) {
         console.log(`Worker fixture: ${stage} state=${state}`);
         const reason = payload?.axRecoveryRetention?.reason;
-        if (reason) {
+        if (reason && !firstRetention) {
+          firstRetention = true;
           const code = /^AX controlled backend: ([a-z_]{1,80})(?: \(([a-zA-Z0-9_.-]{1,70})\))?$/.exec(reason);
-          console.log(`Worker preparation retention reason=${code ? JSON.stringify(code.slice(1).filter(Boolean)) : "unclassified"}`);
+          const runtimeCode = /^Controlled task execution pending: (controlled_worker_[a-z_]{1,48})(?: \(([a-z_]{1,48})(?:: [^)]*)?\))?$/u.exec(reason);
+          const known = code ?? runtimeCode;
+          console.log(`Worker preparation retention reason=${known ? JSON.stringify(known.slice(1).filter(Boolean)) : "unclassified"}`);
         }
       }
       last = state;
