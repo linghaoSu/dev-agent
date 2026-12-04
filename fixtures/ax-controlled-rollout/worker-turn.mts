@@ -55,6 +55,8 @@ try {
   });
   assert.match(fixture.head, /^[a-f0-9]{40}$/);
   assert.notEqual(fixture.head, fixture.base);
+  assert.equal((await client.getUser(1))?.state, "active");
+  assert.equal((await client.getProjectMemberAll(123, 1))?.access_level, 40);
   const credential = await store.createCredential({ method: "apikey", agent: "codex", label: "Synthetic native key",
     ownerGitlabUserId: 1, ownerUsername: "fixture", storageDir: "native-fixture", verifiedOk: true,
     verifiedAt: new Date().toISOString() });

@@ -41,6 +41,7 @@ const changes = [{ old_path: file, new_path: file, new_file: false, renamed_file
 const supplied = new Map([
   ["/receipt", { project, mergeRequest: mr, head, base }],
   ["/api/v4/projects/123", project],
+  ["/api/v4/users/1", { id: 1, username: "fixture", state: "active" }],
   ["/api/v4/projects/123/merge_requests/1", mr],
   ["/api/v4/projects/123/merge_requests/1/diffs", changes],
   ["/api/v4/projects/123/merge_requests/1/changes", { ...mr, changes }],
