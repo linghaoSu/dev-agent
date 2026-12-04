@@ -54,7 +54,7 @@ async function fixture() {
   const bag = { row, control: undefined as any, sessions: 0, runtimes: 0, usage: 0, databaseSkewMs: 0,
     credential: { id: credentialId, ownerGitlabUserId: 7, agent: "codex", method: "oauth", storageDir: credentialId, fingerprint: credentialFingerprintForFiles("codex", new Map([["auth.json", source]])),
       disabledReason: null as string | null, verifiedOk: true, verifiedAt: new Date(), verificationCode: "ok" },
-    rows: [axMergeRequestWriterKey(1, 57), axNativeCredentialKey("codex", credentialId)].sort().map(key => ({ key, token: randomUUID(), taskId,
+    rows: [axMergeRequestWriterKey(1, 57), axNativeCredentialKey("codex", credentialId)].sort().map(key => ({ backend: "ax", key, token: randomUUID(), taskId,
       attemptId: prepared.plan.execution.executionId, executionJson: structuredClone(prepared.plan.execution), syncComplete: false, syncOperationToken: null as string | null })) };
   const matches = (value: any, where: any): boolean => Object.entries(where).every(([key, expected]) => {
     if (key === "OR") return (expected as any[]).some(test => matches(value, test));
@@ -80,7 +80,7 @@ async function fixture() {
     task: { findUnique: async () => structuredClone(bag.row),
       update: async ({ data }: any) => { Object.assign(bag.row, structuredClone(data)); return structuredClone(bag.row); },
       updateMany: async ({ where, data }: any) => { if (!matches(bag.row, where)) return { count: 0 }; Object.assign(bag.row, structuredClone(data)); return { count: 1 }; } },
-    axCredentialReservation: { findMany: async () => structuredClone(bag.rows),
+    axCredentialReservation: { findMany: async ({ where }: any) => structuredClone(bag.rows.filter(row => matches(row, where))),
       count: async () => bag.rows.length,
       deleteMany: async ({ where }: any) => { const before = bag.rows.length; bag.rows = bag.rows.filter(row => !matches(row, where)); return { count: before - bag.rows.length }; } },
     agentCredential: { findUnique: async () => structuredClone(bag.credential),

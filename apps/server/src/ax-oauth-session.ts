@@ -436,7 +436,7 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
             }
             await this.cleanupClaudeCopilotGuestExit(task, claim, checkpoint);
           } else if (checkpoint.execution.executionId === agentId) {
-            const reservations = await db.axCredentialReservation.count({ where: { taskId: task.id, attemptId: agentId } });
+            const reservations = await db.axCredentialReservation.count({ where: { backend: "ax", taskId: task.id, attemptId: agentId } });
             // Deletion may have succeeded immediately before a server crash.
             if (!reservations && task.agent === "codex" && await confirmedAxHistoryArchive(db, { ...claim,
                 execution: checkpoint.execution, key: parseEncryptionKey(this.deps.config.gitlabUserTokenEncryptionKey) })) {
@@ -492,7 +492,7 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
     const { db, client, config } = this.deps;
     const { execution } = checkpoint;
     const writerKey = task.mergeRequest ? axMergeRequestWriterKey(task.project.id, task.mergeRequest.iid) : undefined;
-    const rows = await db.axCredentialReservation.findMany({ where: { taskId: task.id, attemptId: execution.executionId } });
+    const rows = await db.axCredentialReservation.findMany({ where: { backend: "ax", taskId: task.id, attemptId: execution.executionId } });
     if (rows.some(row => row.key !== writerKey)) throw new Error("AX Session reservation identity changed");
     const remote = await client.getTask(execution.task);
     if (remote) {
@@ -514,7 +514,7 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
     const { db, store, guest, config, client } = this.deps;
     await ownedAxSessionCleanupRuntime(db, claim);
     if (task.agent === "codex") await this.archiveExited(task, claim, metadata, execution);
-    const rows = await db.axCredentialReservation.findMany({ where: { taskId: task.id, attemptId: execution.executionId } });
+    const rows = await db.axCredentialReservation.findMany({ where: { backend: "ax", taskId: task.id, attemptId: execution.executionId } });
     const nativeKey = (metadata.actualProvider ?? "default") === "default"
       ? axNativeCredentialKey(task.agent, metadata.injection?.credentialId) : undefined;
     const writerKey = task.mergeRequest ? axMergeRequestWriterKey(task.project.id, task.mergeRequest.iid) : undefined;
@@ -588,7 +588,7 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
     if (!isPreparedAxSessionWorkspace(checkpoint, claim)) throw new Error("AX Session workspace launch is unconfirmed");
     const ref = checkpoint.execution.task;
     const reservations = await db.axCredentialReservation.count({ where: {
-      taskId: claim.taskId, attemptId: { in: [checkpoint.execution.executionId, axSessionExecutionId(claim.sessionId, claim.gitlabUserId, "agent")] },
+      backend: "ax", taskId: claim.taskId, attemptId: { in: [checkpoint.execution.executionId, axSessionExecutionId(claim.sessionId, claim.gitlabUserId, "agent")] },
     } });
     if (reservations) throw new Error("AX Session workspace credentials are retained");
     const native = await client.getTask(ref);
@@ -626,7 +626,7 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
     // No agent RPC was issued. The closed Session scope is safe even when
     // upload failed before a sealed request became readable.
     await this.deps.delivery.revoke({ taskId: input.task.id, sessionId: input.sessionId });
-    const rows = await db.axCredentialReservation.findMany({ where: { taskId: input.task.id, attemptId: agentId } });
+    const rows = await db.axCredentialReservation.findMany({ where: { backend: "ax", taskId: input.task.id, attemptId: agentId } });
     for (const row of rows) await releaseAxUnstartedCredentialReservation(db, { taskId: input.task.id, runOwner,
       attemptId: agentId, key: row.key, token: row.token, session: { sessionId: input.sessionId, gitlabUserId: input.user.id },
       ...(input.task.mergeRequest && row.key === axMergeRequestWriterKey(input.task.project.id, input.task.mergeRequest.iid) ? { mrWriter: true as const } : {}) });

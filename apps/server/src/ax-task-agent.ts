@@ -600,7 +600,7 @@ export async function cleanupTaskAxNativeAgent(input: {
   }, AX_TERMINAL_CLEANUP_HEARTBEAT_MS);
   heartbeat.unref?.();
   try {
-    const rows = await input.db.axCredentialReservation.findMany({ where: { taskId: task.id } });
+    const rows = await input.db.axCredentialReservation.findMany({ where: { taskId: task.id, backend: "ax" } });
     if (!rows.length) {
       // A provider execution without a writer (an Issue or project task, or a read-only snapshot task) holds no row at
       // all: it is still stopped. So is a workspace stage execution a task was ended during (its preparation takes no
