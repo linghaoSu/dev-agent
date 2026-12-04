@@ -1690,21 +1690,25 @@ export class Worker {
         // Phase 2 2.3-1: the private files live under one execution's home, so each AX stage (a round of a handler
         // that drives its own rounds) gets its own copy; the task's single run stays the "initial" stage.
         const resumeAxAsk = axAskRecovery !== undefined;
-        const publishedReview = isAxAsk && !resumeAxAsk
-          ? await this.prepareAxAskPublishedReview(executionTask, runnerAbortController.signal)
-          : undefined;
-        const askContext = isAxAsk && !resumeAxAsk
-          ? await this.loadAxAskContext(executionTask, runOwner, runnerAbortController.signal)
-          : undefined;
+        const freshAxAsk = isAxAsk && !resumeAxAsk;
+        let axAskEvidencePrompt: string | undefined;
+        if (freshAxAsk) {
+          const provenance = providerResolvedFromTask(executionTask);
+          if (executionTask.command?.kind !== "ask" || provenance?.actual !== "default" || provenance.nativeMethod !== "oauth") {
+            throw new AxDeterministicRefusalError("AX 公开问答需要原生 Codex OAuth");
+          }
+          const { axMrAskEvidencePrompt } = await import("./ax-mr-ask-readonly.ts");
+          const published = await this.prepareAxAskPublishedReview(executionTask, runnerAbortController.signal);
+          const context = await this.loadAxAskContext(executionTask, runOwner, runnerAbortController.signal);
+          axAskEvidencePrompt = axMrAskEvidencePrompt(executionTask.command.message, context, published);
+        }
         type AxStageFiles = Awaited<ReturnType<typeof import("./ax-task-files.ts").prepareAxTaskFiles>>;
         const axFilesFor = async (stage: string): Promise<AxStageFiles> => (await import("./ax-task-files.ts")).prepareAxTaskFiles({
           taskId: executionTask.id, config: this.config, executionRoot: "/workspace/.ci-agent-runtime",
           executionId: (await import("./ax-task-agent.ts")).taskAxAgentExecutionId(executionTask.id, stage),
           skills, capabilities: artifactPreparation.capabilities,
-          ...(stage === "initial" && publishedReview !== undefined ? { publishedReview } : {}),
-          ...(stage === "initial" && askContext !== undefined ? { askContext } : {}),
         });
-        const axInitialFiles = ax && !resumeAxAsk ? await axFilesFor("initial") : undefined;
+        const axInitialFiles = ax && !isAxAsk ? await axFilesFor("initial") : undefined;
         // Phase 2 2.3-6b-3: the first round resumes the review's session from its history file (prepareAxSnapshotResume).
         const axFiles = axInitialFiles && runnerContextPreparation.axResumeFiles
           ? { ...axInitialFiles, privateFiles: [...axInitialFiles.privateFiles, ...runnerContextPreparation.axResumeFiles] } : axInitialFiles;
@@ -1745,8 +1749,7 @@ export class Worker {
             artifactPromptWarnings,
             {
               integrationParamPrefixes: this.config.integrationParamPrefixes ?? [],
-              ...(stageFiles?.axAskPublishedReviewFile ? { axAskPublishedReviewFile: stageFiles.axAskPublishedReviewFile } : {}),
-              ...(stageFiles?.askContextFile ? { axAskContextFile: stageFiles.askContextFile } : {}),
+              ...(axAskEvidencePrompt !== undefined ? { axAskEvidencePrompt } : {}),
               // Capability modules' prompts (1.3 H7a): the agent task handlers registered for the trigger.
               modulePrompts: this.modulePrompts(),
               unavailableRoleSkill: this.unavailableRoleSkills.get(taskForRun.id),
@@ -1924,6 +1927,7 @@ export class Worker {
                 taskRef: (await import("./ax-task-sandbox.ts")).taskAxSandboxRef(executionTask), taskId: executionTask.id, runOwner, stage: axStage?.stage ?? "initial", options, tokenPhase: axStage?.tokenPhase,
                 onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); }, ...(roundOutput ? { onOutput: roundOutput } : {}),
                 injection, privateFiles: (axStage?.files ?? axFiles)?.privateFiles, ...(axAskRecovery ? { resumeExecution: axAskRecovery } : {}),
+                ...(freshAxAsk ? { evidenceOnly: true } : {}),
                 timeoutMs: ax.timeoutMs, redactor: state.persistRedactor });
             if (capturedOutput && captured) {
               // One by one: a spread of many short chunks would exceed the engine's argument limit (!662 review).

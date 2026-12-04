@@ -30,7 +30,6 @@ case "$component" in
     ;;
   runner)
     args+=(--build-arg NPM_REGISTRY=https://registry.npmjs.org
-           --build-arg CODEX_CLI_VERSION=0.174.0
            --build-arg OPENCODE_CLI_VERSION=1.19.6)
     ;;
 esac
