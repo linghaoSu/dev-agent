@@ -446,7 +446,7 @@ describe("WorkspaceProvider local Git integration", () => {
     await expect(runGit(["rev-parse", "--verify", "feature"], secondStrayBarePath)).rejects.toThrow();
   }, GIT_INTEGRATION_TIMEOUT_MS);
 
-  it("an explicit rebase push ignores inherited destination and multi-ref push config", async () => {
+  it("rebases and publishes only the intended ref, refusing a stale lease and preserving an already-pushed head", async () => {
     const tempRoot = await createTempRoot();
     const gitlabRoot = path.join(tempRoot, "gitlab");
     const workspaceRoot = path.join(tempRoot, "workspaces");
@@ -459,6 +459,11 @@ describe("WorkspaceProvider local Git integration", () => {
     await runGit(["checkout", "-B", "feature"], seedRepo);
     await commitFile(seedRepo, "feature.txt", "feature\n", "feature");
     await runGit(["push", "origin", "feature"], seedRepo);
+
+    await runGit(["checkout", "main"], seedRepo);
+    await commitFile(seedRepo, "target.txt", "target advance\n", "advance target");
+    await runGit(["push", "origin", "main"], seedRepo);
+    const targetSha = (await runGit(["rev-parse", "refs/heads/main"], barePath)).trim();
 
     const provider = createProvider(gitlabRoot, workspaceRoot);
     const mergeRequest: MergeRequestRef = {
@@ -493,19 +498,38 @@ describe("WorkspaceProvider local Git integration", () => {
     );
 
     const prepared = await provider.prepareMergeRequest(project, mergeRequest);
-    await commitFile(prepared.workspacePath, "fix.txt", "agent fix\n", "fix: rebase follow-up");
-    const pushedSha = (await runGit(["rev-parse", "HEAD"], prepared.workspacePath)).trim();
     const expectedRemoteSha = (await runGit(["rev-parse", "refs/remotes/origin/feature"], prepared.workspacePath)).trim();
-    expect(expectedRemoteSha).toBe((await runGit(["rev-parse", "feature"], barePath)).trim());
-    const pushRemote = (await runGit(["config", "--local", "--get", "ci-agent.pushRemote"], prepared.workspacePath)).trim();
-    await runGit([
-      "push",
-      `--force-with-lease=refs/heads/${mergeRequest.sourceBranch}:${expectedRemoteSha}`,
-      pushRemote,
-      `HEAD:refs/heads/${mergeRequest.sourceBranch}`,
-    ], prepared.workspacePath);
+    await runGit(["rebase", "origin/main"], prepared.workspacePath);
+    const pushedSha = (await runGit(["rev-parse", "HEAD"], prepared.workspacePath)).trim();
+    expect(pushedSha).not.toBe(expectedRemoteSha);
+    expect((await runGit(["rev-parse", "HEAD^"], prepared.workspacePath)).trim()).toBe(targetSha);
+    expect(await runGit(["show", "HEAD:feature.txt"], prepared.workspacePath)).toBe("feature\n");
 
-    expect((await runGit(["rev-parse", "feature"], barePath)).trim()).toBe(pushedSha);
+    await runGit(["checkout", "feature"], seedRepo);
+    await commitFile(seedRepo, "remote.txt", "concurrent source advance\n", "advance source");
+    await runGit(["push", "origin", "feature"], seedRepo);
+    const concurrentSha = (await runGit(["rev-parse", "refs/heads/feature"], barePath)).trim();
+    const pushRemote = (await runGit(["config", "--local", "--get", "ci-agent.pushRemote"], prepared.workspacePath)).trim();
+    const pushRebasedHead = (expected: string) => runGit([
+      "push",
+      `--force-with-lease=refs/heads/${mergeRequest.sourceBranch}:${expected}`,
+      pushRemote,
+      "HEAD:refs/heads/feature",
+    ], prepared.workspacePath);
+    await expect(pushRebasedHead(expectedRemoteSha)).rejects.toThrow(/stale info/);
+    expect((await runGit(["rev-parse", "refs/heads/feature"], barePath)).trim()).toBe(concurrentSha);
+
+    await runGit(["fetch", "origin", "feature"], prepared.workspacePath);
+    expect((await runGit(["rev-parse", "refs/remotes/origin/feature"], prepared.workspacePath)).trim()).toBe(concurrentSha);
+    await runGit(["checkout", "-B", "feature", "origin/feature"], prepared.workspacePath);
+    await runGit(["rebase", "origin/main"], prepared.workspacePath);
+    const retriedSha = (await runGit(["rev-parse", "HEAD"], prepared.workspacePath)).trim();
+    expect(retriedSha).not.toBe(pushedSha);
+    expect(await runGit(["show", "HEAD:remote.txt"], prepared.workspacePath)).toBe("concurrent source advance\n");
+    await pushRebasedHead(concurrentSha);
+    await pushRebasedHead(concurrentSha);
+    expect((await runGit(["rev-parse", "refs/heads/feature"], barePath)).trim()).toBe(retriedSha);
+    expect((await runGit(["rev-parse", "refs/heads/main"], barePath)).trim()).toBe(targetSha);
     expect((await runGit(["rev-parse", "other"], barePath)).trim()).toBe(otherRemoteSha);
     expect((await runGit(["rev-parse", "other"], strayBarePath)).trim()).toBe(otherRemoteSha);
     await expect(runGit(["rev-parse", "--verify", "feature"], strayBarePath)).rejects.toThrow();
