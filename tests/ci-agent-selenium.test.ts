@@ -634,11 +634,18 @@ describe("ci-agent-selenium video moving", () => {
     process.env.SELENIUM_VIDEO_DIR = videoDir;
     try {
       await mkdir(videoDir, { recursive: true });
-      await writeFile(path.join(videoDir, `${session.seleniumSessionId}nullnull.mp4`), "video");
+      const video = Buffer.concat(["ftyp", "mdat", "moov"].map(kind => {
+        const box = Buffer.alloc(9);
+        box.writeUInt32BE(box.length);
+        box.write(kind, 4, "ascii");
+        box[8] = 1;
+        return box;
+      }));
+      await writeFile(path.join(videoDir, `${session.seleniumSessionId}nullnull.mp4`), video);
 
       await expect(moveVideo(session, root)).resolves.toBe("sessions/session-1/videos/session.mp4");
       await expect(access(path.join(videoDir, `${session.seleniumSessionId}nullnull.mp4`))).rejects.toThrow();
-      await expect(readFile(path.join(root, "sessions", "session-1", "videos", "session.mp4"), "utf8")).resolves.toBe("video");
+      await expect(readFile(path.join(root, "sessions", "session-1", "videos", "session.mp4"))).resolves.toEqual(video);
     } finally {
       delete process.env.SELENIUM_VIDEO_DIR;
       await rm(root, { recursive: true, force: true });

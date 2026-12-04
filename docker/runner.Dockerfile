@@ -184,6 +184,7 @@ COPY docker/runner-entrypoint.sh /usr/local/bin/ci-agent-runner-entrypoint
 COPY docker/private-evidence-responses.mjs /opt/ci-agent/private-evidence-responses.mjs
 LABEL io.dev-agent.private-question.responses="1"
 COPY docker/ci-agent-selenium.mjs /usr/local/bin/ci-agent-selenium
+COPY docker/selenium-mp4.mjs /usr/local/bin/selenium-mp4.mjs
 COPY docker/ci-agent-hover-ts.mjs /usr/local/lib/ci-agent/ci-agent-hover-ts.mjs
 # §18.5 code index: imports the hover extractor next to it (same project discovery and Volar wiring).
 COPY docker/ci-agent-code-index.mjs /usr/local/lib/ci-agent/ci-agent-code-index.mjs

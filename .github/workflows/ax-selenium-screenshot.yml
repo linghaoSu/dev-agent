@@ -7,6 +7,9 @@ on:
       - 'fixtures/ax-selenium/*.go'
       - 'fixtures/ax-selenium/*.mjs'
       - 'docker/ci-agent-selenium.mjs'
+      - 'docker/selenium-mp4.mjs'
+      - 'docker/runner.Dockerfile'
+      - 'docker/server.Dockerfile'
       - 'docker/ax-browser-screenshot.mjs'
       - 'deploy/examples/selenium-preview.nginx.conf'
       - 'scripts/selenium-preview-relay.mjs'
@@ -33,7 +36,7 @@ jobs:
           persist-credentials: false
       - name: Prepare pinned source and screenshot fixture
         run: |
-          mkdir -p substrate "$RUNNER_TEMP/selenium-receipt"
+          mkdir -p substrate "$RUNNER_TEMP/selenium-receipt" "$RUNNER_TEMP/selenium-artifacts"
           curl -fsSL --retry 3 --max-time 120 \
             "https://codeload.github.com/agent-substrate/substrate/tar.gz/$SUBSTRATE_REVISION" \
             -o "$RUNNER_TEMP/substrate.tar.gz"
@@ -45,7 +48,7 @@ jobs:
             printf 'KUBECONFIG=%s/ax-selenium.kubeconfig\n' "$RUNNER_TEMP"
             printf 'FIXTURE_MARKER=ax-selenium-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
             printf 'AX_SELENIUM_SCREENSHOT=%s/selenium-receipt/element.png\n' "$RUNNER_TEMP"
-            printf 'AX_SELENIUM_VIDEO_DIR=%s/selenium-videos\n' "$RUNNER_TEMP"
+            printf 'AX_SELENIUM_VIDEO_DIR=%s/selenium-artifacts/.videos\n' "$RUNNER_TEMP"
             printf 'AX_SELENIUM_RECORDING=%s/selenium-receipt/session.mp4\n' "$RUNNER_TEMP"
           } >> "$GITHUB_ENV"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -67,7 +70,7 @@ jobs:
           image=localhost:5001/ax-selenium:fixture
           docker build -t "$image" -f - . <<'DOCKERFILE'
           FROM node:26-bookworm-slim
-          COPY fixtures/ax-selenium/guest.mjs fixtures/ax-selenium/broker.mjs docker/ci-agent-selenium.mjs docker/ax-browser-screenshot.mjs /fixture/
+          COPY fixtures/ax-selenium/guest.mjs fixtures/ax-selenium/broker.mjs docker/ci-agent-selenium.mjs docker/selenium-mp4.mjs docker/ax-browser-screenshot.mjs /fixture/
           ENTRYPOINT ["node", "/fixture/guest.mjs"]
           DOCKERFILE
           docker push "$image"
@@ -122,6 +125,48 @@ jobs:
             {task:"primary",session:$session,event:"bound"},
             {task:"primary",session:$session,event:"closed"}
           ]' "$RUNNER_TEMP/selenium-receipt/broker.jsonl"
+      - name: Verify the Runner CLI finalizes its own recording
+        run: |
+          set -euo pipefail
+          artifact_root="${AX_SELENIUM_VIDEO_DIR%/*}"
+          task_dir="$(mktemp -d "$artifact_root/selenium-cli.XXXXXX")"
+          trap 'rm -rf "$task_dir"' EXIT
+          cli() {
+            local budget=$1 session=$2 recording=$3
+            shift 3
+            timeout "$budget" docker run --rm --network selenium-fixture --entrypoint node --user "$(id -u):$(id -g)" \
+              -e BROWSER_SESSION_ID="$session" -e BROWSER_RECORDING_ENABLED="$recording" \
+              -e BROWSER_TASK_ARTIFACT_DIR="/artifacts/${task_dir##*/}" -e SELENIUM_VIDEO_DIR=/artifacts/.videos \
+              -e SELENIUM_REMOTE_URL=http://ax-selenium-grid:4444/wd/hub \
+              -v "$artifact_root:/artifacts" \
+              "$AX_SELENIUM_FIXTURE_IMAGE" /fixture/ci-agent-selenium.mjs "$@"
+          }
+          cli 25s cli-recorded 1 open http://ax-selenium-page/
+          marker="$task_dir/sessions/cli-recorded/session.json"
+          id="$(jq -er 'select(.recording == true) | .seleniumSessionId' "$marker")"
+          [[ "$id" =~ ^[a-f0-9]{32}$ ]]
+          for ((i=0;i<25;i++)); do
+            if compgen -G "$AX_SELENIUM_VIDEO_DIR/$id*.mp4" >/dev/null; then break; fi
+            sleep 1
+          done
+          compgen -G "$AX_SELENIUM_VIDEO_DIR/$id*.mp4" >/dev/null
+          cli 70s cli-recorded 1 end
+          final="$task_dir/sessions/cli-recorded/videos/session.mp4"
+          [[ -s "$final" && ! -e "$marker" ]]
+          ffprobe -v error -select_streams v:0 -show_entries stream=codec_type -of csv=p=0 "$final" | grep -Fx video
+          ffmpeg -nostdin -v error -xerror -i "$final" -map 0:v:0 -f null -
+          ! compgen -G "$AX_SELENIUM_VIDEO_DIR/$id*.mp4" >/dev/null
+
+          cli 25s cli-recording-off 0 open http://ax-selenium-page/
+          marker="$task_dir/sessions/cli-recording-off/session.json"
+          id="$(jq -er 'select(.recording == false) | .seleniumSessionId' "$marker")"
+          [[ "$id" =~ ^[a-f0-9]{32}$ ]]
+          # Deliberately turn the environment back on. The original session
+          # disabled video, so end must skip its 60-second recording wait.
+          cli 15s cli-recording-off 1 end
+          [[ ! -e "$marker" && ! -e "$task_dir/sessions/cli-recording-off/videos/session.mp4" ]]
+          ! compgen -G "$AX_SELENIUM_VIDEO_DIR/$id*.mp4" >/dev/null
+          echo 'Runner CLI published a decodable recording and skipped waiting when recording was off'
       - name: Preserve recording diagnostics
         if: failure()
         run: docker logs --tail 150 ax-selenium-recorder > "$RUNNER_TEMP/selenium-receipt/recorder.log" 2>&1
