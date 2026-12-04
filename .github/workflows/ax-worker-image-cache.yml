@@ -70,7 +70,8 @@ jobs:
           skopeo inspect --tls-verify=false --raw "docker://localhost:5001/ax-cache-probe@$digest" > "$RUNNER_TEMP/mirror-index.json"
           cmp "$RUNNER_TEMP/source-index.json" "$RUNNER_TEMP/mirror-index.json"
           docker logs ax-cache-origin > "$RUNNER_TEMP/origin-before.log" 2>&1
-          jq -es 'any(.[]; .["http.request.method"] == "GET" and
+          jq -Ren 'any(inputs | select(startswith("{")) | fromjson;
+            .["http.request.method"] == "GET" and
             (.["http.request.uri"] // "" | contains("/blobs/")) and .["http.response.status"] == 200)' \
             "$RUNNER_TEMP/origin-before.log" >/dev/null
           printf '%s\n' "digest=$digest mirror=localhost:5001 origin=ax-cache-origin.invalid:5000" > "$RUNNER_TEMP/cache-receipt/image"
@@ -90,14 +91,19 @@ jobs:
         if: always() && env.AX_CACHE_ORIGIN_IMAGE != ''
         run: |
           docker logs ax-cache-origin > "$RUNNER_TEMP/origin-after.log" 2>&1
-          baseline="$RUNNER_TEMP/origin-before.log"
-          lines=$(wc -l < "$baseline")
-          cmp "$baseline" <(head -n "$lines" "$RUNNER_TEMP/origin-after.log")
-          tail -n "+$((lines+1))" "$RUNNER_TEMP/origin-after.log" |
-            jq -s '[.[] | select(.["http.response.status"] and (.["http.request.uri"] // "" | startswith("/v2/"))) |
+          completed_requests() {
+            jq -Rc 'select(startswith("{")) | fromjson |
+              select(.["http.response.status"] and (.["http.request.uri"] // "" | startswith("/v2/"))) |
               {method: .["http.request.method"], status: .["http.response.status"],
-                path: (.["http.request.uri"] | split("?")[0])}]
-              | group_by(.method, .path, .status) | map(.[0] + {count: length})' \
+                path: (.["http.request.uri"] | split("?")[0])}' "$1" | LC_ALL=C sort
+          }
+          completed_requests "$RUNNER_TEMP/origin-before.log" > "$RUNNER_TEMP/origin-before.jsonl"
+          completed_requests "$RUNNER_TEMP/origin-after.log" > "$RUNNER_TEMP/origin-after.jsonl"
+          before="$RUNNER_TEMP/origin-before.jsonl"
+          after="$RUNNER_TEMP/origin-after.jsonl"
+          [[ -z "$(LC_ALL=C comm -23 "$before" "$after")" ]]
+          LC_ALL=C comm -13 "$before" "$after" |
+            jq -s 'group_by(.method, .path, .status) | map(.[0] + {count: length})' \
             > "$RUNNER_TEMP/cache-receipt/origin-events.json"
           jq -e 'all(.[]; .method != "GET" or (.path | contains("/blobs/") | not) or .status >= 400)' \
             "$RUNNER_TEMP/cache-receipt/origin-events.json" >/dev/null
