@@ -5,7 +5,7 @@ import {
   type ChildProcessByStdio,
   type ChildProcessWithoutNullStreams,
 } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { closeSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -15,7 +15,7 @@ import { createSecretRedactor, inertSecretRedactor, type SecretRedactor } from "
 import type { AgentName } from "@ci-agent/shared";
 import { agentProbeCommand } from "./auth.ts";
 import { buildRunnerCommand } from "./commands.ts";
-import type { AgentRunner, BatchExecutionContinuation } from "./agent-runner.ts";
+import type { AgentRunner, BatchExecutionContinuation, RetainedContainerExecution } from "./agent-runner.ts";
 
 const RUNNER_AGENT_ENV = "CI_AGENT_RUNNER_AGENT";
 const INTERACTIVE_CLEANUP_ATTEMPTS = 3;
@@ -228,13 +228,31 @@ export type PersistentContainerReusePlan =
   | { action: "defer"; reason: string }
   | { action: "fail"; reason: string };
 
+export interface RetainedDockerEngine {
+  inspectContainer(id: string): Promise<{ Id: string; Image: string; State: { Running: boolean } }>;
+  createAttachedExec(id: string, command: readonly string[], env: readonly string[]): Promise<string>;
+  inspectExec(id: string): Promise<{ ID: string; ContainerID: string; Running: boolean; ExitCode: number;
+    ProcessConfig: { entrypoint: string; arguments: string[] } }>;
+  runAttachedOutput(id: string, options: { stdin: string; signal: AbortSignal },
+    output: (stream: "stdout" | "stderr", data: Buffer) => void): Promise<void>;
+}
+
+export class RetainedDockerExecUnconfirmedError extends Error {
+  constructor() {
+    super("A previous retained Docker execution is unconfirmed. Its workspace was preserved without restarting it.");
+  }
+}
+
 export class DockerAgentRunner implements AgentRunner {
   /** Every running execution per task: several when the task runs agent processes in parallel. */
   private readonly activeExecutions = new Map<string, Set<RunnerExecutionHandle>>();
   /** In-flight `stopPersistentContainer` per container name; see that method. */
   private readonly containerStopQueue = new Map<string, Promise<void>>();
 
-  constructor(private readonly runDockerCommand: (args: string[]) => Promise<string> = dockerCommand) {}
+  constructor(
+    private readonly runDockerCommand: (args: string[]) => Promise<string> = dockerCommand,
+    private readonly retainedEngine?: RetainedDockerEngine,
+  ) {}
 
   /**
    * What a retained container was launched as — its image, the agent its
@@ -507,36 +525,29 @@ export class DockerAgentRunner implements AgentRunner {
   }
 
   async executePromptInContainer(
-    options: ExecutePromptOptions & { containerName: string; beforeRetainedDispatch?: (identity: { containerId: string; imageId: string }) => Promise<boolean> },
+    options: ExecutePromptOptions & RetainedContainerExecution,
     events: RunnerEvents,
   ): Promise<number> {
+    const workspace = resolveWorkspaceContainerPath(options);
+    const command = buildGitLabAuthPreflightRunnerCommand(buildRunnerCommand({
+      ...options, mode: "nonInteractive", workspace, supportsYolo: true,
+      executable: options.executables?.[options.agent],
+    }), { consumePromptStdin: true, workspace, taskId: executionNameOf(options) });
     let container = options.containerName;
     if (options.beforeRetainedDispatch) {
       const inspected = await this.containerLaunch(container);
       if (!inspected?.running || !inspected.containerId || !/^[0-9a-f]{64}$/.test(inspected.containerId) ||
-          !inspected.imageId || !/^sha256:[0-9a-f]{64}$/.test(inspected.imageId) ||
-          !await options.beforeRetainedDispatch({ containerId: inspected.containerId, imageId: inspected.imageId })) {
+          !inspected.imageId || !/^sha256:[0-9a-f]{64}$/.test(inspected.imageId)) {
         throw new Error("Retained Docker launch identity could not be recorded");
       }
+      const identity = { containerId: inspected.containerId, imageId: inspected.imageId };
+      if (options.bindEngineExec && this.retainedEngine) {
+        return this.executeBoundRetainedExec(this.retainedEngine, options, events, identity, command);
+      }
+      if (!await options.beforeRetainedDispatch(identity)) throw new Error("Retained Docker launch identity could not be recorded");
       container = inspected.containerId;
     }
-    const workspace = resolveWorkspaceContainerPath(options);
-    const command = buildRunnerCommand({
-      ...options, mode: "nonInteractive", workspace, supportsYolo: true,
-      executable: options.executables?.[options.agent],
-    });
-    const child = spawnDocker(
-      buildDockerExecArgs({
-        containerName: container,
-        env: options.env,
-        command: buildGitLabAuthPreflightRunnerCommand(command, {
-          consumePromptStdin: true,
-          workspace,
-          taskId: executionNameOf(options),
-        }),
-      }),
-      "pipe",
-    );
+    const child = spawnDocker(buildDockerExecArgs({ containerName: container, env: options.env, command }), "pipe");
     let closed = false;
     let cancelled = false;
     const unregister = this.registerExecution(
@@ -685,6 +696,59 @@ export class DockerAgentRunner implements AgentRunner {
 
     args.push(options.runnerImage, ...wrappedCommand);
     return { args, ...environment };
+  }
+
+  private async executeBoundRetainedExec(
+    engine: RetainedDockerEngine,
+    options: ExecutePromptOptions & RetainedContainerExecution,
+    events: RunnerEvents,
+    identity: { containerId: string; imageId: string },
+    command: string[],
+  ): Promise<number> {
+    const { containerId, imageId } = identity;
+    const container = await engine.inspectContainer(containerId);
+    if (!container.State.Running || container.Id !== containerId || container.Image !== imageId) {
+      throw new Error("Retained Docker Engine target changed");
+    }
+    options.abortSignal?.throwIfAborted();
+    const env = dockerEnvEntries(options.env, undefined).map(([name, value]) => `${name}=${value}`);
+    const execId = await engine.createAttachedExec(containerId, command, env);
+    const commandHash = (argv: string[]) => createHash("sha256").update(JSON.stringify(argv)).digest("hex");
+    const hash = commandHash(command);
+    const inspect = async () => {
+      const actual = await engine.inspectExec(execId);
+      if (actual.ID !== execId || actual.ContainerID !== containerId ||
+          commandHash([actual.ProcessConfig.entrypoint, ...actual.ProcessConfig.arguments]) !== hash) {
+        throw new RetainedDockerExecUnconfirmedError();
+      }
+      return actual;
+    };
+    if ((await inspect()).Running || !await options.beforeRetainedDispatch?.({ ...identity, engine: { execId, commandHash: hash } })) {
+      throw new Error("Retained Docker Exec could not be bound before dispatch");
+    }
+    const stream = new AbortController();
+    let dispatched = false;
+    const unregister = this.registerExecution(options.taskId, { cancel: () => {
+      if (stream.signal.aborted) return;
+      stream.abort();
+      if (dispatched) terminateContainerTask(containerId, executionNameOf(options));
+    } }, options.abortSignal);
+    try {
+      stream.signal.throwIfAborted();
+      dispatched = true;
+      await engine.runAttachedOutput(execId, { stdin: options.prompt, signal: stream.signal }, (source, data) => {
+        if (source === "stdout") events.onStdout(String(data));
+        else events.onStderr(String(data));
+      });
+      const result = await inspect();
+      if (result.Running || !Number.isInteger(result.ExitCode) || result.ExitCode < 0 || result.ExitCode > 255) {
+        throw new RetainedDockerExecUnconfirmedError();
+      }
+      return result.ExitCode;
+    } catch {
+      if (dispatched) throw new RetainedDockerExecUnconfirmedError();
+      throw new Error("Retained Docker Exec was cancelled before dispatch");
+    } finally { unregister(); }
   }
 
   private registerExecution(taskId: string, handle: RunnerExecutionHandle, abortSignal?: AbortSignal): () => void {

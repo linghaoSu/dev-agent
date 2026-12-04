@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { loadConfig } from "../../apps/server/src/config.ts";
+import { createLocalDockerControlledDriver } from "../../apps/server/src/task-control-runtime.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { reconcileProcessTasks } from "../../apps/server/src/reconciliation.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
@@ -38,7 +39,21 @@ async function runWorker(root: string, origin: string, image: string, taskId: st
   const gitlabClient = new GitLabClient({ baseUrl: origin, token: config.gitlabToken });
   const workspaceProvider = new WorkspaceProvider({ gitlabUrl: origin, gitlabToken: config.gitlabToken,
     gitlabUsername: config.botUsername, defaultBranch: "main", workspaceRoot: config.workspaceRoot });
-  const router = new DockerAgentRunner();
+  const engine = createLocalDockerControlledDriver("/var/run/docker.sock");
+  const router = new DockerAgentRunner(undefined, {
+    ...engine,
+    async runAttachedOutput(execId, options, output) {
+      const [row] = await db.$queryRaw<Array<{ bound: boolean }>>`SELECT
+        "dockerRetainedExecutionJson" ->> 'execId' = ${execId} AND
+        "dockerRetainedExecutionJson" ->> 'runOwner' = "runOwner" AND
+        "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC') AS bound
+        FROM "Task" WHERE id = ${taskId} AND status = 'RUNNING' AND "workerPhase" = 'EXECUTING'`;
+      assert.equal(row?.bound, true, "The live Worker claim must bind the original Engine Exec before Start");
+      assert.equal((await engine.inspectExec(execId)).Running, false);
+      console.log("Retained Docker Engine Exec bound before Start");
+      return engine.runAttachedOutput(execId, options, output);
+    },
+  });
   const run = router.executePromptInContainer.bind(router);
   router.executePromptInContainer = (...args) => {
     assert.equal(args[0].taskId, taskId);
@@ -74,12 +89,13 @@ async function observe<T>(label: string, read: () => Promise<T | undefined>): Pr
 
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
 
-async function scenario() {
+async function scenario(complete: boolean) {
+  const iid = complete ? 2 : 1;
   const root = await mkdtemp(join(tmpdir(), "retained-worker-"));
   const gitRoot = join(root, "git");
   await mkdir(gitRoot);
   await mkdir(join(root, "credentials", enforceCredentialId("codex")), { recursive: true });
-  const git = await startIssueGitLab(gitRoot, true);
+  const git = await startIssueGitLab(gitRoot, true, iid);
   const image = "dev-agent-retained-worker:fixture";
   const children = new Set<ReturnType<typeof spawn>>();
   try {
@@ -89,7 +105,7 @@ async function scenario() {
     const { task } = await store.reserveMergeRequestReviewTask({
       trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" },
       project: { id: 1, pathWithNamespace: "synthetic/project", defaultBranch: "main" },
-      mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main", title: "Synthetic retained review" },
+      mergeRequest: { iid, sourceBranch: "feature", targetBranch: "main", title: "Synthetic retained review" },
       triggerActor: { gitlabUserId: 1, username: "fixture" }, payload: { object_kind: "merge_request" }, headSha: git.head,
     });
     const start = (mode: string) => {
@@ -120,6 +136,19 @@ async function scenario() {
       return { owner: current.runOwner, workspace: current.workspacePath, id: docker("inspect", "--format", "{{.Id}}", current.containerId), lines };
     });
     assert.match(original.lines, /^[1-9][0-9]* [a-f0-9]{40}$/);
+    if (complete) {
+      docker("exec", original.id, "touch", "/tmp/retained-worker-release");
+      await observe("ordinary review completion", async () => first.child.exitCode ?? undefined);
+      assert.deepEqual(await first.exit, [0, null]);
+      const taskAfter = await store.getTask(task.id);
+      assert.equal(taskAfter?.status, "COMPLETED");
+      const logs = await store.getLogs(task.id);
+      assert(logs.some(log => log.stream === "stdout" && log.message.includes("Synthetic retained review complete.")));
+      assert(logs.some(log => log.stream === "stderr" && log.message.includes("retained fixture reached synthetic command")));
+      assert.equal(docker("exec", original.id, "cat", "/tmp/retained-worker-starts"), original.lines);
+      console.log("Normal owned retained Engine Exec completed with both output streams and one launch");
+      return;
+    }
     const [pid] = original.lines.split(" ");
     const sentinel = join(original.workspace, "retained-worker-untracked.txt");
     await writeFile(sentinel, "original working tree", { flag: "wx" });
@@ -151,13 +180,25 @@ async function scenario() {
     assert.equal(await readFile(sentinel, "utf8"), "original working tree");
     assert.equal(docker("exec", original.id, "cat", "/tmp/retained-worker-starts"), original.lines);
     assert.equal(docker("exec", original.id, "sh", "-c", 'kill -0 "$1" && echo yes', "sh", pid!), "yes");
-    const [stored] = await db.$queryRaw<Array<{ saved: boolean }>>`SELECT
+    const [stored] = await db.$queryRaw<Array<{ saved: boolean; execId: string; commandHash: string }>>`SELECT
+      "dockerRetainedExecutionJson" ->> 'execId' AS "execId",
+      "dockerRetainedExecutionJson" ->> 'commandHash' AS "commandHash",
       "dockerRetainedExecutionJson" ->> 'containerId' = ${original.id} AND
       "dockerRetainedExecutionJson" ->> 'runOwner' = ${original.owner} AS saved
       FROM "Task" WHERE id = ${task.id}`;
-    assert.equal(stored?.saved, true);
+    assert(stored && stored.saved);
+    assert.match(stored.execId, /^[0-9a-f]{64}$/);
+    assert.match(stored.commandHash, /^[0-9a-f]{64}$/);
+    const engine = createLocalDockerControlledDriver("/var/run/docker.sock");
+    const originalExec = await engine.inspectExec(stored.execId);
+    assert.equal(originalExec.ID, stored.execId);
+    assert.equal(originalExec.ContainerID, original.id);
+    assert.equal(originalExec.Running, true);
+    assert.equal(await import("../../apps/server/src/runtime/docker/retained-exec-receipt.ts").then(
+      ({ retainedExecCommandHash }) => retainedExecCommandHash([originalExec.ProcessConfig.entrypoint, ...originalExec.ProcessConfig.arguments]),
+    ), stored.commandHash);
     console.log(JSON.stringify({ ordinaryRetainedWorker: true, liveOwnerRefused: true, firstWorkerKilled: true,
-      originalAlive, staleOwnerSettleRefused: true, starts: 1, checkoutPreserved: true, originalIntentPreserved: true,
+      originalAlive, staleOwnerSettleRefused: true, starts: 1, checkoutPreserved: true, originalIntentPreserved: true, exactEngineExec: true,
       outcome: "retained-unconfirmed" }));
   } finally {
     await Promise.all([...children].map(async child => {
@@ -174,7 +215,10 @@ async function scenario() {
 try {
   const [root, origin, image, taskId, mode] = process.argv.slice(2);
   if (root && origin && image && taskId && mode) await runWorker(root, origin, image, taskId, mode);
-  else await scenario();
+  else {
+    await scenario(true);
+    await scenario(false);
+  }
 } finally {
   await db.$disconnect();
 }

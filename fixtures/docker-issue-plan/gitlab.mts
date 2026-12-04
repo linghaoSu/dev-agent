@@ -5,7 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 
-export async function startIssueGitLab(root: string, includeMergeRequest = false) {
+export async function startIssueGitLab(root: string, includeMergeRequest = false, mergeRequestIid = 1) {
   const route = "/synthetic/project.git";
   const bare = join(root, route);
   const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", cwd: root }).trim();
@@ -45,8 +45,8 @@ export async function startIssueGitLab(root: string, includeMergeRequest = false
           ["/api/v4/user"]: { id: 2, username: "fixture-bot" },
         };
         if (includeMergeRequest) {
-          const mrPath = `${path}/merge_requests/1`;
-          supplied[mrPath] = { iid: 1, title: "Synthetic retained review", state: "opened", sha: head,
+          const mrPath = `${path}/merge_requests/${mergeRequestIid}`;
+          supplied[mrPath] = { iid: mergeRequestIid, title: "Synthetic retained review", state: "opened", sha: head,
             source_branch: "feature", target_branch: "main", source_project_id: 1, target_project_id: 1,
             diff_refs: { head_sha: head, base_sha: base, start_sha: base } };
           for (const resource of ["notes", "discussions", "commits", "versions", "diffs"]) supplied[`${mrPath}/${resource}`] = [];
