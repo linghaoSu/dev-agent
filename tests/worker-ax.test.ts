@@ -748,7 +748,7 @@ describe("Worker public controlled AX execution", () => {
       expect(input.runtime).toMatchObject({ model: "selected-native-model", modelProvider: "openai" });
       expect(input.writeScope).toMatchObject({ kind: "ax-mr-writer", sourceProjectId: 2, sourceBranch: "feature", headSha: f.task.headSha });
       expect(input.runtime.pins.gitProof).toEqual(f.runtime.pins.gitProof);
-      expect(input.options.codexConfigOverrides).not.toContain("model=selected-native-model");
+      expect(input.options.codexConfigOverrides).toContain("model=selected-native-model");
       expect((await f.store.getTask(f.task.id))?.payload).toMatchObject({ providerResolved: { actual: "default", model: "selected-native-model" } });
       await input.assertRunnable(); enter();
       const code = await finalized; await f.saveControlledCompletion(input); f.events.push("native finalized"); return code;
