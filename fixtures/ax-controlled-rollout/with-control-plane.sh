@@ -162,7 +162,7 @@ spec:
           image: $AX_ROLLOUT_CONTROL_IMAGE
           env:
             - name: AX_EGRESS_POLICY_JSON
-              value: '{"hostnames":["native-wire.ax-controlled-rollout.svc.cluster.local","git-fixture.ax-controlled-rollout.svc.cluster.local"]}'
+              value: '{"hostnames":["native-wire.ax-controlled-rollout.svc.cluster.local"]}'
           args:
             - --redis-addr=redis:6379
             - --substrate-endpoint=api.ate-system.svc:443

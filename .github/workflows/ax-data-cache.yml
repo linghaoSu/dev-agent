@@ -7,6 +7,10 @@ on:
       - '.github/workflows/ax-data-cache.yml'
       - 'fixtures/ax-cache/**'
       - 'fixtures/ax-workspace/**'
+      - 'fixtures/ax-controlled-rollout/Dockerfile'
+      - 'fixtures/ax-controlled-rollout/*.mjs'
+      - 'fixtures/ax-controlled-rollout/*.mts'
+      - 'fixtures/ax-controlled-rollout/*.sh'
       - 'packages/runner/src/docker-runner.ts'
       - 'packages/runner/src/commands.ts'
       - 'packages/runner/src/ax/execution.ts'
@@ -79,6 +83,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - name: Prepare pinned Substrate source
         run: |
@@ -170,6 +175,20 @@ jobs:
           printf '%s\n' "$SUBSTRATE_REVISION" > "$receipt/substrate-revision"
           sha256sum "$GITHUB_WORKSPACE/fixtures/ax-cache/data_tag_reuse_test.go" |
             sed 's|  .*/|  |' > "$receipt/fixture.sha256"
+          cd "$GITHUB_WORKSPACE"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && ! git diff --quiet HEAD^1 HEAD -- \
+            fixtures/ax-controlled-rollout/Dockerfile ':(glob)fixtures/ax-controlled-rollout/*.mjs' \
+            ':(glob)fixtures/ax-controlled-rollout/*.mts' ':(glob)fixtures/ax-controlled-rollout/*.sh'; then
+            control=localhost:5001/ax-controlled-rollout-control:fixture
+            bash scripts/github-build-ax-image.sh ax-control "$control" "$GITHUB_SHA"
+            docker push "$control"
+            export AX_ROLLOUT_CONTROL_IMAGE=$(docker image inspect --format '{{index .RepoDigests 0}}' "$control")
+            export AX_ROLLOUT_NATIVE_BASE=ghcr.io/linghaosu/dev-agent-ax-runner@sha256:7d6a0220f59474132c1d695801f858fa8d438cbb6c5941b93a54b8c6dbfccd4b
+            export AX_ROLLOUT_REDIS_IMAGE=docker.io/library/redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+            export AX_GUEST_ADDRESS="$FIXTURE_GUEST_ROUTER"
+            bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-controlled-rollout/preflight.mts |
+              tee "$receipt/controlled-rollout-preflight.log"
+          fi
       - name: Upload fixture evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
