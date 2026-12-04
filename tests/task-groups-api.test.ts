@@ -25,6 +25,25 @@ interface GroupTasksResponse {
  * reviews, and the deep-link lookup.
  */
 describe("task group API", () => {
+  it("hides private question tasks from ordinary detail, logs and prompt previews", async () => {
+    const { store, seed } = await seededStore();
+    const app = await createApp(store);
+    const id = seed.standalone.id;
+    const publicGet = store.getTask.bind(store);
+    const task = await publicGet(id);
+    vi.spyOn(store, "getTask").mockImplementation(taskId => taskId === id
+      ? Promise.resolve({ ...task!, privateReviewQuestion: true })
+      : publicGet(taskId));
+    try {
+      for (const suffix of ["", "/logs", "/prompt-segments", "/prompt-blocks/0"]) {
+        expect((await app.inject({ method: "GET", url: `/api/tasks/${id}${suffix}` })).statusCode).toBe(404);
+      }
+      expect((await app.inject({ method: "GET", url: `/api/task-groups/locate?task=${id}` })).statusCode).toBe(404);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("pages whole groups and walks the queue exactly once", async () => {
     const { store, seed } = await seededStore();
     const app = await createApp(store);

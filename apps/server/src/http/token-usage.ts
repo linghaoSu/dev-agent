@@ -33,7 +33,7 @@ export function registerTokenUsageRoute(fastify: FastifyInstance, { store, userA
       },
       listTasks: async () => filterByProjectAccess(
         request,
-        await store.listTasks(),
+        (await store.listTasks()).filter(task => !task.privateReviewQuestion),
         (task) => task.project.id,
         REPORTER_ACCESS,
       ),

@@ -1,5 +1,5 @@
 import type { GitLabDiscussionPosition } from "@ci-agent/gitlab";
-import type { ReviewViewCommentAnchor } from "@ci-agent/shared";
+import type { AxExecutionIdentity, ReviewViewCommentAnchor } from "@ci-agent/shared";
 
 export interface ReviewViewAskSelection {
   viewId: string;
@@ -10,4 +10,17 @@ export interface ReviewViewAskSelection {
   fileId: string;
   anchor: ReviewViewCommentAnchor;
   position: GitLabDiscussionPosition;
+}
+
+export type PrivateQuestionExecution = Pick<AxExecutionIdentity, "executionId" | "requestHash" | "task">;
+
+export interface PrivateReviewQuestionTask {
+  load(taskId: string, runOwner: string): Promise<{
+    questionId: string;
+    gitlabUserId: number;
+    question: string;
+    selection: ReviewViewAskSelection;
+  } | undefined>;
+  stage(taskId: string, runOwner: string, execution: PrivateQuestionExecution, answer: string): Promise<boolean>;
+  settle(taskId: string, runOwner: string, execution: PrivateQuestionExecution): Promise<boolean>;
 }

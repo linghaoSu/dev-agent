@@ -24,7 +24,7 @@ export function registerRunnerRoutes(fastify: FastifyInstance, {
     config,
     await filterByProjectAccess(
       request,
-      await store.listTasks(),
+      (await store.listTasks()).filter(task => !task.privateReviewQuestion),
       (task) => task.project.id,
       REPORTER_ACCESS,
     ),

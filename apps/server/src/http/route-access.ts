@@ -58,7 +58,7 @@ export function createRouteAccess({ userAuth, store, config }: RouteAccessDeps):
     // A dependency scan is read-only system work a system manager sees in every batch (project-profile §2.7.7);
     // writes (minimum above Reporter) still need the project's own access.
     const managerReads = Boolean(task && task.trigger === "PROFILE_DEPENDENCY_SCAN" && minimumAccessLevel <= REPORTER_ACCESS && isSystemManager(request));
-    if (!task || !(managerReads || await hasProjectAccess(request, task.project.id, minimumAccessLevel))) {
+    if (!task || task.privateReviewQuestion || !(managerReads || await hasProjectAccess(request, task.project.id, minimumAccessLevel))) {
       reply.code(404).send({ error: "Task not found" });
       return undefined;
     }

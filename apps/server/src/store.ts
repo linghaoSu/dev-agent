@@ -3198,7 +3198,7 @@ export class InMemoryStore implements TaskStore {
   async listTaskPage(input: ListTaskPageInput): Promise<TaskPage> {
     // Same total order the Postgres store uses, so a cursor means the same
     // thing in tests as in production.
-    const ordered = Array.from(this.tasks.values()).sort((a, b) =>
+    const ordered = Array.from(this.tasks.values()).filter(task => !task.privateReviewQuestion).sort((a, b) =>
       b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
     );
     const filter = input.filter ?? "all";
@@ -3233,7 +3233,7 @@ export class InMemoryStore implements TaskStore {
     const filter = input.filter ?? "all";
     // Same total order inside a group as the Postgres store's latest-task
     // pick, so both name the same task as the group's newest.
-    const everyTask = Array.from(this.tasks.values());
+    const everyTask = Array.from(this.tasks.values()).filter(task => !task.privateReviewQuestion);
     const rows = everyTask
       .filter((task) => discoversTaskGroup(task, filter))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
@@ -3265,7 +3265,7 @@ export class InMemoryStore implements TaskStore {
 
   async listTaskGroupTasks(groupKey: string): Promise<Task[]> {
     return Array.from(this.tasks.values())
-      .filter((task) => taskGroupKey(task) === groupKey)
+      .filter((task) => !task.privateReviewQuestion && taskGroupKey(task) === groupKey)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
   }
 

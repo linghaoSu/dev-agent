@@ -9,11 +9,11 @@ interface AskDb {
   $executeRaw(query: Prisma.Sql): Promise<number>;
 }
 const now = Prisma.sql`(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')`;
-const currentView = Prisma.sql`v.status = 'READY' AND EXISTS (
+export const currentReviewQuestionView = Prisma.sql`v.status = 'READY' AND EXISTS (
   SELECT 1 FROM "MergeRequestLifecycle" lifecycle WHERE lifecycle."projectId" = v."projectId"
     AND lifecycle."mergeRequestIid" = v."mergeRequestIid" AND lifecycle.generation = v.generation
     AND lifecycle."headSha" = v."headSha" AND lifecycle.status = 'OPEN')`;
-const pinnedRequest = Prisma.sql`q."viewId" = v.id AND v."viewTaskId" = q."viewTaskId"
+export const pinnedReviewQuestion = Prisma.sql`q."viewId" = v.id AND v."viewTaskId" = q."viewTaskId"
   AND v.generation = q.generation AND v."baseSha" = q."baseSha" AND v."startSha" = q."startSha"
   AND v."headSha" = q."headSha" AND q."expiresAt" > ${now}`;
 
@@ -37,7 +37,7 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
         FROM "ReviewView" v WHERE v.id = ${scope.viewId} AND v."projectId" = ${scope.projectId}
           AND v."mergeRequestIid" = ${selection.iid} AND v.generation = ${selection.generation}
           AND v."viewTaskId" = ${viewTaskId} AND v."baseSha" = ${position.baseSha} AND v."startSha" = ${position.startSha}
-          AND v."headSha" = ${position.headSha} AND ${currentView} AND ${expiresAt} > ${now}
+          AND v."headSha" = ${position.headSha} AND ${currentReviewQuestionView} AND ${expiresAt} > ${now}
         ON CONFLICT ("viewId", "gitlabUserId", "requestId") DO NOTHING
         RETURNING id`);
       if (created) return created;
@@ -45,7 +45,7 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
       const [existing] = await db.$queryRaw<Array<{ id: string; matches: boolean }>>(Prisma.sql`
         SELECT q.id, (q.question = ${text} AND q.selection = ${encodedSelection}::jsonb) AS matches
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
-        WHERE q."requestId" = ${requestId} AND ${ownerScope(scope)} AND ${pinnedRequest} AND ${currentView}`);
+        WHERE q."requestId" = ${requestId} AND ${ownerScope(scope)} AND ${pinnedReviewQuestion} AND ${currentReviewQuestionView}`);
       if (existing && !existing.matches) throw new ReviewViewQuestionConflictError("requestId is already bound to a different question");
       if (existing) return { id: existing.id };
     },
@@ -55,7 +55,7 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
       return db.$queryRaw<VisibleQuestion[]>(Prisma.sql`
         SELECT q.id, q.question, q.answer, q.selection, q.status, q."createdAt"
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
-        WHERE ${ownerScope(scope)} AND ${pinnedRequest} AND ${currentView}
+        WHERE ${ownerScope(scope)} AND ${pinnedReviewQuestion} AND ${currentReviewQuestionView}
         ORDER BY q."createdAt" DESC, q.id LIMIT 50`);
     },
 
@@ -64,7 +64,7 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
       if (!runOwner || !Number.isFinite(claimUntil.getTime())) return;
       const [claimed] = await db.$queryRaw<Array<Pick<VisibleQuestion, "question" | "selection">>>(Prisma.sql`
         UPDATE "ReviewViewQuestion" q SET status = 'RUNNING', "runOwner" = ${runOwner}, "claimUntil" = ${claimUntil}
-        FROM "ReviewView" v WHERE q.id = ${id} AND ${ownerScope(scope)} AND ${pinnedRequest} AND ${currentView}
+        FROM "ReviewView" v WHERE q.id = ${id} AND ${ownerScope(scope)} AND ${pinnedReviewQuestion} AND ${currentReviewQuestionView}
           AND q.status = 'PENDING' AND ${claimUntil} > ${now}
         RETURNING q.question, q.selection`);
       return claimed;
@@ -76,14 +76,14 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
       return (await db.$executeRaw(Prisma.sql`
         UPDATE "ReviewViewQuestion" q SET status = ${answer === null ? "FAILED" : "COMPLETED"}, answer = ${answer},
           "runOwner" = NULL, "claimUntil" = NULL
-        FROM "ReviewView" v WHERE q.id = ${id} AND ${ownerScope(scope)} AND ${pinnedRequest} AND ${currentView}
+        FROM "ReviewView" v WHERE q.id = ${id} AND ${ownerScope(scope)} AND ${pinnedReviewQuestion} AND ${currentReviewQuestionView}
           AND q.status = 'RUNNING' AND q."runOwner" = ${runOwner} AND q."claimUntil" > ${now}`)) === 1;
     },
 
     async cancel(scope: AskScope, id: string) {
       return (await db.$executeRaw(Prisma.sql`
         UPDATE "ReviewViewQuestion" q SET status = 'CANCELLED', "runOwner" = NULL, "claimUntil" = NULL
-        FROM "ReviewView" v WHERE q.id = ${id} AND ${ownerScope(scope)} AND ${pinnedRequest} AND ${currentView}
+        FROM "ReviewView" v WHERE q.id = ${id} AND ${ownerScope(scope)} AND ${pinnedReviewQuestion} AND ${currentReviewQuestionView}
           AND q.status IN ('PENDING', 'RUNNING')`)) === 1;
     },
 
