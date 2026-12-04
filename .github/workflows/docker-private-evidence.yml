@@ -4,6 +4,10 @@ on:
   pull_request:
     paths:
       - ".github/workflows/docker-private-evidence.yml"
+      - "apps/server/src/ax-mr-ask-context.ts"
+      - "apps/server/src/ax-mr-ask-readonly.ts"
+      - "apps/server/src/modules/review-view/docker-question-responses.ts"
+      - "apps/server/src/modules/review-view/question-evidence.ts"
       - "apps/server/src/modules/review-view/question-task-postgres.ts"
       - "apps/server/src/modules/review-view/ask-store-postgres.ts"
       - "apps/server/prisma/migrations/**"
