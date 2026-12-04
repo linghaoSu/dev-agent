@@ -225,6 +225,18 @@ async function run() {
     const applied = await store.getLogs(task.id);
     assert.equal(applied.length, 1);
     assert.equal(applied[0]?.message, consumption.redactor.redact(`opened\n查 closed ${secret}\n`));
+    const [consumed] = await db.$queryRaw<Array<{ intent: typeof sealedIntent & { consumed: { receiptDigest: string; exitCode: number } } }>>`
+      SELECT "dockerRetainedExecutionJson" AS intent FROM "Task" WHERE id = ${task.id}`;
+    assert(consumed?.intent.consumed);
+    assert.match(consumed.intent.consumed.receiptDigest, /^[0-9a-f]{64}$/);
+    assert.equal(consumed.intent.consumed.exitCode, 23);
+    assert.equal(await db.$executeRaw`UPDATE "Task" SET "runClaimUntil" = TIMESTAMP '1970-01-01'
+      WHERE id = ${task.id} AND "runOwner" = 'replacement'`, 1);
+    assert(await claim(task.id, "next-replacement"));
+    assert.equal(await consumeRetainedExecReceipt({
+      ...consumption, intent: consumed.intent, runOwner: "next-replacement", apply: refuse,
+    }), "fenced");
+    assert.equal((await store.getLogs(task.id)).length, 1);
     await assert.rejects(receipts.publish(binding, result), { code: "EEXIST" });
     const receipt = join(spool, `${binding.execId}.json`);
     assert.equal((await stat(receipt)).mode & 0o777, 0o600);
@@ -237,7 +249,7 @@ async function run() {
     await engine.runAttachedOutput(verbose, { signal: AbortSignal.timeout(8_000) }, bounded.observe);
     assert.deepEqual(live, { stdout: 8192, stderr: 4 });
     assert.equal(bounded.result(), undefined);
-    console.log("exact Engine exec, 16s silent gap, live dual streams preserved, exit=23, split UTF-8 and redaction verified, second owner applied once, stale owner/wrong exec/oversized recovery refused");
+    console.log("exact Engine exec, 16s silent gap, live dual streams preserved, exit=23, split UTF-8 and redaction verified, second owner applied once, reloaded consumed row refused by the next owner, stale owner/wrong exec/oversized recovery refused");
   } finally {
     if (first?.exitCode === null && first.signalCode === null) {
       const closed = once(first, "exit");

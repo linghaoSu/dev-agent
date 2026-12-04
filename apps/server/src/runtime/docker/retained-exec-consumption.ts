@@ -64,6 +64,7 @@ export async function consumeRetainedExecReceipt(input: {
         AND "runOwner" = ${runOwner} AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
         AND "containerId" = ${intent.containerName} AND "workspacePath" = ${intent.workspacePath} AND "headSha" = ${intent.headSha}
         AND "runnerExecutionJson" IS NULL AND "dockerRetainedExecutionJson" = ${expected}::jsonb
+        AND NOT ("dockerRetainedExecutionJson" ? 'consumed')
       RETURNING "runClaimUntil" AS deadline`;
     if (!claim) return "fenced";
     await input.apply(tx, output);
