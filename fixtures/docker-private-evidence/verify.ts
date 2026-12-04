@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { prepareDockerPrivateQuestions } from "./questions.ts";
-import { runDockerPrivateEvidence } from "../../packages/runner/src/docker-private-evidence.ts";
+import { DockerPrivateEvidenceFailedError, runDockerPrivateEvidence } from "../../packages/runner/src/docker-private-evidence.ts";
 
 const exec = promisify(execFile);
 const run = async (...args: string[]) => (await exec("docker", args, { timeout: 10_000 })).stdout.trim();
@@ -129,6 +129,22 @@ try {
   assert.equal(await activeContainers(), "");
   assert.equal(await requestCount(), 1);
 
+  const failed = await database.create();
+  const failedRun = await runDockerPrivateEvidence(runtime, {
+    ...task, taskId: failed.taskId, attemptId: "no-answer", prompt: prompt + " fixture-no-answer",
+    claimContainer: identity => database.primary.claim(failed, identity),
+  }).then(() => undefined, error => error);
+  assert(failedRun instanceof DockerPrivateEvidenceFailedError);
+  assert.equal(await requestCount(), 2);
+  assert.equal(await activeContainers(), "");
+  const failure = failedRun.receipt;
+  assert.equal(await database.secondary.fail({ ...failed, runOwner: "other-worker" }, failure), false);
+  assert.equal(await database.secondary.fail(failed, { ...failure, containerId: "9".repeat(64) }), false);
+  assert.equal(await database.secondary.fail(failed, failure), true);
+  assert.equal(await database.secondary.fail(failed, failure), false);
+  assert.equal((await database.tasks.getTask(failed.taskId))?.status, "FAILED");
+  assert.equal((await database.questions.listForOwner(database.viewer)).find(question => question.id === failed.questionId)?.answer, null);
+
   // Cancel only after the accepted container makes a real Responses request.
   await run("exec", provider, "rm", "/tmp/release-provider");
   const abort = new AbortController();
@@ -138,11 +154,11 @@ try {
     claimContainer: identity => database.primary.claim(stopped, identity),
   });
   cancelled.catch(() => {});
-  await until(async () => await requestCount() === 2);
+  await until(async () => await requestCount() === 3);
   abort.abort();
   await assert.rejects(cancelled, /^Error: Private Docker evidence failed at Codex execution$/);
   assert.equal(await activeContainers(), "");
-  console.log(`docker-private-evidence container=${id} image=${image} result=verified two_connections=verified lost_ack=no_start cancelled_container=removed`);
+  console.log(`docker-private-evidence container=${id} image=${image} result=verified two_connections=verified lost_ack=no_start failure=removed_and_settled cancelled_container=removed`);
 } finally {
   const remaining = await activeContainers().catch(() => "");
   for (const id of remaining.split("\n").filter(Boolean)) await run("rm", "-f", id).catch(() => "");

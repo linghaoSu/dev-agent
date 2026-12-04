@@ -5993,6 +5993,9 @@ export class InMemoryStore implements TaskStore {
   }
 
   async createProxyTaskToken(input: CreateProxyTaskTokenInput): Promise<ProxyTaskTokenRecord> {
+    if (this.tasks.get(input.taskId)?.privateReviewQuestion) {
+      throw new Error("Business tokens are unavailable for private review questions");
+    }
     const record: ProxyTaskTokenRecord = {
       tokenHash: input.tokenHash,
       ...(input.sessionId !== undefined ? { sessionId: input.sessionId, gitlabUserId: input.gitlabUserId } : {}),

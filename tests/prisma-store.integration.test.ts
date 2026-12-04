@@ -361,7 +361,13 @@ describePrisma("private review view questions", () => {
     await db.$executeRawUnsafe(`UPDATE "Task" SET "runClaimUntil" = $2 WHERE id = $1`, created.taskId, expiresAt);
 
     const token = "6".repeat(64);
-    await store.createProxyTaskToken({ tokenHash: token, taskId: created.taskId, credentialId: "fixture", expiresAt: expiresAt.toISOString() });
+    const issueBusinessToken = () => new PrismaTaskStore(secondDb).createProxyTaskToken({
+      tokenHash: token, taskId: created.taskId, credentialId: "fixture", expiresAt: expiresAt.toISOString(),
+    });
+    await expect(issueBusinessToken()).rejects.toThrow("Business tokens are unavailable");
+    // A preexisting row still fences publication until revoked.
+    await db.$executeRawUnsafe(`INSERT INTO "ProxyTaskToken" ("tokenHash", "taskId", "credentialId", "expiresAt") VALUES ($1, $2, 'fixture', $3)`,
+      token, created.taskId, expiresAt);
     expect(await firstReplica.stage(scope, receipt, answer)).toBe(false);
     await store.revokeProxyTaskTokens({ tokenHash: token });
     expect(await firstReplica.stage(scope, receipt, answer)).toBe(true);
@@ -373,7 +379,13 @@ describePrisma("private review view questions", () => {
     expect(await firstReplica.settle(scope, receipt)).toBe(false);
     await db.$executeRawUnsafe(`UPDATE "MergeRequestLifecycle" SET "headSha" = $3 WHERE "projectId" = $1 AND "mergeRequestIid" = $2`,
       project.id, mergeRequest.iid, headSha);
-    expect((await Promise.all([firstReplica.settle(scope, receipt), secondReplica.settle(scope, receipt)])).sort()).toEqual([false, true]);
+    const [settles] = await Promise.all([
+      Promise.all([firstReplica.settle(scope, receipt), secondReplica.settle(scope, receipt)]),
+      expect(issueBusinessToken()).rejects.toThrow("Business tokens are unavailable"),
+    ]);
+    expect(settles.sort()).toEqual([false, true]);
+    await expect(issueBusinessToken()).rejects.toThrow("Business tokens are unavailable");
+    expect((await store.getProxyTaskToken(token))?.revokedAt).toBeDefined();
     const saved = await store.getTask(created.taskId);
     expect(saved).toMatchObject({ privateReviewQuestion: true, status: "COMPLETED", payload: { runnerRoute: "docker" } });
     expect(saved?.runnerExecution).toBeUndefined();

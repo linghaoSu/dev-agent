@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
-import type { DockerPrivateEvidenceResult } from "@ci-agent/runner/src/docker-private-evidence.ts";
+import type { DockerPrivateEvidenceFailureReceipt, DockerPrivateEvidenceIdentity, DockerPrivateEvidenceResult } from "@ci-agent/runner/src/docker-private-evidence.ts";
 
 import { AX_WORKSPACE_EXECUTION_PREFIX } from "../../ax-workspace.ts";
 import type { PrivateQuestionExecution, PrivateQuestionRoute, PrivateReviewQuestionTask, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
@@ -156,7 +156,7 @@ interface DockerQuestionScope {
 }
 
 type DockerQuestionReceipt = DockerPrivateEvidenceResult["receipt"];
-type DockerQuestionIdentity = Omit<DockerQuestionReceipt, "exitCode" | "removed">;
+type DockerQuestionIdentity = DockerPrivateEvidenceIdentity;
 
 function dockerIdentity(execution: DockerQuestionIdentity, scope: DockerQuestionScope) {
   if (execution.backend !== "docker" || execution.taskId !== scope.taskId ||
@@ -211,6 +211,20 @@ export function postgresDockerPrivateQuestionReceipts(db: Pick<PrismaClient, "$e
         FROM "ReviewView" v, t WHERE ${dockerScope(scope)} AND ${dockerTokensReleased}
           AND ((q."stagedExecution" = ${JSON.stringify({ ...identity, phase: "claimed" })}::jsonb AND q."stagedAnswer" IS NULL)
             OR (q."stagedExecution" = ${JSON.stringify(completion)}::jsonb AND q."stagedAnswer" = ${text}))`)) === 1;
+    },
+    async fail(scope: DockerQuestionScope, receipt: DockerPrivateEvidenceFailureReceipt): Promise<boolean> {
+      const identity = dockerIdentity(receipt, scope);
+      if (!identity || receipt.outcome !== "failed" || receipt.removed !== true) return false;
+      return (await db.$executeRaw(Prisma.sql`
+        ${lockedTask(scope.taskId)}, failed AS (
+          UPDATE "ReviewViewQuestion" q
+          SET status = 'FAILED', "stagedAnswer" = NULL, "stagedExecution" = NULL
+          FROM "ReviewView" v, t WHERE ${dockerScope(scope)} AND ${dockerTokensReleased}
+            AND q."stagedExecution" = ${JSON.stringify({ ...identity, phase: "claimed" })}::jsonb
+          RETURNING q."taskId")
+        UPDATE "Task" task SET status = 'FAILED', "completedAt" = (clock_timestamp() AT TIME ZONE 'UTC'),
+          "runOwner" = NULL, "runClaimUntil" = NULL
+        FROM failed WHERE task.id = failed."taskId"`)) === 1;
     },
     async settle(scope: DockerQuestionScope, receipt: DockerQuestionReceipt): Promise<boolean> {
       const completion = dockerCompletion(dockerIdentity(receipt, scope), receipt);
