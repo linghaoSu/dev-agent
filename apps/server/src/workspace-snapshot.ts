@@ -4,6 +4,7 @@ import { appendFile, lstat, mkdir, readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 
 import type { Task } from "@ci-agent/shared";
+import { assertFixedRevisionProject, matchesFixedRevision } from "./fixed-revision-workspace.ts";
 import { snapshotCodegraphIndex } from "./codegraph-seed.ts";
 import { isMissingGitObjectFailure } from "./workspace-git-retry.ts";
 
@@ -89,6 +90,12 @@ export function isLiveReviewViewSnapshot(snapshotPath: string): boolean {
 }
 
 export async function prepareReviewViewSnapshot(input: PrepareReviewViewSnapshotInput): Promise<ReviewViewSnapshot> {
+  const { task, headSha } = input;
+  const wanted = [...new Set([headSha, ...(input.requiredShas ?? [])])];
+  const revision = task.mergeRequest && { mergeRequest: task.mergeRequest, ownerId: task.id, shas: wanted };
+  if (!revision || !matchesFixedRevision(revision, headSha)) throw new Error("Invalid fixed-revision review workspace");
+  assertFixedRevisionProject(task.project, revision.mergeRequest);
+
   const started = Date.now();
   const root = reviewViewSnapshotRoot(input.workspaceRoot);
   const snapshotPath = reviewViewSnapshotPath(input.workspaceRoot, input.task);
@@ -118,7 +125,6 @@ export async function prepareReviewViewSnapshot(input: PrepareReviewViewSnapshot
         : "Review view snapshot: the MR has no workspace yet; fetching from GitLab");
     }
 
-    const wanted = unique([input.headSha, ...(input.requiredShas ?? [])].filter(Boolean));
     let missing = await missingCommits(snapshotPath, wanted);
     if (missing.length > 0 && source) {
       // Only the object store of the source is read: no checkout, no reset there.
@@ -154,6 +160,9 @@ export async function prepareReviewViewSnapshot(input: PrepareReviewViewSnapshot
     }
 
     await git(["-c", "advice.detachedHead=false", "checkout", "-q", "--detach", input.headSha], snapshotPath);
+    if ((await git(["rev-parse", "HEAD^{commit}"], snapshotPath)).trim() !== headSha) {
+      throw new Error("Review view snapshot HEAD differs from its pinned commit");
+    }
     await copyConfig(source, snapshotPath, input.headSha);
     if (source) {
       const copied = await snapshotCodegraphIndex(source, snapshotPath).catch((error: unknown) =>
@@ -333,10 +342,6 @@ function git(args: string[], cwd?: string): Promise<string> {
 
 function sanitize(value: string): string {
   return value.replace(/[^A-Za-z0-9._-]/g, "_");
-}
-
-function unique<T>(values: T[]): T[] {
-  return [...new Set(values)];
 }
 
 function short(sha: string): string {

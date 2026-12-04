@@ -1,3 +1,4 @@
+import { assertFixedRevisionProject } from "./fixed-revision-workspace.ts";
 import { chmod, lstat, mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import path from "node:path";
@@ -263,12 +264,7 @@ export class WorkspaceProvider {
    * checked to be a commit.
    */
   async prepareMergeRequestCommits(project: ProjectRef, mergeRequest: MergeRequestRef, ownerId: string, shas: readonly string[]): Promise<PreparedWorkspace> {
-    if (mergeRequest.targetProject && !isSameProject(mergeRequest.targetProject, project)) {
-      throw new Error("merge request target project does not match task project");
-    }
-    if (mergeRequest.sourceProject && hasConflictingProjectIdentity(mergeRequest.sourceProject, project)) {
-      throw new Error("merge request source project conflicts with task project");
-    }
+    assertFixedRevisionProject(project, mergeRequest);
     return this.preparePinnedCommits(this.projectWorkspacePath(project, `commits-${ownerId}`), shas,
       (workspacePath, sha) => this.fetchMergeRequestCommits(workspacePath, project, mergeRequest, [sha]));
   }

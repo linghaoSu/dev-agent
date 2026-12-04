@@ -122,16 +122,34 @@ describe("prepareReviewViewSnapshot (§17.2)", () => {
     await snapshot.release();
   });
 
+  it("refuses a mismatched repository before preparing or fetching its revision", async () => {
+    const { head1 } = repo();
+    const root = tempDir("review-view-snapshot-root-");
+    const fetchMissing = vi.fn();
+    const task = { ...TASK, mergeRequest: { ...TASK.mergeRequest, targetProject: { ...TASK.project, id: 456 } } };
+
+    await expect(prepareReviewViewSnapshot({ workspaceRoot: root, task, headSha: head1, fetchMissing }))
+      .rejects.toThrow("merge request target project does not match task project");
+    expect(fetchMissing).not.toHaveBeenCalled();
+    expect(existsSync(reviewViewSnapshotRoot(root))).toBe(false);
+  });
+
   it("stays until whatever retained it is done, then goes", async () => {
     const { workspace, head1 } = repo();
     const root = tempDir("review-view-snapshot-root-");
     const snapshot = await prepareReviewViewSnapshot({ workspaceRoot: root, task: TASK, headSha: head1, sourceWorkspace: workspace });
+    const sibling = await prepareReviewViewSnapshot({
+      workspaceRoot: root, task: { ...TASK, id: "other-task" }, headSha: head1, sourceWorkspace: workspace,
+    });
     const releaseHover = snapshot.retain();
 
+    await snapshot.release();
     await snapshot.release();
     expect(existsSync(snapshot.path)).toBe(true);
     releaseHover();
     await vi.waitFor(() => expect(existsSync(snapshot.path)).toBe(false));
+    expect(existsSync(sibling.path)).toBe(true);
+    await sibling.release();
   });
 
   it("fetches a head the MR workspace does not have through the network fallback, and fails without it", async () => {
