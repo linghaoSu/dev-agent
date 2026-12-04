@@ -101,7 +101,22 @@ describe("nightly prerelease", () => {
     expect(release.jobs["nightly-ax-runner"].needs).toContain("images");
     expect(release.jobs["publish-nightly"].needs).toEqual(["nightly-state", "images", "nightly-ax-runner"]);
     expect(release.jobs["publish-nightly"].if).toContain("needs.nightly-state.outputs.published");
-    expect(release.jobs["publish-nightly"].if).not.toMatch(/always\(|!cancelled\(/);
+  });
+
+  it("bypasses implicit skipped ancestry without bypassing failures or cancellation", () => {
+    const workflowJobs = ["nightly-state", "images", "nightly-ax-runner", "publish-nightly", "deployment-manifest"];
+    for (const name of workflowJobs) {
+      const job = release.jobs[name];
+      const condition = job.if.replace(/\s+/g, " ");
+      expect(condition).toMatch(/^\$\{\{ !cancelled\(\) && /);
+      expect(condition).not.toContain("always()");
+      for (const dependency of [job.needs].flat()) {
+        expect(condition).toContain(`needs.${dependency}.result == 'success'`);
+      }
+    }
+    // The source gate for the opposite release mode is skipped by design.
+    const images = release.jobs.images.if.replace(/\s+/g, " ");
+    expect(images).toContain("(github.event_name == 'release' && needs.release-state.result == 'success' && needs.release-state.outputs.published == 'false') || (needs.nightly-state.result == 'success' && needs.nightly-state.outputs.published == 'false')");
   });
 
   it("keeps one Shanghai-date draft across attempts and never publishes incomplete images", () => {

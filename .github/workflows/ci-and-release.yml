@@ -246,8 +246,10 @@ jobs:
 
   nightly-state:
     if: >-
-      github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish-nightly == true))
+      ${{ !cancelled() && needs.validate.result == 'success' && needs.cli.result == 'success' &&
+          needs.postgres.result == 'success' &&
+          github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish-nightly == true)) }}
     needs: [validate, cli, postgres]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -272,7 +274,8 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.validate.result == 'success' && needs.cli.result == 'success' &&
           needs.postgres.result == 'success' &&
-          ((github.event_name == 'release' && needs.release-state.outputs.published == 'false') ||
+          ((github.event_name == 'release' && needs.release-state.result == 'success' &&
+            needs.release-state.outputs.published == 'false') ||
            (needs.nightly-state.result == 'success' && needs.nightly-state.outputs.published == 'false')) }}
     needs: [validate, cli, postgres, release-state, nightly-state]
     runs-on: ubuntu-24.04
@@ -335,9 +338,11 @@ jobs:
           if-no-files-found: error
 
   deployment-manifest:
+    # The inactive release mode is skipped upstream of the shared image job.
     if: >-
-      github.event_name == 'release' && github.repository == 'linghaoSu/dev-agent' &&
-      !startsWith(github.event.release.tag_name, 'v0.0.0-nightly.')
+      ${{ !cancelled() && needs.images.result == 'success' &&
+          github.event_name == 'release' && github.repository == 'linghaoSu/dev-agent' &&
+          !startsWith(github.event.release.tag_name, 'v0.0.0-nightly.') }}
     needs: images
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -367,7 +372,9 @@ jobs:
           fi
 
   nightly-ax-runner:
-    if: github.repository == 'linghaoSu/dev-agent' && needs.nightly-state.outputs.published == 'false'
+    if: >-
+      ${{ !cancelled() && needs.nightly-state.result == 'success' && needs.images.result == 'success' &&
+          github.repository == 'linghaoSu/dev-agent' && needs.nightly-state.outputs.published == 'false' }}
     needs: [nightly-state, images]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -418,7 +425,10 @@ jobs:
           if-no-files-found: error
 
   publish-nightly:
-    if: github.repository == 'linghaoSu/dev-agent' && needs.nightly-state.outputs.published == 'false'
+    if: >-
+      ${{ !cancelled() && needs.nightly-state.result == 'success' && needs.images.result == 'success' &&
+          needs.nightly-ax-runner.result == 'success' &&
+          github.repository == 'linghaoSu/dev-agent' && needs.nightly-state.outputs.published == 'false' }}
     needs: [nightly-state, images, nightly-ax-runner]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
