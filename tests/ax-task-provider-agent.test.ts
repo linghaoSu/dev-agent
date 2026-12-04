@@ -238,12 +238,22 @@ describe("runTaskAxProviderAgent", () => {
 
   it("hands a round's fork session to prepareAxAgentExecution, and none when the round forks nothing (2.3-6b-2)", async () => {
     const current = task();
-    expect(await runTaskAxProviderAgent(input(current, { stage: "round-g1", options: options(current, { codexForkSessionId: "parent-session" }) }))).toBe(0);
-    expect(h.prepare.mock.calls[0]![2]).toMatchObject({ codexForkSessionId: "parent-session" });
+    expect(await runTaskAxProviderAgent(input(current, { stage: "round-g1", options: options(current, { continuation: { kind: "fork", id: "parent-session" } }) }))).toBe(0);
+    expect(h.prepare.mock.calls[0]![2]).toMatchObject({ continuation: { kind: "fork", id: "parent-session" } });
     expect(h.prepare.mock.calls[0]![2].codexResumeSessionId).toBeUndefined();
+    expect(h.run).toHaveBeenLastCalledWith(expect.objectContaining({ agentUsage: { forkedFrom: "parent-session" } }));
     h.prepare.mockClear();
     expect(await runTaskAxProviderAgent(input(current))).toBe(0);
-    expect(h.prepare.mock.calls[0]![2].codexForkSessionId).toBeUndefined();
+    expect(h.prepare.mock.calls[0]![2].continuation).toBeUndefined();
+  });
+
+  it("keeps the token phase but omits fork ancestry when Codex resumes", async () => {
+    const current = task();
+    const continuation = { kind: "fork", id: "ignored-parent" };
+    expect(await runTaskAxProviderAgent(input(current, { tokenPhase: "comparison",
+      options: options(current, { codexResumeSessionId: "selected-session", continuation }) }))).toBe(0);
+    expect(h.prepare.mock.calls[0]![2]).toMatchObject({ codexResumeSessionId: "selected-session", continuation });
+    expect(h.run).toHaveBeenLastCalledWith(expect.objectContaining({ agentUsage: { tokenPhase: "comparison" } }));
   });
 
   it("hands its output callback to runAxExecution as onPersistedOutput, where a round's parser reads the output (!658 review)", async () => {

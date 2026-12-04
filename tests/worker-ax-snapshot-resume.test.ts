@@ -108,7 +108,7 @@ async function fixture(options: { handler?: AgentTaskHandler; agent?: "codex" | 
 
 const logsOf = async (f: Awaited<ReturnType<typeof fixture>>) => (await f.store.getLogs(f.task.id)).map((log) => log.message);
 const nativeResumeOf = async (f: Awaited<ReturnType<typeof fixture>>) => runnerContextReuseFromPayload((await f.store.getTask(f.task.id))!.payload)?.nativeResume;
-type RunInput = { stage: string; options: { codexResumeSessionId?: string }; privateFiles?: Array<{ path: string }> };
+type RunInput = { stage: string; options: { codexResumeSessionId?: string; continuation?: { kind: "fork"; id: string } }; privateFiles?: Array<{ path: string }> };
 const runs = () => remote.run.mock.calls.map((call) => call[0] as RunInput);
 
 describe("a review view on AX resumes its review's session (2.3-6b-3)", () => {
@@ -251,17 +251,17 @@ describe("an AX snapshot task carries each round's Codex session to the next rou
     expect((remote.history.mock.calls[0]![0] as { currentSecrets: string[] }).currentSecrets).toContain("fixture-token");
     expect(seen.promoted).toBe(`s-${initial.slice(-6)}`);
     const fork = runs()[1]!;
-    expect(fork).toMatchObject({ stage: "round-g1-fork", options: { codexForkSessionId: seen.promoted } });
+    expect(fork).toMatchObject({ stage: "round-g1-fork", options: { continuation: { kind: "fork", id: seen.promoted } } });
     expect(fork.privateFiles?.map((file) => file.path)).toContain(`.codex/sessions/2026/12/01/${seen.promoted}.jsonl`);
   });
 
   it("starts a round cold, saying so, when the session it names was never carried", async () => {
     const { f } = await roundsFixture((executionId) => ({ status: "resumed", sessionId: `s-${executionId.slice(-6)}`,
       files: [{ path: `.codex/sessions/2026/12/01/s-${executionId.slice(-6)}.jsonl`, content: Buffer.from("{}\n") }] }));
-    const resume = runs()[2]! as RunInput & { options: { codexForkSessionId?: string } };
+    const resume = runs()[2]!;
     expect(resume.stage).toBe("round-c1");
     expect(resume.options.codexResumeSessionId).toBeUndefined();
-    expect(resume.options.codexForkSessionId).toBeUndefined();
+    expect(resume.options.continuation).toBeUndefined();
     expect(await logsOf(f)).toContain("AX session unknown-session was not carried to this round; it starts cold");
   });
 
@@ -271,16 +271,16 @@ describe("an AX snapshot task carries each round's Codex session to the next rou
     expect(seen.uncarriedFork).toEqual({ ok: false, reason: "AX session never-carried was not carried to this round" });
     expect(runs().map((run) => run.stage)).toEqual(["initial", "round-g1-fork", "round-c1", "round-compare"]);
     expect(await logsOf(f)).toContain("AX session never-carried was not carried to this round; the fork is not run");
-    const compare = runs()[3]! as RunInput & { options: { codexForkSessionId?: string } };
-    expect(compare.options.codexForkSessionId).toBeUndefined();
+    const compare = runs()[3]!;
+    expect(compare.options.continuation).toBeUndefined();
     expect(await logsOf(f)).toContain("AX session never-carried was not carried to this round; it starts cold");
   });
 
   it("promotes nothing when a round's session cannot be read back, so the next round starts cold", async () => {
     const { f, seen } = await roundsFixture(() => ({ status: "fresh", reason: "source_history_not_exported", files: [] }));
     expect(seen.promoted).toBeUndefined();
-    const fork = runs()[1]! as RunInput & { options: { codexForkSessionId?: string } };
-    expect(fork.options.codexForkSessionId).toBeUndefined();
+    const fork = runs()[1]!;
+    expect(fork.options.continuation).toBeUndefined();
     expect(await logsOf(f)).toContain("AX session of stage initial not carried: source_history_not_exported");
   });
 });

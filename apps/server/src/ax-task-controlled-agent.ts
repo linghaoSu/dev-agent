@@ -1,6 +1,6 @@
 import path from "node:path";
 import { Prisma } from "@prisma/client";
-import type { ExecutePromptOptions } from "@ci-agent/runner";
+import type { BatchExecutionOptions } from "@ci-agent/runner";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { axExecutionDirectory, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
@@ -34,7 +34,7 @@ type ControlStore = ControlledTaskWorkerInput["controlStore"] & Pick<PrismaTaskC
 export interface AxControlledAgentInput {
   store: TaskStore; db: Parameters<typeof acquireAxCredentialReservation>[0]; config: AppConfig;
   guest: AxGuestClient; taskRef: AxTaskRef; taskId: string; runOwner: string; stage: string;
-  options: ExecutePromptOptions; injection?: CredentialInjection; privateFiles?: AxPrivateFile[];
+  options: BatchExecutionOptions; injection?: CredentialInjection; privateFiles?: AxPrivateFile[];
   timeoutMs: number; redactor: SecretRedactor; controlStore: ControlStore;
   /** Immutable backend creation/image evidence, never a later census or CLI input. */
   runtime: { pins: ControlledRuntimePins; isolationPolicy: ControlledRuntimeIsolationPolicy;
