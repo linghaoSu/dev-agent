@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 
+import type { ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import { ReviewViewQuestionConflictError, validQuestion, type AskScope, type ReviewViewQuestionStore, type VisibleQuestion } from "./ask-store.ts";
 
 interface AskDb {
