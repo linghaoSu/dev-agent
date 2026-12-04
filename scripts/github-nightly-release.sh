@@ -8,9 +8,15 @@ sha=${GITHUB_SHA:?}
 [[ "${GITHUB_EVENT_NAME:?}" == schedule && "${GITHUB_REF:?}" == refs/heads/main ]]
 [[ "$(git rev-parse HEAD)" == "$sha" ]]
 
-asset_count() {
+manifest_asset_ids() {
   gh api --paginate "repos/$repo/releases/$1/assets" |
-    jq -s '[.[][] | select(.name == "deployment-manifest.json")] | length'
+    jq -cs '[.[][] | select(.name == "deployment-manifest.json") | .id]'
+}
+
+download_manifest() {
+  local id
+  id=$(jq -er 'select(length == 1) | .[0] | select(type == "number" and . > 0)' <<< "$1")
+  gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$id" > "$2"
 }
 
 check_tag() {
@@ -37,10 +43,10 @@ case "$action" in
     published=false
     if [[ "$count" == 0 ]]; then
       check_tag
-      gh release create --repo "$repo" "$RELEASE_TAG" --target "$sha" --draft --prerelease --latest=false \
-        --title "Nightly ${RELEASE_TAG##*.}" --notes "Daily test build from `$sha`. Deploy by the immutable image references in deployment-manifest.json."
-      release=$(gh release view --repo "$repo" "$RELEASE_TAG" --json databaseId,isDraft,isPrerelease,targetCommitish,tagName)
-      release=$(jq -c '{id:.databaseId,draft:.isDraft,prerelease:.isPrerelease,target_commitish:.targetCommitish,tag_name:.tagName}' <<< "$release")
+      release=$(jq -n --arg tag "$RELEASE_TAG" --arg sha "$sha" \
+        --arg name "Nightly ${RELEASE_TAG##*.}" --arg body "Daily test build from $sha. Deploy by the immutable image references in deployment-manifest.json." \
+        '{tag_name:$tag,target_commitish:$sha,name:$name,body:$body,draft:true,prerelease:true,make_latest:"false"}' |
+        gh api --method POST "repos/$repo/releases" --input -)
       jq -e '.draft == true' <<< "$release" >/dev/null
     elif [[ "$count" == 1 ]]; then
       release=$(jq -c '.[0]' <<< "$releases")
@@ -58,8 +64,7 @@ case "$action" in
     else
       commit=$(gh api "repos/$repo/commits/$RELEASE_TAG" --jq .sha)
       [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
-      test "$(asset_count "$id")" = 1
-      gh release download --repo "$repo" "$RELEASE_TAG" --pattern deployment-manifest.json
+      download_manifest "$(manifest_asset_ids "$id")" deployment-manifest.json
       GITHUB_SHA="$commit" bash scripts/github-release-manifest.sh deployment-manifest.json
       published=true
     fi
@@ -72,17 +77,20 @@ case "$action" in
       jq -e --arg sha "$sha" --arg tag "$RELEASE_TAG"         '.target_commitish == $sha and .tag_name == $tag and .prerelease == true' >/dev/null
     check_tag
     bash scripts/github-release-manifest.sh deployment-manifest.json
-    case "$(asset_count "$RELEASE_ID")" in
+    assets=$(manifest_asset_ids "$RELEASE_ID")
+    case "$(jq length <<< "$assets")" in
       0)
         gh api "repos/$repo/releases/$RELEASE_ID" | jq -e '.draft == true' >/dev/null
         gh release upload --repo "$repo" "$RELEASE_TAG" deployment-manifest.json
+        assets=$(manifest_asset_ids "$RELEASE_ID")
         ;;
       1) ;;
       *) exit 1 ;;
     esac
-    gh release download --repo "$repo" "$RELEASE_TAG" --pattern deployment-manifest.json --output uploaded.json
+    download_manifest "$assets" uploaded.json
     cmp deployment-manifest.json uploaded.json
-    gh release edit --repo "$repo" "$RELEASE_TAG" --draft=false --prerelease --latest=false
+    gh api --method PATCH "repos/$repo/releases/$RELEASE_ID" -F draft=false -F prerelease=true -f make_latest=false |
+      jq -e '.draft == false and .prerelease == true' >/dev/null
     test "$(gh api "repos/$repo/commits/$RELEASE_TAG" --jq .sha)" = "$sha"
     ;;
   *) exit 2 ;;
