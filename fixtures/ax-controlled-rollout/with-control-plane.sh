@@ -52,7 +52,7 @@ kubectl_kind -n "$namespace" create configmap native-wire-code --from-file=nativ
 
 if [[ "${FIXTURE_SELENIUM_WORKER:-}" == 1 ]]; then
   cp "$fixture_source/../ax-selenium-worker/codex.mjs" "$tmp/image/fixture-selenium-codex"
-  [[ "${FIXTURE_BROWSER_GRID:-}" =~ ^http://172([.][0-9]+){3}:4444/wd/hub$ ]]
+  [[ "${FIXTURE_BROWSER_GRID:-}" =~ ^http://([0-9]+[.]){3}[0-9]+:4444/wd/hub$ ]]
   printf "%s\n" "$FIXTURE_BROWSER_GRID" > "$tmp/image/fixture-grid-direct"
 fi
 runner_tag=localhost:5001/ax-controlled-rollout-native:fixture
@@ -139,7 +139,7 @@ YAML
   kubectl_kind -n "$namespace" rollout status deployment/git-fixture --timeout=120s
   egress='{"hostnames":["native-wire.ax-controlled-rollout.svc.cluster.local","git-fixture.ax-controlled-rollout.svc.cluster.local"]}'
   if [[ "${FIXTURE_SELENIUM_WORKER:-}" == 1 ]]; then
-    [[ "${FIXTURE_BROWSER_HOST:-}" =~ ^172[.][0-9]+[.][0-9]+[.][0-9]+$ ]]
+    [[ "${FIXTURE_BROWSER_HOST:-}" =~ ^([0-9]+[.]){3}[0-9]+$ ]]
     egress=$(jq -c --arg broker "$FIXTURE_BROWSER_HOST/32" '. + {cidrs: [$broker]}' <<< "$egress")
   fi
 fi

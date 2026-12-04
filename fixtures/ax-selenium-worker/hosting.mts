@@ -32,9 +32,12 @@ export async function hostTaskBrowser(input: {
   bindings: ReturnType<typeof postgresAxBrowserSessions>;
   readTask: (id: string) => Promise<Task | null | undefined>;
 }) {
-  assert(/^172\.[0-9]+\.[0-9]+\.[0-9]+$/u.test(input.bind));
-  assert.match(input.grid, /^http:\/\/172(?:\.[0-9]+){3}:4444\/wd\/hub$/u);
-  assert.match(input.noVnc, /^ws:\/\/172(?:\.[0-9]+){3}:7900\/websockify$/u);
+  const privateIpv4 = /^(?:10[.]|172[.](?:1[6-9]|2[0-9]|3[01])[.]|192[.]168[.])[0-9.]+$/u;
+  assert(privateIpv4.test(input.bind));
+  const grid = new URL(input.grid);
+  const noVnc = new URL(input.noVnc);
+  assert(privateIpv4.test(grid.hostname) && grid.origin === `http://${grid.hostname}:4444` && grid.pathname === "/wd/hub");
+  assert(noVnc.hostname === grid.hostname && noVnc.origin === `ws://${grid.hostname}:7900` && noVnc.pathname === "/websockify");
   assert.match(input.nodeId, /^[a-f0-9]{64}$/u);
   const viewerTarget = new URL(input.noVnc);
   const bridgeConnections = new Set<Socket>();
