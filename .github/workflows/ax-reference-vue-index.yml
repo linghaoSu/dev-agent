@@ -25,7 +25,6 @@ jobs:
     env:
       KIND_CLUSTER_NAME: ax-reference-oci
       KUBECTL_CONTEXT: kind-ax-reference-oci
-      KUBECONFIG: ${{ runner.temp }}/ax-reference-oci.kubeconfig
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -40,6 +39,8 @@ jobs:
           node-version: '26'
       - run: sudo apt-get update && sudo apt-get install -y skopeo
       - name: Compare fixed pnpm and Vue inputs in Docker and gVisor
+        env:
+          KUBECONFIG: ${{ runner.temp }}/ax-reference-oci.kubeconfig
         run: bash fixtures/ax-reference-index/run.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
