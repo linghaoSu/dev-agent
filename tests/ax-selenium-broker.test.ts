@@ -20,7 +20,7 @@ function fixture() {
     nodeId: "isolated-node", displayId: "display-lease", gridEndpoint: "http://private-grid.invalid/wd/hub",
     stopPreview: vi.fn(async () => undefined), observeCreated: vi.fn(async () => undefined),
     observeScreenshot: vi.fn(async () => undefined), finalizeRecording: vi.fn(async (): Promise<void> => {}),
-    release: vi.fn(async () => undefined),
+    release: vi.fn(async (target: { nodeId: string; displayId: string }) => target),
   };
   const grid = vi.fn(async (_url: string, init?: RequestInit) => {
     if (init?.method === "DELETE") return Response.json({ value: null });
@@ -29,7 +29,8 @@ function fixture() {
     } } });
   });
   vi.stubGlobal("fetch", grid);
-  return { bindings, lease, grid, broker: createAxSeleniumBroker(bindings, { async acquire() { return lease; } }) };
+  const allocator = { acquire: vi.fn(async () => lease) };
+  return { bindings, lease, grid, allocator, broker: createAxSeleniumBroker(bindings, allocator) };
 }
 
 describe("isolated AX Selenium broker", () => {
@@ -100,8 +101,45 @@ describe("isolated AX Selenium broker", () => {
     expect(bindings.markClosed).not.toHaveBeenCalled();
     expect(lease.release).not.toHaveBeenCalled();
     finishRecording();
-    await vi.waitFor(() => expect(lease.release).toHaveBeenCalledOnce());
-    expect(bindings.markClosed).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(bindings.markClosed).toHaveBeenCalledOnce());
+    expect(lease.release).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the same release identity after an unknown ACK and rejects a different receipt", async () => {
+    const { broker, bindings, lease, grid } = fixture();
+    await broker.forward(request, "POST", "/session");
+    lease.release.mockRejectedValueOnce(new Error("release acknowledgement lost"))
+      .mockResolvedValueOnce({ nodeId: lease.nodeId, displayId: "replacement" });
+    const retire = () => broker.retireTerminal(request.taskId, async () => true);
+    await expect(retire()).rejects.toThrow("acknowledgement lost");
+    await expect(retire()).rejects.toThrow("Original browser lease release was not acknowledged");
+    expect(bindings.markClosed).not.toHaveBeenCalled();
+    await expect(retire()).resolves.toBeUndefined();
+    expect(lease.release.mock.calls).toEqual(Array.from({ length: 3 }, () => [{
+      nodeId: lease.nodeId, displayId: lease.displayId,
+    }]));
+    expect(lease.finalizeRecording).toHaveBeenCalledOnce();
+    expect(grid.mock.calls.filter(([, options]) => options?.method === "DELETE")).toHaveLength(1);
+  });
+
+  it("tries the other independent terminal lease even when the first cannot finalize", async () => {
+    const { broker, lease, grid, allocator } = fixture();
+    const successor = { ...lease, displayId: "successor", finalizeRecording: vi.fn(async () => {}),
+      release: vi.fn(async (target: { nodeId: string; displayId: string }) => target) };
+    await broker.forward(request, "POST", "/session");
+    const nextSessionId = "d".repeat(32);
+    allocator.acquire.mockResolvedValueOnce(successor);
+    grid.mockResolvedValueOnce(Response.json({ value: { sessionId: nextSessionId } }));
+    await broker.forward({ ...request, generation: request.generation + 1, requestId: "successor-browser" }, "POST", "/session");
+
+    lease.finalizeRecording.mockRejectedValueOnce(new Error("first recording unavailable"));
+    await expect(broker.retireTerminal(request.taskId, async () => true)).rejects.toThrow("first recording unavailable");
+    expect(lease.release).not.toHaveBeenCalled();
+    expect(successor.release).toHaveBeenCalledWith({ nodeId: lease.nodeId, displayId: successor.displayId });
+    expect(grid.mock.calls.filter(([, options]) => options?.method === "DELETE").map(([url]) => url)).toEqual([
+      `http://private-grid.invalid/wd/hub/session/${gridSessionId}`,
+      `http://private-grid.invalid/wd/hub/session/${nextSessionId}`,
+    ]);
   });
 
   it.each([false, true])("retains the exact created browser when confirmation is unresolved (lost ACK %s)", async lostAck => {

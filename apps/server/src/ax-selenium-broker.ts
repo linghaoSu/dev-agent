@@ -2,6 +2,8 @@ import type { GridCreateReceipt, PendingBrowserSession, postgresAxBrowserSession
 
 type BrowserBindings = Pick<ReturnType<typeof postgresAxBrowserSessions>, "reserve" | "confirm" | "permitsCommand" | "markClosed" | "hasClosed" | "retireRejected">;
 
+export interface AxSeleniumReleaseReceipt { nodeId: string; displayId: string }
+
 /** Leased by the trusted allocator. None of these values come from the Guest. */
 export interface AxSeleniumDisplayLease {
   readonly nodeId: string;
@@ -12,7 +14,9 @@ export interface AxSeleniumDisplayLease {
   observeScreenshot(gridSessionId: string, payload: unknown): Promise<void>;
   /** Complete recording or reject while the lease is still retained. */
   finalizeRecording(gridSessionId: string): Promise<void>;
-  release(): Promise<void>;
+  /** Release only this lease identity and acknowledge the same identity on a
+   * retry. A lost response must never release a reassigned display. */
+  release(target: AxSeleniumReleaseReceipt): Promise<AxSeleniumReleaseReceipt>;
 }
 
 export interface AxSeleniumAllocator {
@@ -28,6 +32,7 @@ interface ActiveSession {
   gridClosed?: true;
   observing?: Promise<boolean>;
   recordingFinalized?: true;
+  releaseAcknowledged?: true;
   bindingClosed?: true;
   retiring?: Promise<void>;
 }
@@ -46,6 +51,14 @@ function dispatch(endpoint: string, method: string, path: string, timeoutMs: num
     method, body, headers: body ? { "Content-Type": "application/json" } : undefined,
     redirect: "error", signal: AbortSignal.timeout(timeoutMs),
   });
+}
+
+async function releaseExact(lease: AxSeleniumDisplayLease): Promise<void> {
+  const target = { nodeId: lease.nodeId, displayId: lease.displayId };
+  const receipt = await lease.release(target);
+  if (receipt?.nodeId !== target.nodeId || receipt.displayId !== target.displayId) {
+    throw new Error("Original browser lease release was not acknowledged");
+  }
 }
 
 /** Single service process assembly. Terminal sweeps must resolve an exact task
@@ -92,13 +105,16 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
         await lease.finalizeRecording(receipt.gridSessionId);
         entry.recordingFinalized = true;
       }
+      if (!entry.releaseAcknowledged) {
+        await releaseExact(lease);
+        entry.releaseAcknowledged = true;
+      }
       if (!entry.bindingClosed) {
         if (!await bindings.markClosed(request, receipt) &&
             !await bindings.retireRejected(request, "confirmed-no-session") &&
             !await bindings.hasClosed(request, receipt)) throw new Error("Browser close binding was not confirmed");
         entry.bindingClosed = true;
       }
-      await lease.release();
       active.delete(key(request));
     })();
     try {
@@ -117,11 +133,15 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
         const lease = await allocator.acquire(input);
         if (!lease) return reject(503, "no browser display available");
         const reserved = await bindings.reserve(input).catch(async error => {
-          await lease.release();
+          try {
+            await releaseExact(lease);
+          } catch (releaseError) {
+            throw new AggregateError([error, releaseError], "Browser reservation and lease release failed");
+          }
           throw error;
         });
         if (!reserved) {
-          await lease.release();
+          await releaseExact(lease);
           return reject(409, "browser request already reserved or task is not ready");
         }
         const response = await dispatch(lease.gridEndpoint, method, path, timeoutMs, body);
@@ -129,9 +149,9 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
         if (!response.ok) {
           if (response.status === 400) {
             const error: { value?: { error?: unknown } } | undefined = await response.json().catch(() => undefined);
-            if (error?.value?.error === "invalid argument" && await bindings.retireRejected(input, "confirmed-no-session")) {
-              await lease.release();
-              return reject(400, "invalid argument");
+            if (error?.value?.error === "invalid argument") {
+              await releaseExact(lease);
+              if (await bindings.retireRejected(input, "confirmed-no-session")) return reject(400, "invalid argument");
             }
           }
           return reject(response.status, "Grid did not confirm browser creation");
@@ -183,9 +203,16 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
 
     async retireTerminal(taskId: string, isTerminal: (request: PendingBrowserSession) => Promise<boolean>): Promise<void> {
       const entries = [...active.values()].filter(entry => entry.request.taskId === taskId);
+      const failures: unknown[] = [];
       for (const session of entries) {
-        if (await isTerminal(session.request)) await retire(session);
+        try {
+          if (await isTerminal(session.request)) await retire(session);
+        } catch (error) {
+          failures.push(error);
+        }
       }
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) throw new AggregateError(failures, "Browser retirement remained unconfirmed");
     },
   };
 }
