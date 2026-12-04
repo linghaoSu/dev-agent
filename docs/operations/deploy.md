@@ -16,6 +16,11 @@ additional settings.
 
 ## Deploy images from a release
 
+The release job verifies anonymous access to every image digest before it
+attaches the deployment manifest. On the first publication of a GHCR package,
+review its contents and make it public in Package settings, then rerun the
+failed release job. [GitHub package visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility#configuring-visibility-of-packages-for-your-personal-account)
+
 When a GitHub release publishes `deployment-manifest.json`, verify the
 repository, tag, source commit and immutable image references against that
 release. Set `SERVER_IMAGE`, `WEB_IMAGE`, `RUNNER_IMAGE`, and `POSTGRES_IMAGE`

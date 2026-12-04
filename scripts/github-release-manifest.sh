@@ -12,3 +12,13 @@ jq -e --arg repository "${GITHUB_REPOSITORY:?}" --arg tag "${RELEASE_TAG:?}" \
       ($repo + "-" + $image.key + "@sha256:") as $prefix |
       ($image.value | startswith($prefix) and (ltrimstr($prefix) | test("^[a-f0-9]{64}$")))))
 ' "$manifest" >/dev/null
+
+docker_config=$(mktemp -d)
+trap 'rm -rf -- "$docker_config"' EXIT
+printf '%s\n' '{"auths":{"ghcr.io":{}}}' > "$docker_config/config.json"
+jq -er '.images[]' "$manifest" | while IFS= read -r image; do
+  if ! docker --config "$docker_config" buildx imagetools inspect "$image" >/dev/null; then
+    printf 'Cannot read %s anonymously. Verify GHCR package visibility and rerun the failed job.\n' "$image" >&2
+    exit 1
+  fi
+done
