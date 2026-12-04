@@ -43,6 +43,21 @@ export function buildRunnerCommand(options: RunnerCommandOptions): string[] {
   return buildCursorCommand(options.mode, options.workspace, options.executable, options.extraArgs ?? []);
 }
 
+/** A noninteractive evidence-only question, fed on stdin with no file or shell tool. */
+export function buildCodexEvidenceCommand(input: { executable?: string; workspace: string; config?: string[] }): string[] {
+  const overrides = (input.config ?? []).filter(value =>
+    /^(?:model|model_reasoning_effort)=(?:"[A-Za-z0-9_./:-]+"|[A-Za-z0-9_./:-]+)$/.test(value))
+    .flatMap(value => ["-c", value]);
+  return [input.executable ?? "codex", "-a", "never", ...overrides,
+    "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "view_image",
+    "--disable", "image_generation",
+    "--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "skill_mcp_dependency_install",
+    "--disable", "apps", "--disable", "plugins", "--disable", "in_app_browser",
+    "-c", 'web_search="disabled"', "-c", "mcp_servers={}",
+    "exec", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
+    "--ignore-user-config", "--ignore-rules", "--json", "-C", input.workspace, "-"];
+}
+
 function buildCodexCommand(options: RunnerCommandOptions): string[] {
   const executable = options.executable ?? "codex";
   // -c flags are root-level (like --yolo) and valid before any subcommand.

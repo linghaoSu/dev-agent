@@ -4,7 +4,7 @@ import * as grpc from "@grpc/grpc-js";
 import type { AxExecutionIdentity } from "@ci-agent/shared";
 import { validateAxTaskRef, type AxTaskRef } from "./client.ts";
 import { AxGuestClient, type AxOutputOffsets } from "./guest.ts";
-import { buildRunnerCommand, type RunnerCommandOptions } from "../commands.ts";
+import { buildCodexEvidenceCommand, buildRunnerCommand, type RunnerCommandOptions } from "../commands.ts";
 import { buildGitLabAuthPreflightRunnerCommand, buildInteractiveRunnerCommand } from "../docker-runner.ts";
 import { withAxNodeGypCache } from "./node-gyp-cache.ts";
 export { axNodeGypCacheInitialization, withAxNodeGypCache } from "./node-gyp-cache.ts";
@@ -64,6 +64,29 @@ export async function prepareAxAgentExecution(
     env: { GITLAB_PROJECT: input.projectPath,
       ...(input.sourceBranch ? { GITLAB_PROJECT_BRANCH: input.sourceBranch } : {}),
       ...input.env, HOME: path.posix.join(directory, "private"), CI_AGENT_RUNNER_AGENT: input.agent },
+  }, signal);
+}
+
+/** This path never runs GitLab's auth preflight or carries the normal runner environment. */
+export function prepareAxCodexEvidenceExecution(
+  guest: AxGuestClient, task: AxTaskRef, input: {
+    executionId: string; executionRoot: string; workspace: string; prompt: string;
+    executable?: string; modelConfig?: string[]; codexAuth: AxPrivateFile; socksProxyUrl?: string;
+  }, signal?: AbortSignal,
+): Promise<AxExecution> {
+  const directory = axExecutionDirectory(input.executionRoot, input.executionId);
+  const home = path.posix.join(directory, "private");
+  if (path.posix.resolve(input.workspace) === directory || directory.startsWith(`${path.posix.resolve(input.workspace)}/`) ||
+      input.codexAuth.path !== ".codex/auth.json") throw new Error("Invalid AX question workspace or native credential");
+  const allowed = ["HOME", "CODEX_HOME", ...(input.socksProxyUrl
+    ? ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "NO_PROXY", "no_proxy"] : [])];
+  const cleanEnv = ['exec env -i PATH=/usr/local/bin:/usr/bin:/bin', ...allowed.map(key => key + '="$' + key + '"'), '"$@"'].join(" ");
+  return prepareAxExecution(guest, task, {
+    executionId: input.executionId, workspace: input.executionRoot, cwd: input.workspace, prompt: input.prompt,
+    command: ["/bin/sh", "-c", cleanEnv, "ax-codex-question",
+      ...buildCodexEvidenceCommand({ executable: input.executable, workspace: input.workspace, config: input.modelConfig })],
+    env: { HOME: home, CODEX_HOME: path.posix.join(home, ".codex") },
+    privateFiles: [input.codexAuth], socksProxyUrl: input.socksProxyUrl,
   }, signal);
 }
 
