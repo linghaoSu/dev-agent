@@ -1,0 +1,93 @@
+// This fixture is copied into the pinned Substrate demo package by CI.
+package demo
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"regexp"
+	"testing"
+	"time"
+
+	"github.com/agent-substrate/substrate/internal/e2e"
+	"github.com/agent-substrate/substrate/internal/resources"
+	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+func TestFixedRevisionWorkspace(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	image := os.Getenv("FIXED_REVISION_IMAGE")
+	if !regexp.MustCompile(`^localhost:5001/fixed-revision@sha256:[0-9a-f]{64}$`).MatchString(image) {
+		t.Fatal("Expected an immutable fixture image in the isolated Kind registry")
+	}
+	var host struct {
+		Head     string
+		Tip      string
+		Released bool
+	}
+	raw, err := os.ReadFile(os.Getenv("FIXED_REVISION_HOST_RECEIPT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(raw, &host); err != nil || !host.Released ||
+		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(host.Head) || host.Head == host.Tip {
+		t.Fatalf("Invalid host snapshot receipt: %v", err)
+	}
+	ns := e2e.CreateNamespace(t)
+	clients := e2e.GetClients()
+	api := clients.SubstrateAPI
+	scope := ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_DATA
+	template, err := createActorTemplateInternal(ctx, t, clients, ns, "fixed-revision", scope, scope,
+		ateapipb.ResumeSource_RESUME_SOURCE_COLD_BOOT, func(template *ateapipb.ActorTemplate) {
+			container := template.Containers[0]
+			container.Image = image
+			container.Command = []string{"node", "/fixture/guest.mjs"}
+			container.Args = nil
+			container.Readyz = &ateapipb.ContainerReadyz{
+				HttpGet: &ateapipb.HTTPGetAction{Path: "/readyz", Port: 8080},
+			}
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := &ateapipb.ObjectRef{Atespace: demoAtespace, Name: "fixed-" + ns.Name}
+	if _, err := api.CreateActor(ctx, &ateapipb.CreateActorRequest{Actor: &ateapipb.Actor{
+		Metadata:      &ateapipb.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name},
+		ActorTemplate: e2e.TemplateRef(template),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanup, stop := context.WithTimeout(context.Background(), time.Minute)
+		defer stop()
+		_, _ = api.DeleteActor(cleanup, &ateapipb.DeleteActorRequest{Actor: ref, AnyState: true})
+	})
+	if _, err := e2e.ResumeActorAwaitCapacity(t, ctx, clients, &ateapipb.ResumeActorRequest{Actor: ref}); err != nil {
+		t.Fatal(err)
+	}
+	waitForActorState(ctx, t, clients, ref.Name, ateapipb.ActorState_ACTOR_STATE_RUNNING)
+	body, err := callActorPath(t, resources.ActorRef{Atespace: ref.Atespace, Name: ref.Name}, "GET", "/fixed-revision")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var guest struct {
+		Head                 string
+		Tip                  string
+		InvalidOwnerRejected bool
+	}
+	if err := json.Unmarshal([]byte(body), &guest); err != nil || !guest.InvalidOwnerRejected ||
+		guest.Head != host.Head || guest.Tip != host.Tip {
+		t.Fatalf("Guest did not match the host pinned revision and advanced branch: %v", err)
+	}
+	if _, err := api.DeleteActor(ctx, &ateapipb.DeleteActorRequest{Actor: ref, AnyState: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.GetActor(ctx, &ateapipb.GetActorRequest{Actor: ref}); status.Code(err) != codes.NotFound {
+		t.Fatalf("Actor still present after cleanup: %v", err)
+	}
+	t.Logf("fixed-revision head=%s advanced=%s host-released=true guest-invalid-owner-rejected=true actor-not-found=true",
+		host.Head, host.Tip)
+}
