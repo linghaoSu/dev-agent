@@ -7,6 +7,11 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      publish-nightly:
+        description: Publish the verified nightly from main
+        type: boolean
+        default: false
   schedule:
     - cron: "17 18 * * *" # 02:17 Asia/Shanghai
 
@@ -19,7 +24,7 @@ defaults:
 
 # A retry of one release must not race the original attempt.
 concurrency:
-  group: ci-and-release-${{ github.event_name == 'schedule' && 'nightly' || github.event.release.id || github.run_id }}
+  group: ci-and-release-${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish-nightly == true && github.ref == 'refs/heads/main')) && 'nightly' || github.event.release.id || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -117,7 +122,7 @@ jobs:
         if: env.RUN_PRODUCT == 'true'
         with:
           name: cli-dist
-          overwrite: ${{ github.event_name == 'schedule' }}
+          overwrite: ${{ github.event_name == 'schedule' || inputs.publish-nightly == true }}
           path: cli/dist/
           if-no-files-found: error
 
@@ -240,7 +245,9 @@ jobs:
           fi
 
   nightly-state:
-    if: github.event_name == 'schedule' && github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish-nightly == true))
     needs: [validate, cli, postgres]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -258,6 +265,7 @@ jobs:
       - id: nightly
         env:
           GH_TOKEN: ${{ github.token }}
+          NIGHTLY_MANUAL: ${{ inputs.publish-nightly }}
         run: bash scripts/github-nightly-release.sh state
 
   images:
@@ -265,7 +273,7 @@ jobs:
       ${{ !cancelled() && needs.validate.result == 'success' && needs.cli.result == 'success' &&
           needs.postgres.result == 'success' &&
           ((github.event_name == 'release' && needs.release-state.outputs.published == 'false') ||
-           (github.event_name == 'schedule' && needs.nightly-state.outputs.published == 'false')) }}
+           (needs.nightly-state.result == 'success' && needs.nightly-state.outputs.published == 'false')) }}
     needs: [validate, cli, postgres, release-state, nightly-state]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -322,7 +330,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-${{ matrix.component }}
-          overwrite: ${{ github.event_name == 'schedule' }}
+          overwrite: ${{ github.event_name == 'schedule' || inputs.publish-nightly == true }}
           path: image.json
           if-no-files-found: error
 
@@ -359,7 +367,7 @@ jobs:
           fi
 
   nightly-ax-runner:
-    if: github.event_name == 'schedule' && github.repository == 'linghaoSu/dev-agent'
+    if: github.repository == 'linghaoSu/dev-agent' && needs.nightly-state.outputs.published == 'false'
     needs: [nightly-state, images]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -410,7 +418,7 @@ jobs:
           if-no-files-found: error
 
   publish-nightly:
-    if: github.event_name == 'schedule' && github.repository == 'linghaoSu/dev-agent'
+    if: github.repository == 'linghaoSu/dev-agent' && needs.nightly-state.outputs.published == 'false'
     needs: [nightly-state, images, nightly-ax-runner]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -419,6 +427,7 @@ jobs:
     env:
       RELEASE_TAG: ${{ needs.nightly-state.outputs.tag }}
       RELEASE_ID: ${{ needs.nightly-state.outputs.id }}
+      NIGHTLY_MANUAL: ${{ inputs.publish-nightly }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
