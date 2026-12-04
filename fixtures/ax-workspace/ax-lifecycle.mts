@@ -33,7 +33,7 @@ const files = {
 export async function launchAxLifecycle(root: string, workspace: string, head: string) {
   const upload = planAxExecution({ atespace: "fixture", name: "fixed-revision" }, {
     executionId: "fixed-revision-lifecycle", workspace: root, cwd: workspace,
-    command: ["/fixture/lifecycle-process.mjs"],
+    command: [process.execPath, "/fixture/lifecycle-process.mjs"],
   });
   await uploadAxExecution(files, upload);
   const local: { bridge?: ChildProcessByStdio<null, Readable, Readable> } = {};
@@ -52,6 +52,8 @@ export async function launchAxLifecycle(root: string, workspace: string, head: s
   const exited = once(bridge, "close");
   void exited.catch(() => {});
   let output = "";
+  let diagnostics = "";
+  bridge.stderr.on("data", chunk => { diagnostics = (diagnostics + chunk.toString()).slice(-2_000); });
   try {
     const proof = await Promise.race([
       (async () => {
@@ -60,11 +62,14 @@ export async function launchAxLifecycle(root: string, workspace: string, head: s
           const receipt = /^LIFECYCLE_RUNNING ([^\r\n]+)\r?\n/m.exec(output);
           if (receipt) return JSON.parse(receipt[1]!) as { head: string; pid: number; content: string };
         }
-        throw new Error("AX execution bridge stdout ended before the running receipt");
+        const [code, signal] = await exited;
+        throw new Error(`AX execution bridge exited before its running receipt (code=${code}, signal=${signal}): ${diagnostics.trim()}`);
       })(),
       once(bridge, "close", { signal: deadline() }).catch(error => {
         throw new Error("AX running receipt not received", { cause: error });
-      }).then(() => { throw new Error("AX bridge exited before its running receipt"); }),
+      }).then(([code, signal]) => {
+        throw new Error(`AX bridge exited before its running receipt (code=${code}, signal=${signal}): ${diagnostics.trim()}`);
+      }),
     ]);
     assert.equal(proof.head, head);
     assert.equal(proof.content, "original\n");
