@@ -167,8 +167,8 @@ export function HoverToolbarStatus({ state, onRefresh }: { state: HoverToolbarSt
         </>
       ) : (
         <>
-          <Icon name="check" />
-          类型信息已就绪 ·
+          <Icon name={state.unavailable ? "info" : "check"} />
+          {state.unavailable ? "类型信息不可用" : "类型信息已就绪"} ·
           <button className="rv-type-refresh" onClick={onRefresh} type="button">
             刷新
           </button>

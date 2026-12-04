@@ -68,7 +68,14 @@ if [ "${SUBSTRATE_BUILD_MODE:-full}" = "verify-read-only-volume" ]; then
     }
     END { exit !(projected && shaped && legacy) }
   ' "$output_dir/tests.jsonl"
-  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/ateapi ./cmd/atelet ./cmd/ateom-gvisor
+  mkdir -p "$output_dir/verified-components"
+  for component in ateapi atecontroller atelet ateom-gvisor; do
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$output_dir/verified-components/$component" "./cmd/$component"
+  done
+  (
+    cd "$output_dir/verified-components"
+    sha256sum ateapi atecontroller atelet ateom-gvisor
+  ) > "$output_dir/components.sha256"
   exit 0
 fi
 

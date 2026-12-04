@@ -18,6 +18,15 @@ on:
       - 'tests/helpers/enforce-fixture.ts'
       - 'packages/runner/src/ax/guest*'
       - 'packages/runner/src/ax/grpc.ts'
+      - 'apps/server/src/ax-execution.ts'
+      - 'apps/server/src/prisma-store.ts'
+      - 'apps/server/src/store.ts'
+      - 'apps/server/prisma/schema.prisma'
+      - 'apps/server/prisma/migrations/**/migration.sql'
+      - 'apps/server/prisma/migrations/migration_lock.toml'
+      - 'packages/shared/src/**/*.ts'
+      - 'scripts/github-build-image.sh'
+      - 'docker/postgres.Dockerfile'
       - 'docker/ax-runner.Dockerfile'
       - 'docker/ax-guest-image-read*'
       - 'scripts/ax-patches/0003-strict-backend-stop.patch'
@@ -116,12 +125,27 @@ jobs:
         working-directory: substrate
         run: |
           set -o pipefail
+          cd "$GITHUB_WORKSPACE"
+          bash scripts/github-build-image.sh postgres dev-agent-postgres:ax-recovery
+          postgres=$(docker run -d --rm -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=fixture dev-agent-postgres:ax-recovery)
+          trap 'docker stop "$postgres" >/dev/null' EXIT
+          for attempt in {1..60}; do
+            if docker exec "$postgres" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
+            if (( attempt == 60 )); then exit 1; fi
+            sleep 1
+          done
+          pg_port=$(docker port "$postgres" 5432/tcp)
+          printf '::add-mask::postgresql://postgres:fixture@127.0.0.1:%s/postgres\n' "${pg_port##*:}"
+          export DATABASE_URL="postgresql://postgres:fixture@127.0.0.1:${pg_port##*:}/postgres"
+          pnpm --filter @ci-agent/server prisma:generate
+          pnpm --filter @ci-agent/server exec prisma migrate deploy
+          cd substrate
           receipt="$RUNNER_TEMP/ax-cache-receipt"
           endpoint=$(kubectl --context "$KUBECTL_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
           [[ "$endpoint" =~ ^https://127\.0\.0\.1:[0-9]+$ ]]
           kubectl --context "$KUBECTL_CONTEXT" -n ate-system port-forward svc/atenet-router --address 127.0.0.1 :80 > "$receipt/router-forward.log" 2>&1 &
           forward=$!
-          trap 'kill "$forward" 2>/dev/null || true' EXIT
+          trap 'kill "$forward" 2>/dev/null || true; docker stop "$postgres" >/dev/null' EXIT
           for attempt in {1..30}; do
             port=$(sed -nE 's/^Forwarding from 127[.]0[.]0[.]1:([0-9]+) -> [0-9]+$/\1/p' "$receipt/router-forward.log")
             if [[ "$port" =~ ^[0-9]+$ ]]; then break; fi
