@@ -519,9 +519,10 @@ describe("WorkspaceProvider local Git integration", () => {
     await expect(pushRebasedHead(expectedRemoteSha)).rejects.toThrow(/stale info/);
     expect((await runGit(["rev-parse", "refs/heads/feature"], barePath)).trim()).toBe(concurrentSha);
 
-    await runGit(["fetch", "origin", "feature"], prepared.workspacePath);
-    expect((await runGit(["rev-parse", "refs/remotes/origin/feature"], prepared.workspacePath)).trim()).toBe(concurrentSha);
-    await runGit(["checkout", "-B", "feature", "origin/feature"], prepared.workspacePath);
+    await runGit(["fetch", "origin", "refs/heads/feature"], prepared.workspacePath);
+    const fetchedSha = (await runGit(["rev-parse", "FETCH_HEAD"], prepared.workspacePath)).trim();
+    expect(fetchedSha).toBe(concurrentSha);
+    await runGit(["checkout", "-B", "feature", fetchedSha], prepared.workspacePath);
     await runGit(["rebase", "origin/main"], prepared.workspacePath);
     const retriedSha = (await runGit(["rev-parse", "HEAD"], prepared.workspacePath)).trim();
     expect(retriedSha).not.toBe(pushedSha);
