@@ -167,13 +167,17 @@ try {
       return Object.fromEntries(fields.map(key => [key, Number.isSafeInteger(data[key]) ? data[key] : "unavailable"]));
     }).catch(() => undefined);
     const [transport, receipt] = await Promise.all([
-      read("diagnostics", ["connect", "denied", "tls", "tlsErrors", "requests", "upgrades", "unauthorized"]),
+      read("diagnostics", ["connect", "denied", "deniedProtocol", "deniedHostname", "deniedPort",
+        "tls", "tlsErrors", "tlsHttp1OrDefault", "requests", "postResponses", "postModelMatch",
+        "postResponseCreateType", "unauthorized", "upgrades", "upgradeResponses", "upgradeAuthenticated",
+        "upgradeWebSocket13", "upgradeUnexpectedBytes", "upgrade426Flushed", "upgradeCleanClose", "upgradeUncleanClose"]),
       read("receipt", ["responseCount"]),
     ]);
     return { transport, receipt };
   }
   const wireBaseline = await readWire();
   assert.equal(wireBaseline.transport?.denied, 1, "The fixed SOCKS responder must reject the non-fixture destination");
+  assert.equal(wireBaseline.transport?.deniedHostname, 1);
   assert.equal(wireBaseline.transport?.connect, 0, "No tunnel may reach the TLS fixture before the Worker turn");
   stage = "listed task enqueue";
   console.log(`Worker fixture: ${stage}`);
@@ -375,7 +379,7 @@ try {
       readWire(),
       within("terminal control record", 5_000, backend.worker.controlled.store.get(task.id)).catch(() => undefined),
     ]);
-    const nativeRoute = runtime?.phase === "running" && control?.initial?.phase === "ACKNOWLEDGED"
+    const nativeRoute = runtime?.phase === "running" && runtime.frozen
       ? await observeNativeRoute(runtime, control.activeTurn?.id).catch(() => ({ status: "unavailable" }))
       : undefined;
     console.error("Worker fixture completion evidence", JSON.stringify({

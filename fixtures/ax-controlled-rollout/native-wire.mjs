@@ -24,7 +24,7 @@ function stream() {
 }
 
 const socksHello = Buffer.from([5, 1, 0]);
-const socksConnect = Buffer.concat([Buffer.from([5, 1, 0, 3, 14]), Buffer.from("api.openai.com"), Buffer.from([1, 187])]);
+const socksHostname = Buffer.from("api.openai.com");
 const socksReply = status => Buffer.from([5, status, 0, 1, 0, 0, 0, 0, 0, 0]);
 
 function createSocksResponder(upstream, wire, connections) {
@@ -35,12 +35,17 @@ function createSocksResponder(upstream, wire, connections) {
     socket.setTimeout(3_000, () => socket.destroy());
     let buffer = Buffer.alloc(0);
     let greeted = false;
+    function deny(reason, reply = socksReply(2)) {
+      wire.denied++;
+      wire[reason]++;
+      socket.end(reply);
+    }
     function receive(chunk) {
       buffer = Buffer.concat([buffer, chunk]);
       if (!greeted) {
         if (buffer.length < socksHello.length) return;
         if (!buffer.subarray(0, socksHello.length).equals(socksHello)) {
-          return socket.end(Buffer.from([5, 255]));
+          return deny("deniedProtocol", Buffer.from([5, 255]));
         }
         socket.write(Buffer.from([5, 0]));
         buffer = buffer.subarray(socksHello.length);
@@ -48,15 +53,12 @@ function createSocksResponder(upstream, wire, connections) {
       }
       if (buffer.length < 5) return;
       if (buffer[0] !== 5 || buffer[1] !== 1 || buffer[2] !== 0 || buffer[3] !== 3) {
-        wire.denied++;
-        return socket.end(socksReply(2));
+        return deny("deniedProtocol");
       }
       const requestLength = 7 + buffer[4];
       if (buffer.length < requestLength) return;
-      if (!buffer.subarray(0, requestLength).equals(socksConnect)) {
-        wire.denied++;
-        return socket.end(socksReply(2));
-      }
+      if (!buffer.subarray(5, requestLength - 2).equals(socksHostname)) return deny("deniedHostname");
+      if (buffer.readUInt16BE(requestLength - 2) !== 443) return deny("deniedPort");
       socket.pause();
       socket.off("data", receive);
       // Never pass a destination from a SOCKS frame to the host network.
@@ -76,31 +78,65 @@ function createSocksResponder(upstream, wire, connections) {
 
 export async function startNativeWire(host = "0.0.0.0", { socks = false } = {}) {
   let responseCount = 0;
-  const wire = { connect: 0, denied: 0, tls: 0, tlsErrors: 0, requests: 0, upgrades: 0, unauthorized: 0 };
+  const wire = {
+    connect: 0, denied: 0, deniedProtocol: 0, deniedHostname: 0, deniedPort: 0,
+    tls: 0, tlsErrors: 0, tlsHttp1OrDefault: 0, requests: 0, postResponses: 0,
+    postModelMatch: 0, postResponseCreateType: 0, unauthorized: 0,
+    upgrades: 0, upgradeResponses: 0, upgradeAuthenticated: 0,
+    upgradeWebSocket13: 0, upgradeUnexpectedBytes: 0, upgrade426Flushed: 0,
+    upgradeCleanClose: 0, upgradeUncleanClose: 0,
+  };
   const upstream = createTlsServer({
     key: readFileSync(`${source}/leaf.key`), cert: readFileSync(`${source}/leaf.pem`),
   }, async (request, reply) => {
     wire.requests++;
     if (request.method === "GET" && request.url === "/v1/responses") return reply.writeHead(426).end();
     if (request.method !== "POST" || request.url !== "/v1/responses") return reply.writeHead(404).end();
+    wire.postResponses++;
     if (request.headers.authorization !== `Bearer ${syntheticKey}`) {
       wire.unauthorized++;
       return reply.writeHead(401).end();
     }
     let bytes = 0;
+    const body = [];
     for await (const chunk of request) {
       bytes += chunk.length;
       if (bytes > 1024 * 1024) return reply.writeHead(413).end();
+      body.push(chunk);
     }
     if (!bytes) return reply.writeHead(400).end();
+    // The complete bounded body is inspected only for fixed comparisons.
+    // The counters never contain a prompt, header, hostname or model string.
+    try {
+      const parsed = JSON.parse(Buffer.concat(body).toString("utf8"));
+      if (parsed?.model === model) wire.postModelMatch++;
+      if (parsed?.type === "response.create") wire.postResponseCreateType++;
+    } catch { /* Preserve the fixture's existing HTTP response. */ }
     responseCount++;
     reply.writeHead(200, { "content-type": "text/event-stream" }).end(stream());
   });
-  upstream.on("secureConnection", () => wire.tls++);
+  upstream.on("secureConnection", socket => {
+    wire.tls++;
+    if (!socket.alpnProtocol || socket.alpnProtocol === "http/1.1") wire.tlsHttp1OrDefault++;
+  });
   upstream.on("tlsClientError", () => wire.tlsErrors++);
-  upstream.on("upgrade", (_request, socket) => {
+  upstream.on("upgrade", (request, socket, head) => {
     wire.upgrades++;
-    socket.end("HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    if (request.url === "/v1/responses") wire.upgradeResponses++;
+    if (request.headers.authorization === `Bearer ${syntheticKey}`) wire.upgradeAuthenticated++;
+    if (request.headers.upgrade?.toLowerCase() === "websocket" &&
+        request.headers["sec-websocket-version"] === "13") wire.upgradeWebSocket13++;
+    if (head.length) wire.upgradeUnexpectedBytes++;
+    // This fixture keeps the previous explicit 426 and never claims to have
+    // negotiated a WebSocket or observed any of its application messages.
+    socket.on("error", () => socket.destroy());
+    socket.once("close", hadError => {
+      if (hadError) wire.upgradeUncleanClose++;
+      else wire.upgradeCleanClose++;
+    });
+    socket.end("HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", () => {
+      wire.upgrade426Flushed++;
+    });
   });
   upstream.listen(0, "127.0.0.1");
   await once(upstream, "listening");
