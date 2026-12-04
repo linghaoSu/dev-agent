@@ -21,7 +21,7 @@ import { axSessionExecutionId, claimAxSessionRuntime, ownedAxSessionRuntime, own
 import { recoverClosedAxSessionHistory } from "./ax-session-cleanup-recovery.ts";
 import { createAxSessionOutput } from "./runtime/ax/session/output.ts";
 import { startOrRecoverAxSession } from "./ax-session-execution.ts";
-import { recoverAxSessionTerminalResize } from "./ax-session-terminal.ts";
+import { recoverAxSessionTerminalResize } from "./runtime/ax/session/terminal.ts";
 import { prepareAxCredentialFiles, readAxSocksProxyUrl } from "./ax-credential-files.ts";
 import { databaseClock } from "./prisma-store.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey,

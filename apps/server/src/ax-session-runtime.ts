@@ -5,7 +5,7 @@ import type { RunnerExecutionCheckpoint } from "@ci-agent/shared";
 import { validateAxWorkerOptIn, type AxTask } from "@ci-agent/runner/src/ax/client.ts";
 import { assertRunnerExecutionCheckpoint, sessionExpiryAudit, type CheckpointRunnerExecutionInput } from "./store.ts";
 import type { AxSessionNativeObservation } from "./ax-session-types.ts";
-import { assertAxSessionTerminalState, assertAxSessionTerminalTransition, type AxSessionTerminalState } from "./ax-session-terminal-state.ts";
+import { assertAxSessionTerminalState, assertAxSessionTerminalTransition, type AxSessionTerminalState } from "./runtime/ax/session/terminal-state.ts";
 
 export const AX_SESSION_CLEANUP_FAILURE_STAGES = ["quiescence-before:listing", "quiescence-before:records", "quiescence-before:native-pid",
   "quiescence-before:init", "quiescence-before:maintenance", "quiescence-before:systems", "quiescence-before:stable-listing"] as const;

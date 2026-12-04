@@ -7,7 +7,7 @@ import type { AxSessionOutput } from "./runtime/ax/session/output.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { claimAxSessionRuntime, checkpointAxSessionRuntime, completeAxSessionCleanup, confirmedAxSessionTerminalSize, ownedAxSessionRuntime, readAxSessionCheckpoint, renewAxSessionRuntime, type AxSessionCheckpoint } from "./ax-session-runtime.ts";
 import { readAxSessionTerminalModes } from "./runtime/ax/session/replay.ts";
-import { createAxSessionTerminal, type PreparationDiagnostic } from "./ax-session-terminal.ts";
+import { createAxSessionTerminal, type PreparationDiagnostic } from "./runtime/ax/session/terminal.ts";
 
 /** Consumes an already prepared, user-isolated Session. Never prepares a replacement on recovery. */
 export async function startOrRecoverAxSession(input: {
