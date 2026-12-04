@@ -111,7 +111,13 @@ GITLAB_USER_TOKEN_ENCRYPTION_KEY=$encryption_key
 GITLAB_WEBHOOK_SECRET=$webhook_secret
 ENV
 } > deploy/.env
-) && cd dev-agent
+)
+setup_status=$?
+if (( setup_status == 0 )); then
+  cd dev-agent
+else
+  printf 'Deployment setup failed (status %s).\n' "$setup_status" >&2
+fi
 ```
 
 Use your GitLab instance origin for `GITLAB_URL`. Keep the Compose project name

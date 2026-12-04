@@ -87,7 +87,13 @@ GITLAB_USER_TOKEN_ENCRYPTION_KEY=$encryption_key
 GITLAB_WEBHOOK_SECRET=$webhook_secret
 ENV
 } > deploy/.env
-) && cd dev-agent
+)
+setup_status=$?
+if (( setup_status == 0 )); then
+  cd dev-agent
+else
+  printf 'Deployment setup failed (status %s).\n' "$setup_status" >&2
+fi
 ```
 
 自建 GitLab 请将 `GITLAB_URL` 改为该实例的 origin。下方统一使用 `dev-agent` 作为 Compose 项目名，以匹配 `RUNNER_DOCKER_NETWORK`。更改项目名时同步修改该网络配置。
