@@ -11,12 +11,15 @@ python3 scripts/merge-reviewed-pr.py 123 --merge
 The first command is read-only. The second checks again, then requests a squash
 merge with GitHub's expected head SHA. For that exact commit, the tool
 requires a completed Codex code-review receipt with both findings flags
-false. It also requires no unresolved review discussions and successful
-checks from GitHub's native `gh pr checks --required` command. The tool
-compares the results with the required contexts in the active rulesets for
-main so an unreported context blocks readiness. GitHub must also report a
-`CLEAN` merge state. This preflight also stops on `UNSTABLE`, including when
-an optional check causes it.
+false. It also requires no unresolved review discussions and a `CLEAN` GitHub
+merge state.
+
+The tool reads the checks reported for the current pull request with
+`gh pr checks`. Every context required by the active rulesets for main must
+appear and succeed. The Documentation workflow must also report its
+`docs-build` decision. Other checks may succeed or explicitly report
+`SKIPPED`, as the Docs build does for changes outside the site inputs.
+Pending, failed, or cancelled checks block the preflight.
 
 This is a maintainer tool. Repository rules still enforce their configured
 protections for every merge path. Other callers do not inherit the tool's
