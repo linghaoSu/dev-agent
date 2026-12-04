@@ -4,7 +4,7 @@ import type { Task } from "@ci-agent/shared";
 import type { ReviewViewAskSelection } from "./ports/review-view-question.ts";
 import { parseUnifiedDiff } from "./gitlab-unified-diff.ts";
 
-type GitLabAskReader = Pick<GitLabClient, "getMergeRequest" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">;
+export type GitLabAskReader = Pick<GitLabClient, "getMergeRequest" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">;
 const maxFileBytes = 64 * 1024;
 const maxContextBytes = 256 * 1024;
 const selectedContextLines = 3;
@@ -18,6 +18,7 @@ export async function loadAxMrAskContext(input: {
   gitlab: GitLabAskReader;
   stillCurrent: () => Promise<boolean>;
   selection?: ReviewViewAskSelection;
+  selectionOnly?: boolean;
   signal?: AbortSignal;
 }): Promise<string> {
   const { task, gitlab } = input;
@@ -74,6 +75,10 @@ export async function loadAxMrAskContext(input: {
   const binding = { projectId, iid, generation: task.generation, versionId: version.id, headSha,
     baseSha: refs.base_sha, startSha: refs.start_sha };
   const selected = selection ? evidenceForSelection(selection, response.omittedAll ? [] : response.detail.diffs!) : undefined;
+  if (input.selectionOnly) {
+    if (selected?.status !== "available") throw new Error("The selected lines are unavailable in the pinned GitLab diff");
+    return JSON.stringify({ mergeRequest: binding, selection: selected }) + "\n";
+  }
   const selectionField = selected ? { selection: selected } : {};
   if (response.omittedAll) {
     return JSON.stringify({
