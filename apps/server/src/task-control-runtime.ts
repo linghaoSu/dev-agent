@@ -1162,6 +1162,7 @@ function attachedFrameReader(output: EngineOutput) {
 
 /** Explicit local socket only; does not consume DOCKER_HOST, credentials or process.env. */
 export function createLocalDockerControlledDriver(socketPath: string): ControlledDockerDriver & {
+  createAttachedExec(id: string, command: readonly string[], env: readonly string[]): Promise<string>;
   runAttachedStreams(id: string, stdin?: string): Promise<{ stdout: Buffer; stderr: Buffer }>;
   runAttachedOutput(id: string, options: { stdin?: string; signal: AbortSignal }, output: EngineOutput): Promise<void>;
 } {
@@ -1247,6 +1248,13 @@ export function createLocalDockerControlledDriver(socketPath: string): Controlle
       const response = await json("POST", `/containers/${idPath(id)}/exec`, { Cmd: command, WorkingDir: cwd, Tty: false,
         AttachStdin: attachStdin, AttachStdout: attachOutput, AttachStderr: attachOutput });
       if (!digest(response.Id)) fail("exec_identity_unknown"); return response.Id;
+    },
+    async createAttachedExec(id, command, env) {
+      const response = await json("POST", `/containers/${idPath(id)}/exec`, {
+        Cmd: command, Env: env, Tty: false, AttachStdin: true, AttachStdout: true, AttachStderr: true,
+      });
+      if (!digest(response.Id)) fail("exec_identity_unknown");
+      return response.Id;
     },
     async startDetached(id) { await request("POST", `/exec/${idPath(id)}/start`, { Detach: true, Tty: false }); },
     inspectExec: id => json("GET", `/exec/${idPath(id)}/json`),

@@ -2512,6 +2512,8 @@ export interface DockerRetainedExecutionIntent {
   imageId: string;
   workspacePath: string;
   headSha: string;
+  execId?: string;
+  commandHash?: string;
 }
 
 export interface TaskQueueStore {
@@ -3355,7 +3357,8 @@ export class InMemoryStore implements TaskStore {
         !task.runClaimUntil || Date.parse(task.runClaimUntil) <= Date.now() || task.runnerExecution ||
         task.containerId !== input.containerName || task.workspacePath !== input.workspacePath || task.headSha !== input.headSha) return false;
     const prior = this.dockerRetainedExecutions.get(input.taskId);
-    if (prior && (Object.keys(input) as Array<keyof DockerRetainedExecutionIntent>).some(key => input[key] !== prior[key])) return false;
+    if (prior && (Object.keys({ ...prior, ...input }) as Array<keyof DockerRetainedExecutionIntent>)
+      .some(key => input[key] !== prior[key])) return false;
     this.dockerRetainedExecutions.set(input.taskId, { ...input });
     return true;
   }
