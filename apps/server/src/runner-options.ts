@@ -118,7 +118,7 @@ export function runnerEnvForSession(
 }
 
 /** Private AX launch input; never inherit arbitrary server proxy variables. */
-function axProxyEnv(config: AppConfig, onAx: boolean): Record<string, string> {
+export function axProxyEnv(config: AppConfig, onAx: boolean): Record<string, string> {
   if (!onAx || (!config.ax?.httpProxy && !config.ax?.socksProxyFile)) return {};
   const proxy = config.ax?.httpProxy;
   // Repository credentials, public plan downloads and internal services keep their existing route.

@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 
+import { readAxExecutionCredentialTokens } from "../apps/server/src/ax-credential-refresh.ts";
 import { axMrAskEvidencePrompt, createAxMrAskWorkspace } from "../apps/server/src/ax-mr-ask-readonly.ts";
 import { prepareAxCodexEvidenceExecution } from "../packages/runner/src/ax/execution.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
@@ -28,18 +29,30 @@ it("initializes only an empty task workspace, without Git credentials or a check
 it("uploads only native authentication and sealed stdin evidence, with a cleared process environment", async () => {
   const writeFile = vi.fn<AxGuestClient["writeFile"]>().mockResolvedValue(undefined);
   const prompt = axMrAskEvidencePrompt("What moved?", '{"oldPath":"old","newPath":"new"}', '{"notes":["published"]}');
-  await prepareAxCodexEvidenceExecution({ writeFile } as unknown as AxGuestClient, task, {
+  const authContent = JSON.stringify({ tokens: { access_token: "synthetic-native-credential" } });
+  const execution = await prepareAxCodexEvidenceExecution({ writeFile } as unknown as AxGuestClient, task, {
     executionId: "specific-question", executionRoot: "/workspace/.ci-agent-runtime",
     workspace: "/workspace/.ci-agent-runtime/repositories/ask-specific", prompt,
     modelConfig: ['model="gpt-5.4"', 'model_provider="untrusted"'],
-    codexAuth: { path: ".codex/auth.json", content: "synthetic native authentication" },
+    codexAuth: { path: ".codex/auth.json", content: authContent },
+    proxyEnv: { HTTPS_PROXY: "https://proxy.example", NO_PROXY: "localhost,127.0.0.1", GITLAB_TOKEN: "synthetic-excluded" },
   });
   expect(writeFile.mock.calls.some(([, file, bytes]) => file.endsWith("/prompt.txt") && bytes.toString() === prompt)).toBe(true);
   const requestBytes = writeFile.mock.calls.find(([, file]) => file.endsWith("/request.json"))?.[2];
   const request = JSON.parse(requestBytes!.toString());
-  expect(Object.keys(request.env)).toEqual(["CODEX_HOME", "HOME"]);
+  expect(request.env).toMatchObject({
+    CI_AGENT_RUNNER_AGENT: "codex", HTTPS_PROXY: "https://proxy.example", NO_PROXY: "localhost,127.0.0.1",
+  });
+  expect(Object.keys(request.env)).toEqual(["CI_AGENT_RUNNER_AGENT", "CODEX_HOME", "HOME", "HTTPS_PROXY", "NO_PROXY"]);
+  const guestReader = {
+    async *readFile(_task: typeof task, file: string) {
+      yield file === execution.requestPath ? requestBytes! : Buffer.from(authContent);
+    },
+  };
+  await expect(readAxExecutionCredentialTokens(guestReader as unknown as AxGuestClient, execution, "codex"))
+    .resolves.toContain("synthetic-native-credential");
   expect(request.files.map((file: { path: string }) => file.path)).toEqual([".codex/auth.json"]);
-  expect(request.command).toContain('exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" CODEX_HOME="$CODEX_HOME" "$@"');
+  expect(request.command).toContain('exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" CODEX_HOME="$CODEX_HOME" HTTPS_PROXY="$HTTPS_PROXY" NO_PROXY="$NO_PROXY" "$@"');
   expect(request.command).toContain('model="gpt-5.4"');
   expect(request.command).toContain("read-only");
   expect(request.command).not.toContain("--yolo");

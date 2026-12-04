@@ -16,6 +16,7 @@ import { AxDeterministicRefusalError, axRefusal } from "./ax-refusal.ts";
 import { credentialServerDir } from "./credential-dirs.ts";
 import { codexApiKeyGatewayOverrides, providerResolvedFromTask, type ProviderResolvedRecord } from "./provider-config.ts";
 import { prepareAxCredentialFiles } from "./ax-credential-files.ts";
+import { axProxyEnv } from "./runner-options.ts";
 import { persistAxCredentialRefresh, readAxCredentialRefresh, readAxExecutionCredentialTokens } from "./ax-credential-refresh.ts";
 import { acquireAxCredentialReservation, AxCredentialBusyError, axNativeCredentialKey,
   restoreAxNativeAgentResult, claimAxTerminalCleanup, bindAxCredentialExecution, releaseAxCredentialReservation, releaseAxUnstartedCredentialReservation, writeAxReservedCredential,
@@ -203,7 +204,7 @@ export async function runTaskAxNativeAgent(input: {
         execution = await prepareAxCodexEvidenceExecution(input.guest, input.taskRef, {
           executionId, executionRoot: AX_WORKSPACE_ROOT, workspace: task.workspacePath!, prompt: input.options.prompt,
           executable: input.options.executables?.codex, modelConfig: input.options.codexConfigOverrides,
-          codexAuth: credentials.privateFiles[0], socksProxyUrl: credentials.socksProxyUrl,
+          codexAuth: credentials.privateFiles[0], proxyEnv: axProxyEnv(input.config, true), socksProxyUrl: credentials.socksProxyUrl,
         }, signal);
       } else execution = await prepareAxAgentExecution(input.guest, input.taskRef, {
         agent: task.agent, workspace: task.workspacePath!, executionRoot: AX_WORKSPACE_ROOT, executionId,

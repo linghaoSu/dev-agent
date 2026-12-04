@@ -172,7 +172,7 @@ describe.skipIf(!codex)("Codex 0.172.0 gateway history compatibility", () => {
         });
       }
       const url = await app.listen({ host: "127.0.0.1", port: 0 });
-      const [, ...args] = buildCodexEvidenceCommand({ workspace, config: ['model="gpt-6.2-sol"'] });
+      const [, ...args] = buildCodexEvidenceCommand({ workspace, config: [mode === "oauth" ? 'model="gpt-5.5"' : 'model="gpt-6.2-sol"'] });
       const prompt = axMrAskEvidencePrompt("What changed?", JSON.stringify({ files: [evidenceMarker] }));
       const apiBase = mode === "oauth" ? `${url}/backend-api/codex` : `${url}/native/v1`;
       const invoke = (command: string[]) => runCodex(["-c", "check_for_update_on_startup=false", "-c", "cli_auth_credentials_store=file",
