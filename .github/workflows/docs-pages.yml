@@ -45,6 +45,17 @@ jobs:
               test -s "docs/.vitepress/dist/${locale}${page}.html"
             done
           done
+      - name: Verify the rendered site under its Pages base path
+        env:
+          SITE_PATH: ${{ github.event.repository.name }}
+        run: |
+          preview="$RUNNER_TEMP/pages-preview"
+          mkdir -p "$preview"
+          ln -s "$GITHUB_WORKSPACE/docs/.vitepress/dist" "$preview/$SITE_PATH"
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$preview" > "$RUNNER_TEMP/pages-preview.log" 2>&1 &
+          preview_pid=$!
+          trap 'kill "$preview_pid"' EXIT
+          python3 scripts/verify-published-docs.py "http://127.0.0.1:8765/$SITE_PATH/"
       - name: Archive the site for publication
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
