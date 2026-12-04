@@ -997,10 +997,12 @@ export class Worker {
       await this.store.addLog(task.id, "system", "Process claim missing run owner");
       return undefined;
     }
-    if (!privateQuestion && !runnerAbortController.signal.aborted && task.status === "RUNNING" && await this.classifyRecoveredMergeRequestTask(runningTask)) {
+    const retainedExecutionUnconfirmed = retainedDocker && runningTask.workerPhase === "EXECUTING";
+    if (!privateQuestion && !runnerAbortController.signal.aborted && task.status === "RUNNING" &&
+        await this.classifyRecoveredMergeRequestTask(runningTask, retainedExecutionUnconfirmed)) {
       return undefined;
     }
-    if (retainedDocker && runningTask.workerPhase === "EXECUTING") {
+    if (retainedExecutionUnconfirmed) {
       const reason = "A previous retained Docker execution is unconfirmed. Its workspace was preserved without restarting it.";
       if (task.errorMessage !== reason &&
           await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { errorMessage: reason })) {
@@ -7336,7 +7338,7 @@ export class Worker {
     return false;
   }
 
-  private async classifyRecoveredMergeRequestTask(task: Task): Promise<boolean> {
+  private async classifyRecoveredMergeRequestTask(task: Task, retainedExecutionUnconfirmed: boolean): Promise<boolean> {
     if (!task.mergeRequest || !isAutomaticMergeRequestReviewTask(task)) {
       return false;
     }
@@ -7379,6 +7381,9 @@ export class Worker {
       }
       return true;
     }
+    // A newer head in the same generation reuses this checkout. Leave its
+    // pending review behind the current task until the original exec is resolved.
+    if (retainedExecutionUnconfirmed) return false;
     if (task.generation === undefined) {
       const updated = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", task.runOwner ?? "", {
         generation,
