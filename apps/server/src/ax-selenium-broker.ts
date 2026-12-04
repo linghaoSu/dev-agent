@@ -1,12 +1,13 @@
-import type { GridCreateReceipt, PendingBrowserSession, postgresAxBrowserSessions } from "./ax-browser-session-binding.ts";
+import type { AxBrowserSlot, GridCreateReceipt, PendingBrowserSession, postgresAxBrowserSessions } from "./ax-browser-session-binding.ts";
 
-type BrowserBindings = Pick<ReturnType<typeof postgresAxBrowserSessions>, "reserve" | "confirm" | "permitsCommand" | "markClosed">;
+type BrowserBindings = Pick<ReturnType<typeof postgresAxBrowserSessions>, "reserve" | "beginSlotDispatch" | "confirm" | "retireRejected" | "permitsCommand" | "markClosed">;
 
 /** Leased by the trusted allocator. None of these values come from the Guest. */
 export interface AxSeleniumDisplayLease {
   readonly nodeId: string;
   readonly displayId: string;
   readonly gridEndpoint: string;
+  readonly slot?: AxBrowserSlot;
   stopPreview(): Promise<void>;
   observeCreated(receipt: GridCreateReceipt): Promise<void>;
   observeScreenshot(gridSessionId: string, payload: unknown): Promise<void>;
@@ -98,9 +99,13 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
       if (method === "POST" && path === "/session") {
         const lease = await allocator.acquire(input);
         if (!lease) return reject(503, "no browser display available");
-        if (!await bindings.reserve(input)) {
-          await lease.release();
+        if (!await bindings.reserve(input, lease.slot)) {
+          if (!lease.slot) await lease.release();
           return reject(409, "browser request already reserved or task is not ready");
+        }
+        if (lease.slot && !await bindings.beginSlotDispatch(input, lease.slot)) {
+          await bindings.retireRejected(input, "not-dispatched", lease.slot);
+          return reject(409, "browser dispatch is not available");
         }
         const response = await dispatch(lease.gridEndpoint, method, path, body);
         // Keep uncertain dispatch fenced; release only after exact Grid close.
@@ -109,7 +114,7 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
         const id = payload?.value?.sessionId;
         if (typeof id !== "string" || !/^[a-f0-9]{32}$/u.test(id)) return reject(502, "unknown Grid session");
         const receipt = { gridSessionId: id, displayId: lease.displayId };
-        if (!await bindings.confirm(input, receipt)) return reject(409, "browser binding not applied");
+        if (!await bindings.confirm(input, receipt, lease.slot)) return reject(409, "browser binding not applied");
         active.set(key(input), { lease, request: input, receipt });
         await lease.observeCreated(receipt);
         return response;
