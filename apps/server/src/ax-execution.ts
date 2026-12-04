@@ -45,7 +45,7 @@ export async function runAxExecution(input: {
   }
   // Only the durable Task marker controls output visibility. The question row
   // can expire independently; a leftover task must never become public.
-  const privateOutput = "privateReviewQuestion" in task && task.privateReviewQuestion === true;
+  const privateOutput = task.privateReviewQuestion === true;
   let state = task.runnerExecution;
   if (input.resumeOnly && (!state || !input.execution || !sameAxExecution(state.execution, input.execution))) {
     throw new Error("AX recovery requires its exact persisted execution");

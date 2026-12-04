@@ -6,11 +6,12 @@ import { databaseClock, taskFromRow } from "./prisma-store.ts";
 import path from "node:path";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
-import { prepareAxAgentExecution, prepareAxCodexEvidenceExecution, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
+import { prepareAxAgentExecution, prepareAxCodexEvidenceExecution, readAxExecutionReceipt, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
 import type { ExecutePromptOptions } from "@ci-agent/runner";
-import { composeRedactors, createTaskRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
+import { composeRedactors, createTaskRedactor, finalAssistantMessage, parseAgentTranscript, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { isAxTerminalCleanupStatus, type TaskQueueStore, type TaskStore } from "./store.ts";
 import type { AppConfig } from "./config.ts";
+import type { PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
 import { assertInjectionUnderEnforce, MissingCredentialInjectionError, resolveCredentialInjection, type CredentialInjection } from "./credential-injection.ts";
 import { AxDeterministicRefusalError, axRefusal } from "./ax-refusal.ts";
 import { credentialServerDir } from "./credential-dirs.ts";
@@ -92,6 +93,33 @@ function assertAxResumeExecution(expected: AxExecution | undefined, actual: AxEx
   }
 }
 
+/** Reads the durable output from byte zero even when an earlier owner advanced the checkpoint offsets. */
+async function readSealedPrivateAnswer(guest: AxGuestClient, execution: AxExecution, expectedBytes: number,
+  redactor: SecretRedactor, signal?: AbortSignal): Promise<string | undefined> {
+  const maxBytes = 1024 * 1024;
+  try {
+    const receipt = await readAxExecutionReceipt(guest, execution, signal);
+    if (receipt?.exitCode !== 0) throw new Error("Invalid private answer receipt");
+    if (receipt.outputLimitExceeded || expectedBytes < 1 || expectedBytes > maxBytes) return undefined;
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    for await (const chunk of guest.readFile(execution.task, path.posix.join(execution.directory, "stdout.log"), signal)) {
+      bytes += chunk.length;
+      if (bytes > expectedBytes) throw new Error("Private answer output is too large");
+      chunks.push(chunk);
+    }
+    if (bytes !== expectedBytes) throw new Error("Private answer output is incomplete");
+    const logs = Buffer.concat(chunks).toString("utf8").split("\n")
+      .map(message => ({ stream: "stdout" as const, timestamp: "", message }));
+    const answer = finalAssistantMessage(parseAgentTranscript(logs))?.trim();
+    return answer ? redactor.redact(answer) : undefined;
+  } catch {
+    signal?.throwIfAborted();
+    // Do not propagate guest or parser details to ordinary Task error paths.
+    throw new Error("Private AX answer could not be verified");
+  }
+}
+
 /** Native execution segment under the Worker's live claim. Recovery reuses the
  * sealed request, never resnapshots auth or uploads another launch request. */
 export async function runTaskAxNativeAgent(input: {
@@ -99,6 +127,7 @@ export async function runTaskAxNativeAgent(input: {
   guest: AxGuestClient; taskRef: AxTaskRef; taskId: string; runOwner: string; stage: string;
   options: ExecutePromptOptions; injection?: CredentialInjection; privateFiles?: AxPrivateFile[]; resumeExecution?: AxExecution;
   evidenceOnly?: true;
+  privateQuestion?: Pick<PrivateReviewQuestionTask, "stage">;
   timeoutMs: number; redactor: SecretRedactor; onFinalizing?: () => void; tokenPhase?: string;
   /**
    * The agent's output as persisted (ax-execution.ts onPersistedOutput), for a caller that parses the round: handed on
@@ -111,6 +140,10 @@ export async function runTaskAxNativeAgent(input: {
   const task = await input.store.getTask(input.taskId);
   if (!task || task.status !== "RUNNING" || task.runOwner !== input.runOwner ||
       !(Date.parse(task.runClaimUntil ?? "") > (await databaseClock(input.db)).getTime())) throw new Error("AX agent requires a live Task claim");
+  if (Boolean(task.privateReviewQuestion) !== Boolean(input.privateQuestion) ||
+      (input.privateQuestion && (!input.evidenceOnly || input.onOutput || input.stage !== "initial"))) {
+    throw new AxDeterministicRefusalError("Private AX task requires its bound answer sink");
+  }
   const resolved = providerResolvedFromTask(task);
   const method = resolved?.nativeMethod === "apiKey" ? "apikey" : resolved?.nativeMethod;
   const injection = input.injection;
@@ -245,12 +278,23 @@ export async function runTaskAxNativeAgent(input: {
     // and release; the original signal still carries explicit cancellation.
     signal?.throwIfAborted(); input.onFinalizing?.();
     const completedRedactor = composeRedactors(redactor, createTaskRedactor({ secrets: await readAxExecutionCredentialTokens(input.guest, execution, task.agent) }));
-    const swept = await input.store.redactStoredTaskText(task.id, { text: completedRedactor, snapshot: completedRedactor });
-    if (swept.logScanTruncated) throw new Error("AX native log redaction did not complete");
-    // As the log now reads: redacted again with the tokens the execution ended with.
-    const notice = held?.droppedNotice();
-    if (notice) await input.store.addLog(task.id, "system", notice).catch(() => undefined);
-    for (const entry of held?.entries() ?? []) input.onOutput?.(entry.stream, completedRedactor.redact(entry.message));
+    if (input.privateQuestion) {
+      if (exitCode === 0) {
+        const checkpoint = (await input.store.getTask(task.id))?.runnerExecution;
+        if (checkpoint?.phase !== "exited" || checkpoint.exitCode !== 0 || !sameAxExecution(execution, checkpoint.execution)) {
+          throw new Error("Private AX answer has no matching successful checkpoint");
+        }
+        const answer = await readSealedPrivateAnswer(input.guest, execution, checkpoint.offsets.stdout, completedRedactor, signal);
+        if (answer && answer.length <= 24_000) await input.privateQuestion.stage(task.id, input.runOwner, execution, answer);
+      }
+    } else {
+      const swept = await input.store.redactStoredTaskText(task.id, { text: completedRedactor, snapshot: completedRedactor });
+      if (swept.logScanTruncated) throw new Error("AX native log redaction did not complete");
+      // As the log now reads: redacted again with the tokens the execution ended with.
+      const notice = held?.droppedNotice();
+      if (notice) await input.store.addLog(task.id, "system", notice).catch(() => undefined);
+      for (const entry of held?.entries() ?? []) input.onOutput?.(entry.stream, completedRedactor.redact(entry.message));
+    }
     if (resolved.nativeMethod === "oauth") {
       await persistAxCredentialRefresh(input.db, reservation, { store: input.store, config: input.config, injection,
         guest: input.guest, taskId: task.id, runOwner: input.runOwner, actualProvider: "default", signal });
