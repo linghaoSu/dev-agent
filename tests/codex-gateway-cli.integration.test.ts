@@ -172,11 +172,13 @@ describe.skipIf(!codex)("Codex 0.172.0 gateway history compatibility", () => {
         });
       }
       const url = await app.listen({ host: "127.0.0.1", port: 0 });
-      const [, ...args] = buildCodexEvidenceCommand({ workspace, config: [mode === "oauth" ? 'model="gpt-5.5"' : 'model="gpt-6.2-sol"'] });
+      const [, ...args] = buildCodexEvidenceCommand({ workspace });
       const prompt = axMrAskEvidencePrompt("What changed?", JSON.stringify({ files: [evidenceMarker] }));
       const apiBase = mode === "oauth" ? `${url}/backend-api/codex` : `${url}/native/v1`;
-      const invoke = (command: string[]) => runCodex(["-c", "check_for_update_on_startup=false", "-c", "cli_auth_credentials_store=file",
-        "-c", `openai_base_url=${apiBase}`, "-c", `chatgpt_base_url=${url}/backend-api`, ...command], {
+      const invoke = (command: string[], imageProbe = false) => runCodex(["-c", "check_for_update_on_startup=false", "-c", "cli_auth_credentials_store=file",
+        "-c", `openai_base_url=${apiBase}`, "-c", `chatgpt_base_url=${url}/backend-api`,
+        ...(imageProbe ? ["-c", 'features.code_mode.direct_only_tool_namespaces=["image_gen"]'] : []),
+        ...command], {
         cwd: workspace, timeout: 30_000,
         env: { PATH: process.env.PATH, HOME: root, CODEX_HOME: codexHome, HTTP_PROXY: "http://127.0.0.1:1",
           HTTPS_PROXY: "http://127.0.0.1:1", ALL_PROXY: "http://127.0.0.1:1", NO_PROXY: "127.0.0.1,localhost",
@@ -192,16 +194,20 @@ describe.skipIf(!codex)("Codex 0.172.0 gateway history compatibility", () => {
       expect(account).toBe(mode === "oauth" ? accountId : undefined);
       expect(JSON.stringify(raw)).toContain(evidenceMarker);
       expect(JSON.stringify(raw)).not.toContain(authMarker);
-      expect(tools(raw).every(tool => tool.type === "function" && tool.name === "update_plan")).toBe(true);
+      expect(tools(raw).filter(tool => tool.type !== "function" || tool.name !== "update_plan")).toEqual([]);
       if (mode === "oauth") {
         expect(encoding).toBe("zstd");
-        // Prove the test hits a tool-eligible OAuth/model combination, without invoking the tool.
+        // Keep the real model and expose image_gen at the top level for both control requests.
+        native.mockClear();
+        await invoke(args, true);
+        expect(native).toHaveBeenCalledOnce();
+        expect(tools(native.mock.calls[0]![2]).filter(tool => tool.type !== "function" || tool.name !== "update_plan")).toEqual([]);
         const disabledImageGeneration = args.indexOf("image_generation");
         expect(args[disabledImageGeneration - 1]).toBe("--disable");
         const control = [...args];
         control.splice(disabledImageGeneration - 1, 2);
         native.mockClear();
-        await invoke(control);
+        await invoke(control, true);
         expect(native).toHaveBeenCalledOnce();
         expect(tools(native.mock.calls[0]![2])).toContainEqual(expect.objectContaining({ type: "namespace", name: "image_gen" }));
       }
@@ -211,6 +217,23 @@ describe.skipIf(!codex)("Codex 0.172.0 gateway history compatibility", () => {
       await rm(root, { recursive: true, force: true });
     }
   }, 75_000);
+
+  it("denies writes in the real Codex read-only sandbox", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "codex-evidence-sandbox-"));
+    try {
+      const evidence = path.join(root, "evidence.txt");
+      await writeFile(evidence, "original evidence");
+      const { stdout } = await runCodex(["-c", 'sandbox_mode="read-only"', "sandbox", "--",
+        "/bin/sh", "-c", "cat evidence.txt; if (printf changed > evidence.txt); then exit 7; fi; printf 'write denied'"], {
+        cwd: root, timeout: 10_000, env: { PATH: process.env.PATH, HOME: root, CODEX_HOME: path.join(root, ".codex") },
+      });
+      expect(stdout).toContain("original evidence");
+      expect(stdout).toContain("write denied");
+      expect(await readFile(evidence, "utf8")).toBe("original evidence");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 15_000);
 
   it.each(["direct", "nginx"])("sends the scoped bearer via %s, then cold-resumes the thread with its native key", async (ingress) => {
     const root = await mkdtemp(path.join(tmpdir(), "codex-gateway-cli-"));

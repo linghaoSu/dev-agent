@@ -4,7 +4,9 @@ The evidence-only runner prepares a bounded prompt from the question, a pinned
 GitLab diff, and eligible published review notes. It gives Codex the prompt on
 stdin. It uses a read-only sandbox, disables external tools and user
 configuration, and passes neither a GitLab credential nor a repository
-checkout to the CLI. Native Codex OAuth is required for a fresh run. The
+checkout to the CLI. A fresh run requires native Codex OAuth and the verified evidence-only model.
+Other model overrides are rejected for this path. Personal sessions retain
+their existing model selection. The
 workspace initializer checks that the task's dedicated directory is empty.
 
 Recovery observes the previously sealed execution. It does not rebuild the

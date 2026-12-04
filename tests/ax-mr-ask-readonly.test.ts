@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 
 import { readAxExecutionCredentialTokens } from "../apps/server/src/ax-credential-refresh.ts";
 import { axMrAskEvidencePrompt, createAxMrAskWorkspace } from "../apps/server/src/ax-mr-ask-readonly.ts";
+import { buildCodexEvidenceCommand } from "../packages/runner/src/commands.ts";
 import { prepareAxCodexEvidenceExecution } from "../packages/runner/src/ax/execution.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 
@@ -33,7 +34,7 @@ it("uploads only native authentication and sealed stdin evidence, with a cleared
   const execution = await prepareAxCodexEvidenceExecution({ writeFile } as unknown as AxGuestClient, task, {
     executionId: "specific-question", executionRoot: "/workspace/.ci-agent-runtime",
     workspace: "/workspace/.ci-agent-runtime/repositories/ask-specific", prompt,
-    modelConfig: ['model="gpt-5.4"', 'model_provider="untrusted"'],
+    modelConfig: ['model="gpt-6.2-sol"', 'model_provider="untrusted"'],
     codexAuth: { path: ".codex/auth.json", content: authContent },
     proxyEnv: { HTTPS_PROXY: "https://proxy.example", NO_PROXY: "localhost,127.0.0.1", GITLAB_TOKEN: "synthetic-excluded" },
   });
@@ -53,8 +54,16 @@ it("uploads only native authentication and sealed stdin evidence, with a cleared
     .resolves.toContain("synthetic-native-credential");
   expect(request.files.map((file: { path: string }) => file.path)).toEqual([".codex/auth.json"]);
   expect(request.command).toContain('exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" CODEX_HOME="$CODEX_HOME" HTTPS_PROXY="$HTTPS_PROXY" NO_PROXY="$NO_PROXY" "$@"');
-  expect(request.command).toContain('model="gpt-5.4"');
+  expect(request.command).toContain('model="gpt-6.2-sol"');
   expect(request.command).toContain("read-only");
   expect(request.command).not.toContain("--yolo");
   expect(request.command).not.toContain('model_provider="untrusted"');
+});
+
+
+it("pins the verified evidence model and refuses a different model before execution", () => {
+  const workspace = "/workspace/ask";
+  expect(buildCodexEvidenceCommand({ workspace })).toContain('model="gpt-6.2-sol"');
+  expect(() => buildCodexEvidenceCommand({ workspace, config: ['model="gpt-5.5"'] }))
+    .toThrow("require the verified Codex model");
 });

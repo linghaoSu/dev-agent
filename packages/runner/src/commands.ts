@@ -45,10 +45,15 @@ export function buildRunnerCommand(options: RunnerCommandOptions): string[] {
 
 /** A noninteractive evidence-only question, fed on stdin with no file or shell tool. */
 export function buildCodexEvidenceCommand(input: { executable?: string; workspace: string; config?: string[] }): string[] {
-  const overrides = (input.config ?? []).filter(value =>
-    /^(?:model|model_reasoning_effort)=(?:"[A-Za-z0-9_./:-]+"|[A-Za-z0-9_./:-]+)$/.test(value))
+  const config = input.config ?? [];
+  const model = "gpt-6.2-sol";
+  if (config.some(value => /^\s*model\s*=/.test(value) &&
+      value !== `model="${model}"` && value !== `model=${model}`)) {
+    throw new Error("AX evidence-only questions require the verified Codex model");
+  }
+  const overrides = config.filter(value => /^model_reasoning_effort=(?:"[A-Za-z0-9_./:-]+"|[A-Za-z0-9_./:-]+)$/.test(value))
     .flatMap(value => ["-c", value]);
-  return [input.executable ?? "codex", "-a", "never", ...overrides,
+  return [input.executable ?? "codex", "-a", "never", "-c", `model="${model}"`, ...overrides,
     "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "view_image",
     "--disable", "image_generation",
     "--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "skill_mcp_dependency_install",
