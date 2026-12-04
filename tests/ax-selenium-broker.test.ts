@@ -19,7 +19,7 @@ function fixture() {
   const lease = {
     nodeId: "isolated-node", displayId: "display-lease", gridEndpoint: "http://private-grid.invalid/wd/hub",
     stopPreview: vi.fn(async () => undefined), observeCreated: vi.fn(async () => undefined),
-    observeScreenshot: vi.fn(async () => undefined), finalizeRecording: vi.fn(async () => undefined),
+    observeScreenshot: vi.fn(async () => undefined), finalizeRecording: vi.fn(async (): Promise<void> => {}),
     release: vi.fn(async () => undefined),
   };
   const grid = vi.fn(async (_url: string, init?: RequestInit) => {
