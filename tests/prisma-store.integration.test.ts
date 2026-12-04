@@ -12,7 +12,7 @@ import { fileReviewViewHoverDiffStore } from "../apps/server/src/modules/review-
 import { postgresReviewViewHoverDiffStore } from "../apps/server/src/modules/review-view/hover-diff-postgres.ts";
 import { reviewViewAskSelection } from "../apps/server/src/modules/review-view/ask-selection.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
-import { postgresPrivateQuestionTasks } from "../apps/server/src/modules/review-view/question-task-postgres.ts";
+import { composePrivateReviewQuestions } from "../apps/server/src/modules/review-view/private-question-composition.ts";
 import { postgresReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-postgres.ts";
 import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/review-view/hover.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
@@ -150,8 +150,24 @@ describePrisma("private review view questions", () => {
   it("binds one hidden Task atomically and only reveals the matching answer after credential release", async () => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
-    const privateTasks = postgresPrivateQuestionTasks(db as unknown as Parameters<typeof postgresPrivateQuestionTasks>[0]);
-    const questions = postgresReviewViewQuestions({ $queryRaw: db.$queryRaw.bind(db), $executeRaw: db.$executeRaw!.bind(db) });
+    const productionInputs = {
+      db: db as unknown as Parameters<typeof composePrivateReviewQuestions>[0]["db"],
+      axAvailable: true,
+      userAuth: { enabled: true, authenticateUserId: async () => ({
+        id: 31, username: "owner", scopes: ["read_api"], accessToken: "synthetic-oauth",
+        accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+      }) },
+      gitlab: {
+        asUser: () => { throw new Error("Owner without project access cannot read the diff"); },
+        projectAccess: async () => 10,
+      },
+    };
+    expect(composePrivateReviewQuestions({ ...productionInputs, axAvailable: false }).worker).toBeUndefined();
+    expect(composePrivateReviewQuestions({
+      ...productionInputs, userAuth: { ...productionInputs.userAuth, enabled: false },
+    }).worker).toBeUndefined();
+    const { questions, worker, privateTasks } = composePrivateReviewQuestions(productionInputs);
+    if (!worker || !privateTasks) throw new Error("Private question runtime was not composed");
     const project = { id: 7, pathWithNamespace: "sample/review" };
     const mergeRequest = { iid: 3, sourceBranch: "feature", targetBranch: "main",
       sourceProject: { id: 8, pathWithNamespace: "sample/fork", webUrl: "https://example.test/sample/fork", defaultBranch: "trunk" },
@@ -192,16 +208,17 @@ describePrisma("private review view questions", () => {
     await db.$executeRawUnsafe(
       `UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = $3, "runnerExecutionJson" = $4::jsonb WHERE id = $1`,
       taskId, owner, expiresAt, JSON.stringify(checkpoint));
-    expect(await privateTasks.load(taskId, "other-owner")).toBeUndefined();
-    expect(await privateTasks.load(taskId, owner)).toMatchObject({ gitlabUserId: scope.gitlabUserId, question: "Owner-only question" });
-    expect(await privateTasks.stage(taskId, owner, { ...attempt, requestHash: "2".repeat(64) }, "wrong")).toBe(false);
-    expect(await privateTasks.stage(taskId, owner, attempt, "Owner-only answer")).toBe(true);
+    expect(await worker.load(taskId, "other-owner")).toBeUndefined();
+    expect(await worker.readEvidence((await tasks.getTask(taskId))!, owner)).toBeUndefined();
+    expect(await worker.load(taskId, owner)).toMatchObject({ gitlabUserId: scope.gitlabUserId, question: "Owner-only question" });
+    expect(await worker.stage(taskId, owner, { ...attempt, requestHash: "2".repeat(64) }, "wrong")).toBe(false);
+    expect(await worker.stage(taskId, owner, attempt, "Owner-only answer")).toBe(true);
     expect(await privateTasks.load(taskId, owner)).toMatchObject({ stagedExecution: attempt });
     expect(await privateTasks.settle(taskId, owner, attempt)).toBe(false);
     expect(await questions.listForOwner(scope)).toMatchObject([{ status: "RUNNING", answer: null }]);
     await db.$executeRawUnsafe(`UPDATE "Task" SET "payloadJson" = $2::jsonb WHERE id = $1`, taskId,
       JSON.stringify({ runnerRoute: "ax", axNativeResult: { agentResult: { execution: attempt } } }));
-    expect(await privateTasks.settle(taskId, owner, attempt)).toBe(true);
+    expect(await worker.settle(taskId, owner, attempt)).toBe(true);
     expect(await tasks.getTask(taskId)).toMatchObject({ status: "COMPLETED" });
     expect(await questions.listForOwner(scope)).toMatchObject([{ answer: "Owner-only answer" }]);
     expect(await questions.listForOwner({ ...scope, gitlabUserId: 32 })).toEqual([]);

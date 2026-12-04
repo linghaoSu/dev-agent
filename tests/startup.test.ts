@@ -376,6 +376,17 @@ describe("post-listen start-up order (text contract, pending startAfterListen)",
  * review result input hooks handed to the worker (1.2 M8a). A worker built without them runs none of them, silently;
  * index.ts must hand them over, with the process's one set of ports. Syntax tree, like the cache checks above.
  */
+it("hands the private question runtime to the queue Worker when AX was loaded", async () => {
+  const source = await readFile(new URL("../apps/server/src/index.ts", import.meta.url), "utf8");
+  const factory = source.slice(source.indexOf("const privateReviewQuestions = "), source.indexOf("const worker = "));
+  expect(factory).toContain("db: prisma");
+  expect(factory).toContain("axAvailable: Boolean(loadedAxBackend)");
+  expect(factory).toContain("gitlab: modulePorts.gitlab");
+  const worker = source.slice(source.indexOf("const worker = "), source.indexOf("if (userAuth.enabled)", source.indexOf("const worker = ")));
+  expect(worker).toContain("privateQuestions: privateReviewQuestions.worker");
+  expect(source).toContain("privateReviewQuestions.questions.retention");
+});
+
 describe("review result input hooks (syntax tree)", () => {
   it("are handed to the worker by index.ts, from the composition root, with the shared ports", async () => {
     const text = await readFile(new URL("../apps/server/src/index.ts", import.meta.url), "utf8");

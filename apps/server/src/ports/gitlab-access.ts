@@ -60,6 +60,8 @@ export type ModuleGitLabClient = Pick<
   | "getBranchHeadSha"
   | "listRecentCommits"
   | "listMergeRequestDiffs"
+  | "listMergeRequestDiffVersions"
+  | "getMergeRequestDiffVersion"
   | "listMergeRequestClosesIssues"
   | "getIssue"
   | "listIssueNotes"

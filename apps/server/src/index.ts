@@ -29,6 +29,7 @@ import { startProcessTaskReclaim } from "./reconciliation.ts";
 import { buildReconcileSteps, loadAxBackend, workerCredentialHooks } from "./startup-steps.ts";
 import { startStoredStateRetentionSweep } from "./retention.ts";
 import { createRateLimiter } from "./gitlab-rate-limit.ts";
+import { composePrivateReviewQuestions } from "./modules/review-view/private-question-composition.ts";
 import { createModuleOutputFilter, interruptModuleBackfills, moduleLifecycleHooks, moduleRetentionRules, moduleReviewContext, moduleReviewLifecycleHooks, moduleReviewViewHoverDiffStore, moduleTaskHandlers, profileWorkerDeps, startModuleSchedulers, startModuleStartupCleanup } from "./modules/index.ts";
 import { createTaskHandlerRegistry } from "./task-handlers.ts";
 import { sweepProxyTokenDirs } from "./proxy-token-file.ts";
@@ -409,7 +410,14 @@ const reviewLifecycle = {
   hooks: moduleReviewLifecycleHooks({ store, config, mergeRequestClient: () => gitlabClient, profileOutputFilter: () => profileOutputFilter }),
   ports: modulePorts,
 };
+const privateReviewQuestions = composePrivateReviewQuestions({
+  db: prisma,
+  axAvailable: Boolean(loadedAxBackend),
+  userAuth,
+  gitlab: modulePorts.gitlab,
+});
 const worker = createWorkerForQueue({
+  ...(privateReviewQuestions.worker ? { privateQuestions: privateReviewQuestions.worker } : {}),
   store,
   config,
   runner,
@@ -746,7 +754,10 @@ stopRetentionSweep = axDrain ? undefined : startStoredStateRetentionSweep({
   // remote sandboxes are retired first by the hook, then rows age out.
   workspaceMountInspector: axBackend ? undefined : runner,
   // Module retention rules; each decides from hasLocalRunner whether it applies (the review view's orphan snapshots need the local runner).
-  moduleRules: moduleRetentionRules({ store, config, onError: retentionSweepError, hasLocalRunner: !axBackend, hoverDiffPostgres }),
+  moduleRules: [
+    ...moduleRetentionRules({ store, config, onError: retentionSweepError, hasLocalRunner: !axBackend, hoverDiffPostgres }),
+    privateReviewQuestions.questions.retention,
+  ],
   // 2.9 R3: remote sandboxes are retired whenever AX is loaded; the local checks above follow the main backend.
   ...(loadedAxBackend ? { retireRemoteSandboxes: (input) => loadedAxBackend.retireRemoteSandboxes({ ...input,
     onError: (error) => app.log.error(error, "AX sandbox retirement failed") }) } : {}),
