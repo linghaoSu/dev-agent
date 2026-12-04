@@ -3,11 +3,16 @@ package demo
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"image/png"
 	"io"
 	"net/netip"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"testing"
 	"time"
 
@@ -35,7 +40,7 @@ func TestAXSeleniumScreenshot(t *testing.T) {
 	ns := e2e.CreateNamespace(t)
 	template := e2e.CreateSubstrateCounterTemplate(ctx, t, clients, ns.Name, e2e.SubstrateTemplateOptions{
 		Atespace: demoAtespace, Name: "selenium-" + ns.Name, PoolName: "selenium", PoolReplicas: 1,
-		Labels: map[string]string{"demo": ns.Name},
+		Labels:          map[string]string{"demo": ns.Name},
 		SnapshotsConfig: &ateapipb.SnapshotsConfig{StorageLocation: "gs://ate-snapshots/selenium-" + ns.Name},
 		Modify: func(template *ateapipb.ActorTemplate) {
 			if template.GetSandboxConfig().GetSandboxClass() != ateapipb.SandboxClass_SANDBOX_CLASS_GVISOR {
@@ -83,6 +88,17 @@ func TestAXSeleniumScreenshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer router.Close()
+	ended := false
+	defer func() {
+		if ended {
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if response, err := router.PostJSON(cleanup, ref, "/end", []byte("{}")); err == nil {
+			response.Body.Close()
+		}
+	}()
 	response, err := router.PostJSON(ctx, ref, "/screenshot", []byte("{}"))
 	if err != nil {
 		t.Fatal(err)
@@ -107,6 +123,39 @@ func TestAXSeleniumScreenshot(t *testing.T) {
 	if err := os.WriteFile(os.Getenv("AX_SELENIUM_SCREENSHOT"), body, 0600); err != nil {
 		t.Fatal(err)
 	}
+	session := response.Header.Get("X-Fixture-Session")
+	if !regexp.MustCompile(`^[a-f0-9]{32}$`).MatchString(session) {
+		t.Fatal("missing exact screenshot session identifier")
+	}
+	video := filepath.Join(os.Getenv("AX_SELENIUM_VIDEO_DIR"), session+".mp4")
+	videoCtx, cancelVideo := context.WithTimeout(ctx, 45*time.Second)
+	defer cancelVideo()
+	if err := waitForRecordingFile(videoCtx, video, false); err != nil {
+		t.Fatal("recorder did not write this session's MP4 before end:", err)
+	}
+	t.Logf("selenium-recording-started session=%s", session)
+	endResponse, err := router.PostJSON(ctx, ref, "/end", []byte("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	endResponse.Body.Close()
+	if endResponse.StatusCode != 200 || endResponse.Header.Get("X-Fixture-Session") != session {
+		t.Fatal("Guest did not confirm WebDriver teardown for the recorded session")
+	}
+	ended = true
+	finalCtx, cancelFinal := context.WithTimeout(ctx, 40*time.Second)
+	defer cancelFinal()
+	if err := waitForRecordingFile(finalCtx, video, true); err != nil {
+		t.Fatal("recorder did not finalize this session's MP4:", err)
+	}
+	ffmpeg := exec.CommandContext(finalCtx, "ffmpeg", "-v", "error", "-xerror", "-i", video, "-map", "0:v:0", "-f", "null", "-")
+	if output, err := ffmpeg.CombinedOutput(); err != nil {
+		t.Fatalf("recorded frames did not decode: %v (%s)", err, output)
+	}
+	if err := os.Rename(video, os.Getenv("AX_SELENIUM_RECORDING")); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("selenium-recording-finalized session=%s decoded=true", session)
 	if _, err := api.DeleteActor(ctx, &ateapipb.DeleteActorRequest{Actor: ref.ToObjectRef(), AnyState: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -115,4 +164,48 @@ func TestAXSeleniumScreenshot(t *testing.T) {
 	}
 	t.Logf("selenium-screenshot actor=%s worker_pod=%s width=96 height=64 bytes=%d browser=closed actor=removed",
 		actor.GetMetadata().GetUid(), placement.GetWorkerPodUid(), len(body))
+}
+
+func waitForRecordingFile(ctx context.Context, video string, finalized bool) error {
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	var last error
+	for {
+		info, err := os.Lstat(video)
+		if err == nil && info.Mode().IsRegular() && info.Size() > 256 {
+			if !finalized {
+				return nil
+			}
+			probe := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+				"-show_entries", "stream=codec_name,nb_read_frames,width,height", "-of", "json", video)
+			output, err := probe.CombinedOutput()
+			if err != nil {
+				last = fmt.Errorf("ffprobe: %w (%s)", err, bytes.TrimSpace(output))
+			}
+			var receipt struct {
+				Streams []struct {
+					Codec  string `json:"codec_name"`
+					Frames string `json:"nb_read_frames"`
+					Width  int
+					Height int
+				}
+			}
+			if err == nil && json.Unmarshal(output, &receipt) == nil && len(receipt.Streams) == 1 {
+				stream := receipt.Streams[0]
+				frames, err := strconv.Atoi(stream.Frames)
+				if stream.Codec != "" && stream.Width > 0 && stream.Height > 0 && err == nil && frames > 0 {
+					return nil
+				}
+				last = fmt.Errorf("ffprobe reported no decodable video stream: %s", bytes.TrimSpace(output))
+			}
+		}
+		select {
+		case <-ctx.Done():
+			if last != nil {
+				return last
+			}
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }

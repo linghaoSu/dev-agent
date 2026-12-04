@@ -18,45 +18,69 @@ if (process.env.FIXTURE_MODE === "page") {
   const remote = process.env.SELENIUM_REMOTE_URL;
   if (!/^http:\/\/(?:[0-9]+\.){3}[0-9]+:4444\/wd\/hub$/.test(remote)) throw new Error("Expected the disposable Grid address");
   let started = false;
+  let active;
+  const invoke = async (dir, ...args) => (await run(process.execPath, ["/fixture/ci-agent-selenium.mjs", ...args], {
+    env: {
+      ...process.env, BROWSER_SESSION_ID: marker, BROWSER_TASK_ARTIFACT_DIR: dir,
+      BROWSER_RECORDING_ENABLED: "1", SELENIUM_REQUEST_TIMEOUT_MS: "8000",
+    },
+    timeout: 13000,
+  })).stdout.trim();
+
+  const finish = async ({ dir, session }) => {
+    // The recorder's output belongs to the hosted runner, not the Guest.
+    await invoke(dir, "end");
+    const ended = await fetch(`${remote}/session/${session}/url`, { signal: AbortSignal.timeout(4000) });
+    if (ended.status !== 404 || (await ended.json()).value?.error !== "invalid session id") {
+      throw new Error("Selenium session remained live");
+    }
+    await rm(dir, { recursive: true, force: true });
+  };
+
   createServer(async (request, response) => {
     if (request.method === "GET" && request.url === "/readyz") return response.writeHead(200).end();
+    if (request.method === "POST" && request.url === "/end" && active) {
+      try {
+        await finish(active);
+        const { session } = active;
+        active = undefined;
+        return response.writeHead(200, { "X-Fixture-Session": session }).end();
+      } catch {
+        return response.writeHead(502).end("Selenium Guest fixture failed at cleanup");
+      }
+    }
     if (request.method !== "POST" || request.url !== "/screenshot" || started) return response.writeHead(404).end();
     started = true;
     const dir = await mkdtemp(path.join(tmpdir(), "ax-selenium-"));
-    const invoke = async (...args) => (await run(process.execPath, ["/fixture/ci-agent-selenium.mjs", ...args], {
-      env: {
-        ...process.env, BROWSER_SESSION_ID: marker, BROWSER_TASK_ARTIFACT_DIR: dir,
-        BROWSER_RECORDING_ENABLED: "0", SELENIUM_REQUEST_TIMEOUT_MS: "8000",
-      },
-      timeout: 13000,
-    })).stdout.trim();
     let stage = "start";
-    let session;
     try {
-      session = JSON.parse(await invoke("start", "http://ax-selenium-page/")).seleniumSessionId;
+      const session = JSON.parse(await invoke(dir, "start", "http://ax-selenium-page/")).seleniumSessionId;
       if (!/^[a-f0-9]{32}$/.test(session)) throw new Error("Selenium returned no session");
+      active = { dir, session };
       stage = "page";
-      if (await invoke("text", "#proof") !== marker) throw new Error("Selenium did not see the test page marker");
+      if (await invoke(dir, "text", "#proof") !== marker) throw new Error("Selenium did not see the test page marker");
       stage = "screenshot";
-      const result = JSON.parse(await invoke("shot", "guest-proof", "--selector", "#proof"));
+      const result = JSON.parse(await invoke(dir, "shot", "guest-proof", "--selector", "#proof"));
       if (result.sessionId !== session || !/^sessions\/[a-z0-9-]+\/screenshots\/[a-z0-9_-]+-element\.png$/i.test(result.screenshotPath)) {
         throw new Error("Unexpected screenshot receipt");
       }
       const png = await readFile(path.join(dir, result.screenshotPath));
-      stage = "cleanup";
-      await invoke("end");
-      const ended = await fetch(`${remote}/session/${session}/url`, { signal: AbortSignal.timeout(4000) });
-      if (ended.status !== 404 || (await ended.json()).value?.error !== "invalid session id") {
-        throw new Error("Selenium session remained live");
-      }
-      session = undefined;
-      response.writeHead(200, { "Content-Type": "image/png", "X-Fixture-Marker": marker });
+      response.writeHead(200, {
+        "Content-Type": "image/png", "X-Fixture-Marker": marker, "X-Fixture-Session": session,
+      });
       response.end(png);
     } catch {
+      if (active) {
+        try {
+          await finish(active);
+          active = undefined;
+        } catch {
+          // The hosted Grid container is also removed by the workflow.
+        }
+      } else {
+        await rm(dir, { recursive: true, force: true });
+      }
       response.writeHead(502).end(`Selenium Guest fixture failed at ${stage}`);
-    } finally {
-      if (session) await invoke("end").catch(() => {});
-      await rm(dir, { recursive: true, force: true });
     }
   }).listen(80, "0.0.0.0");
 }
