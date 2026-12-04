@@ -182,7 +182,7 @@ try {
           const safeProbeInput = JSON.stringify(logs);
           const stages = safeProbeInput.matchAll(/Synthetic AX Selenium stage=(environment|webdriver-start|webdriver-page|webdriver-cdp|direct-grid-denial|webdriver-screenshot|viewer-release|webdriver-end)(?=[^a-z-]|$)/gu);
           const direct = safeProbeInput.match(/Synthetic AX direct Grid outcome=(grid-response|blocked-http|blocked-transport|uncertain) status=([0-9]{1,3}) grid=(true|false)/u);
-          const cdp = safeProbeInput.match(/Synthetic AX CDP point=(node-version|baseline|resize-command|changed-dpr|clear-dpr|restored-dpr|full-shot) cause=(endpoint|handshake|cdp-timeout|cdp-command|fixture)/u);
+          const cdp = safeProbeInput.match(/Synthetic AX CDP point=(node-version|baseline|resize-command|changed-dpr|clear-dpr|restored-dpr|full-shot) cause=(endpoint|page-attachment|method-not-found|page-refused|handshake|cdp-timeout|cdp-command|fixture)/u);
           console.error(JSON.stringify({
             terminal: current.status, phase: current.workerPhase, route: savedRunnerRoute(current),
             checkpoint: current.runnerExecution?.phase, process: Boolean(current.runnerExecution?.processId),
@@ -208,6 +208,7 @@ try {
       assert.equal(new URL(live.browserPreviewUrl!).searchParams.get("path"), `web/browser-preview/${task.id}/websockify`);
       const viewer = await watchBrowser({ api, origin, cookie, taskId: task.id, relayPort: browser.displayPort!,
         noVnc: process.env.FIXTURE_BROWSER_VNC!, directory: root });
+      await browser.assertOtherPageDenied(receipt.gridSessionId);
       const control = await browser.holdExactCdp(receipt.gridSessionId);
       try {
         await browser.assertCdpDenied(receipt.gridSessionId, cookie);
@@ -247,7 +248,7 @@ try {
         assert(playback.videoTimeMs <= Number(duration.stdout.trim()) * 1_000 + 1_000);
         await promisify(execFile)("ffmpeg", ["-v", "error", "-xerror", "-i", playback.video, "-map", "0:v:0", "-f", "null", "-"], { timeout: 20_000 });
         console.log(JSON.stringify({ task: iid, terminal: expected, route: "ax", controlled: false,
-          exactSessionClosed: true, range: playback.range, playbackDecoded: true, cdpFullScreenshot: true, cdpWrongSessionDenied: true, cdpReaderDenied: true, cdpClosedWithSession: expected === "COMPLETED", cdpClosedAfterGrantRevocation: expected === "CANCELLED", pngSha256: playback.pngSha256 }));
+          exactSessionClosed: true, range: playback.range, playbackDecoded: true, cdpFullScreenshot: true, cdpOtherPageDenied: true, cdpWrongSessionDenied: true, cdpReaderDenied: true, cdpClosedWithSession: expected === "COMPLETED", cdpClosedAfterGrantRevocation: expected === "CANCELLED", pngSha256: playback.pngSha256 }));
       } finally {
         control.stop();
         await viewer.stop();

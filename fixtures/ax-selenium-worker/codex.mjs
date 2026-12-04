@@ -141,6 +141,9 @@ try {
   if (stage === "webdriver-cdp") {
     const detail = String(error?.stderr ?? error?.message ?? "");
     const cause = /exact session endpoint/u.test(detail) ? "endpoint"
+      : /exact (WebDriver window|page target|page attachment)/u.test(detail) ? "page-attachment"
+      : /-32601/u.test(detail) ? "method-not-found"
+      : /-32602/u.test(detail) ? "page-refused"
       : /establish|handshake|network error|websocket connect/u.test(detail) ? "handshake"
       : /CDP.*timed out/u.test(detail) ? "cdp-timeout"
       : /CDP endpoint|via CDP/u.test(detail) ? "cdp-command" : "fixture";

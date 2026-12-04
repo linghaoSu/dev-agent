@@ -180,6 +180,39 @@ export async function hostTaskBrowser(input: {
       await once(socket, "open", { signal: AbortSignal.timeout(4_000) });
       return { closed, stop: () => socket.terminate() };
     },
+    async assertOtherPageDenied(sessionId: string) {
+      const base = `http://${input.bind}:${port}${basePath}/wd/hub/session/${sessionId}/window`;
+      const headers = { authorization: `Bearer ${grant}`, "content-type": "application/json" };
+      const call = async (suffix: string, method: string, body?: object) => {
+        const response = await fetch(base + suffix, {
+          method, headers, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(5_000),
+        });
+        assert(response.ok);
+        return (await response.json() as { value: any }).value;
+      };
+      const original = await call("", "GET");
+      const other = await call("/new", "POST", { type: "tab" });
+      assert.equal(typeof original, "string");
+      assert.equal(typeof other?.handle, "string");
+      assert.notEqual(other.handle, original);
+      await call("", "POST", { handle: original });
+      const targetId = /^(?:CDwindow-)?([a-f0-9]{32})$/iu.exec(other.handle)?.[1];
+      assert(targetId);
+      const socket = new WebSocket(`ws://${input.bind}:${port}${basePath}/session/${sessionId}/se/cdp`, {
+        headers: { authorization: `Bearer ${grant}` }, handshakeTimeout: 3_000,
+      });
+      try {
+        await once(socket, "open", { signal: AbortSignal.timeout(4_000) });
+        const denial = once(socket, "message", { signal: AbortSignal.timeout(4_000) });
+        socket.send(JSON.stringify({ id: 1, method: "Target.attachToTarget", params: { targetId, flatten: true } }));
+        const [reply] = await denial;
+        const message = JSON.parse(reply.toString()) as { id?: number; error?: { code?: number } };
+        assert.equal(message.id, 1);
+        assert.equal(message.error?.code, -32602);
+      } finally {
+        socket.terminate();
+      }
+    },
     async assertCdpDenied(sessionId: string, cookie: string) {
       const address = `ws://${input.bind}:${port}${basePath}/session/`;
       for (const [id, headers] of [[sessionId, { cookie }], [

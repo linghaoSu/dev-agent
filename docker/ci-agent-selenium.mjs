@@ -1238,7 +1238,8 @@ async function runResize(session, argv) {
         const nextId = { value: 1 };
         wireCdpResponses(probe, pending);
         probe.on("error", () => {});
-        await cdpSend(probe, pending, nextId, "Emulation.setDeviceMetricsOverride", {
+        const page = await bindCdpPage(probe, pending, nextId, session.seleniumSessionId);
+        await page.send("Emulation.setDeviceMetricsOverride", {
           width: options.width,
           height: options.height,
           deviceScaleFactor: options.dpr,
@@ -1492,18 +1493,42 @@ async function openCdp(cdpUrl, WebSocketImpl, timeoutMs = Number(process.env.CDP
   });
 }
 
-function cdpSend(socket, pending, nextId, method, params) {
+function cdpSend(socket, pending, nextId, method, params, sessionId) {
   const id = nextId.value;
   nextId.value += 1;
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params }), (error) => {
+    socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }), (error) => {
       if (error) {
         pending.delete(id);
         reject(error);
       }
     });
   });
+}
+
+async function bindCdpPage(socket, pending, nextId, seleniumSessionId) {
+  const send = (method, params, sessionId) => cdpSend(socket, pending, nextId, method, params, sessionId);
+  if (!process.env.CI_AGENT_SELENIUM_GRANT_FILE) {
+    return { send, accepts: () => true };
+  }
+
+  // Grid's browser-level endpoint needs a flattened page attachment. Use the
+  // current WebDriver window's id, never the first tab, URL or a Guest argument.
+  if (!/^[a-f0-9]{32}$/u.test(seleniumSessionId)) throw new Error("Invalid Task browser session");
+  const windowHandle = await wd("GET", `/session/${seleniumSessionId}/window`);
+  const targetId = typeof windowHandle === "string" && /^(?:CDwindow-)?([a-f0-9]{32})$/iu.exec(windowHandle)?.[1];
+  if (!targetId) throw new Error("CDP has no exact WebDriver window");
+  const { targetInfos } = await send("Target.getTargets", {});
+  const pages = Array.isArray(targetInfos) ? targetInfos.filter(info =>
+    info?.type === "page" && typeof info.targetId === "string" && info.targetId.toLowerCase() === targetId.toLowerCase()) : [];
+  if (pages.length !== 1) throw new Error("CDP has no exact page target for the WebDriver window");
+  const { sessionId } = await send("Target.attachToTarget", { targetId: pages[0].targetId, flatten: true });
+  if (typeof sessionId !== "string" || !/^[a-f0-9]{32}$/iu.test(sessionId)) throw new Error("CDP did not confirm the exact page attachment");
+  return {
+    send: (method, params) => send(method, params, sessionId),
+    accepts: event => event.sessionId === sessionId,
+  };
 }
 
 function wireCdpResponses(socket, pending, onEvent) {
@@ -1558,9 +1583,12 @@ async function holdCdp(cdpUrlArg, seleniumSessionId, label, setup, onEvent) {
     console.error(`${label} websocket error: ${error instanceof Error ? error.message : String(error)}`);
     closed = true;
   });
-  const send = (method, params) => cdpSend(socket, pending, nextId, method, params);
-  wireCdpResponses(socket, pending, onEvent ? (event) => onEvent(event, send) : undefined);
-  await setup(send);
+  let page;
+  wireCdpResponses(socket, pending, onEvent ? event => {
+    if (page?.accepts(event)) onEvent(event, page.send);
+  } : undefined);
+  page = await bindCdpPage(socket, pending, nextId, seleniumSessionId);
+  await setup(page.send);
   while (!closed) {
     if (!await isAlive(seleniumSessionId)) {
       break;
@@ -1633,9 +1661,10 @@ async function runForceState(session, argv) {
       const nextId = { value: 1 };
       wireCdpResponses(probe, pending);
       probe.on("error", () => {});
-      await cdpSend(probe, pending, nextId, "DOM.enable", {});
-      const root = await cdpSend(probe, pending, nextId, "DOM.getDocument", {});
-      const { nodeId } = await cdpSend(probe, pending, nextId, "DOM.querySelector", { nodeId: root.root.nodeId, selector });
+      const page = await bindCdpPage(probe, pending, nextId, session.seleniumSessionId);
+      await page.send("DOM.enable", {});
+      const root = await page.send("DOM.getDocument", {});
+      const { nodeId } = await page.send("DOM.querySelector", { nodeId: root.root.nodeId, selector });
       probe.close();
       if (!nodeId) {
         throw noSuchElement(selector);
@@ -1818,13 +1847,14 @@ async function runMock(session, argv) {
       const nextId = { value: 1 };
       wireCdpResponses(probe, pending);
       probe.on("error", () => {});
+      const page = await bindCdpPage(probe, pending, nextId, session.seleniumSessionId);
       const enableTimeoutMs = Number(process.env.CDP_CONNECT_TIMEOUT_MS ?? 6000);
       // The timer must not keep the event loop (and this process) alive after
       // Fetch.enable wins the race, so track and clear it explicitly.
       let enableTimer;
       try {
         await Promise.race([
-          cdpSend(probe, pending, nextId, "Fetch.enable", fetchEnablePatterns(fixtures)),
+          page.send("Fetch.enable", fetchEnablePatterns(fixtures)),
           new Promise((_, reject) => {
             enableTimer = setTimeout(
               () => reject(new Error(`Fetch.enable got no response within ${enableTimeoutMs}ms`)),
@@ -1957,8 +1987,9 @@ async function runShot(session, argv) {
       const nextId = { value: 1 };
       wireCdpResponses(socket, pending);
       socket.on("error", () => {});
-      await cdpSend(socket, pending, nextId, "Page.enable", {});
-      const shot = await cdpSend(socket, pending, nextId, "Page.captureScreenshot", { captureBeyondViewport: true, format: "png" });
+      const page = await bindCdpPage(socket, pending, nextId, session.seleniumSessionId);
+      await page.send("Page.enable", {});
+      const shot = await page.send("Page.captureScreenshot", { captureBeyondViewport: true, format: "png" });
       socket.close();
       return { url: current, base64: shot.data };
     } catch (error) {
