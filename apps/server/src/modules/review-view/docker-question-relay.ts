@@ -77,14 +77,6 @@ export function createDockerQuestionResponsesRelay(options: {
       if (!request.complete) request.destroy();
     });
     try {
-      let allowed: boolean;
-      try {
-        allowed = await options.grants.verifyResponses(options.scope, identity, bearer, signal);
-      } catch {
-        return reject(response, 401);
-      }
-      if (!allowed || signal.aborted) return reject(response, 401);
-      if (active) return reject(response, 409);
       let body: string | undefined;
       try {
         body = await readPayload(request);
@@ -92,6 +84,13 @@ export function createDockerQuestionResponsesRelay(options: {
         return reject(response, 400);
       }
       if (!body) return reject(response, 400);
+      let allowed: boolean;
+      try {
+        allowed = await options.grants.verifyResponses(options.scope, identity, bearer, signal);
+      } catch {
+        return reject(response, 401);
+      }
+      if (!allowed || signal.aborted) return reject(response, 401);
       signal.throwIfAborted();
       if (active) return reject(response, 409);
       active = new Promise<void>(resolve => { finish = resolve; });

@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { createServer, type Server } from "node:http";
+import { createServer, request as openRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { loadAxMrAskContext } from "../../apps/server/src/ax-mr-ask-context.ts";
@@ -128,7 +128,11 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     scope: relayed, grants: primary, upstream: new URL("/v1/responses", providerUrl),
     upstreamAuthorization: "Bearer synthetic-upstream-only",
   });
-  const listener = createServer(relay.handle);
+  const pendingBody = Promise.withResolvers<void>();
+  const listener = createServer((request, response) => {
+    if (request.headers["x-fixture-paused"] === "1") pendingBody.resolve();
+    void relay.handle(request, response);
+  });
   try {
     const url = await listen(listener);
     const payload = JSON.stringify({ model: "gpt-6.2-sol", input: "fixture", store: true });
@@ -149,6 +153,21 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     assert.equal((await call(grant.bearer, JSON.stringify({
       model: "gpt-6.2-sol", input: [{ role: "user", content: [{ type: "input_file", file_id: "foreign" }] }],
     }))).status, 400);
+    const staleResponse = Promise.withResolvers<number | undefined>();
+    const staleRequest = openRequest(new URL("/v1/responses", url), {
+      method: "POST", headers: { Authorization: `Bearer ${grant.bearer}`, "Content-Type": "application/json",
+        "X-Fixture-Paused": "1" },
+    }, response => {
+      response.resume();
+      staleResponse.resolve(response.statusCode);
+    });
+    staleRequest.once("error", staleResponse.reject);
+    staleRequest.write(payload.slice(0, 1));
+    await pendingBody.promise;
+    role = 10;
+    staleRequest.end(payload.slice(1));
+    assert.equal(await staleResponse.promise, 401);
+    role = 20;
     assert.equal(posts, 0);
 
     const result = await call(grant.bearer);
@@ -176,5 +195,5 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     provider.closeAllConnections();
     provider.close();
   }
-  console.log("docker-private-responses fixed_owner_and_diff=verified two_connections=one_grant revoked=denied expired=denied settlement=verified relay=exact upstream_cancelled=verified");
+  console.log("docker-private-responses fixed_owner_and_diff=verified two_connections=one_grant revoked=denied expired=denied settlement=verified relay=exact reauthorized_after_upload=verified upstream_cancelled=verified");
 }
