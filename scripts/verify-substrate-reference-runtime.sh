@@ -45,7 +45,7 @@ targets = {
     "ateapi": "manifests/ate-install/ate-api-server.yaml",
     "atecontroller": "manifests/ate-install/ate-controller.yaml",
     "atelet": "manifests/ate-install/atelet.yaml",
-    "ateom-gvisor": "internal/e2e/manifest.go",
+    "ateom-gvisor": "internal/e2e/sandbox.go",
 }
 for component, target in targets.items():
     receipt = json.loads((output / f"{component}.oci.json").read_text())
