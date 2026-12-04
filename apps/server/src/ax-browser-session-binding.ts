@@ -68,7 +68,7 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
         const result = await db.axBrowserSessionBinding.updateMany({
           where: {
             taskId: input.taskId, generation: input.generation, runOwner: input.runOwner,
-            executionHash: executionHash(input.execution), requestId: input.requestId, gridSessionId: null,
+            executionHash: executionHash(input.execution), requestId: input.requestId, gridSessionId: null, closedAt: null,
           },
           data: receipt,
         });

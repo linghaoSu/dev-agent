@@ -113,6 +113,7 @@ describePrisma("AX browser session binding", () => {
     expect(await first.previewStatus(running)).toBe("pending");
     expect(await first.retireRejected({ ...attempt, requestId: "different" }, "not-dispatched")).toBe(false);
     expect(await first.retireRejected(attempt, "confirmed-no-session")).toBe(true);
+    expect(await first.confirm(attempt, { gridSessionId: "late-unused-session", displayId: "late-unused-display" })).toBe(false);
     expect(await second.reserve(attempt)).toBe(false);
     const retry = { ...attempt, requestId: "retry-after-definitive-rejection" };
     expect(await second.reserve(retry)).toBe(true);
