@@ -212,8 +212,8 @@ export function postgresAxHoverCacheCatalog(db: CacheDb, scope: { projectId: num
     },
 
     async abandonPublication(intent: AxHoverCachePublication, proof: PublicationAbandonment) {
-      const dispatched = proof.kind === "quiesced";
-      const evidence = dispatched ? proof.evidenceId : proof.tagUid;
+      const dispatched = proof.kind !== "occupied";
+      const evidence = proof.evidenceId;
       if (!allowed(intent.key) || !validOwner(evidence)) return false;
       return underKey(intent.key, async tx => {
         const result = await tx.axHoverCacheGeneration.updateMany({

@@ -1,0 +1,67 @@
+name: Verify AX DATA cache reuse
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/ax-data-cache.yml'
+      - 'fixtures/ax-cache/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-data-cache:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      KIND_CLUSTER_NAME: ax-data-cache
+      KUBECTL_CONTEXT: kind-ax-data-cache
+      SUBSTRATE_REVISION: 944abe3278b895ccbf5d45555a49dd0f2f6ceae7
+      SUBSTRATE_ARCHIVE_SHA256: e00705eb7276df62d883524421c7c22e2efc387e87c4748718a4c167afb8be33
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prepare pinned Substrate source
+        run: |
+          mkdir -p substrate "$RUNNER_TEMP/ax-cache-receipt"
+          curl -fsSL --retry 3 --max-time 120 \
+            "https://codeload.github.com/agent-substrate/substrate/tar.gz/$SUBSTRATE_REVISION" \
+            -o "$RUNNER_TEMP/substrate.tar.gz"
+          printf '%s  %s\n' "$SUBSTRATE_ARCHIVE_SHA256" "$RUNNER_TEMP/substrate.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
+          git -C substrate init --quiet
+          cp fixtures/ax-cache/data_tag_reuse_test.go substrate/internal/e2e/suites/demo/
+          printf 'KUBECONFIG=%s/ax-data-cache.kubeconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: substrate/go.mod
+          cache: false
+      - name: Prepare a disposable gVisor cluster
+        working-directory: substrate
+        run: |
+          hack/create-kind-cluster.sh
+          hack/install-ate-kind.sh --deploy-ate-system --deploy-demo-counter --atenet-dataplane=envoy
+      - name: Publish and reuse a private DATA Tag
+        working-directory: substrate
+        run: |
+          set -o pipefail
+          receipt="$RUNNER_TEMP/ax-cache-receipt"
+          endpoint=$(kubectl --context "$KUBECTL_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+          [[ "$endpoint" =~ ^https://127\.0\.0\.1:[0-9]+$ ]]
+          hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^TestPrivateDataTagReuse$' -count=1 2>&1 | tee "$receipt/test.log"
+          LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$receipt/test.log" > "$receipt/test-plain.log"
+          grep -E '^--- PASS: TestPrivateDataTagReuse( |$)' "$receipt/test-plain.log"
+          printf '%s\n' "$SUBSTRATE_REVISION" > "$receipt/substrate-revision"
+          sha256sum "$GITHUB_WORKSPACE/fixtures/ax-cache/data_tag_reuse_test.go" |
+            sed 's|  .*/|  |' > "$receipt/fixture.sha256"
+      - name: Upload fixture evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ax-data-cache-evidence
+          path: ${{ runner.temp }}/ax-cache-receipt/
+          if-no-files-found: ignore
+          retention-days: 14

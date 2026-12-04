@@ -1,16 +1,19 @@
+import { readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as grpc from "@grpc/grpc-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AxSubstrateCacheClient, loadSubstrateCacheServiceDefinition } from "../packages/runner/src/ax/substrate-cache.ts";
+import { AxSubstrateCacheClient, CachePublicationNotSentError, loadSubstrateCacheServiceDefinition } from "../packages/runner/src/ax/substrate-cache.ts";
 
-const atespace = "ci-agent-1001-cache";
+import { createAxMtlsFixture } from "./helpers/ax-mtls-fixture.ts";
+
+const atespace = "dev-agent-cache";
 const template = { atespace, name: `tool-cache-v1-${"a".repeat(40)}`, uid: "template-uid" };
 const source = { atespace, name: "generation-1", uid: "tag-uid" };
 const actorRef = { atespace, name: "cache-actor" };
 const actorIdentity = { ...actorRef, uid: "actor-uid" };
-const snapshotPrefix = "s3://example/snapshots/ci-agent-1001-tool-cache/";
+const snapshotPrefix = "s3://example/snapshots/dev-agent-tool-cache/";
 const snapshot = { snapshotUri: `${snapshotPrefix}tag-uid/checkpoint`, contentScope: 2 };
 const suspended = { metadata: actorIdentity, actorTemplate: template, sourceTag: source,
   status: { state: 4, currentActorTemplateUid: template.uid, externalSnapshot: snapshot } };
@@ -252,6 +255,43 @@ describe("1001 Substrate cache clone wire contract", () => {
     expect(getTag.mock.calls[0]?.[0]).toEqual({ tag: { atespace, name: generation.name } });
   });
 
+  it("reports a credential change after preflight as a CreateTag that was not sent", async () => {
+    const certificates = createAxMtlsFixture();
+    let secured: AxSubstrateCacheClient | undefined;
+    try {
+      const tokenFile = certificates.file("cache-token");
+      const credentials = grpc.ServerCredentials.createSsl(readFileSync(certificates.file("ca.crt")), [{
+        cert_chain: readFileSync(certificates.file("server.crt")),
+        private_key: readFileSync(certificates.file("server.key")),
+      }], false);
+      const port = await new Promise<number>((resolve, reject) => {
+        server.bindAsync("127.0.0.1:0", credentials, (error, assigned) => error ? reject(error) : resolve(assigned));
+      });
+      secured = new AxSubstrateCacheClient({
+        address: `127.0.0.1:${port}`, authority: "ax-router.test", caFile: certificates.file("ca.crt"),
+        template, snapshotPrefix, tokenFile,
+      });
+      getActor.mockReturnValue(producer);
+      getTag.mockReturnValue(published);
+      const snapshotDigest = await client.inspectPublishableSnapshot(actorIdentity);
+      const request = { actor: actorIdentity, tagName: generation.name, snapshotDigest };
+      await writeFile(tokenFile, "synthetic-test-token");
+      getActor.mockImplementationOnce(() => {
+        writeFileSync(tokenFile, "invalid token");
+        return producer;
+      });
+
+      await expect(secured.publishGeneration(request)).rejects.toThrow(CachePublicationNotSentError);
+      expect(createTag).not.toHaveBeenCalled();
+      await writeFile(tokenFile, "synthetic-test-token");
+      await expect(secured.publishGeneration(request)).resolves.toEqual(generation);
+      expect(createTag).toHaveBeenCalledTimes(1);
+    } finally {
+      secured?.close();
+      certificates.close();
+    }
+  });
+
   it("gives CreateTag a copy budget and reports the owned pending tag after the copy is cancelled", async () => {
     getActor.mockReturnValue(producer);
     const snapshotDigest = await client.inspectPublishableSnapshot(actorIdentity);
@@ -321,7 +361,7 @@ describe("1001 Substrate cache clone wire contract", () => {
     getActor.mockReturnValue({ ...producer, status: { ...producer.status, externalSnapshot: {
       ...producer.status.externalSnapshot, snapshotUri: producer.status.externalSnapshot.snapshotUri.replace("snapshot-1", "snapshot-2"),
     } } });
-    await expect(client.publishGeneration(request)).rejects.toThrow("snapshot changed");
+    await expect(client.publishGeneration(request)).rejects.toThrow(CachePublicationNotSentError);
     expect(createTag).not.toHaveBeenCalled();
     getActor.mockReturnValue(producer);
     getTag.mockReturnValue({ ...published, status: { ...published.status, sourceActorUid: "foreign-uid" } });

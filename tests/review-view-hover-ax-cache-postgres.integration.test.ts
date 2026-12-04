@@ -2,10 +2,11 @@ import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AxHoverCacheOwnerLeasedError, identifyAxHoverCache, leaseAxHoverCache } from "../apps/server/src/modules/review-view/hover-ax-cache.ts";
-import type { AxHoverCachePublicationInput } from "../apps/server/src/modules/review-view/hover-ax-cache-publication.ts";
+import { abandonQuiescedAxHoverCachePublication, publishAxHoverCacheGeneration, type AxHoverCachePublicationInput } from "../apps/server/src/modules/review-view/hover-ax-cache-publication.ts";
+import { CachePublicationNotSentError, type CacheGenerationPublicationState } from "../packages/runner/src/ax/substrate-cache.ts";
 import { postgresAxHoverCacheCatalog } from "../apps/server/src/modules/review-view/hover-ax-cache-postgres.ts";
 import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase, truncateAllTables } from "./helpers/test-database.ts";
 
@@ -14,7 +15,7 @@ const execFileAsync = promisify(execFile);
 
 type Db = Parameters<typeof postgresAxHoverCacheCatalog>[0] & Parameters<typeof truncateAllTables>[0] & { $disconnect(): Promise<void> };
 
-const scope = { projectId: 1001, cacheAtespace: "ci-agent-1001-cache" };
+const scope = { projectId: 1001, cacheAtespace: "dev-agent-cache" };
 const cacheInput = {
   projectId: scope.projectId, gitlabUrl: "https://gitlab.example", installRoot: "", lockfile: Buffer.from("pinned-lock"),
   pnpmVersion: "10.33.4", runnerImageDigest: "sha256:" + "a".repeat(64), runnerPlatform: "linux/amd64",
@@ -340,12 +341,12 @@ integration("persistent AX hover cache generations", () => {
     const catalog = postgresAxHoverCacheCatalog(db, scope);
     const peerCatalog = postgresAxHoverCacheCatalog(peer, scope);
     const reserved = (await catalog.reservePublication(key, "writer", producer))!;
-    expect(await peerCatalog.abandonPublication(reserved, { kind: "occupied", tagUid: "another-tag" })).toBe(true);
+    expect(await peerCatalog.abandonPublication(reserved, { kind: "occupied", evidenceId: "another-tag" })).toBe(true);
     expect(await catalog.claimPublication(reserved)).toBe(false);
     const replacement = (await peerCatalog.reservePublication(key, "new-writer", producer))!;
     expect(replacement.request.tagName).not.toBe(reserved.request.tagName);
     expect(await catalog.claimPublication(replacement)).toBe(true);
-    expect(await peerCatalog.abandonPublication(replacement, { kind: "occupied", tagUid: "another-tag" })).toBe(false);
+    expect(await peerCatalog.abandonPublication(replacement, { kind: "occupied", evidenceId: "another-tag" })).toBe(false);
     expect(await peerCatalog.reservePublication(key, "blocked-writer", producer)).toBeUndefined();
     expect(await peerCatalog.abandonPublication(replacement, { kind: "quiesced", evidenceId: "control-receipt" })).toBe(true);
     expect(await peerCatalog.reservePublication(key, "later-writer", producer)).toMatchObject({ state: "reserved" });
@@ -397,5 +398,172 @@ integration("persistent AX hover cache generations", () => {
     }
   }, 60_000);
 
+
+  it("reconciles a committed remote publication without replay and switches defaults while a G1 reader is held", async () => {
+    const catalog = postgresAxHoverCacheCatalog(db, scope);
+    const recovered = postgresAxHoverCacheCatalog(peer, scope);
+    expect(await catalog.publishReady(key, source)).toBe(true);
+    const firstReader = await catalog.acquireReady(key, "reader");
+    const writer = await catalog.reservePublication(key, "writer", producer);
+    const verifiedTag = sourceFor(writer!.request.tagName);
+    const lostReply = new Error("response lost after materializing tag");
+    let observed: CacheGenerationPublicationState = { status: "absent" };
+    let creates = 0;
+    const clientFor = (template: typeof producer.template) => ({
+      templateIdentity: producer.template,
+      inspectTagName: async () => undefined,
+      inspectPublication: async (request: NonNullable<typeof writer>["request"]) => {
+        expect(template).toEqual(producer.template);
+        expect(request).toEqual(writer!.request);
+        return observed;
+      },
+      publishGeneration: async () => {
+        creates++;
+        observed = { status: "published", tag: verifiedTag };
+        throw lostReply;
+      },
+    });
+    await expect(publishAxHoverCacheGeneration(catalog, key, "writer", producer, clientFor)).rejects.toBe(lostReply);
+    expect(await recovered.findByOwner(key, "reader")).toMatchObject({ source: leaseSource(source) });
+    await db.$disconnect();
+    const newKey = { ...key, fingerprint: "f".repeat(64) };
+    const replacement = { ...producer, template: { ...producer.template, uid: "new-template-uid" }, snapshotDigest: "e".repeat(64) };
+    await expect(publishAxHoverCacheGeneration(recovered, newKey, "writer", replacement, clientFor))
+      .resolves.toEqual({ status: "recorded", key, generation: "ready", tagUid: verifiedTag.uid });
+    expect(await recovered.acquireReady(newKey, "wrong-key")).toBeUndefined();
+    expect(creates).toBe(1);
+    const newReader = await recovered.acquireReady(key, "new-reader");
+    expect(newReader?.source).toEqual(leaseSource(verifiedTag));
+    expect((await catalog.findByOwner(key, "reader"))?.source).toEqual(leaseSource(source));
+    const historical = await catalog.acquireExact(key, source, "verification-reader");
+    expect(historical?.source).toEqual(leaseSource(source));
+    expect(await catalog.beginRetirement(key, source)).toBe("waiting");
+    expect(await catalog.acquireExact(key, source, "too-late")).toBeUndefined();
+
+    const historicalCleanup = await catalog.findReaderForReconciliation("verification-reader");
+    const oldReaderCleanup = await catalog.findReaderForReconciliation("reader");
+    expect(await historicalCleanup!.releaseUnstarted()).toBe(true);
+    expect(await oldReaderCleanup!.releaseUnstarted()).toBe(true);
+    const renewedReader = await recovered.acquireReady(key, "reader");
+    expect(renewedReader?.source).toEqual(leaseSource(verifiedTag));
+    expect(await oldReaderCleanup!.releaseUnstarted()).toBe(false);
+    expect(await firstReader!.claimCloneDispatch()).toBeUndefined();
+    expect((await catalog.findByOwner(key, "reader"))?.source).toEqual(leaseSource(verifiedTag));
+    expect(await catalog.beginRetirement(key, source)).toBe("ready");
+    expect(await catalog.finishRetirement(key, source)).toBe(true);
+    expect((await catalog.findByOwner(key, "new-reader"))?.source).toEqual(leaseSource(verifiedTag));
+  });
+
+  it.each(["cancel-during-claim", "source-preflight"])(
+    "frees only the claimed intent when CreateTag was never sent: %s",
+    async (failure) => {
+      const catalog = postgresAxHoverCacheCatalog(db, scope);
+      const competing = postgresAxHoverCacheCatalog(peer, scope);
+      const stop = new AbortController();
+      const sourceError = new CachePublicationNotSentError(new Error("source unavailable"));
+      const client = {
+        templateIdentity: producer.template,
+        inspectTagName: async () => undefined,
+        inspectPublication: vi.fn(),
+        publishGeneration: vi.fn(async () => { throw sourceError; }),
+      };
+      const cancellation = new Error("cancelled while claiming");
+      const store = {
+        ...catalog,
+        async claimPublication(intent: Parameters<typeof catalog.claimPublication>[0]) {
+          const claimed = await catalog.claimPublication(intent);
+          if (failure === "cancel-during-claim") stop.abort(cancellation);
+          return claimed;
+        },
+      };
+      await expect(publishAxHoverCacheGeneration(store, key, "writer", producer, () => client, stop.signal))
+        .rejects.toBe(failure === "cancel-during-claim" ? cancellation : sourceError);
+      expect(client.publishGeneration).toHaveBeenCalledTimes(failure === "cancel-during-claim" ? 0 : 1);
+      expect(client.inspectPublication).not.toHaveBeenCalled();
+      const prior = await catalog.findPublicationByOwner("writer");
+      expect(prior?.state).toBe("abandoned");
+      const replacement = await competing.reservePublication(key, "replacement", producer);
+      expect(replacement?.state).toBe("reserved");
+      expect(replacement!.request.tagName).not.toBe(prior!.request.tagName);
+    },
+  );
+
+  it("keeps an absent dispatched intent until independent settlement, without blocking other keys", async () => {
+    const catalog = postgresAxHoverCacheCatalog(db, scope);
+    const recovered = postgresAxHoverCacheCatalog(peer, scope);
+    const reserved = (await catalog.reservePublication(key, "writer-1", producer))!;
+    expect(await catalog.claimPublication(reserved)).toBe(true);
+    const saved = (await recovered.reservePublication(key, "writer-1", producer))!;
+    expect(saved.state).toBe("dispatched");
+    let creates = 0;
+    let actorRetired = false;
+    let nameOccupied = false;
+    const clientFor = () => ({
+      templateIdentity: producer.template,
+      inspectTagName: async () => nameOccupied ? "existing-tag" : undefined,
+      inspectPublication: async () => {
+        if (actorRetired) throw new Error("source Actor retired");
+        return { status: "absent" as const };
+      },
+      publishGeneration: async () => {
+        creates++;
+        return sourceFor(saved.request.tagName);
+      },
+    });
+    await expect(publishAxHoverCacheGeneration(recovered, key, "writer-1", producer, clientFor))
+      .resolves.toEqual({ status: "unconfirmed" });
+    expect(creates).toBe(0);
+    expect(await catalog.reservePublication(key, "writer-2", producer)).toBeUndefined();
+    expect(await catalog.reservePublication({ ...key, fingerprint: "f".repeat(64) }, "writer-3", producer)).toBeDefined();
+    expect(await abandonQuiescedAxHoverCachePublication(recovered, saved, clientFor, async () => undefined)).toBe(false);
+    actorRetired = true;
+    nameOccupied = true;
+    const settled = async () => "platform-receipt-1";
+    expect(await abandonQuiescedAxHoverCachePublication(recovered, saved, clientFor, settled)).toBe(false);
+    nameOccupied = false;
+    await expect(abandonQuiescedAxHoverCachePublication(recovered, saved, () => ({
+      ...clientFor(),
+      inspectTagName: async () => { throw new Error("Tag lookup failed"); },
+    }), settled)).rejects.toThrow("Tag lookup failed");
+    expect(await catalog.reservePublication(key, "writer-2", producer)).toBeUndefined();
+    expect(await abandonQuiescedAxHoverCachePublication(recovered, saved, clientFor, settled)).toBe(true);
+    const replacement = await catalog.reservePublication(key, "writer-2", producer);
+    expect(replacement?.state).toBe("reserved");
+    expect(replacement!.request.tagName).not.toBe(saved.request.tagName);
+  });
+
+  it("abandons a reserved name occupied by another Tag without issuing or deleting anything", async () => {
+    const catalog = postgresAxHoverCacheCatalog(db, scope);
+    const saved = (await catalog.reservePublication(key, "writer", producer))!;
+    const clientFor = () => ({
+      templateIdentity: producer.template,
+      inspectTagName: async () => "foreign-tag-uid",
+      inspectPublication: async () => { throw new Error("unexpected publication inspection"); },
+      publishGeneration: async () => { throw new Error("unexpected mutation"); },
+    });
+    await expect(publishAxHoverCacheGeneration(catalog, key, "writer", producer, clientFor))
+      .resolves.toEqual({ status: "abandoned" });
+    expect(await catalog.reservePublication(key, "writer", producer)).toMatchObject({ state: "abandoned" });
+    expect((await catalog.reservePublication(key, "replacement-writer", producer))?.request.tagName).not.toBe(saved.request.tagName);
+  });
+
+  it("keeps a dispatched writer if another client observes the name as occupied", async () => {
+    const catalog = postgresAxHoverCacheCatalog(db, scope);
+    const peerCatalog = postgresAxHoverCacheCatalog(peer, scope);
+    const saved = (await catalog.reservePublication(key, "writer", producer))!;
+    const clientFor = () => ({
+      templateIdentity: producer.template,
+      async inspectTagName() {
+        expect(await peerCatalog.claimPublication(saved)).toBe(true);
+        return "allocated-tag-uid";
+      },
+      inspectPublication: async () => { throw new Error("unexpected publication inspection"); },
+      publishGeneration: async () => { throw new Error("unexpected duplicate mutation"); },
+    });
+    await expect(publishAxHoverCacheGeneration(catalog, key, "writer", producer, clientFor))
+      .resolves.toEqual({ status: "unconfirmed" });
+    expect(await catalog.reservePublication(key, "writer", producer)).toMatchObject({ state: "dispatched" });
+    expect(await catalog.reservePublication(key, "replacement-writer", producer)).toBeUndefined();
+  });
 
 });
