@@ -13,7 +13,7 @@ import type { Readable } from "node:stream";
 
 import { createSecretRedactor, inertSecretRedactor, type SecretRedactor } from "@ci-agent/shared";
 import type { AgentName } from "@ci-agent/shared";
-import { buildAuthCheckCommand, buildLiveAuthCheckCommand, buildModelCatalogCommand } from "./auth.ts";
+import { agentProbeCommand } from "./auth.ts";
 import { buildRunnerCommand } from "./commands.ts";
 import type { AgentRunner } from "./agent-runner.ts";
 
@@ -324,10 +324,9 @@ export class DockerAgentRunner implements AgentRunner {
   }
 
   async checkAuth(options: AuthCheckOptions, events: RunnerEvents): Promise<number> {
-    const executable = options.executables?.[options.agent];
-    const command = (options.live ? buildLiveAuthCheckCommand(options.agent, executable) : undefined)
-      ?? buildAuthCheckCommand(options.agent, executable);
-    return this.runProbeCommand(options, events, command);
+    return this.runProbeCommand(options, events, agentProbeCommand({
+      kind: "auth", agent: options.agent, executable: options.executables?.[options.agent], live: options.live,
+    }));
   }
 
   /**
@@ -336,11 +335,9 @@ export class DockerAgentRunner implements AgentRunner {
    * mounted, so probing anywhere else would list a different catalog.
    */
   async listModels(options: AuthCheckOptions, events: RunnerEvents): Promise<number> {
-    const command = buildModelCatalogCommand(options.agent, options.executables?.[options.agent]);
-    if (!command) {
-      throw new Error(`${options.agent} has no model catalog command`);
-    }
-    return this.runProbeCommand(options, events, command);
+    return this.runProbeCommand(options, events, agentProbeCommand({
+      kind: "models", agent: options.agent, executable: options.executables?.[options.agent],
+    }));
   }
 
   private async runProbeCommand(
@@ -808,7 +805,7 @@ export function buildAuthCheckArgs(options: AuthCheckOptions, probeCommand?: str
   const hasWorkspace = Boolean(options.workspaceHostPath);
   const { flags, ...environment } = dockerEnvironment(dockerEnvEntries(hasWorkspace ? options.env : authCheckEnv(options.env), options.agent));
   args.push(...flags);
-  const command = probeCommand ?? buildAuthCheckCommand(options.agent, options.executables?.[options.agent]);
+  const command = probeCommand ?? agentProbeCommand({ kind: "auth", agent: options.agent, executable: options.executables?.[options.agent] });
   args.push(
     options.runnerImage,
     ...buildGitLabAuthPreflightRunnerCommand(command, {

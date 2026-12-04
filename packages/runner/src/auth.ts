@@ -1,5 +1,7 @@
 import path from "node:path";
 
+import type { AgentName } from "@ci-agent/shared";
+
 export interface CodexHomeInput {
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
@@ -207,4 +209,22 @@ export function buildModelCatalogCommand(
 ): string[] | undefined {
   if (agent === "opencode") return [executable ?? agent, "models", "--verbose"];
   return undefined;
+}
+
+export type AgentProbeKind = "auth" | "models";
+
+/** Select CLI capabilities separately from how a sandbox runs the probe. */
+export function agentProbeCommand(input: {
+  agent: AgentName;
+  kind: AgentProbeKind;
+  executable?: string;
+  live?: boolean;
+}): string[] {
+  const { agent, executable } = input;
+  if (input.kind === "auth") {
+    return (input.live ? buildLiveAuthCheckCommand(agent, executable) : undefined) ?? buildAuthCheckCommand(agent, executable);
+  }
+  const command = buildModelCatalogCommand(agent, executable);
+  if (!command) throw new Error(`${agent} has no model catalog command`);
+  return command;
 }

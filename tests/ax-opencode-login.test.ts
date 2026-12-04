@@ -415,6 +415,20 @@ describe("AX opencode credential login", () => {
     expect(f.row.executionJson).toEqual({ kind: "native-probe", resourceName: f.name });
   });
 
+  it("keeps a missing OpenCode executable a failed catalog probe with normal AX cleanup", async () => {
+    const f = await fixture("native-probe");
+    f.nativeFollow.mockImplementationOnce(async () => {
+      f.seal(127);
+      return { process: { processId: "p1", state: "PROCESS_STATE_EXITED", exitCode: 127 }, offsets: { stdout: 0, stderr: 0 } };
+    });
+    expect(await f.adapter.probe({ taskId: f.name, agent: "opencode", runnerImage: "unused",
+      executables: { opencode: "/fixture/missing-opencode" } }, { onStdout: vi.fn(), onStderr: vi.fn() }, "models")).toBe(127);
+    expect(JSON.parse([...f.files.values()][0]!.toString()).command[2]).toContain("'/fixture/missing-opencode' 'models' '--verbose'");
+    await f.adapter.confirmStopped(f.name);
+    expect(f.client.deleteTask).toHaveBeenCalledTimes(1);
+    expect(f.row.executionJson).toEqual({ kind: "native-probe", resourceName: f.name });
+  });
+
   it.each(AX_NATIVE_CREDENTIAL_AGENTS)("%s initializes private parents before uploading any native request", async agent => {
     const f = await fixture("native-login", agent);
     f.initializeStart.mockImplementationOnce(async () => {
