@@ -1,4 +1,7 @@
-FROM node:26-bookworm-slim
+FROM node:26-bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+COPY --chmod=755 lifecycle-process.mjs /fixture/lifecycle-process.mjs
+
+FROM runtime AS guest
 COPY . /fixture/
 ENTRYPOINT ["node", "/fixture/guest.mjs"]

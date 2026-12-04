@@ -28,6 +28,14 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 		Base     string
 		Tip      string
 		Released bool
+		Docker   struct {
+			Head        string
+			Pid         int
+			Content     string
+			ContainerID string
+			Exited      int
+			Removed     bool
+		}
 	}
 	raw, err := os.ReadFile(os.Getenv("FIXED_REVISION_HOST_RECEIPT"))
 	if err != nil {
@@ -35,7 +43,9 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 	}
 	if err = json.Unmarshal(raw, &host); err != nil || !host.Released ||
 		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(host.Head) ||
-		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(host.Base) || host.Head == host.Tip || host.Base == host.Head {
+		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(host.Base) || host.Head == host.Tip || host.Base == host.Head ||
+		host.Docker.Head != host.Head || host.Docker.Pid <= 0 || host.Docker.Content != "original\n" ||
+		!regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(host.Docker.ContainerID) || host.Docker.Exited == 0 || !host.Docker.Removed {
 		t.Fatalf("Invalid host snapshot receipt: %v", err)
 	}
 	ns := e2e.CreateNamespace(t)
@@ -71,7 +81,8 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForActorState(ctx, t, clients, ref.Name, ateapipb.ActorState_ACTOR_STATE_RUNNING)
-	body, err := callActorPath(t, resources.ActorRef{Atespace: ref.Atespace, Name: ref.Name}, "GET", "/fixed-revision")
+	actor := resources.ActorRef{Atespace: ref.Atespace, Name: ref.Name}
+	body, err := callActorPath(t, actor, "GET", "/fixed-revision")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,12 +94,35 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 		HeadPath             string
 		BasePath             string
 		Unavailable          bool
+		Pid                  int
+		Content              string
 	}
 	if err := json.Unmarshal([]byte(body), &guest); err != nil || !guest.InvalidOwnerRejected ||
 		guest.Head != host.Head || guest.Base != host.Base || guest.Tip != host.Tip ||
-		guest.HeadPath != "current.ts" || guest.BasePath != "previous.ts" || !guest.Unavailable {
+		guest.HeadPath != "current.ts" || guest.BasePath != "previous.ts" || !guest.Unavailable ||
+		guest.Pid <= 0 || guest.Content != host.Docker.Content {
 		t.Fatalf("Guest did not match the host pinned revision and advanced branch: %v", err)
 	}
+	cancelled, err := callActorPath(t, actor, "POST", "/stop-fixed-revision")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cancellation struct {
+		Pid     int
+		Signal  string
+		Removed bool
+	}
+	if err := json.Unmarshal([]byte(cancelled), &cancellation); err != nil ||
+		cancellation.Pid != guest.Pid || cancellation.Signal != "SIGTERM" || !cancellation.Removed {
+		t.Fatalf("AX child cancellation was not confirmed: %v", err)
+	}
+	repeated, err := callActorPath(t, actor, "POST", "/stop-fixed-revision")
+	if err != nil || repeated != cancelled {
+		t.Fatalf("Repeated AX cancellation did not return the original receipt: %v", err)
+	}
+	t.Logf("process lifecycle docker-container=%s docker-pid=%d docker-exit=%d ax-pid=%d ax-signal=%s",
+		host.Docker.ContainerID, host.Docker.Pid, host.Docker.Exited, guest.Pid, cancellation.Signal)
+
 	if _, err := api.DeleteActor(ctx, &ateapipb.DeleteActorRequest{Actor: ref, AnyState: true}); err != nil {
 		t.Fatal(err)
 	}
