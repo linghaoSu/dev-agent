@@ -74,7 +74,15 @@ const EXTRACT_SNAPSHOTS = String.raw`
       once(archive, "close"), once(tar, "close"), pipeline(archive.stdout, tar.stdin),
     ]);
     if (gitDone.status !== "fulfilled" || gitDone.value[0] !== 0 || tarDone.status !== "fulfilled" ||
-        tarDone.value[0] !== 0 || copied.status !== "fulfilled") throw new Error("AX hover snapshot export failed");
+        tarDone.value[0] !== 0 || copied.status !== "fulfilled") {
+      const processOutcome = outcome => outcome.status === "fulfilled"
+        ? { code: outcome.value[0], signal: outcome.value[1] }
+        : { error: outcome.reason?.code ?? outcome.reason?.name };
+      throw new Error("AX hover snapshot export failed: " + JSON.stringify({
+        snapshot: name, git: processOutcome(gitDone), tar: processOutcome(tarDone),
+        pipeline: copied.status === "fulfilled" ? "completed" : copied.reason?.code ?? copied.reason?.name,
+      }));
+    }
     unlinkSnapshotSymlinks(dir);
     return { dir, files: side.files };
   }

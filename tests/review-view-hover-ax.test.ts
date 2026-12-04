@@ -74,14 +74,34 @@ async function fixture({ previous = "previous.ts", include = "*.ts", sibling = f
       await writeFile(path.join(scratch, name), bytes);
     }
     const [, ...args] = request.command;
+    const started = Date.now();
+    const remaining = request.deadlineAt! - started;
+    let phase = "execute";
     try {
-      const remaining = request.deadlineAt! - Date.now();
       const { stdout, stderr } = await execute(process.execPath, [...args, repo, String(remaining)], { cwd: scratch, timeout: remaining });
+      phase = "read-output";
       const files = new Map<string, Buffer>();
-      for (const name of request.outputFiles ?? []) files.set(name, await readFile(path.join(scratch, name)));
+      for (const name of request.outputFiles ?? []) {
+        const bytes = await readFile(path.join(scratch, name));
+        if (bytes.byteLength > 8 * 1024 * 1024) {
+          console.error("AX hover fixture oversized output", { name, bytes: bytes.byteLength });
+        }
+        files.set(name, bytes);
+      }
       return { exitCode: 0, stdout, stderr, timedOut: false, files };
     } catch (error) {
       const failed = error as NodeJS.ErrnoException & { code?: string | number; signal?: string; killed?: boolean; stderr?: string; stdout?: string };
+      if (failed.code !== 78 && failed.code !== 79) {
+        const memoryEvents = await readFile("/sys/fs/cgroup/memory.events", "utf8").catch(() => undefined);
+        console.error("AX hover fixture subprocess failure", {
+          phase, code: failed.code, signal: failed.signal, killed: failed.killed,
+          syscall: failed.syscall, elapsedMs: Date.now() - started, timeoutMs: remaining,
+          node: process.version, availableMemory: process.availableMemory?.(),
+          parallelism: os.availableParallelism(), memoryEvents,
+          stderr: failed.stderr?.slice(-4096), stdout: failed.stdout?.slice(-1024),
+          message: failed.stderr ? undefined : failed.message.slice(0, 160),
+        });
+      }
       return { exitCode: typeof failed.code === "number" ? failed.code : null, stdout: failed.stdout ?? "",
         stderr: [`code=${failed.code} signal=${failed.signal} killed=${failed.killed}`, failed.stderr].filter(Boolean).join("\n"),
         timedOut: false, files: new Map<string, Buffer>() };
