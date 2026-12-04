@@ -13,7 +13,7 @@ const gridSessionId = "a".repeat(32);
 function fixture() {
   const bindings = {
     reserve: vi.fn(async () => true), confirm: vi.fn(async () => true),
-    permitsCommand: vi.fn(async () => false), markClosed: vi.fn(async () => true),
+    permitsCommand: vi.fn(async () => true), markClosed: vi.fn(async () => true),
     retireRejected: vi.fn(async () => false), hasClosed: vi.fn(async () => false),
   };
   const lease = {
@@ -51,6 +51,57 @@ describe("isolated AX Selenium broker", () => {
     await expect(broker.forward(request, "POST", "/session")).rejects.toThrow("database offline");
     expect(grid).not.toHaveBeenCalled();
     expect(lease.release).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])("releases only a definitive rejected Grid Create (%s)", async definitive => {
+    const { bindings, broker, grid, lease } = fixture();
+    grid.mockResolvedValueOnce(Response.json({ value: { error: definitive ? "invalid argument" : "unknown error" } },
+      { status: definitive ? 400 : 503 }));
+    bindings.retireRejected.mockResolvedValueOnce(true);
+    expect((await broker.forward(request, "POST", "/session")).status).toBe(definitive ? 400 : 503);
+    if (definitive) {
+      expect(bindings.retireRejected).toHaveBeenCalledWith(request, "confirmed-no-session");
+      expect(lease.release).toHaveBeenCalledOnce();
+    } else {
+      expect(bindings.retireRejected).not.toHaveBeenCalled();
+      expect(lease.release).not.toHaveBeenCalled();
+    }
+  });
+
+  it("waits for the exact creation observer before releasing a terminal session", async () => {
+    const { lease, broker, grid } = fixture();
+    let atObserver!: () => void;
+    let finishObserver!: () => void;
+    const observationStarted = new Promise<void>(resolve => { atObserver = resolve; });
+    const observationMayFinish = new Promise<void>(resolve => { finishObserver = resolve; });
+    lease.observeCreated.mockImplementationOnce(async () => {
+      atObserver();
+      await observationMayFinish;
+    });
+    const creation = broker.forward(request, "POST", "/session");
+    await observationStarted;
+    const terminal = broker.retireTerminal(request.taskId, async () => true);
+    await Promise.resolve();
+    expect(grid.mock.calls.filter(([, options]) => options?.method === "DELETE")).toHaveLength(0);
+    expect(lease.release).not.toHaveBeenCalled();
+    finishObserver();
+    expect((await creation).status).toBe(409);
+    await terminal;
+    expect(lease.release).toHaveBeenCalledOnce();
+  });
+
+  it("acknowledges explicit DELETE while finalizing the same recording and releasing its lease", async () => {
+    const { lease, bindings, broker } = fixture();
+    let finishRecording!: () => void;
+    const recording = new Promise<void>(resolve => { finishRecording = resolve; });
+    lease.finalizeRecording.mockImplementationOnce(async () => recording);
+    expect((await broker.forward(request, "POST", "/session")).status).toBe(200);
+    expect((await broker.forward(request, "DELETE", `/session/${gridSessionId}`)).status).toBe(200);
+    expect(bindings.markClosed).not.toHaveBeenCalled();
+    expect(lease.release).not.toHaveBeenCalled();
+    finishRecording();
+    await vi.waitFor(() => expect(lease.release).toHaveBeenCalledOnce());
+    expect(bindings.markClosed).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])("retains the exact created browser when confirmation is unresolved (lost ACK %s)", async lostAck => {

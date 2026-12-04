@@ -26,28 +26,36 @@ interface ActiveSession {
   readonly lease: AxSeleniumDisplayLease;
   closing?: Promise<void>;
   gridClosed?: true;
+  observing?: Promise<boolean>;
   recordingFinalized?: true;
   bindingClosed?: true;
   retiring?: Promise<void>;
 }
 
+// Default of ci-agent-selenium's SELENIUM_REQUEST_TIMEOUT_MS. A deployment
+// using a larger CLI budget must give the private broker at least that budget.
+const defaultTimeoutMs = 30_000;
 const commandPath = /^\/session\/([a-f0-9]{32})(?:\/(?!\.{1,2}(?:\/|$))[a-zA-Z0-9_.-]+)*$/u;
 
 function reject(status: number, message: string): Response {
   return Response.json({ value: { error: message } }, { status });
 }
 
-function dispatch(endpoint: string, method: string, path: string, body?: Uint8Array<ArrayBuffer>): Promise<Response> {
+function dispatch(endpoint: string, method: string, path: string, timeoutMs: number, body?: Uint8Array<ArrayBuffer>): Promise<Response> {
   return fetch(endpoint.replace(/\/$/u, "") + path, {
     method, body, headers: body ? { "Content-Type": "application/json" } : undefined,
-    redirect: "error", signal: AbortSignal.timeout(15_000),
+    redirect: "error", signal: AbortSignal.timeout(timeoutMs),
   });
 }
 
 /** Single service process assembly. Terminal sweeps must resolve an exact task
  * request, never a writable Guest session file. Restart-safe allocator recovery
  * is needed before switching an existing shared deployment to this broker. */
-export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxSeleniumAllocator) {
+export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxSeleniumAllocator, options?: { timeoutMs?: number }) {
+  const timeoutMs = options?.timeoutMs ?? defaultTimeoutMs;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < defaultTimeoutMs || timeoutMs > 300_000) {
+    throw new Error("Invalid WebDriver broker timeout");
+  }
   const active = new Map<string, ActiveSession>();
   const key = (input: PendingBrowserSession) => JSON.stringify([
     input.taskId, input.generation, input.runOwner, input.execution.task.atespace, input.execution.task.name,
@@ -60,8 +68,9 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
     if (entry.closing) return entry.closing;
     entry.closing = (async () => {
       const { lease, receipt } = entry;
+      await entry.observing?.catch(() => undefined);
       await lease.stopPreview();
-      const closed = await dispatch(lease.gridEndpoint, "DELETE", `/session/${receipt.gridSessionId}`);
+      const closed = await dispatch(lease.gridEndpoint, "DELETE", `/session/${receipt.gridSessionId}`, timeoutMs);
       const details: unknown = closed.ok ? null : await closed.json();
       const invalid = closed.status === 404 && (details as { value?: { error?: unknown } })?.value?.error === "invalid session id";
       if (!closed.ok && !invalid) throw new Error("Grid did not confirm browser close");
@@ -115,16 +124,32 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
           await lease.release();
           return reject(409, "browser request already reserved or task is not ready");
         }
-        const response = await dispatch(lease.gridEndpoint, method, path, body);
+        const response = await dispatch(lease.gridEndpoint, method, path, timeoutMs, body);
         // Keep uncertain dispatch fenced; release only after exact Grid close.
-        if (!response.ok) return reject(response.status, "Grid did not confirm browser creation");
+        if (!response.ok) {
+          if (response.status === 400) {
+            const error: { value?: { error?: unknown } } | undefined = await response.json().catch(() => undefined);
+            if (error?.value?.error === "invalid argument" && await bindings.retireRejected(input, "confirmed-no-session")) {
+              await lease.release();
+              return reject(400, "invalid argument");
+            }
+          }
+          return reject(response.status, "Grid did not confirm browser creation");
+        }
         const payload = await response.json() as { value?: { sessionId?: unknown; capabilities?: Record<string, unknown> } };
         const id = payload?.value?.sessionId;
         if (typeof id !== "string" || !/^[a-f0-9]{32}$/u.test(id)) return reject(502, "unknown Grid session");
         const receipt = { gridSessionId: id, displayId: lease.displayId };
-        active.set(key(input), { lease, request: input, receipt });
-        if (!await bindings.confirm(input, receipt)) return reject(409, "browser binding not applied");
-        await lease.observeCreated(receipt);
+        const entry: ActiveSession = { lease, request: input, receipt };
+        active.set(key(input), entry);
+        entry.observing = (async () => {
+          if (!await bindings.confirm(input, receipt) || entry.closing || !await bindings.permitsCommand(input, receipt)) return false;
+          await lease.observeCreated(receipt);
+          return true;
+        })();
+        if (!await entry.observing || entry.closing || entry.gridClosed || !await bindings.permitsCommand(input, receipt)) {
+          return reject(409, "browser binding is not available");
+        }
         // The transport has no authenticated CDP/BiDi upgrade yet. Return
         // browser identity only; Grid/debugger/viewer URLs stay server-side.
         const capabilities: Record<string, string> = {};
@@ -137,15 +162,19 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
 
       const matched = commandPath.exec(path);
       const session = active.get(key(input));
+      const ending = session && method === "DELETE" && path === `/session/${session.receipt.gridSessionId}`;
       if (!session || !matched || !sameSession(session, matched[1]!) ||
-          !await bindings.permitsCommand(input, session.receipt) || session.closing || session.gridClosed) {
+          !await bindings.permitsCommand(input, session.receipt) || (!ending && (session.closing || session.gridClosed))) {
         return reject(404, "invalid session id");
       }
-      if (method === "DELETE" && path === `/session/${session.receipt.gridSessionId}`) {
+      if (ending) {
         await close(session);
+        // A slow recorder must not hold the WebDriver DELETE response. The
+        // binding stays open until exact finalization and release settle.
+        void retire(session).catch(() => undefined);
         return Response.json({ value: null });
       }
-      const response = await dispatch(session.lease.gridEndpoint, method, path, body);
+      const response = await dispatch(session.lease.gridEndpoint, method, path, timeoutMs, body);
       if (response.ok && method === "GET" && path.endsWith("/screenshot")) {
         await session.lease.observeScreenshot(session.receipt.gridSessionId, await response.clone().json());
       }
