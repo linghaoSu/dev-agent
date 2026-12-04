@@ -51,6 +51,19 @@ const supplied = new Map([
   ["/api/v4/projects/123/members/all/1", { id: 1, username: "fixture", access_level: 40 }],
 ]);
 
+// This project shares only the fixed read-only Git fixture, not the rollout assignment.
+const unlistedPath = "synthetic/unlisted";
+const unlisted = { ...project, id: 457, name: basename(unlistedPath), path_with_namespace: unlistedPath,
+  web_url: `${origin}/${unlistedPath}` };
+const unlistedMr = { ...mr, project_id: 457, source_project_id: 457, target_project_id: 457,
+  web_url: `${unlisted.web_url}/-/merge_requests/1` };
+for (const [endpoint, data] of supplied) {
+  if (endpoint.startsWith("/api/v4/projects/123")) {
+    supplied.set(endpoint.replace("/projects/123", "/projects/457"), data === project ? unlisted :
+      data === mr ? unlistedMr : endpoint.endsWith("/changes") ? { ...unlistedMr, changes } : data);
+  }
+}
+
 createServer((request, reply) => {
   const url = new URL(request.url, origin);
   if (request.method === "GET" && supplied.has(url.pathname)) {

@@ -577,9 +577,25 @@ try {
     "The synthetic model response did not reach the original Task log");
   const reservations = await prisma.axCredentialReservation.count({ where: { taskId: task.id } });
   assert.equal(reservations, 0);
+  console.log("Listed Worker completed with the original AX execution, one response, no credential reservations and verified egress");
+  const { task: noCredential } = await store.reserveMergeRequestReviewTask({
+    trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" },
+    project: { ...project, id: 456, pathWithNamespace: "synthetic/unbound" }, mergeRequest,
+    triggerActor: { gitlabUserId: 1, username: "fixture" }, payload: { object_kind: "merge_request" }, headSha: fixture.head,
+  });
+  stage = "unbound task admission";
+  await within(stage, 15_000, queue.enqueue(noCredential.id));
+  const refused = await awaitTerminal(noCredential.id);
+  assert.equal(refused.status, "BLOCKED_CREDENTIAL_SCOPE");
+  assert.equal(savedRunnerRoute(refused), undefined);
+  assert.equal(await backend.worker.controlled.store.get(refused.id), undefined);
+  assert.equal(dockerCommands, 0);
+
+  await store.createCredentialBinding({ credentialId: credential.id, runnerAgent: "codex",
+    targetKind: "project", targetRef: "457", boundByUserId: 1 });
   const { task: unlisted } = await store.reserveMergeRequestReviewTask({
     trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" },
-    project: { ...project, id: 456, pathWithNamespace: "synthetic/unlisted" }, mergeRequest,
+    project: { ...project, id: 457, pathWithNamespace: "synthetic/unlisted" }, mergeRequest,
     triggerActor: { gitlabUserId: 1, username: "fixture" }, payload: { object_kind: "merge_request" }, headSha: fixture.head,
   });
   assert.equal(savedRunnerRoute(unlisted), undefined);
@@ -589,10 +605,13 @@ try {
   stage = "unlisted task completion";
   const unlistedResult = await awaitTerminal(unlisted.id);
   assert.equal(savedRunnerRoute(unlistedResult), "docker");
+  assert.equal(unlistedResult.runnerExecution, undefined);
+  assert.equal((unlistedResult.payload as { runnerSandbox?: unknown } | undefined)?.runnerSandbox, undefined);
+  assert.equal(await prisma.axCredentialReservation.count({ where: { taskId: unlisted.id } }), 0);
   assert.equal(await backend.worker.controlled.store.get(unlisted.id), undefined);
   assert.deepEqual(await fetch(`${fixtureWire}/receipt`).then(response => response.json()), { responseCount: 1 });
 
-  console.log(`Controlled Worker turn completed head=${fixture.head} image=${creation.image} backend=ax requests=1 reservations=0 policy=verified; unlisted route=docker, no controlled launch`);
+  console.log(`Controlled Worker turn completed head=${fixture.head} image=${creation.image} backend=ax requests=1 reservations=0 policy=verified; unbound refused before route claim, eligible unlisted route=docker, no controlled launch`);
 } catch (error) {
   failed = true;
   console.error(`Worker fixture failed during ${stage}`);
