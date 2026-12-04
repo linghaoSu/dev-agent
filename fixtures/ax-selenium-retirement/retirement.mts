@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { copyFile, writeFile } from "node:fs/promises";
+import { copyFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { createAxBrowserRetirement, type AxBrowserRetirementTarget } from "../../apps/server/src/ax-browser-retirement.ts";
 import { postgresAxBrowserSessions } from "../../apps/server/src/ax-browser-session-binding.ts";
-import { waitForStableVideo } from "../../apps/server/src/browser-cleanup.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -54,8 +53,12 @@ async function openBrowser(tag: string) {
   assert(await bindings.confirm(input, { gridSessionId: session, displayId }));
   leaseByTask.set(task.id, { gridSessionId: session, displayId, requestId: input.requestId });
   assert((await driver("POST", `/session/${session}/url`, { url: `data:text/html,<h1>AX Selenium retirement ${tag}</h1>` })).ok);
-  const started = await waitForStableVideo(videoRoot, session, 40_000);
-  assert.equal(started, path.join(videoRoot, `${session}.mp4`));
+  const recording = path.join(videoRoot, `${session}.mp4`);
+  const deadline = Date.now() + 40_000;
+  while (!await stat(recording).then(info => info.isFile() && info.size > 0, () => false)) {
+    assert(Date.now() < deadline, "Recorder did not open the exact Grid recording");
+    await delay(250);
+  }
   return { task, session };
 }
 
