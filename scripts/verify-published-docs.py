@@ -35,15 +35,16 @@ def verify(site):
             urljoin(home, route)
             for route in ("guide/using-dev-agent.html", "operations/deploy.html", "development/")
         }
+        required_links = {home: destinations | {overview}, overview: destinations}
         for location in (home, overview, *sorted(destinations)):
             with urlopen(location, timeout=10) as response:
                 page = Page(response.read().decode())
             if page.language.split("-")[0] != language:
                 raise ValueError(f"{location}: expected language {language}, got {page.language!r}")
             links = {urljoin(location, href) for href in page.links}
-            required = destinations | {overview} if location == home else destinations if location == overview else set()
-            normalized_links = {urlsplit(link).path.removesuffix(".html") for link in links}
-            missing = [link for link in required if urlsplit(link).path.removesuffix(".html") not in normalized_links]
+            required = required_links.get(location, set())
+            normalized_links = {urlsplit(link).path.removesuffix(".html").rstrip("/") for link in links}
+            missing = [link for link in required if urlsplit(link).path.removesuffix(".html").rstrip("/") not in normalized_links]
             if missing:
                 raise ValueError(f"{location}: missing navigation {missing}")
             assets.update(urljoin(location, asset) for asset in page.assets)

@@ -1,10 +1,4 @@
 ---
-
-## 任务如何运行
-
-1. GitLab 的合并请求、议题或评论触发任务。
-2. Agent 在隔离的 Docker 或 AX 工作区中执行。可在控制台查看进展。
-3. Dev Agent 将结果回写到 GitLab。实施任务可先经过方案审批，再由 Agent 修改代码。
 layout: home
 
 hero:
@@ -30,3 +24,9 @@ features:
     details: 了解从 Webhook 到 Runner 的任务链路，并验证你的改动。
     link: /zh/development/
 ---
+
+## 任务如何运行
+
+1. GitLab 的合并请求、议题或评论触发任务。
+2. Agent 在隔离的 Docker 或 AX 工作区中执行。可在控制台查看进展。
+3. Dev Agent 将结果回写到 GitLab。实施任务可先经过方案审批，再由 Agent 修改代码。

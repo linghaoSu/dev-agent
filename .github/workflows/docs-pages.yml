@@ -53,6 +53,8 @@ jobs:
   deploy:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: docs-build
+    outputs:
+      site_url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -71,7 +73,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181307dcccce4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b14
         with:
           persist-credentials: false
       - name: Check public homepages, navigation and assets
