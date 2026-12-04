@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError } from "../../api.ts";
 import { anchorLabel } from "./comments.ts";
 import { useModalDialog } from "./Dialogs.tsx";
-import { listPrivateQuestions, postPrivateQuestion, sameQuestionRevision, type QuestionRevision, type QuestionSelection } from "./private-questions.ts";
+import { listPrivateQuestions, postPrivateQuestion, questionAttempt, sameQuestionRevision, type QuestionAttempt, type QuestionRevision, type QuestionSelection } from "./private-questions.ts";
 
 const labels = { PENDING: "等待处理", RUNNING: "正在回答", COMPLETED: "已回答", FAILED: "提问失败", CANCELLED: "已取消" };
 
@@ -19,10 +19,10 @@ export function PrivateReviewQuestions({ viewId, revision, open, selection, file
   const [questions, setQuestions] = useState<Awaited<ReturnType<typeof listPrivateQuestions>>>([]);
   const [loadError, setLoadError] = useState(false);
   const [error, setError] = useState("");
-  const [stale, setStale] = useState(false);
+  const [staleRevision, setStaleRevision] = useState<QuestionRevision | null>(null);
   const [busy, setBusy] = useState(false);
   const [submitted, setSubmitted] = useState<string | null>(null);
-  const attempt = useRef<{ key: string; id: string } | null>(null);
+  const attempt = useRef<QuestionAttempt | null>(null);
   const selectionKey = JSON.stringify(selection);
   useEffect(() => { attempt.current = null; }, [selectionKey]);
 
@@ -48,23 +48,24 @@ export function PrivateReviewQuestions({ viewId, revision, open, selection, file
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [open, viewId, submitted]);
 
-  const unavailable = stale || (selection !== null && !sameQuestionRevision(selection, revision));
+  const unavailable = selection !== null &&
+    (!sameQuestionRevision(selection, revision) || sameQuestionRevision(selection, staleRevision));
   const send = async () => {
     if (!selection || unavailable || busy || !text.trim()) return;
     const question = text.trim();
     const key = JSON.stringify([selectionKey, question]);
-    if (attempt.current?.key !== key) attempt.current = { key, id: crypto.randomUUID() };
-    const id = attempt.current.id;
     setBusy(true);
     setError("");
     try {
+      attempt.current = questionAttempt(attempt.current, key);
+      const { id } = attempt.current;
       setSubmitted(await postPrivateQuestion(viewId, selection, question, id));
       if (attempt.current?.id === id) {
         setText("");
         attempt.current = null;
       }
     } catch (failure) {
-      if (failure instanceof ApiError && failure.reason === "review_view_stale") setStale(true);
+      if (failure instanceof ApiError && failure.reason === "review_view_stale") setStaleRevision(selection);
       else setError("提交失败，请重试。");
     } finally {
       setBusy(false);

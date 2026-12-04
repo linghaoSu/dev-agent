@@ -14,6 +14,23 @@ export interface QuestionSelection extends QuestionRevision {
   label: string;
 }
 
+export interface QuestionAttempt {
+  key: string;
+  id: string;
+}
+
+export function questionAttempt(previous: QuestionAttempt | null, key: string): QuestionAttempt {
+  if (previous?.key === key) return previous;
+
+  // getRandomValues is also available when the console is served over HTTP.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  const id = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+  return { key, id };
+}
+
 interface ReviewQuestion {
   id: string;
   question: string;
@@ -24,9 +41,16 @@ interface ReviewQuestion {
   position: Omit<QuestionRevision, "viewTaskId">;
 }
 
-export function questionRevision({ currentUser, view, diff, capabilities }: ReviewViewResponse): QuestionRevision | null {
+interface QuestionAvailability {
+  currentUser: Pick<NonNullable<ReviewViewResponse["currentUser"]>, "username"> | null;
+  view: Pick<ReviewViewResponse["view"], "headSha" | "viewTaskId" | "status">;
+  diff?: Pick<NonNullable<ReviewViewResponse["diff"]>, "headSha" | "baseSha" | "startSha"> | null;
+  capabilities: Pick<ReviewViewResponse["capabilities"], "comment"> & { privateQuestions?: boolean };
+}
+
+export function questionRevision({ currentUser, view, diff, capabilities }: QuestionAvailability): QuestionRevision | null {
   if (!currentUser || !diff || !view.viewTaskId || view.status !== "READY" ||
-      (capabilities as { privateQuestions?: boolean }).privateQuestions !== true || diff.headSha !== view.headSha) return null;
+      capabilities.privateQuestions !== true || diff.headSha !== view.headSha) return null;
   return { headSha: view.headSha, baseSha: diff.baseSha, startSha: diff.startSha, viewTaskId: view.viewTaskId };
 }
 

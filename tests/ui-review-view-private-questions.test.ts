@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { DiffHunk, ReviewViewResponse } from "../packages/shared/src/index.ts";
+import type { DiffHunk } from "../packages/shared/src/index.ts";
 import { dragTo, selectionAnchor } from "../apps/web/src/views/review/comments.ts";
-import { listPrivateQuestions, postPrivateQuestion, questionRevision, sameQuestionRevision } from "../apps/web/src/views/review/private-questions.ts";
+import { listPrivateQuestions, postPrivateQuestion, questionAttempt, questionRevision, sameQuestionRevision } from "../apps/web/src/views/review/private-questions.ts";
 
 const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
 const diff = { headSha, baseSha, startSha };
-const view = { id: "view", headSha, viewTaskId: "view-task", status: "READY" };
+const view = { id: "view", headSha, viewTaskId: "view-task", status: "READY" as const };
 const currentUser = { username: "reader", name: "Reader" };
 const hunk = { hunkId: "f1.h1", lines: [
   { kind: "context", oldLine: 7, newLine: 9, text: "first" },
@@ -14,7 +14,7 @@ const hunk = { hunkId: "f1.h1", lines: [
 ] } as DiffHunk;
 
 function response(privateQuestions?: boolean) {
-  return { currentUser, view, diff, capabilities: { comment: false, privateQuestions } } as ReviewViewResponse;
+  return { currentUser, view, diff, capabilities: { comment: false, privateQuestions } };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -34,6 +34,20 @@ describe("review view private question contract", () => {
       hunkId: hunk.hunkId, side, line: side === "old" ? 7 : 9, endLine: side === "old" ? 8 : 10,
     });
     expect(selectionAnchor(hunk, selection)?.side).toBe("new");
+  });
+
+  it("generates a version 4 UUID without randomUUID and reuses it on retry", () => {
+    const getRandomValues = vi.fn()
+      .mockImplementationOnce((bytes: Uint8Array) => bytes.fill(0xff))
+      .mockImplementationOnce((bytes: Uint8Array) => bytes.fill(0));
+    vi.stubGlobal("crypto", { getRandomValues });
+
+    const first = questionAttempt(null, "first selection and question");
+    expect(first.id).toBe("ffffffff-ffff-4fff-bfff-ffffffffffff");
+    expect(questionAttempt(first, "first selection and question")).toBe(first);
+    expect(getRandomValues).toHaveBeenCalledTimes(1);
+    expect(questionAttempt(first, "different selection or question").id).toBe("00000000-0000-4000-8000-000000000000");
+    expect(getRandomValues).toHaveBeenCalledTimes(2);
   });
 
   it("sends only the requested anchor, original revision, question and retry ID", async () => {
