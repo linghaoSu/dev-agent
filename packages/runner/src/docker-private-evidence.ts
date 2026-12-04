@@ -164,7 +164,7 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     }
     claimedIdentity = identity;
     grantUnconfirmed = true;
-    await withControlDeadline(signal, async bounded => {
+    grant = await withControlDeadline(signal, async bounded => {
       const issued = await runtime.authorizeResponses(identity, bounded);
       if (bounded.aborted) {
         // The relay may finish issuing after cancellation. Never pass its bearer
@@ -172,9 +172,9 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
         await issued?.revoke();
         return;
       }
-      grant = issued ?? undefined;
-      grantUnconfirmed = false;
+      return issued ?? undefined;
     });
+    grantUnconfirmed = false;
     signal?.throwIfAborted();
     if (!grant || !/^[!-~]{1,4096}$/.test(grant.bearer)) {
       throw new Error("Private Docker evidence authorization was refused");
