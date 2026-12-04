@@ -43,6 +43,7 @@ const client = new GitLabClient({ baseUrl: hostGitLab, token: gitlabToken });
 const fixture = await fetch(`${hostGitLab}/receipt`).then(response => response.json()) as { head: string };
 assert.match(fixture.head, /^[a-f0-9]{40}$/u);
 const cookie = "synthetic-fixture-viewer=yes";
+const initiatorCookie = "synthetic-fixture-initiator=yes";
 const origin = "https://ci-agent.example.com";
 
 async function waitFor<T>(read: () => Promise<T | undefined>, description: string, timeoutMs = 120_000): Promise<T> {
@@ -113,11 +114,20 @@ try {
 
     const userAuth = new GitLabUserAuth(config, store);
     const authenticate = userAuth.authenticate.bind(userAuth);
-    userAuth.authenticate = async request => request.headers.cookie === cookie ? {
-      id: 42, username: "synthetic-viewer", scopes: ["api"], accessToken: "synthetic-viewer-token",
-      accessTokenExpiresAt: new Date(Date.now() + 120_000).toISOString(),
-    } : authenticate(request);
-    userAuth.hasProjectAccess = async () => true;
+    userAuth.authenticate = async request => {
+      const session = request.headers.cookie;
+      if (session !== cookie && session !== initiatorCookie) return authenticate(request);
+      const initiating = session === initiatorCookie;
+      return {
+        id: initiating ? 1 : 42,
+        username: initiating ? "fixture" : "synthetic-viewer",
+        scopes: initiating ? ["api"] : ["read_api"],
+        accessToken: initiating ? "synthetic-initiator-token" : "synthetic-viewer-token",
+        accessTokenExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+      };
+    };
+    userAuth.hasProjectAccess = async (user, projectId, minimumAccessLevel) =>
+      String(projectId) === "123" && minimumAccessLevel <= (user.id === 1 ? 30 : 20);
 
     const app = await createEnforceServerApp({
       config, store, queue, runner: docker, userAuth,
@@ -197,7 +207,15 @@ try {
       try {
         if (expected === "COMPLETED") browser.openReleaseGate();
         else {
-          const request = await app.inject({ method: "POST", url: `/api/tasks/${task.id}/cancel`, headers: { cookie } });
+          const url = `/api/tasks/${task.id}/cancel`;
+          const missingOrigin = await app.inject({ method: "POST", url, headers: { cookie: initiatorCookie } });
+          assert.equal(missingOrigin.statusCode, 403);
+          const denied = await app.inject({ method: "POST", url, headers: { cookie, origin } });
+          assert([403, 404].includes(denied.statusCode));
+          const stillRunning = await store.getTask(task.id);
+          assert.equal(stillRunning?.status, "RUNNING");
+          assert.equal(stillRunning?.runnerExecution?.processId, runningProcess.processId);
+          const request = await app.inject({ method: "POST", url, headers: { cookie: initiatorCookie, origin } });
           assert.equal(request.statusCode, 200);
         }
         const terminal = await waitFor(async () => {
