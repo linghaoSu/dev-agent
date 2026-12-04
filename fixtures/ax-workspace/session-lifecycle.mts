@@ -83,7 +83,7 @@ const sessions = createEnforceSessionManager(store, config, {
   start: async () => { assert(ax); return { process: await start(), redactor: createSecretRedactor([]) }; },
 });
 const owner = { id: 1, username: "owner", name: "Owner", email: "owner@example.com", accessToken: "synthetic-owner",
-  scopes: ["api", "write_repository"], accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() };
+  scopes: ["api", "write_repository"], accessTokenExpiresAt: new Date(Date.now() + 10 * 60_000).toISOString() };
 const options = { terminalProtocol: "ci-agent-terminal.v1" as const, terminalResize: true };
 const first = new Attachment(), next = new Attachment(), rejected = new Attachment();
 try {
