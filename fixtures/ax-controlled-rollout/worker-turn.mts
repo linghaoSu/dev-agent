@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 
 import { taskAxAgentExecutionId } from "../../apps/server/src/ax-task-agent.ts";
 import { createTaskRedactor, type Task } from "../../packages/shared/src/index.ts";
@@ -192,7 +193,7 @@ try {
       workerMatched: Boolean(worker?.workerPodUid && worker.workerPodUid === assignment?.workerPodUid),
     };
   }
-  async function observeNativeRoute(runtime: ControlledRuntimeRecord) {
+  async function observeNativeRoute(runtime: ControlledRuntimeRecord, turnId?: string) {
     const { plan } = runtime;
     const { execution, bridgeLaunch } = plan;
     const expectedProxy = "http://native-wire.ax-controlled-rollout.svc.cluster.local:8080";
@@ -226,47 +227,106 @@ try {
     };
     if (!verified.proxyMatches || verified.officialBypass || !verified.expectedModel || !verified.expectedProvider || !verified.usesDefaultBase) return verified;
 
-    // At the failure deadline only, ask the already-bound Actor to resolve and
-    // connect once to the synthetic proxy. Never run a native command or send
-    // HTTP payloads. Only an exit-status bitset is read back.
+    const birth = runtime.frozen?.nativeBirth;
+    const role = runtime.isolationRoles?.native;
+    if (!birth || birth.platform !== "linux" || !Number.isSafeInteger(birth.pid) || birth.pid <= 1 ||
+        !birth.startTicks || !birth.bootId || !role || role.pid !== birth.pid || !isDeepStrictEqual(birth, role.birth)) {
+      return { ...verified, nativeInspection: "unconfirmed-birth" };
+    }
+    // In the failing synthetic Actor, read only allowlisted native properties
+    // and fixed journal event types. Never emit a process environment, raw
+    // journal record, prompt, or authentication data.
+    const hash = (value: string) => createHash("sha256").update(value).digest("hex");
     const probe = `
-      const fs = require("node:fs"), dns = require("node:dns").promises, net = require("node:net");
-      (async () => {
-        let bits = 0;
-        try {
+      const fs = require("node:fs"), crypto = require("node:crypto");
+      const hash = value => crypto.createHash("sha256").update(value).digest("hex");
+      const [pid, ticks, bootId, cwd, bridge, binding, turn, proxy, expectedNoProxy, expectedLowerNoProxy] = process.argv.slice(1);
+      const dir = "/proc/" + pid;
+      function matchesBirth() {
+        const stat = fs.readFileSync(dir + "/stat", "utf8");
+        return stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\\s+/)[19] === ticks &&
+          fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() === bootId;
+      }
+      const result = { matchedNativeBirth: false, matchedNativeUid: false, effectiveProxyMatches: false,
+        effectiveNoProxyMatches: false, effectiveSystemTrust: false, effectiveCwdMatches: false,
+        bridgeTurnStarted: false, bridgeTurnCompleted: false, bridgeErrorEvent: false, bridgeNativeExit: false,
+        bridgeRuntimeUnknown: false, bridgeJournalRead: false };
+      try {
+        result.matchedNativeBirth = matchesBirth();
+        const owner = fs.readFileSync(dir + "/status", "utf8").match(/^Uid:\\s+(\\d+)\\s+(\\d+)/m);
+        result.matchedNativeUid = Boolean(owner && Number(owner[1]) === process.getuid() && Number(owner[2]) === process.getuid());
+        if (result.matchedNativeBirth && result.matchedNativeUid) {
+          const allow = new Set(["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy",
+            "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"]);
+          const selected = Object.create(null), fd = fs.openSync(dir + "/environ", "r");
+          try {
+            const bytes = Buffer.alloc(32 * 1024);
+            const count = fs.readSync(fd, bytes, 0, bytes.length, 0);
+            if (count === bytes.length) throw Error("probe limit");
+            for (const entry of bytes.subarray(0, count).toString("utf8").split("\\0")) {
+              const equal = entry.indexOf("="), name = entry.slice(0, equal);
+              if (equal > 0 && allow.has(name)) selected[name] = entry.slice(equal + 1);
+            }
+          } finally { fs.closeSync(fd); }
+          result.effectiveProxyMatches = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
+            .every(name => selected[name] === proxy);
+          result.effectiveNoProxyMatches = hash(selected.NO_PROXY ?? "") === expectedNoProxy && hash(selected.no_proxy ?? "") === expectedLowerNoProxy;
           const ca = fs.readFileSync("/usr/local/share/ca-certificates/ax-rollout-fixture.crt", "utf8").trim();
-          if (ca && fs.readFileSync("/etc/ssl/certs/ca-certificates.crt", "utf8").includes(ca)) bits |= 1;
-        } catch {}
+          result.effectiveSystemTrust = selected.SSL_CERT_FILE === undefined && selected.SSL_CERT_DIR === undefined &&
+            Boolean(ca) && fs.readFileSync("/etc/ssl/certs/ca-certificates.crt", "utf8").includes(ca);
+          result.effectiveCwdMatches = fs.readlinkSync(dir + "/cwd") === cwd;
+          if (!matchesBirth()) throw Error("process birth changed");
+        }
+      } catch { result.matchedNativeBirth = false; }
+      try {
+        const fd = fs.openSync(bridge + "/events.ndjson", fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
         try {
-          const { address } = await dns.lookup("native-wire.ax-controlled-rollout.svc.cluster.local");
-          bits |= 2;
-          if (await new Promise(resolve => {
-            const socket = net.createConnection({ host: address, port: 8080 });
-            const finish = connected => { socket.destroy(); resolve(connected); };
-            socket.setTimeout(1_000, () => finish(false));
-            socket.once("error", () => finish(false));
-            socket.once("connect", () => finish(true));
-          })) bits |= 4;
-        } catch {}
-        process.exitCode = bits;
-      })();
+          const info = fs.fstatSync(fd);
+          if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 511) !== 384 || info.size > 128 * 1024) throw Error("journal unavailable");
+          const bytes = Buffer.alloc(info.size), count = fs.readSync(fd, bytes, 0, bytes.length, 0);
+          const lines = bytes.subarray(0, count).toString("utf8").split("\\n");
+          lines.pop();
+          for (const line of lines) {
+            const event = JSON.parse(line);
+            if (event.bindingHash !== binding) throw Error("journal binding changed");
+            result.bridgeNativeExit ||= event.kind === "native-exit" && event.pid === Number(pid);
+            result.bridgeRuntimeUnknown ||= event.kind === "runtime-unknown";
+            if (event.kind !== "native-notification") continue;
+            const method = event.message?.method, params = event.message?.params;
+            if (method === "error" && params?.turnId === turn) result.bridgeErrorEvent = true;
+            if (params?.turn?.id !== turn) continue;
+            result.bridgeTurnStarted ||= method === "turn/started";
+            result.bridgeTurnCompleted ||= method === "turn/completed";
+          }
+          result.bridgeJournalRead = true;
+        } finally { fs.closeSync(fd); }
+      } catch {}
+      process.stdout.write(JSON.stringify(result));
     `;
     try {
       const probeSignal = AbortSignal.timeout(4_500);
-      const started = await guest.startProcess(execution.task, { command: ["/usr/local/bin/node", "-e", probe],
-        cwd: plan.launch.cwd, timeoutMs: 3_000 }, probeSignal);
-      for (let attempt = 0; attempt < 16; attempt++) {
-        const result = await guest.getProcess(execution.task, started.processId, probeSignal);
-        if (result.state === "PROCESS_STATE_EXITED" && result.exitCode >= 0 && result.exitCode <= 7) {
-          return { ...verified, caInstalled: Boolean(result.exitCode & 1), resolvedFixtureDns: Boolean(result.exitCode & 2),
-            connectedFixtureTcp: Boolean(result.exitCode & 4) };
-        }
-        await sleep(125, undefined, { signal: probeSignal });
-      }
+      const started = await guest.startProcess(execution.task, {
+        command: ["/usr/local/bin/node", "-e", probe, String(birth.pid), birth.startTicks, birth.bootId,
+          plan.launch.cwd, plan.root, codexBridgeBindingHash(bridgeLaunch.binding), turnId ?? "", expectedProxy,
+          hash(env.NO_PROXY ?? ""), hash(env.no_proxy ?? "")],
+        cwd: plan.launch.cwd, timeoutMs: 3_000,
+      }, probeSignal);
+      let receipt = "";
+      const result = await guest.followProcess(execution.task, started.processId, { timeoutMs: 3_500,
+        signal: probeSignal, onOutput(source, bytes) {
+          if (source === "stdout") receipt += bytes.toString("utf8");
+          assert(receipt.length <= 2_048);
+        },
+      });
+      assert.equal(result.process.exitCode, 0);
+      const observed = JSON.parse(receipt) as Record<string, unknown>;
+      const fields = ["matchedNativeBirth", "matchedNativeUid", "effectiveProxyMatches", "effectiveNoProxyMatches",
+        "effectiveSystemTrust", "effectiveCwdMatches", "bridgeTurnStarted", "bridgeTurnCompleted",
+        "bridgeErrorEvent", "bridgeNativeExit", "bridgeRuntimeUnknown", "bridgeJournalRead"];
+      return { ...verified, nativeInspection: Object.fromEntries(fields.map(key => [key, observed[key] === true])) };
     } catch {
-      return { ...verified, connectivity: "unavailable" };
+      return { ...verified, nativeInspection: "unavailable" };
     }
-    return { ...verified, connectivity: "unconfirmed" };
   }
 
   async function observeCompletion(terminal: Task) {
@@ -292,7 +352,7 @@ try {
       within("terminal control record", 5_000, backend.worker.controlled.store.get(task.id)).catch(() => undefined),
     ]);
     const nativeRoute = runtime?.phase === "running" && control?.initial?.phase === "ACKNOWLEDGED"
-      ? await observeNativeRoute(runtime).catch(() => ({ status: "unavailable" }))
+      ? await observeNativeRoute(runtime, control.activeTurn?.id).catch(() => ({ status: "unavailable" }))
       : undefined;
     console.error("Worker fixture completion evidence", JSON.stringify({
       status: terminal.status, executionKind, executionPhase: checkpoint?.phase,
