@@ -19,6 +19,10 @@ function record(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
+function planTool(tool: unknown) {
+  return record(tool) && tool.type === "function" && tool.name === "update_plan";
+}
+
 function normalizeTextInput(input: unknown) {
   if (typeof input === "string") return Buffer.byteLength(input) <= maxPromptBytes ? input : undefined;
   if (!Array.isArray(input)) return;
@@ -47,6 +51,13 @@ function normalizeTextInput(input: unknown) {
         } else return;
       }
       items.push({ type: "message", role: item.role, content });
+    } else if (item.type === "additional_tools" && item.role === "developer" &&
+        Array.isArray(item.tools) && item.tools.every(planTool)) {
+      if (item.tools.length) items.push({ type: item.type, role: "developer", tools: item.tools });
+    } else if (item.type === "configuration_update" && record(item.reasoning) &&
+        typeof item.reasoning.effort === "string" &&
+        ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].includes(item.reasoning.effort)) {
+      items.push({ type: item.type, reasoning: { effort: item.reasoning.effort } });
     } else if (typeof item.call_id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(item.call_id)) {
       if (item.type === "function_call" && item.name === "update_plan" && typeof item.arguments === "string" &&
           !planCalls.has(item.call_id)) {
@@ -72,9 +83,7 @@ async function readPayload(request: IncomingMessage) {
   const body = JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
   if (!body || typeof body !== "object" || Array.isArray(body) || body.model !== "gpt-6.2-sol" ||
       body.previous_response_id != null || body.conversation != null || body.prompt != null || body.background === true ||
-      (body.tools !== undefined && (!Array.isArray(body.tools) ||
-       body.tools.some((tool: { type?: unknown; name?: unknown } | null) =>
-         tool?.type !== "function" || tool.name !== "update_plan")))) return;
+      (body.tools !== undefined && (!Array.isArray(body.tools) || !body.tools.every(planTool)))) return;
   const input = normalizeTextInput(body.input);
   if (input === undefined) return;
   // Do not request opaque continuation state from the upstream.

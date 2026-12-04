@@ -37,6 +37,9 @@ export async function verifySocketQuestion(input: {
     for await (const chunk of request) chunks.push(chunk);
     const payload = JSON.parse(Buffer.concat(chunks).toString());
     const evidence = JSON.stringify(payload.input);
+    const tools = [...(payload.tools ?? []), ...payload.input.flatMap((item: { type?: string; tools?: unknown[] }) =>
+      item.type === "additional_tools" ? item.tools ?? [] : [])];
+    assert(tools.every(tool => tool.type === "function" && tool.name === "update_plan"));
     assert.match(evidence, /privateOld/);
     assert.doesNotMatch(evidence, /privateNew|synthetic-socket-upstream|synthetic-read-api/);
     nativeRequests++;
@@ -70,6 +73,7 @@ export async function verifySocketQuestion(input: {
       "--mount", `type=bind,source=${socketPath},target=/fixture/private-responses.sock,readonly`,
       "--env", "HOME=/tmp", "--env", "CODEX_HOME=/tmp/codex-home", "--entrypoint", "node",
       imageId, "/fixture/socket-guest.mjs", command[0]!,
+      "--disable", "code_mode", "--disable", "code_mode_only",
       "-c", "cli_auth_credentials_store=file", "-c", "openai_base_url=http://127.0.0.1:14189/v1", ...command.slice(1));
     const [container] = JSON.parse(await docker("inspect", containerId));
     assert.equal(container.State.Status, "created");

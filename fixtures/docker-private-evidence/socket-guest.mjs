@@ -34,7 +34,8 @@ function describeRequest(request) {
         const kinds = Array.isArray(item?.content) ? item.content.map(part =>
           classify(part?.type, ["input_text", "output_text", "refusal", "input_file", "input_image"])).join(":") : typeof item?.content;
         const declarations = Array.isArray(item?.tools) ? item.tools.map(tool =>
-          tool?.type === "function" && tool.name === "update_plan" ? "update_plan" : "other").join(":") : "-";
+          tool?.type === "function" && tool.name === "update_plan" ? "update_plan" :
+            classify(tool?.name ?? tool?.type, ["exec", "wait", "node_repl", "request_user_input", "tool_search", "other"])).join(":") : "-";
         const effort = classify(item?.reasoning?.effort, ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
         return `${type}-${role}-${kinds}-${declarations}-${effort}`;
       };
