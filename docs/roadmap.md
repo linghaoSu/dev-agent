@@ -18,11 +18,9 @@ for the current status of each stage.
 
 | Focus | What a user or operator should be able to do |
 | --- | --- |
-| In progress — AX feature parity | Resume a task from pinned commits with its original inputs, ask a read-only question about a merge request, and reopen cached hover results after a restart. Verify each flow on AX against its Docker counterpart. Artifact delivery has a separate scope. |
-| Next — runtime interfaces | Run the same task contract against Docker and AX. Keep sandbox-specific behavior within each runtime implementation. |
-| Planned — console redesign | Find the tasks belonging to one issue or merge request in a single group, inspect common details before switching tabs, and understand which settings come from the group or project. |
-
-These are implementation goals. The source capabilities listed above describe what is already available.
+| AX feature parity | Resume a task from pinned commits with its original inputs, ask a read-only question about a merge request, and reopen cached hover results after a restart. Verify each flow on AX against its Docker counterpart. Artifact delivery has a separate scope. |
+| Runtime interfaces | Run the same task contract against Docker and AX. Keep sandbox-specific behavior within each runtime implementation. |
+| Console redesign | Find the tasks belonging to one issue or merge request in a single group, inspect common details before switching tabs, and understand which settings come from the group or project. |
 
 ## Next verification milestones
 
