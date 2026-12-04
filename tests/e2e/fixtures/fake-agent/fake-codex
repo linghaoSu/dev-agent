@@ -195,6 +195,15 @@ function main() {
     });
   } else if (matches(PROMPT_MARKERS.plan)) {
     debug("scenario matched: plan");
+    if (matches("e2e issue retry scenario")) {
+      const previousTask = /^- Previous task: ([a-f0-9-]{36})$/m.exec(prompt)?.[1];
+      if (previousTask && /^- Previous artifact: /m.test(prompt)) {
+        const artifactOnlyLine = `Task: ${previousTask}`;
+        debug(prompt.split("\n").includes(artifactOnlyLine)
+          ? "issue revision received the prior Markdown"
+          : "issue revision did not receive the prior Markdown");
+      }
+    }
     emitJsonLine({
       type: "item.completed",
       item: { type: "assistant_message", text: PLAN_MARKDOWN },

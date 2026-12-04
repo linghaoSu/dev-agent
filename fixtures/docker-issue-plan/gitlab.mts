@@ -72,7 +72,7 @@ export async function startIssueGitLab(root: string) {
   const address = server.address();
   assert(address && typeof address === "object");
   origin = `http://127.0.0.1:${address.port}`;
-  return { origin, head, drafts, show: (branch: string, file: string) => git("--git-dir", bare, "show", `${branch}:${file}`),
+  return { origin, head, drafts, notes, show: (branch: string, file: string) => git("--git-dir", bare, "show", `${branch}:${file}`),
     close: () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) };
 }
 
