@@ -1,7 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { strict as assert } from "node:assert";
+import { createHash, randomUUID } from "node:crypto";
 import type { DockerPrivateEvidenceIdentity } from "../../packages/runner/src/docker-private-evidence.ts";
 import { postgresReviewViewQuestions } from "../../apps/server/src/modules/review-view/ask-store-postgres.ts";
 import {
+  postgresDockerPrivateQuestionGrants,
   postgresDockerPrivateQuestionReceipts,
   postgresPrivateQuestionTasks,
 } from "../../apps/server/src/modules/review-view/question-task-postgres.ts";
@@ -50,6 +52,20 @@ export async function prepareDockerPrivateQuestions() {
 
     return {
       close, primary, secondary, tasks, viewer, questions,
+      primaryGrants: postgresDockerPrivateQuestionGrants(db as Parameters<typeof postgresDockerPrivateQuestionGrants>[0]),
+      secondaryGrants: postgresDockerPrivateQuestionGrants(replica as Parameters<typeof postgresDockerPrivateQuestionGrants>[0]),
+      async assertGrantStoredOnlyAsHash(questionId: string, bearer: string) {
+        const [row] = await db.$queryRaw<Array<{ stagedExecution: unknown }>>`SELECT "stagedExecution"
+          FROM "ReviewViewQuestion" WHERE id = ${questionId}`;
+        const saved = JSON.stringify(row?.stagedExecution);
+        assert(saved?.includes(createHash("sha256").update(bearer).digest("hex")));
+        assert(!saved.includes(bearer));
+      },
+      async expireGrant(questionId: string) {
+        await db.$executeRawUnsafe(`UPDATE "ReviewViewQuestion"
+          SET "stagedExecution" = jsonb_set("stagedExecution", '{responsesGrant,expiresAt}', '0'::jsonb)
+          WHERE id = $1`, questionId);
+      },
       async create() {
         const expiresAt = new Date(Date.now() + 120_000);
         const binding = await privateTasks.create(viewer, randomUUID(), selection, "Synthetic private question", expiresAt);

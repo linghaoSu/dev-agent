@@ -147,7 +147,7 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
 
 // Kept in the private question row: a generic Task must never contain the
 // rendered question, output, or an AX-shaped substitute for a Docker receipt.
-interface DockerQuestionScope {
+export interface DockerQuestionScope {
   taskId: string;
   runOwner: string;
   questionId: string;
@@ -179,6 +179,63 @@ const dockerTokensReleased = Prisma.sql`NOT EXISTS (
   SELECT 1 FROM "ProxyTaskToken" token WHERE token."taskId" = t.id AND token."revokedAt" IS NULL
     AND token."expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC'))`;
 
+function claimedDockerExecution(identity: NonNullable<ReturnType<typeof dockerIdentity>>) {
+  return JSON.stringify({ ...identity, phase: "claimed" });
+}
+
+const releasedResponsesGrant = Prisma.sql`NOT (q."stagedExecution" ? 'responsesGrant')
+  OR q."stagedExecution"->'responsesGrant'->'revoked' = 'true'::jsonb
+  OR (q."stagedExecution"#>>'{responsesGrant,expiresAt}')::bigint <= floor(extract(epoch FROM clock_timestamp()))`;
+
+/** Stores only an opaque grant fingerprint on the exact claimed execution. */
+export function postgresDockerPrivateQuestionGrants(
+  db: Pick<PrismaClient, "$queryRaw" | "$executeRaw">,
+) {
+  function match(scope: DockerQuestionScope, execution: DockerQuestionIdentity) {
+    const identity = dockerIdentity(execution, scope);
+    if (!identity) return;
+    return Prisma.sql`q."stagedExecution" - 'responsesGrant' = ${claimedDockerExecution(identity)}::jsonb`;
+  }
+  return {
+    async load(scope: DockerQuestionScope, execution: DockerQuestionIdentity, fingerprint?: string) {
+      const condition = match(scope, execution);
+      if (!condition) return;
+      const grant = fingerprint === undefined ? Prisma.empty : Prisma.sql`
+        AND q."stagedExecution"#>>'{responsesGrant,fingerprint}' = ${fingerprint}
+        AND q."stagedExecution"#>'{responsesGrant,revoked}' = 'false'::jsonb
+        AND (q."stagedExecution"#>>'{responsesGrant,expiresAt}')::bigint > floor(extract(epoch FROM clock_timestamp()))`;
+      const [row] = await db.$queryRaw<Array<{ question: string }>>(Prisma.sql`
+        SELECT q.question FROM "ReviewViewQuestion" q, "ReviewView" v, "Task" t
+        WHERE ${dockerScope(scope)} AND ${dockerTokensReleased} AND ${condition} ${grant}`);
+      return row;
+    },
+    async issue(scope: DockerQuestionScope, execution: DockerQuestionIdentity, fingerprint: string) {
+      const condition = match(scope, execution);
+      if (!condition || !/^[a-f0-9]{64}$/.test(fingerprint)) return false;
+      return (await db.$executeRaw(Prisma.sql`
+        ${lockedTask(scope.taskId)}
+        UPDATE "ReviewViewQuestion" q SET "stagedExecution" = q."stagedExecution" ||
+          jsonb_build_object('responsesGrant', jsonb_build_object(
+            'fingerprint', ${fingerprint}::text, 'revoked', false,
+            'expiresAt', floor(extract(epoch FROM clock_timestamp()))::bigint + 150))
+        FROM "ReviewView" v, t WHERE ${dockerScope(scope)} AND ${dockerTokensReleased} AND ${condition}
+          AND NOT (q."stagedExecution" ? 'responsesGrant')`)) === 1;
+    },
+    async revoke(scope: DockerQuestionScope, execution: DockerQuestionIdentity, fingerprint: string) {
+      const condition = match(scope, execution);
+      if (!condition) return false;
+      // Revocation remains effective after claim expiry or MR changes.
+      return (await db.$executeRaw(Prisma.sql`
+        ${lockedTask(scope.taskId)}
+        UPDATE "ReviewViewQuestion" q SET "stagedExecution" =
+          jsonb_set(q."stagedExecution", '{responsesGrant,revoked}', 'true'::jsonb)
+        FROM t WHERE q."taskId" = t.id AND t."privateReviewQuestion"
+          AND q.id = ${scope.questionId} AND q."gitlabUserId" = ${scope.gitlabUserId}
+          AND ${condition} AND q."stagedExecution"#>>'{responsesGrant,fingerprint}' = ${fingerprint}`)) === 1;
+    },
+  };
+}
+
 function dockerCompletion(identity: ReturnType<typeof dockerIdentity>, receipt: DockerQuestionReceipt) {
   return identity && receipt.exitCode === 0 && receipt.removed === true
     ? { ...identity, exitCode: 0, removed: true, phase: "exited" }
@@ -209,7 +266,8 @@ export function postgresDockerPrivateQuestionReceipts(db: Pick<PrismaClient, "$e
         UPDATE "ReviewViewQuestion" q
         SET "stagedAnswer" = ${text}, "stagedExecution" = ${JSON.stringify(completion)}::jsonb
         FROM "ReviewView" v, t WHERE ${dockerScope(scope)} AND ${dockerTokensReleased}
-          AND ((q."stagedExecution" = ${JSON.stringify({ ...identity, phase: "claimed" })}::jsonb AND q."stagedAnswer" IS NULL)
+          AND ((q."stagedExecution" - 'responsesGrant' = ${claimedDockerExecution(identity)}::jsonb
+            AND (${releasedResponsesGrant}) AND q."stagedAnswer" IS NULL)
             OR (q."stagedExecution" = ${JSON.stringify(completion)}::jsonb AND q."stagedAnswer" = ${text}))`)) === 1;
     },
     async fail(scope: DockerQuestionScope, receipt: DockerPrivateEvidenceFailureReceipt): Promise<boolean> {
@@ -220,7 +278,7 @@ export function postgresDockerPrivateQuestionReceipts(db: Pick<PrismaClient, "$e
           UPDATE "ReviewViewQuestion" q
           SET status = 'FAILED', "stagedAnswer" = NULL, "stagedExecution" = NULL
           FROM "ReviewView" v, t WHERE ${dockerScope(scope)} AND ${dockerTokensReleased}
-            AND q."stagedExecution" = ${JSON.stringify({ ...identity, phase: "claimed" })}::jsonb
+            AND q."stagedExecution" - 'responsesGrant' = ${claimedDockerExecution(identity)}::jsonb AND (${releasedResponsesGrant})
           RETURNING q."taskId")
         UPDATE "Task" task SET status = 'FAILED', "completedAt" = (clock_timestamp() AT TIME ZONE 'UTC'),
           "runOwner" = NULL, "runClaimUntil" = NULL
