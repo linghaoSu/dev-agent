@@ -205,9 +205,9 @@ async function setup(reviewView: Partial<ReviewViewConfig> = {}) {
   const runner = {
     ensurePersistentContainer: vi.fn(async () => "ci-agent-mr-123-7"),
     checkAuth: vi.fn(async () => 0),
-    executePromptInContainer: vi.fn(async (options: { prompt: string; codexResumeSessionId?: string; workspaceHostPath?: string }, events: RunnerEvents) => {
+    executePromptInContainer: vi.fn(async (options: { prompt: string; continuation?: { kind: "resume" | "fork"; id: string }; workspaceHostPath?: string }, events: RunnerEvents) => {
       prompts.push(options.prompt);
-      resumes.push(options.codexResumeSessionId);
+      resumes.push(options.continuation?.kind === "resume" ? options.continuation.id : undefined);
       const compare = options.prompt.includes("Review view comparison round contract");
       const explain = options.prompt.includes("Review view comparison explanation contract");
       if (explain) await explainHooks.before?.();

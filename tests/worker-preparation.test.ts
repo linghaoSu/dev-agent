@@ -1357,9 +1357,9 @@ describe("worker-owned task preparation", () => {
       await worker.processTask(task.id);
 
       const runOptions = vi.mocked(runner.executePrompt).mock.calls[0]?.[0] as
-        | { codexResumeSessionId?: string; prompt?: string }
+        | { continuation?: { kind: "resume" | "fork"; id: string }; prompt?: string }
         | undefined;
-      expect(runOptions?.codexResumeSessionId).toBe("session-issue");
+      expect(runOptions?.continuation).toEqual({ kind: "resume", id: "session-issue" });
       expect(runOptions?.prompt).not.toContain("Native resume status:");
       const completed = await store.getTask(task.id);
       expect(isRecord(completed?.payload) && isRecord(completed.payload["runnerContextReuse"])
@@ -1412,9 +1412,9 @@ describe("worker-owned task preparation", () => {
       await worker.processTask(nextTask.id);
 
       const secondRun = vi.mocked(runner.executePrompt).mock.calls[1]?.[0] as
-        | { codexResumeSessionId?: string; prompt?: string }
+        | { continuation?: { kind: "resume" | "fork"; id: string }; prompt?: string }
         | undefined;
-      expect(secondRun?.codexResumeSessionId).toBe("session-issue");
+      expect(secondRun?.continuation).toEqual({ kind: "resume", id: "session-issue" });
       expect(secondRun?.prompt).not.toContain("Fallback: ordinary prompt execution was used.");
       const [reboundSecondLine] = (await readFile(sessionPath, "utf8")).split("\n");
       expect(JSON.parse(reboundSecondLine ?? "")).toMatchObject({
@@ -1529,9 +1529,9 @@ describe("worker-owned task preparation", () => {
       await worker.processTask(task.id);
 
       const runOptions = vi.mocked(runner.executePrompt).mock.calls[0]?.[0] as
-        | { codexResumeSessionId?: string }
+        | { continuation?: { kind: "resume" | "fork"; id: string } }
         | undefined;
-      expect(runOptions?.codexResumeSessionId).toBeUndefined();
+      expect(runOptions?.continuation).toBeUndefined();
       const logText = (await store.getLogs(task.id)).map((log) => log.message).join("\n");
       expect(logText).toContain("Previous context was produced with a different credential");
     } finally {
@@ -1617,9 +1617,9 @@ describe("worker-owned task preparation", () => {
       await worker.processTask(task.id);
 
       const runOptions = vi.mocked(runner.executePromptInContainer).mock.calls[0]?.[0] as
-        | { codexResumeSessionId?: string; prompt?: string }
+        | { continuation?: { kind: "resume" | "fork"; id: string }; prompt?: string }
         | undefined;
-      expect(runOptions?.codexResumeSessionId).toBe("session-mr");
+      expect(runOptions?.continuation).toEqual({ kind: "resume", id: "session-mr" });
       expect(runOptions?.prompt).toContain("Current HEAD has changed since the previous context");
       expect(runOptions?.prompt).toContain("inspect the updated code in the current HEAD yourself");
       const completed = await store.getTask(task.id);
@@ -1711,9 +1711,9 @@ describe("worker-owned task preparation", () => {
       await worker.processTask(task.id);
 
       const runOptions = vi.mocked(runner.executePrompt).mock.calls[0]?.[0] as
-        | { codexResumeSessionId?: string; prompt?: string }
+        | { continuation?: { kind: "resume" | "fork"; id: string }; prompt?: string }
         | undefined;
-      expect(runOptions?.codexResumeSessionId).toBeUndefined();
+      expect(runOptions?.continuation).toBeUndefined();
       expect(runOptions?.prompt).toContain("Fallback: ordinary prompt execution was used.");
       const completed = await store.getTask(task.id);
       expect(isRecord(completed?.payload) && isRecord(completed.payload["runnerContextReuse"])
@@ -1775,7 +1775,7 @@ describe("worker-owned task preparation", () => {
     const runner = {
       checkAuth: vi.fn(async (_options: unknown, _events: RunnerEvents) => 0),
       executePrompt: vi.fn(async (options: unknown, _events: RunnerEvents) =>
-        (options as { codexResumeSessionId?: string }).codexResumeSessionId ? 7 : 0
+        (options as { continuation?: { kind: "resume" | "fork"; id: string } }).continuation?.kind === "resume" ? 7 : 0
       ),
       executePromptInContainer: vi.fn(async (_options: unknown, _events: RunnerEvents) => 0),
     } as unknown as DockerAgentRunner;
@@ -1791,12 +1791,12 @@ describe("worker-owned task preparation", () => {
       await worker.processTask(task.id);
 
       expect(runner.executePrompt).toHaveBeenCalledTimes(2);
-      const firstRun = vi.mocked(runner.executePrompt).mock.calls[0]?.[0] as { codexResumeSessionId?: string };
+      const firstRun = vi.mocked(runner.executePrompt).mock.calls[0]?.[0] as { continuation?: { kind: "resume" | "fork"; id: string } };
       const secondRun = vi.mocked(runner.executePrompt).mock.calls[1]?.[0] as
-        | { codexResumeSessionId?: string; prompt?: string }
+        | { continuation?: { kind: "resume" | "fork"; id: string }; prompt?: string }
         | undefined;
-      expect(firstRun.codexResumeSessionId).toBe("session-fails");
-      expect(secondRun?.codexResumeSessionId).toBeUndefined();
+      expect(firstRun.continuation).toEqual({ kind: "resume", id: "session-fails" });
+      expect(secondRun?.continuation).toBeUndefined();
       expect(secondRun?.prompt).toContain("codex exec resume session-fails exited with code 7");
       const completed = await store.getTask(task.id);
       expect(isRecord(completed?.payload) && isRecord(completed.payload["runnerContextReuse"])
@@ -1865,7 +1865,7 @@ describe("worker-owned task preparation", () => {
     const runner = {
       checkAuth: vi.fn(async (_options: unknown, _events: RunnerEvents) => 0),
       executePrompt: vi.fn(async (options: unknown, _events: RunnerEvents) =>
-        (options as { codexResumeSessionId?: string }).codexResumeSessionId ? 7 : 0
+        (options as { continuation?: { kind: "resume" | "fork"; id: string } }).continuation?.kind === "resume" ? 7 : 0
       ),
       executePromptInContainer: vi.fn(async (_options: unknown, _events: RunnerEvents) => 0),
     } as unknown as DockerAgentRunner;

@@ -6,7 +6,7 @@ import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts"
 
 import { axSandboxFailedToAllocateWorker, confirmAxResumeCapacityRejection } from "../ax-task-sandbox.ts";
 import { AX_WORKSPACE_ROOT, initializeAxWorkspaceExecution } from "../ax-workspace.ts";
-import { assertAxCommitsSource, type AxCommitsSource } from "../ax-workspace-commits.ts";
+import { assertAxCommitsSource, assertAxProjectSource, type AxCommitsSource, type AxProjectSource } from "../ax-workspace-commits.ts";
 import type { AppConfig } from "../config.ts";
 import { scopedAxProjectAllowed } from "../launch-runner-support.ts";
 import { ScopedAxToolBusyError, type ScopedAxToolRun, type ScopedAxToolResult } from "../ports/container-exec.ts";
@@ -56,12 +56,14 @@ export const READ_TOOL_OUTPUT = `
   process.stdout.write(bytes);
 `;
 
+type ScopedCheckout = AxCommitsSource | (AxProjectSource & { headSha: string });
+
 export interface ScopedAxToolRuntime {
   client: Pick<AxClient, "ensureTask" | "resumeTask" | "waitForReady" | "getTask">;
   guest: Pick<AxGuestClient, "startProcess" | "followProcess" | "stopProcess" | "getProcess" | "writeFile" | "readFile">;
   occupancy: Pick<AxToolSandboxStore, "tryAcquire" | "release">;
   invocation: Pick<AxToolSandboxInvocation, "beginCheckout" | "start" | "recover" | "retireUnconfirmed" | "retireBeforeStart" | "retireAfterExit">;
-  prepareCheckout?: (task: AxTaskRef, project: ScopedAxToolRun["project"], source: AxCommitsSource,
+  prepareCheckout?: (task: AxTaskRef, project: ScopedAxToolRun["project"], source: ScopedCheckout,
     signal: AbortSignal) => Promise<PreparedWorkspace>;
   atespace: string;
   image: string;
@@ -92,15 +94,20 @@ export function createScopedAxToolRunner(
     if (!scopedAxProjectAllowed(config, project)) {
       throw new Error("AX tool execution is unavailable for this project");
     }
-    let checkout: AxCommitsSource | undefined;
+    let checkout: ScopedCheckout | undefined;
     if (request.checkout) {
       if (!runtime.prepareCheckout) throw new Error("AX tool checkout is unavailable");
-      const { mergeRequest, additionalCommits = [] } = request.checkout;
-      checkout = { kind: "commits", mergeRequest, ownerId: "tool", shas: [...new Set([commit, ...additionalCommits])] };
-      assertAxCommitsSource(checkout, commit);
-      const target = mergeRequest.targetProject;
-      if (mergeRequest.iid <= 0 || (target && (target.id !== project.id || target.pathWithNamespace !== project.pathWithNamespace))) {
-        throw new Error("AX tool checkout differs from the project or merge request");
+      if ("kind" in request.checkout) {
+        checkout = { kind: "project", ownerId: "tool", headSha: commit };
+        assertAxProjectSource(checkout, project, commit);
+      } else {
+        const { mergeRequest, additionalCommits = [] } = request.checkout;
+        checkout = { kind: "commits", mergeRequest, ownerId: "tool", shas: [...new Set([commit, ...additionalCommits])] };
+        assertAxCommitsSource(checkout, commit);
+        const target = mergeRequest.targetProject;
+        if (mergeRequest.iid <= 0 || (target && (target.id !== project.id || target.pathWithNamespace !== project.pathWithNamespace))) {
+          throw new Error("AX tool checkout differs from the project or merge request");
+        }
       }
     }
     const spec: AxTask["spec"] = {
@@ -137,7 +144,7 @@ export function createScopedAxToolRunner(
 async function runInOwnedSandbox(
   runtime: ScopedAxToolRuntime, use: AxToolSandboxUse, spec: AxTask["spec"], planned: AxExecutionUpload,
   request: ScopedAxToolRun, inputs: [string, Buffer][], outputs: string[],
-  lifecycle: ToolSandboxLifecycle, checkout?: AxCommitsSource,
+  lifecycle: ToolSandboxLifecycle, checkout?: ScopedCheckout,
 ): Promise<ScopedAxToolResult> {
   const { client, guest } = runtime;
   const setPhase = (phase: string) => { lifecycle.phase = phase; };
@@ -214,8 +221,9 @@ async function runInOwnedSandbox(
         preparationSignal.throwIfAborted();
         const ownerId = executionId;
         const prepared = await runtime.prepareCheckout!(task, request.project, { ...checkout, ownerId }, preparationSignal);
+        const suffix = checkout.kind === "project" ? `project-${ownerId}-${request.commit}` : `commits-${ownerId}`;
         if (prepared.headSha !== request.commit ||
-            prepared.workspacePath !== `${AX_WORKSPACE_ROOT}/repositories/${request.project.id}-commits-${ownerId}`) {
+            prepared.workspacePath !== `${AX_WORKSPACE_ROOT}/repositories/${request.project.id}-${suffix}`) {
           throw new Error("AX tool checkout receipt differs from the owned repository");
         }
         command = [...command, prepared.workspacePath];

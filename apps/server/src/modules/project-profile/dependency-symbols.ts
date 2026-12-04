@@ -73,6 +73,9 @@ export function symbolUsageFromIndex(
 
 export type GoRefs = Record<string, Array<{ spec: string; name: string; line: number }>>;
 
+type SymbolConsumer = { id: number; pathWithNamespace: string; defaultBranch: string };
+type GoRefOutcome = { files: GoRefs } | { error: string };
+
 export interface SymbolScanDeps {
   store: DependencyStore;
   /**
@@ -84,7 +87,7 @@ export interface SymbolScanDeps {
   /** The review view's store: read first, an index built there (with dependencies) is the better one. */
   sharedIndex?: Pick<CodeIndexStore, "has" | "load">;
   /** Checks out the consumer's default branch, one commit deep, into `dir` (removed by the caller). */
-  prepareCheckout(project: { id: number; pathWithNamespace: string; defaultBranch: string }, dir: string): Promise<{ workspacePath: string; headSha: string }>;
+  prepareCheckout(project: SymbolConsumer, dir: string): Promise<{ workspacePath: string; headSha: string }>;
   /** `git archive <sha>` of the checkout into `dir`. */
   exportTree(workspacePath: string, sha: string, dir: string): Promise<void>;
   /** Builds the index of `headDir` at `headSha` into `codeIndex` (the container run); returns a failure reason. */
@@ -93,7 +96,11 @@ export interface SymbolScanDeps {
    * §2.6.6 `ci-agent-goindex refs` on `headDir` for the internal Go modules
    * (network off, syntactic). Absent = Go consumers are not counted.
    */
-  goRefs?(input: { headDir: string; workDir: string; modules: string[] }): Promise<{ files: GoRefs } | { error: string }>;
+  goRefs?(input: { headDir: string; workDir: string; modules: string[] }): Promise<GoRefOutcome>;
+  projectGoRefs?(project: SymbolConsumer): {
+    resolveHead(): Promise<string>;
+    scan(commit: string, modules: string[]): Promise<GoRefOutcome>;
+  } | undefined;
   /** True once the task was cancelled: nothing more is built or written. */
   shouldStop?: () => Promise<boolean>;
   /** Scratch root (under the hover root, so the container can mount it). */
@@ -149,7 +156,7 @@ export function goUsageFromRefs(
 /** Scans one consumer (npm through the code index, Go through `goindex refs`); records `failed` when neither works. */
 export async function scanConsumerSymbols(
   deps: SymbolScanDeps,
-  consumer: { id: number; pathWithNamespace: string; defaultBranch: string },
+  consumer: SymbolConsumer,
 ): Promise<SymbolScanOutcome> {
   // The time the dependencies were read: dependencies written after it (a manifest scan running
   // meanwhile) stay newer than the recorded scan, so the next sweep picks them up.
@@ -157,7 +164,8 @@ export async function scanConsumerSymbols(
   const all = await deps.store.listProjectDependencies({ consumerProjectId: consumer.id });
   const npm = all.filter((dep) => dep.ecosystem === "npm");
   const goModules = [...new Set(all.filter((dep) => dep.ecosystem === "go").map((dep) => dep.packageName))];
-  const wantsGo = goModules.length > 0 && Boolean(deps.goRefs);
+  const projectGo = goModules.length > 0 ? deps.projectGoRefs?.(consumer) : undefined;
+  const wantsGo = goModules.length > 0 && Boolean(projectGo || deps.goRefs);
   if (npm.length === 0 && !wantsGo) {
     // Nothing internal any more: counts of packages it no longer uses must not linger, and the cleared
     // state (empty sha) must stop the cleanup from being due again, rows or not.
@@ -172,15 +180,17 @@ export async function scanConsumerSymbols(
   let reused = false;
   let headSha = "";
   try {
-    const checkout = await deps.prepareCheckout(consumer, path.join(scanDir, "repo"));
-    headSha = checkout.headSha;
+    const checkout = projectGo && npm.length === 0
+      ? undefined
+      : await deps.prepareCheckout(consumer, path.join(scanDir, "repo"));
+    headSha = checkout ? checkout.headSha : await projectGo!.resolveHead();
     if (npm.length > 0) {
       if (deps.sharedIndex && (await deps.sharedIndex.has(consumer.id, headSha))) index = await deps.sharedIndex.load(consumer.id, headSha);
       if (!index && (await deps.codeIndex.has(consumer.id, headSha))) index = await deps.codeIndex.load(consumer.id, headSha);
       reused = Boolean(index);
     }
     const needsIndex = npm.length > 0 && !index;
-    if ((needsIndex || wantsGo) && !(await stopped())) {
+    if (checkout && (needsIndex || (wantsGo && !projectGo)) && !(await stopped())) {
       const workDir = path.join(scanDir, "work");
       const headDir = path.join(workDir, "head");
       await mkdir(headDir, { recursive: true });
@@ -191,11 +201,16 @@ export async function scanConsumerSymbols(
         else index = await deps.codeIndex.load(consumer.id, headSha);
         if (!failure && !index) failures.push("代码索引不可读");
       }
-      if (wantsGo && !(await stopped())) {
+      if (wantsGo && !projectGo && !(await stopped())) {
         const refs = await deps.goRefs!({ headDir, workDir, modules: goModules });
         if ("error" in refs) failures.push(`Go 引用：${refs.error}`);
         else goFiles = refs.files;
       }
+    }
+    if (projectGo && !(await stopped())) {
+      const refs = await projectGo.scan(headSha, goModules).catch(() => ({ error: "AX 项目符号扫描失败" }));
+      if ("error" in refs) failures.push(`Go 引用：${refs.error}`);
+      else goFiles = refs.files;
     }
   } catch (error) {
     // A failed fetch or archive is a failed scan too: recorded below, so the candidate order sees it.

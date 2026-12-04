@@ -298,7 +298,7 @@ const EXTRACT_SNAPSHOTS = String.raw`
   run().catch(error => { console.error(error.message); process.exitCode = 1; });
 `;
 
-type HoverCheckout = NonNullable<ScopedAxToolRun["checkout"]>;
+type HoverCheckout = Extract<NonNullable<ScopedAxToolRun["checkout"]>, { mergeRequest: unknown }>;
 
 interface AxTypescriptHoverInput {
   project: ScopedAxToolRun["project"];

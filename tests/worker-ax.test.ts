@@ -462,7 +462,7 @@ describe("private AX review question worker", () => {
       } });
       expect(input.options.prompt).toContain("pinned selected evidence");
       expect(input.onOutput).toBeUndefined();
-      expect(input.options.codexResumeSessionId).toBeUndefined();
+      expect(input.options.continuation).toBeUndefined();
       const execution = planAxExecution(input.taskRef, { executionId: taskAxAgentExecutionId(created.id, "initial"),
         workspace: "/workspace/state", cwd: input.options.workspaceContainerPath, command: ["/native/codex"] }).execution;
       for (const [revision, phase] of (["prepared", "starting", "running", "exited"] as const).entries()) {
@@ -748,7 +748,7 @@ describe("Worker public controlled AX execution", () => {
       expect(input.runtime).toMatchObject({ model: "selected-native-model", modelProvider: "openai" });
       expect(input.writeScope).toMatchObject({ kind: "ax-mr-writer", sourceProjectId: 2, sourceBranch: "feature", headSha: f.task.headSha });
       expect(input.runtime.pins.gitProof).toEqual(f.runtime.pins.gitProof);
-      expect(input.options.codexConfigOverrides).not.toContain("model=selected-native-model");
+      expect(input.options.codexConfigOverrides).toContain("model=selected-native-model");
       expect((await f.store.getTask(f.task.id))?.payload).toMatchObject({ providerResolved: { actual: "default", model: "selected-native-model" } });
       await input.assertRunnable(); enter();
       const code = await finalized; await f.saveControlledCompletion(input); f.events.push("native finalized"); return code;
@@ -1476,7 +1476,7 @@ describe("Worker optional AX path", () => {
       for (const old of ["OLD_LOG_MUST_NOT_ENTER_REVISION_PROMPT", "OLD_NATIVE_SESSION_REFERENCE", "OLD_CONTEXT_SNAPSHOT_REFERENCE"]) {
         expect(input.options.prompt).not.toContain(old);
       }
-      expect(input.options.codexResumeSessionId).toBeUndefined();
+      expect(input.options.continuation).toBeUndefined();
       expect(oldLogs).not.toHaveBeenCalledWith(f.previousTask.id); expect(oldSnapshot).not.toHaveBeenCalled();
       return 0;
     });
@@ -1862,7 +1862,7 @@ describe("Worker optional AX path", () => {
       expect(input.options.prompt).toContain(f.snapshot.contextSnapshotId);
       expect(input.options.prompt).toContain("the previous native session is not resumed");
       expect(input.options.prompt).not.toContain("OLD_NATIVE_SESSION_REFERENCE");
-      expect(input.options.codexResumeSessionId).toBeUndefined();
+      expect(input.options.continuation).toBeUndefined();
       return 0;
     });
     remote.operate.mockResolvedValue(undefined);

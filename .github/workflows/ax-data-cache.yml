@@ -22,6 +22,8 @@ on:
       - 'scripts/substrate-patches/0001-terminate-never-started-actor.patch'
       - 'scripts/substrate-patches/0004-strict-backend-stop.patch'
       - 'scripts/github-build-ax-image.sh'
+      - 'apps/server/src/modules/project-profile/*symbol*.ts'
+      - 'docker/ci-agent-goindex/**'
       - 'packages/runner/src/docker-runner.ts'
       - 'packages/runner/src/commands.ts'
       - 'packages/runner/src/ax/execution.ts'
@@ -129,6 +131,11 @@ jobs:
           pnpm install --frozen-lockfile
           fixture="$RUNNER_TEMP/fixed-revision"
           docker_image=fixed-revision-docker:fixture
+          mkdir -p "$fixture/image"
+          (
+            cd docker/ci-agent-goindex
+            CGO_ENABLED=0 go build -o "$fixture/image/ci-agent-goindex" .
+          )
           docker build --target runtime -t "$docker_image" fixtures/ax-workspace
           pnpm exec tsx fixtures/ax-workspace/prepare-host.mts "$fixture" "$docker_image"
           pnpm exec tsx fixtures/ax-workspace/session-lifecycle.mts docker

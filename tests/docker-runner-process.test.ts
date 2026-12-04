@@ -78,7 +78,12 @@ describe("DockerAgentRunner process commands", () => {
     expect(child.stdin.end).toHaveBeenCalledWith("review");
   });
 
-  it("runs ephemeral Codex native resume prompts by session id", async () => {
+  it.each([
+    [{ codexResumeSessionId: "session-123", codexForkSessionId: "ignored-parent" }, "resume session-123"],
+    [{ continuation: { kind: "resume", id: "session-123" }, codexResumeSessionId: "ignored-parent" }, "resume session-123"],
+    [{ codexForkSessionId: "parent-session" }, "fork parent-session"],
+    [{ continuation: { kind: "fork", id: "parent-session" }, codexForkSessionId: "ignored-parent" }, "fork parent-session"],
+  ] as const)("uses the Codex continuation for ephemeral prompts (%j)", async (continuation, expected) => {
     const child = createChildProcess();
     spawnMock.mockReturnValueOnce(child);
     const runner = new DockerAgentRunner();
@@ -91,7 +96,7 @@ describe("DockerAgentRunner process commands", () => {
       runnerImage: "runner:latest",
       workspaceHostPath: "/tmp/workspace",
       workspaceContainerPath: "/work-123-issue-7",
-      codexResumeSessionId: "session-123",
+      ...continuation,
     }, {
       onStdout: vi.fn(),
       onStderr: vi.fn(),
@@ -99,8 +104,9 @@ describe("DockerAgentRunner process commands", () => {
     child.emit("close", 0);
 
     await expect(result).resolves.toBe(0);
-    expect(spawnArgs()).toContain("codex --yolo exec -C /work-123-issue-7 resume session-123 --json -");
+    expect(spawnArgs()).toContain(`codex --yolo exec -C /work-123-issue-7 ${expected} --json -`);
     expect(spawnArgs()).toContain("codegraph_workspace=/work-123-issue-7");
+    expect(spawnArgs()).not.toContain("ignored-parent");
     expect(child.stdin.end).toHaveBeenCalledWith("review");
   });
 
@@ -143,7 +149,12 @@ describe("DockerAgentRunner process commands", () => {
     expect(spawnArgs()).toContain("codegraph_workspace=/work-123-mr-45");
   });
 
-  it("runs retained Codex native resume prompts by session id", async () => {
+  it.each([
+    [{ codexResumeSessionId: "session-123", codexForkSessionId: "ignored-parent" }, "resume session-123"],
+    [{ continuation: { kind: "resume", id: "session-123" }, codexResumeSessionId: "ignored-parent" }, "resume session-123"],
+    [{ codexForkSessionId: "parent-session" }, "fork parent-session"],
+    [{ continuation: { kind: "fork", id: "parent-session" }, codexForkSessionId: "ignored-parent" }, "fork parent-session"],
+  ] as const)("uses the Codex continuation for retained prompts (%j)", async (continuation, expected) => {
     const child = createChildProcess();
     spawnMock.mockReturnValueOnce(child);
     const runner = new DockerAgentRunner();
@@ -157,7 +168,7 @@ describe("DockerAgentRunner process commands", () => {
       containerName: "ci-agent-mr-123-45",
       workspaceHostPath: "/tmp/workspace",
       workspaceContainerPath: "/work-123-mr-45",
-      codexResumeSessionId: "session-123",
+      ...continuation,
     }, {
       onStdout: vi.fn(),
       onStderr: vi.fn(),
@@ -170,8 +181,9 @@ describe("DockerAgentRunner process commands", () => {
       expect.arrayContaining(["exec", "-i", "ci-agent-mr-123-45"]),
       expect.any(Object),
     );
-    expect(spawnArgs()).toContain("codex --yolo exec -C /work-123-mr-45 resume session-123 --json -");
+    expect(spawnArgs()).toContain(`codex --yolo exec -C /work-123-mr-45 ${expected} --json -`);
     expect(spawnArgs()).toContain("codegraph_workspace=/work-123-mr-45");
+    expect(spawnArgs()).not.toContain("ignored-parent");
     expect(child.stdin.end).toHaveBeenCalledWith("review");
   });
 

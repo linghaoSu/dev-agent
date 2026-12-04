@@ -15,7 +15,7 @@ import { createSecretRedactor, inertSecretRedactor, type SecretRedactor } from "
 import type { AgentName } from "@ci-agent/shared";
 import { agentProbeCommand } from "./auth.ts";
 import { buildRunnerCommand } from "./commands.ts";
-import type { AgentRunner } from "./agent-runner.ts";
+import type { AgentRunner, BatchExecutionContinuation } from "./agent-runner.ts";
 
 const RUNNER_AGENT_ENV = "CI_AGENT_RUNNER_AGENT";
 const INTERACTIVE_CLEANUP_ATTEMPTS = 3;
@@ -48,8 +48,10 @@ export interface ExecutePromptOptions {
   workspaceHostPath?: string;
   workspaceContainerPath?: string;
   abortSignal?: AbortSignal;
+  continuation?: BatchExecutionContinuation;
+  /** @deprecated Use the batch continuation intent. Docker still accepts this field at its launch edge. */
   codexResumeSessionId?: string;
-  /** `codex exec fork <id>`; see RunnerCommandOptions. */
+  /** @deprecated Use the batch continuation intent. Docker still accepts this field at its launch edge. */
   codexForkSessionId?: string;
   /** Per-launch `-c` overrides for codex; see RunnerCommandOptions. */
   codexConfigOverrides?: string[];
@@ -505,18 +507,11 @@ export class DockerAgentRunner implements AgentRunner {
     options: ExecutePromptOptions & { containerName: string },
     events: RunnerEvents,
   ): Promise<number> {
-    const command = buildRunnerCommand({
-      agent: options.agent,
-      mode: "nonInteractive",
-      workspace: resolveWorkspaceContainerPath(options),
-      supportsYolo: true,
-      executable: options.executables?.[options.agent],
-      codexResumeSessionId: options.codexResumeSessionId,
-      codexForkSessionId: options.codexForkSessionId,
-      codexConfigOverrides: options.codexConfigOverrides,
-      extraArgs: options.extraArgs,
-    });
     const workspace = resolveWorkspaceContainerPath(options);
+    const command = buildRunnerCommand({
+      ...options, mode: "nonInteractive", workspace, supportsYolo: true,
+      executable: options.executables?.[options.agent],
+    });
     const child = spawnDocker(
       buildDockerExecArgs({
         containerName: options.containerName,
@@ -632,20 +627,11 @@ export class DockerAgentRunner implements AgentRunner {
     startupMarker?: string,
   ): DockerInvocation {
     const workspace = resolveWorkspaceContainerPath(options);
-    const command = buildRunnerCommand({
-      agent: options.agent,
-      mode,
-      workspace,
-      supportsYolo: true,
-      executable: options.executables?.[options.agent],
-      codexResumeSessionId: mode === "nonInteractive" && "codexResumeSessionId" in options
-        ? options.codexResumeSessionId
-        : undefined,
-      codexForkSessionId: mode === "nonInteractive" && "codexForkSessionId" in options
-        ? options.codexForkSessionId
-        : undefined,
-      codexConfigOverrides: options.codexConfigOverrides,
-      extraArgs: options.extraArgs,
+    const command = buildRunnerCommand(mode === "nonInteractive" ? {
+      ...options, mode, workspace, supportsYolo: true, executable: options.executables?.[options.agent],
+    } : {
+      agent: options.agent, mode, workspace, supportsYolo: true, executable: options.executables?.[options.agent],
+      codexConfigOverrides: options.codexConfigOverrides, extraArgs: options.extraArgs,
     });
     const wrappedCommand = mode === "interactive"
       ? buildInteractiveRunnerCommand(command, workspace, startupMarker)

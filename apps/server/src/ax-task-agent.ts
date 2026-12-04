@@ -8,6 +8,7 @@ import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { prepareAxAgentExecution, prepareAxCodexEvidenceExecution, readAxExecutionReceipt, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
 import type { ExecutePromptOptions } from "@ci-agent/runner";
+import { requestedBatchForkId, requestedBatchResumeId, selectBatchContinuation } from "@ci-agent/runner/src/commands.ts";
 import { composeRedactors, createTaskRedactor, finalAssistantMessage, parseAgentTranscript, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { isAxTerminalCleanupStatus, type TaskQueueStore, type TaskStore } from "./store.ts";
 import type { AppConfig } from "./config.ts";
@@ -29,6 +30,7 @@ import {
   findAxWorkspaceWriterRow, readAxMrAgentResult, releaseAxWorkspaceWriter,
 } from "./ax-workspace-writer.ts";
 import { runAxExecution, sameAxExecution } from "./ax-execution.ts";
+import { importAxBrowserScreenshot } from "./ax-browser-artifact.ts";
 import { AxRoundOutput } from "./ax-round-output.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
 import { createProxyTaskTokenRedactor, createProxyTaskTokenService } from "./proxy-task-token.ts";
@@ -135,6 +137,8 @@ export async function runTaskAxNativeAgent(input: {
    */
   onOutput?: (stream: "stdout" | "stderr", chunk: string) => void;
 }): Promise<number> {
+  const continuation = selectBatchContinuation(input.options);
+  const forkedFrom = continuation?.kind === "fork" ? continuation.id : undefined;
   const signal = input.options.abortSignal;
   signal?.throwIfAborted();
   const task = await input.store.getTask(input.taskId);
@@ -231,7 +235,7 @@ export async function runTaskAxNativeAgent(input: {
         executionRoot: AX_WORKSPACE_ROOT, executionId, actualProvider: "default" });
       if (input.evidenceOnly) {
         if (task.agent !== "codex" || task.trigger !== "SESSION_ASK" || method !== "oauth" ||
-            input.options.codexResumeSessionId || input.options.codexForkSessionId || input.privateFiles?.length ||
+            requestedBatchResumeId(input.options) || requestedBatchForkId(input.options) || input.privateFiles?.length ||
             credentials.privateFiles.length !== 1 || !credentials.privateFiles[0]) {
           throw new AxDeterministicRefusalError("AX 公开问答需要独立的 Codex OAuth 只读执行");
         }
@@ -243,9 +247,7 @@ export async function runTaskAxNativeAgent(input: {
       } else execution = await prepareAxAgentExecution(input.guest, input.taskRef, {
         agent: task.agent, workspace: task.workspacePath!, executionRoot: AX_WORKSPACE_ROOT, executionId,
         projectPath: task.project.pathWithNamespace, sourceBranch: input.options.sourceBranch, prompt: input.options.prompt,
-        executable: input.options.executables?.[task.agent], codexResumeSessionId: input.options.codexResumeSessionId,
-        // Phase 2 2.3-6b-2: a round that forks a session (the review view's group and comparison rounds); resume wins when both are set (commands.ts).
-        codexForkSessionId: input.options.codexForkSessionId,
+        executable: input.options.executables?.[task.agent], ...(continuation ? { continuation } : {}),
         codexConfigOverrides: input.options.codexConfigOverrides, extraArgs: input.options.extraArgs,
         env: { ...input.options.env, ...credentials.env }, privateFiles: [...credentials.privateFiles, ...input.privateFiles ?? []],
         // The configured upstream SOCKS proxy (AX_SOCKS_PROXY_FILE) as its own hash-bound input: docker/ax-execute.mjs
@@ -275,10 +277,10 @@ export async function runTaskAxNativeAgent(input: {
     const held = input.onOutput ? new AxRoundOutput() : undefined;
     const exitCode = await runAxExecution({ store: input.store, guest: input.guest, taskId: task.id, runOwner: input.runOwner,
       execution, timeoutMs: input.timeoutMs, redactor, signal,
-      ...(input.tokenPhase || input.options.codexForkSessionId
+      ...(input.tokenPhase || forkedFrom
         ? { agentUsage: {
           ...(input.tokenPhase ? { tokenPhase: input.tokenPhase } : {}),
-          ...(input.options.codexForkSessionId ? { forkedFrom: input.options.codexForkSessionId } : {}),
+          ...(forkedFrom ? { forkedFrom } : {}),
         } } : {}),
       ...(held ? { onPersistedOutput: (stream, chunk) => held.push(stream, chunk) } : {}) });
     // The durable coordinator confirmed exit. Shutdown now waits for refresh
@@ -298,6 +300,9 @@ export async function runTaskAxNativeAgent(input: {
       const swept = await input.store.redactStoredTaskText(task.id, { text: completedRedactor, snapshot: completedRedactor });
       if (swept.logScanTruncated) throw new Error("AX native log redaction did not complete");
       // As the log now reads: redacted again with the tokens the execution ended with.
+      if (input.stage === "initial" && exitCode === 0) {
+        await importAxBrowserScreenshot({ ...input, task, execution, signal }).catch(() => undefined);
+      }
       const notice = held?.droppedNotice();
       if (notice) await input.store.addLog(task.id, "system", notice).catch(() => undefined);
       for (const entry of held?.entries() ?? []) input.onOutput?.(entry.stream, completedRedactor.redact(entry.message));
@@ -405,6 +410,8 @@ export async function runTaskAxProviderAgent(input: {
   /** Secrets this launch must not hand to the sandbox: a custom gateway's real upstream key, for one. */
   withheldSecrets: readonly string[];
 }): Promise<number> {
+  const continuation = selectBatchContinuation(input.options);
+  const forkedFrom = continuation?.kind === "fork" ? continuation.id : undefined;
   const signal = input.options.abortSignal;
   signal?.throwIfAborted();
   const task = await input.store.getTask(input.taskId);
@@ -493,9 +500,7 @@ export async function runTaskAxProviderAgent(input: {
       execution = await prepareAxAgentExecution(input.guest, input.taskRef, {
         agent: task.agent, workspace: task.workspacePath!, executionRoot: AX_WORKSPACE_ROOT, executionId,
         projectPath: task.project.pathWithNamespace, sourceBranch: input.options.sourceBranch, prompt: input.options.prompt,
-        executable: input.options.executables?.[task.agent], codexResumeSessionId: input.options.codexResumeSessionId,
-        // Phase 2 2.3-6b-2: a round that forks a session (the review view's group and comparison rounds); resume wins when both are set (commands.ts).
-        codexForkSessionId: input.options.codexForkSessionId,
+        executable: input.options.executables?.[task.agent], ...(continuation ? { continuation } : {}),
         codexConfigOverrides: input.options.codexConfigOverrides, extraArgs: input.options.extraArgs,
         env: { ...input.options.env }, privateFiles,
       }, signal);
@@ -511,12 +516,15 @@ export async function runTaskAxProviderAgent(input: {
     const redactor = composeRedactors(input.redactor, createTaskRedactor({ secrets: withheld }), createProxyTaskTokenRedactor());
     const exitCode = await runAxExecution({ store: input.store, guest: input.guest, taskId: task.id, runOwner: input.runOwner,
       execution, timeoutMs: input.timeoutMs, redactor, signal, onPersistedOutput: input.onOutput,
-      ...(input.tokenPhase || input.options.codexForkSessionId
+      ...(input.tokenPhase || forkedFrom
         ? { agentUsage: {
           ...(input.tokenPhase ? { tokenPhase: input.tokenPhase } : {}),
-          ...(input.options.codexForkSessionId ? { forkedFrom: input.options.codexForkSessionId } : {}),
+          ...(forkedFrom ? { forkedFrom } : {}),
         } } : {}) });
     signal?.throwIfAborted(); input.onFinalizing?.();
+    if (input.stage === "initial" && exitCode === 0) {
+      await importAxBrowserScreenshot({ ...input, task, execution, signal }).catch(() => undefined);
+    }
     // Recorded with or without the writer: the Issue postflight and recovery read it from the Task.
     await recordAxProviderAgentResult(input.db, claim, writer);
     if (writer && exitCode !== 0) await releaseAxWorkspaceWriter(input.db, writer);

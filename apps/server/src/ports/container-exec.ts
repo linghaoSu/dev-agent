@@ -67,8 +67,8 @@ export interface ScopedAxToolRun {
   project: { id: number; pathWithNamespace: string };
   commit: string;
   command: readonly string[];
-  /** Uses trusted MR metadata. The prepared repository path is appended to command. */
-  checkout?: { mergeRequest: MergeRequestRef; additionalCommits?: readonly string[] };
+  /** Uses server-selected source metadata. The prepared repository path is appended to command. */
+  checkout?: { mergeRequest: MergeRequestRef; additionalCommits?: readonly string[] } | { kind: "project" };
   inputFiles?: Readonly<Record<string, Buffer>>;
   outputFiles?: readonly string[];
   timeoutMs: number;
