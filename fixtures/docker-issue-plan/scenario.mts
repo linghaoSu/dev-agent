@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { loadConfig } from "../../apps/server/src/config.ts";
+import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { taskAxSandboxRef } from "../../apps/server/src/ax-task-sandbox.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
 import { runnerContextReuseFromPayload } from "../../apps/server/src/context-reuse.ts";
@@ -42,6 +43,7 @@ if (axHost) await writeFile(join(codexAuth, "auth.json"), "{}", { mode: 0o600 })
 const git = await startIssueGitLab(repoRoot, false, 1, axHost);
 const config = loadConfig({
   ...(axHost ? process.env : {}),
+  ...(axHost ? { GITLAB_OAUTH_CLIENT_ID: "fixture-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-oauth-client-secret" } : {}),
   GITLAB_URL: git.origin, GITLAB_FE_PR_TOKEN: "synthetic-gitlab-token", GITLAB_FE_PR_TOKEN_NAME: "fixture-bot",
   GITLAB_WEBHOOK_SECRET: "synthetic-issue-webhook",
   PUBLIC_BASE_URL: "https://dev-agent.example", DEFAULT_AGENT: "codex", RUNNER_BACKEND: axHost ? "ax" : "docker",
@@ -76,15 +78,23 @@ const ax = axHost ? await connectAx() : undefined;
 const store = ax?.store ?? new InMemoryStore();
 const queue = createTaskQueue(undefined);
 const runner = ax?.backend.runner ?? new DockerAgentRunner();
+const user = { id: 1, username: "fixture", accessToken: "synthetic-oauth", email: "fixture@example.com",
+  scopes: ["api", "write_repository"], accessTokenExpiresAt: new Date(Date.now() + 600_000).toISOString() };
+const userAuth = ax ? new GitLabUserAuth(config, store) : undefined;
+if (userAuth) {
+  userAuth.authenticateUserId = async id => id === user.id ? user : undefined;
+  userAuth.hasProjectAccess = async actor => actor.id === user.id;
+}
 const workspaceProvider = new WorkspaceProvider({
   gitlabUrl: git.origin, gitlabToken: config.gitlabToken, gitlabUsername: config.botUsername,
   workspaceRoot: config.workspaceRoot, defaultBranch: "main",
 });
 const worker = await createEnforceWorker(store, config, runner, undefined, {
   workspaceProvider, gitlabClient: client, ...(ax ? { ax: ax.backend.worker } : {}),
+  ...(userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
 });
 queue.start(taskId => worker.processTask(taskId));
-const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client });
+const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client, userAuth });
 const containers = () => execFileSync("docker", ["ps", "-aq", "--filter", `ancestor=${image}`], { encoding: "utf8" }).trim();
 const actorTasks: ReturnType<typeof taskAxSandboxRef>[] = [];
 assert.equal(containers(), "");
