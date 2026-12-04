@@ -1,10 +1,28 @@
-import type { MergeRequestRef, ProjectRef } from "@ci-agent/shared";
+import type { MergeRequestRef, ProjectRef, Task } from "@ci-agent/shared";
 
 /** The owner and commits of a task-scoped read workspace. The head comes first. */
 export interface FixedRevisionWorkspace {
   mergeRequest: MergeRequestRef;
   ownerId: string;
   shas: readonly string[];
+}
+
+interface FixedRevisionRequest extends FixedRevisionWorkspace {
+  project: ProjectRef;
+  headSha: string;
+  shas: string[];
+}
+
+/** Build the read request from the saved task, independently of its runtime and filesystem. */
+export function fixedRevisionRequest(task: Pick<Task, "id" | "project" | "mergeRequest" | "headSha">,
+  requiredShas: readonly string[]): FixedRevisionRequest | undefined {
+  const { project, mergeRequest, headSha } = task;
+  if (!mergeRequest || !isCommitSha(headSha) || !Number.isSafeInteger(project?.id) || project.id <= 0 ||
+      typeof project.pathWithNamespace !== "string" || !project.pathWithNamespace.trim()) return undefined;
+  const request = { project, mergeRequest, headSha, ownerId: task.id, shas: [...new Set([headSha, ...requiredShas])] };
+  if (!matchesFixedRevision(request, headSha)) return undefined;
+  assertFixedRevisionProject(project, mergeRequest);
+  return request;
 }
 
 export function isCommitSha(value: unknown): value is string {

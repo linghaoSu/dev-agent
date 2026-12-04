@@ -11,7 +11,7 @@
  * fetched is only logged, and the read that needs it reports its own error.
  */
 import type { ProjectRef, Task } from "@ci-agent/shared";
-import { matchesFixedRevision, type FixedRevisionWorkspace } from "./fixed-revision-workspace.ts";
+import { fixedRevisionRequest, matchesFixedRevision, type FixedRevisionWorkspace } from "./fixed-revision-workspace.ts";
 
 export const AX_COMMITS_MAX = 16;
 
@@ -28,12 +28,10 @@ export function assertAxCommitsSource(source: AxCommitsSource, expectedHeadSha: 
 }
 
 /** The "commits" source of a read-only snapshot task, built from its stored record and the commits its handler reads. */
-export function axCommitsWorkspaceSource(task: Pick<Task, "id" | "mergeRequest" | "headSha">, requiredShas: readonly string[]): AxCommitsSource {
-  if (!task.mergeRequest || !task.headSha) throw new Error("Invalid AX commits workspace source");
-  const source: AxCommitsSource = { kind: "commits", mergeRequest: task.mergeRequest, ownerId: task.id,
-    shas: [...new Set([task.headSha, ...requiredShas])] };
-  assertAxCommitsSource(source, task.headSha);
-  return source;
+export function axCommitsWorkspaceSource(task: Pick<Task, "id" | "project" | "mergeRequest" | "headSha">, requiredShas: readonly string[]): AxCommitsSource {
+  const request = fixedRevisionRequest(task, requiredShas);
+  if (!request || request.shas.length > AX_COMMITS_MAX) throw new Error("Invalid AX commits workspace source");
+  return { kind: "commits", mergeRequest: request.mergeRequest, ownerId: request.ownerId, shas: request.shas };
 }
 
 /** A task-owned snapshot of a server-pinned project commit. */
