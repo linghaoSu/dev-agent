@@ -966,7 +966,6 @@ export function reduceTaskControl(previous: TaskControlState, action: TaskContro
 
 export interface TaskControlClaim { taskId: string; runOwner: string }
 interface TaskFacts {
-  privateReviewQuestion: boolean;
   id: string; status: string; agent: string; projectId: number; projectPath: string; mergeRequestIid: number | null; issueIid: number | null;
   trigger: TriggerType;
   sourceBranch: string | null; targetBranch: string | null; sourceProjectId: number | null;
@@ -1444,7 +1443,7 @@ function readControl(row: ControlRow): TaskControlState {
 
 async function lockTask(tx: Prisma.TransactionClient, input: TaskControlClaim, nativeObservation = false): Promise<TaskFacts> {
   id(input.taskId); id(input.runOwner);
-  const tasks = await tx.$queryRawUnsafe<TaskFacts[]>('SELECT id, status::text, agent::text, trigger::text, "privateReviewQuestion", "projectId", "projectPath", "mergeRequestIid", "sourceBranch", "targetBranch", "sourceProjectId", "issueIid", "headSha", generation, "workspacePath", "payloadJson", "triggerActorJson", "approvalActorJson", "runOwner", "runClaimUntil", "runnerExecutionJson" FROM "Task" WHERE id = $1 FOR UPDATE', input.taskId);
+  const tasks = await tx.$queryRawUnsafe<Array<TaskFacts & { privateReviewQuestion: boolean }>>('SELECT id, status::text, agent::text, trigger::text, "privateReviewQuestion", "projectId", "projectPath", "mergeRequestIid", "sourceBranch", "targetBranch", "sourceProjectId", "issueIid", "headSha", generation, "workspacePath", "payloadJson", "triggerActorJson", "approvalActorJson", "runOwner", "runClaimUntil", "runnerExecutionJson" FROM "Task" WHERE id = $1 FOR UPDATE', input.taskId);
   const task = tasks[0];
   if (!task || task.privateReviewQuestion || task.status !== "RUNNING") fail("running_task_required");
   await assertLiveTaskClaim(tx, input);
