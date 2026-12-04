@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { AxGuestClient, AxProcess } from "../packages/runner/src/ax/guest.ts";
 import type { AxSessionCheckpoint } from "../apps/server/src/ax-session-runtime.ts";
-import { createAxSessionTerminal, recoverAxSessionTerminalResize } from "../apps/server/src/ax-session-terminal.ts";
-import { assertAxSessionTerminalState, assertAxSessionTerminalTransition, type AxSessionTerminalState } from "../apps/server/src/ax-session-terminal-state.ts";
+import { createAxSessionTerminal, recoverAxSessionTerminalResize } from "../apps/server/src/runtime/ax/session/terminal.ts";
+import { assertAxSessionTerminalState, assertAxSessionTerminalTransition, type AxSessionTerminalState } from "../apps/server/src/runtime/ax/session/terminal-state.ts";
 
 const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 const nativePath = "/pnpm/global/5/node_modules/codex/vendor/x86_64-unknown-linux-musl/bin/codex";
