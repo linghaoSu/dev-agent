@@ -156,9 +156,29 @@ try {
   cancelled.catch(() => {});
   await until(async () => await requestCount() === 3);
   abort.abort();
-  await assert.rejects(cancelled, /^Error: Private Docker evidence failed at Codex execution$/);
+  const stoppedRun = await cancelled.then(() => undefined, error => error);
+  assert(stoppedRun instanceof DockerPrivateEvidenceFailedError);
+  assert.equal(stoppedRun.receipt.taskId, stopped.taskId);
+  assert.equal(stoppedRun.receipt.attemptId, "cancelled");
   assert.equal(await activeContainers(), "");
-  console.log(`docker-private-evidence container=${id} image=${image} result=verified two_connections=verified lost_ack=no_start failure=removed_and_settled cancelled_container=removed`);
+  assert.equal(await database.secondary.fail({ ...stopped, runOwner: "other-worker" }, stoppedRun.receipt), false);
+  assert.equal(await database.secondary.fail(stopped, stoppedRun.receipt), true);
+  assert.equal(await database.primary.fail(stopped, stoppedRun.receipt), false);
+  await assert.rejects(runDockerPrivateEvidence(runtime, {
+    ...task, taskId: stopped.taskId, attemptId: "retry-cancelled",
+    claimContainer: identity => database.primary.claim(stopped, identity),
+  }), /Private Docker evidence claim is unconfirmed/);
+  assert.equal(await activeContainers(), "");
+  assert.equal(await requestCount(), 3);
+
+  const beforeClaim = new AbortController();
+  beforeClaim.abort();
+  const early = await runDockerPrivateEvidence(runtime, {
+    ...task, taskId: stopped.taskId, attemptId: "pre-cancelled", signal: beforeClaim.signal,
+    claimContainer: () => { throw new Error("Cancelled launch reached claim"); },
+  }).then(() => undefined, error => error);
+  assert.equal(early, beforeClaim.signal.reason);
+  console.log(`docker-private-evidence container=${id} image=${image} result=verified two_connections=verified lost_ack=no_start failure=removed_and_settled cancellation=removed_and_settled`);
 } finally {
   const remaining = await activeContainers().catch(() => "");
   for (const id of remaining.split("\n").filter(Boolean)) await run("rm", "-f", id).catch(() => "");

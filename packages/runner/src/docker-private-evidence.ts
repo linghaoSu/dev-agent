@@ -145,7 +145,7 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     if (!safe || safe.length > 24_000) throw new Error("Private Docker evidence has no bounded answer");
     answer = safe;
   } catch (error) {
-    if (!claimedIdentity || signal?.aborted) throw error;
+    if (!claimedIdentity) throw error;
     // An acknowledged claim can become terminal only after its exact container
     // is removed below. Never include native stdout/stderr in the failure.
   } finally {
@@ -160,6 +160,6 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     }
   }
   if (!claimedIdentity) throw new Error("Private Docker evidence claim is unconfirmed");
-  if (!answer) throw new DockerPrivateEvidenceFailedError({ ...claimedIdentity, outcome: "failed", removed: true });
+  if (!answer || signal?.aborted) throw new DockerPrivateEvidenceFailedError({ ...claimedIdentity, outcome: "failed", removed: true });
   return { answer, receipt: { ...claimedIdentity, exitCode: 0, removed: true } };
 }
