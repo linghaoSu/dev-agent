@@ -11,7 +11,7 @@ python3 scripts/merge-reviewed-pr.py 123 --merge
 The first command is read-only. The second checks again, then requests a squash
 merge with GitHub's expected head SHA. The tool requires Copilot approval of
 that specific commit, no unresolved review discussions, and successful
-required jobs in the latest attempt of the pull request's normal CI workflow.
+required checks from GitHub's native `gh pr checks --required` command.
 It stops on failed, pending, or missing evidence.
 
 This is a maintainer tool. Repository rules still enforce their configured
