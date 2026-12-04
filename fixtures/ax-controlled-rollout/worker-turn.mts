@@ -27,10 +27,15 @@ import { defaultTaskHandlers } from "../../tests/helpers/enforce-worker.ts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const appTemp = await mkdtemp(path.join(tmpdir(), "controlled-rollout-worker-"));
+const credentialRoot = path.join(appTemp, "credentials");
 const config = loadConfig({
-  ...process.env, GITLAB_FE_PR_TOKEN: "synthetic-gitlab-key", CREDENTIALS_ROOT: path.join(appTemp, "credentials"), WORKSPACE_ROOT: path.join(appTemp, "workspaces"),
+  ...process.env, GITLAB_FE_PR_TOKEN: "synthetic-gitlab-key",
+  CREDENTIALS_ROOT: credentialRoot, CREDENTIALS_ROOT_HOST: credentialRoot,
+  WORKSPACE_ROOT: path.join(appTemp, "workspaces"),
 });
 assert(config.credentialsRoot && config.databaseUrl && config.ax?.substrateAddress && config.taskControl);
+assert.equal(config.credentialsRoot, credentialRoot);
+assert.equal(config.credentialsRootHost, credentialRoot);
 assert.equal(config.runnerBackend, "docker");
 assert.deepEqual(config.axProjects, ["123"]);
 assert.equal(config.gitlabUrl, "http://git-fixture.ax-controlled-rollout.svc.cluster.local:8080");
