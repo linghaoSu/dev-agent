@@ -1,5 +1,5 @@
 import path from "node:path";
-import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { expect, it, vi } from "vitest";
 import type { Task } from "../packages/shared/src/types.ts";
@@ -16,13 +16,15 @@ it("publishes one PNG for the exact AX claim through the existing browser artifa
       task: { atespace: "test", name: "test-actor" },
     };
     const task = {
-      id: "test-task", project: { id: 7 } as Task["project"], mergeRequest: { iid: 5 } as Task["mergeRequest"], status: "RUNNING", runOwner: "owner", runClaimUntil: new Date(Date.now() + 60_000).toISOString(),
+      id: "test-task", project: { id: 7 } as Task["project"], mergeRequest: { iid: 5 } as Task["mergeRequest"], status: "RUNNING", runOwner: "owner", runClaimUntil: "2025-01-01T00:00:01.000Z",
       runnerExecution: { backend: "ax", revision: 1, execution, phase: "exited", exitCode: 0, offsets: { stdout: 0, stderr: 0 } },
     } satisfies Pick<Task, "id" | "project" | "mergeRequest" | "status" | "runOwner" | "runClaimUntil" | "runnerExecution">;
     const row = {
       ...task, runClaimUntil: new Date(task.runClaimUntil), runnerExecutionJson: task.runnerExecution,
     };
+    let databaseNow = new Date("2025-01-01T00:00:00.000Z");
     const db = {
+      $queryRaw: async () => [{ now: databaseNow }],
       $transaction: async (callback: (tx: unknown) => Promise<void>) => {
         const staging = (await readdir(root)).filter((name) => name.startsWith(".ax-screenshot-"));
         expect(staging).toHaveLength(1);
@@ -30,7 +32,7 @@ it("publishes one PNG for the exact AX claim through the existing browser artifa
         const mrEntries = await readdir(path.join(root, "mr", "7", "5"));
         expect(mrEntries.every((entry) => entry === task.id)).toBe(true);
         return callback({
-          $queryRaw: async () => [{ now: new Date() }],
+          $queryRaw: async () => [{ now: databaseNow }],
           task: { findUnique: async () => row },
         });
       },
@@ -48,9 +50,15 @@ it("publishes one PNG for the exact AX claim through the existing browser artifa
       execution, runOwner: task.runOwner,
     };
     const dir = path.join(root, "mr", "7", "5", task.id);
+    await mkdir(dir, { recursive: true });
+    databaseNow = new Date(task.runClaimUntil);
+    await importAxBrowserScreenshot(input);
+    expect(startProcess).not.toHaveBeenCalled();
+    databaseNow = new Date("2025-01-01T00:00:00.000Z");
     row.runOwner = "replacement";
     await importAxBrowserScreenshot(input);
     expect((await readBrowserArtifacts(dir)).available).toBe(false);
+    expect(await readdir(dir)).toEqual([]);
 
     row.runOwner = task.runOwner;
     await importAxBrowserScreenshot(input);

@@ -4,13 +4,14 @@ import type { BatchExecutionOptions } from "@ci-agent/runner";
 import { requestedBatchResumeId } from "@ci-agent/runner/src/commands.ts";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
-import { axExecutionDirectory, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
+import { axBrowserArtifactEnvironment, axExecutionDirectory, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
 import { composeRedactors, createTaskRedactor, type SecretRedactor } from "@ci-agent/shared";
 import type { AppConfig } from "./config.ts";
 import type { TaskStore } from "./store.ts";
 import { assertInjectionUnderEnforce, type CredentialInjection } from "./credential-injection.ts";
 import { credentialServerDir } from "./credential-dirs.ts";
 import { providerResolvedFromTask } from "./provider-config.ts";
+import { importAxBrowserScreenshot } from "./ax-browser-artifact.ts";
 import { prepareAxCredentialFiles } from "./ax-credential-files.ts";
 import { persistAxCredentialRefresh, readAxCredentialRefresh, readAxExecutionCredentialTokens } from "./ax-credential-refresh.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey, AxCredentialBusyError,
@@ -112,11 +113,13 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
       const markers = task.payload as { runnerControlledStop?: TaskControlledStopAttestation; runnerControlledFailureStop?: TaskControlledFailureStopAttestation } | undefined;
       const stop = state?.failure ? markers?.runnerControlledFailureStop : markers?.runnerControlledStop;
       if (!state || !saved && !stop) throw new Error("AX controlled released result has no confirmed stop identity");
-      await persistStop(state, saved ?? stop!.record);
+      const record = saved ?? stop!.record;
+      await persistStop(state, record);
       if (state.failure) { await releaseFailureWriter(state); return 1; }
       // The native owner exits 0 after a confirmed stop even when Codex failed
       // the turn; recovery must report that failure like the first attempt.
       if (failedFinalTurn(state)) return 1;
+      await collectScreenshot(record.plan.execution, input.options.abortSignal);
     } catch (error) { throw new AxAgentExecutionPendingError(error); }
     return result.exitCode;
   }
@@ -182,7 +185,8 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
         pins: input.runtime.pins, isolationPolicy: input.runtime.isolationPolicy,
         ...(input.writeScope ? { writeScope: input.writeScope } : {}),
         environment: { GITLAB_PROJECT: task.project.pathWithNamespace, ...(input.options.sourceBranch ? { GITLAB_PROJECT_BRANCH: input.options.sourceBranch } : {}),
-          ...input.options.env, ...credentials.env, ...proxyMarker }, privateFiles: [...privateFiles, ...input.privateFiles ?? []],
+          ...input.options.env, ...credentials.env, ...proxyMarker,
+          ...axBrowserArtifactEnvironment(input.options.env, axExecutionDirectory(AX_WORKSPACE_ROOT, executionId)) }, privateFiles: [...privateFiles, ...input.privateFiles ?? []],
         ...(credentials.socksProxyUrl !== undefined ? { socksProxyUrl: credentials.socksProxyUrl } : {}),
       };
       prepared = prepareControlledRuntime(preparation); plan = prepared.plan;
@@ -291,7 +295,9 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
       } });
     // The final AUTO turn was finalized either way; only a completed turn succeeds.
     const final = await input.controlStore.get(task.id);
-    return final?.completion && final.activeTurn?.id === final.completion.turnId && final.activeTurn.status === "completed" ? 0 : 1;
+    if (!final?.completion || final.activeTurn?.id !== final.completion.turnId || final.activeTurn.status !== "completed") return 1;
+    await collectScreenshot(plan.execution, controller.signal);
+    return 0;
   } catch (error) {
     if (error instanceof ControlledWorkerHandoffFailedError) return 1;
     const stopped = ((await input.store.getTask(task.id))?.runnerExecution as typeof previous & { controlledRuntime?: ControlledRuntimeRecord })?.controlledRuntime;
@@ -304,6 +310,12 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
     throw new AxAgentExecutionPendingError(error);
   }
   finally { clearTimeout(timer); input.options.abortSignal?.removeEventListener("abort", abort); }
+
+  async function collectScreenshot(execution: AxExecution, signal: AbortSignal | undefined): Promise<void> {
+    if (input.stage === "initial" && task) {
+      await importAxBrowserScreenshot({ ...input, task, execution, signal }).catch(() => undefined);
+    }
+  }
 
   async function finalizeBootstrapFailure(record: ControlledRuntimeRecord): Promise<void> {
     assertControlledRuntimeTransition(record, record); assertControlledBootstrapFailure(record); assertPlan(record.plan);

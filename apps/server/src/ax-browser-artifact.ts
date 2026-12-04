@@ -20,7 +20,7 @@ export async function importAxBrowserScreenshot(input: {
   config: Pick<AppConfig, "browserArtifactRoot" | "seleniumRemoteUrl">;
   guest: Pick<AxGuestClient, "startProcess" | "followProcess">;
   store: Pick<TaskQueueStore, "getTask">;
-  db: Pick<PrismaClient, "$transaction">;
+  db: Pick<PrismaClient, "$queryRaw" | "$transaction">;
   execution: AxExecution;
   runOwner: string;
   signal?: AbortSignal;
@@ -39,7 +39,7 @@ export async function importAxBrowserScreenshot(input: {
   }
 
   signal?.throwIfAborted();
-  if (!stillOwned(await store.getTask(task.id) ?? undefined, Date.now())) return;
+  if (!stillOwned(await store.getTask(task.id) ?? undefined, (await databaseClock(input.db)).getTime())) return;
   const process = await guest.startProcess(execution.task, {
     command: ["/usr/local/bin/node", helper, execution.executionId],
     cwd: "/workspace", timeoutMs: 10_000,
@@ -90,7 +90,7 @@ export async function importAxBrowserScreenshot(input: {
         runnerExecution: row.runnerExecutionJson as unknown as RunnerExecutionCheckpoint,
       }, (await databaseClock(tx)).getTime())) return;
       // Publish the complete directory while the exact owner is still fenced.
-      // A nonempty task directory wins, including on recovery.
+      // Linux replaces a pre-created empty directory. A nonempty one wins.
       await rename(stage, target);
     });
   } finally {

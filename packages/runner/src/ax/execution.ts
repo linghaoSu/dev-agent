@@ -44,6 +44,11 @@ export function axExecutionDirectory(workspace: string, executionId: string): st
   return path.posix.join(workspace, ".ci-agent", "executions", executionId);
 }
 
+export function axBrowserArtifactEnvironment(env: Record<string, string> | undefined, directory: string): Record<string, string> {
+  if (!env?.SELENIUM_REMOTE_URL || !env.BROWSER_TASK_ARTIFACT_DIR) return {};
+  return { BROWSER_TASK_ARTIFACT_DIR: path.posix.join(directory, "browser-artifacts") };
+}
+
 export async function prepareAxAgentExecution(
   guest: AxGuestClient,
   task: AxTaskRef,
@@ -64,9 +69,7 @@ export async function prepareAxAgentExecution(
     env: { GITLAB_PROJECT: input.projectPath,
       ...(input.sourceBranch ? { GITLAB_PROJECT_BRANCH: input.sourceBranch } : {}),
       ...input.env,
-      ...(input.env?.SELENIUM_REMOTE_URL && input.env?.BROWSER_TASK_ARTIFACT_DIR ? {
-        BROWSER_TASK_ARTIFACT_DIR: path.posix.join(directory, "browser-artifacts"),
-      } : {}),
+      ...axBrowserArtifactEnvironment(input.env, directory),
       HOME: path.posix.join(directory, "private"), CI_AGENT_RUNNER_AGENT: input.agent },
   }, signal);
 }
