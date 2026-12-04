@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { PreparedWorkspace } from "./workspace.ts";
+import { assertFixedRevisionProject, isCommitSha } from "./fixed-revision-workspace.ts";
 import { assertAxCommitsSource, assertAxProjectSource } from "./ax-workspace-commits.ts";
 import { assertAxInstallInputs } from "./ax-agent-inputs.ts";
 import type { AxWorkspaceInput, AxWorkspaceOperation, AxWorkspaceOperationInput, AxWorkspaceOperationResult } from "./ax-workspace-types.ts";
@@ -36,7 +37,10 @@ export async function prepareAxWorkspaceExecution(
     throw new Error("AX workspace requires a pinned commit SHA and valid execution identity");
   }
   // Phase 2 2.3-3: checked here before upload, and again by the in-sandbox command before any Git.
-  if (input.source.kind === "commits") assertAxCommitsSource(input.source, input.expectedHeadSha);
+  if (input.source.kind === "commits") {
+    assertAxCommitsSource(input.source, input.expectedHeadSha);
+    assertFixedRevisionProject(input.project, input.source.mergeRequest);
+  }
   if (input.source.kind === "project") assertAxProjectSource(input.source, input.project, input.expectedHeadSha);
   return prepareWorkspaceCommand(guest, task, executionId, "prepare", input, signal);
 }
@@ -86,7 +90,7 @@ export async function readAxPreparedWorkspace(
 ): Promise<PreparedWorkspace> {
   const result = await readWorkspaceReceipt(guest, execution, signal);
   const prefix = `${AX_WORKSPACE_ROOT}/repositories/`;
-  if (result.version !== 1 || typeof result.headSha !== "string" || !/^[a-f0-9]{40}$/.test(result.headSha) ||
+  if (result.version !== 1 || !isCommitSha(result.headSha) ||
       (expectedHeadSha !== undefined && result.headSha !== expectedHeadSha) || typeof result.workspacePath !== "string" ||
       !result.workspacePath.startsWith(prefix) || result.workspacePath.slice(prefix.length).includes("/") ||
       !/^[A-Za-z0-9_.-]+$/.test(result.workspacePath.slice(prefix.length)) ||
