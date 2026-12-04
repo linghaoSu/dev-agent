@@ -123,6 +123,10 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     await once(server, "listening");
     return new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
   }
+  assert.throws(() => createDockerQuestionResponsesRelay({
+    scope: relayed, grants: primary, upstream: new URL("http://provider.example.invalid/v1/responses"),
+    upstreamAuthorization: "Bearer synthetic-upstream-only",
+  }), /Invalid private question Responses upstream/);
   const providerUrl = await listen(provider);
   const relay = createDockerQuestionResponsesRelay({
     scope: relayed, grants: primary, upstream: new URL("/v1/responses", providerUrl),

@@ -52,7 +52,8 @@ export function createDockerQuestionResponsesRelay(options: {
   upstreamAuthorization: string;
 }) {
   const upstreamUrl = new URL(options.upstream);
-  if (!["https:", "http:"].includes(upstreamUrl.protocol) || upstreamUrl.pathname !== "/v1/responses" ||
+  const localHttp = upstreamUrl.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(upstreamUrl.hostname);
+  if ((!localHttp && upstreamUrl.protocol !== "https:") || upstreamUrl.pathname !== "/v1/responses" ||
       upstreamUrl.username || upstreamUrl.password || upstreamUrl.search || upstreamUrl.hash ||
       !/^Bearer [!-~]{1,4096}$/.test(options.upstreamAuthorization)) {
     throw new Error("Invalid private question Responses upstream");
