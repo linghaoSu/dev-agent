@@ -17,9 +17,9 @@ function graphTool(tools) {
     if (tool.type === "function" && typeof tool.name === "string" && tool.name.endsWith("__codegraph_explore")) {
       return { name: tool.name };
     }
-    if (tool.type === "namespace" && typeof tool.name === "string" &&
-        tool.name.includes("codegraph") && tool.tools?.some(entry => entry.name === "codegraph_explore")) {
-      return { name: "codegraph_explore", namespace: tool.name };
+    if (tool.type === "namespace" && typeof tool.name === "string" && tool.name.includes("codegraph")) {
+      const entry = tool.tools?.find(candidate => /(^|__)codegraph_explore$/.test(candidate.name));
+      if (entry) return { name: entry.name, namespace: tool.name };
     }
   }
 }
@@ -61,7 +61,7 @@ const upstream = createServer(async (request, reply) => {
       if (!tool && parsed.tools?.some(entry => entry.type === "tool_search" && entry.execution === "client")) {
         receipt.discovered = true;
         return responded(toolStream({ type: "tool_search_call", id: "tsc_graph", call_id: "search_graph",
-          execution: "client", status: "completed", arguments: { query: "CodeGraph codegraph_explore" } }, parsed.model));
+          execution: "client", status: "completed", arguments: { query: "codegraph_explore" } }, parsed.model));
       }
     }
     if (receipt.requests === (receipt.discovered ? 2 : 1)) {
@@ -73,7 +73,10 @@ const upstream = createServer(async (request, reply) => {
         assert.equal(available, undefined, "CodeGraph was available with install disabled");
         return responded(responseStream("No CodeGraph tool.", parsed.model));
       }
-      assert(available, "CodeGraph missing from model tools after discovery");
+      const names = [...parsed.tools ?? [], ...discovery?.tools ?? []].slice(0, 24).map(entry => ({
+        type: entry.type, name: entry.name, tools: entry.tools?.slice(0, 8).map(nested => nested.name),
+      }));
+      assert(available, `CodeGraph missing from model tools after discovery: ${JSON.stringify(names).slice(0, 600)}`);
       return responded(callTool(available, parsed.model));
     }
     const output = parsed.input?.find(item => item.type === "function_call_output" && item.call_id === "call_graph");
@@ -132,7 +135,11 @@ async function testLaunch(launch) {
     assert.equal(receipt.requests, (mode === "enabled" ? 2 : 1) + Number(Boolean(receipt.discovered)));
     return { ...receipt, exitCode: exit.exitCode };
   } catch (error) {
-    throw new Error(`${mode}: ${receipt.failure ?? error.message}; ${String(error.stderr ?? "").slice(-1200)}`);
+    const config = await readFile(path.join(execution.directory, "private/.codex/config.toml"), "utf8").catch(() => "");
+    const mcpSection = config.includes("[mcp_servers.codegraph]");
+    const setup = await readFile(path.join(execution.directory, "stdout.log"), "utf8").catch(() => "");
+    const diagnostic = setup.split("\n").filter(line => /mcp|codegraph/i.test(line)).slice(-4).join("\n").slice(-650);
+    throw new Error(`${mode}: ${receipt.failure ?? error.message}; configured=${mcpSection}; ${String(error.stderr ?? "").slice(-1000)}; events=${diagnostic}`);
   } finally {
     await rm(execution.directory, { recursive: true, force: true });
     await rm(workspace, { recursive: true, force: true });
