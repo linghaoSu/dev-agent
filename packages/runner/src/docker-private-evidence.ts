@@ -14,8 +14,14 @@ interface EvidenceDockerRuntime {
   image: string;
   network: string;
   responsesBaseUrl: string;
-  /** Scoped separately from the normal runner's credential mounts and provider configuration. */
-  apiKey: string;
+  authorizeResponses(identity: Readonly<DockerPrivateEvidenceIdentity>, signal: AbortSignal):
+    Promise<DockerPrivateResponsesGrant | null>;
+}
+
+interface DockerPrivateResponsesGrant {
+  /** Short-lived relay bearer, never an upstream or normal task credential. */
+  bearer: string;
+  revoke(): Promise<void>;
 }
 
 export interface DockerPrivateEvidenceIdentity {
@@ -63,6 +69,28 @@ function docker(args: string[], options: {
   });
 }
 
+async function withControlDeadline<T>(
+  signal: AbortSignal | undefined,
+  action: (bounded: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const deadline = AbortSignal.timeout(controlTimeout);
+  const bounded = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  let rejectControl!: (reason: unknown) => void;
+  const interrupted = new Promise<never>((_resolve, reject) => { rejectControl = reject; });
+  const onAbort = addAbortListener(bounded, () => rejectControl(bounded.reason));
+  try {
+    return await Promise.race([
+      Promise.resolve().then(() => {
+        bounded.throwIfAborted();
+        return action(bounded);
+      }),
+      interrupted,
+    ]);
+  } finally {
+    onAbort[Symbol.dispose]();
+  }
+}
+
 /** Execute one already authorized and rendered question. Callers receive no
  * raw transcript and must separately authorize the result before publishing. */
 export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, input: {
@@ -77,7 +105,6 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
 }): Promise<DockerPrivateEvidenceResult> {
   const imageId = runtime.image;
   if (!/^sha256:[a-f0-9]{64}$/.test(imageId) || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(runtime.network) ||
-      !/^[!-~]{1,4096}$/.test(runtime.apiKey) ||
       ![input.taskId, input.attemptId].every(id => /^[a-zA-Z0-9_-]{1,128}$/.test(id)) ||
       !input.prompt.trim() || Buffer.byteLength(input.prompt) > 128 * 1024 ||
       !Number.isSafeInteger(input.timeoutMs) || input.timeoutMs < 1 || input.timeoutMs > 120_000) {
@@ -105,6 +132,8 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   let containerId: string | undefined;
   let claimedIdentity: DockerPrivateEvidenceIdentity | undefined;
   let answer: string | undefined;
+  let grant: DockerPrivateResponsesGrant | undefined;
+  let grantUnconfirmed = false;
   try {
     const id = await docker([
       "create", "--name", name, "--interactive", "--pull", "never", "--network", networkId,
@@ -126,37 +155,38 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
       imageId, containerId: id,
     };
     signal?.throwIfAborted();
-    const deadline = AbortSignal.timeout(controlTimeout);
-    const claimSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-    let rejectClaim!: (reason: unknown) => void;
-    const interrupted = new Promise<never>((_resolve, reject) => { rejectClaim = reject; });
-    const onAbort = addAbortListener(claimSignal, () => rejectClaim(claimSignal.reason));
     try {
-      const claimed = await Promise.race([
-        Promise.resolve().then(() => {
-          claimSignal.throwIfAborted();
-          return input.claimContainer(Object.freeze(identity));
-        }),
-        interrupted,
-      ]);
+      const claimed = await withControlDeadline(signal, () => input.claimContainer(Object.freeze(identity)));
       if (claimed !== true) throw new Error("Claim refused");
     } catch {
-      // A pending callback may commit later. It no longer owns this launch,
-      // and only a confirmed claim can yield a terminal execution receipt.
+      // A late database claim never authorizes starting this invocation.
       throw new Error("Private Docker evidence claim is unconfirmed");
-    } finally {
-      onAbort[Symbol.dispose]();
     }
     claimedIdentity = identity;
+    grantUnconfirmed = true;
+    await withControlDeadline(signal, async bounded => {
+      const issued = await runtime.authorizeResponses(identity, bounded);
+      if (bounded.aborted) {
+        // The relay may finish issuing after cancellation. Never pass its bearer
+        // to Docker, even if revocation itself cannot be confirmed.
+        await issued?.revoke();
+        return;
+      }
+      grant = issued ?? undefined;
+      grantUnconfirmed = false;
+    });
     signal?.throwIfAborted();
+    if (!grant || !/^[!-~]{1,4096}$/.test(grant.bearer)) {
+      throw new Error("Private Docker evidence authorization was refused");
+    }
     const stdout = await docker(["start", "--attach", "--interactive", id], {
-      stage: "Codex execution", signal, timeout: input.timeoutMs, stdin: `${runtime.apiKey}\n${input.prompt}`,
+      stage: "Codex execution", signal, timeout: input.timeoutMs, stdin: `${grant.bearer}\n${input.prompt}`,
     });
     const status = await docker(["container", "inspect", "--format", "{{.Id}} {{.State.Status}} {{.State.ExitCode}}", id],
       { stage: "exit inspection", signal });
     if (status !== `${id} exited 0`) throw new Error("Private Docker evidence lacks a successful exit");
     const output = finalAssistantMessage(parseAgentTranscript(stdout.split("\n").map(message => ({ stream: "stdout" as const, timestamp: "", message }))));
-    const safe = output && createTaskRedactor({ secrets: [runtime.apiKey] }).redact(output).trim();
+    const safe = output && createTaskRedactor({ secrets: [grant.bearer] }).redact(output).trim();
     if (!safe || safe.length > 24_000) throw new Error("Private Docker evidence has no bounded answer");
     answer = safe;
   } catch (error) {
@@ -164,16 +194,27 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     // An acknowledged claim can become terminal only after its exact container
     // is removed below. Never include native stdout/stderr in the failure.
   } finally {
-    // The random name is reserved for this invocation. It lets cleanup reconcile
-    // an interrupted create even when Docker did not return the new ID.
-    if (containerId) {
-      if (await docker(["rm", "-f", containerId], { stage: "container removal" }) !== containerId) {
-        throw new Error("Private Docker evidence container removal is unconfirmed");
+    try {
+      // The random name reconciles an interrupted create with no returned ID.
+      if (containerId) {
+        if (await docker(["rm", "-f", containerId], { stage: "container removal" }) !== containerId) {
+          throw new Error("Private Docker evidence container removal is unconfirmed");
+        }
+      } else {
+        await docker(["rm", "-f", name], { stage: "unconfirmed container removal" }).catch(() => undefined);
       }
-    } else {
-      await docker(["rm", "-f", name], { stage: "unconfirmed container removal" }).catch(() => undefined);
+    } finally {
+      const issued = grant;
+      if (issued) {
+        try {
+          await withControlDeadline(undefined, () => issued.revoke());
+        } catch {
+          throw new Error("Private Docker evidence grant revocation is unconfirmed");
+        }
+      }
     }
   }
+  if (grantUnconfirmed) throw new Error("Private Docker evidence grant is unconfirmed");
   if (!claimedIdentity) throw new Error("Private Docker evidence claim is unconfirmed");
   if (!answer || signal?.aborted) throw new DockerPrivateEvidenceFailedError({ ...claimedIdentity, outcome: "failed", removed: true });
   return { answer, receipt: { ...claimedIdentity, exitCode: 0, removed: true } };

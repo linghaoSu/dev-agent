@@ -14,7 +14,20 @@ const image = process.env.EVIDENCE_FIXTURE_IMAGE!;
 const key = "synthetic-scoped-responses-key";
 const marker = "selected-old-side-synthetic-symbol";
 const prompt = `Question: What changed? Fixed evidence: old side, src/example.ts:12: ${marker}`;
-const runtime = { image, network, responsesBaseUrl: `http://${provider}:8080/v1`, apiKey: key };
+let grantCount = 0;
+const grantFile = "/tmp/fixture-grant";
+const runtime = {
+  image, network, responsesBaseUrl: `http://${provider}:8080/v1`,
+  async authorizeResponses(identity: { containerId: string }) {
+    assert.equal(await run("inspect", "--format", "{{.State.Status}}", identity.containerId), "created");
+    await run("exec", provider, "touch", grantFile);
+    grantCount++;
+    return { bearer: key, revoke: () => run("exec", provider, "rm", grantFile).then(() => undefined) };
+  },
+};
+function grantPresent() {
+  return run("exec", provider, "test", "-f", grantFile).then(() => true, () => false);
+}
 const task = { taskId: "synthetic-task", attemptId: "initial", prompt, timeoutMs: 45_000 };
 
 async function until(check: () => Promise<boolean>) {
@@ -67,6 +80,8 @@ try {
   assert(rejectedId && rejectedId !== firstId);
   assert.equal(await activeContainers(), firstId);
   assert.equal(await requestCount(), 0);
+  assert.equal(grantCount, 0);
+  assert.equal(await grantPresent(), false);
   allowDispatch.resolve();
   await until(async () => {
     if (captureError) throw captureError;
@@ -207,6 +222,49 @@ try {
   assert.equal(await activeContainers(), "");
   assert.equal(await requestCount(), 3);
 
+  assert.equal(grantCount, 3);
+  assert.equal(await grantPresent(), false);
+
+  const authorizing = await database.create();
+  const cancelAuthorization = new AbortController();
+  const grantReceived = Promise.withResolvers<string>();
+  const allowLateGrant = Promise.withResolvers<void>();
+  const revokedLateGrant = Promise.withResolvers<void>();
+  const pendingAuthorization = runDockerPrivateEvidence({
+    ...runtime,
+    async authorizeResponses(identity, signal) {
+      const issued = await runtime.authorizeResponses(identity);
+      grantReceived.resolve(identity.containerId);
+      await allowLateGrant.promise;
+      assert.equal(signal.aborted, true);
+      return {
+        bearer: issued.bearer,
+        async revoke() {
+          await issued.revoke();
+          revokedLateGrant.resolve();
+        },
+      };
+    },
+  }, {
+    ...task, taskId: authorizing.taskId, attemptId: "cancel-authorization",
+    signal: cancelAuthorization.signal,
+    claimContainer: identity => database.primary.claim(authorizing, identity),
+  });
+  pendingAuthorization.catch(error => grantReceived.reject(error));
+  const pendingId = await grantReceived.promise;
+  assert.equal(await grantPresent(), true);
+  cancelAuthorization.abort();
+  await assert.rejects(pendingAuthorization, /grant is unconfirmed/);
+  await assert.rejects(run("inspect", pendingId));
+  assert.equal(await requestCount(), 3);
+  allowLateGrant.resolve();
+  await Promise.race([
+    revokedLateGrant.promise,
+    delay(5_000, undefined, { ref: false }).then(() => { throw new Error("The late grant was not revoked"); }),
+  ]);
+  assert.equal(await grantPresent(), false);
+  assert.equal(await requestCount(), 3);
+
   const beforeClaim = new AbortController();
   beforeClaim.abort();
   const early = await runDockerPrivateEvidence(runtime, {
@@ -214,7 +272,7 @@ try {
     claimContainer: () => { throw new Error("Cancelled launch reached claim"); },
   }).then(() => undefined, error => error);
   assert.equal(early, beforeClaim.signal.reason);
-  console.log(`docker-private-evidence container=${id} image=${image} result=verified two_connections=verified lost_ack=no_start late_ack=no_start failure=removed_and_settled cancellation=removed_and_settled`);
+  console.log(`docker-private-evidence container=${id} image=${image} result=verified two_connections=verified lost_ack=no_start late_ack=no_start failure=removed_and_settled cancellation=removed_and_settled post_claim_grant=verified late_grant=revoked_without_start`);
 } finally {
   const remaining = await activeContainers().catch(() => "");
   for (const id of remaining.split("\n").filter(Boolean)) await run("rm", "-f", id).catch(() => "");
