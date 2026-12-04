@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { readFile, rename, rm, symlink, truncate } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -15,6 +14,16 @@ if (process.env.FIXTURE_MODE === "page") {
     response.end(`<!doctype html><title>AX Selenium fixture</title><div id="proof" style="width:96px;height:64px;background:#1257b0;color:white">${marker}</div>`);
   }).listen(80, "0.0.0.0");
 } else {
+  const executionId = "agent-" + "a".repeat(64);
+  const artifactRoot = `/workspace/.ci-agent-runtime/.ci-agent/executions/${executionId}/browser-artifacts`;
+  const helper = (id = executionId) => run(process.execPath, ["/fixture/ax-browser-screenshot.mjs", id], {
+    encoding: "buffer", maxBuffer: 128 * 1024, timeout: 5000,
+  });
+  const refused = async (id) => {
+    const result = await helper(id).then(() => undefined, (error) => error);
+    if (result?.code !== 1 || result.stdout?.length !== 0) throw new Error("Guest reader did not refuse unsafe evidence");
+  };
+
   const remote = process.env.SELENIUM_REMOTE_URL;
   if (!/^http:\/\/(?:[0-9]+\.){3}[0-9]+:4444\/wd\/hub$/.test(remote)) throw new Error("Expected the disposable Grid address");
   let started = false;
@@ -51,7 +60,7 @@ if (process.env.FIXTURE_MODE === "page") {
     }
     if (request.method !== "POST" || request.url !== "/screenshot" || started) return response.writeHead(404).end();
     started = true;
-    const dir = await mkdtemp(path.join(tmpdir(), "ax-selenium-"));
+    const dir = artifactRoot;
     let stage = "start";
     try {
       const session = JSON.parse(await invoke(dir, "start", "http://ax-selenium-page/")).seleniumSessionId;
@@ -64,7 +73,30 @@ if (process.env.FIXTURE_MODE === "page") {
       if (result.sessionId !== session || !/^sessions\/[a-z0-9-]+\/screenshots\/[a-z0-9_-]+-element\.png$/i.test(result.screenshotPath)) {
         throw new Error("Unexpected screenshot receipt");
       }
-      const png = await readFile(path.join(dir, result.screenshotPath));
+      const pathname = path.join(dir, result.screenshotPath);
+      const expected = await readFile(pathname);
+      stage = "safe-reader";
+      const { stdout: png } = await helper();
+      if (!Buffer.isBuffer(png) || !png.equals(expected)) throw new Error("Guest reader changed screenshot bytes");
+      await refused("../outside");
+      // Keep the original around for end/cleanup. Every unsafe probe must
+      // return a refusal and zero screenshot bytes.
+      const saved = pathname + ".original";
+      await rename(pathname, saved);
+      try {
+        await symlink(saved, pathname);
+        await refused();
+        await rm(pathname);
+        await run("mkfifo", [pathname]);
+        await refused();
+        await rm(pathname);
+        await truncate(saved, 8 * 1024 * 1024 + 1);
+        await rename(saved, pathname);
+        await refused();
+      } finally {
+        await rm(pathname, { force: true });
+        await rm(saved, { force: true });
+      }
       response.writeHead(200, {
         "Content-Type": "image/png", "X-Fixture-Marker": marker, "X-Fixture-Session": session,
       });

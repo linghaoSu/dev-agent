@@ -7,6 +7,7 @@ on:
       - 'fixtures/ax-selenium/*.go'
       - 'fixtures/ax-selenium/*.mjs'
       - 'docker/ci-agent-selenium.mjs'
+      - 'docker/ax-browser-screenshot.mjs'
   workflow_dispatch:
 
 permissions:
@@ -61,7 +62,7 @@ jobs:
           image=localhost:5001/ax-selenium:fixture
           docker build -t "$image" -f - . <<'DOCKERFILE'
           FROM node:26-bookworm-slim
-          COPY fixtures/ax-selenium/guest.mjs docker/ci-agent-selenium.mjs /fixture/
+          COPY fixtures/ax-selenium/guest.mjs docker/ci-agent-selenium.mjs docker/ax-browser-screenshot.mjs /fixture/
           ENTRYPOINT ["node", "/fixture/guest.mjs"]
           DOCKERFILE
           docker push "$image"
