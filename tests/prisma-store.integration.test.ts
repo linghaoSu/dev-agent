@@ -163,7 +163,7 @@ describePrisma("AX browser session binding", () => {
 });
 
 describePrisma("AX browser terminal retirement", () => {
-  it("claims exact completed and cancelled browsers once, preserving unconfirmed and replacement work", async () => {
+  it("retires exact terminal browsers once and preserves recoverable bindings", async () => {
     const db = await freshPrismaClient();
     const other = await freshPrismaClient({ truncate: false });
     const tasks = new PrismaTaskStore(db);
@@ -175,7 +175,7 @@ describePrisma("AX browser terminal retirement", () => {
       requestPath: "/workspace/request.json", directory: "/workspace/execution",
     };
     const checkpoint = { backend: "ax", phase: "running", revision: 2, processId: "source-process", execution, offsets: { stdout: 0, stderr: 0 } };
-    const seed = async (tag: string, status: "RUNNING" | "COMPLETED" | "CANCELLED", options?: { unknown?: true; replacement?: true }) => {
+    const seed = async (tag: string, status: "RUNNING" | "COMPLETED" | "CANCELLED" | "FAILED", options?: { unknown?: true; replacement?: true }) => {
       const task = await tasks.createTask({ ...createReviewInput(), dedupeSuffix: tag });
       const input = { taskId: task.id, generation: task.generation ?? 0, runOwner: "source-owner", execution, requestId: tag };
       await db.$executeRawUnsafe(`UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = NOW() + INTERVAL '1 minute',
@@ -183,7 +183,7 @@ describePrisma("AX browser terminal retirement", () => {
       expect(await bindings.reserve(input)).toBe(true);
       if (!options?.unknown) expect(await bindings.confirm(input, { gridSessionId: `session-${tag}`, displayId: `display-${tag}` })).toBe(true);
       if (status !== "RUNNING") await db.$executeRawUnsafe(
-        `UPDATE "Task" SET status = $2, "runnerExecutionJson" = $3::jsonb WHERE id = $1`, task.id, status, JSON.stringify({
+        `UPDATE "Task" SET status = $2::"TaskStatus", "runnerExecutionJson" = $3::jsonb WHERE id = $1`, task.id, status, JSON.stringify({
           ...checkpoint, phase: "exited",
           execution: options?.replacement ? { ...execution, executionId: "replacement-agent" } : execution,
         }));
@@ -191,6 +191,7 @@ describePrisma("AX browser terminal retirement", () => {
     };
     const done = await seed("done", "COMPLETED");
     const cancelled = await seed("cancelled", "CANCELLED");
+    const failed = await seed("failed", "FAILED");
     const active = await seed("active", "RUNNING");
     const unknown = await seed("unknown", "CANCELLED", { unknown: true });
     const replacement = await seed("replaced", "CANCELLED", { replacement: true });
@@ -206,7 +207,7 @@ describePrisma("AX browser terminal retirement", () => {
         await allowRetirement;
         return target;
       }
-      return { ...target, displayId: "replacement-display" };
+      return target.taskId === cancelled ? { ...target, displayId: "replacement-display" } : target;
     } };
     const first = createAxBrowserRetirement(native, driver);
     const second = createAxBrowserRetirement(other as unknown as Parameters<typeof createAxBrowserRetirement>[0], driver);
@@ -221,14 +222,27 @@ describePrisma("AX browser terminal retirement", () => {
       release();
     }
     await pending;
-    expect(calls.map(call => call.taskId).sort()).toEqual([done, cancelled].sort());
+    expect(calls.map(call => call.taskId).sort()).toEqual([done, cancelled, failed].sort());
     expect(calls.find(call => call.taskId === done)).toMatchObject({ gridSessionId: "session-done", displayId: "display-done" });
     expect(calls.find(call => call.taskId === cancelled)).toMatchObject({ gridSessionId: "session-cancelled", displayId: "display-cancelled" });
     const open = await db.$queryRawUnsafe<Array<{ taskId: string }>>(
       'SELECT "taskId" FROM "AxBrowserSessionBinding" WHERE "closedAt" IS NULL');
     expect(open.map(row => row.taskId).sort()).toEqual([cancelled, active, unknown, replacement].sort());
-    await db.$executeRawUnsafe(
+    const expireClaim = () => db.$executeRawUnsafe(
       `UPDATE "AxBrowserSessionBinding" SET "retirementClaimUntil" = NOW() - INTERVAL '1 second' WHERE "taskId" = $1`, cancelled);
+    await expireClaim();
+    const caller = new AbortController();
+    const shutdown = new Error("caller retired");
+    const aborted = createAxBrowserRetirement(native, { async retire(target, signal) {
+      expect(target.taskId).toBe(cancelled);
+      caller.abort(shutdown);
+      expect(signal.aborted).toBe(true);
+      return target;
+    } });
+    await expect(aborted(caller.signal)).rejects.toBe(shutdown);
+    expect(await db.$queryRawUnsafe(
+      'SELECT "closedAt" FROM "AxBrowserSessionBinding" WHERE "taskId" = $1', cancelled)).toEqual([{ closedAt: null }]);
+    await expireClaim();
     const recovered = createAxBrowserRetirement(native, { async retire(target) { return target; } });
     await expect(recovered()).resolves.toEqual({ closed: 1, retained: 0 });
   });

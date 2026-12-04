@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { RunnerExecutionCheckpoint } from "@ci-agent/shared";
 import { axBrowserExecutionHash } from "./ax-browser-session-binding.ts";
-import { databaseClock } from "./prisma-store.ts";
+import { databaseClock, TERMINAL_TASK_STATUSES } from "./prisma-store.ts";
 
 /** The allocator locates the existing frozen display lease from this receipt.
  * A replacement allocation or a user-supplied URL is never a close target. */
@@ -22,6 +22,7 @@ export interface AxBrowserRetirementPort {
   retire(target: AxBrowserRetirementTarget, signal: AbortSignal): Promise<AxBrowserRetirementTarget>;
 }
 
+const terminalStatuses = new Set<string>(TERMINAL_TASK_STATUSES);
 const retirementBudgetMs = 90_000;
 const maxPerSweep = 8;
 
@@ -42,7 +43,7 @@ export function createAxBrowserRetirement(db: Pick<PrismaClient, "$queryRaw" | "
         select: { status: true, generation: true, runnerExecutionJson: true },
       });
       const checkpoint = task?.runnerExecutionJson as unknown as RunnerExecutionCheckpoint | undefined;
-      if (!task || !["COMPLETED", "CANCELLED"].includes(task.status) ||
+      if (!task || !terminalStatuses.has(task.status) ||
           (task.generation ?? 0) !== target.generation || checkpoint?.backend !== "ax" ||
           axBrowserExecutionHash(checkpoint.execution) !== target.executionHash) return false;
       const now = await databaseClock(tx);
@@ -67,11 +68,12 @@ export function createAxBrowserRetirement(db: Pick<PrismaClient, "$queryRaw" | "
 
   return async function retireTerminalAxBrowsers(signal?: AbortSignal): Promise<{ closed: number; retained: number }> {
     signal?.throwIfAborted();
+    const statuses = TERMINAL_TASK_STATUSES.map(status => Prisma.sql`${status}::"TaskStatus"`);
     const targets = await db.$queryRaw<AxBrowserRetirementTarget[]>(Prisma.sql`
       SELECT binding."taskId", binding.generation, binding."runOwner", binding."requestId",
         binding."executionHash", binding."gridSessionId", binding."displayId"
       FROM "AxBrowserSessionBinding" binding JOIN "Task" task ON task.id = binding."taskId"
-      WHERE task.status IN ('COMPLETED', 'CANCELLED') AND COALESCE(task.generation, 0) = binding.generation
+      WHERE task.status IN (${Prisma.join(statuses)}) AND COALESCE(task.generation, 0) = binding.generation
         AND binding."closedAt" IS NULL AND binding."gridSessionId" IS NOT NULL AND binding."displayId" IS NOT NULL
         AND (binding."retirementClaimUntil" IS NULL OR binding."retirementClaimUntil" <= CURRENT_TIMESTAMP)
         AND task."runnerExecutionJson"->>'backend' = 'ax'
@@ -86,6 +88,7 @@ export function createAxBrowserRetirement(db: Pick<PrismaClient, "$queryRaw" | "
       signal?.throwIfAborted();
       const token = randomUUID();
       if (!await claim(target, token)) continue;
+      signal?.throwIfAborted();
       const budget = AbortSignal.timeout(retirementBudgetMs);
       const retirement = signal ? AbortSignal.any([signal, budget]) : budget;
       try {
@@ -98,6 +101,7 @@ export function createAxBrowserRetirement(db: Pick<PrismaClient, "$queryRaw" | "
         retained++;
       }
     }
+    signal?.throwIfAborted();
     return { closed, retained };
   };
 }
