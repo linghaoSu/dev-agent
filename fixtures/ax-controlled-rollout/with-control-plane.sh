@@ -215,6 +215,9 @@ spec:
           env:
             - name: AX_EGRESS_POLICY_JSON
               value: '$egress'
+            # Workspace readiness uses the Actor HTTP router in the isolated Kind topology.
+            - name: ATENET_ROUTER_ADDR
+              value: atenet-router.ate-system.svc:80
           args:
             - --redis-addr=redis:6379
             - --substrate-endpoint=api.ate-system.svc:443

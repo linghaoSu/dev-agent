@@ -41,6 +41,7 @@ const loopback = (address: string | undefined) => {
 const hostGitLab = loopback(process.env.FIXTURE_GITLAB_ADDRESS);
 const fixtureAtespace = config.ax.atespace;
 const fixtureWire = loopback(process.env.FIXTURE_NATIVE_RECEIPT_ADDRESS);
+const fixtureRouter = loopback(process.env.AX_GUEST_ADDRESS);
 const redis = new URL(loopback(process.env.FIXTURE_REDIS_ADDRESS));
 const queue = createTaskQueue(`redis://${redis.host}/1`, { name: "ax-controlled-rollout", concurrency: 1 });
 const prisma = new PrismaClient({ datasources: { db: { url: config.databaseUrl } } });
@@ -144,7 +145,14 @@ try {
           phase: safe(task?.status?.phase),
           conditions: task?.status?.conditions?.map(condition => safe(condition.reason)) ?? [],
         }), () => ({ error: "AX Task status unavailable" }));
-        const side = JSON.stringify(observed);
+        const routedReadiness = await fetch(`${fixtureRouter}/readyz?check=workspace`, {
+          headers: { "ate-target-actor": `${route.atespace}/${route.name}` },
+          redirect: "error", signal: AbortSignal.timeout(2_500),
+        }).then(async response => {
+          await response.body?.cancel();
+          return response.status;
+        }, () => "unavailable");
+        const side = JSON.stringify({ ...observed, routedReadiness });
         if (side !== lastSide) console.log(`Worker fixture: ${stage} AX Task ${side}`);
         lastSide = side;
       }
