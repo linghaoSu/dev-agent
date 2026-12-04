@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { copyFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { createAxBrowserRetirement, type AxBrowserRetirementTarget } from "../../apps/server/src/ax-browser-retirement.ts";
@@ -58,6 +59,23 @@ async function openBrowser(tag: string) {
   return { task, session };
 }
 
+async function finalizedRecording(session: string, signal: AbortSignal): Promise<string> {
+  const file = path.join(videoRoot, `${session}.mp4`);
+  const wait = AbortSignal.any([signal, AbortSignal.timeout(40_000)]);
+  while (!wait.aborted) {
+    try {
+      const probe = await promisify(execFile)("ffprobe", ["-v", "error", "-select_streams", "v:0",
+        "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", file],
+        { timeout: 4_000, signal: wait });
+      if (Number(probe.stdout.trim()) > 0) return file;
+    } catch {
+      // Until the recorder writes the MP4 trailer, the exact file is not playable.
+    }
+    await delay(250, undefined, { signal: wait }).catch(() => undefined);
+  }
+  throw new Error("The exact Grid recording did not finish with video packets");
+}
+
 const retire = createAxBrowserRetirement(db, {
   async retire(target, signal) {
     const lease = leaseByTask.get(target.taskId);
@@ -70,8 +88,7 @@ const retire = createAxBrowserRetirement(db, {
     assert.equal(gone.status, 404);
     const invalid = await gone.json() as { value: { error: string } };
     assert.equal(invalid.value.error, "invalid session id");
-    const file = await waitForStableVideo(videoRoot, target.gridSessionId, 40_000);
-    assert.equal(file, path.join(videoRoot, `${target.gridSessionId}.mp4`));
+    const file = await finalizedRecording(target.gridSessionId, signal);
     const artifact = path.join(evidence, `session-${driverRequests.length}.mp4`);
     await copyFile(file, artifact);
     await promisify(execFile)("ffmpeg", ["-v", "error", "-xerror", "-i", artifact, "-map", "0:v:0", "-f", "null", "-"], { timeout: 20_000, signal });
