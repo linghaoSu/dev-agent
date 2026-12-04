@@ -75,6 +75,21 @@ function docker(args: string[], options: {
   });
 }
 
+export async function inspectPrivateDockerQuestionImage(image: string): Promise<string | undefined> {
+  const host = "unix:///var/run/docker.sock";
+  if ((process.env.DOCKER_HOST && process.env.DOCKER_HOST !== host) ||
+      (process.env.DOCKER_CONTEXT && process.env.DOCKER_CONTEXT !== "default")) return;
+  try {
+    if (!(await lstat("/var/run/docker.sock")).isSocket() ||
+        await docker(["context", "show"], { stage: "local context", timeout: 3000 }) !== "default") return;
+    const format = '{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels "io.dev-agent.private-question.responses"}}';
+    const value = await docker(["image", "inspect", "--format", format, "--", image], { host, stage: "local image", timeout: 3000 });
+    return /^(sha256:[0-9a-f]{64}) linux\/(?:arm64|amd64) 1$/.exec(value)?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
 async function withControlDeadline<T>(
   signal: AbortSignal | undefined,
   action: (bounded: AbortSignal) => Promise<T>,

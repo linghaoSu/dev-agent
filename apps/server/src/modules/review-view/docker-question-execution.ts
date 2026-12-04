@@ -6,6 +6,7 @@ import path from "node:path";
 import { DockerPrivateEvidenceFailedError, runDockerPrivateEvidence } from "@ci-agent/runner/src/docker-private-evidence.ts";
 
 import { axMrAskEvidencePrompt } from "../../ax-mr-ask-readonly.ts";
+import type { DispatchDockerPrivateQuestion } from "../../ports/review-view-question.ts";
 import type { TaskStore } from "../../store.ts";
 import { dispatchDockerPrivateQuestion } from "./docker-question-dispatch.ts";
 import type { createDockerPrivateQuestionProvider } from "./docker-question-provider.ts";
@@ -22,9 +23,8 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
   receipts: ReturnType<typeof postgresDockerPrivateQuestionReceipts>;
   socketRoot: string;
   imageId: string;
-}) {
-  return async (task: { taskId: string; runOwner: string; claimUntil: Date; signal?: AbortSignal;
-    watchClaim?: () => () => Promise<void>; }) => {
+}): DispatchDockerPrivateQuestion {
+  return async (task) => {
     const root = deps.socketRoot;
     const info = await stat(root);
     if (!/^\/[A-Za-z0-9_./-]+$/.test(root) || await realpath(root) !== root || !info.isDirectory() ||

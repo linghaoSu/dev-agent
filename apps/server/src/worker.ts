@@ -11,7 +11,7 @@ import type { PromptContribution, ReviewContextPort } from "./ports/review-conte
 import type { ModulePorts } from "./ports/capability-module.ts";
 import type { TaskExecutionCancellation } from "./ports/task-execution-cancellation.ts";
 import type { SavedTaskExecutionRecovery } from "./ports/task-execution-recovery.ts";
-import type { PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
+import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
 import type { ReviewLifecycleHooks } from "./ports/review-lifecycle.ts";
 import {
   reviewHooksAfterWriteback as dispatchAfterWriteback,
@@ -317,7 +317,7 @@ export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionReco
 };
 
 type PrivateQuestionRuntime = PrivateReviewQuestionTask & {
-  dispatchDocker?: ReturnType<typeof import("./modules/review-view/docker-question-execution.ts").createDockerPrivateQuestionExecution>;
+  dispatchDocker?: DispatchDockerPrivateQuestion;
   readEvidence(task: Task, runOwner: string, signal: AbortSignal): Promise<string | undefined>;
 };
 

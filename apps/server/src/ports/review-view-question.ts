@@ -31,6 +31,14 @@ export interface DockerPrivateQuestionAdmission extends DockerPrivateQuestionLau
   selection: ReviewViewAskSelection;
 }
 
+export type DispatchDockerPrivateQuestion = (task: {
+  taskId: string;
+  runOwner: string;
+  claimUntil: Date;
+  signal?: AbortSignal;
+  watchClaim?: () => () => Promise<void>;
+}) => Promise<"completed" | "failed" | "retained" | undefined>;
+
 export type PrivateQuestionExecution = Pick<AxExecutionIdentity, "executionId" | "requestHash" | "task">;
 
 export interface PrivateReviewQuestionTask {

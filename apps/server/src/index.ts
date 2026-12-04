@@ -465,7 +465,7 @@ const app = await createServerApp({
   ...(privateReviewQuestions.privateTasks ? { privateReviewQuestions: {
     questions: privateReviewQuestions.questions,
     privateTasks: privateReviewQuestions.privateTasks,
-    axAvailable: Boolean(loadedAxBackend),
+    axAvailable: privateReviewQuestions.axAvailable,
     docker: privateReviewQuestions.docker,
     handlers: taskHandlerRegistry,
     expiresAt: () => new Date(Date.now() + effectiveReviewViewTtlDays(config.retention ?? DEFAULT_RETENTION_CONFIG) * 86_400_000),
