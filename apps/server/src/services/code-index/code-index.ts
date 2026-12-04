@@ -12,7 +12,7 @@
  * route table; §18.6 trace verification): `CodeIndexStore.load` →
  * `CodeIndex.symbolAt` / `findCallPath` / `callersOf` / `outgoing` / `incoming`.
  */
-import { mkdir, readdir, readFile, rename, rm, stat, utimes } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
 
@@ -367,6 +367,28 @@ export class CodeIndexStore {
     if (!(await this.read(built, maxOutputLength))) return false;
     await this.save(projectId, headSha, built);
     return true;
+  }
+
+  /** Publishes a verified transferred index only if no concurrent builder has already published it. */
+  async publishNewTransferred(projectId: number, headSha: string, bytes: Buffer, maxOutputLength: number): Promise<void> {
+    const destination = this.file(projectId, headSha);
+    const project = this.projectDir(projectId);
+    await mkdir(project, { recursive: true });
+    const stage = await mkdtemp(path.join(project, ".transfer-"));
+    try {
+      const built = path.join(stage, "index.json.gz");
+      await writeFile(built, bytes, { flag: "wx", mode: 0o600 });
+      if (!(await this.read(built, maxOutputLength))) return;
+      try {
+        await link(built, destination);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") return;
+        throw error;
+      }
+      await this.prune(projectId);
+    } finally {
+      await rm(stage, { recursive: true, force: true });
+    }
   }
 
   /** Moves a freshly built file into place, then prunes. */

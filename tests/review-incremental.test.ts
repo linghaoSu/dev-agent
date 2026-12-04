@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -11,10 +12,9 @@ import { AX_WORKSPACE_ROOT } from "../apps/server/src/ax-workspace.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { Worker, type WorkerAxRuntime } from "../apps/server/src/worker.ts";
 import type { Task } from "../packages/shared/src/index.ts";
-import { CodeIndex, CODE_INDEX_VERSION } from "../apps/server/src/services/code-index/code-index.ts";
+import { CodeIndex, CodeIndexStore, CODE_INDEX_VERSION } from "../apps/server/src/services/code-index/code-index.ts";
 import { DEFAULT_REVIEW_INCREMENTAL_CONFIG, loadConfig } from "../apps/server/src/config.ts";
 import { affectedCallers, codeImpactProvider, codeImpactSnapshotOf } from "../apps/server/src/services/code-index/code-impact.ts";
-import type { CodeIndexStore } from "../apps/server/src/services/code-index/code-index.ts";
 import {
   decideIncrementalReview,
   incrementalReviewMarkerOf,
@@ -114,7 +114,38 @@ describe("§19.6.2 incremental re-review", () => {
     expect(statement).toContain("- [high] v5 越界 (a.ts:5 at");
   });
 
-  it("uses the claimed AX Actor for exact Git and stands down on its mismatched range receipt", async () => {
+  it("builds only missing indexes after Git validation and keeps another builder's published result", async () => {
+    const { cwd, git, base, reviewed, head } = repo();
+    const store = new CodeIndexStore({ root: path.join(cwd, "indexes") });
+    const compress = (value: CodeIndex) => gzipSync(JSON.stringify(value.data));
+    const write = async (sha: string, value: CodeIndex) => {
+      const file = path.join(cwd, "ready.json.gz");
+      writeFileSync(file, compress(value));
+      await store.save(1, sha, file);
+    };
+    await write(reviewed, previousIndex);
+    const build = vi.fn(async (shas: readonly string[]) => {
+      expect(shas).toEqual([head]);
+      // The other builder publishes after our cached-index miss.
+      await write(head, index);
+      return new Map([[head, compress(previousIndex)]]);
+    });
+    const provider = codeImpactProvider(store);
+    const diff = (from: string) => git("diff", "-U0", "--no-color", "--no-ext-diff", "--find-renames", from, head);
+    const range = { config: enabled, task: { trigger: "MR_UPDATED_REVIEW" as const, headSha: head }, cwd,
+      baseSha: base, previous: { headSha: reviewed, streak: 0, findings: [] },
+      readCodeImpact: () => provider.snapshot(1, head, reviewed, build) };
+    expect(await decideIncrementalReview({ ...range, readGitEvidence: async () => ({ ancestor: false }) })).toMatchObject({ kind: "full" });
+    expect(build).not.toHaveBeenCalled();
+    const result = await decideIncrementalReview({ ...range,
+      readGitEvidence: async () => ({ ancestor: true, incremental: diff(reviewed), full: diff(base) }) });
+    expect(result).toMatchObject({ kind: "incremental", scope: { affected: [{ path: "c.ts" }] } });
+    expect(build).toHaveBeenCalledTimes(1);
+    expect((await store.load(1, head))?.data).toEqual(index.data);
+    expect((await store.load(1, reviewed))?.data).toEqual(previousIndex.data);
+  });
+
+  it("uses the claimed AX Actor for exact Git and both missing indexes, and rejects a mismatched range receipt", async () => {
     const { git, base, reviewed, head } = repo();
     const project = { id: 7, pathWithNamespace: "fixture/review" };
     const mergeRequest = { iid: 11, title: "Scoped review", sourceBranch: "topic", targetBranch: "main" };
@@ -142,21 +173,27 @@ describe("§19.6.2 incremental re-review", () => {
     const diff = (from: string) => git("diff", "-U0", "--no-color", "--no-ext-diff", "--find-renames", from, head);
     const receipt = { fromHeadSha: reviewed, toHeadSha: head, baseSha: base, ancestor: true, incremental: diff(reviewed), full: diff(base) };
     const terminal = { processId: "fixture-read", state: "PROCESS_STATE_EXITED" as const, exitCode: 0 };
-    const startProcess = vi.fn<AxGuestClient["startProcess"]>().mockResolvedValue(terminal);
-    const followProcess = vi.fn<AxGuestClient["followProcess"]>().mockImplementation(async (_actor, _pid, input) => {
-      const bytes = Buffer.from(JSON.stringify(receipt));
+    const indexTerminal = { ...terminal, processId: "fixture-index" };
+    const retainedIndexes = new CodeIndexStore({ root: path.join(cwd, "worker-indexes") });
+    const indexes = ([[head, index], [reviewed, previousIndex]] as const).map(([sha, value]) => {
+      const compressed = gzipSync(JSON.stringify(value.data));
+      return { sha, digest: createHash("sha256").update(compressed).digest("hex"), gzip: compressed.toString("base64") };
+    });
+    const startProcess = vi.fn<AxGuestClient["startProcess"]>().mockImplementation(async (_actor, request) =>
+      request.command.includes("ax-review-index") ? indexTerminal : terminal);
+    const followProcess = vi.fn<AxGuestClient["followProcess"]>().mockImplementation(async (_actor, pid, input) => {
+      const indexing = pid === indexTerminal.processId;
+      const bytes = Buffer.from(JSON.stringify(indexing ? { head, indexes } : receipt));
       const offsets = { stdout: bytes.length, stderr: 0 };
       await input.onOutput?.("stdout", bytes, offsets);
-      return { process: terminal, offsets };
+      return { process: indexing ? indexTerminal : terminal, offsets };
     });
     const ax = { guest: { startProcess, followProcess }, db: { $queryRaw: async () => [{ now: new Date() }] } } as unknown as WorkerAxRuntime;
     const config = { ...loadConfig({ GITLAB_FE_PR_TOKEN: "fixture", GITLAB_URL: "https://gitlab.example" }), reviewIncremental: enabled };
     const worker = new Worker(store, config, {} as AgentRunner, undefined, {
       gitlabClient: { createDraftMergeRequest: async () => { throw new Error("Not used"); }, getMergeRequest: async () => ({ iid: mergeRequest.iid, project_id: project.id, sha: head, state: "opened",
         diff_refs: { base_sha: base, head_sha: head, start_sha: base } }) },
-      reviewContext: { promptContext: async () => [], codeImpact: {
-        snapshot: async () => codeImpactSnapshotOf(index, previousIndex),
-      } },
+      reviewContext: { promptContext: async () => [], codeImpact: codeImpactProvider(retainedIndexes) },
     });
     const decision = (task: Task) => (worker as unknown as {
       incrementalReviewFor(task: Task, owner: string, signal: AbortSignal, runtime: WorkerAxRuntime): Promise<string | undefined>;
@@ -167,6 +204,10 @@ describe("§19.6.2 incremental re-review", () => {
     expect(statement).not.toContain("- b.ts:");
     expect(startProcess.mock.calls[0]?.[0]).toEqual(actor);
     expect(startProcess.mock.calls[0]?.[1].command.slice(-4)).toEqual([workspace, reviewed, head, base]);
+    expect(startProcess.mock.calls[1]?.[0]).toEqual(actor);
+    expect(startProcess.mock.calls[1]?.[1].command.slice(-5, -2)).toEqual([workspace, head, JSON.stringify([head, reviewed])]);
+    expect(await retainedIndexes.has(project.id, head)).toBe(true);
+    expect(await retainedIndexes.has(project.id, reviewed)).toBe(true);
     expect(incrementalReviewMarkerOf((await store.getTask(task.id))?.payload)).toEqual({ fromHeadSha: reviewed });
     receipt.fromHeadSha = base;
     expect(await decision((await store.getTask(task.id))!)).toBeUndefined();
