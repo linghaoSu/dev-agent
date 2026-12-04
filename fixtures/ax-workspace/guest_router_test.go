@@ -95,6 +95,16 @@ func TestFixedRevisionGuestRouter(t *testing.T) {
 		t.Fatalf("Guest Router interactive session had no expected receipt: %v", err)
 	}
 
+	credentialExclusion := exec.CommandContext(ctx, "pnpm", "exec", "tsx", "fixtures/ax-workspace/credential-exclusion.mts",
+		router, ref.Atespace, ref.Name)
+	credentialExclusion.Dir = root
+	output, err = credentialExclusion.CombinedOutput()
+	t.Logf("Cross-runtime credential exclusion:\n%s", output)
+	if err != nil || !strings.Contains(string(output), "Credential exclusion docker-first") ||
+		!strings.Contains(string(output), "Credential exclusion ax-first") {
+		t.Fatalf("Cross-runtime credential exclusion had no expected receipt: %v", err)
+	}
+
 	if _, err := api.DeleteActor(ctx, &ateapipb.DeleteActorRequest{Actor: ref, AnyState: true}); err != nil {
 		t.Fatal(err)
 	}
