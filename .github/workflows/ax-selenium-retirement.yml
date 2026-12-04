@@ -1,0 +1,40 @@
+name: Verify AX Selenium terminal retirement
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/ax-selenium-retirement.yml'
+      - 'fixtures/ax-selenium-retirement/**'
+      - 'apps/server/src/ax-browser-retirement.ts'
+      - 'apps/server/src/ax-browser-session-binding.ts'
+      - 'apps/server/src/browser-cleanup.ts'
+      - 'apps/server/prisma/schema.prisma'
+      - 'apps/server/prisma/migrations/**/migration.sql'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  terminal-retirement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: pnpm install --frozen-lockfile
+      - name: Exercise exact retired sessions in real PostgreSQL and Grid
+        run: bash fixtures/ax-selenium-retirement/hosted.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ax-selenium-retirement-receipt
+          path: ${{ runner.temp }}/ax-selenium-retirement/
+          if-no-files-found: ignore
+          retention-days: 14
