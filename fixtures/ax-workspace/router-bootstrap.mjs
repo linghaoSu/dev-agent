@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 const root = "/workspace/fixed-guest-router";
-mkdirSync(root, { recursive: true });
 const input = readFileSync("/fixture/input.json", "utf8");
-const workspaceReceipt = `${root}/workspace.json`;
+const workspaceReceipt = `${root}/state/.ci-agent/executions/router-prepare/workspace.json`;
 const operation = spawnSync(process.execPath, ["/fixture/workspace.mjs", "prepare", root, workspaceReceipt], {
   input, encoding: "utf8", timeout: 10_000,
 });

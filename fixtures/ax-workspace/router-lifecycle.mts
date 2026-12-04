@@ -97,7 +97,7 @@ async function loseStartResponse(execution: AxExecution) {
 try {
   if (phase === "start") {
     const workspace = await waitFor(async () => {
-      try { return JSON.parse(await guestFile(`${root}/workspace.json`)).workspacePath as string; }
+      try { return JSON.parse(await guestFile(`${root}/state/.ci-agent/executions/router-prepare/workspace.json`)).workspacePath as string; }
       catch (error) {
         if (typeof error === "object" && error !== null && "code" in error && error.code === 14) return;
         throw error;

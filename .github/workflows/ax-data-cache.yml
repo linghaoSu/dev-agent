@@ -12,6 +12,7 @@ on:
       - 'packages/runner/src/ax/execution.ts'
       - 'packages/runner/src/ax/client.ts'
       - 'packages/runner/src/ax/guest*'
+      - 'packages/runner/src/ax/grpc.ts'
       - 'docker/ax-runner.Dockerfile'
       - 'docker/ax-guest-image-read*'
       - 'docker/ax-execute.mjs'
