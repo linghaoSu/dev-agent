@@ -1,18 +1,25 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { loadConfig } from "../../apps/server/src/config.ts";
+import { taskAxSandboxRef } from "../../apps/server/src/ax-task-sandbox.ts";
+import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
 import { runnerContextReuseFromPayload } from "../../apps/server/src/context-reuse.ts";
 import { planHash } from "../../apps/server/src/plan-artifacts.ts";
+import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
+import { createAgentRunner } from "../../apps/server/src/runner-backend.ts";
+import { loadAxBackend } from "../../apps/server/src/startup-steps.ts";
 import { InMemoryStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
+import { AxSubstrateReadClient } from "../../packages/runner/src/ax/substrate-read.ts";
 import type { TaskStatus } from "../../packages/shared/src/types.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
@@ -20,18 +27,24 @@ import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 import { startIssueGitLab } from "./gitlab.mts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
-const image = process.env.ISSUE_PLAN_FIXTURE_IMAGE;
-assert(image && /^sha256:[a-f0-9]{64}$/.test(image));
+const axHost = process.env.AX_ISSUE_PLAN_HOST;
+const image = axHost ? process.env.AX_RUNNER_IMAGE : process.env.ISSUE_PLAN_FIXTURE_IMAGE;
+assert(image && (axHost ? /^localhost:5001\/ax-controlled-rollout-native@sha256:[a-f0-9]{64}$/ : /^sha256:[a-f0-9]{64}$/).test(image));
 
 const root = await mkdtemp(join(tmpdir(), "docker-issue-plan-"));
 const repoRoot = join(root, "git");
 const credentialRoot = join(root, "credentials");
 await mkdir(repoRoot);
-await mkdir(join(credentialRoot, enforceCredentialId("codex")), { recursive: true });
-const git = await startIssueGitLab(repoRoot);
+const codexAuth = join(credentialRoot, enforceCredentialId("codex"));
+await mkdir(codexAuth, { recursive: true, mode: 0o700 });
+if (axHost) await writeFile(join(codexAuth, "auth.json"), "{}", { mode: 0o600 });
+const git = await startIssueGitLab(repoRoot, false, 1, axHost);
 const config = loadConfig({
+  ...(axHost ? process.env : {}),
   GITLAB_URL: git.origin, GITLAB_FE_PR_TOKEN: "synthetic-gitlab-token", GITLAB_FE_PR_TOKEN_NAME: "fixture-bot",
-  PUBLIC_BASE_URL: "https://dev-agent.example", DEFAULT_AGENT: "codex", RUNNER_BACKEND: "docker",
+  GITLAB_WEBHOOK_SECRET: "synthetic-issue-webhook",
+  PUBLIC_BASE_URL: "https://dev-agent.example", DEFAULT_AGENT: "codex", RUNNER_BACKEND: axHost ? "ax" : "docker",
+  RUNNER_AX_PROJECTS: "", TASK_CONTROL_ENABLED: "false",
   RUNNER_IMAGE: image, RUNNER_DOCKER_NETWORK: "none", CODEGRAPH_INIT_ENABLED: "0",
   BROWSER_ARTIFACT_ROOT: "", // This fixture does not create browser artifacts.
   WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: credentialRoot, CREDENTIALS_ROOT_HOST: credentialRoot,
@@ -40,21 +53,41 @@ const config = loadConfig({
 });
 assert.equal(config.runnerDockerNetwork, "none");
 const client = new GitLabClient({ baseUrl: git.origin, token: config.gitlabToken });
-const store = new InMemoryStore();
+async function connectAx() {
+  assert(config.databaseUrl && config.ax?.substrateAddress);
+  const { PrismaClient } = await import("../../apps/server/node_modules/@prisma/client/index.js");
+  const db = new PrismaClient({ datasources: { db: { url: config.databaseUrl } } });
+  const store = new PrismaTaskStore(db as unknown as PrismaTaskStoreClient);
+  const credentialDelivery = createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store) });
+  const backend = await loadAxBackend(config, store, { credentialDelivery });
+  assert(backend);
+  const substrate = new AxSubstrateReadClient({ address: config.ax.substrateAddress, caFile: config.ax.substrateCaFile,
+    tokenFile: config.ax.substrateTokenFile, authority: config.ax.substrateAuthority });
+  return { store, backend, substrate, close: async () => {
+    substrate.close();
+    await backend.close();
+    await db.$disconnect();
+  } };
+}
+const ax = axHost ? await connectAx() : undefined;
+const store = ax?.store ?? new InMemoryStore();
 const queue = createTaskQueue(undefined);
-const runner = new DockerAgentRunner();
+const runner = ax ? createAgentRunner("ax") : new DockerAgentRunner();
 const workspaceProvider = new WorkspaceProvider({
   gitlabUrl: git.origin, gitlabToken: config.gitlabToken, gitlabUsername: config.botUsername,
   workspaceRoot: config.workspaceRoot, defaultBranch: "main",
 });
-const worker = await createEnforceWorker(store, config, runner, undefined, { workspaceProvider, gitlabClient: client });
+const worker = await createEnforceWorker(store, config, runner, undefined, {
+  workspaceProvider, gitlabClient: client, ...(ax ? { ax: ax.backend.worker } : {}),
+});
 queue.start(taskId => worker.processTask(taskId));
 const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client });
 const containers = () => execFileSync("docker", ["ps", "-aq", "--filter", `ancestor=${image}`], { encoding: "utf8" }).trim();
+const actorTasks: ReturnType<typeof taskAxSandboxRef>[] = [];
 assert.equal(containers(), "");
 
 async function command(note: string, id: number, status: TaskStatus) {
-  const result = await app.inject({ method: "POST", url: "/gitlab/webhook", payload: {
+  const result = await app.inject({ method: "POST", url: "/gitlab/webhook", headers: { "x-gitlab-token": "synthetic-issue-webhook" }, payload: {
     object_kind: "note", event_type: "note", user: { id: 1, username: "fixture" },
     project: { id: 1, path_with_namespace: "synthetic/project", web_url: `${git.origin}/synthetic/project`, default_branch: "main" },
     object_attributes: { id, note },
@@ -63,15 +96,33 @@ async function command(note: string, id: number, status: TaskStatus) {
   assert.equal(result.statusCode, 200);
   const { status: outcome, taskId } = result.json<{ status: string; taskId: string }>();
   assert.equal(outcome, "queued");
-  for (let attempt = 0; attempt < 240; attempt++) {
+  for (let attempt = 0; attempt < (ax ? 720 : 240); attempt++) {
     const task = await store.getTask(taskId);
     assert(task);
     if (task.status === status) {
       assert.equal(task.headSha, git.head);
       assert(task.workspacePath);
-      await assert.rejects(access(task.workspacePath), { code: "ENOENT" });
+      if (ax) {
+        const checkpoint = task.runnerExecution;
+        assert(checkpoint && checkpoint.backend === "ax" && checkpoint.phase === "exited");
+        assert.equal(checkpoint.exitCode === 0, status === "COMPLETED");
+        const ref = taskAxSandboxRef(task);
+        assert.deepEqual(checkpoint.execution.task, ref);
+        const actor = await ax.substrate.getActor(ref);
+        assert(actor?.metadata.uid && actor.status.workerAssignment?.workerPodUid);
+        const template = await ax.substrate.getActorTemplate(actor.actorTemplate);
+        assert(template && template.metadata.uid === actor.status.currentActorTemplateUid);
+        assert.equal(template.sandboxConfig.sandboxClass, 1);
+        assert.equal(template.sandboxConfig.configName, "gvisor-default");
+        assert(template.containers.some(container => container.image === image));
+        assert.equal(await ax.backend.worker.db.axCredentialReservation.count({ where: { taskId } }), 0);
+        actorTasks.push(ref);
+        console.log(`AX Issue fixture: ${task.trigger} ${status}, actor=${actor.metadata.uid} worker_pod=${actor.status.workerAssignment.workerPodUid}`);
+      } else {
+        await assert.rejects(access(task.workspacePath), { code: "ENOENT" });
+      }
       assert.equal(containers(), "");
-      console.log(`Docker Issue fixture: ${task.trigger} ${status}, workspace and container removed`);
+      if (!ax) console.log(`Docker Issue fixture: ${task.trigger} ${status}, workspace and container removed`);
       return task;
     }
     if (task.status !== "RUNNING" && task.status !== "PENDING") {
@@ -96,7 +147,7 @@ try {
   assert(secondArtifact && secondArtifact.id !== initialArtifact.id);
   assert.deepEqual(runnerContextReuseFromPayload(second.payload)?.previous?.artifactId, initialArtifact.id);
   assert((await store.getLogs(second.id)).some(log => log.message.includes("issue revision received the prior Markdown")),
-    "The second Docker revision received the artifact reference but not the prior Markdown-only line");
+    "The second revision received the artifact reference but not the prior Markdown-only line");
   const marker = "# Issue #7 Implementation Plan";
   const markdown = await readFile(secondArtifact.sourcePath, "utf8");
   assert(markdown.startsWith(marker));
@@ -120,10 +171,25 @@ try {
   assert.equal(git.drafts[0]?.source_branch, branch);
   assert.match(git.show(branch, "E2E_IMPLEMENTATION.md"), /Generated deterministically by fake-codex/);
   assert.equal((await store.getIssuePlanArtifact(secondArtifact.id))?.draftMergeRequestIid, 1);
-  console.log(`Docker Issue fixture completed image=${image} base=${git.head} drafts=1`);
+  if (ax) {
+    const budget = AbortSignal.timeout(120_000);
+    do {
+      budget.throwIfAborted();
+      await ax.backend.suspendIdleSandboxes(error => { throw error; });
+      const released = await Promise.all(actorTasks.map(async ref => {
+        const [task, actor] = await Promise.all([ax.backend.worker.client.getTask(ref), ax.substrate.getActor(ref)]);
+        return (!task || task.status?.phase === "Suspended") && !actor?.status.workerAssignment?.workerPodUid;
+      }));
+      if (released.every(Boolean)) break;
+      await sleep(1000, undefined, { signal: budget });
+    } while (true);
+    assert.equal(actorTasks.length, 4);
+  }
+  console.log(`${ax ? "AX" : "Docker"} Issue fixture completed image=${image} base=${git.head} drafts=1`);
 } finally {
   await queue.close();
   await app.close();
   await git.close();
+  await ax?.close();
   await rm(root, { recursive: true, force: true });
 }

@@ -12,6 +12,7 @@ on:
       - 'fixtures/ax-controlled-rollout/probe/*.mjs'
       - 'fixtures/ax-controlled-rollout/*.mts'
       - 'fixtures/ax-controlled-rollout/*.sh'
+      - 'fixtures/docker-issue-plan/**'
       - 'apps/server/src/config.ts'
       - 'apps/server/src/startup-steps.ts'
       - 'apps/server/src/ax-backend.ts'
@@ -81,6 +82,10 @@ on:
       - 'pnpm-workspace.yaml'
   workflow_dispatch:
     inputs:
+      issue-plan:
+        description: Verify the ordinary Issue plan, revision and approval retry on AX
+        type: boolean
+        default: false
       controlled-rollout-preflight:
         description: Verify the isolated AX Control and native TLS prerequisites
         type: boolean
@@ -160,6 +165,7 @@ jobs:
           printf 'FIXED_REVISION_IMAGE=%s\nFIXED_REVISION_HOST_RECEIPT=%s\n' "$digest" "$fixture/host.json" >> "$GITHUB_ENV"
       - name: Verify DATA Tag reuse and fixed workspace lifecycle
         env:
+          RUN_AX_ISSUE_PLAN: ${{ inputs.issue-plan }}
           RUN_CONTROLLED_PREFLIGHT: ${{ inputs.controlled-rollout-preflight }}
         working-directory: substrate
         run: |
@@ -221,7 +227,12 @@ jobs:
             scripts/substrate-patches/0001-terminate-never-started-actor.patch
             scripts/substrate-patches/0004-strict-backend-stop.patch scripts/github-build-ax-image.sh
           )
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$RUN_CONTROLLED_PREFLIGHT" == true ]] ||
+          issue_plan=false
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$RUN_AX_ISSUE_PLAN" == true ]] ||
+             { [[ "$GITHUB_EVENT_NAME" == pull_request ]] && ! git diff --quiet HEAD^1 HEAD -- fixtures/docker-issue-plan; }; then
+            issue_plan=true
+          fi
+          if [[ "$issue_plan" == true ]] || [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$RUN_CONTROLLED_PREFLIGHT" == true ]] ||
              { [[ "$GITHUB_EVENT_NAME" == pull_request ]] && ! git diff --quiet HEAD^1 HEAD -- "${controlled_inputs[@]}"; }; then
             control=localhost:5001/ax-controlled-rollout-control:fixture
             bash scripts/github-build-ax-image.sh ax-control "$control" "$GITHUB_SHA"
@@ -230,8 +241,14 @@ jobs:
             export AX_ROLLOUT_NATIVE_BASE=ghcr.io/linghaosu/dev-agent-ax-runner@sha256:7d6a0220f59474132c1d695801f858fa8d438cbb6c5941b93a54b8c6dbfccd4b
             export AX_ROLLOUT_REDIS_IMAGE=docker.io/library/redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
             export AX_GUEST_ADDRESS="$FIXTURE_GUEST_ROUTER"
-            bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-controlled-rollout/preflight.mts |
-              tee "$receipt/controlled-rollout-preflight.log"
+            if [[ "$issue_plan" == true ]]; then
+              export AX_ISSUE_PLAN_HOST="$(docker network inspect kind --format '{{(index .IPAM.Config 0).Gateway}}')"
+              bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/docker-issue-plan/scenario.mts |
+                tee "$receipt/issue-plan.log"
+            else
+              bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-controlled-rollout/preflight.mts |
+                tee "$receipt/controlled-rollout-preflight.log"
+            fi
           fi
       - name: Upload fixture evidence
         if: always()

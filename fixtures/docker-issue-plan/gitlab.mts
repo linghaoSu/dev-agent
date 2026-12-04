@@ -5,7 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 
-export async function startIssueGitLab(root: string, includeMergeRequest = false, mergeRequestIid = 1) {
+export async function startIssueGitLab(root: string, includeMergeRequest = false, mergeRequestIid = 1, bindHost = "127.0.0.1") {
   const route = "/synthetic/project.git";
   const bare = join(root, route);
   const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", cwd: root }).trim();
@@ -81,11 +81,11 @@ export async function startIssueGitLab(root: string, includeMergeRequest = false
       reply.writeHead(500).end();
     }
   });
-  server.listen(0, "127.0.0.1");
+  server.listen(0, bindHost);
   await once(server, "listening");
   const address = server.address();
   assert(address && typeof address === "object");
-  origin = `http://127.0.0.1:${address.port}`;
+  origin = `http://${bindHost}:${address.port}`;
   return { origin, head, drafts, notes, show: (branch: string, file: string) => git("--git-dir", bare, "show", `${branch}:${file}`),
     close: () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) };
 }

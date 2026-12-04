@@ -39,7 +39,14 @@ kubectl_kind -n "$namespace" create secret generic fixture-substrate-auth \
   --from-file=token="$tmp/substrate.token" --from-file=ca.pem="$tmp/substrate.pem"
 
 fixture_source=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-mkdir "$tmp/image"
+mkdir -p "$tmp/image/issue-fixture"
+egress_policy='{"hostnames":["native-wire.ax-controlled-rollout.svc.cluster.local"]}'
+if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
+  [[ "$AX_ISSUE_PLAN_HOST" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]
+  [[ "$AX_ISSUE_PLAN_HOST" == "$(docker network inspect kind --format '{{(index .IPAM.Config 0).Gateway}}')" ]]
+  node scripts/e2e-bundle-fake-codex.mjs "$tmp/image/issue-fixture/fake-codex"
+  egress_policy="$(jq -nc --arg cidr "$AX_ISSUE_PLAN_HOST/32" '{cidrs:[$cidr]}')"
+fi
 openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj "/CN=Disposable Codex fixture CA" \
   -keyout "$tmp/ca.key" -out "$tmp/image/fixture-ca.crt" 2>/dev/null
 openssl req -new -newkey rsa:2048 -noenc -subj "/CN=api.openai.com" \
@@ -171,7 +178,7 @@ spec:
           image: $AX_ROLLOUT_CONTROL_IMAGE
           env:
             - name: AX_EGRESS_POLICY_JSON
-              value: '{"hostnames":["native-wire.ax-controlled-rollout.svc.cluster.local"]}'
+              value: '$egress_policy'
           args:
             - --redis-addr=redis:6379
             - --substrate-endpoint=api.ate-system.svc:443
