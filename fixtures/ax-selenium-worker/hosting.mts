@@ -6,6 +6,7 @@ import { createConnection, createServer as createTcpServer, type AddressInfo, ty
 import { setTimeout as sleep } from "node:timers/promises";
 // @ts-expect-error The standalone relay script is JavaScript.
 import { createPreviewRelay } from "../../scripts/selenium-preview-relay.mjs";
+import { taskAxAgentExecutionId } from "../../apps/server/src/ax-task-agent.ts";
 import { createAxSeleniumBroker } from "../../apps/server/src/ax-selenium-broker.ts";
 import type { GridCreateReceipt, PendingBrowserSession, postgresAxBrowserSessions } from "../../apps/server/src/ax-browser-session-binding.ts";
 import type { Task } from "../../packages/shared/src/index.ts";
@@ -112,7 +113,8 @@ export async function hostTaskBrowser(input: {
         do {
           const task = await input.readTask(taskId);
           const checkpoint = task?.runnerExecution;
-          if (task?.runOwner && checkpoint?.backend === "ax" && checkpoint.phase === "running" && checkpoint.processId) {
+          if (task?.runOwner && checkpoint?.backend === "ax" && checkpoint.phase === "running" && checkpoint.processId &&
+              checkpoint.execution.executionId === taskAxAgentExecutionId(taskId, "initial")) {
             diagnostic.checkpointReady = true;
             issued ??= { taskId, generation: task.generation ?? 0, runOwner: task.runOwner, execution: checkpoint.execution, requestId: randomUUID() };
             break;

@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { postgresAxBrowserSessions } from "../../apps/server/src/ax-browser-session-binding.ts";
 import { loadConfig } from "../../apps/server/src/config.ts";
-import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
+import { createCodexApiKeyCredentialDelivery, createCopilotCredentialDelivery, createCredentialDeliveryRegistry } from "../../apps/server/src/credential-delivery.ts";
 import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
 import { writeCredentialMaterial } from "../../apps/server/src/credential-storage.ts";
 import { GitLabContextProvider } from "../../apps/server/src/gitlab-context.ts";
@@ -58,7 +58,8 @@ async function waitFor<T>(read: () => Promise<T | undefined>, description: strin
 function failureCategory(value: string | undefined): string | undefined {
   if (!value) return undefined;
   if (/fixture-selenium-codex|ENOENT|executable|not found/iu.test(value)) return "executable-or-file";
-  if (/credential|auth|scope/iu.test(value)) return "credential-or-auth";
+  if (value === "Codex API Key 网关代理令牌签发失败，本次任务未启动，请稍后重试") return "codex-task-token-missing";
+  if (/credential|auth|scope|凭证|授权/iu.test(value)) return "credential-or-auth";
   if (/workspace|checkout|revision|git/iu.test(value)) return "workspace";
   if (/sandbox|ready|atelet|worker pool/iu.test(value)) return "sandbox-readiness";
   if (/timeout|deadline/iu.test(value)) return "timeout";
@@ -97,7 +98,11 @@ try {
     });
     assert.equal(config.taskControl, undefined);
     const queue = createTaskQueue(`redis://${redis}/1`, { name: `selenium-worker-${iid}`, concurrency: 1 });
-    const credentialDelivery = createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store) });
+    const tokens = createProxyTaskTokenService(store);
+    const credentialDelivery = createCopilotCredentialDelivery({ config, tokens });
+    const credentialDeliveries = createCredentialDeliveryRegistry([
+      credentialDelivery, createCodexApiKeyCredentialDelivery({ config, tokens }),
+    ]);
     const backend = await loadAxBackend(config, store, { credentialDelivery });
     assert(backend);
     const docker = new DockerAgentRunner(async () => { throw new Error("AX Selenium fell through to Docker"); });
@@ -126,7 +131,7 @@ try {
     });
     try {
       const worker = createWorkerForQueue({ store, config, runner: docker, queue, axRollout: backend.worker,
-        credentialDelivery, gitlabClient: client, contextProvider: new GitLabContextProvider(client),
+        credentialDelivery, credentialDeliveries, gitlabClient: client, contextProvider: new GitLabContextProvider(client),
         workspaceProvider: new WorkspaceProvider({ gitlabUrl: hostGitLab, gitlabToken,
           gitlabUsername: config.botUsername, defaultBranch: config.defaultBranch, workspaceRoot: config.workspaceRoot }),
         taskHandlers: defaultTaskHandlers(store, config, { gitlabClient: client }),
@@ -153,6 +158,8 @@ try {
           status: current.status, preparation: current.workerPhase, route: savedRunnerRoute(current),
           claim: Boolean(current.runOwner && current.runClaimUntil), sandbox: Boolean(payload?.runnerSandbox),
           workspace: Boolean(current.workspacePath), checkpoint: current.runnerExecution?.phase,
+          execution: /^agent-/u.test(current.runnerExecution?.execution.executionId ?? "") ? "agent"
+            : current.runnerExecution ? "preparation" : undefined,
         });
         if (previous !== state) {
           console.log(`Worker browser state ${state}`);
