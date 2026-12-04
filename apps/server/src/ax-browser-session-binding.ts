@@ -147,6 +147,19 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
       });
       return result.count === 1;
     },
+    /** A close write may have committed before the database response was lost. */
+    async hasClosed(input: PendingBrowserSession, receipt: GridCreateReceipt, slot?: AxBrowserSlot): Promise<boolean> {
+      if (slot && receipt.displayId !== slot.displayId) return false;
+      return Boolean(await db.axBrowserSessionBinding.findFirst({
+        where: {
+          taskId: input.taskId, generation: input.generation, runOwner: input.runOwner,
+          executionHash: executionHash(input.execution), requestId: input.requestId, closedAt: { not: null },
+          ...(slot ? { slotId: slot.slotId, slotEpoch: slot.slotEpoch } : { slotId: null }),
+          OR: [receipt, { gridSessionId: null, displayId: slot?.displayId ?? null }],
+        },
+        select: { requestId: true },
+      }));
+    },
     async markClosed(input: PendingBrowserSession, receipt: GridCreateReceipt): Promise<boolean> {
       const result = await db.axBrowserSessionBinding.updateMany({
         where: {

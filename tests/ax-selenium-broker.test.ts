@@ -1,0 +1,77 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createAxSeleniumBroker } from "../apps/server/src/ax-selenium-broker.ts";
+
+const request = {
+  taskId: "fixture-task", generation: 1, runOwner: "fixture-owner", requestId: "browser-request",
+  execution: {
+    task: { atespace: "fixture", name: "actor" }, executionId: "agent", requestHash: "a".repeat(64),
+    requestPath: "/workspace/request.json", directory: "/workspace",
+  },
+};
+const gridSessionId = "a".repeat(32);
+
+function fixture() {
+  const bindings = {
+    reserve: vi.fn(async () => true), confirm: vi.fn(async () => true),
+    beginSlotDispatch: vi.fn(async () => true), permitsCommand: vi.fn(async () => false), markClosed: vi.fn(async () => true),
+    retireRejected: vi.fn(async () => false), hasClosed: vi.fn(async () => false),
+  };
+  const lease = {
+    nodeId: "isolated-node", displayId: "display-lease", gridEndpoint: "http://private-grid.invalid/wd/hub",
+    stopPreview: vi.fn(async () => undefined), observeCreated: vi.fn(async () => undefined),
+    observeScreenshot: vi.fn(async () => undefined), finalizeRecording: vi.fn(async () => undefined),
+    release: vi.fn(async () => undefined),
+  };
+  const grid = vi.fn(async (_url: string, init?: RequestInit) => {
+    if (init?.method === "DELETE") return Response.json({ value: null });
+    return Response.json({ value: { sessionId: gridSessionId, capabilities: {
+      browserName: "chrome", "se:cdp": "ws://private-grid.invalid/cdp", webSocketUrl: "ws://private-grid.invalid/bidi",
+    } } });
+  });
+  vi.stubGlobal("fetch", grid);
+  return { bindings, lease, grid, broker: createAxSeleniumBroker(bindings, { async acquire() { return lease; } }) };
+}
+
+describe("isolated AX Selenium broker", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reports its own status and never discloses Grid endpoints in capabilities", async () => {
+    const { broker, grid } = fixture();
+    const status = await broker.forward(request, "GET", "/status");
+    expect(status.ok).toBe(true);
+    expect(await status.json()).toEqual({ value: { ready: true, message: expect.any(String) } });
+    expect(grid).not.toHaveBeenCalled();
+    const created = await broker.forward(request, "POST", "/session");
+    expect(await created.json()).toEqual({ value: { sessionId: gridSessionId, capabilities: { browserName: "chrome" } } });
+  });
+
+  it("returns legacy capacity when reservation throws before dispatch", async () => {
+    const { bindings, broker, lease, grid } = fixture();
+    bindings.reserve.mockRejectedValueOnce(new Error("database offline"));
+    await expect(broker.forward(request, "POST", "/session")).rejects.toThrow("database offline");
+    expect(grid).not.toHaveBeenCalled();
+    expect(lease.release).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])("retains the exact created browser when confirmation is unresolved (lost ACK %s)", async lostAck => {
+    const { bindings, broker, grid, lease } = fixture();
+    if (lostAck) bindings.confirm.mockRejectedValueOnce(new Error("creation confirmation acknowledgement lost"));
+    else bindings.confirm.mockResolvedValueOnce(false);
+    const created = broker.forward(request, "POST", "/session");
+    if (lostAck) await expect(created).rejects.toThrow("acknowledgement lost");
+    else expect((await created).status).toBe(409);
+    expect(lease.observeCreated).not.toHaveBeenCalled();
+    expect(lease.release).not.toHaveBeenCalled();
+
+    bindings.markClosed.mockRejectedValueOnce(new Error("close acknowledgement lost")).mockResolvedValueOnce(false);
+    bindings.retireRejected.mockResolvedValueOnce(!lostAck);
+    bindings.hasClosed.mockResolvedValueOnce(lostAck);
+    await expect(broker.retireTerminal(request.taskId, async () => true)).rejects.toThrow("close acknowledgement lost");
+    await expect(broker.retireTerminal(request.taskId, async () => true)).resolves.toBeUndefined();
+    expect(grid.mock.calls.filter(([, options]) => options?.method === "DELETE")).toEqual([
+      [`http://private-grid.invalid/wd/hub/session/${gridSessionId}`, expect.objectContaining({ method: "DELETE" })],
+    ]);
+    expect(lease.finalizeRecording).toHaveBeenCalledOnce();
+    expect(lease.release).toHaveBeenCalledOnce();
+  });
+});
