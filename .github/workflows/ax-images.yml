@@ -1,103 +1,62 @@
-name: Verify and publish AX images
-
+name: Documented Compose cold start
 on:
   workflow_dispatch:
-    inputs:
-      release-tag:
-        description: Released core image tag with an attached deployment manifest
-        required: true
-        type: string
-      publish:
-        description: Publish the validated AX images to GHCR
-        default: false
-        type: boolean
-
 permissions:
   contents: read
-
-defaults:
-  run:
-    shell: bash
-
 jobs:
-  source:
-    if: github.repository == 'linghaoSu/dev-agent' && github.ref_name == github.event.repository.default_branch
+  source-deploy:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      commit: ${{ steps.verify.outputs.commit }}
-      runner: ${{ steps.verify.outputs.runner }}
-    env:
-      RELEASE_TAG: ${{ inputs.release-tag }}
-      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - name: Verify source and core runner identity
-        id: verify
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?$ ]]
-          commit=$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")
-          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-          git merge-base --is-ancestor "$commit" "refs/remotes/origin/$DEFAULT_BRANCH"
-          gh release download --repo "$GITHUB_REPOSITORY" "$RELEASE_TAG" --pattern deployment-manifest.json
-          runner=$(jq -er --arg repo "$GITHUB_REPOSITORY" --arg tag "$RELEASE_TAG" --arg commit "$commit" '
-            select(.version == 1 and .repository == $repo and .tag == $tag and .commit == $commit) |
-            .images.runner | select(test("^ghcr[.]io/linghaosu/dev-agent-runner@sha256:[a-f0-9]{64}$"))
-          ' deployment-manifest.json)
-          printf 'commit=%s\nrunner=%s\n' "$commit" "$runner" >> "$GITHUB_OUTPUT"
-
-  images:
-    needs: source
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        component: [ax-control, ax-runner]
-    env:
-      COMPONENT: ${{ matrix.component }}
-      SOURCE_SHA: ${{ needs.source.outputs.commit }}
-      CORE_RUNNER: ${{ needs.source.outputs.runner }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          ref: ${{ needs.source.outputs.commit }}
-          persist-credentials: false
-      - name: Build and verify the exact AX image
-        env:
-          GHCR_TOKEN: ${{ github.token }}
+          go-version-file: cli/go.mod
+      - name: Build the four source images and start Compose
+        shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          image="ghcr.io/${GITHUB_REPOSITORY,,}-$COMPONENT:$SOURCE_SHA-r$GITHUB_RUN_ID-a$GITHUB_RUN_ATTEMPT"
-          bash scripts/github-build-ax-image.sh "$COMPONENT" "$image" "$SOURCE_SHA" "$CORE_RUNNER"
-          echo "AX_CANDIDATE_IMAGE=$image" >> "$GITHUB_ENV"
-      - name: Publish an immutable AX image receipt
-        if: inputs.publish
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          guide = pathlib.Path("docs/guide/getting-started.md").read_text()
+          build, settings, start = re.findall(r"```bash\n(.*?)```", guide, re.S)
+          checkout = "git clone https://github.com/linghaoSu/dev-agent.git\ncd dev-agent\n"
+          assert build.startswith(checkout)
+          script = pathlib.Path(os.environ["RUNNER_TEMP"]) / "documented-deploy.sh"
+          script.write_text(
+              "set -euo pipefail\n" + build.removeprefix(checkout) + settings + """
+          sed -i \
+            -e 's|^GITLAB_URL=.*|GITLAB_URL=https://gitlab.invalid|' \
+            -e 's|^GITLAB_FE_PR_TOKEN=$|GITLAB_FE_PR_TOKEN=fixture-local-bot-token|' \
+            -e 's|^GITLAB_FE_PR_TOKEN_NAME=$|GITLAB_FE_PR_TOKEN_NAME=fixture-local-bot|' \
+            -e 's|^GITLAB_OAUTH_CLIENT_ID=$|GITLAB_OAUTH_CLIENT_ID=fixture-local-client|' \
+            -e 's|^GITLAB_OAUTH_CLIENT_SECRET=$|GITLAB_OAUTH_CLIENT_SECRET=fixture-local-client-secret|' \
+            deploy/.env
+          """ + start + """
+          curl -fsS http://127.0.0.1:8080/cli/VERSION
+          compose exec -T postgres psql -v ON_ERROR_STOP=1 -U ci_agent -d ci_agent -Atc \
+            'SELECT count(*) FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL' \
+            | grep -Ex '[1-9][0-9]*'
+          printf '\\nCompose cold start verified at source %s\\n' "$GITHUB_SHA"
+          """
+          )
+          PY
+          bash "$RUNNER_TEMP/documented-deploy.sh"
+      - name: Summarize failed service startup
+        if: failure()
+        shell: bash
         run: |
-          push_output=$(mktemp)
-          docker push "$AX_CANDIDATE_IMAGE" | tee "$push_output"
-          digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$push_output")
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          image="${AX_CANDIDATE_IMAGE%:*}@$digest"
-          docker buildx imagetools inspect "$image"
-          jq -n --arg source "$SOURCE_SHA" --arg component "$COMPONENT" --arg image "$image" \
-            '{version: 1, source: $source, component: $component, image: $image}' > ax-image.json
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          if [[ -s deploy/.env ]]; then
+            docker compose --project-name dev-agent --env-file deploy/.env -f deploy/docker-compose.yml ps -a
+            docker compose --project-name dev-agent --env-file deploy/.env -f deploy/docker-compose.yml logs --tail=50 server postgres web
+          fi
+      - name: Remove the isolated stack
         if: always()
-        with:
-          name: ${{ matrix.component }}
-          path: |
-            ax-image.json
-            ax-native-build-smoke.actual.json
-            ax-native-build-smoke.diagnostics.log
-            ax-session-pty-smoke.actual.json
-            ax-session-pty-smoke.diagnostics.log
+        shell: bash
+        run: |
+          if [[ -s deploy/.env ]]; then
+            docker compose --project-name dev-agent --env-file deploy/.env -f deploy/docker-compose.yml down --volumes
+          fi
