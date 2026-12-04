@@ -1494,13 +1494,15 @@ export class SessionManager {
 
   private async performAttach(taskId: string, userOrToken: AuthenticatedGitLabUser | string, socket: SocketLike,
     options?: SessionAttachOptions): Promise<void> {
-    // AX only: a socket that went away during an await must not start or bind
-    // a durable remote process. Docker keeps its existing attach sequence.
-    // 2.9 R5: under the rollout an AX Session not seen yet is recognised once its Task is read below.
+    // AX guards the durable process during admission. A resize probe is also
+    // asynchronous on a non-AX handle, even when AX is not loaded.
     let ax = this.axSessionTask(taskId);
     let closed = false;
-    if (this.axLoaded) socket.on("close", () => { closed = true; });
-    const disconnected = () => ax && (closed || (socket.readyState !== undefined && socket.readyState !== 1));
+    if (this.axLoaded || (options?.terminalProtocol && options.terminalResize)) {
+      socket.on("close", () => { closed = true; });
+    }
+    const socketDisconnected = () => closed || (socket.readyState !== undefined && socket.readyState !== 1);
+    const disconnected = () => ax && socketDisconnected();
     // An open that has not passed its final gate is not attachable: starting
     // the interactive process here would leave a container holding the
     // workspace and MR leases behind a session the gate may still fail
@@ -1611,30 +1613,34 @@ export class SessionManager {
 
     const resizeCapability = terminalResizeCapability(process);
     let resizeTerminal: InteractiveProcessHandle["resize"];
-    const assertGeometryOwner = async () => {
+    const assertGeometrySession = async () => {
       const current = await this.store.getSession(taskId);
-      if (disconnected() || this.processes.get(taskId) !== process
+      if (socketDisconnected() || this.processes.get(taskId) !== process
           || (ax && (this.axDraining || this.unconfirmedAxProcesses.has(process)))
-          || this.terminalGeometryOwners.get(process) !== socket || !sameSessionOpening(this.processSessionOpenings.get(process), attachedSession)
+          || !sameSessionOpening(this.processSessionOpenings.get(process), attachedSession)
           || current?.status !== "OPEN" || !sameSessionOpening(current, attachedSession) || Date.parse(current.expiresAt) <= Date.now()
           || (axAuthorization && current.gitlabUserId !== axAuthorization.gitlabUserId)) throw new Error("Session terminal geometry owner changed");
+    };
+    const assertGeometryOwner = async () => {
+      await assertGeometrySession();
+      if (this.terminalGeometryOwners.get(process) !== socket) throw new Error("Session terminal geometry owner changed");
     };
     if (options?.terminalProtocol && options.terminalResize && resizeCapability.kind === "probe") {
       const preparation = new AbortController();
       socket.on("close", () => preparation.abort());
-      if (disconnected()) return;
+      if (socketDisconnected()) return;
       try {
         const prepared = await resizeCapability.prepare(preparation.signal);
         if (prepared === "native") resizeTerminal = resizeCapability.resize;
         if (ax && prepared === "verified-no-tty" && options.terminalProtocol === "ci-agent-terminal.v2" &&
-            options.allowFixedFallback && axAuthorization && !disconnected()) {
+            options.allowFixedFallback && axAuthorization && !socketDisconnected()) {
           const { gitlabUserId, projectId } = axAuthorization;
           if (!await this.authorizationValidator?.(gitlabUserId, projectId)) {
             socket.close(4403, "Session authorization revoked");
             return;
           }
           const current = await this.store.getSession(taskId);
-          if (disconnected()) return;
+          if (socketDisconnected()) return;
           if (this.axDraining || this.processes.get(taskId) !== process || this.unconfirmedAxProcesses.has(process)
             || !sameSessionOpening(this.processSessionOpenings.get(process), attachedSession) || current?.status !== "OPEN"
             || !sameSessionOpening(current, attachedSession) || Date.parse(current.expiresAt) <= Date.now()
@@ -1646,15 +1652,19 @@ export class SessionManager {
           fixedV2 = true;
         }
       } catch (error) {
-        if (disconnected()) return;
+        if (socketDisconnected()) return;
         throw error;
       }
-      if (disconnected()) return;
+      if (socketDisconnected()) return;
       if (resizeTerminal) {
+        try { await assertGeometrySession(); } catch {
+          if (!socketDisconnected()) socket.close(4404, "Session changed; reconnect");
+          return;
+        }
+        if (socketDisconnected()) return;
         const previous = this.terminalGeometryOwners.get(process);
         this.terminalGeometryOwners.set(process, socket);
         previous?.close(1000, "Terminal geometry moved to another attachment");
-        try { await assertGeometryOwner(); } catch { socket.close(4404, "Session changed; reconnect"); return; }
       }
     }
 

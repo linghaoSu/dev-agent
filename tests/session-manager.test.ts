@@ -73,6 +73,30 @@ describe("SessionManager runtime ownership", () => {
     expect(f.process.write).toHaveBeenCalledWith(binary); await f.sessions.close(f.task.id);
   });
 
+  it("does not transfer geometry to a Docker attachment that disconnected during its probe", async () => {
+    const f = await resizeFixture(true, "docker"), current = new FakeSocket(), closed = new FakeSocket();
+    const user = oauthUser(1, "alice");
+    const options = { terminalProtocol: "ci-agent-terminal.v1" as const, terminalResize: true };
+    try {
+      await f.sessions.attach(f.task.id, user, current, options);
+      const entered = createDeferred<void>(), prepared = createDeferred<boolean>();
+      f.process.prepareTerminalResize.mockImplementationOnce(async () => {
+        entered.resolve();
+        return prepared.promise;
+      });
+      const attaching = f.sessions.attach(f.task.id, user, closed, options);
+      await entered.promise;
+      closed.emit("close");
+      prepared.resolve(true);
+      await attaching;
+      expect(current.close).not.toHaveBeenCalled();
+      expect(closed.sent).toEqual([]);
+      expect(closed.listenerCount("message")).toBe(0);
+      current.emit("message", JSON.stringify({ type: "resize", sequence: 1, cols: 120, rows: 40 }), false);
+      await vi.waitFor(() => expect(current.sent).toContain(JSON.stringify({ type: "resized", sequence: 1, cols: 120, rows: 40 })));
+    } finally { await f.sessions.close(f.task.id); }
+  });
+
   it("moves geometry to the newest opted-in observer without terminating the Session", async () => {
     const f = await resizeFixture(), first = new FakeSocket(), next = new FakeSocket();
     for (const s of [first, next]) await f.sessions.attach(f.task.id, oauthUser(1, "alice"), s, { terminalProtocol: "ci-agent-terminal.v2", terminalResize: true });
