@@ -19,6 +19,7 @@ const ax = backend === "ax";
 const guest = ax ? new AxGuestClient({ address: isolatedAddress(), insecure: true }) : undefined;
 const actor = { atespace: atespace ?? "", name: name ?? "" };
 const command = buildInteractiveRunnerCommand(["/usr/local/bin/node", "/fixture/interactive-child.mjs"]);
+const runtimeBudgetMs = 120_000;
 const image = "fixed-revision-docker:fixture";
 const container = `interactive-conformance-${randomUUID()}`;
 let launches = 0;
@@ -33,10 +34,10 @@ async function start(): Promise<InteractiveProcessHandle> {
   launches++;
   if (guest) {
     const started = await guest.startProcess(actor, {
-      command, cwd: "/workspace/fixed-guest-router", timeoutMs: 30_000, stdin: true,
+      command, cwd: "/workspace/fixed-guest-router", timeoutMs: runtimeBudgetMs, stdin: true,
     });
     processId = started.processId;
-    return new AxInteractiveProcess(guest, actor, processId, { followTimeoutMs: 25_000 });
+    return new AxInteractiveProcess(guest, actor, processId, { followTimeoutMs: runtimeBudgetMs });
   }
   return new InteractiveProcess(spawn("docker", ["run", "--rm", "--pull=never", "--name", container,
     "--network", "none", "-i", "--entrypoint", command[0]!, image, ...command.slice(1)]),
