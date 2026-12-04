@@ -56,15 +56,17 @@ const config = loadConfig({
 assert.equal(config.runnerDockerNetwork, "none");
 const client = new GitLabClient({ baseUrl: git.origin, token: config.gitlabToken });
 async function connectAx() {
-  assert(config.databaseUrl && config.ax?.substrateAddress);
+  const { AX_SUBSTRATE_ADDRESS: address, AX_SUBSTRATE_CA_FILE: caFile,
+    AX_SUBSTRATE_TOKEN_FILE: tokenFile, AX_SUBSTRATE_AUTHORITY: authority } = process.env;
+  assert(config.databaseUrl && address && /^127[.]0[.]0[.]1:[0-9]+$/.test(address) && caFile && tokenFile && authority);
   const { PrismaClient } = await import("../../apps/server/node_modules/@prisma/client/index.js");
   const db = new PrismaClient({ datasources: { db: { url: config.databaseUrl } } });
   const store = new PrismaTaskStore(db as unknown as PrismaTaskStoreClient);
   const credentialDelivery = createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store) });
   const backend = await loadAxBackend(config, store, { credentialDelivery });
   assert(backend);
-  const substrate = new AxSubstrateReadClient({ address: config.ax.substrateAddress, caFile: config.ax.substrateCaFile,
-    tokenFile: config.ax.substrateTokenFile, authority: config.ax.substrateAuthority });
+  // Substrate provenance is a fixture read. Keep the normal Issue Worker out of controlled mode.
+  const substrate = new AxSubstrateReadClient({ address, caFile, tokenFile, authority });
   return { store, backend, substrate, close: async () => {
     substrate.close();
     await backend.close();
