@@ -15,7 +15,7 @@ import type { CredentialInjection } from "./credential-injection.ts";
 import type { AuthenticatedGitLabUser } from "./http/gitlab-user-auth.ts";
 import { actorIdentityFromOAuth, resolveTaskGitIdentity } from "./actor-identity.ts";
 import { prepareAxSessionWorkspace, type AxSessionWorkspacePhase } from "./ax-session-workspace.ts";
-import { axSessionExecutionId, claimAxSessionRuntime, ownedAxSessionRuntime, ownedAxSessionCleanupRuntime, ownedClosedAxSessionRuntime, readAxSessionCheckpoint, confirmedAxSessionTerminalSize,
+import { axSessionExecutionId, claimAxSessionRuntime, ownedAxSessionRuntime, ownedAxSessionCleanupRuntime, ownedClosedAxSessionRuntime, readAxSessionCheckpoint, confirmedAxSessionTerminalSize, isPreparedAxSessionWorkspace,
   renewAxSessionRuntime, checkpointAxSessionRuntime, completeAxUnstartedSessionCleanup,
   completeAxSessionCleanup, axSessionStoppedForCleanup, assertAxSessionSandbox, type AxSessionCheckpoint } from "./ax-session-runtime.ts";
 import { recoverClosedAxSessionHistory } from "./ax-session-cleanup-recovery.ts";
@@ -394,6 +394,10 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
             await completeAxUnstartedSessionCleanup(db, { ...claim, checkpoint });
             cleaned++; continue;
           }
+          if (closed && isPreparedAxSessionWorkspace(checkpoint, identity)) {
+            await this.cleanupPreparedWorkspace(claim);
+            cleaned++; continue;
+          }
           if (checkpoint.phase === "prepared") {
             if (checkpoint.execution.executionId !== agentId) throw new Error("AX Session workspace creation is unconfirmed");
             await this.cleanupUnstarted({ task, sessionId: identity.sessionId,
@@ -576,6 +580,37 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
       }
     }
     await saveAxHistoryArchive(db, { binding, history, runOwner: claim.runOwner, key });
+  }
+
+  private async cleanupPreparedWorkspace(claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string }) {
+    const { db, client } = this.deps;
+    let checkpoint = readAxSessionCheckpoint((await ownedClosedAxSessionRuntime(db, claim)).checkpointJson);
+    if (!isPreparedAxSessionWorkspace(checkpoint, claim)) throw new Error("AX Session workspace launch is unconfirmed");
+    const ref = checkpoint.execution.task;
+    const reservations = await db.axCredentialReservation.count({ where: {
+      taskId: claim.taskId, attemptId: { in: [checkpoint.execution.executionId, axSessionExecutionId(claim.sessionId, claim.gitlabUserId, "agent")] },
+    } });
+    if (reservations) throw new Error("AX Session workspace credentials are retained");
+    const native = await client.getTask(ref);
+    if (native || !checkpoint.workspaceDeleteIntent) {
+      assertAxSessionSandbox(native, checkpoint, axSessionSandboxImages(this.deps.config));
+    }
+    if (!checkpoint.workspaceDeleteIntent) {
+      // Create/Resume and directory initialization can precede the workspace
+      // launch, but that launch must save "starting" before issuing its RPC.
+      // Record the observed dedicated sandbox before deleting it so a later
+      // owner can distinguish a lost delete reply from a lost create reply.
+      const updated = await checkpointAxSessionRuntime(db, { ...claim, checkpoint: {
+        ...checkpoint, revision: checkpoint.revision + 1, workspaceDeleteIntent: true,
+      } });
+      checkpoint = readAxSessionCheckpoint(updated.checkpointJson);
+    }
+    await this.deps.delivery.revoke({ taskId: claim.taskId, sessionId: claim.sessionId });
+    const beforeDelete = readAxSessionCheckpoint((await ownedClosedAxSessionRuntime(db, claim)).checkpointJson);
+    if (!isDeepStrictEqual(beforeDelete, checkpoint)) throw new Error("AX Session workspace cleanup checkpoint changed");
+    if (native) await client.deleteTask(ref);
+    if (await client.getTask(ref)) throw new Error("AX Session workspace deletion is unconfirmed");
+    await completeAxUnstartedSessionCleanup(db, { ...claim, checkpoint });
   }
 
   private async cleanupUnstarted(input: { task: Task; sessionId: string; user: Pick<AuthenticatedGitLabUser, "id"> }, runOwner: string) {
