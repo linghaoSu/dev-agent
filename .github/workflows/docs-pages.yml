@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: docs-pages-${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'publication' || github.ref }}
-  cancel-in-progress: true
+  group: docs-pages-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   change-scope:
@@ -63,23 +63,37 @@ jobs:
   deploy:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: docs-build
+    concurrency:
+      group: docs-pages-publication
+      queue: max
     outputs:
       site_url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check that this build still matches the Pages source
+        id: freshness
+        run: python3 scripts/github-change-scope.py --publication-source "$GITHUB_SHA"
       - name: Publish to GitHub Pages
+        if: steps.freshness.outputs.current == 'true'
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   verify-publication:
     needs: deploy
+    if: needs.deploy.outputs.site_url != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

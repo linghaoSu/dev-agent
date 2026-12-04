@@ -28,6 +28,15 @@ it("classifies complete tested trees and runs both scopes when evidence is uncer
     });
     return readFileSync(outputPath, "utf8");
   }
+  function publicationStatus(source: string) {
+    const outputPath = file(".git", "publication");
+    writeFileSync(outputPath, "");
+    execFileSync("python3", [classifier, "--publication-source", source], {
+      cwd,
+      env: { ...process.env, GITHUB_OUTPUT: outputPath },
+    });
+    return readFileSync(outputPath, "utf8");
+  }
   try {
     git("init", "-q");
     git("config", "user.name", "CI fixture");
@@ -52,8 +61,12 @@ it("classifies complete tested trees and runs both scopes when evidence is uncer
     const prEvent = { pull_request: { base: { sha: advanced }, head: { sha: docs } } };
     expect(classify("pull_request", prEvent, merged)).toBe("product=false\ndocs=true\n");
 
+    expect(publicationStatus(docs)).toBe("current=true\n");
+
     renameSync(file("runtime.ts"), file("docs", "moved.md"));
     const moved = commit("product rename into docs");
+    expect(publicationStatus(merged)).toBe("current=false\n");
+    expect(publicationStatus(moved)).toBe("current=true\n");
     expect(classify("push", { before: merged, after: moved }, moved)).toBe("product=true\ndocs=true\n");
     writeFileSync(file("pnpm-lock.yaml"), "# Strictly a fixture\n");
     writeFileSync(file("README.md"), "# Readme\n");

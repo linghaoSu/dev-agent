@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 
 
 DOCS_ONLY_FILES = {
@@ -52,10 +53,21 @@ def changed_paths(event_name, event, head):
     if git("rev-parse", "HEAD").strip() != head.encode("ascii"):
         raise ValueError("unexpected checkout")
 
+    paths = tree_diff(base, head)
+    if not paths:
+        raise ValueError("empty diff")
+    return paths
+
+
+def tree_diff(base, head):
     raw = git("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", base, head, "--")
-    if not raw or not raw.endswith(b"\0"):
-        raise ValueError("empty or incomplete diff")
-    return raw[:-1].split(b"\0")
+    if raw and not raw.endswith(b"\0"):
+        raise ValueError("incomplete diff")
+    return raw[:-1].split(b"\0") if raw else []
+
+
+def site_inputs_changed(paths):
+    return any(path.startswith(b"docs/") or path in SITE_INPUTS for path in paths)
 
 
 def scope(event_name, event, head):
@@ -65,11 +77,21 @@ def scope(event_name, event, head):
         return True, True
 
     product = any(not (path.startswith(b"docs/") or path in DOCS_ONLY_FILES) for path in paths)
-    docs = any(path.startswith(b"docs/") or path in SITE_INPUTS for path in paths)
-    return product, docs
+    return product, site_inputs_changed(paths)
+
+
+def publication_is_current(source):
+    if not re.fullmatch(r"[a-f0-9]{40}", source):
+        raise ValueError("invalid publication commit")
+    return not site_inputs_changed(tree_diff(source, "HEAD"))
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--publication-source":
+        current = publication_is_current(sys.argv[2])
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            output.write(f"current={str(current).lower()}\n")
+        sys.exit(0)
     try:
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
             product, docs = scope(os.environ["GITHUB_EVENT_NAME"], json.load(event_file), os.environ["GITHUB_SHA"])
