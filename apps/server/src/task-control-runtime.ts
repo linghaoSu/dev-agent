@@ -1127,7 +1127,9 @@ export function createDockerControlledTransport(driver: ControlledDockerDriver):
 
 /** Explicit local socket only; does not consume DOCKER_HOST, credentials or
  * process.env. Only the fixed transport above should receive this driver. */
-export function createLocalDockerControlledDriver(socketPath: string): ControlledDockerDriver {
+export function createLocalDockerControlledDriver(socketPath: string): ControlledDockerDriver & {
+  runAttachedStreams(id: string, stdin?: string): Promise<{ stdout: Buffer; stderr: Buffer }>;
+} {
   if (!absolute(socketPath)) fail("invalid_docker_socket");
   async function request(method: string, target: string, body?: Buffer | object, attached = false, stdin?: string): Promise<Buffer> {
     const bytes = body === undefined ? undefined : Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body));
@@ -1160,6 +1162,17 @@ export function createLocalDockerControlledDriver(socketPath: string): Controlle
   }
   const json = async (method: string, target: string, body?: object) => JSON.parse((await request(method, target, body)).toString("utf8"));
   const idPath = (id: string) => { if (!digest(id)) fail("full_docker_identity_required"); return id; };
+  async function runAttachedStreams(id: string, stdin?: string) {
+    const raw = await request("POST", `/exec/${idPath(id)}/start`, { Detach: false, Tty: false }, true, stdin);
+    const stdout: Buffer[] = [], stderr: Buffer[] = [];
+    for (let offset = 0; offset < raw.length;) {
+      if (raw.length - offset < 8 || ![1, 2].includes(raw[offset]) || raw.subarray(offset + 1, offset + 4).some(byte => byte !== 0)) fail("invalid_docker_output");
+      const length = raw.readUInt32BE(offset + 4); if (length > raw.length - offset - 8) fail("invalid_docker_output");
+      if (raw[offset] === 1) stdout.push(raw.subarray(offset + 8, offset + 8 + length)); else stderr.push(raw.subarray(offset + 8, offset + 8 + length));
+      offset += 8 + length;
+    }
+    return { stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) };
+  }
   return {
     inspectContainer: id => json("GET", `/containers/${idPath(id)}/json`),
     async upload(id, filename, content) {
@@ -1175,24 +1188,19 @@ export function createLocalDockerControlledDriver(socketPath: string): Controlle
     },
     async startDetached(id) { await request("POST", `/exec/${idPath(id)}/start`, { Detach: true, Tty: false }); },
     inspectExec: id => json("GET", `/exec/${idPath(id)}/json`),
+    runAttachedStreams,
     async runAttached(id, stdin) {
-      const raw = await request("POST", `/exec/${idPath(id)}/start`, { Detach: false, Tty: false }, true, stdin);
-      const stdout: Buffer[] = [], stderr: Buffer[] = []; let stderrBytes = 0;
-      for (let offset = 0; offset < raw.length;) {
-        if (raw.length - offset < 8 || ![1, 2].includes(raw[offset]) || raw.subarray(offset + 1, offset + 4).some(byte => byte !== 0)) fail("invalid_docker_output");
-        const length = raw.readUInt32BE(offset + 4); if (length > raw.length - offset - 8) fail("invalid_docker_output");
-        if (raw[offset] === 1) stdout.push(raw.subarray(offset + 8, offset + 8 + length)); else { stderrBytes += length; stderr.push(raw.subarray(offset + 8, offset + 8 + length)); }
-        offset += 8 + length;
-      }
+      const { stdout, stderr } = await runAttachedStreams(id, stdin);
+      const stderrBytes = stderr.length;
       let stderrCode: string | undefined;
       // Only the fixed helper's small error code is observable; never return
       // its raw stderr or unexpected strings from a child process.
       if (stderrBytes && stderrBytes <= 256) try {
-        const value = JSON.parse(Buffer.concat(stderr).toString("utf8"));
+        const value = JSON.parse(stderr.toString("utf8"));
         if (value.version === 1 && value.kind === "error" && /^[A-Za-z_]{1,64}$/.test(value.code)
           && Object.keys(value).every(key => ["version", "kind", "code"].includes(key))) stderrCode = value.code;
       } catch { /* preserve failed exit without exposing text */ }
-      return { stdout: Buffer.concat(stdout).toString("utf8"), stderrBytes, ...(stderrCode ? { stderrCode } : {}) };
+      return { stdout: stdout.toString("utf8"), stderrBytes, ...(stderrCode ? { stderrCode } : {}) };
     },
   };
 }
