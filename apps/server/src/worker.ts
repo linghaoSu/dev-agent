@@ -2864,7 +2864,7 @@ export class Worker {
       await this.completeRun(state, admitted, run, exitCode, runnerAbortController);
     } catch (error) {
       if (runningTask.privateReviewQuestion) {
-        state.axRecovery = { shutdown: this.axShuttingDown, message: "Private AX question retained for recovery" };
+        await this.retainPrivateReviewQuestion(runningTask.id, runOwner, state, error);
       } else {
         await this.failRun(state, admitted, error, runnerAbortController);
       }
@@ -2873,6 +2873,27 @@ export class Worker {
       // return discarding an exception still pending from the try or the catch, as it did inside the finally.
       if (await this.finalizeRun(state, admitted, taskId, stopClaimHeartbeat)) return;
     }
+  }
+
+  private async retainPrivateReviewQuestion(taskId: string, runOwner: string, state: TaskRunState, error: unknown): Promise<void> {
+    const current = await this.store.getTask(taskId);
+    if (!current || current.status !== "RUNNING" || current.runOwner !== runOwner) return;
+    const message = "Private AX question retained for recovery";
+    if (this.axShuttingDown || (await import("./ax-task-agent.ts")).isAxOccupancyWait(error)) {
+      state.axRecovery = { shutdown: this.axShuttingDown, message };
+      return;
+    }
+    const retention = nextAxRecoveryRetention(current);
+    if (retention.count < AX_RECOVERY_RETENTION_LIMIT) {
+      await this.store.setTaskPayloadKeyIfStatus({ id: taskId, status: "RUNNING", runOwner,
+        key: AX_RECOVERY_RETENTION_KEY, value: { ...retention, reason: message } });
+      state.axRecovery = { shutdown: false, message };
+      return;
+    }
+    const failed = await this.store.updateTaskIfStatusAndRunOwner(taskId, "RUNNING", runOwner, {
+      status: "FAILED", completedAt: new Date().toISOString(), errorMessage: "Private AX question recovery limit reached",
+    });
+    if (failed) await this.cleanupRecoveredAxTerminalTask(taskId, runOwner);
   }
 
   private async runPrivateReviewQuestion(task: Task, runOwner: string, ax: WorkerAxRuntime,
