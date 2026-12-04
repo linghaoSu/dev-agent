@@ -9,7 +9,7 @@ import { verifyDockerLifecycle } from "./docker-lifecycle.mts";
 
 import { axCommitsWorkspaceSource } from "../../apps/server/src/ax-workspace-commits.ts";
 import { gitArchive } from "../../apps/server/src/git-archive.ts";
-import { SCAN_AX_GO_REFS, SCAN_AX_TYPESCRIPT_INDEX } from "../../apps/server/src/modules/project-profile/symbol-scan.ts";
+import { SCAN_AX_GO_REFS, SCAN_AX_MIXED_SYMBOLS, SCAN_AX_TYPESCRIPT_INDEX } from "../../apps/server/src/modules/project-profile/symbol-scan.ts";
 import { prepareReviewViewSnapshot } from "../../apps/server/src/workspace-snapshot.ts";
 
 const directory = process.argv[2]!;
@@ -109,7 +109,7 @@ await writeFile(path.join(directory, "image", "input.json"), JSON.stringify({
   config: { gitlabUrl: "/fixture/repo", gitlabToken: "", defaultBranch: "main" },
   project, expectedHeadSha: head, baseSha: base,
   source, goCommand: SCAN_AX_GO_REFS, dockerGoRefs,
-  tsCommand: SCAN_AX_TYPESCRIPT_INDEX, dockerTypeScriptIndex,
+  tsCommand: SCAN_AX_TYPESCRIPT_INDEX, mixedCommand: SCAN_AX_MIXED_SYMBOLS, dockerTypeScriptIndex,
 }));
 await writeFile(path.join(directory, "host.json"), JSON.stringify({ head, base, tip, released: true, docker }) + "\n");
 const require = createRequire(import.meta.url);
