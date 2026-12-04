@@ -1,0 +1,50 @@
+name: Capture restored documentation previews
+
+on:
+  push:
+    branches: [codex/reference-docs-preview]
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Capture English and Chinese layouts
+        run: |
+          DOCS_BASE_PATH=/dev-agent/ pnpm docs:build
+          preview="$RUNNER_TEMP/preview"
+          mkdir -p "$preview" "$RUNNER_TEMP/captures"
+          ln -s "$GITHUB_WORKSPACE/docs/.vitepress/dist" "$preview/dev-agent"
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$preview" > "$RUNNER_TEMP/preview.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid"' EXIT
+          site="http://127.0.0.1:8765/dev-agent/"
+          python3 scripts/verify-published-docs.py "$site"
+          chrome="$(command -v google-chrome || command -v chromium)"
+          for language in en zh; do
+            page="$site"
+            if [[ "$language" == zh ]]; then page="${site}zh/"; fi
+            for size in 1440,1060 430,950; do
+              "$chrome" --headless --no-sandbox --disable-dev-shm-usage --hide-scrollbars \
+                --force-device-scale-factor=1 --window-size="$size" --virtual-time-budget=4000 \
+                --screenshot="$RUNNER_TEMP/captures/$language-${size/,/-}.png" "$page"
+            done
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: documentation-previews
+          path: ${{ runner.temp }}/captures/
+          if-no-files-found: error
+          retention-days: 7
