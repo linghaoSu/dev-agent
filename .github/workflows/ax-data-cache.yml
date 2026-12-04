@@ -10,6 +10,10 @@ on:
       - 'packages/runner/src/docker-runner.ts'
       - 'packages/runner/src/commands.ts'
       - 'packages/runner/src/ax/execution.ts'
+      - 'packages/runner/src/ax/client.ts'
+      - 'packages/runner/src/ax/guest*'
+      - 'docker/ax-runner.Dockerfile'
+      - 'docker/ax-guest-image-read*'
       - 'docker/ax-execute.mjs'
       - 'docker/ax-socks-proxy.mjs'
       - 'docker/ax-session-history.mjs'
@@ -60,7 +64,7 @@ jobs:
           printf '%s  %s\n' "$SUBSTRATE_ARCHIVE_SHA256" "$RUNNER_TEMP/substrate.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
           git -C substrate init --quiet
-          cp fixtures/ax-cache/data_tag_reuse_test.go fixtures/ax-workspace/fixed_revision_test.go substrate/internal/e2e/suites/demo/
+          cp fixtures/ax-cache/data_tag_reuse_test.go fixtures/ax-workspace/{fixed_revision_test.go,guest_router_test.go} substrate/internal/e2e/suites/demo/
           printf 'KUBECONFIG=%s/ax-data-cache.kubeconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
@@ -84,6 +88,11 @@ jobs:
           pnpm exec tsx fixtures/ax-workspace/prepare-host.mts "$fixture" "$docker_image"
           node scripts/bundle-ax-workspace.mjs "$fixture/image/workspace.mjs"
           cp fixtures/ax-workspace/{Dockerfile,guest.mjs,lifecycle-process.mjs} docker/ci-agent-hover-ts.mjs "$fixture/image/"
+          cp fixtures/ax-workspace/router-bootstrap.mjs "$fixture/image/"
+          docker build --target guest-smoke -f docker/ax-runner.Dockerfile -t fixed-revision-ax-guest:fixture .
+          guest=$(docker create fixed-revision-ax-guest:fixture)
+          trap 'docker rm "$guest" >/dev/null' EXIT
+          docker cp "$guest:/usr/local/bin/ax-task-runner" "$fixture/image/ax-task-runner"
           mkdir -p "$fixture/image/node_modules" "$fixture/image/ax-helpers"
           cp docker/{ax-execute.mjs,ax-socks-proxy.mjs,ax-session-history.mjs} "$fixture/image/ax-helpers/"
           cp -RL node_modules/typescript "$fixture/image/node_modules/typescript"
@@ -101,10 +110,22 @@ jobs:
           receipt="$RUNNER_TEMP/ax-cache-receipt"
           endpoint=$(kubectl --context "$KUBECTL_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
           [[ "$endpoint" =~ ^https://127\.0\.0\.1:[0-9]+$ ]]
-          hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^(TestPrivateDataTagReuse|TestFixedRevisionWorkspace)$' -count=1 2>&1 | tee "$receipt/test.log"
+          kubectl --context "$KUBECTL_CONTEXT" -n ate-system port-forward svc/atenet-router --address 127.0.0.1 :80 > "$receipt/router-forward.log" 2>&1 &
+          forward=$!
+          trap 'kill "$forward" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            port=$(sed -nE 's/^Forwarding from 127[.]0[.]0[.]1:([0-9]+) -> [0-9]+$/\1/p' "$receipt/router-forward.log")
+            if [[ "$port" =~ ^[0-9]+$ ]]; then break; fi
+            kill -0 "$forward"
+            sleep 1
+          done
+          [[ "$port" =~ ^[0-9]+$ ]]
+          export FIXTURE_GUEST_ROUTER="127.0.0.1:$port"
+          hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^(TestPrivateDataTagReuse|TestFixedRevisionWorkspace|TestFixedRevisionGuestRouter)$' -count=1 2>&1 | tee "$receipt/test.log"
           LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$receipt/test.log" > "$receipt/test-plain.log"
           grep -E '^--- PASS: TestPrivateDataTagReuse( |$)' "$receipt/test-plain.log"
           grep -E '^--- PASS: TestFixedRevisionWorkspace( |$)' "$receipt/test-plain.log"
+          grep -E '^--- PASS: TestFixedRevisionGuestRouter( |$)' "$receipt/test-plain.log"
           printf '%s\n' "$SUBSTRATE_REVISION" > "$receipt/substrate-revision"
           sha256sum "$GITHUB_WORKSPACE/fixtures/ax-cache/data_tag_reuse_test.go" |
             sed 's|  .*/|  |' > "$receipt/fixture.sha256"
