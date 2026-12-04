@@ -203,15 +203,21 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
 
     /** Used only after the durable terminal sweep claims and restores this lease. */
     async retireRestored(request: PendingBrowserSession, receipt: GridCreateReceipt, lease: AxSeleniumDisplayLease, signal: AbortSignal): Promise<void> {
-      const entry = active.get(key(request));
-      if (receipt.displayId !== lease.displayId || entry &&
-          (!sameSession(entry, receipt.gridSessionId) || entry.lease.displayId !== receipt.displayId)) {
+      const keyForRequest = key(request);
+      const entry = active.get(keyForRequest) ?? { request, receipt, lease };
+      if (receipt.displayId !== lease.displayId || !sameSession(entry, receipt.gridSessionId) ||
+          entry.lease.displayId !== receipt.displayId) {
         throw new Error("Browser retirement differs from the exact active lease");
       }
       signal.throwIfAborted();
-      await retire(entry ?? { request, receipt, lease }, signal);
+      // Keep confirmed recording and release progress on this exact lease until
+      // the binding acknowledges closure. Provisioners must also make these
+      // steps idempotent when the whole broker process restarts.
+      active.set(keyForRequest, entry);
+      await retire(entry, signal);
       signal.throwIfAborted();
     },
+
     async retireTerminal(taskId: string, isTerminal: (request: PendingBrowserSession) => Promise<boolean>): Promise<void> {
       const entries = [...active.values()].filter(entry => entry.request.taskId === taskId);
       for (const session of entries) {

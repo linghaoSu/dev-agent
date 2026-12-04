@@ -60,7 +60,7 @@ describe("isolated AX Selenium broker", () => {
     bindings.retireRejected.mockResolvedValueOnce(true);
     expect((await broker.forward(request, "POST", "/session")).status).toBe(definitive ? 400 : 503);
     if (definitive) {
-      expect(bindings.retireRejected).toHaveBeenCalledWith(request, "confirmed-no-session");
+      expect(bindings.retireRejected).toHaveBeenCalledWith(request, "confirmed-no-session", undefined);
       expect(lease.release).toHaveBeenCalledOnce();
     } else {
       expect(bindings.retireRejected).not.toHaveBeenCalled();
@@ -102,6 +102,23 @@ describe("isolated AX Selenium broker", () => {
     finishRecording();
     await vi.waitFor(() => expect(lease.release).toHaveBeenCalledOnce());
     expect(bindings.markClosed).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a restored lease's confirmed recorder and release progress after an unacknowledged close write", async () => {
+    const { bindings, broker, lease, grid } = fixture();
+    const exact = { gridSessionId, displayId: lease.displayId };
+    const provisioned = { ...lease, slot: { slotId: "isolated-slot", slotEpoch: "one-provision", displayId: lease.displayId } };
+    const restoredAgain = { ...provisioned, finalizeRecording: vi.fn(async () => undefined), release: vi.fn(async () => undefined) };
+    bindings.markClosed.mockRejectedValueOnce(new Error("close write acknowledgement lost"));
+    const signal = AbortSignal.timeout(10_000);
+
+    await expect(broker.retireRestored(request, exact, provisioned, signal)).rejects.toThrow("acknowledgement lost");
+    await expect(broker.retireRestored(request, exact, restoredAgain, signal)).resolves.toBeUndefined();
+    expect(grid.mock.calls.filter(([, options]) => options?.method === "DELETE")).toHaveLength(1);
+    expect(lease.finalizeRecording).toHaveBeenCalledOnce();
+    expect(lease.release).toHaveBeenCalledOnce();
+    expect(restoredAgain.finalizeRecording).not.toHaveBeenCalled();
+    expect(restoredAgain.release).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("retains the exact created browser when confirmation is unresolved (lost ACK %s)", async lostAck => {
