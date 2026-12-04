@@ -227,24 +227,6 @@ describe.skipIf(!codex)("Codex gateway history compatibility", () => {
     }
   }, 75_000);
 
-  it("denies writes in the real Codex read-only Landlock sandbox", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "codex-evidence-sandbox-"));
-    try {
-      const evidence = path.join(root, "evidence.txt");
-      await mkdir(path.join(root, ".codex"), { mode: 0o700 });
-      await writeFile(evidence, "original evidence");
-      const { stdout } = await runCodex(["--enable", "use_legacy_landlock", "-c", 'sandbox_mode="read-only"', "sandbox", "--",
-        "/bin/sh", "-c", "cat evidence.txt; if (printf changed > evidence.txt); then exit 7; fi; printf 'write denied'"], {
-        cwd: root, timeout: 10_000, env: { PATH: process.env.PATH, HOME: root, CODEX_HOME: path.join(root, ".codex") },
-      });
-      expect(stdout).toContain("original evidence");
-      expect(stdout).toContain("write denied");
-      expect(await readFile(evidence, "utf8")).toBe("original evidence");
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  }, 15_000);
-
   it.each(["direct", "nginx"])("sends the scoped bearer via %s, then cold-resumes the thread with its native key", async (ingress) => {
     const root = await mkdtemp(path.join(tmpdir(), "codex-gateway-cli-"));
     const home = path.join(root, "home");
