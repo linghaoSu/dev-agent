@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { type AgentRunner, type DockerVolumeMount, type InteractiveProcessHandle } from "@ci-agent/runner";
+import { terminalResizeCapability, type AgentRunner, type DockerVolumeMount, type InteractiveProcessHandle } from "@ci-agent/runner";
 import { createSecretRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
 import {
   parseArtifactWorkspaceCapabilities,
@@ -1609,7 +1609,8 @@ export class SessionManager {
       if (axAuthorization) this.trackAuthorization(taskId, axAuthorization.gitlabUserId, axAuthorization.projectId, socket);
     }
 
-    let resize = false;
+    const resizeCapability = terminalResizeCapability(process);
+    let resizeTerminal: InteractiveProcessHandle["resize"];
     const assertGeometryOwner = async () => {
       const current = await this.store.getSession(taskId);
       if (disconnected() || this.axDraining || this.processes.get(taskId) !== process || this.unconfirmedAxProcesses.has(process)
@@ -1617,13 +1618,13 @@ export class SessionManager {
           || current?.status !== "OPEN" || !sameSessionOpening(current, attachedSession) || Date.parse(current.expiresAt) <= Date.now()
           || (axAuthorization && current.gitlabUserId !== axAuthorization.gitlabUserId)) throw new Error("Session terminal geometry owner changed");
     };
-    if (ax && options?.terminalProtocol && options.terminalResize && process.resize && process.prepareTerminalResize) {
+    if (ax && options?.terminalProtocol && options.terminalResize && resizeCapability.kind === "probe") {
       const preparation = new AbortController();
       socket.on("close", () => preparation.abort());
       if (disconnected()) return;
       try {
-        const prepared = await process.prepareTerminalResize(preparation.signal);
-        resize = prepared === true;
+        const prepared = await resizeCapability.prepare(preparation.signal);
+        if (prepared === "native") resizeTerminal = resizeCapability.resize;
         if (prepared === "verified-no-tty" && options.terminalProtocol === "ci-agent-terminal.v2" &&
             options.allowFixedFallback && axAuthorization && !disconnected()) {
           const { gitlabUserId, projectId } = axAuthorization;
@@ -1648,7 +1649,7 @@ export class SessionManager {
         throw error;
       }
       if (disconnected()) return;
-      if (resize) {
+      if (resizeTerminal) {
         const previous = this.terminalGeometryOwners.get(process);
         this.terminalGeometryOwners.set(process, socket);
         previous?.close(1000, "Terminal geometry moved to another attachment");
@@ -1664,6 +1665,8 @@ export class SessionManager {
         return;
       }
     }
+
+    const resize = resizeTerminal;
 
     // 实时终端与 scrollback / 任务日志用同一个脱敏器：否则同一段 stdout 在三个出口
     // 的口径不一致，实时画面里仍是明文令牌。
@@ -1728,7 +1731,7 @@ export class SessionManager {
                 observers.clear();
                 for (const observer of stale) observer.close(1000, "Terminal size changed in another connection");
               }
-              const size = await process.resize!(cols, rows, assertGeometryOwner);
+              const size = await resize(cols, rows, assertGeometryOwner);
               await assertGeometryOwner();
               if (size.cols !== cols || size.rows !== rows) throw new Error("Terminal readback differs");
               socket.send(JSON.stringify({ type: "resized", sequence, cols, rows }));

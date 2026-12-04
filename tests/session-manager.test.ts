@@ -1394,7 +1394,7 @@ describe("SessionManager runtime ownership", () => {
       } finally { await sessions.close(task.id); }
     });
 
-  it.each(["docker", "ax"] as const)("preserves CLI binary mouse and split UTF8 input through the %s transport while decoding browser text", async backend => {
+  it.each(["docker", "ax"] as const)("preserves CLI binary mouse and split UTF8 input through the %s transport while declining unconfirmed resize", async backend => {
     const store = new InMemoryStore(), task = await store.createTask(createReviewInput());
     const received: Array<string | Buffer> = [];
     const write = (data: string | Buffer) => { received.push(data); };
@@ -1412,7 +1412,8 @@ describe("SessionManager runtime ownership", () => {
       undefined, undefined, undefined, undefined, { start: async () => ({ process, redactor: createSecretRedactor([]) }) });
     try {
       await sessions.open(task); const socket = new FakeSocket();
-      await sessions.attach(task.id, oauthUser(1, "alice"), socket, { terminalProtocol: "ci-agent-terminal.v1" });
+      await sessions.attach(task.id, oauthUser(1, "alice"), socket, { terminalProtocol: "ci-agent-terminal.v1", terminalResize: true });
+      expect(JSON.parse(socket.sent[0]!)).toEqual({ type: "ready" });
       // Legacy wheel at column 96 contains 0x80, which cannot be decoded as UTF8.
       const legacy = Buffer.from([0x1b, 0x5b, 0x4d, 0x60, 0x80, 0x21]);
       const sgr = Buffer.from("\u001b[<64;96;1M"), utf8 = Buffer.from("你好\r");
