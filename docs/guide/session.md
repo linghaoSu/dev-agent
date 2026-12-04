@@ -8,15 +8,15 @@ Commenting `/session open` on an MR gets you a terminal connected to the agent c
 
 ## Opening a session
 
-Comment `/session open` on a Merge Request. The bot only creates an OAuth-protected WebTTY link; it does not start a process immediately, nor does it publish a shareable CLI token in the comment.
+Comment `/session open` on a Merge Request. With GitLab OAuth enabled, the bot creates a protected WebTTY link. It does not start the process immediately or publish a shareable CLI token in the comment. An open-mode Docker deployment without OAuth starts the process during `/session open` and posts token-bearing WebTTY and CLI details. Anyone with the token can attach until the session expires or closes, so keep those details private.
 
-On AX, sign in to the console with the same GitLab account you use to comment and hold Developer access or higher on the project. `/session open` posts a terminal link without a token in the MR comments for the latest resumable task at the current commit. Connecting requires signing in to GitLab as the session owner. The signed-in owner can retrieve the terminal link with `/session url` and close the session in the console.
+On AX, sign in to the console with the same GitLab account you use to comment and hold Developer access or higher on the project. `/session open` posts a terminal link without a token in the MR comments for the latest resumable task at the current commit. Connecting requires signing in to GitLab as the session owner. The signed-in owner can retrieve the terminal link with `/session url` and can close the session in the console while they have Developer access or higher.
 
-For legacy Docker sessions, visitors first log in through the GitLab OAuth "Session / write operations" tier. The first user to attach is atomically bound as the session's actual user; the same user can reconnect, and other users are rejected. A session does not require the actual user to be the comment author, but every operation can be attributed to the actually logged-in user.
+For Docker sessions with OAuth, visitors first log in through the GitLab OAuth "Session / write operations" tier. The first user to attach is atomically bound as the session's actual user; the same user can reconnect, and other users are rejected. A session does not require the actual user to be the comment author, but every operation can be attributed to the actually logged-in user.
 
 ## Credential and container isolation
 
-An isolated temporary runner container is started only on first attach; it does not reuse the retained container that holds the background bot token. The container receives only the current user's OAuth access token, the GitLab host, and the Git author/committer identity:
+For Docker with OAuth, an isolated temporary runner container is started only on first attach; it does not reuse the retained container that holds the background bot token. The container receives only the current user's OAuth access token, the GitLab host, and the Git author/committer identity:
 
 - the token is passed in via an env-file on an extra Docker file descriptor, and never appears in the Docker argv, logs, Git remote, or workspace;
 - a temporary `GIT_ASKPASS` inside the container reads the token from the environment;
@@ -33,7 +33,7 @@ When a session reaches its own deadline, the task audit records the expiry with 
 
 To only follow a task's log without a writable Session, use [command-line watching](cli-watch.md).
 
-The browser WebTTY connects to `/api/tasks/:id/session` using an HttpOnly OAuth cookie. A logged-in user can call `POST /api/tasks/:id/session/token` to generate a one-time CLI attach token valid for five minutes. Generating a new token invalidates the previous one. The server consumes the token as soon as it verifies that the token is valid, before checking the user and project access and attaching to the terminal. If attachment fails and the session is still open, generate a new CLI/iTerm token from the task’s Terminal tab and use the new command. iTerm uses the same one-time CLI command and needs no PAT.
+With OAuth enabled, the browser WebTTY connects to `/api/tasks/:id/session` using an HttpOnly OAuth cookie. A logged-in user can call `POST /api/tasks/:id/session/token` to generate a one-time CLI attach token valid for five minutes. Generating a new token invalidates the previous one. The server consumes the token as soon as it verifies that the token is valid, before checking the user and project access and attaching to the terminal. If attachment fails and the session is still open, generate a new CLI/iTerm token from the task’s Terminal tab and use the new command. iTerm uses the same one-time CLI command and needs no PAT.
 
 The standalone Docker terminal uses the remote terminal’s 120 columns and 40 rows. An AX link opens at the current session’s last confirmed remote size, or uses the remote default of 120 columns and 40 rows when no size has been confirmed. Fixed-size terminals scroll in smaller windows, preserve your position when you scroll away or read history, and resume following the cursor when you scroll back to it or type.
 
@@ -53,7 +53,7 @@ CI_AGENT_SESSION_TOKEN='<one-time-token>' pnpm attach <task-id> --url wss://robo
 
 The CLI sends the token in the WebSocket handshake's `Authorization: Bearer` header, never in the URL; a self-managed reverse proxy must forward that header. The older `--token <one-time-token>` form still works (it wins when both are given), so previously copied commands keep connecting. The whole command line still goes into shell history; to keep the token out of it, paste it with `read -rs CI_AGENT_SESSION_TOKEN && export CI_AGENT_SESSION_TOKEN` first and then run the command without it.
 
-`/session url` merely re-publishes the current OAuth WebTTY link. `/session close` terminates the process and closes a Docker session. To close an AX session, use the task’s Terminal tab as the session owner.
+`/session url` merely re-publishes the current OAuth WebTTY link. `/session close` terminates the process and closes a Docker session. To close an AX session, use the task’s Terminal tab as the session owner with current Developer access or higher.
 
 On the console Terminal tab, the toolbar first shows that the connection is opening. Once connected, it shows that session verification and terminal preparation are still in progress. If preparation takes longer, keep waiting or try reconnecting to the same session. The terminal accepts input once ready and discards keys pressed during preparation. Older Docker servers fall back to the direct stream and accept input once connected.
 
@@ -82,7 +82,7 @@ On first connecting from task details, the browser uses a fixed size if this ses
 The console buttons call these endpoints:
 
 - `POST /api/tasks/:id/session/open`: empty body. Requires Developer or higher on the project. The server re-checks, with your own GitLab identity, that the MR is still open and its branches and head match the task; your existing OPEN Session is reused. Returns `{ "session": { "id", "status", "expiresAt", "gitlabUsername" } }`.
-- `POST /api/tasks/:id/session/close`: the body must be `{"sessionId": "<id returned by open>"}`. Only the Session's owner can close it; a sessionId that no longer matches is refused, so a newer Session is never closed by mistake.
+- `POST /api/tasks/:id/session/close`: the body must be `{"sessionId": "<id returned by open>"}`. Closing requires both Session ownership and current Developer access or higher; a sessionId that no longer matches is refused, so a newer Session is never closed by mistake.
 
 A refusal carries a `reason`:
 

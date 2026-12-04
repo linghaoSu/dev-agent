@@ -55,5 +55,5 @@ Without console access you can do the same in GitLab by hand:
 | Match returns nothing | You are not Maintainer / Owner on the target, or the project is archived | Try another pattern, or ask someone with access |
 | Onboarding fails with `bot_identity_mismatch` | The deployment's bot token does not belong to the configured bot username | An administrator issue — pass them the error |
 | Onboarding fails with `bot_identity_unavailable` | Bot token expired or GitLab temporarily unavailable | Retry later; if it persists, ask an administrator |
-| Stuck at "partially configured · hook_disabled" | GitLab auto-disabled the hook after repeated delivery failures | Re-onboarding re-enables it; also check the deployment is reachable from GitLab |
+| Stuck at "partially configured · hook_disabled" | GitLab auto-disabled the hook after repeated delivery failures | Confirm GitLab can reach the deployment. In the project’s **Settings → Webhooks**, open the hook and run **Test**. A successful test delivery re-enables it. |
 | Onboarded but requesting Reviewer does nothing | Wrong account requested / deployment not running / comment from an ignored user | Ask an administrator to walk through [the setup steps](getting-started.md) |

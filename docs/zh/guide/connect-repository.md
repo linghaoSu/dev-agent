@@ -55,5 +55,5 @@
 | 匹配结果为空 | 你在目标项目不是 Maintainer / Owner，或项目已归档 | 换个模式，或让有权限的人接入 |
 | 接入失败 `bot_identity_mismatch` | 部署的机器人 token 与配置的机器人用户名不一致 | 管理员的事，把错误给他们 |
 | 接入失败 `bot_identity_unavailable` | 机器人 token 失效或 GitLab 暂不可用 | 稍后重试；持续失败找管理员 |
-| 状态一直是「部分配置 · hook_disabled」 | GitLab 因连续投递失败自动禁用了 Hook | 重新接入会重新启用；同时检查部署是否可从 GitLab 访问 |
+| 状态一直是「部分配置 · hook_disabled」 | GitLab 因连续投递失败自动禁用了 Hook | 确认 GitLab 能访问部署。在项目 **Settings → Webhooks** 中打开该 Hook 并执行 **Test**，成功投递后可重新启用。 |
 | 接入成功但请求 Reviewer 没反应 | 加的不是机器人账号 / 部署没运行 / 评论来自被忽略用户 | 让管理员按 [快速开始](getting-started.md) 逐条核对 |

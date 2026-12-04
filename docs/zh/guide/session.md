@@ -8,15 +8,15 @@ AX 项目的 MR 交互会话需要部署方配置 GitLab webhook 验证与控制
 
 ## 打开 Session
 
-在 Merge Request 评论 `/session open`。机器人只创建一个受 OAuth 保护的 WebTTY 链接，不立即启动进程，也不在评论中发布可共享的 CLI token。
+在 Merge Request 评论 `/session open`。启用 GitLab OAuth 时，机器人创建受保护的 WebTTY 链接，不立即启动进程，也不在评论发布可共享的 CLI 令牌。未启用 OAuth 的开放模式 Docker 部署会在 `/session open` 时启动进程，并发布含令牌的 WebTTY 和 CLI 接入信息。会话到期或关闭前，持有令牌的人可以连接，请妥善保管。
 
-AX 项目须先用发表评论的本人 GitLab 账号登录控制台并拥有项目 Developer 或更高权限。`/session open` 在 MR 评论中回当前提交最新可恢复任务的不带 token 的终端链接。连接时会校验本人 GitLab 登录和会话归属。已登录的会话所有者可发 `/session url` 重取终端链接，在控制台关闭会话。
+AX 项目须先用发表评论的本人 GitLab 账号登录控制台并拥有项目 Developer 或更高权限。`/session open` 在 MR 评论中回当前提交最新可恢复任务的不带 token 的终端链接。连接时会校验本人 GitLab 登录和会话归属。已登录的会话所有者可发 `/session url` 重取终端链接。仍拥有项目 Developer 或更高权限时可在控制台关闭会话。
 
-旧版 Docker 会话中，访问者先用 GitLab OAuth 的“Session / 写操作”档登录。首位 attach 的用户会原子绑定为该 Session 的实际用户；同一用户可重连，其他用户会被拒绝。Session 不要求实际用户等于评论发起者，但所有操作都可归属到实际登录用户。
+启用 OAuth 的 Docker 会话中，访问者先用 GitLab OAuth 的“Session / 写操作”档登录。首位 attach 的用户会原子绑定为该 Session 的实际用户；同一用户可重连，其他用户会被拒绝。Session 不要求实际用户等于评论发起者，但所有操作都可归属到实际登录用户。
 
 ## 凭据与容器隔离
 
-首次 attach 才启动独立的临时 runner 容器，不复用保存后台 bot token 的 retained container。容器只获得当前用户的 OAuth access token、GitLab host 和 Git author/committer 身份：
+Docker 配合 OAuth 时，首次 attach 才启动独立的临时 runner 容器，不复用保存后台 bot token 的 retained container。容器只获得当前用户的 OAuth access token、GitLab host 和 Git author/committer 身份：
 
 - token 通过 Docker 额外文件描述符的 env-file 输入，不出现在 Docker argv、日志、Git remote 或 workspace；
 - 容器内临时 `GIT_ASKPASS` 从环境读取 token；
@@ -33,7 +33,7 @@ Session 最长两小时，并会在 OAuth access token 到期时终止。重新�
 
 不需要可写 Session、只想看任务日志时，用[命令行观看](cli-watch.md)。
 
-浏览器 WebTTY 使用 HttpOnly OAuth cookie 连接 `/api/tasks/:id/session`。登录用户可调用 `POST /api/tasks/:id/session/token` 生成五分钟有效的一次性 CLI attach token；生成新 token 会覆盖旧 token。服务端首次验证接入令牌有效时即消耗该令牌，随后才检查登录身份、项目权限并连接终端。如果接入失败且会话仍开放，请在任务详情「终端」点击「重新生成接入令牌」，使用新命令。iTerm 使用同一条一次性 CLI 命令，不需要 PAT。
+启用 OAuth 时，浏览器 WebTTY 使用 HttpOnly OAuth cookie 连接 `/api/tasks/:id/session`。登录用户可调用 `POST /api/tasks/:id/session/token` 生成五分钟有效的一次性 CLI attach token；生成新 token 会覆盖旧 token。服务端首次验证接入令牌有效时即消耗该令牌，随后才检查登录身份、项目权限并连接终端。如果接入失败且会话仍开放，请在任务详情「终端」点击「重新生成接入令牌」，使用新命令。iTerm 使用同一条一次性 CLI 命令，不需要 PAT。
 
 Docker 独立终端链接按远端的 120 列、40 行显示。AX 独立终端链接打开时读取当前会话最后确认的远端尺寸，未确认尺寸时使用远端默认的 120 列、40 行。固定尺寸的终端在小窗口可滚动查看，手动滚离光标或浏览历史时保留当前位置，回到光标或重新输入后继续跟随。
 
@@ -53,7 +53,7 @@ CI_AGENT_SESSION_TOKEN='<one-time-token>' pnpm attach <task-id> --url wss://robo
 
 CLI 连接时把 token 放在 WebSocket 握手的 `Authorization: Bearer` 头里，不出现在 URL 中；自建反向代理需要转发该请求头。旧形式 `--token <one-time-token>` 仍然可用（同时给出时以 `--token` 为准），已经复制的旧命令照常能连。命令整行仍会进入 shell 历史；不想留在历史里时，可以先 `read -rs CI_AGENT_SESSION_TOKEN && export CI_AGENT_SESSION_TOKEN` 粘贴 token，再执行不带 token 的命令。
 
-`/session url` 只重新发布当前 OAuth WebTTY 链接。`/session close` 终止进程并关闭 Docker 会话。AX 会话由所有者在任务的「终端」页签关闭。
+`/session url` 只重新发布当前 OAuth WebTTY 链接。`/session close` 终止进程并关闭 Docker 会话。AX 会话由仍拥有项目 Developer 或更高权限的会话所有者，在任务的「终端」页签关闭。
 
 控制台「终端」页的工具栏先显示「正在建立终端连接…」，连接建立后显示「连接已建立，等待会话验证与终端就绪…」。准备时间较长时，可继续等待或尝试重新连接同一会话。终端就绪后才接收输入，准备期间的按键不会保存或补发。旧版 Docker 服务回退到直连方式，连接后即可输入。
 
@@ -84,7 +84,7 @@ AX 控制台终端在就绪前连接失败并出现「以固定尺寸重连」�
 控制台按钮调用的接口如下：
 
 - `POST /api/tasks/:id/session/open`：请求体为空。需要该项目 Developer 及以上权限。服务端会用你自己的 GitLab 身份复核 MR 仍处于打开状态，且分支和 head 与任务一致；已有自己的 OPEN Session 时直接复用。返回 `{ "session": { "id", "status", "expiresAt", "gitlabUsername" } }`。
-- `POST /api/tasks/:id/session/close`：请求体必须是 `{"sessionId": "<打开时返回的 id>"}`。只有 Session 的所有者能关闭；sessionId 与当前 Session 不一致时拒绝，避免误关别人新开的会话。
+- `POST /api/tasks/:id/session/close`：请求体必须是 `{"sessionId": "<打开时返回的 id>"}`。关闭需要同时满足 Session 所有权和当前项目 Developer 或更高权限；sessionId 与当前 Session 不一致时拒绝，避免误关别人新开的会话。
 
 被拒绝时响应带 `reason`：
 

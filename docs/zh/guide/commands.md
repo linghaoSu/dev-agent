@@ -165,7 +165,7 @@ AX 项目的 MR 交互会话要求部署配置 GitLab webhook 验证和控制台
 /session close
 ```
 
-详见 [交互会话](session.md) 和 [AX 部署下的差异](#实验-ax-部署下的差异)。旧式 Docker 会话中，`open` 只发链接不启进程，首次连接才起容器；MR 必须至少完成过一次任务，否则提示「没有可恢复的上下文」；`url`（默认动作）只是重发链接；`close` 结束 Docker 会话并删除容器；AX 会话由所有者从任务「终端」页签关闭。已有会话时 `open` 复用它，`--agent` 与会话不一致会被拒绝。
+详见 [交互会话](session.md) 和 [AX 部署下的差异](#实验-ax-部署下的差异)。启用 OAuth 时，`open` 只发链接，首次连接才起进程。未启用 OAuth 的开放模式 Docker 部署中，`open` 会启动进程并发布含会话令牌的接入信息。两种模式下，MR 都必须至少完成过一次任务，否则提示「没有可恢复的上下文」；`url`（默认动作）只是重发链接；`close` 结束 Docker 会话并删除容器；AX 会话由仍拥有项目 Developer 或更高权限的会话所有者从任务「终端」页签关闭。已有会话时 `open` 复用它，`--agent` 与会话不一致会被拒绝。
 
 控制台「终端」显示会话期限上限。通过 GitLab 登录的会话可能在登录凭证到期时更早关闭；「会话已关闭」只表示会话已结束。生成的 CLI 一次性接入令牌另有自己的期限，首次验证接入身份后即失效。
 
@@ -243,7 +243,7 @@ AX 项目的 MR 交互会话要求部署配置 GitLab webhook 验证和控制台
 - **生成途中服务重启或发版的**，视图以「审查视图在生成途中被中断」失败，不会接着已开始的轮次继续；在页面上重新生成即可。
 - **大 MR 分批整理时各组依次生成**，不并行，耗时比 Docker 长。
 - **Token 用量。** 视图任务的用量包含实际执行的各轮，例如规划轮及分组轮。自动对比使用单独的轮次，额外用量计入对比，不计入视图生成用量。
-- **已知缺口：** 分批整理最后的对比轮要接着前面各轮的会话；这个会话没能带到对比轮时（例如 AX runner 镜像过旧、没有导出会话历史），对比轮从头开始，但提示词仍按接着会话的写法，结果可能不完整。页面上不显示，只在任务日志里有一行「… was not carried to this round; it starts cold」；遇到时在页面上重新生成。后续会修正（debt-list D-95）。
+- **已知缺口：** 分批整理最后的对比轮要接着前面各轮的会话；这个会话没能带到对比轮时（例如 AX runner 镜像过旧、没有导出会话历史），对比轮从头开始，但提示词仍按接着会话的写法，结果可能不完整。页面上不显示，只在任务日志里有一行「… was not carried to this round; it starts cold」；遇到时在页面上重新生成。
 - AX 审查视图的纯 TypeScript 悬停使用固定提交和运行镜像自带的 TypeScript。项目依赖解析不完整时，部分标识符可能没有类型提示。定义预览里的按需查询和版本对比的 diff 仍由 server 计算。
 
 **计划正文需可访问。** 审批实施时 agent 要从 `PUBLIC_BASE_URL` 读取计划正文。读不到时 agent 可能报告「无法安全修复」并正常结束；请核对实际提交和推送，不要只看任务状态。部署方需在 AX 出站策略中放行该地址，见 [部署与运维](../operations/deploy.md)。
@@ -252,14 +252,14 @@ AX 项目的 MR 交互会话要求部署配置 GitLab webhook 验证和控制台
 
 | 事件 | 条件 | 结果 |
 | --- | --- | --- |
-| MR 请求机器人为 Reviewer | 默认触发字段是 reviewer；部署也可能配成 assignee | 排队 `MR_ASSIGNED_REVIEW` |
+| 把机器人加到 MR 配置的评审触发字段 | 默认是 reviewer，部署也可配置为 assignee | 排队 `MR_ASSIGNED_REVIEW` |
 | 新建 MR | 部署开了 `AUTO_ASSIGN_BOT_REVIEWER` 且触发字段是 reviewer（可用 `AUTO_ASSIGN_BOT_REVIEWER_PROJECTS` 限定项目） | 自动把机器人加为 Reviewer 并排队评审 |
-| MR 头提交变化 | 机器人仍是 Reviewer | 排队 `MR_UPDATED_REVIEW`，旧任务被取代 |
-| 只改 MR 的 assignee、标题、标签或描述 | 机器人已经自动评审过这个 MR（含评审失败） | 不重新评审。评审失败或漏收推送后，推新提交、在 GitLab Reviewer 面板上对机器人点「重新请求评审」，或评论 `/review` 都会重跑。「重新请求评审」和 `/review` 一样，即使当前提交已经评审过也会重跑。它依赖 GitLab 在 webhook 里给评审人带 `re_requested` 字段（本部署的 GitLab 18.11 已确认）；没有该字段的版本上，请改为评论 `/review`，或把机器人从 Reviewer 移除后重新添加：通常会重新评审当前提交；若加回后没有看到新的评审，直接评论 `/review` 即可（移除期间机器人停止在该 MR 上的工作，见下面「移除机器人」一行） |
+| MR 头提交变化 | 机器人仍在配置的 Reviewer 或 Assignee 字段 | 排队 `MR_UPDATED_REVIEW`，旧任务被取代 |
+| 只改评审触发字段以外的内容（例如标题、标签或描述） | 机器人已经自动评审过这个 MR（含评审失败） | 不重新评审。评审失败或漏收推送后，推新提交、在 GitLab Reviewer 面板上对机器人点「重新请求评审」，或评论 `/review` 都会重跑。「重新请求评审」和 `/review` 一样，即使当前提交已经评审过也会重跑。它依赖 GitLab 在 webhook 里给评审人带 `re_requested` 字段；没有该字段的版本上，请改为评论 `/review`，或把机器人从配置的 Reviewer 或 Assignee 字段移除后重新添加：通常会重新评审当前提交；若加回后没有看到新的评审，直接评论 `/review` 即可（移除期间机器人停止在该 MR 上的工作，见下面「移除机器人」一行） |
 | `MR_UPDATED_REVIEW` 写回成功 | 按控制台「系统 → group → 项目」三级设置，该项目开启了「评审讨论自动 resolve」（默认关闭） | 重新评审时 agent 逐条在新代码上验证机器人之前开的、仍未 resolve 的评审讨论；确认已修复、且讨论里没人表示不修或有异议的，机器人在讨论里回复验证依据并 resolve。已 resolve 的讨论、重审期间有新回复的讨论不动。详见[控制台 · 评审讨论自动 resolve](console.md#评审讨论自动-resolve) |
 | 机器人的评审写回成功 | 按控制台「系统 → group → 项目」三级设置，该项目当前开启审查视图（默认关闭），且部署与运维未关闭（不设规模上限，大 MR 分批整理） | 排队 `MR_REVIEW_VIEW` 生成审查视图；状态 note「完整任务记录」下一行出现「审查视图」链接 |
 | 在 MR 的讨论里回复 | **MR 由机器人创建**、讨论未 resolve、部署配置了 webhook secret | 生成修复计划（`MR_FIX_PLAN`），需 `/plan approve`；不会在讨论里直接回复 |
-| MR 合并 / 关闭 / 移除机器人 | — | 等同 `/cancel`。移除机器人后再把它加回 Reviewer，通常会恢复并重新评审当前提交；若没有看到新的评审，评论 `/review` 即可 |
+| MR 合并 / 关闭 / 移除机器人 | — | 等同 `/cancel`。移除机器人后再把它加回配置的 Reviewer 或 Assignee 字段，通常会恢复并重新评审当前提交；若没有看到新的评审，评论 `/review` 即可 |
 | Issue 指派给机器人 | 没有自动化标签 | 只发「已接手」提示 |
 | Issue 指派 + 标签 `kind/bug` | 机器人已指派、Issue 打开 | 排队 `ISSUE_ASSIGNED_PLAN` 出计划 |
 | Issue 指派 + 标签 `copilot/planned` | 同上 | 排队 `ISSUE_PLANNED_IMPLEMENTATION`，按 Issue 描述直接实现 |
