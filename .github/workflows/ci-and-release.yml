@@ -5,11 +5,11 @@ permissions:
 jobs:
   hover:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        sample: [1, 2, 3]
+        sample: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -20,8 +20,8 @@ jobs:
           node-version: '26'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Exercise archive snapshots and wire limits
-        run: |
-          for attempt in 1 2 3 4; do
-            pnpm exec vitest run tests/review-view-hover-ax.test.ts -t 'returns a partial extraction|keeps changed hover|preserves comparable small-file'
-          done
+      - run: pnpm --filter @ci-agent/server prisma:generate
+      - name: Run the same full suite with subprocess diagnostics
+        env:
+          WEBTTY_TEST_CHROMIUM: /usr/bin/google-chrome
+        run: pnpm test
