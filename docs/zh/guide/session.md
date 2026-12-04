@@ -1,0 +1,110 @@
+# 交互会话（使用者）
+
+::: warning 可用范围
+AX 项目的 MR 交互会话需要部署方配置 GitLab webhook 验证与控制台登录。下文的旧版 Docker WebTTY 行为取决于部署。
+:::
+
+在 MR 评论 `/session open` 可以拿到一个连到 agent 容器的终端。这一页说明怎么连、谁能连、以及在会话里能改什么。命令选项见 [命令参考](commands.md#session)。
+
+## 打开 Session
+
+在 Merge Request 评论 `/session open`。机器人只创建一个受 OAuth 保护的 WebTTY 链接，不立即启动进程，也不在评论中发布可共享的 CLI token。
+
+AX 项目须先用发表评论的本人 GitLab 账号登录控制台并拥有项目 Developer 或更高权限。`/session open` 在 MR 评论中回当前提交最新可恢复任务的不带 token 的终端链接。连接时会校验本人 GitLab 登录和会话归属。已登录的会话所有者可发 `/session url` 重取终端链接，在控制台关闭会话。
+
+旧版 Docker 会话中，访问者先用 GitLab OAuth 的“Session / 写操作”档登录。首位 attach 的用户会原子绑定为该 Session 的实际用户；同一用户可重连，其他用户会被拒绝。Session 不要求实际用户等于评论发起者，但所有操作都可归属到实际登录用户。
+
+## 凭据与容器隔离
+
+首次 attach 才启动独立的临时 runner 容器，不复用保存后台 bot token 的 retained container。容器只获得当前用户的 OAuth access token、GitLab host 和 Git author/committer 身份：
+
+- token 通过 Docker 额外文件描述符的 env-file 输入，不出现在 Docker argv、日志、Git remote 或 workspace；
+- 容器内临时 `GIT_ASKPASS` 从环境读取 token；
+- Session 环境不存在 `GITLAB_FE_PR_TOKEN` 等 bot 凭据；
+- 容器和 askpass 随 Session 关闭一并删除。
+
+Session 最长两小时，并会在 OAuth access token 到期时终止。重新登录后使用 `/session open` 创建新 Session；不会回退到 bot 权限。
+
+两小时从开启会话起算，重新连接不会延长会话有效期。
+
+会话达到自身截止时间时，任务审计会记录该会话已过期，并保留原会话 ID、开启时间与截止时间。手动关闭或凭证更早到期仍沿用原有关闭流程。
+
+## Web、CLI 与 iTerm
+
+不需要可写 Session、只想看任务日志时，用[命令行观看](cli-watch.md)。
+
+浏览器 WebTTY 使用 HttpOnly OAuth cookie 连接 `/api/tasks/:id/session`。登录用户可调用 `POST /api/tasks/:id/session/token` 生成五分钟有效的一次性 CLI attach token；生成新 token 会覆盖旧 token。服务端首次验证接入令牌有效时即消耗该令牌，随后才检查登录身份、项目权限并连接终端。如果接入失败且会话仍开放，请在任务详情「终端」点击「重新生成接入令牌」，使用新命令。iTerm 使用同一条一次性 CLI 命令，不需要 PAT。
+
+Docker 独立终端链接按远端的 120 列、40 行显示。AX 独立终端链接打开时读取当前会话最后确认的远端尺寸，未确认尺寸时使用远端默认的 120 列、40 行。固定尺寸的终端在小窗口可滚动查看，手动滚离光标或浏览历史时保留当前位置，回到光标或重新输入后继续跟随。
+
+控制台「终端」页生成令牌后，CLI 命令旁有「复制」按钮，复制的是完整命令原文；浏览器不允许写剪贴板时会改用备用复制方式，仍失败则提示手动复制。
+
+控制台、MR 评论和 iTerm 链接给出的 CLI 命令把 token 放在环境变量 `CI_AGENT_SESSION_TOKEN` 里，而不是 `--token` 参数，这样 token 不会出现在 CLI 进程的命令行参数（进程列表）里：
+
+```bash
+CI_AGENT_SESSION_TOKEN='<one-time-token>' ci-agent attach '<task-id>' --url 'wss://robot.example.com/api/tasks/<task-id>/session'
+```
+
+仓库 CLI 用法相同：
+
+```bash
+CI_AGENT_SESSION_TOKEN='<one-time-token>' pnpm attach <task-id> --url wss://robot.example.com/api/tasks/<task-id>/session
+```
+
+CLI 连接时把 token 放在 WebSocket 握手的 `Authorization: Bearer` 头里，不出现在 URL 中；自建反向代理需要转发该请求头。旧形式 `--token <one-time-token>` 仍然可用（同时给出时以 `--token` 为准），已经复制的旧命令照常能连。命令整行仍会进入 shell 历史；不想留在历史里时，可以先 `read -rs CI_AGENT_SESSION_TOKEN && export CI_AGENT_SESSION_TOKEN` 粘贴 token，再执行不带 token 的命令。
+
+`/session url` 只重新发布当前 OAuth WebTTY 链接。`/session close` 终止进程并关闭 Session。
+
+控制台「终端」页的工具栏先显示「正在建立终端连接…」，连接建立后显示「连接已建立，等待会话验证与终端就绪…」。准备时间较长时，可继续等待或尝试重新连接同一会话。终端就绪后才接收输入，准备期间的按键不会保存或补发。旧版 Docker 服务回退到直连方式，连接后即可输入。
+
+由 MR 回复打开的独立终端页在 WebSocket 建立时显示连接消息，请等终端出现可操作的提示再输入。控制台会话结束或访问权限撤销后，请刷新任务查看状态，需要时重新开启会话。
+
+Docker 容器启动终端时，RTK 和 CodeGraph 以非交互方式初始化。工具失败或启动受阻时，终端会显示相应提示。
+
+网页终端滚动普通历史时只移动本地画面；在 agent 的全屏交互界面中，滚轮在 50 毫秒内最多发送一次导航，避免停止手势后还持续滚动很久，一次较大的滚动也不会展开成一串方向键。Ctrl、Shift 和横向滚动由浏览器处理，不会发给远端。键盘上下键、粘贴和鼠标点击保持原顺序。CLI 按原字节发送终端输入，旧式鼠标坐标和分段的中文输入不会被改写。
+
+任务详情跟随固定尺寸终端的光标时，回答结束后会在光标上方保留更多可见输出。手动回看历史时，页面保留当前阅读位置。
+
+## AX 部署下的控制台会话
+
+部署启用了 GitLab OAuth，且设置了 `RUNNER_BACKEND=ax` 或 AX 灰度名单（`RUNNER_AX_PROJECTS`）时可用；其他部署调用下面两个接口一律返回 503，原因 `oauth_ax_required`。灰度名单下，只有在 AX 上跑过的任务能开这种会话，Docker 上跑的任务返回 409 `task_not_resumable`。
+
+AX 下的 Session 运行在独立的远端沙箱里。Codex 优先接续同一任务、同一用户和同一凭证及模型服务下的会话历史归档。没有匹配归档时，服务端会核对任务发起人、凭证、模型服务和提交，再读取并校验任务的历史。源沙箱释放 AX worker 后才准备交互沙箱。校验通过后，终端会接续原会话。加入会话绑定信息后超过 8 MiB 的历史会启动新的空白会话，任务日志会记录 `source_history_too_large`。
+
+如果源沙箱一直处于 `Suspending`，关闭会话后可能要等源沙箱到期回收。回收完成后，原任务的终端无法重开。如需继续交互，请在当前 MR 提交上重新运行任务，再从新任务开启终端。
+
+在控制台任务详情的「终端」页：任务已结束且有已确认的 AX 执行时，会出现「开启会话」按钮；开启后终端自动以当前 GitLab 登录连接，不需要粘贴令牌，按钮变为「关闭会话」，关闭后可「重新开启会话」。会话属于其他用户时「关闭会话」不可用。关闭后远端清理尚未确认时，页面提示「正在确认远端清理」，可重试确认关闭或刷新会话状态；一次操作结果不确定时页面不会自动重放，请先刷新状态再操作。
+
+AX 控制台终端支持尺寸同步时，连接后会显示「正在同步终端尺寸，暂不能输入…」，远端确认后才可输入。没有待确认的尺寸操作时，固定尺寸连接优先使用上次确认的远端尺寸，没有记录时使用 120 列、40 行。浏览器用 GitLab 登录时，若首次探测确认原生进程没有控制终端，服务端重新核对会话归属和输入状态后直接使用固定尺寸接入。窗口较小时可滚动任务详情，固定尺寸的终端区域也可上下、左右滚动。输入时窗口缩小会继续显示当前光标，手动滚离光标或回看历史时会保留位置。已发出的尺寸操作结果未确认时，重新连接也不会重发该操作。
+
+AX 控制台终端在就绪前连接失败并出现「以固定尺寸重连」时，可用同一 GitLab 登录重新接入当前会话。终端沿用当前会话上次确认的远端尺寸，尚无确认尺寸时按 120 列、40 行显示。服务端确认就绪后才接收输入。连接后会随回放和新输出滚到当前光标。手动滚开回看历史时，画面保留当前位置，键入后回到光标。另一连接调整远端尺寸时，固定尺寸连接会提示重新连接。
+
+从任务详情首次接入时，如果这个会话没有已确认的远端尺寸，页面直接以固定尺寸连接。连接就绪后，「尝试同步尺寸」会用同一个会话重新协商；输入要等远端确认尺寸。如果协商失败，仍可用「以固定尺寸重连」。
+
+控制台按钮调用的接口如下：
+
+- `POST /api/tasks/:id/session/open`：请求体为空。需要该项目 Developer 及以上权限。服务端会用你自己的 GitLab 身份复核 MR 仍处于打开状态，且分支和 head 与任务一致；已有自己的 OPEN Session 时直接复用。返回 `{ "session": { "id", "status", "expiresAt", "gitlabUsername" } }`。
+- `POST /api/tasks/:id/session/close`：请求体必须是 `{"sessionId": "<打开时返回的 id>"}`。只有 Session 的所有者能关闭；sessionId 与当前 Session 不一致时拒绝，避免误关别人新开的会话。
+
+被拒绝时响应带 `reason`：
+
+| reason | 状态码 | 含义与处理 |
+| --- | --- | --- |
+| `oauth_ax_required` | 503 | 当前部署既不是 AX 也没有 AX 灰度名单，或未启用 OAuth |
+| `invalid_request` | 400 | 请求体不符合上面的格式 |
+| `merge_request_changed` | 409 | MR 已关闭、分支或 head 已变化，刷新任务后重试 |
+| `gitlab_unavailable` | 503 | 无法向 GitLab 复核 MR，稍后重试 |
+| `task_not_resumable` / `task_retiring` | 409 | 任务尚未结束、没有可接续的已确认 AX 执行，或沙箱正在回收 |
+| `session_busy` | 409 | 上一次启动或清理还没结束，稍后重试 |
+| `session_changed` | 409 | Session 已被关闭或换代，刷新任务 |
+| `session_owned_by_other_user` | 403 | 该 Session 属于其他 GitLab 用户 |
+| `cleanup_pending` | 409 | 已关闭，但沙箱、历史归档或凭证释放尚待确认；后台会继续清理 |
+| `server_draining` | 503 | 服务正在重启，稍后重连 |
+
+服务重启时，AX Session **不会**被关闭：进程留在远端沙箱，重启后重新连接即可接续；WebSocket 会以 1012「Server is restarting; reconnect」断开。已关闭或已过期的 AX Session 由服务端每 30 秒一次的对账负责停止进程、归档历史、释放凭证并删除沙箱。灰度名单下（主环境仍是 Docker）有一处例外：已打开、但还没连上终端的 AX Session 在重启时会被关闭（远端还没有进程），重启后重新开启即可。
+
+如果 AX 上的 Claude Copilot 会话已关闭或到期，服务端确认原进程已退出，即使退出结果文件缺失，也可以完成清理。已保存的脱敏终端日志仍可查看。退出前尚未保存的最后一段输出可能无法恢复。
+
+## 写入边界
+
+Session 中新的、明确请求可按当前 MR 规则授权修改、Conventional Commit 和普通 push。push 前必须确认远端 source branch 未移动；禁止 force push、目标分支和受保护分支写入。MR 描述、历史评论和 `/ask` 只提供上下文，不授予写权限。
