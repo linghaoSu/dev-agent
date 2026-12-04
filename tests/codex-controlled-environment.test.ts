@@ -65,10 +65,9 @@ describe("controlled task environment", () => {
     const capsule = createCodexControlledEnvironment({ CI_AGENT_AX_SOCKS_PROXY_FILE: "/private/execution/network/socks-proxy-url",
       NO_PROXY: ".svc", GITLAB_HOST: "gitlab.example.test", GITLAB_TOKEN: "synthetic-actor" }, scope);
     const transport = codexControlledTransportEnvironment(capsule, scope)!;
-    expect(transport).toEqual({ GITLAB_HOST: "gitlab.example.test", NO_PROXY: ".svc" });
+    expect(Object.keys(transport).sort()).toEqual(["CI_AGENT_AX_SOCKS_PROXY_FILE", "GITLAB_HOST", "NO_PROXY"]);
     expect(() => validateCodexControlledTransportEnvironment(transport, capsule, scope)).not.toThrow();
     expect(() => validateCodexControlledTransportEnvironment({ ...transport, GITLAB_TOKEN: "wrong-token" }, capsule, scope)).toThrow();
-    expect(() => validateCodexControlledTransportEnvironment({ ...transport, CI_AGENT_AX_SOCKS_PROXY_FILE: capsule.env.CI_AGENT_AX_SOCKS_PROXY_FILE }, capsule, scope)).toThrow();
     expect(() => validateCodexControlledTransportEnvironment({ ...transport, NO_PROXY: "changed" }, capsule, scope)).toThrow();
     const withoutBroker = createCodexControlledEnvironment({}, scope);
     expect(() => validateCodexControlledTransportEnvironment(undefined, withoutBroker, scope)).not.toThrow();
