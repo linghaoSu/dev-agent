@@ -1,0 +1,388 @@
+diff --git a/internal/controller/reconciler.go b/internal/controller/reconciler.go
+index 0993343..7632657 100644
+--- a/internal/controller/reconciler.go
++++ b/internal/controller/reconciler.go
+@@ -59,6 +59,26 @@ type SecretResolver func(ctx context.Context, namespace, secretName, key string)
+ 
+ var nativeAuthTaskName = regexp.MustCompile(`^ci-agent-auth-[0-9a-f]{32}$`)
+ 
++type actorResumeFailure struct {
++	cause error
++	actor string
++	read  func(context.Context) (*ateapipb.Actor, error)
++}
++
++func (e *actorResumeFailure) Error() string { return e.cause.Error() }
++func (e *actorResumeFailure) Unwrap() error { return e.cause }
++
++// ConfirmedResumeFailure accepts only the original, physically released Actor.
++func (e *actorResumeFailure) ConfirmedResumeFailure(ctx context.Context) bool {
++	if e.actor == "" {
++		return false
++	}
++	got, err := e.read(ctx)
++	return err == nil && got.GetMetadata().GetUid() == e.actor &&
++		got.GetStatus().GetState() == ateapipb.ActorState_ACTOR_STATE_CRASHED &&
++		got.GetStatus().GetWorkerAssignment() == nil
++}
++
+ // TaskReconciler reconciles Task resources by provisioning and orchestrating
+ // sandboxed Actors on Agent Substrate.
+ type TaskReconciler struct {
+@@ -212,7 +232,7 @@ func (r *TaskReconciler) Reconcile(ctx context.Context, task *v1alpha1.Task, wor
+ 		task.Status.WorkerOptIn = task.Spec.WorkerOptIn
+ 	}
+ 
+-	_, err := r.client.EnsureActor(ctx, atespace, actorName, templateAtespace, templateName)
++	actor, err := r.client.EnsureActor(ctx, atespace, actorName, templateAtespace, templateName)
+ 	if err != nil {
+ 		r.setNotReady(task, "ActorCreationFailed", err.Error(), now)
+ 		task.Status.Phase = "Failed"
+@@ -241,7 +261,13 @@ func (r *TaskReconciler) Reconcile(ctx context.Context, task *v1alpha1.Task, wor
+ 	if err != nil {
+ 		r.setNotReady(task, "ActorResumeFailed", err.Error(), now)
+ 		task.Status.Phase = "Failed"
+-		return task, fmt.Errorf("resuming actor: %w", err)
++		return task, &actorResumeFailure{
++			cause: fmt.Errorf("resuming actor: %w", err),
++			actor: actor.GetMetadata().GetUid(),
++			read: func(ctx context.Context) (*ateapipb.Actor, error) {
++				return r.client.GetActor(ctx, atespace, actorName)
++			},
++		}
+ 	}
+ 
+ 	task.Status.WorkerIp = workerIP
+diff --git a/internal/controller/resume_failure_test.go b/internal/controller/resume_failure_test.go
+new file mode 100644
+index 0000000..e6b01e1
+--- /dev/null
++++ b/internal/controller/resume_failure_test.go
+@@ -0,0 +1,58 @@
++// Copyright 2026 Google LLC
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package controller
++
++import (
++	"context"
++	"errors"
++	"testing"
++
++	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
++)
++
++func TestResumeFailureRequiresExactReleasedCrashedActor(t *testing.T) {
++	for _, tc := range []struct {
++		name     string
++		uid      string
++		state    ateapipb.ActorState
++		assigned bool
++		err      error
++		want     bool
++	}{
++		{name: "confirmed", uid: "actor", state: ateapipb.ActorState_ACTOR_STATE_CRASHED, want: true},
++		{name: "replaced", uid: "other", state: ateapipb.ActorState_ACTOR_STATE_CRASHED},
++		{name: "assigned", uid: "actor", state: ateapipb.ActorState_ACTOR_STATE_CRASHED, assigned: true},
++		{name: "in flight", uid: "actor", state: ateapipb.ActorState_ACTOR_STATE_RESUMING},
++		{name: "suspended", uid: "actor", state: ateapipb.ActorState_ACTOR_STATE_SUSPENDED},
++		{name: "possibly succeeded", uid: "actor", state: ateapipb.ActorState_ACTOR_STATE_RUNNING},
++		{name: "unreadable", err: errors.New("backend unavailable")},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			failure := &actorResumeFailure{actor: "actor", cause: context.Canceled, read: func(context.Context) (*ateapipb.Actor, error) {
++				if tc.err != nil {
++					return nil, tc.err
++				}
++				record := &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Uid: tc.uid}, Status: &ateapipb.ActorStatus{State: tc.state}}
++				if tc.assigned {
++					record.Status.WorkerAssignment = &ateapipb.WorkerAssignment{}
++				}
++				return record, nil
++			}}
++			if got := failure.ConfirmedResumeFailure(t.Context()); got != tc.want {
++				t.Fatalf("confirmed = %v, want %v", got, tc.want)
++			}
++		})
++	}
++}
+diff --git a/internal/server/resume_failure_test.go b/internal/server/resume_failure_test.go
+new file mode 100644
+index 0000000..ad4fe91
+--- /dev/null
++++ b/internal/server/resume_failure_test.go
+@@ -0,0 +1,108 @@
++// Copyright 2026 Google LLC
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package server_test
++
++import (
++	"context"
++	"testing"
++
++	"github.com/google/ax/internal/server"
++	"github.com/google/ax/internal/store"
++	"github.com/google/ax/internal/store/memory"
++	"github.com/google/ax/pkg/apis/v1alpha1"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++	"google.golang.org/protobuf/proto"
++)
++
++type controlledResumeFailure struct {
++	confirm func(context.Context) bool
++}
++
++func (e controlledResumeFailure) Error() string { return "fixture resume waiter cancelled" }
++func (e controlledResumeFailure) ConfirmedResumeFailure(ctx context.Context) bool {
++	return e.confirm(ctx)
++}
++
++func TestCancelledResumeSettlesOnlyConfirmedOriginalTransition(t *testing.T) {
++	for _, storage := range []string{"memory", "redis"} {
++		t.Run(storage, func(t *testing.T) {
++			var st store.Store = memory.NewStore()
++			if storage == "redis" {
++				st, _, _ = strictRedis(t)
++			}
++			for _, tc := range []struct {
++				name               string
++				confirmed, replace bool
++				want               string
++			}{
++				{name: "confirmed", confirmed: true, want: "Failed"},
++				{name: "unknown", want: "Resuming"},
++				{name: "replacement", confirmed: true, replace: true, want: "Resuming"},
++			} {
++				t.Run(tc.name, func(t *testing.T) {
++					ctx, cancel := context.WithCancel(t.Context())
++					defer cancel()
++					task := &v1alpha1.Task{
++						Metadata: &v1alpha1.ObjectMeta{Atespace: "default", Name: tc.name},
++						Status:   &v1alpha1.TaskStatus{Id: "same-external-id", Phase: "Suspended"},
++					}
++					if err := st.SaveTask(ctx, task); err != nil {
++						t.Fatal(err)
++					}
++					rec := &transitionReconciler{onReconcile: func(context.Context, *v1alpha1.Task) (*v1alpha1.Task, error) {
++						cancel()
++						return nil, controlledResumeFailure{confirm: func(probe context.Context) bool {
++							if probe.Err() != nil {
++								t.Fatalf("failure proof inherited the cancelled request: %v", probe.Err())
++							}
++							if _, ok := probe.Deadline(); !ok {
++								t.Fatal("proof has no deadline")
++							}
++							if tc.replace {
++								replacement := proto.Clone(task).(*v1alpha1.Task)
++								replacement.Status.Phase = "Resuming"
++								replacement.Status.Conditions = []*v1alpha1.Condition{{Type: "ResumeTransition", Message: "other-transition"}}
++								if err := st.DeleteTask(probe, "default", tc.name); err != nil {
++									t.Fatal(err)
++								}
++								if err := st.SaveTask(probe, replacement); err != nil {
++									t.Fatal(err)
++								}
++							}
++							return tc.confirmed
++						}}
++					}}
++					srv := server.NewServer(st, server.Options{Reconciler: rec})
++					if _, err := srv.ResumeTask(ctx, &v1alpha1.ResumeTaskRequest{Name: tc.name}); err == nil {
++						t.Fatal("failed resume returned success")
++					}
++					saved, err := st.GetTask(t.Context(), "default", tc.name)
++					if err != nil || saved.GetStatus().GetPhase() != tc.want {
++						t.Fatalf("phase = %q, want %q; get error: %v", saved.GetStatus().GetPhase(), tc.want, err)
++					}
++					if tc.replace && saved.GetStatus().GetConditions()[0].GetMessage() != "other-transition" {
++						t.Fatal("late failure replaced another transition")
++					}
++					if !tc.confirmed {
++						if _, err := srv.ResumeTask(t.Context(), &v1alpha1.ResumeTaskRequest{Name: tc.name}); status.Code(err) != codes.FailedPrecondition {
++							t.Fatalf("unknown transition allowed redispatch: %v", err)
++						}
++					}
++				})
++			}
++		})
++	}
++}
+diff --git a/internal/server/server.go b/internal/server/server.go
+index d32ed43..3a359ac 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -20,11 +20,13 @@ import (
+ 	"log/slog"
+ 	"net/http"
+ 	"strings"
++	"time"
+ 
+ 	"github.com/google/ax/internal/lock"
+ 	"github.com/google/ax/internal/store"
+ 	"github.com/google/ax/internal/substrate"
+ 	"github.com/google/ax/pkg/apis/v1alpha1"
++	"github.com/google/uuid"
+ 	"google.golang.org/grpc"
+ 	"google.golang.org/grpc/codes"
+ 	"google.golang.org/grpc/status"
+@@ -501,7 +503,11 @@ func (s *Server) ResumeTask(ctx context.Context, req *v1alpha1.ResumeTaskRequest
+ 		task.Status = &v1alpha1.TaskStatus{}
+ 	}
+ 	task.Status.Phase = "Resuming"
+-	if err := s.store.UpdateTaskStatus(ctx, atespace, taskName, task.Status); err != nil {
++	expected := proto.Clone(task).(*v1alpha1.Task)
++	expected.Status.Conditions = append(expected.Status.Conditions, &v1alpha1.Condition{
++		Type: "ResumeTransition", Status: "True", Reason: "ResumeDispatched", Message: uuid.NewString(),
++	})
++	if err := s.store.UpdateTaskStatus(ctx, atespace, taskName, expected.Status); err != nil {
+ 		return nil, status.Errorf(codes.FailedPrecondition, "claiming task lifecycle transition: %v", err)
+ 	}
+ 	task.Status.Phase = "Running"
+@@ -511,7 +517,13 @@ func (s *Server) ResumeTask(ctx context.Context, req *v1alpha1.ResumeTaskRequest
+ 		reconciled, err := s.reconciler.Reconcile(ctx, task, workspaces...)
+ 		if err != nil {
+ 			task.Status.Phase = "Failed"
+-			_ = s.store.UpdateTaskStatus(ctx, atespace, taskName, task.Status)
++			if ctx.Err() == nil {
++				// Keep ordinary reconcile errors (including capacity errors) on the live-context path.
++				_ = s.store.CompareTaskStatus(ctx, atespace, taskName, expected, task.Status)
++			}
++			if ctx.Err() != nil {
++				s.finishCancelledResume(ctx, atespace, taskName, expected, task.Status, err)
++			}
+ 			return nil, status.Errorf(codes.Internal, "resuming task on substrate: %v", err)
+ 		}
+ 		task.Status = reconciled.Status
+@@ -527,6 +539,25 @@ func (s *Server) ResumeTask(ctx context.Context, req *v1alpha1.ResumeTaskRequest
+ 	return task, nil
+ }
+ 
++// The request no longer owns a live context. End only the matching transition,
++// and only after a fresh terminal backend observation, never by retrying resume.
++func (s *Server) finishCancelledResume(ctx context.Context, atespace, name string, expected *v1alpha1.Task, failed *v1alpha1.TaskStatus, err error) {
++	var proof interface {
++		ConfirmedResumeFailure(context.Context) bool
++	}
++	if !errors.As(err, &proof) {
++		return
++	}
++	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
++	defer cancel()
++	if !proof.ConfirmedResumeFailure(settleCtx) {
++		return
++	}
++	if err := s.store.CompareTaskStatus(settleCtx, atespace, name, expected, failed); err != nil {
++		slog.Warn("confirmed AX resume could not settle the original transition", "task", name)
++	}
++}
++
+ func (s *Server) fetchWorkspaces(ctx context.Context, atespace string, task *v1alpha1.Task) []*v1alpha1.Workspace {
+ 	var workspaces []*v1alpha1.Workspace
+ 	if task.Spec == nil {
+diff --git a/internal/store/memory/store.go b/internal/store/memory/store.go
+index 715af91..6c232e7 100644
+--- a/internal/store/memory/store.go
++++ b/internal/store/memory/store.go
+@@ -149,15 +149,33 @@ func (s *MemoryStore) ListTasks(ctx context.Context, atespace string, limit, off
+ }
+ 
+ func (s *MemoryStore) UpdateTaskStatus(ctx context.Context, atespace, name string, status *v1alpha1.TaskStatus) error {
++	return s.updateTaskStatus(ctx, atespace, name, nil, status)
++}
++
++func (s *MemoryStore) CompareTaskStatus(ctx context.Context, atespace, name string, expected *v1alpha1.Task, status *v1alpha1.TaskStatus) error {
++	if expected == nil {
++		return store.ErrTaskMutation
++	}
++	return s.updateTaskStatus(ctx, atespace, name, expected, status)
++}
++
++func (s *MemoryStore) updateTaskStatus(ctx context.Context, atespace, name string, expected *v1alpha1.Task, status *v1alpha1.TaskStatus) error {
+ 	key := taskKey(atespace, name)
+ 
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+ 
++	if expected != nil && ctx.Err() != nil {
++		return ctx.Err()
++	}
++
+ 	t, ok := s.tasks[key]
+ 	if !ok {
+ 		return store.ErrNotFound
+ 	}
++	if expected != nil && !proto.Equal(t, expected) {
++		return store.ErrTaskMutation
++	}
+ 	if err := store.CheckTaskStatusWrite(t.Status, status); err != nil {
+ 		return err
+ 	}
+diff --git a/internal/store/redis/store.go b/internal/store/redis/store.go
+index ce02470..8645c78 100644
+--- a/internal/store/redis/store.go
++++ b/internal/store/redis/store.go
+@@ -241,6 +241,17 @@ func (s *Store) ListTasks(ctx context.Context, atespace string, limit, offset in
+ 
+ // UpdateTaskStatus updates only the status portion of a task.
+ func (s *Store) UpdateTaskStatus(ctx context.Context, atespace, name string, status *v1alpha1.TaskStatus) error {
++	return s.updateTaskStatus(ctx, atespace, name, nil, status)
++}
++
++func (s *Store) CompareTaskStatus(ctx context.Context, atespace, name string, expected *v1alpha1.Task, status *v1alpha1.TaskStatus) error {
++	if expected == nil {
++		return store.ErrTaskMutation
++	}
++	return s.updateTaskStatus(ctx, atespace, name, expected, status)
++}
++
++func (s *Store) updateTaskStatus(ctx context.Context, atespace, name string, expected *v1alpha1.Task, status *v1alpha1.TaskStatus) error {
+ 	if atespace == "" {
+ 		atespace = "default"
+ 	}
+@@ -249,6 +260,9 @@ func (s *Store) UpdateTaskStatus(ctx context.Context, atespace, name string, sta
+ 		if err != nil {
+ 			return err
+ 		}
++		if expected != nil && !proto.Equal(task, expected) {
++			return store.ErrTaskMutation
++		}
+ 		if err := store.CheckTaskStatusWrite(task.Status, status); err != nil {
+ 			return err
+ 		}
+diff --git a/internal/store/store.go b/internal/store/store.go
+index 678130f..383059b 100644
+--- a/internal/store/store.go
++++ b/internal/store/store.go
+@@ -34,6 +34,8 @@ type Store interface {
+ 	GetTask(ctx context.Context, atespace, name string) (*v1alpha1.Task, error)
+ 	ListTasks(ctx context.Context, atespace string, limit, offset int64) ([]*v1alpha1.Task, error)
+ 	UpdateTaskStatus(ctx context.Context, atespace, name string, status *v1alpha1.TaskStatus) error
++	// CompareTaskStatus compares the full persisted task before applying an ordinary status write.
++	CompareTaskStatus(ctx context.Context, atespace, name string, expected *v1alpha1.Task, status *v1alpha1.TaskStatus) error
+ 	DeleteTask(ctx context.Context, atespace, name string) error
+ 	// BeginStrictTaskStop atomically saves a non-expiring write-ahead intent.
+ 	// claimed is true only for its first successful save; unknown writes never dispatch.
