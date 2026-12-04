@@ -129,6 +129,42 @@ try {
   assert.equal(await activeContainers(), "");
   assert.equal(await requestCount(), 1);
 
+  // Persist a real claim on one connection but defer its acknowledgement.
+  // Cancel while that reply is still unavailable and prove the runner removes
+  // the never-started container before we allow the late successful response.
+  const pending = await database.create();
+  const pendingAck = Promise.withResolvers<boolean>();
+  const pendingContainer = Promise.withResolvers<string>();
+  const cancelPending = new AbortController();
+  const pendingRun = runDockerPrivateEvidence(runtime, {
+    ...task, taskId: pending.taskId, attemptId: "pending-ack", signal: cancelPending.signal,
+    async claimContainer(identity) {
+      assert.equal(await run("inspect", "--format", "{{.State.Status}}", identity.containerId), "created");
+      assert.equal(await database.primary.claim(pending, identity), true);
+      pendingContainer.resolve(identity.containerId);
+      return pendingAck.promise;
+    },
+  });
+  pendingRun.catch(error => pendingContainer.reject(error));
+  const pendingId = await pendingContainer.promise;
+  cancelPending.abort();
+  const stoppedBeforeAck = await Promise.race([
+    pendingRun.then(() => undefined, error => error),
+    delay(5000).then(() => { throw new Error("Cancellation did not finish while the claim reply was pending"); }),
+  ]);
+  assert.equal(stoppedBeforeAck?.message, "Private Docker evidence claim is unconfirmed");
+  assert(!(stoppedBeforeAck instanceof DockerPrivateEvidenceFailedError));
+  assert.equal(await activeContainers(), "");
+  await assert.rejects(run("inspect", pendingId));
+  pendingAck.resolve(true);
+  await assert.rejects(runDockerPrivateEvidence(runtime, {
+    ...task, taskId: pending.taskId, attemptId: "after-late-ack",
+    claimContainer: identity => database.secondary.claim(pending, identity),
+  }), /Private Docker evidence claim is unconfirmed/);
+  assert.equal(await requestCount(), 1);
+  assert.equal((await database.tasks.getTask(pending.taskId))?.status, "RUNNING");
+  assert.equal(await activeContainers(), "");
+
   const failed = await database.create();
   const failedRun = await runDockerPrivateEvidence(runtime, {
     ...task, taskId: failed.taskId, attemptId: "no-answer", prompt: prompt + " fixture-no-answer",
@@ -178,7 +214,7 @@ try {
     claimContainer: () => { throw new Error("Cancelled launch reached claim"); },
   }).then(() => undefined, error => error);
   assert.equal(early, beforeClaim.signal.reason);
-  console.log(`docker-private-evidence container=${id} image=${image} result=verified two_connections=verified lost_ack=no_start failure=removed_and_settled cancellation=removed_and_settled`);
+  console.log(`docker-private-evidence container=${id} image=${image} result=verified two_connections=verified lost_ack=no_start late_ack=no_start failure=removed_and_settled cancellation=removed_and_settled`);
 } finally {
   const remaining = await activeContainers().catch(() => "");
   for (const id of remaining.split("\n").filter(Boolean)) await run("rm", "-f", id).catch(() => "");

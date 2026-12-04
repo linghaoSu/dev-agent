@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { addAbortListener } from "node:events";
 import { createTaskRedactor, finalAssistantMessage, parseAgentTranscript } from "@ci-agent/shared";
 import { buildCodexEvidenceCommand } from "./commands.ts";
 
@@ -125,13 +126,26 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
       imageId, containerId: id,
     };
     signal?.throwIfAborted();
-    let claimed: boolean;
+    const deadline = AbortSignal.timeout(controlTimeout);
+    const claimSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    const interrupted = Promise.withResolvers<never>();
+    const onAbort = addAbortListener(claimSignal, () => interrupted.reject(claimSignal.reason));
     try {
-      claimed = await input.claimContainer(Object.freeze(identity));
+      const claimed = await Promise.race([
+        Promise.resolve().then(() => {
+          claimSignal.throwIfAborted();
+          return input.claimContainer(Object.freeze(identity));
+        }),
+        interrupted.promise,
+      ]);
+      if (claimed !== true) throw new Error("Claim refused");
     } catch {
+      // A pending callback may commit later. It no longer owns this launch,
+      // and only a confirmed claim can yield a terminal execution receipt.
       throw new Error("Private Docker evidence claim is unconfirmed");
+    } finally {
+      onAbort[Symbol.dispose]();
     }
-    if (claimed !== true) throw new Error("Private Docker evidence claim is unconfirmed");
     claimedIdentity = identity;
     signal?.throwIfAborted();
     const stdout = await docker(["start", "--attach", "--interactive", id], {
