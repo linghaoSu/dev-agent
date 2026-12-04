@@ -89,6 +89,8 @@ export async function verifyDockerQuestionAdmission(
     const other = primary + 1;
     await database.registerOwnerCredential(primary);
     await database.registerOwnerCredential(other);
+    // Start the admission request's lifetime after the independent restart scenarios.
+    await exerciseApplication();
     const racing = await Promise.all([submit(0, primary, requestId), submit(1, primary, requestId)]);
     for (const response of racing) assert.equal(response.status, 202);
     const same = await Promise.all(racing.map(response => response.json()));
@@ -132,7 +134,6 @@ export async function verifyDockerQuestionAdmission(
       assert.equal((await (await read(1, other)).json()).questions.some((item: { id: string }) => item.id === accepted.id), false);
     }
 
-    await exerciseApplication();
     await setModel("chosen-after-change");
     const changed = await submit(1, primary, requestId);
     assert.equal(changed.status, 409);
