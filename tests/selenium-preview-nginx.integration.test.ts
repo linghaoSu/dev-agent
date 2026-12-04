@@ -224,7 +224,13 @@ describe.runIf(process.env.SELENIUM_TEST_LIVE_DISPLAY === "1")("Authenticated pr
         accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() }
       : authenticate(request));
     const app = await createEnforceServerApp({ config, store, userAuth, runner: {} as AgentRunner, queue: {} as TaskQueueAdapter });
-    const relay = createPreviewRelay({ taskId: task.id, upstreamUrl: "ws://127.0.0.1:7900/websockify" });
+    const pinnedDisplay = { session: "browser-one", display: "display-one" };
+    let currentDisplay = pinnedDisplay;
+    const authorizeDisplay = vi.fn(async () =>
+      currentDisplay.session === pinnedDisplay.session && currentDisplay.display === pinnedDisplay.display);
+    const relay = createPreviewRelay({
+      taskId: task.id, upstreamUrl: "ws://127.0.0.1:7900/websockify", authorizeDisplay,
+    });
     let ingress: Awaited<ReturnType<typeof nginxFixture>> | undefined;
     let bridge: ReturnType<typeof createTcpServer> | undefined;
     try {
@@ -236,6 +242,7 @@ describe.runIf(process.env.SELENIUM_TEST_LIVE_DISPLAY === "1")("Authenticated pr
       const { base } = ingress;
       expect((await fetch(base + preview + "/vnc.html")).status).toBe(401);
       expect(await socketResult(base, { origin }, socketPath)).toBe(401);
+      expect(authorizeDisplay).not.toHaveBeenCalled();
       const headers = { cookie, origin };
       const page = await fetch(base + preview + "/vnc.html", { headers });
       expect(page.status).toBe(200);
@@ -269,6 +276,9 @@ describe.runIf(process.env.SELENIUM_TEST_LIVE_DISPLAY === "1")("Authenticated pr
       try {
         const [banner] = await once(openViewer, "message");
         expect(banner.toString()).toBe("RFB 003.008\n");
+        currentDisplay = { session: "browser-two", display: "display-two" };
+        // The old authorized URL must not attach to a replaced display.
+        expect(await socketResult(base, headers, socketPath)).toBe(403);
         await relay.stop();
         await closed;
       } finally {
