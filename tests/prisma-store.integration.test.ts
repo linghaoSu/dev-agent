@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { createAxBrowserRetirement, type AxBrowserRetirementTarget } from "../apps/server/src/ax-browser-retirement.ts";
 import { postgresAxBrowserSessions, reapClosedAxBrowserSessions } from "../apps/server/src/ax-browser-session-binding.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { moduleTaskConsoleHooks } from "../apps/server/src/modules/index.ts";
@@ -158,6 +159,76 @@ describePrisma("AX browser session binding", () => {
     expect(await db.$queryRawUnsafe('SELECT "taskId", "closedAt" FROM "AxBrowserSessionBinding"')).toEqual([
       { taskId: otherTask.id, closedAt: null },
     ]);
+  });
+});
+
+describePrisma("AX browser terminal retirement", () => {
+  it("claims exact completed and cancelled browsers once, preserving unconfirmed and replacement work", async () => {
+    const db = await freshPrismaClient();
+    const other = await freshPrismaClient({ truncate: false });
+    const tasks = new PrismaTaskStore(db);
+    const native = db as unknown as Parameters<typeof postgresAxBrowserSessions>[0] & Parameters<typeof createAxBrowserRetirement>[0];
+    const bindings = postgresAxBrowserSessions(native);
+    const execution = {
+      task: { atespace: "test-ax", name: "source-actor" },
+      executionId: "source-agent", requestHash: "b".repeat(64),
+      requestPath: "/workspace/request.json", directory: "/workspace/execution",
+    };
+    const checkpoint = { backend: "ax", phase: "running", revision: 2, processId: "source-process", execution, offsets: { stdout: 0, stderr: 0 } };
+    const seed = async (tag: string, status: "RUNNING" | "COMPLETED" | "CANCELLED", options?: { unknown?: true; replacement?: true }) => {
+      const task = await tasks.createTask({ ...createReviewInput(), dedupeSuffix: tag });
+      const input = { taskId: task.id, generation: task.generation ?? 0, runOwner: "source-owner", execution, requestId: tag };
+      await db.$executeRawUnsafe(`UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = NOW() + INTERVAL '1 minute',
+        "runnerExecutionJson" = $3::jsonb WHERE id = $1`, task.id, input.runOwner, JSON.stringify(checkpoint));
+      expect(await bindings.reserve(input)).toBe(true);
+      if (!options?.unknown) expect(await bindings.confirm(input, { gridSessionId: `session-${tag}`, displayId: `display-${tag}` })).toBe(true);
+      if (status !== "RUNNING") await db.$executeRawUnsafe(
+        `UPDATE "Task" SET status = $2, "runnerExecutionJson" = $3::jsonb WHERE id = $1`, task.id, status, JSON.stringify({
+          ...checkpoint, phase: "exited",
+          execution: options?.replacement ? { ...execution, executionId: "replacement-agent" } : execution,
+        }));
+      return task.id;
+    };
+    const done = await seed("done", "COMPLETED");
+    const cancelled = await seed("cancelled", "CANCELLED");
+    const active = await seed("active", "RUNNING");
+    const unknown = await seed("unknown", "CANCELLED", { unknown: true });
+    const replacement = await seed("replaced", "CANCELLED", { replacement: true });
+    const calls: AxBrowserRetirementTarget[] = [];
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const driver = { async retire(target: AxBrowserRetirementTarget) {
+      calls.push(target);
+      if (target.taskId === done) {
+        entered.resolve();
+        await release.promise;
+        return target;
+      }
+      return { ...target, displayId: "replacement-display" };
+    } };
+    const first = createAxBrowserRetirement(native, driver);
+    const second = createAxBrowserRetirement(other as unknown as Parameters<typeof createAxBrowserRetirement>[0], driver);
+    const pending = first();
+    await Promise.race([
+      entered.promise,
+      pending.then(() => { throw new Error("The completed browser was not claimed"); }),
+    ]);
+    try {
+      await second();
+    } finally {
+      release.resolve();
+    }
+    await pending;
+    expect(calls.map(call => call.taskId).sort()).toEqual([done, cancelled].sort());
+    expect(calls.find(call => call.taskId === done)).toMatchObject({ gridSessionId: "session-done", displayId: "display-done" });
+    expect(calls.find(call => call.taskId === cancelled)).toMatchObject({ gridSessionId: "session-cancelled", displayId: "display-cancelled" });
+    const open = await db.$queryRawUnsafe<Array<{ taskId: string }>>(
+      'SELECT "taskId" FROM "AxBrowserSessionBinding" WHERE "closedAt" IS NULL');
+    expect(open.map(row => row.taskId).sort()).toEqual([cancelled, active, unknown, replacement].sort());
+    await db.$executeRawUnsafe(
+      `UPDATE "AxBrowserSessionBinding" SET "retirementClaimUntil" = NOW() - INTERVAL '1 second' WHERE "taskId" = $1`, cancelled);
+    const recovered = createAxBrowserRetirement(native, { async retire(target) { return target; } });
+    await expect(recovered()).resolves.toEqual({ closed: 1, retained: 0 });
   });
 });
 

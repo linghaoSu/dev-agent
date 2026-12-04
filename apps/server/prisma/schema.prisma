@@ -1530,14 +1530,16 @@ model AxMrSessionNoteReceipt {
 /// Keep pending rows if dispatch is uncertain. Task retention must not be used
 /// as proof that Grid has closed the corresponding browser and display.
 model AxBrowserSessionBinding {
-  taskId        String
-  generation    Int
-  runOwner      String
-  executionHash String
-  requestId     String
-  gridSessionId String?   @unique
-  displayId     String?   @unique
-  closedAt      DateTime?
+  taskId               String
+  generation           Int
+  runOwner             String
+  executionHash        String
+  requestId            String
+  gridSessionId        String?   @unique
+  displayId            String?   @unique
+  closedAt             DateTime?
+  retirementOwner      String?
+  retirementClaimUntil DateTime?
 
   @@id([taskId, generation, requestId])
 }

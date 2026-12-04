@@ -21,7 +21,7 @@ interface GridCreateReceipt {
 
 const safeHandle = /^[a-zA-Z0-9_-]{1,128}$/;
 
-function executionHash(execution: AxExecutionIdentity): string {
+export function axBrowserExecutionHash(execution: AxExecutionIdentity): string {
   return createHash("sha256").update(JSON.stringify([
     execution.task.atespace, execution.task.name, execution.executionId,
     execution.requestHash, execution.requestPath, execution.directory,
@@ -35,11 +35,11 @@ async function currentExecution(tx: Prisma.TransactionClient, input: BrowserExec
     select: { status: true, generation: true, runOwner: true, runClaimUntil: true, runnerExecutionJson: true },
   });
   const checkpoint = row?.runnerExecutionJson as unknown as RunnerExecutionCheckpoint | undefined;
-  const hash = executionHash(input.execution);
+  const hash = axBrowserExecutionHash(input.execution);
   if (row?.status !== "RUNNING" || (row.generation ?? 0) !== input.generation || row.runOwner !== input.runOwner ||
       !row.runClaimUntil || row.runClaimUntil <= await databaseClock(tx) ||
       checkpoint?.backend !== "ax" || checkpoint.phase !== "running" || !checkpoint.processId ||
-      executionHash(checkpoint.execution) !== hash) return null;
+      axBrowserExecutionHash(checkpoint.execution) !== hash) return null;
   return hash;
 }
 
@@ -81,7 +81,7 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
         const result = await db.axBrowserSessionBinding.updateMany({
           where: {
             taskId: input.taskId, generation: input.generation, runOwner: input.runOwner,
-            executionHash: executionHash(input.execution), requestId: input.requestId, gridSessionId: null, closedAt: null,
+            executionHash: axBrowserExecutionHash(input.execution), requestId: input.requestId, gridSessionId: null, closedAt: null,
           },
           data: receipt,
         });
@@ -98,7 +98,7 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
       const result = await db.axBrowserSessionBinding.updateMany({
         where: {
           taskId: input.taskId, generation: input.generation, runOwner: input.runOwner,
-          executionHash: executionHash(input.execution), requestId: input.requestId,
+          executionHash: axBrowserExecutionHash(input.execution), requestId: input.requestId,
           gridSessionId: null, displayId: null, closedAt: null,
         },
         data: { closedAt: new Date() },
@@ -109,7 +109,7 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
       const result = await db.axBrowserSessionBinding.updateMany({
         where: {
           taskId: input.taskId, generation: input.generation, runOwner: input.runOwner,
-          executionHash: executionHash(input.execution), requestId: input.requestId, ...receipt, closedAt: null,
+          executionHash: axBrowserExecutionHash(input.execution), requestId: input.requestId, ...receipt, closedAt: null,
         },
         data: { closedAt: new Date() },
       });
