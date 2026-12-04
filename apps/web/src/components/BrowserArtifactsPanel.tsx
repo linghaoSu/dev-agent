@@ -5,10 +5,12 @@ import type { BrowserArtifactOperation, TaskDetail } from "../api.ts";
 export function BrowserArtifactsPanel({
   browserArtifacts,
   browserPreviewUrl,
+  browserPreviewStatus,
   showHeader = true,
 }: {
   browserArtifacts?: TaskDetail["browserArtifacts"];
   browserPreviewUrl?: TaskDetail["browserPreviewUrl"];
+  browserPreviewStatus?: TaskDetail["browserPreviewStatus"];
   showHeader?: boolean;
 }) {
   const operations = browserArtifacts?.operations ?? [];
@@ -75,7 +77,7 @@ export function BrowserArtifactsPanel({
     pendingVideoTimeRef.current = null;
   };
 
-  if (!browserArtifacts?.available || (operations.length === 0 && resources.length === 0)) {
+  if (!browserPreviewStatus && (!browserArtifacts?.available || (operations.length === 0 && resources.length === 0))) {
     return null;
   }
 
@@ -93,6 +95,7 @@ export function BrowserArtifactsPanel({
           <strong>{operations.length}</strong>
         </div>
       ) : null}
+      {browserPreviewStatus === "pending" ? <p role="status">浏览器预览准备中。</p> : null}
       {browserPreviewUrl ? (
         <a className="browser-live-link" href={browserPreviewUrl} rel="noreferrer" target="_blank">
           浏览器调试进行中 · 打开实时视图
