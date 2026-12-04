@@ -241,7 +241,7 @@ async function run() {
     const receipt = join(spool, `${binding.execId}.json`);
     assert.equal((await stat(receipt)).mode & 0o777, 0o600);
     await writeFile(receipt, Buffer.alloc(32 * 1024));
-    await assert.rejects(readResult(spool, binding, "replacement"), /exceeded its read budget/u);
+    await assert.rejects(readResult(spool, binding, "next-replacement"), /exceeded its read budget/u);
     const verbose = await engine.createExec(containerId,
       ["/usr/local/bin/node", "-e", "process.stdout.write(Buffer.alloc(8192)); process.stderr.write('done');"], cwd, false, true);
     const live = { stdout: 0, stderr: 0 };
