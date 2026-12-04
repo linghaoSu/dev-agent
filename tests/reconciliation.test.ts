@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -90,23 +90,36 @@ describe("startup lifecycle reconciliation", () => {
     const scratch = await mkdtemp(join(tmpdir(), "reconcile-workspace-"));
     try {
       const absent = join(scratch, "absent");
+      const empty = join(scratch, "empty");
+      await mkdir(empty);
       const config = createConfig();
       execFileSync("git", ["init", "--quiet", scratch]);
       const store = new InMemoryStore();
-      for (const [iid, workspacePath] of [[45, absent], [46, scratch]] as const) {
+      await store.createCredential({id: "stale-credential", agent: "codex", method: "apikey", label: "fixture",
+        ownerGitlabUserId: 1, ownerUsername: "owner"});
+      const audit = vi.spyOn(store, "createAuditEvent");
+      for (const [iid, workspacePath] of [[45, absent], [46, scratch], [47, empty]] as const) {
         await store.upsertMergeRequestLifecycle({
           projectId: 123, mergeRequestIid: iid, containerId: `fixture-${iid}`,
           workspacePath, headSha: "sha-1", status: "OPEN",
         });
       }
       const ensurePersistentContainer = vi.fn(async () => "fixture");
-      const runner = { containerLaunch: vi.fn(async () => undefined), ensurePersistentContainer };
+      const runner = {
+        containerLaunch: vi.fn(async (id: string) => id === "fixture-46" ? undefined : {
+          image: "runner:latest", running: false, labels: { "ci-agent.credential-id": "stale-credential" },
+        }),
+        ensurePersistentContainer,
+      };
       const logger = { info: vi.fn(), warn: vi.fn() };
       await reconcileOpenMergeRequestLifecycles({
         store, runner, config, logger, workspaceProvider: new WorkspaceProvider(config),
       });
       expect(logger.warn).toHaveBeenCalledWith({ projectId: 123, mergeRequestIid: 45 },
-        "Skipping retained container startup because its saved workspace is absent");
+        "Skipping retained container startup because its saved checkout is absent");
+      expect(logger.warn).toHaveBeenCalledWith({ projectId: 123, mergeRequestIid: 47 },
+        "Skipping retained container startup because its saved checkout is absent");
+      expect(audit).not.toHaveBeenCalled();
       expect(ensurePersistentContainer).toHaveBeenCalledTimes(1);
       expect(ensurePersistentContainer).toHaveBeenCalledWith(expect.objectContaining({ workspaceHostPath: scratch }));
       expect((await store.listOpenMergeRequestLifecycles()).map(row => row.workspacePath)).toContain(absent);
@@ -566,35 +579,41 @@ describe("startup lifecycle reconciliation", () => {
   });
 
   it("configures retained workspace git identity before restarting lifecycle containers", async () => {
-    const store = new InMemoryStore();
-    await store.upsertMergeRequestLifecycle({
-      projectId: 123,
-      mergeRequestIid: 45,
-      containerId: "ci-agent-mr-123-45",
-      workspacePath: "/tmp/ci-agent/123-mr-45",
-      headSha: "sha-1",
-      status: "OPEN",
-    });
-    const runner = {
-      // enforce 下对账先读标签；读不到会按设计 fail closed 跳过，这里给一个无凭证标签的可读结果。
-      containerLaunch: vi.fn(async () => ({ image: "runner:latest", running: true })),
-      ensurePersistentContainer: vi.fn(async () => "ci-agent-mr-123-45"),
-    } as unknown as DockerAgentRunner;
-    const workspaceProvider = {
-      configureLocalGitIdentity: vi.fn(async (_workspacePath: string) => undefined),
-    };
+    const scratch = await mkdtemp(join(tmpdir(), "reconcile-workspace-order-"));
+    try {
+      await mkdir(join(scratch, ".git"));
+      const store = new InMemoryStore();
+      await store.upsertMergeRequestLifecycle({
+        projectId: 123,
+        mergeRequestIid: 45,
+        containerId: "ci-agent-mr-123-45",
+        workspacePath: scratch,
+        headSha: "sha-1",
+        status: "OPEN",
+      });
+      const runner = {
+        // enforce 下对账先读标签；读不到会按设计 fail closed 跳过，这里给一个无凭证标签的可读结果。
+        containerLaunch: vi.fn(async () => ({ image: "runner:latest", running: true })),
+        ensurePersistentContainer: vi.fn(async () => "ci-agent-mr-123-45"),
+      } as unknown as DockerAgentRunner;
+      const workspaceProvider = {
+        configureLocalGitIdentity: vi.fn(async (_workspacePath: string) => undefined),
+      };
 
-    await reconcileOpenMergeRequestLifecycles({
-      store,
-      runner,
-      config: createConfig(),
-      workspaceProvider,
-    });
+      await reconcileOpenMergeRequestLifecycles({
+        store,
+        runner,
+        config: createConfig(),
+        workspaceProvider,
+      });
 
-    expect(workspaceProvider.configureLocalGitIdentity).toHaveBeenCalledWith("/tmp/ci-agent/123-mr-45");
-    expect(workspaceProvider.configureLocalGitIdentity.mock.invocationCallOrder[0]).toBeLessThan(
-      (runner.ensurePersistentContainer as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0],
-    );
+      expect(workspaceProvider.configureLocalGitIdentity).toHaveBeenCalledWith(scratch);
+      expect(workspaceProvider.configureLocalGitIdentity.mock.invocationCallOrder[0]).toBeLessThan(
+        (runner.ensurePersistentContainer as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0],
+      );
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
   });
 
   it("skips unprepared open lifecycles while re-enqueueing their process task", async () => {
