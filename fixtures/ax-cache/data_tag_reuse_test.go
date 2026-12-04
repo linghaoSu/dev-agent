@@ -36,12 +36,16 @@ func TestPrivateDataTagReuse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tag := &ateapipb.ObjectRef{Atespace: demoAtespace, Name: "data-" + ns.Name}
-	t.Cleanup(func() {
-		cleanup, stop := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer stop()
-		_, _ = api.DeleteTag(cleanup, &ateapipb.DeleteTagRequest{Tag: tag})
-	})
+	tags := make([]*ateapipb.ObjectRef, 0, 2)
+	for _, generation := range []string{"g1", "g2"} {
+		tag := &ateapipb.ObjectRef{Atespace: demoAtespace, Name: "data-" + generation + "-" + ns.Name}
+		tags = append(tags, tag)
+		t.Cleanup(func() {
+			cleanup, stop := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer stop()
+			_, _ = api.DeleteTag(cleanup, &ateapipb.DeleteTagRequest{Tag: tag})
+		})
+	}
 
 	create := func(name string, source *ateapipb.ObjectRef) *ateapipb.ObjectRef {
 		t.Helper()
@@ -84,53 +88,90 @@ func TestPrivateDataTagReuse(t *testing.T) {
 		validateCounterResponse(t, response, ref.Name, memory, disk)
 	}
 
-	producer := create("writer", nil)
-	start(producer)
-	increment(producer, 1, 1)
-	stopped, err := api.SuspendActor(ctx, &ateapipb.SuspendActorRequest{Actor: producer})
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := stopped.GetActor().GetStatus().GetExternalSnapshot()
-	if source.GetContentScope() != data || source.GetSnapshotUri() == "" {
-		t.Fatal("producer did not persist a DATA snapshot")
+	publish := func(producer, tag *ateapipb.ObjectRef, publisher ateapipb.ControlClient, dropped bool) string {
+		t.Helper()
+		stopped, err := api.SuspendActor(ctx, &ateapipb.SuspendActorRequest{Actor: producer})
+		if err != nil {
+			t.Fatal(err)
+		}
+		source := stopped.GetActor().GetStatus().GetExternalSnapshot()
+		if source.GetContentScope() != data || source.GetSnapshotUri() == "" {
+			t.Fatal("producer did not persist a DATA snapshot")
+		}
+
+		const scope = ateapipb.TagScope_TAG_SCOPE_ATESPACE
+		_, err = publisher.CreateTag(ctx, &ateapipb.CreateTagRequest{Tag: &ateapipb.Tag{
+			Metadata: &ateapipb.ResourceMetadata{Atespace: tag.Atespace, Name: tag.Name},
+			Scope:    scope, SourceActor: producer,
+		}})
+		if dropped {
+			if status.Code(err) != codes.Unavailable || status.Convert(err).Message() != "fixture dropped a successful CreateTag reply" {
+				t.Fatalf("CreateTag did not reach the reply-loss fixture: %v", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		recovered, err := api.GetTag(ctx, &ateapipb.GetTagRequest{Tag: tag})
+		if err != nil {
+			t.Fatal(err)
+		}
+		uid := recovered.GetMetadata().GetUid()
+		snapshot := recovered.GetStatus().GetSnapshot()
+		if uid == "" || recovered.GetScope() != scope ||
+			recovered.GetStatus().GetSourceActorUid() != stopped.GetActor().GetMetadata().GetUid() ||
+			recovered.GetStatus().GetActorTemplateUid() != template.GetMetadata().GetUid() ||
+			snapshot.GetContentScope() != data || snapshot.GetSnapshotUri() == "" ||
+			snapshot.GetSnapshotUri() == source.GetSnapshotUri() {
+			t.Fatal("published Tag lacks independently copied DATA or producer provenance")
+		}
+		remove(producer)
+		return uid
 	}
 
-	// Hide a successful remote result from the caller and reconcile by the reserved name.
-	const scope = ateapipb.TagScope_TAG_SCOPE_ATESPACE
-	publisher := dropCreateTagReply{api.ControlClient}
-	if _, err := publisher.CreateTag(ctx, &ateapipb.CreateTagRequest{Tag: &ateapipb.Tag{
-		Metadata: &ateapipb.ResourceMetadata{Atespace: tag.Atespace, Name: tag.Name},
-		Scope:    scope, SourceActor: producer,
-	}}); status.Code(err) != codes.Unavailable || status.Convert(err).Message() != "fixture dropped a successful CreateTag reply" {
-		t.Fatalf("CreateTag did not reach the reply-loss fixture: %v", err)
-	}
-	recovered, err := api.GetTag(ctx, &ateapipb.GetTagRequest{Tag: tag})
-	if err != nil {
+	oldTag, replacementTag := tags[0], tags[1]
+	oldProducer := create("writer-g1", nil)
+	start(oldProducer)
+	increment(oldProducer, 1, 1)
+	oldUID := publish(oldProducer, oldTag, api.ControlClient, false)
+
+	oldReader := create("reader-g1", oldTag)
+	start(oldReader)
+	increment(oldReader, 1, 2)
+	// Keep its actor and DATA while yielding capacity to the replacement writer.
+	if _, err := api.SuspendActor(ctx, &ateapipb.SuspendActorRequest{Actor: oldReader}); err != nil {
 		t.Fatal(err)
 	}
-	uid := recovered.GetMetadata().GetUid()
-	snapshot := recovered.GetStatus().GetSnapshot()
-	if uid == "" || recovered.GetScope() != scope ||
-		recovered.GetStatus().GetSourceActorUid() != stopped.GetActor().GetMetadata().GetUid() ||
-		recovered.GetStatus().GetActorTemplateUid() != template.GetMetadata().GetUid() ||
-		snapshot.GetContentScope() != data || snapshot.GetSnapshotUri() == "" ||
-		snapshot.GetSnapshotUri() == source.GetSnapshotUri() {
-		t.Fatal("published Tag lacks independently copied DATA or producer provenance")
+
+	replacement := create("writer-g2", nil)
+	start(replacement)
+	for count := 1; count <= 3; count++ {
+		increment(replacement, count, count)
 	}
-	remove(producer)
+	replacementUID := publish(replacement, replacementTag, dropCreateTagReply{api.ControlClient}, true)
+	if replacementUID == oldUID {
+		t.Fatal("replacement resolved to the original Tag UID")
+	}
 
 	for _, name := range []string{"reader-a", "reader-b"} {
-		reader := create(name, tag)
+		reader := create(name, replacementTag)
 		start(reader)
-		// The same persisted counter starts at 1 for both clones. Memory cold boots.
-		increment(reader, 1, 2)
+		// Both cold clones read the replacement's persisted counter.
+		increment(reader, 1, 4)
 		remove(reader)
 	}
-	if _, err := api.DeleteTag(ctx, &ateapipb.DeleteTagRequest{Tag: tag}); err != nil {
-		t.Fatal(err)
+	start(oldReader)
+	increment(oldReader, 1, 3)
+	remove(oldReader)
+	original, err := api.GetTag(ctx, &ateapipb.GetTagRequest{Tag: oldTag})
+	if err != nil || original.GetMetadata().GetUid() != oldUID {
+		t.Fatalf("original Tag identity changed during replacement: %v", err)
 	}
-	if _, err := api.GetTag(ctx, &ateapipb.GetTagRequest{Tag: tag}); status.Code(err) != codes.NotFound {
-		t.Fatalf("Tag still present after reader cleanup: %v", err)
+	for _, tag := range tags {
+		if _, err := api.DeleteTag(ctx, &ateapipb.DeleteTagRequest{Tag: tag}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := api.GetTag(ctx, &ateapipb.GetTagRequest{Tag: tag}); status.Code(err) != codes.NotFound {
+			t.Fatalf("Tag still present after reader cleanup: %v", err)
+		}
 	}
 }
