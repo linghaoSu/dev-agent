@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { cp, readdir, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -18,6 +19,9 @@ import { buildCodexEvidenceCommand } from "../packages/runner/src/commands.ts";
 import { axMrAskEvidencePrompt } from "../apps/server/src/ax-mr-ask-readonly.ts";
 
 const codex = process.env.CODEX_GATEWAY_TEST_CLI;
+const codexVersion = /^ARG CODEX_CLI_VERSION=(\d+\.\d+\.\d+)$/m.exec(
+  readFileSync(new URL("../docker/runner.Dockerfile", import.meta.url), "utf8"),
+)?.[1];
 const exec = promisify(execFile);
 
 function runCodex(args: string[], options: { cwd?: string; env: NodeJS.ProcessEnv; timeout: number }, input?: string) {
@@ -119,7 +123,7 @@ async function fixtureTls(root: string) {
   return { ca, https: { key: await readFile(key), cert: await readFile(cert) } };
 }
 
-describe.skipIf(!codex)("Codex 0.172.0 gateway history compatibility", () => {
+describe.skipIf(!codex)("Codex gateway history compatibility", () => {
   it.each(["api-key", "oauth"] as const)("advertises no content-reading tools for an evidence question with %s auth", async mode => {
     const root = await mkdtemp(path.join(tmpdir(), "codex-public-question-"));
     const codexHome = path.join(root, ".codex");
@@ -223,13 +227,13 @@ describe.skipIf(!codex)("Codex 0.172.0 gateway history compatibility", () => {
     }
   }, 75_000);
 
-  it("denies writes in the real Codex read-only sandbox", async () => {
+  it("denies writes in the real Codex read-only Landlock sandbox", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "codex-evidence-sandbox-"));
     try {
       const evidence = path.join(root, "evidence.txt");
       await mkdir(path.join(root, ".codex"), { mode: 0o700 });
       await writeFile(evidence, "original evidence");
-      const { stdout } = await runCodex(["-c", 'sandbox_mode="read-only"', "sandbox", "--",
+      const { stdout } = await runCodex(["--enable", "use_legacy_landlock", "-c", 'sandbox_mode="read-only"', "sandbox", "--",
         "/bin/sh", "-c", "cat evidence.txt; if (printf changed > evidence.txt); then exit 7; fi; printf 'write denied'"], {
         cwd: root, timeout: 10_000, env: { PATH: process.env.PATH, HOME: root, CODEX_HOME: path.join(root, ".codex") },
       });
@@ -292,7 +296,8 @@ describe.skipIf(!codex)("Codex 0.172.0 gateway history compatibility", () => {
         NO_PROXY: "127.0.0.1,localhost",
       };
       const common = ["-c", "check_for_update_on_startup=false", "-c", "cli_auth_credentials_store=file"];
-      expect((await runCodex(["--version"], { env, timeout: 10_000 })).stdout.trim()).toBe("codex-cli 0.172.0");
+      expect(codexVersion).toMatch(/^\d+\.\d+\.\d+$/);
+      expect((await runCodex(["--version"], { env, timeout: 10_000 })).stdout.trim()).toBe(`codex-cli ${codexVersion}`);
       const first = await runCodex([
         ...common, ...codexApiKeyGatewayOverrides(frontend?.base ?? server, credentialId).flatMap((pair) => ["-c", pair]),
         "exec", "--skip-git-repo-check", "--json", "--model", model, firstPrompt,

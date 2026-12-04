@@ -18,7 +18,9 @@ The GitHub PostgreSQL job invokes the real pinned Codex CLI against a loopback
 HTTPS fixture with synthetic credentials. The fixture exercises API-key and
 OAuth authentication, checks the bounded evidence and tool inventory, and
 verifies that the authentication marker does not appear in the prompt or
-answer. It does not call a hosted model.
+answer. It does not call a hosted model. The job also checks real read-only filesystem
+enforcement with the CLI's Linux Landlock sandbox on the hosted runner. The
+default sandbox in the actual AX environment remains a separate check.
 
 This change prepares the execution environment. The GitLab entry point, fresh
 workspace routing, and the public answer reporter have separate acceptance
