@@ -17,9 +17,11 @@ createServer(async (request, response) => {
       if (text.length > 128 * 1024) return response.writeHead(413).end();
     }
     const parsed = JSON.parse(text);
-    if (request.headers.authorization !== `Bearer ${key}` || !text.includes(marker) || text.includes(key) ||
-        (parsed.tools ?? []).some(tool => tool.type !== "function" || tool.name !== "update_plan")) {
-      console.log("rejected-fixture-request");
+    const expectedBearer = request.headers.authorization === `Bearer ${key}`;
+    const hasEvidence = text.includes(marker) && !text.includes(key);
+    const restrictedTools = !(parsed.tools ?? []).some(tool => tool.type !== "function" || tool.name !== "update_plan");
+    if (!expectedBearer || !hasEvidence || !restrictedTools) {
+      console.log(`rejected-fixture-request bearer=${expectedBearer} evidence=${hasEvidence} tools=${restrictedTools}`);
       return response.writeHead(400).end();
     }
     console.log("private-evidence-request-accepted");

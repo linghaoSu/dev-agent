@@ -37,8 +37,14 @@ try {
     .then(() => true, () => false));
 
   const capture = runDockerPrivateEvidence(runtime, task);
-  capture.catch(() => {});
-  await until(async () => await requestCount() === 1);
+  let captureError: unknown;
+  capture.catch(error => { captureError = error; });
+  await until(async () => {
+    if (captureError) throw captureError;
+    const rejection = (await run("logs", provider)).split("\n").find(line => /^rejected-fixture-request bearer=(?:true|false) evidence=(?:true|false) tools=(?:true|false)$/.test(line));
+    if (rejection) throw new Error(rejection);
+    return await requestCount() === 1;
+  });
   const id = await activeContainers();
   assert.match(id, /^[a-f0-9]{64}$/);
   const [state] = JSON.parse(await run("inspect", id));

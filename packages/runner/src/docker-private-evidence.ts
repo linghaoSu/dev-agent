@@ -101,8 +101,8 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
       "--entrypoint", "/usr/bin/env", imageId,
       "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", `HOME=${home}`, `CODEX_HOME=${home}/.codex`,
       "/bin/sh", "-c",
-      `umask 077; mkdir -p "$CODEX_HOME" "${workspace}" && cd "${workspace}" && IFS= read -r OPENAI_API_KEY || exit 1; export OPENAI_API_KEY; exec "$@"`,
-      "private-evidence", cli!, "-c", `openai_base_url=${endpoint.href}`, ...args,
+      `umask 077; mkdir -p "$CODEX_HOME" "${workspace}" && cd "${workspace}" && IFS= read -r OPENAI_API_KEY || exit 1; export OPENAI_API_KEY; node -e 'require("node:fs").writeFileSync(process.env.CODEX_HOME + "/auth.json", JSON.stringify({OPENAI_API_KEY: process.env.OPENAI_API_KEY}), {mode: 0o600})' && unset OPENAI_API_KEY && exec "$@"`,
+      "private-evidence", cli!, "-c", "cli_auth_credentials_store=file", "-c", `openai_base_url=${endpoint.href}`, ...args,
     ], { stage: "container creation", signal });
     if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("Invalid private Docker container receipt");
     containerId = id;
