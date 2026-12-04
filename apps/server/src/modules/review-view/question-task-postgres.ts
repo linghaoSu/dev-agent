@@ -65,6 +65,7 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
     route: PrivateQuestionRoute, launch: DockerPrivateQuestionLaunch): Promise<{ questionId: string; taskId: string } | undefined>;
   readPendingDockerAdmission(taskId: string): Promise<DockerPrivateQuestionAdmission | undefined>;
   readClaimedDockerQuestion(scope: DockerQuestionScope): Promise<string | undefined>;
+  failUnusableDockerAdmission(admission: DockerPrivateQuestionAdmission): Promise<void>;
   claimPendingDockerAdmission(admission: DockerPrivateQuestionAdmission, runOwner: string, claimUntil: Date): Promise<boolean>;
 } {
   async function create(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
@@ -144,6 +145,23 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
         WHERE ${dockerScope(scope)} AND ${newestReadyView} AND ${dockerTokensReleased}
           AND q."stagedExecution" IS NULL AND q."stagedAnswer" IS NULL`);
       return row?.question;
+    },
+    async failUnusableDockerAdmission(admission) {
+      await db.$executeRaw(Prisma.sql`
+        WITH stopped AS (
+          UPDATE "Task" t SET status = 'FAILED', "completedAt" = clock_timestamp() AT TIME ZONE 'UTC'
+          FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
+          WHERE t.id = ${admission.taskId} AND q.id = ${admission.questionId}
+            AND q."gitlabUserId" = ${admission.gitlabUserId} AND q.selection = ${JSON.stringify(admission.selection)}::jsonb
+            AND t."payloadJson"#>>'{providerResolved,credentialId}' = ${admission.credentialId}
+            AND t."payloadJson"#>>'{providerResolved,model}' = ${admission.model}
+            AND ${pendingDockerBinding}
+            AND NOT EXISTS (SELECT 1 FROM "AgentCredential" c WHERE c.id = ${admission.credentialId}
+              AND c."ownerGitlabUserId" = q."gitlabUserId" AND c.agent = 'codex' AND c.method = 'apikey'
+              AND c."disabledReason" IS NULL)
+          RETURNING q.id
+        )
+        UPDATE "ReviewViewQuestion" q SET status = 'FAILED' FROM stopped WHERE q.id = stopped.id`);
     },
     async claimPendingDockerAdmission(admission, runOwner, claimUntil) {
       if (!runOwner || !validDockerLaunch(admission) || !Number.isFinite(claimUntil.getTime())) return false;

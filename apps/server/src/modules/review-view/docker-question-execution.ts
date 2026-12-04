@@ -16,7 +16,7 @@ import type { postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTask
 export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEvidenceAccess & {
   store: Pick<TaskStore, "getTask">;
   questions: Pick<ReturnType<typeof postgresPrivateQuestionTasks>,
-    "readPendingDockerAdmission" | "claimPendingDockerAdmission" | "readClaimedDockerQuestion">;
+    "readPendingDockerAdmission" | "claimPendingDockerAdmission" | "readClaimedDockerQuestion" | "failUnusableDockerAdmission">;
   authorize: ReturnType<typeof createDockerPrivateQuestionProvider>;
   grants: ReturnType<typeof createDockerQuestionResponsesGrants>;
   receipts: ReturnType<typeof postgresDockerPrivateQuestionReceipts>;
@@ -36,6 +36,7 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
     return dispatchDockerPrivateQuestion({
       ...task,
       admissions: deps.questions,
+      onUnclaimed: admission => deps.questions.failUnusableDockerAdmission(admission),
       async authorize(admission, signal) {
         const createRelay = await deps.authorize(admission, signal);
         if (!createRelay) return;
