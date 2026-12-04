@@ -14,6 +14,7 @@ import type { createDockerQuestionResponsesGrants } from "../../apps/server/src/
 import type { DockerQuestionScope } from "../../apps/server/src/modules/review-view/question-task-postgres.ts";
 import { DockerPrivateEvidenceFailedError, runDockerPrivateEvidence } from "../../packages/runner/src/docker-private-evidence.ts";
 import type { ReviewViewAskSelection } from "../../apps/server/src/ports/review-view-question.ts";
+import { verifyPrivateQuestionApplication } from "./application.ts";
 import { verifyDockerQuestionAdmission } from "./admission.ts";
 import type { prepareDockerPrivateQuestions } from "./questions.ts";
 
@@ -209,9 +210,28 @@ export async function verifyStatelessQuestions(input: {
       assert.equal(await executeClaimed({ ...task, runOwner: "fixture-second-dispatch" }), undefined);
       assert.equal(proxyPosts, before + 1);
       returnTool = false;
+    }, async () => {
+      const workspaceRoot = path.join(directory, "application");
+      await mkdir(workspaceRoot, { mode: 0o700 });
+      await verifyPrivateQuestionApplication({ database, imageId: input.imageId, credentialRoot, workspaceRoot,
+        providerAccess: { userAuth: { ...input.providerAccess.userAuth, enabled: true },
+          gitlabForUser: input.providerAccess.gitlabForUser, projectAccess: input.providerAccess.projectAccess },
+        modelUpstream: async (url, init) => {
+          assert.equal(String(url), "https://api.openai.com/v1/responses");
+          assert.equal(init?.redirect, "error");
+          assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${expectedKey}`);
+          proxyPosts++;
+          return fetch(upstream, init);
+        },
+        async expectPrompt(taskId, text) {
+          const pin = await database.privateTasks.readPendingDockerAdmission(taskId);
+          assert(pin);
+          expectedPrompt = await input.promptFor(taskId, text, pin.selection);
+        },
+      });
     });
-    assert.equal(posts, 5);
-    assert.equal(proxyPosts, 3);
+    assert.equal(posts, 6);
+    assert.equal(proxyPosts, 4);
     console.log("docker-private-execution completed=verified failure=exact_removed no_second_dispatch=verified socket_cleanup=verified owner_only=verified");
     console.log("docker-private-stateless network=none mount=one_readonly_socket exact_input=verified fixed_model=verified duplicate_grant=denied grant=revoked owner_only=verified tool_output=refused host_credential=verified model_upstream=verified");
   } finally {

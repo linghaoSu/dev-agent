@@ -410,9 +410,10 @@ const reviewLifecycle = {
   hooks: moduleReviewLifecycleHooks({ store, config, mergeRequestClient: () => gitlabClient, profileOutputFilter: () => profileOutputFilter }),
   ports: modulePorts,
 };
-const privateReviewQuestions = modulePrivateReviewQuestions({
+const privateReviewQuestions = await modulePrivateReviewQuestions({
   db: prisma,
   axAvailable: Boolean(loadedAxBackend),
+  docker: { store, config, credentialGitLab: gitlabClient, modelUpstream },
   userAuth,
   gitlab: modulePorts.gitlab,
 });
@@ -464,6 +465,8 @@ const app = await createServerApp({
   ...(privateReviewQuestions.privateTasks ? { privateReviewQuestions: {
     questions: privateReviewQuestions.questions,
     privateTasks: privateReviewQuestions.privateTasks,
+    axAvailable: Boolean(loadedAxBackend),
+    docker: privateReviewQuestions.docker,
     handlers: taskHandlerRegistry,
     expiresAt: () => new Date(Date.now() + effectiveReviewViewTtlDays(config.retention ?? DEFAULT_RETENTION_CONFIG) * 86_400_000),
   } } : {}),

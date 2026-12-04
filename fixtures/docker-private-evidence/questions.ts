@@ -53,7 +53,7 @@ export async function prepareDockerPrivateQuestions() {
     };
 
     return {
-      close, primary, secondary, tasks, viewer, questions, privateTasks, replicaPrivateTasks, project, mergeRequest, selection,
+      db: db as unknown as Parameters<typeof postgresPrivateQuestionTasks>[0], close, primary, secondary, tasks, viewer, questions, privateTasks, replicaPrivateTasks, project, mergeRequest, selection,
       async registerOwnerCredential(gitlabUserId: number) {
         const id = `fixture-credential-${gitlabUserId}`;
         await db.$executeRawUnsafe(`INSERT INTO "AgentCredential"

@@ -17,6 +17,7 @@ export async function verifyDockerQuestionAdmission(
   grants: Parameters<DockerQuestionRelayFactory>[1],
   run: (scope: DockerQuestionScope, question: string, relay: ReturnType<typeof createDockerQuestionResponsesRelay>) => Promise<void>,
   exerciseExecution: (taskId: string, question: string, fail: boolean) => Promise<void>,
+  exerciseApplication: () => Promise<void>,
 ) {
   const question = "A confidential fixture question";
   const { selection, viewer, tasks, project, mergeRequest, questions } = database;
@@ -131,6 +132,7 @@ export async function verifyDockerQuestionAdmission(
       assert.equal((await (await read(1, other)).json()).questions.some((item: { id: string }) => item.id === accepted.id), false);
     }
 
+    await exerciseApplication();
     await setModel("chosen-after-change");
     const changed = await submit(1, primary, requestId);
     assert.equal(changed.status, 409);

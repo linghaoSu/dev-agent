@@ -317,6 +317,7 @@ export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionReco
 };
 
 type PrivateQuestionRuntime = PrivateReviewQuestionTask & {
+  dispatchDocker?: ReturnType<typeof import("./modules/review-view/docker-question-execution.ts").createDockerPrivateQuestionExecution>;
   readEvidence(task: Task, runOwner: string, signal: AbortSignal): Promise<string | undefined>;
 };
 
@@ -897,6 +898,17 @@ export class Worker {
       return undefined;
     }
     const privateQuestion = task.privateReviewQuestion === true;
+    if (privateQuestion && savedRunnerRoute(task) === "docker") {
+      if (task.status === "PENDING" && task.trigger === "SESSION_ASK" && task.agent === "codex" && !task.command) {
+        const runOwner = processTaskRunOwner();
+        await this.preparation.privateQuestions?.dispatchDocker?.({
+          taskId, runOwner, signal: runnerAbortController.signal,
+          claimUntil: new Date(Date.now() + PROCESS_TASK_CLAIM_TIMEOUT_MS),
+          watchClaim: () => this.startRunnerCancellationWatcher(taskId, runOwner, runnerAbortController, () => undefined, undefined, true),
+        });
+      }
+      return undefined;
+    }
     if (privateQuestion && (!this.preparation.privateQuestions || savedRunnerRoute(task) !== "ax" || !this.axFor(task) ||
         task.trigger !== "SESSION_ASK" || task.agent !== "codex" || task.command !== undefined)) return undefined;
     const laneHandler = privateQuestion ? undefined : this.preparation.taskHandlers?.registry.forTrigger(task.trigger);

@@ -23,7 +23,8 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
   socketRoot: string;
   imageId: string;
 }) {
-  return async (task: { taskId: string; runOwner: string; claimUntil: Date; signal?: AbortSignal }) => {
+  return async (task: { taskId: string; runOwner: string; claimUntil: Date; signal?: AbortSignal;
+    watchClaim?: () => () => Promise<void>; }) => {
     const root = deps.socketRoot;
     const info = await stat(root);
     if (!/^\/[A-Za-z0-9_./-]+$/.test(root) || await realpath(root) !== root || !info.isDirectory() ||
@@ -31,6 +32,7 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
       throw new Error("Private Docker question has no isolated runtime");
     }
 
+    let stopWatching: (() => Promise<void>) | undefined;
     return dispatchDockerPrivateQuestion({
       ...task,
       admissions: deps.questions,
@@ -38,6 +40,7 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
         const createRelay = await deps.authorize(admission, signal);
         if (!createRelay) return;
         return async (scope) => {
+          stopWatching = task.watchClaim?.();
           const claimed = await deps.store.getTask(scope.taskId);
           const question = await deps.questions.readClaimedDockerQuestion(scope);
           if (!claimed || !question) return "retained" as const;
@@ -59,7 +62,7 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
             // Only the socket is mounted into the unprivileged container. The host directory stays private.
             await chmod(socketPath, 0o666);
             const result = await runDockerPrivateEvidence({
-              image: deps.imageId, stateless: { socketPath, model: admission.model },
+              image: deps.imageId, dockerHost: "unix:///var/run/docker.sock", stateless: { socketPath, model: admission.model },
               authorizeResponses: relay.authorizeResponses,
             }, {
               taskId: scope.taskId, attemptId: randomUUID(), prompt: axMrAskEvidencePrompt(question, evidence),
@@ -80,6 +83,6 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
           return "retained" as const;
         };
       },
-    });
+    }).finally(() => stopWatching?.());
   };
 }

@@ -13,6 +13,7 @@ const controlTimeout = 15_000;
 type EvidenceDockerRuntime = {
   /** Trusted image ID from the server composition. */
   image: string;
+  dockerHost?: "unix:///var/run/docker.sock";
   authorizeResponses(identity: Readonly<DockerPrivateEvidenceIdentity>, signal: AbortSignal):
     Promise<DockerPrivateResponsesGrant | null>;
 } & (
@@ -54,9 +55,12 @@ function docker(args: string[], options: {
   signal?: AbortSignal;
   timeout?: number;
   stdin?: string;
+  host?: EvidenceDockerRuntime["dockerHost"];
 }): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = execFile("docker", args, {
+    const dockerArgs = options.host ? ["--host", options.host, ...args] : args;
+    const child = execFile("docker", dockerArgs, {
+      ...(options.host ? { env: { ...process.env, DOCKER_HOST: options.host, DOCKER_CONTEXT: undefined } } : {}),
       signal: options.signal,
       timeout: options.timeout ?? controlTimeout,
       maxBuffer: maxOutput,
@@ -106,6 +110,8 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   claimContainer(identity: Readonly<DockerPrivateEvidenceIdentity>): Promise<boolean>;
 }): Promise<DockerPrivateEvidenceResult> {
   const imageId = runtime.image;
+  const runDocker = (args: string[], options: Parameters<typeof docker>[1]) =>
+    docker(args, { ...options, host: runtime.dockerHost });
   if (!/^sha256:[a-f0-9]{64}$/.test(imageId) ||
       ![input.taskId, input.attemptId].every(id => /^[a-zA-Z0-9_-]{1,128}$/.test(id)) ||
       !input.prompt.trim() || Buffer.byteLength(input.prompt) > 128 * 1024 ||
@@ -136,7 +142,7 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     } catch {
       throw new Error("Invalid private Docker evidence endpoint");
     }
-    const network = await docker(["network", "inspect", "--format", "{{.Id}} {{.Driver}} {{.Internal}}", runtime.network],
+    const network = await runDocker(["network", "inspect", "--format", "{{.Id}} {{.Driver}} {{.Internal}}", runtime.network],
       { stage: "network inspection", signal });
     const networkId = /^([a-f0-9]{64}) bridge true$/.exec(network)?.[1];
     if (!networkId) throw new Error("Private Docker evidence requires an internal bridge");
@@ -156,7 +162,7 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   const authorization: { grant?: DockerPrivateResponsesGrant } = {};
   let grantUnconfirmed = false;
   try {
-    const id = await docker([
+    const id = await runDocker([
       "create", "--name", name, "--interactive", "--pull", "never", ...transportArgs,
       "--user", "65534:65534", "--read-only", "--cap-drop", "ALL",
       "--security-opt", "no-new-privileges", "--log-driver", "none",
@@ -201,10 +207,10 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     if (!grant || !/^[!-~]{1,4096}$/.test(grant.bearer)) {
       throw new Error("Private Docker evidence authorization was refused");
     }
-    const stdout = await docker(["start", "--attach", "--interactive", id], {
+    const stdout = await runDocker(["start", "--attach", "--interactive", id], {
       stage: "evidence execution", signal, timeout: input.timeoutMs, stdin: `${grant.bearer}\n${input.prompt}`,
     });
-    const status = await docker(["container", "inspect", "--format", "{{.Id}} {{.State.Status}} {{.State.ExitCode}}", id],
+    const status = await runDocker(["container", "inspect", "--format", "{{.Id}} {{.State.Status}} {{.State.ExitCode}}", id],
       { stage: "exit inspection", signal });
     if (status !== `${id} exited 0`) throw new Error("Private Docker evidence lacks a successful exit");
     const output = runtime.stateless ? stdout : finalAssistantMessage(parseAgentTranscript(stdout.split("\n").map(message => ({ stream: "stdout" as const, timestamp: "", message }))));
@@ -219,11 +225,11 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     try {
       // The random name reconciles an interrupted create with no returned ID.
       if (containerId) {
-        if (await docker(["rm", "-f", containerId], { stage: "container removal" }) !== containerId) {
+        if (await runDocker(["rm", "-f", containerId], { stage: "container removal" }) !== containerId) {
           throw new Error("Private Docker evidence container removal is unconfirmed");
         }
       } else {
-        await docker(["rm", "-f", name], { stage: "unconfirmed container removal" }).catch(() => undefined);
+        await runDocker(["rm", "-f", name], { stage: "unconfirmed container removal" }).catch(() => undefined);
       }
     } finally {
       const issued = authorization.grant;
