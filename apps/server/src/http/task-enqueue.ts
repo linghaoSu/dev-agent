@@ -107,7 +107,7 @@ export async function cancelActiveMergeRequestTasks(
   config: AppConfig,
   options: CancelTaskOptions = {},
 ): Promise<void> {
-  const tasks = await store.listActiveMergeRequestTasks(projectId, mergeRequestIid);
+  const tasks = await store.listActiveMergeRequestTasks(projectId, mergeRequestIid, { includePrivate: true });
   await Promise.all(tasks
     .filter((task) => (task.generation ?? 1) === generation)
     .map(async (task) => {

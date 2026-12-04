@@ -11,6 +11,7 @@ import { taskEnqueuePort } from "../apps/server/src/module-ports.ts";
 import { fileReviewViewHoverDiffStore } from "../apps/server/src/modules/review-view/hover-diff-store.ts";
 import { postgresReviewViewHoverDiffStore } from "../apps/server/src/modules/review-view/hover-diff-postgres.ts";
 import { reviewViewAskSelection } from "../apps/server/src/modules/review-view/ask-selection.ts";
+import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
 import { postgresPrivateQuestionTasks } from "../apps/server/src/modules/review-view/question-task-postgres.ts";
 import { postgresReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-postgres.ts";
 import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/review-view/hover.ts";
@@ -152,7 +153,9 @@ describePrisma("private review view questions", () => {
     const privateTasks = postgresPrivateQuestionTasks(db as unknown as Parameters<typeof postgresPrivateQuestionTasks>[0]);
     const questions = postgresReviewViewQuestions({ $queryRaw: db.$queryRaw.bind(db), $executeRaw: db.$executeRaw!.bind(db) });
     const project = { id: 7, pathWithNamespace: "sample/review" };
-    const mergeRequest = { iid: 3, sourceBranch: "feature", targetBranch: "main" };
+    const mergeRequest = { iid: 3, sourceBranch: "feature", targetBranch: "main",
+      sourceProject: { id: 8, pathWithNamespace: "sample/fork", webUrl: "https://example.test/sample/fork", defaultBranch: "trunk" },
+    };
     const headSha = "a".repeat(40);
     const baseSha = "b".repeat(40);
     const startSha = "c".repeat(40);
@@ -175,10 +178,13 @@ describePrisma("private review view questions", () => {
     expect(first).toBeDefined();
     expect(retry).toEqual(first);
     const taskId = first!.taskId;
-    expect(await tasks.getTask(taskId)).toMatchObject({ privateReviewQuestion: true, payload: { runnerRoute: "ax" } });
+    expect(await tasks.getTask(taskId)).toMatchObject({ privateReviewQuestion: true, payload: { runnerRoute: "ax" }, mergeRequest });
     expect(JSON.stringify(await tasks.getTask(taskId))).not.toContain("Owner-only question");
     expect((await tasks.listTaskPage({ limit: 50 })).tasks.map(task => task.id)).not.toContain(taskId);
     expect(await tasks.listTaskGroupTasks(`task:${taskId}`)).toEqual([]);
+
+    expect((await tasks.listActiveMergeRequestTasks(project.id, mergeRequest.iid)).map(task => task.id)).not.toContain(taskId);
+    expect((await tasks.listActiveMergeRequestTasks(project.id, mergeRequest.iid, { includePrivate: true })).map(task => task.id)).toContain(taskId);
 
     const owner = "worker";
     const attempt = { task: { atespace: "test", name: "question-actor" }, executionId: "question-execution", requestHash: "1".repeat(64) };
@@ -192,7 +198,7 @@ describePrisma("private review view questions", () => {
     expect(await privateTasks.stage(taskId, owner, attempt, "Owner-only answer")).toBe(true);
     expect(await privateTasks.load(taskId, owner)).toMatchObject({ stagedExecution: attempt });
     expect(await privateTasks.settle(taskId, owner, attempt)).toBe(false);
-    expect(await questions.listForOwner(scope)).toMatchObject([{ answer: null }]);
+    expect(await questions.listForOwner(scope)).toMatchObject([{ status: "RUNNING", answer: null }]);
     await db.$executeRawUnsafe(`UPDATE "Task" SET "payloadJson" = $2::jsonb WHERE id = $1`, taskId,
       JSON.stringify({ runnerRoute: "ax", axNativeResult: { agentResult: { execution: attempt } } }));
     expect(await privateTasks.settle(taskId, owner, attempt)).toBe(true);
@@ -213,6 +219,15 @@ describePrisma("private review view questions", () => {
     await db.$executeRawUnsafe('DELETE FROM "ReviewViewQuestion" WHERE id = $1', first!.questionId);
     expect(await tasks.getTask(taskId)).toMatchObject({ privateReviewQuestion: true });
     expect(await privateTasks.load(taskId, owner)).toBeUndefined();
+    await db.$executeRawUnsafe('DELETE FROM "Task" WHERE id = $1', producer.id);
+    expect(await privateTasks.create(scope, randomUUID(), selection, "No trusted route", expiresAt)).toBeUndefined();
+    const pending = await privateTasks.create(scope, randomUUID(), selection, "Authorized retained view", expiresAt, { project, mergeRequest });
+    expect(pending).toBeDefined();
+    expect(await tasks.getTask(pending!.taskId)).toMatchObject({ privateReviewQuestion: true, mergeRequest });
+    expect(await cancelTaskIfActive(pending!.taskId, tasks)).toBe(true);
+    expect(await questions.listForOwner(scope)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: pending!.questionId, status: "CANCELLED", answer: null }),
+    ]));
   });
 
 });

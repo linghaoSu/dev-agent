@@ -53,8 +53,11 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
     /** Call after authenticating the OAuth user and checking live project permission. */
     async listForOwner(scope: AskScope) {
       return db.$queryRaw<VisibleQuestion[]>(Prisma.sql`
-        SELECT q.id, q.question, q.answer, q.selection, q.status, q."createdAt"
+        SELECT q.id, q.question, q.answer, q.selection,
+          CASE WHEN q.status = 'PENDING' AND t.status IN ('RUNNING', 'CANCELLED')
+            THEN t.status::text ELSE q.status::text END AS status, q."createdAt"
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
+        LEFT JOIN "Task" t ON t.id = q."taskId" AND t."privateReviewQuestion"
         WHERE ${ownerScope(scope)} AND ${pinnedReviewQuestion} AND ${currentReviewQuestionView}
         ORDER BY q."createdAt" DESC, q.id LIMIT 50`);
     },

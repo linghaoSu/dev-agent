@@ -211,6 +211,15 @@ describe("operator/API auth boundary", () => {
       expect(await rawWebSocketClose(`${url}?token=${QUERY_TOKEN}`, { authorization: `Bearer ${HEADER_TOKEN}` }))
         .toEqual({ statusCode: 101, closeCode: 4400 });
       expect(attach).not.toHaveBeenCalled();
+
+      const getTask = harness.store.getTask.bind(harness.store);
+      vi.spyOn(harness.store, "getTask").mockImplementation(async id => {
+        const saved = await getTask(id);
+        return saved && id === task.id ? { ...saved, privateReviewQuestion: true } : saved;
+      });
+      expect(await rawWebSocketClose(url, { authorization: `Bearer ${HEADER_TOKEN}` }))
+        .toEqual({ statusCode: 101, closeCode: 4404 });
+      expect(attach).not.toHaveBeenCalled();
     } finally {
       await harness.close();
     }
@@ -268,6 +277,16 @@ describe("operator/API auth boundary", () => {
       await expect(readRawWebSocketMessage(url, { authorization: `Bearer ${HEADER_TOKEN}` })).resolves.toBe("attached");
       expect(consume).toHaveBeenLastCalledWith(task.id, HEADER_TOKEN);
       expect(attach).toHaveBeenCalledTimes(1);
+
+      const getTask = harness.store.getTask.bind(harness.store);
+      vi.spyOn(harness.store, "getTask").mockImplementation(async id => {
+        const saved = await getTask(id);
+        return saved && id === task.id ? { ...saved, privateReviewQuestion: true } : saved;
+      });
+      attach.mockClear();
+      expect(await rawWebSocketClose(url, { authorization: `Bearer ${HEADER_TOKEN}` }))
+        .toEqual({ statusCode: 101, closeCode: 4404 });
+      expect(attach).not.toHaveBeenCalled();
     } finally {
       await harness.close();
       vi.unstubAllGlobals();

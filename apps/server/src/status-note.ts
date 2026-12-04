@@ -349,7 +349,7 @@ async function scheduleTerminalStatusNoteUpdateWork(
   options: StatusNoteWritebackOptions = {},
 ): Promise<void> {
   const task = await store.getTask(taskId);
-  if (!task || (!task.statusNoteId && task.statusNoteState !== "CREATING")) {
+  if (!task || task.privateReviewQuestion || (!task.statusNoteId && task.statusNoteState !== "CREATING")) {
     return;
   }
   const pendingTask = await store.updateTask(taskId, {
@@ -409,7 +409,7 @@ async function updateTerminalStatusNoteWork(
   options: StatusNoteWritebackOptions = {},
 ): Promise<boolean> {
   const task = await store.getTask(taskId);
-  if (!task?.statusNoteId || !statusReporter?.reportSuppressedStatus) {
+  if (!task?.statusNoteId || task.privateReviewQuestion || !statusReporter?.reportSuppressedStatus) {
     return false;
   }
   const noteStatus = terminalStatusNoteStatus(task.status) ?? status;
@@ -653,6 +653,7 @@ async function enqueueTerminalStatusNoteRetry(
 }
 
 function shouldCreateQueuedStatusNote(task: Task): boolean {
+  if (task.privateReviewQuestion) return false;
   return task.trigger === "MR_ASSIGNED_REVIEW" ||
     task.trigger === "MR_UPDATED_REVIEW" ||
     task.trigger === "MR_AUTO_FIX" ||

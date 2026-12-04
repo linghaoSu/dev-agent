@@ -1881,7 +1881,7 @@ export class PrismaTaskStore implements TaskStore {
     // One query over the (projectId, mergeRequestIid) rows; distinct keeps it to
     // one row per MR and source project rather than one per task.
     const rows = await this.prisma.task.findMany({
-      where: { projectId, mergeRequestIid: { in: mergeRequestIids } },
+      where: { projectId, mergeRequestIid: { in: mergeRequestIids }, privateReviewQuestion: false },
       select: { mergeRequestIid: true, sourceProjectId: true },
       distinct: ["mergeRequestIid", "sourceProjectId"],
     });
@@ -1902,10 +1902,11 @@ export class PrismaTaskStore implements TaskStore {
     return row !== null;
   }
 
-  async listActiveMergeRequestTasks(projectId: number, mergeRequestIid: number): Promise<Task[]> {
+  async listActiveMergeRequestTasks(projectId: number, mergeRequestIid: number, options?: { includePrivate?: boolean }): Promise<Task[]> {
     const rows = await this.prisma.task.findMany({
       where: {
         projectId,
+        ...(options?.includePrivate ? {} : { privateReviewQuestion: false }),
         mergeRequestIid,
         status: { in: ["PENDING", "RUNNING"] },
       },
