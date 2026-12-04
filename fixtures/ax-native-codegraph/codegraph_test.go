@@ -1,0 +1,108 @@
+package demo
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"regexp"
+	"testing"
+	"time"
+
+	"github.com/agent-substrate/substrate/internal/e2e"
+	"github.com/agent-substrate/substrate/internal/resources"
+	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+type codegraphReceipt struct {
+	Mode        string
+	SHA         string
+	Requests    int
+	Advertised  bool
+	Called      bool
+	SourceProof bool
+	ExitCode    int
+}
+
+func TestAXNativeCodeGraph(t *testing.T) {
+	image := os.Getenv("AX_CODEGRAPH_FIXTURE_IMAGE")
+	if e2e.KubeContext != "kind-ax-codegraph" || !regexp.MustCompile(`^localhost:5001/ax-codegraph@sha256:[a-f0-9]{64}$`).MatchString(image) {
+		t.Fatal("requires disposable Kind and the immutable CodeGraph fixture")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
+	defer cancel()
+	clients := e2e.GetClients()
+	api := clients.SubstrateAPI
+	ns := e2e.CreateNamespace(t)
+	template := e2e.CreateSubstrateCounterTemplate(ctx, t, clients, ns.Name, e2e.SubstrateTemplateOptions{
+		Atespace: demoAtespace, Name: "codegraph-" + ns.Name, PoolName: "codegraph", PoolReplicas: 1,
+		Labels:          map[string]string{"demo": ns.Name},
+		SnapshotsConfig: &ateapipb.SnapshotsConfig{StorageLocation: "gs://ate-snapshots/codegraph-" + ns.Name},
+		Modify: func(template *ateapipb.ActorTemplate) {
+			if template.GetSandboxConfig().GetSandboxClass() != ateapipb.SandboxClass_SANDBOX_CLASS_GVISOR {
+				t.Fatal("expected gVisor")
+			}
+			template.Volumes = nil
+			template.Containers = []*ateapipb.Container{{
+				Name: "codegraph", Image: image,
+				Readyz: &ateapipb.ContainerReadyz{HttpGet: &ateapipb.HTTPGetAction{Port: 80, Path: "/readyz"}, TimeoutSeconds: 30},
+			}}
+		},
+	})
+	ref := resources.ActorRef{Atespace: demoAtespace, Name: "codegraph-" + ns.Name}
+	actor, err := api.CreateActor(ctx, &ateapipb.CreateActorRequest{Actor: &ateapipb.Actor{
+		Metadata: &ateapipb.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name}, ActorTemplate: e2e.TemplateRef(template),
+	}})
+	if err != nil {
+		t.Fatalf("create CodeGraph Actor: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanup, done := context.WithTimeout(context.Background(), time.Minute)
+		defer done()
+		_, _ = api.DeleteActor(cleanup, &ateapipb.DeleteActorRequest{Actor: ref.ToObjectRef(), AnyState: true})
+	})
+	if _, err := api.ResumeActor(ctx, &ateapipb.ResumeActorRequest{Actor: ref.ToObjectRef()}); err != nil {
+		t.Fatalf("resume CodeGraph Actor: %v", err)
+	}
+	running, err := api.GetActor(ctx, &ateapipb.GetActorRequest{Actor: ref.ToObjectRef()})
+	placement := running.GetStatus().GetWorkerAssignment()
+	if err != nil || running.GetMetadata().GetUid() != actor.GetMetadata().GetUid() ||
+		running.GetStatus().GetState() != ateapipb.ActorState_ACTOR_STATE_RUNNING ||
+		placement.GetWorkerNamespace() != ns.Name || placement.GetWorkerPool() != "codegraph" || placement.GetWorkerPodUid() == "" {
+		t.Fatal("CodeGraph Actor did not reach the dedicated gVisor worker")
+	}
+	router, err := e2e.NewRouterClient(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer router.Close()
+	response, err := router.PostJSON(ctx, ref, "/codegraph", []byte("{}"))
+	if err != nil {
+		t.Fatalf("CodeGraph Guest call: %v", err)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
+	response.Body.Close()
+	if err != nil || response.StatusCode != 200 {
+		t.Fatalf("CodeGraph Guest HTTP %d: %s", response.StatusCode, body)
+	}
+	var receipts []codegraphReceipt
+	if err := json.Unmarshal(body, &receipts); err != nil || len(receipts) != 2 {
+		t.Fatalf("invalid CodeGraph receipts: %v", err)
+	}
+	on, off := receipts[0], receipts[1]
+	if !regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(on.SHA) || on.SHA != off.SHA ||
+		on.Mode != "enabled" || !on.Advertised || !on.Called || !on.SourceProof || on.Requests != 2 || on.ExitCode != 0 ||
+		off.Mode != "disabled" || off.Advertised || off.Called || off.SourceProof || off.Requests != 1 || off.ExitCode != 0 {
+		t.Fatalf("CodeGraph proof did not bind both launch modes: %+v", receipts)
+	}
+	if _, err := api.DeleteActor(ctx, &ateapipb.DeleteActorRequest{Actor: ref.ToObjectRef(), AnyState: true}); err != nil {
+		t.Fatalf("delete CodeGraph Actor: %v", err)
+	}
+	if _, err := api.GetActor(ctx, &ateapipb.GetActorRequest{Actor: ref.ToObjectRef()}); status.Code(err) != codes.NotFound {
+		t.Fatalf("Actor removal unconfirmed: %v", err)
+	}
+	t.Logf("ax-native-codegraph sha=%s actor=%s worker_pod=%s tool=codegraph_explore source=verified disabled=absent actor=removed",
+		on.SHA, actor.GetMetadata().GetUid(), placement.GetWorkerPodUid())
+}

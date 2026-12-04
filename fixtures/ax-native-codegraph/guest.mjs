@@ -1,0 +1,141 @@
+import { strict as assert } from "node:assert";
+import { execFile } from "node:child_process";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import path from "node:path";
+import { promisify } from "node:util";
+import { responseStream } from "./codex-responses-fixture.mjs";
+
+const exec = promisify(execFile);
+const launches = JSON.parse(await readFile("/fixture/launches.json", "utf8"));
+const marker = "graph-proof-source-only-44fc";
+const wire = new Map();
+const key = "synthetic-codegraph-fixture-key";
+
+function graphTool(tools) {
+  for (const tool of tools ?? []) {
+    if (tool.type === "function" && typeof tool.name === "string" && tool.name.endsWith("__codegraph_explore")) {
+      return { name: tool.name };
+    }
+    if (tool.type === "namespace" && typeof tool.name === "string" &&
+        tool.name.includes("codegraph") && tool.tools?.some(entry => entry.name === "codegraph_explore")) {
+      return { name: "codegraph_explore", namespace: tool.name };
+    }
+  }
+}
+
+function callTool(tool, model) {
+  const item = { id: "fc_graph", type: "function_call", call_id: "call_graph", ...tool,
+    status: "completed", arguments: JSON.stringify({ query: "graphProof" }) };
+  const response = { id: "resp_graph", object: "response", status: "completed", model, output: [item],
+    usage: { input_tokens: 12, output_tokens: 4, total_tokens: 16 } };
+  return [
+    { type: "response.created", response: { ...response, output: [] } },
+    { type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress", arguments: "" } },
+    { type: "response.output_item.done", output_index: 0, item },
+    { type: "response.completed", response },
+  ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
+}
+
+const upstream = createServer(async (request, reply) => {
+  const mode = /^\/(enabled|disabled)\/v1\/responses$/.exec(request.url)?.[1];
+  if (!mode) return reply.writeHead(404).end();
+  if (request.method !== "POST") return reply.writeHead(426).end();
+  const receipt = wire.get(mode);
+  if (!receipt || request.headers.authorization !== `Bearer ${key}`) return reply.writeHead(401).end();
+  try {
+    let body = "";
+    for await (const chunk of request) {
+      body += chunk;
+      if (body.length > 1024 * 1024) return reply.writeHead(413).end();
+    }
+    const parsed = JSON.parse(body);
+    const tool = graphTool(parsed.tools);
+    receipt.requests++;
+    const responded = stream => reply.writeHead(200, { "Content-Type": "text/event-stream" }).end(stream);
+    if (receipt.requests === 1) {
+      assert(!body.includes(marker));
+      receipt.advertised = Boolean(tool);
+      if (mode === "disabled") {
+        assert.equal(tool, undefined, "CodeGraph was advertised with install disabled");
+        return responded(responseStream("No CodeGraph tool.", parsed.model));
+      }
+      assert(tool, "CodeGraph missing from model tools");
+      return responded(callTool(tool, parsed.model));
+    }
+    const output = parsed.input?.find(item => item.type === "function_call_output" && item.call_id === "call_graph");
+    assert(output && JSON.stringify(output).includes(marker), "The actual CodeGraph response did not contain the fixed source");
+    receipt.sourceProof = true;
+    return responded(responseStream("Read the fixed graph symbol.", parsed.model));
+  } catch (error) {
+    receipt.failure = error.message.slice(0, 160);
+    return reply.writeHead(400).end();
+  }
+});
+upstream.listen(14189, "127.0.0.1");
+
+async function checkout(workspace) {
+  await mkdir(workspace, { recursive: true });
+  const git = (...args) => exec("git", args, { cwd: workspace, env: {
+    PATH: process.env.PATH, GIT_AUTHOR_DATE: "2020-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2020-01-01T00:00:00Z",
+  } });
+  await git("init", "-q");
+  await writeFile(path.join(workspace, "proof.ts"), `export function graphProof() { return "${marker}"; }\n`);
+  await git("add", "proof.ts");
+  await git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Pinned fixture");
+  const { stdout } = await git("rev-parse", "HEAD");
+  const sha = stdout.trim();
+  await git("checkout", "--detach", sha);
+  return { git, sha };
+}
+
+async function testLaunch(launch) {
+  const { mode, workspace, files, execution } = launch;
+  const { git, sha } = await checkout(workspace);
+  const receipt = { mode, sha, requests: 0, advertised: false, sourceProof: false };
+  wire.set(mode, receipt);
+  for (const file of files) {
+    await mkdir(path.dirname(file.path), { recursive: true, mode: 0o700 });
+    await writeFile(file.path, Buffer.from(file.content, "base64"), { mode: 0o600 });
+  }
+  try {
+    const result = await exec("node", [
+      "/opt/ci-agent/ax-execute.mjs", execution.requestPath, execution.directory, execution.requestHash,
+    ], { cwd: workspace, timeout: 75_000, maxBuffer: 1024 * 1024 });
+    const items = result.stdout.split("\n").flatMap(line => {
+      try { const item = JSON.parse(line); return item.type === "item.completed" ? [item.item] : []; }
+      catch { return []; }
+    });
+    receipt.called = items.some(item => item.type === "mcp_tool_call" &&
+      item.server === "codegraph" && item.tool === "codegraph_explore" && item.status === "completed");
+    const exit = JSON.parse(await readFile(path.join(execution.directory, "result.json"), "utf8"));
+    assert.equal(exit.requestHash, execution.requestHash);
+    assert.equal(exit.exitCode, 0);
+    assert.equal((await git("rev-parse", "HEAD")).stdout.trim(), sha);
+    assert.match(result.stderr, /codegraph init completed/);
+    assert.equal(receipt.advertised, mode === "enabled");
+    assert.equal(receipt.called, mode === "enabled");
+    assert.equal(receipt.sourceProof, mode === "enabled");
+    assert.equal(receipt.requests, mode === "enabled" ? 2 : 1);
+    return { ...receipt, exitCode: exit.exitCode };
+  } catch (error) {
+    throw new Error(`${mode}: ${receipt.failure ?? String(error.stderr ?? error.message).slice(-1800)}`);
+  } finally {
+    await rm(execution.directory, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
+  }
+}
+
+let started = false;
+createServer(async (request, response) => {
+  if (request.method === "GET" && request.url === "/readyz") return response.writeHead(200).end();
+  if (request.method !== "POST" || request.url !== "/codegraph" || started) return response.writeHead(404).end();
+  started = true;
+  try {
+    const results = [];
+    for (const launch of launches) results.push(await testLaunch(launch));
+    response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(results));
+  } catch (error) {
+    response.writeHead(502).end(error.message);
+  }
+}).listen(80, "0.0.0.0");

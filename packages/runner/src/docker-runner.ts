@@ -894,6 +894,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
      * to burn its whole timeout before the real run started it again.
      */
     codegraph?: boolean;
+    axNativeCodeGraph?: boolean;
     startupMarker?: string;
   },
 ): string[] {
@@ -906,6 +907,12 @@ export function buildGitLabAuthPreflightRunnerCommand(
   const preflightScript = [
     gitLabAuthPreflightScript(),
     ...(options.codegraph === false ? [] : codeGraphPreflightScript(options.workspace)),
+    ...(options.axNativeCodeGraph ? [
+      "if [ -r /opt/ci-agent/ax-native-codegraph-install ]; then",
+      "  timeout -k 2 15 sh /opt/ci-agent/ax-native-codegraph-install </dev/null >/dev/null ||",
+      "    printf '%s\\n' 'ci-agent runner: AX CodeGraph setup unavailable' >&2",
+      "fi",
+    ] : []),
   ];
   const script = [
     "set -e",

@@ -1,0 +1,94 @@
+name: Verify AX native CodeGraph
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/ax-native-codegraph.yml"
+      - "fixtures/ax-native-codegraph/**"
+      - "tests/helpers/codex-responses-fixture.*"
+      - "docker/runner-entrypoint.sh"
+      - "docker/runner.Dockerfile"
+      - "docker/ax-runner.Dockerfile"
+      - "docker/ax-execute.mjs"
+      - "apps/server/src/ax-task-agent.ts"
+      - "packages/runner/src/ax/execution.ts"
+      - "packages/runner/src/docker-runner.ts"
+      - "packages/runner/src/commands.ts"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ax-native-codegraph:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      KIND_CLUSTER_NAME: ax-codegraph
+      KUBECTL_CONTEXT: kind-ax-codegraph
+      SUBSTRATE_REVISION: 944abe3278b895ccbf5d45555a49dd0f2f6ceae7
+      SUBSTRATE_ARCHIVE_SHA256: e00705eb7276df62d883524421c7c22e2efc387e87c4748718a4c167afb8be33
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - name: Prepare the production launch descriptors and pinned Guest fixture
+        shell: bash
+        run: |
+          mkdir -p substrate
+          curl -fsSL --retry 3 --max-time 120 \
+            "https://codeload.github.com/agent-substrate/substrate/tar.gz/$SUBSTRATE_REVISION" \
+            -o "$RUNNER_TEMP/substrate.tar.gz"
+          printf "%s  %s\n" "$SUBSTRATE_ARCHIVE_SHA256" "$RUNNER_TEMP/substrate.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
+          git -C substrate init --quiet
+          cp fixtures/ax-native-codegraph/codegraph_test.go substrate/internal/e2e/suites/demo/
+          printf "KUBECONFIG=%s/codegraph.kubeconfig\n" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          pnpm install --frozen-lockfile
+          pnpm exec tsx fixtures/ax-native-codegraph/plan.ts > fixtures/ax-native-codegraph/launches.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: substrate/go.mod
+          cache: false
+      - name: Start the disposable gVisor cluster
+        working-directory: substrate
+        run: |
+          hack/create-kind-cluster.sh
+          hack/install-ate-kind.sh --deploy-ate-system --deploy-demo-counter --atenet-dataplane=envoy
+      - name: Build the fixture with the pinned production CLIs
+        shell: bash
+        run: |
+          set -euo pipefail
+          codex="$(sed -n "s/^ARG CODEX_CLI_VERSION=//p" docker/runner.Dockerfile)"
+          graph="$(sed -n "s/^ARG CODEGRAPH_VERSION=//p" docker/runner.Dockerfile)"
+          [[ "$codex" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$graph" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          image=localhost:5001/ax-codegraph:fixture
+          docker build --build-arg "CODEX_VERSION=$codex" --build-arg "CODEGRAPH_VERSION=$graph" -t "$image" -f - . <<'DOCKERFILE'
+          FROM node:26-bookworm-slim
+          ARG CODEX_VERSION
+          ARG CODEGRAPH_VERSION
+          RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* \
+            && npm install -g "@openai/codex@$CODEX_VERSION" "@colbymchenry/codegraph@$CODEGRAPH_VERSION" \
+            && test "$(codex --version)" = "codex-cli $CODEX_VERSION" && codegraph version
+          COPY docker/runner-entrypoint.sh /opt/ci-agent/ax-native-codegraph-install
+          COPY docker/ax-execute.mjs docker/ax-socks-proxy.mjs docker/ax-session-history.mjs /opt/ci-agent/
+          COPY fixtures/ax-native-codegraph/guest.mjs fixtures/ax-native-codegraph/launches.json tests/helpers/codex-responses-fixture.mjs /fixture/
+          ENTRYPOINT ["node", "/fixture/guest.mjs"]
+          DOCKERFILE
+          docker push "$image"
+          immutable="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")"
+          [[ "$immutable" =~ ^localhost:5001/ax-codegraph@sha256:[a-f0-9]{64}$ ]]
+          printf "AX_CODEGRAPH_FIXTURE_IMAGE=%s\n" "$immutable" >> "$GITHUB_ENV"
+      - name: Verify a real Codex MCP tool call and Actor removal
+        working-directory: substrate
+        run: |
+          set -o pipefail
+          endpoint="$(kubectl --context "$KUBECTL_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+          [[ "$endpoint" =~ ^https://127\.0\.0\.1:[0-9]+$ ]]
+          log="$RUNNER_TEMP/codegraph.log"
+          hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^TestAXNativeCodeGraph$' -count=1 2>&1 | tee "$log"
+          LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$log" | grep -E '^--- PASS: TestAXNativeCodeGraph( |$)'
