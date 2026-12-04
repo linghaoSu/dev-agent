@@ -1402,7 +1402,7 @@ async function stopDaemon(statePath, state, label) {
 /**
  * The runner image copies this script alone into /usr/local/bin — no
  * node_modules — so the `ws` package is only present in the repo checkout
- * (tests). Prefer Node's built-in WebSocket (Node 22+, the runner base image)
+ * (tests). Prefer the runner's built-in WebSocket
  * wrapped in the small `.on/.once/.send(cb)/.terminate` surface the CDP
  * helpers use, and fall back to `ws` only when the global is missing.
  */

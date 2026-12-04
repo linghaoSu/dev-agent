@@ -6,4 +6,4 @@
 set -eu
 ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 digest=$(sha256sum "$ROOT_DIR/docker/ci-tools.Dockerfile" 2>/dev/null || shasum -a 256 "$ROOT_DIR/docker/ci-tools.Dockerfile")
-printf 'node22-%s\n' "$(printf '%s' "$digest" | cut -c1-12)"
+printf 'node26-%s\n' "$(printf '%s' "$digest" | cut -c1-12)"

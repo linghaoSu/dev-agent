@@ -1,6 +1,6 @@
 ARG SERVER_BASE_IMAGE
 ARG DOCKERHUB_MIRROR=docker.io/
-FROM ${DOCKERHUB_MIRROR}library/node:22-alpine AS plannotator-builder
+FROM ${DOCKERHUB_MIRROR}library/node:26-alpine AS plannotator-builder
 
 ARG ALPINE_REPOSITORY_HOST=dl-cdn.alpinelinux.org
 ARG NPM_REGISTRY=https://registry.npmjs.org
@@ -17,6 +17,7 @@ ENV PLANNOTATOR_HOME=/opt/plannotator
 RUN sed -i "s|dl-cdn.alpinelinux.org|${ALPINE_REPOSITORY_HOST}|g" /etc/apk/repositories \
   && apk add --no-cache bash build-base ca-certificates curl gcompat git python3 unzip \
   && npm config set registry ${NPM_REGISTRY} \
+  && npm install --global --ignore-scripts corepack@0.36.0 \
   && corepack enable
 
 # Plannotator's plannotator-linux-x64 release asset is a non-baseline Bun build

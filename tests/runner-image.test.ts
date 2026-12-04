@@ -81,8 +81,9 @@ describe("runner image release gate", () => {
       readFile(packageJsonPath, "utf8"),
       readFile(pnpmWorkspacePath, "utf8"),
     ]);
-    const packageJson = JSON.parse(packageJsonRaw) as { packageManager?: string };
+    const packageJson = JSON.parse(packageJsonRaw) as { engines?: { node?: string }; packageManager?: string };
 
+    expect(packageJson.engines?.node).toBe("26.x");
     expect(packageJson.packageManager).toBe(`pnpm@${pnpmVersion}`);
     expect(workspaceConfig).toContain("onlyBuiltDependencies:");
     expect(workspaceConfig).toContain('  - "@prisma/client"');
@@ -94,7 +95,7 @@ describe("runner image release gate", () => {
     await expect(access(runnerDockerfilePath)).resolves.toBeUndefined();
 
     const dockerfile = await readFile(runnerDockerfilePath, "utf8");
-    expect(dockerfile).toContain("FROM ${DOCKERHUB_MIRROR}library/node:22-bookworm-slim");
+    expect(dockerfile).toContain("FROM ${DOCKERHUB_MIRROR}library/node:26-bookworm-slim");
     expect(dockerfile).toContain("PNPM_HOME=/pnpm");
     expect(dockerfile).toContain("COREPACK_NPM_REGISTRY=${NPM_REGISTRY}");
     expect(dockerfile).toContain(`corepack prepare pnpm@${pnpmVersion} --activate`);
@@ -148,7 +149,7 @@ describe("runner image release gate", () => {
     // refuses to run unless the package is allowed.
     expect(dockerfile).toContain("--allow-build=opencode-ai");
     expect(dockerfile).toContain("@colbymchenry/codegraph@${CODEGRAPH_VERSION}");
-    expectContainsBefore(dockerfile, "node:22-bookworm-slim", "@colbymchenry/codegraph@${CODEGRAPH_VERSION}");
+    expectContainsBefore(dockerfile, "node:26-bookworm-slim", "@colbymchenry/codegraph@${CODEGRAPH_VERSION}");
     expect(dockerfile).toContain("CODEGRAPH_TELEMETRY=0");
     expect(dockerfile).toContain("command -v codex");
     expect(dockerfile).toContain("command -v opencode");
@@ -212,7 +213,9 @@ describe("runner image release gate", () => {
     for (const dockerfile of [serverDockerfile, webDockerfile, runnerDockerfile]) {
       expect(dockerfile).toContain("ARG NPM_REGISTRY=https://registry.npmjs.org");
       expect(dockerfile).toContain("ENV COREPACK_NPM_REGISTRY=${NPM_REGISTRY}");
-      expectContainsBefore(dockerfile, "npm config set registry ${NPM_REGISTRY}", "corepack enable");
+      const installCorepack = "npm install --global --ignore-scripts corepack@0.36.0";
+      expectContainsBefore(dockerfile, "npm config set registry ${NPM_REGISTRY}", installCorepack);
+      expectContainsBefore(dockerfile, installCorepack, "corepack enable");
     }
     for (const dockerfile of [serverDockerfile, webDockerfile]) {
       expectContainsBefore(dockerfile, "pnpm config set registry ${NPM_REGISTRY}", "pnpm install");

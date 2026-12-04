@@ -36,17 +36,17 @@ RUN go mod init ci-agent.local/ax-runner \
     && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" \
        -o /out/ax-task-runner github.com/google/ax/cmd/ax-task-runner
 
-FROM ${DOCKERHUB_MIRROR}library/node:24-bookworm-slim AS node24
+FROM ${DOCKERHUB_MIRROR}library/node:26-bookworm-slim AS node26
 
-FROM --platform=$BUILDPLATFORM ${DOCKERHUB_MIRROR}library/node:24-bookworm-slim AS workspace-build
+FROM --platform=$BUILDPLATFORM ${DOCKERHUB_MIRROR}library/node:26-bookworm-slim AS workspace-build
 WORKDIR /build
 COPY apps/server/src ./apps/server/src
 # Same esbuild version as tsx in pnpm-lock.yaml; compiler stays out of the final image.
 RUN npm install --prefix /build-tools --no-audit --no-fund esbuild@0.28.0 \
     && /build-tools/node_modules/.bin/esbuild apps/server/src/ax-workspace-command.ts \
-       --bundle --platform=node --target=node24 --format=esm --outfile=/out/ax-workspace.mjs
+       --bundle --platform=node --target=node26 --format=esm --outfile=/out/ax-workspace.mjs
 
-FROM node24 AS guest-smoke
+FROM node26 AS guest-smoke
 COPY --from=ax-build /out/ax-task-runner /usr/local/bin/ax-task-runner
 COPY docker/ax-execute.mjs docker/ax-socks-proxy.mjs docker/ax-session-history.mjs /opt/ci-agent/
 COPY docker/codex-controlled-bridge.mjs docker/codex-controlled-quiescence.mjs docker/codex-controlled-environment.mjs /opt/ci-agent/
@@ -57,8 +57,8 @@ CMD []
 FROM ${AX_AGENT_IMAGE} AS ax-runner
 # Coding tasks need development dependencies and React test support.
 ENV NODE_ENV=development
-COPY --from=node24 /usr/local/bin/node /usr/local/bin/node
-COPY --from=node24 /usr/local/include/node/ /opt/ci-agent/node-gyp-headers/include/node/
+COPY --from=node26 /usr/local/bin/node /usr/local/bin/node
+COPY --from=node26 /usr/local/include/node/ /opt/ci-agent/node-gyp-headers/include/node/
 RUN apt-get update \
     && apt-get install -y --no-install-recommends make g++ \
     && rm -rf /var/lib/apt/lists/*
@@ -94,7 +94,7 @@ COPY docker/ax-session-pty.mjs /opt/ci-agent/
 COPY --from=workspace-build /out/ax-workspace.mjs /opt/ci-agent/ax-workspace.mjs
 RUN node --version && command -v codex && command -v opencode
 # Recompute after the AX image replaces Node and installs the actual Guest;
-# never inherit the Compose runner's Node22/content identity as an AX baseline.
+# never inherit the Compose runner's content identity as an AX baseline.
 RUN node /opt/ci-agent/codex-controlled-image-pins.mjs --backend ax
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/ax-task-runner"]

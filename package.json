@@ -3,6 +3,9 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "engines": {
+    "node": "26.x"
+  },
   "packageManager": "pnpm@10.33.4",
   "bin": {
     "ci-agent": "./scripts/ci-agent.mjs"
@@ -21,7 +24,7 @@
   },
   "devDependencies": {
     "@grpc/grpc-js": "^1.14.5",
-    "@types/node": "^20.12.12",
+    "@types/node": "^26.6.11",
     "fastify": "^4.28.1",
     "mermaid": "^11.17.2",
     "tsx": "^4.16.2",

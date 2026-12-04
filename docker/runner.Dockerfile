@@ -17,7 +17,7 @@ RUN go vet ./... \
   && go build -trimpath -mod=vendor -o /out/ci-agent-goindex . \
   && /out/ci-agent-goindex version
 
-FROM ${DOCKERHUB_MIRROR}library/node:22-bookworm-slim
+FROM ${DOCKERHUB_MIRROR}library/node:26-bookworm-slim
 
 # Each ARG is declared right before the first step that uses it. An ARG's value
 # is part of the cache key of every RUN after its declaration, so declaring the
@@ -49,6 +49,7 @@ RUN set -eux; \
   python3 -c 'import argparse, json, pathlib, unittest, zipfile'; \
   ps -p "$$" -o stat= -o lstart= > /dev/null; \
   npm config set registry ${NPM_REGISTRY}; \
+  npm install --global --ignore-scripts corepack@0.36.0; \
   corepack enable; \
   corepack prepare pnpm@10.33.4 --activate
 

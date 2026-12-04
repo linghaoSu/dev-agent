@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 
-/** The slice of `node:sqlite` the tests use (@types/node 20 does not declare the module). */
+/** The slice of `node:sqlite` the tests use. */
 interface SqliteDatabase {
   exec(sql: string): void;
   prepare(sql: string): { run(...params: unknown[]): unknown; all(): Array<Record<string, unknown>> };

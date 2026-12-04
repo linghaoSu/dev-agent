@@ -15,7 +15,7 @@
 # `retry: max: 2`, so an in-script retry multiplies rather than adds. One
 # bounded attempt, with the real exit code preserved, is the honest contract.
 #
-# POSIX sh only — the CI image is node:22-alpine, where /bin/sh is BusyBox ash.
+# POSIX sh only — the CI image is node:26-alpine, where /bin/sh is BusyBox ash.
 # `timeout` is BusyBox's applet: positional SECS, `-k KILL_SECS` supported, and
 # no GNU long options are used.
 #

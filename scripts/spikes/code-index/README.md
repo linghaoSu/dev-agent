@@ -12,7 +12,7 @@
 
 ## 运行
 
-用 Node 22（`nvm use 22`）。目标仓库用只读 worktree 检出到仓库外的临时目录，并准备好 `node_modules`（悬停类型那一期的依赖缓存在生产里也是这样提供的）。
+用 Node 26（`nvm use 26`）。目标仓库用只读 worktree 检出到仓库外的临时目录，并准备好 `node_modules`（悬停类型那一期的依赖缓存在生产里也是这样提供的）。
 
 ```bash
 node build.mjs <base 检出> base.json                 # 冷启动

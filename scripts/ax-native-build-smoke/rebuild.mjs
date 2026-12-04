@@ -13,7 +13,7 @@ const home = process.env.HOME;
 assert.equal(process.getuid(), 0);
 assert.equal(process.platform, "linux");
 assert.equal(process.arch, "x64");
-assert.match(process.versions.node, /^24\./);
+assert.match(process.versions.node, /^26\./);
 assert.equal((await lstat(home)).mode & 0o777, 0o700);
 assert.equal((await lstat(home)).isSymbolicLink(), false);
 assert.equal(await realpath(home), home);

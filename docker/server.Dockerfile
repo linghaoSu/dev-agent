@@ -1,5 +1,5 @@
 ARG DOCKERHUB_MIRROR=docker.io/
-FROM ${DOCKERHUB_MIRROR}library/node:22-alpine
+FROM ${DOCKERHUB_MIRROR}library/node:26-alpine
 
 ARG ALPINE_REPOSITORY_HOST=dl-cdn.alpinelinux.org
 ARG NPM_REGISTRY=https://registry.npmjs.org
@@ -17,6 +17,7 @@ ENV NODE_ENV=production
 RUN sed -i "s|dl-cdn.alpinelinux.org|${ALPINE_REPOSITORY_HOST}|g" /etc/apk/repositories \
   && apk add --no-cache bash ca-certificates curl docker-cli gcompat git libgcc libstdc++ openssh-client \
   && npm config set registry ${NPM_REGISTRY} \
+  && npm install --global --ignore-scripts corepack@0.36.0 \
   && corepack enable
 
 WORKDIR /app

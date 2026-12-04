@@ -109,7 +109,7 @@ const wsPackage = async () => (await import("ws")).default;
 
 describe("loadWebSocket", () => {
   it("prefers the Node built-in WebSocket so the runner image needs no node_modules", async () => {
-    // Node 22+ (the runner base image) exposes a global WebSocket; the CDP
+    // The runner’s Node runtime exposes a global WebSocket; the CDP
     // helpers must not depend on the `ws` package being installed next to
     // the script in /usr/local/bin.
     expect(typeof globalThis.WebSocket).toBe("function");

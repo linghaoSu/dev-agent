@@ -1,4 +1,4 @@
-FROM docker.io/library/node:22-alpine3.23
+FROM docker.io/library/node:26-alpine3.23
 
 ARG ALPINE_REPOSITORY_HOST
 ARG NPM_REGISTRY
