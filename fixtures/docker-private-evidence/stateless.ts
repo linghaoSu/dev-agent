@@ -1,0 +1,135 @@
+import { strict as assert } from "node:assert";
+import { execFile } from "node:child_process";
+import { once } from "node:events";
+import { chmod, mkdtemp, rm } from "node:fs/promises";
+import { createServer, request as openRequest } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { createDockerQuestionResponsesRelay } from "../../apps/server/src/modules/review-view/docker-question-relay.ts";
+import type { createDockerQuestionResponsesGrants } from "../../apps/server/src/modules/review-view/docker-question-responses.ts";
+import type { DockerQuestionScope } from "../../apps/server/src/modules/review-view/question-task-postgres.ts";
+import { DockerPrivateEvidenceFailedError, runDockerPrivateEvidence } from "../../packages/runner/src/docker-private-evidence.ts";
+import type { prepareDockerPrivateQuestions } from "./questions.ts";
+
+const exec = promisify(execFile);
+const model = "gpt-6.2-sol";
+const answer = "The selected old-side symbol is privateOld.";
+
+export async function verifyStatelessQuestions(input: {
+  promptFor(taskId: string): Promise<string>;
+  imageId: string;
+  grants: ReturnType<typeof createDockerQuestionResponsesGrants>;
+  database: Awaited<ReturnType<typeof prepareDockerPrivateQuestions>>;
+}) {
+  const { database, grants } = input;
+  const directory = await mkdtemp(path.join(tmpdir(), "private-stateless-fixture-"));
+  let posts = 0;
+  let expectedPrompt = "";
+  let returnTool = false;
+  const provider = createServer(async (request, response) => {
+    assert.equal(request.url, "/v1/responses");
+    assert.equal(request.headers.authorization, "Bearer synthetic-stateless-upstream");
+    const body: Buffer[] = [];
+    for await (const chunk of request) body.push(chunk);
+    assert.deepEqual(JSON.parse(Buffer.concat(body).toString()), { model, input: expectedPrompt, store: false });
+    assert.match(expectedPrompt, /privateOld/);
+    assert.doesNotMatch(expectedPrompt, /privateNew|synthetic-stateless-upstream|synthetic-read-api/);
+    posts++;
+    const output = returnTool
+      ? [{ type: "function_call", name: "unexpected_tool", arguments: "{}" }]
+      : [{ type: "message", role: "assistant", content: [{ type: "output_text", text: answer }] }];
+    response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ status: "completed", output }));
+  });
+  try {
+    provider.listen(0, "127.0.0.1");
+    await once(provider, "listening");
+    const upstream = new URL(`http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1/responses`);
+    async function execute(scope: DockerQuestionScope, socketName: string) {
+      expectedPrompt = await input.promptFor(scope.taskId);
+      const socketPath = path.join(directory, socketName);
+      const relay = createDockerQuestionResponsesRelay({
+        scope, grants, stateless: { model }, upstream, upstreamAuthorization: "Bearer synthetic-stateless-upstream",
+      });
+      const listener = createServer(relay.handle);
+      listener.listen(socketPath);
+      await once(listener, "listening");
+      await chmod(socketPath, 0o666);
+      const postsBefore = posts;
+      try {
+        let usedBearer: string | undefined;
+        const result = await runDockerPrivateEvidence({
+          image: input.imageId, stateless: { socketPath, model },
+          async authorizeResponses(identity, signal) {
+            assert.equal(await grants.authorize({ ...scope, gitlabUserId: scope.gitlabUserId + 1 }, identity, signal), null);
+            const grant = await relay.authorizeResponses(identity, signal);
+            assert(grant);
+            usedBearer = grant.bearer;
+            assert.equal(await relay.authorizeResponses(identity, signal), null);
+            async function probe(payload: Record<string, unknown>) {
+              return new Promise<number | undefined>((resolve, reject) => {
+                const call = openRequest({ socketPath, path: "/v1/responses", method: "POST", headers: {
+                  Authorization: `Bearer ${grant!.bearer}`, "Content-Type": "application/json",
+                } }, response => {
+                  response.resume();
+                  resolve(response.statusCode);
+                });
+                call.on("error", reject);
+                call.end(JSON.stringify(payload));
+              });
+            }
+            assert.equal(await probe({ model, input: expectedPrompt + " unwitnessed text", store: false }), 400);
+            assert.equal(await probe({ model: "another-model", input: expectedPrompt, store: false }), 400);
+            assert.equal(await probe({ model, input: expectedPrompt, store: false, tools: [] }), 400);
+            assert.equal(posts, postsBefore);
+            return grant;
+          },
+        }, {
+          taskId: scope.taskId, attemptId: "stateless", prompt: expectedPrompt, timeoutMs: 45_000,
+          async claimContainer(identity) {
+            const { stdout } = await exec("docker", ["inspect", identity.containerId], { timeout: 10_000 });
+            const [container] = JSON.parse(stdout);
+            assert.equal(container.State.Status, "created");
+            assert.equal(container.HostConfig.NetworkMode, "none");
+            assert.deepEqual(container.Mounts.filter((mount: { Type: string }) => mount.Type === "bind")
+              .map((mount: { Source: string; Destination: string; RW: boolean }) => [mount.Source, mount.Destination, mount.RW]),
+            [[socketPath, "/run/private-evidence.sock", false]]);
+            return database.primary.claim(scope, identity);
+          },
+        });
+        assert.equal(await grants.verifyResponses(scope, result.receipt, usedBearer!), false);
+        await assert.rejects(exec("docker", ["inspect", result.receipt.containerId], { timeout: 10_000 }));
+        return result;
+      } finally {
+        listener.closeAllConnections();
+        listener.close();
+      }
+    }
+    const scope = await database.create();
+    const result = await execute(scope, "answer.sock");
+    assert.equal(result.answer, answer);
+    assert.equal(posts, 1);
+    assert.equal(await database.primary.stage(scope, result.receipt, result.answer), true);
+    assert.equal(await database.secondary.settle({ ...scope, gitlabUserId: scope.gitlabUserId + 1 }, result.receipt), false);
+    assert.equal(await database.secondary.settle(scope, result.receipt), true);
+    assert.equal(await database.primary.settle(scope, result.receipt), false);
+    const owner = await database.questions.listForOwner(database.viewer);
+    assert.equal(owner.find(question => question.id === scope.questionId)?.answer, answer);
+    assert.deepEqual(await database.questions.listForOwner({ ...database.viewer, gitlabUserId: scope.gitlabUserId + 1 }), []);
+    await database.assertNoTaskContext(scope.taskId, "privateOld");
+
+    returnTool = true;
+    const refused = await database.create();
+    const failure = await execute(refused, "tool.sock").then(() => undefined, error => error);
+    assert(failure instanceof DockerPrivateEvidenceFailedError);
+    assert.equal(await database.secondary.fail(refused, failure.receipt), true);
+    assert.equal((await database.questions.listForOwner(database.viewer)).find(question => question.id === refused.questionId)?.answer, null);
+    assert.equal(posts, 2);
+    console.log("docker-private-stateless network=none mount=one_readonly_socket exact_input=verified fixed_model=verified duplicate_grant=denied grant=revoked owner_only=verified tool_output=refused");
+  } finally {
+    provider.closeAllConnections();
+    provider.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+}
