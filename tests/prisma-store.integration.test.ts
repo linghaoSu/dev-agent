@@ -202,6 +202,7 @@ describePrisma("private review view questions", () => {
     await db.$executeRawUnsafe(`UPDATE "Task" SET "payloadJson" = $2::jsonb WHERE id = $1`, taskId,
       JSON.stringify({ runnerRoute: "ax", axNativeResult: { agentResult: { execution: attempt } } }));
     expect(await privateTasks.settle(taskId, owner, attempt)).toBe(true);
+    expect(await tasks.getTask(taskId)).toMatchObject({ status: "COMPLETED" });
     expect(await questions.listForOwner(scope)).toMatchObject([{ answer: "Owner-only answer" }]);
     expect(await questions.listForOwner({ ...scope, gitlabUserId: 32 })).toEqual([]);
     const noAnswer = (await privateTasks.create(scope, randomUUID(), selection, "Unconfirmed question", expiresAt))!;
@@ -213,6 +214,7 @@ describePrisma("private review view questions", () => {
     await db.$executeRawUnsafe(`UPDATE "Task" SET "runnerExecutionJson" = $2::jsonb WHERE id = $1`,
       noAnswer.taskId, JSON.stringify({ ...checkpoint, phase: "prepared" }));
     expect(await privateTasks.fail(noAnswer.taskId, owner, { beforeDispatch: true })).toBe(true);
+    expect(await tasks.getTask(noAnswer.taskId)).toMatchObject({ status: "FAILED" });
     expect(await questions.listForOwner(scope)).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: noAnswer.questionId, status: "FAILED", answer: null }),
     ]));
