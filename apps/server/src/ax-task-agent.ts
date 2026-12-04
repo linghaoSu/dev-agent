@@ -30,6 +30,7 @@ import {
   findAxWorkspaceWriterRow, readAxMrAgentResult, releaseAxWorkspaceWriter,
 } from "./ax-workspace-writer.ts";
 import { runAxExecution, sameAxExecution } from "./ax-execution.ts";
+import { importAxBrowserScreenshot } from "./ax-browser-artifact.ts";
 import { AxRoundOutput } from "./ax-round-output.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
 import { createProxyTaskTokenRedactor, createProxyTaskTokenService } from "./proxy-task-token.ts";
@@ -299,6 +300,9 @@ export async function runTaskAxNativeAgent(input: {
       const swept = await input.store.redactStoredTaskText(task.id, { text: completedRedactor, snapshot: completedRedactor });
       if (swept.logScanTruncated) throw new Error("AX native log redaction did not complete");
       // As the log now reads: redacted again with the tokens the execution ended with.
+      if (input.stage === "initial" && exitCode === 0) {
+        await importAxBrowserScreenshot({ ...input, task, execution, signal }).catch(() => undefined);
+      }
       const notice = held?.droppedNotice();
       if (notice) await input.store.addLog(task.id, "system", notice).catch(() => undefined);
       for (const entry of held?.entries() ?? []) input.onOutput?.(entry.stream, completedRedactor.redact(entry.message));
@@ -518,6 +522,9 @@ export async function runTaskAxProviderAgent(input: {
           ...(forkedFrom ? { forkedFrom } : {}),
         } } : {}) });
     signal?.throwIfAborted(); input.onFinalizing?.();
+    if (input.stage === "initial" && exitCode === 0) {
+      await importAxBrowserScreenshot({ ...input, task, execution, signal }).catch(() => undefined);
+    }
     // Recorded with or without the writer: the Issue postflight and recovery read it from the Task.
     await recordAxProviderAgentResult(input.db, claim, writer);
     if (writer && exitCode !== 0) await releaseAxWorkspaceWriter(input.db, writer);

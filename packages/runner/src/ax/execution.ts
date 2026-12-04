@@ -63,7 +63,11 @@ export async function prepareAxAgentExecution(
     ...input, workspace: input.executionRoot, command, cwd: input.workspace, privateFiles: input.privateFiles ?? [],
     env: { GITLAB_PROJECT: input.projectPath,
       ...(input.sourceBranch ? { GITLAB_PROJECT_BRANCH: input.sourceBranch } : {}),
-      ...input.env, HOME: path.posix.join(directory, "private"), CI_AGENT_RUNNER_AGENT: input.agent },
+      ...input.env,
+      ...(input.env?.SELENIUM_REMOTE_URL && input.env?.BROWSER_TASK_ARTIFACT_DIR ? {
+        BROWSER_TASK_ARTIFACT_DIR: path.posix.join(directory, "browser-artifacts"),
+      } : {}),
+      HOME: path.posix.join(directory, "private"), CI_AGENT_RUNNER_AGENT: input.agent },
   }, signal);
 }
 
