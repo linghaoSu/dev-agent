@@ -1,0 +1,37 @@
+import { createServer } from "node:http";
+import { access } from "node:fs/promises";
+import { setTimeout } from "node:timers/promises";
+import { responseStream } from "./codex-responses-fixture.mjs";
+
+const marker = "selected-old-side-synthetic-symbol";
+const key = "synthetic-scoped-responses-key";
+
+createServer(async (request, response) => {
+  if (request.url === "/health") return response.writeHead(204).end();
+  if (request.url !== "/v1/responses") return response.writeHead(404).end();
+  if (request.method !== "POST") return response.writeHead(426).end();
+  try {
+    let text = "";
+    for await (const chunk of request) {
+      text += chunk;
+      if (text.length > 128 * 1024) return response.writeHead(413).end();
+    }
+    const parsed = JSON.parse(text);
+    if (request.headers.authorization !== `Bearer ${key}` || !text.includes(marker) || text.includes(key) ||
+        (parsed.tools ?? []).some(tool => tool.type !== "function" || tool.name !== "update_plan")) {
+      console.log("rejected-fixture-request");
+      return response.writeHead(400).end();
+    }
+    console.log("private-evidence-request-accepted");
+    for (let attempt = 0; attempt < 300; attempt++) {
+      if (await access("/tmp/release-provider").then(() => true, () => false)) {
+        return response.writeHead(200, { "Content-Type": "text/event-stream" })
+          .end(responseStream(`The fixed old-side symbol is ${marker}.`, parsed.model));
+      }
+      await setTimeout(100);
+    }
+    response.writeHead(504).end();
+  } catch {
+    response.writeHead(500).end();
+  }
+}).listen(8080, "0.0.0.0");
