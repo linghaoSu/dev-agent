@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { type IncomingMessage, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
@@ -60,7 +60,7 @@ function normalizeTextInput(input: unknown) {
   return items;
 }
 
-async function readPayload(request: IncomingMessage) {
+async function readPayload(request: IncomingMessage, stateless?: { model: string; inputSha256: string }) {
   if (!/^application\/json(?:;|$)/i.test(request.headers["content-type"] ?? "")) return;
   const chunks: Buffer[] = [];
   let size = 0;
@@ -70,6 +70,12 @@ async function readPayload(request: IncomingMessage) {
     chunks.push(buffer);
   }
   const body = JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+  if (stateless) {
+    if (!record(body) || Object.keys(body).length !== 3 || body.model !== stateless.model ||
+        body.store !== false || typeof body.input !== "string" || Buffer.byteLength(body.input) > maxPromptBytes ||
+        createHash("sha256").update(body.input).digest("hex") !== stateless.inputSha256) return;
+    return JSON.stringify({ model: stateless.model, input: body.input, store: false });
+  }
   if (!body || typeof body !== "object" || Array.isArray(body) || body.model !== "gpt-6.2-sol" ||
       body.previous_response_id != null || body.conversation != null || body.prompt != null || body.background === true ||
       (body.tools !== undefined && (!Array.isArray(body.tools) ||
@@ -95,12 +101,16 @@ export function createDockerQuestionResponsesRelay(options: {
   grants: ReturnType<typeof createDockerQuestionResponsesGrants>;
   upstream: URL;
   upstreamAuthorization: string;
+  stateless?: { model: string };
 }) {
   const upstreamUrl = new URL(options.upstream);
+  const upstreamAuthorization = options.upstreamAuthorization;
+  const statelessModel = options.stateless?.model;
   const localHttp = upstreamUrl.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(upstreamUrl.hostname);
   if ((!localHttp && upstreamUrl.protocol !== "https:") || upstreamUrl.pathname !== "/v1/responses" ||
       upstreamUrl.username || upstreamUrl.password || upstreamUrl.search || upstreamUrl.hash ||
-      !/^Bearer [!-~]{1,4096}$/.test(options.upstreamAuthorization)) {
+      !/^Bearer [!-~]{1,4096}$/.test(upstreamAuthorization) ||
+      (statelessModel !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(statelessModel))) {
     throw new Error("Invalid private question Responses upstream");
   }
   const closing = new AbortController();
@@ -140,7 +150,9 @@ export function createDockerQuestionResponsesRelay(options: {
       if (!await authorized() || signal.aborted) return reject(response, 401);
       let body: string | undefined;
       try {
-        body = await readPayload(request);
+        body = await readPayload(request, statelessModel === undefined ? undefined : {
+          model: statelessModel, inputSha256: owned.identity.inputSha256,
+        });
       } catch {
         return reject(response, 400);
       }
@@ -151,12 +163,13 @@ export function createDockerQuestionResponsesRelay(options: {
         method: "POST", redirect: "error", signal, body,
         headers: {
           "Content-Type": "application/json",
-          Accept: "text/event-stream, application/json",
-          Authorization: options.upstreamAuthorization,
+          Accept: statelessModel === undefined ? "text/event-stream, application/json" : "application/json",
+          Authorization: upstreamAuthorization,
         },
       });
       const contentType = upstream.headers.get("content-type")?.split(";", 1)[0];
-      if (!upstream.ok || !upstream.body || !["text/event-stream", "application/json"].includes(contentType ?? "")) {
+      const acceptedTypes = statelessModel === undefined ? ["text/event-stream", "application/json"] : ["application/json"];
+      if (!upstream.ok || !upstream.body || !acceptedTypes.includes(contentType ?? "")) {
         await upstream.body?.cancel();
         return reject(response, 502);
       }
