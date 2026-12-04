@@ -1,6 +1,6 @@
 # Build this optional image on an authorized operator's own CI infrastructure.
 ARG PUBLIC_RUNNER_IMAGE
-FROM ${PUBLIC_RUNNER_IMAGE}
+FROM ${PUBLIC_RUNNER_IMAGE} AS claude
 
 ARG PUBLIC_RUNNER_IMAGE
 ARG TARGETARCH
@@ -13,6 +13,17 @@ RUN set -eu; \
   npm ci --prefix /opt/dev-agent/claude-cli --omit=dev --no-audit --no-fund \
     --cache "$tmp/npm-cache" --registry=https://registry.npmjs.org; \
   ln -s /opt/dev-agent/claude-cli/node_modules/.bin/claude /usr/local/bin/claude; \
+  mkdir -m 0700 "$tmp/home"; \
+  export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/home/config" XDG_CACHE_HOME="$tmp/home/cache" XDG_DATA_HOME="$tmp/home/data"; \
+  node -e 'const p=require("/opt/dev-agent/claude-cli/node_modules/@anthropic-ai/claude-code/package.json");if(p.version!=="2.1.336") process.exit(1)'; \
+  claude --version
+
+LABEL io.dev-agent.claude-cli.version="2.1.336"
+
+FROM claude AS full
+RUN set -eu; \
+  tmp="$(mktemp -d)"; \
+  trap 'rm -rf "$tmp"' EXIT; \
   curl --fail --location --silent --show-error --retry 2 --max-time 600 \
     https://downloads.cursor.com/lab/2026.09.18-9a7762b/linux/x64/agent-cli-package.tar.gz \
     -o "$tmp/cursor.tar.gz"; \
@@ -26,9 +37,6 @@ RUN set -eu; \
   ln -s /opt/cursor-agent/cursor-agent /usr/local/bin/cursor-agent; \
   mkdir -m 0700 "$tmp/home"; \
   export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/home/config" XDG_CACHE_HOME="$tmp/home/cache" XDG_DATA_HOME="$tmp/home/data"; \
-  node -e 'const p=require("/opt/dev-agent/claude-cli/node_modules/@anthropic-ai/claude-code/package.json");if(p.version!=="2.1.336") process.exit(1)'; \
-  claude --version; \
   agent --version
 
-LABEL io.dev-agent.claude-cli.version="2.1.336" \
-      io.dev-agent.cursor-cli.version="2026.09.18-9a7762b"
+LABEL io.dev-agent.cursor-cli.version="2026.09.18-9a7762b"

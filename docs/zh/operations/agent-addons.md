@@ -22,3 +22,20 @@ docker buildx build --platform linux/amd64 \
 配置时使用推送成功后核验的 digest。Docker 部署以发布 manifest 的 `runner` 为基础，通过 `CLAUDE_RUNNER_IMAGE` 或 `CURSOR_RUNNER_IMAGE` 指定对应的派生镜像。若这些 Agent 依赖默认 Runner 入口，也可将部署者自建镜像设为默认。AX 使用独立验证的 `ax-runner` 为基础；集群需要上述 Agent 时，通过 `AX_RUNNER_IMAGE` 使用 AX 对应的派生版本。
 
 切换前验证所选 Agent 能经正常入口启动、授权和使用 PTY，同时确认账号目录和缓存可用。已有会话沿用其原镜像身份至生命周期结束。
+
+## 为 Nightly 构建仅包含 Claude 的扩展镜像
+
+在部署者自己的 GitHub Actions 作业中，检出包含以下构建脚本、已经审阅的确切提交。使用隔离的 Linux amd64 Runner，准备 GitHub CLI、jq、Docker Buildx 和部署者镜像仓库写权限。先为目标镜像配置受限访问，再分别授予 Docker 宿主或 AX 工位拉取权限。公开项目的 Nightly 工作流不构建这些扩展镜像。
+
+按需为两个后端分别执行命令。目标镜像变量填部署者镜像仓库的名称，不含 tag。
+
+```bash
+scripts/build-nightly-claude-addon.sh "$NIGHTLY_TAG" docker "$DOCKER_ADDON_REPOSITORY" docker-addon.json
+scripts/build-nightly-claude-addon.sh "$NIGHTLY_TAG" ax "$AX_ADDON_REPOSITORY" ax-addon.json
+```
+
+脚本核对已发布 Nightly 的 manifest 摘要与提交。Docker 取 `.images.runner`，AX 取 `.axRunner`。`claude` 构建目标只安装 Claude Code。脚本复核已推送的精确摘要，确认派生镜像保持基础镜像的层顺序、平台、启动入口和运行用户，并在断网条件下对已推镜像执行 `claude --version`。将 JSON 回执作为受限 CI 制品保留，其中记录镜像摘要、基础镜像摘要、发布与配方提交、CLI 版本及 BuildKit 来源证明。
+
+直接使用 Compose 部署时，将 Docker 回执的 `image` 配给 `CLAUDE_RUNNER_IMAGE`；AX 使用 AX 回执的 `image` 配置 `AX_RUNNER_IMAGE`。若走自动发布接收器，接收器需明确支持自建镜像并核验其回执。不要修改公开部署 manifest 或替换核心镜像 tag 以适配接收器。
+
+配置后分别在需要的路由开启新 Claude 会话，确认 Claude 成功启动、配置的模型能回答一个简短问题，并正常关闭会话。构建回执验证镜像和 CLI，实际部署验收验证认证及会话行为。

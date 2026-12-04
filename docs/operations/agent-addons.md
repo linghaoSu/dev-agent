@@ -40,3 +40,40 @@ Before switching, verify the selected agent starts through its normal entrypoint
 its authorization and PTY work, and its existing home and caches remain
 available. Leave existing session image identities in place until their normal
 lifecycle ends.
+
+## Build a Claude-only add-on for a Nightly
+
+In an operator-controlled GitHub Actions job, check out a reviewed commit of
+this repository that contains the recipe below. Use an isolated Linux amd64
+runner with GitHub CLI, jq, Docker Buildx, and write access to an operator-owned
+registry. Create the destination packages with restricted access before
+building. Grant pull access separately to the Docker host or AX runner pool.
+The public repository's Nightly workflow does not build these packages.
+
+Run one command for each backend you use. Set the two destination variables to
+operator-owned repository references without a tag.
+
+```bash
+scripts/build-nightly-claude-addon.sh "$NIGHTLY_TAG" docker "$DOCKER_ADDON_REPOSITORY" docker-addon.json
+scripts/build-nightly-claude-addon.sh "$NIGHTLY_TAG" ax "$AX_ADDON_REPOSITORY" ax-addon.json
+```
+
+The script verifies the published Nightly's manifest digest and commit. Docker
+uses its `.images.runner` and AX uses its `.axRunner`. The `claude` build target
+installs only Claude Code. It verifies the pushed digest, confirms that the
+derived image retains the selected base's ordered layers, platform, launcher,
+and user, and runs `claude --version` against the pushed image with networking
+disabled. Keep the resulting JSON receipt as a restricted CI artifact. It
+records the image digest, base digest, release and recipe commits, installed
+version, and BuildKit provenance.
+
+For a direct Compose deployment, set `CLAUDE_RUNNER_IMAGE` to the Docker
+receipt's `image` and, for AX, set `AX_RUNNER_IMAGE` to the AX receipt's
+`image`. If you deploy through an automated release receiver, it must support
+operator images explicitly and verify their receipts. Do not edit the public
+deployment manifest or replace a core image tag to fit a receiver.
+
+After configuration, open a new Claude session on each intended route.
+Confirm that Claude starts, the configured model answers a short prompt, and
+the session closes normally. The build receipt verifies the image and CLI.
+Authentication and session behavior are verified by this deployment check.
