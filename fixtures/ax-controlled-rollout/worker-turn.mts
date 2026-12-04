@@ -207,11 +207,18 @@ try {
       rows => rows.filter(({ stream }) => stream === "system").slice(-12).map(({ message }) => safeLine(message)),
       () => [],
     );
-    const wire = await readWire();
+    const [wire, control] = await Promise.all([
+      readWire(),
+      within("terminal control record", 5_000, backend.worker.controlled.store.get(task.id)).catch(() => undefined),
+    ]);
     console.error("Worker fixture completion evidence", JSON.stringify({
       status: terminal.status, executionKind, executionPhase: checkpoint?.phase,
-      exitCode: checkpoint?.exitCode, planRecorded: Boolean(await within("terminal control record", 5_000,
-        backend.worker.controlled.store.get(task.id)).catch(() => undefined)),
+      exitCode: checkpoint?.exitCode,
+      control: control ? {
+        initial: control.initial?.phase ?? "none", turn: control.activeTurn?.status ?? "none",
+        native: Boolean(control.native), launchReceipt: Boolean(control.nativeLaunchReceipt),
+        observedJournal: Boolean(control.journal), completion: Boolean(control.completion),
+      } : undefined,
       runtime: runtime ? { phase: runtime.phase, initialize: runtime.initialize?.state,
         threadStart: runtime.threadStart?.state, frozen: Boolean(runtime.frozen), shutdown: runtime.shutdown?.state } : undefined,
       wireBaseline, wire, error: terminal.errorMessage ? safeLine(terminal.errorMessage) : undefined,
