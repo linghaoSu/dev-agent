@@ -20,7 +20,9 @@ export interface PrivateReviewQuestionTask {
     gitlabUserId: number;
     question: string;
     selection: ReviewViewAskSelection;
+    stagedExecution: PrivateQuestionExecution | null;
   } | undefined>;
   stage(taskId: string, runOwner: string, execution: PrivateQuestionExecution, answer: string): Promise<boolean>;
   settle(taskId: string, runOwner: string, execution: PrivateQuestionExecution): Promise<boolean>;
+  fail(taskId: string, runOwner: string, outcome: { beforeDispatch: true } | { execution: PrivateQuestionExecution }): Promise<boolean>;
 }

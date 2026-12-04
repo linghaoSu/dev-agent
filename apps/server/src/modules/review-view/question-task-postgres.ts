@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 
+import { AX_WORKSPACE_EXECUTION_PREFIX } from "../../ax-workspace.ts";
 import type { PrivateQuestionExecution, PrivateReviewQuestionTask, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import {
   currentReviewQuestionView, pinnedReviewQuestion, postgresReviewViewQuestions,
@@ -10,12 +11,13 @@ import type { AskScope } from "./ask-store.ts";
 const binding = Prisma.sql`q."taskId" = t.id AND t."privateReviewQuestion"
   AND t.trigger = 'SESSION_ASK' AND t.agent = 'codex'
   AND t."projectId" = v."projectId" AND t."mergeRequestIid" = v."mergeRequestIid"
-  AND t.generation = q.generation AND t."headSha" = q."headSha"
-  AND ${pinnedReviewQuestion} AND ${currentReviewQuestionView}`;
+  AND q."viewId" = v.id AND t.generation = q.generation AND t."headSha" = q."headSha"`;
+const currentBinding = Prisma.sql`${pinnedReviewQuestion} AND ${currentReviewQuestionView}`;
+const credentialReleased = Prisma.sql`NOT EXISTS (SELECT 1 FROM "AxCredentialReservation" r WHERE r."taskId" = t.id)`;
 
 function claimed(taskId: string, runOwner: string) {
   return Prisma.sql`t.id = ${taskId} AND t."runOwner" = ${runOwner} AND t.status = 'RUNNING'
-    AND t."runClaimUntil" > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') AND ${binding}`;
+    AND t."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC') AND ${binding}`;
 }
 
 function lockedTask(taskId: string) {
@@ -29,9 +31,9 @@ function executionIdentity(execution: PrivateQuestionExecution) {
   });
 }
 
-function completedExecution(identity: string) {
+function endedExecution(identity: string, success: boolean) {
   return Prisma.sql`t."runnerExecutionJson" @> ${JSON.stringify({
-    backend: "ax", phase: "exited", exitCode: 0, execution: JSON.parse(identity),
+    backend: "ax", phase: "exited", ...(success ? { exitCode: 0 } : {}), execution: JSON.parse(identity),
   })}::jsonb`;
 }
 
@@ -73,10 +75,11 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
     async load(taskId, runOwner) {
       const [row] = await db.$queryRaw<Array<{
         questionId: string; gitlabUserId: number; question: string; selection: ReviewViewAskSelection;
+        stagedExecution: PrivateQuestionExecution | null;
       }>>(Prisma.sql`
-        SELECT q.id AS "questionId", q."gitlabUserId", q.question, q.selection
+        SELECT q.id AS "questionId", q."gitlabUserId", q.question, q.selection, q."stagedExecution"
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId" JOIN "Task" t ON t.id = q."taskId"
-        WHERE ${claimed(taskId, runOwner)} AND q.status = 'PENDING'`);
+        WHERE ${claimed(taskId, runOwner)} AND ${currentBinding} AND q.status = 'PENDING'`);
       return row;
     },
     async stage(taskId, runOwner, execution, answer) {
@@ -88,7 +91,7 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
         UPDATE "ReviewViewQuestion" q
         SET "stagedAnswer" = ${text}, "stagedExecution" = ${identity}::jsonb
         FROM "ReviewView" v, t WHERE ${claimed(taskId, runOwner)}
-          AND q.status = 'PENDING' AND ${completedExecution(identity)}
+          AND q.status = 'PENDING' AND ${currentBinding} AND ${endedExecution(identity, true)}
           AND (q."stagedExecution" IS NULL OR
             (q."stagedExecution" = ${identity}::jsonb AND q."stagedAnswer" = ${text}))`)) === 1;
     },
@@ -99,9 +102,22 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
         UPDATE "ReviewViewQuestion" q
         SET status = 'COMPLETED', answer = q."stagedAnswer", "stagedAnswer" = NULL, "stagedExecution" = NULL
         FROM "ReviewView" v, t WHERE ${claimed(taskId, runOwner)}
-          AND q.status = 'PENDING' AND q."stagedExecution" = ${identity}::jsonb AND ${completedExecution(identity)}
+          AND q.status = 'PENDING' AND ${currentBinding} AND q."stagedExecution" = ${identity}::jsonb AND ${endedExecution(identity, true)}
           AND (t."payloadJson"#>'{axNativeResult,agentResult,execution}') @> ${identity}::jsonb
-          AND NOT EXISTS (SELECT 1 FROM "AxCredentialReservation" r WHERE r."taskId" = t.id)`)) === 1;
+          AND ${credentialReleased}`)) === 1;
+    },
+    async fail(taskId, runOwner, outcome) {
+      const identity = "execution" in outcome ? executionIdentity(outcome.execution) : undefined;
+      const evidence = identity ? Prisma.sql`${endedExecution(identity, false)}
+        AND (t."payloadJson"#>'{axNativeResult,agentResult,execution}') @> ${identity}::jsonb`
+        : Prisma.sql`(t."runnerExecutionJson" IS NULL OR t."runnerExecutionJson"->>'phase' = 'prepared'
+          OR (t."runnerExecutionJson"->>'phase' = 'exited'
+            AND starts_with(t."runnerExecutionJson"#>>'{execution,executionId}', ${AX_WORKSPACE_EXECUTION_PREFIX})))`;
+      return (await db.$executeRaw(Prisma.sql`
+        ${lockedTask(taskId)}
+        UPDATE "ReviewViewQuestion" q SET status = 'FAILED', "stagedAnswer" = NULL, "stagedExecution" = NULL
+        FROM "ReviewView" v, t WHERE ${claimed(taskId, runOwner)}
+          AND q.status = 'PENDING' AND ${credentialReleased} AND ${evidence}`)) === 1;
     },
   };
 }
