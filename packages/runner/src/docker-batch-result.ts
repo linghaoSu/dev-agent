@@ -50,7 +50,7 @@ async function inspect(binding: DockerBatchObservation): Promise<NonNullable<Con
       container.Config?.Labels?.[ATTEMPT_LABEL] !== binding.attempt || container.Config?.Tty !== false ||
       container.RestartCount !== 0 || host?.AutoRemove !== false ||
       !["", "no"].includes(host.RestartPolicy?.Name ?? "unknown") ||
-      logs?.Type !== "json-file" || logs.Config?.["max-size"] !== "-1" || logs.Config?.mode !== "blocking" ||
+      logs?.Type !== "json-file" || logs.Config?.["max-size"] !== undefined || logs.Config?.mode !== "blocking" ||
       !container.State || container.State.StartedAt !== binding.startedAt) {
     throw new Error("Docker batch identity or complete log retention is unconfirmed");
   }

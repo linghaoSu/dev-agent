@@ -25,7 +25,7 @@ const command = `
   }, 25);
 `;
 const id = docker("container", "create", "--network", "none", "--restart", "no", "--log-driver", "json-file",
-  "--log-opt", "max-size=-1", "--log-opt", "mode=blocking", "--label", `io.dev-agent.batch-attempt=${attempt}`,
+  "--log-opt", "mode=blocking", "--label", `io.dev-agent.batch-attempt=${attempt}`,
   "--entrypoint", "/usr/local/bin/node", image, "-e", command);
 let observer: ReturnType<typeof spawn> | undefined;
 try {
@@ -76,10 +76,10 @@ assert.throws(() => docker("container", "inspect", id));
 
 for (const sample of [
   { maxSize: "1m", bytes: 32, error: /complete log retention is unconfirmed/u },
-  { maxSize: "-1", bytes: 9 * 1024 * 1024, error: /exceeds its read budget/u },
+  { maxSize: undefined, bytes: 9 * 1024 * 1024, error: /exceeds its read budget/u },
 ]) {
   const sampleId = docker("container", "create", "--network", "none", "--restart", "no", "--log-driver", "json-file",
-    "--log-opt", `max-size=${sample.maxSize}`, "--log-opt", "mode=blocking", "--label", `io.dev-agent.batch-attempt=${attempt}`,
+    ...(sample.maxSize ? ["--log-opt", `max-size=${sample.maxSize}`] : []), "--log-opt", "mode=blocking", "--label", `io.dev-agent.batch-attempt=${attempt}`,
     "--entrypoint", "/usr/local/bin/node", image, "-e", `process.stdout.write("x".repeat(${sample.bytes}))`);
   try {
     docker("container", "start", sampleId);
