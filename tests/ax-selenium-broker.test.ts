@@ -13,7 +13,7 @@ const gridSessionId = "a".repeat(32);
 function fixture() {
   const bindings = {
     reserve: vi.fn(async () => true), confirm: vi.fn(async () => true),
-    permitsCommand: vi.fn(async () => true), markClosed: vi.fn(async () => true),
+    beginSlotDispatch: vi.fn(async () => true), permitsCommand: vi.fn(async () => true), markClosed: vi.fn(async () => true),
     retireRejected: vi.fn(async () => false), hasClosed: vi.fn(async () => false),
   };
   const lease = {

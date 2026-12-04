@@ -1,12 +1,13 @@
-import type { GridCreateReceipt, PendingBrowserSession, postgresAxBrowserSessions } from "./ax-browser-session-binding.ts";
+import type { AxBrowserSlot, GridCreateReceipt, PendingBrowserSession, postgresAxBrowserSessions } from "./ax-browser-session-binding.ts";
 
-type BrowserBindings = Pick<ReturnType<typeof postgresAxBrowserSessions>, "reserve" | "confirm" | "permitsCommand" | "markClosed" | "hasClosed" | "retireRejected">;
+type BrowserBindings = Pick<ReturnType<typeof postgresAxBrowserSessions>, "reserve" | "beginSlotDispatch" | "confirm" | "permitsCommand" | "markClosed" | "hasClosed" | "retireRejected">;
 
 /** Leased by the trusted allocator. None of these values come from the Guest. */
 export interface AxSeleniumDisplayLease {
   readonly nodeId: string;
   readonly displayId: string;
   readonly gridEndpoint: string;
+  readonly slot?: AxBrowserSlot;
   stopPreview(): Promise<void>;
   observeCreated(receipt: GridCreateReceipt): Promise<void>;
   observeScreenshot(gridSessionId: string, payload: unknown): Promise<void>;
@@ -28,6 +29,7 @@ interface ActiveSession {
   gridClosed?: true;
   observing?: Promise<boolean>;
   recordingFinalized?: true;
+  providerReleased?: true;
   bindingClosed?: true;
   retiring?: Promise<void>;
 }
@@ -92,13 +94,17 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
         await lease.finalizeRecording(receipt.gridSessionId);
         entry.recordingFinalized = true;
       }
+      if (lease.slot && !entry.providerReleased) {
+        await lease.release();
+        entry.providerReleased = true;
+      }
       if (!entry.bindingClosed) {
         if (!await bindings.markClosed(request, receipt) &&
-            !await bindings.retireRejected(request, "confirmed-no-session") &&
-            !await bindings.hasClosed(request, receipt)) throw new Error("Browser close binding was not confirmed");
+            !await bindings.retireRejected(request, "confirmed-no-session", lease.slot) &&
+            !await bindings.hasClosed(request, receipt, lease.slot)) throw new Error("Browser close binding was not confirmed");
         entry.bindingClosed = true;
       }
-      await lease.release();
+      if (!lease.slot) await lease.release();
       active.delete(key(request));
     })();
     try {
@@ -116,21 +122,25 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
       if (method === "POST" && path === "/session") {
         const lease = await allocator.acquire(input);
         if (!lease) return reject(503, "no browser display available");
-        const reserved = await bindings.reserve(input).catch(async error => {
-          await lease.release();
+        const reserved = await bindings.reserve(input, lease.slot).catch(async error => {
+          if (!lease.slot) await lease.release();
           throw error;
         });
         if (!reserved) {
-          await lease.release();
+          if (!lease.slot) await lease.release();
           return reject(409, "browser request already reserved or task is not ready");
+        }
+        if (lease.slot && !await bindings.beginSlotDispatch(input, lease.slot)) {
+          await bindings.retireRejected(input, "not-dispatched", lease.slot);
+          return reject(409, "browser dispatch is not available");
         }
         const response = await dispatch(lease.gridEndpoint, method, path, timeoutMs, body);
         // Keep uncertain dispatch fenced; release only after exact Grid close.
         if (!response.ok) {
           if (response.status === 400) {
             const error: { value?: { error?: unknown } } | undefined = await response.json().catch(() => undefined);
-            if (error?.value?.error === "invalid argument" && await bindings.retireRejected(input, "confirmed-no-session")) {
-              await lease.release();
+            if (error?.value?.error === "invalid argument" && await bindings.retireRejected(input, "confirmed-no-session", lease.slot)) {
+              if (!lease.slot) await lease.release();
               return reject(400, "invalid argument");
             }
           }
@@ -143,7 +153,7 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
         const entry: ActiveSession = { lease, request: input, receipt };
         active.set(key(input), entry);
         entry.observing = (async () => {
-          if (!await bindings.confirm(input, receipt) || entry.closing || !await bindings.permitsCommand(input, receipt)) return false;
+          if (!await bindings.confirm(input, receipt, lease.slot) || entry.closing || !await bindings.permitsCommand(input, receipt)) return false;
           await lease.observeCreated(receipt);
           return true;
         })();
