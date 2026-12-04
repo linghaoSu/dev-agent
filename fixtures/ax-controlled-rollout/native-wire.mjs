@@ -25,12 +25,17 @@ function stream() {
 
 export async function startNativeWire(host = "0.0.0.0") {
   let responseCount = 0;
+  const wire = { connect: 0, denied: 0, tls: 0, tlsErrors: 0, requests: 0, upgrades: 0, unauthorized: 0 };
   const upstream = createTlsServer({
     key: readFileSync(`${source}/leaf.key`), cert: readFileSync(`${source}/leaf.pem`),
   }, async (request, reply) => {
+    wire.requests++;
     if (request.method === "GET" && request.url === "/v1/responses") return reply.writeHead(426).end();
     if (request.method !== "POST" || request.url !== "/v1/responses") return reply.writeHead(404).end();
-    if (request.headers.authorization !== `Bearer ${syntheticKey}`) return reply.writeHead(401).end();
+    if (request.headers.authorization !== `Bearer ${syntheticKey}`) {
+      wire.unauthorized++;
+      return reply.writeHead(401).end();
+    }
     let bytes = 0;
     for await (const chunk of request) {
       bytes += chunk.length;
@@ -40,10 +45,19 @@ export async function startNativeWire(host = "0.0.0.0") {
     responseCount++;
     reply.writeHead(200, { "content-type": "text/event-stream" }).end(stream());
   });
+  upstream.on("secureConnection", () => wire.tls++);
+  upstream.on("tlsClientError", () => wire.tlsErrors++);
+  upstream.on("upgrade", (_request, socket) => {
+    wire.upgrades++;
+    socket.end("HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+  });
   upstream.listen(0, "127.0.0.1");
   await once(upstream, "listening");
 
   const proxy = createHttpServer((request, reply) => {
+    if (request.method === "GET" && request.url === "/diagnostics") {
+      return reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(wire));
+    }
     if (request.method === "GET" && request.url === "/receipt") {
       return reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ responseCount }));
     }
@@ -53,7 +67,11 @@ export async function startNativeWire(host = "0.0.0.0") {
     socket.on("error", () => socket.destroy());
     // This test proxy cannot reach an upstream destination from user input. It
     // can connect only to its own in-process HTTPS fixture on loopback.
-    if (request.url !== authority) return socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+    if (request.url !== authority) {
+      wire.denied++;
+      return socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+    }
+    wire.connect++;
     const fixture = createConnection(upstream.address().port, "127.0.0.1", () => {
       socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (head.length) fixture.write(head);
