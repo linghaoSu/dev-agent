@@ -6,6 +6,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { once } from "node:events";
 import { createRequire } from "node:module";
 import { promisify } from "node:util";
+import { zstdDecompressSync } from "node:zlib";
 
 import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
@@ -125,7 +126,20 @@ describe.skipIf(!codex)("Codex 0.172.0 gateway history compatibility", () => {
     const workspace = path.join(root, "workspace");
     const tls = await fixtureTls(root);
     const app = Fastify({ https: tls.https });
-    const native = vi.fn<(credential: string | undefined, account: unknown, body: unknown) => void>();
+    // ChatGPT OAuth can send zstd-compressed JSON. Validate Content-Length on
+    // the original bytes, then decode the wire body for the evidence checks.
+    app.removeContentTypeParser("application/json");
+    app.addContentTypeParser("application/json", { parseAs: "buffer" }, (request, body, done) => {
+      try {
+        const encoding = request.headers["content-encoding"];
+        if (encoding && encoding !== "zstd") throw new Error("Unexpected evidence fixture content encoding");
+        const json = encoding === "zstd" ? zstdDecompressSync(body as Buffer, { maxOutputLength: 1024 * 1024 }) : body;
+        done(null, JSON.parse(json.toString()));
+      } catch (error) {
+        done(error as Error);
+      }
+    });
+    const native = vi.fn<(credential: string | undefined, account: unknown, body: unknown, encoding: unknown) => void>();
     const authMarker = "synthetic-evidence-question-auth";
     const accountId = "synthetic-evidence-question-account";
     const evidenceMarker = "pinned-diff-evidence";
@@ -153,7 +167,7 @@ describe.skipIf(!codex)("Codex 0.172.0 gateway history compatibility", () => {
       for (const route of ["/native/v1/responses", "/backend-api/codex/responses"]) {
         app.get(route, async (_request, reply) => reply.code(426).send());
         app.post(route, async (request, reply) => {
-          native(request.headers.authorization, request.headers["chatgpt-account-id"], request.body);
+          native(request.headers.authorization, request.headers["chatgpt-account-id"], request.body, request.headers["content-encoding"]);
           return reply.type("text/event-stream").send(responseStream(answer));
         });
       }
@@ -173,13 +187,14 @@ describe.skipIf(!codex)("Codex 0.172.0 gateway history compatibility", () => {
       expect(response.stdout).toContain(answer);
       expect(response.stdout).not.toContain(authMarker);
       expect(native).toHaveBeenCalledOnce();
-      const [header, account, raw] = native.mock.calls[0]!;
+      const [header, account, raw, encoding] = native.mock.calls[0]!;
       expect(header).toBe(`Bearer ${authMarker}`);
       expect(account).toBe(mode === "oauth" ? accountId : undefined);
       expect(JSON.stringify(raw)).toContain(evidenceMarker);
       expect(JSON.stringify(raw)).not.toContain(authMarker);
       expect(tools(raw).every(tool => tool.type === "function" && tool.name === "update_plan")).toBe(true);
       if (mode === "oauth") {
+        expect(encoding).toBe("zstd");
         // Prove the test hits a tool-eligible OAuth/model combination, without invoking the tool.
         const disabledImageGeneration = args.indexOf("image_generation");
         expect(args[disabledImageGeneration - 1]).toBe("--disable");
