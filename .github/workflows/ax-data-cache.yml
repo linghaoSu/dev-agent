@@ -32,6 +32,7 @@ on:
       - 'apps/server/src/session.ts'
       - 'apps/server/src/session-terminal-replay.ts'
       - 'apps/server/src/credential-*.ts'
+      - 'apps/server/src/proxy-task-token.ts'
       - 'apps/server/src/provider-config.ts'
       - 'apps/server/src/runner-options.ts'
       - 'apps/server/src/runner-route.ts'
@@ -199,6 +200,7 @@ jobs:
             ':(glob)fixtures/ax-controlled-rollout/*.mts'
             ':(glob)fixtures/ax-controlled-rollout/*.sh'
             apps/server/src/config.ts apps/server/src/startup-steps.ts apps/server/src/ax-backend.ts
+            apps/server/src/credential-delivery.ts apps/server/src/prisma-store.ts apps/server/src/proxy-task-token.ts
             apps/server/src/task-controlled-backend.ts apps/server/src/runner-route.ts
             ':(glob)packages/runner/src/ax/substrate-read*'
             docker/ax-control.Dockerfile ':(glob)scripts/ax-patches/*.patch'
