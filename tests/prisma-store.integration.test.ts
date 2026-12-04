@@ -245,6 +245,22 @@ describePrisma("private review view questions", () => {
     expect(await questions.listForOwner(scope)).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: exhausted.questionId, status: "FAILED", answer: null }),
     ]));
+    const expiring = (await privateTasks.create(scope, randomUUID(), selection, "Pending at expiry", expiresAt))!;
+    const orphaned = (await privateTasks.create(scope, randomUUID(), selection, "Detached at expiry", expiresAt))!;
+    const running = (await privateTasks.create(scope, randomUUID(), selection, "Running at expiry", expiresAt))!;
+    const live = (await privateTasks.create(scope, randomUUID(), selection, "Still within budget", expiresAt))!;
+    await db.$executeRawUnsafe('UPDATE "ReviewViewQuestion" SET "expiresAt" = $1 WHERE id IN ($2, $3)',
+      new Date(Date.now() - 1_000), expiring.questionId, running.questionId);
+    await db.$executeRawUnsafe(`UPDATE "Task" SET status = 'RUNNING', "startedAt" = $2 WHERE id = $1`,
+      running.taskId, new Date());
+    await db.$executeRawUnsafe('DELETE FROM "ReviewViewQuestion" WHERE id = $1', orphaned.questionId);
+    expect(await questions.retention.sweep(new Date(), { log() {} })).toEqual({ removed: 1 });
+    expect(await tasks.getTask(expiring.taskId)).toMatchObject({ status: "CANCELLED", privateReviewQuestion: true });
+    expect(await tasks.getTask(orphaned.taskId)).toMatchObject({ status: "CANCELLED", privateReviewQuestion: true });
+    expect(await tasks.getTask(running.taskId)).toMatchObject({ status: "RUNNING" });
+    expect(await tasks.getTask(live.taskId)).toMatchObject({ status: "PENDING" });
+    expect(await db.$queryRawUnsafe('SELECT id FROM "ReviewViewQuestion" WHERE id IN ($1, $2)',
+      expiring.questionId, running.questionId)).toEqual([{ id: running.questionId }]);
     await db.$executeRawUnsafe('DELETE FROM "Task" WHERE id = $1', producer.id);
     expect(await privateTasks.create(scope, randomUUID(), selection, "No trusted route", expiresAt)).toBeUndefined();
     const pending = await privateTasks.create(scope, randomUUID(), selection, "Authorized retained view", expiresAt, { project, mergeRequest });

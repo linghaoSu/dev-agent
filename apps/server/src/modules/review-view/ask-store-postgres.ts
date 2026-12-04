@@ -99,10 +99,27 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
             SELECT id FROM "ReviewViewQuestion" WHERE status = 'RUNNING' AND "claimUntil" <= ${now}
             ORDER BY "claimUntil", id LIMIT 100 FOR UPDATE SKIP LOCKED
           )`);
+        // Expire never-claimed tasks even if the process can no longer run AX.
+        // Active/uncertain tasks keep their binding for the owning Worker's cleanup.
         const removed = await db.$executeRaw(Prisma.sql`
+          WITH retired AS (
+            UPDATE "Task" SET status = 'CANCELLED', "completedAt" = ${now}
+            WHERE id IN (
+              SELECT t.id FROM "Task" t
+              LEFT JOIN "ReviewViewQuestion" q ON q."taskId" = t.id
+              LEFT JOIN "ReviewView" v ON v.id = q."viewId"
+              WHERE t."privateReviewQuestion" AND t.status = 'PENDING' AND t."startedAt" IS NULL
+                AND t."runnerExecutionJson" IS NULL
+                AND (q.id IS NULL OR q."expiresAt" <= ${now} OR v.status = 'EXPIRED')
+              ORDER BY t."createdAt", t.id LIMIT 100 FOR UPDATE OF t SKIP LOCKED
+            )
+            RETURNING id
+          )
           DELETE FROM "ReviewViewQuestion" WHERE id IN (
             SELECT q.id FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
-            WHERE q."expiresAt" <= ${now} OR v.status = 'EXPIRED'
+            LEFT JOIN "Task" t ON t.id = q."taskId"
+            WHERE (q."expiresAt" <= ${now} OR v.status = 'EXPIRED')
+              AND (t.id IS NULL OR t.status NOT IN ('PENDING', 'RUNNING') OR t.id IN (SELECT id FROM retired))
             ORDER BY q."expiresAt", q.id LIMIT 100 FOR UPDATE OF q SKIP LOCKED
           )`);
         return { removed };
