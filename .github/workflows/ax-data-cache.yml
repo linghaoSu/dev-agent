@@ -194,6 +194,7 @@ jobs:
             sed 's|  .*/|  |' > "$receipt/fixture.sha256"
           cd "$GITHUB_WORKSPACE"
           controlled_inputs=(
+            .github/workflows/ax-data-cache.yml
             fixtures/ax-controlled-rollout/Dockerfile
             ':(glob)fixtures/ax-controlled-rollout/*.mjs'
             ':(glob)fixtures/ax-controlled-rollout/probe/*.mjs'
@@ -203,6 +204,10 @@ jobs:
             apps/server/src/credential-delivery.ts apps/server/src/prisma-store.ts apps/server/src/proxy-task-token.ts
             apps/server/src/task-controlled-backend.ts apps/server/src/runner-route.ts
             ':(glob)packages/runner/src/ax/substrate-read*'
+            scripts/github-build-image.sh docker/postgres.Dockerfile
+            apps/server/prisma/schema.prisma apps/server/prisma/migrations/migration_lock.toml
+            ':(glob)apps/server/prisma/migrations/**/migration.sql'
+            package.json pnpm-lock.yaml pnpm-workspace.yaml
             docker/ax-control.Dockerfile ':(glob)scripts/ax-patches/*.patch'
             scripts/substrate-patches/0001-terminate-never-started-actor.patch
             scripts/substrate-patches/0004-strict-backend-stop.patch scripts/github-build-ax-image.sh
