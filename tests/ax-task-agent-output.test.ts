@@ -19,14 +19,14 @@ import type { AppConfig } from "../apps/server/src/config.ts";
 import { createTaskRedactor } from "../packages/shared/src/secret-redaction.ts";
 
 const h = vi.hoisted(() => ({ acquire: vi.fn(), unstarted: vi.fn(), bind: vi.fn(), release: vi.fn(), credentialFiles: vi.fn(),
-  tokens: vi.fn(), refresh: vi.fn(), prepare: vi.fn(), run: vi.fn() }));
+  tokens: vi.fn(), refresh: vi.fn(), prepare: vi.fn(), prepareEvidence: vi.fn(), run: vi.fn() }));
 vi.mock("../apps/server/src/ax-credential-reservation.ts", async (original) => ({ ...await original<object>(),
   acquireAxCredentialReservation: h.acquire, releaseAxUnstartedCredentialReservation: h.unstarted, bindAxCredentialExecution: h.bind,
   releaseAxCredentialReservation: h.release }));
 vi.mock("../apps/server/src/ax-credential-files.ts", async (original) => ({ ...await original<object>(), prepareAxCredentialFiles: h.credentialFiles }));
 vi.mock("../apps/server/src/ax-credential-refresh.ts", async (original) => ({ ...await original<object>(),
   readAxExecutionCredentialTokens: h.tokens, persistAxCredentialRefresh: h.refresh }));
-vi.mock("../packages/runner/src/ax/execution.ts", async (original) => ({ ...await original<object>(), prepareAxAgentExecution: h.prepare }));
+vi.mock("../packages/runner/src/ax/execution.ts", async (original) => ({ ...await original<object>(), prepareAxAgentExecution: h.prepare, prepareAxCodexEvidenceExecution: h.prepareEvidence }));
 vi.mock("../apps/server/src/ax-execution.ts", async (original) => ({ ...await original<object>(), runAxExecution: h.run }));
 
 const WORKSPACE = `${AX_WORKSPACE_ROOT}/repositories/1-commits-view-task`;
@@ -37,12 +37,15 @@ const REFRESHED = "synthetic-refreshed-access-token-0123456789";
 
 /** Runs the native stage of a review view task up to the end, with `run` standing for runAxExecution. */
 async function runStage(run: (input: { onPersistedOutput?: (stream: "stdout" | "stderr", chunk: string) => void }) => Promise<number>,
-  options: { withOutput?: boolean } = {}) {
+  options: { withOutput?: boolean; privateOutput?: string; receiptHash?: string } = {}) {
   vi.clearAllMocks();
   h.acquire.mockResolvedValue({ token: "reservation-token", executionJson: null });
-  h.credentialFiles.mockResolvedValue({ env: {}, privateFiles: [] });
-  h.prepare.mockResolvedValue({ task: { name: "sandbox", atespace: "space" }, executionId: "agent-x", requestHash: "a".repeat(64),
-    requestPath: "/workspace/request.json", directory: "/workspace/execution" });
+  const privateQuestion = options.privateOutput !== undefined;
+  h.credentialFiles.mockResolvedValue({ env: {}, privateFiles: privateQuestion ? [{ path: ".codex/auth.json", content: "{}" }] : [] });
+  const execution = { task: { name: "sandbox", atespace: "space" }, executionId: "agent-x", requestHash: "a".repeat(64),
+    requestPath: "/workspace/execution/inputs/123e4567-e89b-12d3-a456-426614174000/request.json", directory: "/workspace/execution" };
+  h.prepare.mockResolvedValue(execution);
+  h.prepareEvidence.mockResolvedValue(execution);
   h.bind.mockResolvedValue(undefined);
   h.release.mockResolvedValue(undefined);
   h.refresh.mockResolvedValue(undefined);
@@ -54,6 +57,11 @@ async function runStage(run: (input: { onPersistedOutput?: (stream: "stdout" | "
   const task = { id: "view-task", status: "RUNNING", runOwner: "owner", runClaimUntil: new Date(Date.now() + 60_000).toISOString(),
     trigger: "MR_REVIEW_VIEW", agent: "codex", project: { id: 1, pathWithNamespace: "fe/app" }, mergeRequest: { iid: 3 }, workspacePath: WORKSPACE,
     payload: { providerResolved: { actual: "default", nativeMethod: "oauth", credentialId: "cred-1" } } };
+  const getTask = vi.fn(async () => privateQuestion ? {
+    ...task, privateReviewQuestion: true, trigger: "SESSION_ASK",
+    ...(h.run.mock.calls.length ? { runnerExecution: { execution, phase: "exited", exitCode: 0,
+      offsets: { stdout: Buffer.byteLength(options.privateOutput!), stderr: 0 } } } : {}),
+  } : task);
   const injection = { credentialId: "cred-1", agent: "codex" as const, method: "oauth" as const,
     hostDir: "/host/credentials/cred-1", serverDir: credentialServerDir(config, "cred-1") };
   const order: string[] = [];
@@ -64,15 +72,25 @@ async function runStage(run: (input: { onPersistedOutput?: (stream: "stdout" | "
   const output: Array<[string, string]> = [];
   const onOutput = vi.fn((stream: string, chunk: string) => { order.push("output"); output.push([stream, chunk]); });
   const addLog = vi.fn(async () => undefined);
+  const storeAnswer = vi.fn(async () => { order.push("stage"); return true; });
+  const readFile = vi.fn(async function* (_ref: unknown, filename: string) {
+    if (filename.endsWith("/result.json")) {
+      yield Buffer.from(JSON.stringify({ version: 1, executionId: execution.executionId, requestHash: options.receiptHash ?? execution.requestHash, exitCode: 0 }));
+      return;
+    }
+    yield Buffer.from(options.privateOutput!);
+  });
   const stage = runTaskAxNativeAgent({
-    store: { getTask: vi.fn(async () => task), redactStoredTaskText, addLog } as never,
+    store: { getTask, redactStoredTaskText, addLog } as never,
     db: { $queryRaw: vi.fn(async () => [{ now: new Date() }]),
       agentCredential: { findUnique: vi.fn(async () => ({ id: "cred-1", agent: "codex", method: "oauth", disabledReason: null, storageDir: null })) } } as never,
-    config, guest: {} as never, taskRef: { name: "sandbox", atespace: "space" }, taskId: task.id, runOwner: "owner", stage: "round-g1",
+    config, guest: { readFile } as never, taskRef: { name: "sandbox", atespace: "space" }, taskId: task.id, runOwner: "owner",
+    stage: privateQuestion ? "initial" : "round-g1",
+    ...(privateQuestion ? { evidenceOnly: true, privateQuestion: { stage: storeAnswer } } : {}),
     options: { taskId: task.id, agent: "codex", workspaceContainerPath: WORKSPACE, projectPath: "fe/app", prompt: "group round" } as never,
-    injection, timeoutMs: 1000, redactor: createTaskRedactor({ secrets: [] }), ...(options.withOutput === false ? {} : { onOutput }),
+    injection, timeoutMs: 1000, redactor: createTaskRedactor({ secrets: [] }), ...(options.withOutput === false || privateQuestion ? {} : { onOutput }),
   });
-  return { stage, onOutput, output, order, redactStoredTaskText, addLog };
+  return { stage, onOutput, output, order, redactStoredTaskText, addLog, storeAnswer, readFile, execution };
 }
 
 describe("runTaskAxNativeAgent hands the output to its caller (!658 review, !662 review)", () => {
@@ -121,5 +139,36 @@ describe("runTaskAxNativeAgent hands the output to its caller (!658 review, !662
     expect(f.output.filter(([stream]) => stream === "stderr").reduce((total, [, chunk]) => total + Buffer.byteLength(chunk), 0))
       .toBeLessThanOrEqual(AX_ROUND_OUTPUT_MAX_BYTES.stderr);
     expect(f.addLog).toHaveBeenCalledWith("view-task", "system", expect.stringContaining("AX round output exceeded 16 MiB on stdout"));
+  });
+});
+
+describe("private native output", () => {
+  const output = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: `private final ${REFRESHED}` } }) + "\n";
+
+  it("reads the same sealed output from byte zero, stages a scrubbed answer and then releases the credential", async () => {
+    const f = await runStage(async () => 0, { privateOutput: output });
+    await expect(f.stage).resolves.toBe(0);
+    expect(f.storeAnswer).toHaveBeenCalledWith("view-task", "owner", f.execution, "private final [REDACTED]");
+    expect(f.storeAnswer.mock.invocationCallOrder[0]).toBeLessThan(h.refresh.mock.invocationCallOrder[0]!);
+    expect(h.refresh.mock.invocationCallOrder[0]).toBeLessThan(h.release.mock.invocationCallOrder[0]!);
+    expect(f.redactStoredTaskText).not.toHaveBeenCalled();
+    expect(f.addLog).not.toHaveBeenCalled();
+    expect(f.onOutput).not.toHaveBeenCalled();
+  });
+
+  it("releases a confirmed exit with no final answer for the worker to fail privately", async () => {
+    const f = await runStage(async () => 0, { privateOutput: '{"type":"thread.started"}\n' });
+    await expect(f.stage).resolves.toBe(0);
+    expect(f.storeAnswer).not.toHaveBeenCalled();
+    expect(h.release).toHaveBeenCalledOnce();
+    expect(f.addLog).not.toHaveBeenCalled();
+  });
+
+  it("never reads answer text for a different receipt", async () => {
+    const f = await runStage(async () => 0, { privateOutput: output, receiptHash: "b".repeat(64) });
+    await expect(f.stage).rejects.toThrow("Private AX answer could not be verified");
+    expect(f.readFile).toHaveBeenCalledOnce();
+    expect(f.storeAnswer).not.toHaveBeenCalled();
+    expect(h.release).not.toHaveBeenCalled();
   });
 });
