@@ -979,7 +979,7 @@ export class Worker {
     if (this.axLoaded && runnerAbortController.signal.aborted) return undefined;
     // PostgreSQL preserves the original retained Docker phase inside the claim
     // transaction. A stale pre-claim read must not permit checkout or redispatch.
-    const retainedDocker = !axRuntime && Boolean(task.mergeRequest);
+    const retainedDocker = !axRuntime && Boolean(task.mergeRequest) && agentHandler?.workspace !== "snapshot";
     const now = new Date();
     const runningTask = await this.store.claimProcessTask({
       taskId: task.id,
@@ -1976,16 +1976,17 @@ export class Worker {
             onStdout: (line: string) => sink("stdout", line),
             onStderr: (line: string) => sink("stderr", line),
           };
-          return executionTask.containerId
-            ? await this.runner.executePromptInContainer({ ...options, containerName: executionTask.containerId,
-              beforeRetainedDispatch: async ({ containerId, imageId }) => {
-                const { id, containerId: containerName, workspacePath, headSha } =
-                  await this.ensureTaskRunnableForRunner(executionTask, runOwner);
-                return Boolean(containerName && workspacePath && headSha &&
-                  await this.store.recordDockerRetainedExecution({ taskId: id, runOwner, containerName,
-                    containerId, imageId, workspacePath, headSha }));
-              } }, events)
-            : await this.runner.executePrompt(options, events);
+          const launchTask = executionTask;
+          const { id, containerId: containerName, workspacePath, headSha } = launchTask;
+          if (!containerName) return this.runner.executePrompt(options, events);
+          return this.runner.executePromptInContainer({ ...options, containerName,
+            beforeRetainedDispatch: async ({ containerId, imageId }) => {
+              const current = await this.ensureTaskRunnableForRunner(launchTask, runOwner);
+              return Boolean(workspacePath && headSha && current.containerId === containerName &&
+                current.workspacePath === workspacePath && current.headSha === headSha &&
+                await this.store.recordDockerRetainedExecution({ taskId: id, runOwner, containerName,
+                  containerId, imageId, workspacePath, headSha }));
+            } }, events);
         };
 
         /**
