@@ -14,12 +14,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Reproduce the old failure and prove the fixed Server reaches healthz
         shell: bash
         run: |
           set -euo pipefail
-          candidate="$(git rev-parse HEAD^)"
+          candidate=38ebddd5a212813f8668af526ba6e04513117eb8
+          git diff --exit-code "$candidate" HEAD -- . ':(exclude).github/workflows/ci-and-release.yml'
           old='ghcr.io/linghaosu/dev-agent-server@sha256:0155eadf68dcb1c33bb66c50334c77c5d7f71110ee650396848834d939fcc074'
           postgres='ghcr.io/linghaosu/dev-agent-postgres@sha256:4154f219101a0ab80719e9210d31c2ceb98b905c0a6bea16315c0638bfc1b6d9'
           trap 'docker rm -f retained-db retained-redis retained-old retained-fixed retained-fixture >/dev/null 2>&1 || true; docker network rm retained-verify >/dev/null 2>&1 || true' EXIT
