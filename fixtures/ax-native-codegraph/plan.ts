@@ -17,7 +17,7 @@ for (const mode of ["enabled", "disabled"] as const) {
     codexConfigOverrides: [
       // The synthetic endpoint uses the standard Responses tool wire format.
       "model=gpt-5.5", "cli_auth_credentials_store=file",
-      ...(mode === "enabled" ? ["mcp_servers.codegraph.required=true"] : []),
+      ...(mode === "enabled" ? ["mcp_optional_startup_grace_ms=0", "mcp_servers.codegraph.startup_timeout_sec=5"] : []),
       `openai_base_url=http://127.0.0.1:14189/${mode}/v1`,
     ],
     env: {
