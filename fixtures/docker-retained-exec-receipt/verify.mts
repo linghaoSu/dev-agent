@@ -1,15 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { constants } from "node:fs";
-import { open, mkdtemp, mkdir, rename, rm, stat, writeFile, readFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, stat, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { createLocalDockerControlledDriver } from "../../apps/server/src/task-control-runtime.ts";
+import { createRetainedExecReceipts, retainedExecCommandHash, type RetainedExecBinding } from "../../apps/server/src/runtime/docker/retained-exec-receipt.ts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const url = process.env.DATABASE_URL;
@@ -37,17 +36,14 @@ const script = `
   }, 20);
 `;
 const command = ["/usr/local/bin/node", "-e", script];
-const digest = (buffer: Buffer) => createHash("sha256").update(buffer).digest("hex");
-type Binding = { taskId: string; execId: string; containerId: string; imageId: string; claim: string };
-type Receipt = Binding & { exitCode: number; stdoutSha: string; stderrSha: string };
 
-async function bindingFor(taskId: string): Promise<Binding> {
-  const rows = await db.$queryRaw<Binding[]>`SELECT "taskId", "execId", "containerId", "imageId", claim
+async function bindingFor(taskId: string): Promise<RetainedExecBinding> {
+  const rows = await db.$queryRaw<RetainedExecBinding[]>`SELECT "taskId", "execId", "containerId", "imageId", claim AS "originalOwner", "workspacePath", "headSha", "commandHash"
     FROM "FixtureRetainedExec" WHERE "taskId" = ${taskId}`;
   assert.equal(rows.length, 1);
   return rows[0]!;
 }
-async function inspect(binding: Binding) {
+async function inspect(binding: RetainedExecBinding) {
   const container = await engine.inspectContainer(binding.containerId);
   const execution = await engine.inspectExec(binding.execId);
   assert.equal(container.Id, binding.containerId);
@@ -64,18 +60,12 @@ async function observe(spool: string, taskId: string) {
     WHERE b."taskId" = t.id AND t.id = ${taskId} AND t.status = 'RUNNING'
       AND t."runOwner" = b.claim AND t."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC') AND NOT b.dispatched`;
   assert.equal(dispatched, 1);
-  const { stdout, stderr } = await engine.runAttachedStreams(binding.execId);
-  assert(stdout.length + stderr.length <= limit, "combined output exceeded its budget");
-  const exited = await wait("exact Engine exit", async () => {
+  const output = await engine.runAttachedStreams(binding.execId);
+  await wait("exact Engine exit", async () => {
     const value = await inspect(binding);
     return value.Running ? undefined : value;
   });
-  assert.equal(exited.ExitCode, 23);
-  const receipt: Receipt = { ...binding, exitCode: exited.ExitCode, stdoutSha: digest(stdout), stderrSha: digest(stderr) };
-  for (const [name, bytes] of [["stdout", stdout], ["stderr", stderr], ["receipt.partial", JSON.stringify(receipt)]] as const) {
-    await writeFile(join(spool, name), bytes, { flag: "wx", mode: 0o600 });
-  }
-  await rename(join(spool, "receipt.partial"), join(spool, "receipt.json"));
+  await createRetainedExecReceipts(spool, engine, limit).publish(binding, output);
 }
 async function wait<T>(name: string, read: () => Promise<T | undefined>): Promise<T> {
   const until = Date.now() + 8_000;
@@ -95,9 +85,11 @@ async function worker(spool: string, taskId: string, containerId: string) {
   const owner = "original-worker";
   assert(await claim(taskId, owner));
   const imageId = (await engine.inspectContainer(containerId)).Image;
+  const task = await store.getTask(taskId);
+  assert(task?.workspacePath && task.headSha);
   const execId = await engine.createExec(containerId, command, cwd, false, true);
-  assert.equal(await db.$executeRaw`INSERT INTO "FixtureRetainedExec" ("taskId", "execId", "containerId", "imageId", claim)
-    VALUES (${taskId}, ${execId}, ${containerId}, ${imageId}, ${owner})`, 1);
+  assert.equal(await db.$executeRaw`INSERT INTO "FixtureRetainedExec" ("taskId", "execId", "containerId", "imageId", claim, "workspacePath", "headSha", "commandHash")
+    VALUES (${taskId}, ${execId}, ${containerId}, ${imageId}, ${owner}, ${task.workspacePath}, ${task.headSha}, ${retainedExecCommandHash(command)})`, 1);
   const child = start("observe", spool, taskId);
   assert(child.pid);
   await writeFile(join(spool, "observer-pid"), String(child.pid), { flag: "wx", mode: 0o600 });
@@ -107,16 +99,7 @@ async function worker(spool: string, taskId: string, containerId: string) {
 function start(...args: string[]) {
   return spawn(process.execPath, ["--import", "tsx", process.argv[1]!, ...args], { stdio: ["ignore", "ignore", "inherit"] });
 }
-async function readPrivate(spool: string, filename: string) {
-  const file = await open(join(spool, filename), constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const metadata = await file.stat();
-    assert(metadata.isFile() && metadata.uid === process.getuid?.() && (metadata.mode & 0o777) === 0o600);
-    assert(metadata.size <= limit, "fixture output exceeded its read budget");
-    return await file.readFile();
-  } finally { await file.close(); }
-}
-async function readResult(spool: string, binding: Binding, owner: string) {
+async function readResult(spool: string, binding: RetainedExecBinding, owner: string) {
   async function assertHeld() {
     const [current] = await db.$queryRaw<{ owned: boolean }[]>`SELECT EXISTS (
       SELECT id FROM "Task" WHERE id = ${binding.taskId} AND status = 'RUNNING' AND "runOwner" = ${owner}
@@ -125,14 +108,7 @@ async function readResult(spool: string, binding: Binding, owner: string) {
   }
   await assertHeld();
   assert.deepEqual(await bindingFor(binding.taskId), binding);
-  const receipt = JSON.parse((await readPrivate(spool, "receipt.json")).toString("utf8")) as Receipt;
-  const execution = await inspect(binding);
-  assert(!execution.Running && execution.ExitCode === receipt.exitCode);
-  const [stdout, stderr] = await Promise.all([readPrivate(spool, "stdout"), readPrivate(spool, "stderr")]);
-  assert(stdout.length + stderr.length <= limit);
-  assert.deepEqual(receipt, { ...binding, exitCode: execution.ExitCode, stdoutSha: digest(stdout), stderrSha: digest(stderr) });
-  await assertHeld();
-  return { stdout, stderr, exitCode: receipt.exitCode };
+  return createRetainedExecReceipts(spool, engine, limit).read(binding, assertHeld);
 }
 async function run() {
   const root = await mkdtemp(join(tmpdir(), "engine-exec-receipt-"));
@@ -144,12 +120,13 @@ async function run() {
   let containerId: string | undefined, first: ReturnType<typeof spawn> | undefined;
   try {
     await db.$executeRaw`CREATE TABLE "FixtureRetainedExec" ("taskId" text PRIMARY KEY, "execId" text UNIQUE NOT NULL,
-      "containerId" text NOT NULL, "imageId" text NOT NULL, claim text NOT NULL, dispatched boolean NOT NULL DEFAULT false)`;
+      "containerId" text NOT NULL, "imageId" text NOT NULL, claim text NOT NULL, dispatched boolean NOT NULL DEFAULT false,
+      "workspacePath" text NOT NULL, "headSha" text NOT NULL, "commandHash" text NOT NULL)`;
     containerId = docker("run", "--detach", "--network", "none", "--mount", `type=bind,source=${workspace},target=${cwd}`,
       "--entrypoint", "/usr/bin/sleep", image!, "infinity");
     const { task } = await store.reserveMergeRequestReviewTask({ trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" },
       project: { id: 171, pathWithNamespace: "synthetic/project" }, mergeRequest: { iid: 1, title: "Fixture", sourceBranch: "fixture", targetBranch: "main" },
-      payload: {}, headSha: "a".repeat(40) });
+      payload: {}, headSha: "a".repeat(40), workspacePath: workspace });
     first = start("worker", spool, task.id, containerId);
     const firstExit = once(first, "exit");
     const observer = await wait("independent observer process", () => readFile(join(spool, "observer-pid"), "utf8").catch(() => undefined));
@@ -165,18 +142,23 @@ async function run() {
     process.kill(Number(observer), 0);
     assert.deepEqual(await inspect(binding), running);
     assert.equal(await db.$executeRaw`UPDATE "Task" SET "runClaimUntil" = TIMESTAMP '1970-01-01'
-      WHERE id = ${task.id} AND "runOwner" = ${binding.claim}`, 1);
+      WHERE id = ${task.id} AND "runOwner" = ${binding.originalOwner}`, 1);
     assert(await claim(task.id, "replacement"));
-    await assert.rejects(readResult(spool, binding, binding.claim), /claim was replaced/u);
+    await assert.rejects(readResult(spool, binding, binding.originalOwner), /claim was replaced/u);
+    assert.equal(await readResult(spool, binding, "replacement"), undefined);
     docker("exec", containerId, "/usr/bin/touch", "/tmp/release");
-    await wait("published receipt", () => stat(join(spool, "receipt.json")).catch(() => undefined));
-    const result = await readResult(spool, binding, "replacement");
+    const result = await wait("published receipt", () => readResult(spool, binding, "replacement"));
     assert.equal(result.stdout.toString(), "opened\nclosed\n");
     assert.equal(result.stderr.toString(), "diagnostic\nexit\n");
     assert.equal(result.exitCode, 23);
-    await assert.rejects(readResult(spool, binding, binding.claim), /claim was replaced/u);
+    await assert.rejects(readResult(spool, binding, binding.originalOwner), /claim was replaced/u);
     await assert.rejects(readResult(spool, { ...binding, execId: "0".repeat(64) }, "replacement"));
-    await writeFile(join(spool, "stdout"), Buffer.alloc(limit + 1));
+    const receipts = createRetainedExecReceipts(spool, engine, limit);
+    await assert.rejects(receipts.read({ ...binding, headSha: "f".repeat(40) }, async () => {}), /receipt binding changed/u);
+    await assert.rejects(receipts.publish(binding, result), { code: "EEXIST" });
+    const receipt = join(spool, `${binding.execId}.json`);
+    assert.equal((await stat(receipt)).mode & 0o777, 0o600);
+    await writeFile(receipt, Buffer.alloc(32 * 1024));
     await assert.rejects(readResult(spool, binding, "replacement"), /exceeded its read budget/u);
     console.log("exact Engine exec, surviving observer, private bounded stdout/stderr, exit=23, second owner verified, stale owner/wrong exec/oversized output refused");
   } finally {
