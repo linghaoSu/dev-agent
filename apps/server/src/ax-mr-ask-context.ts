@@ -137,8 +137,10 @@ function evidenceForSelection(selection: ReviewViewAskSelection, files: GitLabFi
       ((endSide ?? side) === "old" ? row.oldLine : row.newLine) === endLine);
     if (end < start) continue;
     if (end - start + 1 > selectedMaxLines) break;
-    const lines = hunk.lines.slice(Math.max(start - selectedContextLines, 0), end + selectedContextLines + 1);
-    if (Buffer.byteLength(JSON.stringify(lines)) > selectedMaxBytes) break;
+    const required = hunk.lines.slice(start, end + 1);
+    if (Buffer.byteLength(JSON.stringify(required)) > selectedMaxBytes) break;
+    const context = hunk.lines.slice(Math.max(start - selectedContextLines, 0), end + selectedContextLines + 1);
+    const lines = Buffer.byteLength(JSON.stringify(context)) <= selectedMaxBytes ? context : required;
     return { ...locator, status: "available" as const, lines };
   }
   return missing;

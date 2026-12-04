@@ -109,6 +109,22 @@ describe("AX MR /ask diff context", () => {
     expect(context.files.some((entry: { newPath: string }) => entry.newPath === newPath)).toBe(false);
   });
 
+  it("keeps the selected rows when a neighboring line exceeds the context budget", async () => {
+    const selected = reviewViewAskSelection(view, { ...range, anchor: { ...range.anchor, endSide: "new", endLine: 1 } });
+    if (!selected.ok) throw new Error("missing selection");
+    const input = fixture();
+    input.gitlab.getMergeRequestDiffVersion.mockResolvedValueOnce({
+      ...version, internal: "", diffs: [{
+        old_path: "src/run.ts", new_path: "src/run.ts",
+        diff: "@@ -1,2 +1,2 @@\n-old\n+new\n " + "X".repeat(17 * 1024),
+      }],
+    });
+    const context = JSON.parse(await loadAxMrAskContext({ ...input, selection: selected.selection }));
+    expect(context.mergeRequest.selection).toMatchObject({
+      status: "available", lines: [{ oldLine: 1, text: "old" }, { newLine: 1, text: "new" }],
+    });
+  });
+
   it("refuses a stale or mismatched comparison before reading any selected code", async () => {
     const anotherSha = "e".repeat(40);
     expect(reviewViewAskSelection(view, { ...range, baseSha: anotherSha })).toMatchObject({ error: "review_view_stale" });
