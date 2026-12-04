@@ -1,4 +1,4 @@
-import { isAxMergeRequestAsk } from "./runner-route.ts";
+import { isAxMergeRequestAsk, savedRunnerRoute } from "./runner-route.ts";
 
 import type {
   CreateIssueDiscussionNoteRequest,
@@ -64,6 +64,7 @@ export interface GitLabNoteClient {
   createMergeRequestNote(request: CreateNoteRequest): Promise<GitLabNote | void>;
   createIssueNote(request: CreateIssueNoteRequest): Promise<GitLabNote | void>;
   updateMergeRequestNote?(request: UpdateNoteRequest): Promise<void>;
+  getMergeRequestNote?: GitLabClient["getMergeRequestNote"];
   updateIssueNote?(request: UpdateIssueNoteRequest): Promise<void>;
   createMergeRequestDiscussion?(request: CreateMergeRequestDiscussionRequest): Promise<GitLabCreatedDiscussion | undefined | void>;
   createMergeRequestDiscussionNote?(request: CreateMergeRequestDiscussionNoteRequest): Promise<GitLabNote | void>;
@@ -258,6 +259,7 @@ export class GitLabReporter {
         ...(options.hiddenFindingIndexes?.length ? { hiddenFindingIndexes: options.hiddenFindingIndexes } : {}),
         ...(options.footerLines?.length ? { footerLines: [...options.footerLines] } : {}),
       }),
+      { confirmLostUpdateAck: task.trigger === "SLASH_REVIEW" && savedRunnerRoute(task) !== "ax" },
     );
     if (await this.writeReviewFollowupReply(task, logs, taskUrl, "success")) {
       return undefined;
@@ -397,20 +399,38 @@ export class GitLabReporter {
     );
   }
 
+  private async confirmUpdatedReviewNote(target: Omit<UpdateNoteRequest, "body">, body: string, updateError: unknown): Promise<boolean> {
+    if (!this.client.getMergeRequestNote) return false;
+    const outcome = classifyGitLabReportError(updateError);
+    if (!outcome.retryable || outcome.statusCode !== undefined) return false;
+    try {
+      const note = await this.client.getMergeRequestNote(target.projectId, target.mergeRequestIid, target.noteId, {
+        signal: AbortSignal.timeout(2_500), maxBytes: 512 * 1024,
+      });
+      return (typeof note.id === "string" || Number.isSafeInteger(note.id)) && String(note.id) === String(target.noteId) &&
+        (note.project_id === undefined || String(note.project_id) === String(target.projectId)) &&
+        (note.noteable_iid === undefined || note.noteable_iid === target.mergeRequestIid) &&
+        (note.noteable_type === undefined || note.noteable_type === "MergeRequest") &&
+        !note.system && !note.internal && !note.confidential && note.body === body;
+    } catch {
+      return false;
+    }
+  }
+
   private async writeTaskNote(
     task: Task,
     body: string,
-    options: { createIfMissing?: boolean } = {},
+    options: { createIfMissing?: boolean; confirmLostUpdateAck?: boolean } = {},
   ): Promise<string | undefined> {
     const createIfMissing = options.createIfMissing ?? true;
     if (task.mergeRequest) {
       if (task.statusNoteId && this.client.updateMergeRequestNote) {
-        await this.client.updateMergeRequestNote({
-          projectId: task.project.id,
-          mergeRequestIid: task.mergeRequest.iid,
-          noteId: task.statusNoteId,
-          body,
-        });
+        const target = { projectId: task.project.id, mergeRequestIid: task.mergeRequest.iid, noteId: task.statusNoteId };
+        try {
+          await this.client.updateMergeRequestNote({ ...target, body });
+        } catch (error) {
+          if (!options.confirmLostUpdateAck || !await this.confirmUpdatedReviewNote(target, body, error)) throw error;
+        }
         return task.statusNoteId;
       }
       if (!createIfMissing) {

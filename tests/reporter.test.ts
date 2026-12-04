@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -11,7 +13,7 @@ import {
   notableEventText,
 } from "../apps/server/src/reporter.ts";
 import { formatIssuePlanWorkspaceChangesLog } from "../apps/server/src/workspace-changes.ts";
-import type { CreateMergeRequestDiscussionRequest } from "../packages/gitlab/src/index.ts";
+import { GitLabClient, type CreateMergeRequestDiscussionRequest } from "../packages/gitlab/src/index.ts";
 import type { AgentLog, Task, TaskStatus } from "../packages/shared/src/index.ts";
 
 const policyStatuses: TaskStatus[] = ["FAILED_POLICY", "COMPLETED_WITH_POLICY_VIOLATION"];
@@ -421,6 +423,54 @@ describe("GitLabReporter", () => {
     expect(updates[0]?.body).toContain("CI Agent 任务已完成");
     expect(updates[0]?.body).toContain("review complete");
   });
+
+  it.each(["lost ACK", "different note body", "different note id", "explicit rejection"] as const)(
+    "checks the exact updated review note only after transport uncertainty (%s)", async mode => {
+      const route = "/api/v4/projects/1/merge_requests/7/notes/1234";
+      const requests: Array<{ method?: string; path?: string }> = [];
+      let visibleBody = "review queued";
+      const server = createServer(async (request, response) => {
+        requests.push({ method: request.method, path: request.url });
+        if (request.url !== route) return response.writeHead(404).end();
+        if (request.method === "PUT") {
+          if (mode === "explicit rejection") return response.writeHead(403).end("forbidden");
+          let body = "";
+          for await (const chunk of request) body += String(chunk);
+          if (mode === "lost ACK" || mode === "different note id") visibleBody = JSON.parse(body).body;
+          // Model a committed update whose HTTP response never reaches the caller.
+          return response.destroy();
+        }
+        if (request.method !== "GET") return response.writeHead(405).end();
+        return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+          id: mode === "different note id" ? 1235 : 1234, project_id: 1,
+          noteable_iid: 7, noteable_type: "MergeRequest", body: visibleBody,
+        }));
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      try {
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("Cannot bind synthetic GitLab HTTP server");
+        const client = new GitLabClient({ baseUrl: `http://127.0.0.1:${address.port}`, token: "synthetic", requestTimeoutMs: 2_000 });
+        const reporter = new GitLabReporter(client, "https://bot.example/tasks");
+        const task = baseTask({ trigger: "SLASH_REVIEW", statusNoteId: "1234", headSha: "a".repeat(40) });
+        const report = reporter.reportSuccess(task, ["normal review complete"]);
+        if (mode === "lost ACK") {
+          await report;
+          expect(visibleBody).toContain("normal review complete");
+          expect(visibleBody).toContain("CI Agent 任务已完成");
+        } else {
+          await expect(report).rejects.toThrow(mode === "explicit rejection" ? /403/u : /fetch failed/u);
+          if (mode !== "different note id") expect(visibleBody).toBe("review queued");
+        }
+        expect(requests).toEqual(mode === "explicit rejection" ? [{ method: "PUT", path: route }] :
+          [{ method: "PUT", path: route }, { method: "GET", path: route }]);
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+      }
+    },
+  );
 
   it("updates an existing status note for a suppressed terminal task without creating a new note", async () => {
     const updates: Array<{ projectId: number | string; mergeRequestIid: number; noteId: number | string; body: string }> = [];
