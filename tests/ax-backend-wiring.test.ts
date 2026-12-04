@@ -139,7 +139,8 @@ describe("server entry point AX wiring (index.ts syntax tree)", () => {
     });
     // 2.9 R3: the loaded backend serves the process-wide AX duties (the 30s sweep, reconciliation, sandbox retirement,
     // the shutdown drain). 2.9 R4a: the worker takes it as `axRollout` only when the main backend is not AX, and the app takes
-    // its database only for the native credential lock; the rest of the app still follows the main backend. 2.9 R5: the
+    // its database for the native credential lock and its controlled runtime for scoped CLI control. Other app services
+    // still follow the main backend. 2.9 R5: the
     // SessionManager takes the Session adapter whenever AX is loaded and decides per task which Sessions run on it.
     const reads: ts.Identifier[] = [];
     const visitReads = (node: ts.Node): void => {
@@ -163,7 +164,13 @@ describe("server entry point AX wiring (index.ts syntax tree)", () => {
       while (!(ts.isObjectLiteralExpression(node.parent) && ts.isCallExpression(node.parent.parent))) node = node.parent;
       return [handedTo(read), node.getText()];
     });
-    expect(handed).toEqual([
+    const cliControl = handed.filter(([target, value]) => target === "createServerApp" && value?.includes("{ cliControl:"));
+    expect(cliControl).toHaveLength(3);
+    const [controlHandoff] = [...new Set(cliControl.map(([, value]) => value))];
+    expect(controlHandoff).toContain("loadedAxBackend?.worker.controlled");
+    expect(controlHandoff).toContain("store: loadedAxBackend.worker.controlled.store");
+    expect(controlHandoff).toContain("loadedAxBackend.worker.guest, axBackend ? undefined : config.axProjects ?? []");
+    expect(handed.filter(read => !cliControl.includes(read))).toEqual([
       ["SessionManager", "loadedAxBackend?.sessions"],
       ["createWorkerForQueue", "...(axBackend || !loadedAxBackend ? {} : { axRollout: loadedAxBackend.worker })"],
       ["createWorkerForQueue", "...(axBackend || !loadedAxBackend ? {} : { axRollout: loadedAxBackend.worker })"],
