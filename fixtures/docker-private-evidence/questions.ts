@@ -95,15 +95,21 @@ export async function prepareDockerPrivateQuestions() {
           SET "stagedExecution" = jsonb_set("stagedExecution", '{responsesGrant,expiresAt}', '0'::jsonb)
           WHERE id = $1`, questionId);
       },
-      async create() {
+      async expireProcessClaim(taskId: string, runOwner: string) {
+        assert.equal(await db.$executeRawUnsafe(`UPDATE "Task"
+          SET "runClaimUntil" = clock_timestamp() AT TIME ZONE 'UTC' - interval '1 second'
+          WHERE id = $1 AND "runOwner" = $2 AND status = 'RUNNING'`, taskId, runOwner), 1);
+      },
+      async create(runtimeId?: string) {
         const expiresAt = new Date(Date.now() + 120_000);
         const binding = await privateTasks.createDocker(viewer, randomUUID(), selection, "Synthetic private question", expiresAt,
           { project, mergeRequest }, { model: "gpt-6.2-sol", credentialId: "fixture-private-account" });
         if (!binding) throw new Error("Fixture question was not created");
         const runOwner = "fixture-worker";
         await db.$executeRawUnsafe(`
-          UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = $3
-          WHERE id = $1`, binding.taskId, runOwner, expiresAt);
+          UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = $3,
+            "payloadJson" = "payloadJson" || jsonb_build_object('privateDockerRuntimeId', $4::text)
+          WHERE id = $1`, binding.taskId, runOwner, expiresAt, runtimeId ?? null);
         return { ...binding, runOwner, gitlabUserId: viewer.gitlabUserId, selection };
       },
       async assertNoTaskContext(taskId: DockerPrivateEvidenceIdentity["taskId"], text: string) {

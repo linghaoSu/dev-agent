@@ -899,12 +899,17 @@ export class Worker {
     }
     const privateQuestion = task.privateReviewQuestion === true;
     if (privateQuestion && savedRunnerRoute(task) === "docker") {
-      if (task.status === "PENDING" && task.trigger === "SESSION_ASK" && task.agent === "codex" && !task.command) {
+      if (task.trigger === "SESSION_ASK" && task.agent === "codex" && !task.command &&
+          (task.status === "PENDING" || task.runOwner)) {
         const runOwner = processTaskRunOwner();
         await this.preparation.privateQuestions?.dispatchDocker?.({
           taskId, runOwner, signal: runnerAbortController.signal,
+          expiredRunOwner: task.status === "RUNNING" ? task.runOwner : undefined,
           claimUntil: new Date(Date.now() + PROCESS_TASK_CLAIM_TIMEOUT_MS),
           watchClaim: () => this.startRunnerCancellationWatcher(taskId, runOwner, runnerAbortController, () => undefined, undefined, true),
+        }).catch(async () => {
+          // The database owns retries. A failed BullMQ job retains this task's stable job ID.
+          await this.store.addLog(taskId, "system", "Private Docker question delivery interrupted; waiting for recovery").catch(() => undefined);
         });
       }
       return undefined;

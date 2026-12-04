@@ -70,7 +70,10 @@ jobs:
           docker build -f docker/postgres.Dockerfile -t private-evidence-postgres .
           postgres="$(docker run -d --rm -p 127.0.0.1::5432 \
             -e POSTGRES_PASSWORD=integration -e POSTGRES_DB=ci_agent_test private-evidence-postgres)"
-          trap 'docker stop "$postgres" >/dev/null' EXIT
+          trap 'docker stop "$postgres" ${redis:+"$redis"} >/dev/null' EXIT
+          redis="$(docker run -d --rm -p 127.0.0.1::6379 redis:7-alpine)"
+          redis_port="$(docker port "$redis" 6379/tcp)"
+          export EVIDENCE_FIXTURE_REDIS="redis://127.0.0.1:${redis_port##*:}"
           port="$(docker port "$postgres" 5432/tcp)"
           for attempt in {1..30}; do
             if docker exec "$postgres" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi

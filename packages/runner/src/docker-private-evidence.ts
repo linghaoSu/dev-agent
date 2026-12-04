@@ -9,6 +9,29 @@ const workspace = "/tmp/evidence";
 const home = "/tmp/codex-home";
 const maxOutput = 1024 * 1024;
 const controlTimeout = 15_000;
+const privateAttemptLabel = "io.dev-agent.private-question.attempt";
+const localDocker = { host: "unix:///var/run/docker.sock" } as const;
+
+export async function localPrivateDockerEngineId(): Promise<string> {
+  const id = await docker(["info", "--format", "{{.ID}}"], { ...localDocker, timeout: 3000, stage: "private Engine identity" });
+  if (!/^[a-zA-Z0-9:_-]{16,128}$/.test(id)) throw new Error("Private Docker Engine identity unavailable");
+  return id;
+}
+
+export async function removePrivateDockerQuestionAttempt(attemptId: string, containerId?: string): Promise<boolean> {
+  if (!/^[a-f0-9]{32}$/.test(attemptId) || (containerId && !/^[a-f0-9]{64}$/.test(containerId))) return false;
+  async function matchingContainers() {
+    const result = await docker(["ps", "-aq", "--no-trunc", "--filter", `label=${privateAttemptLabel}=${attemptId}`],
+      { ...localDocker, stage: "private attempt lookup" });
+    return result ? result.split("\n") : [];
+  }
+  const ids = await matchingContainers();
+  if (ids.length > 1 || ids.some(id => !/^[a-f0-9]{64}$/.test(id) || (containerId && id !== containerId))) return false;
+  if (ids[0]) await docker(["rm", "-f", ids[0]], { ...localDocker, stage: "private attempt cleanup" });
+  if (containerId && await docker(["ps", "-aq", "--no-trunc", "--filter", `id=${containerId}`],
+    { ...localDocker, stage: "private container absence" })) return false;
+  return (await matchingContainers()).length === 0;
+}
 
 type EvidenceDockerRuntime = {
   /** Trusted image ID from the server composition. */
@@ -179,6 +202,7 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   try {
     const id = await runDocker([
       "create", "--name", name, "--interactive", "--pull", "never", ...transportArgs,
+      ...(runtime.stateless && runtime.dockerHost ? ["--label", `${privateAttemptLabel}=${input.attemptId}`] : []),
       "--user", "65534:65534", "--read-only", "--cap-drop", "ALL",
       "--security-opt", "no-new-privileges", "--log-driver", "none",
       "--pids-limit", "128", "--memory", "768m", "--cpus", "1",

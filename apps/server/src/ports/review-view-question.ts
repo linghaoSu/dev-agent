@@ -34,6 +34,7 @@ export interface DockerPrivateQuestionAdmission extends DockerPrivateQuestionLau
 export type DispatchDockerPrivateQuestion = (task: {
   taskId: string;
   runOwner: string;
+  expiredRunOwner?: string;
   claimUntil: Date;
   signal?: AbortSignal;
   watchClaim?: () => () => Promise<void>;
