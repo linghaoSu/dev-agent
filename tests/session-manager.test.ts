@@ -26,7 +26,7 @@ import { InMemoryStore, type RunPreferenceScope } from "../apps/server/src/store
 import { resetMirrorDegradedForTests } from "../apps/server/src/run-preference.ts";
 import { CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
 import { resetWorkspaceLeasesForTests, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease } from "../apps/server/src/workspace-lease.ts";
-import { InteractiveProcess, type DockerAgentRunner } from "../packages/runner/src/index.ts";
+import { InteractiveExecutableUnavailableError, InteractiveProcess, type DockerAgentRunner } from "../packages/runner/src/index.ts";
 import { createSecretRedactor } from "../packages/shared/src/index.ts";
 import type { AxOAuthSessionAdapter, AxSessionLaunch } from "../apps/server/src/ax-oauth-session.ts";
 import { AxInteractiveProcess, type AxInteractiveGuest } from "../packages/runner/src/ax/interactive.ts";
@@ -1034,6 +1034,29 @@ describe("SessionManager runtime ownership", () => {
     expect(process.terminate).toHaveBeenCalledTimes(1);
     expect(sessions.getAttachDetails(task.id)).toBeUndefined();
     expect(sessions.hasActiveProcess(task.id)).toBe(false);
+    await expect(store.getSession(task.id)).resolves.toMatchObject({ status: "CLOSED" });
+  });
+
+  it.each([false, true])("closes a missing Docker executable attempt without a ready terminal (OAuth: %s)", async oauth => {
+    const store = new InMemoryStore();
+    const task = await store.createTask(createReviewInput());
+    const process = Object.assign(new FakeInteractiveProcess(), {
+      waitForExecutable: async () => { throw new InteractiveExecutableUnavailableError(); },
+    });
+    const runner = { startInteractive: vi.fn(() => process) } as unknown as DockerAgentRunner;
+    const sessions = createEnforceSessionManager(store, oauth ? createOAuthConfig() : createConfig(), runner);
+    if (oauth) {
+      await expect(sessions.open(task)).resolves.toMatchObject({ waitingForAttach: true });
+      expect(runner.startInteractive).not.toHaveBeenCalled();
+      const socket = new FakeSocket();
+      await sessions.attach(task.id, oauthUser(1, "alice"), socket, { terminalProtocol: "ci-agent-terminal.v1" });
+      expect(socket.close).toHaveBeenCalledWith(4410, "agent_executable_unavailable");
+      expect(socket.sent).toEqual([]);
+    } else {
+      await expect(sessions.open(task)).rejects.toBeInstanceOf(InteractiveExecutableUnavailableError);
+    }
+    expect(process.terminate).toHaveBeenCalledOnce();
+    expect(sessions.getAttachDetails(task.id)).toBeUndefined();
     await expect(store.getSession(task.id)).resolves.toMatchObject({ status: "CLOSED" });
   });
 

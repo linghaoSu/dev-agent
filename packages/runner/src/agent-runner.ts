@@ -31,6 +31,8 @@ export interface InteractiveProcessHandle extends EventEmitter {
    * A lost observer reports transportError; only confirmed termination emits close.
    * Push-based transports deliver output without this capability. */
   resumeOutput?(): void;
+  /** Docker checks the selected executable inside the actual container before advertising a session. */
+  waitForExecutable?(signal?: AbortSignal): Promise<void>;
   /** Confirmed output modes at a recovered stream offset; contains no historical text. */
   getInitialTerminalModes?(): string;
   /** Read the last confirmed size; reject if a prior terminal operation is unconfirmed. */

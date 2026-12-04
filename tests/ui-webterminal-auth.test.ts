@@ -173,6 +173,7 @@ describe("WebTerminal preparation handshake", () => {
     expect(f.status).toHaveBeenLastCalledWith("disconnected");
     expect(f.terminal.options.disableStdin).toBe(true);
     expect(sessionTerminalCloseMessage({ code: 1011, reason: "" })).toContain("服务端无法连接终端");
+    expect(sessionTerminalCloseMessage({ code: 4410, reason: "agent_executable_unavailable" })).toContain("Runner 镜像找不到");
     expect(sessionTerminalCloseMessage({ code: 4401, reason: "Session token expired" })).toContain("会话已过期");
     expect(sessionTerminalCloseMessage({ code: 4401, reason: "GitLab authentication required" })).toContain("登录或连接凭据无效");
   });

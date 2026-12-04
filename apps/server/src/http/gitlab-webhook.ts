@@ -1,3 +1,4 @@
+import { InteractiveExecutableUnavailableError } from "@ci-agent/runner";
 // GitLab webhook route: authenticates and validates a delivery, then dispatches
 // it to the review / auto-fix / plan / slash-command handlers; the webhook inbox
 // replays parked deliveries through the same dispatcher. Moved out of
@@ -725,7 +726,8 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           }).catch(() => undefined);
           return commandReply.send({
             status: "session_open_failed",
-            reason: error instanceof SessionCredentialDeniedError ? error.reason : "busy_or_error",
+            reason: error instanceof SessionCredentialDeniedError ? error.reason :
+              error instanceof InteractiveExecutableUnavailableError ? "agent_executable_unavailable" : "busy_or_error",
             taskId: task.id,
           });
         }
@@ -741,7 +743,8 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
             body: formatSessionUrlNote(result),
           });
         }
-        return commandReply.send({ status: "session_opened", taskId: task.id, webUrl: result.webUrl, cliCommand: result.cliCommand });
+        return commandReply.send({ status: "session_opened", taskId: task.id, webUrl: result.webUrl, cliCommand: result.cliCommand,
+          ...(result.waitingForAttach ? { waitingForAttach: true } : {}) });
         } finally {
           releaseOpenClaim();
         }

@@ -1,4 +1,4 @@
-import { EventEmitter } from "node:events";
+import { addAbortListener, EventEmitter } from "node:events";
 import {
   spawn,
   type ChildProcess,
@@ -19,6 +19,13 @@ import type { AgentRunner } from "./agent-runner.ts";
 
 const RUNNER_AGENT_ENV = "CI_AGENT_RUNNER_AGENT";
 const INTERACTIVE_CLEANUP_ATTEMPTS = 3;
+const INTERACTIVE_STARTUP_TIMEOUT_MS = 120_000;
+
+export class InteractiveExecutableUnavailableError extends Error {
+  constructor() {
+    super("The runner cannot find the selected agent executable. Configure a runner image or a working executable for this agent.");
+  }
+}
 
 export interface DockerVolumeMount {
   source: string;
@@ -433,6 +440,7 @@ export class DockerAgentRunner implements AgentRunner {
 
   startInteractive(options: InteractiveSessionOptions): InteractiveProcess {
     const workspace = resolveWorkspaceContainerPath(options);
+    const startupMarker = "CI_AGENT_EXEC_" + randomBytes(16).toString("hex");
     const command = buildInteractiveRunnerCommand(
       buildRunnerCommand({
         agent: options.agent,
@@ -443,17 +451,18 @@ export class DockerAgentRunner implements AgentRunner {
         codexConfigOverrides: options.codexConfigOverrides,
         extraArgs: options.extraArgs,
       }),
-      workspace,
+      workspace, startupMarker,
     );
     // `secretEnv` reaches only the `docker run` form, as before: the exec form
     // runs inside a container whose environment was fixed at creation.
     const invocation = options.containerName
       ? buildDockerExecArgs({ containerName: options.containerName, env: options.env, command })
-      : this.buildDockerArgs(options, "interactive");
+      : this.buildDockerArgs(options, "interactive", startupMarker);
     const child = spawnDocker(invocation, "pipe");
     return new InteractiveProcess(
       child,
       options.containerName ? undefined : () => removeInteractiveContainer(options.taskId),
+      startupMarker,
     );
   }
 
@@ -620,6 +629,7 @@ export class DockerAgentRunner implements AgentRunner {
   private buildDockerArgs(
     options: ExecutePromptOptions | InteractiveSessionOptions,
     mode: "nonInteractive" | "interactive",
+    startupMarker?: string,
   ): DockerInvocation {
     const workspace = resolveWorkspaceContainerPath(options);
     const command = buildRunnerCommand({
@@ -638,7 +648,7 @@ export class DockerAgentRunner implements AgentRunner {
       extraArgs: options.extraArgs,
     });
     const wrappedCommand = mode === "interactive"
-      ? buildInteractiveRunnerCommand(command, workspace)
+      ? buildInteractiveRunnerCommand(command, workspace, startupMarker)
       : buildGitLabAuthPreflightRunnerCommand(command, {
         consumePromptStdin: mode === "nonInteractive",
         workspace,
@@ -898,6 +908,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
      * to burn its whole timeout before the real run started it again.
      */
     codegraph?: boolean;
+    startupMarker?: string;
   },
 ): string[] {
   const taskPidFile = options.taskId ? runnerTaskPidFile(options.taskId) : undefined;
@@ -918,6 +929,12 @@ export function buildGitLabAuthPreflightRunnerCommand(
     // CLI's own option. `docker exec` sets no cwd either, so this is the only
     // place both launch paths share.
     ...(options.workspace ? [`cd ${shellQuote(options.workspace)}`] : []),
+    ...(options.startupMarker ? [
+      `if ! executable="$(command -v ${shellQuote(command[0]!)})" || [ ! -f "$executable" ] || [ ! -x "$executable" ]; then`,
+      `  echo ${shellQuote(options.startupMarker + "_missing")}; exit 127`,
+      'fi',
+      `echo ${shellQuote(options.startupMarker + "_found")}`,
+    ] : []),
     ...(taskPidFile
       ? [
           `task_pid_file=${shellQuote(taskPidFile)}`,
@@ -1109,10 +1126,11 @@ function removeInteractiveContainerOnce(taskId: string): Promise<void> {
   });
 }
 
-export function buildInteractiveRunnerCommand(command: string[], workspace?: string): string[] {
+export function buildInteractiveRunnerCommand(command: string[], workspace?: string, startupMarker?: string): string[] {
   const [, , preflightScript] = buildGitLabAuthPreflightRunnerCommand(command, {
     consumePromptStdin: false,
     ...(workspace ? { workspace } : {}),
+    ...(startupMarker ? { startupMarker } : {}),
   });
   if (!preflightScript) {
     throw new Error("Failed to build interactive session runner command");
@@ -1811,19 +1829,49 @@ export class InteractiveProcess extends EventEmitter {
   private terminateRequested = false;
   private childClosed = false;
   private finish: (code?: number | null) => void = () => undefined;
+  private readonly startup: Promise<"found" | "missing" | "unconfirmed">;
+  private settleStartup: (state: "found" | "missing" | "unconfirmed") => void = () => undefined;
 
   constructor(
     private readonly child: ChildProcessWithoutNullStreams,
     cleanup?: () => Promise<void>,
+    startupMarker?: string,
   ) {
     super();
-    child.stdout.on("data", (chunk) => this.emit("data", String(chunk)));
+    this.startup = startupMarker ? new Promise((resolve) => { this.settleStartup = resolve; }) : Promise.resolve("found");
+    let pending = "";
+    child.stdout.on("data", (chunk) => {
+      if (!startupMarker) {
+        this.emit("data", String(chunk));
+        return;
+      }
+      pending += String(chunk);
+      let newline: number;
+      while ((newline = pending.indexOf("\n")) !== -1) {
+        const line = pending.slice(0, newline + 1);
+        pending = pending.slice(newline + 1);
+        const marker = line.trimEnd();
+        if (marker === startupMarker + "_found" || marker === startupMarker + "_missing") {
+          this.settleStartup(marker.endsWith("_found") ? "found" : "missing");
+          startupMarker = undefined;
+          if (pending) this.emit("data", pending);
+          pending = "";
+          return;
+        }
+        this.emit("data", line);
+      }
+      if (pending.length > 4096) {
+        this.emit("data", pending);
+        pending = "";
+      }
+    });
     child.stderr.on("data", (chunk) => this.emit("data", String(chunk)));
     this.closed = new Promise((resolve) => {
       let finished = false;
       const finish = (code?: number | null) => {
         if (finished) return;
         finished = true;
+        this.settleStartup("unconfirmed");
         void (async () => {
           try {
             await cleanup?.();
@@ -1845,6 +1893,27 @@ export class InteractiveProcess extends EventEmitter {
         finish(code);
       });
     });
+  }
+
+  async waitForExecutable(signal?: AbortSignal): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let abort: ReturnType<typeof addAbortListener> | undefined;
+    try {
+      signal?.throwIfAborted();
+      const timeout = new Promise<"unconfirmed">((resolve) => {
+        if (signal) abort = addAbortListener(signal, () => resolve("unconfirmed"));
+        timer = setTimeout(() => resolve("unconfirmed"), INTERACTIVE_STARTUP_TIMEOUT_MS);
+        timer.unref();
+      });
+      const state = await Promise.race([this.startup, timeout]);
+      signal?.throwIfAborted();
+      if (state === "found") return;
+      if (state === "missing") throw new InteractiveExecutableUnavailableError();
+      throw new Error("Docker could not confirm that the interactive agent executable is available");
+    } finally {
+      clearTimeout(timer);
+      abort?.[Symbol.dispose]();
+    }
   }
 
   write(input: string | Buffer): void {

@@ -20,7 +20,7 @@ vi.mock("node:child_process", async () => {
   };
 });
 
-import { DockerAgentRunner, removeAuthCheckContainerResult } from "../packages/runner/src/index.ts";
+import { DockerAgentRunner, InteractiveExecutableUnavailableError, removeAuthCheckContainerResult } from "../packages/runner/src/index.ts";
 
 describe("DockerAgentRunner process commands", () => {
   beforeEach(() => {
@@ -345,6 +345,44 @@ describe("DockerAgentRunner process commands", () => {
     expect(spawnArgs()).toContain('columns="${COLUMNS:-120}"');
     expect(spawnArgs()).toContain('lines="${LINES:-40}"');
     expect(spawnArgs()).toContain('stty cols "$columns" rows "$lines"');
+  });
+
+  it.each([undefined, "retained-runner"])("checks the actual container's executable before advertising the session (%s)", async (containerName) => {
+    const child = createChildProcess();
+    spawnMock.mockReturnValueOnce(child);
+    const process = new DockerAgentRunner().startInteractive({
+      taskId: "session-proof", agent: "claude", projectPath: "sample/project",
+      runnerImage: "runner:optional", workspaceContainerPath: "/work",
+      containerName, executables: { claude: "/opt/custom/claude" },
+    });
+    expect(spawnArgs()).toContain("command -v /opt/custom/claude");
+    const marker = spawnArgs().match(/(CI_AGENT_EXEC_[a-f0-9]+)_found/)?.[1];
+    expect(marker).toBeDefined();
+    const output = vi.fn();
+    process.on("data", output);
+    const verified = process.waitForExecutable();
+    child.stdout.emit("data", marker!.slice(0, 17));
+    expect(output).not.toHaveBeenCalled();
+    child.stdout.emit("data", marker!.slice(17) + "_found\r\nfirst prompt");
+    await expect(verified).resolves.toBeUndefined();
+    expect(output.mock.calls).toEqual([["first prompt"]]);
+  });
+
+  it("distinguishes a missing executable from Docker failing before it can check", async () => {
+    for (const missing of [true, false]) {
+      const child = createChildProcess();
+      spawnMock.mockReturnValueOnce(child);
+      const process = new DockerAgentRunner().startInteractive({
+        taskId: "session-proof", agent: "claude", projectPath: "sample/project",
+        runnerImage: "runner:base", containerName: "retained-runner",
+      });
+      const marker = spawnMock.mock.lastCall?.[1]?.join(" ").match(/(CI_AGENT_EXEC_[a-f0-9]+)_missing/)?.[1];
+      const inspected = process.waitForExecutable();
+      if (missing) child.stdout.emit("data", marker + "_missing\r\n");
+      else child.emit("close", 125);
+      if (missing) await expect(inspected).rejects.toBeInstanceOf(InteractiveExecutableUnavailableError);
+      else await expect(inspected).rejects.toThrow("could not confirm");
+    }
   });
 
   it("passes interactive OAuth secrets through an env file descriptor instead of Docker argv", () => {

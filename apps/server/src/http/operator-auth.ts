@@ -246,7 +246,9 @@ export function renderTerminalPage(taskId: string, token: string, geometry: { co
         status.textContent = "closed";
         const message = event.code === 4409 && event.reason === "custom_gateway_token_issue_failed"
           ? "自定义网关的代理令牌签发失败。请稍后开启新会话，或在 MR 中重新执行 /session open。"
-          : "Disconnected (" + event.code + ").";
+          : event.code === 4410 && event.reason === "agent_executable_unavailable"
+            ? "Runner 镜像找不到所选 Agent 的可执行文件。请联系管理员配置对应的 Agent，然后开启新会话。"
+            : "Disconnected (" + event.code + ").";
         terminal.write("\\r\\n" + message + "\\r\\n");
       });
     </script>

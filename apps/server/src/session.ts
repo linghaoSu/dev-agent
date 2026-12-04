@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { terminalResizeCapability, type AgentRunner, type DockerVolumeMount, type InteractiveProcessHandle } from "@ci-agent/runner";
+import { InteractiveExecutableUnavailableError, terminalResizeCapability, type AgentRunner, type DockerVolumeMount, type InteractiveProcessHandle } from "@ci-agent/runner";
 import { createSecretRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
 import {
   parseArtifactWorkspaceCapabilities,
@@ -87,6 +87,7 @@ export interface SessionOpenResult {
   webUrl: string;
   cliCommand: string;
   itermUrl: string;
+  waitingForAttach?: true;
 }
 
 export interface SessionAttachDetails {
@@ -94,6 +95,7 @@ export interface SessionAttachDetails {
   cliCommand: string;
   itermUrl?: string;
   expiresAt: string;
+  waitingForAttach?: true;
 }
 
 /**
@@ -1140,6 +1142,10 @@ export class SessionManager {
       if (releaseWorkspace) this.workspaceReleases.set(task.id, releaseWorkspace);
       if (gatewayHistory) process.once("close", () => void gatewayHistory.release().catch(() => undefined));
       this.registerProcess(task.id, process, this.sessionRedactor(proxyToken, providerLaunch.redactSecrets), false, openedSession);
+      // The process close handler now owns the leases, even if its executable is missing.
+      releaseMergeRequest = undefined;
+      releaseWorkspace = undefined;
+      await this.confirmDockerExecutable(task.id, openedSession, process);
       // After the process is up so the record only ever describes a launch that
       // happened. Purely informational: a failure here must not fail `open()`,
       // which would mark the task FAILED while the WebTTY process is running.
@@ -1150,9 +1156,6 @@ export class SessionManager {
       if (accountable) {
         await this.recordCredentialUsed(task, accountable);
       }
-      // Ownership transferred to the process close handler.
-      releaseMergeRequest = undefined;
-      releaseWorkspace = undefined;
       const webUrl = `${this.config.publicBaseUrl}/web/tasks/${task.id}/terminal?token=${token}`;
       const websocketUrl = `${this.config.publicBaseUrl.replace(/^http/, "ws")}/api/tasks/${task.id}/session`;
       const cliCommand = sessionCliCommand(task.id, token, websocketUrl);
@@ -1288,7 +1291,8 @@ export class SessionManager {
       }
     }
     const webUrl = `${this.config.publicBaseUrl}/web/tasks/${task.id}/terminal`;
-    const details = { webUrl, cliCommand: "", expiresAt };
+    const details: SessionAttachDetails = { webUrl, cliCommand: "", expiresAt,
+      ...(this.axSessionTask(task.id) ? {} : { waitingForAttach: true }) };
     this.attachDetails.set(task.id, details);
     // Final gate (a previous review review): the lifecycle query above can return
     // a stale OPEN snapshot while an MR close / `/cancel` concurrently marks
@@ -1320,7 +1324,8 @@ export class SessionManager {
       throw new Error("Session was closed before startup completed");
     }
     this.readyAttachDetails.add(task.id);
-    return { token: "", webUrl, cliCommand: "", itermUrl: "" };
+    return { token: "", webUrl, cliCommand: "", itermUrl: "",
+      ...(details.waitingForAttach ? { waitingForAttach: true } : {}) };
   }
 
   private async undoOAuthOpen(task: Task, opening: SessionOpening): Promise<void> {
@@ -1576,6 +1581,10 @@ export class SessionManager {
           socket.close(4409, error instanceof SessionCustomGatewayTokenIssueError ? "custom_gateway_token_issue_failed" : error.reason);
           return;
         }
+        if (error instanceof InteractiveExecutableUnavailableError) {
+          socket.close(4410, "agent_executable_unavailable");
+          return;
+        }
         throw error;
       }
     }
@@ -1818,7 +1827,7 @@ export class SessionManager {
     if (active && !sameSessionOpening(this.processSessionOpenings.get(active), opening)) {
       throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
     }
-    if (active && !this.unconfirmedAxProcesses.has(active)) {
+    if (active && !this.unconfirmedAxProcesses.has(active) && (!active.waitForExecutable || !this.starts.has(taskId))) {
       // A lifecycle close handled elsewhere reaches this handle only through its
       // heartbeat; never attach a new socket to it in the meantime.
       if (this.axSessionTask(taskId)) await this.assertAxSessionLifecycle(this.pendingTasks.get(taskId) ?? await this.store.getTask(taskId));
@@ -1984,6 +1993,9 @@ export class SessionManager {
       });
       if (gatewayHistory) process.once("close", () => void gatewayHistory.release().catch(() => undefined));
       this.registerProcess(task.id, process, this.sessionRedactor(proxyToken, providerLaunch.redactSecrets), false, session);
+      await this.confirmDockerExecutable(task.id, session, process, signal);
+      const details = this.attachDetails.get(task.id);
+      if (details?.waitingForAttach && this.processes.get(task.id) === process) delete details.waitingForAttach;
       if (credential.attribution) {
         await this.recordCredentialUsed(task, credential.attribution);
       }
@@ -2006,6 +2018,17 @@ export class SessionManager {
       if (releaseMergeRequest && this.mergeRequestLeaseReleases.get(taskId) === releaseMergeRequest) {
         this.mergeRequestLeaseReleases.delete(taskId);
       }
+      throw error;
+    }
+  }
+
+  private async confirmDockerExecutable(taskId: string, opening: SessionOpening, process: InteractiveProcessHandle, signal?: AbortSignal): Promise<void> {
+    if (!process.waitForExecutable) return;
+    try {
+      await process.waitForExecutable(signal);
+    } catch (error) {
+      await process.terminate().catch(() => undefined);
+      await this.store.closeSession(taskId, opening.id, undefined, opening.createdAt).catch(() => undefined);
       throw error;
     }
   }

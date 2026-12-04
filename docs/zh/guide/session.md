@@ -10,6 +10,8 @@ AX 项目的 MR 交互会话需要部署方配置 GitLab webhook 验证与控制
 
 在 Merge Request 评论 `/session open`。启用 GitLab OAuth 时，机器人创建受保护的 WebTTY 链接，不立即启动进程，也不在评论发布可共享的 CLI 令牌。未启用 OAuth 的开放模式 Docker 部署会在 `/session open` 时启动进程，并发布含令牌的 WebTTY 和 CLI 接入信息。会话到期或关闭前，持有令牌的人可以连接，请妥善保管。
 
+Docker 会在实际容器中检查所选 Agent 的可执行文件。缺失时请管理员安装对应的 [Agent 附加组件](../operations/agent-addons.md)或设置镜像中可用的可执行文件，再开启新会话。OAuth 模式在首次连接才启动，GitLab 评论提供启动链接，WebTTY 会提示缺失的可执行文件。
+
 AX 项目须先用发表评论的本人 GitLab 账号登录控制台并拥有项目 Developer 或更高权限。`/session open` 在 MR 评论中回当前提交最新可恢复任务的不带 token 的终端链接。连接时会校验本人 GitLab 登录和会话归属。已登录的会话所有者可发 `/session url` 重取终端链接。仍拥有项目 Developer 或更高权限时可在控制台关闭会话。
 
 启用 OAuth 的 Docker 会话中，访问者先用 GitLab OAuth 的“Session / 写操作”档登录。首位 attach 的用户会原子绑定为该 Session 的实际用户；同一用户可重连，其他用户会被拒绝。Session 不要求实际用户等于评论发起者，但所有操作都可归属到实际登录用户。
