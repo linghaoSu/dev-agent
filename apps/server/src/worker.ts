@@ -1732,7 +1732,9 @@ export class Worker {
         const axFiles = axInitialFiles && runnerContextPreparation.axResumeFiles
           ? { ...axInitialFiles, privateFiles: [...axInitialFiles.privateFiles, ...runnerContextPreparation.axResumeFiles] } : axInitialFiles;
         // §19.6.2: an MR_UPDATED_REVIEW may review only what changed since the last completed review.
-        const incrementalReview = executionTask.trigger === "MR_UPDATED_REVIEW" ? await this.incrementalReviewFor(executionTask) : undefined;
+        const incrementalReview = executionTask.trigger === "MR_UPDATED_REVIEW"
+          ? await this.incrementalReviewFor(executionTask, runOwner, runnerAbortController.signal, admitted.ax)
+          : undefined;
         // Auto-resolve: the bot's open review threads, for the re-review to verify on this head.
         const reviewAutoResolve = executionTask.trigger === "MR_UPDATED_REVIEW" ? await this.reviewAutoResolveFor(executionTask) : undefined;
         // project-profile-design §4: decided once per run, so a retried attempt carries the same rules. The modules'
@@ -6421,7 +6423,7 @@ export class Worker {
    * marked on the task's payload (the next decision counts the streak).
    * Never fails the review: any error reviews it all.
    */
-  private async incrementalReviewFor(task: Task): Promise<string | undefined> {
+  private async incrementalReviewFor(task: Task, runOwner: string, signal: AbortSignal, ax?: WorkerAxRuntime): Promise<string | undefined> {
     const config = reviewIncrementalConfig(this.config);
     if (!config.enabled || !task.mergeRequest || !task.workspacePath || !task.headSha) return undefined;
     const log = (message: string) => this.store.addLog(task.id, "system", message).catch(() => undefined);
@@ -6430,12 +6432,46 @@ export class Worker {
       const found = previousCompletedReview(tasks, task);
       const details = await this.preparation.gitlabClient?.getMergeRequest?.(task.project.id, task.mergeRequest.iid);
       const baseSha = details?.diff_refs?.base_sha;
+      if (ax && (details?.state !== "opened" || details.iid !== task.mergeRequest.iid || details.project_id !== task.project.id ||
+          (details.sha ?? details.diff_refs?.head_sha) !== task.headSha ||
+          (details.diff_refs?.head_sha !== undefined && details.diff_refs.head_sha !== task.headSha))) {
+        await log("增量重审：GitLab 的 MR 版本与 AX 任务不匹配，全量审查");
+        return undefined;
+      }
       if (!baseSha) {
         await log("增量重审：读不到 MR 的 base，全量审查");
         return undefined;
       }
       // The code index service, through the review context port (consolidation-plan-2026-11 §2.3); none → review it all.
       const codeImpact = found ? await this.preparation.reviewContext?.codeImpact?.snapshot(task.project.id, task.headSha, found.review.headSha!) : undefined;
+      const readGitEvidence = ax && found ? async () => {
+        const { taskAxSandboxRef } = await import("./ax-task-sandbox.ts");
+        const { readClaimedAxWorkspaceTask } = await import("./ax-task-workspace.ts");
+        const { readAxIncrementalReviewGit } = await import("./ax-review-incremental.ts");
+        const taskRef = taskAxSandboxRef(task);
+        const claimed = async () => {
+          const current = await readClaimedAxWorkspaceTask({ store: this.store, db: ax.db, guest: ax.guest, taskRef,
+            config: ax.workspaceConfig, taskId: task.id, runOwner, signal,
+            timeoutMs: ax.timeoutMs, redactor: this.persistRedactorFor([]) });
+          const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest!.iid);
+          if (current.runnerExecution?.phase !== "exited" || current.runnerExecution.exitCode !== 0 || current.workspacePath !== task.workspacePath ||
+              current.headSha !== task.headSha || current.project.id !== task.project.id ||
+              current.mergeRequest?.iid !== task.mergeRequest!.iid || current.generation !== task.generation ||
+              lifecycle?.status !== "OPEN" || lifecycle.generation !== task.generation || lifecycle.headSha !== task.headSha) {
+            throw new Error("AX incremental review no longer owns the prepared MR revision");
+          }
+          return current.runnerExecution;
+        };
+        const checkpoint = await claimed();
+        const evidence = await readAxIncrementalReviewGit({
+          guest: ax.guest, task: taskRef, workspace: task.workspacePath!,
+          fromHeadSha: found.review.headSha!, toHeadSha: task.headSha!, baseSha, signal,
+        });
+        const current = await claimed();
+        if (current.revision !== checkpoint.revision || current.execution.requestHash !== checkpoint.execution.requestHash ||
+            current.execution.executionId !== checkpoint.execution.executionId) throw new Error("AX review preparation changed");
+        return evidence;
+      } : undefined;
       const decision = await decideIncrementalReview({
         config,
         task,
@@ -6445,20 +6481,28 @@ export class Worker {
           ? { headSha: found.review.headSha!, findings: reviewResultOfLogs(await this.store.getLogs(found.review.id)).findings, streak: found.streak }
           : undefined,
         ...(codeImpact ? { codeImpact } : {}),
+        ...(readGitEvidence ? { readGitEvidence } : {}),
       });
       if (decision.kind === "full") {
         await log(`增量重审：全量审查（${decision.reason}）`);
         return undefined;
       }
       const { scope } = decision;
-      await this.store.updateTask(task.id, { payload: { ...(task.payload && typeof task.payload === "object" && !Array.isArray(task.payload) ? (task.payload as Record<string, unknown>) : {}), [REVIEW_INCREMENTAL_PAYLOAD_KEY]: { fromHeadSha: scope.fromHeadSha } } });
+      const recordScope = (current: Task) => ({
+        ...(current.payload && typeof current.payload === "object" && !Array.isArray(current.payload) ? (current.payload as Record<string, unknown>) : {}),
+        [REVIEW_INCREMENTAL_PAYLOAD_KEY]: { fromHeadSha: scope.fromHeadSha },
+      });
+      if (ax) {
+        const current = await this.ensureTaskStillRunning(task.id, "AX review scope lost its task claim", runOwner);
+        if (!await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { payload: recordScope(current) })) return undefined;
+      } else await this.store.updateTask(task.id, { payload: recordScope(task) });
       await log(
         `增量重审：只审 ${scope.fromHeadSha.slice(0, 8)}..${scope.toHeadSha.slice(0, 8)} 的 ${scope.files.length} 个文件（${scope.changedLines}/${scope.totalLines} 行），` +
           `${scope.affected.length} 个调用方，带上上一轮的 ${scope.previousFindings.length} 条发现`,
       );
       return incrementalReviewStatement(scope);
     } catch (error) {
-      await log(`增量重审：判断失败，全量审查：${messageFromError(error)}`);
+      await log(ax ? "增量重审：无法验证 AX 工作区范围，全量审查" : `增量重审：判断失败，全量审查：${messageFromError(error)}`);
       return undefined;
     }
   }

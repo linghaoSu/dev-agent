@@ -1,9 +1,15 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { AgentRunner } from "../packages/runner/src/index.ts";
+import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
+import { AX_WORKSPACE_ROOT } from "../apps/server/src/ax-workspace.ts";
+import { InMemoryStore } from "../apps/server/src/store.ts";
+import { Worker, type WorkerAxRuntime } from "../apps/server/src/worker.ts";
 import type { Task } from "../packages/shared/src/index.ts";
 import { CodeIndex, CODE_INDEX_VERSION } from "../apps/server/src/services/code-index/code-index.ts";
 import { DEFAULT_REVIEW_INCREMENTAL_CONFIG, loadConfig } from "../apps/server/src/config.ts";
@@ -106,6 +112,67 @@ describe("§19.6.2 incremental re-review", () => {
     expect(statement).toContain("- a.ts: lines 5");
     expect(statement).toContain("- c.ts (c.ts#use calls a.ts#v5)");
     expect(statement).toContain("- [high] v5 越界 (a.ts:5 at");
+  });
+
+  it("uses the claimed AX Actor for exact Git and stands down on its mismatched range receipt", async () => {
+    const { git, base, reviewed, head } = repo();
+    const project = { id: 7, pathWithNamespace: "fixture/review" };
+    const mergeRequest = { iid: 11, title: "Scoped review", sourceBranch: "topic", targetBranch: "main" };
+    const store = new InMemoryStore();
+    const previous = await store.createTask({ project, mergeRequest, generation: 1, trigger: "MR_ASSIGNED_REVIEW",
+      agent: "codex", headSha: reviewed, payload: {} });
+    await store.updateTask(previous.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
+    const task = await store.createTask({ project, mergeRequest, generation: 1, trigger: "MR_UPDATED_REVIEW",
+      agent: "codex", headSha: head, payload: {} });
+    const actor = { name: `ci-agent-${createHash("sha256").update(task.id).digest("hex").slice(0, 40)}`, atespace: "fixture" };
+    const workspace = `${AX_WORKSPACE_ROOT}/repositories/7-mr-11`;
+    const runOwner = "fixture-claim";
+    await store.updateTask(task.id, { status: "RUNNING", runOwner,
+      runClaimUntil: new Date(Date.now() + 60_000).toISOString(), workspacePath: workspace,
+      payload: { runnerSandbox: { ...actor, version: 1, backend: "ax", image: "fixture:runner" } },
+    });
+    const checkpoint = { backend: "ax" as const, revision: 0, offsets: { stdout: 0, stderr: 0 },
+      execution: { task: actor, requestHash: "c".repeat(64), executionId: "prepared", requestPath: "/fixture/request", directory: "/fixture" } };
+    await store.checkpointRunnerExecution({ taskId: task.id, runOwner, expectedRevision: -1, checkpoint: { ...checkpoint, phase: "prepared" } });
+    await store.checkpointRunnerExecution({ taskId: task.id, runOwner, expectedRevision: 0, checkpoint: { ...checkpoint, revision: 1, phase: "starting" } });
+    const claimed = (await store.checkpointRunnerExecution({ taskId: task.id, runOwner, expectedRevision: 1,
+      checkpoint: { ...checkpoint, revision: 2, phase: "exited", exitCode: 0 } }))!;
+    await store.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid, generation: 1,
+      status: "OPEN", headSha: head, containerId: "", workspacePath: workspace });
+    const diff = (from: string) => git("diff", "-U0", "--no-color", "--no-ext-diff", "--find-renames", from, head);
+    const receipt = { fromHeadSha: reviewed, toHeadSha: head, baseSha: base, ancestor: true, incremental: diff(reviewed), full: diff(base) };
+    const terminal = { processId: "fixture-read", state: "PROCESS_STATE_EXITED" as const, exitCode: 0 };
+    const startProcess = vi.fn<AxGuestClient["startProcess"]>().mockResolvedValue(terminal);
+    const followProcess = vi.fn<AxGuestClient["followProcess"]>().mockImplementation(async (_actor, _pid, input) => {
+      const bytes = Buffer.from(JSON.stringify(receipt));
+      const offsets = { stdout: bytes.length, stderr: 0 };
+      await input.onOutput?.("stdout", bytes, offsets);
+      return { process: terminal, offsets };
+    });
+    const ax = { guest: { startProcess, followProcess }, db: { $queryRaw: async () => [{ now: new Date() }] } } as unknown as WorkerAxRuntime;
+    const config = { ...loadConfig({ GITLAB_FE_PR_TOKEN: "fixture", GITLAB_URL: "https://gitlab.example" }), reviewIncremental: enabled };
+    const worker = new Worker(store, config, {} as AgentRunner, undefined, {
+      gitlabClient: { createDraftMergeRequest: async () => { throw new Error("Not used"); }, getMergeRequest: async () => ({ iid: mergeRequest.iid, project_id: project.id, sha: head, state: "opened",
+        diff_refs: { base_sha: base, head_sha: head, start_sha: base } }) },
+      reviewContext: { promptContext: async () => [], codeImpact: {
+        snapshot: async () => codeImpactSnapshotOf(index, previousIndex),
+      } },
+    });
+    const decision = (task: Task) => (worker as unknown as {
+      incrementalReviewFor(task: Task, owner: string, signal: AbortSignal, runtime: WorkerAxRuntime): Promise<string | undefined>;
+    }).incrementalReviewFor(task, runOwner, new AbortController().signal, ax);
+    const statement = await decision(claimed);
+    expect(statement).toContain(`the previous review covered ${reviewed}`);
+    expect(statement).toContain("- a.ts: lines 5");
+    expect(statement).not.toContain("- b.ts:");
+    expect(startProcess.mock.calls[0]?.[0]).toEqual(actor);
+    expect(startProcess.mock.calls[0]?.[1].command.slice(-4)).toEqual([workspace, reviewed, head, base]);
+    expect(incrementalReviewMarkerOf((await store.getTask(task.id))?.payload)).toEqual({ fromHeadSha: reviewed });
+    await store.updateTask(task.id, { payload: claimed.payload });
+    receipt.fromHeadSha = base;
+    expect(await decision(claimed)).toBeUndefined();
+    expect(incrementalReviewMarkerOf((await store.getTask(task.id))?.payload)).toBeUndefined();
+    expect((await store.getLogs(task.id)).some(log => log.message.includes("无法验证 AX 工作区范围，全量审查"))).toBe(true);
   });
 
   it("reviews it all when off, not an update, without a previous review or index, after a force push, or when too much changed", async () => {
