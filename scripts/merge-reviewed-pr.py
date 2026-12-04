@@ -16,7 +16,7 @@ REVIEW_QUERY = """
 query($owner:String!, $repo:String!, $number:Int!, $after:String) {
   repository(owner:$owner, name:$repo) {
     pullRequest(number:$number) {
-      headRefOid baseRefName state isDraft reviewDecision
+      headRefOid baseRefName state isDraft reviewDecision mergeStateStatus
       reviewThreads(first:100, after:$after) {
         pageInfo { hasNextPage endCursor }
         nodes { isResolved }
@@ -97,6 +97,7 @@ def check_reviews(repo, number, head):
                 and pr["state"] == "OPEN" and not pr["isDraft"],
                 "The pull request head, target or state changed.")
         require(pr["reviewDecision"] == "APPROVED", "The pull request does not have approval.")
+        require(pr["mergeStateStatus"] == "CLEAN", "GitHub does not report a clean merge state.")
         threads = pr["reviewThreads"]
         require(all(thread["isResolved"] for thread in threads["nodes"]),
                 "The pull request has unresolved review discussions.")
