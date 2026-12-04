@@ -730,7 +730,9 @@ model AxHoverCacheReader {
 /// AX-only native credential exclusion. No TTL or FK: an orphaned Task or
 /// expired Worker claim is not evidence that its remote process/write stopped.
 model AxCredentialReservation {
+  // The key remains unique across backends. Existing AX rows keep their ownership.
   key                String   @id
+  backend            String   @default("ax")
   token              String   @default(uuid())
   taskId             String
   attemptId          String
