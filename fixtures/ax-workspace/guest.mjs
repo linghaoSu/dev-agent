@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { gunzipSync } from "node:zlib";
 import { existsSync, readFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import lifecycle from "./ax-lifecycle.cjs";
@@ -120,14 +121,31 @@ async function check() {
   const goScratch = mkdtempSync(`${root}/go-symbols-`);
   writeFileSync(`${goScratch}/modules.json`, JSON.stringify({ modules: ["example.test/internal/sdk"] }));
   const goRefs = JSON.parse(execFileSync(process.execPath, [
-    "--input-type=commonjs", "-e", input.goCommand, "/fixture/ci-agent-goindex", head, project.workspacePath,
+    "--input-type=commonjs", "-e", input.goCommand, "ax-project-go", "/fixture/ci-agent-goindex", head, project.workspacePath,
   ], { cwd: goScratch, encoding: "utf8" }));
   assert.deepEqual(goRefs, input.dockerGoRefs);
   assert.equal(existsSync(`${goScratch}/tree/ignored.go`), false);
   const goSymbols = { pinnedHead: head, matchedDocker: true, exportIgnored: true };
+  const buildTypeScriptIndex = (commit, workspace) => {
+    const scratch = mkdtempSync(`${root}/ts-index-`);
+    writeFileSync(`${scratch}/compiler-dir`, "/fixture");
+    execFileSync(process.execPath, ["--input-type=commonjs", "-e", input.tsCommand, "ax-project-typescript",
+      "/fixture/ci-agent-code-index.mjs", commit, workspace], { cwd: scratch, timeout: 30_000 });
+    return JSON.parse(gunzipSync(readFileSync(`${scratch}/index.json.gz`)).toString("utf8"));
+  };
+  const pinnedIndex = buildTypeScriptIndex(head, project.workspacePath);
+  assert.deepEqual(pinnedIndex, input.dockerTypeScriptIndex);
+  const preparedTip = run("project-tip", { ...projectRequest, expectedHeadSha: tip,
+    source: { kind: "project", ownerId: "project-tip" } });
+  assert.equal(preparedTip.operation.status, 0, preparedTip.operation.stderr);
+  const tipWorkspace = JSON.parse(readFileSync(preparedTip.receipt, "utf8")).workspacePath;
+  assert.equal(readFileSync(`${tipWorkspace}/node_modules/typescript/index.js`, "utf8"), "process.exit(97);\n");
+  const tipIndex = buildTypeScriptIndex(tip, tipWorkspace);
+  assert(tipIndex.files["imports.ts"].externalRefs.some(ref => ref.spec === "@fixture/widgets" && ref.name === "Button"));
+  const tsIndex = { pinnedHead: head, matchedDocker: true, repoCompilerIgnored: true };
   const rebase = checkRebaseLease(root, { head, base: input.baseSha });
   const { proof, stop } = await lifecycle.launchAxLifecycle(root, result.workspacePath, head);
-  return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, ...hover, projectInput, goSymbols, rebase } };
+  return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, ...hover, projectInput, goSymbols, tsIndex, rebase } };
 }
 
 createServer(async (request, response) => {
