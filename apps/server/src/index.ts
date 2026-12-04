@@ -7,6 +7,7 @@ import { createLaunchRunnerSupport, launchRouteConfig } from "./launch-runner-su
 import { createRunnerMergeRequestAutoFixDecider } from "./auto-fix-decider.ts";
 import { axGuestAuthWarning } from "./ax-client-options.ts";
 import { DEFAULT_RETENTION_CONFIG, deprecatedReviewViewEnv, effectiveReviewViewTtlDays, gitlabUserAuthConfigured, loadConfig } from "./config.ts";
+import { reapClosedAxBrowserSessions } from "./ax-browser-session-binding.ts";
 import { assertCredentialScopeConfig } from "./credential-injection.ts";
 import {
   createCredentialAttributionResolver,
@@ -764,6 +765,14 @@ stopRetentionSweep = axDrain ? undefined : startStoredStateRetentionSweep({
   moduleRules: [
     ...moduleRetentionRules({ store, config, onError: retentionSweepError, hasLocalRunner: !axBackend, hoverDiffPostgres }),
     privateReviewQuestions.questions.retention,
+    {
+      key: "axBrowserSessions.closedBindings",
+      owner: "kernel.runner",
+      async sweep(now) {
+        const days = (config.retention ?? DEFAULT_RETENTION_CONFIG).terminalTaskTtlDays;
+        return { removed: await reapClosedAxBrowserSessions(prisma, new Date(now.getTime() - days * 86_400_000)) };
+      },
+    },
   ],
   // 2.9 R3: remote sandboxes are retired whenever AX is loaded; the local checks above follow the main backend.
   ...(loadedAxBackend ? { retireRemoteSandboxes: (input) => loadedAxBackend.retireRemoteSandboxes({ ...input,

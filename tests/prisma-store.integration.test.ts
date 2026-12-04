@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { postgresAxBrowserSessions } from "../apps/server/src/ax-browser-session-binding.ts";
+import { postgresAxBrowserSessions, reapClosedAxBrowserSessions } from "../apps/server/src/ax-browser-session-binding.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { moduleTaskConsoleHooks } from "../apps/server/src/modules/index.ts";
 import { ensureReviewViewHoverTask } from "../apps/server/src/modules/review-view/hover-task.ts";
@@ -111,9 +111,15 @@ describePrisma("AX browser session binding", () => {
     expect(reservations.sort()).toEqual([false, true]);
     expect(await second.reserve({ ...attempt, requestId: "different" })).toBe(false);
     expect(await first.previewStatus(running)).toBe("pending");
+    expect(await first.retireRejected({ ...attempt, requestId: "different" }, "not-dispatched")).toBe(false);
+    expect(await first.retireRejected(attempt, "confirmed-no-session")).toBe(true);
+    expect(await second.reserve(attempt)).toBe(false);
+    const retry = { ...attempt, requestId: "retry-after-definitive-rejection" };
+    expect(await second.reserve(retry)).toBe(true);
     const response = { gridSessionId: "grid-session", displayId: "local-display" };
     expect(await first.confirm({ ...attempt, requestId: "different" }, response)).toBe(false);
-    expect(await first.confirm(attempt, response)).toBe(true);
+    expect(await first.confirm(retry, response)).toBe(true);
+    expect(await first.retireRejected(retry, "not-dispatched")).toBe(false);
     const otherAttempt = { ...attempt, taskId: otherTask.id };
     expect(await second.reserve(otherAttempt)).toBe(true);
     expect(await second.confirm(otherAttempt, { ...response, displayId: "other-display" })).toBe(false);
@@ -123,8 +129,8 @@ describePrisma("AX browser session binding", () => {
     await db.$executeRawUnsafe('UPDATE "Task" SET "runOwner" = $2 WHERE id = $1', task.id, "replacement-owner");
     expect(await second.previewStatus(running)).toBeUndefined();
     expect(await second.previewStatus((await tasks.getTask(task.id))!)).toBeUndefined();
-    expect(await first.markClosed(attempt, { ...response, displayId: "foreign" })).toBe(false);
-    expect(await first.markClosed(attempt, response)).toBe(true);
+    expect(await first.markClosed(retry, { ...response, displayId: "foreign" })).toBe(false);
+    expect(await first.markClosed(retry, response)).toBe(true);
     const replacement = { ...attempt, runOwner: "replacement-owner" };
     expect(await second.reserve(replacement)).toBe(false);
     const newAttempt = { ...replacement, requestId: "replacement-request" };
@@ -133,11 +139,20 @@ describePrisma("AX browser session binding", () => {
     expect(await second.previewStatus((await tasks.getTask(task.id))!)).toBe("pending");
     const newResponse = { gridSessionId: "replacement-session", displayId: "replacement-display" };
     expect(await second.confirm(newAttempt, newResponse)).toBe(true);
-    expect(await first.markClosed(attempt, response)).toBe(false);
-    expect(await first.markClosed(attempt, newResponse)).toBe(false);
+    expect(await first.markClosed(retry, response)).toBe(false);
+    expect(await first.markClosed(retry, newResponse)).toBe(false);
     expect(await second.previewStatus((await tasks.getTask(task.id))!)).toBe("ready");
     expect(await second.markClosed(newAttempt, newResponse)).toBe(true);
     expect(await second.previewStatus((await tasks.getTask(task.id))!)).toBeUndefined();
+
+    await db.$executeRawUnsafe(`UPDATE "AxBrowserSessionBinding" SET "closedAt" = NOW() - INTERVAL '2 days' WHERE "closedAt" IS NOT NULL`);
+    const cutoff = new Date(Date.now() - 86_400_000);
+    expect(await reapClosedAxBrowserSessions(db as unknown as Parameters<typeof reapClosedAxBrowserSessions>[0], cutoff)).toBe(0);
+    await db.$executeRawUnsafe('DELETE FROM "Task" WHERE id IN ($1, $2)', task.id, otherTask.id);
+    expect(await reapClosedAxBrowserSessions(db as unknown as Parameters<typeof reapClosedAxBrowserSessions>[0], cutoff)).toBe(3);
+    expect(await db.$queryRawUnsafe('SELECT "taskId", "closedAt" FROM "AxBrowserSessionBinding"')).toEqual([
+      { taskId: otherTask.id, closedAt: null },
+    ]);
   });
 });
 
