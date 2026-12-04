@@ -143,9 +143,34 @@ async function check() {
   const tipIndex = buildTypeScriptIndex(tip, tipWorkspace);
   assert(tipIndex.files["imports.ts"].externalRefs.some(ref => ref.spec === "@fixture/widgets" && ref.name === "Button"));
   const tsIndex = { pinnedHead: head, matchedDocker: true, repoCompilerIgnored: true };
+  const mixed = ({ goindex = "/fixture/ci-agent-goindex", extractor = "/fixture/ci-agent-code-index.mjs" } = {}) => {
+    const scratch = mkdtempSync(`${root}/mixed-symbols-`);
+    writeFileSync(`${scratch}/compiler-dir`, "/fixture");
+    writeFileSync(`${scratch}/mixed-request.json`, JSON.stringify({ goindex, timeoutMs: 15_000,
+      modules: ["example.test/internal/sdk"] }));
+    execFileSync(process.execPath, ["--input-type=commonjs", "-e", input.mixedCommand, "ax-project-mixed",
+      extractor, head, project.workspacePath], { cwd: scratch, timeout: 35_000 });
+    const status = JSON.parse(readFileSync(`${scratch}/mixed-result.json`, "utf8"));
+    const go = readFileSync(`${scratch}/go-refs.json`);
+    const ts = readFileSync(`${scratch}/index.json.gz`);
+    return { status, go, ts };
+  };
+  const both = mixed();
+  assert.deepEqual(both.status, { go: "ready", typescript: "ready" });
+  assert.deepEqual(JSON.parse(both.go.toString("utf8")), input.dockerGoRefs);
+  assert.deepEqual(JSON.parse(gunzipSync(both.ts).toString("utf8")), input.dockerTypeScriptIndex);
+  const noGo = mixed({ goindex: "/fixture/absent-goindex" });
+  assert.deepEqual(noGo.status, { go: "failed", typescript: "ready" });
+  assert.equal(noGo.go.length, 0);
+  assert.deepEqual(JSON.parse(gunzipSync(noGo.ts).toString("utf8")), input.dockerTypeScriptIndex);
+  const noTs = mixed({ extractor: "/fixture/absent-index.mjs" });
+  assert.deepEqual(noTs.status, { go: "ready", typescript: "failed" });
+  assert.deepEqual(JSON.parse(noTs.go.toString("utf8")), input.dockerGoRefs);
+  assert.equal(noTs.ts.length, 0);
+  const mixedSymbols = { pinnedHead: head, matchedDocker: true, independentFailure: true };
   const rebase = checkRebaseLease(root, { head, base: input.baseSha });
   const { proof, stop } = await lifecycle.launchAxLifecycle(root, result.workspacePath, head);
-  return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, ...hover, projectInput, goSymbols, tsIndex, rebase } };
+  return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, ...hover, projectInput, goSymbols, tsIndex, mixedSymbols, rebase } };
 }
 
 createServer(async (request, response) => {
