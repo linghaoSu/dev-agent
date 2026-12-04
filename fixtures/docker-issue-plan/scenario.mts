@@ -27,7 +27,9 @@ import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 import { startIssueGitLab } from "./gitlab.mts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
-const axHost = process.env.AX_ISSUE_PLAN_HOST;
+const useAx = process.argv.includes("--ax");
+const axHost = useAx ? process.env.AX_ISSUE_PLAN_HOST : undefined;
+if (useAx) assert(axHost, "The disposable AX Issue run requires the verified Kind node gateway");
 const image = axHost ? process.env.AX_RUNNER_IMAGE : process.env.ISSUE_PLAN_FIXTURE_IMAGE;
 assert(image && (axHost ? /^localhost:5001\/ax-controlled-rollout-native@sha256:[a-f0-9]{64}$/ : /^sha256:[a-f0-9]{64}$/).test(image));
 

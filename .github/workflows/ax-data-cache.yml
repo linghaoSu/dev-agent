@@ -242,8 +242,11 @@ jobs:
             export AX_ROLLOUT_REDIS_IMAGE=docker.io/library/redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
             export AX_GUEST_ADDRESS="$FIXTURE_GUEST_ROUTER"
             if [[ "$issue_plan" == true ]]; then
-              export AX_ISSUE_PLAN_HOST="$(docker network inspect kind --format '{{(index .IPAM.Config 0).Gateway}}')"
-              bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/docker-issue-plan/scenario.mts |
+              node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
+              AX_ISSUE_PLAN_HOST="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")"
+              test -n "$AX_ISSUE_PLAN_HOST"
+              export AX_ISSUE_PLAN_HOST
+              bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/docker-issue-plan/scenario.mts --ax |
                 tee "$receipt/issue-plan.log"
             else
               bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-controlled-rollout/preflight.mts |
