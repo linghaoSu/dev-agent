@@ -258,12 +258,15 @@ export async function runTaskAxNativeAgent(input: {
     }
   }
   try {
+    if (input.privateQuestion && !await input.privateQuestion.stillCurrent()) {
+      if (!row.executionJson && previous?.execution.executionId !== executionId) {
+        await releaseAxUnstartedCredentialReservation(input.db, reservation);
+      }
+      throw new Error("Private question scope changed before AX execution");
+    }
     await bindAxCredentialExecution(input.db, reservation, execution);
     if (writer) await bindAxCredentialExecution(input.db, writer, execution);
     await checkCredential();
-    if (input.privateQuestion && !await input.privateQuestion.stillCurrent()) {
-      throw new Error("Private question scope changed before AX execution");
-    }
     const redactor = composeRedactors(input.redactor, createTaskRedactor({ secrets: await readAxExecutionCredentialTokens(input.guest, execution, task.agent) }));
     // Held until the sweep below: a token the agent refreshed during the run is known only at its end, and the caller
     // parses this output into content of its own (the review view's rounds), which the log sweep never reaches (!662 review).
