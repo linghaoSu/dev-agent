@@ -190,6 +190,7 @@ describePrisma("private review view questions", () => {
     expect(await privateTasks.load(taskId, owner)).toMatchObject({ gitlabUserId: scope.gitlabUserId, question: "Owner-only question" });
     expect(await privateTasks.stage(taskId, owner, { ...attempt, requestHash: "2".repeat(64) }, "wrong")).toBe(false);
     expect(await privateTasks.stage(taskId, owner, attempt, "Owner-only answer")).toBe(true);
+    expect(await privateTasks.load(taskId, owner)).toMatchObject({ stagedExecution: attempt });
     expect(await privateTasks.settle(taskId, owner, attempt)).toBe(false);
     expect(await questions.listForOwner(scope)).toMatchObject([{ answer: null }]);
     await db.$executeRawUnsafe(`UPDATE "Task" SET "payloadJson" = $2::jsonb WHERE id = $1`, taskId,
@@ -197,6 +198,18 @@ describePrisma("private review view questions", () => {
     expect(await privateTasks.settle(taskId, owner, attempt)).toBe(true);
     expect(await questions.listForOwner(scope)).toMatchObject([{ answer: "Owner-only answer" }]);
     expect(await questions.listForOwner({ ...scope, gitlabUserId: 32 })).toEqual([]);
+    const noAnswer = (await privateTasks.create(scope, randomUUID(), selection, "Unconfirmed question", expiresAt))!;
+    await db.$executeRawUnsafe(
+      `UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = $3, "runnerExecutionJson" = $4::jsonb WHERE id = $1`,
+      noAnswer.taskId, owner, expiresAt, JSON.stringify({ ...checkpoint, phase: "unconfirmed" }));
+    expect(await privateTasks.fail(noAnswer.taskId, owner, { beforeDispatch: true })).toBe(false);
+    expect(await privateTasks.fail(noAnswer.taskId, owner, { execution: attempt })).toBe(false);
+    await db.$executeRawUnsafe(`UPDATE "Task" SET "runnerExecutionJson" = $2::jsonb WHERE id = $1`,
+      noAnswer.taskId, JSON.stringify({ ...checkpoint, phase: "prepared" }));
+    expect(await privateTasks.fail(noAnswer.taskId, owner, { beforeDispatch: true })).toBe(true);
+    expect(await questions.listForOwner(scope)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: noAnswer.questionId, status: "FAILED", answer: null }),
+    ]));
     await db.$executeRawUnsafe('DELETE FROM "ReviewViewQuestion" WHERE id = $1', first!.questionId);
     expect(await tasks.getTask(taskId)).toMatchObject({ privateReviewQuestion: true });
     expect(await privateTasks.load(taskId, owner)).toBeUndefined();
