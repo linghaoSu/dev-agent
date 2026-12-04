@@ -76,12 +76,16 @@ compose run --rm server pnpm --filter @ci-agent/server exec prisma migrate deplo
 compose up -d --wait server web
 compose ps
 compose exec -T server curl -fsS http://127.0.0.1:8787/healthz
-curl -fsS http://127.0.0.1:8080/ -o /dev/null
+web_status="$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)"
+printf 'Web HTTP %s\n' "$web_status"
+test "$web_status" = 200
 ```
 
 若修改了 `WEB_PORT`，改查对应端口，并用真实 HTTPS 地址打开控制台确认可达。服务端健康探针位于容器内部。启动失败时，可在宿主机执行 `compose logs --tail=100 server postgres web`，请妥善保管日志。
 
 这些服务足以完成 GitLab 审查。Compose 中还定义了可选的 Selenium 服务，仅在需要浏览器工具时单独启动，并限制发布端口仅供受信客户端访问。
+
+[GitHub Actions 全新环境演练](https://github.com/linghaoSu/dev-agent/actions/runs/47284972825)从源码构建了四个镜像，在空数据库上执行了 91 项迁移，并访问了 Web 控制台和服务端健康端点。下面的 GitLab 登录和首次评审需要使用你自己的账号。
 
 ## 接入项目并完成首次审查
 

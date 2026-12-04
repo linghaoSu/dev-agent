@@ -97,7 +97,9 @@ compose run --rm server pnpm --filter @ci-agent/server exec prisma migrate deplo
 compose up -d --wait server web
 compose ps
 compose exec -T server curl -fsS http://127.0.0.1:8787/healthz
-curl -fsS http://127.0.0.1:8080/ -o /dev/null
+web_status="$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)"
+printf 'Web HTTP %s\n' "$web_status"
+test "$web_status" = 200
 ```
 
 If you changed `WEB_PORT`, check that port instead. Verify the console through
@@ -108,6 +110,8 @@ postgres web` on the host and keep the logs private.
 This starts the services needed for GitLab review. The Compose file also
 defines optional Selenium services for browser tools. Start those separately
 only if needed, with their published ports restricted to trusted clients.
+
+A [clean-host rehearsal on GitHub Actions](https://github.com/linghaoSu/dev-agent/actions/runs/47284972825) built all four images from source, applied 91 migrations to an empty database, and reached the web console and server health endpoint. GitLab sign-in and the first review below require your own accounts.
 
 ## Connect a project and run a first review
 
