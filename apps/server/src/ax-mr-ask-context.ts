@@ -4,7 +4,7 @@ import type { Task } from "@ci-agent/shared";
 import type { ReviewViewAskSelection } from "./ports/review-view-question.ts";
 import { parseUnifiedDiff } from "./gitlab-unified-diff.ts";
 
-type GitLabAskReader = Pick<GitLabClient, "getMergeRequest" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">;
+export type GitLabAskReader = Pick<GitLabClient, "getMergeRequest" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">;
 const maxFileBytes = 64 * 1024;
 const maxContextBytes = 256 * 1024;
 const selectedContextLines = 3;
@@ -18,6 +18,7 @@ export async function loadAxMrAskContext(input: {
   gitlab: GitLabAskReader;
   stillCurrent: () => Promise<boolean>;
   selection?: ReviewViewAskSelection;
+  selectionOnly?: boolean;
   signal?: AbortSignal;
 }): Promise<string> {
   const { task, gitlab } = input;
@@ -73,7 +74,11 @@ export async function loadAxMrAskContext(input: {
 
   const binding = { projectId, iid, generation: task.generation, versionId: version.id, headSha,
     baseSha: refs.base_sha, startSha: refs.start_sha };
-  const selected = selection ? evidenceForSelection(selection, response.omittedAll ? [] : response.detail.diffs!) : undefined;
+  const selected = selection ? evidenceForSelection(selection, response.omittedAll ? [] : response.detail.diffs!, input.selectionOnly) : undefined;
+  if (input.selectionOnly) {
+    if (selected?.status !== "available") throw new Error("The selected lines are unavailable in the pinned GitLab diff");
+    return JSON.stringify({ mergeRequest: binding, selection: selected }) + "\n";
+  }
   const selectionField = selected ? { selection: selected } : {};
   if (response.omittedAll) {
     return JSON.stringify({
@@ -118,7 +123,7 @@ export async function loadAxMrAskContext(input: {
   }
 }
 
-function evidenceForSelection(selection: ReviewViewAskSelection, files: GitLabFileDiff[]) {
+function evidenceForSelection(selection: ReviewViewAskSelection, files: GitLabFileDiff[], sideOnly = false) {
   const { position, anchor } = selection;
   const { hunkId, side, line, endSide, endLine } = anchor;
   const bounds = {
@@ -131,15 +136,18 @@ function evidenceForSelection(selection: ReviewViewAskSelection, files: GitLabFi
   const file = matches[0];
   if (matches.length !== 1 || !file || file.collapsed || file.too_large || typeof file.diff !== "string") return missing;
   for (const hunk of parseUnifiedDiff(file.diff)) {
-    const start = hunk.lines.findIndex(row => (side === "old" ? row.oldLine : row.newLine) === line);
+    const rows = sideOnly && (endSide ?? side) === side
+      ? hunk.lines.filter(row => (side === "old" ? row.oldLine : row.newLine) !== undefined)
+      : hunk.lines;
+    const start = rows.findIndex(row => (side === "old" ? row.oldLine : row.newLine) === line);
     if (start < 0) continue;
-    const end = endLine === undefined ? start : hunk.lines.findIndex(row =>
+    const end = endLine === undefined ? start : rows.findIndex(row =>
       ((endSide ?? side) === "old" ? row.oldLine : row.newLine) === endLine);
     if (end < start) continue;
     if (end - start + 1 > selectedMaxLines) break;
-    const required = hunk.lines.slice(start, end + 1);
+    const required = rows.slice(start, end + 1);
     if (Buffer.byteLength(JSON.stringify(required)) > selectedMaxBytes) break;
-    const context = hunk.lines.slice(Math.max(start - selectedContextLines, 0), end + selectedContextLines + 1);
+    const context = rows.slice(Math.max(start - selectedContextLines, 0), end + selectedContextLines + 1);
     const lines = Buffer.byteLength(JSON.stringify(context)) <= selectedMaxBytes ? context : required;
     return { ...locator, status: "available" as const, lines };
   }

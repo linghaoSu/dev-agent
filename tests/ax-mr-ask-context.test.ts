@@ -6,6 +6,7 @@ import { loadAxMrAskContext } from "../apps/server/src/ax-mr-ask-context.ts";
 import { prepareAxTaskFiles } from "../apps/server/src/ax-task-files.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { buildPrompt } from "../apps/server/src/prompts.ts";
+import { createPrivateQuestionEvidenceReader } from "../apps/server/src/modules/review-view/question-evidence.ts";
 import { reviewViewAskSelection } from "../apps/server/src/modules/review-view/ask-selection.ts";
 import type { ReviewViewRecord } from "../apps/server/src/store.ts";
 
@@ -150,6 +151,34 @@ describe("AX MR /ask diff context", () => {
       status: "unavailable", reason: "selected_lines_not_in_gitlab_diff",
     });
     expect(context.mergeRequest.selection).not.toHaveProperty("lines");
+  });
+
+  it("reloads the persisted owner and passes only the selected evidence to private execution", async () => {
+    const selected = reviewViewAskSelection(view, range);
+    if (!selected.ok) throw new Error("missing selection");
+    const input = fixture();
+    const task = { ...input.task, privateReviewQuestion: true as const, runOwner: "running-owner" };
+    const load = vi.fn(async () => ({ questionId: "private", gitlabUserId: 77, question: "Why?",
+      selection: selected.selection, stagedExecution: null }));
+    const authenticateUserId = vi.fn(async () => ({ id: 77, username: "viewer", scopes: ["read_api"],
+      accessToken: "synthetic-access-token", accessTokenExpiresAt: "2030-01-01T00:00:00Z" }));
+    const projectAccess = vi.fn(async () => 20);
+    const gitlabForUser = vi.fn(() => input.gitlab);
+    const read = createPrivateQuestionEvidenceReader({ questions: { load }, userAuth: { authenticateUserId },
+      projectAccess, gitlabForUser });
+
+    const evidence = await read(task, task.runOwner);
+    expect(authenticateUserId).toHaveBeenCalledWith(77);
+    expect(gitlabForUser).toHaveBeenCalledWith(expect.objectContaining({ id: 77 }));
+    expect(JSON.parse(evidence!)).toMatchObject({ selection: { status: "available", lines: [{ kind: "-", oldLine: 1, text: "old" }] } });
+    expect(JSON.parse(evidence!)).not.toHaveProperty("files");
+    expect(evidence).not.toContain("synthetic-access-token");
+    projectAccess.mockResolvedValueOnce(10);
+    const count = input.gitlab.getMergeRequest.mock.calls.length;
+    await expect(read(task, task.runOwner)).resolves.toBeUndefined();
+    expect(input.gitlab.getMergeRequest).toHaveBeenCalledTimes(count);
+    input.gitlab.getMergeRequestDiffVersion.mockResolvedValueOnce({ ...version, internal: "", diffs: [] });
+    await expect(read(task, task.runOwner)).rejects.toThrow("selected lines are unavailable");
   });
 
   it("reads only the pinned diff version, then delivers bounded evidence in a private execution file", async () => {

@@ -11,6 +11,7 @@ import type { PromptContribution, ReviewContextPort } from "./ports/review-conte
 import type { ModulePorts } from "./ports/capability-module.ts";
 import type { TaskExecutionCancellation } from "./ports/task-execution-cancellation.ts";
 import type { SavedTaskExecutionRecovery } from "./ports/task-execution-recovery.ts";
+import type { PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
 import type { ReviewLifecycleHooks } from "./ports/review-lifecycle.ts";
 import {
   reviewHooksAfterWriteback as dispatchAfterWriteback,
@@ -315,7 +316,12 @@ export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionReco
   };
 };
 
+type PrivateQuestionRuntime = PrivateReviewQuestionTask & {
+  readEvidence(task: Task, runOwner: string, signal: AbortSignal): Promise<string | undefined>;
+};
+
 export interface WorkerPreparationDependencies {
+  privateQuestions?: PrivateQuestionRuntime;
   workspaceProvider?: WorkerWorkspaceProvider;
   /**
    * Present only with RUNNER_BACKEND=ax: the main backend is AX, and every agent task runs there. Without it (and without
@@ -382,6 +388,7 @@ export interface WorkerPreparationDependencies {
 }
 
 export interface CreateWorkerForQueueInput {
+  privateQuestions?: PrivateQuestionRuntime;
   store: TaskStore;
   config: AppConfig;
   runner: AgentRunner;
@@ -408,6 +415,7 @@ export interface CreateWorkerForQueueInput {
 }
 
 export function createWorkerPreparationDependencies({
+  privateQuestions,
   workspaceProvider,
   ax,
   axRollout,
@@ -428,6 +436,7 @@ export function createWorkerPreparationDependencies({
   moduleLifecycleHooks,
   taskHandlers,
 }: {
+  privateQuestions?: PrivateQuestionRuntime;
   workspaceProvider?: WorkerWorkspaceProvider;
   ax?: WorkerAxRuntime;
   axRollout?: WorkerAxRuntime;
@@ -450,6 +459,7 @@ export function createWorkerPreparationDependencies({
 }): WorkerPreparationDependencies {
   return {
     workspaceProvider,
+    ...(privateQuestions ? { privateQuestions } : {}),
     ...(ax ? { ax } : {}),
     ...(axRollout ? { axRollout } : {}),
     skillResolver,
@@ -473,6 +483,7 @@ export function createWorkerPreparationDependencies({
 }
 
 export function createWorkerForQueue({
+  privateQuestions,
   store,
   config,
   runner,
@@ -503,6 +514,7 @@ export function createWorkerForQueue({
     runner,
     reporter,
     createWorkerPreparationDependencies({
+      privateQuestions,
       workspaceProvider,
       ax,
       axRollout,
@@ -884,7 +896,10 @@ export class Worker {
       this.workspaceWaits.forget(taskId);
       return undefined;
     }
-    const laneHandler = this.preparation.taskHandlers?.registry.forTrigger(task.trigger);
+    const privateQuestion = task.privateReviewQuestion === true;
+    if (privateQuestion && (!this.preparation.privateQuestions || savedRunnerRoute(task) !== "ax" || !this.axFor(task) ||
+        task.trigger !== "SESSION_ASK" || task.agent !== "codex" || task.command !== undefined)) return undefined;
+    const laneHandler = privateQuestion ? undefined : this.preparation.taskHandlers?.registry.forTrigger(task.trigger);
     const agentHandler = laneHandler?.kind === "agent" ? laneHandler : undefined;
     if (laneHandler?.kind === "lane") {
       // consolidation-plan-2026-11「1.3 的 MR 拆分」H1: a module's lane task (no agent, no credentials, no leases).
@@ -906,7 +921,7 @@ export class Worker {
     // that really started on AX is never failed midway.
     const axRecords = task.payload as { runnerSandbox?: unknown; axNativeResult?: unknown } | undefined;
     const startedOnAx = Boolean(task.runnerExecution || axRecords?.runnerSandbox || axRecords?.axNativeResult);
-    if (rollout?.route === "ax" && !startedOnAx) {
+    if (rollout?.route === "ax" && !startedOnAx && !privateQuestion) {
       // decideRolloutRoute decides only under the rollout (a Docker main backend with the list).
       const support = backendSupport(task.trigger, "ax", task.payload, this.preparation.taskHandlers!.registry, { rollout: true });
       if (support.status === "rejected") axRejection = support.reason;
@@ -930,12 +945,14 @@ export class Worker {
       return undefined;
     }
     let credentialScopeOutcome: WorkerCredentialGateOutcome | undefined;
-    if (task.status === "PENDING") {
+    if (task.status === "PENDING" || privateQuestion) {
       const processDelay = processDelayMs(task.processAfter, new Date());
       if (processDelay > 0) {
         if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: processDelay });
         return undefined;
       }
+    }
+    if (task.status === "PENDING" && !privateQuestion) {
       // H4: a registered agent task handler's precheck (PENDING only; the review view's stand-down since M8d-3).
       if (agentHandler && !(await applyTaskPrecheck(agentHandler, task, { store: this.store, ports: this.preparation.taskHandlers!.ports }))) {
         return undefined;
@@ -976,7 +993,7 @@ export class Worker {
       await this.store.addLog(task.id, "system", "Process claim missing run owner");
       return undefined;
     }
-    if (!runnerAbortController.signal.aborted && task.status === "RUNNING" && await this.classifyRecoveredMergeRequestTask(runningTask)) {
+    if (!privateQuestion && !runnerAbortController.signal.aborted && task.status === "RUNNING" && await this.classifyRecoveredMergeRequestTask(runningTask)) {
       return undefined;
     }
     if (unstartedAxClaim) return this.requeueUnstartedAxClaim(runningTask, runOwner);
@@ -2835,16 +2852,130 @@ export class Worker {
     }, task);
     const stopClaimHeartbeat = this.startProcessClaimHeartbeat(runningTask.id, runOwner, admitted.ax);
     try {
+      if (runningTask.privateReviewQuestion) {
+        state.stopRunnerCancellationWatch = this.startRunnerCancellationWatcher(
+          runningTask.id, runOwner, runnerAbortController, () => undefined, admitted.ax, true);
+        await this.runPrivateReviewQuestion(runningTask, runOwner, admitted.ax!, this.preparation.privateQuestions!, runnerAbortController.signal);
+        return;
+      }
       const run = await this.prepareRun(state, admitted, runnerAbortController);
       if (!run) return;
       const exitCode = await this.executeRun(state, admitted, run, runnerAbortController);
       await this.completeRun(state, admitted, run, exitCode, runnerAbortController);
     } catch (error) {
-      await this.failRun(state, admitted, error, runnerAbortController);
+      if (runningTask.privateReviewQuestion) {
+        await this.retainPrivateReviewQuestion(runningTask.id, runOwner, state, error);
+      } else {
+        await this.failRun(state, admitted, error, runnerAbortController);
+      }
     } finally {
       // finalizeRun returns true where the original finally body returned early; returning here keeps that early
       // return discarding an exception still pending from the try or the catch, as it did inside the finally.
       if (await this.finalizeRun(state, admitted, taskId, stopClaimHeartbeat)) return;
+    }
+  }
+
+  private async retainPrivateReviewQuestion(taskId: string, runOwner: string, state: TaskRunState, error: unknown): Promise<void> {
+    const current = await this.store.getTask(taskId);
+    if (!current || current.status !== "RUNNING" || current.runOwner !== runOwner) return;
+    const message = "Private AX question retained for recovery";
+    if (this.axShuttingDown || (await import("./ax-task-agent.ts")).isAxOccupancyWait(error)) {
+      state.axRecovery = { shutdown: this.axShuttingDown, message };
+      return;
+    }
+    const retention = nextAxRecoveryRetention(current);
+    if (retention.count < AX_RECOVERY_RETENTION_LIMIT) {
+      await this.store.setTaskPayloadKeyIfStatus({ id: taskId, status: "RUNNING", runOwner,
+        key: AX_RECOVERY_RETENTION_KEY, value: { ...retention, reason: message } });
+      state.axRecovery = { shutdown: false, message };
+      return;
+    }
+    const failed = await this.store.updateTaskIfStatusAndRunOwner(taskId, "RUNNING", runOwner, {
+      status: "FAILED", completedAt: new Date().toISOString(), errorMessage: "Private AX question recovery limit reached",
+    });
+    if (failed) await this.cleanupRecoveredAxTerminalTask(taskId, runOwner);
+  }
+
+  private async runPrivateReviewQuestion(task: Task, runOwner: string, ax: WorkerAxRuntime,
+    questions: PrivateQuestionRuntime, signal: AbortSignal): Promise<void> {
+    const { ownAxNativeResult, runTaskAxNativeAgent, taskAxAgentExecutionId } = await import("./ax-task-agent.ts");
+    const stageId = taskAxAgentExecutionId(task.id, "initial");
+    const known = ownAxNativeResult(task, stageId);
+    const binding = await questions.load(task.id, runOwner);
+    const evidence = binding && await questions.readEvidence(task, runOwner, signal);
+    if (known) {
+      const settled = known.exitCode === 0 && evidence && await questions.settle(task.id, runOwner, known.execution);
+      if (!settled && !await questions.fail(task.id, runOwner, { execution: known.execution })) {
+        throw new Error("Private question settlement requires reconciliation");
+      }
+      return;
+    }
+    if (!binding || !evidence) {
+      if (await questions.fail(task.id, runOwner, { beforeDispatch: true })) return;
+      throw new Error("Private question authorization or evidence requires reconciliation");
+    }
+    const bound = providerResolvedFromTask(task);
+    let credentialId = bound?.credentialId;
+    if (!bound) {
+      const user = await this.preparation.userAuth?.authenticateUserId(binding.gitlabUserId);
+      if (!user || user.id !== binding.gitlabUserId) {
+        if (await questions.fail(task.id, runOwner, { beforeDispatch: true })) return;
+        throw new Error("Private question owner requires reconciliation");
+      }
+      const outcome = await this.preparation.credentialScopeGate?.({
+        task: { ...task, triggerActor: { gitlabUserId: user.id, username: user.username } }, retryCount: 0,
+      });
+      if (outcome?.kind === "retry") throw new Error("Private question credential lookup is unavailable");
+      if (outcome?.kind !== "allowed" || outcome.resolution.method !== "oauth") {
+        if (await questions.fail(task.id, runOwner, { beforeDispatch: true })) return;
+        throw new Error("Private question credential requires reconciliation");
+      }
+      credentialId = outcome.resolution.credentialId;
+      const stamped = await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner,
+        key: "providerResolved", value: { actual: "default", nativeMethod: "oauth", credentialId } });
+      if (!stamped) throw new Error("Private question credential lost its claim");
+      task = stamped;
+    }
+    if (!credentialId || providerResolvedFromTask(task)?.actual !== "default" ||
+        providerResolvedFromTask(task)?.nativeMethod !== "oauth") throw new Error("Private question requires a pinned native credential");
+    const injection = await resolveCredentialInjection({ config: this.config, agent: "codex", credentialId,
+      getCredential: id => this.store.getCredential(id) });
+    if (!injection || injection.method !== "oauth") throw new Error("Private question native credential is unavailable");
+
+    const { ensureTaskAxSandbox } = await import("./ax-task-sandbox.ts");
+    const taskRef = await ensureTaskAxSandbox({ store: this.store, client: ax.client, taskId: task.id, runOwner,
+      atespace: ax.atespace, image: ax.image, workerOptIn: ax.workerOptIn, resources: ax.resources, timeoutMs: ax.timeoutMs, signal });
+    const { createAxMrAskWorkspace, axMrAskEvidencePrompt } = await import("./ax-mr-ask-readonly.ts");
+    let workspacePath = task.workspacePath;
+    if (!workspacePath) {
+      workspacePath = await createAxMrAskWorkspace({ taskId: task.id, taskRef, guest: ax.guest, signal });
+      if (!await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { workspacePath })) {
+        throw new Error("Private question workspace lost its claim");
+      }
+    }
+    const currentEvidence = await questions.readEvidence(task, runOwner, signal);
+    if (!currentEvidence) {
+      if (await questions.fail(task.id, runOwner, { beforeDispatch: true })) return;
+      throw new Error("Private question evidence changed before dispatch");
+    }
+    await runTaskAxNativeAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
+      taskRef, taskId: task.id, runOwner, stage: "initial", evidenceOnly: true,
+      privateQuestion: {
+        stage: questions.stage,
+        stillCurrent: async () => (await questions.load(task.id, runOwner))?.questionId === binding.questionId,
+      },
+      options: { taskId: task.id, agent: "codex", workspaceContainerPath: workspacePath, projectPath: task.project.pathWithNamespace,
+        prompt: axMrAskEvidencePrompt(binding.question, currentEvidence), runnerImage: ax.image, env: {}, abortSignal: signal },
+      timeoutMs: ax.timeoutMs, injection, redactor: this.persistRedactorFor([ax.workspaceConfig.gitlabToken]) });
+    const completed = (await this.store.getTask(task.id))?.runnerExecution;
+    if (!completed || completed.execution.executionId !== stageId || completed.phase !== "exited") {
+      throw new Error("Private question execution is not settled");
+    }
+    const stillAuthorized = await questions.readEvidence(task, runOwner, signal);
+    if (completed.exitCode === 0 && stillAuthorized &&
+        await questions.settle(task.id, runOwner, completed.execution)) return;
+    if (!await questions.fail(task.id, runOwner, { execution: completed.execution })) {
+      throw new Error("Private question terminal outcome lost its claim");
     }
   }
 
@@ -4218,6 +4349,7 @@ export class Worker {
     onCancel: () => void,
     // 2.9 R4a: the task's AX runtime; lane tasks keep the main backend's.
     ax: WorkerAxRuntime | undefined = this.preparation.ax,
+    privateQuestion = false,
   ): () => Promise<void> {
     let stopped = false;
     let cancelling = false;
@@ -4259,7 +4391,7 @@ export class Worker {
         await this.store.addLog(
           taskId,
           "system",
-          `Runner cancellation watcher failed: ${messageFromError(error)}`,
+          privateQuestion ? "Private AX cancellation watcher failed" : `Runner cancellation watcher failed: ${messageFromError(error)}`,
         ).catch(() => undefined);
       } finally {
         cancelling = false;
