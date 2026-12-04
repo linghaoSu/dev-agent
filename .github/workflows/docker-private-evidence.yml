@@ -10,10 +10,13 @@ on:
       - "apps/server/src/modules/review-view/docker-question-relay.ts"
       - "apps/server/src/modules/review-view/question-evidence.ts"
       - "apps/server/src/modules/review-view/question-task-postgres.ts"
+      - "apps/server/src/modules/review-view/http/questions.ts"
+      - "apps/server/src/modules/review-view/question-service.ts"
       - "apps/server/src/modules/review-view/ask-store-postgres.ts"
       - "apps/server/prisma/migrations/**"
       - "docker/postgres.Dockerfile"
       - "docker/runner.Dockerfile"
+      - "docker/private-evidence-responses.mjs"
       - "fixtures/docker-private-evidence/**"
       - "packages/runner/src/docker-private-evidence.ts"
       - "packages/runner/src/commands.ts"
@@ -48,6 +51,7 @@ jobs:
           ARG CODEX_VERSION
           RUN npm install -g "@openai/codex@$CODEX_VERSION" && test "$(codex --version)" = "codex-cli $CODEX_VERSION"
           COPY fixtures/docker-private-evidence/provider.mjs tests/helpers/codex-responses-fixture.mjs /fixture/
+          COPY docker/private-evidence-responses.mjs /opt/ci-agent/private-evidence-responses.mjs
           DOCKERFILE
           printf "EVIDENCE_FIXTURE_IMAGE=%s\n" "$(docker image inspect --format "{{.Id}}" private-evidence-fixture)" >> "$GITHUB_ENV"
       - name: Verify the Docker claim against migrated PostgreSQL

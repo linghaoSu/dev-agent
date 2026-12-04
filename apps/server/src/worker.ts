@@ -977,12 +977,16 @@ export class Worker {
     }
 
     if (this.axLoaded && runnerAbortController.signal.aborted) return undefined;
+    // PostgreSQL preserves the original retained Docker phase inside the claim
+    // transaction. A stale pre-claim read must not permit checkout or redispatch.
+    const retainedDocker = !axRuntime && Boolean(task.mergeRequest) && agentHandler?.workspace !== "snapshot";
     const now = new Date();
     const runningTask = await this.store.claimProcessTask({
       taskId: task.id,
       runOwner: processTaskRunOwner(),
       claimUntil: new Date(now.getTime() + PROCESS_TASK_CLAIM_TIMEOUT_MS).toISOString(),
       workerPhase: "PREPARING",
+      preserveDockerRetainedPhase: retainedDocker,
       now: now.toISOString(),
     });
     if (!runningTask) {
@@ -993,7 +997,17 @@ export class Worker {
       await this.store.addLog(task.id, "system", "Process claim missing run owner");
       return undefined;
     }
-    if (!privateQuestion && !runnerAbortController.signal.aborted && task.status === "RUNNING" && await this.classifyRecoveredMergeRequestTask(runningTask)) {
+    const retainedExecutionUnconfirmed = retainedDocker && runningTask.workerPhase === "EXECUTING";
+    if (!privateQuestion && !runnerAbortController.signal.aborted && task.status === "RUNNING" &&
+        await this.classifyRecoveredMergeRequestTask(runningTask, retainedExecutionUnconfirmed)) {
+      return undefined;
+    }
+    if (retainedExecutionUnconfirmed) {
+      const reason = "A previous retained Docker execution is unconfirmed. Its workspace was preserved without restarting it.";
+      if (task.errorMessage !== reason &&
+          await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { errorMessage: reason })) {
+        await this.store.addLog(task.id, "system", reason);
+      }
       return undefined;
     }
     if (unstartedAxClaim) return this.requeueUnstartedAxClaim(runningTask, runOwner);
@@ -1964,9 +1978,17 @@ export class Worker {
             onStdout: (line: string) => sink("stdout", line),
             onStderr: (line: string) => sink("stderr", line),
           };
-          return executionTask.containerId
-            ? await this.runner.executePromptInContainer({ ...options, containerName: executionTask.containerId }, events)
-            : await this.runner.executePrompt(options, events);
+          const launchTask = executionTask;
+          const { id, containerId: containerName, workspacePath, headSha } = launchTask;
+          if (!containerName) return this.runner.executePrompt(options, events);
+          return this.runner.executePromptInContainer({ ...options, containerName,
+            beforeRetainedDispatch: async ({ containerId, imageId }) => {
+              const current = await this.ensureTaskRunnableForRunner(launchTask, runOwner);
+              return Boolean(workspacePath && headSha && current.containerId === containerName &&
+                current.workspacePath === workspacePath && current.headSha === headSha &&
+                await this.store.recordDockerRetainedExecution({ taskId: id, runOwner, containerName,
+                  containerId, imageId, workspacePath, headSha }));
+            } }, events);
         };
 
         /**
@@ -7316,7 +7338,7 @@ export class Worker {
     return false;
   }
 
-  private async classifyRecoveredMergeRequestTask(task: Task): Promise<boolean> {
+  private async classifyRecoveredMergeRequestTask(task: Task, retainedExecutionUnconfirmed: boolean): Promise<boolean> {
     if (!task.mergeRequest || !isAutomaticMergeRequestReviewTask(task)) {
       return false;
     }
@@ -7359,6 +7381,9 @@ export class Worker {
       }
       return true;
     }
+    // A newer head in the same generation reuses this checkout. Leave its
+    // pending review behind the current task until the original exec is resolved.
+    if (retainedExecutionUnconfirmed) return false;
     if (task.generation === undefined) {
       const updated = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", task.runOwner ?? "", {
         generation,

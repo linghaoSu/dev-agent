@@ -18,7 +18,7 @@ import { prepareAxSessionWorkspace, type AxSessionWorkspacePhase } from "./ax-se
 import { axSessionExecutionId, claimAxSessionRuntime, ownedAxSessionRuntime, ownedAxSessionCleanupRuntime, ownedClosedAxSessionRuntime, readAxSessionCheckpoint, confirmedAxSessionTerminalSize, isPreparedAxSessionWorkspace,
   renewAxSessionRuntime, checkpointAxSessionRuntime, completeAxUnstartedSessionCleanup,
   completeAxSessionCleanup, axSessionStoppedForCleanup, assertAxSessionSandbox, type AxSessionCheckpoint } from "./ax-session-runtime.ts";
-import { recoverClosedAxSessionHistory } from "./ax-session-cleanup-recovery.ts";
+import { recoverClosedAxSessionHistory } from "./runtime/ax/session/cleanup-recovery.ts";
 import { createAxSessionOutput } from "./runtime/ax/session/output.ts";
 import { startOrRecoverAxSession } from "./ax-session-execution.ts";
 import { recoverAxSessionTerminalResize } from "./runtime/ax/session/terminal.ts";

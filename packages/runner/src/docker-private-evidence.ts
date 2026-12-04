@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
+import { lstat } from "node:fs/promises";
 import { createTaskRedactor, finalAssistantMessage, parseAgentTranscript } from "@ci-agent/shared";
 import { buildCodexEvidenceCommand } from "./commands.ts";
 
@@ -9,14 +10,15 @@ const home = "/tmp/codex-home";
 const maxOutput = 1024 * 1024;
 const controlTimeout = 15_000;
 
-interface EvidenceDockerRuntime {
-  /** Trusted image ID and dedicated internal bridge from the server composition. */
+type EvidenceDockerRuntime = {
+  /** Trusted image ID from the server composition. */
   image: string;
-  network: string;
-  responsesBaseUrl: string;
   authorizeResponses(identity: Readonly<DockerPrivateEvidenceIdentity>, signal: AbortSignal):
     Promise<DockerPrivateResponsesGrant | null>;
-}
+} & (
+  | { network: string; responsesBaseUrl: string; stateless?: never }
+  | { stateless: { socketPath: string; model: string } }
+);
 
 interface DockerPrivateResponsesGrant {
   /** Short-lived relay bearer, never an upstream or normal task credential. */
@@ -104,31 +106,50 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   claimContainer(identity: Readonly<DockerPrivateEvidenceIdentity>): Promise<boolean>;
 }): Promise<DockerPrivateEvidenceResult> {
   const imageId = runtime.image;
-  if (!/^sha256:[a-f0-9]{64}$/.test(imageId) || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(runtime.network) ||
+  if (!/^sha256:[a-f0-9]{64}$/.test(imageId) ||
       ![input.taskId, input.attemptId].every(id => /^[a-zA-Z0-9_-]{1,128}$/.test(id)) ||
       !input.prompt.trim() || Buffer.byteLength(input.prompt) > 128 * 1024 ||
       !Number.isSafeInteger(input.timeoutMs) || input.timeoutMs < 1 || input.timeoutMs > 120_000) {
     throw new Error("Invalid private Docker evidence configuration");
   }
-  let endpoint: URL;
-  try {
-    endpoint = new URL(runtime.responsesBaseUrl);
-    if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password ||
-        endpoint.pathname !== "/v1" || endpoint.search || endpoint.hash ||
-        !/^[a-z0-9][a-z0-9.-]*$/.test(endpoint.hostname)) throw new Error();
-  } catch {
-    throw new Error("Invalid private Docker evidence endpoint");
-  }
-
   const signal = input.signal;
   signal?.throwIfAborted();
-  const network = await docker(["network", "inspect", "--format", "{{.Id}} {{.Driver}} {{.Internal}}", runtime.network],
-    { stage: "network inspection", signal });
-  const networkId = /^([a-f0-9]{64}) bridge true$/.exec(network)?.[1];
-  if (!networkId) throw new Error("Private Docker evidence requires an internal bridge");
+  let transportArgs: string[];
+  let executionArgs: string[];
+  if (runtime.stateless) {
+    const { socketPath, model } = runtime.stateless;
+    if (!/^\/[A-Za-z0-9_./-]+$/.test(socketPath) || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(model) ||
+        !await lstat(socketPath).then(info => info.isSocket(), () => false)) {
+      throw new Error("Invalid private Docker evidence socket or model");
+    }
+    transportArgs = ["--network", "none", "--mount",
+      `type=bind,source=${socketPath},target=/run/private-evidence.sock,readonly`];
+    executionArgs = ["/usr/local/bin/node", "/opt/ci-agent/private-evidence-responses.mjs", model];
+  } else {
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(runtime.network)) throw new Error("Invalid private Docker evidence network");
+    let endpoint: URL;
+    try {
+      endpoint = new URL(runtime.responsesBaseUrl);
+      if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password ||
+          endpoint.pathname !== "/v1" || endpoint.search || endpoint.hash ||
+          !/^[a-z0-9][a-z0-9.-]*$/.test(endpoint.hostname)) throw new Error();
+    } catch {
+      throw new Error("Invalid private Docker evidence endpoint");
+    }
+    const network = await docker(["network", "inspect", "--format", "{{.Id}} {{.Driver}} {{.Internal}}", runtime.network],
+      { stage: "network inspection", signal });
+    const networkId = /^([a-f0-9]{64}) bridge true$/.exec(network)?.[1];
+    if (!networkId) throw new Error("Private Docker evidence requires an internal bridge");
+    const [cli, ...args] = buildCodexEvidenceCommand({ executable: "/usr/local/bin/codex", workspace });
+    transportArgs = ["--network", networkId];
+    executionArgs = [
+      "/bin/sh", "-c",
+      `umask 077; mkdir -p "$CODEX_HOME" "${workspace}" && cd "${workspace}" && IFS= read -r OPENAI_API_KEY || exit 1; export OPENAI_API_KEY; node -e 'require("node:fs").writeFileSync(process.env.CODEX_HOME + "/auth.json", JSON.stringify({OPENAI_API_KEY: process.env.OPENAI_API_KEY}), {mode: 0o600})' && unset OPENAI_API_KEY && exec "$@"`,
+      "private-evidence", cli!, "-c", "cli_auth_credentials_store=file", "-c", `openai_base_url=${endpoint.href}`, ...args,
+    ];
+  }
 
   const name = `dev-agent-private-evidence-${randomUUID()}`;
-  const [cli, ...args] = buildCodexEvidenceCommand({ executable: "/usr/local/bin/codex", workspace });
   let containerId: string | undefined;
   let claimedIdentity: DockerPrivateEvidenceIdentity | undefined;
   let answer: string | undefined;
@@ -136,16 +157,14 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   let grantUnconfirmed = false;
   try {
     const id = await docker([
-      "create", "--name", name, "--interactive", "--pull", "never", "--network", networkId,
+      "create", "--name", name, "--interactive", "--pull", "never", ...transportArgs,
       "--user", "65534:65534", "--read-only", "--cap-drop", "ALL",
       "--security-opt", "no-new-privileges", "--log-driver", "none",
       "--pids-limit", "128", "--memory", "768m", "--cpus", "1",
       "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
       "--entrypoint", "/usr/bin/env", imageId,
       "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", `HOME=${home}`, `CODEX_HOME=${home}/.codex`,
-      "/bin/sh", "-c",
-      `umask 077; mkdir -p "$CODEX_HOME" "${workspace}" && cd "${workspace}" && IFS= read -r OPENAI_API_KEY || exit 1; export OPENAI_API_KEY; node -e 'require("node:fs").writeFileSync(process.env.CODEX_HOME + "/auth.json", JSON.stringify({OPENAI_API_KEY: process.env.OPENAI_API_KEY}), {mode: 0o600})' && unset OPENAI_API_KEY && exec "$@"`,
-      "private-evidence", cli!, "-c", "cli_auth_credentials_store=file", "-c", `openai_base_url=${endpoint.href}`, ...args,
+      ...executionArgs,
     ], { stage: "container creation", signal });
     if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("Invalid private Docker container receipt");
     containerId = id;
@@ -183,12 +202,12 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
       throw new Error("Private Docker evidence authorization was refused");
     }
     const stdout = await docker(["start", "--attach", "--interactive", id], {
-      stage: "Codex execution", signal, timeout: input.timeoutMs, stdin: `${grant.bearer}\n${input.prompt}`,
+      stage: "evidence execution", signal, timeout: input.timeoutMs, stdin: `${grant.bearer}\n${input.prompt}`,
     });
     const status = await docker(["container", "inspect", "--format", "{{.Id}} {{.State.Status}} {{.State.ExitCode}}", id],
       { stage: "exit inspection", signal });
     if (status !== `${id} exited 0`) throw new Error("Private Docker evidence lacks a successful exit");
-    const output = finalAssistantMessage(parseAgentTranscript(stdout.split("\n").map(message => ({ stream: "stdout" as const, timestamp: "", message }))));
+    const output = runtime.stateless ? stdout : finalAssistantMessage(parseAgentTranscript(stdout.split("\n").map(message => ({ stream: "stdout" as const, timestamp: "", message }))));
     const safe = output && createTaskRedactor({ secrets: [grant.bearer] }).redact(output).trim();
     if (!safe || safe.length > 24_000) throw new Error("Private Docker evidence has no bounded answer");
     answer = safe;

@@ -141,6 +141,37 @@ describePrisma("AX browser session binding", () => {
   });
 });
 
+describePrisma("ordinary retained Docker execution fence", () => {
+  it.each([true, false])("retains prior executing phase across reclaim (intent=%s)", async withIntent => {
+    const db = await freshPrismaClient();
+    const first = new PrismaTaskStore(db);
+    const second = new PrismaTaskStore(await freshPrismaClient({ truncate: false }));
+    const task = await first.createTask(createReviewInput());
+    const binding = { taskId: task.id, runOwner: "first", containerName: "retained", containerId: "c".repeat(64),
+      imageId: `sha256:${"a".repeat(64)}`, workspacePath: "/fixture", headSha: "f".repeat(40) };
+    const claim = { taskId: task.id, now: new Date().toISOString(), claimUntil: new Date(Date.now() + 60_000).toISOString(),
+      workerPhase: "PREPARING" as const, preserveDockerRetainedPhase: true };
+    await expect(first.claimProcessTask({ ...claim, runOwner: "first" })).resolves.toMatchObject({ workerPhase: "PREPARING" });
+    await first.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", "first", {
+      workerPhase: "EXECUTING", containerId: binding.containerName, workspacePath: binding.workspacePath, headSha: binding.headSha,
+    });
+    if (withIntent) {
+      expect(await second.recordDockerRetainedExecution({ ...binding, runOwner: "not-owner" })).toBe(false);
+      expect(await first.recordDockerRetainedExecution(binding)).toBe(true);
+      expect(await first.recordDockerRetainedExecution({ ...binding, containerId: "e".repeat(64) })).toBe(false);
+      // Ordinary payload updates and a phase change cannot erase private dispatch evidence.
+      await first.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", "first", { payload: {}, workerPhase: "PREPARING" });
+    }
+    expect(await second.claimProcessTask({ ...claim, runOwner: "second" })).toBeUndefined();
+    await db.$executeRawUnsafe(`UPDATE "Task" SET "runClaimUntil" = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '1 second' WHERE id = $1`, task.id);
+    expect(await first.recordDockerRetainedExecution(binding)).toBe(false);
+    await expect(second.claimProcessTask({ ...claim, runOwner: "second" })).resolves.toMatchObject({
+      runOwner: "second", workerPhase: "EXECUTING", containerId: binding.containerName,
+    });
+    if (withIntent) expect(await second.recordDockerRetainedExecution({ ...binding, runOwner: "second" })).toBe(false);
+  });
+});
+
 describePrisma("AX MR session note consumption", () => {
   it("allows exactly one replica to consume a note and preserves MR scope", async () => {
     const first = new PrismaTaskStore(await freshPrismaClient());

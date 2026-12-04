@@ -18,6 +18,19 @@ export interface PrivateQuestionRoute {
   mergeRequest: MergeRequestRef;
 }
 
+export interface DockerPrivateQuestionLaunch {
+  credentialId: string;
+  model: string;
+}
+
+/** A dispatcher reads this before claiming and reauthorizing the owner. */
+export interface DockerPrivateQuestionAdmission extends DockerPrivateQuestionLaunch {
+  taskId: string;
+  questionId: string;
+  gitlabUserId: number;
+  selection: ReviewViewAskSelection;
+}
+
 export type PrivateQuestionExecution = Pick<AxExecutionIdentity, "executionId" | "requestHash" | "task">;
 
 export interface PrivateReviewQuestionTask {
