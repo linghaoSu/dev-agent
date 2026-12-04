@@ -25,13 +25,82 @@ curl -fsS --max-time 2 "http://$address/v2/" >/dev/null
 printf '[registry."%s"]\n  http = true\n' "$address" > "$work/buildkit.toml"
 docker buildx create --name "$builder" --driver docker-container \
   --driver-opt network=host --buildkitd-config "$work/buildkit.toml" >/dev/null
-printf '%s\n' fixture > "$work/marker"
-printf '%s\n' 'FROM busybox:1.37.0' 'COPY marker /fixture-marker' > "$work/Dockerfile"
-docker buildx build --builder "$builder" --platform linux/amd64 \
-  --attest type=provenance,mode=min,version=v0.2 --metadata-file "$work/build.json" \
-  --tag "$address/synthetic/addon:ci" --push "$work"
-digest="$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$work/build.json")"
-bash scripts/read-nightly-addon-provenance.sh "$address/synthetic/addon@$digest" > "$work/provenance.json"
-jq -e 'any(.materials[]; (.uri | contains("busybox")) and (.digest.sha256 | test("^[0-9a-f]{64}$")))' \
-  "$work/provenance.json" >/dev/null
-printf '%s\n' 'Verified Buildx SLSA v0.2 provenance for a digest-addressed synthetic image'
+mkdir "$work/context"
+tag=v0.0.0-nightly.20260101
+commit=1111111111111111111111111111111111111111
+recipe=2222222222222222222222222222222222222222
+version=1.2.3
+base_repo="$address/synthetic/base"
+addon_repo="$address/synthetic/addon"
+build() {
+  local ref=$1 platform=$2
+  shift 2
+  docker buildx build --builder "$builder" --platform "$platform" --metadata-file "$work/build.json" \
+    --tag "$ref:ci" --push "$@" "$work/context" >&2
+  jq -er --arg ref "$ref" '"\($ref)@\(."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$")))"' "$work/build.json"
+}
+
+printf '%s\n' parent > "$work/context/marker"
+printf '%s\n' 'FROM busybox:1.37.0' 'COPY marker /fixture-parent' > "$work/context/Dockerfile"
+base="$(build "$base_repo" linux/amd64 --provenance=false \
+  --label "org.opencontainers.image.revision=$commit" \
+  --label 'org.opencontainers.image.source=https://github.com/linghaoSu/dev-agent')"
+printf '%s\n' child > "$work/context/marker"
+printf '%s\n' "FROM $base" 'COPY marker /fixture-child' > "$work/context/Dockerfile"
+addon_labels=(
+  --label "org.opencontainers.image.base.name=${base%@*}"
+  --label "org.opencontainers.image.base.digest=${base#*@}"
+  --label "io.dev-agent.claude-addon.recipe-revision=$recipe"
+  --label "io.dev-agent.claude-cli.version=$version"
+)
+image="$(build "$addon_repo" linux/amd64 --attest type=provenance,mode=min,version=v0.2 "${addon_labels[@]}")"
+jq -n --arg base "$base" --arg tag "$tag" --arg commit "$commit" \
+  '{version:1,repository:"linghaoSu/dev-agent",tag:$tag,commit:$commit,images:{runner:$base},axRunner:$base}' > "$work/manifest.json"
+manifest_digest="$(sha256sum < "$work/manifest.json")"
+manifest_digest="sha256:${manifest_digest%% *}"
+make_receipt() {
+  local ref=$1
+  bash scripts/read-nightly-addon-provenance.sh "$ref" > "$work/provenance.json"
+  jq -n --arg tag "$tag" --arg commit "$commit" --arg digest "$manifest_digest" --arg recipe "$recipe" \
+    --arg base "$base" --arg image "$ref" --arg version "$version" --slurpfile provenance "$work/provenance.json" \
+    '{version:1,tag:$tag,commit:$commit,manifestDigest:$digest,recipeCommit:$recipe,backend:"docker",
+      base:$base,image:$image,claudeVersion:$version,provenance:$provenance[0]}' > "$work/receipt.json"
+}
+verify() {
+  bash scripts/verify-nightly-claude-addon.sh "$work/manifest.json" "$manifest_digest" "$tag" "$commit" \
+    "${3:-docker}" "$1" "$recipe" "$2"
+}
+reject() {
+  local expectation=$1
+  shift
+  if verify "$@" > "$work/rejected.out" 2> "$work/rejected.err"; then
+    printf 'Unexpectedly accepted %s\n' "$expectation" >&2
+    exit 1
+  fi
+  [[ ! -s "$work/rejected.out" ]]
+  printf '%s rejected\n' "$expectation"
+}
+make_receipt "$image"
+[[ "$(verify "$image" "$work/receipt.json")" == "$image" ]]
+
+for changed in '.commit = "wrong"' '.manifestDigest = "wrong"' '.base = "wrong"' '.recipeCommit = "wrong"' \
+               '.backend = "ax"' '.claudeVersion = "9.9.9"' '.provenance.materials = []'; do
+  jq "$changed" "$work/receipt.json" > "$work/wrong.json"
+  reject "$changed" "$image" "$work/wrong.json"
+done
+reject 'unapproved digest' "$base" "$work/receipt.json"
+jq '.backend = "ax"' "$work/receipt.json" > "$work/wrong.json"
+reject 'AX base missing core runner linkage' "$image" "$work/wrong.json" ax
+
+# Real registry objects can carry plausible labels and still have the wrong ancestry or platform.
+printf '%s\n' 'FROM busybox:1.37.0' 'COPY marker /unrelated' > "$work/context/Dockerfile"
+wrong="$(build "$address/synthetic/wrong-base" linux/amd64 --attest type=provenance,mode=min,version=v0.2 \
+  "${addon_labels[@]}" --label "org.opencontainers.image.revision=$commit" \
+  --label 'org.opencontainers.image.source=https://github.com/linghaoSu/dev-agent')"
+make_receipt "$wrong"
+reject 'registry image with unrelated layers' "$wrong" "$work/receipt.json"
+wrong="$(build "$address/synthetic/wrong-platform" linux/arm64 --attest type=provenance,mode=min,version=v0.2 \
+  "${addon_labels[@]}")"
+make_receipt "$wrong"
+reject 'arm64-only registry image' "$wrong" "$work/receipt.json"
+printf '%s\n' 'Verified approved Nightly add-on against real synthetic registry images and Buildx SLSA v0.2 provenance'
