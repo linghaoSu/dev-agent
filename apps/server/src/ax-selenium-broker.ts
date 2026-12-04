@@ -13,6 +13,8 @@ export interface AxSeleniumDisplayLease {
   observeScreenshot(gridSessionId: string, payload: unknown): Promise<void>;
   /** Complete recording or reject while the lease is still retained. */
   finalizeRecording(gridSessionId: string): Promise<void>;
+  /** For a persistent slot, confirm exact physical release before its next assignment.
+   * The provider must tolerate retrying the same immutable lease. */
   release(): Promise<void>;
 }
 
@@ -81,10 +83,11 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
       const { lease, receipt, request } = entry;
       if (!entry.bindingClosed) {
         await lease.finalizeRecording(receipt.gridSessionId);
+        if (lease.slot) await lease.release();
         if (!await bindings.markClosed(request, receipt)) throw new Error("Browser close binding was not confirmed");
         entry.bindingClosed = true;
       }
-      await lease.release();
+      if (!lease.slot) await lease.release();
       active.delete(key(request));
     })();
     try {
