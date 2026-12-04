@@ -47,7 +47,7 @@
 
 /* ---------- map onto VitePress variables ---------- */
 :root, .dark {
-  --vp-font-family-base: system-ui, "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --vp-font-family-base: system-ui, "Inter", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   --vp-font-family-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
 
   --vp-c-bg: var(--ca-bg);
