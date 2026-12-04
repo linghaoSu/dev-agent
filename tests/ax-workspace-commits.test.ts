@@ -8,11 +8,20 @@ import { prepareAxWorkspaceExecution } from "../apps/server/src/ax-workspace.ts"
 
 const head = "a".repeat(40), base = "b".repeat(40), start = "c".repeat(40);
 const mergeRequest = { iid: 7, title: "t", sourceBranch: "feature", targetBranch: "main" };
-const task = { id: "view-task", mergeRequest, headSha: head } as unknown as Task;
+const project = { id: 1, pathWithNamespace: "group/project" };
+const task = { id: "view-task", project, mergeRequest, headSha: head } as unknown as Task;
 
 describe("axCommitsWorkspaceSource", () => {
   it("takes the head from the task record, puts it first and drops repeats", () => {
     expect(axCommitsWorkspaceSource(task, [base, head, start, base])).toEqual({ kind: "commits", mergeRequest, ownerId: "view-task", shas: [head, base, start] });
+  });
+
+  it.each([
+    { ...project, id: 2 },
+    { ...project, pathWithNamespace: "group/other" },
+  ])("refuses the task's pinned commit when the repository disagrees with %j", targetProject => {
+    expect(() => axCommitsWorkspaceSource({ ...task, mergeRequest: { ...mergeRequest, targetProject } }, [base]))
+      .toThrow("merge request target project does not match task project");
   });
 
   it.each([

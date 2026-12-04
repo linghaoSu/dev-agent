@@ -4,7 +4,7 @@ import { appendFile, lstat, mkdir, readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 
 import type { Task } from "@ci-agent/shared";
-import { assertFixedRevisionProject, matchesFixedRevision } from "./fixed-revision-workspace.ts";
+import { fixedRevisionRequest } from "./fixed-revision-workspace.ts";
 import { snapshotCodegraphIndex } from "./codegraph-seed.ts";
 import { isMissingGitObjectFailure } from "./workspace-git-retry.ts";
 
@@ -91,10 +91,9 @@ export function isLiveReviewViewSnapshot(snapshotPath: string): boolean {
 
 export async function prepareReviewViewSnapshot(input: PrepareReviewViewSnapshotInput): Promise<ReviewViewSnapshot> {
   const { task, headSha } = input;
-  const wanted = [...new Set([headSha, ...(input.requiredShas ?? [])])];
-  const revision = task.mergeRequest && { mergeRequest: task.mergeRequest, ownerId: task.id, shas: wanted };
-  if (!revision || !matchesFixedRevision(revision, headSha)) throw new Error("Invalid fixed-revision review workspace");
-  assertFixedRevisionProject(task.project, revision.mergeRequest);
+  const revision = fixedRevisionRequest({ ...task, headSha }, input.requiredShas ?? []);
+  if (!revision) throw new Error("Invalid fixed-revision review workspace");
+  const wanted = revision.shas;
 
   const started = Date.now();
   const root = reviewViewSnapshotRoot(input.workspaceRoot);

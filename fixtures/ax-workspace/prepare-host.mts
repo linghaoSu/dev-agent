@@ -6,6 +6,7 @@ import path from "node:path";
 
 import { verifyDockerLifecycle } from "./docker-lifecycle.mts";
 
+import { axCommitsWorkspaceSource } from "../../apps/server/src/ax-workspace-commits.ts";
 import { prepareReviewViewSnapshot } from "../../apps/server/src/workspace-snapshot.ts";
 
 const directory = process.argv[2]!;
@@ -17,7 +18,7 @@ const git = (...args: string[]) => execFileSync("git", args, { cwd: seed, encodi
 const project = { id: 101, pathWithNamespace: "synthetic/project" };
 const task = {
   id: "fixture-owner", project,
-  mergeRequest: { iid: 7, title: "Fixture", sourceBranch: "main", targetBranch: "main" },
+  mergeRequest: { iid: 7, title: "Fixture", sourceBranch: "main", targetBranch: "main", targetProject: project },
 };
 
 await mkdir(seed, { recursive: true });
@@ -41,7 +42,15 @@ await writeFile(path.join(seed, "current.ts"), "const liveTip = false;\nliveTip;
 git("commit", "-qam", "advance");
 const tip = git("rev-parse", "HEAD");
 
-const host = await prepareReviewViewSnapshot({ workspaceRoot: path.join(directory, "host"), task, headSha: head, sourceWorkspace: seed });
+const snapshotInput = { workspaceRoot: path.join(directory, "host"), task, headSha: head,
+  requiredShas: [base, head, base], sourceWorkspace: seed };
+const mismatched = { ...task, project: { ...project, pathWithNamespace: "synthetic/other" } };
+await assert.rejects(prepareReviewViewSnapshot({ ...snapshotInput, task: mismatched }), /merge request target project does not match task project/);
+assert.throws(() => axCommitsWorkspaceSource({ ...mismatched, headSha: head }, snapshotInput.requiredShas),
+  /merge request target project does not match task project/);
+const source = axCommitsWorkspaceSource({ ...task, headSha: head }, snapshotInput.requiredShas);
+assert.deepEqual(source.shas, [head, base]);
+const host = await prepareReviewViewSnapshot(snapshotInput);
 let docker;
 try {
   const proof = execFileSync("git", ["rev-parse", "HEAD"], { cwd: host.path, encoding: "utf8" }).trim();
@@ -61,7 +70,7 @@ git("--git-dir", other, "fetch", "--quiet", "--depth=1", seed, `${base}:refs/hea
 await writeFile(path.join(directory, "image", "input.json"), JSON.stringify({
   config: { gitlabUrl: "/fixture/repo", gitlabToken: "", defaultBranch: "main" },
   project, expectedHeadSha: head, baseSha: base,
-  source: { kind: "commits", mergeRequest: task.mergeRequest, ownerId: task.id, shas: [head, base] },
+  source,
 }));
 await writeFile(path.join(directory, "host.json"), JSON.stringify({ head, base, tip, released: true, docker }) + "\n");
 const require = createRequire(import.meta.url);
