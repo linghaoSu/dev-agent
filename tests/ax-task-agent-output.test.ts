@@ -37,7 +37,7 @@ const REFRESHED = "synthetic-refreshed-access-token-0123456789";
 
 /** Runs the native stage of a review view task up to the end, with `run` standing for runAxExecution. */
 async function runStage(run: (input: { onPersistedOutput?: (stream: "stdout" | "stderr", chunk: string) => void }) => Promise<number>,
-  options: { withOutput?: boolean; privateOutput?: string; receiptHash?: string } = {}) {
+  options: { withOutput?: boolean; privateOutput?: string; receiptHash?: string; ownerCurrent?: boolean } = {}) {
   vi.clearAllMocks();
   h.acquire.mockResolvedValue({ token: "reservation-token", executionJson: null });
   const privateQuestion = options.privateOutput !== undefined;
@@ -86,7 +86,7 @@ async function runStage(run: (input: { onPersistedOutput?: (stream: "stdout" | "
       agentCredential: { findUnique: vi.fn(async () => ({ id: "cred-1", agent: "codex", method: "oauth", disabledReason: null, storageDir: null })) } } as never,
     config, guest: { readFile } as never, taskRef: { name: "sandbox", atespace: "space" }, taskId: task.id, runOwner: "owner",
     stage: privateQuestion ? "initial" : "round-g1",
-    ...(privateQuestion ? { evidenceOnly: true, privateQuestion: { stage: storeAnswer, stillCurrent: async () => true } } : {}),
+    ...(privateQuestion ? { evidenceOnly: true, privateQuestion: { stage: storeAnswer, stillCurrent: async () => options.ownerCurrent ?? true } } : {}),
     options: { taskId: task.id, agent: "codex", workspaceContainerPath: WORKSPACE, projectPath: "fe/app", prompt: "group round" } as never,
     injection, timeoutMs: 1000, redactor: createTaskRedactor({ secrets: [] }), ...(options.withOutput === false || privateQuestion ? {} : { onOutput }),
   });
@@ -162,6 +162,15 @@ describe("private native output", () => {
     expect(f.storeAnswer).not.toHaveBeenCalled();
     expect(h.release).toHaveBeenCalledOnce();
     expect(f.addLog).not.toHaveBeenCalled();
+  });
+
+  it("releases a new unbound reservation if the owner scope changed before dispatch", async () => {
+    const f = await runStage(async () => 0, { privateOutput: output, ownerCurrent: false });
+    await expect(f.stage).rejects.toThrow("Private question scope changed before AX execution");
+    expect(h.bind).not.toHaveBeenCalled();
+    expect(h.run).not.toHaveBeenCalled();
+    expect(h.unstarted).toHaveBeenCalledOnce();
+    expect(f.storeAnswer).not.toHaveBeenCalled();
   });
 
   it("never reads answer text for a different receipt", async () => {
