@@ -108,20 +108,25 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cancellation struct {
-		Pid     int
-		Signal  string
-		Removed bool
+		Pid                       int
+		ExitCode                  int
+		RequestHash               string
+		OutputBytes               int
+		RecoveredWithoutProcessID bool
+		Removed                   bool
 	}
 	if err := json.Unmarshal([]byte(cancelled), &cancellation); err != nil ||
-		cancellation.Pid != guest.Pid || cancellation.Signal != "SIGTERM" || !cancellation.Removed {
+		cancellation.Pid != guest.Pid || cancellation.ExitCode != 143 || cancellation.OutputBytes <= 0 ||
+		!regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(cancellation.RequestHash) ||
+		!cancellation.RecoveredWithoutProcessID || !cancellation.Removed {
 		t.Fatalf("AX child cancellation was not confirmed: %v", err)
 	}
 	repeated, err := callActorPath(t, actor, "POST", "/stop-fixed-revision")
 	if err != nil || repeated != cancelled {
 		t.Fatalf("Repeated AX cancellation did not return the original receipt: %v", err)
 	}
-	t.Logf("process lifecycle docker-container=%s docker-pid=%d docker-exit=%d ax-pid=%d ax-signal=%s",
-		host.Docker.ContainerID, host.Docker.Pid, host.Docker.Exited, guest.Pid, cancellation.Signal)
+	t.Logf("process lifecycle docker-container=%s docker-pid=%d docker-exit=%d ax-pid=%d ax-exit=%d ax-request-hash=%s ax-recovered-without-process-id=true",
+		host.Docker.ContainerID, host.Docker.Pid, host.Docker.Exited, guest.Pid, cancellation.ExitCode, cancellation.RequestHash)
 
 	if _, err := api.DeleteActor(ctx, &ateapipb.DeleteActorRequest{Actor: ref, AnyState: true}); err != nil {
 		t.Fatal(err)

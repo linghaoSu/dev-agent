@@ -4,4 +4,5 @@ COPY --chmod=755 lifecycle-process.mjs /fixture/lifecycle-process.mjs
 
 FROM runtime AS guest
 COPY . /fixture/
+COPY ax-helpers/ /opt/ci-agent/
 ENTRYPOINT ["node", "/fixture/guest.mjs"]

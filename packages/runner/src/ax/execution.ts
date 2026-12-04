@@ -224,7 +224,7 @@ export function startAxInteractiveExecution(guest: AxGuestClient, execution: AxE
 }
 
 /** No implicit retry or backend fallback. Caller persists the returned processId. */
-export function startAxExecution(guest: AxGuestClient, execution: AxExecution, timeoutMs: number, signal?: AbortSignal) {
+export function startAxExecution(guest: Pick<AxGuestClient, "startProcess">, execution: AxExecution, timeoutMs: number, signal?: AbortSignal) {
   validateAxExecution(execution);
   return guest.startProcess(execution.task, {
     command: ["node", "/opt/ci-agent/ax-execute.mjs", execution.requestPath, execution.directory, execution.requestHash],
