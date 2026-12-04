@@ -48,6 +48,8 @@ jobs:
           export RUNNER_BACKEND=docker
           export RUNNER_DOCKER_NETWORK=retained-verify
           export WORKSPACE_ROOT=/retained-workspaces
+          export CREDENTIALS_ROOT="$(mktemp -d)"
+          export CREDENTIALS_ROOT_HOST="$CREDENTIALS_ROOT"
           export GITLAB_USER_TOKEN_ENCRYPTION_KEY="$(openssl rand -base64 32)"
           export GITLAB_WEBHOOK_SECRET="$(openssl rand -hex 32)"
           docker run --rm --network retained-verify -e DATABASE_URL retained-server:fixed \
@@ -64,6 +66,7 @@ jobs:
             docker run -d --name "$1" --network retained-verify -v /var/run/docker.sock:/var/run/docker.sock \
               -e DATABASE_URL -e REDIS_URL -e PUBLIC_BASE_URL -e GITLAB_URL \
               -e GITLAB_FE_PR_TOKEN -e GITLAB_FE_PR_TOKEN_NAME -e RUNNER_BACKEND -e RUNNER_DOCKER_NETWORK \
+              -v "$CREDENTIALS_ROOT:$CREDENTIALS_ROOT" -e CREDENTIALS_ROOT -e CREDENTIALS_ROOT_HOST \
               -e WORKSPACE_ROOT -e GITLAB_USER_TOKEN_ENCRYPTION_KEY -e GITLAB_WEBHOOK_SECRET "$2"
           }
           start retained-old "$old"
@@ -72,7 +75,7 @@ jobs:
             sleep 2
           done
           docker logs retained-old > old.log 2>&1
-          grep -q 'spawn git ENOENT' old.log
+          grep -q 'spawn git ENOENT' old.log || { tail -35 old.log; exit 1; }
           test "$(docker inspect --format '{{.State.ExitCode}}' retained-old)" != 0
           echo 'Old public Server has Git and reproduces the startup failure with a readable retained container and absent checkout.'
           start retained-fixed retained-server:fixed
@@ -81,7 +84,7 @@ jobs:
             sleep 2
           done
           docker logs retained-fixed > fixed.log 2>&1
-          grep -F 'Skipping retained container startup because its saved checkout is absent' fixed.log
+          grep -F 'Skipping retained container startup because its saved checkout is absent' fixed.log || { tail -35 fixed.log; exit 1; }
           jq -e '.ok == true' health.json
           test "$(docker inspect --format '{{.State.Status}}' retained-fixture)" = created
           test "$(docker exec retained-db psql -X -At -U fixture -d fixture \
