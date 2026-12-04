@@ -39,6 +39,8 @@ export type AxSessionCheckpoint = RunnerExecutionCheckpoint & {
   /** No destination sandbox RPC has been issued. Safe to reclaim and re-plan. */
   sourceReadPending?: true;
   sourceCleanupHash?: string;
+  /** Only set by closed Session cleanup after observing the exact dedicated sandbox. */
+  workspaceDeleteIntent?: true;
   stagedSourceHistory?: import("./ax-session-types.ts").AxStagedSourceHistory;
   /** Closed Claude Copilot session with a confirmed Guest exit and no durable stdout/stderr tail. */
   cleanupExitProof?: "claude-copilot-guest";
@@ -112,6 +114,13 @@ export function axSessionExecutionId(sessionId: string, gitlabUserId: number, st
   validateIdentity({ taskId: "stage", sessionId, gitlabUserId });
   if (!["workspace", "agent"].includes(stage)) throw new Error("Invalid AX Session stage");
   return `${AX_SESSION_EXECUTION_PREFIX}${stage}-${createHash("sha256").update(JSON.stringify([sessionId, gitlabUserId])).digest("hex")}`;
+}
+
+export function isPreparedAxSessionWorkspace(checkpoint: AxSessionCheckpoint, identity: SessionIdentity): boolean {
+  return checkpoint.phase === "prepared" && !checkpoint.processId && checkpoint.exitCode === undefined &&
+    checkpoint.offsets?.stdout === 0 && checkpoint.offsets.stderr === 0 &&
+    !checkpoint.sourceReadPending && !checkpoint.terminalPty && !checkpoint.cleanupRecovery &&
+    checkpoint.execution.executionId === axSessionExecutionId(identity.sessionId, identity.gitlabUserId, "workspace");
 }
 
 /** `requireOpen` fences startup steps against a close or expiry committed by any replica. */
@@ -226,6 +235,15 @@ export async function checkpointAxSessionRuntime(db: PrismaClient, input: Sessio
     assertSessionRoute(input, input.checkpoint);
     if (previous.execution.task.atespace !== input.checkpoint.execution.task.atespace) throw new Error("AX Session cannot move to another atespace");
     assertRunnerExecutionCheckpoint(previous, input.checkpoint);
+    if (previous.workspaceDeleteIntent && !isDeepStrictEqual({ ...input.checkpoint, revision: previous.revision }, previous)) {
+      throw new Error("AX Session workspace deletion intent cannot be replaced");
+    }
+    if (input.checkpoint.workspaceDeleteIntent && !previous.workspaceDeleteIntent &&
+        (session.status !== "CLOSED" || !isPreparedAxSessionWorkspace(previous, input) ||
+          !isDeepStrictEqual({ ...input.checkpoint, revision: previous.revision, workspaceDeleteIntent: undefined },
+            { ...previous, workspaceDeleteIntent: undefined }))) {
+      throw new Error("AX Session workspace deletion requires the exact closed prepared checkpoint");
+    }
     if (previous.sourceReadPending) {
       if (input.checkpoint.phase !== "prepared" || input.checkpoint.sourceReadPending || previous.sourceCleanupHash) {
         throw new Error("AX Session source read must finish before workspace provisioning");
@@ -379,7 +397,9 @@ async function finishSessionCleanup(db: PrismaClient, input: SessionClaim & { ch
     assertSessionRoute(input, saved);
     await assertAxSessionResizeCleanup(tx, session, saved);
     const safePrepared = unstarted && saved.phase === "prepared" &&
-      ((saved.sourceReadPending && !saved.sourceCleanupHash) || saved.execution.executionId === axSessionExecutionId(input.sessionId, input.gitlabUserId, "agent")) &&
+      ((saved.sourceReadPending && !saved.sourceCleanupHash) ||
+        saved.execution.executionId === axSessionExecutionId(input.sessionId, input.gitlabUserId, "agent") ||
+        (session.status === "CLOSED" && saved.workspaceDeleteIntent && isPreparedAxSessionWorkspace(saved, input))) &&
       (session.status !== "OPEN" || session.expiresAt <= await databaseNow(tx));
     if (!(safePrepared || (!unstarted && axSessionStoppedForCleanup(saved))) || !isDeepStrictEqual(saved, input.checkpoint)) {
       throw new Error("AX Session cleanup requires its exact confirmed exit checkpoint");
@@ -428,6 +448,10 @@ function readCheckpoint(value: Prisma.JsonValue): AxSessionCheckpoint {
         : staged.status !== "resumed" || staged.reason !== null || !/^[a-f0-9]{64}$/.test(staged.contentHash) ||
           typeof staged.encryptedHistory !== "string" || staged.encryptedHistory.length > 17 * 1024 * 1024))) {
     throw new Error("Invalid AX Session staged source history");
+  }
+  if (checkpoint.workspaceDeleteIntent !== undefined && (checkpoint.workspaceDeleteIntent !== true ||
+      checkpoint.phase !== "prepared" || checkpoint.sourceReadPending || checkpoint.terminalPty || checkpoint.cleanupRecovery)) {
+    throw new Error("Invalid AX Session workspace deletion intent");
   }
   if (checkpoint.cleanupExitProof !== undefined &&
       (checkpoint.cleanupExitProof !== "claude-copilot-guest" || checkpoint.phase !== "exited" || !checkpoint.processId)) {
