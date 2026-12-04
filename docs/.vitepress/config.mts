@@ -9,10 +9,26 @@ const guides = [
   { link: '/roadmap', en: 'Roadmap', zh: '路线图' },
 ]
 
+const handbook = [
+  { link: '/development/', en: 'Developer handbook', zh: '开发者手册' },
+  { link: '/development/architecture', en: 'Architecture', zh: '架构' },
+  { link: '/development/ax-runtime', en: 'AX runtime', zh: 'AX 运行时' },
+  { link: '/development/gitlab-webhook', en: 'GitLab webhook contract', zh: 'GitLab Webhook 契约' },
+  { link: '/development/testing', en: 'Testing', zh: '测试约定' },
+  { link: '/development/e2e-testing', en: 'End-to-end verification', zh: '端到端验证' },
+  { link: '/development/skills', en: 'Skill packages', zh: '技能包' },
+  { link: '/development/glossary', en: 'Glossary', zh: '术语表' },
+]
+
 function navigation(locale: 'en' | 'zh') {
   const prefix = locale === 'zh' ? '/zh' : ''
-  const items = guides.map(page => ({ text: page[locale], link: prefix + page.link }))
-  return { nav: [items[0], items[1], items[5]], sidebar: items }
+  const localizedLink = (page: (typeof guides)[number]) => ({ text: page[locale], link: prefix + page.link })
+  const guideItems = guides.map(localizedLink)
+  const [handbookHome, ...handbookItems] = handbook.map(localizedLink)
+  return {
+    nav: [guideItems[0], guideItems[1], handbookHome, guideItems[5]],
+    sidebar: [...guideItems, { ...handbookHome, collapsed: false, items: handbookItems }],
+  }
 }
 
 export default defineConfig({

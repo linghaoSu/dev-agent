@@ -1,0 +1,19 @@
+# AX runtime
+
+AX runs remote workspaces and agent processes. The server selects a backend, dispatches commands through the AX client and Guest interface, and records the execution identity for recovery. Docker remains a supported backend.
+
+## Integration points
+
+- `packages/runner/src/ax/` contains the protocol definitions, client, execution bridge, and interactive transport.
+- `apps/server/src/ax-execution.ts` coordinates task execution. Task workspace operations and the agent-input writer manage preparation, staging, and receipts.
+- `apps/server/src/ax-credential-reservation.ts` participates in credential ownership. Session lifecycle and cleanup are separate from a task's runtime.
+
+## Workspace and execution identity
+
+Distinguish a retained development workspace, a read-only snapshot used for review, and a task's scratch directory. Each has its own write and cleanup rules. For a workspace pinned to a commit, verify the selected repository and the checked-out revision before using it as agent input. Resolve staged inputs against the current preparation and owner.
+
+A lost response can leave a remote operation running or already finished. Resume by observing the saved execution or receipt. Assert that the result still belongs to the current claim before accepting it. Release reservations when the owning operation is confirmed to have finished.
+
+## Routing and sessions
+
+See [Environment variables](../operations/environment-variables) for `RUNNER_BACKEND` and `RUNNER_AX_PROJECTS`. Consult the [roadmap](../roadmap) for feature coverage. For interactive changes, verify login, first attach, WebSocket reconnect, resize, close, and expiration separately. Restarting the control plane and losing the underlying remote sandbox have different recovery outcomes.
