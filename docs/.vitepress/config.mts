@@ -20,15 +20,32 @@ const handbook = [
   { link: '/development/glossary', en: 'Glossary', zh: '术语表' },
 ]
 
+const operatorPages = [
+  { link: '/operations/auth', en: 'Authentication and credentials', zh: '认证与凭证' },
+  { link: '/operations/disk-and-images', en: 'Disk, images, and rollback', zh: '磁盘、镜像和回滚' },
+  { link: '/operations/task-control', en: 'Tasks and sessions', zh: '任务与会话' },
+  { link: '/operations/webhook-inbox', en: 'Webhook deliveries', zh: 'Webhook 投递' },
+  { link: '/operations/selenium-preview', en: 'Browser preview', zh: '浏览器预览' },
+  { link: '/operations/ax-guest-channel', en: 'AX connectivity', zh: 'AX 连通性' },
+]
+
 function navigation(locale: 'en' | 'zh') {
   const prefix = locale === 'zh' ? '/zh' : ''
   const overview = { text: locale === 'zh' ? '文档总览' : 'Overview', link: prefix + '/overview' }
   const localizedLink = (page: (typeof guides)[number]) => ({ text: page[locale], link: prefix + page.link })
   const guideItems = guides.map(localizedLink)
   const [handbookHome, ...handbookItems] = handbook.map(localizedLink)
+  const [quickStart, usage, deployment, ...otherGuides] = guideItems
   return {
-    nav: [overview, guideItems[0], guideItems[1], handbookHome, guideItems[5]],
-    sidebar: [overview, ...guideItems, { ...handbookHome, collapsed: false, items: handbookItems }],
+    nav: [overview, quickStart, usage, handbookHome, guideItems[5]],
+    sidebar: [
+      overview,
+      quickStart,
+      usage,
+      { ...deployment, collapsed: false, items: operatorPages.map(localizedLink) },
+      ...otherGuides,
+      { ...handbookHome, collapsed: false, items: handbookItems },
+    ],
   }
 }
 
