@@ -1,0 +1,87 @@
+import { randomUUID } from "node:crypto";
+import Fastify from "fastify";
+import { expect, it, vi } from "vitest";
+
+import type { DiffSnapshot } from "../packages/shared/src/index.ts";
+import { setOauthUser, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
+import { memoryReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-memory.ts";
+import { reviewViewQuestionService } from "../apps/server/src/modules/review-view/question-service.ts";
+import { InMemoryStore } from "../apps/server/src/store.ts";
+
+async function fixture() {
+  const store = new InMemoryStore();
+  const projectId = 3;
+  const mergeRequestIid = 7;
+  const headSha = "a".repeat(40);
+  const baseSha = "b".repeat(40);
+  const startSha = "c".repeat(40);
+  const lifecycle = { projectId, mergeRequestIid, generation: 1, headSha, status: "OPEN", containerId: "", workspacePath: "" } as const;
+  const diff: DiffSnapshot = { headSha, baseSha, startSha, truncated: false, files: [{
+    fileId: "file", oldPath: "a.ts", newPath: "a.ts", change: "modified", binary: false, generated: false,
+    additions: 1, deletions: 1, truncated: false, oldLineCount: 1, newLineCount: 1, hunks: [{
+      hunkId: "hunk", oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, header: "",
+      lines: [{ kind: "del", oldLine: 1, text: "old" }, { kind: "add", newLine: 1, text: "new" }],
+    }],
+  }] };
+  await store.upsertMergeRequestLifecycle(lifecycle);
+  const { view } = await store.createReviewView({ ...lifecycle, baseSha, startSha, reviewTaskId: "review", status: "GENERATING" });
+  await store.updateReviewView(view.id, { status: "READY", viewTaskId: "producer", diff });
+  const questions = memoryReviewViewQuestions(store);
+  const mr = { id: 8, iid: mergeRequestIid, project_id: projectId, sha: headSha, state: "opened",
+    diff_refs: { head_sha: headSha, base_sha: baseSha, start_sha: startSha } };
+  const getMergeRequest = vi.fn(async () => mr);
+  const getProjectAccessLevel = vi.fn(async (_project: number | string, userId?: number) => userId === 23 ? 10 : 20);
+  const gitlabForUser = vi.fn((_user: AuthenticatedGitLabUser) => ({ getMergeRequest, getProjectAccessLevel }));
+  const service = reviewViewQuestionService({ views: store, questions, gitlabForUser, expiresAt: () => new Date(Date.now() + 60_000) });
+  const input = { fileId: "file", headSha, baseSha, requestId: randomUUID(), question: "Why this change?",
+    anchor: { hunkId: "hunk", side: "old", line: 1 } } as const;
+  const app = Fastify();
+  // These endpoints only let the test exercise the request-scoped OAuth input.
+  app.addHook("preHandler", async request => {
+    if (!request.headers["test-user"]) return;
+    const id = Number(request.headers["test-user"]);
+    setOauthUser(request, { id, username: "viewer", scopes: id === 24 ? ["read_user"] : ["read_api"],
+      accessToken: "synthetic-oauth", accessTokenExpiresAt: "2030-01-01T00:00:00Z" });
+  });
+  app.post("/", request => service.submit(request, view.id, request.body as typeof input));
+  app.get("/", request => service.list(request, view.id));
+  const use = (userId: number, payload?: typeof input) =>
+    app.inject({ method: payload ? "POST" : "GET", url: "/", headers: { "test-user": String(userId) }, payload });
+  return { app, store, view, lifecycle, input, use, mr, getMergeRequest, getProjectAccessLevel, gitlabForUser };
+}
+
+it("takes the owner from the read-only OAuth session and prevents another authorized viewer from reading the question", async () => {
+  const test = await fixture();
+  try {
+    const first = (await test.use(21, test.input)).json();
+    expect(first).toMatchObject({ ok: true, id: expect.any(String) });
+    expect((await test.use(21, test.input)).json()).toEqual(first);
+    expect((await test.use(22)).json()).toEqual({ ok: true, questions: [] });
+    expect((await test.use(21)).json()).toMatchObject({ ok: true, questions: [{ id: first.id, question: test.input.question }] });
+    expect(test.gitlabForUser).toHaveBeenCalledWith(expect.objectContaining({ id: 21, scopes: ["read_api"] }));
+    expect(test.getProjectAccessLevel).toHaveBeenCalledWith(test.lifecycle.projectId, 21);
+    expect((await test.use(23)).json()).toEqual({ ok: false, error: "review_view_not_found" });
+    expect((await test.use(24)).json()).toEqual({ ok: false, error: "gitlab_login_required" });
+    expect((await test.app.inject({ method: "GET", url: "/" })).json()).toEqual({ ok: false, error: "gitlab_login_required" });
+  } finally {
+    await test.app.close();
+  }
+});
+
+it("refuses a live base/start change or a replacement during authorization before showing or accepting questions", async () => {
+  const test = await fixture();
+  try {
+    expect((await test.use(21, test.input)).json()).toMatchObject({ ok: true });
+    test.getMergeRequest.mockResolvedValueOnce({ ...test.mr, diff_refs: { ...test.mr.diff_refs, start_sha: "d".repeat(40) } });
+    expect((await test.use(21)).json()).toEqual({ ok: false, error: "review_view_stale" });
+    test.getMergeRequest.mockResolvedValueOnce({ ...test.mr, diff_refs: { ...test.mr.diff_refs, base_sha: "e".repeat(40) } });
+    expect((await test.use(21, test.input)).json()).toEqual({ ok: false, error: "review_view_stale" });
+    test.getMergeRequest.mockImplementationOnce(async () => {
+      await test.store.updateReviewView(test.view.id, { viewTaskId: "replacement" });
+      return test.mr;
+    });
+    expect((await test.use(21)).json()).toEqual({ ok: false, error: "review_view_stale" });
+  } finally {
+    await test.app.close();
+  }
+});
