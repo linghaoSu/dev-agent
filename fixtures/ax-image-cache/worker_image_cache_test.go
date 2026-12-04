@@ -118,6 +118,24 @@ func TestWorkerImageCachePrewarm(t *testing.T) {
 		defer stop()
 		_, _ = api.DeleteActorTemplate(cleanup, &ateapipb.DeleteActorTemplateRequest{ActorTemplate: originTemplateRef})
 	})
+	// Create the fresh Actor before the template's Golden exists. Creation
+	// freezes its initial snapshot selection, so a later Golden cannot turn
+	// the user's launch into a snapshot restore.
+	ref := &ateapipb.ObjectRef{Atespace: demoAtespace, Name: "warm-" + ns.Name}
+	created, err := api.CreateActor(ctx, &ateapipb.CreateActorRequest{Actor: &ateapipb.Actor{
+		Metadata: &ateapipb.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name}, ActorTemplate: originTemplateRef,
+	}})
+	if err != nil {
+		t.Fatal("warm actor create failed:", status.Code(err))
+	}
+	t.Cleanup(func() {
+		cleanup, stop := context.WithTimeout(context.Background(), time.Minute)
+		defer stop()
+		_, _ = api.DeleteActor(cleanup, &ateapipb.DeleteActorRequest{Actor: ref, AnyState: true})
+	})
+	if created.GetMetadata().GetUid() == "" || created.GetStatus().GetExternalSnapshot() != nil || created.GetSourceTag() != nil {
+		t.Fatal("fresh Actor inherited a snapshot")
+	}
 	e2e.WaitForSubstrateTemplateReady(ctx, t, clients, originTemplateRef.Atespace, originTemplateRef.Name)
 	originReady, err := api.GetActorTemplate(ctx, &ateapipb.GetActorTemplateRequest{ActorTemplate: originTemplateRef})
 	if err != nil || len(originReady.GetContainers()) != 1 || originReady.GetContainers()[0].GetImage() != origin {
@@ -127,7 +145,7 @@ func TestWorkerImageCachePrewarm(t *testing.T) {
 	originTag, err := api.GetTag(ctx, &ateapipb.GetTagRequest{Tag: originGolden})
 	if err != nil || originTag.GetStatus().GetActorTemplateUid() != originTemplate.GetMetadata().GetUid() ||
 		originTag.GetStatus().GetSourceActorUid() == "" || originTag.GetStatus().GetSnapshot().GetSnapshotUri() == "" ||
-		originTag.GetStatus().GetSnapshot().GetContentScope() != ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_DATA {
+		originTag.GetStatus().GetSnapshot().GetContentScope() != ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_FULL {
 		t.Fatal("origin golden receipt does not match the second template")
 	}
 	t.Logf("origin golden confirmed separately: tag=%s", originTag.GetMetadata().GetUid())
@@ -138,17 +156,6 @@ func TestWorkerImageCachePrewarm(t *testing.T) {
 		t.Fatalf("origin Golden did not independently hit the mirror-warmed cache: cold=%+v before=%+v", cold, before)
 	}
 
-	ref := &ateapipb.ObjectRef{Atespace: demoAtespace, Name: "warm-" + ns.Name}
-	if _, err := api.CreateActor(ctx, &ateapipb.CreateActorRequest{Actor: &ateapipb.Actor{
-		Metadata: &ateapipb.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name}, ActorTemplate: originTemplateRef,
-	}}); err != nil {
-		t.Fatal("warm actor create failed:", status.Code(err))
-	}
-	t.Cleanup(func() {
-		cleanup, stop := context.WithTimeout(context.Background(), time.Minute)
-		defer stop()
-		_, _ = api.DeleteActor(cleanup, &ateapipb.DeleteActorRequest{Actor: ref, AnyState: true})
-	})
 	// No retry: scheduler backpressure and a failed launch are different from a cache hit.
 	if _, err := api.ResumeActor(ctx, &ateapipb.ResumeActorRequest{Actor: ref}); err != nil {
 		t.Fatal("fixture warm resume failed:", status.Code(err))
@@ -157,7 +164,8 @@ func TestWorkerImageCachePrewarm(t *testing.T) {
 	assignment := running.GetStatus().GetWorkerAssignment()
 	if err != nil || running.GetStatus().GetState() != ateapipb.ActorState_ACTOR_STATE_RUNNING ||
 		running.GetStatus().GetCurrentActorTemplateUid() != originTemplate.GetMetadata().GetUid() ||
-		running.GetSourceTag() != nil ||
+		running.GetMetadata().GetUid() != created.GetMetadata().GetUid() || running.GetSourceTag() != nil ||
+		running.GetStatus().GetExternalSnapshot() != nil ||
 		originReady.GetSnapshotsConfig().GetOnResume().GetFromData() != ateapipb.ResumeSource_RESUME_SOURCE_COLD_BOOT ||
 		assignment.GetNodeName() != worker.GetNodeName() || assignment.GetWorker().GetName() != workerRef.Name ||
 		assignment.GetWorkerPodUid() != worker.GetWorkerPodUid() {

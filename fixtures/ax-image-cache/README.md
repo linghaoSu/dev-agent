@@ -9,8 +9,9 @@ The mirror template's Golden Actor warms the image and must produce a unique
 cache miss and completed pull. The origin template produces its own Golden
 Tag and cache hit, which the fixture records separately. A fresh Actor using
 the origin reference must then produce another hit on the same atelet and
-worker, with no additional miss or pull. The origin template uses DATA-only snapshots and explicitly cold-boots from
-DATA. The fixture confirms object and assignment cleanup.
+worker, with no additional miss or pull. The fresh Actor is created with no snapshot before the origin Golden exists.
+The fixture checks that it cold-boots with no external snapshot and confirms
+object and assignment cleanup.
 
 The fixture records completed OCI HTTP requests at the origin, grouped by
 method, path and status. It rejects any successful origin blob download.
