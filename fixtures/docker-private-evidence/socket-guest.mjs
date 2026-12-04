@@ -15,7 +15,36 @@ assert(newline > 0 && /^dq1\.[A-Za-z0-9_-]{43}$/.test(bearer), "Missing private 
 await mkdir(process.env.CODEX_HOME, { recursive: true, mode: 0o700 });
 await writeFile(`${process.env.CODEX_HOME}/auth.json`, JSON.stringify({ OPENAI_API_KEY: bearer }), { mode: 0o600 });
 
+function describeRequest(request) {
+  let bytes = 0;
+  const collected = [];
+  request.on("data", chunk => {
+    bytes += chunk.length;
+    if (bytes <= 1024 * 1024) collected.push(chunk);
+  });
+  request.on("end", () => {
+    try {
+      const body = JSON.parse(Buffer.concat(collected).toString());
+      const classify = (value, allowed) => allowed.includes(value) ? value : "unknown";
+      const describe = item => {
+        const type = classify(item?.type ?? "message", ["message", "reasoning", "function_call", "function_call_output",
+          "custom_tool_call", "custom_tool_call_output", "item_reference"]);
+        const role = classify(item?.role, ["user", "assistant", "developer", "system"]);
+        const kinds = Array.isArray(item?.content) ? item.content.map(part =>
+          classify(part?.type, ["input_text", "output_text", "refusal", "input_file", "input_image"])).join(":") : typeof item?.content;
+        return `${type}-${role}-${kinds}`;
+      };
+      const types = Array.isArray(body.input) ? body.input.slice(0, 12).map(describe).join(",") : typeof body.input;
+      const tools = Array.isArray(body.tools) ? body.tools.length : typeof body.tools;
+      process.stderr.write(`socket-fixture shape=${bytes},${body.model === "gpt-6.2-sol"},${Boolean(body.previous_response_id)},${Boolean(body.conversation)},${Boolean(body.prompt)},${body.background === true},${tools},${types}\n`);
+    } catch {
+      process.stderr.write("socket-fixture shape=invalid_json\n");
+    }
+  });
+}
+
 const relay = createServer((request, response) => {
+  if (request.method === "POST") describeRequest(request);
   const outbound = openRequest({
     socketPath: "/fixture/private-responses.sock", path: request.url, method: request.method,
     headers: { authorization: request.headers.authorization ?? "", "content-type": request.headers["content-type"] ?? "" },
