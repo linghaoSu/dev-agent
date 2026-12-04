@@ -18,7 +18,7 @@ it("publishes one PNG for the exact AX claim through the existing browser artifa
     const task = {
       id: "test-task", project: { id: 7 } as Task["project"], mergeRequest: { iid: 5 } as Task["mergeRequest"], status: "RUNNING", runOwner: "owner", runClaimUntil: new Date(Date.now() + 60_000).toISOString(),
       runnerExecution: { backend: "ax", revision: 1, execution, phase: "exited", exitCode: 0, offsets: { stdout: 0, stderr: 0 } },
-    } satisfies Pick<Task, "id" | "status" | "runOwner" | "runClaimUntil" | "runnerExecution">;
+    } satisfies Pick<Task, "id" | "project" | "mergeRequest" | "status" | "runOwner" | "runClaimUntil" | "runnerExecution">;
     const row = {
       ...task, runClaimUntil: new Date(task.runClaimUntil), runnerExecutionJson: task.runnerExecution,
     };
