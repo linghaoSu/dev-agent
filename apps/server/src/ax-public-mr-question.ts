@@ -1,4 +1,4 @@
-import type { Task } from "@ci-agent/shared";
+import { parseSlashCommand, type Task } from "@ci-agent/shared";
 
 export interface AxPublicMrQuestion {
   reviewTaskId: string;
@@ -15,4 +15,15 @@ export function axPublicMrQuestionFromTask(task: Pick<Task, "trigger" | "agent" 
       typeof pin.gitlabUserId !== "number" || !Number.isSafeInteger(pin.gitlabUserId) || pin.gitlabUserId <= 0 ||
       typeof pin.reviewTaskId !== "string" || !pin.reviewTaskId || typeof pin.credentialId !== "string" || !pin.credentialId) return;
   return { reviewTaskId: pin.reviewTaskId, noteId: pin.noteId, gitlabUserId: pin.gitlabUserId, credentialId: pin.credentialId };
+}
+
+export function matchesAxPublicMrQuestionCommand(body: string | undefined, expected: Task["command"]): boolean {
+  if (!body || expected?.kind !== "ask") return false;
+  try {
+    const command = parseSlashCommand(body);
+    return command?.kind === "ask" && command.message === expected.message && command.agent === expected.agent;
+  } catch {
+    // An edited note can contain an incomplete or invalid command.
+    return false;
+  }
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { queueAxPublicMrQuestion } from "../apps/server/src/http/ax-public-mr-question.ts";
+import { matchesAxPublicMrQuestionCommand } from "../apps/server/src/ax-public-mr-question.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 
 type Request = Parameters<typeof queueAxPublicMrQuestion>[0];
@@ -69,5 +70,20 @@ describe("AX public MR question admission", () => {
     expect((await queueAxPublicMrQuestion(f.request)).reason).toBe("public_note_unverified");
     expect(f.preflight).not.toHaveBeenCalled();
     expect(f.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("refuses a controlled deployment instead of switching to ordinary execution", async () => {
+    const f = await fixture();
+    const config = { ...f.request.config, taskControl: { codexModel: "fixture-model" } };
+    expect((await queueAxPublicMrQuestion({ ...f.request, config })).reason).toBe("controlled_ax_question_unsupported");
+    expect(f.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("treats an invalid or edited command as unavailable at writeback", () => {
+    const expected = { kind: "ask", message: "what changed?" } as const;
+    expect(matchesAxPublicMrQuestionCommand("/ask what changed?", expected)).toBe(true);
+    expect(matchesAxPublicMrQuestionCommand("/ask", expected)).toBe(false);
+    expect(matchesAxPublicMrQuestionCommand("/ask something else", expected)).toBe(false);
+    expect(matchesAxPublicMrQuestionCommand("/ask --agent missing what changed?", expected)).toBe(false);
   });
 });

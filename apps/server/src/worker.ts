@@ -4,7 +4,7 @@ import path from "node:path";
 import { hostAgentInputWriter } from "./agent-input-writer.ts";
 import { GitLabClient, type CreateDraftMergeRequestRequest, type GitLabCreatedMergeRequest } from "@ci-agent/gitlab";
 import { RetainedDockerExecUnconfirmedError, type AgentRunner, type BatchExecutionOptions } from "@ci-agent/runner";
-import { codexForkFrame, codexStartedThreadId, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, parseSlashCommand, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
+import { codexForkFrame, codexStartedThreadId, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
@@ -143,7 +143,7 @@ import { secretIntegrationValues } from "./integration-params.ts";
 import { isDueReportSend, isReportFailureStatus, isReportSuccessStatus, isReportableStatus } from "./worker-support/report-status.ts";
 import { actorOAuthExpiredComment, actorOAuthPromptComment, actorOAuthTimeoutComment, actorOAuthUnavailableComment } from "./worker-support/actor-oauth.ts";
 import { GitLabUserAuthUnavailableError, hasReadScope } from "./http/gitlab-user-auth.ts";
-import { axPublicMrQuestionFromTask } from "./ax-public-mr-question.ts";
+import { axPublicMrQuestionFromTask, matchesAxPublicMrQuestionCommand } from "./ax-public-mr-question.ts";
 // Type-only: the controlled modules are imported dynamically on the AX path, so
 // a Docker Worker never loads them.
 import type { TaskControlAxMrWriteScope, TaskControlState } from "./task-control.ts";
@@ -5435,7 +5435,7 @@ export class Worker {
     signal?.throwIfAborted();
     const ax = this.axFor(task)!;
     const publicQuestion = axPublicMrQuestionFromTask(task);
-    if (task.trigger === "SESSION_ASK" && (!publicQuestion || credential?.method !== "oauth" ||
+    if (task.trigger === "SESSION_ASK" && (this.config.taskControl || !publicQuestion || credential?.method !== "oauth" ||
         credential.credentialId !== publicQuestion.credentialId || !await this.axAskScopeCurrent(task, runOwner))) {
       throw new AxDeterministicRefusalError("AX /ask 缺少当前公开评审、登录授权或原凭证");
     }
@@ -5492,10 +5492,10 @@ export class Worker {
     // Controlled Codex tasks (TASK_CONTROL on, native OAuth / API-key
     // credential) get the backend-owned controlled sandbox; a task that already
     // recorded one keeps it. Without the controlled backend the route is retained.
-    const controlledSandbox = !publicQuestion && ((task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined
+    const controlledSandbox = (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined
       || Boolean(this.config.taskControl && task.agent === "codex" && credential?.method && ["oauth", "apikey"].includes(credential.method)
         && !(task.payload as { runnerSandbox?: unknown } | undefined)?.runnerSandbox
-        && (this.preparation.ax || hasControlledAxRolloutRoute(task, this.config.axProjects ?? []))));
+        && (this.preparation.ax || hasControlledAxRolloutRoute(task, this.config.axProjects ?? [])));
     if (controlledSandbox && !ax.controlled) {
       const { AxAgentExecutionPendingError } = await import("./ax-task-agent.ts");
       throw new AxAgentExecutionPendingError(new Error("Controlled AX backend configuration is unavailable; retaining its original route"));
@@ -6053,11 +6053,9 @@ export class Worker {
       client.getMergeRequest(task.project.id, iid),
       client.getMergeRequestNote(task.project.id, iid, pin.noteId),
     ]).catch(() => [undefined, undefined] as const);
-    const command = note?.body ? parseSlashCommand(note.body) : undefined;
     return live?.state === "opened" && live.iid === iid && live.project_id === task.project.id &&
       live.sha === task.headSha && String(note?.id) === String(pin.noteId) && note?.author?.id === pin.gitlabUserId &&
-      command?.kind === "ask" && task.command?.kind === "ask" && command.message === task.command.message &&
-      command.agent === task.command.agent &&
+      matchesAxPublicMrQuestionCommand(note.body, task.command) &&
       note.system === false && note.internal !== true && note.confidential !== true &&
       (note.internal === false || note.confidential === false);
   }
