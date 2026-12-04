@@ -71,11 +71,11 @@ export function createReviewViewModule(deps: ReviewViewModuleDeps): CapabilityMo
       const codeIndexStore = hover
         ? new CodeIndexService({ storage: ports.storage, enabled: hover.codeIndexEnabled, maxBytes: hover.codeIndexMaxBytes }).storeFor("review-view")
         : undefined;
-      if (deps.privateQuestions) {
-        registerReviewViewQuestionRoutes(fastify, {
+      const privateQuestionsAvailable = deps.privateQuestions
+        ? registerReviewViewQuestionRoutes(fastify, {
           ...deps.privateQuestions, views: store, config, gitlab: ports.gitlab, tasks: ports.tasks,
-        });
-      }
+        })
+        : undefined;
       registerReviewViewSettingsRoutes(fastify, { store, config, userAuth: deps.userAuth });
       registerReviewViewRoutes(fastify, {
         store,
@@ -83,6 +83,7 @@ export function createReviewViewModule(deps: ReviewViewModuleDeps): CapabilityMo
         hasProjectAccess: deps.hasProjectAccess,
         enqueueTask: (taskId) => ports.tasks.enqueue(taskId),
         tasks: ports.tasks,
+        ...(privateQuestionsAvailable ? { privateQuestionsAvailable } : {}),
         ...(codeIndexStore ? { codeIndexStore } : {}),
         ...(hover ? { hoverDiffs: fileReviewViewHoverDiffStore(ports.storage.dataRoot("diffs")) } : {}),
         ...(deps.getMergeRequest ? { getMergeRequest: deps.getMergeRequest } : {}),

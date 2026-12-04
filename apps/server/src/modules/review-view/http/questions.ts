@@ -7,6 +7,7 @@ import type { GitLabAccessPort } from "../../../ports/gitlab-access.ts";
 import type { TaskEnqueuePort } from "../../../ports/task-enqueue.ts";
 import type { ReviewViewQuestionStore } from "../ask-store.ts";
 import type { CurrentViewStore } from "../hover.ts";
+import type { PrivateQuestionRoute } from "../../../ports/review-view-question.ts";
 import type { postgresPrivateQuestionTasks } from "../question-task-postgres.ts";
 import { reviewViewQuestionService } from "../question-service.ts";
 
@@ -68,19 +69,22 @@ export function isReviewViewQuestionReaderPost(method: string, path: string): bo
 
 /** Register only with the same private executor and database used by the queue consumer. */
 export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: ReviewViewQuestionRoutesDeps) {
+  function acceptsRoute(route: PrivateQuestionRoute) {
+    const decision = decideRunnerRoute(
+      { trigger: "SESSION_ASK", project: route.project, payload: {} },
+      launchRouteConfig(deps.config), deps.handlers,
+    );
+    return decision.reason === "allowlisted" || decision.reason === "primary_ax";
+  }
   const service = reviewViewQuestionService({
     views: deps.views, questions: deps.questions,
     gitlabForUser: user => deps.gitlab.asUser(user),
     projectAccess: (user, projectId) => deps.gitlab.projectAccess(user, projectId),
     expiresAt: deps.expiresAt,
+    acceptsRoute,
     async enqueue(scope, requestId, selection, question, expiresAt, readRoute) {
       const route = await readRoute();
-      if (!route) return;
-      const decision = decideRunnerRoute(
-        { trigger: "SESSION_ASK", project: route.project, payload: {} },
-        launchRouteConfig(deps.config), deps.handlers,
-      );
-      if (decision.reason !== "allowlisted" && decision.reason !== "primary_ax") return;
+      if (!route || !acceptsRoute(route)) return;
       const saved = await deps.privateTasks.create(scope, requestId, selection, question, expiresAt, route);
       if (!saved) return;
       await deps.tasks.enqueue(saved.taskId);
@@ -98,4 +102,5 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
   app.post<{ Params: Params; Body: Body }>("/api/review-views/:viewId/questions", {
     bodyLimit: 24_000, schema: { body: requestSchema },
   }, async (request, reply) => respond(reply, 202, await service.submit(request, request.params.viewId, request.body)));
+  return service.available;
 }

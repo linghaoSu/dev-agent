@@ -4,9 +4,11 @@ import { expect, it, vi } from "vitest";
 
 import type { DiffSnapshot } from "../packages/shared/src/index.ts";
 import { setOauthUser, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
-import type { AppConfig } from "../apps/server/src/config.ts";
+import { loadConfig, type AppConfig } from "../apps/server/src/config.ts";
 import { registerRequestGuards } from "../apps/server/src/http/request-guards.ts";
 import { moduleRequestHooks } from "../apps/server/src/modules/index.ts";
+import { taskEnqueuePort } from "../apps/server/src/module-ports.ts";
+import { registerReviewViewRoutes } from "../apps/server/src/modules/review-view/http/views.ts";
 import { memoryReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-memory.ts";
 import { registerReviewViewQuestionRoutes, type ReviewViewQuestionRoutesDeps } from "../apps/server/src/modules/review-view/http/questions.ts";
 import { reviewViewQuestionService } from "../apps/server/src/modules/review-view/question-service.ts";
@@ -61,11 +63,18 @@ async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestio
     setOauthUser(request, { id, username: "viewer", scopes: id === 24 ? ["read_user"] : ["read_api"],
       accessToken: "synthetic-oauth", accessTokenExpiresAt: "2030-01-01T00:00:00Z" });
   });
-  if (http) registerReviewViewQuestionRoutes(app, {
-    ...http, views: store, questions, handlers: { forTrigger: () => ({ kind: "agent" }) },
-    gitlab: { asUser: gitlabForUser, projectAccess: (user, id) => getProjectAccessLevel(id, user.id) },
-    expiresAt: () => new Date(Date.now() + 60_000),
-  });
+  if (http) {
+    const privateQuestionsAvailable = registerReviewViewQuestionRoutes(app, {
+      ...http, views: store, questions, handlers: { forTrigger: () => ({ kind: "agent" }) },
+      gitlab: { asUser: gitlabForUser, projectAccess: (user, id) => getProjectAccessLevel(id, user.id) },
+      expiresAt: () => new Date(Date.now() + 60_000),
+    });
+    registerReviewViewRoutes(app, {
+      store, config: loadConfig({}), tasks: taskEnqueuePort({ store }),
+      hasProjectAccess: async (_request, _project, minimum) => minimum <= 20,
+      enqueueTask: async () => {}, privateQuestionsAvailable,
+    });
+  }
   app.post("/", request => service.submit(request, view.id, request.body as typeof input));
   app.get("/", request => service.list(request, view.id));
   const use = (userId: number, payload?: typeof input) =>
@@ -144,11 +153,17 @@ it("requires actual AX routing before writing or enqueueing a private review que
     method: "POST", url: `/api/review-views/${test.view.id}/questions`,
     headers: { origin, "test-user": String(user) }, payload: { ...test.input, startSha, viewTaskId: "producer" },
   });
+  const view = (user: number) => test.app.inject({
+    method: "GET", url: `/api/review-views/${test.view.id}`, headers: { "test-user": String(user) },
+  });
   try {
     expect((await submit(21)).statusCode).toBe(422);
+    expect((await view(21)).json().capabilities.privateQuestions).toBeUndefined();
     config.axProjects = ["sample/unrelated"];
     expect((await submit(21)).statusCode).toBe(422);
     config.axProjects = ["sample/review"];
+    expect((await view(21)).json().capabilities.privateQuestions).toBe(true);
+    expect((await view(23)).json().capabilities.privateQuestions).toBeUndefined();
     expect((await submit(23)).statusCode).toBe(404);
     expect((await submit(21, test.view.startSha, "https://other.example.test")).statusCode).toBe(403);
     expect((await submit(21, "e".repeat(40))).statusCode).toBe(409);
