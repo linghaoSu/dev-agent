@@ -7,6 +7,12 @@ on:
       - '.github/workflows/ax-data-cache.yml'
       - 'fixtures/ax-cache/**'
       - 'fixtures/ax-workspace/**'
+      - 'apps/server/src/workspace.ts'
+      - 'apps/server/src/workspace-snapshot.ts'
+      - 'apps/server/src/workspace-git-retry.ts'
+      - 'apps/server/src/fixed-revision-workspace.ts'
+      - 'apps/server/src/ax-workspace*.ts'
+      - 'scripts/bundle-ax-workspace.mjs'
   workflow_dispatch:
 
 permissions:
