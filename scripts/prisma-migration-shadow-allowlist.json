@@ -114,6 +114,13 @@
     },
     {
       "kind": "check",
+      "table": "ReviewViewQuestion",
+      "name": "ReviewViewQuestion_status_check",
+      "definition": "CHECK ((((status = 'PENDING'::text) AND (answer IS NULL) AND (\"runOwner\" IS NULL) AND (\"claimUntil\" IS NULL)) OR ((status = 'RUNNING'::text) AND (answer IS NULL) AND (\"runOwner\" IS NOT NULL) AND (\"claimUntil\" IS NOT NULL)) OR ((status = 'COMPLETED'::text) AND (answer IS NOT NULL) AND (\"runOwner\" IS NULL) AND (\"claimUntil\" IS NULL)) OR ((status = ANY (ARRAY['CANCELLED'::text, 'FAILED'::text])) AND (answer IS NULL) AND (\"runOwner\" IS NULL) AND (\"claimUntil\" IS NULL))))",
+      "migration": "20261204055000_review_view_questions"
+    },
+    {
+      "kind": "check",
       "table": "TaskControl",
       "name": "TaskControl_bindingHash_check",
       "definition": "CHECK ((\"bindingHash\" ~ '^[a-f0-9]{64}$'::text))",

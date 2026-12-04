@@ -54,6 +54,22 @@ describe("prepareAxWorkspaceExecution with a commits source", () => {
       .rejects.toThrow("Invalid AX commits workspace source");
     for (const method of Object.values(guest)) expect(method).not.toHaveBeenCalled();
   });
+
+  it("refuses a mismatched repository before touching the sandbox", async () => {
+    const guest = { startProcess: vi.fn(), followProcess: vi.fn(), writeFile: vi.fn(), readFile: vi.fn() };
+    const project = { id: 1, pathWithNamespace: "group/project" };
+    const input = {
+      config: { gitlabUrl: "https://gitlab.example", gitlabToken: "token", defaultBranch: "main" },
+      project, expectedHeadSha: head,
+      source: {
+        kind: "commits" as const, mergeRequest: { ...mergeRequest, targetProject: { ...project, id: 2 } },
+        ownerId: "view-task", shas: [head],
+      },
+    };
+    await expect(prepareAxWorkspaceExecution(guest as never, { name: "sandbox", atespace: "ci-agent" }, "prepare", input))
+      .rejects.toThrow("merge request target project does not match task project");
+    for (const method of Object.values(guest)) expect(method).not.toHaveBeenCalled();
+  });
 });
 
 it("rejects an invalid pinned project before making any Guest requests", async () => {

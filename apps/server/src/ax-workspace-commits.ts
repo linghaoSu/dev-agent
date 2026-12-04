@@ -10,27 +10,19 @@
  * source and target projects only: a head that cannot be fetched fails the preparation; any other commit that cannot be
  * fetched is only logged, and the read that needs it reports its own error.
  */
-import type { MergeRequestRef, ProjectRef, Task } from "@ci-agent/shared";
+import type { ProjectRef, Task } from "@ci-agent/shared";
+import { matchesFixedRevision, type FixedRevisionWorkspace } from "./fixed-revision-workspace.ts";
 
 export const AX_COMMITS_MAX = 16;
 
-export interface AxCommitsSource {
+export interface AxCommitsSource extends FixedRevisionWorkspace {
   kind: "commits";
-  mergeRequest: MergeRequestRef;
-  /** The task the repository belongs to (its id); names the repository directory. */
-  ownerId: string;
-  /** The task's head first, then the other commits it reads; full 40-hex SHAs, no repeats. */
   shas: string[];
 }
 
 /** Throws unless the source is a well-formed "commits" source for this pinned head. */
 export function assertAxCommitsSource(source: AxCommitsSource, expectedHeadSha: string | undefined): void {
-  const shas = source?.shas;
-  if (!source || source.kind !== "commits" || !source.mergeRequest || !Number.isSafeInteger(source.mergeRequest.iid) ||
-      typeof source.ownerId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(source.ownerId) ||
-      !Array.isArray(shas) || shas.length < 1 || shas.length > AX_COMMITS_MAX ||
-      shas.some(sha => typeof sha !== "string" || !/^[a-f0-9]{40}$/.test(sha)) || new Set(shas).size !== shas.length ||
-      typeof expectedHeadSha !== "string" || shas[0] !== expectedHeadSha) {
+  if (source?.kind !== "commits" || !matchesFixedRevision(source, expectedHeadSha) || source.shas.length > AX_COMMITS_MAX) {
     throw new Error("Invalid AX commits workspace source");
   }
 }

@@ -21,7 +21,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  change-scope:
+    uses: ./.github/workflows/change-scope.yml
+
   codex-readonly-sandbox:
+    needs: change-scope
+    if: ${{ !cancelled() && needs.change-scope.outputs.product != 'false' }}
     # The hosted 24.04 sandbox cannot initialize loopback inside bubblewrap.
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -35,73 +40,118 @@ jobs:
       - run: bash scripts/github-test-codex-readonly.sh
 
   validate:
-    needs: codex-readonly-sandbox
+    needs: [change-scope, codex-readonly-sandbox]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      RUN_PRODUCT: ${{ needs.change-scope.outputs.product == 'false' && 'false' || 'true' }}
     steps:
+      - name: Report the documentation-only result
+        if: env.RUN_PRODUCT == 'false'
+        run: echo 'This documentation-only change does not require product verification.'
+      - name: Require the Codex sandbox probe for product verification
+        if: env.RUN_PRODUCT == 'true'
+        env:
+          SANDBOX_RESULT: ${{ needs.codex-readonly-sandbox.result }}
+        run: test "$SANDBOX_RESULT" = success
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN_PRODUCT == 'true'
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: env.RUN_PRODUCT == 'true'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: env.RUN_PRODUCT == 'true'
         with:
           node-version: '26'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+        if: env.RUN_PRODUCT == 'true'
       - run: pnpm typecheck
+        if: env.RUN_PRODUCT == 'true'
       - name: Require headless Chrome for the WebTTY browser suites
+        if: env.RUN_PRODUCT == 'true'
         run: |
           chrome="$(command -v google-chrome || command -v chromium)"
           test -x "$chrome"
           "$chrome" --version
           printf 'WEBTTY_TEST_CHROMIUM=%s\n' "$chrome" >> "$GITHUB_ENV"
       - run: pnpm test
+        if: env.RUN_PRODUCT == 'true'
 
   cli:
+    needs: change-scope
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      RUN_PRODUCT: ${{ needs.change-scope.outputs.product == 'false' && 'false' || 'true' }}
     steps:
+      - name: Report the documentation-only result
+        if: env.RUN_PRODUCT == 'false'
+        run: echo 'This documentation-only change does not require product verification.'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN_PRODUCT == 'true'
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: env.RUN_PRODUCT == 'true'
         with:
           go-version-file: cli/go.mod
           cache-dependency-path: cli/go.sum
-      - run: |
+      - name: Verify the CLI
+        if: env.RUN_PRODUCT == 'true'
+        run: |
           go -C cli mod verify
           go -C cli vet ./...
           go -C cli test ./...
       - name: Build CLI downloads for the web image
+        if: env.RUN_PRODUCT == 'true'
         env:
           CI_AGENT_SKIP_TESTS: '1'
         run: CI_AGENT_VERSION="0.1.0-${GITHUB_SHA:0:12}" sh cli/build.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.RUN_PRODUCT == 'true'
         with:
           name: cli-dist
           path: cli/dist/
           if-no-files-found: error
 
   postgres:
+    needs: change-scope
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env:
+      RUN_PRODUCT: ${{ needs.change-scope.outputs.product == 'false' && 'false' || 'true' }}
     steps:
+      - name: Report the documentation-only result
+        if: env.RUN_PRODUCT == 'false'
+        run: echo 'This documentation-only change does not require product verification.'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN_PRODUCT == 'true'
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: env.RUN_PRODUCT == 'true'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: env.RUN_PRODUCT == 'true'
         with:
           node-version: '26'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+        if: env.RUN_PRODUCT == 'true'
       - run: sudo apt-get update && sudo apt-get install -y nginx
+        if: env.RUN_PRODUCT == 'true'
       - run: bash scripts/github-build-image.sh postgres dev-agent-postgres:test
+        if: env.RUN_PRODUCT == 'true'
       - run: bash scripts/github-test-postgres.sh dev-agent-postgres:test
+        if: env.RUN_PRODUCT == 'true'
 
   build-main-images:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: cli
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.change-scope.outputs.product != 'false'
+    needs: [change-scope, cli]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
