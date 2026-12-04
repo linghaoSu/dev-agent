@@ -61,7 +61,7 @@ export function hoverTurnedFinal(previous: ReviewViewHoverSummary | undefined, n
 /** §18.8.5: a pending index may be a backfill of minutes; the page does not poll for it. */
 export const HOVER_PENDING_TEXT = "类型信息生成中，稍后刷新页面即可查看";
 
-export type HoverToolbarState = { kind: "pending" } | { kind: "refresh" } | null;
+export type HoverToolbarState = { kind: "pending" } | { kind: "refresh"; unavailable?: true } | null;
 
 /**
  * §18.8.3: hover types and new diagnostics serve only the current view of an
@@ -94,7 +94,8 @@ export function showsHistoricalHoverLine(
 
 export function hoverToolbarState(applied: ReviewViewHoverSummary | undefined, latest: ReviewViewHoverSummary | undefined): HoverToolbarState {
   if (applied?.status !== "pending") return null;
-  return latest && latest.status !== "pending" ? { kind: "refresh" } : { kind: "pending" };
+  if (!latest || latest.status === "pending") return { kind: "pending" };
+  return { kind: "refresh", ...(latest.status === "unavailable" ? { unavailable: true } : {}) };
 }
 
 /**
