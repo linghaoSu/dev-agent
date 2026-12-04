@@ -128,18 +128,34 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     upstreamAuthorization: "Bearer synthetic-upstream-only",
   }), /Invalid private question Responses upstream/);
   const providerUrl = await listen(provider);
+  const initialAuthorization = Promise.withResolvers<void>();
+  let observeInitialAuthorization = false;
   const relay = createDockerQuestionResponsesRelay({
-    scope: relayed, grants: primary, upstream: new URL("/v1/responses", providerUrl),
+    scope: relayed, grants: { ...primary, async verifyResponses(...args) {
+      const result = await primary.verifyResponses(...args);
+      if (observeInitialAuthorization && result) {
+        observeInitialAuthorization = false;
+        initialAuthorization.resolve();
+      }
+      return result;
+    } }, upstream: new URL("/v1/responses", providerUrl),
     upstreamAuthorization: "Bearer synthetic-upstream-only",
   });
   const pendingBody = Promise.withResolvers<void>();
   const listener = createServer((request, response) => {
-    if (request.headers["x-fixture-paused"] === "1") pendingBody.resolve();
+    if (request.headers["x-fixture-paused"] === "1") {
+      observeInitialAuthorization = true;
+      pendingBody.resolve();
+    }
     void relay.handle(request, response);
   });
   try {
     const url = await listen(listener);
-    const payload = JSON.stringify({ model: "gpt-6.2-sol", input: "fixture", store: true });
+    const payload = JSON.stringify({ model: "gpt-6.2-sol", store: true, input: [
+      { type: "message", role: "user", content: [{ type: "input_text", text: "fixture" }] },
+      { type: "function_call", name: "update_plan", call_id: "owned_call", arguments: "{}" },
+      { type: "function_call_output", call_id: "owned_call", output: "Updated" },
+    ] });
     const call = (bearer: string, body = payload) => fetch(new URL("/v1/responses", url), {
       method: "POST", headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json",
         Cookie: "untrusted=1" },
@@ -157,6 +173,12 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     assert.equal((await call(grant.bearer, JSON.stringify({
       model: "gpt-6.2-sol", input: [{ role: "user", content: [{ type: "input_file", file_id: "foreign" }] }],
     }))).status, 400);
+    assert.equal((await call(grant.bearer, JSON.stringify({
+      model: "gpt-6.2-sol", input: [{ type: "reasoning", encrypted_content: "foreign" }],
+    }))).status, 400);
+    assert.equal((await call(grant.bearer, JSON.stringify({
+      model: "gpt-6.2-sol", input: [{ type: "function_call_output", call_id: "foreign", output: "foreign" }],
+    }))).status, 400);
     const staleResponse = Promise.withResolvers<number | undefined>();
     const staleRequest = openRequest(new URL("/v1/responses", url), {
       method: "POST", headers: { Authorization: `Bearer ${grant.bearer}`, "Content-Type": "application/json",
@@ -168,6 +190,9 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     staleRequest.once("error", staleResponse.reject);
     staleRequest.write(payload.slice(0, 1));
     await pendingBody.promise;
+    await initialAuthorization.promise;
+    assert.equal((await call(live.bearer)).status, 401);
+    assert.equal((await call(grant.bearer)).status, 409);
     role = 10;
     staleRequest.end(payload.slice(1));
     assert.equal(await staleResponse.promise, 401);
@@ -199,5 +224,5 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     provider.closeAllConnections();
     provider.close();
   }
-  console.log("docker-private-responses fixed_owner_and_diff=verified two_connections=one_grant revoked=denied expired=denied settlement=verified relay=exact reauthorized_after_upload=verified upstream_cancelled=verified");
+  console.log("docker-private-responses fixed_owner_and_diff=verified two_connections=one_grant revoked=denied expired=denied settlement=verified relay=exact reauthorized_after_upload=verified opaque_continuation=denied upload_slot=verified upstream_cancelled=verified");
 }

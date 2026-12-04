@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { type IncomingMessage, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
@@ -11,12 +12,44 @@ import type { DockerQuestionScope } from "./question-task-postgres.ts";
 const maxRequestBytes = 128 * 1024;
 const maxRequestTimeMs = 120_000;
 
-function rejectExternalInput(_key: string, value: unknown) {
-  if (value && typeof value === "object" && !Array.isArray(value) && "type" in value &&
-      ["item_reference", "input_file", "input_image", "input_audio"].includes(String(value.type))) {
-    throw new Error("Private question relay requires text evidence");
+function record(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function normalizeTextInput(input: unknown) {
+  if (typeof input === "string") return input;
+  if (!Array.isArray(input)) return;
+  const planCalls = new Set<string>();
+  const items: Array<Record<string, unknown>> = [];
+  for (const item of input) {
+    if (!record(item)) return;
+    if ((item.type === undefined || item.type === "message") &&
+        typeof item.role === "string" && ["system", "developer", "assistant", "user"].includes(item.role)) {
+      const parts = typeof item.content === "string" ? [{ type: "input_text", text: item.content }] : item.content;
+      if (!Array.isArray(parts)) return;
+      const content = [];
+      for (const part of parts) {
+        if (!record(part)) return;
+        if (part.type === "input_text" && typeof part.text === "string") {
+          content.push({ type: "input_text", text: part.text });
+        } else if (part.type === "output_text" && typeof part.text === "string") {
+          content.push({ type: "output_text", text: part.text, annotations: [] });
+        } else if (part.type === "refusal" && typeof part.refusal === "string") {
+          content.push({ type: "refusal", refusal: part.refusal });
+        } else return;
+      }
+      items.push({ type: "message", role: item.role, content });
+    } else if (typeof item.call_id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(item.call_id)) {
+      if (item.type === "function_call" && item.name === "update_plan" && typeof item.arguments === "string" &&
+          !planCalls.has(item.call_id)) {
+        planCalls.add(item.call_id);
+        items.push({ type: item.type, name: item.name, call_id: item.call_id, arguments: item.arguments });
+      } else if (item.type === "function_call_output" && typeof item.output === "string" && planCalls.delete(item.call_id)) {
+        items.push({ type: item.type, call_id: item.call_id, output: item.output });
+      } else return;
+    } else return;
   }
-  return value;
+  return items;
 }
 
 async function readPayload(request: IncomingMessage) {
@@ -28,13 +61,17 @@ async function readPayload(request: IncomingMessage) {
     if (size > maxRequestBytes) return;
     chunks.push(buffer);
   }
-  const body = JSON.parse(Buffer.concat(chunks, size).toString("utf8"), rejectExternalInput);
+  const body = JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
   if (!body || typeof body !== "object" || Array.isArray(body) || body.model !== "gpt-6.2-sol" ||
       body.previous_response_id != null || body.conversation != null || body.prompt != null || body.background === true ||
       (body.tools !== undefined && (!Array.isArray(body.tools) ||
        body.tools.some((tool: { type?: unknown; name?: unknown } | null) =>
          tool?.type !== "function" || tool.name !== "update_plan")))) return;
-  return JSON.stringify({ ...body, store: false });
+  const input = normalizeTextInput(body.input);
+  if (input === undefined) return;
+  // Do not request opaque continuation state from the upstream.
+  delete body.include;
+  return JSON.stringify({ ...body, input, store: false });
 }
 
 function reject(response: ServerResponse, status: number) {
@@ -59,7 +96,7 @@ export function createDockerQuestionResponsesRelay(options: {
     throw new Error("Invalid private question Responses upstream");
   }
   const closing = new AbortController();
-  let identity: Readonly<DockerPrivateEvidenceIdentity> | undefined;
+  let binding: { identity: Readonly<DockerPrivateEvidenceIdentity>; bearer: Buffer } | undefined;
   let lifetime: AbortSignal | undefined;
   let active: Promise<void> | undefined;
   let revokeResult: Promise<void> | undefined;
@@ -68,16 +105,30 @@ export function createDockerQuestionResponsesRelay(options: {
     if (request.url !== "/v1/responses") return reject(response, 404);
     if (request.method !== "POST") return reject(response, 405);
     const bearer = /^Bearer (dq1\.[A-Za-z0-9_-]{43})$/.exec(request.headers.authorization ?? "")?.[1];
-    if (!identity || !bearer || !lifetime || lifetime.aborted) return reject(response, 401);
+    const owned = binding;
+    if (!owned || !bearer || closing.signal.aborted ||
+        !timingSafeEqual(Buffer.from(bearer), owned.bearer)) return reject(response, 401);
+    if (active) return reject(response, 409);
     const client = new AbortController();
     const onClose = () => client.abort();
     response.once("close", onClose);
-    const signal = AbortSignal.any([client.signal, lifetime]);
-    let finish: (() => void) | undefined;
+    // The native execution budget starts with its first request, not grant issuance.
+    lifetime ??= AbortSignal.timeout(maxRequestTimeMs);
+    const signal = AbortSignal.any([client.signal, closing.signal, lifetime]);
+    let finish!: () => void;
+    active = new Promise<void>(resolve => { finish = resolve; });
     const abortBody = addAbortListener(signal, () => {
       if (!request.complete) request.destroy();
     });
+    const authorized = async () => {
+      try {
+        return !signal.aborted && await options.grants.verifyResponses(options.scope, owned.identity, bearer, signal);
+      } catch {
+        return false;
+      }
+    };
     try {
+      if (!await authorized()) return reject(response, 401);
       let body: string | undefined;
       try {
         body = await readPayload(request);
@@ -85,16 +136,7 @@ export function createDockerQuestionResponsesRelay(options: {
         return reject(response, 400);
       }
       if (!body) return reject(response, 400);
-      let allowed: boolean;
-      try {
-        allowed = await options.grants.verifyResponses(options.scope, identity, bearer, signal);
-      } catch {
-        return reject(response, 401);
-      }
-      if (!allowed || signal.aborted) return reject(response, 401);
-      signal.throwIfAborted();
-      if (active) return reject(response, 409);
-      active = new Promise<void>(resolve => { finish = resolve; });
+      if (!await authorized() || signal.aborted) return reject(response, 401);
       const upstream = await fetch(upstreamUrl, {
         method: "POST", redirect: "error", signal, body,
         headers: {
@@ -115,26 +157,23 @@ export function createDockerQuestionResponsesRelay(options: {
     } finally {
       response.off("close", onClose);
       abortBody[Symbol.dispose]();
-      if (finish) {
-        finish();
-        active = undefined;
-      }
+      finish();
+      active = undefined;
     }
   }
 
   return {
     handle,
     async authorizeResponses(claim: Readonly<DockerPrivateEvidenceIdentity>, signal: AbortSignal) {
-      const invocation = AbortSignal.any([closing.signal, AbortSignal.timeout(maxRequestTimeMs)]);
-      const grant = await options.grants.authorize(options.scope, claim, AbortSignal.any([signal, invocation]));
+      const grant = await options.grants.authorize(options.scope, claim, AbortSignal.any([signal, closing.signal]));
       if (!grant) return null;
-      identity = { ...claim };
-      lifetime = invocation;
+      binding = { identity: { ...claim }, bearer: Buffer.from(grant.bearer) };
       return {
         bearer: grant.bearer,
         revoke() {
           return revokeResult ??= (async () => {
             closing.abort();
+            binding = undefined;
             await active;
             await grant.revoke();
           })();
