@@ -12,6 +12,7 @@ COPY scripts/ax-patches/0002-configured-snapshot-scope.patch /build/snapshot-sco
 COPY scripts/ax-patches/0003-strict-backend-stop.patch /build/strict-backend-stop.patch
 COPY scripts/ax-patches/0004-native-auth-worker-opt-in.patch /build/native-auth-worker-opt-in.patch
 COPY scripts/ax-patches/0005-task-worker-opt-in.patch /build/task-worker-opt-in.patch
+COPY scripts/ax-patches/0006-confirm-cancelled-resume.patch /build/confirm-cancelled-resume.patch
 COPY scripts/substrate-patches/0001-terminate-never-started-actor.patch /build/substrate-cleanup.patch
 COPY scripts/substrate-patches/0004-strict-backend-stop.patch /build/substrate-strict.patch
 COPY substrate-build/substrate-source.tar.gz /build/substrate-source.tar.gz
@@ -42,6 +43,8 @@ RUN go mod init ci-agent.local/ax-control \
     && git -C /build/ax-source apply /build/native-auth-worker-opt-in.patch \
     && git -C /build/ax-source apply --check /build/task-worker-opt-in.patch \
     && git -C /build/ax-source apply /build/task-worker-opt-in.patch \
+    && git -C /build/ax-source apply --check /build/confirm-cancelled-resume.patch \
+    && git -C /build/ax-source apply /build/confirm-cancelled-resume.patch \
     && go mod edit -replace=github.com/google/ax=./ax-source \
     && go mod edit -replace=github.com/agent-substrate/substrate=./substrate-source \
     && go mod download github.com/google/uuid \
