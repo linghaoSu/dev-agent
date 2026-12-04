@@ -16,6 +16,12 @@
   "pinnedDefinitions": [
     {
       "kind": "index",
+      "name": "AxBrowserSessionBinding_one_open_slot",
+      "definition": "CREATE UNIQUE INDEX \"AxBrowserSessionBinding_one_open_slot\" ON public.\"AxBrowserSessionBinding\" USING btree (\"slotId\") WHERE ((\"closedAt\" IS NULL) AND (\"slotId\" IS NOT NULL))",
+      "migration": "20261206051000_ax_browser_persistent_slot"
+    },
+    {
+      "kind": "index",
       "name": "AxBrowserSessionBinding_one_open_request",
       "definition": "CREATE UNIQUE INDEX \"AxBrowserSessionBinding_one_open_request\" ON public.\"AxBrowserSessionBinding\" USING btree (\"taskId\", generation) WHERE (\"closedAt\" IS NULL)",
       "migration": "20261205040000_ax_browser_session_binding"

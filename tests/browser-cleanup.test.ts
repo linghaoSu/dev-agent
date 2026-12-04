@@ -10,11 +10,37 @@ import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
 
+function mp4Box(type: string, body: string): Buffer {
+  const data = Buffer.from(body);
+  const header = Buffer.alloc(8);
+  header.writeUInt32BE(header.length + data.length);
+  header.write(type, 4, "ascii");
+  return Buffer.concat([header, data]);
+}
+
+const finalizedMp4 = Buffer.concat([mp4Box("ftyp", "isom"), mp4Box("mdat", "video"), mp4Box("moov", "index")]);
+
 describe("terminal browser resource cleanup", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
+
+  it("waits for complete MP4 boxes after the recorder temporarily stops writing", async () => {
+    const videoDir = await mkdtemp(path.join(tmpdir(), "ci-agent-browser-finalization-"));
+    const source = path.join(videoDir, "selenium-1.mp4");
+    const ftyp = mp4Box("ftyp", "isom".padEnd(24));
+    const unfinishedMedia = Buffer.alloc(8);
+    unfinishedMedia.write("mdat", 4, "ascii");
+    await writeFile(source, Buffer.concat([ftyp, mp4Box("free", ""), unfinishedMedia]));
+    await expect(waitForStableVideo(videoDir, "selenium-1", 1200)).resolves.toBeUndefined();
+
+    await writeFile(source, finalizedMp4.subarray(0, -1));
+    await expect(waitForStableVideo(videoDir, "selenium-1", 1200)).resolves.toBeUndefined();
+
+    await writeFile(source, finalizedMp4);
+    await expect(waitForStableVideo(videoDir, "selenium-1", 2500)).resolves.toBe(source);
+  }, 8000);
 
   it("deletes the Grid session, moves stable video, and retires session.json", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "ci-agent-browser-cleanup-"));
@@ -26,7 +52,7 @@ describe("terminal browser resource cleanup", () => {
       sessionName: "session-1",
       seleniumSessionId: "selenium-1",
     }));
-    await writeFile(path.join(videoDir, "selenium-1.mp4"), "video");
+    await writeFile(path.join(videoDir, "selenium-1.mp4"), finalizedMp4);
     const fetch = vi.fn(async () => new Response("{}", { status: 404 }));
     vi.stubGlobal("fetch", fetch);
 
@@ -41,7 +67,7 @@ describe("terminal browser resource cleanup", () => {
       method: "DELETE",
     }));
     await expect(access(path.join(videoDir, "selenium-1.mp4"))).rejects.toThrow();
-    await expect(readFile(path.join(sessionDir, "videos", "session.mp4"), "utf8")).resolves.toBe("video");
+    await expect(readFile(path.join(sessionDir, "videos", "session.mp4"))).resolves.toEqual(finalizedMp4);
     await expect(readFile(path.join(sessionDir, "session.json"), "utf8")).resolves.toBe("");
   });
 
@@ -144,7 +170,7 @@ describe("terminal browser resource cleanup", () => {
       sessionName: "session-1",
       seleniumSessionId: "selenium-1",
     }));
-    await writeFile(path.join(videoDir, "selenium-1.mp4"), "video");
+    await writeFile(path.join(videoDir, "selenium-1.mp4"), finalizedMp4);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 })));
 
     await cleanupTerminalBrowserResources({ id: "task-1" }, {
@@ -153,7 +179,7 @@ describe("terminal browser resource cleanup", () => {
       seleniumVideoDir: videoDir,
     });
 
-    await expect(readFile(path.join(sessionDir, "videos", "session.mp4"), "utf8")).resolves.toBe("video");
+    await expect(readFile(path.join(sessionDir, "videos", "session.mp4"))).resolves.toEqual(finalizedMp4);
   });
 
   it("treats an already moved video as cleaned", async () => {
@@ -188,7 +214,7 @@ describe("terminal browser resource cleanup", () => {
       sessionName: "session-1",
       seleniumSessionId: "selenium-1",
     }));
-    await writeFile(path.join(videoDir, "selenium-1nullnull.mp4"), "video");
+    await writeFile(path.join(videoDir, "selenium-1nullnull.mp4"), finalizedMp4);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 })));
 
     await cleanupTerminalBrowserResources({ id: "task-1" }, {
@@ -198,7 +224,7 @@ describe("terminal browser resource cleanup", () => {
     });
 
     await expect(access(path.join(videoDir, "selenium-1nullnull.mp4"))).rejects.toThrow();
-    await expect(readFile(path.join(sessionDir, "videos", "session.mp4"), "utf8")).resolves.toBe("video");
+    await expect(readFile(path.join(sessionDir, "videos", "session.mp4"))).resolves.toEqual(finalizedMp4);
   });
 
   it("cleans resources from the merge-request-scoped task directory", async () => {

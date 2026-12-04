@@ -120,7 +120,11 @@ describePrisma("AX browser session binding", () => {
     expect(await second.reserve(retry)).toBe(true);
     const response = { gridSessionId: "grid-session", displayId: "local-display" };
     expect(await first.confirm({ ...attempt, requestId: "different" }, response)).toBe(false);
+    expect(await second.permitsCommand(retry, response)).toBe(false);
     expect(await first.confirm(retry, response)).toBe(true);
+    expect(await second.permitsCommand(retry, response)).toBe(true);
+    expect(await second.permitsCommand(attempt, response)).toBe(false);
+    expect(await second.permitsCommand(retry, { ...response, displayId: "foreign" })).toBe(false);
     expect(await first.retireRejected(retry, "not-dispatched")).toBe(false);
     const otherAttempt = { ...attempt, taskId: otherTask.id };
     expect(await second.reserve(otherAttempt)).toBe(true);
@@ -133,6 +137,7 @@ describePrisma("AX browser session binding", () => {
     expect(await second.matchesLiveDisplay((await tasks.getTask(otherTask.id))!, response)).toBe(false);
     await db.$executeRawUnsafe('UPDATE "Task" SET "runOwner" = $2 WHERE id = $1', task.id, "replacement-owner");
     expect(await second.previewStatus(running)).toBeUndefined();
+    expect(await second.permitsCommand(retry, response)).toBe(false);
     expect(await second.matchesLiveDisplay(running, response)).toBe(false);
     expect(await second.previewStatus((await tasks.getTask(task.id))!)).toBeUndefined();
     expect(await first.markClosed(retry, { ...response, displayId: "foreign" })).toBe(false);
@@ -148,14 +153,45 @@ describePrisma("AX browser session binding", () => {
     expect(await first.markClosed(retry, response)).toBe(false);
     expect(await first.markClosed(retry, newResponse)).toBe(false);
     expect(await second.previewStatus((await tasks.getTask(task.id))!)).toBe("ready");
+    expect(await second.permitsCommand(newAttempt, newResponse)).toBe(true);
+    expect(await second.permitsCommand(retry, newResponse)).toBe(false);
     expect(await second.markClosed(newAttempt, newResponse)).toBe(true);
+    expect(await second.permitsCommand(newAttempt, newResponse)).toBe(false);
     expect(await second.previewStatus((await tasks.getTask(task.id))!)).toBeUndefined();
+
+    await db.$executeRawUnsafe('UPDATE "Task" SET generation = 1 WHERE id = $1', otherTask.id);
+    const slot = { slotId: "disposable-grid", slotEpoch: "provision-one", displayId: "display-lease-one" };
+    const laterSlot = { ...slot, slotEpoch: "provision-two", displayId: "display-lease-two" };
+    const slotRequest = { ...replacement, requestId: "slot-request" };
+    const competing = { ...otherAttempt, generation: 1, requestId: "competing-slot-request" };
+    expect(await first.reserve(slotRequest, slot)).toBe(true);
+    expect(await second.reserve(competing, laterSlot)).toBe(false);
+    expect(await second.readSlot(slotRequest, slot.displayId)).toEqual({
+      slotId: slot.slotId, slotEpoch: slot.slotEpoch, gridSessionId: null, dispatchStartedAt: null,
+    });
+    const slotReceipt = { gridSessionId: "leased-session", displayId: slot.displayId };
+    expect(await second.confirm(slotRequest, slotReceipt)).toBe(false);
+    expect(await second.confirm(slotRequest, slotReceipt, slot)).toBe(false);
+    expect(await first.beginSlotDispatch(slotRequest, laterSlot)).toBe(false);
+    const sent = await Promise.all([first.beginSlotDispatch(slotRequest, slot), second.beginSlotDispatch(slotRequest, slot)]);
+    expect(sent.sort()).toEqual([false, true]);
+    expect(await second.retireRejected(slotRequest, "not-dispatched", slot)).toBe(false);
+    expect(await second.reserve(competing, laterSlot)).toBe(false);
+    expect(await second.confirm(slotRequest, slotReceipt, slot)).toBe(true);
+    expect(await first.readSlot(slotRequest, slot.displayId)).toMatchObject({
+      slotId: slot.slotId, slotEpoch: slot.slotEpoch, gridSessionId: slotReceipt.gridSessionId, dispatchStartedAt: expect.any(Date),
+    });
+    expect(await first.markClosed(slotRequest, slotReceipt)).toBe(true);
+    expect(await second.reserve(competing, laterSlot)).toBe(true);
+    expect(await first.readSlot(slotRequest, slot.displayId)).toBeNull();
+    expect(await first.markClosed(slotRequest, { gridSessionId: "leased-session", displayId: laterSlot.displayId })).toBe(false);
+    expect(await second.retireRejected(competing, "not-dispatched", laterSlot)).toBe(true);
 
     await db.$executeRawUnsafe(`UPDATE "AxBrowserSessionBinding" SET "closedAt" = NOW() - INTERVAL '2 days' WHERE "closedAt" IS NOT NULL`);
     const cutoff = new Date(Date.now() - 86_400_000);
     expect(await reapClosedAxBrowserSessions(db as unknown as Parameters<typeof reapClosedAxBrowserSessions>[0], cutoff)).toBe(0);
     await db.$executeRawUnsafe('DELETE FROM "Task" WHERE id IN ($1, $2)', task.id, otherTask.id);
-    expect(await reapClosedAxBrowserSessions(db as unknown as Parameters<typeof reapClosedAxBrowserSessions>[0], cutoff)).toBe(3);
+    expect(await reapClosedAxBrowserSessions(db as unknown as Parameters<typeof reapClosedAxBrowserSessions>[0], cutoff)).toBe(5);
     expect(await db.$queryRawUnsafe('SELECT "taskId", "closedAt" FROM "AxBrowserSessionBinding"')).toEqual([
       { taskId: otherTask.id, closedAt: null },
     ]);
