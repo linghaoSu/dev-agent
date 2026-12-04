@@ -1481,7 +1481,7 @@ export class SessionManager {
    * `options.terminalProtocol` is set only when the client negotiated a
    * WebSocket subprotocol. Without it the socket carries the legacy raw stream:
    * output and input are unframed text, exactly as before. `terminalResize`
-   * (AX only) additionally opts into resize control frames.
+   * additionally opts into resize control frames when the process supports them.
    */
   attach(taskId: string, userOrToken: AuthenticatedGitLabUser | string, socket: SocketLike,
     options?: SessionAttachOptions): Promise<void> {
@@ -1613,19 +1613,20 @@ export class SessionManager {
     let resizeTerminal: InteractiveProcessHandle["resize"];
     const assertGeometryOwner = async () => {
       const current = await this.store.getSession(taskId);
-      if (disconnected() || this.axDraining || this.processes.get(taskId) !== process || this.unconfirmedAxProcesses.has(process)
+      if (disconnected() || this.processes.get(taskId) !== process
+          || (ax && (this.axDraining || this.unconfirmedAxProcesses.has(process)))
           || this.terminalGeometryOwners.get(process) !== socket || !sameSessionOpening(this.processSessionOpenings.get(process), attachedSession)
           || current?.status !== "OPEN" || !sameSessionOpening(current, attachedSession) || Date.parse(current.expiresAt) <= Date.now()
           || (axAuthorization && current.gitlabUserId !== axAuthorization.gitlabUserId)) throw new Error("Session terminal geometry owner changed");
     };
-    if (ax && options?.terminalProtocol && options.terminalResize && resizeCapability.kind === "probe") {
+    if (options?.terminalProtocol && options.terminalResize && resizeCapability.kind === "probe") {
       const preparation = new AbortController();
       socket.on("close", () => preparation.abort());
       if (disconnected()) return;
       try {
         const prepared = await resizeCapability.prepare(preparation.signal);
         if (prepared === "native") resizeTerminal = resizeCapability.resize;
-        if (prepared === "verified-no-tty" && options.terminalProtocol === "ci-agent-terminal.v2" &&
+        if (ax && prepared === "verified-no-tty" && options.terminalProtocol === "ci-agent-terminal.v2" &&
             options.allowFixedFallback && axAuthorization && !disconnected()) {
           const { gitlabUserId, projectId } = axAuthorization;
           if (!await this.authorizationValidator?.(gitlabUserId, projectId)) {
