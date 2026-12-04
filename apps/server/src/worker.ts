@@ -10,6 +10,7 @@ import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, reviewIncrementalConfig, workspace
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
 import type { TaskExecutionCancellation } from "./ports/task-execution-cancellation.ts";
+import type { SavedTaskExecutionRecovery } from "./ports/task-execution-recovery.ts";
 import type { ReviewLifecycleHooks } from "./ports/review-lifecycle.ts";
 import {
   reviewHooksAfterWriteback as dispatchAfterWriteback,
@@ -294,7 +295,7 @@ export interface WorkerActorWriteAuth extends ActorWriteAuthResolver {
  * AX runtime handed to the Worker by `createAxBackend` (RUNNER_BACKEND=ax only).
  * Type-only imports: nothing here loads an AX module into a Docker deployment.
  */
-export type WorkerAxRuntime = TaskExecutionCancellation & {
+export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionRecovery & {
   guest: import("@ci-agent/runner/src/ax/guest.ts").AxGuestClient;
   db: Parameters<typeof import("./ax-credential-reservation.ts").acquireAxCredentialReservation>[0];
   // getTask / suspendTask: a review view reads its review's history in the review's sandbox, resuming and suspending it
@@ -6251,8 +6252,7 @@ export class Worker {
         const redactor = left.executionId.startsWith("agent-")
           ? composeRedactors(context.redactor, createTaskRedactor({ secrets: tokens }), (await import("./proxy-task-token.ts")).createProxyTaskTokenRedactor())
           : context.redactor;
-        await (await import("./ax-execution.ts")).runAxExecution({ store: this.store, guest: ax.guest, taskId: task.id, runOwner,
-          timeoutMs: ax.timeoutMs, redactor, signal });
+        await ax.recoverSavedExecution({ taskId: task.id, runOwner, redactor, signal });
       }
       const after = (await this.store.getTask(task.id))!;
       if (after.runnerExecution?.execution.executionId.startsWith("agent-") || (after.payload as { axNativeResult?: unknown } | undefined)?.axNativeResult !== undefined) {

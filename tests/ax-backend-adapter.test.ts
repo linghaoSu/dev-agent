@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
+import { inertSecretRedactor } from "../packages/shared/src/index.ts";
 import { createAxBackend } from "../apps/server/src/ax-backend.ts";
 import type { CredentialDelivery } from "../apps/server/src/credential-delivery.ts";
 
@@ -8,7 +9,7 @@ const h = vi.hoisted(() => ({
   count: vi.fn(), query: vi.fn(), disconnect: vi.fn(), prismaConstruct: vi.fn(),
   getTask: vi.fn(), stopTaskBackend: vi.fn(), readBackendStopReceipt: vi.fn(), deleteTask: vi.fn(),
   getActor: vi.fn(), getWorker: vi.fn(), substrateConstruct: vi.fn(),
-  guestStopProcess: vi.fn(), close: vi.fn(),
+  guestStopProcess: vi.fn(), runAxExecution: vi.fn(), close: vi.fn(),
 }));
 // Exercise the real backend construction and its default adapter without
 // connecting to a database, Guest or control-plane transport.
@@ -33,6 +34,9 @@ vi.mock("../packages/runner/src/ax/client.ts", async original => ({ ...await ori
 }));
 vi.mock("../packages/runner/src/ax/guest.ts", async original => ({ ...await original<object>(),
   AxGuestClient: class { stopProcess = h.guestStopProcess; close = h.close; },
+}));
+vi.mock("../apps/server/src/ax-execution.ts", async original => ({ ...await original<object>(),
+  runAxExecution: h.runAxExecution,
 }));
 vi.mock("../packages/runner/src/ax/substrate-read.ts", async original => ({ ...await original<object>(),
   AxSubstrateReadClient: class {
@@ -90,6 +94,23 @@ it("delegates a saved process cancellation to the configured Guest even with tas
   expect(h.guestStopProcess).toHaveBeenCalledOnce();
   expect(h.guestStopProcess).toHaveBeenCalledWith(ref, "saved-process");
   expect(h.stopTaskBackend).not.toHaveBeenCalled();
+});
+
+it("recovers through the configured Guest and task store using the saved checkpoint", async () => {
+  const store = new PrismaTaskStore({} as never);
+  const result = await createAxBackend(config(false), store, { credentialDelivery });
+  backends.push(result);
+  h.runAxExecution.mockResolvedValue(17);
+  const input = {
+    taskId: "saved-task", runOwner: "replacement-worker", redactor: inertSecretRedactor,
+    signal: new AbortController().signal,
+  };
+
+  await expect(result.worker.recoverSavedExecution(input)).resolves.toBe(17);
+
+  expect(h.runAxExecution).toHaveBeenCalledWith({
+    ...input, store, guest: result.worker.guest, timeoutMs: 1000,
+  });
 });
 
 describe("default AX controlled backend stop adapter", () => {
