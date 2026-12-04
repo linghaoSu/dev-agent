@@ -1,6 +1,8 @@
 name: Verify AX Selenium terminal retirement
 
 on:
+  push:
+    branches: [codex/ax-selenium-persistent-slot-ci]
   pull_request:
     paths:
       - '.github/workflows/ax-selenium-retirement.yml'

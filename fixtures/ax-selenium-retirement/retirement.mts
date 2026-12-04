@@ -6,7 +6,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { createAxBrowserRetirement, type AxBrowserRetirementTarget } from "../../apps/server/src/ax-browser-retirement.ts";
-import { postgresAxBrowserSessions } from "../../apps/server/src/ax-browser-session-binding.ts";
+import { postgresAxBrowserSessions, type PendingBrowserSession } from "../../apps/server/src/ax-browser-session-binding.ts";
+import { createAxSeleniumBroker } from "../../apps/server/src/ax-selenium-broker.ts";
+import { createAxSeleniumSlotProvider } from "../../apps/server/src/ax-selenium-slot-provider.ts";
 import { waitForStableVideo } from "../../apps/server/src/browser-cleanup.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 
@@ -23,6 +25,27 @@ const bindings = postgresAxBrowserSessions(db);
 const driverRequests: AxBrowserRetirementTarget[] = [];
 const videos: Array<{ terminal: string; closed: boolean; decoded: boolean }> = [];
 const leaseByTask = new Map<string, Pick<AxBrowserRetirementTarget, "gridSessionId" | "displayId" | "requestId">>();
+
+const attempts = new Map<string, PendingBrowserSession>();
+const restartedDb = new PrismaClient({ datasources: { db: { url: process.env.DATABASE_URL! } } });
+const provision = {
+  slotId: "isolated-browser",
+  slotEpoch: "disposable-grid",
+  open(request: PendingBrowserSession) {
+    return {
+      nodeId: "standalone-grid", gridEndpoint: grid,
+      async stopPreview() {}, async observeScreenshot() {}, async release() {},
+      async finalizeRecording() {},
+      async observeCreated(receipt: { gridSessionId: string; displayId: string }) {
+        leaseByTask.set(request.taskId, { ...receipt, requestId: request.requestId });
+      },
+    };
+  },
+};
+const broker = createAxSeleniumBroker(bindings, createAxSeleniumSlotProvider(bindings, provision));
+const restarted = createAxSeleniumSlotProvider(postgresAxBrowserSessions(restartedDb), provision);
+const replacement = createAxSeleniumSlotProvider(postgresAxBrowserSessions(restartedDb),
+  { ...provision, slotEpoch: "unrelated-replacement" });
 
 function driver(method: string, endpoint: string, body?: unknown, signal?: AbortSignal) {
   return fetch(grid + endpoint, {
@@ -41,19 +64,25 @@ async function openBrowser(tag: string) {
   const input = { taskId: task.id, generation: task.generation ?? 0, runOwner: "fixture-owner", requestId: `request-${tag}`, execution };
   await db.$executeRaw`UPDATE "Task" SET status = 'RUNNING', "runOwner" = ${input.runOwner}, "runClaimUntil" = NOW() + INTERVAL '3 minutes',
     "runnerExecutionJson" = ${JSON.stringify(checkpoint)}::jsonb WHERE id = ${task.id}`;
-  assert(await bindings.reserve(input));
-  const creation = await driver("POST", "/session", { capabilities: { alwaysMatch: {
-    browserName: "chrome", "se:recordVideo": true,
-    "goog:chromeOptions": { args: ["--no-sandbox", "--disable-dev-shm-usage"] },
-  } } });
+  attempts.set(task.id, input);
+  const creation = await broker.forward(input, "POST", "/session", Buffer.from(JSON.stringify({
+    capabilities: { alwaysMatch: {
+      browserName: "chrome", "se:recordVideo": true,
+      "goog:chromeOptions": { args: ["--no-sandbox", "--disable-dev-shm-usage"] },
+    } },
+  })));
   assert(creation.ok);
   const response = await creation.json() as { value: { sessionId: string } };
   const session = response.value.sessionId;
   assert.match(session, /^[a-f0-9]{32}$/u);
-  const displayId = `display-${tag}`;
-  assert(await bindings.confirm(input, { gridSessionId: session, displayId }));
-  leaseByTask.set(task.id, { gridSessionId: session, displayId, requestId: input.requestId });
-  assert((await driver("POST", `/session/${session}/url`, { url: `data:text/html,<h1>AX Selenium retirement ${tag}</h1>` })).ok);
+  const record = leaseByTask.get(task.id)!;
+  const recovered = await restarted.restore(input, record.displayId);
+  assert(recovered?.dispatchStartedAt && recovered.gridSessionId === session);
+  assert.equal(recovered.lease.gridEndpoint, grid);
+  assert.equal(await replacement.restore(input, record.displayId), undefined);
+  assert.equal(await restarted.restore({ ...input, runOwner: "another-owner" }, record.displayId), undefined);
+  assert((await broker.forward(input, "POST", `/session/${session}/url`,
+    Buffer.from(JSON.stringify({ url: `data:text/html,<h1>AX Selenium retirement ${tag}</h1>` })))).ok);
   const started = await waitForStableVideo(videoRoot, session, 40_000);
   assert.equal(started, path.join(videoRoot, `${session}.mp4`));
   return { task, session };
@@ -81,6 +110,9 @@ const retire = createAxBrowserRetirement(db, {
     const lease = leaseByTask.get(target.taskId);
     assert(lease && target.gridSessionId === lease.gridSessionId &&
       target.displayId === lease.displayId && target.requestId === lease.requestId);
+    const request = attempts.get(target.taskId)!;
+    const recovered = await restarted.restore(request, target.displayId);
+    assert(recovered?.gridSessionId === target.gridSessionId);
     driverRequests.push(target);
     const response = await driver("DELETE", `/session/${target.gridSessionId}`, undefined, signal);
     assert(response.ok, "Grid did not acknowledge this exact session DELETE");
@@ -104,7 +136,10 @@ try {
   assert.equal(driverRequests[0]?.gridSessionId, first.session);
   videos.push({ terminal: "COMPLETED", closed: true, decoded: true });
 
+  const firstRecord = leaseByTask.get(first.task.id)!;
+  assert.equal(await restarted.restore(attempts.get(first.task.id)!, firstRecord.displayId), undefined);
   const second = await openBrowser("cancelled");
+  assert.notEqual(leaseByTask.get(second.task.id)!.displayId, firstRecord.displayId);
   assert.notEqual(second.session, first.session);
   assert.deepEqual(await retire(), { closed: 0, retained: 0 });
   assert.equal((await driver("GET", `/session/${second.session}/url`)).status, 200);
@@ -113,8 +148,8 @@ try {
   assert.deepEqual(driverRequests.map(request => request.gridSessionId), [first.session, second.session]);
   videos.push({ terminal: "CANCELLED", closed: true, decoded: true });
   await writeFile(path.join(evidence, "receipts.json"), JSON.stringify({
-    syntheticTerminalTasks: true, exclusiveGrid: true, exactRetirements: videos, laterSessionPreserved: true,
+    syntheticTerminalTasks: true, exclusiveGrid: true, exactRetirements: videos, laterSessionPreserved: true, exactSlotRestoredOnFreshProvider: true,
   }) + "\n");
 } finally {
-  await db.$disconnect();
+  await Promise.all([db.$disconnect(), restartedDb.$disconnect()]);
 }
