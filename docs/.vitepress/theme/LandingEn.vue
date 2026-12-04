@@ -177,7 +177,7 @@ function onScenarioKey(event: KeyboardEvent) {
           <p class="ca-lead">The bot does not replace GitLab. Review, discussion and merging stay in GitLab; it only takes over execution in the middle and writes every step back to the MR or Issue.</p>
         </div>
         <ol class="ca-stages">
-          <li class="ca-stage"><span class="ca-stage-n">01</span><h3>GitLab event</h3><p>A webhook arrives: the bot is requested as reviewer, an issue is assigned to it, or a comment contains a slash command. A new head commit re-runs review and supersedes the previous task.</p></li>
+          <li class="ca-stage"><span class="ca-stage-n">01</span><h3>GitLab event</h3><p>Webhooks deliver review requests, issue assignments, and slash commands. A new commit restarts review while the bot remains in the configured reviewer or assignee field.</p></li>
           <li class="ca-stage"><span class="ca-stage-n">02</span><h3>Isolated agent run</h3><p>The selected backend isolates the task. Docker can reuse a retained merge request workspace, and AX uses a remote sandbox.</p></li>
           <li class="ca-stage is-gate">
             <span class="ca-stage-n">03</span><h3>Write-back</h3>
@@ -340,7 +340,7 @@ function onScenarioKey(event: KeyboardEvent) {
       <div class="ca-wrap">
         <div class="ca-sec-head"><p class="ca-eyebrow">FAQ</p><h2 id="ca-faq-title">Before you connect a project</h2></div>
         <div class="ca-faq">
-          <details><summary>Does a review change my code?</summary><p class="ca-faq-a">Reviews write feedback to GitLab. Use a fix or implementation command to request source changes.</p></details>
+          <details><summary>Does a review change my code?</summary><p class="ca-faq-a">Reviews are read-only and post feedback to GitLab. Fix, implementation, and rebase commands can update the source branch. An explicit request in an <a :href="withBase('/guide/session')">interactive session</a> can also authorize a change under the merge request's permissions.</p></details>
           <details><summary>Can I cancel a running task?</summary><p class="ca-faq-a">Use the task action in the console to cancel one run. In an MR comment, <code>/cancel</code> closes its current lifecycle, including active tasks and sessions.</p></details>
           <details><summary>Do I need to change the repository’s CI?</summary><p class="ca-faq-a">The bot receives GitLab events through a webhook. Connect it with project access and keep the repository’s own pipeline.</p></details>
           <details><summary>What if a task is blocked by authentication?</summary><p class="ca-faq-a">Check which credential was applied and ask your project maintainer if a binding is missing. <a :href="withBase('/operations/auth')">Authentication and credentials →</a></p></details>

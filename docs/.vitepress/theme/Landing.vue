@@ -109,7 +109,7 @@ function onTabKey(e: KeyboardEvent) {
           <p class="ca-lead">机器人不替代 GitLab。评审、讨论与合并仍在 GitLab 完成，它只在中间接管执行，并把每一步写回 MR 或 Issue。</p>
         </div>
         <ol class="ca-stages">
-          <li class="ca-stage"><span class="ca-stage-n">01</span><h3>GitLab 事件</h3><p>webhook 收到 MR 请求 reviewer、Issue 指派或评论中的 slash command。head commit 更新会自动重审，旧任务被取代。</p></li>
+          <li class="ca-stage"><span class="ca-stage-n">01</span><h3>GitLab 事件</h3><p>Webhook 接收 MR 审查请求、Issue 指派和评论命令。机器人仍是配置的审查人或负责人时，新提交会触发重审。</p></li>
           <li class="ca-stage"><span class="ca-stage-n">02</span><h3>隔离 Agent 执行</h3><p>任务由所选运行后端隔离执行。Docker 可复用保留的 MR 工作区，AX 使用远程沙箱。</p></li>
           <li class="ca-stage is-gate">
             <span class="ca-stage-n">03</span><h3>结果回写</h3>
@@ -143,10 +143,10 @@ function onTabKey(e: KeyboardEvent) {
             <h3>MR 自动 Review</h3>
             <ul>
               <li>请求 bot 为 reviewer（或 assignee 兼容模式）即创建 review 任务。对新 MR 自动自请求 reviewer 为可选项，默认关闭。</li>
-              <li>head commit 更新自动重审，旧任务被取代，避免并发混乱。</li>
+              <li>机器人仍是配置的审查人或负责人时，新提交会触发重审并取代旧任务。</li>
               <li>只读：不改文件、不 push。结果以 MR discussion 加一条持续更新的状态评论回写。</li>
               <li>支持 <code>--scope diff|full</code>。打开审查视图可以回看已审查提交的差异，比较两次审查并查看可用的悬停上下文。</li>
-              <li>回复 bot 开的讨论会带上下文重新评估；MR 合并、关闭、从已配置的审查人或负责人字段移除机器人，或在 MR 运行 <code>/cancel</code> 时，会清理当前轮次的任务与会话。</li>
+              <li>MR 合并、关闭、从已配置的审查人或负责人字段移除机器人，或在 MR 运行 <code>/cancel</code> 时，会清理当前轮次的任务与会话。</li>
             </ul>
           </div>
           <div class="ca-panel ca-code-card">
@@ -155,7 +155,7 @@ function onTabKey(e: KeyboardEvent) {
 <span class="k">status</span>: <span class="s">completed</span>   <span class="k">agent</span>: <span class="s">codex</span>   <span class="k">scope</span>: <span class="s">diff</span>
 <span class="k">head</span>: <span class="s">a1f3c9e</span>   <span class="k">discussions</span>: 2   <span class="k">integration</span>: skipped
 
-<span class="c">回复本讨论可触发后续处理。MR 中的 /cancel 结束当前生命周期。</span></code></pre>
+<span class="c">使用 /fix 请求修复。MR 中的 /cancel 结束当前生命周期。</span></code></pre>
           </div>
         </div>
 
@@ -166,9 +166,9 @@ function onTabKey(e: KeyboardEvent) {
               <li><code>/fix &lt;要求&gt;</code>：先出修复计划等 <code>/plan approve</code>。Developer+ 可用 <code>--no-plan</code> 直接在 MR 源分支修改、测试、提交并 push。</li>
               <li><code>/batch</code> 加一份 checklist：一次完成多项改动。</li>
               <li><code>/ci-rebase</code>：把源分支 rebase 到目标分支并解冲突，不需审批。</li>
-              <li>回复 bot 的未解决 review 讨论会自动触发 follow-up；<code>/ask &lt;问题&gt;</code> 可在已有上下文里追问。</li>
+              <li>部署已配置 Webhook 签名密钥时，在机器人创建的 MR 里回复未解决的讨论可生成修复方案。普通 MR 可用 <code>/fix</code> 请求修复。</li>
               <li>可归因的写入使用触发人的 GitLab 授权。提交署名与推送权限分别记录。</li>
-              <li><span class="ca-tag-opt">可选 · 默认关闭</span> 评论命中规则或 pipeline 失败时自动排队 <code>MR_AUTO_FIX</code>；基础设施失败会先自动重试。</li>
+              <li><span class="ca-tag-opt">可选 · 默认关闭</span> 自动修复仅适用于机器人担任作者或负责人的 MR。匹配的评论或失败的流水线可触发修复方案，失败的流水线会先重试。</li>
             </ul>
           </div>
           <div class="ca-panel ca-code-card">
@@ -187,8 +187,7 @@ function onTabKey(e: KeyboardEvent) {
           <div>
             <h3>Issue 方案审批流（Plan → Approve → Draft MR）</h3>
             <ul>
-              <li>Issue 指派给 bot 时先发中文引导说明，不盲跑任务。</li>
-              <li>通过标签（如 <code>kind/bug</code>、<code>copilot/planned</code>）或 <code>/plan revise &lt;反馈&gt;</code> 生成或修订方案，产出 Plannotator 可批注的 plan artifact。</li>
+              <li>将 Issue 指派给机器人并添加 <code>kind/bug</code> 标签，生成实施方案。用 <code>/plan revise &lt;反馈&gt;</code> 修订现有方案。</li>
               <li><code>/plan status</code> 查看进度；<code>/plan approve</code> 后由写方案的同一 Agent 实现，创建 issue 分支、提交并打开 Draft MR。</li>
               <li>上下文跨任务继承（plan / fix），可用 <code>/clear-context</code> 重置。</li>
               <li>待人工审批的方案同时出现在控制台「待审批」列表。</li>
@@ -355,7 +354,7 @@ function onTabKey(e: KeyboardEvent) {
         <div class="ca-faq">
           <details>
             <summary>Review 会改我的代码吗？</summary>
-            <p class="ca-faq-a">不会。Review 任务是只读的：不改文件、不 push，结果以 MR discussion 和一条持续更新的状态评论回写。只有 <code>/fix</code>、<code>/batch</code>、<code>/ci-rebase</code> 和 <code>/plan approve</code> 之后的实现才会提交代码。</p>
+            <p class="ca-faq-a">审查任务只读，会把意见和任务状态写回 GitLab。修复、实施和变基等命令可修改源分支。<a :href="withBase('/zh/guide/session')">交互会话</a>中的明确请求也可按当前 MR 权限修改文件、提交和推送。</p>
           </details>
           <details>
             <summary>可以中止正在运行的任务吗？</summary>
