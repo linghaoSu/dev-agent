@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,7 +19,7 @@ describe("public release workflow", () => {
     }
     expect(release.jobs.images.permissions).toEqual({ contents: "read", packages: "write" });
     expect(release.jobs.images.if).toContain("github.event_name == 'release'");
-    expect(release.jobs.images.needs).toEqual(["validate", "cli", "postgres", "release-state"]);
+    expect(release.jobs.images.needs).toEqual(["validate", "cli", "postgres", "release-state", "nightly-state"]);
     expect(release.jobs["deployment-manifest"].needs).toBe("images");
   });
 
@@ -86,6 +86,95 @@ printf '%s\\n' "$6" >> "$RECEIPT"
       expect(inaccessible.stderr).toContain(`Cannot read ${images.runner} anonymously`);
     } finally {
       rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("nightly prerelease", () => {
+  it("requires the verification, core build, and exact AX build jobs before it publishes", () => {
+    expect(release.on.schedule).toEqual([{ cron: "17 18 * * *" }]);
+    expect(release.concurrency.group).toContain("github.event_name == 'schedule' && 'nightly'");
+    expect(release.jobs["nightly-state"].needs).toEqual(["validate", "cli", "postgres"]);
+    expect(release.jobs["nightly-ax-runner"].needs).toContain("images");
+    expect(release.jobs["publish-nightly"].needs).toEqual(["nightly-state", "images", "nightly-ax-runner"]);
+    expect(release.jobs["publish-nightly"].if).toContain("github.event_name == 'schedule'");
+    expect(release.jobs["publish-nightly"].if).not.toMatch(/always\(|!cancelled\(/);
+  });
+
+  it("keeps one Shanghai-date draft across attempts and never publishes incomplete images", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nightly-release-"));
+    const sha = "a".repeat(40);
+    const tag = "v0.0.0-nightly.20261204";
+    const repository = "sample/dev-agent";
+    const image = (part: string) => `ghcr.io/${repository}-${part}@sha256:${"b".repeat(64)}`;
+    const manifest = {
+      version: 1, repository, tag, commit: sha, axRunner: image("ax-runner"),
+      images: Object.fromEntries(["server", "web", "runner", "postgres", "ci-tools"].map(part => [part, image(part)])),
+    };
+    const output = join(dir, "output");
+    const trace = join(dir, "trace");
+    const env = { ...process.env, PATH: [dir, process.env.PATH].join(":"),
+      GITHUB_REPOSITORY: repository, GITHUB_SHA: sha, GITHUB_OUTPUT: output,
+      GITHUB_EVENT_NAME: "schedule", GITHUB_REF: "refs/heads/main", GITHUB_RUN_ID: "1",
+      RELEASE_ID: "7", RELEASE_TAG: tag, TRACE: trace,
+    };
+    const files = (name: string, script: string) => writeFileSync(join(dir, name), `#!/usr/bin/env bash
+set -euo pipefail
+${script}
+`, { mode: 0o700 });
+    const run = (command: string, attempt: string, invisible = "") => spawnSync("bash", [
+      "scripts/github-nightly-release.sh", command,
+    ], { cwd: dir, encoding: "utf8", env: { ...env, GITHUB_RUN_ATTEMPT: attempt, INVISIBLE: invisible } });
+    try {
+      symlinkSync(fileURLToPath(new URL("../scripts", import.meta.url)), join(dir, "scripts"));
+      files("git", `case "$1" in
+  rev-parse) printf '%s\\n' "$GITHUB_SHA" ;;
+  ls-remote) ;;
+  *) exit 2 ;;
+esac`);
+      files("docker", `[[ "$6" != "$INVISIBLE" ]]`);
+      files("gh", `case "$1 $2" in
+  "api repos/$GITHUB_REPOSITORY/actions/runs/1")
+    jq -n --arg sha "$GITHUB_SHA" '{event:"schedule",head_branch:"main",head_sha:$sha,created_at:"2026-12-03T18:17:00Z"}' ;;
+  "api --paginate")
+    case "$3" in
+      */assets) if [[ -f stored.json ]]; then printf '%s\\n' '[{"name":"deployment-manifest.json"}]'; else echo '[]'; fi ;;
+      */releases) if [[ -f release.json ]]; then jq -s . release.json; else echo '[]'; fi ;;
+      *) exit 2 ;;
+    esac ;;
+  "api repos/$GITHUB_REPOSITORY/releases/7") cat release.json ;;
+  "api repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG") echo "$GITHUB_SHA" ;;
+  "release create")
+    [[ "$5" == "$RELEASE_TAG" && "$*" == *--draft* && "$*" == *--latest=false* && ! -f release.json ]]
+    echo create >> "$TRACE"
+    jq -n --arg tag "$RELEASE_TAG" --arg sha "$GITHUB_SHA"       '{id:7,draft:true,prerelease:true,tag_name:$tag,target_commitish:$sha}' > release.json ;;
+  "release view") jq '{databaseId:.id,isDraft:.draft,isPrerelease:.prerelease,tagName:.tag_name,targetCommitish:.target_commitish}' release.json ;;
+  "release upload") echo upload >> "$TRACE"; cp deployment-manifest.json stored.json ;;
+  "release download")
+    if [[ "$*" == *--output* ]]; then cp stored.json uploaded.json; else cp stored.json deployment-manifest.json; fi ;;
+  "release edit")
+    [[ "$*" == *--draft=false* && "$*" == *--latest=false* && -f stored.json ]]
+    echo publish >> "$TRACE"
+    jq '.draft=false' release.json > public.json; mv public.json release.json ;;
+  *) exit 2 ;;
+esac`);
+      expect(run("state", "1").status).toBe(0);
+      expect(run("state", "2").status).toBe(0);
+      expect(readFileSync(output, "utf8").trim().split("\n")).toEqual(
+        Array(2).fill([`tag=${tag}`, "id=7", "published=false"]).flat(),
+      );
+      writeFileSync(join(dir, "deployment-manifest.json"), JSON.stringify({ ...manifest, axRunner: undefined }));
+      expect(run("publish", "2").status).not.toBe(0);
+      writeFileSync(join(dir, "deployment-manifest.json"), JSON.stringify(manifest));
+      expect(run("publish", "2", manifest.axRunner).status).not.toBe(0);
+      expect(readFileSync(trace, "utf8")).toBe("create\n");
+
+      expect(run("publish", "2").status).toBe(0);
+      expect(run("state", "3").status).toBe(0);
+      expect(readFileSync(output, "utf8")).toMatch(/published=true\n$/);
+      expect(readFileSync(trace, "utf8")).toBe("create\nupload\npublish\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
