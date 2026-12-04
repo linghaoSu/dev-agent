@@ -127,6 +127,7 @@ async function scenario() {
     first.child.kill("SIGKILL");
     assert.deepEqual(await first.exit, [null, "SIGKILL"]);
     const originalAlive = docker("exec", original.id, "sh", "-c", 'kill -0 "$1" 2>/dev/null && echo yes || echo no', "sh", pid!) === "yes";
+    assert(originalAlive, "The original in-container process must survive the killed Worker");
     // Advance only the dead disposable claim, then use the ordinary recoverable-task sweep.
     assert.equal((await db.task.updateMany({ where: { id: task.id, runOwner: original.owner, status: "RUNNING" },
       data: { runClaimUntil: new Date(0) } })).count, 1);
