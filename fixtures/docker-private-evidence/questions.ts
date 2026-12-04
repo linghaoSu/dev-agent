@@ -30,6 +30,7 @@ export async function prepareDockerPrivateQuestions() {
     const primary = postgresDockerPrivateQuestionReceipts(db as Parameters<typeof postgresDockerPrivateQuestionReceipts>[0]);
     const secondary = postgresDockerPrivateQuestionReceipts(replica as Parameters<typeof postgresDockerPrivateQuestionReceipts>[0]);
     const privateTasks = postgresPrivateQuestionTasks(db as unknown as Parameters<typeof postgresPrivateQuestionTasks>[0]);
+    const replicaPrivateTasks = postgresPrivateQuestionTasks(replica as unknown as Parameters<typeof postgresPrivateQuestionTasks>[0]);
     const questions = postgresReviewViewQuestions({
       $queryRaw: db.$queryRaw.bind(db), $executeRaw: db.$executeRaw!.bind(db),
     });
@@ -39,7 +40,8 @@ export async function prepareDockerPrivateQuestions() {
     const mr = { projectId: project.id, mergeRequestIid: mergeRequest.iid, generation: 1, headSha };
     await tasks.upsertMergeRequestLifecycle({ ...mr, status: "OPEN", containerId: "", workspacePath: "" });
     const producer = await tasks.createTask({
-      trigger: "MR_REVIEW_VIEW", agent: "codex", project, mergeRequest, generation: 1, headSha, payload: {},
+      trigger: "MR_REVIEW_VIEW", agent: "codex", project, mergeRequest, generation: 1, headSha,
+      payload: { providerResolved: { actual: "default", credentialId: "unrelated-review-account", model: "review-model" } },
     });
     const { view } = await tasks.createReviewView({ ...mr, baseSha, startSha, reviewTaskId: producer.id, status: "GENERATING" });
     await tasks.updateReviewView(view.id, { status: "READY", viewTaskId: producer.id });
@@ -51,7 +53,12 @@ export async function prepareDockerPrivateQuestions() {
     };
 
     return {
-      close, primary, secondary, tasks, viewer, questions,
+      close, primary, secondary, tasks, viewer, questions, privateTasks, replicaPrivateTasks, project, mergeRequest, selection,
+      async countOwnerRequest(requestId: string, gitlabUserId: number) {
+        const [row] = await db.$queryRaw<Array<{ count: number }>>`SELECT count(*)::int AS count
+          FROM "ReviewViewQuestion" WHERE "requestId" = ${requestId} AND "gitlabUserId" = ${gitlabUserId}`;
+        return row?.count;
+      },
       primaryGrants: postgresDockerPrivateQuestionGrants(db as Parameters<typeof postgresDockerPrivateQuestionGrants>[0]),
       secondaryGrants: postgresDockerPrivateQuestionGrants(replica as Parameters<typeof postgresDockerPrivateQuestionGrants>[0]),
       async assertGrantStoredOnlyAsHash(questionId: string, bearer: string) {
@@ -68,11 +75,12 @@ export async function prepareDockerPrivateQuestions() {
       },
       async create() {
         const expiresAt = new Date(Date.now() + 120_000);
-        const binding = await privateTasks.create(viewer, randomUUID(), selection, "Synthetic private question", expiresAt);
+        const binding = await privateTasks.createDocker(viewer, randomUUID(), selection, "Synthetic private question", expiresAt,
+          { project, mergeRequest }, { model: "gpt-6.2-sol", credentialId: "fixture-private-account" });
         if (!binding) throw new Error("Fixture question was not created");
         const runOwner = "fixture-worker";
         await db.$executeRawUnsafe(`
-          UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = $3, "payloadJson" = '{"runnerRoute":"docker"}'::jsonb
+          UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = $3
           WHERE id = $1`, binding.taskId, runOwner, expiresAt);
         return { ...binding, runOwner, gitlabUserId: viewer.gitlabUserId, selection };
       },
