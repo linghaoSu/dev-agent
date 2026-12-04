@@ -4,7 +4,8 @@
 
 Use a dedicated Linux amd64 Docker host and a disposable GitLab project for the
 first review. You need Docker Engine with Compose v2, Bash, Git, curl, OpenSSL,
-and Go **1.25.0**. The build downloads public dependencies. GitLab and your
+and a separate GitHub Actions runner with Go **1.25.0** for the image build.
+The build downloads public dependencies. GitLab and your
 browser must both be able to reach the deployment URL. Configure TLS at your
 reverse proxy, forward WebSocket upgrades, and restrict direct access to the
 web port to that proxy. The Compose server uses the host Docker socket to
@@ -12,25 +13,43 @@ launch task containers, so keep this host separate from unrelated workloads.
 
 ## Build the images from source
 
-Use the same checkout for the server, web, runner, and PostgreSQL images.
-The web image includes CLI downloads built from that checkout.
+In your fork, create a GitHub Actions build job on a hosted `ubuntu-24.04`
+runner. Check out the intended commit, install Go from `cli/go.mod` with
+`actions/setup-go`, and authenticate to your registry with GitHub Actions
+secrets. Run the builds and their smoke checks in this CI job. The deployment
+host pulls the resulting images. Replace the example registry prefix with
+one you can push to. The web image includes CLI downloads from this checkout.
 
 ```bash
-git clone https://github.com/linghaoSu/dev-agent.git
-cd dev-agent
+(
+set -euo pipefail
+image_prefix=registry.example.com/team/dev-agent
+source_sha="$(git rev-parse HEAD)"
+CI_AGENT_SKIP_TESTS=1 CI_AGENT_VERSION="0.1.0-${source_sha:0:12}" sh cli/build.sh
 
-export GITHUB_REPOSITORY=linghaoSu/dev-agent
-export GITHUB_SHA="$(git rev-parse HEAD)"
-CI_AGENT_SKIP_TESTS=1 CI_AGENT_VERSION="0.1.0-${GITHUB_SHA:0:12}" sh cli/build.sh
-
+umask 077
+push_output="$(mktemp)"
+trap 'rm -f "$push_output"' EXIT
+printf 'SOURCE_SHA=%s\n' "$source_sha" > images.env
 for component in server web runner postgres; do
-  bash scripts/github-build-image.sh "$component" "local/dev-agent-$component:$GITHUB_SHA"
+  repository="$image_prefix-$component"
+  tag="$repository:$source_sha"
+  bash scripts/github-build-image.sh "$component" "$tag"
+  docker push "$tag" | tee "$push_output"
+  digest="$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$push_output")"
+  [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+  reference="$repository@$digest"
+  docker buildx imagetools inspect "$reference" >/dev/null
+  printf '%s_IMAGE=%s\n' "${component^^}" "$reference" >> images.env
 done
+)
 ```
 
-Run the build on the Compose host or transfer all four images to it through your
-own registry. For a registry-backed deployment, use the matching immutable
-references from your registry in the next step.
+Save `images.env` as an artifact from this job and copy it to the deployment
+host. It contains the source commit and four verified digest references.
+Authenticate the deployment host to the same registry and set the absolute
+path to the receipt in the next step. Run subsequent commands from the new
+`dev-agent` checkout.
 
 ## Prepare GitLab access and deployment settings
 
@@ -50,15 +69,28 @@ references from your registry in the next step.
 (
 set -eCu
 umask 077
+image_receipt=/path/to/images.env
+source_sha="$(sed -n 's/^SOURCE_SHA=//p' "$image_receipt")"
+[[ "$source_sha" =~ ^[a-f0-9]{40}$ ]]
+git clone https://github.com/linghaoSu/dev-agent.git
+cd dev-agent
+git checkout --detach "$source_sha"
+
+image_settings=()
+for component in SERVER WEB RUNNER POSTGRES; do
+  reference="$(sed -n "s/^${component}_IMAGE=//p" "$image_receipt")"
+  [[ "$reference" =~ ^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$ ]]
+  docker pull "$reference"
+  image_settings+=("${component}_IMAGE=$reference")
+done
+
 db_password="$(openssl rand -hex 24)"
 webhook_secret="$(openssl rand -hex 32)"
 encryption_key="$(openssl rand -base64 32)"
 
-cat > deploy/.env <<ENV
-SERVER_IMAGE=local/dev-agent-server:$GITHUB_SHA
-WEB_IMAGE=local/dev-agent-web:$GITHUB_SHA
-RUNNER_IMAGE=local/dev-agent-runner:$GITHUB_SHA
-POSTGRES_IMAGE=local/dev-agent-postgres:$GITHUB_SHA
+{
+  printf '%s\n' "${image_settings[@]}"
+  cat <<ENV
 POSTGRES_USER=ci_agent
 POSTGRES_DB=ci_agent
 POSTGRES_PASSWORD=$db_password
@@ -76,7 +108,8 @@ GITLAB_OAUTH_CLIENT_SECRET=
 GITLAB_USER_TOKEN_ENCRYPTION_KEY=$encryption_key
 GITLAB_WEBHOOK_SECRET=$webhook_secret
 ENV
-)
+} > deploy/.env
+) && cd dev-agent
 ```
 
 Use your GitLab instance origin for `GITLAB_URL`. Keep the Compose project name
@@ -111,7 +144,7 @@ This starts the services needed for GitLab review. The Compose file also
 defines optional Selenium services for browser tools. Start those separately
 only if needed, with their published ports restricted to trusted clients.
 
-A [clean-host rehearsal on GitHub Actions](https://github.com/linghaoSu/dev-agent/actions/runs/47284972825) built all four images from source, applied 91 migrations to an empty database, and reached the web console and server health endpoint. GitLab sign-in and the first review below require your own accounts.
+A [clean-host rehearsal on GitHub Actions](https://github.com/linghaoSu/dev-agent/actions/runs/47285625485/job/144881514236) built all four images from source, applied 91 migrations to an empty database, verified server health, and received HTTP 200 from the web console. The rehearsal built and started the images on the same isolated runner, so it did not exercise registry handoff. GitLab sign-in and the first review below require your own accounts.
 
 ## Connect a project and run a first review
 
@@ -120,10 +153,12 @@ A [clean-host rehearsal on GitHub Actions](https://github.com/linghaoSu/dev-agen
    GitLab project webhook at `<PUBLIC_BASE_URL>/gitlab/webhook`. Use
    `GITLAB_WEBHOOK_SECRET` as its Secret Token, enable SSL verification with
    HTTPS, and select merge request, issue, comment and pipeline events.
-2. Authorize Codex in the console's personal credential settings and bind its
-   credential for the project as needed. The public runner contains the Codex
-   and OpenCode executables. Provider authorization is separate from GitLab
-   OAuth and the GitLab bot token.
+2. Authorize Codex in the console's personal credential settings. Then open
+   Project Settings → Runner credential routing, select your project, and
+   select that credential in the Codex row. Confirm that the credential is
+   active for the project before posting `/review`. The public runner contains
+   Codex and OpenCode. Provider authorization is separate from GitLab OAuth
+   and the GitLab bot token.
 3. From a human account, open a small merge request in the disposable project
    and post `/review` in a comment. Check that GitLab records a successful
    webhook delivery, that the console shows a new review task for the MR, and

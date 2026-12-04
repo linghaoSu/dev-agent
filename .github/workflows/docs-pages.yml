@@ -16,6 +16,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: docs-pages-${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'publication' || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   docs-build:
     runs-on: ubuntu-24.04
@@ -51,9 +55,6 @@ jobs:
     needs: docs-build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    concurrency:
-      group: github-pages
-      cancel-in-progress: false
     permissions:
       pages: write
       id-token: write

@@ -2,26 +2,38 @@
 
 [English](../../guide/getting-started.md)
 
-首次部署使用独立 Linux amd64 Docker 主机和一次性 GitLab 项目。需要 Docker Engine、Compose v2、Bash、Git、curl、OpenSSL，以及 Go **1.25.0**。构建会下载公开依赖。浏览器和 GitLab 都需要能访问部署地址。使用反向代理提供 TLS，转发 WebSocket Upgrade，并限制只有代理能访问 Web 端口。Compose 服务端通过宿主 Docker socket 启动任务容器，请与无关工作负载隔离。
+首次部署使用独立 Linux amd64 Docker 主机和一次性 GitLab 项目。部署主机需要 Docker Engine、Compose v2、Bash、Git、curl 和 OpenSSL。镜像在独立的 GitHub Actions Linux amd64 Runner 上构建，构建需要 Go **1.25.0**，并会下载公开依赖。浏览器和 GitLab 都需要能访问部署地址。使用反向代理提供 TLS，转发 WebSocket Upgrade，并限制只有代理能访问 Web 端口。Compose 服务端通过宿主 Docker socket 启动任务容器，请与无关工作负载隔离。
 
 ## 从源码构建镜像
 
-服务端、Web、Runner 和 PostgreSQL 使用同一提交。Web 镜像包含从该提交构建的 CLI 下载。
+在自己的 fork 中创建构建任务，使用 GitHub 托管的 `ubuntu-24.04` Runner。检出目标提交，用 `actions/setup-go` 按 `cli/go.mod` 安装 Go，再通过 GitHub Actions Secrets 登录自己的镜像仓库。镜像构建和验证均在 CI 内完成，部署主机只拉取镜像。Web 镜像包含同一提交的 CLI。将下方镜像仓库前缀改成你有权推送的地址。
 
 ```bash
-git clone https://github.com/linghaoSu/dev-agent.git
-cd dev-agent
+(
+set -euo pipefail
+image_prefix=registry.example.com/team/dev-agent
+source_sha="$(git rev-parse HEAD)"
+CI_AGENT_SKIP_TESTS=1 CI_AGENT_VERSION="0.1.0-${source_sha:0:12}" sh cli/build.sh
 
-export GITHUB_REPOSITORY=linghaoSu/dev-agent
-export GITHUB_SHA="$(git rev-parse HEAD)"
-CI_AGENT_SKIP_TESTS=1 CI_AGENT_VERSION="0.1.0-${GITHUB_SHA:0:12}" sh cli/build.sh
-
+umask 077
+push_output="$(mktemp)"
+trap 'rm -f "$push_output"' EXIT
+printf 'SOURCE_SHA=%s\n' "$source_sha" > images.env
 for component in server web runner postgres; do
-  bash scripts/github-build-image.sh "$component" "local/dev-agent-$component:$GITHUB_SHA"
+  repository="$image_prefix-$component"
+  tag="$repository:$source_sha"
+  bash scripts/github-build-image.sh "$component" "$tag"
+  docker push "$tag" | tee "$push_output"
+  digest="$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$push_output")"
+  [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+  reference="$repository@$digest"
+  docker buildx imagetools inspect "$reference" >/dev/null
+  printf '%s_IMAGE=%s\n' "${component^^}" "$reference" >> images.env
 done
+)
 ```
 
-可以直接在 Compose 主机构建，也可通过自己的镜像仓库把四个镜像交付到该主机。使用镜像仓库时，在下方配置里填写同一批次的不可变镜像引用。
+将这次 CI 生成的 `images.env` 作为工作流制品保存，再复制到部署主机。文件只记录源码提交和四个不可变镜像引用。部署主机先登录同一个镜像仓库，再将下方示例路径改为该文件的实际绝对路径。后续命令在新建的 `dev-agent` 目录中执行。
 
 ## 准备 GitLab 权限与部署配置
 
@@ -33,15 +45,28 @@ done
 (
 set -eCu
 umask 077
+image_receipt=/path/to/images.env
+source_sha="$(sed -n 's/^SOURCE_SHA=//p' "$image_receipt")"
+[[ "$source_sha" =~ ^[a-f0-9]{40}$ ]]
+git clone https://github.com/linghaoSu/dev-agent.git
+cd dev-agent
+git checkout --detach "$source_sha"
+
+image_settings=()
+for component in SERVER WEB RUNNER POSTGRES; do
+  reference="$(sed -n "s/^${component}_IMAGE=//p" "$image_receipt")"
+  [[ "$reference" =~ ^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$ ]]
+  docker pull "$reference"
+  image_settings+=("${component}_IMAGE=$reference")
+done
+
 db_password="$(openssl rand -hex 24)"
 webhook_secret="$(openssl rand -hex 32)"
 encryption_key="$(openssl rand -base64 32)"
 
-cat > deploy/.env <<ENV
-SERVER_IMAGE=local/dev-agent-server:$GITHUB_SHA
-WEB_IMAGE=local/dev-agent-web:$GITHUB_SHA
-RUNNER_IMAGE=local/dev-agent-runner:$GITHUB_SHA
-POSTGRES_IMAGE=local/dev-agent-postgres:$GITHUB_SHA
+{
+  printf '%s\n' "${image_settings[@]}"
+  cat <<ENV
 POSTGRES_USER=ci_agent
 POSTGRES_DB=ci_agent
 POSTGRES_PASSWORD=$db_password
@@ -59,7 +84,8 @@ GITLAB_OAUTH_CLIENT_SECRET=
 GITLAB_USER_TOKEN_ENCRYPTION_KEY=$encryption_key
 GITLAB_WEBHOOK_SECRET=$webhook_secret
 ENV
-)
+} > deploy/.env
+) && cd dev-agent
 ```
 
 自建 GitLab 请将 `GITLAB_URL` 改为该实例的 origin。下方统一使用 `dev-agent` 作为 Compose 项目名，以匹配 `RUNNER_DOCKER_NETWORK`。更改项目名时同步修改该网络配置。
@@ -85,12 +111,12 @@ test "$web_status" = 200
 
 这些服务足以完成 GitLab 审查。Compose 中还定义了可选的 Selenium 服务，仅在需要浏览器工具时单独启动，并限制发布端口仅供受信客户端访问。
 
-[GitHub Actions 全新环境演练](https://github.com/linghaoSu/dev-agent/actions/runs/47284972825)从源码构建了四个镜像，在空数据库上执行了 91 项迁移，并访问了 Web 控制台和服务端健康端点。下面的 GitLab 登录和首次评审需要使用你自己的账号。
+[GitHub Actions 全新环境演练](https://github.com/linghaoSu/dev-agent/actions/runs/47285625485/job/144881514236)从源码构建了四个镜像，在空数据库上应用了 91 项迁移，服务端健康探针返回成功，Web 控制台返回 HTTP 200。演练使用同一台隔离 Runner 验证构建和启动，未执行镜像仓库交付步骤。下面的 GitLab 登录和首次评审需要使用你自己的账号。
 
 ## 接入项目并完成首次审查
 
 1. 用 GitLab Maintainer 账号登录控制台，从项目设置接入一次性项目。手动配置时，在 GitLab 项目添加 `<PUBLIC_BASE_URL>/gitlab/webhook`，Secret Token 使用 `GITLAB_WEBHOOK_SECRET`。HTTPS 下启用 SSL 验证，选择合并请求、议题、评论和流水线事件。
-2. 在控制台个人凭证设置中授权 Codex，按需绑定项目。标准 Runner 自带 Codex 和 OpenCode 可执行文件。模型提供方授权、GitLab OAuth 和机器人令牌各自独立。
+2. 在控制台个人凭证设置中授权 Codex，再进入「项目设置 → Runner 凭证路由」，选择该项目，并在 Codex 行的「当前凭证」下拉框选中这份已授权的凭证。发起 `/review` 前确认显示「当前生效」。标准 Runner 自带 Codex 和 OpenCode。模型提供方授权、GitLab OAuth 和机器人令牌各自独立。
 3. 用个人账号在一次性项目中打开小型 MR 并评论 `/review`。确认 GitLab webhook 投递成功、控制台出现同一 MR 的新审查任务，且任务结束后在该 MR 回报结果。Webhook 投递成功只代表收到事件。
 4. 任务受阻时查看控制台状态。授权失败优先核对 Agent 与凭证绑定；启动失败检查宿主 Docker 是否已有 Runner 镜像，以及 Runner 网络是否匹配 Compose 项目。
 
