@@ -138,24 +138,34 @@ esac`);
     jq -n --arg sha "$GITHUB_SHA" '{event:"schedule",head_branch:"main",head_sha:$sha,created_at:"2026-12-03T18:17:00Z"}' ;;
   "api --paginate")
     case "$3" in
-      */assets) if [[ -f stored.json ]]; then printf '%s\\n' '[{"name":"deployment-manifest.json"}]'; else echo '[]'; fi ;;
+      */assets) if [[ -f stored.json ]]; then printf '%s\\n' '[{"name":"deployment-manifest.json","id":8}]'; else echo '[]'; fi ;;
       */releases) if [[ -f release.json ]]; then jq -s . release.json; else echo '[]'; fi ;;
       *) exit 2 ;;
     esac ;;
   "api repos/$GITHUB_REPOSITORY/releases/7") cat release.json ;;
   "api repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG") echo "$GITHUB_SHA" ;;
-  "release create")
-    [[ "$5" == "$RELEASE_TAG" && "$*" == *--draft* && "$*" == *--latest=false* && ! -f release.json ]]
-    echo create >> "$TRACE"
-    jq -n --arg tag "$RELEASE_TAG" --arg sha "$GITHUB_SHA"       '{id:7,draft:true,prerelease:true,tag_name:$tag,target_commitish:$sha}' > release.json ;;
-  "release view") jq '{databaseId:.id,isDraft:.draft,isPrerelease:.prerelease,tagName:.tag_name,targetCommitish:.target_commitish}' release.json ;;
+  "api --method")
+    case "$3" in
+      POST)
+        [[ "$4" == "repos/$GITHUB_REPOSITORY/releases" && ! -f release.json ]]
+        jq -ce --arg tag "$RELEASE_TAG" --arg sha "$GITHUB_SHA" '
+          select(.draft == true and .prerelease == true and .make_latest == "false" and
+                 .tag_name == $tag and .target_commitish == $sha and (.body | contains($sha))) |
+          .id=7
+        ' > release.json
+        echo create >> "$TRACE"
+        cat release.json ;;
+      PATCH)
+        [[ "$4" == "repos/$GITHUB_REPOSITORY/releases/7" && "$*" == *draft=false* && "$*" == *make_latest=false* && -f stored.json ]]
+        echo publish >> "$TRACE"
+        jq '.draft=false' release.json > public.json; mv public.json release.json
+        cat release.json ;;
+      *) exit 2 ;;
+    esac ;;
   "release upload") echo upload >> "$TRACE"; cp deployment-manifest.json stored.json ;;
-  "release download")
-    if [[ "$*" == *--output* ]]; then cp stored.json uploaded.json; else cp stored.json deployment-manifest.json; fi ;;
-  "release edit")
-    [[ "$*" == *--draft=false* && "$*" == *--latest=false* && -f stored.json ]]
-    echo publish >> "$TRACE"
-    jq '.draft=false' release.json > public.json; mv public.json release.json ;;
+  "api -H")
+    [[ "$4" == "repos/$GITHUB_REPOSITORY/releases/assets/8" && "$3" == "Accept: application/octet-stream" ]]
+    cat stored.json ;;
   *) exit 2 ;;
 esac`);
       expect(run("state", "1").status).toBe(0);
