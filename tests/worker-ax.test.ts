@@ -55,10 +55,15 @@ async function fixture(trigger: "SLASH_REVIEW" | "SLASH_FIX" | "MR_FIX_PLAN_REVI
     mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" }, ...(pinned ? { headSha: "a".repeat(40) } : {}), payload: {} });
   const docker = { executePrompt: vi.fn(), executePromptInContainer: vi.fn(), checkAuth: vi.fn(), ensurePersistentContainer: vi.fn() };
   const reporter = { reportSuccess: vi.fn(async (_task: Task, _logs: AgentLog[]) => {}), reportFailure: vi.fn(async () => {}) };
-  const stopProcess = vi.fn(async () => ({ state: "PROCESS_STATE_EXITED", exitCode: 0 }));
+  const stopProcess = vi.fn(async (_ref: { atespace: string; name: string }, _processId: string) => ({
+    state: "PROCESS_STATE_EXITED", exitCode: 0,
+  }));
+  const cancelSavedProcess = vi.fn(async (ref: { atespace: string; name: string }, processId: string) => {
+    await stopProcess(ref, processId);
+  });
   const sandboxes = new Map<string, AxTask>();
   // main judges AX leases on the database clock (databaseClock); the fake answers it.
-  const ax = { guest: { stopProcess }, db: { $queryRaw: databaseNow }, atespace: "ci-agent", image: "ci-agent-ax-runner:local",
+  const ax = { guest: { stopProcess }, cancelSavedProcess, db: { $queryRaw: databaseNow }, atespace: "ci-agent", image: "ci-agent-ax-runner:local",
     client: { getTask: vi.fn(async (metadata) => sandboxes.get(metadata.name)),
       ensureTask: vi.fn(async (task: AxTask) => {
       if (!sandboxes.has(task.metadata.name)) sandboxes.set(task.metadata.name, { ...task, status: { phase: "Suspended" } });
@@ -80,7 +85,7 @@ async function fixture(trigger: "SLASH_REVIEW" | "SLASH_FIX" | "MR_FIX_PLAN_REVI
     }) },
   };
   const worker = await createEnforceWorker(store, config, docker as unknown as AgentRunner, reporter as unknown as GitLabReporter, preparation);
-  return { worker, config, store, task, ax, docker, reporter, stopProcess, preparation };
+  return { worker, config, store, task, ax, docker, reporter, stopProcess, cancelSavedProcess, preparation };
 }
 
 async function planRevisionFixture(agent: "codex" | "opencode" = "codex", trigger: "MR_FIX_PLAN_REVISED" | "SESSION_ASK" = "MR_FIX_PLAN_REVISED") {
@@ -2346,16 +2351,24 @@ describe("Worker optional AX path", () => {
       await f.store.checkpointRunnerExecution({ taskId: f.task.id, runOwner: "old", expectedRevision: revision,
         checkpoint: { backend: "ax", revision: ++revision, phase, execution, offsets: { stdout: 0, stderr: 0 }, ...(phase === "running" ? { processId: "p-1" } : {}) } });
     }
-    const watch = (f.worker as unknown as { startRunnerCancellationWatcher: (id: string, owner: string, controller: AbortController, cancel: () => void) => () => void }).startRunnerCancellationWatcher.bind(f.worker);
+    const watch = (f.worker as unknown as { startRunnerCancellationWatcher: (id: string, owner: string, controller: AbortController, cancel: () => void) => () => Promise<void> }).startRunnerCancellationWatcher.bind(f.worker);
     await f.store.updateTask(f.task.id, { runOwner: "new" });
     const detached = new AbortController();
     const stop = watch(f.task.id, "old", detached, () => {});
-    try { await vi.waitFor(() => expect(detached.signal.aborted).toBe(true)); } finally { stop(); }
+    try { await vi.waitFor(() => expect(detached.signal.aborted).toBe(true)); } finally { await stop(); }
+    expect(f.cancelSavedProcess).not.toHaveBeenCalled();
     expect(f.stopProcess).not.toHaveBeenCalled();
     await f.store.updateTask(f.task.id, { status });
     const cancelled = new AbortController();
     const stopCancelled = watch(f.task.id, "new", cancelled, () => {});
-    try { await vi.waitFor(() => expect(f.stopProcess).toHaveBeenCalledWith(execution.task, "p-1")); } finally { stopCancelled(); }
+    try {
+      await vi.waitFor(() => expect(f.cancelSavedProcess).toHaveBeenCalledWith(execution.task, "p-1"));
+      expect(f.cancelSavedProcess).toHaveBeenCalledOnce();
+    } finally {
+      await stopCancelled();
+    }
+    expect(f.stopProcess).toHaveBeenCalledOnce();
+    expect(f.stopProcess).toHaveBeenCalledWith(execution.task, "p-1");
   });
 
   it("leaves an existing AX execution with its owner when a Docker Worker receives it", async () => {

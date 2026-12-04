@@ -84,6 +84,14 @@ beforeEach(() => {
 });
 afterEach(async () => { for (const value of backends.splice(0)) await value.close(); });
 
+it("delegates a saved process cancellation to the configured Guest even with task control disabled", async () => {
+  const result = await backend(config(false));
+  await result.worker.cancelSavedProcess(ref, "saved-process");
+  expect(h.guestStopProcess).toHaveBeenCalledOnce();
+  expect(h.guestStopProcess).toHaveBeenCalledWith(ref, "saved-process");
+  expect(h.stopTaskBackend).not.toHaveBeenCalled();
+});
+
 describe("default AX controlled backend stop adapter", () => {
   it("passes the optional business placement default to Worker without enabling backend stop", async () => {
     const configuration = config(true, false); configuration.ax!.workerOptIn = "strict-business-1";

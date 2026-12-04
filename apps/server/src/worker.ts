@@ -9,6 +9,7 @@ import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
+import type { TaskExecutionCancellation } from "./ports/task-execution-cancellation.ts";
 import type { ReviewLifecycleHooks } from "./ports/review-lifecycle.ts";
 import {
   reviewHooksAfterWriteback as dispatchAfterWriteback,
@@ -293,7 +294,7 @@ export interface WorkerActorWriteAuth extends ActorWriteAuthResolver {
  * AX runtime handed to the Worker by `createAxBackend` (RUNNER_BACKEND=ax only).
  * Type-only imports: nothing here loads an AX module into a Docker deployment.
  */
-export type WorkerAxRuntime = {
+export type WorkerAxRuntime = TaskExecutionCancellation & {
   guest: import("@ci-agent/runner/src/ax/guest.ts").AxGuestClient;
   db: Parameters<typeof import("./ax-credential-reservation.ts").acquireAxCredentialReservation>[0];
   // getTask / suspendTask: a review view reads its review's history in the review's sandbox, resuming and suspending it
@@ -4250,7 +4251,7 @@ export class Worker {
         if (ax && latestTask && (await import("./prisma-store.ts")).TERMINAL_TASK_STATUSES.some((status) => status === latestTask.status) &&
             state && state.phase !== "exited" && state.phase !== "prepared") {
           if (!state.processId) throw new Error("AX start is unconfirmed; cancellation retains its reservation for reconciliation");
-          await ax.guest.stopProcess(state.execution.task, state.processId);
+          await ax.cancelSavedProcess(state.execution.task, state.processId);
           await this.store.addLog(taskId, "system", "AX remote process stop confirmed; terminal credential cleanup still requires reconciliation");
         }
       } catch (error) {
