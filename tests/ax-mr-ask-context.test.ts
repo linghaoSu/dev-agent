@@ -6,6 +6,8 @@ import { loadAxMrAskContext } from "../apps/server/src/ax-mr-ask-context.ts";
 import { prepareAxTaskFiles } from "../apps/server/src/ax-task-files.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { buildPrompt } from "../apps/server/src/prompts.ts";
+import { reviewViewAskSelection } from "../apps/server/src/modules/review-view/ask-selection.ts";
+import type { ReviewViewRecord } from "../apps/server/src/store.ts";
 
 const headSha = "a".repeat(40);
 const baseSha = "b".repeat(40);
@@ -40,6 +42,116 @@ function fixture() {
 }
 
 describe("AX MR /ask diff context", () => {
+  const view: ReviewViewRecord = {
+    id: "view", viewTaskId: "view-job", projectId: 1001, mergeRequestIid: 46, generation: 8,
+    status: "READY", headSha, baseSha, startSha, reviewTaskId: "report-job", schemaVersion: 1,
+    createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+    diff: { baseSha, headSha, startSha, truncated: false, files: [{
+      fileId: "run", oldPath: "src/run.ts", newPath: "src/run.ts", change: "modified", binary: false, generated: false,
+      additions: 1, deletions: 1, truncated: false, oldLineCount: 1, newLineCount: 1, hunks: [{
+        hunkId: "first", oldStart: 1, newStart: 1, oldLines: 1, newLines: 1, header: "",
+        lines: [{ kind: "del", oldLine: 1, text: "old" }, { kind: "add", newLine: 1, text: "new" }],
+      }],
+    }] },
+  };
+  const range = { fileId: "run", baseSha, headSha, anchor: { hunkId: "first", side: "old", line: 1 } } as const;
+
+  it("keeps deleted and mixed-side lines attached to their own commits within the selected hunk", async () => {
+    const oldLine = reviewViewAskSelection(view, range);
+    expect(oldLine).toMatchObject({ ok: true, selection: {
+      anchor: { side: "old", line: 1 }, position: { baseSha, headSha, oldLine: 1 },
+    } });
+    if (!oldLine.ok) throw new Error("missing selection");
+    expect(oldLine.selection.position.newLine).toBeUndefined();
+    const selected = reviewViewAskSelection(view, { ...range, anchor: { ...range.anchor, endSide: "new", endLine: 1 } });
+    if (!selected.ok) throw new Error("missing range");
+    expect(selected.selection.position.lineRange).toMatchObject({ start: { type: "old" }, end: { type: "new" } });
+    const input = fixture();
+    const first = await loadAxMrAskContext({ ...input, selection: selected.selection });
+    const second = await loadAxMrAskContext({ ...fixture(), selection: selected.selection });
+    expect(first).toBe(second);
+    expect(JSON.parse(first).mergeRequest.selection).toEqual({
+      anchor: selected.selection.anchor, position: selected.selection.position, status: "available",
+      lines: [{ kind: "-", oldLine: 1, text: "old" }, { kind: "+", newLine: 1, text: "new" }],
+    });
+  });
+
+  it("preserves selected lines from a late, oversized renamed file and ignores extra anchor fields", async () => {
+    const oldPath = "src/old.ts";
+    const newPath = "src/replacement.ts";
+    const line = 90_000;
+    const file = view.diff!.files[0]!;
+    const hunk = file.hunks[0]!;
+    const renamed: ReviewViewRecord = { ...view, diff: { ...view.diff!, files: [
+      { ...file, change: "renamed", oldPath, newPath, hunks: [{ ...hunk, oldStart: line, newStart: line,
+        lines: [{ kind: "del", oldLine: line, text: "old selected" }, { kind: "add", newLine: line, text: "new selected" }],
+      }] },
+    ] } };
+    const anchor = { ...range.anchor, line, endLine: line, endSide: "new" as const, untrusted: "omit this key" };
+    const selected = reviewViewAskSelection(renamed, { ...range, anchor });
+    if (!selected.ok) throw new Error("missing rename selection");
+    const input = fixture();
+    input.gitlab.getMergeRequestDiffVersion.mockResolvedValueOnce({ ...version, internal: "",
+      diffs: [
+        ...Array.from({ length: 7 }, (_, index) => ({
+          old_path: `before-${index}.ts`, new_path: `before-${index}.ts`, diff: "x".repeat(60_000),
+        })),
+        { old_path: oldPath, new_path: newPath,
+          diff: "@@ -1 +1 @@\n-" + "X".repeat(70_000) + `\n+unrelated\n@@ -${line} +${line} @@\n-old selected\n+new selected` },
+      ],
+    });
+    const context = JSON.parse(await loadAxMrAskContext({ ...input, selection: selected.selection }));
+    expect(context.mergeRequest.selection).toMatchObject({
+      status: "available", position: { oldPath, newPath },
+      lines: [{ oldLine: line, text: "old selected" }, { newLine: line, text: "new selected" }],
+    });
+    expect(context.mergeRequest.selection.anchor).not.toHaveProperty("untrusted");
+    expect(context.files.some((entry: { newPath: string }) => entry.newPath === newPath)).toBe(false);
+  });
+
+  it("keeps the selected rows when a neighboring line exceeds the context budget", async () => {
+    const selected = reviewViewAskSelection(view, { ...range, anchor: { ...range.anchor, endSide: "new", endLine: 1 } });
+    if (!selected.ok) throw new Error("missing selection");
+    const input = fixture();
+    input.gitlab.getMergeRequestDiffVersion.mockResolvedValueOnce({
+      ...version, internal: "", diffs: [{
+        old_path: "src/run.ts", new_path: "src/run.ts",
+        diff: "@@ -1,2 +1,2 @@\n-old\n+new\n " + "X".repeat(17 * 1024),
+      }],
+    });
+    const context = JSON.parse(await loadAxMrAskContext({ ...input, selection: selected.selection }));
+    expect(context.mergeRequest.selection).toMatchObject({
+      status: "available", lines: [{ oldLine: 1, text: "old" }, { newLine: 1, text: "new" }],
+    });
+  });
+
+  it("refuses a stale or mismatched comparison before reading any selected code", async () => {
+    const anotherSha = "e".repeat(40);
+    expect(reviewViewAskSelection(view, { ...range, baseSha: anotherSha })).toMatchObject({ error: "review_view_stale" });
+    expect(reviewViewAskSelection(view, { ...range, headSha: anotherSha })).toMatchObject({ error: "review_view_stale" });
+    expect(reviewViewAskSelection(view, { ...range, fileId: "other-file" })).toMatchObject({ error: "review_view_file_selection_not_found" });
+    const selected = reviewViewAskSelection(view, range);
+    if (!selected.ok) throw new Error("missing selection");
+    const input = fixture();
+    input.gitlab.getMergeRequest.mockResolvedValue({ ...mr, diff_refs: { ...mr.diff_refs, base_sha: anotherSha } });
+    await expect(loadAxMrAskContext({ ...input, selection: selected.selection })).rejects.toThrow("selection does not match");
+    expect(input.gitlab.listMergeRequestDiffVersions).not.toHaveBeenCalled();
+  });
+
+  it("reports unavailable selected evidence when GitLab omits the selected file", async () => {
+    const selected = reviewViewAskSelection(view, range);
+    if (!selected.ok) throw new Error("missing selection");
+    const input = fixture();
+    input.gitlab.getMergeRequestDiffVersion.mockResolvedValueOnce({ ...version, internal: "",
+      diffs: [{ old_path: "src/run.ts", new_path: "src/run.ts", diff: "", collapsed: true }],
+    });
+    const context = JSON.parse(await loadAxMrAskContext({ ...input, selection: selected.selection }));
+    expect(context.mergeRequest.selection).toMatchObject({
+      status: "unavailable", reason: "selected_lines_not_in_gitlab_diff",
+    });
+    expect(context.mergeRequest.selection).not.toHaveProperty("lines");
+  });
+
   it("reads only the pinned diff version, then delivers bounded evidence in a private execution file", async () => {
     const input = fixture();
     const askContext = await loadAxMrAskContext(input);

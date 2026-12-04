@@ -1,9 +1,15 @@
-import { GitLabResponseTooLargeError, type GitLabClient, type GitLabMergeRequestDetails, type GitLabMergeRequestDiffVersion } from "@ci-agent/gitlab";
+import { GitLabResponseTooLargeError, type GitLabClient, type GitLabFileDiff, type GitLabMergeRequestDetails, type GitLabMergeRequestDiffVersion } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
+
+import type { ReviewViewAskSelection } from "./ports/review-view-question.ts";
+import { parseUnifiedDiff } from "./gitlab-unified-diff.ts";
 
 type GitLabAskReader = Pick<GitLabClient, "getMergeRequest" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">;
 const maxFileBytes = 64 * 1024;
 const maxContextBytes = 256 * 1024;
+const selectedContextLines = 3;
+const selectedMaxLines = 100;
+const selectedMaxBytes = 16 * 1024;
 const isSha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const isId = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 
@@ -11,6 +17,7 @@ export async function loadAxMrAskContext(input: {
   task: Task;
   gitlab: GitLabAskReader;
   stillCurrent: () => Promise<boolean>;
+  selection?: ReviewViewAskSelection;
   signal?: AbortSignal;
 }): Promise<string> {
   const { task, gitlab } = input;
@@ -34,6 +41,12 @@ export async function loadAxMrAskContext(input: {
   const refs = mr.diff_refs;
   if (!isId(mergeRequestId) || !sameOpenMr(mr) || !isSha(refs?.base_sha) || !isSha(refs?.start_sha)) {
     throw new Error("AX /ask merge request diff refs do not match the pinned head");
+  }
+  const selection = input.selection;
+  if (selection && (selection.projectId !== projectId || selection.iid !== iid || selection.generation !== task.generation ||
+      selection.position.headSha !== headSha || selection.position.baseSha !== refs.base_sha ||
+      selection.position.startSha !== refs.start_sha)) {
+    throw new Error("AX /ask selection does not match the pinned merge request version");
   }
   const matches = (version: GitLabMergeRequestDiffVersion) => version.merge_request_id === mergeRequestId &&
     version.head_commit_sha === headSha && version.base_commit_sha === refs.base_sha && version.start_commit_sha === refs.start_sha;
@@ -60,15 +73,17 @@ export async function loadAxMrAskContext(input: {
 
   const binding = { projectId, iid, generation: task.generation, versionId: version.id, headSha,
     baseSha: refs.base_sha, startSha: refs.start_sha };
+  const selected = selection ? evidenceForSelection(selection, response.omittedAll ? [] : response.detail.diffs!) : undefined;
+  const selectionField = selected ? { selection: selected } : {};
   if (response.omittedAll) {
     return JSON.stringify({
-      mergeRequest: { ...binding, incomplete: true, omittedFiles: null, omittedReason: "gitlab_response_too_large" },
+      mergeRequest: { ...binding, ...selectionField, incomplete: true, omittedFiles: null, omittedReason: "gitlab_response_too_large" },
       files: [],
     }) + "\n";
   }
 
   const files: string[] = [];
-  let bytes = 0;
+  let bytes = selected ? Buffer.byteLength(JSON.stringify(selected)) : 0;
   let omittedFiles = 0;
   for (const file of response.detail.diffs!) {
     if (!file || file.collapsed || file.too_large || typeof file.diff !== "string" ||
@@ -94,11 +109,39 @@ export async function loadAxMrAskContext(input: {
     files.push(entry);
     bytes += size;
   }
-  const header = JSON.stringify({ ...binding, incomplete: response.detail.state === "overflow" || omittedFiles > 0, omittedFiles });
+  const header = JSON.stringify({ ...binding, ...selectionField, incomplete: response.detail.state === "overflow" || omittedFiles > 0, omittedFiles });
   return `{"mergeRequest":${header},"files":[${files.join(",")}]}\n`;
 
   function sameOpenMr(value: GitLabMergeRequestDetails) {
     return (value.target_project_id ?? value.project_id) === projectId && value.iid === iid &&
       value.state === "opened" && value.sha === headSha && value.diff_refs?.head_sha === headSha;
   }
+}
+
+function evidenceForSelection(selection: ReviewViewAskSelection, files: GitLabFileDiff[]) {
+  const { position, anchor } = selection;
+  const { hunkId, side, line, endSide, endLine } = anchor;
+  const bounds = {
+    hunkId, side, line,
+    ...(endLine === undefined ? {} : { endLine, ...(endSide ? { endSide } : {}) }),
+  };
+  const locator = { anchor: bounds, position };
+  const missing = { ...locator, status: "unavailable" as const, reason: "selected_lines_not_in_gitlab_diff" };
+  const matches = files.filter(file => file?.old_path === position.oldPath && file.new_path === position.newPath);
+  const file = matches[0];
+  if (matches.length !== 1 || !file || file.collapsed || file.too_large || typeof file.diff !== "string") return missing;
+  for (const hunk of parseUnifiedDiff(file.diff)) {
+    const start = hunk.lines.findIndex(row => (side === "old" ? row.oldLine : row.newLine) === line);
+    if (start < 0) continue;
+    const end = endLine === undefined ? start : hunk.lines.findIndex(row =>
+      ((endSide ?? side) === "old" ? row.oldLine : row.newLine) === endLine);
+    if (end < start) continue;
+    if (end - start + 1 > selectedMaxLines) break;
+    const required = hunk.lines.slice(start, end + 1);
+    if (Buffer.byteLength(JSON.stringify(required)) > selectedMaxBytes) break;
+    const context = hunk.lines.slice(Math.max(start - selectedContextLines, 0), end + selectedContextLines + 1);
+    const lines = Buffer.byteLength(JSON.stringify(context)) <= selectedMaxBytes ? context : required;
+    return { ...locator, status: "available" as const, lines };
+  }
+  return missing;
 }
