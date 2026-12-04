@@ -6,11 +6,13 @@
 // annotatable, approves it (`/plan approve`), then verifies the resulting
 // implementation task opens a Draft MR whose branch name follows
 // ci-agent/issue-<iid>-task-<taskId prefix> (apps/server/src/worker-support/issue-plan.ts:90-93 approvedIssueBranchName).
+import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadE2eEnv, taskTimeout } from "./support/env.ts";
 import { GitLabE2eClient } from "./support/gitlab.ts";
 import { E2eServerClient } from "./support/server.ts";
 import { cleanup, createManifest, trackBranch, trackIssue, trackMr, type RunManifest } from "./support/manifest.ts";
+import type { Task, TaskStatus, TriggerType } from "../../packages/shared/src/types.ts";
 import { assertEventually } from "./support/retry.ts";
 
 const env = loadE2eEnv();
@@ -144,3 +146,131 @@ describe("issue-plan e2e", () => {
     );
   });
 });
+
+
+// Four serial commands and two annotation waits each retain their existing budget.
+const retryScenarioTimeout = 4 * (taskTimeout(env.mode, "enqueue") + taskTimeout(env.mode, "completion"))
+  + 2 * taskTimeout(env.mode, "approvalReady") + 90_000; // Draft lookup, HTTP and cleanup.
+
+it("retries an approved Issue in a clean Docker workspace and creates one Draft", async () => {
+  const manifest = createManifest(env.projectId);
+  let branchPrefix: string | undefined;
+  let scenarioFailed = false;
+  try {
+    const issue = await gitlab.createIssue({
+      title: `E2E issue retry scenario (${manifest.runId})`,
+      description: "Exercise revision and retry on a new Issue.",
+    });
+    const issueIid = issue.iid;
+    trackIssue(manifest, issueIid);
+    branchPrefix = `ci-agent/issue-${issueIid}-task-`;
+
+    async function runCommand(note: string, trigger: TriggerType, status: TaskStatus) {
+      const before = await server.snapshotTaskIds({ issueIid });
+      await gitlab.postIssueNote(issueIid, note);
+      const queued = await server.waitForNewTask(before, (task) => task.issue?.iid === issueIid && task.trigger === trigger, {
+        until: ["PENDING", "RUNNING", status],
+        timeoutMs: taskTimeout(env.mode, "enqueue"),
+        label: `${trigger} enqueue`,
+      });
+      const finished = await server.waitForTask((task) => task.id === queued.id, {
+        until: [status],
+        timeoutMs: taskTimeout(env.mode, "completion"),
+        label: `${trigger} ${status}`,
+      });
+      const task = await server.getTask(finished.id);
+      const payload = task.payload as { runnerRoute?: string; runnerSandbox?: unknown };
+      expect(payload.runnerRoute ?? "docker").toBe("docker");
+      expect(payload.runnerSandbox).toBeUndefined();
+      expect(task.workspacePath).toBeTruthy();
+      return task;
+    }
+
+    const approvalFor = (task: Task) => server.waitForApprovalReady(
+      (item) => item.type === "issue" && item.target.iid === issueIid && item.task.id === task.id,
+      { timeoutMs: taskTimeout(env.mode, "approvalReady"), label: "specific revision artifact" },
+    );
+    const initial = await runCommand("/plan revise Draft an implementation plan.", "ISSUE_PLAN_REVISED", "COMPLETED");
+    const initialApproval = await approvalFor(initial);
+    const revised = await runCommand("/plan revise Include a rollback step.", "ISSUE_PLAN_REVISED", "COMPLETED");
+    const approval = await approvalFor(revised);
+    expect(approval.id).not.toBe(initialApproval.id);
+    expect(revised.payload).toMatchObject({
+      runnerContextReuse: { previous: { source: "plan_artifact", artifactId: initialApproval.id, taskId: initial.id } },
+    });
+
+    const failed = await runCommand("/plan approve", "ISSUE_PLAN_APPROVED_IMPLEMENTATION", "FAILED");
+    const { approvedPlan } = failed.payload as {
+      approvedPlan: { artifactId: string; planHash: string; publicSourceUrl: string };
+    };
+    expect(approvedPlan).toMatchObject({ artifactId: approval.id, planHash: approval.planHash });
+    const previousLogs = await server.getTaskLogs(failed.id);
+    expect(previousLogs.some(({ message }) => message.includes("issue retry fixture stopped before writeback"))).toBe(true);
+    const premature = await gitlab.findMrs({ sourceBranchStartsWith: branchPrefix });
+    for (const mr of premature) {
+      trackMr(manifest, mr.iid);
+      trackBranch(manifest, mr.source_branch);
+    }
+    expect(premature).toHaveLength(0);
+
+    // The generated Markdown heading comes from the artifact writer, not the fake CLI transcript.
+    const artifactHeading = `# Issue #${issueIid} Implementation Plan`;
+    const source = new URL(approvedPlan.publicSourceUrl);
+    const response = await fetch(new URL(source.pathname + source.search, env.baseUrl), { redirect: "error" });
+    expect(response.status).toBe(200);
+    const markdown = await response.text();
+    expect(markdown).toContain(artifactHeading);
+    expect(createHash("sha256").update(markdown).digest("hex")).toBe(approvedPlan.planHash);
+    expect((await server.getTaskLogs(revised.id)).filter(({ stream }) => stream === "stdout")
+      .some(({ message }) => message.includes(artifactHeading))).toBe(false);
+
+    const retry = await runCommand("/plan approve", "ISSUE_PLAN_APPROVED_IMPLEMENTATION", "COMPLETED");
+    expect(retry.payload).toMatchObject({
+      approvedPlan: {
+        artifactId: approvedPlan.artifactId,
+        planHash: approvedPlan.planHash,
+        publicSourceUrl: approvedPlan.publicSourceUrl,
+        previousTaskId: failed.id,
+      },
+    });
+    expect((await server.getTaskLogs(retry.id)).some(({ message }) => message.includes("issue retry observed a clean workspace"))).toBe(true);
+
+    await assertEventually(async () => {
+      const mrs = await gitlab.findMrs({ sourceBranchStartsWith: branchPrefix });
+      for (const mr of mrs) {
+        trackMr(manifest, mr.iid);
+        trackBranch(manifest, mr.source_branch);
+      }
+      expect(mrs).toHaveLength(1);
+      expect(mrs[0]).toMatchObject({ draft: true, source_branch: `${branchPrefix}${retry.id.slice(0, 8)}` });
+    }, { attempts: 10, delayMs: 3_000, label: "single Draft for the retried Issue" });
+  } catch (error) {
+    scenarioFailed = true;
+    throw error;
+  } finally {
+    const cleanupErrors: string[] = [];
+    if (branchPrefix) {
+      const discovery = await Promise.allSettled([
+        gitlab.findMrs({ sourceBranchStartsWith: branchPrefix }).then(mrs => {
+          for (const mr of mrs) trackMr(manifest, mr.iid);
+        }),
+        gitlab.findBranchesByPrefix(branchPrefix).then(branches => {
+          for (const branch of branches) trackBranch(manifest, branch);
+        }),
+      ]);
+      if (discovery[0]?.status === "rejected") cleanupErrors.push("Draft discovery failed");
+      if (discovery[1]?.status === "rejected") cleanupErrors.push("branch discovery failed");
+    }
+    try {
+      const result = await cleanup(manifest, gitlab);
+      if (!result.ok) cleanupErrors.push(`cleanup failed for ${result.errors.length} objects`);
+    } catch {
+      cleanupErrors.push("sandbox cleanup could not start");
+    }
+    if (cleanupErrors.length) {
+      const message = `Isolated Issue cleanup: ${cleanupErrors.join(", ")}`;
+      if (scenarioFailed) console.error(message);
+      else throw new Error(message);
+    }
+  }
+}, retryScenarioTimeout);

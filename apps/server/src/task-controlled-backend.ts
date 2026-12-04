@@ -200,6 +200,7 @@ async function readCreation(input: Scope, intent: BackendIntent): Promise<ActorC
   if (actor.actorTemplate.atespace !== intent.ref.atespace || !new RegExp(`^${intent.ref.name}-tmpl-[a-f0-9]{8}$`).test(actor.actorTemplate.name)) fail("dedicated_template_required");
   const template = await input.substrate.getActorTemplate(actor.actorTemplate, input.signal);
   const container = template?.containers?.[0];
+  const workspaceMount = container?.volumeMounts[0];
   // Substrate's gVisor OCI creation contract starts each container in a new
   // PID namespace (the `pid` namespace entry has no host/join path):
   // github.com/agent-substrate/substrate/blob/944abe3278b895ccbf5d45555a49dd0f2f6ceae7/internal/ocispec/ocispec.go
@@ -210,7 +211,8 @@ async function readCreation(input: Scope, intent: BackendIntent): Promise<ActorC
     || !uuid(template.metadata.uid) || actor.status.currentActorTemplateUid !== template.metadata.uid
     || template.containers.length !== 1 || !container || container.name !== "guest" || container.image !== intent.image
     || !same(container.command, [GUEST]) || (container.args?.length ?? 0)
-    || !same(container.volumeMounts, [{ name: "workspace", mountPath: "/workspace" }])
+    || container.volumeMounts.length !== 1 || workspaceMount?.name !== "workspace" || workspaceMount.mountPath !== "/workspace"
+    || workspaceMount.readOnly === true
     || template.sandboxConfig?.sandboxClass !== 1 || template.sandboxConfig.configName !== "gvisor-default") fail("immutable_dedicated_guest_required");
   if (intent.workerOptIn && (!template.workerSelector || !same(template.workerSelector, { matchLabels: { "ate.dev/worker-opt-in": intent.workerOptIn } }))) fail("template_worker_opt_in_unconfirmed");
   await claimed(input);

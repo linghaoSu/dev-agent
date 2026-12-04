@@ -1,7 +1,7 @@
 import { StringDecoder } from "node:string_decoder";
 import type { AxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
-import { SessionTerminalReplay } from "./session-terminal-replay.ts";
+import { SessionTerminalReplay } from "../../../session-terminal-replay.ts";
 
 /** The Session PTY writes terminal controls to stdout. Rebuild modes only:
  * historical text may contain a token rotated before the new observer started. */

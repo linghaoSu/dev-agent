@@ -10,7 +10,7 @@ const MAX_FRAME_BYTES = 16 * 1024 * 1024;
  * One relay per disposable Selenium display. Run behind the authenticated
  * preview ingress and never repoint the relay to a different display.
  */
-export function createPreviewRelay({ taskId, upstreamUrl, connectionMs = MAX_CONNECTION_MS }) {
+export function createPreviewRelay({ taskId, upstreamUrl, authorizeDisplay, connectionMs = MAX_CONNECTION_MS }) {
   if (typeof taskId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(taskId)) throw new Error("Invalid preview task id");
   if (!Number.isSafeInteger(connectionMs) || connectionMs < 1 || connectionMs > MAX_CONNECTION_MS) {
     throw new Error("Invalid preview connection duration");
@@ -35,10 +35,34 @@ export function createPreviewRelay({ taskId, upstreamUrl, connectionMs = MAX_CON
   });
   let stopping;
 
-  server.on("upgrade", (request, socket, head) => {
+  server.on("upgrade", async (request, socket, head) => {
     if (stopping || request.url !== route) {
       socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
       return;
+    }
+    if (authorizeDisplay) {
+      const authorization = new AbortController();
+      const deny = () => {
+        authorization.abort();
+        socket.destroy();
+      };
+      const timeout = setTimeout(deny, Math.min(connectionMs, 5_000));
+      timeout.unref();
+      socket.once("close", deny);
+      let allowed = false;
+      try {
+        allowed = await authorizeDisplay(authorization.signal);
+      } catch {
+        // An unavailable binding store must never open a viewer socket.
+      } finally {
+        clearTimeout(timeout);
+        socket.removeListener("close", deny);
+      }
+      if (authorization.signal.aborted || socket.destroyed) return;
+      if (!allowed || stopping) {
+        socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        return;
+      }
     }
 
     listeners.handleUpgrade(request, socket, head, (viewer) => {

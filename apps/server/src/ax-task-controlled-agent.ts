@@ -330,8 +330,8 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
     await assertBootstrapRunnable();
     // This durable, state-bound stop marker precedes every credential effect.
     await persistStop(state, record);
-    const native = await input.db.axCredentialReservation.findUnique({ where: { key: claim.key } });
-    const workspace = writerClaim ? await input.db.axCredentialReservation.findUnique({ where: { key: writerClaim.key } }) : undefined;
+    const native = await input.db.axCredentialReservation.findUnique({ where: { backend: "ax", key: claim.key } });
+    const workspace = writerClaim ? await input.db.axCredentialReservation.findUnique({ where: { backend: "ax", key: writerClaim.key } }) : undefined;
     const exact = (row: typeof native, key: string) => row && row.key === key && row.taskId === task!.id && row.attemptId === executionId
       && !!row.token && !!row.executionJson && sameAxExecution(row.executionJson as unknown as AxExecution, record.plan.execution);
     if (native && !exact(native, claim.key) || workspace && !exact(workspace, writerClaim!.key) || native && writerClaim && !workspace) {
@@ -356,7 +356,7 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
         await assertBootstrapRunnable();
       });
       await assertBootstrapRunnable();
-      const synced = await input.db.axCredentialReservation.findUnique({ where: { key: claim.key } });
+      const synced = await input.db.axCredentialReservation.findUnique({ where: { backend: "ax", key: claim.key } });
       if (!exact(synced, claim.key) || synced?.token !== native.token || !synced.syncComplete) throw new Error("AX bootstrap failure credential synchronization is unconfirmed");
       await releaseAxCredentialReservation(input.db, heldNative, heldWriter);
       if (await input.db.axCredentialReservation.findUnique({ where: { key: claim.key } })) throw new Error("AX bootstrap failure native release is unconfirmed");
@@ -496,12 +496,12 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
     }
   }
   async function checkHeld(bound: boolean) {
-    const native = await input.db.axCredentialReservation.findUnique({ where: { key: reservation.key } });
+    const native = await input.db.axCredentialReservation.findUnique({ where: { backend: "ax", key: reservation.key } });
     const exact = (value: typeof native, owned: typeof reservation, requireBinding: boolean) => value && value.key === owned.key && value.token === owned.token
       && value.taskId === owned.taskId && (value.attemptId === owned.attemptId || (!requireBinding && owned.key === writer?.key))
       && (!requireBinding || !!value.executionJson && sameAxExecution(value.executionJson as unknown as AxExecution, plan.execution));
     if (!exact(native, reservation, bound || !!native?.executionJson)) throw new Error("AX controlled native reservation changed");
-    if (writer) { const mr = await input.db.axCredentialReservation.findUnique({ where: { key: writer.key } });
+    if (writer) { const mr = await input.db.axCredentialReservation.findUnique({ where: { backend: "ax", key: writer.key } });
       if (!exact(mr, writer, bound || !!saved)) throw new Error("AX controlled MR writer reservation changed"); }
     return native!;
   }

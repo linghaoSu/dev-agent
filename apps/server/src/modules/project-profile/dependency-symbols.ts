@@ -101,6 +101,7 @@ export interface SymbolScanDeps {
     resolveHead(): Promise<string>;
     goRefs(commit: string, modules: string[]): Promise<GoRefOutcome>;
     buildIndex(commit: string, workDir: string): Promise<string | undefined>;
+    mixed(commit: string, workDir: string, modules: string[]): Promise<{ go: GoRefOutcome; indexFailure?: string }>;
   } | undefined;
   /** True once the task was cancelled: nothing more is built or written. */
   shouldStop?: () => Promise<boolean>;
@@ -166,11 +167,7 @@ export async function scanConsumerSymbols(
   const npm = all.filter((dep) => dep.ecosystem === "npm");
   const goModules = [...new Set(all.filter((dep) => dep.ecosystem === "go").map((dep) => dep.packageName))];
   const scoped = deps.projectSymbolScan?.(consumer);
-  const projectGo = goModules.length > 0 ? scoped : undefined;
-  // Mixed scans keep the existing single scoped invocation; an exited tool is retiring.
-  const projectIndex = npm.length > 0 && goModules.length === 0 ? scoped : undefined;
-  const projectOnly = projectIndex ?? (npm.length === 0 ? projectGo : undefined);
-  const wantsGo = goModules.length > 0 && Boolean(projectGo || deps.goRefs);
+  const wantsGo = goModules.length > 0 && Boolean(scoped || deps.goRefs);
   if (npm.length === 0 && !wantsGo) {
     // Nothing internal any more: counts of packages it no longer uses must not linger, and the cleared
     // state (empty sha) must stop the cleanup from being due again, rows or not.
@@ -185,17 +182,17 @@ export async function scanConsumerSymbols(
   let reused = false;
   let headSha = "";
   try {
-    const checkout = projectOnly
+    const checkout = scoped
       ? undefined
       : await deps.prepareCheckout(consumer, path.join(scanDir, "repo"));
-    headSha = checkout ? checkout.headSha : await projectOnly!.resolveHead();
+    headSha = checkout ? checkout.headSha : await scoped!.resolveHead();
     if (npm.length > 0) {
       if (deps.sharedIndex && (await deps.sharedIndex.has(consumer.id, headSha))) index = await deps.sharedIndex.load(consumer.id, headSha);
       if (!index && (await deps.codeIndex.has(consumer.id, headSha))) index = await deps.codeIndex.load(consumer.id, headSha);
       reused = Boolean(index);
     }
     const needsIndex = npm.length > 0 && !index;
-    if (checkout && (needsIndex || (wantsGo && !projectGo)) && !(await stopped())) {
+    if (checkout && (needsIndex || wantsGo) && !(await stopped())) {
       const workDir = path.join(scanDir, "work");
       const headDir = path.join(workDir, "head");
       await mkdir(headDir, { recursive: true });
@@ -206,22 +203,26 @@ export async function scanConsumerSymbols(
         else index = await deps.codeIndex.load(consumer.id, headSha);
         if (!failure && !index) failures.push("代码索引不可读");
       }
-      if (wantsGo && !projectGo && !(await stopped())) {
+      if (wantsGo && !(await stopped())) {
         const refs = await deps.goRefs!({ headDir, workDir, modules: goModules });
         if ("error" in refs) failures.push(`Go 引用：${refs.error}`);
         else goFiles = refs.files;
       }
     }
-    if (projectIndex && needsIndex && !(await stopped())) {
-      const failure = await projectIndex.buildIndex(headSha, scanDir);
-      if (failure) failures.push(failure);
-      else index = await deps.codeIndex.load(consumer.id, headSha);
-      if (!failure && !index) failures.push("代码索引不可读");
-    }
-    if (projectGo && !(await stopped())) {
-      const refs = await projectGo.goRefs(headSha, goModules).catch(() => ({ error: "AX 项目符号扫描失败" }));
-      if ("error" in refs) failures.push(`Go 引用：${refs.error}`);
-      else goFiles = refs.files;
+    if (scoped && (needsIndex || wantsGo) && !(await stopped())) {
+      // Both languages need the same scoped invocation: the first exit retires the Actor.
+      const mixed = needsIndex && wantsGo ? await scoped.mixed(headSha, scanDir, goModules) : undefined;
+      if (needsIndex) {
+        const failure = mixed ? mixed.indexFailure : await scoped.buildIndex(headSha, scanDir);
+        if (failure) failures.push(failure);
+        else index = await deps.codeIndex.load(consumer.id, headSha);
+        if (!failure && !index) failures.push("代码索引不可读");
+      }
+      if (wantsGo) {
+        const refs = mixed?.go ?? await scoped.goRefs(headSha, goModules).catch(() => ({ error: "AX 项目符号扫描失败" }));
+        if ("error" in refs) failures.push(`Go 引用：${refs.error}`);
+        else goFiles = refs.files;
+      }
     }
   } catch (error) {
     // A failed fetch or archive is a failed scan too: recorded below, so the candidate order sees it.

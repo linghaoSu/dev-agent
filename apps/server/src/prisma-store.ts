@@ -906,7 +906,7 @@ export interface PrismaTaskStoreClient {
   skillImport: PrismaSkillImportDelegate;
   skillBinding: PrismaSkillBindingDelegate;
   $queryRaw<T = unknown>(query: TemplateStringsArray | Prisma.Sql, ...values: unknown[]): Promise<T>;
-  /** Only the output filter's raw DDL and writes use it (store-profile-embeddings.ts); test doubles may leave it out. */
+  /** Fixed internal SQL writes. Tests with narrow fake delegates may omit this method. */
   $executeRaw?(query: TemplateStringsArray | Prisma.Sql, ...values: unknown[]): Promise<number>;
   $transaction<R>(
     fn: (prisma: PrismaTaskStoreTransactionClient) => Promise<R>,
@@ -1665,6 +1665,18 @@ export class PrismaTaskStore implements TaskStore {
     return this.getTask(id);
   }
 
+  async recordDockerRetainedExecution(input: import("./store.ts").DockerRetainedExecutionIntent): Promise<boolean> {
+    if (!this.prisma.$executeRaw) return false;
+    const intent = JSON.stringify(input);
+    const updated = await this.prisma.$executeRaw`UPDATE "Task" SET "dockerRetainedExecutionJson" = ${intent}::jsonb
+      WHERE id = ${input.taskId} AND status = 'RUNNING' AND "workerPhase" = 'EXECUTING'
+        AND "runOwner" = ${input.runOwner} AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+        AND "containerId" = ${input.containerName} AND "workspacePath" = ${input.workspacePath} AND "headSha" = ${input.headSha}
+        AND "runnerExecutionJson" IS NULL
+        AND ("dockerRetainedExecutionJson" IS NULL OR "dockerRetainedExecutionJson" = ${intent}::jsonb)`;
+    return updated === 1;
+  }
+
   async claimStatusNoteCreation(id: string): Promise<Task | undefined> {
     const result = await this.prisma.task.updateMany({
       where: {
@@ -1717,7 +1729,8 @@ export class PrismaTaskStore implements TaskStore {
             startedAt: optionalIso(row.startedAt) ?? input.now,
             runOwner: input.runOwner,
             runClaimUntil: input.claimUntil,
-            workerPhase: input.workerPhase,
+            workerPhase: input.preserveDockerRetainedPhase && (row.dockerRetainedExecutionJson !== null ||
+              (row.status === "RUNNING" && row.workerPhase === "EXECUTING" && row.containerId)) ? "EXECUTING" : input.workerPhase,
           }),
         });
         return taskFromRow(claimed);
@@ -5469,17 +5482,16 @@ export class PrismaTaskStore implements TaskStore {
   }
 
   async createProxyTaskToken(input: CreateProxyTaskTokenInput): Promise<ProxyTaskTokenRecord> {
-    const row = await this.prisma.proxyTaskToken.create({
-      data: {
-        tokenHash: input.tokenHash,
-        sessionId: input.sessionId ?? null,
-        gitlabUserId: input.gitlabUserId ?? null,
-        taskId: input.taskId,
-        credentialId: input.credentialId,
-        containerId: input.containerId ?? null,
-        expiresAt: new Date(input.expiresAt),
-      },
-    });
+    // Same Task row lock as private question settlement. Ordinary callers may
+    // still issue before a Task exists, as in the legacy gateway path.
+    const [row] = await this.prisma.$queryRaw<PrismaProxyTaskTokenRow[]>(Prisma.sql`
+      WITH task_scope AS MATERIALIZED (SELECT "privateReviewQuestion" FROM "Task" WHERE id = ${input.taskId} FOR UPDATE)
+      INSERT INTO "ProxyTaskToken" ("tokenHash", "sessionId", "gitlabUserId", "taskId", "credentialId", "containerId", "expiresAt")
+      SELECT ${input.tokenHash}, ${input.sessionId ?? null}, ${input.gitlabUserId ?? null}, ${input.taskId},
+        ${input.credentialId}, ${input.containerId ?? null}, ${new Date(input.expiresAt)}
+      WHERE NOT EXISTS (SELECT 1 FROM task_scope WHERE "privateReviewQuestion")
+      RETURNING *`);
+    if (!row) throw new Error("Business tokens are unavailable for private review questions");
     return proxyTaskTokenFromRow(row);
   }
 

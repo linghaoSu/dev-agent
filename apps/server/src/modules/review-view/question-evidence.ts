@@ -4,29 +4,24 @@ import { loadAxMrAskContext, type GitLabAskReader } from "../../ax-mr-ask-contex
 import { hasReadScope, type AuthenticatedGitLabUser, type GitLabUserAuth } from "../../http/gitlab-user-auth.ts";
 import { REPORTER_ACCESS } from "../../http/route-access.ts";
 import type { GitLabAccessPort } from "../../ports/gitlab-access.ts";
-import type { PrivateReviewQuestionTask } from "../../ports/review-view-question.ts";
+import type { PrivateReviewQuestionTask, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 
-interface Dependencies {
-  questions: Pick<PrivateReviewQuestionTask, "load">;
+export interface PrivateQuestionEvidenceAccess {
   userAuth: Pick<GitLabUserAuth, "authenticateUserId">;
   gitlabForUser: (user: AuthenticatedGitLabUser) => GitLabAskReader;
   projectAccess: GitLabAccessPort["projectAccess"];
 }
 
 /** Reloads access for the persisted question owner without passing GitLab credentials into AX. */
-export function createPrivateQuestionEvidenceReader(deps: Dependencies) {
+export function createPrivateQuestionEvidenceReader(deps: PrivateQuestionEvidenceAccess & {
+  questions: Pick<PrivateReviewQuestionTask, "load">;
+}) {
   return async (task: Task, runOwner: string, signal?: AbortSignal): Promise<string | undefined> => {
     if (!task.privateReviewQuestion || task.runOwner !== runOwner) return;
     const binding = await deps.questions.load(task.id, runOwner);
     if (!binding) return;
-    const user = await deps.userAuth.authenticateUserId(binding.gitlabUserId);
-    if (!user || user.id !== binding.gitlabUserId || !hasReadScope(user)) return;
-    const level = await deps.projectAccess(user, task.project.id);
-    if (level === "unavailable") throw new Error("Private question GitLab project access is unavailable");
-    if (level < REPORTER_ACCESS) return;
-
-    return loadAxMrAskContext({
-      task, gitlab: deps.gitlabForUser(user), selection: binding.selection, selectionOnly: true, signal,
+    return readAuthorizedPrivateQuestionEvidence(deps, {
+      task, gitlabUserId: binding.gitlabUserId, selection: binding.selection, signal,
       stillCurrent: async () => {
         const current = await deps.questions.load(task.id, runOwner);
         return current?.questionId === binding.questionId && current.gitlabUserId === binding.gitlabUserId &&
@@ -34,4 +29,23 @@ export function createPrivateQuestionEvidenceReader(deps: Dependencies) {
       },
     });
   };
+}
+
+
+export async function readAuthorizedPrivateQuestionEvidence(deps: PrivateQuestionEvidenceAccess, input: {
+  task: Task;
+  gitlabUserId: number;
+  selection: ReviewViewAskSelection;
+  stillCurrent: () => Promise<boolean>;
+  signal?: AbortSignal;
+}): Promise<string | undefined> {
+  const user = await deps.userAuth.authenticateUserId(input.gitlabUserId);
+  if (!user || user.id !== input.gitlabUserId || !hasReadScope(user)) return;
+  const level = await deps.projectAccess(user, input.task.project.id);
+  if (level === "unavailable") throw new Error("Private question GitLab project access is unavailable");
+  if (level < REPORTER_ACCESS) return;
+  return loadAxMrAskContext({
+    task: input.task, gitlab: deps.gitlabForUser(user), selection: input.selection,
+    selectionOnly: true, signal: input.signal, stillCurrent: input.stillCurrent,
+  });
 }

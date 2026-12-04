@@ -228,8 +228,11 @@ export interface ResolveCredentialInput {
   logger?: { warn(obj: unknown, msg: string): void };
 }
 
+/** Private callers may explicitly opt out of cached and stale decisions. */
+type LiveCredentialResolution = Omit<ResolveCredentialInput, "cache"> & { cache?: never; requireLiveAccess: true };
+
 interface ResolveContext {
-  input: ResolveCredentialInput;
+  input: ResolveCredentialInput | LiveCredentialResolution;
   now: () => number;
   managers?: readonly string[];
   exclusions: CredentialExclusion[];
@@ -250,20 +253,20 @@ export function groupPathsOf(projectPath: string): string[] {
 }
 
 async function ownerActive(context: ResolveContext, ownerGitlabUserId: number): Promise<boolean> {
-  const bucket = bucketOf(context.input.cache, ownerGitlabUserId);
+  const bucket = context.input.cache && bucketOf(context.input.cache, ownerGitlabUserId);
   const now = context.now();
-  const cached = bucket.owner;
+  const cached = bucket?.owner;
   if (cached && now - cached.at <= OWNER_ACTIVE_TTL_MS) {
     return cached.value;
   }
   try {
     const user = await context.input.gitlab.getUser(ownerGitlabUserId);
     const value = user?.state === "active";
-    bucket.owner = { value, at: now };
+    if (bucket) bucket.owner = { value, at: now };
     return value;
   } catch (error) {
     if (isDeterministicFailure(error)) {
-      bucket.owner = { value: false, at: now };
+      if (bucket) bucket.owner = { value: false, at: now };
       return false;
     }
     if (cached && now - cached.at <= STALE_FALLBACK_MAX_AGE_MS) {
@@ -282,10 +285,10 @@ async function bindingStillValid(
   // System bindings have no GitLab target; the owner gate is agentAuthManagerUsers instead.
   if (binding.targetKind === "system") return true;
 
-  const bucket = bucketOf(context.input.cache, ownerGitlabUserId);
+  const bucket = context.input.cache && bucketOf(context.input.cache, ownerGitlabUserId);
   const key = bindingKey(binding.targetKind, binding.targetRef);
   const now = context.now();
-  const cached = bucket.bindings.get(key);
+  const cached = bucket?.bindings.get(key);
   if (cached && now - cached.at <= BINDING_VALID_TTL_MS) {
     return cached.value;
   }
@@ -294,11 +297,11 @@ async function bindingStillValid(
       ? await context.input.gitlab.getProjectMemberAll(binding.targetRef ?? "", ownerGitlabUserId)
       : await context.input.gitlab.getGroupMemberAll(binding.targetRef ?? "", ownerGitlabUserId);
     const value = (member?.access_level ?? 0) >= MIN_ACCESS_LEVEL;
-    bucket.bindings.set(key, { value, at: now });
+    bucket?.bindings.set(key, { value, at: now });
     return value;
   } catch (error) {
     if (isDeterministicFailure(error)) {
-      bucket.bindings.set(key, { value: false, at: now });
+      bucket?.bindings.set(key, { value: false, at: now });
       return false;
     }
     if (cached && now - cached.at <= STALE_FALLBACK_MAX_AGE_MS) {
@@ -398,7 +401,7 @@ function aggregateDenied(exclusions: CredentialExclusion[]): CredentialResolutio
   return { ok: false, reason, retryable: reason === "access_check_unavailable", exclusions };
 }
 
-export async function resolveCredential(input: ResolveCredentialInput): Promise<CredentialResolution> {
+export async function resolveCredential(input: ResolveCredentialInput | LiveCredentialResolution): Promise<CredentialResolution> {
   const now = input.now ?? Date.now;
   const actorless = input.actorless === true;
   const managerList = input.agentAuthManagerUsers?.map(normalizeUsername).filter((name) => name !== "") ?? [];

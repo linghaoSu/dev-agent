@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -11,7 +13,7 @@ import {
   notableEventText,
 } from "../apps/server/src/reporter.ts";
 import { formatIssuePlanWorkspaceChangesLog } from "../apps/server/src/workspace-changes.ts";
-import type { CreateMergeRequestDiscussionRequest } from "../packages/gitlab/src/index.ts";
+import { GitLabClient, GitLabRequestError, type CreateMergeRequestDiscussionRequest } from "../packages/gitlab/src/index.ts";
 import type { AgentLog, Task, TaskStatus } from "../packages/shared/src/index.ts";
 
 const policyStatuses: TaskStatus[] = ["FAILED_POLICY", "COMPLETED_WITH_POLICY_VIOLATION"];
@@ -421,6 +423,54 @@ describe("GitLabReporter", () => {
     expect(updates[0]?.body).toContain("CI Agent 任务已完成");
     expect(updates[0]?.body).toContain("review complete");
   });
+
+  it.each(["lost ACK", "different note body", "different note id", "explicit rejection"] as const)(
+    "checks the exact updated review note only after transport uncertainty (%s)", async mode => {
+      const route = "/api/v4/projects/1/merge_requests/7/notes/1234";
+      const requests: Array<{ method?: string; path?: string }> = [];
+      let visibleBody = "review queued";
+      const server = createServer(async (request, response) => {
+        requests.push({ method: request.method, path: request.url });
+        if (request.url !== route) return response.writeHead(404).end();
+        if (request.method === "PUT") {
+          if (mode === "explicit rejection") return response.writeHead(403).end("forbidden");
+          let body = "";
+          for await (const chunk of request) body += String(chunk);
+          if (mode === "lost ACK" || mode === "different note id") visibleBody = JSON.parse(body).body;
+          // Model a committed update whose HTTP response never reaches the caller.
+          return response.destroy();
+        }
+        if (request.method !== "GET") return response.writeHead(405).end();
+        return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+          id: mode === "different note id" ? 1235 : 1234, project_id: 1,
+          noteable_iid: 7, noteable_type: "MergeRequest", body: visibleBody,
+        }));
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      try {
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("Cannot bind synthetic GitLab HTTP server");
+        const client = new GitLabClient({ baseUrl: `http://127.0.0.1:${address.port}`, token: "synthetic", requestTimeoutMs: 2_000 });
+        const reporter = new GitLabReporter(client, "https://bot.example/tasks");
+        const task = baseTask({ trigger: "SLASH_REVIEW", statusNoteId: "1234", headSha: "a".repeat(40) });
+        const report = reporter.reportSuccess(task, ["normal review complete"]);
+        if (mode === "lost ACK") {
+          await report;
+          expect(visibleBody).toContain("normal review complete");
+          expect(visibleBody).toContain("CI Agent 任务已完成");
+        } else {
+          await expect(report).rejects.toThrow(mode === "explicit rejection" ? /403/u : /fetch failed/u);
+          if (mode !== "different note id") expect(visibleBody).toBe("review queued");
+        }
+        expect(requests).toEqual(mode === "explicit rejection" ? [{ method: "PUT", path: route }] :
+          [{ method: "PUT", path: route }, { method: "GET", path: route }]);
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+      }
+    },
+  );
 
   it("updates an existing status note for a suppressed terminal task without creating a new note", async () => {
     const updates: Array<{ projectId: number | string; mergeRequestIid: number; noteId: number | string; body: string }> = [];
@@ -998,6 +1048,64 @@ describe("GitLabReporter", () => {
     expect(note).not.toContain("raw-output\\nraw-output\\nraw-output");
   });
 
+  it.each(["accepted", "position rejected", "other rejection", "lost acknowledgement"] as const)(
+    "retries positioned findings only when GitLab explicitly rejects their position (%s)", async mode => {
+      const mr = "/api/v4/projects/1/merge_requests/7";
+      const requests: Array<{ body: string; position?: unknown }> = [];
+      let visible = 0;
+      const server = createServer(async (request, response) => {
+        const reply = (status: number, body: unknown) =>
+          response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+        if (request.method === "GET" && request.url === mr) {
+          return reply(200, { diff_refs: { base_sha: "b", start_sha: "s", head_sha: "h" } });
+        }
+        if (request.method === "PUT" && request.url === `${mr}/notes/1234`) {
+          request.resume();
+          return reply(200, {});
+        }
+        if (request.method !== "POST" || request.url !== `${mr}/discussions`) return reply(404, {});
+        let body = "";
+        for await (const chunk of request) body += String(chunk);
+        const finding = JSON.parse(body);
+        requests.push(finding);
+        if (requests.length === 1 && mode === "position rejected") {
+          return reply(400, { message: "Note {:line_code=>[\"can't be blank\"]}" });
+        }
+        if (requests.length === 1 && mode === "other rejection") {
+          return reply(400, { message: { note: ["can't be blank"] } });
+        }
+        visible++;
+        if (requests.length === 1 && mode === "lost acknowledgement") return response.destroy();
+        return reply(201, { id: "synthetic-discussion", notes: [{ id: 42 }] });
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      try {
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("Cannot bind synthetic GitLab HTTP server");
+        const client = new GitLabClient({ baseUrl: `http://127.0.0.1:${address.port}`, token: "synthetic", requestTimeoutMs: 2_000 });
+        const reporter = new GitLabReporter(client, "https://bot.example/tasks");
+        const message = JSON.stringify({ changeSummary: "summary", comments: [
+          { category: "issue", severity: "High", title: "Synthetic finding", body: "finding", path: "src/a.ts", line: 3 },
+        ] });
+        const outcome = await reporter.reportSuccess(baseTask({ headSha: "h", statusNoteId: "1234" }), [
+          agentLog("stdout", JSON.stringify({ type: "item.completed", item: { type: "assistant_message", text: message } }), 0),
+        ]);
+        expect(requests[0]?.position).toBeDefined();
+        expect(requests).toHaveLength(mode === "position rejected" ? 2 : 1);
+        if (mode === "position rejected") {
+          expect(requests[1]?.position).toBeUndefined();
+          expect(requests[1]?.body).toBe(requests[0]?.body);
+        }
+        expect(visible).toBe(mode === "other rejection" ? 0 : 1);
+        expect(outcome?.findingDiscussions).toHaveLength(mode === "accepted" || mode === "position rejected" ? 1 : 0);
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+      }
+    },
+  );
+
   it("records the GitLab discussion of every published comment for the review view", async () => {
     let next = 0;
     const reporter = new GitLabReporter(
@@ -1008,7 +1116,7 @@ describe("GitLabReporter", () => {
           next += 1;
           if (request.position) {
             // An outdated position fails; the reporter retries without one.
-            throw new Error("position rejected");
+            throw new GitLabRequestError(400, JSON.stringify({ message: { position: ["is invalid"] } }));
           }
           return next === 3 ? undefined : { id: `disc-${next}`, notes: [{ id: 100 + next }] };
         },

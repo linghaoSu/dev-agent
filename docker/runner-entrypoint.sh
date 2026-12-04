@@ -172,6 +172,16 @@ codegraph_install_for_agent() {
     setup_diagnostic "ci-agent runner: codegraph install failed; continuing without codegraph"
 }
 
+# The AX image copies this entrypoint under a distinct filename. Its native
+# batch launch has already staged the private credential home.
+if [ "${0##*/}" = "ax-native-codegraph-install" ]; then
+  if [ -n "${HOME:-}" ] && [ "${CODEX_HOME:-}" = "$HOME/.codex" ] &&
+    is_enabled "${CODEGRAPH_INSTALL_ENABLED:-1}"; then
+    codegraph_install_for_agent codex
+  fi
+  exit 0
+fi
+
 # Mounted credential/config dirs must resolve to the agents' home paths before
 # ANY agent tooling runs — RTK writes into ~/.claude, and auth probes disable
 # the CodeGraph step this used to hang off.

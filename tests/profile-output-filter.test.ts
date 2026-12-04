@@ -1,3 +1,4 @@
+import { GitLabRequestError } from "../packages/gitlab/src/index.ts";
 import { describe, expect, it, vi } from "vitest";
 
 import { PROFILE_OUTPUT_FILTER_RESULT_KEY, type Task } from "../packages/shared/src/index.ts";
@@ -350,7 +351,7 @@ describe("reporter with filtered findings", () => {
       getMergeRequest: async () => ({ diff_refs: { base_sha: "b", start_sha: "s", head_sha: "h" } }) as never,
       createMergeRequestDiscussion: async (request) => {
         requests.push(request);
-        if (request.position) throw new Error("400 line_code invalid");
+        if (request.position) throw new GitLabRequestError(400, JSON.stringify({ message: { line_code: ["is invalid"] } }));
         return { id: "d2", notes: [{ id: 77 }] } as never;
       },
     }, "https://bot.example");

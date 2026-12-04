@@ -1,15 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { isDeepStrictEqual, promisify } from "node:util";
-import { Script } from "node:vm";
+import { promisify } from "node:util";
 
-import { taskAxAgentExecutionId } from "../../apps/server/src/ax-task-agent.ts";
-import { createTaskRedactor, type Task } from "../../packages/shared/src/index.ts";
+import type { Task } from "../../packages/shared/src/index.ts";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
@@ -20,7 +17,6 @@ import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/s
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
-import type { ControlledRuntimeRecord } from "../../apps/server/src/task-control-types.ts";
 import { TaskControlError } from "../../apps/server/src/task-control.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
@@ -28,8 +24,6 @@ import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 import { AxSubstrateReadClient } from "../../packages/runner/src/ax/substrate-read.ts";
-import { codexBridgeBindingHash } from "../../packages/runner/src/codex-controlled-bridge.ts";
-import { validateCodexControlledEnvironment } from "../../docker/codex-controlled-environment.mjs";
 import { defaultTaskHandlers } from "../../tests/helpers/enforce-worker.ts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -284,208 +278,13 @@ try {
       workerMatched: Boolean(worker?.workerPodUid && worker.workerPodUid === assignment?.workerPodUid),
     };
   }
-  async function observeNativeRoute(runtime: ControlledRuntimeRecord, turnId?: string) {
-    const { plan } = runtime;
-    const { execution, bridgeLaunch } = plan;
-
-    const descriptor = bridgeLaunch.environment;
-    assert(execution.task.atespace === fixtureAtespace && /^ci-agent-[a-f0-9]{40}$/.test(execution.task.name));
-    assert.equal(plan.root, `${execution.directory}/private/bridge`);
-    assert(descriptor && /^[a-f0-9]{64}$/.test(descriptor.sha256));
-    const signal = AbortSignal.timeout(3_000);
-    const fragments: Buffer[] = [];
-    let length = 0;
-    for await (const chunk of guest.readFile(execution.task, `${plan.root}/task-env.json`, signal, 2_500)) {
-      length += chunk.length;
-      assert(length <= 256 * 1024);
-      fragments.push(chunk);
-    }
-    const bytes = Buffer.concat(fragments);
-    assert.equal(createHash("sha256").update(bytes).digest("hex"), descriptor.sha256);
-    const env = validateCodexControlledEnvironment(JSON.parse(bytes.toString("utf8")), {
-      bindingHash: codexBridgeBindingHash(bridgeLaunch.binding), home: bridgeLaunch.binding.home,
-    });
-    const proxyMatches = env.CI_AGENT_AX_SOCKS_PROXY_FILE === `${execution.directory}/private/network/socks-proxy-url`;
-    const officialBypass = [env.NO_PROXY, env.no_proxy].some(value => value?.split(",").some(entry => {
-      const candidate = entry.trim().toLowerCase().replace(/^\./, "").replace(/:443$/, "");
-      return candidate === "*" || candidate === "api.openai.com" || "api.openai.com".endsWith(`.${candidate}`);
-    }));
-    const verified = {
-      descriptorVerified: true, proxyMatches, officialBypass, expectedModel: plan.launch.model === "gpt-5.4",
-      expectedProvider: plan.launch.provider === "default" && plan.launch.modelProvider === "openai",
-      usesDefaultBase: env.OPENAI_BASE_URL === undefined, usesSystemTrust: env.SSL_CERT_FILE === undefined,
-    };
-    if (!verified.proxyMatches || verified.officialBypass || !verified.expectedModel || !verified.expectedProvider || !verified.usesDefaultBase) return verified;
-
-    const birth = runtime.frozen?.nativeBirth;
-    const role = runtime.isolationRoles?.native;
-    if (!birth || birth.platform !== "linux" || !Number.isSafeInteger(birth.pid) || birth.pid <= 1 ||
-        !birth.startTicks || !birth.bootId || !role || role.pid !== birth.pid || !isDeepStrictEqual(birth, role.birth)) {
-      return { ...verified, nativeInspection: "unconfirmed-birth" };
-    }
-    // In the failing synthetic Actor, read only allowlisted native properties
-    // and fixed journal event types. Never emit a process environment, raw
-    // journal record, prompt, or authentication data.
-    const hash = (value: string) => createHash("sha256").update(value).digest("hex");
-    const probe = `
-      const fs = require("node:fs"), crypto = require("node:crypto");
-      const hash = value => crypto.createHash("sha256").update(value).digest("hex");
-      const [pid, ticks, bootId, cwd, bridge, binding, turn, expectedNoProxy, expectedLowerNoProxy] = process.argv.slice(1);
-      const dir = "/proc/" + pid;
-      function matchesBirth() {
-        const stat = fs.readFileSync(dir + "/stat", "utf8");
-        return stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\\s+/)[19] === ticks &&
-          fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() === bootId;
-      }
-      const result = { matchedNativeBirth: false, matchedNativeUid: false, effectiveProxyMatches: false,
-        effectiveNoProxyMatches: false, effectiveSystemTrust: false, effectiveCwdMatches: false,
-        bridgeTurnStarted: false, bridgeTurnCompleted: false, bridgeErrorEvent: false, bridgeNativeExit: false,
-        bridgeRuntimeUnknown: false, bridgeJournalRead: false, turnErrors: [] };
-      try {
-        result.matchedNativeBirth = matchesBirth();
-        const owner = fs.readFileSync(dir + "/status", "utf8").match(/^Uid:\\s+(\\d+)\\s+(\\d+)/m);
-        result.matchedNativeUid = Boolean(owner && Number(owner[1]) === process.getuid() && Number(owner[2]) === process.getuid());
-        if (result.matchedNativeBirth && result.matchedNativeUid) {
-          const allow = new Set(["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy",
-            "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"]);
-          const selected = Object.create(null), fd = fs.openSync(dir + "/environ", "r");
-          try {
-            const bytes = Buffer.alloc(32 * 1024);
-            const count = fs.readSync(fd, bytes, 0, bytes.length, 0);
-            if (count === bytes.length) throw Error("probe limit");
-            for (const entry of bytes.subarray(0, count).toString("utf8").split("\\0")) {
-              const equal = entry.indexOf("="), name = entry.slice(0, equal);
-              if (equal > 0 && allow.has(name)) selected[name] = entry.slice(equal + 1);
-            }
-          } finally { fs.closeSync(fd); }
-          result.effectiveProxyMatches = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
-            .every(name => selected[name] === selected.HTTP_PROXY) &&
-            /^http:\\/\\/127[.]0[.]0[.]1:[0-9]{1,5}$/.test(selected.HTTP_PROXY ?? "");
-          result.effectiveNoProxyMatches = hash(selected.NO_PROXY ?? "") === expectedNoProxy && hash(selected.no_proxy ?? "") === expectedLowerNoProxy;
-          const ca = fs.readFileSync("/usr/local/share/ca-certificates/ax-rollout-fixture.crt", "utf8").trim();
-          result.effectiveSystemTrust = selected.SSL_CERT_FILE === undefined && selected.SSL_CERT_DIR === undefined &&
-            Boolean(ca) && fs.readFileSync("/etc/ssl/certs/ca-certificates.crt", "utf8").includes(ca);
-          result.effectiveCwdMatches = fs.readlinkSync(dir + "/cwd") === cwd;
-          if (!matchesBirth()) throw Error("process birth changed");
-
-        }
-      } catch { result.matchedNativeBirth = false; }
-      try {
-        const fd = fs.openSync(bridge + "/events.ndjson", fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-        try {
-          const info = fs.fstatSync(fd);
-          if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 511) !== 384 || info.size > 128 * 1024) throw Error("journal unavailable");
-          const bytes = Buffer.alloc(info.size), count = fs.readSync(fd, bytes, 0, bytes.length, 0);
-          const lines = bytes.subarray(0, count).toString("utf8").split("\\n");
-          lines.pop();
-          for (const line of lines) {
-            const event = JSON.parse(line);
-            if (event.bindingHash !== binding) throw Error("journal binding changed");
-            result.bridgeNativeExit ||= event.kind === "native-exit" && event.pid === Number(pid);
-            result.bridgeRuntimeUnknown ||= event.kind === "runtime-unknown";
-            if (event.kind !== "native-notification") continue;
-            const method = event.message?.method, params = event.message?.params;
-            if (method === "error" && params?.turnId === turn) {
-              result.bridgeErrorEvent = true;
-              if (result.turnErrors.length < 8) {
-                const info = params.error?.codexErrorInfo;
-                const name = typeof info === "string" ? info : info && typeof info === "object" ? Object.keys(info)[0] : undefined;
-                const allowed = ["httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected",
-                  "responseTooManyFailedAttempts", "unauthorized", "badRequest", "sandboxError", "modelNotFound", "other"];
-                const kind = allowed.includes(name) ? name : "unclassified";
-                const status = kind !== "unclassified" && typeof info === "object" && info ? info[kind]?.httpStatusCode : null;
-                result.turnErrors.push({ kind, retry: params.willRetry === true,
-                  status: Number.isInteger(status) && status >= 100 && status <= 599 ? status : null });
-              }
-            }
-            if (params?.turn?.id !== turn) continue;
-            result.bridgeTurnStarted ||= method === "turn/started";
-            result.bridgeTurnCompleted ||= method === "turn/completed";
-          }
-          result.bridgeJournalRead = true;
-        } finally { fs.closeSync(fd); }
-      } catch {}
-      process.stdout.write(JSON.stringify(result));
-    `;
-    let probeStage = "compile";
-    try {
-      new Script(probe);
-      probeStage = "start";
-      const probeSignal = AbortSignal.timeout(4_500);
-      const started = await guest.startProcess(execution.task, {
-        command: ["/usr/local/bin/node", "-e", probe, String(birth.pid), birth.startTicks, birth.bootId,
-          plan.launch.cwd, plan.root, codexBridgeBindingHash(bridgeLaunch.binding), turnId ?? "",
-          hash(env.NO_PROXY ?? ""), hash(env.no_proxy ?? "")],
-        cwd: plan.launch.cwd, timeoutMs: 3_000,
-      }, probeSignal);
-      probeStage = "follow";
-      let receipt = "";
-      const result = await guest.followProcess(execution.task, started.processId, { timeoutMs: 3_500,
-        signal: probeSignal, onOutput(source, bytes) {
-          if (source === "stdout") receipt += bytes.toString("utf8");
-          assert(receipt.length <= 2_048);
-        },
-      });
-      probeStage = "exit";
-      assert.equal(result.process.exitCode, 0);
-      probeStage = "parse";
-      const observed = JSON.parse(receipt) as Record<string, unknown> & {
-        turnErrors?: Array<{ kind?: unknown; retry?: unknown; status?: unknown }>;
-      };
-      const fields = ["matchedNativeBirth", "matchedNativeUid", "effectiveProxyMatches", "effectiveNoProxyMatches",
-        "effectiveSystemTrust", "effectiveCwdMatches", "bridgeTurnStarted", "bridgeTurnCompleted",
-        "bridgeErrorEvent", "bridgeNativeExit", "bridgeRuntimeUnknown", "bridgeJournalRead"];
-      const httpStatus = (value: unknown) => typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599 ? value : null;
-      const allowed = ["httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected",
-        "responseTooManyFailedAttempts", "unauthorized", "badRequest", "sandboxError", "modelNotFound", "other"];
-      const errors = Array.isArray(observed.turnErrors) ? observed.turnErrors.slice(0, 8).map(error => ({
-        kind: typeof error?.kind === "string" && allowed.includes(error.kind) ? error.kind : "unclassified",
-        retry: error?.retry === true, status: httpStatus(error?.status),
-      })) : [];
-      return { ...verified, nativeInspection: Object.fromEntries(fields.map(key => [key, observed[key] === true])), errors };
-    } catch {
-      return { ...verified, nativeInspection: "unavailable", probeStage };
-    }
-  }
-
   async function observeCompletion(terminal: Task) {
-    const checkpoint = terminal.runnerExecution;
-    const runtime = (checkpoint as typeof checkpoint & { controlledRuntime?: ControlledRuntimeRecord })?.controlledRuntime;
-    const id = checkpoint?.execution.executionId;
-    const executionKind = id === taskAxAgentExecutionId(task.id, "initial") ? "initial" :
-      id?.startsWith("ws-") ? "workspace" : id ? "other" : "none";
-    const redactor = createTaskRedactor({ secrets: [
-      config.gitlabToken, "fixture-native-api-key", process.env.GITLAB_USER_TOKEN_ENCRYPTION_KEY,
-    ] });
-    const safeLine = (message: string) => redactor.redact(message)
-      .replace(/https?:\/\/[^\s]+/g, "[url]")
-      .replace(/[\x00-\x1f\x7f]/g, " ")
-      .slice(0, 350);
-    const logs = terminal.status === "RUNNING" || terminal.status === "PENDING" ? [] :
-      await within("terminal system logs", 5_000, store.getLogs(task.id)).then(
-      rows => rows.filter(({ stream }) => stream === "system").slice(-12).map(({ message }) => safeLine(message)),
-      () => [],
-    );
-    const [wire, control] = await Promise.all([
-      readWire(),
-      within("terminal control record", 5_000, backend.worker.controlled.store.get(task.id)).catch(() => undefined),
-    ]);
-    // Snapshot native counters before the optional credential-free diagnostic sends traffic.
-    const nativeRoute = runtime?.phase === "running" && runtime.frozen
-      ? await observeNativeRoute(runtime, control.activeTurn?.id).catch(() => ({ status: "unavailable" }))
-      : undefined;
+    const control = await backend!.worker.controlled!.store.get(task.id);
     console.error("Worker fixture completion evidence", JSON.stringify({
-      status: terminal.status, executionKind, executionPhase: checkpoint?.phase,
-      exitCode: checkpoint?.exitCode,
-      control: control ? {
-        initial: control.initial?.phase ?? "none", turn: control.activeTurn?.status ?? "none",
-        native: Boolean(control.native), launchReceipt: Boolean(control.nativeLaunchReceipt),
-        observedJournal: Boolean(control.journal), completion: Boolean(control.completion),
-      } : undefined,
-      runtime: runtime ? { phase: runtime.phase, initialize: runtime.initialize?.state,
-        threadStart: runtime.threadStart?.state, frozen: Boolean(runtime.frozen), shutdown: runtime.shutdown?.state } : undefined,
-      wireBaseline, wire, nativeRoute, error: terminal.errorMessage ? safeLine(terminal.errorMessage) : undefined,
-      system: logs,
+      status: terminal.status, executionPhase: terminal.runnerExecution?.phase,
+      exitCode: terminal.runnerExecution?.exitCode, initial: control?.initial?.phase,
+      turn: control?.activeTurn?.status, completion: Boolean(control?.completion),
+      wire: await readWire(),
     }));
   }
 

@@ -1,0 +1,269 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, mkdir, rm, stat, writeFile, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
+import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { createSecretRedactor } from "../../packages/shared/src/secret-redaction.ts";
+import { consumeRetainedExecReceipt, createRetainedExecTextDecoder } from "../../apps/server/src/runtime/docker/retained-exec-consumption.ts";
+import { createLocalDockerControlledDriver } from "../../apps/server/src/task-control-runtime.ts";
+import { captureRetainedExecOutput, createRetainedExecReceipts, retainedExecCommandHash, type RetainedExecBinding } from "../../apps/server/src/runtime/docker/retained-exec-receipt.ts";
+
+assert.equal(process.env.GITHUB_ACTIONS, "true");
+const url = process.env.DATABASE_URL;
+const image = process.env.FIXTURE_RUNNER_IMAGE;
+assert(url && new URL(url).hostname === "127.0.0.1");
+assert(image && /^ghcr\.io\/linghaosu\/dev-agent-runner@sha256:[a-f0-9]{64}$/.test(image));
+const db = new PrismaClient({ datasources: { db: { url } } });
+const storeClient = db as unknown as PrismaTaskStoreClient;
+const store = new PrismaTaskStore(storeClient);
+const engine = createLocalDockerControlledDriver("/var/run/docker.sock");
+const docker = (...args: string[]) => execFileSync("docker", args,
+  { encoding: "utf8", timeout: 8_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
+const cwd = "/repository";
+const limit = 4_096;
+const secret = "synthetic-retained-result-credential";
+const script = `
+  const fs = require("node:fs");
+  fs.writeFileSync("/tmp/started", String(process.pid), { flag: "wx" });
+  process.stdout.write("opened\\n");
+  process.stderr.write("diagnostic\\n");
+  const out = Buffer.from("查");
+  const err = Buffer.from("🔒");
+  process.stdout.write(out.subarray(0, 1));
+  process.stderr.write(err.subarray(0, 2));
+  const timer = setInterval(() => {
+    if (!fs.existsSync("/tmp/release")) return;
+    clearInterval(timer);
+    process.stdout.write(out.subarray(1));
+    process.stdout.write(" closed " + "synthetic-retained-");
+    process.stdout.write("result-credential\\n");
+    process.stderr.write(err.subarray(2));
+    process.stderr.write(" exit\\n");
+    process.exitCode = 23;
+  }, 20);
+`;
+const command = ["/usr/local/bin/node", "-e", script];
+
+async function bindingFor(taskId: string): Promise<RetainedExecBinding> {
+  const rows = await db.$queryRaw<RetainedExecBinding[]>`SELECT "taskId", "execId", "containerId", "imageId", claim AS "originalOwner", "workspacePath", "headSha", "commandHash"
+    FROM "FixtureRetainedExec" WHERE "taskId" = ${taskId}`;
+  assert.equal(rows.length, 1);
+  return rows[0]!;
+}
+async function inspect(binding: RetainedExecBinding) {
+  const container = await engine.inspectContainer(binding.containerId);
+  const execution = await engine.inspectExec(binding.execId);
+  assert.equal(container.Id, binding.containerId);
+  assert.equal(container.Image, binding.imageId);
+  assert.equal(execution.ID, binding.execId);
+  assert.equal(execution.ContainerID, binding.containerId);
+  assert.deepEqual([execution.ProcessConfig.entrypoint, ...execution.ProcessConfig.arguments], command);
+  return execution;
+}
+async function observe(spool: string, taskId: string) {
+  const binding = await bindingFor(taskId);
+  assert.equal((await inspect(binding)).Running, false);
+  const dispatched = await db.$executeRaw`UPDATE "FixtureRetainedExec" b SET dispatched = true FROM "Task" t
+    WHERE b."taskId" = t.id AND t.id = ${taskId} AND t.status = 'RUNNING'
+      AND t."runOwner" = b.claim AND t."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC') AND NOT b.dispatched`;
+  assert.equal(dispatched, 1);
+  const live = { stdout: "", stderr: "" };
+  const decoder = createRetainedExecTextDecoder((source, value) => { live[source] += value; });
+  let firstBytes = 0;
+  const capture = captureRetainedExecOutput(async (source, chunk) => {
+    decoder.write(source, chunk);
+    if (source !== "stdout" || firstBytes >= Buffer.byteLength("opened\n")) return;
+    firstBytes += chunk.length;
+    if (firstBytes >= Buffer.byteLength("opened\n")) {
+      await writeFile(join(spool, "live-output"), "seen", { flag: "wx", mode: 0o600 });
+    }
+  }, limit);
+  await engine.runAttachedOutput(binding.execId, { signal: AbortSignal.timeout(55_000) }, capture.observe);
+  decoder.end();
+  assert.equal(live.stdout, `opened\n查 closed ${secret}\n`);
+  assert.equal(live.stderr, "diagnostic\n🔒 exit\n");
+  const output = capture.result();
+  assert(output);
+  await wait("exact Engine exit", async () => {
+    const value = await inspect(binding);
+    return value.Running ? undefined : value;
+  });
+  await createRetainedExecReceipts(spool, engine, limit).publish(binding, output);
+}
+async function wait<T>(name: string, read: () => Promise<T | undefined>): Promise<T> {
+  const until = Date.now() + 8_000;
+  do {
+    const result = await read();
+    if (result !== undefined) return result;
+    await sleep(100);
+  } while (Date.now() < until);
+  throw Error(`Fixture timed out observing ${name}`);
+}
+async function claim(taskId: string, runOwner: string) {
+  const now = await databaseClock(db);
+  return store.claimProcessTask({ taskId, runOwner, now: now.toISOString(), workerPhase: "EXECUTING",
+    claimUntil: new Date(now.getTime() + 60_000).toISOString() });
+}
+async function worker(spool: string, taskId: string, containerId: string) {
+  const owner = "original-worker";
+  assert(await claim(taskId, owner));
+  const imageId = (await engine.inspectContainer(containerId)).Image;
+  const task = await store.getTask(taskId);
+  assert(task?.workspacePath && task.headSha);
+  const execId = await engine.createExec(containerId, command, cwd, false, true);
+  assert.equal(await store.recordDockerRetainedExecution({
+    taskId, runOwner: owner, containerName: containerId, containerId, imageId,
+    workspacePath: task.workspacePath, headSha: task.headSha, execId, commandHash: retainedExecCommandHash(command),
+  }), true);
+  assert.equal(await db.$executeRaw`INSERT INTO "FixtureRetainedExec" ("taskId", "execId", "containerId", "imageId", claim, "workspacePath", "headSha", "commandHash")
+    VALUES (${taskId}, ${execId}, ${containerId}, ${imageId}, ${owner}, ${task.workspacePath}, ${task.headSha}, ${retainedExecCommandHash(command)})`, 1);
+  const child = start("observe", spool, taskId);
+  assert(child.pid);
+  await writeFile(join(spool, "observer-pid"), String(child.pid), { flag: "wx", mode: 0o600 });
+  const [code] = await once(child, "exit");
+  assert.equal(code, 0);
+}
+function start(...args: string[]) {
+  return spawn(process.execPath, ["--import", "tsx", process.argv[1]!, ...args], { stdio: ["ignore", "ignore", "inherit"] });
+}
+async function readResult(spool: string, binding: RetainedExecBinding, owner: string) {
+  async function assertHeld() {
+    const [current] = await db.$queryRaw<{ owned: boolean }[]>`SELECT EXISTS (
+      SELECT id FROM "Task" WHERE id = ${binding.taskId} AND status = 'RUNNING' AND "runOwner" = ${owner}
+        AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')) AS owned`;
+    assert(current?.owned, "fixture claim was replaced");
+  }
+  await assertHeld();
+  assert.deepEqual(await bindingFor(binding.taskId), binding);
+  return createRetainedExecReceipts(spool, engine, limit).read(binding, assertHeld);
+}
+async function run() {
+  const root = await mkdtemp(join(tmpdir(), "engine-exec-receipt-"));
+  const workspace = join(root, "checkout"), spool = join(root, "private");
+  await mkdir(workspace);
+  await mkdir(spool, { mode: 0o700 });
+  const directory = await stat(spool);
+  assert(directory.uid === process.getuid?.() && (directory.mode & 0o777) === 0o700);
+  let containerId: string | undefined, first: ReturnType<typeof spawn> | undefined;
+  try {
+    await db.$executeRaw`CREATE TABLE "FixtureRetainedExec" ("taskId" text PRIMARY KEY, "execId" text UNIQUE NOT NULL,
+      "containerId" text NOT NULL, "imageId" text NOT NULL, claim text NOT NULL, dispatched boolean NOT NULL DEFAULT false,
+      "workspacePath" text NOT NULL, "headSha" text NOT NULL, "commandHash" text NOT NULL)`;
+    containerId = docker("run", "--detach", "--network", "none", "--mount", `type=bind,source=${workspace},target=${cwd}`,
+      "--entrypoint", "/usr/bin/sleep", image!, "infinity");
+    const { task } = await store.reserveMergeRequestReviewTask({ trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" },
+      project: { id: 171, pathWithNamespace: "synthetic/project" }, mergeRequest: { iid: 1, title: "Fixture", sourceBranch: "fixture", targetBranch: "main" },
+      payload: {}, containerId, headSha: "a".repeat(40), workspacePath: workspace });
+    first = start("worker", spool, task.id, containerId);
+    const firstExit = once(first, "exit");
+    const observer = await wait("independent observer process", () => readFile(join(spool, "observer-pid"), "utf8").catch(() => undefined));
+    assert(Number.isSafeInteger(Number(observer)) && Number(observer) > 1);
+    const binding = await bindingFor(task.id);
+    const running = await wait("original exec running", async () => {
+      const process = await inspect(binding);
+      return process.Running && process.Pid > 0 ? process : undefined;
+    });
+    assert.equal(await claim(task.id, "replacement"), undefined);
+    first.kill("SIGKILL");
+    assert.deepEqual(await firstExit, [null, "SIGKILL"]);
+    process.kill(Number(observer), 0);
+    assert.deepEqual(await inspect(binding), running);
+    assert.equal(await db.$executeRaw`UPDATE "Task" SET "runClaimUntil" = TIMESTAMP '1970-01-01'
+      WHERE id = ${task.id} AND "runOwner" = ${binding.originalOwner}`, 1);
+    assert(await claim(task.id, "replacement"));
+    await assert.rejects(readResult(spool, binding, binding.originalOwner), /claim was replaced/u);
+    assert.equal(await readResult(spool, binding, "replacement"), undefined);
+    await wait("live output before Engine exit", () => readFile(join(spool, "live-output"), "utf8").catch(() => undefined));
+    // The old short RPC helper timed out after 15 seconds of silence. The
+    // attached observer must preserve the original Exec through this gap.
+    await sleep(16_000);
+    assert.deepEqual(await inspect(binding), running);
+    docker("exec", containerId, "/usr/bin/touch", "/tmp/release");
+    const result = await wait("published receipt", () => readResult(spool, binding, "replacement"));
+    assert.equal(result.stdout.toString(), `opened\n查 closed ${secret}\n`);
+    assert.equal(result.stderr.toString(), "diagnostic\n🔒 exit\n");
+    assert.equal(result.exitCode, 23);
+    await assert.rejects(readResult(spool, binding, binding.originalOwner), /claim was replaced/u);
+    await assert.rejects(readResult(spool, { ...binding, execId: "0".repeat(64) }, "replacement"));
+    const receipts = createRetainedExecReceipts(spool, engine, limit);
+    await assert.rejects(receipts.read({ ...binding, headSha: "f".repeat(40) }, async () => {}), /receipt binding changed/u);
+    const { originalOwner, ...boundExec } = binding;
+    const sealedIntent = { ...boundExec, runOwner: originalOwner, containerName: binding.containerId };
+    const consumption = {
+      db: storeClient, receipts, intent: sealedIntent, runOwner: "replacement",
+      // Force the atomic database fence to be tested independently of the
+      // existing read-time claim checks exercised immediately above.
+      assertHeld: async () => {},
+      redactor: createSecretRedactor([secret]),
+    };
+    const refuse = async () => { throw new Error("Fenced consumer must never apply"); };
+    assert.equal(await consumeRetainedExecReceipt({ ...consumption, runOwner: binding.originalOwner, apply: refuse }), "fenced");
+    assert.equal(await consumeRetainedExecReceipt({
+      ...consumption, intent: { ...sealedIntent, containerName: "wrong-container" }, apply: refuse,
+    }), "fenced");
+    await assert.rejects(consumeRetainedExecReceipt({ ...consumption, async apply(tx, output) {
+      await tx.agentLog.create({ data: { taskId: task.id, stream: "system", message: output.receiptDigest } });
+      throw new Error("synthetic apply failure");
+    } }), /synthetic apply failure/u);
+    assert.equal((await store.getLogs(task.id)).length, 0);
+    const apply: Parameters<typeof consumeRetainedExecReceipt>[0]["apply"] = async (tx, output) => {
+      assert.equal(output.exitCode, 23);
+      assert.match(output.receiptDigest, /^[0-9a-f]{64}$/);
+      assert.equal(output.stdout, consumption.redactor.redact(`opened\n查 closed ${secret}\n`));
+      assert(!output.stdout.includes(secret));
+      assert.equal(output.stderr, "diagnostic\n🔒 exit\n");
+      await tx.agentLog.create({ data: { taskId: task.id, stream: "stdout", message: output.stdout } });
+    };
+    assert.deepEqual((await Promise.all([
+      consumeRetainedExecReceipt({ ...consumption, apply }),
+      consumeRetainedExecReceipt({ ...consumption, apply }),
+    ])).sort(), ["applied", "fenced"]);
+    const applied = await store.getLogs(task.id);
+    assert.equal(applied.length, 1);
+    assert.equal(applied[0]?.message, consumption.redactor.redact(`opened\n查 closed ${secret}\n`));
+    const [consumed] = await db.$queryRaw<Array<{ intent: typeof sealedIntent & { consumed: { receiptDigest: string; exitCode: number } } }>>`
+      SELECT "dockerRetainedExecutionJson" AS intent FROM "Task" WHERE id = ${task.id}`;
+    assert(consumed?.intent.consumed);
+    assert.match(consumed.intent.consumed.receiptDigest, /^[0-9a-f]{64}$/);
+    assert.equal(consumed.intent.consumed.exitCode, 23);
+    assert.equal(await db.$executeRaw`UPDATE "Task" SET "runClaimUntil" = TIMESTAMP '1970-01-01'
+      WHERE id = ${task.id} AND "runOwner" = 'replacement'`, 1);
+    assert(await claim(task.id, "next-replacement"));
+    assert.equal(await consumeRetainedExecReceipt({
+      ...consumption, intent: consumed.intent, runOwner: "next-replacement", apply: refuse,
+    }), "fenced");
+    assert.equal((await store.getLogs(task.id)).length, 1);
+    await assert.rejects(receipts.publish(binding, result), { code: "EEXIST" });
+    const receipt = join(spool, `${binding.execId}.json`);
+    assert.equal((await stat(receipt)).mode & 0o777, 0o600);
+    await writeFile(receipt, Buffer.alloc(32 * 1024));
+    await assert.rejects(readResult(spool, binding, "next-replacement"), /exceeded its read budget/u);
+    const verbose = await engine.createExec(containerId,
+      ["/usr/local/bin/node", "-e", "process.stdout.write(Buffer.alloc(8192)); process.stderr.write('done');"], cwd, false, true);
+    const live = { stdout: 0, stderr: 0 };
+    const bounded = captureRetainedExecOutput((source, chunk) => { live[source] += chunk.length; }, limit);
+    await engine.runAttachedOutput(verbose, { signal: AbortSignal.timeout(8_000) }, bounded.observe);
+    assert.deepEqual(live, { stdout: 8192, stderr: 4 });
+    assert.equal(bounded.result(), undefined);
+    console.log("exact Engine exec, 16s silent gap, live dual streams preserved, exit=23, split UTF-8 and redaction verified, second owner applied once, reloaded consumed row refused by the next owner, stale owner/wrong exec/oversized recovery refused");
+  } finally {
+    if (first?.exitCode === null && first.signalCode === null) {
+      const closed = once(first, "exit");
+      first.kill("SIGKILL");
+      await closed;
+    }
+    if (containerId) docker("rm", "--force", containerId);
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+try {
+  const [mode, spool, taskId, containerId] = process.argv.slice(2);
+  if (mode === "observe" && spool && taskId) await observe(spool, taskId);
+  else if (mode === "worker" && spool && taskId && containerId) await worker(spool, taskId, containerId);
+  else await run();
+} finally { await db.$disconnect(); }

@@ -39,3 +39,20 @@ scripts/build-nightly-claude-addon.sh "$NIGHTLY_TAG" ax "$AX_ADDON_REPOSITORY" a
 直接使用 Compose 部署时，将 Docker 回执的 `image` 配给 `CLAUDE_RUNNER_IMAGE`；AX 使用 AX 回执的 `image` 配置 `AX_RUNNER_IMAGE`。若走自动发布接收器，接收器需明确支持自建镜像并核验其回执。不要修改公开部署 manifest 或替换核心镜像 tag 以适配接收器。
 
 配置后分别在需要的路由开启新 Claude 会话，确认 Claude 成功启动、配置的模型能回答一个简短问题，并正常关闭会话。构建回执验证镜像和 CLI，实际部署验收验证认证及会话行为。
+
+### 部署前核对收据
+
+在能读取已批准 Registry 的隔离 Linux amd64 CI 上运行验证器。清单、资产摘要、
+标签和提交取自已受信验证的 Nightly。镜像摘要与配方提交需由运维方单独批准，
+不要从待验证收据中读取这些批准值。
+
+```bash
+scripts/verify-nightly-claude-addon.sh deployment-manifest.json "$MANIFEST_SHA256" \
+  "$NIGHTLY_TAG" "$RELEASE_COMMIT" ax "$APPROVED_AX_IMAGE" \
+  "$APPROVED_RECIPE_COMMIT" ax-addon.json
+```
+
+验证 Docker 收据时将后端改为 `docker`，使用已批准的 Docker 镜像。验证器按摘要
+读取基础和附加镜像，比较实际镜像元数据、镜像层和 provenance，成功时输出精确
+镜像引用。它要求当前构建脚本写入的配方提交标签，不运行附加镜像。运维审批提供
+制品信任。镜像标签与 BuildKit provenance 提供制品信息，本身不能证明发布者身份。

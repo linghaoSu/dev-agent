@@ -271,7 +271,7 @@ describe("reconcileAxTerminalCredentials on the AX background sweep (D-72 MR-1, 
     await productionWorker(new InMemoryStore(), { axRollout: runtime }).reconcileAxTerminalCredentials({ periodic: true });
     // The stand-in table does not evaluate the query; ax-credential-reservation.integration.test.ts runs the same function on PostgreSQL.
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { attemptId: { not: "manual" }, NOT: { attemptId: { startsWith: AX_SESSION_EXECUTION_PREFIX } } }, distinct: ["taskId"] }));
+      where: { backend: "ax", attemptId: { not: "manual" }, NOT: { attemptId: { startsWith: AX_SESSION_EXECUTION_PREFIX } } }, distinct: ["taskId"] }));
   });
 
   it("also cleans a superseded task whose workspace stage never exited, which holds no reservation row (the !650 / !652 sandbox leak, docs/development/ax-runtime.md)", async () => {

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildAxSessionRecoveryCommand, type AxSessionRecoveryCommandInput } from "../apps/server/src/ax-session-recovery-command.ts";
+import { buildAxSessionRecoveryCommand, type AxSessionRecoveryCommandInput } from "../apps/server/src/runtime/ax/session/recovery-command.ts";
 
 const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 const sessionId = "581c90f2-ec6d-446a-b47d-9d2d32e623e7";
