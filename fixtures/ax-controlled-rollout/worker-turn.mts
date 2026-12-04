@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { taskAxAgentExecutionId } from "../../apps/server/src/ax-task-agent.ts";
+import { createTaskRedactor } from "../../packages/shared/src/index.ts";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
@@ -218,6 +220,35 @@ try {
   };
   stage = "listed task completion";
   const terminal = await awaitTerminal(task.id);
+  if (terminal.status !== "COMPLETED") {
+    const checkpoint = terminal.runnerExecution;
+    const id = checkpoint?.execution.executionId;
+    const executionKind = id === taskAxAgentExecutionId(task.id, "initial") ? "initial" :
+      id?.startsWith("ws-") ? "workspace" : id ? "other" : "none";
+    const redactor = createTaskRedactor({ secrets: [
+      config.gitlabToken, "fixture-native-api-key", process.env.GITLAB_USER_TOKEN_ENCRYPTION_KEY,
+    ] });
+    const safeLine = (message: string) => redactor.redact(message)
+      .replace(/https?:\/\/[^\s]+/g, "[url]")
+      .replace(/[\x00-\x1f\x7f]/g, " ")
+      .slice(0, 350);
+    const logs = await within("terminal system logs", 5_000, store.getLogs(task.id)).then(
+      rows => rows.filter(({ stream }) => stream === "system").slice(-12).map(({ message }) => safeLine(message)),
+      () => [],
+    );
+    const count = await fetch(`${fixtureWire}/receipt`, { redirect: "error", signal: AbortSignal.timeout(3_000) })
+      .then(async response => {
+        const result = await response.json() as { responseCount?: unknown };
+        return response.ok && Number.isSafeInteger(result.responseCount) ? result.responseCount : "unavailable";
+      }).catch(() => "unavailable");
+    console.error("Worker fixture terminal evidence", JSON.stringify({
+      status: terminal.status, executionKind, executionPhase: checkpoint?.phase,
+      exitCode: checkpoint?.exitCode, planRecorded: Boolean(await within("terminal control record", 5_000,
+        backend.worker.controlled.store.get(task.id)).catch(() => undefined)),
+      nativeResponseCount: count, error: terminal.errorMessage ? safeLine(terminal.errorMessage) : undefined,
+      system: logs,
+    }));
+  }
   assert.equal(terminal.status, "COMPLETED");
   assert.equal(dockerCommands, 0);
   assert.equal(savedRunnerRoute(terminal), "ax");
