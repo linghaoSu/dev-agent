@@ -128,6 +128,8 @@ export interface RunnerExecutionCheckpoint {
 
 export interface Task {
   id: string;
+  /** Internal execution envelope; never visible through ordinary Task APIs. */
+  privateReviewQuestion?: true;
   trigger: TriggerType;
   status: TaskStatus;
   project: ProjectRef;
