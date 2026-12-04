@@ -132,7 +132,7 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   let containerId: string | undefined;
   let claimedIdentity: DockerPrivateEvidenceIdentity | undefined;
   let answer: string | undefined;
-  let grant: DockerPrivateResponsesGrant | undefined;
+  const authorization: { grant?: DockerPrivateResponsesGrant } = {};
   let grantUnconfirmed = false;
   try {
     const id = await docker([
@@ -164,7 +164,7 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     }
     claimedIdentity = identity;
     grantUnconfirmed = true;
-    grant = await withControlDeadline(signal, async bounded => {
+    await withControlDeadline(signal, async bounded => {
       const issued = await runtime.authorizeResponses(identity, bounded);
       if (bounded.aborted) {
         // The relay may finish issuing after cancellation. Never pass its bearer
@@ -172,10 +172,13 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
         await issued?.revoke();
         return;
       }
-      return issued ?? undefined;
+      // Transfer ownership before resolving the race. An abort can win even
+      // after this callback has received the bearer. The finally owns revocation.
+      if (issued) authorization.grant = issued;
     });
     grantUnconfirmed = false;
     signal?.throwIfAborted();
+    const grant = authorization.grant;
     if (!grant || !/^[!-~]{1,4096}$/.test(grant.bearer)) {
       throw new Error("Private Docker evidence authorization was refused");
     }
@@ -204,7 +207,7 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
         await docker(["rm", "-f", name], { stage: "unconfirmed container removal" }).catch(() => undefined);
       }
     } finally {
-      const issued = grant;
+      const issued = authorization.grant;
       if (issued) {
         try {
           await withControlDeadline(undefined, () => issued.revoke());

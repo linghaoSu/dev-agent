@@ -265,6 +265,34 @@ try {
   assert.equal(await grantPresent(), false);
   assert.equal(await requestCount(), 3);
 
+  const completing = await database.create();
+  const cancelHandoff = new AbortController();
+  let handoffRevocations = 0;
+  await assert.rejects(runDockerPrivateEvidence({
+    ...runtime,
+    async authorizeResponses(identity) {
+      const issued = await runtime.authorizeResponses(identity);
+      // Queue cancellation after the runner receives the grant and before
+      // Promise.race hands control back to the runner.
+      queueMicrotask(() => queueMicrotask(() => cancelHandoff.abort()));
+      return {
+        bearer: issued.bearer,
+        async revoke() {
+          handoffRevocations++;
+          await issued.revoke();
+        },
+      };
+    },
+  }, {
+    ...task, taskId: completing.taskId, attemptId: "cancel-grant-handoff",
+    signal: cancelHandoff.signal,
+    claimContainer: identity => database.primary.claim(completing, identity),
+  }), /grant is unconfirmed/);
+  assert.equal(handoffRevocations, 1);
+  assert.equal(await grantPresent(), false);
+  assert.equal(await activeContainers(), "");
+  assert.equal(await requestCount(), 3);
+
   const beforeClaim = new AbortController();
   beforeClaim.abort();
   const early = await runDockerPrivateEvidence(runtime, {
@@ -272,7 +300,7 @@ try {
     claimContainer: () => { throw new Error("Cancelled launch reached claim"); },
   }).then(() => undefined, error => error);
   assert.equal(early, beforeClaim.signal.reason);
-  console.log(`docker-private-evidence container=${id} image=${image} result=verified two_connections=verified lost_ack=no_start late_ack=no_start failure=removed_and_settled cancellation=removed_and_settled post_claim_grant=verified late_grant=revoked_without_start`);
+  console.log(`docker-private-evidence container=${id} image=${image} result=verified two_connections=verified lost_ack=no_start late_ack=no_start failure=removed_and_settled cancellation=removed_and_settled post_claim_grant=verified late_grant=revoked_without_start grant_handoff=revoked_once`);
 } finally {
   const remaining = await activeContainers().catch(() => "");
   for (const id of remaining.split("\n").filter(Boolean)) await run("rm", "-f", id).catch(() => "");
