@@ -22,6 +22,7 @@ describe("AX execution-local SOCKS adapter", () => {
       let state = "greeting";
       let buffer = Buffer.alloc(0);
       socket.on("data", (data) => {
+        if (typeof data === "string") throw new Error("SOCKS fixture expected raw bytes");
         buffer = Buffer.concat([buffer, data]);
         if (state === "greeting" && buffer.length >= 3) {
           expect(buffer.subarray(0, 3)).toEqual(Buffer.from([5, 1, 2]));
