@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 
 import { AX_WORKSPACE_EXECUTION_PREFIX } from "../../ax-workspace.ts";
-import type { PrivateQuestionExecution, PrivateReviewQuestionTask, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
+import type { PrivateQuestionExecution, PrivateQuestionRoute, PrivateReviewQuestionTask, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import {
   currentReviewQuestionView, pinnedReviewQuestion, postgresReviewViewQuestions,
 } from "./ask-store-postgres.ts";
 import type { AskScope } from "./ask-store.ts";
+
+class QuestionProducerUnavailable extends Error {}
 
 const binding = Prisma.sql`q."taskId" = t.id AND t."privateReviewQuestion"
   AND t.trigger = 'SESSION_ASK' AND t.agent = 'codex'
@@ -38,11 +40,14 @@ function endedExecution(identity: string, success: boolean) {
 }
 
 export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transaction" | "$queryRaw" | "$executeRaw">): PrivateReviewQuestionTask & {
-  create(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date):
+  create(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date, route?: PrivateQuestionRoute):
     Promise<{ questionId: string; taskId: string } | undefined>;
 } {
   return {
-    async create(scope, requestId, selection, question, expiresAt) {
+    async create(scope, requestId, selection, question, expiresAt, route) {
+      if (route && (route.project.id !== selection.projectId || route.mergeRequest.iid !== selection.iid ||
+          !route.project.pathWithNamespace || !route.mergeRequest.sourceBranch || !route.mergeRequest.targetBranch)) return;
+      const fork = route?.mergeRequest.sourceProject;
       return db.$transaction(async tx => {
         const created = await postgresReviewViewQuestions(tx).create(scope, requestId, selection, question, expiresAt);
         if (!created) return;
@@ -52,24 +57,33 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
             AND v.id = ${scope.viewId} AND v."projectId" = ${scope.projectId}
             AND ${pinnedReviewQuestion} AND ${currentReviewQuestionView}
           FOR UPDATE OF q`);
-        if (!row) throw new Error("Private question view changed during binding");
+        if (!row) throw new QuestionProducerUnavailable();
         if (row.taskId) return { questionId: created.id, taskId: row.taskId };
         const taskId = randomUUID();
         const count = await tx.$executeRaw(Prisma.sql`
           INSERT INTO "Task" (id, "privateReviewQuestion", trigger, agent, "projectId", "projectPath",
             "projectDefaultBranch", "mergeRequestIid", "sourceBranch", "targetBranch",
+            "sourceProjectId", "sourceProjectPath", "sourceProjectWebUrl", "sourceProjectDefaultBranch",
             generation, "headSha", "dedupeKey", "groupKey", "payloadJson")
-          SELECT ${taskId}, true, 'SESSION_ASK', 'codex', v."projectId", source."projectPath",
-            source."projectDefaultBranch", v."mergeRequestIid", source."sourceBranch", source."targetBranch",
+          SELECT ${taskId}, true, 'SESSION_ASK', 'codex', v."projectId", COALESCE(source."projectPath", ${route?.project.pathWithNamespace ?? null}),
+            COALESCE(source."projectDefaultBranch", ${route?.project.defaultBranch ?? null}), v."mergeRequestIid",
+            COALESCE(source."sourceBranch", ${route?.mergeRequest.sourceBranch ?? null}),
+            COALESCE(source."targetBranch", ${route?.mergeRequest.targetBranch ?? null}),
+            COALESCE(source."sourceProjectId", ${fork?.id ?? null}), COALESCE(source."sourceProjectPath", ${fork?.pathWithNamespace ?? null}),
+            COALESCE(source."sourceProjectWebUrl", ${fork?.webUrl ?? null}), COALESCE(source."sourceProjectDefaultBranch", ${fork?.defaultBranch ?? null}),
             q.generation, q."headSha", ${`private-question:${created.id}`}, ${`task:${taskId}`}, '{"runnerRoute":"ax"}'::jsonb
           FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
-            JOIN "Task" source ON source.id = v."viewTaskId" AND source."projectId" = v."projectId"
-              AND source."mergeRequestIid" = v."mergeRequestIid" AND source."headSha" = v."headSha"
-          WHERE q.id = ${created.id} AND ${pinnedReviewQuestion} AND ${currentReviewQuestionView}`);
-        if (count !== 1) throw new Error("Private question has no current view producer Task");
+            LEFT JOIN "Task" source ON source.id = v."viewTaskId" AND source."projectId" = v."projectId"
+              AND source."mergeRequestIid" = v."mergeRequestIid" AND source."headSha" = v."headSha" AND NOT source."privateReviewQuestion"
+          WHERE q.id = ${created.id} AND ${pinnedReviewQuestion} AND ${currentReviewQuestionView}
+            AND (source.id IS NOT NULL OR ${Boolean(route)})`);
+        if (count !== 1) throw new QuestionProducerUnavailable();
         await tx.$executeRaw(Prisma.sql`
           UPDATE "ReviewViewQuestion" SET "taskId" = ${taskId} WHERE id = ${created.id}`);
         return { questionId: created.id, taskId };
+      }).catch(error => {
+        if (!(error instanceof QuestionProducerUnavailable)) throw error;
+        return undefined;
       });
     },
     async load(taskId, runOwner) {

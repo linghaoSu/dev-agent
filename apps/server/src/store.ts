@@ -2558,7 +2558,7 @@ export interface TaskQueueStore {
     patch: UpdateTaskPatch,
   ): Promise<Task | undefined>;
   pendingTasks(): Promise<Task[]>;
-  listActiveMergeRequestTasks(projectId: number, mergeRequestIid: number): Promise<Task[]>;
+  listActiveMergeRequestTasks(projectId: number, mergeRequestIid: number, options?: { includePrivate?: boolean }): Promise<Task[]>;
   /**
    * Whether this MR has ever had an automatic review task (`MR_ASSIGNED_REVIEW`
    * or `MR_UPDATED_REVIEW`), in any status. A failed review leaves no trace on
@@ -3496,7 +3496,7 @@ export class InMemoryStore implements TaskStore {
     const result = new Map<number, Array<number | null>>();
     for (const task of await this.listTasks()) {
       const iid = task.mergeRequest?.iid;
-      if (task.project.id !== projectId || iid === undefined || !wanted.has(iid)) continue;
+      if (task.privateReviewQuestion || task.project.id !== projectId || iid === undefined || !wanted.has(iid)) continue;
       const ids = result.get(iid) ?? [];
       const id = task.mergeRequest?.sourceProject?.id ?? null;
       if (!ids.includes(id)) ids.push(id);
@@ -3512,9 +3512,9 @@ export class InMemoryStore implements TaskStore {
       (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "MR_UPDATED_REVIEW"));
   }
 
-  async listActiveMergeRequestTasks(projectId: number, mergeRequestIid: number): Promise<Task[]> {
+  async listActiveMergeRequestTasks(projectId: number, mergeRequestIid: number, options?: { includePrivate?: boolean }): Promise<Task[]> {
     return (await this.listTasks()).filter((task) =>
-      task.project.id === projectId &&
+      (options?.includePrivate || !task.privateReviewQuestion) && task.project.id === projectId &&
       task.mergeRequest?.iid === mergeRequestIid &&
       (task.status === "PENDING" || task.status === "RUNNING"),
     ).reverse();

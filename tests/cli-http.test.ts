@@ -124,6 +124,26 @@ describe("CLI routes through the complete server authorization boundary", () => 
     expect(f.queue.enqueue).not.toHaveBeenCalled();
   });
 
+  it("rejects private envelopes before pairing and when resolving an existing watch grant", async () => {
+    const f = await setup();
+    const p = await pair(f);
+    const approval = await f.app.inject({ method: "POST", url: `${p.path}/approve`, headers: { cookie, origin },
+      payload: { csrfToken: p.csrfToken } });
+    expect(approval.statusCode).toBe(200);
+    const issued = await f.app.inject({ method: "POST", url: `/api/cli/pairings/${p.pairingId}/poll`,
+      headers: { authorization: `Bearer ${p.pollSecret}` } });
+    expect(issued.statusCode).toBe(200);
+    const grant = issued.json<{ watchGrant: string }>().watchGrant;
+    const getTask = f.store.getTask.bind(f.store);
+    vi.spyOn(f.store, "getTask").mockImplementation(async id => {
+      const task = await getTask(id);
+      return task && id === f.task.id ? { ...task, privateReviewQuestion: true } : task;
+    });
+    expect((await f.app.inject({ method: "POST", url: "/api/cli/pairings", payload: { taskId: f.task.id } })).statusCode).toBe(404);
+    expect((await f.app.inject({ method: "GET", url: `/api/tasks/${f.task.id}/watch`,
+      headers: { authorization: `Bearer ${grant}` } })).statusCode).toBe(404);
+  });
+
   it("redirects only browser approval navigation to OAuth and protects adjacent CLI endpoints", async () => {
     const f = await setup();
     const created = await f.app.inject({ method: "POST", url: "/api/cli/pairings", payload: { taskId: f.task.id } });
