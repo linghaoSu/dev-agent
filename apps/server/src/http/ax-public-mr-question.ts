@@ -28,8 +28,10 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
   const noteId = payload.object_attributes?.id;
   const userId = payload.user?.id;
   const refused = (reason: string) => ({ status: "ask_skipped", reason });
-  if ((!input.webhookAuthenticated && input.config.webhookSecret) || !noteId || !userId || !Number.isSafeInteger(noteId) || noteId <= 0 ||
-      !Number.isSafeInteger(userId) || userId <= 0 || !gitlabClient?.getMergeRequestNote) return refused("gitlab_webhook_auth_required");
+  if ((!input.webhookAuthenticated && input.config.webhookSecret) ||
+      typeof noteId !== "number" || !Number.isSafeInteger(noteId) || noteId <= 0 ||
+      typeof userId !== "number" || !Number.isSafeInteger(userId) || userId <= 0 ||
+      !gitlabClient?.getMergeRequestNote) return refused("gitlab_webhook_auth_required");
   const unsigned = input.webhookAuthenticated ? undefined : await verifyUnsignedSessionNote({
     payload, gitlabClient, projectId, mergeRequestIid, webhookDecisionConfig: input.webhookDecisionConfig,
   });

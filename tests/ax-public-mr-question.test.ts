@@ -17,8 +17,9 @@ async function fixture() {
     payload: { providerResolved: { actual: "default", nativeMethod: "oauth", credentialId: "owner-oauth" } } });
   await store.updateTask(source.id, { status: "COMPLETED", reportStatus: "REPORTED", reportableGeneration: 1, reportableHeadSha: headSha });
   const { view } = await store.createReviewView({ ...scope, baseSha: "b".repeat(40), startSha: "c".repeat(40),
-    reviewTaskId: source.id, status: "READY" });
-  await store.updateReviewView(view.id, { findingDiscussions: [{ findingIndex: 0, discussionId: "public", noteUrl: "/merge_requests/8#note_15" }] });
+    reviewTaskId: source.id, status: "GENERATING" });
+  await store.updateReviewView(view.id, { status: "READY",
+    findingDiscussions: [{ findingIndex: 0, discussionId: "public", noteUrl: "/merge_requests/8#note_15" }] });
   await store.createCredential({ id: "owner-oauth", agent: "codex", method: "oauth", label: "synthetic",
     ownerGitlabUserId: 9, ownerUsername: "sample" });
   const enqueue = vi.fn(async (_id: string) => {});
