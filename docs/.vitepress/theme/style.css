@@ -1,13 +1,428 @@
+/* ============================================================
+   Dev Agent docs theme — "Linear Minimal", ported from the design
+   (landing.html / docs.html). Dark is the default; light overrides.
+   Design tokens are declared once as --ca-* and then mapped onto
+   VitePress's --vp-* variables so the default theme's components
+   pick them up without per-component overrides.
+   ============================================================ */
+
 :root {
-  --vp-c-bg: #fbfaf8;
-  --vp-c-bg-alt: #f3f2ef;
-  --vp-c-bg-soft: #f3f2ef;
-  --vp-home-hero-name-color: #4b4b9f;
+  --ca-bg: #0d0e12; --ca-bg-side: #0a0b0e; --ca-bg-raise: #111218;
+  --ca-panel: #16171d; --ca-panel-hi: #1b1d24; --ca-panel-grad: linear-gradient(180deg, #191b22, #15161c);
+  --ca-line: #23252d; --ca-line-hi: #2f323c;
+  --ca-t1: #e8eaee; --ca-t2: #9ba1ad; --ca-t3: #838896;
+  --ca-ac: #7c88dd; --ca-ac-strong: #8f9af0; --ca-ac-bg: rgba(124, 136, 221, .13); --ca-ac-line: rgba(124, 136, 221, .4);
+  --ca-ac-fill: #5e6ad2; --ca-ac-press: #5361c9;
+  --ca-ok: #5cb894; --ca-ok-bg: rgba(92, 184, 148, .14);
+  --ca-warn: #d2a24c; --ca-warn-bg: rgba(210, 162, 76, .14);
+  --ca-err: #d97a7a; --ca-err-bg: rgba(217, 122, 122, .14);
+  --ca-mut: #8b909c; --ca-mut-bg: rgba(139, 144, 156, .14);
+  --ca-sh: 0 1px 2px rgba(0, 0, 0, .25); --ca-sh-lg: 0 4px 24px rgba(0, 0, 0, .3);
+  --ca-tty-bg: #101116; --ca-tty-line: #22242c; --ca-tty-fg: #d5d8e0;
+  --ca-code-bg: #101116; --ca-code-line: #22242c;
+  --ca-seg-fill: #262933;
+  --ca-r-ctl: 8px; --ca-r-card: 10px; --ca-r-panel: 12px; --ca-r-pill: 99px;
+  --ca-dur: .18s; --ca-ease: cubic-bezier(.2, 0, 0, 1);
 }
 
-.dark {
-  --vp-c-bg: #18191d;
-  --vp-c-bg-alt: #202127;
-  --vp-c-bg-soft: #202127;
-  --vp-home-hero-name-color: #b2b1ec;
+:root:not(.dark) {
+  --ca-bg: #f7f7f8; --ca-bg-side: #f2f2f4; --ca-bg-raise: #fbfbfc;
+  --ca-panel: #fdfdfd; --ca-panel-hi: #f5f5f7; --ca-panel-grad: linear-gradient(180deg, #fdfdfd, #fbfbfc);
+  --ca-line: #e5e6e9; --ca-line-hi: #d4d6db;
+  --ca-t1: #25272d; --ca-t2: #5a5e68; --ca-t3: #6a6e78;
+  --ca-ac: #5e6ad2; --ca-ac-strong: #4f5bc4; --ca-ac-bg: rgba(94, 106, 210, .1); --ca-ac-line: rgba(94, 106, 210, .35);
+  --ca-ac-fill: #4f5bc4; --ca-ac-press: #4552b8;
+  --ca-ok: #187a56; --ca-ok-bg: rgba(24, 122, 86, .1);
+  --ca-warn: #8f6511; --ca-warn-bg: rgba(143, 101, 17, .1);
+  --ca-err: #b94848; --ca-err-bg: rgba(185, 72, 72, .1);
+  --ca-mut: #666b76; --ca-mut-bg: rgba(102, 107, 118, .1);
+  --ca-sh: 0 1px 2px rgba(20, 22, 30, .06); --ca-sh-lg: 0 4px 24px rgba(20, 22, 30, .08);
+  --ca-tty-bg: #15161b; --ca-tty-line: #2a2c35;
+  /* Doc code blocks follow the mode: shiki's light theme paints dark text, so
+     the surface must be light. --ca-tty-* stays dark in both modes — it backs
+     the landing terminal mocks, which ship their own light foreground. */
+  --ca-code-bg: #fdfdfd; --ca-code-line: #e5e6e9;
+  --ca-seg-fill: #e6e7eb;
 }
+
+/* ---------- map onto VitePress variables ---------- */
+:root, .dark {
+  --vp-font-family-base: system-ui, "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --vp-font-family-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+
+  --vp-c-bg: var(--ca-bg);
+  --vp-c-bg-alt: var(--ca-bg-side);
+  --vp-c-bg-elv: var(--ca-panel);
+  --vp-c-bg-soft: var(--ca-panel);
+
+  --vp-c-border: var(--ca-line-hi);
+  --vp-c-divider: var(--ca-line);
+  --vp-c-gutter: var(--ca-line);
+
+  --vp-c-text-1: var(--ca-t1);
+  --vp-c-text-2: var(--ca-t2);
+  --vp-c-text-3: var(--ca-t3);
+
+  --vp-c-brand-1: var(--ca-ac-strong);
+  --vp-c-brand-2: var(--ca-ac);
+  --vp-c-brand-3: var(--ca-ac-fill);
+  --vp-c-brand-soft: var(--ca-ac-bg);
+
+  --vp-c-tip-1: var(--ca-ac-strong); --vp-c-tip-2: var(--ca-ac); --vp-c-tip-3: var(--ca-ac-fill); --vp-c-tip-soft: var(--ca-ac-bg);
+  --vp-c-warning-1: var(--ca-warn); --vp-c-warning-2: var(--ca-warn); --vp-c-warning-3: var(--ca-warn); --vp-c-warning-soft: var(--ca-warn-bg);
+  --vp-c-danger-1: var(--ca-err); --vp-c-danger-2: var(--ca-err); --vp-c-danger-3: var(--ca-err); --vp-c-danger-soft: var(--ca-err-bg);
+  --vp-c-success-1: var(--ca-ok); --vp-c-success-2: var(--ca-ok); --vp-c-success-3: var(--ca-ok); --vp-c-success-soft: var(--ca-ok-bg);
+
+  --vp-c-default-soft: var(--ca-mut-bg);
+  --vp-c-default-1: var(--ca-mut);
+
+  --vp-code-color: var(--ca-t1);
+  --vp-code-bg: var(--ca-panel-hi);
+  --vp-code-block-bg: var(--ca-code-bg);
+  --vp-code-block-divider-color: var(--ca-code-line);
+  --vp-code-line-highlight-color: rgba(124, 136, 221, .12);
+  --vp-code-copy-code-bg: var(--ca-panel);
+  --vp-code-copy-code-hover-bg: var(--ca-panel-hi);
+  --vp-code-copy-code-border-color: var(--ca-line-hi);
+  --vp-code-tab-bg: var(--ca-code-bg);
+  --vp-code-tab-divider: var(--ca-code-line);
+  --vp-code-tab-active-text-color: var(--ca-t1);
+
+  --vp-button-brand-bg: var(--ca-ac-fill);
+  --vp-button-brand-border: var(--ca-ac-fill);
+  --vp-button-brand-text: #fdfdfd;
+  --vp-button-brand-hover-bg: var(--ca-ac-press);
+  --vp-button-brand-hover-border: var(--ca-ac-press);
+  --vp-button-brand-hover-text: #fdfdfd;
+  --vp-button-brand-active-bg: var(--ca-ac-press);
+  --vp-button-brand-active-border: var(--ca-ac-press);
+  --vp-button-alt-bg: var(--ca-panel);
+  --vp-button-alt-border: var(--ca-line-hi);
+  --vp-button-alt-text: var(--ca-t1);
+  --vp-button-alt-hover-bg: var(--ca-panel-hi);
+  --vp-button-alt-hover-border: var(--ca-line-hi);
+  --vp-button-alt-active-bg: var(--ca-seg-fill);
+
+  --vp-nav-bg-color: var(--ca-bg-raise);
+  --vp-nav-height: 60px;
+  --vp-sidebar-bg-color: var(--ca-bg);
+  --vp-local-search-bg: var(--ca-panel);
+  --vp-local-search-result-bg: var(--ca-panel);
+  --vp-local-search-result-border: var(--ca-line);
+  --vp-local-search-result-selected-bg: var(--ca-ac-bg);
+  --vp-local-search-result-selected-border: var(--ca-ac-line);
+  --vp-local-search-highlight-bg: var(--ca-ac-bg);
+  --vp-local-search-highlight-text: var(--ca-ac-strong);
+
+  --vp-custom-block-tip-border: var(--ca-ac-line);
+  --vp-custom-block-tip-bg: var(--ca-panel);
+  --vp-custom-block-info-bg: var(--ca-panel);
+  --vp-custom-block-info-border: var(--ca-line);
+  --vp-custom-block-warning-bg: var(--ca-panel);
+  --vp-custom-block-danger-bg: var(--ca-panel);
+
+  --vp-shadow-1: var(--ca-sh);
+  --vp-shadow-2: var(--ca-sh);
+  --vp-shadow-3: var(--ca-sh-lg);
+  --vp-shadow-4: var(--ca-sh-lg);
+  --vp-shadow-5: var(--ca-sh-lg);
+
+  --vp-home-hero-name-color: var(--ca-t1);
+}
+
+/* ---------- global chrome ---------- */
+.VPNav { border-bottom: 1px solid var(--ca-line); }
+/* Solid header on every page, at every scroll position. The default theme
+   only paints .content-body on desktop doc pages and leaves the home nav
+   transparent over the hero; the bar itself now carries the color so no
+   page state (doc page, landing top, mobile menu) renders see-through. */
+.VPNavBar { background-color: var(--ca-bg-raise) !important; border-bottom-color: var(--ca-line) !important; }
+.VPNavBar .content-body { background: transparent !important; }
+.VPNavBar .divider-line { background: var(--ca-line) !important; }
+.VPNavBarTitle .title { font-weight: 600; font-size: 15px; }
+.VPNavBarTitle .logo { height: 26px; border-radius: 7px; background: #fdfdfd; border: 1px solid var(--ca-line-hi); padding: 1px; }
+.VPNavBarMenuLink { font-size: 14px; font-weight: 500; }
+.VPNavBarMenuLink.active { color: var(--ca-ac-strong) !important; }
+
+.VPSidebar { border-right: 1px solid var(--ca-line); }
+.VPSidebarItem.level-0 > .item > .text { font-size: 14px; font-weight: 600; }
+.VPSidebarItem .item .text { font-size: 14px; }
+.VPSidebarItem.level-1 .item.is-active > .link .text { color: var(--ca-ac-strong); }
+.VPSidebarItem.level-1 .items { border-left: 1px solid var(--ca-line); }
+
+.VPDocAsideOutline .outline-marker { background: var(--ca-ac); }
+.VPDocAsideOutline .outline-title { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--ca-t3); }
+.VPDocAsideOutline .outline-link { font-size: 13.5px; }
+.VPDocAsideOutline .outline-link.active { color: var(--ca-ac-strong); }
+
+/* ---------- article typography ---------- */
+.vp-doc h1 { font-size: clamp(30px, 3.4vw, 40px); letter-spacing: -.02em; line-height: 1.15; }
+.vp-doc h2 { font-size: 28px; letter-spacing: -.02em; border-top: 1px solid var(--ca-line); }
+.vp-doc h3 { font-size: 19px; }
+.vp-doc h4 { font-size: 16px; }
+.vp-doc p, .vp-doc li { color: var(--ca-t2); line-height: 1.75; }
+.vp-doc strong { color: var(--ca-t1); font-weight: 600; }
+.vp-doc :not(pre) > code { border: 1px solid var(--ca-line); border-radius: 5px; padding: 1px 6px; font-size: .9em; }
+.vp-doc div[class*="language-"] { border: 1px solid var(--ca-code-line); border-radius: var(--ca-r-ctl); }
+.vp-doc div[class*="language-"] code { font-size: 13.5px; line-height: 1.7; }
+/* Tables are wrapped in .ca-table-scroll by a markdown-it renderer override
+   (config.ts). table-layout: fixed makes columns share the article width
+   evenly instead of content-driven expansion, so tables fit with no
+   horizontal scrollbar; overflow-wrap lets long tokens (env var names, task
+   enums) wrap instead of forcing wide columns. Tables with 4+ columns get a
+   min-width floor so no column is crushed — below it the wrapper scrolls,
+   as a last resort for genuinely wide tables. */
+.vp-doc .ca-table-scroll { margin: 14px 0; overflow-x: auto; }
+.vp-doc table { display: table; width: 100%; table-layout: fixed; border-collapse: collapse; margin: 0; font-size: 14.5px; }
+.vp-doc table:has(> thead > tr > th:nth-child(4)) { min-width: 640px; }
+.vp-doc th, .vp-doc td { overflow-wrap: anywhere; }
+.vp-doc th { text-align: left; font-size: 11px; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; color: var(--ca-t3); padding: 8px 12px; border: 0; border-bottom: 1px solid var(--ca-line); background: transparent; }
+.vp-doc td { padding: 10px 12px; border: 0; border-bottom: 1px solid var(--ca-line); color: var(--ca-t2); vertical-align: top; }
+.vp-doc tr { border: 0; background: transparent !important; }
+.vp-doc tr:hover td { background: var(--ca-panel-hi); }
+.vp-doc blockquote { border-left: 2px solid var(--ca-ac-line); background: var(--ca-panel); border-radius: 0 var(--ca-r-card) var(--ca-r-card) 0; padding: 10px 16px; }
+.vp-doc blockquote p { color: var(--ca-t2); }
+.vp-doc .custom-block { border-radius: var(--ca-r-card); border: 1px solid var(--ca-line); background: var(--ca-panel); }
+.vp-doc .custom-block-title { color: var(--ca-t1); font-weight: 600; }
+.vp-doc a { color: var(--ca-ac-strong); text-decoration: none; }
+.vp-doc a:hover { text-decoration: underline; }
+.VPDocFooter .prev-next .pager-link { border-color: var(--ca-line); border-radius: var(--ca-r-card); background: var(--ca-panel); }
+.VPDocFooter .prev-next .pager-link:hover { border-color: var(--ca-line-hi); }
+.VPDocFooter .edit-link-button { color: var(--ca-ac-strong); }
+
+/* Mermaid / images */
+.vp-doc img { border-radius: var(--ca-r-card); border: 1px solid var(--ca-line); }
+
+/* ---------- landing (home layout) ---------- */
+.ca-landing { --ca-maxw: 1200px; --ca-gutter: 24px; --ca-sec-y: 80px; font-size: 16px; line-height: 1.7; }
+.ca-wrap { max-width: var(--ca-maxw); margin-inline: auto; padding-inline: var(--ca-gutter); }
+.ca-sec { padding-block: var(--ca-sec-y); }
+.ca-sec + .ca-sec { border-top: 1px solid var(--ca-line); }
+.ca-sec-head { max-width: 720px; margin-bottom: 40px; display: grid; gap: 12px; }
+.ca-eyebrow { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ca-t3); }
+.ca-sec-head h2 { font-size: clamp(26px, 3vw, 36px); font-weight: 600; letter-spacing: -.02em; line-height: 1.2; color: var(--ca-t1); margin: 0; border: 0; padding: 0; }
+.ca-lead { font-size: 17px; color: var(--ca-t2); max-width: 64ch; margin: 0; }
+.ca-landing code { font-family: var(--vp-font-family-mono); font-size: .9em; background: var(--ca-panel-hi); border: 1px solid var(--ca-line); border-radius: 5px; padding: 1px 6px; color: var(--ca-t1); }
+.ca-landing a { color: var(--ca-ac-strong); text-decoration: none; }
+.ca-landing a:hover { text-decoration: underline; }
+.ca-landing h3 { margin: 0; color: var(--ca-t1); }
+.ca-landing p { margin: 0; }
+.ca-landing ul, .ca-landing ol { margin: 0; padding: 0; }
+/* prose lists (scenario copy, platform cards, thread body) keep their bullets */
+.ca-scene > div > ul, .ca-plat ul, .ca-thread-body ul, .ca-faq-a ul { list-style: disc; padding-left: 1.2em; }
+.ca-scene > div > ul li, .ca-thread-body ul li { margin: 4px 0; }
+
+.ca-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 8px 16px; border-radius: var(--ca-r-ctl); border: 1px solid var(--ca-line-hi); background: var(--ca-panel); color: var(--ca-t1) !important; font-size: 15px; font-weight: 500; line-height: 1.2; white-space: nowrap; transition: background-color var(--ca-dur) var(--ca-ease), border-color var(--ca-dur) var(--ca-ease); }
+.ca-btn:hover { background: var(--ca-panel-hi); text-decoration: none !important; }
+.ca-btn-primary { background: var(--ca-ac-fill); border-color: var(--ca-ac-fill); color: #fdfdfd !important; }
+.ca-btn-primary:hover { background: var(--ca-ac-press); border-color: var(--ca-ac-press); }
+.ca-btn-lg { min-height: 48px; padding: 12px 22px; font-size: 16px; }
+
+.ca-panel { background: var(--ca-panel-grad); border: 1px solid var(--ca-line); border-radius: var(--ca-r-panel); box-shadow: var(--ca-sh); }
+.ca-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--ca-line); }
+
+.ca-st { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: var(--ca-r-pill); font-size: 12.5px; font-weight: 500; line-height: 1.6; border: 1px solid transparent; white-space: nowrap; }
+.ca-st::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+.ca-st.running { color: var(--ca-ac-strong); background: var(--ca-ac-bg); border-color: var(--ca-ac-line); }
+.ca-st.blocked { color: var(--ca-warn); background: var(--ca-warn-bg); }
+.ca-st.completed { color: var(--ca-ok); background: var(--ca-ok-bg); }
+.ca-st.pending { color: var(--ca-mut); background: var(--ca-mut-bg); }
+
+.ca-codeblock { margin: 0; background: var(--ca-tty-bg); border: 1px solid var(--ca-tty-line); border-radius: var(--ca-r-ctl); padding: 14px 16px; overflow: auto; font: 13.5px/1.7 var(--vp-font-family-mono); color: var(--ca-tty-fg); tab-size: 2; }
+.ca-codeblock code { font: inherit; background: transparent; border: 0; padding: 0; color: inherit; }
+.ca-codeblock .c { color: #8a8f9c; }
+.ca-codeblock .k { color: #9fb0ff; }
+.ca-codeblock .s { color: #a9d1a3; }
+.ca-demo-tag { font-size: 12px; color: var(--ca-t3); font-family: var(--vp-font-family-mono); letter-spacing: .02em; }
+
+/* hero */
+.ca-hero { padding: 72px 0 56px; }
+.ca-hero-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 48px; align-items: start; margin-bottom: 48px; }
+.ca-hero-copy { display: grid; gap: 20px; }
+.ca-hero h1 { font-size: clamp(34px, 4.6vw, 56px); font-weight: 600; letter-spacing: -.025em; line-height: 1.1; margin: 0; color: var(--ca-t1); }
+.ca-hero .ca-lead { font-size: 18px; max-width: 56ch; }
+.ca-hero-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; }
+.ca-hero-note { font-size: 13.5px; color: var(--ca-t3); }
+
+/* MR thread mock */
+.ca-thread { font-size: 13.5px; align-self: start; }
+.ca-mock-title { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 14px; color: var(--ca-t1); }
+.ca-mock-meta { font-size: 12.5px; color: var(--ca-t3); white-space: nowrap; }
+.ca-thread-list { list-style: none; }
+.ca-thread-item { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 12px; padding: 14px 20px; border-top: 1px solid var(--ca-line); }
+.ca-thread-item:first-child { border-top: 0; }
+.ca-thread-av { width: 28px; height: 28px; border-radius: 50%; background: var(--ca-panel-hi); border: 1px solid var(--ca-line-hi); display: grid; place-items: center; font: 600 11px/1 var(--vp-font-family-mono); color: var(--ca-t2); }
+.ca-thread-av.bot { background: #fdfdfd; overflow: hidden; }
+.dark .ca-thread-av.bot { background: var(--ca-panel-hi); }
+.ca-thread-av.bot img { width: 100%; height: 100%; object-fit: contain; }
+.ca-thread-meta { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font-size: 13px; color: var(--ca-t3); margin-bottom: 4px; }
+.ca-thread-meta strong { color: var(--ca-t1); font-weight: 600; }
+.ca-thread-body { font-size: 14px; color: var(--ca-t2); }
+.ca-thread-body code { font-size: 12.5px; overflow-wrap: anywhere; }
+.ca-thread-body ul { margin: 8px 0 0; padding-left: 18px; }
+.ca-thread-body li + li { margin-top: 4px; }
+
+.ca-points { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; list-style: none; }
+.ca-points li { padding: 18px 20px; border: 1px solid var(--ca-line); border-radius: var(--ca-r-card); background: var(--ca-bg-raise); }
+.ca-points h3 { margin: 0 0 6px; font-size: 15px; font-weight: 600; }
+.ca-points p { color: var(--ca-t2); font-size: 14px; }
+
+/* workflow stages */
+.ca-stages { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.ca-stage { padding: 20px 16px 18px; border: 1px solid var(--ca-line); border-radius: var(--ca-r-card); background: var(--ca-panel); display: grid; gap: 8px; align-content: start; }
+.ca-stage-n { font-family: var(--vp-font-family-mono); font-size: 12px; color: var(--ca-t3); }
+.ca-stage h3 { font-size: 16px; font-weight: 600; }
+.ca-stage p { font-size: 14px; color: var(--ca-t2); }
+.ca-stage.is-gate { border-color: var(--ca-ac-line); background: var(--ca-ac-bg); }
+.ca-stage.is-gate .ca-stage-n { color: var(--ca-ac-strong); }
+.ca-gate-tag { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ca-ac-strong); font-weight: 500; }
+.ca-gate-tag svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+
+/* audience cards */
+.ca-audience { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.ca-aud { padding: 24px; display: grid; gap: 12px; align-content: start; transition: border-color var(--ca-dur) var(--ca-ease); }
+.ca-aud:hover { border-color: var(--ca-line-hi); }
+.ca-aud-idx { font-family: var(--vp-font-family-mono); font-size: 12px; color: var(--ca-ac-strong); letter-spacing: .04em; }
+.ca-aud h3 { font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
+.ca-aud p { color: var(--ca-t2); font-size: 15px; }
+.ca-aud ul { list-style: none; display: grid; gap: 6px; margin-top: 4px; }
+.ca-aud li a { font-size: 14px; font-weight: 500; }
+
+/* scenario tabs */
+.ca-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--ca-line); margin-bottom: 24px; overflow-x: auto; scrollbar-width: none; }
+.ca-tabs::-webkit-scrollbar { display: none; }
+.ca-tabs button { appearance: none; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--ca-t2); font: inherit; font-weight: 500; padding: 10px 14px; cursor: pointer; white-space: nowrap; margin-bottom: -1px; transition: color var(--ca-dur) var(--ca-ease), border-color var(--ca-dur) var(--ca-ease); }
+.ca-tabs button:hover { color: var(--ca-t1); }
+.ca-tabs button[aria-selected="true"] { color: var(--ca-ac-strong); border-bottom-color: var(--ca-ac); }
+.ca-scene { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; align-items: start; }
+.ca-scene h3 { font-size: 22px; font-weight: 600; letter-spacing: -.01em; margin: 0 0 12px; }
+.ca-scene ul { margin: 0; padding-left: 18px; color: var(--ca-t2); }
+.ca-scene li + li { margin-top: 8px; }
+.ca-code-card { display: grid; gap: 10px; padding: 16px; }
+.ca-code-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; color: var(--ca-t3); }
+
+/* command table — same fit-don't-scroll strategy as doc tables: fixed
+   layout, snug command column, wrapping tokens; the panel scrolls only as
+   a last resort. */
+.ca-panel:has(> .ca-cmd-table) { overflow-x: auto; }
+.ca-cmd-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.ca-cmd-table thead th:first-child { width: 40%; }
+.ca-cmd-table th, .ca-cmd-table td { padding: 12px 20px; border-top: 1px solid var(--ca-line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.ca-cmd-table thead th { border-top: 0; font-size: 12px; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; color: var(--ca-t3); }
+.ca-cmd-table code { font-size: 13px; }
+.ca-cmd-table td { color: var(--ca-t2); font-size: 14.5px; }
+.ca-cmd-table tbody tr:hover { background: var(--ca-panel-hi); }
+.ca-tag-opt { display: inline-block; font-size: 12px; font-weight: 500; padding: 1px 8px; border-radius: var(--ca-r-pill); border: 1px solid var(--ca-warn); color: var(--ca-warn); margin-left: 6px; vertical-align: middle; }
+.ca-note { margin-top: 12px; font-size: 13.5px; color: var(--ca-t3); }
+
+/* platform grid */
+.ca-plat { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+.ca-plat .ca-panel { padding: 22px 24px; }
+.ca-plat h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; }
+.ca-plat ul { margin: 0; padding-left: 18px; color: var(--ca-t2); font-size: 14.5px; }
+.ca-plat li + li { margin-top: 6px; }
+
+/* onboarding */
+.ca-steps { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 32px; align-items: start; }
+.ca-step-list { list-style: none; display: grid; gap: 10px; }
+.ca-step { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 14px; padding: 16px; border: 1px solid var(--ca-line); border-radius: var(--ca-r-card); background: var(--ca-panel); }
+.ca-step-n { width: 32px; height: 32px; border-radius: var(--ca-r-ctl); display: grid; place-items: center; background: var(--ca-ac-bg); color: var(--ca-ac-strong); font-family: var(--vp-font-family-mono); font-size: 13px; font-weight: 600; }
+.ca-step h3 { font-size: 16px; font-weight: 600; margin-bottom: 4px; }
+.ca-step p { font-size: 14.5px; color: var(--ca-t2); }
+
+/* FAQ */
+.ca-faq { max-width: 800px; }
+.ca-faq details { border-top: 1px solid var(--ca-line); }
+.ca-faq details:last-of-type { border-bottom: 1px solid var(--ca-line); }
+.ca-faq summary { list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 4px; font-size: 16.5px; font-weight: 500; color: var(--ca-t1); }
+.ca-faq summary::-webkit-details-marker { display: none; }
+.ca-faq summary::after { content: "+"; font-family: var(--vp-font-family-mono); color: var(--ca-t3); font-size: 18px; flex: none; width: 24px; text-align: center; }
+.ca-faq details[open] summary::after { content: "−"; }
+.ca-faq .ca-faq-a { padding: 0 4px 20px; color: var(--ca-t2); font-size: 15px; max-width: 70ch; }
+
+/* CTA */
+.ca-cta { padding: 16px 0 var(--ca-sec-y); }
+.ca-cta .ca-panel { padding: 40px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 24px; }
+.ca-cta h2 { font-size: 26px; font-weight: 600; letter-spacing: -.015em; margin: 0 0 8px; color: var(--ca-t1); border: 0; padding: 0; }
+.ca-cta p { color: var(--ca-t2); }
+.ca-cta-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+
+/* responsive */
+@media (max-width: 1100px) { .ca-stages { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 1024px) {
+  .ca-landing { --ca-sec-y: 56px; }
+  .ca-hero-grid { grid-template-columns: 1fr; gap: 32px; }
+  .ca-hero { padding: 48px 0 40px; }
+  .ca-points, .ca-plat { grid-template-columns: 1fr 1fr; }
+  .ca-audience { grid-template-columns: 1fr; }
+}
+@media (max-width: 900px) { .ca-scene, .ca-steps { grid-template-columns: 1fr; } }
+@media (max-width: 768px) { .ca-landing { --ca-sec-y: 48px; --ca-gutter: 16px; } .ca-sec-head { margin-bottom: 28px; } .ca-stages { grid-template-columns: 1fr; } }
+@media (max-width: 640px) {
+  .ca-points, .ca-plat { grid-template-columns: 1fr; }
+  .ca-thread .ca-panel-head { align-items: flex-start; flex-wrap: wrap; }
+  .ca-mock-title { flex-wrap: wrap; }
+  .ca-cta .ca-panel { padding: 24px; }
+}
+@media (prefers-reduced-motion: reduce) { .ca-landing * { transition: none !important; } }
+
+/* wider article than the default 688px — the command / env tables need it */
+.VPDoc .content-container { max-width: 800px !important; }
+/* Long code tokens in cells (env var names, task enums) must wrap: with
+   table-layout: fixed an unbreakable first column would overflow its cell. */
+
+/* mermaid diagrams: the plugin renders an inline SVG; let it use the panel look */
+/* Wide LR graphs need more than the article column: break out to the full
+   content width (sidebar to aside) and let them scroll horizontally. */
+.ca-mermaid { margin: 16px 0; padding: 16px; border: 1px solid var(--ca-line); border-radius: var(--ca-r-card); background: var(--ca-tty-bg); overflow-x: auto; }
+.ca-mermaid svg { min-width: 900px; max-width: none; height: auto; }
+
+/* console mock panels (design: console section) */
+.ca-console-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.ca-console-grid .ca-panel-head h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.ca-console-body { padding: 16px 20px; }
+.ca-mini-list { list-style: none; }
+.ca-mini-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--ca-line); font-size: 14px; color: var(--ca-t2); }
+.ca-mini-list li:first-child { border-top: 0; padding-top: 0; }
+.ca-stage-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 12px; }
+.ca-stage-row span { font-size: 12px; padding: 3px 9px; border-radius: var(--ca-r-pill); border: 1px solid var(--ca-line-hi); color: var(--ca-t2); }
+.ca-stage-row span.done { border-color: var(--ca-ok); color: var(--ca-ok); }
+.ca-stage-row span.now { border-color: var(--ca-ac); color: var(--ca-ac-strong); background: var(--ca-ac-bg); }
+.ca-console-foot { padding: 12px 20px; border-top: 1px solid var(--ca-line); font-size: 13.5px; color: var(--ca-t3); }
+@media (max-width: 900px) { .ca-console-grid { grid-template-columns: 1fr; } }
+
+/* compact docs-tier row */
+.ca-tiers-grid { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 32px; align-items: start; }
+.ca-tiers h2 { font-size: 22px; font-weight: 600; letter-spacing: -.015em; color: var(--ca-t1); margin: 4px 0 0; border: 0; padding: 0; }
+.ca-tier-list { list-style: none; display: grid; gap: 10px; }
+.ca-tier-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 12px 16px; border: 1px solid var(--ca-line); border-radius: var(--ca-r-card); background: var(--ca-panel); font-size: 14.5px; }
+.ca-tier-list li .ca-aud-idx { min-width: 56px; }
+.ca-tier-list li a { font-weight: 500; }
+@media (max-width: 768px) { .ca-tiers-grid { grid-template-columns: 1fr; gap: 16px; } }
+
+/* dark-mode SVG wordmark: the PNG has a white plate that fights the dark nav */
+.dark .VPNavBarTitle .logo, .dark .ca-thread-av.bot { background: #e8eaee; }
+
+/* The plugin forces mermaid theme "dark" whenever .dark is set, discarding
+   themeVariables, so restyle the rendered SVG here instead. */
+.ca-mermaid svg .node rect, .ca-mermaid svg .node polygon, .ca-mermaid svg .node circle, .ca-mermaid svg .node path { fill: var(--ca-panel-hi) !important; stroke: var(--ca-line-hi) !important; }
+.ca-mermaid svg .cluster rect { fill: var(--ca-bg-raise) !important; stroke: var(--ca-line) !important; rx: 10; }
+.ca-mermaid svg .cluster-label .nodeLabel, .ca-mermaid svg .cluster-label span { color: var(--ca-t3) !important; font-size: 12px; letter-spacing: .04em; }
+.ca-mermaid svg .nodeLabel, .ca-mermaid svg .label, .ca-mermaid svg .nodeLabel span { color: var(--ca-t1) !important; fill: var(--ca-t1) !important; }
+.ca-mermaid svg .edgePath path, .ca-mermaid svg .flowchart-link { stroke: var(--ca-ac) !important; stroke-width: 1.4px; }
+.ca-mermaid svg marker path { fill: var(--ca-ac) !important; stroke: var(--ca-ac) !important; }
+.ca-mermaid svg .edgeLabel, .ca-mermaid svg .edgeLabel rect, .ca-mermaid svg .edgeLabel span { background: var(--ca-tty-bg) !important; fill: var(--ca-tty-bg) !important; color: var(--ca-t2) !important; }
+:root:not(.dark) .ca-mermaid svg .edgeLabel, :root:not(.dark) .ca-mermaid svg .edgeLabel span { background: var(--ca-panel) !important; fill: var(--ca-panel) !important; }
+
+/* Documentation home: chapter cards from docs.html, using the shared palette. */
+.ca-docs-home .vp-doc h1 { font-size: clamp(30px, 3.4vw, 40px); line-height: 1.15; }
+.ca-docs-home .vp-doc > div > p:first-of-type { font-size: 17px; line-height: 1.75; color: var(--ca-t2); }
+.ca-doc-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 16px 0 40px; }
+.vp-doc a.ca-doc-card { display: grid; align-content: start; gap: 6px; min-width: 0; padding: 16px 18px; border: 1px solid var(--ca-line); border-radius: var(--ca-r-card); background: var(--ca-panel); color: var(--ca-t1); font-weight: 400; text-decoration: none; transition: background var(--ca-dur), border-color var(--ca-dur); }
+.vp-doc a.ca-doc-card:hover { background: var(--ca-panel-hi); border-color: var(--ca-line-hi); }
+.ca-doc-card b { font-size: 16px; font-weight: 600; }
+.ca-doc-card span { font-size: 14.5px; line-height: 1.6; color: var(--ca-t2); }
+.ca-doc-card em { font-size: 12.5px; font-style: normal; color: var(--ca-t3); }
+.ca-doc-card:focus-visible { outline: 2px solid var(--ca-ac); outline-offset: 2px; }
+@media (max-width: 640px) { .ca-doc-cards { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) { .vp-doc a.ca-doc-card { transition: none; } }

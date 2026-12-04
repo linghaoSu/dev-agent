@@ -28,6 +28,25 @@ current context.
 The browser console has built-in plan approval. Inline annotation in
 Plannotator needs an [operator-built server image](../operations/deploy.md).
 
+## Use the console {#console}
+
+Sign in to your instance with GitLab. Expand a merge request or issue in the task
+queue to see its runs, logs, and reports. If the task exposes a review view,
+you can compare it with another retained review. Open the terminal from the task
+when its runtime supports a session and your account has access.
+
+## Common commands {#commands}
+
+| Command | Use it to |
+| --- | --- |
+| `/review` | Request a review of the merge request. |
+| `/fix` or `/batch` | Request a fix or a group of changes. |
+| `/plan status`, `/plan revise`, `/plan approve` | Inspect a plan, send feedback, or approve implementation. |
+| `/cancel` | Stop the current task when your project access permits it. |
+| `/help` | See the commands available in the GitLab context. |
+
+For operations such as a session or rebase, verify that the selected runtime supports the command.
+
 ## Watch a task from the command line
 
 Use the CLI download from your own deployment when it includes the CLI build.

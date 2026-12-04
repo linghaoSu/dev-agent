@@ -152,7 +152,7 @@ only if needed, with their published ports restricted to trusted clients.
 
 A [clean-host rehearsal on GitHub Actions](https://github.com/linghaoSu/dev-agent/actions/runs/47285625485/job/144881514236) built all four images from source, applied 91 migrations to an empty database, verified server health, and received HTTP 200 from the web console. The rehearsal built and started the images on the same isolated runner, so it did not exercise registry handoff. GitLab sign-in and the first review below require your own accounts.
 
-## Connect a project and run a first review
+## Connect a project and run a first review {#connect-project}
 
 1. Sign in to the console with your GitLab Maintainer account. In project
    settings, connect your disposable project. If configuring by hand, add a
