@@ -139,13 +139,12 @@ async function scenario() {
     const observed = await observe("launch replay or terminal refusal", async () => {
       const current = await store.getTask(task.id);
       assert.equal(current?.headSha, git.head);
-      if (current && !["PENDING", "RUNNING"].includes(current.status)) {
-        const starts = docker("exec", original.id, "cat", "/tmp/retained-worker-starts").split("\n").length;
-        return { status: current.status, starts };
-      }
+      assert(current && ["PENDING", "RUNNING"].includes(current.status),
+        `Replacement Worker ended before the replay was observed: ${current?.status}`);
       const lines = docker("exec", original.id, "sh", "-c", "cat /tmp/retained-worker-starts");
       const starts = lines.split("\n");
       if (starts.length < 2) return;
+      assert.equal(starts.length, 2);
       assert.equal(starts[0], original.lines);
       assert(starts.every(line => line.endsWith(` ${git.head}`)));
       docker("exec", original.id, "touch", "/tmp/retained-worker-release");

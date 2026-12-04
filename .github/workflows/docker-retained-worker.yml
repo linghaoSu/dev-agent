@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/docker-retained-worker.yml'
-      - 'fixtures/docker-retained-worker/*.mts'
+      - 'fixtures/docker-retained-worker/**'
       - 'fixtures/docker-issue-plan/gitlab.mts'
       - 'apps/server/src/worker.ts'
       - 'apps/server/src/reconciliation.ts'
