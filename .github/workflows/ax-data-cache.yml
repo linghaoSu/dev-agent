@@ -7,6 +7,8 @@ on:
       - '.github/workflows/ax-data-cache.yml'
       - 'fixtures/ax-cache/**'
       - 'fixtures/ax-workspace/**'
+      - 'packages/runner/src/docker-runner.ts'
+      - 'packages/runner/src/commands.ts'
       - 'docker/ci-agent-hover-ts.mjs'
       - 'apps/server/src/modules/review-view/hover-ax.ts'
       - 'apps/server/src/modules/review-view/hover-index.ts'
@@ -69,13 +71,15 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '26'
-      - name: Prepare and verify the host snapshot
+      - name: Verify the host snapshot and Docker runtime lifecycle
         run: |
           pnpm install --frozen-lockfile
           fixture="$RUNNER_TEMP/fixed-revision"
-          pnpm exec tsx fixtures/ax-workspace/prepare-host.mts "$fixture"
+          docker_image=fixed-revision-docker:fixture
+          docker build --target runtime -t "$docker_image" fixtures/ax-workspace
+          pnpm exec tsx fixtures/ax-workspace/prepare-host.mts "$fixture" "$docker_image"
           node scripts/bundle-ax-workspace.mjs "$fixture/image/workspace.mjs"
-          cp fixtures/ax-workspace/{Dockerfile,guest.mjs} docker/ci-agent-hover-ts.mjs "$fixture/image/"
+          cp fixtures/ax-workspace/{Dockerfile,guest.mjs,lifecycle-process.mjs} docker/ci-agent-hover-ts.mjs "$fixture/image/"
           mkdir -p "$fixture/image/node_modules"
           cp -RL node_modules/typescript "$fixture/image/node_modules/typescript"
           image=localhost:5001/fixed-revision:fixture

@@ -4,9 +4,13 @@ import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile, access } from "node:fs/promises";
 import path from "node:path";
 
+import { verifyDockerLifecycle } from "./docker-lifecycle.mts";
+
 import { prepareReviewViewSnapshot } from "../../apps/server/src/workspace-snapshot.ts";
 
 const directory = process.argv[2]!;
+const runnerImage = process.argv[3]!;
+assert(runnerImage, "A Docker runner image is required");
 const seed = path.join(directory, "seed");
 const bare = path.join(directory, "image", "repo", "synthetic", "project.git");
 const git = (...args: string[]) => execFileSync("git", args, { cwd: seed, encoding: "utf8" }).trim();
@@ -38,11 +42,13 @@ git("commit", "-qam", "advance");
 const tip = git("rev-parse", "HEAD");
 
 const host = await prepareReviewViewSnapshot({ workspaceRoot: path.join(directory, "host"), task, headSha: head, sourceWorkspace: seed });
+let docker;
 try {
   const proof = execFileSync("git", ["rev-parse", "HEAD"], { cwd: host.path, encoding: "utf8" }).trim();
   assert.equal(proof, head);
   assert.equal(await readFile(path.join(host.path, "tracked.txt"), "utf8"), "original\n");
   assert.equal(git("rev-parse", "HEAD"), tip);
+  docker = await verifyDockerLifecycle(host.path, head, runnerImage);
 } finally {
   await host.release();
   await host.release();
@@ -54,7 +60,7 @@ await writeFile(path.join(directory, "image", "input.json"), JSON.stringify({
   project, expectedHeadSha: head, baseSha: base,
   source: { kind: "commits", mergeRequest: task.mergeRequest, ownerId: task.id, shas: [head, base] },
 }));
-await writeFile(path.join(directory, "host.json"), JSON.stringify({ head, base, tip, released: true }) + "\n");
+await writeFile(path.join(directory, "host.json"), JSON.stringify({ head, base, tip, released: true, docker }) + "\n");
 const require = createRequire(import.meta.url);
 const { build } = createRequire(require.resolve("tsx"))("esbuild");
 await build({ entryPoints: ["fixtures/ax-workspace/hover.mts"], outfile: path.join(directory, "image", "hover.mjs"),
