@@ -7,6 +7,8 @@ import path from "node:path";
 import { verifyDockerLifecycle } from "./docker-lifecycle.mts";
 
 import { axCommitsWorkspaceSource } from "../../apps/server/src/ax-workspace-commits.ts";
+import { gitArchive } from "../../apps/server/src/git-archive.ts";
+import { SCAN_AX_GO_REFS } from "../../apps/server/src/modules/project-profile/symbol-scan.ts";
 import { prepareReviewViewSnapshot } from "../../apps/server/src/workspace-snapshot.ts";
 
 const directory = process.argv[2]!;
@@ -34,11 +36,19 @@ const base = git("rev-parse", "HEAD");
 git("mv", "previous.ts", "current.ts");
 await writeFile(path.join(seed, "current.ts"), "const headDefinition = 42;\nheadDefinition;\n");
 await writeFile(path.join(seed, "tracked.txt"), "original\n");
+const goSource = (name: string) => `package synthetic
+import "example.test/internal/sdk"
+var _ = sdk.${name}
+`;
+await writeFile(path.join(seed, ".gitattributes"), "ignored.go export-ignore\n");
+await writeFile(path.join(seed, "current.go"), goSource("PinnedExport"));
+await writeFile(path.join(seed, "ignored.go"), goSource("IgnoredExport"));
 git("add", ".");
 git("commit", "-qm", "pin");
 const head = git("rev-parse", "HEAD");
 await writeFile(path.join(seed, "tracked.txt"), "advanced\n");
 await writeFile(path.join(seed, "current.ts"), "const liveTip = false;\nliveTip;\n");
+await writeFile(path.join(seed, "current.go"), goSource("MovedExport"));
 git("commit", "-qam", "advance");
 const tip = git("rev-parse", "HEAD");
 
@@ -52,12 +62,21 @@ const source = axCommitsWorkspaceSource({ ...task, headSha: head }, snapshotInpu
 assert.deepEqual(source.shas, [head, base]);
 const host = await prepareReviewViewSnapshot(snapshotInput);
 let docker;
+let dockerGoRefs;
 try {
   const proof = execFileSync("git", ["rev-parse", "HEAD"], { cwd: host.path, encoding: "utf8" }).trim();
   assert.equal(proof, head);
   assert.equal(await readFile(path.join(host.path, "tracked.txt"), "utf8"), "original\n");
   assert.equal(git("rev-parse", "HEAD"), tip);
   docker = await verifyDockerLifecycle(host.path, head, runnerImage);
+  const goWork = path.join(directory, "go-docker");
+  await gitArchive(host.path, head, path.join(goWork, "tree"));
+  await writeFile(path.join(goWork, "refs.json"), JSON.stringify({ dir: "/scan/tree", modules: ["example.test/internal/sdk"] }));
+  dockerGoRefs = JSON.parse(execFileSync("docker", ["run", "--rm", "--network=none",
+    "-v", `${goWork}:/scan:ro`, "-v", `${path.join(directory, "image", "ci-agent-goindex")}:/usr/local/bin/ci-agent-goindex:ro`,
+    "--entrypoint", "/usr/local/bin/ci-agent-goindex", runnerImage, "refs", "/scan/refs.json"], { encoding: "utf8" }));
+  assert.deepEqual(dockerGoRefs.files, { "current.go": [{ spec: "example.test/internal/sdk", name: "PinnedExport", line: 3 }] });
+  assert.equal(dockerGoRefs.truncated, false);
 } finally {
   await host.release();
   await host.release();
@@ -70,7 +89,7 @@ git("--git-dir", other, "fetch", "--quiet", "--depth=1", seed, `${base}:refs/hea
 await writeFile(path.join(directory, "image", "input.json"), JSON.stringify({
   config: { gitlabUrl: "/fixture/repo", gitlabToken: "", defaultBranch: "main" },
   project, expectedHeadSha: head, baseSha: base,
-  source,
+  source, goCommand: SCAN_AX_GO_REFS, dockerGoRefs,
 }));
 await writeFile(path.join(directory, "host.json"), JSON.stringify({ head, base, tip, released: true, docker }) + "\n");
 const require = createRequire(import.meta.url);
