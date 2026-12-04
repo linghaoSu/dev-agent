@@ -112,7 +112,12 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     assert.equal(request.headers.cookie, undefined);
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk);
-    assert.equal(JSON.parse(Buffer.concat(chunks).toString()).store, false);
+    const requestBody = JSON.parse(Buffer.concat(chunks).toString());
+    assert.equal(requestBody.store, false);
+    if (typeof requestBody.input === "string" && requestBody.input.length === 128 * 1024) {
+      response.writeHead(200, { "Content-Type": "application/json" }).end('{"accepted":true}');
+      return;
+    }
     response.once("close", drained.resolve);
     response.writeHead(200, { "Content-Type": "text/event-stream", "Set-Cookie": "unsafe-upstream-cookie=1" });
     response.write('data: {"fixture":true}\n\n');
@@ -198,6 +203,14 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     assert.equal(await staleResponse.promise, 401);
     role = 20;
     assert.equal(posts, 0);
+    const encodedPrompt = JSON.stringify({ model: "gpt-6.2-sol", input: "\u0000".repeat(128 * 1024) });
+    assert(Buffer.byteLength(encodedPrompt) > 768 * 1024);
+    const encoded = await call(grant.bearer, encodedPrompt);
+    assert.equal(encoded.status, 200);
+    assert.deepEqual(await encoded.json(), { accepted: true });
+    assert.equal((await call(grant.bearer, JSON.stringify({
+      model: "gpt-6.2-sol", input: "z".repeat(128 * 1024 + 1),
+    }))).status, 400);
 
     const result = await call(grant.bearer);
     await sent.promise;
@@ -216,13 +229,50 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     ]);
     await assert.rejects(reader.read());
     assert.equal((await call(grant.bearer)).status, 401);
-    assert.equal(posts, 1);
+    assert.equal(posts, 2);
     assert.equal(await database.secondary.fail(relayed, { ...remote, outcome: "failed", removed: true }), true);
+
+    const waiting = await database.create();
+    const waitingIdentity = await identityFor(waiting.taskId, "c".repeat(64));
+    const loadStarted = Promise.withResolvers<void>();
+    const finishAuthorization = Promise.withResolvers<void>();
+    const waitingRelay = createDockerQuestionResponsesRelay({
+      scope: waiting, upstream: new URL("/v1/responses", providerUrl), upstreamAuthorization: "Bearer synthetic-upstream-only",
+      grants: { ...primary, async verifyResponses(...args) {
+        const verified = await primary.verifyResponses(...args);
+        loadStarted.resolve();
+        await finishAuthorization.promise;
+        return verified;
+      } },
+    });
+    const waitingListener = createServer(waitingRelay.handle);
+    try {
+      const waitingUrl = await listen(waitingListener);
+      assert.equal(await database.secondary.claim(waiting, waitingIdentity), true);
+      const waitingGrant = await waitingRelay.authorizeResponses(waitingIdentity, signal);
+      assert(waitingGrant);
+      const pending = fetch(new URL("/v1/responses", waitingUrl), {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${waitingGrant.bearer}` }, body: payload,
+      });
+      await loadStarted.promise;
+      await Promise.race([
+        waitingGrant.revoke(),
+        delay(5_000, undefined, { ref: false }).then(() => { throw new Error("Revocation waited for unfinished authorization"); }),
+      ]);
+      assert.equal(await secondary.verifyResponses(waiting, waitingIdentity, waitingGrant.bearer), false);
+      finishAuthorization.resolve();
+      assert.equal((await pending).status, 401);
+      assert.equal(posts, 2);
+    } finally {
+      finishAuthorization.resolve();
+      waitingListener.closeAllConnections();
+      waitingListener.close();
+    }
   } finally {
     listener.closeAllConnections();
     listener.close();
     provider.closeAllConnections();
     provider.close();
   }
-  console.log("docker-private-responses fixed_owner_and_diff=verified two_connections=one_grant revoked=denied expired=denied settlement=verified relay=exact reauthorized_after_upload=verified opaque_continuation=denied upload_slot=verified upstream_cancelled=verified");
+  console.log("docker-private-responses fixed_owner_and_diff=verified two_connections=one_grant revoked=denied expired=denied settlement=verified relay=exact reauthorized_after_upload=verified opaque_continuation=denied upload_slot=verified upstream_cancelled=verified slow_auth_revoke=verified encoded_prompt=verified");
 }

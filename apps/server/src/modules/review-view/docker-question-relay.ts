@@ -9,7 +9,10 @@ import type { DockerPrivateEvidenceIdentity } from "@ci-agent/runner/src/docker-
 import type { createDockerQuestionResponsesGrants } from "./docker-question-responses.ts";
 import type { DockerQuestionScope } from "./question-task-postgres.ts";
 
-const maxRequestBytes = 128 * 1024;
+const maxPromptBytes = 128 * 1024;
+// JSON can encode each prompt byte as a six-byte escape. Leave room for the
+// bounded model envelope as well as the raw business input.
+const maxRequestBytes = 1024 * 1024;
 const maxRequestTimeMs = 120_000;
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -17,7 +20,7 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 function normalizeTextInput(input: unknown) {
-  if (typeof input === "string") return input;
+  if (typeof input === "string") return Buffer.byteLength(input) <= maxPromptBytes ? input : undefined;
   if (!Array.isArray(input)) return;
   const planCalls = new Set<string>();
   const items: Array<Record<string, unknown>> = [];
@@ -28,9 +31,14 @@ function normalizeTextInput(input: unknown) {
       const parts = typeof item.content === "string" ? [{ type: "input_text", text: item.content }] : item.content;
       if (!Array.isArray(parts)) return;
       const content = [];
+      let promptBytes = 0;
       for (const part of parts) {
         if (!record(part)) return;
         if (part.type === "input_text" && typeof part.text === "string") {
+          if (item.role === "user") {
+            promptBytes += Buffer.byteLength(part.text);
+            if (promptBytes > maxPromptBytes) return;
+          }
           content.push({ type: "input_text", text: part.text });
         } else if (part.type === "output_text" && typeof part.text === "string") {
           content.push({ type: "output_text", text: part.text, annotations: [] });
@@ -98,7 +106,8 @@ export function createDockerQuestionResponsesRelay(options: {
   const closing = new AbortController();
   let binding: { identity: Readonly<DockerPrivateEvidenceIdentity>; bearer: Buffer } | undefined;
   let lifetime: AbortSignal | undefined;
-  let active: Promise<void> | undefined;
+  let active = false;
+  let forwarding: Promise<void> | undefined;
   let revokeResult: Promise<void> | undefined;
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
@@ -115,8 +124,8 @@ export function createDockerQuestionResponsesRelay(options: {
     // The native execution budget starts with its first request, not grant issuance.
     lifetime ??= AbortSignal.timeout(maxRequestTimeMs);
     const signal = AbortSignal.any([client.signal, closing.signal, lifetime]);
-    let finish!: () => void;
-    active = new Promise<void>(resolve => { finish = resolve; });
+    active = true;
+    let finishForwarding: (() => void) | undefined;
     const abortBody = addAbortListener(signal, () => {
       if (!request.complete) request.destroy();
     });
@@ -128,7 +137,7 @@ export function createDockerQuestionResponsesRelay(options: {
       }
     };
     try {
-      if (!await authorized()) return reject(response, 401);
+      if (!await authorized() || signal.aborted) return reject(response, 401);
       let body: string | undefined;
       try {
         body = await readPayload(request);
@@ -137,6 +146,7 @@ export function createDockerQuestionResponsesRelay(options: {
       }
       if (!body) return reject(response, 400);
       if (!await authorized() || signal.aborted) return reject(response, 401);
+      forwarding = new Promise<void>(resolve => { finishForwarding = resolve; });
       const upstream = await fetch(upstreamUrl, {
         method: "POST", redirect: "error", signal, body,
         headers: {
@@ -157,8 +167,9 @@ export function createDockerQuestionResponsesRelay(options: {
     } finally {
       response.off("close", onClose);
       abortBody[Symbol.dispose]();
-      finish();
-      active = undefined;
+      finishForwarding?.();
+      forwarding = undefined;
+      active = false;
     }
   }
 
@@ -174,7 +185,9 @@ export function createDockerQuestionResponsesRelay(options: {
           return revokeResult ??= (async () => {
             closing.abort();
             binding = undefined;
-            await active;
+            // An unfinished authorization cannot send anything after abort.
+            // Wait only for actual upstream I/O before allowing settlement.
+            await forwarding;
             await grant.revoke();
           })();
         },
