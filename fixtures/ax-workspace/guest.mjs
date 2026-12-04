@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { execFileSync, fork, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
-import { once } from "node:events";
+import lifecycle from "./ax-lifecycle.cjs";
 import { checkPinnedHover } from "./hover.mjs";
 
 const input = JSON.parse(readFileSync("/fixture/input.json", "utf8"));
@@ -35,34 +35,8 @@ async function check() {
     project: input.project, mergeRequest: input.source.mergeRequest,
     headSha: input.expectedHeadSha, baseSha: input.baseSha,
   }, root);
-  const child = fork("/fixture/lifecycle-process.mjs", [], { cwd: result.workspacePath });
-  const exited = once(child, "exit");
-  // Observe a failure even if the caller does not reach the stop request.
-  void exited.catch(() => {});
-  try {
-    const [proof] = await Promise.race([
-      once(child, "message", { signal: AbortSignal.timeout(10_000) }),
-      exited.then(() => { throw new Error("AX child exited before its running receipt"); }),
-    ]);
-    assert.equal(proof.head, head);
-    assert.equal(proof.content, "original\n");
-    assert.equal(proof.pid, child.pid);
-    assert(child.kill(0), "The AX child must still be running");
-    return { child, exited, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, ...hover } };
-  } catch (error) {
-    child.kill("SIGKILL");
-    throw error;
-  }
-}
-
-async function stop() {
-  const { child, exited } = await running;
-  assert(child.kill("SIGTERM"), "The AX child must accept cancellation");
-  const [code, signal] = await exited;
-  assert.equal(code, null);
-  assert.equal(signal, "SIGTERM");
-  assert.equal(child.kill(0), false);
-  return { pid: child.pid, signal, removed: true };
+  const { proof, stop } = await lifecycle.launchAxLifecycle(root, result.workspacePath, head);
+  return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, ...hover } };
 }
 
 createServer(async (request, response) => {
@@ -76,7 +50,7 @@ createServer(async (request, response) => {
       running ??= check();
       proof = (await running).proof;
     } else if (request.method === "POST" && request.url === "/stop-fixed-revision" && running) {
-      stopped ??= stop();
+      stopped ??= running.then(instance => instance.stop());
       proof = await stopped;
     } else {
       response.writeHead(404).end();

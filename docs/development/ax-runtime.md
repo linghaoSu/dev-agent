@@ -17,3 +17,17 @@ A lost response can leave a remote operation running or already finished. Resume
 ## Routing and sessions
 
 See [Environment variables](../operations/environment-variables) for `RUNNER_BACKEND` and `RUNNER_AX_PROJECTS`. Consult the [roadmap](../roadmap) for feature coverage. For interactive changes, verify login, first attach, WebSocket reconnect, resize, close, and expiration separately. Restarting the control plane and losing the underlying remote sandbox have different recovery outcomes.
+
+
+### Isolated process lifecycle evidence
+
+The fixed-revision GitHub fixture starts the same synthetic child in Docker
+and in a gVisor Actor. Docker uses the production Docker runner and confirms
+container removal. The AX leg uses the production launch descriptor and
+`ax-execute.mjs` bridge. It checks cancellation, sealed exit and output
+recovery without the process ID, and rejection of a mismatched request hash.
+The Actor is then deleted through Substrate.
+
+The AX leg uses fixture-local process and file adapters. Guest Router
+transport, loss of a remote dispatch reply, and server or database recovery
+require separate coverage.

@@ -65,3 +65,5 @@ const require = createRequire(import.meta.url);
 const { build } = createRequire(require.resolve("tsx"))("esbuild");
 await build({ entryPoints: ["fixtures/ax-workspace/hover.mts"], outfile: path.join(directory, "image", "hover.mjs"),
   bundle: true, platform: "node", target: "node26", format: "esm" });
+await build({ entryPoints: ["fixtures/ax-workspace/ax-lifecycle.mts"], outfile: path.join(directory, "image", "ax-lifecycle.cjs"),
+  bundle: true, platform: "node", target: "node26", format: "cjs", nodePaths: [path.join(process.cwd(), "packages/runner/node_modules")] });
