@@ -19,6 +19,8 @@ export default defineConfig({
   title: 'Dev Agent',
   description: 'Deploy Dev Agent and use it to review changes and work on GitLab issues.',
   base: process.env.DOCS_BASE_PATH || '/',
+  // Keep the registry fixture in source; the old public URL redirects to the canonical page.
+  srcExclude: ['en/operations/environment-variables.md'],
   locales: {
     root: { label: 'English', lang: 'en', themeConfig: navigation('en') },
     zh: {

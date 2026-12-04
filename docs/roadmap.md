@@ -1,7 +1,5 @@
 # Public roadmap
 
-[简体中文](zh/roadmap.md)
-
 [GitHub Issues](https://github.com/linghaoSu/dev-agent/issues) records plans,
 acceptance criteria, and verification results. The
 [GitHub Projects board](https://github.com/users/linghaoSu/projects/4) shows the

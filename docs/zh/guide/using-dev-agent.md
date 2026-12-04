@@ -1,7 +1,5 @@
 # 使用 Dev Agent
 
-[English](../../guide/using-dev-agent.md)
-
 使用对项目有访问权限的 GitLab 账号。浏览器控制台可以查看任务状态、审查结果和当前可用的会话操作。用个人账号在 GitLab 评论中发送斜杠命令。
 
 ## 审查合并请求

@@ -1,7 +1,5 @@
 # Use Dev Agent
 
-[简体中文](../zh/guide/using-dev-agent.md)
-
 Use a GitLab account with access to the project. The browser console shows task
 status, review results, and available session controls. Send slash commands as
 GitLab comments from your own account.

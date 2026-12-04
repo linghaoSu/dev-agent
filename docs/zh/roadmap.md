@@ -1,7 +1,5 @@
 # 公开路线图
 
-[English](../roadmap.md)
-
 [GitHub Issues](https://github.com/linghaoSu/dev-agent/issues)记录计划、验收条件和验证结果。[GitHub Projects 看板](https://github.com/users/linghaoSu/projects/4)展示各阶段的当前状态。实施 PR 请链接到对应的跟踪 Issue，以便在原处查看改动和验收记录。
 
 ## 源码已提供

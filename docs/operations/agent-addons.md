@@ -1,7 +1,5 @@
 # Operator-built agent images
 
-[简体中文](../zh/operations/agent-addons.md)
-
 The public runner includes Codex and OpenCode. The public AX runner inherits the
 same agent set. Deployments that select Claude Code or Cursor must supply a
 compatible operator-managed image before switching their runner configuration.

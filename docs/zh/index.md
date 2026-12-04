@@ -9,5 +9,3 @@ Dev Agent 将自托管服务接入 GitLab。团队成员可以在合并请求中
 ## 使用已部署的实例
 
 [日常使用](./guide/using-dev-agent.md)介绍如何在 GitLab 发起任务、找到结果并使用控制台。[路线图](./roadmap.md)列出了已可用的功能和仍在推进的工作。
-
-[English documentation](../index.md)

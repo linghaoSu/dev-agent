@@ -1,7 +1,5 @@
 # Deploy Dev Agent with Compose
 
-[简体中文](../zh/operations/deploy.md)
-
 Follow [the source-build guide](../guide/getting-started.md) for a first
 deployment. This page covers releases and optional components.
 See the [environment variable reference](environment-variables.md) for

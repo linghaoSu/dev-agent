@@ -1,7 +1,5 @@
 # Get started with Docker Compose
 
-[简体中文](../zh/guide/getting-started.md)
-
 Use a dedicated Linux amd64 Docker host and a disposable GitLab project for the
 first review. You need Docker Engine with Compose v2, Bash, Git, curl, OpenSSL,
 and a separate GitHub Actions runner with Go **1.25.0** for the image build.

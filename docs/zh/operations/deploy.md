@@ -1,7 +1,5 @@
 # 使用 Compose 部署 Dev Agent
 
-[English](../../operations/deploy.md)
-
 首次部署请先阅读[源码构建指南](../guide/getting-started.md)。本页介绍发布镜像和可选组件，其他配置见[环境变量参考](environment-variables.md)。
 
 ## 从发布安装镜像

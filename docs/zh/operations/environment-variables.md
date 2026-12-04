@@ -1,7 +1,5 @@
 # 部署环境变量参考
 
-[English](../../operations/environment-variables.md)
-
 ## 环境变量
 
 | 变量 | 所属模块 |

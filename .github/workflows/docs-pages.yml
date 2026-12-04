@@ -40,7 +40,7 @@ jobs:
         run: |
           pnpm docs:build
           for locale in '' 'zh/'; do
-            for page in index guide/getting-started guide/using-dev-agent roadmap operations/deploy operations/agent-addons operations/environment-variables; do
+            for page in index guide/getting-started guide/using-dev-agent roadmap operations/deploy operations/agent-addons operations/environment-variables development/pinned-project-workspaces; do
               test -s "docs/.vitepress/dist/${locale}${page}.html"
             done
           done

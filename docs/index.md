@@ -9,5 +9,3 @@ Dev Agent connects a self-hosted service to GitLab so your team can request code
 ## Use an instance
 
 [Use Dev Agent](./guide/using-dev-agent.md) explains how to trigger a task from GitLab, find its result, and use the console. The [roadmap](./roadmap.md) distinguishes available features from work still in progress.
-
-[简体中文版](./zh/index.md)
