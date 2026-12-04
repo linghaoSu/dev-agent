@@ -14,11 +14,28 @@ type AxMrSessionInput = Parameters<typeof openAxTaskSession>[0] & {
   mergeRequestIid: number;
   requestedAgent?: AgentName;
   webhookAuthenticated: boolean;
-  store: Pick<ServerAppDependencies["store"], "findAxMergeRequestSessionSource" | "listOpenMergeRequestSessions">;
+  store: Pick<ServerAppDependencies["store"], "findAxMergeRequestSessionSource" | "listOpenMergeRequestSessions" | "consumeAxMrSessionNote">;
   sessions: Pick<NonNullable<ServerAppDependencies["sessions"]>, "axSessionsAvailable">;
   gitlabClient: ServerAppDependencies["gitlabClient"];
   userAuth: Pick<GitLabUserAuth, "enabled" | "authenticateUserId" | "hasProjectAccess">;
 };
+
+function isGitLabId(id: unknown): id is number {
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0;
+}
+
+async function verifyUnsignedSessionNote({ payload, gitlabClient, projectId, mergeRequestIid }: Pick<AxMrSessionInput, "payload" | "gitlabClient" | "projectId" | "mergeRequestIid">) {
+  const noteId = payload.object_attributes?.id;
+  const body = payload.object_attributes?.note;
+  if (!isGitLabId(noteId) || typeof body !== "string") return;
+  const readNote = gitlabClient?.getMergeRequestNote?.bind(gitlabClient);
+  if (!readNote) return;
+  const note = await Promise.resolve().then(() => readNote(projectId, mergeRequestIid, noteId)).catch(() => undefined);
+  const authorId = note?.author?.id;
+  if (note?.id !== noteId || note.body !== body || note.system !== false ||
+      !isGitLabId(authorId) || authorId !== payload.user?.id) return;
+  return { noteId, authorId };
+}
 
 export async function handleAxMrSessionCommand({
   payload, action, publicBaseUrl, projectId, mergeRequestIid, requestedAgent, webhookAuthenticated,
@@ -30,13 +47,15 @@ export async function handleAxMrSessionCommand({
     await post(message);
     return { status: failureStatus, reason };
   };
-  // An installation without a webhook secret cannot prove the commenter ID.
-  if (!webhookAuthenticated) return { status: failureStatus, reason: "gitlab_webhook_auth_required" };
+  const receipt = webhookAuthenticated || action !== "open" || !store.consumeAxMrSessionNote
+    ? undefined
+    : await verifyUnsignedSessionNote({ payload, projectId, mergeRequestIid, gitlabClient });
+  if (!webhookAuthenticated && !receipt) return { status: failureStatus, reason: "gitlab_webhook_auth_required" };
   if (!userAuth.enabled || (action === "open" && !sessions.axSessionsAvailable())) {
     return refuse("oauth_ax_required", "此部署未提供 AX GitLab 登录会话，请联系部署方。");
   }
-  const userId = payload.user?.id;
-  const user = typeof userId === "number" && Number.isSafeInteger(userId) && userId > 0
+  const userId = receipt?.authorId ?? payload.user?.id;
+  const user = isGitLabId(userId)
     ? await userAuth.authenticateUserId(userId)
     : undefined;
   if (!user || user.id !== userId) {
@@ -76,9 +95,15 @@ export async function handleAxMrSessionCommand({
       return refuse("session_agent_mismatch", `最近一条可恢复的 MR 任务使用 ${task.agent}，请使用同一 Agent 打开会话。`);
     }
     taskId = task.id;
-    ({ webUrl } = await openAxTaskSession({ store, sessions, gitlabUserClientFactory }, task, user, "gitlab"));
+    const consumeNote = receipt && (async () => {
+      if (!(await store.consumeAxMrSessionNote?.(projectId, mergeRequestIid, receipt.noteId))) {
+        throw new SessionActionError("session_note_already_consumed", 409, "This note already requested a session");
+      }
+    });
+    ({ webUrl } = await openAxTaskSession({ store, sessions, gitlabUserClientFactory }, task, user, "gitlab", consumeNote));
   } catch (error) {
     if (!(error instanceof SessionActionError)) throw error;
+    if (error.reason === "session_note_already_consumed") return { status: failureStatus, reason: error.reason };
     if (error.reason === "task_not_resumable" || error.reason === "merge_request_changed") {
       return refuse(error.reason, "当前 MR 的最新任务无法恢复 AX 会话，请确认 MR 仍开启并在当前提交执行 `/review`。");
     }

@@ -1,7 +1,7 @@
 # Interactive Sessions (Users)
 
 ::: warning Availability
-MR sessions for AX projects require the operator to configure GitLab webhook verification and console sign-in. Legacy Docker WebTTY behavior below depends on the deployment.
+MR sessions for AX projects require the commenter to sign in to the console. Legacy Docker WebTTY behavior below depends on the deployment.
 :::
 
 Commenting `/session open` on an MR gets you a terminal connected to the agent container. This page explains how to connect, who can connect, and what you can change inside a session. For command options see [Command reference](commands.md#session).

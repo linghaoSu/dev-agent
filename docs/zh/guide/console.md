@@ -516,4 +516,4 @@ Sketch 等设计稿的同步源，供视觉回归用。任务只会固定「已�
 
 ## 交互会话（WebTTY）
 
-AX 部署启用 GitLab OAuth 时，可在可恢复任务的 **终端** 页签开启或重连自己的会话。部署启用 GitLab webhook 验证时，也可从合并请求评论开启 AX 会话。Docker 的会话可用性取决于部署设置。权限、固定尺寸终端、CLI 与 iTerm 的行为见[交互会话](session.md)。
+AX 部署启用 GitLab OAuth 时，可在可恢复任务的 **终端** 页签开启或重连自己的会话。也可在合并请求发表评论 `/session open` 开启 AX 会话。Docker 的会话可用性取决于部署设置。权限、固定尺寸终端、CLI 与 iTerm 的行为见[交互会话](session.md)。

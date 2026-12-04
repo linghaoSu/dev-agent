@@ -1,7 +1,7 @@
 # 交互会话（使用者）
 
 ::: warning 可用范围
-AX 项目的 MR 交互会话需要部署方配置 GitLab webhook 验证与控制台登录。下文的旧版 Docker WebTTY 行为取决于部署。
+AX 项目的 MR 交互会话需要评论者先登录控制台。下文的旧版 Docker WebTTY 行为取决于部署。
 :::
 
 在 MR 评论 `/session open` 可以拿到一个连到 agent 容器的终端。这一页说明怎么连、谁能连、以及在会话里能改什么。命令选项见 [命令参考](commands.md#session)。

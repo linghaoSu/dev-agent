@@ -12,7 +12,7 @@ import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { createSecretRedactor } from "../packages/shared/src/index.ts";
 import type { AgentRunner } from "../packages/runner/src/index.ts";
-import type { GitLabMergeRequestDetails } from "../packages/gitlab/src/index.ts";
+import type { GitLabMergeRequestDetails, GitLabMergeRequestNote } from "../packages/gitlab/src/index.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
 import { confirmedAxBusinessTask } from "./helpers/ax-console-session.ts";
 
@@ -44,7 +44,16 @@ function deferred<T>() {
   return { promise, resolve };
 }
 async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: boolean } = {}) {
-  const cfg = config(overrides), store = new InMemoryStore(), task = await confirmedAxBusinessTask(store);
+  const receipts = new Set<string>();
+  const consumeAxMrSessionNote = vi.fn(async (projectId: number, iid: number, noteId: number) => {
+    const key = JSON.stringify([projectId, iid, noteId]);
+    if (receipts.has(key)) return false;
+    receipts.add(key);
+    return true;
+  });
+  const cfg = config(overrides);
+  const store = Object.assign(new InMemoryStore(), { consumeAxMrSessionNote });
+  const task = await confirmedAxBusinessTask(store);
   const process = new Process(), runner = { startInteractive: vi.fn() } as unknown as AgentRunner;
   const proxy = createProxyTaskTokenService(store);
   const start = vi.fn(async () => ({ process, redactor: createSecretRedactor([]) }));
@@ -57,6 +66,7 @@ async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: 
   vi.spyOn(userAuth, "authenticate").mockImplementation(async () => signedIn);
   const access = vi.spyOn(userAuth, "hasProjectAccess").mockResolvedValue(true);
   const authenticateUserId = vi.spyOn(userAuth, "authenticateUserId").mockImplementation(async (id) => signedIn?.id === id ? signedIn : undefined);
+  const getMergeRequestNote = vi.fn<(...args: [number | string, number, number | string]) => Promise<GitLabMergeRequestNote>>();
   const createMergeRequestNote = vi.fn(async () => ({ id: 45 }));
   const mr: GitLabMergeRequestDetails = { iid: task.mergeRequest!.iid, project_id: 123, source_branch: "feature", target_branch: "main", state: "opened", sha: task.headSha };
   const getMergeRequest = vi.fn(async (): Promise<GitLabMergeRequestDetails> => ({ ...mr }));
@@ -64,14 +74,14 @@ async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: 
   const queue = { enqueue: vi.fn(), enqueueReportRetry: vi.fn(), start: vi.fn(), close: vi.fn() } as unknown as TaskQueueAdapter;
   // The session manager above switched cfg to enforce, so the app gets the gate too.
   const app = await createEnforceServerApp({ config: cfg, store, queue, runner, sessions, userAuth,
-    gitlabClient: { createMergeRequestNote, getMergeRequest: async () => ({ ...mr }) },
+    gitlabClient: { createMergeRequestNote, getMergeRequestNote, getMergeRequest: async () => ({ ...mr }) },
     gitlabUserClientFactory: factory as unknown as NonNullable<Parameters<typeof createServerApp>[0]["gitlabUserClientFactory"]> });
   const post = (action: "open" | "close", payload: Record<string, unknown> = {}, origin = cfg.publicBaseUrl) => app.inject({
     method: "POST", url: `/api/tasks/${task.id}/session/${action}`, payload, headers: { origin, cookie: "synthetic-test-cookie" },
   });
   const commandPayload = (note: string, id = 1) => ({
     object_kind: "note", event_type: "note", user: { id, username: id === 1 ? "alice" : "bob" },
-    project: { id: 123, path_with_namespace: "test/ax" }, object_attributes: { note },
+    project: { id: 123, path_with_namespace: "test/ax" }, object_attributes: { id: 301, note },
     merge_request: { iid: 45, title: "Synthetic business task", state: "opened",
       source_branch: "feature", target_branch: "main", last_commit: { id: task.headSha } },
   });
@@ -80,11 +90,50 @@ async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: 
     payload: commandPayload(note, id),
   });
   return { app, store, task, sessions, process, runner, proxy, start, access, factory, getMergeRequest, mr, post,
-    command, commandPayload, authenticateUserId, createMergeRequestNote, readTerminalSize,
+    command, commandPayload, authenticateUserId, createMergeRequestNote, getMergeRequestNote, readTerminalSize,
     setUser: (next: AuthenticatedGitLabUser | undefined) => { signedIn = next; } };
 }
 
 describe("MR AX /session open", () => {
+  const realNote = { id: 301, body: "/session open", author: { id: 1 }, system: false };
+
+  it("opens once for the verified commenter even if the unsigned delivery repeats after close", async () => {
+    const f = await fixture();
+    try {
+      f.getMergeRequestNote.mockResolvedValue(realNote);
+      await f.store.updateTask(f.task.id, { startedAt: new Date().toISOString() });
+      f.access.mockResolvedValueOnce(false);
+      expect((await f.command(realNote.body)).json()).toMatchObject({ reason: "insufficient_project_access" });
+      expect(f.store.consumeAxMrSessionNote).not.toHaveBeenCalled();
+      expect((await f.command(realNote.body)).json()).toMatchObject({ status: "session_opened" });
+      expect(f.getMergeRequestNote).toHaveBeenCalledWith(123, 45, 301);
+      expect(f.authenticateUserId).toHaveBeenCalledWith(1);
+      expect(await f.store.getSession(f.task.id)).toMatchObject({ status: "OPEN", gitlabUserId: 1 });
+      expect((await f.command(realNote.body)).json()).toMatchObject({ reason: "session_note_already_consumed" });
+      await f.sessions.close(f.task.id);
+      expect((await f.command(realNote.body)).json()).toMatchObject({ reason: "session_note_already_consumed" });
+      expect(await f.store.getSession(f.task.id)).toMatchObject({ status: "CLOSED", gitlabUserId: 1 });
+    } finally { await f.app.close(); }
+  });
+
+  it.each([
+    { ...realNote, id: 302 },
+    { ...realNote, author: { id: 2 } },
+    { ...realNote, body: "/session open --agent claude" },
+    { ...realNote, system: true },
+    undefined,
+  ])("rejects an unverifiable note before OAuth or session changes (%j)", async (note) => {
+    const f = await fixture();
+    try {
+      if (note) f.getMergeRequestNote.mockResolvedValue(note);
+      else f.getMergeRequestNote.mockRejectedValue(new Error("GitLab unavailable"));
+      expect((await f.command(realNote.body)).json()).toMatchObject({ reason: "gitlab_webhook_auth_required" });
+      expect(f.authenticateUserId).not.toHaveBeenCalled();
+      expect(f.store.consumeAxMrSessionNote).not.toHaveBeenCalled();
+      expect(f.createMergeRequestNote).not.toHaveBeenCalled();
+      expect(await f.store.getSession(f.task.id)).toBeUndefined();
+    } finally { await f.app.close(); }
+  });
   it("uses the authenticated commenter and posts only the protected terminal link", async () => {
     const f = await fixture({ runnerBackend: "docker", axProjects: ["123"], webhookSecret: "synthetic-webhook" });
     try {
@@ -94,6 +143,7 @@ describe("MR AX /session open", () => {
       expect(response.statusCode).toBe(200);
       expect(response.json()).toEqual({ status: "session_opened", taskId: f.task.id, webUrl });
       expect(f.authenticateUserId).toHaveBeenCalledWith(1);
+      expect(f.getMergeRequestNote).not.toHaveBeenCalled();
       expect(f.access).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }), 123, 30);
       expect(f.factory).toHaveBeenCalledWith("synthetic-alice-token");
       expect(await f.store.getSession(f.task.id)).toMatchObject({ status: "OPEN", gitlabUserId: 1 });
