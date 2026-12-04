@@ -17,7 +17,7 @@ function reject(response, status, message) {
 }
 
 createServer(async (request, response) => {
-  const matched = /^\/([a-f0-9]{48})\/wd\/hub(\/(?:status|session(?:\/[a-f0-9]{32}(?:\/[a-zA-Z0-9_-]+)*)?))$/.exec(request.url);
+  const matched = /^\/([a-f0-9]{48})\/wd\/hub(\/(?:status|session(?:\/[a-f0-9]{32}(?:\/(?!\.{1,2}(?:\/|$))[a-zA-Z0-9_.-]+)*)?))$/.exec(request.url);
   const binding = matched && bindings.get(matched[1]);
   if (!binding) return reject(response, 404, "unknown command");
   const endpoint = matched[2];
