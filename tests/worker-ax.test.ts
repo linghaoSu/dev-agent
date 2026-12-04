@@ -62,7 +62,8 @@ async function fixture(trigger: "SLASH_REVIEW" | "SLASH_FIX" | "MR_FIX_PLAN_REVI
   }));
   const cancelSavedProcess = vi.fn(async (taskId: string, revision: number) => {
     const checkpoint = (await store.getTask(taskId))?.runnerExecution;
-    if (checkpoint?.revision !== revision || !checkpoint.processId) throw new Error("Expected the fixture's saved process");
+    if (checkpoint?.revision !== revision || checkpoint.phase === "prepared" || checkpoint.phase === "exited") return false;
+    if (!checkpoint.processId) throw new Error("Expected the fixture's saved process");
     await stopProcess(checkpoint.execution.task, checkpoint.processId);
     return true;
   });
