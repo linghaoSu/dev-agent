@@ -20,6 +20,7 @@ import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
+import { AxSubstrateReadClient } from "../../packages/runner/src/ax/substrate-read.ts";
 import { defaultTaskHandlers } from "../../tests/helpers/enforce-worker.ts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -27,7 +28,7 @@ const appTemp = await mkdtemp(path.join(tmpdir(), "controlled-rollout-worker-"))
 const config = loadConfig({
   ...process.env, GITLAB_FE_PR_TOKEN: "synthetic-gitlab-key", CREDENTIALS_ROOT: path.join(appTemp, "credentials"), WORKSPACE_ROOT: path.join(appTemp, "workspaces"),
 });
-assert(config.credentialsRoot && config.databaseUrl && config.ax && config.taskControl);
+assert(config.credentialsRoot && config.databaseUrl && config.ax?.substrateAddress && config.taskControl);
 assert.equal(config.runnerBackend, "docker");
 assert.deepEqual(config.axProjects, ["123"]);
 assert.equal(config.gitlabUrl, "http://git-fixture.ax-controlled-rollout.svc.cluster.local:8080");
@@ -40,6 +41,10 @@ const loopback = (address: string | undefined) => {
 };
 const hostGitLab = loopback(process.env.FIXTURE_GITLAB_ADDRESS);
 const fixtureAtespace = config.ax.atespace;
+const substrate = new AxSubstrateReadClient({
+  address: config.ax.substrateAddress, caFile: config.ax.substrateCaFile,
+  tokenFile: config.ax.substrateTokenFile, authority: config.ax.substrateAuthority,
+});
 const fixtureWire = loopback(process.env.FIXTURE_NATIVE_RECEIPT_ADDRESS);
 const fixtureRouter = loopback(process.env.AX_GUEST_ADDRESS);
 const redis = new URL(loopback(process.env.FIXTURE_REDIS_ADDRESS));
@@ -87,6 +92,27 @@ try {
   console.log(`Worker fixture: ${stage}`);
   backend = await within(stage, 45_000, loadAxBackend(config, store, { credentialDelivery }));
   assert(backend?.worker.controlled);
+  const guest = backend.worker.guest;
+  const readGuest = guest.readFile.bind(guest);
+  guest.readFile = async function* (...args: Parameters<typeof readGuest>) {
+    const filename = path.posix.basename(args[1]);
+    const attestation = /^(codex|node|ax-task-runner|git|codex-code-mode-host|codex-controlled-image-pins[.]json|(?:ax-(?:execute|workspace)|codex-controlled-(?:bridge|quiescence|environment))[.]mjs)$/.test(filename);
+    if (attestation) console.log(`Worker Guest ReadFile start target=${filename}`);
+    let bytes = 0;
+    try {
+      for await (const chunk of readGuest(...args)) {
+        bytes += chunk.length;
+        yield chunk;
+      }
+      if (attestation) console.log(`Worker Guest ReadFile complete target=${filename} bytes=${bytes}`);
+    } catch (error) {
+      if (attestation) {
+        const code = error && typeof error === "object" && "code" in error && Number.isSafeInteger(error.code) ? error.code : "unknown";
+        console.log(`Worker Guest ReadFile failed target=${filename} grpcCode=${code}`);
+      }
+      throw error;
+    }
+  };
   let dockerCommands = 0;
   const docker = new DockerAgentRunner(async () => {
     dockerCommands++;
@@ -123,6 +149,23 @@ try {
   console.log(`Worker fixture: ${stage}`);
   await within(stage, 15_000, queue.enqueue(task.id));
 
+  async function readActorIdentity(name: string) {
+    const signal = AbortSignal.timeout(3_000);
+    const actor = await substrate.getActor({ name, atespace: fixtureAtespace }, signal);
+    if (!actor) return { available: false };
+    const template = await substrate.getActorTemplate(actor.actorTemplate, signal);
+    const assignment = actor.status.workerAssignment;
+    const worker = assignment ? await substrate.getWorker(assignment.worker.name, signal) : undefined;
+    return {
+      available: true,
+      state: actor.status.state,
+      exactActor: actor.metadata.name === name && actor.metadata.atespace === fixtureAtespace,
+      dedicatedTemplate: actor.actorTemplate.atespace === fixtureAtespace && actor.actorTemplate.name.startsWith(`${name}-tmpl-`),
+      templateUidMatches: Boolean(template?.metadata.uid && actor.status.currentActorTemplateUid === template.metadata.uid),
+      exactImage: template?.containers.length === 1 && template.containers[0]?.image === config.ax!.image,
+      workerMatched: Boolean(worker?.workerPodUid && worker.workerPodUid === assignment?.workerPodUid),
+    };
+  }
   const awaitTerminal = async (id: string) => {
     let last = "", lastSide = "";
     const safe = (value?: string) => value && /^[a-zA-Z0-9_-]{1,50}$/.test(value) ? value : "none";
@@ -132,10 +175,12 @@ try {
       const payload = current.payload as {
         runnerControlledBackend?: { state?: string };
         runnerSandbox?: { name?: string; atespace?: string };
+        axRecoveryRetention?: { count?: number; reason?: string };
       } | undefined;
       const checkpoint = current.runnerExecution;
       const state = `${current.status}/${current.workerPhase ?? "none"} controlled=${safe(payload?.runnerControlledBackend?.state)}`
         + ` sandbox=${Boolean(payload?.runnerSandbox)} workspace=${Boolean(current.workspacePath)}`
+        + ` retention=${Number.isSafeInteger(payload?.axRecoveryRetention?.count) ? payload?.axRecoveryRetention?.count : 0}`
         + ` execution=${safe(checkpoint?.phase)}`;
       const route = payload?.runnerSandbox;
       if (attempt % 12 === 0 && route?.name && /^ci-agent-[0-9a-f]{40}$/.test(route.name) && route.atespace === fixtureAtespace) {
@@ -152,11 +197,19 @@ try {
           await response.body?.cancel();
           return response.status;
         }, () => "unavailable");
-        const side = JSON.stringify({ ...observed, routedReadiness });
+        const identity = await readActorIdentity(route.name).catch(() => ({ available: false }));
+        const side = JSON.stringify({ ...observed, routedReadiness, identity });
         if (side !== lastSide) console.log(`Worker fixture: ${stage} AX Task ${side}`);
         lastSide = side;
       }
-      if (state !== last) console.log(`Worker fixture: ${stage} state=${state}`);
+      if (state !== last) {
+        console.log(`Worker fixture: ${stage} state=${state}`);
+        const reason = payload?.axRecoveryRetention?.reason;
+        if (reason) {
+          const code = /^AX controlled backend: ([a-z_]{1,80})(?: \(([a-zA-Z0-9_.-]{1,70})\))?$/.exec(reason);
+          console.log(`Worker preparation retention reason=${code ? JSON.stringify(code.slice(1).filter(Boolean)) : "unclassified"}`);
+        }
+      }
       last = state;
       if (!["PENDING", "RUNNING"].includes(current.status)) return current;
       await sleep(1000);
@@ -212,6 +265,7 @@ try {
   for (const [name, close] of [
     ["queue close", () => queue.close()],
     ["AX backend close", () => backend?.close()],
+    ["Substrate diagnostics close", () => substrate.close()],
     ["Prisma disconnect", () => prisma.$disconnect()],
     ["fixture directory cleanup", () => rm(appTemp, { recursive: true, force: true })],
   ] as const) {
