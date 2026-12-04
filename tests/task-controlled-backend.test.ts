@@ -49,7 +49,7 @@ async function fixture(nativePath = native, arch = "amd64", workerOptIn?: string
   });
   const client = { getTask, ensureTask, resumeTask: vi.fn(async () => sandbox!), waitForReady: vi.fn(async () => sandbox!) };
   const substrate = { getActor: vi.fn(async () => sandbox ? actor : undefined), getActorTemplate: vi.fn(async () => template) };
-  const guest = { readFile: vi.fn(async function* (_ref: AxTaskRef, filename: string) {
+  const guest = { readFile: vi.fn(async function* (_ref: AxTaskRef, filename: string, _signal?: AbortSignal, _timeoutMs?: number) {
     const data = files.get(filename); if (!data) throw new Error("synthetic private error with hidden credential");
     yield data.subarray(0, 5); yield data.subarray(5);
   }) };
@@ -413,6 +413,24 @@ describe("AX controlled backend creation authority", () => {
     if (change === "path") { const json = JSON.parse(f.files.get(manifestPath)!.toString()); json.executables.codex.path = "/workspace/vendor/x86_64-unknown-linux-musl/codex/codex"; f.files.set(manifestPath, Buffer.from(JSON.stringify(json))); }
     await expect(prepareTaskAxControlledRuntime(f.input)).rejects.toThrow(/image_/);
     expect((await f.saved()).runnerControlledBackend.state).toBe("ready");
+  });
+
+  it("uses a bounded full-stream deadline only for pinned image executables in both attestation passes", async () => {
+    const f = await fixture(), signal = new AbortController().signal;
+    const input = { ...f.input, signal };
+    await ensureTaskAxControlledBackend(input);
+    await prepareTaskAxControlledRuntime(input);
+    const executablePaths = [native, "/usr/local/bin/node", "/usr/local/bin/ax-task-runner"];
+    for (const filename of executablePaths) {
+      expect(f.guest.readFile.mock.calls.filter(call => call[1] === filename)).toEqual([
+        [f.ref, filename, signal, 30_000],
+        [f.ref, filename, signal, 30_000],
+      ]);
+    }
+    const otherReads = f.guest.readFile.mock.calls.filter(call => !executablePaths.includes(call[1]));
+    expect(otherReads.some(call => call[1] === manifestPath)).toBe(true);
+    expect(otherReads.some(call => call[1] === "/opt/ci-agent/codex-controlled-bridge.mjs")).toBe(true);
+    expect(otherReads.every(call => call[2] === signal && call[3] === undefined)).toBe(true);
   });
 
   it("cannot adopt a late receipt after workspace creation when the early attestation failed", async () => {
