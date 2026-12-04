@@ -13,7 +13,7 @@ import {
   notableEventText,
 } from "../apps/server/src/reporter.ts";
 import { formatIssuePlanWorkspaceChangesLog } from "../apps/server/src/workspace-changes.ts";
-import { GitLabClient, type CreateMergeRequestDiscussionRequest } from "../packages/gitlab/src/index.ts";
+import { GitLabClient, GitLabRequestError, type CreateMergeRequestDiscussionRequest } from "../packages/gitlab/src/index.ts";
 import type { AgentLog, Task, TaskStatus } from "../packages/shared/src/index.ts";
 
 const policyStatuses: TaskStatus[] = ["FAILED_POLICY", "COMPLETED_WITH_POLICY_VIOLATION"];
@@ -1048,6 +1048,64 @@ describe("GitLabReporter", () => {
     expect(note).not.toContain("raw-output\\nraw-output\\nraw-output");
   });
 
+  it.each(["accepted", "position rejected", "other rejection", "lost acknowledgement"] as const)(
+    "retries positioned findings only when GitLab explicitly rejects their position (%s)", async mode => {
+      const mr = "/api/v4/projects/1/merge_requests/7";
+      const requests: Array<{ body: string; position?: unknown }> = [];
+      let visible = 0;
+      const server = createServer(async (request, response) => {
+        const reply = (status: number, body: unknown) =>
+          response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+        if (request.method === "GET" && request.url === mr) {
+          return reply(200, { diff_refs: { base_sha: "b", start_sha: "s", head_sha: "h" } });
+        }
+        if (request.method === "PUT" && request.url === `${mr}/notes/1234`) {
+          request.resume();
+          return reply(200, {});
+        }
+        if (request.method !== "POST" || request.url !== `${mr}/discussions`) return reply(404, {});
+        let body = "";
+        for await (const chunk of request) body += String(chunk);
+        const finding = JSON.parse(body);
+        requests.push(finding);
+        if (requests.length === 1 && mode === "position rejected") {
+          return reply(400, { message: "Note {:line_code=>[\"can't be blank\"]}" });
+        }
+        if (requests.length === 1 && mode === "other rejection") {
+          return reply(400, { message: { note: ["can't be blank"] } });
+        }
+        visible++;
+        if (requests.length === 1 && mode === "lost acknowledgement") return response.destroy();
+        return reply(201, { id: "synthetic-discussion", notes: [{ id: 42 }] });
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      try {
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("Cannot bind synthetic GitLab HTTP server");
+        const client = new GitLabClient({ baseUrl: `http://127.0.0.1:${address.port}`, token: "synthetic", requestTimeoutMs: 2_000 });
+        const reporter = new GitLabReporter(client, "https://bot.example/tasks");
+        const message = JSON.stringify({ changeSummary: "summary", comments: [
+          { category: "issue", severity: "High", title: "Synthetic finding", body: "finding", path: "src/a.ts", line: 3 },
+        ] });
+        const outcome = await reporter.reportSuccess(baseTask({ headSha: "h", statusNoteId: "1234" }), [
+          agentLog("stdout", JSON.stringify({ type: "item.completed", item: { type: "assistant_message", text: message } }), 0),
+        ]);
+        expect(requests[0]?.position).toBeDefined();
+        expect(requests).toHaveLength(mode === "position rejected" ? 2 : 1);
+        if (mode === "position rejected") {
+          expect(requests[1]?.position).toBeUndefined();
+          expect(requests[1]?.body).toBe(requests[0]?.body);
+        }
+        expect(visible).toBe(mode === "other rejection" ? 0 : 1);
+        expect(outcome?.findingDiscussions).toHaveLength(mode === "accepted" || mode === "position rejected" ? 1 : 0);
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+      }
+    },
+  );
+
   it("records the GitLab discussion of every published comment for the review view", async () => {
     let next = 0;
     const reporter = new GitLabReporter(
@@ -1058,7 +1116,7 @@ describe("GitLabReporter", () => {
           next += 1;
           if (request.position) {
             // An outdated position fails; the reporter retries without one.
-            throw new Error("position rejected");
+            throw new GitLabRequestError(400, JSON.stringify({ message: { position: ["is invalid"] } }));
           }
           return next === 3 ? undefined : { id: `disc-${next}`, notes: [{ id: 100 + next }] };
         },
