@@ -1,4 +1,5 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -9,6 +10,8 @@ import { ensureReviewViewHoverTask } from "../apps/server/src/modules/review-vie
 import { taskEnqueuePort } from "../apps/server/src/module-ports.ts";
 import { fileReviewViewHoverDiffStore } from "../apps/server/src/modules/review-view/hover-diff-store.ts";
 import { postgresReviewViewHoverDiffStore } from "../apps/server/src/modules/review-view/hover-diff-postgres.ts";
+import { reviewViewAskSelection } from "../apps/server/src/modules/review-view/ask-selection.ts";
+import { postgresReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-postgres.ts";
 import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/review-view/hover.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
 import { reconcileOpenMergeRequestLifecycles, reconcileReportRetries } from "../apps/server/src/reconciliation.ts";
@@ -53,18 +56,94 @@ if (testDatabaseUrl) {
   }, 120_000);
 }
 
-async function freshPrismaClient(): Promise<PrismaClientForTest> {
+async function freshPrismaClient(options: { truncate: boolean } = { truncate: true }): Promise<PrismaClientForTest> {
   if (!preparedDatabaseUrl) throw new Error("Prisma store test database was not prepared");
   const databaseUrl = preparedDatabaseUrl;
   const { PrismaClient } = await import(prismaClientModule) as { PrismaClient: PrismaClientConstructorForTest };
   const prisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
   openClients.push(prisma);
-  await truncateAllTables(prisma);
+  if (options.truncate) await truncateAllTables(prisma);
   return prisma;
 }
 
 afterEach(async () => {
   await Promise.all(openClients.splice(0).map((client) => client.$disconnect()));
+});
+
+describePrisma("private review view questions", () => {
+  it("recovers a completed answer for the same viewer and keeps it private after stale or cancelled writes", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const questions = postgresReviewViewQuestions({ $queryRaw: db.$queryRaw.bind(db), $executeRaw: db.$executeRaw!.bind(db) });
+    const mr = { projectId: 7, mergeRequestIid: 3, generation: 1, headSha: "a".repeat(40) };
+    const baseSha = "b".repeat(40);
+    const startSha = "c".repeat(40);
+    const diff: DiffSnapshot = { headSha: mr.headSha, baseSha, startSha, truncated: false, files: [{
+      fileId: "f1", oldPath: "a.ts", newPath: "a.ts", change: "modified", binary: false,
+      generated: false, additions: 1, deletions: 1, truncated: false, oldLineCount: 1, newLineCount: 1,
+      hunks: [{ hunkId: "f1.h1", oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, header: "",
+        lines: [{ kind: "del", oldLine: 1, text: "old" }, { kind: "add", newLine: 1, text: "new" }] }],
+    }] };
+    await tasks.upsertMergeRequestLifecycle({ ...mr, status: "OPEN", containerId: "", workspacePath: "" });
+    // Recreate the previous schema in this suite's disposable database and apply
+    // the exact new migration with an existing lifecycle and review view.
+    await db.$executeRawUnsafe('DROP TABLE "ReviewViewQuestion"');
+    const { view } = await tasks.createReviewView({ ...mr, baseSha, startSha, reviewTaskId: "review", status: "GENERATING" });
+    const ready = (await tasks.updateReviewView(view.id, { status: "READY", viewTaskId: "producer", diff }))!;
+    const migration = await readFile(new URL("../apps/server/prisma/migrations/20261204055000_review_view_questions/migration.sql", import.meta.url), "utf8");
+    for (const statement of migration.split(";").map(sql => sql.trim()).filter(Boolean)) {
+      await db.$executeRawUnsafe(statement);
+    }
+    expect(await tasks.getReviewView(view.id)).toMatchObject({ status: "READY", headSha: mr.headSha, diff });
+    expect(await tasks.getMergeRequestLifecycle(mr.projectId, mr.mergeRequestIid)).toMatchObject({ status: "OPEN", headSha: mr.headSha });
+    const selected = reviewViewAskSelection(ready, {
+      fileId: "f1", baseSha, headSha: mr.headSha, anchor: { hunkId: "f1.h1", side: "old", line: 1 },
+    });
+    if (!selected.ok) throw new Error("fixture selection not found");
+    const scope = { viewId: view.id, projectId: mr.projectId, gitlabUserId: 31 };
+    const peer = { ...scope, gitlabUserId: 32 };
+    const deadline = new Date(Date.now() + 60_000);
+    const requestId = randomUUID();
+    const [accepted, retried] = await Promise.all([
+      questions.create(scope, requestId, selected.selection, "Why this line?", deadline),
+      questions.create(scope, requestId, selected.selection, "Why this line?", deadline),
+    ]);
+    expect(accepted).toBeDefined();
+    expect(retried).toEqual(accepted);
+    const { id } = accepted!;
+    await expect(questions.create(scope, requestId, selected.selection, "Changed question", deadline)).rejects.toThrow("already bound");
+    await expect(questions.create(scope, requestId, {
+      ...selected.selection, anchor: { ...selected.selection.anchor, side: "new" },
+    }, "Why this line?", deadline)).rejects.toThrow("already bound");
+    expect(await questions.listForOwner(peer)).toEqual([]);
+    expect(await questions.listForOwner({ ...scope, projectId: 8 })).toEqual([]);
+    expect(await questions.claim(peer, id, "another-user", deadline)).toBeUndefined();
+    const claims = await Promise.all([questions.claim(scope, id, "first", deadline), questions.claim(scope, id, "second", deadline)]);
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    const runOwner = claims[0] ? "first" : "second";
+    expect(await questions.settle(scope, id, "stale-owner", { answer: "invalid" })).toBe(false);
+    expect(await questions.settle(scope, id, runOwner, { answer: "Because…" })).toBe(true);
+    const secondDb = await freshPrismaClient({ truncate: false });
+    const reopened = postgresReviewViewQuestions({ $queryRaw: secondDb.$queryRaw.bind(secondDb), $executeRaw: secondDb.$executeRaw!.bind(secondDb) });
+    expect(await reopened.listForOwner(scope)).toMatchObject([{ id, status: "COMPLETED", answer: "Because…" }]);
+    expect(await reopened.listForOwner(peer)).toEqual([]);
+
+    const cancellationId = (await questions.create(scope, randomUUID(), selected.selection, "Another question", deadline))!.id;
+    expect(await questions.claim(scope, cancellationId, runOwner, deadline)).toBeDefined();
+    expect(await questions.cancel(scope, cancellationId)).toBe(true);
+    expect(await questions.settle(scope, cancellationId, runOwner, { answer: "late answer" })).toBe(false);
+    const expiredId = (await questions.create(scope, randomUUID(), selected.selection, "Expired question", deadline))!.id;
+    expect(await questions.claim(scope, expiredId, "expired-run", deadline)).toBeDefined();
+    await db.$executeRawUnsafe(`UPDATE "ReviewViewQuestion" SET "claimUntil" = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '1 second' WHERE id = $1`, expiredId);
+    expect(await questions.claim(scope, expiredId, "retry-run", deadline)).toBeUndefined();
+    expect(await questions.settle(scope, expiredId, "expired-run", { answer: "late answer" })).toBe(false);
+    await questions.retention.sweep(new Date(), { log() {} });
+    expect(await questions.listForOwner(scope)).toEqual(expect.arrayContaining([expect.objectContaining({ id: expiredId, status: "FAILED" })]));
+    expect(await questions.claim(scope, expiredId, "retry-run", deadline)).toBeUndefined();
+    await tasks.upsertMergeRequestLifecycle({ ...mr, headSha: "d".repeat(40), status: "OPEN", containerId: "", workspacePath: "" });
+    expect(await reopened.listForOwner(scope)).toEqual([]);
+    expect(await reopened.create(scope, randomUUID(), selected.selection, "Stale question", deadline)).toBeUndefined();
+  });
 });
 
 interface RecordedClient {
