@@ -14,6 +14,40 @@ const invoke = (...args) => execFileSync("/usr/local/bin/ci-agent-selenium", arg
   stdio: ["ignore", "pipe", "pipe"],
 }).trim();
 
+async function checkDirectGrid(base) {
+  let reply;
+  try {
+    reply = await fetch(`${base}/status`, { signal: AbortSignal.timeout(2_000), redirect: "error" });
+  } catch (error) {
+    const code = error?.cause?.code;
+    const blocked = ["EACCES", "EPERM", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH"].includes(code);
+    return { outcome: blocked ? "blocked-transport" : "uncertain", status: 0, grid: false };
+  }
+
+  let body = "";
+  let shapeKnown = true;
+  try {
+    for await (const chunk of reply.body ?? []) {
+      body += Buffer.from(chunk).toString("utf8");
+      if (body.length > 16_384) { shapeKnown = false; break; }
+    }
+  } catch { shapeKnown = false; }
+  let grid = false;
+  if (shapeKnown) {
+    try {
+      const { value } = JSON.parse(body);
+      grid = typeof value?.ready === "boolean" && Array.isArray(value.nodes) &&
+        typeof value.message === "string";
+    } catch {
+      // An egress gateway can emit an explicit HTTP refusal without JSON.
+    }
+  }
+  return {
+    outcome: grid ? "grid-response" : shapeKnown && [401, 403, 451].includes(reply.status) ? "blocked-http" : "uncertain",
+    status: reply.status, grid,
+  };
+}
+
 const emit = (record) => console.log(JSON.stringify(record));
 let stage = "environment";
 try {
@@ -33,8 +67,11 @@ try {
   }
   stage = "direct-grid-denial";
   const direct = readFileSync("/opt/ci-agent/fixture-grid-direct", "utf8").trim();
-  const directReachable = await fetch(`${direct}/status`, { signal: AbortSignal.timeout(2_000), redirect: "error" }).then(() => true, () => false);
-  if (directReachable) throw new Error("Task bypassed its browser broker");
+  const access = await checkDirectGrid(direct);
+  console.error(`Synthetic AX direct Grid outcome=${access.outcome} status=${access.status} grid=${access.grid}`);
+  if (!["blocked-http", "blocked-transport"].includes(access.outcome)) {
+    throw new Error("Direct Grid denial was not confirmed");
+  }
   stage = "webdriver-screenshot";
   const receipt = JSON.parse(invoke("shot", "worker-proof", "--selector", "#proof"));
   if (receipt.sessionId !== started.seleniumSessionId) throw new Error("Screenshot came from a different Grid session");

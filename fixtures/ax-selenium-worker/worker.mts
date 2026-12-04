@@ -167,12 +167,15 @@ try {
         }
         if (current.status !== "RUNNING" && current.status !== "PENDING") {
           const logs = await store.getLogs(task.id);
-          const stages = JSON.stringify(logs).matchAll(/Synthetic AX Selenium stage=(environment|webdriver-start|webdriver-page|direct-grid-denial|webdriver-screenshot|viewer-release|webdriver-end)(?=[^a-z-]|$)/gu);
+          const safeProbeInput = JSON.stringify(logs);
+          const stages = safeProbeInput.matchAll(/Synthetic AX Selenium stage=(environment|webdriver-start|webdriver-page|direct-grid-denial|webdriver-screenshot|viewer-release|webdriver-end)(?=[^a-z-]|$)/gu);
+          const direct = safeProbeInput.match(/Synthetic AX direct Grid outcome=(grid-response|blocked-http|blocked-transport|uncertain) status=([0-9]{1,3}) grid=(true|false)/u);
           console.error(JSON.stringify({
             terminal: current.status, phase: current.workerPhase, route: savedRunnerRoute(current),
             checkpoint: current.runnerExecution?.phase, process: Boolean(current.runnerExecution?.processId),
             exit: current.runnerExecution?.exitCode, cause: failureCategory(current.errorMessage),
             agentStage: [...stages].map(match => match[1]), browser: browser.diagnostic(),
+            ...(direct ? { directGrid: { outcome: direct[1], status: Number(direct[2]), grid: direct[3] === "true" } } : {}),
           }));
           throw new Error("Task ended before its browser receipt");
         }
