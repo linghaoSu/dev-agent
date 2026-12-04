@@ -20,7 +20,7 @@ The [usage guide](docs/guide/using-dev-agent.md) also covers fix plans, approval
 
 ## Roadmap
 
-The [roadmap](docs/roadmap.md) lists available capabilities and acceptance checks. See the [GitHub Projects board](https://github.com/users/linghaoSu/projects/4) for the status of each stage.
+The [roadmap](docs/roadmap.md) links the work by stage. [GitHub Issues](https://github.com/linghaoSu/dev-agent/issues) holds the plans and acceptance criteria. The [GitHub Projects board](https://github.com/users/linghaoSu/projects/4) shows their current status. Link each implementation pull request to its tracking issue.
 
 ## Develop locally
 

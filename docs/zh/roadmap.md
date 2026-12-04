@@ -2,7 +2,7 @@
 
 [English](../roadmap.md)
 
-各阶段的当前状态见 [GitHub Projects 看板](https://github.com/users/linghaoSu/projects/4)。
+[GitHub Issues](https://github.com/linghaoSu/dev-agent/issues)记录计划、验收条件和验证结果。[GitHub Projects 看板](https://github.com/users/linghaoSu/projects/4)展示各阶段的当前状态。实施 PR 请链接到对应的跟踪 Issue，以便在原处查看改动和验收记录。
 
 ## 源码已提供
 
@@ -10,13 +10,11 @@
 - 支持 GitLab 项目接入、MR 审查及审查视图，并为支持的任务提供计划审批。CLI 可以经 GitLab 授权跟踪任务输出。
 - 标准 Runner 提供 Codex 和 OpenCode。AX 镜像、Plannotator、Claude Code 和 Cursor 各有独立部署要求。
 
-## 产品推进顺序
+## 阶段跟踪 Issue
 
-| 阶段 | 用户或运维人员能完成的操作 |
-| --- | --- |
-| AX 功能补全 | 使用固定提交和原始输入续接任务，对合并请求发起只读问答，重启后重新打开已缓存的悬停结果。每条链路均对照 Docker 验证，制品交付单独安排。 |
-| 运行环境接口 | 让 Docker 和 AX 执行同一套任务契约，将沙箱特有的行为收敛在各自实现中。 |
-| 控制台重设计 | 按议题或合并请求查看相关任务，切换标签页前先看到通用详情，并能区分群组和项目的设置来源。 |
+- [阶段二 · AX 功能补全](https://github.com/linghaoSu/dev-agent/issues/6)
+- [阶段三 · 运行环境接口](https://github.com/linghaoSu/dev-agent/issues/7)
+- [阶段四 · 控制台重设计](https://github.com/linghaoSu/dev-agent/issues/8)
 
 ## 下一步验收
 

@@ -20,7 +20,7 @@ Dev Agent 为 GitLab 项目执行代码评审和开发任务。你可以在合�
 
 ## 路线图
 
-[路线图](docs/zh/roadmap.md)列出了已有能力和验收条件。各阶段的当前状态见 [GitHub Projects 看板](https://github.com/users/linghaoSu/projects/4)。
+[路线图](docs/zh/roadmap.md)按阶段链接工作项。[GitHub Issues](https://github.com/linghaoSu/dev-agent/issues)记录计划和验收条件，[GitHub Projects 看板](https://github.com/users/linghaoSu/projects/4)展示阶段状态。实施 PR 请链接到对应的 Issue。
 
 ## 本地开发
 
