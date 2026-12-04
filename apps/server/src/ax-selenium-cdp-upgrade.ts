@@ -31,9 +31,9 @@ export function createAxSeleniumCdpUpgrade(options: {
     const disconnect = () => caller.abort();
     socket.once("close", disconnect);
     const signal = AbortSignal.any([handshake, caller.signal]);
-    const cancelHandshake = () => socket.destroy();
-    signal.addEventListener("abort", cancelHandshake, { once: true });
     let upstream: InstanceType<typeof WebSocket> | undefined;
+    const cancelHandshake = () => { upstream?.terminate(); socket.destroy(); };
+    signal.addEventListener("abort", cancelHandshake, { once: true });
     try {
       const input = await options.authenticate(grant, signal);
       const target = input && await options.broker.resolveCdp(input, sessionId);
@@ -72,9 +72,13 @@ export function createAxSeleniumCdpUpgrade(options: {
           if (checking) return;
           checking = true;
           const deadline = AbortSignal.any([untilClosed.signal, AbortSignal.timeout(handshakeMs)]);
+          deadline.addEventListener("abort", stop, { once: true });
           void options.authenticate(grant, deadline).then(current => current && options.broker.resolveCdp(current, sessionId)).then(current => {
             if (deadline.aborted || !current || current.closed !== target.closed || current.endpoint !== target.endpoint) stop();
-          }, stop).finally(() => { checking = false; });
+          }, stop).finally(() => {
+            deadline.removeEventListener("abort", stop);
+            checking = false;
+          });
         }, handshakeMs);
         timer.unref();
         untilClosed.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
