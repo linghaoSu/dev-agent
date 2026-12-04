@@ -9,12 +9,12 @@ import type { RunnerExecutionCheckpoint } from "../packages/shared/src/types.ts"
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
 import { axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, checkpointAxSessionRuntime, completeAxSessionCleanup, ownedAxSessionRuntime, readAxSessionCheckpoint, renewAxSessionRuntime, setAxSessionWorkspace,
   type AxSessionCheckpoint, type AxSessionCleanupFailedAttempt } from "../apps/server/src/ax-session-runtime.ts";
-import { prepareAxSessionWorkspace } from "../apps/server/src/ax-session-workspace.ts";
+import { prepareAxSessionWorkspace } from "../apps/server/src/runtime/ax/session/workspace.ts";
 import { retireTaskAxSandbox } from "../apps/server/src/ax-retention.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey, axMergeRequestWriterKey, bindAxCredentialExecution, claimAxSandboxRetirement,
   releaseAxCredentialReservation, releaseAxUnstartedCredentialReservation, releaseAxWorkspaceWriter, writeAxReservedCredential } from "../apps/server/src/ax-credential-reservation.ts";
-import { reconcileExitedAxSession, startOrRecoverAxSession } from "../apps/server/src/ax-session-execution.ts";
+import { reconcileExitedAxSession, startOrRecoverAxSession } from "../apps/server/src/runtime/ax/session/execution.ts";
 import { createAxSessionOutput } from "../apps/server/src/runtime/ax/session/output.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 import { recoverAxExecution } from "../packages/runner/src/ax/execution.ts";
