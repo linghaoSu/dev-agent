@@ -121,7 +121,7 @@ try {
       return {
         id: initiating ? 1 : 42,
         username: initiating ? "fixture" : "synthetic-viewer",
-        scopes: initiating ? ["api"] : ["read_api"],
+        scopes: initiating ? ["api", "write_repository"] : ["read_api"],
         accessToken: initiating ? "synthetic-initiator-token" : "synthetic-viewer-token",
         accessTokenExpiresAt: new Date(Date.now() + 120_000).toISOString(),
       };
@@ -210,13 +210,16 @@ try {
           const url = `/api/tasks/${task.id}/cancel`;
           const missingOrigin = await app.inject({ method: "POST", url, headers: { cookie: initiatorCookie } });
           assert.equal(missingOrigin.statusCode, 403);
+          assert.equal(missingOrigin.json().error, "GitLab origin rejected");
           const denied = await app.inject({ method: "POST", url, headers: { cookie, origin } });
-          assert([403, 404].includes(denied.statusCode));
+          assert.equal(denied.statusCode, 403);
+          assert.equal(denied.json().error, "GitLab write authorization required");
           const stillRunning = await store.getTask(task.id);
           assert.equal(stillRunning?.status, "RUNNING");
           assert.equal(stillRunning?.runnerExecution?.processId, runningProcess.processId);
           const request = await app.inject({ method: "POST", url, headers: { cookie: initiatorCookie, origin } });
           assert.equal(request.statusCode, 200);
+          assert.equal(request.json().cancelled, true);
         }
         const terminal = await waitFor(async () => {
           const current = await store.getTask(task.id);
