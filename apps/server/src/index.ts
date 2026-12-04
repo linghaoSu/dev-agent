@@ -6,7 +6,7 @@ import { createTaskLaunchGate } from "./task-launch-request.ts";
 import { createLaunchRunnerSupport, launchRouteConfig } from "./launch-runner-support.ts";
 import { createRunnerMergeRequestAutoFixDecider } from "./auto-fix-decider.ts";
 import { axGuestAuthWarning } from "./ax-client-options.ts";
-import { deprecatedReviewViewEnv, gitlabUserAuthConfigured, loadConfig } from "./config.ts";
+import { DEFAULT_RETENTION_CONFIG, deprecatedReviewViewEnv, effectiveReviewViewTtlDays, gitlabUserAuthConfigured, loadConfig } from "./config.ts";
 import { assertCredentialScopeConfig } from "./credential-injection.ts";
 import {
   createCredentialAttributionResolver,
@@ -460,6 +460,12 @@ if (userAuth.enabled) {
   });
 }
 const app = await createServerApp({
+  ...(privateReviewQuestions.privateTasks ? { privateReviewQuestions: {
+    questions: privateReviewQuestions.questions,
+    privateTasks: privateReviewQuestions.privateTasks,
+    handlers: taskHandlerRegistry,
+    expiresAt: () => new Date(Date.now() + effectiveReviewViewTtlDays(config.retention ?? DEFAULT_RETENTION_CONFIG) * 86_400_000),
+  } } : {}),
   hoverDiffPostgres,
   config,
   codexGatewayHistory,
