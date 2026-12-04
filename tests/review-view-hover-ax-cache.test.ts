@@ -7,7 +7,7 @@ const input = {
   lockfile: Buffer.from("lockfileVersion: 9.0\n"), pnpmVersion: "10.33.4",
   runnerImageDigest: `sha256:${"b".repeat(64)}`, runnerPlatform: "linux/amd64", registryPolicySha256: "c".repeat(64),
 };
-const cacheAtespace = "ci-agent-1001-cache";
+const cacheAtespace = "dev-agent-cache";
 const owner = "durable-hover-task";
 const findByOwner = async () => undefined;
 const source = { atespace: cacheAtespace, name: "cache-source", uid: "source-uid" };

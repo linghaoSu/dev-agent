@@ -8,12 +8,12 @@ import { AxSubstrateCacheClient, CachePublicationNotSentError, loadSubstrateCach
 
 import { createAxMtlsFixture } from "./helpers/ax-mtls-fixture.ts";
 
-const atespace = "ci-agent-1001-cache";
+const atespace = "dev-agent-cache";
 const template = { atespace, name: `tool-cache-v1-${"a".repeat(40)}`, uid: "template-uid" };
 const source = { atespace, name: "generation-1", uid: "tag-uid" };
 const actorRef = { atespace, name: "cache-actor" };
 const actorIdentity = { ...actorRef, uid: "actor-uid" };
-const snapshotPrefix = "s3://example/snapshots/ci-agent-1001-tool-cache/";
+const snapshotPrefix = "s3://example/snapshots/dev-agent-tool-cache/";
 const snapshot = { snapshotUri: `${snapshotPrefix}tag-uid/checkpoint`, contentScope: 2 };
 const suspended = { metadata: actorIdentity, actorTemplate: template, sourceTag: source,
   status: { state: 4, currentActorTemplateUid: template.uid, externalSnapshot: snapshot } };

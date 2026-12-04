@@ -15,7 +15,7 @@ const execFileAsync = promisify(execFile);
 
 type Db = Parameters<typeof postgresAxHoverCacheCatalog>[0] & Parameters<typeof truncateAllTables>[0] & { $disconnect(): Promise<void> };
 
-const scope = { projectId: 1001, cacheAtespace: "ci-agent-1001-cache" };
+const scope = { projectId: 1001, cacheAtespace: "dev-agent-cache" };
 const cacheInput = {
   projectId: scope.projectId, gitlabUrl: "https://gitlab.example", installRoot: "", lockfile: Buffer.from("pinned-lock"),
   pnpmVersion: "10.33.4", runnerImageDigest: "sha256:" + "a".repeat(64), runnerPlatform: "linux/amd64",

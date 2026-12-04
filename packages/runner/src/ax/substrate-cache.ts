@@ -6,7 +6,7 @@ import { loadSync } from "@grpc/proto-loader";
 import { validateAxTaskRef, type AxTaskRef } from "./client.ts";
 import { unaryRpc } from "./grpc.ts";
 
-const CACHE_ATESPACE = "ci-agent-1001-cache";
+const CACHE_ATESPACE = "dev-agent-cache";
 const PRIVATE = 1;
 const DATA = 2;
 const RESUMING = 1;
@@ -125,7 +125,7 @@ export class AxSubstrateCacheClient {
     if (!address.trim() || !Number.isSafeInteger(this.timeoutMs) || this.timeoutMs <= 0 ||
         !Number.isSafeInteger(this.publishTimeoutMs) || this.publishTimeoutMs <= 0 ||
         !sameRef(template, refInCacheSpace(template.name)) || !/^tool-cache-v1-[0-9a-f]{40}$/.test(template.name) || !template.uid ||
-        !/^s3:\/\/[a-z0-9][a-z0-9.-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*\/ci-agent-1001-tool-cache\/$/.test(snapshotPrefix) ||
+        !/^s3:\/\/[a-z0-9][a-z0-9.-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*\/dev-agent-tool-cache\/$/.test(snapshotPrefix) ||
         (insecure && (!/^127\.0\.0\.1:[0-9]+$/.test(address) || tokenFile || caFile || authority))) throw new Error("Invalid Substrate cache connection or profile");
     this.template = { ...refInCacheSpace(template.name), uid: template.uid };
     const credentials = insecure ? grpc.credentials.createInsecure() : grpc.credentials.createSsl(caFile ? readFileSync(caFile) : undefined);
