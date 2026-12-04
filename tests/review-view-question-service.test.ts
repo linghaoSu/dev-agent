@@ -1,8 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import Fastify from "fastify";
 import { expect, it, vi } from "vitest";
 
 import type { DiffSnapshot } from "../packages/shared/src/index.ts";
+import { largeSample } from "../apps/web/src/views/review/dev-large-fixture.ts";
 import { setOauthUser, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { loadConfig, type AppConfig } from "../apps/server/src/config.ts";
 import { registerRequestGuards } from "../apps/server/src/http/request-guards.ts";
@@ -15,7 +22,8 @@ import { reviewViewQuestionService } from "../apps/server/src/modules/review-vie
 import { InMemoryStore } from "../apps/server/src/store.ts";
 
 async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestionService>[0]["enqueue"]>,
-  http?: Pick<ReviewViewQuestionRoutesDeps, "config" | "privateTasks" | "tasks">) {
+  http?: Pick<ReviewViewQuestionRoutesDeps, "config" | "privateTasks" | "tasks">,
+  browserOrigin?: () => string) {
   const store = new InMemoryStore();
   const projectId = 3;
   const mergeRequestIid = 7;
@@ -32,7 +40,16 @@ async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestio
   }] };
   await store.upsertMergeRequestLifecycle(lifecycle);
   const { view } = await store.createReviewView({ ...lifecycle, baseSha, startSha, reviewTaskId: "review", status: "GENERATING" });
-  await store.updateReviewView(view.id, { status: "READY", viewTaskId: "producer", diff });
+  const pageSample = browserOrigin ? largeSample().content : undefined;
+  const sampleUnit = pageSample?.units[0];
+  const sampleGroup = pageSample?.groups[0];
+  await store.updateReviewView(view.id, { status: "READY", viewTaskId: "producer", diff,
+    ...(pageSample && sampleUnit && sampleGroup ? { view: { ...pageSample,
+      units: [{ ...sampleUnit, hunkIds: ["hunk"], hunkCount: 1 }],
+      groups: [{ ...sampleGroup, unitIds: [sampleUnit.unitId], hunkCount: 1 }],
+      readingOrder: [sampleUnit.unitId],
+    } } : {}),
+  });
   const questions = memoryReviewViewQuestions(store);
   const mr = { id: 8, iid: mergeRequestIid, project_id: projectId, sha: headSha, state: "opened",
     source_project_id: 4, source_branch: "fork-edits", target_branch: "main",
@@ -48,21 +65,21 @@ async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestio
   const input = { fileId: "file", headSha, baseSha, requestId: randomUUID(), question: "Why this change?",
     anchor: { hunkId: "hunk", side: "old", line: 1 } } as const;
   const app = Fastify();
+  const authenticate = (request: { headers: Record<string, unknown> }): AuthenticatedGitLabUser | undefined => {
+    const cookie = typeof request.headers.cookie === "string" ? request.headers.cookie : "";
+    const id = Number(browserOrigin ? /(?:^|; )fixture-owner=(21|22)(?:;|$)/.exec(cookie)?.[1] : request.headers["test-user"]);
+    if (!id) return;
+    return { id, username: `viewer-${id}`, scopes: id === 24 ? ["read_user"] : ["read_api"],
+      accessToken: "synthetic-oauth", accessTokenExpiresAt: "2030-01-01T00:00:00Z" };
+  };
   if (http) registerRequestGuards(app, {
-    config: { publicBaseUrl: "https://console.example.test" } as AppConfig,
-    userAuth: { enabled: true, async authenticate(request) {
-      if (!request.headers["test-user"]) return undefined;
-      return { id: Number(request.headers["test-user"]), username: "viewer", scopes: ["read_api"],
-        accessToken: "synthetic-oauth", accessTokenExpiresAt: "2030-01-01T00:00:00Z" };
-    } },
+    config: { get publicBaseUrl() { return browserOrigin?.() ?? "https://console.example.test"; } } as AppConfig,
+    userAuth: { enabled: true, async authenticate(request) { return authenticate(request); } },
     isReaderPost: (method, path) => moduleRequestHooks(true).some(hook => hook.isReaderPost?.(method, path)),
   });
-  // These endpoints only let the test exercise the request-scoped OAuth input.
   app.addHook("preHandler", async request => {
-    if (!request.headers["test-user"]) return;
-    const id = Number(request.headers["test-user"]);
-    setOauthUser(request, { id, username: "viewer", scopes: id === 24 ? ["read_user"] : ["read_api"],
-      accessToken: "synthetic-oauth", accessTokenExpiresAt: "2030-01-01T00:00:00Z" });
+    const user = authenticate(request);
+    if (user) setOauthUser(request, user);
   });
   if (http) {
     const privateQuestionsAvailable = registerReviewViewQuestionRoutes(app, {
@@ -80,7 +97,7 @@ async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestio
   app.get("/", request => service.list(request, view.id));
   const use = (userId: number, payload?: typeof input) =>
     app.inject({ method: payload ? "POST" : "GET", url: "/", headers: { "test-user": String(userId) }, payload });
-  return { app, store, view, lifecycle, input, use, mr, getMergeRequest, getProjectAccessLevel, projectAccess, gitlabForUser, getProject };
+  return { app, store, questions, view, lifecycle, input, use, mr, getMergeRequest, getProjectAccessLevel, projectAccess, gitlabForUser, getProject };
 }
 
 it("takes the owner from the read-only OAuth session and prevents another authorized viewer from reading the question", async () => {
@@ -199,3 +216,123 @@ it("requires actual AX routing before writing or enqueueing a private review que
     await test.app.close();
   }
 });
+
+it.skipIf(!process.env.WEBTTY_TEST_CHROMIUM)("renders a selected-line question and isolates answers in two Chromium profiles", async () => {
+  let origin = "";
+  const submissions: Array<{ owner: number; side: string; line: number }> = [];
+  const create: ReviewViewQuestionRoutesDeps["privateTasks"]["create"] = async (scope, requestId, selection, question, expiresAt) => {
+    submissions.push({ owner: scope.gitlabUserId, side: selection.anchor.side, line: selection.anchor.line });
+    const created = await test.questions.create!(scope, requestId, selection, question, expiresAt);
+    if (!created) return;
+    await test.questions.claim(scope, created.id, "fixture", expiresAt);
+    if (!await test.questions.settle(scope, created.id, "fixture", { answer: `synthetic answer ${scope.gitlabUserId}` })) {
+      throw new Error("The synthetic answer was not persisted");
+    }
+    return { questionId: created.id, taskId: "synthetic-queue-task" };
+  };
+  const test = await fixture(undefined, {
+    config: { runnerBackend: "docker", axProjects: ["sample/review"] }, privateTasks: { create },
+    tasks: { enqueue: async () => {} },
+  }, () => origin);
+  const results = new Map<number, (value: unknown) => void>();
+  const program = String.raw`
+    import { createRoot } from "react-dom/client";
+    import { BrowserRouter } from "react-router-dom";
+    import { ReviewViewPage } from "./src/views/review/ReviewViewPage.tsx";
+
+    const marker = Number(new URLSearchParams(location.search).get("fixtureOwner"));
+    const other = marker === 21 ? 22 : 21;
+    Object.defineProperty(crypto, "randomUUID", { value: undefined });
+    const root = document.querySelector("main");
+    createRoot(root).render(<BrowserRouter><ReviewViewPage id={root.dataset.view} /></BrowserRouter>);
+
+    async function wait(describe, predicate) {
+      const deadline = performance.now() + 8000;
+      while (performance.now() < deadline) {
+        const found = predicate();
+        if (found) return found;
+        await new Promise(resolve => requestAnimationFrame(resolve));
+      }
+      throw new Error(describe);
+    }
+    const button = (label, parent = document) => Array.from(parent.querySelectorAll("button"))
+      .find(node => node.textContent.trim() === label);
+    async function exercise() {
+      const line = await wait("deleted row selectable", () => [...document.querySelectorAll("tr")]
+        .find(row => row.textContent.includes("old") && row.querySelector(".rv-line-select"))
+        ?.querySelector(".rv-line-select"));
+      line.click();
+      (await wait("Ask Agent action rendered", () => button("询问 Agent"))).click();
+      const dialog = await wait("private question dialog", () => document.querySelector("dialog[open][aria-label='私有提问']"));
+      const field = dialog.querySelector("textarea");
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, "synthetic question " + marker);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      const submit = await wait("enabled submit button", () => {
+        const candidate = button("提交私有提问", dialog);
+        return candidate && !candidate.disabled ? candidate : undefined;
+      });
+      submit.click();
+      await wait("owner answer rendered", () => dialog.textContent.includes("synthetic answer " + marker));
+      const response = await fetch("/api/review-views/" + root.dataset.view + "/questions");
+      const data = await response.json();
+      return { marker, ownAnswer: dialog.textContent.includes("synthetic answer " + marker),
+        otherAnswer: dialog.textContent.includes("synthetic answer " + other),
+        questions: data.questions.map(question => question.question), cache: response.headers.get("cache-control") };
+    }
+    const report = value => fetch("/fixture-result/" + marker, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(value),
+    });
+    exercise().then(report, error => report({ error: error.message }));
+  `;
+  const resolve = createRequire(import.meta.url);
+  const esbuild = createRequire(resolve.resolve("../apps/web/node_modules/vite/package.json"))("esbuild") as {
+    build(options: Record<string, unknown>): Promise<{ outputFiles: Array<{ text: string }> }>;
+  };
+  try {
+    const compiled = await esbuild.build({
+      bundle: true, write: false, jsx: "automatic", platform: "browser", format: "esm",
+      define: { "import.meta.env.DEV": "false" },
+      alias: { "@": path.resolve("apps/web/src") },
+      stdin: { contents: program, loader: "tsx", resolveDir: path.resolve("apps/web") },
+    });
+    test.app.get("/fixture", async (request, reply) => {
+      const owner = Number((request.query as { fixtureOwner?: string }).fixtureOwner);
+      if (owner !== 21 && owner !== 22) return reply.code(400).send();
+      return reply.header("Set-Cookie", `fixture-owner=${owner}; Path=/; HttpOnly; SameSite=Strict`).type("text/html")
+        .send(`<!doctype html><meta charset="utf-8"><main data-view="${test.view.id}"></main><script type="module" src="/fixture.js"></script>`);
+    });
+    test.app.get("/fixture.js", (_request, reply) => reply.type("text/javascript").send(compiled.outputFiles[0]!.text));
+    test.app.post<{ Params: { owner: string } }>("/fixture-result/:owner", (request, reply) => {
+      results.get(Number(request.params.owner))?.(request.body);
+      return reply.code(204).send();
+    });
+    origin = await test.app.listen({ host: "127.0.0.1", port: 0 });
+    for (const owner of [21, 22]) {
+      const profile = await mkdtemp(path.join(tmpdir(), "review-question-chromium-"));
+      const observed = new Promise(resolveResult => results.set(owner, resolveResult));
+      const child = spawn(process.env.WEBTTY_TEST_CHROMIUM!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
+        "--disable-gpu", "--no-first-run", `--user-data-dir=${profile}`, `${origin}/fixture?view=files&file=file&fixtureOwner=${owner}`],
+      { stdio: "ignore" });
+      const closed = once(child, "close");
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const result = await Promise.race([
+          observed,
+          closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
+          new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error("No rendered UI receipt")), 18_000); }),
+        ]);
+        expect(result).toEqual({
+          marker: owner, ownAnswer: true, otherAnswer: false, questions: [`synthetic question ${owner}`], cache: "private, no-store",
+        });
+      } finally {
+        clearTimeout(timeout);
+        child.kill();
+        await closed;
+        await rm(profile, { recursive: true, force: true });
+      }
+    }
+    expect(submissions).toEqual([{ owner: 21, side: "old", line: 1 }, { owner: 22, side: "old", line: 1 }]);
+  } finally {
+    await test.app.close();
+  }
+}, 60_000);
