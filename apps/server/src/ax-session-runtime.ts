@@ -238,7 +238,8 @@ export async function checkpointAxSessionRuntime(db: PrismaClient, input: Sessio
     if (previous.workspaceDeleteIntent && !isDeepStrictEqual({ ...input.checkpoint, revision: previous.revision }, previous)) {
       throw new Error("AX Session workspace deletion intent cannot be replaced");
     }
-    if (input.checkpoint.workspaceDeleteIntent && !previous.workspaceDeleteIntent &&
+    const recordsWorkspaceDeletion = input.checkpoint.workspaceDeleteIntent && !previous.workspaceDeleteIntent;
+    if (recordsWorkspaceDeletion &&
         (session.status !== "CLOSED" || !isPreparedAxSessionWorkspace(previous, input) ||
           !isDeepStrictEqual({ ...input.checkpoint, revision: previous.revision, workspaceDeleteIntent: undefined },
             { ...previous, workspaceDeleteIntent: undefined }))) {
@@ -310,7 +311,7 @@ export async function checkpointAxSessionRuntime(db: PrismaClient, input: Sessio
           input.checkpoint.execution.executionId === axSessionExecutionId(input.sessionId, input.gitlabUserId, "agent"))) {
       throw new Error("AX Session cannot replace its saved execution");
     }
-    if (["prepared", "starting"].includes(input.checkpoint.phase) &&
+    if (!recordsWorkspaceDeletion && ["prepared", "starting"].includes(input.checkpoint.phase) &&
         (session.status !== "OPEN" || session.expiresAt <= await databaseNow(tx))) throw new Error("AX Session startup is closed or expired");
     const saved = await tx.axSessionRuntime.update({ where: { sessionId: input.sessionId }, data: {
       checkpointJson: input.checkpoint as unknown as Prisma.InputJsonValue,
