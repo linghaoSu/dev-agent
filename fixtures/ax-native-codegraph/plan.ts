@@ -21,6 +21,7 @@ for (const mode of ["enabled", "disabled"] as const) {
     env: {
       CODEGRAPH_INSTALL_ENABLED: mode === "enabled" ? "1" : "0",
       CODEGRAPH_INIT_ENABLED: "1", CODEGRAPH_TELEMETRY: "0",
+      RUST_LOG: "warn,codex_core::mcp=debug,codex_rmcp_client=debug",
       CODEX_HOME: `${executionRoot}/.ci-agent/executions/${executionId}/private/.codex`,
     },
     privateFiles: [{ path: ".codex/auth.json", content: JSON.stringify({ OPENAI_API_KEY: "synthetic-codegraph-fixture-key" }) }],

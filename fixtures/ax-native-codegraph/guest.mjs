@@ -1,8 +1,9 @@
 import { strict as assert } from "node:assert";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { responseStream } from "./codex-responses-fixture.mjs";
 
@@ -60,8 +61,9 @@ const upstream = createServer(async (request, reply) => {
       assert(!body.includes(marker));
       if (!tool && parsed.tools?.some(entry => entry.type === "tool_search" && entry.execution === "client")) {
         receipt.discovered = true;
+        receipt.searchAdvertisedCodeGraph = /codegraph/i.test(parsed.tools.find(entry => entry.type === "tool_search")?.description ?? "");
         return responded(toolStream({ type: "tool_search_call", id: "tsc_graph", call_id: "search_graph",
-          execution: "client", status: "completed", arguments: { query: "codegraph_explore" } }, parsed.model));
+          execution: "client", status: "completed", arguments: { query: "codegraph explore source code symbols definitions and call relationships", limit: 32 } }, parsed.model));
       }
     }
     if (receipt.requests === (receipt.discovered ? 2 : 1)) {
@@ -76,7 +78,7 @@ const upstream = createServer(async (request, reply) => {
       const describe = entries => (entries ?? []).slice(0, 20).map(entry => ({
         type: entry.type, name: entry.name, tools: entry.tools?.slice(0, 8).map(nested => nested.name),
       }));
-      assert(available, `No CodeGraph tool; discovered=${JSON.stringify(describe(discovery?.tools))}; initial=${JSON.stringify(describe(parsed.tools)).slice(0, 400)}`);
+      assert(available, `No CodeGraph tool; searchAdvertisedCodeGraph=${receipt.searchAdvertisedCodeGraph}; discovered=${JSON.stringify(describe(discovery?.tools))}; initial=${JSON.stringify(describe(parsed.tools)).slice(0, 400)}`);
       return responded(callTool(available, parsed.model));
     }
     const output = parsed.input?.find(item => item.type === "function_call_output" && item.call_id === "call_graph");
@@ -103,6 +105,47 @@ async function checkout(workspace) {
   const sha = stdout.trim();
   await git("checkout", "--detach", sha);
   return { git, sha };
+}
+
+// Diagnostic only: the assertion above still requires Codex itself to discover and call the tool.
+async function probeCodeGraphMcp(workspace, home) {
+  const child = spawn("codegraph", ["serve", "--mcp"], {
+    cwd: workspace,
+    env: { ...process.env, HOME: home, CODEX_HOME: path.join(home, ".codex"), CODEGRAPH_TELEMETRY: "0" },
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  const lines = createInterface({ input: child.stdout });
+  let phase = "initialize";
+  let timer;
+  const send = value => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n");
+  try {
+    return await new Promise(resolve => {
+      timer = setTimeout(() => resolve(`${phase}:timeout`), 8000);
+      child.once("error", error => resolve(`spawn:${error.code}`));
+      child.stdin.once("error", error => resolve(`${phase}:${error.code}`));
+      child.once("exit", (code, signal) => resolve(`${phase}:exit:${code ?? signal}`));
+      lines.on("line", line => {
+        let message;
+        try { message = JSON.parse(line); } catch { return; }
+        if (message.id === 1 && message.result?.protocolVersion) {
+          phase = "tools/list";
+          send({ method: "notifications/initialized" });
+          send({ id: 2, method: "tools/list", params: {} });
+        } else if (message.id === 2 && Array.isArray(message.result?.tools)) {
+          resolve(`initialized; tools=${message.result.tools.map(tool => tool.name).join(",")}`);
+        } else if ((message.id === 1 || message.id === 2) && message.error) {
+          resolve(`${phase}:error:${message.error.code}`);
+        }
+      });
+      send({ id: 1, method: "initialize", params: {
+        protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "fixture", version: "1" },
+      } });
+    });
+  } finally {
+    clearTimeout(timer);
+    lines.close();
+    child.kill();
+  }
 }
 
 async function testLaunch(launch) {
@@ -143,7 +186,8 @@ async function testLaunch(launch) {
     const mcp = await exec("codex", ["mcp", "get", "codegraph", "--json"], {
       cwd: workspace, env: { ...process.env, HOME: home, CODEX_HOME: path.join(home, ".codex") }, timeout: 5000,
     }).then(({ stdout }) => stdout.trim().slice(0, 300), ({ stderr }) => String(stderr).slice(0, 180));
-    throw new Error(`${mode}: ${receipt.failure ?? error.message}; configured=${mcpSection}; mcp=${mcp}; ${String(error.stderr ?? "").slice(-750)}; events=${diagnostic}`);
+    const stdio = await probeCodeGraphMcp(workspace, home);
+    throw new Error(`${mode}: stdio=${stdio}; ${receipt.failure ?? error.message}; configured=${mcpSection}; mcp=${mcp}; ${String(error.stderr ?? "").split("\n").filter(line => /mcp|codegraph/i.test(line)).slice(-14).join("\n").slice(-2400)}; events=${diagnostic}`);
   } finally {
     await rm(execution.directory, { recursive: true, force: true });
     await rm(workspace, { recursive: true, force: true });
