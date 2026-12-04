@@ -60,6 +60,7 @@ import type { TaskConsoleHooks, TaskHandler } from "../ports/task-handler.ts";
 import type { ModuleLifecycleHooks, ModuleRequestHooks } from "../ports/module-hooks.ts";
 import type { TaskStore } from "../store.ts";
 import { closeReviewViewsOfLifecycle, isReviewViewReaderPost } from "./review-view/http/views.ts";
+import { isReviewViewQuestionReaderPost } from "./review-view/http/questions.ts";
 import { preemptStaleReviewViews } from "./review-view/task.ts";
 import { reviewViewConsoleHooks, type ReviewViewConsoleDeps } from "./review-view/console.ts";
 
@@ -76,8 +77,9 @@ export interface CapabilityModuleDeps {
  * 各模块的请求分类钩子（ports/module-hooks.ts，1.3 H6b-1）：审查视图的「读者 POST」。app.ts 合成后注入请求守卫。
  * 取代原来对 isReviewViewReaderPost 的再导出（debt-list D-16）；组合根只导出模块工厂与汇总函数，不再导出模块内部函数。
  */
-export function moduleRequestHooks(): ModuleRequestHooks[] {
-  return [{ isReaderPost: isReviewViewReaderPost }];
+export function moduleRequestHooks(privateReviewQuestions = false): ModuleRequestHooks[] {
+  return [{ isReaderPost: isReviewViewReaderPost },
+    ...(privateReviewQuestions ? [{ isReaderPost: isReviewViewQuestionReaderPost }] : [])];
 }
 
 /**
@@ -120,6 +122,7 @@ export interface CapabilityModuleAssemblyDeps {
   /** 凭证加密密钥（1.6 C5b），与 copilotAuth 一起交给模型凭证端口。 */
   credentialEncryptionKey: ModulePortsDeps["encryptionKey"];
   hasProjectAccess: ReviewViewModuleDeps["hasProjectAccess"];
+  privateReviewQuestions?: ReviewViewModuleDeps["privateQuestions"];
   gitlabClient: { getMergeRequest: (projectId: number, iid: number) => ReturnType<NonNullable<ReviewViewModuleDeps["getMergeRequest"]>> } | undefined;
   outputFilter: ProjectProfileModuleDeps["outputFilter"];
   restoredFindingReporter: ProjectProfileModuleDeps["reporter"];
@@ -133,7 +136,7 @@ export interface CapabilityModuleAssemblyDeps {
 export function registerCapabilityModules(
   fastify: FastifyInstance,
   {
-    injectedModulePorts, store, config, userAuth, queue, gitlabBot, copilotAuth, credentialEncryptionKey, hasProjectAccess, gitlabClient, outputFilter, restoredFindingReporter,
+    injectedModulePorts, store, config, userAuth, queue, gitlabBot, copilotAuth, credentialEncryptionKey, hasProjectAccess, gitlabClient, outputFilter, restoredFindingReporter, privateReviewQuestions,
   }: CapabilityModuleAssemblyDeps,
 ): ModulePorts {
   // Capability modules (modules/index.ts): one set of platform ports (module-ports.ts) for all of them;
@@ -156,6 +159,7 @@ export function registerCapabilityModules(
       config,
       userAuth,
       hasProjectAccess,
+      ...(privateReviewQuestions ? { privateQuestions: privateReviewQuestions } : {}),
       ...(gitlabClient?.getMergeRequest
         ? { getMergeRequest: (projectId: number, iid: number) => gitlabClient.getMergeRequest(projectId, iid) }
         : {}),

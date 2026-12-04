@@ -1265,6 +1265,8 @@ export interface ReviewViewStartResponse {
  * console only enables or disables buttons from this, never infers it.
  */
 export interface ReviewViewCapabilities {
+  /** The current viewer can submit a private question on this exact AX view. */
+  privateQuestions?: boolean;
   regenerate: boolean;
   approve: boolean;
   adopt: boolean;

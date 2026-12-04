@@ -15,6 +15,7 @@ import { CodeIndexService } from "../../services/code-index/service.ts";
 import type { TaskStore } from "../../store.ts";
 import { registerReviewViewCommentRoutes } from "./http/comments.ts";
 import { registerReviewViewSettingsRoutes } from "./http/settings.ts";
+import { registerReviewViewQuestionRoutes, type ReviewViewQuestionRoutesDeps } from "./http/questions.ts";
 import { registerReviewViewRoutes } from "./http/views.ts";
 import { lookupPreparer } from "./lookup-prepare.ts";
 import { LookupService, cleanupLookupLeftovers, lookupOwner } from "./lookup.ts";
@@ -25,6 +26,7 @@ export interface ReviewViewModuleDeps {
   config: AppConfig;
   userAuth: GitLabUserAuth;
   hasProjectAccess: (request: FastifyRequest, projectId: number, minimumAccessLevel: number) => Promise<boolean>;
+  privateQuestions?: Pick<ReviewViewQuestionRoutesDeps, "questions" | "privateTasks" | "handlers" | "expiresAt">;
   /** Tells a merged MR from a closed one on the read-only banner; optional. */
   getMergeRequest?: (projectId: number, mergeRequestIid: number) => Promise<GitLabMergeRequestDetails>;
 }
@@ -69,6 +71,11 @@ export function createReviewViewModule(deps: ReviewViewModuleDeps): CapabilityMo
       const codeIndexStore = hover
         ? new CodeIndexService({ storage: ports.storage, enabled: hover.codeIndexEnabled, maxBytes: hover.codeIndexMaxBytes }).storeFor("review-view")
         : undefined;
+      const privateQuestionsAvailable = deps.privateQuestions
+        ? registerReviewViewQuestionRoutes(fastify, {
+          ...deps.privateQuestions, views: store, config, gitlab: ports.gitlab, tasks: ports.tasks,
+        })
+        : undefined;
       registerReviewViewSettingsRoutes(fastify, { store, config, userAuth: deps.userAuth });
       registerReviewViewRoutes(fastify, {
         store,
@@ -76,6 +83,7 @@ export function createReviewViewModule(deps: ReviewViewModuleDeps): CapabilityMo
         hasProjectAccess: deps.hasProjectAccess,
         enqueueTask: (taskId) => ports.tasks.enqueue(taskId),
         tasks: ports.tasks,
+        ...(privateQuestionsAvailable ? { privateQuestionsAvailable } : {}),
         ...(codeIndexStore ? { codeIndexStore } : {}),
         ...(hover ? { hoverDiffs: fileReviewViewHoverDiffStore(ports.storage.dataRoot("diffs")) } : {}),
         ...(deps.getMergeRequest ? { getMergeRequest: deps.getMergeRequest } : {}),

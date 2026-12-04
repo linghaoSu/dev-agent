@@ -1,8 +1,9 @@
-import type { GitLabClient } from "@ci-agent/gitlab";
+import { GitLabRequestError, isGitLabNotFoundError, type GitLabClient, type GitLabMergeRequestDetails } from "@ci-agent/gitlab";
 import type { FastifyRequest } from "fastify";
 
 import { hasReadScope, oauthUserFromRequest, type AuthenticatedGitLabUser } from "../../http/gitlab-user-auth.ts";
 import { REPORTER_ACCESS } from "../../http/route-access.ts";
+import type { GitLabAccessPort } from "../../ports/gitlab-access.ts";
 import type { PrivateQuestionRoute } from "../../ports/review-view-question.ts";
 import type { ReviewViewRecord } from "../../store.ts";
 import { reviewViewAskSelection } from "./ask-selection.ts";
@@ -11,21 +12,35 @@ import { notCurrentReason, type CurrentViewStore } from "./hover.ts";
 
 interface ReviewViewQuestionServiceDeps {
   views: CurrentViewStore;
-  questions: Pick<ReviewViewQuestionStore, "create" | "listForOwner">;
-  gitlabForUser: (user: AuthenticatedGitLabUser) => Pick<GitLabClient, "getProjectAccessLevel" | "getMergeRequest"> & Partial<Pick<GitLabClient, "getProject">>;
+  questions: Pick<ReviewViewQuestionStore, "listForOwner"> & Partial<Pick<ReviewViewQuestionStore, "create">>;
+  gitlabForUser: (user: AuthenticatedGitLabUser) => Pick<GitLabClient, "getMergeRequest"> & Partial<Pick<GitLabClient, "getProject" | "getProjectAccessLevel">>;
+  projectAccess?: GitLabAccessPort["projectAccess"];
   expiresAt: () => Date;
+  acceptsRoute?: (route: PrivateQuestionRoute) => boolean;
   enqueue?: (scope: Parameters<ReviewViewQuestionStore["create"]>[0],
     requestId: string, selection: Parameters<ReviewViewQuestionStore["create"]>[2], question: string,
     expiresAt: Date, readRoute: () => Promise<PrivateQuestionRoute | undefined>) => Promise<{ id: string } | undefined>;
 }
 
 type SelectionRequest = Parameters<typeof reviewViewAskSelection>[1];
-type QuestionRequest = SelectionRequest & { requestId: string; question: string };
+type QuestionRequest = SelectionRequest & { requestId: string; question: string; startSha?: string; viewTaskId?: string };
 
 function sameSnapshot(a: ReviewViewRecord, b: ReviewViewRecord) {
   return a.id === b.id && a.viewTaskId === b.viewTaskId && a.generation === b.generation &&
     a.projectId === b.projectId && a.mergeRequestIid === b.mergeRequestIid &&
     a.headSha === b.headSha && a.baseSha === b.baseSha && a.startSha === b.startSha;
+}
+
+class ReviewQuestionGitLabUnavailable extends Error {}
+
+async function readAuthorizedResource<T>(read: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await read();
+  } catch (error) {
+    if (isGitLabNotFoundError(error) ||
+        (error instanceof GitLabRequestError && [401, 403].includes(error.statusCode))) return undefined;
+    throw new ReviewQuestionGitLabUnavailable();
+  }
 }
 
 /** Internal service. The HTTP route can expose it once a private executor is available. */
@@ -37,11 +52,19 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
     if (!original || original.status === "EXPIRED") return { ok: false, error: "review_view_not_found" } as const;
 
     const gitlab = deps.gitlabForUser(user);
-    const access = await gitlab.getProjectAccessLevel(original.projectId, user.id).catch(() => 0);
+    const access = await (deps.projectAccess?.(user, original.projectId) ??
+      gitlab.getProjectAccessLevel?.(original.projectId, user.id))?.catch(() => "unavailable" as const);
+    if (access === "unavailable") return { ok: false, error: "gitlab_unavailable" } as const;
     if ((access ?? 0) < REPORTER_ACCESS) return { ok: false, error: "review_view_not_found" } as const;
     if (original.status !== "READY" || !original.viewTaskId) return { ok: false, error: "review_view_stale" } as const;
 
-    const mr = await gitlab.getMergeRequest(original.projectId, original.mergeRequestIid).catch(() => undefined);
+    let mr: GitLabMergeRequestDetails | undefined;
+    try {
+      mr = await readAuthorizedResource(() => gitlab.getMergeRequest(original.projectId, original.mergeRequestIid));
+    } catch (error) {
+      if (error instanceof ReviewQuestionGitLabUnavailable) return { ok: false, error: "gitlab_unavailable" } as const;
+      throw error;
+    }
     if (!mr) return { ok: false, error: "review_view_not_found" } as const;
     const refs = mr.diff_refs;
     if ((mr.target_project_id ?? mr.project_id) !== original.projectId || mr.iid !== original.mergeRequestIid ||
@@ -62,7 +85,7 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
     async function readRoute(): Promise<PrivateQuestionRoute | undefined> {
       if (!mr?.source_branch || !mr.target_branch || !mr.source_project_id || !gitlab.getProject) return;
       const readProject = async (id: number) => {
-        const project = await gitlab.getProject!(id).catch(() => undefined);
+        const project = await readAuthorizedResource(() => gitlab.getProject!(id));
         if (project?.id !== id || !project.path_with_namespace) return;
         return { id, pathWithNamespace: project.path_with_namespace, webUrl: project.web_url,
           defaultBranch: project.default_branch ?? undefined };
@@ -80,16 +103,33 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
   }
 
   return {
+    async available(request: FastifyRequest, viewId: string) {
+      if (!deps.acceptsRoute) return false;
+      const owner = await authorize(request, viewId);
+      if (!owner.ok || !owner.view.diff) return false;
+      try {
+        const route = await owner.readRoute();
+        return Boolean(route && deps.acceptsRoute(route));
+      } catch (error) {
+        if (error instanceof ReviewQuestionGitLabUnavailable) return false;
+        throw error;
+      }
+    },
     async submit(request: FastifyRequest, viewId: string, input: QuestionRequest) {
       const owner = await authorize(request, viewId);
       if (!owner.ok) return owner;
+      if ((input.startSha !== undefined && input.startSha !== owner.view.startSha) ||
+          (input.viewTaskId !== undefined && input.viewTaskId !== owner.view.viewTaskId)) {
+        return { ok: false, error: "review_view_stale" } as const;
+      }
       const selection = reviewViewAskSelection(owner.view, input);
       if (!selection.ok) return selection;
       try {
         const args = [owner.scope, input.requestId, selection.selection, input.question, deps.expiresAt()] as const;
-        const saved = deps.enqueue ? await deps.enqueue(...args, owner.readRoute) : await deps.questions.create(...args);
+        const saved = deps.enqueue ? await deps.enqueue(...args, owner.readRoute) : await deps.questions.create?.(...args);
         return saved ? { ok: true, id: saved.id } as const : { ok: false, error: "review_view_question_rejected" } as const;
       } catch (error) {
+        if (error instanceof ReviewQuestionGitLabUnavailable) return { ok: false, error: "gitlab_unavailable" } as const;
         if (error instanceof ReviewViewQuestionConflictError) return { ok: false, error: "review_view_question_changed" } as const;
         throw error;
       }

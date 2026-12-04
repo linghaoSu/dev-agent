@@ -42,6 +42,7 @@ import type { ArtifactService } from "./artifacts/service.ts";
 import { registerArtifactRoutes } from "./http/artifacts-api.ts";
 import { registerCredentialBindingRoutes } from "./http/credential-bindings.ts";
 import { createModuleOutputFilter, moduleEffectiveSettings, moduleLifecycleHooks, moduleRequestHooks, moduleTaskConsoleHooks, registerCapabilityModules } from "./modules/index.ts";
+import type { CapabilityModuleAssemblyDeps } from "./modules/index.ts";
 import { headMovedDispatcher, lifecycleClosedDispatcher, mergedDispatcher, readerPostClassifier } from "./module-request-hooks.ts";
 import { createTaskConsoleRegistry } from "./task-handlers.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
@@ -203,6 +204,8 @@ export interface ServerAppDependencies {
   /** project-profile-design §2.2.8: shared with the worker; absent = built here from the app's own Copilot manager. */
   profileOutputFilter?: ReturnType<typeof createModuleOutputFilter>;
   /** Publishes 「这条不该被过滤」 restores; the GitLab reporter in production. */
+  /** Supplied only when the queue worker owns the same private question runtime. */
+  privateReviewQuestions?: CapabilityModuleAssemblyDeps["privateReviewQuestions"];
   restoredFindingReporter?: Pick<GitLabReporter, "publishRestoredFinding">;
   /**
    * The platform's ports for capability modules (module-ports.ts). index.ts builds one set for the whole
@@ -263,6 +266,7 @@ export async function createServerApp({
   cliControl,
   profileOutputFilter: injectedOutputFilter,
   restoredFindingReporter,
+  privateReviewQuestions,
   modulePorts: injectedModulePorts,
   gitlabBot,
 }: ServerAppDependencies): Promise<FastifyInstance> {
@@ -344,7 +348,7 @@ export async function createServerApp({
   // CLI pairing grants, poll secrets and watched logs must not be cached or
   // leak through a Referer, on every deployment.
   // 只读身份可发的 POST 由各模块的请求分类钩子决定（ports/module-hooks.ts，1.3 H6b-1）。
-  registerRequestGuards(fastify, { userAuth, config, cliControl, isReaderPost: readerPostClassifier(moduleRequestHooks(), fastify.log) });
+  registerRequestGuards(fastify, { userAuth, config, cliControl, isReaderPost: readerPostClassifier(moduleRequestHooks(Boolean(privateReviewQuestions)), fastify.log) });
 
   registerHealthRoute(fastify);
   if (userAuth.enabled) {
@@ -529,6 +533,7 @@ export async function createServerApp({
   const modulePorts = registerCapabilityModules(fastify, {
     injectedModulePorts, store, config, userAuth, queue, gitlabBot, copilotAuth, hasProjectAccess, gitlabClient, outputFilter, restoredFindingReporter,
     credentialEncryptionKey,
+    ...(privateReviewQuestions ? { privateReviewQuestions } : {}),
   });
 
   return fastify;

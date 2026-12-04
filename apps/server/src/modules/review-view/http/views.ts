@@ -107,6 +107,7 @@ const DEVELOPER_ACCESS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface ReviewViewRoutesDeps {
+  privateQuestionsAvailable?(request: FastifyRequest, viewId: string): Promise<boolean>;
   store: ViewRoutesStore;
   config: AppConfig;
   codeIndexStore?: Pick<CodeIndexStore, "load">;
@@ -264,12 +265,14 @@ export function registerReviewViewRoutes(fastify: FastifyInstance, deps: ReviewV
           closed: view.status === "CLOSED",
         })
       : undefined;
+    const privateQuestions = view.status === "READY" && lifecycleOpen && user &&
+      await deps.privateQuestionsAvailable?.(request, view.id);
     const body: ReviewViewResponse = {
       view: meta,
       currentUser: user
         ? { username: user.username, name: user.name ?? user.username, ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}) }
         : null,
-      capabilities: reviewViewCapabilities(view.status, {
+      capabilities: { ...reviewViewCapabilities(view.status, {
         lifecycleOpen,
         isDeveloper: await deps.hasProjectAccess(request, view.projectId, DEVELOPER_ACCESS),
         hasWriteOAuth: Boolean(user && hasWriteScope(user)),
@@ -277,7 +280,7 @@ export function registerReviewViewRoutes(fastify: FastifyInstance, deps: ReviewV
         hasSuggestionItems: Boolean(content?.units.some((unit) => unit.suggestion.items.length > 0)),
         actionsAvailable: REVIEW_VIEW_ACTIONS_AVAILABLE,
         hasDiff: Boolean(view.diff),
-      }),
+      }), ...(privateQuestions ? { privateQuestions: true } : {}) },
       ...(diff ? { diff: diff.diff, ...(diff.linesOmitted ? { diffLinesOmitted: true } : {}) } : {}),
       // §13.9: from the full snapshot, lines included, whatever the response omits.
       ...(view.diff ? { triviaSummary: summarizeDiffTrivia(view.diff.files, reviewViewConfig(config).triviaMaxChangedLines, reviewViewConfig(config).triviaExtensions) } : {}),

@@ -385,6 +385,10 @@ it("hands the private question runtime to the queue Worker when AX was loaded", 
   const worker = source.slice(source.indexOf("const worker = "), source.indexOf("if (userAuth.enabled)", source.indexOf("const worker = ")));
   expect(worker).toContain("privateQuestions: privateReviewQuestions.worker");
   expect(source).toContain("privateReviewQuestions.questions.retention");
+  const app = source.slice(source.indexOf("const app = await createServerApp({"));
+  expect(app).toContain("privateReviewQuestions.privateTasks ? { privateReviewQuestions:");
+  expect(app).toContain("questions: privateReviewQuestions.questions");
+  expect(app).toContain("privateTasks: privateReviewQuestions.privateTasks");
 });
 
 describe("review result input hooks (syntax tree)", () => {

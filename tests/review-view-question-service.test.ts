@@ -1,14 +1,22 @@
 import { randomUUID } from "node:crypto";
+import { GitLabRequestError } from "../packages/gitlab/src/client.ts";
 import Fastify from "fastify";
 import { expect, it, vi } from "vitest";
 
 import type { DiffSnapshot } from "../packages/shared/src/index.ts";
 import { setOauthUser, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
+import { loadConfig, type AppConfig } from "../apps/server/src/config.ts";
+import { registerRequestGuards } from "../apps/server/src/http/request-guards.ts";
+import { moduleRequestHooks } from "../apps/server/src/modules/index.ts";
+import { taskEnqueuePort } from "../apps/server/src/module-ports.ts";
+import { registerReviewViewRoutes } from "../apps/server/src/modules/review-view/http/views.ts";
 import { memoryReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-memory.ts";
+import { registerReviewViewQuestionRoutes, type ReviewViewQuestionRoutesDeps } from "../apps/server/src/modules/review-view/http/questions.ts";
 import { reviewViewQuestionService } from "../apps/server/src/modules/review-view/question-service.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 
-async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestionService>[0]["enqueue"]>) {
+async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestionService>[0]["enqueue"]>,
+  http?: Pick<ReviewViewQuestionRoutesDeps, "config" | "privateTasks" | "tasks">) {
   const store = new InMemoryStore();
   const projectId = 3;
   const mergeRequestIid = 7;
@@ -32,6 +40,7 @@ async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestio
     diff_refs: { head_sha: headSha, base_sha: baseSha, start_sha: startSha } };
   const getMergeRequest = vi.fn(async () => mr);
   const getProjectAccessLevel = vi.fn(async (_project: number | string, userId?: number) => userId === 23 ? 10 : 20);
+  const projectAccess = vi.fn(async (project: number, userId: number): Promise<number | "unavailable"> => getProjectAccessLevel(project, userId));
   const getProject = vi.fn(async (id: number | string) => ({
     id: Number(id), path_with_namespace: id === projectId ? "sample/review" : "sample/fork",
   }));
@@ -40,6 +49,15 @@ async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestio
   const input = { fileId: "file", headSha, baseSha, requestId: randomUUID(), question: "Why this change?",
     anchor: { hunkId: "hunk", side: "old", line: 1 } } as const;
   const app = Fastify();
+  if (http) registerRequestGuards(app, {
+    config: { publicBaseUrl: "https://console.example.test" } as AppConfig,
+    userAuth: { enabled: true, async authenticate(request) {
+      if (!request.headers["test-user"]) return undefined;
+      return { id: Number(request.headers["test-user"]), username: "viewer", scopes: ["read_api"],
+        accessToken: "synthetic-oauth", accessTokenExpiresAt: "2030-01-01T00:00:00Z" };
+    } },
+    isReaderPost: (method, path) => moduleRequestHooks(true).some(hook => hook.isReaderPost?.(method, path)),
+  });
   // These endpoints only let the test exercise the request-scoped OAuth input.
   app.addHook("preHandler", async request => {
     if (!request.headers["test-user"]) return;
@@ -47,11 +65,23 @@ async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestio
     setOauthUser(request, { id, username: "viewer", scopes: id === 24 ? ["read_user"] : ["read_api"],
       accessToken: "synthetic-oauth", accessTokenExpiresAt: "2030-01-01T00:00:00Z" });
   });
+  if (http) {
+    const privateQuestionsAvailable = registerReviewViewQuestionRoutes(app, {
+      ...http, views: store, questions, handlers: { forTrigger: () => ({ kind: "agent" }) },
+      gitlab: { asUser: gitlabForUser, projectAccess: (user, id) => projectAccess(id, user.id) },
+      expiresAt: () => new Date(Date.now() + 60_000),
+    });
+    registerReviewViewRoutes(app, {
+      store, config: loadConfig({}), tasks: taskEnqueuePort({ store }),
+      hasProjectAccess: async (_request, _project, minimum) => minimum <= 20,
+      enqueueTask: async () => {}, privateQuestionsAvailable,
+    });
+  }
   app.post("/", request => service.submit(request, view.id, request.body as typeof input));
   app.get("/", request => service.list(request, view.id));
   const use = (userId: number, payload?: typeof input) =>
     app.inject({ method: payload ? "POST" : "GET", url: "/", headers: { "test-user": String(userId) }, payload });
-  return { app, store, view, lifecycle, input, use, mr, getMergeRequest, getProjectAccessLevel, gitlabForUser, getProject };
+  return { app, store, view, lifecycle, input, use, mr, getMergeRequest, getProjectAccessLevel, projectAccess, gitlabForUser, getProject };
 }
 
 it("takes the owner from the read-only OAuth session and prevents another authorized viewer from reading the question", async () => {
@@ -105,11 +135,80 @@ it("resolves retained-view fork routing only with the authorized requester's Git
       iid: 7, sourceBranch: "fork-edits", targetBranch: "main", sourceProject: { id: 4, pathWithNamespace: "sample/fork" },
     } });
     test.getProject.mockImplementation(async id => {
-      if (id === 4) throw new Error("fork not authorized");
+      if (id === 4) throw new GitLabRequestError(403, "fixture fork not authorized");
       return { id: Number(id), path_with_namespace: "sample/review" };
     });
     expect((await test.use(21, test.input)).json()).toEqual({ ok: false, error: "review_view_question_rejected" });
     expect(routes[1]).toBeUndefined();
+  } finally {
+    await test.app.close();
+  }
+});
+
+
+it("requires actual AX routing before writing or enqueueing a private review question", async () => {
+  const config: ReviewViewQuestionRoutesDeps["config"] = { runnerBackend: "docker", axProjects: [] };
+  const create = vi.fn(async () => ({ questionId: "private-question", taskId: "hidden-task" }));
+  const submitTask = vi.fn(async () => {});
+  const test = await fixture(undefined, { config, privateTasks: { create }, tasks: { enqueue: submitTask } });
+  const submit = (user: number, startSha = test.view.startSha, origin = "https://console.example.test") => test.app.inject({
+    method: "POST", url: `/api/review-views/${test.view.id}/questions`,
+    headers: { origin, "test-user": String(user) }, payload: { ...test.input, startSha, viewTaskId: "producer" },
+  });
+  const view = (user: number) => test.app.inject({
+    method: "GET", url: `/api/review-views/${test.view.id}`, headers: { "test-user": String(user) },
+  });
+  try {
+    expect((await submit(21)).statusCode).toBe(422);
+    expect((await view(21)).json().capabilities.privateQuestions).toBeUndefined();
+    config.axProjects = ["sample/unrelated"];
+    expect((await submit(21)).statusCode).toBe(422);
+    config.axProjects = ["sample/review"];
+    expect((await view(21)).json().capabilities.privateQuestions).toBe(true);
+    expect((await view(23)).json().capabilities.privateQuestions).toBeUndefined();
+    expect((await submit(23)).statusCode).toBe(404);
+    test.projectAccess.mockResolvedValueOnce("unavailable");
+    const unavailable = await submit(21);
+    expect(unavailable.statusCode).toBe(503);
+    expect(unavailable.json()).toEqual({ ok: false, error: "gitlab_unavailable" });
+    test.projectAccess.mockResolvedValueOnce("unavailable");
+    const polling = await test.app.inject({
+      method: "GET", url: `/api/review-views/${test.view.id}/questions`, headers: { "test-user": "21" },
+    });
+    expect(polling.statusCode).toBe(503);
+    expect(polling.headers["cache-control"]).toBe("private, no-store");
+    test.projectAccess.mockResolvedValueOnce("unavailable");
+    expect((await view(21)).json().capabilities.privateQuestions).toBeUndefined();
+    test.getMergeRequest.mockRejectedValueOnce(new GitLabRequestError(404, "fixture missing MR"));
+    expect((await submit(21)).statusCode).toBe(404);
+    test.getMergeRequest.mockRejectedValueOnce(new GitLabRequestError(403, "fixture permission revoked"));
+    expect((await submit(21)).statusCode).toBe(404);
+    test.getMergeRequest.mockRejectedValueOnce(new GitLabRequestError(502, "fixture upstream unavailable"));
+    expect((await submit(21)).statusCode).toBe(503);
+    test.getMergeRequest.mockRejectedValueOnce(new Error("fixture upstream timeout"));
+    const retryPolling = await test.app.inject({
+      method: "GET", url: `/api/review-views/${test.view.id}/questions`, headers: { "test-user": "21" },
+    });
+    expect(retryPolling.statusCode).toBe(503);
+    test.getProject.mockRejectedValueOnce(new GitLabRequestError(429, "fixture rate limited"));
+    expect((await submit(21)).statusCode).toBe(503);
+    expect((await submit(21, test.view.startSha, "https://other.example.test")).statusCode).toBe(403);
+    expect((await submit(21, "e".repeat(40))).statusCode).toBe(409);
+    expect(create).not.toHaveBeenCalled();
+    expect(submitTask).not.toHaveBeenCalled();
+
+    const accepted = await submit(21);
+    expect(accepted.statusCode).toBe(202);
+    expect(accepted.headers["cache-control"]).toBe("private, no-store");
+    expect(accepted.json()).toEqual({ ok: true, id: "private-question" });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith(
+      { viewId: test.view.id, projectId: 3, gitlabUserId: 21 }, test.input.requestId,
+      expect.objectContaining({ projectId: 3, viewTaskId: "producer" }), test.input.question, expect.any(Date),
+      expect.objectContaining({ project: expect.objectContaining({ id: 3, pathWithNamespace: "sample/review" }) }),
+    );
+    expect(submitTask).toHaveBeenCalledTimes(1);
+    expect(submitTask).toHaveBeenCalledWith("hidden-task");
   } finally {
     await test.app.close();
   }
