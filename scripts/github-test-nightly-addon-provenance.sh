@@ -54,16 +54,20 @@ addon_labels=(
   --label "io.dev-agent.claude-cli.version=$version"
 )
 image="$(build "$addon_repo" linux/amd64 --attest type=provenance,mode=min,version=v0.2 "${addon_labels[@]}")"
-jq -n --arg base "$base" --arg tag "$tag" --arg commit "$commit" \
-  '{version:1,repository:"linghaoSu/dev-agent",tag:$tag,commit:$commit,images:{runner:$base},axRunner:$base}' > "$work/manifest.json"
-manifest_digest="$(sha256sum < "$work/manifest.json")"
-manifest_digest="sha256:${manifest_digest%% *}"
+core=$base
+write_manifest() {
+  jq -n --arg core "$core" --arg ax "$1" --arg tag "$tag" --arg commit "$commit" \
+    '{version:1,repository:"linghaoSu/dev-agent",tag:$tag,commit:$commit,images:{runner:$core},axRunner:$ax}' > "$work/manifest.json"
+  manifest_digest="$(sha256sum < "$work/manifest.json")"
+  manifest_digest="sha256:${manifest_digest%% *}"
+}
+write_manifest "$base"
 make_receipt() {
-  local ref=$1
+  local ref=$1 backend=${2:-docker}
   bash scripts/read-nightly-addon-provenance.sh "$ref" > "$work/provenance.json"
   jq -n --arg tag "$tag" --arg commit "$commit" --arg digest "$manifest_digest" --arg recipe "$recipe" \
-    --arg base "$base" --arg image "$ref" --arg version "$version" --slurpfile provenance "$work/provenance.json" \
-    '{version:1,tag:$tag,commit:$commit,manifestDigest:$digest,recipeCommit:$recipe,backend:"docker",
+    --arg base "$base" --arg image "$ref" --arg version "$version" --arg backend "$backend" --slurpfile provenance "$work/provenance.json" \
+    '{version:1,tag:$tag,commit:$commit,manifestDigest:$digest,recipeCommit:$recipe,backend:$backend,
       base:$base,image:$image,claudeVersion:$version,provenance:$provenance[0]}' > "$work/receipt.json"
 }
 verify() {
@@ -103,4 +107,14 @@ wrong="$(build "$address/synthetic/wrong-platform" linux/arm64 --attest type=pro
   "${addon_labels[@]}")"
 make_receipt "$wrong"
 reject 'arm64-only registry image' "$wrong" "$work/receipt.json"
+
+printf '%s\n' "FROM $core" 'COPY marker /fixture-ax-base' > "$work/context/Dockerfile"
+base="$(build "$address/synthetic/ax-base" linux/amd64 --provenance=false --label "io.dev-agent.core-runner=$core")"
+write_manifest "$base"
+printf '%s\n' "FROM $base" 'COPY marker /fixture-ax-addon' > "$work/context/Dockerfile"
+image="$(build "$address/synthetic/ax-addon" linux/amd64 --attest type=provenance,mode=min,version=v0.2 \
+  --label "org.opencontainers.image.base.name=${base%@*}" --label "org.opencontainers.image.base.digest=${base#*@}" \
+  --label "io.dev-agent.claude-addon.recipe-revision=$recipe" --label "io.dev-agent.claude-cli.version=$version")"
+make_receipt "$image" ax
+[[ "$(verify "$image" "$work/receipt.json" ax)" == "$image" ]]
 printf '%s\n' 'Verified approved Nightly add-on against real synthetic registry images and Buildx SLSA v0.2 provenance'
