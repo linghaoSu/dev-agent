@@ -1,0 +1,27 @@
+name: Classify changes
+
+on:
+  workflow_call:
+    outputs:
+      product:
+        value: ${{ jobs.classify.outputs.product }}
+      docs:
+        value: ${{ jobs.classify.outputs.docs }}
+
+permissions:
+  contents: read
+
+jobs:
+  classify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      product: ${{ steps.scope.outputs.product }}
+      docs: ${{ steps.scope.outputs.docs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: scope
+        run: python3 scripts/github-change-scope.py
