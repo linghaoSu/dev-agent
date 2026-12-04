@@ -16,6 +16,7 @@ import { PrismaTaskControlStore } from "./task-control.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
 import { ensureTaskAxControlledBackend, prepareTaskAxControlledRuntime } from "./task-controlled-backend.ts";
 import { cleanupTaskAxNativeAgent } from "./ax-task-agent.ts";
+import { runAxExecution } from "./ax-execution.ts";
 import type { AxControlledBackendStopAdapter } from "./ax-controlled-backend-stop.ts";
 import type { ControlledRuntimeRecord } from "./task-control-types.ts";
 import { axControlClientOptions, axGuestClientOptions } from "./ax-client-options.ts";
@@ -109,6 +110,8 @@ export async function createAxBackend(
       db, client, guest, atespace: config.ax.atespace, image: config.ax.image,
       workerOptIn: config.ax.workerOptIn,
       cancelSavedProcess: async (ref, processId) => { await axGuest.stopProcess(ref, processId); },
+      recoverSavedExecution: ({ taskId, runOwner, redactor, signal }) =>
+        runAxExecution({ store, guest: axGuest, taskId, runOwner, timeoutMs: worker.timeoutMs, redactor, signal }),
       resources: config.ax.resources, timeoutMs: config.ax.timeoutMs,
       ...(controlled ? { controlled } : {}),
       ...(controlled && backendStop ? { backendStop } : {}),

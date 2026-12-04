@@ -4,7 +4,7 @@
 // prepareTaskAxWorkspace runs for real. Mocked modules (paths checked against the importing files):
 // - ../apps/server/src/ax-workspace.ts ("./ax-workspace.ts" in ax-task-workspace.ts): the upload of a preparation and
 //   the reading of its receipt, as tests/ax-task-workspace-preparation.test.ts replaces them;
-// - ../apps/server/src/ax-execution.ts ("./ax-execution.ts" in ax-task-workspace.ts and worker.ts): runAxExecution, which
+// - ../apps/server/src/ax-execution.ts ("./ax-execution.ts" in ax-task-workspace.ts and ax-backend.ts): runAxExecution, which
 //   here checkpoints the execution it is given (a preparation) or the task's saved one (following it) to its exit on
 //   the real in-memory store;
 // - ../apps/server/src/workspace-snapshot.ts ("./workspace-snapshot.ts"): the host snapshot;
@@ -17,6 +17,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import type { SavedTaskExecutionRecovery } from "../apps/server/src/ports/task-execution-recovery.ts";
 import type { AgentTaskHandler } from "../apps/server/src/ports/task-handler.ts";
 import type { WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
 import { createCodexApiKeyCredentialDelivery, createCredentialDeliveryRegistry } from "../apps/server/src/credential-delivery.ts";
@@ -95,7 +96,10 @@ async function reclaimed(saved: { checkpoint?: { executionId: string; phase: Run
       execution: execution(saved.checkpoint.executionId) } } : {}),
   } as never);
   const sandboxes = new Map<string, AxTask>();
-  const ax = { guest: { stopProcess: vi.fn(), writeFile: vi.fn(async () => undefined) }, db: { $queryRaw: async () => [{ now: new Date() }] },
+  const guest = { stopProcess: vi.fn(), writeFile: vi.fn(async () => undefined) };
+  const recoverSavedExecution = vi.fn<SavedTaskExecutionRecovery["recoverSavedExecution"]>(input =>
+    lower.run({ ...input, store, guest, timeoutMs: 1000 }));
+  const ax = { guest, recoverSavedExecution, db: { $queryRaw: async () => [{ now: new Date() }] },
     atespace: "ci-agent", image: IMAGE, timeoutMs: 1000,
     client: { ensureTask: vi.fn(async (sandbox: AxTask) => {
       if (!sandboxes.has(sandbox.metadata.name)) sandboxes.set(sandbox.metadata.name, { ...sandbox, status: { phase: "Suspended" } });
@@ -149,7 +153,7 @@ async function reclaimed(saved: { checkpoint?: { executionId: string; phase: Run
   preparation.taskHandlers = defaultTaskHandlers(store, config, preparation, { handlers: [handler] });
   const docker = { executePrompt: vi.fn(), executePromptInContainer: vi.fn(), checkAuth: vi.fn(), ensurePersistentContainer: vi.fn() };
   const worker = await createEnforceWorker(store, config, docker as unknown as AgentRunner, undefined, preparation);
-  return { worker, store, task: created as Task, issue, settled };
+  return { worker, store, task: created as Task, issue, settled, recoverSavedExecution };
 }
 
 const follows = () => lower.run.mock.calls.filter((call) => (call[0] as { execution?: unknown }).execution === undefined);
@@ -159,6 +163,12 @@ describe("an AX review view claimed again (2.3-6b-5)", () => {
   it("follows a later round the earlier claim left running to its exit, then fails closed with an explanation", async () => {
     const f = await reclaimed({ checkpoint: { executionId: "agent-earlier-round", phase: "running" }, agentRan: true });
     await f.worker.processTask(f.task.id);
+    expect(f.recoverSavedExecution).toHaveBeenCalledOnce();
+    expect(f.recoverSavedExecution).toHaveBeenCalledWith({
+      taskId: f.task.id, runOwner: expect.any(String),
+      redactor: expect.anything(), signal: expect.any(AbortSignal),
+    });
+    expect(f.recoverSavedExecution.mock.calls[0]![0].runOwner).not.toBe("earlier-claim");
     expect(follows()).toHaveLength(1);
     // Followed with the round's own redaction: its credential tokens, besides the GitLab token.
     const redactor = (follows()[0]![0] as { redactor: { redact(text: string): string } }).redactor;
@@ -190,6 +200,7 @@ describe("an AX review view claimed again (2.3-6b-5)", () => {
   it("fails closed at once, following nothing, when an agent round already finished", async () => {
     const f = await reclaimed({ checkpoint: { executionId: "agent-earlier-round", phase: "exited" }, agentRan: true });
     await f.worker.processTask(f.task.id);
+    expect(f.recoverSavedExecution).not.toHaveBeenCalled();
     expect(lower.run).not.toHaveBeenCalled();
     expect(lower.agent).not.toHaveBeenCalled();
     const after = (await f.store.getTask(f.task.id))!;
