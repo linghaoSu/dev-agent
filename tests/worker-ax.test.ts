@@ -429,7 +429,8 @@ describe("private AX review question worker", () => {
       startProcess: vi.fn(async () => ref), followProcess: vi.fn(async () => ({ process: ref })),
     });
     const userAuth = { authenticateUserId: async () => ({ id: 1, username: "fixture-owner", name: "Owner",
-      email: "fixture@example.test", accessToken: "fixture-user", scopes: ["read_api"] }), hasWriteScope: () => false };
+      email: "fixture@example.test", accessToken: "fixture-user", scopes: ["read_api"],
+      accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() }), hasWriteScope: () => false };
     const load = async () => ({ questionId: "private-question", gitlabUserId: 1, question: secretQuestion,
       selection: {} as ReviewViewAskSelection, stagedExecution: null });
     const gitlabForUser = vi.fn(() => { throw new Error("Private diff must not be read when access is unavailable"); });
