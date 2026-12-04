@@ -15,7 +15,7 @@ import { createSecretRedactor, inertSecretRedactor, type SecretRedactor } from "
 import type { AgentName } from "@ci-agent/shared";
 import { agentProbeCommand } from "./auth.ts";
 import { buildRunnerCommand } from "./commands.ts";
-import type { AgentRunner } from "./agent-runner.ts";
+import type { AgentRunner, BatchExecutionContinuation } from "./agent-runner.ts";
 
 const RUNNER_AGENT_ENV = "CI_AGENT_RUNNER_AGENT";
 const INTERACTIVE_CLEANUP_ATTEMPTS = 3;
@@ -49,7 +49,8 @@ export interface ExecutePromptOptions {
   workspaceContainerPath?: string;
   abortSignal?: AbortSignal;
   codexResumeSessionId?: string;
-  /** `codex exec fork <id>`; see RunnerCommandOptions. */
+  continuation?: BatchExecutionContinuation;
+  /** @deprecated Use the batch continuation intent. Docker still accepts this field at its launch edge. */
   codexForkSessionId?: string;
   /** Per-launch `-c` overrides for codex; see RunnerCommandOptions. */
   codexConfigOverrides?: string[];

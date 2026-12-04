@@ -1,4 +1,5 @@
 import type { AgentName } from "@ci-agent/shared";
+import type { BatchExecutionContinuation } from "./agent-runner.ts";
 
 export type RunnerMode = "nonInteractive" | "interactive";
 
@@ -11,10 +12,8 @@ export interface RunnerCommandOptions {
   codexResumeSessionId?: string;
   /** AX private HOME may have no conversation. Default keeps Docker resume-last. */
   codexInteractiveFresh?: boolean;
-  /**
-   * `codex exec fork <id>`: start a new session from a copy of `<id>`
-   * (review-view-design §17.2). Ignored when `codexResumeSessionId` is set.
-   */
+  continuation?: BatchExecutionContinuation;
+  /** @deprecated Use the batch continuation intent. A resume command still takes precedence. */
   codexForkSessionId?: string;
   /**
    * `-c key=value` config overrides appended to Codex invocations for
@@ -28,6 +27,11 @@ export interface RunnerCommandOptions {
    * before any positional prompt marker.
    */
   extraArgs?: string[];
+}
+
+/** Normalize the requested parent before command selection or fork accounting. */
+export function requestedBatchForkId(options: Pick<RunnerCommandOptions, "continuation" | "codexForkSessionId">): string | undefined {
+  return options.continuation?.kind === "fork" ? options.continuation.id : options.codexForkSessionId;
 }
 
 export function buildRunnerCommand(options: RunnerCommandOptions): string[] {
@@ -79,7 +83,8 @@ function buildCodexCommand(options: RunnerCommandOptions): string[] {
   const exec = [...prefix, "exec", ...bypass];
   // -C belongs to exec rather than resume/fork. A requested resume takes precedence over a fork.
   if (options.codexResumeSessionId) return [...exec, ...workspace, "resume", options.codexResumeSessionId, "--json", "-"];
-  if (options.codexForkSessionId) return [...exec, ...workspace, "fork", options.codexForkSessionId, "--json", "-"];
+  const fork = requestedBatchForkId(options);
+  if (fork) return [...exec, ...workspace, "fork", fork, "--json", "-"];
   return [...exec, "--json", ...workspace, "-"];
 }
 

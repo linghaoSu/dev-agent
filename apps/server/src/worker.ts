@@ -3,7 +3,7 @@ import type { ProfileInjectionRecord } from "@ci-agent/shared";
 import path from "node:path";
 import { hostAgentInputWriter } from "./agent-input-writer.ts";
 import { GitLabClient, type CreateDraftMergeRequestRequest, type GitLabCreatedMergeRequest } from "@ci-agent/gitlab";
-import type { AgentRunner } from "@ci-agent/runner";
+import type { AgentRunner, BatchExecutionOptions } from "@ci-agent/runner";
 import { codexForkFrame, codexStartedThreadId, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
@@ -1864,7 +1864,7 @@ export class Worker {
          * `captureLogs`) or nowhere; a handler's round passes its own buffer. They are never persisted again.
          */
         const runAgent = async (
-          options: typeof runnerOptions = runnerOptions,
+          options: BatchExecutionOptions = runnerOptions,
           sink: (stream: AgentLog["stream"], message: string) => void = recordRunnerLog,
           axStage: { stage: string; files: AxStageFiles; tokenPhase?: string } | undefined = undefined,
           axOutput?: (stream: "stdout" | "stderr", message: string) => void,
@@ -2155,9 +2155,9 @@ export class Worker {
             }
             const ownFiles = axStage ? await axFilesFor(axStage) : axFiles;
             const stageFiles = ownFiles && carried ? { ...ownFiles, privateFiles: [...ownFiles.privateFiles, carried] } : ownFiles;
-            const options = {
+            const options: BatchExecutionOptions = {
               ...buildRunnerOptions(taskView, session.kind === "resume" ? session.id : undefined, stageFiles),
-              ...(session.kind === "fork" ? { codexForkSessionId: session.id } : {}),
+              ...(session.kind === "fork" ? { continuation: { kind: "fork", id: session.id } } : {}),
               ...(parallel
                 ? { executionId: parallel.executionId, abortSignal: AbortSignal.any([runnerAbortController.signal, parallel.signal]) }
                 : {}),

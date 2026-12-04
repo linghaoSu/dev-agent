@@ -81,6 +81,7 @@ describe("DockerAgentRunner process commands", () => {
   it.each([
     [{ codexResumeSessionId: "session-123", codexForkSessionId: "ignored-parent" }, "resume session-123"],
     [{ codexForkSessionId: "parent-session" }, "fork parent-session"],
+    [{ continuation: { kind: "fork", id: "parent-session" }, codexForkSessionId: "ignored-parent" }, "fork parent-session"],
   ] as const)("uses the Codex continuation for ephemeral prompts (%j)", async (continuation, expected) => {
     const child = createChildProcess();
     spawnMock.mockReturnValueOnce(child);
@@ -150,6 +151,7 @@ describe("DockerAgentRunner process commands", () => {
   it.each([
     [{ codexResumeSessionId: "session-123", codexForkSessionId: "ignored-parent" }, "resume session-123"],
     [{ codexForkSessionId: "parent-session" }, "fork parent-session"],
+    [{ continuation: { kind: "fork", id: "parent-session" }, codexForkSessionId: "ignored-parent" }, "fork parent-session"],
   ] as const)("uses the Codex continuation for retained prompts (%j)", async (continuation, expected) => {
     const child = createChildProcess();
     spawnMock.mockReturnValueOnce(child);

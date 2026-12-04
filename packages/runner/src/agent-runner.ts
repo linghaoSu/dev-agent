@@ -46,6 +46,11 @@ export interface InteractiveProcessHandle extends EventEmitter {
   terminate(): Promise<void>;
 }
 
+export type BatchExecutionContinuation = { kind: "fork"; id: string };
+
+/** Batch requests use a continuation intent. Concrete adapters may also accept their legacy option. */
+export type BatchExecutionOptions = Omit<ExecutePromptOptions, "codexForkSessionId">;
+
 export interface AgentRunner {
   /** Launch facts of a retained sandbox; undefined when it does not exist. */
   containerLaunch(containerName: string): Promise<{
@@ -64,13 +69,13 @@ export interface AgentRunner {
   listRunningContainerMountSources(): Promise<string[]>;
   checkAuth(options: AuthCheckOptions, events: RunnerEvents): Promise<number>;
   listModels(options: AuthCheckOptions, events: RunnerEvents): Promise<number>;
-  executePrompt(options: ExecutePromptOptions, events: RunnerEvents): Promise<number>;
+  executePrompt(options: BatchExecutionOptions, events: RunnerEvents): Promise<number>;
   startInteractive(options: InteractiveSessionOptions): InteractiveProcessHandle | Promise<InteractiveProcessHandle>;
   startInteractiveLogin(options: InteractiveLoginOptions): InteractiveProcessHandle | Promise<InteractiveProcessHandle>;
   removeContainersByLabel(key: string, value: string): Promise<number>;
   ensurePersistentContainer(options: PersistentContainerOptions): Promise<string>;
   executePromptInContainer(
-    options: ExecutePromptOptions & { containerName: string },
+    options: BatchExecutionOptions & { containerName: string },
     events: RunnerEvents,
   ): Promise<number>;
   cancelTask(taskId: string, reason?: string): Promise<void>;
