@@ -42,7 +42,7 @@ func TestFixedRevisionGuestRouter(t *testing.T) {
 			container := template.Containers[0]
 			container.Image = image
 			container.Command = []string{"/bin/sh", "-ec"}
-			container.Args = []string{`node /fixture/router-bootstrap.mjs && AX_WORKSPACES_YAML='' exec /fixture/ax-task-runner --port 80 --task-file /tmp/fixed-guest-router/task.json`}
+			container.Args = []string{`node /fixture/router-bootstrap.mjs && AX_WORKSPACES_YAML='' exec /fixture/ax-task-runner --port 80 --task-file /workspace/fixed-guest-router/task.json`}
 			container.Readyz = &ateapipb.ContainerReadyz{
 				HttpGet: &ateapipb.HTTPGetAction{Path: "/readyz", Port: 80},
 			}

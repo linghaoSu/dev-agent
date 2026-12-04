@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
-const root = "/tmp/fixed-guest-router";
+const root = "/workspace/fixed-guest-router";
 mkdirSync(root, { recursive: true });
 const input = readFileSync("/fixture/input.json", "utf8");
 const workspaceReceipt = `${root}/workspace.json`;

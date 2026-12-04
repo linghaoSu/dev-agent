@@ -13,7 +13,7 @@ const [phase, address, atespace, name, savedPath, expectedHead] = process.argv.s
 assert(address && /^127\.0\.0\.1:[0-9]+$/.test(address));
 assert(atespace && name && savedPath && /^[a-f0-9]{40}$/.test(expectedHead ?? ""));
 const task = { atespace, name };
-const root = "/tmp/fixed-guest-router";
+const root = "/workspace/fixed-guest-router";
 const releasePath = `${root}/release-child`;
 const launchedPath = `${root}/launched-once`;
 const router = new AxGuestClient({ address, insecure: true });
