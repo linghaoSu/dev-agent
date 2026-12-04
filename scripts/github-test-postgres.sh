@@ -38,6 +38,9 @@ pnpm --filter @ci-agent/server prisma:generate
 nginx -v
 SELENIUM_TEST_NGINX=1 pnpm exec vitest run tests/selenium-preview-nginx.integration.test.ts
 gateway_fixture=$(mktemp -d)
-npm install --prefix "$gateway_fixture" --no-save --no-package-lock @openai/codex@0.172.0
+# The AX runner inherits the CLI installed by the core runner.
+codex_version="$(sed -n 's/^ARG CODEX_CLI_VERSION=//p' docker/runner.Dockerfile)"
+[[ "$codex_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+npm install --prefix "$gateway_fixture" --no-save --no-package-lock "@openai/codex@$codex_version"
 CODEX_GATEWAY_TEST_CLI="$gateway_fixture/node_modules/.bin/codex" pnpm exec vitest run tests/codex-gateway-cli.integration.test.ts
 pnpm exec vitest run --no-file-parallelism "${integration_files[@]}"

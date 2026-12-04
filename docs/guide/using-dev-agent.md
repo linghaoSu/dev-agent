@@ -71,3 +71,12 @@ tools and annotations have extra requirements.
 
 GitHub is used for development and releases. GitHub pull requests are outside
 the application's current GitLab webhook integration.
+
+## User guides
+
+- [Connect a repository](./connect-repository.md)
+- [Command reference](./commands.md)
+- [Web console](./console.md)
+- [Credentials](./credentials.md)
+- [Interactive sessions](./session.md)
+- [Command-line watching and control](./cli-watch.md)

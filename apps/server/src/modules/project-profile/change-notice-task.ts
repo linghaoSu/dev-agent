@@ -40,9 +40,9 @@ export function changeNoticeTaskHandler(deps: ChangeNoticeTaskDeps): AgentTaskHa
   return {
     kind: "agent",
     triggers: ["PROFILE_CHANGE_NOTICE"],
-    // Phase 2 2.0: a project-level task, like the harvest (2.2).
+    // Keep AX closed until project reference isolation is verified in the target runtime.
     backendSupport: (backend) => backend === "ax"
-      ? { status: "rejected", reason: "AX 运行环境暂不支持为下游起草接口变更须知（还没有不绑定 MR 或 issue 的项目级工作区）。如有下游受影响，请在合并说明里手动告知。" }
+      ? { status: "rejected", reason: "AX 运行环境暂不支持为下游起草接口变更须知（尚未确认目标运行环境的项目只读工作区能力）。如有下游受影响，请在合并说明里手动告知。" }
       : { status: "supported" },
     workspace: "platform",
     reportsToGitLab: false,

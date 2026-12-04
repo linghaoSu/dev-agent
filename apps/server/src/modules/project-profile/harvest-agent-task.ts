@@ -111,9 +111,9 @@ export function profileHarvestTaskHandler(deps: ProfileHarvestTaskDeps): AgentTa
   return {
     kind: "agent",
     triggers: ["PROFILE_HARVEST"],
-    // Phase 2 2.0: a project-level task, and AX has no workspace without a merge request or issue yet (2.2).
+    // Keep AX closed until project reference isolation is verified in the target runtime.
     backendSupport: (backend) => backend === "ax"
-      ? { status: "rejected", reason: "AX 运行环境暂不支持自动收集项目画像（还没有不绑定 MR 或 issue 的项目级工作区）。已有的画像规则照常生效，也可以在项目画像页手动维护。" }
+      ? { status: "rejected", reason: "AX 运行环境暂不支持自动收集项目画像（尚未确认目标运行环境的项目只读工作区能力）。已有的画像规则照常生效，也可以在项目画像页手动维护。" }
       : { status: "supported" },
     workspace: "platform",
     reportsToGitLab: false,
