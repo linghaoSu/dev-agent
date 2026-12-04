@@ -1,449 +1,87 @@
-name: CI and release images
+name: Verify Server startup with a missing retained checkout
 
 on:
-  pull_request:
-  push:
-    branches: [main]
-  release:
-    types: [published]
   workflow_dispatch:
-    inputs:
-      publish-nightly:
-        description: Publish the verified nightly from main
-        type: boolean
-        default: false
-  schedule:
-    - cron: "17 18 * * *" # 02:17 Asia/Shanghai
 
 permissions:
   contents: read
 
-defaults:
-  run:
-    shell: bash
-
-# A retry of one release must not race the original attempt.
-concurrency:
-  group: ci-and-release-${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish-nightly == true && github.ref == 'refs/heads/main')) && 'nightly' || github.event.release.id || github.run_id }}
-  cancel-in-progress: false
-
 jobs:
-  change-scope:
-    uses: ./.github/workflows/change-scope.yml
-
-  codex-readonly-sandbox:
-    needs: change-scope
-    if: ${{ !cancelled() && needs.change-scope.outputs.product != 'false' }}
-    # The hosted 24.04 sandbox cannot initialize loopback inside bubblewrap.
-    runs-on: ubuntu-22.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '26'
-      - run: bash scripts/github-test-codex-readonly.sh
-
-  validate:
-    needs: [change-scope, codex-readonly-sandbox]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      RUN_PRODUCT: ${{ needs.change-scope.outputs.product == 'false' && 'false' || 'true' }}
-    steps:
-      - name: Report the documentation-only result
-        if: env.RUN_PRODUCT == 'false'
-        run: echo 'This documentation-only change does not require product verification.'
-      - name: Require the Codex sandbox probe for product verification
-        if: env.RUN_PRODUCT == 'true'
-        env:
-          SANDBOX_RESULT: ${{ needs.codex-readonly-sandbox.result }}
-        run: test "$SANDBOX_RESULT" = success
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: env.RUN_PRODUCT == 'true'
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        if: env.RUN_PRODUCT == 'true'
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: env.RUN_PRODUCT == 'true'
-        with:
-          node-version: '26'
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-        if: env.RUN_PRODUCT == 'true'
-      - run: pnpm typecheck
-        if: env.RUN_PRODUCT == 'true'
-      - name: Require headless Chrome for the WebTTY browser suites
-        if: env.RUN_PRODUCT == 'true'
-        run: |
-          chrome="$(command -v google-chrome || command -v chromium)"
-          test -x "$chrome"
-          "$chrome" --version
-          printf 'WEBTTY_TEST_CHROMIUM=%s\n' "$chrome" >> "$GITHUB_ENV"
-      - run: pnpm test
-        if: env.RUN_PRODUCT == 'true'
-
-  cli:
-    needs: change-scope
-    if: ${{ !cancelled() }}
+  verify-retained-startup:
+    if: github.ref == 'refs/heads/codex/verify-retained-startup'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
-      RUN_PRODUCT: ${{ needs.change-scope.outputs.product == 'false' && 'false' || 'true' }}
     steps:
-      - name: Report the documentation-only result
-        if: env.RUN_PRODUCT == 'false'
-        run: echo 'This documentation-only change does not require product verification.'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: env.RUN_PRODUCT == 'true'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: env.RUN_PRODUCT == 'true'
-        with:
-          go-version-file: cli/go.mod
-          cache-dependency-path: cli/go.sum
-      - name: Verify the CLI
-        if: env.RUN_PRODUCT == 'true'
+      - name: Reproduce the old failure and prove the fixed Server reaches healthz
+        shell: bash
         run: |
-          go -C cli mod verify
-          go -C cli vet ./...
-          go -C cli test ./...
-      - name: Build CLI downloads for the web image
-        if: env.RUN_PRODUCT == 'true'
-        env:
-          CI_AGENT_SKIP_TESTS: '1'
-        run: CI_AGENT_VERSION="0.1.0-${GITHUB_SHA:0:12}" sh cli/build.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: env.RUN_PRODUCT == 'true'
-        with:
-          name: cli-dist
-          overwrite: ${{ github.event_name == 'schedule' || inputs.publish-nightly == true }}
-          path: cli/dist/
-          if-no-files-found: error
-
-  postgres:
-    needs: change-scope
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    env:
-      RUN_PRODUCT: ${{ needs.change-scope.outputs.product == 'false' && 'false' || 'true' }}
-    steps:
-      - name: Report the documentation-only result
-        if: env.RUN_PRODUCT == 'false'
-        run: echo 'This documentation-only change does not require product verification.'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: env.RUN_PRODUCT == 'true'
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        if: env.RUN_PRODUCT == 'true'
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: env.RUN_PRODUCT == 'true'
-        with:
-          node-version: '26'
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-        if: env.RUN_PRODUCT == 'true'
-      - run: sudo apt-get update && sudo apt-get install -y nginx
-        if: env.RUN_PRODUCT == 'true'
-      - run: bash scripts/github-build-image.sh postgres dev-agent-postgres:test
-        if: env.RUN_PRODUCT == 'true'
-      - run: bash scripts/github-test-postgres.sh dev-agent-postgres:test
-        if: env.RUN_PRODUCT == 'true'
-
-  build-main-images:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.change-scope.outputs.product != 'false'
-    needs: [change-scope, cli]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        component: [server, web, runner, ci-tools, ax-control]
-    env:
-      DOCKER_BUILDKIT: "1"
-      BUILDX_BUILDER: default
-      COMPONENT: ${{ matrix.component }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: matrix.component == 'web'
-        with:
-          name: cli-dist
-          path: cli/dist
-      - name: Build and smoke-test the image
-        if: matrix.component != 'ax-control'
-        run: bash scripts/github-build-image.sh "$COMPONENT" "dev-agent-$COMPONENT:$GITHUB_SHA"
-      # The default docker builder can resolve the exact base we just built.
-      # Keep the derived builds on the same runner as their bases.
-      - name: Verify the optional server with Plannotator
-        if: matrix.component == 'server'
-        run: |
-          base="dev-agent-server:$GITHUB_SHA"
-          derived="dev-agent-server-with-plannotator:$GITHUB_SHA"
-          docker build --platform linux/amd64 --build-arg "SERVER_BASE_IMAGE=$base" \
-            -f docker/server-with-plannotator.Dockerfile -t "$derived" .
-          bash scripts/verify-server-with-plannotator.sh "$derived"
-      - name: Verify the AX runner derived from the core runner
-        if: matrix.component == 'runner'
-        run: |
-          base="dev-agent-runner:$GITHUB_SHA"
-          derived="dev-agent-ax-runner:$GITHUB_SHA"
-          docker build --platform linux/amd64 --build-arg "AX_AGENT_IMAGE=$base" \
-            -f docker/ax-runner.Dockerfile -t "$derived" .
-          sh scripts/verify-ax-runner-image.sh "$derived" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-      - name: Build and smoke-test AX control
-        if: matrix.component == 'ax-control'
-        run: bash scripts/github-build-ax-image.sh ax-control "dev-agent-ax-control:$GITHUB_SHA" "$GITHUB_SHA"
-
-  release-state:
-    if: >-
-      github.event_name == 'release' && github.repository == 'linghaoSu/dev-agent' &&
-      !startsWith(github.event.release.tag_name, 'v0.0.0-nightly.')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    outputs:
-      published: ${{ steps.release.outputs.published }}
-    env:
-      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-      RELEASE_ID: ${{ github.event.release.id }}
-      RELEASE_TAG: ${{ github.event.release.tag_name }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Verify the release source and any existing manifest
-        id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$GITHUB_SHA"
-          git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/$DEFAULT_BRANCH"
-          count=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" \
-            | jq -s '[.[][] | select(.name == "deployment-manifest.json")] | length')
-          if (( count > 0 )); then
-            test "$count" = 1
-            gh release download --repo "$GITHUB_REPOSITORY" "$RELEASE_TAG" --pattern deployment-manifest.json
-            bash scripts/github-release-manifest.sh deployment-manifest.json
-            echo "published=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "published=false" >> "$GITHUB_OUTPUT"
-          fi
-
-  nightly-state:
-    if: >-
-      github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish-nightly == true))
-    needs: [validate, cli, postgres]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: write
-    outputs:
-      tag: ${{ steps.nightly.outputs.tag }}
-      id: ${{ steps.nightly.outputs.id }}
-      published: ${{ steps.nightly.outputs.published }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: nightly
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NIGHTLY_MANUAL: ${{ inputs.publish-nightly }}
-        run: bash scripts/github-nightly-release.sh state
-
-  images:
-    if: >-
-      ${{ !cancelled() && needs.validate.result == 'success' && needs.cli.result == 'success' &&
-          needs.postgres.result == 'success' &&
-          ((github.event_name == 'release' && needs.release-state.outputs.published == 'false') ||
-           (needs.nightly-state.result == 'success' && needs.nightly-state.outputs.published == 'false')) }}
-    needs: [validate, cli, postgres, release-state, nightly-state]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        component: [server, web, runner, postgres, ci-tools]
-    env:
-      COMPONENT: ${{ matrix.component }}
-      RELEASE_ID: ${{ github.event.release.id || needs.nightly-state.outputs.id }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: matrix.component == 'web'
-        with:
-          name: cli-dist
-          path: cli/dist
-      - name: Recover or publish the release image
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-        run: |
-          repo="ghcr.io/${GITHUB_REPOSITORY,,}-$COMPONENT"
-          tagged="$repo:$GITHUB_SHA-r$RELEASE_ID"
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          pull_error=$(mktemp)
-          if docker pull --platform linux/amd64 "$tagged" >"$pull_error" 2>&1; then
-            # A previous partial attempt may already have published this image.
-            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$tagged")" = "$GITHUB_SHA"
-            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.source" }}' "$tagged")" = "https://github.com/$GITHUB_REPOSITORY"
-            test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$tagged")" = linux/amd64
-            if [[ "$COMPONENT" == server ]]; then
-              docker run --rm "$tagged" sh -ec 'test ! -e /opt/plannotator; test ! -e /usr/local/bin/bun; test ! -e /usr/local/bin/plannotator'
-            fi
-            digest=$(docker image inspect "$tagged" | jq -er --arg prefix "$repo@" '
-              .[0].RepoDigests | map(select(startswith($prefix))) |
-              if length == 1 then .[0] | ltrimstr($prefix) else error("Expected one registry digest") end')
-          else
-            cat "$pull_error" >&2
-            # Other failures (including auth/transport) must never cause an overwrite.
-            grep -Eq 'manifest unknown|failed to resolve reference .*: not found' "$pull_error"
-            bash scripts/github-build-image.sh "$COMPONENT" "$tagged"
-            push_output=$(mktemp)
-            docker push "$tagged" | tee "$push_output"
-            digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$push_output")
-          fi
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          docker buildx imagetools inspect "$repo@$digest"
-          jq -n --arg key "$COMPONENT" --arg image "$repo@$digest" '{($key): $image}' > image.json
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: image-${{ matrix.component }}
-          overwrite: ${{ github.event_name == 'schedule' || inputs.publish-nightly == true }}
-          path: image.json
-          if-no-files-found: error
-
-  deployment-manifest:
-    if: >-
-      github.event_name == 'release' && github.repository == 'linghaoSu/dev-agent' &&
-      !startsWith(github.event.release.tag_name, 'v0.0.0-nightly.')
-    needs: images
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    env:
-      RELEASE_TAG: ${{ github.event.release.tag_name }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: image-*
-          path: image-results
-      - name: Verify public GHCR access and attach the deployment manifest
-        run: |
-          jq -s --arg repository "$GITHUB_REPOSITORY" --arg tag "$RELEASE_TAG" --arg commit "$GITHUB_SHA" \
-            '{version: 1, repository: $repository, tag: $tag, commit: $commit, images: add}' \
-            image-results/*/image.json > deployment-manifest.json
-          bash scripts/github-release-manifest.sh deployment-manifest.json
-          if gh release download --repo "$GITHUB_REPOSITORY" "$RELEASE_TAG" --pattern deployment-manifest.json --output existing.json; then
-            cmp existing.json deployment-manifest.json
-          else
-            gh release upload --repo "$GITHUB_REPOSITORY" "$RELEASE_TAG" deployment-manifest.json
-          fi
-
-  nightly-ax-runner:
-    if: github.repository == 'linghaoSu/dev-agent' && needs.nightly-state.outputs.published == 'false'
-    needs: [nightly-state, images]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: write
-    env:
-      RELEASE_ID: ${{ needs.nightly-state.outputs.id }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: image-runner
-      - name: Verify and publish the AX runner derived from the core runner digest
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-        run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          core=$(jq -er .runner image.json)
-          repo="ghcr.io/${GITHUB_REPOSITORY,,}-ax-runner"
-          tagged="$repo:$GITHUB_SHA-r$RELEASE_ID"
-          [[ "$core" =~ ^ghcr[.]io/linghaosu/dev-agent-runner@sha256:[a-f0-9]{64}$ ]]
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          pull_error=$(mktemp)
-          if docker pull --platform linux/amd64 "$tagged" >"$pull_error" 2>&1; then
-            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$tagged")" = "$GITHUB_SHA"
-            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.source" }}' "$tagged")" = "https://github.com/$GITHUB_REPOSITORY"
-            test "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.core-runner" }}' "$tagged")" = "$core"
-            test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$tagged")" = linux/amd64
-          else
-            cat "$pull_error" >&2
-            grep -Eq 'manifest unknown|failed to resolve reference .*: not found' "$pull_error"
-            bash scripts/github-build-ax-image.sh ax-runner "$tagged" "$GITHUB_SHA" "$core"
-            docker push "$tagged"
-            docker pull --platform linux/amd64 "$tagged"
-          fi
-          docker image inspect "$tagged" | jq -er --arg prefix "$repo@" '
-            .[0].RepoDigests | map(select(startswith($prefix))) |
-            if length == 1 then .[0] else error("Expected one AX runner digest") end
-          ' > ax-runner.ref
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nightly-ax-runner-ref
-          overwrite: true
-          path: ax-runner.ref
-          if-no-files-found: error
-
-  publish-nightly:
-    if: github.repository == 'linghaoSu/dev-agent' && needs.nightly-state.outputs.published == 'false'
-    needs: [nightly-state, images, nightly-ax-runner]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    env:
-      RELEASE_TAG: ${{ needs.nightly-state.outputs.tag }}
-      RELEASE_ID: ${{ needs.nightly-state.outputs.id }}
-      NIGHTLY_MANUAL: ${{ inputs.publish-nightly }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: image-*
-          path: image-results
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: nightly-ax-runner-ref
-      - name: Attach the verified manifest and publish the nightly prerelease
-        run: |
-          jq -s --arg repository "$GITHUB_REPOSITORY" --arg tag "$RELEASE_TAG" --arg commit "$GITHUB_SHA" \
-            --arg axRunner "$(cat ax-runner.ref)" \
-            '{version: 1, repository: $repository, tag: $tag, commit: $commit, images: add, axRunner: $axRunner}' \
-            image-results/*/image.json > deployment-manifest.json
-          bash scripts/github-nightly-release.sh publish
+          set -euo pipefail
+          candidate="$(git rev-parse HEAD^)"
+          old='ghcr.io/linghaosu/dev-agent-server@sha256:0155eadf68dcb1c33bb66c50334c77c5d7f71110ee650396848834d939fcc074'
+          postgres='ghcr.io/linghaosu/dev-agent-postgres@sha256:4154f219101a0ab80719e9210d31c2ceb98b905c0a6bea16315c0638bfc1b6d9'
+          trap 'docker rm -f retained-db retained-redis retained-old retained-fixed retained-fixture >/dev/null 2>&1 || true; docker network rm retained-verify >/dev/null 2>&1 || true' EXIT
+          echo "Building public candidate $candidate"
+          GITHUB_SHA="$candidate" bash scripts/github-build-image.sh server retained-server:fixed
+          docker pull --platform linux/amd64 "$old"
+          docker pull --platform linux/amd64 "$postgres"
+          docker pull docker.io/library/redis:7-alpine
+          docker run --rm --network none "$old" git --version
+          docker network create --internal retained-verify
+          docker run -d --name retained-db --network retained-verify \
+            -e POSTGRES_USER=fixture -e POSTGRES_PASSWORD=disposable-in-ci -e POSTGRES_DB=fixture "$postgres"
+          docker run -d --name retained-redis --network retained-verify docker.io/library/redis:7-alpine
+          for i in {1..45}; do
+            if docker exec retained-db pg_isready -h 127.0.0.1 -U fixture -d fixture; then break; fi
+            sleep 1
+          done
+          export DATABASE_URL='postgresql://fixture:disposable-in-ci@retained-db:5432/fixture'
+          export REDIS_URL='redis://retained-redis:6379'
+          export PUBLIC_BASE_URL='http://127.0.0.1:8787'
+          export GITLAB_URL='https://gitlab.example.invalid'
+          export GITLAB_FE_PR_TOKEN='synthetic-ci-fixture'
+          export GITLAB_FE_PR_TOKEN_NAME='fixture-bot'
+          export RUNNER_BACKEND=docker
+          export RUNNER_DOCKER_NETWORK=retained-verify
+          export WORKSPACE_ROOT=/retained-workspaces
+          export GITLAB_USER_TOKEN_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+          export GITLAB_WEBHOOK_SECRET="$(openssl rand -hex 32)"
+          docker run --rm --network retained-verify -e DATABASE_URL retained-server:fixed \
+            pnpm --filter @ci-agent/server exec prisma migrate deploy
+          docker create --name retained-fixture --network retained-verify \
+            --label 'ci-agent.fixture=readable-labels' --entrypoint /bin/true "$postgres"
+          test "$(docker inspect --format '{{ index .Config.Labels "ci-agent.fixture" }}' retained-fixture)" = readable-labels
+          docker exec -i retained-db psql -X -v ON_ERROR_STOP=1 -U fixture -d fixture <<'SQL'
+          INSERT INTO "MergeRequestLifecycle"
+            (key,"projectId","mergeRequestIid","containerId","workspacePath",status,"updatedAt")
+            VALUES ('synthetic-retained',100,9,'retained-fixture','/retained-workspaces/absent','OPEN',now());
+          SQL
+          start() {
+            docker run -d --name "$1" --network retained-verify -v /var/run/docker.sock:/var/run/docker.sock \
+              -e DATABASE_URL -e REDIS_URL -e PUBLIC_BASE_URL -e GITLAB_URL \
+              -e GITLAB_FE_PR_TOKEN -e GITLAB_FE_PR_TOKEN_NAME -e RUNNER_BACKEND -e RUNNER_DOCKER_NETWORK \
+              -e WORKSPACE_ROOT -e GITLAB_USER_TOKEN_ENCRYPTION_KEY -e GITLAB_WEBHOOK_SECRET "$2"
+          }
+          start retained-old "$old"
+          for i in {1..40}; do
+            if [[ "$(docker inspect --format '{{.State.Running}}' retained-old)" == false ]]; then break; fi
+            sleep 2
+          done
+          docker logs retained-old > old.log 2>&1
+          grep -q 'spawn git ENOENT' old.log
+          test "$(docker inspect --format '{{.State.ExitCode}}' retained-old)" != 0
+          echo 'Old public Server has Git and reproduces the startup failure with a readable retained container and absent checkout.'
+          start retained-fixed retained-server:fixed
+          for i in {1..45}; do
+            if docker exec retained-fixed curl -fsS http://127.0.0.1:8787/healthz > health.json 2>/dev/null; then break; fi
+            sleep 2
+          done
+          docker logs retained-fixed > fixed.log 2>&1
+          grep -F 'Skipping retained container startup because its saved checkout is absent' fixed.log
+          jq -e '.ok == true' health.json
+          test "$(docker inspect --format '{{.State.Status}}' retained-fixture)" = created
+          test "$(docker exec retained-db psql -X -At -U fixture -d fixture \
+            -c "SELECT status FROM \"MergeRequestLifecycle\" WHERE key='synthetic-retained'")" = OPEN
+          echo "Fixed Server $candidate returned HTTP 200 from /healthz and preserved the stopped retained container and OPEN lifecycle."
