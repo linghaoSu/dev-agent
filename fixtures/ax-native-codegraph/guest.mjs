@@ -59,11 +59,14 @@ const upstream = createServer(async (request, reply) => {
     const responded = stream => reply.writeHead(200, { "Content-Type": "text/event-stream" }).end(stream);
     if (receipt.requests === 1) {
       assert(!body.includes(marker));
+      receipt.catalog = (parsed.tools ?? []).map(entry =>
+        [entry.type, entry.name ?? "", entry.execution ?? ""].filter(Boolean).join("/")).join(",");
+
       if (!tool && parsed.tools?.some(entry => entry.type === "tool_search" && entry.execution === "client")) {
         receipt.discovered = true;
         receipt.searchAdvertisedCodeGraph = /codegraph/i.test(parsed.tools.find(entry => entry.type === "tool_search")?.description ?? "");
         return responded(toolStream({ type: "tool_search_call", id: "tsc_graph", call_id: "search_graph",
-          execution: "client", status: "completed", arguments: { query: "codegraph explore source code symbols definitions and call relationships", limit: 32 } }, parsed.model));
+          execution: "client", status: "completed", arguments: { query: "codegraph explore source code symbols definitions and call relationships" } }, parsed.model));
       }
     }
     if (receipt.requests === (receipt.discovered ? 2 : 1)) {
@@ -78,7 +81,7 @@ const upstream = createServer(async (request, reply) => {
       const describe = entries => (entries ?? []).slice(0, 20).map(entry => ({
         type: entry.type, name: entry.name, tools: entry.tools?.slice(0, 8).map(nested => nested.name),
       }));
-      assert(available, `No CodeGraph tool; searchAdvertisedCodeGraph=${receipt.searchAdvertisedCodeGraph}; discovered=${JSON.stringify(describe(discovery?.tools))}; initial=${JSON.stringify(describe(parsed.tools)).slice(0, 400)}`);
+      assert(available, `No CodeGraph tool; catalog=${receipt.catalog}; searchAdvertisedCodeGraph=${receipt.searchAdvertisedCodeGraph}; discovered=${JSON.stringify(describe(discovery?.tools))}; initial=${JSON.stringify(describe(parsed.tools)).slice(0, 400)}`);
       return responded(callTool(available, parsed.model));
     }
     const output = parsed.input?.find(item => item.type === "function_call_output" && item.call_id === "call_graph");
@@ -86,7 +89,7 @@ const upstream = createServer(async (request, reply) => {
     receipt.sourceProof = true;
     return responded(responseStream("Read the fixed graph symbol.", parsed.model));
   } catch (error) {
-    receipt.failure = error.message.slice(0, 900);
+    receipt.failure ??= error.message.slice(0, 1600);
     return reply.writeHead(400).end();
   }
 });

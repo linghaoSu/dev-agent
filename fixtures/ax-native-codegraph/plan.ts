@@ -15,7 +15,7 @@ for (const mode of ["enabled", "disabled"] as const) {
     agent: "codex", installNativeCodeGraph: true, executionId, executionRoot, workspace, projectPath: "fixture/codegraph",
     prompt: "Use the CodeGraph tool, if available, to explore graphProof and report its implementation.",
     codexConfigOverrides: [
-      "model=gpt-5.4", "cli_auth_credentials_store=file",
+      "model=gpt-6.2-sol", "cli_auth_credentials_store=file",
       `openai_base_url=http://127.0.0.1:14189/${mode}/v1`,
     ],
     env: {
