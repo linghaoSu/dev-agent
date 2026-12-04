@@ -186,7 +186,7 @@ export class CliPairingService<S extends CliScope = typeof CLI_WATCH_SCOPE> {
     if (!user || !hasReadScope(user)) throw new CliPairingError(401, "GitLab read authorization required");
     if (this.scope === CLI_CONTROL_SCOPE && !hasWriteScope(user)) throw new CliPairingError(403, "GitLab write authorization required");
     const task = await this.options.getTask(taskId);
-    if (!task) throw new CliPairingError(404, "Task not found");
+    if (!task || task.privateReviewQuestion) throw new CliPairingError(404, "Task not found");
     const accessLevel = await this.options.auth.projectAccessLevel(user, task.project.id);
     if (accessLevel === "unavailable") throw new CliPairingError(503, `${this.label} authorization unavailable`);
     if (accessLevel < (this.scope === CLI_CONTROL_SCOPE ? 30 : 20)) throw new CliPairingError(404, "Task not found");
@@ -218,7 +218,7 @@ export class CliPairingService<S extends CliScope = typeof CLI_WATCH_SCOPE> {
     // Task ids are random UUIDs: confirming that a known id exists reveals
     // nothing beyond what the id holder already has.
     const task = await this.storage(() => this.options.getTask(taskId));
-    if (!task || task.id !== taskId) throw new CliPairingError(404, "Task not found");
+    if (!task || task.privateReviewQuestion || task.id !== taskId) throw new CliPairingError(404, "Task not found");
     if (!(await this.storage(() => this.options.storage.allowCreate(taskId)))) throw new CliPairingError(429, "CLI pairing rate limit reached");
     const pairingId = randomBytes(16).toString("hex");
     const pollSecret = secret();

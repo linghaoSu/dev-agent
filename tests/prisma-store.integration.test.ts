@@ -11,6 +11,8 @@ import { taskEnqueuePort } from "../apps/server/src/module-ports.ts";
 import { fileReviewViewHoverDiffStore } from "../apps/server/src/modules/review-view/hover-diff-store.ts";
 import { postgresReviewViewHoverDiffStore } from "../apps/server/src/modules/review-view/hover-diff-postgres.ts";
 import { reviewViewAskSelection } from "../apps/server/src/modules/review-view/ask-selection.ts";
+import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
+import { postgresPrivateQuestionTasks } from "../apps/server/src/modules/review-view/question-task-postgres.ts";
 import { postgresReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-postgres.ts";
 import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/review-view/hover.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
@@ -88,11 +90,12 @@ describePrisma("private review view questions", () => {
     // Recreate the previous schema in this suite's disposable database and apply
     // the exact new migration with an existing lifecycle and review view.
     await db.$executeRawUnsafe('DROP TABLE "ReviewViewQuestion"');
+    await db.$executeRawUnsafe('ALTER TABLE "Task" DROP COLUMN "privateReviewQuestion"');
     const { view } = await tasks.createReviewView({ ...mr, baseSha, startSha, reviewTaskId: "review", status: "GENERATING" });
     const ready = (await tasks.updateReviewView(view.id, { status: "READY", viewTaskId: "producer", diff }))!;
-    const migration = await readFile(new URL("../apps/server/prisma/migrations/20261204055000_review_view_questions/migration.sql", import.meta.url), "utf8");
-    for (const statement of migration.split(";").map(sql => sql.trim()).filter(Boolean)) {
-      await db.$executeRawUnsafe(statement);
+    for (const name of ["20261204055000_review_view_questions", "20261204130000_private_review_question_task"]) {
+      const migration = await readFile(new URL(`../apps/server/prisma/migrations/${name}/migration.sql`, import.meta.url), "utf8");
+      for (const statement of migration.split(";").map(sql => sql.trim()).filter(Boolean)) await db.$executeRawUnsafe(statement);
     }
     expect(await tasks.getReviewView(view.id)).toMatchObject({ status: "READY", headSha: mr.headSha, diff });
     expect(await tasks.getMergeRequestLifecycle(mr.projectId, mr.mergeRequestIid)).toMatchObject({ status: "OPEN", headSha: mr.headSha });
@@ -144,6 +147,104 @@ describePrisma("private review view questions", () => {
     expect(await reopened.listForOwner(scope)).toEqual([]);
     expect(await reopened.create(scope, randomUUID(), selected.selection, "Stale question", deadline)).toBeUndefined();
   });
+  it("binds one hidden Task atomically and only reveals the matching answer after credential release", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const privateTasks = postgresPrivateQuestionTasks(db as unknown as Parameters<typeof postgresPrivateQuestionTasks>[0]);
+    const questions = postgresReviewViewQuestions({ $queryRaw: db.$queryRaw.bind(db), $executeRaw: db.$executeRaw!.bind(db) });
+    const project = { id: 7, pathWithNamespace: "sample/review" };
+    const mergeRequest = { iid: 3, sourceBranch: "feature", targetBranch: "main",
+      sourceProject: { id: 8, pathWithNamespace: "sample/fork", webUrl: "https://example.test/sample/fork", defaultBranch: "trunk" },
+    };
+    const headSha = "a".repeat(40);
+    const baseSha = "b".repeat(40);
+    const startSha = "c".repeat(40);
+    const mr = { projectId: project.id, mergeRequestIid: mergeRequest.iid, generation: 1, headSha };
+    await tasks.upsertMergeRequestLifecycle({ ...mr, status: "OPEN", containerId: "", workspacePath: "" });
+    const producer = await tasks.createTask({ trigger: "MR_REVIEW_VIEW", agent: "codex", project, mergeRequest,
+      generation: mr.generation, headSha, payload: {} });
+    const { view } = await tasks.createReviewView({ ...mr, baseSha, startSha, reviewTaskId: producer.id, status: "GENERATING" });
+    await tasks.updateReviewView(view.id, { status: "READY", viewTaskId: producer.id });
+    const selection = { viewId: view.id, viewTaskId: producer.id, projectId: project.id, generation: mr.generation,
+      iid: mergeRequest.iid, fileId: "file",
+      anchor: { hunkId: "hunk", side: "old" as const, line: 1 },
+      position: { oldPath: "a.ts", newPath: "a.ts", oldLine: 1, baseSha, startSha, headSha },
+    };
+    const scope = { viewId: view.id, projectId: project.id, gitlabUserId: 31 };
+    const requestId = randomUUID();
+    const expiresAt = new Date(Date.now() + 60_000);
+    const create = () => privateTasks.create(scope, requestId, selection, "Owner-only question", expiresAt);
+    const [first, retry] = await Promise.all([create(), create()]);
+    expect(first).toBeDefined();
+    expect(retry).toEqual(first);
+    const taskId = first!.taskId;
+    expect(await tasks.getTask(taskId)).toMatchObject({ privateReviewQuestion: true, payload: { runnerRoute: "ax" }, mergeRequest });
+    expect(JSON.stringify(await tasks.getTask(taskId))).not.toContain("Owner-only question");
+    expect((await tasks.listTaskPage({ limit: 50 })).tasks.map(task => task.id)).not.toContain(taskId);
+    expect(await tasks.listTaskGroupTasks(`task:${taskId}`)).toEqual([]);
+
+    expect((await tasks.listActiveMergeRequestTasks(project.id, mergeRequest.iid)).map(task => task.id)).not.toContain(taskId);
+    expect((await tasks.listActiveMergeRequestTasks(project.id, mergeRequest.iid, { includePrivate: true })).map(task => task.id)).toContain(taskId);
+
+    const owner = "worker";
+    const attempt = { task: { atespace: "test", name: "question-actor" }, executionId: "question-execution", requestHash: "1".repeat(64) };
+    const checkpoint = { backend: "ax", phase: "exited", exitCode: 0, execution: attempt };
+    await db.$executeRawUnsafe(
+      `UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = $3, "runnerExecutionJson" = $4::jsonb WHERE id = $1`,
+      taskId, owner, expiresAt, JSON.stringify(checkpoint));
+    expect(await privateTasks.load(taskId, "other-owner")).toBeUndefined();
+    expect(await privateTasks.load(taskId, owner)).toMatchObject({ gitlabUserId: scope.gitlabUserId, question: "Owner-only question" });
+    expect(await privateTasks.stage(taskId, owner, { ...attempt, requestHash: "2".repeat(64) }, "wrong")).toBe(false);
+    expect(await privateTasks.stage(taskId, owner, attempt, "Owner-only answer")).toBe(true);
+    expect(await privateTasks.load(taskId, owner)).toMatchObject({ stagedExecution: attempt });
+    expect(await privateTasks.settle(taskId, owner, attempt)).toBe(false);
+    expect(await questions.listForOwner(scope)).toMatchObject([{ status: "RUNNING", answer: null }]);
+    await db.$executeRawUnsafe(`UPDATE "Task" SET "payloadJson" = $2::jsonb WHERE id = $1`, taskId,
+      JSON.stringify({ runnerRoute: "ax", axNativeResult: { agentResult: { execution: attempt } } }));
+    expect(await privateTasks.settle(taskId, owner, attempt)).toBe(true);
+    expect(await questions.listForOwner(scope)).toMatchObject([{ answer: "Owner-only answer" }]);
+    expect(await questions.listForOwner({ ...scope, gitlabUserId: 32 })).toEqual([]);
+    const noAnswer = (await privateTasks.create(scope, randomUUID(), selection, "Unconfirmed question", expiresAt))!;
+    await db.$executeRawUnsafe(
+      `UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = $3, "runnerExecutionJson" = $4::jsonb WHERE id = $1`,
+      noAnswer.taskId, owner, expiresAt, JSON.stringify({ ...checkpoint, phase: "unconfirmed" }));
+    expect(await privateTasks.fail(noAnswer.taskId, owner, { beforeDispatch: true })).toBe(false);
+    expect(await privateTasks.fail(noAnswer.taskId, owner, { execution: attempt })).toBe(false);
+    await db.$executeRawUnsafe(`UPDATE "Task" SET "runnerExecutionJson" = $2::jsonb WHERE id = $1`,
+      noAnswer.taskId, JSON.stringify({ ...checkpoint, phase: "prepared" }));
+    expect(await privateTasks.fail(noAnswer.taskId, owner, { beforeDispatch: true })).toBe(true);
+    expect(await questions.listForOwner(scope)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: noAnswer.questionId, status: "FAILED", answer: null }),
+    ]));
+    await db.$executeRawUnsafe('DELETE FROM "ReviewViewQuestion" WHERE id = $1', first!.questionId);
+    expect(await tasks.getTask(taskId)).toMatchObject({ privateReviewQuestion: true });
+    expect(await privateTasks.load(taskId, owner)).toBeUndefined();
+    await db.$executeRawUnsafe('DELETE FROM "Task" WHERE id = $1', producer.id);
+    expect(await privateTasks.create(scope, randomUUID(), selection, "No trusted route", expiresAt)).toBeUndefined();
+    const pending = await privateTasks.create(scope, randomUUID(), selection, "Authorized retained view", expiresAt, { project, mergeRequest });
+    expect(pending).toBeDefined();
+    expect(await tasks.getTask(pending!.taskId)).toMatchObject({ privateReviewQuestion: true, mergeRequest });
+    expect(await cancelTaskIfActive(pending!.taskId, tasks)).toBe(true);
+    expect(await questions.listForOwner(scope)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: pending!.questionId, status: "CANCELLED", answer: null }),
+    ]));
+
+    const ordinary = await tasks.createTask({ trigger: "MR_REVIEW_VIEW", agent: "codex", project, mergeRequest,
+      generation: mr.generation, headSha: "d".repeat(40), payload: {} });
+    const usage = (threadId: string) => JSON.stringify({ type: "turn.completed", thread_id: threadId,
+      usage: { input_tokens: 40, output_tokens: 10, total_tokens: 50 },
+    }) + "\n";
+    const events = () => tasks.listTokenUsageEvents("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z");
+    await tasks.addLog(taskId, "stdout", usage("unexpected-private-output"));
+    expect(await events()).toEqual([]);
+    await db.agentLog.create({ data: { taskId: pending!.taskId, stream: "stdout", message: usage("private-backfill") } });
+    await db.agentLog.create({ data: { taskId: ordinary.id, stream: "stdout", message: usage("ordinary-backfill") } });
+    expect(await tasks.backfillTokenUsage()).toBe(1);
+    await db.$executeRawUnsafe('DELETE FROM "Task" WHERE id IN ($1, $2, $3)', taskId, pending!.taskId, ordinary.id);
+    expect(await tasks.getTask(ordinary.id)).toBeUndefined();
+    expect(await events()).toMatchObject([{ taskId: ordinary.id, totalTokens: 50 }]);
+  });
+
 });
 
 interface RecordedClient {

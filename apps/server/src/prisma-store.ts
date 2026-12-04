@@ -1541,7 +1541,7 @@ export class PrismaTaskStore implements TaskStore {
 
   async listTaskGroupTasks(groupKey: string): Promise<Task[]> {
     const rows = await this.prisma.task.findMany({
-      where: { groupKey },
+      where: { groupKey, privateReviewQuestion: false },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     });
     return rows.map(taskFromRow);
@@ -1555,7 +1555,7 @@ export class PrismaTaskStore implements TaskStore {
     // that status, view tasks included, as the status filters list them.
     const scoped = (filter: TaskQueueFilter): Prisma.TaskWhereInput => taskFilterWhere(filter);
     const [all, running, blocked, failed, completed] = await Promise.all([
-      this.prisma.task.groupBy({ by: ["projectId"], _count: { _all: true }, ...(Object.keys(scope).length ? { where: scope } : {}) }),
+      this.prisma.task.groupBy({ by: ["projectId"], _count: { _all: true }, where: { ...scope, privateReviewQuestion: false } }),
       this.prisma.task.groupBy({ by: ["projectId"], _count: { _all: true }, where: scoped("running") }),
       this.prisma.task.groupBy({ by: ["projectId"], _count: { _all: true }, where: scoped("blocked") }),
       this.prisma.task.groupBy({ by: ["projectId"], _count: { _all: true }, where: scoped("failed") }),
@@ -1881,7 +1881,7 @@ export class PrismaTaskStore implements TaskStore {
     // One query over the (projectId, mergeRequestIid) rows; distinct keeps it to
     // one row per MR and source project rather than one per task.
     const rows = await this.prisma.task.findMany({
-      where: { projectId, mergeRequestIid: { in: mergeRequestIids } },
+      where: { projectId, mergeRequestIid: { in: mergeRequestIids }, privateReviewQuestion: false },
       select: { mergeRequestIid: true, sourceProjectId: true },
       distinct: ["mergeRequestIid", "sourceProjectId"],
     });
@@ -1902,10 +1902,11 @@ export class PrismaTaskStore implements TaskStore {
     return row !== null;
   }
 
-  async listActiveMergeRequestTasks(projectId: number, mergeRequestIid: number): Promise<Task[]> {
+  async listActiveMergeRequestTasks(projectId: number, mergeRequestIid: number, options?: { includePrivate?: boolean }): Promise<Task[]> {
     const rows = await this.prisma.task.findMany({
       where: {
         projectId,
+        ...(options?.includePrivate ? {} : { privateReviewQuestion: false }),
         mergeRequestIid,
         status: { in: ["PENDING", "RUNNING"] },
       },
@@ -2133,7 +2134,7 @@ export class PrismaTaskStore implements TaskStore {
     // (otherwise unbounded, per-task-N+1) backfill to those — it converges once
     // and stops re-scanning full history on every startup.
     const tasks = await this.prisma.task.findMany({
-      where: { tokenUsageIngestState: { is: null } },
+      where: { privateReviewQuestion: false, tokenUsageIngestState: { is: null } },
       orderBy: { createdAt: "asc" },
     });
     for (const task of tasks) {
@@ -5948,7 +5949,7 @@ function groupCursorHaving(cursor: TaskGroupCursor): Prisma.TaskScalarWhereWithA
 /** Translates the shared filter rules into a Prisma `where`. */
 function taskFilterWhere(filter: TaskQueueFilter): Prisma.TaskWhereInput {
   const clauses = taskFilterClauses(filter);
-  return clauses ? { OR: clauses.map(clauseWhere) } : {};
+  return { privateReviewQuestion: false, ...(clauses ? { OR: clauses.map(clauseWhere) } : {}) };
 }
 
 function clauseWhere(clause: TaskFilterClause): Prisma.TaskWhereInput {
@@ -5979,6 +5980,7 @@ function promptBlockFromRow(row: PrismaPromptBlockSnapshotRow): PromptBlockSnaps
 export function taskFromRow(row: PrismaTaskRow): Task {
   return {
     id: row.id,
+    ...(row.privateReviewQuestion ? { privateReviewQuestion: true } : {}),
     trigger: row.trigger,
     status: row.status,
     project: {
@@ -6187,6 +6189,8 @@ async function ingestPrismaTokenUsage(
   task: PrismaTaskRow,
   logs: PrismaAgentLogRow[],
 ): Promise<number> {
+  // Usage events outlive Task retention, so visibility must be enforced before insertion.
+  if (task.privateReviewQuestion) return 0;
   const current = await tx.tokenUsageIngestState.findUnique({ where: { taskId: task.id } });
   let state: AgentTokenUsageParserState;
   if (current) {

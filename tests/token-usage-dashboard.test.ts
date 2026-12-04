@@ -52,6 +52,25 @@ describe("token usage dashboard", () => {
     }
   });
 
+  it("never records usage for a private task during ingestion or startup backfill", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = new InMemoryStore();
+      const privateTask = await createTask(store, "group/hidden");
+      privateTask.privateReviewQuestion = true;
+      const other = await createTask(store, "group/ordinary");
+      const date = "2026-07-22T02:00:00.000Z";
+      await addUsage(store, privateTask.id, date, "private-frame", 90);
+      await addUsage(store, other.id, date, "ordinary-frame", 20);
+
+      expect(await store.backfillTokenUsage()).toBe(0);
+      expect(await store.listTokenUsageEvents("2026-07-22T00:00:00.000Z", "2026-07-23T00:00:00.000Z"))
+        .toMatchObject([{ taskId: other.id, totalTokens: 20 }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("returns stable zero values for empty and invalid logs", async () => {
     const store = new InMemoryStore();
     const task = await createTask(store, "group/empty");

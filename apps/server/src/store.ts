@@ -2558,7 +2558,7 @@ export interface TaskQueueStore {
     patch: UpdateTaskPatch,
   ): Promise<Task | undefined>;
   pendingTasks(): Promise<Task[]>;
-  listActiveMergeRequestTasks(projectId: number, mergeRequestIid: number): Promise<Task[]>;
+  listActiveMergeRequestTasks(projectId: number, mergeRequestIid: number, options?: { includePrivate?: boolean }): Promise<Task[]>;
   /**
    * Whether this MR has ever had an automatic review task (`MR_ASSIGNED_REVIEW`
    * or `MR_UPDATED_REVIEW`), in any status. A failed review leaves no trace on
@@ -3198,7 +3198,7 @@ export class InMemoryStore implements TaskStore {
   async listTaskPage(input: ListTaskPageInput): Promise<TaskPage> {
     // Same total order the Postgres store uses, so a cursor means the same
     // thing in tests as in production.
-    const ordered = Array.from(this.tasks.values()).sort((a, b) =>
+    const ordered = Array.from(this.tasks.values()).filter(task => !task.privateReviewQuestion).sort((a, b) =>
       b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
     );
     const filter = input.filter ?? "all";
@@ -3233,7 +3233,7 @@ export class InMemoryStore implements TaskStore {
     const filter = input.filter ?? "all";
     // Same total order inside a group as the Postgres store's latest-task
     // pick, so both name the same task as the group's newest.
-    const everyTask = Array.from(this.tasks.values());
+    const everyTask = Array.from(this.tasks.values()).filter(task => !task.privateReviewQuestion);
     const rows = everyTask
       .filter((task) => discoversTaskGroup(task, filter))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
@@ -3265,7 +3265,7 @@ export class InMemoryStore implements TaskStore {
 
   async listTaskGroupTasks(groupKey: string): Promise<Task[]> {
     return Array.from(this.tasks.values())
-      .filter((task) => taskGroupKey(task) === groupKey)
+      .filter((task) => !task.privateReviewQuestion && taskGroupKey(task) === groupKey)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
   }
 
@@ -3496,7 +3496,7 @@ export class InMemoryStore implements TaskStore {
     const result = new Map<number, Array<number | null>>();
     for (const task of await this.listTasks()) {
       const iid = task.mergeRequest?.iid;
-      if (task.project.id !== projectId || iid === undefined || !wanted.has(iid)) continue;
+      if (task.privateReviewQuestion || task.project.id !== projectId || iid === undefined || !wanted.has(iid)) continue;
       const ids = result.get(iid) ?? [];
       const id = task.mergeRequest?.sourceProject?.id ?? null;
       if (!ids.includes(id)) ids.push(id);
@@ -3512,9 +3512,9 @@ export class InMemoryStore implements TaskStore {
       (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "MR_UPDATED_REVIEW"));
   }
 
-  async listActiveMergeRequestTasks(projectId: number, mergeRequestIid: number): Promise<Task[]> {
+  async listActiveMergeRequestTasks(projectId: number, mergeRequestIid: number, options?: { includePrivate?: boolean }): Promise<Task[]> {
     return (await this.listTasks()).filter((task) =>
-      task.project.id === projectId &&
+      (options?.includePrivate || !task.privateReviewQuestion) && task.project.id === projectId &&
       task.mergeRequest?.iid === mergeRequestIid &&
       (task.status === "PENDING" || task.status === "RUNNING"),
     ).reverse();
@@ -6260,6 +6260,7 @@ export class InMemoryStore implements TaskStore {
   }
 
   private ingestTokenUsageLog(task: Task, log: AgentLog): void {
+    if (task.privateReviewQuestion) return;
     const existing = this.tokenUsageStates.get(task.id);
     if (!existing) {
       this.seedTokenUsageStateFromPrevious(task);
