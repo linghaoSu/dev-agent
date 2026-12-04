@@ -23,6 +23,7 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
   };
   let mrHead = refs.head_sha;
   const gitlab = {
+    getProject: async () => ({ id: projectId, path_with_namespace: database.project.pathWithNamespace }),
     getMergeRequest: async () => ({ id: 9, iid, project_id: projectId, sha: mrHead, state: "opened", diff_refs: refs }),
     listMergeRequestDiffVersions: async () => [version],
     getMergeRequestDiffVersion: async () => ({ ...version, diffs: [{

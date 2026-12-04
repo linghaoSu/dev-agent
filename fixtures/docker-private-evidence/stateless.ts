@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { createDockerPrivateQuestionProvider } from "../../apps/server/src/modules/review-view/docker-question-provider.ts";
-import type { PrivateQuestionEvidenceAccess } from "../../apps/server/src/modules/review-view/question-evidence.ts";
 import { createDockerQuestionResponsesRelay } from "../../apps/server/src/modules/review-view/docker-question-relay.ts";
 import type { createDockerQuestionResponsesGrants } from "../../apps/server/src/modules/review-view/docker-question-responses.ts";
 import type { DockerQuestionScope } from "../../apps/server/src/modules/review-view/question-task-postgres.ts";
@@ -23,7 +22,7 @@ const answer = "The selected old-side symbol is privateOld.";
 
 export async function verifyStatelessQuestions(input: {
   promptFor(taskId: string, question?: string, selection?: ReviewViewAskSelection): Promise<string>;
-  providerAccess: PrivateQuestionEvidenceAccess;
+  providerAccess: Pick<Parameters<typeof createDockerPrivateQuestionProvider>[0], "gitlabForUser" | "userAuth" | "projectAccess">;
   imageId: string;
   grants: ReturnType<typeof createDockerQuestionResponsesGrants>;
   database: Awaited<ReturnType<typeof prepareDockerPrivateQuestions>>;

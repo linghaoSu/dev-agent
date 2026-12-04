@@ -1,9 +1,12 @@
+import type { GitLabClient } from "@ci-agent/gitlab";
+
 import type { AppConfig } from "../../config.ts";
 import { credentialServerDir } from "../../credential-dirs.ts";
 import {
   createCredentialResolverCache, resolveCredential, type CredentialResolverGitLab, type CredentialResolverStore,
 } from "../../credential-resolver.ts";
 import { readNativeCodexApiKey } from "../../credential-storage.ts";
+import { hasReadScope } from "../../http/gitlab-user-auth.ts";
 import type { ModelUpstream } from "../../outbound-http.ts";
 import type { DockerPrivateQuestionAdmission } from "../../ports/review-view-question.ts";
 import type { AgentCredentialStore, TaskStore } from "../../store.ts";
@@ -19,7 +22,9 @@ export type DockerQuestionRelayFactory = (
 ) => Promise<ReturnType<typeof createDockerQuestionResponsesRelay> | undefined>;
 
 /** Authorization for one admitted API-key combination. The key stays in the host relay. */
-export function createDockerPrivateQuestionProvider(deps: PrivateQuestionEvidenceAccess & {
+export function createDockerPrivateQuestionProvider(deps: Omit<PrivateQuestionEvidenceAccess, "gitlabForUser"> & {
+  gitlabForUser: (user: Parameters<PrivateQuestionEvidenceAccess["gitlabForUser"]>[0]) =>
+    ReturnType<PrivateQuestionEvidenceAccess["gitlabForUser"]> & Pick<GitLabClient, "getProject">;
   config: Pick<AppConfig, "credentialsRoot" | "agentAuthManagerUsers">;
   store: Pick<TaskStore, "getTask"> & Pick<AgentCredentialStore, "getCredential"> & CredentialResolverStore;
   credentialGitLab: CredentialResolverGitLab;
@@ -29,7 +34,6 @@ export function createDockerPrivateQuestionProvider(deps: PrivateQuestionEvidenc
   return async (admission: Readonly<DockerPrivateQuestionAdmission>, signal?: AbortSignal): Promise<DockerQuestionRelayFactory | undefined> => {
     const task = await deps.store.getTask(admission.taskId);
     if (!task?.privateReviewQuestion || task.project.id !== admission.selection.projectId) return;
-    const projectPath = task.project.pathWithNamespace;
 
     const authenticate = async (id: number) => {
       const user = await deps.userAuth.authenticateUserId(id);
@@ -37,9 +41,13 @@ export function createDockerPrivateQuestionProvider(deps: PrivateQuestionEvidenc
     };
     async function authorization(requestSignal?: AbortSignal) {
       requestSignal?.throwIfAborted();
+      const user = await authenticate(admission.gitlabUserId);
+      if (!user || user.id !== admission.gitlabUserId || !hasReadScope(user)) return;
+      const currentProject = await deps.gitlabForUser(user).getProject(admission.selection.projectId).catch(() => undefined);
+      if (currentProject?.id !== admission.selection.projectId || !currentProject.path_with_namespace) return;
       // A fresh cache keeps the regular resolver from falling back to stale access.
       const resolved = await resolveCredential({
-        agent: "codex", projectId: admission.selection.projectId, projectPath,
+        agent: "codex", projectId: admission.selection.projectId, projectPath: currentProject.path_with_namespace,
         explicitCredentialId: admission.credentialId, agentAuthManagerUsers: deps.config.agentAuthManagerUsers,
         store: deps.store, gitlab: deps.credentialGitLab, cache: createCredentialResolverCache(),
       });
