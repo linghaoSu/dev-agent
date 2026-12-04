@@ -3,7 +3,7 @@ import type { GitLabClient } from "@ci-agent/gitlab";
 import type { AppConfig } from "../../config.ts";
 import { credentialServerDir } from "../../credential-dirs.ts";
 import {
-  createCredentialResolverCache, resolveCredential, type CredentialResolverGitLab, type CredentialResolverStore,
+  resolveCredential, type CredentialResolverGitLab, type CredentialResolverStore,
 } from "../../credential-resolver.ts";
 import { readNativeCodexApiKey } from "../../credential-storage.ts";
 import { hasReadScope } from "../../http/gitlab-user-auth.ts";
@@ -43,13 +43,13 @@ export function createDockerPrivateQuestionProvider(deps: Omit<PrivateQuestionEv
       requestSignal?.throwIfAborted();
       const user = await authenticate(admission.gitlabUserId);
       if (!user || user.id !== admission.gitlabUserId || !hasReadScope(user)) return;
-      const currentProject = await deps.gitlabForUser(user).getProject(admission.selection.projectId).catch(() => undefined);
+      const currentProject = await deps.gitlabForUser(user).getProject(admission.selection.projectId, requestSignal).catch(() => undefined);
       if (currentProject?.id !== admission.selection.projectId || !currentProject.path_with_namespace) return;
-      // A fresh cache keeps the regular resolver from falling back to stale access.
+      // An uncached resolution requires current access and never falls back.
       const resolved = await resolveCredential({
         agent: "codex", projectId: admission.selection.projectId, projectPath: currentProject.path_with_namespace,
         explicitCredentialId: admission.credentialId, agentAuthManagerUsers: deps.config.agentAuthManagerUsers,
-        store: deps.store, gitlab: deps.credentialGitLab, cache: createCredentialResolverCache(),
+        store: deps.store, gitlab: deps.credentialGitLab,
       });
       if (!resolved.ok || resolved.method !== "apikey" || resolved.ownerGitlabUserId !== admission.gitlabUserId ||
           resolved.credentialId !== admission.credentialId) return;
