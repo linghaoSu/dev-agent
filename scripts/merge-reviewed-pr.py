@@ -56,7 +56,7 @@ def check_reviews(repo, number, head):
     ]
     require(copilot and all(review.get("submitted_at") for review in copilot),
             "Copilot has no completed review for the current head, or a review is still pending.")
-    latest = max(copilot, key=lambda review: (datetime.fromisoformat(review["submitted_at"]), review["id"]))
+    latest = max(copilot, key=lambda review: (datetime.fromisoformat(review["submitted_at"].replace("Z", "+00:00")), review["id"]))
     require(latest["state"] == "APPROVED", "Copilot has not approved the current head.")
 
     owner, name = repo.split("/")
@@ -81,7 +81,7 @@ def check_reviews(repo, number, head):
 
 
 def check_ci(repo, pr):
-    rules = api(repo, "rules/branches/main")
+    rules = [rule for page in api_pages(repo, "rules/branches/main") for rule in page]
     checks = {
         (item["context"], item.get("integration_id"))
         for rule in rules if rule["type"] == "required_status_checks"
@@ -93,6 +93,21 @@ def check_ci(repo, pr):
             "A required check uses another or unspecified integration. Verify it separately.")
 
     head = pr["head"]["sha"]
+    workflow_file = WORKFLOW_PATH.rsplit("/", 1)[1]
+    workflows = [
+        run for page in api_pages(
+            repo, f"actions/workflows/{workflow_file}/runs", event="pull_request", head_sha=head,
+        )
+        for run in page["workflow_runs"]
+        if run["head_sha"] == head and run["head_branch"] == pr["head"]["ref"]
+        and (run.get("head_repository") or {}).get("id") == pr["head"]["repo"]["id"]
+    ]
+    latest_workflow = max(workflows, key=lambda run: run["id"], default=None)
+    require(latest_workflow and latest_workflow["status"] == "completed"
+            and latest_workflow["conclusion"] == "success",
+            "The latest current-head pull-request workflow is missing, unsuccessful or pending.")
+    run_id = str(latest_workflow["id"])
+
     runs = [run for page in api_pages(repo, f"commits/{head}/check-runs", filter="all")
             for run in page["check_runs"]]
     jobs = {}
@@ -109,9 +124,8 @@ def check_ci(repo, pr):
         require(link, f"Required check {context} has no GitHub Actions job receipt.")
         jobs[context] = link.groups()
 
-    run_ids = {run_id for run_id, _ in jobs.values()}
-    require(len(run_ids) == 1, "Required jobs do not come from the same workflow run.")
-    run_id = run_ids.pop()
+    require(all(job_run_id == run_id for job_run_id, _ in jobs.values()),
+            "Required jobs do not come from the latest current-head workflow run.")
     run = api(repo, f"actions/runs/{run_id}")
     require(run["event"] == "pull_request" and run["path"] == WORKFLOW_PATH
             and run["head_sha"] == head and run["head_branch"] == pr["head"]["ref"]
