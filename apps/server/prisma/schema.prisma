@@ -112,6 +112,7 @@ model Task {
   reviewParseFailureJson Json?
   feSkillsProbeJson Json?
   runnerExecutionJson Json?
+  dockerRetainedExecutionJson Json?
   /// Console queue group: `mr:<projectId>:<iid>`, `issue:<projectId>:<iid>` or
   /// `task:<id>` (packages/shared/src/task-groups.ts). Nullable only so the
   /// migration can add it before the backfill; every row has one.
@@ -729,7 +730,9 @@ model AxHoverCacheReader {
 /// AX-only native credential exclusion. No TTL or FK: an orphaned Task or
 /// expired Worker claim is not evidence that its remote process/write stopped.
 model AxCredentialReservation {
+  // The key remains unique across backends. Existing AX rows keep their ownership.
   key                String   @id
+  backend            String   @default("ax")
   token              String   @default(uuid())
   taskId             String
   attemptId          String
@@ -1527,14 +1530,19 @@ model AxMrSessionNoteReceipt {
 /// Keep pending rows if dispatch is uncertain. Task retention must not be used
 /// as proof that Grid has closed the corresponding browser and display.
 model AxBrowserSessionBinding {
-  taskId        String
-  generation    Int
-  runOwner      String
-  executionHash String
-  requestId     String
-  gridSessionId String?   @unique
-  displayId     String?   @unique
-  closedAt      DateTime?
+  taskId            String
+  generation        Int
+  runOwner          String
+  executionHash     String
+  requestId         String
+  gridSessionId     String?   @unique
+  displayId         String?   @unique
+  slotId            String?
+  slotEpoch         String?
+  dispatchStartedAt DateTime?
+  closedAt          DateTime?
+  retirementOwner      String?
+  retirementClaimUntil DateTime?
 
   @@id([taskId, generation, requestId])
 }

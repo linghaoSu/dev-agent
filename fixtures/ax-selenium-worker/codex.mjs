@@ -52,7 +52,7 @@ const emit = (record) => console.log(JSON.stringify(record));
 let stage = "environment";
 try {
   const remote = new URL(process.env.SELENIUM_REMOTE_URL ?? "");
-  if (remote.protocol !== "http:" || !/^\/[a-f0-9]{48}\/wd\/hub$/u.test(remote.pathname) ||
+  if (remote.protocol !== "http:" || remote.pathname !== "/fixture-browser/wd/hub" ||
       process.env.BROWSER_RECORDING_ENABLED !== "1" ||
       !process.env.BROWSER_TASK_ARTIFACT_DIR?.endsWith("/browser-artifacts")) {
     throw new Error("Expected the normal isolated browser environment");
@@ -82,20 +82,32 @@ try {
   stage = "viewer-release";
   const gate = new URL(remote);
   gate.pathname = remote.pathname.replace(/\/wd\/hub$/u, "/fixture-release");
-  const deadline = Date.now() + 65_000;
-  let released = false;
-  while (Date.now() < deadline) {
-    const response = await fetch(gate, { signal: AbortSignal.timeout(2_000), redirect: "error" });
-    await response.body?.cancel();
-    if (response.status === 204) {
-      released = true;
-      break;
+  const grant = readFileSync(process.env.CI_AGENT_SELENIUM_GRANT_FILE, "utf8").trim();
+  if (!/^[a-f0-9]{64}$/u.test(grant)) throw new Error("Expected a sealed Task browser grant");
+  async function awaitRelease(url) {
+    const deadline = Date.now() + 65_000;
+    while (Date.now() < deadline) {
+      const response = await fetch(url, { headers: { authorization: `Bearer ${grant}` },
+        signal: AbortSignal.timeout(2_000), redirect: "error" });
+      await response.body?.cancel();
+      if (response.status === 204) return;
+      if (response.status !== 409) throw new Error("Browser release is unavailable");
+      await sleep(150);
     }
-    if (response.status !== 409) throw new Error("Browser release is unavailable");
-    await sleep(150);
+    throw new Error("Timed out waiting for exact browser release");
   }
-  if (!released) throw new Error("Timed out waiting for the fixture viewer");
+  await awaitRelease(gate);
   stage = "webdriver-end";
+  invoke("end");
+  stage = "webdriver-reopen";
+  gate.pathname = "/fixture-browser/fixture-reopen";
+  await awaitRelease(gate);
+  const reopened = JSON.parse(invoke("start", page));
+  if (!/^[a-f0-9]{32}$/u.test(reopened.seleniumSessionId) || reopened.seleniumSessionId === started.seleniumSessionId) {
+    throw new Error("The normal AX task did not get a distinct Grid session");
+  }
+  const second = JSON.parse(invoke("shot", "worker-reopen-proof", "--selector", "#proof"));
+  if (second.sessionId !== reopened.seleniumSessionId) throw new Error("Reopened screenshot came from a different Grid session");
   invoke("end");
   emit({ type: "item.completed", item: { id: "browser-proof", type: "agent_message", text: marker } });
   emit({ type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 2 } });

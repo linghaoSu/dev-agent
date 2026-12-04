@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
+import { waitForStableVideo } from "../../apps/server/src/browser-cleanup.ts";
 import type { Task } from "../../packages/shared/src/index.ts";
 
 const proofPath = "sessions/bound/screenshots/worker-proof.png";
@@ -18,6 +18,7 @@ export function browserPlayback(task: Task, artifactRoot: string, videoRoot: str
 
   return {
     get screenshot() { return screenshot; },
+    video: path.join(target, recordingPath),
     started() { clock = performance.now(); },
     observe(session: string, response: unknown) {
       assert(clock !== undefined);
@@ -34,19 +35,8 @@ export function browserPlayback(task: Task, artifactRoot: string, videoRoot: str
     async finalize(session: string): Promise<void> {
       assert.equal(screenshot?.session, session);
       const rawVideo = path.join(videoRoot, `${session}.mp4`);
-      const deadline = Date.now() + 40_000;
-      let previousSize = 0;
-      let ready = false;
-      while (Date.now() < deadline) {
-        const size = await stat(rawVideo).then(info => info.size, () => 0);
-        if (size > 0 && size === previousSize) {
-          const file = await readFile(rawVideo);
-          if (file.includes(Buffer.from("moov"))) { ready = true; break; }
-        }
-        previousSize = size;
-        await sleep(500);
-      }
-      assert(ready, "Recorder did not finalize the exact session MP4");
+      const finalized = await waitForStableVideo(videoRoot, session, 40_000);
+      assert.equal(finalized, rawVideo, "Recorder did not finalize the exact session MP4");
       await mkdir(path.dirname(path.join(scratch, proofPath)), { recursive: true });
       await mkdir(path.dirname(path.join(scratch, recordingPath)), { recursive: true });
       await writeFile(path.join(scratch, proofPath), screenshot!.png);

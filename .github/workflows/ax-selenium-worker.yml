@@ -2,7 +2,7 @@ name: Verify ordinary AX Worker Selenium
 
 on:
   push:
-    branches: [codex/ax-selenium-trusted-broker-ci]
+    branches: [codex/ax-selenium-worker-reopen-ci]
   workflow_dispatch:
 
 permissions:
@@ -79,7 +79,7 @@ jobs:
           export AX_ROLLOUT_CONTROL_IMAGE
           FIXTURE_CONTROLLED_WORKER_TURN=1 FIXTURE_SELENIUM_WORKER=1 \
             bash fixtures/ax-controlled-rollout/with-control-plane.sh true | tee "$receipt/test.log"
-          grep -E '"task":1,"terminal":"COMPLETED","route":"ax","controlled":false,"exactSessionClosed":true,"range":206' "$receipt/test.log"
+          grep -E '"task":1,"terminal":"COMPLETED","route":"ax","controlled":false,"exactSessionClosed":true,"range":206.*"ordinaryReopened":true' "$receipt/test.log"
           grep -E '"task":2,"terminal":"CANCELLED","route":"ax","controlled":false,"exactSessionClosed":true,"range":206' "$receipt/test.log"
       - name: Preserve scoped receipt and remove the exclusive renderer
         if: always()

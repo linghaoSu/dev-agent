@@ -6,7 +6,6 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
-import { postgresAxBrowserSessions } from "../../apps/server/src/ax-browser-session-binding.ts";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { createCodexApiKeyCredentialDelivery, createCopilotCredentialDelivery, createCredentialDeliveryRegistry } from "../../apps/server/src/credential-delivery.ts";
 import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
@@ -25,6 +24,7 @@ import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { defaultTaskHandlers } from "../../tests/helpers/enforce-worker.ts";
 import { hostTaskBrowser } from "./hosting.mts";
+import { fixtureBrowserGrants } from "./private-grants.mts";
 import { watchBrowser } from "./watch.mts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -33,7 +33,6 @@ assert.match(process.env.DATABASE_URL ?? "", /^postgresql:\/\/[^@]+@127\.0\.0\.1
 const root = await mkdtemp(path.join(tmpdir(), "ax-selenium-worker-"));
 const database = new PrismaClient({ datasources: { db: { url: process.env.DATABASE_URL! } } });
 const store = new PrismaTaskStore(database as unknown as PrismaTaskStoreClient);
-const bindings = postgresAxBrowserSessions(database);
 const hostGitLab = `http://${process.env.FIXTURE_GITLAB_ADDRESS}`;
 assert.match(hostGitLab, /^http:\/\/127\.0\.0\.1:[0-9]+$/u);
 const redis = process.env.FIXTURE_REDIS_ADDRESS!;
@@ -86,8 +85,9 @@ try {
       nodeId: process.env.FIXTURE_BROWSER_WORKER_ID!,
       noVnc: process.env.FIXTURE_BROWSER_VNC!,
       videoRoot: process.env.FIXTURE_BROWSER_VIDEO_DIR!,
-      artifactRoot, bindings, readTask: id => store.getTask(id),
+      artifactRoot, db: database, readTask: id => store.getTask(id),
     });
+    fixtureBrowserGrants.set(browser.remote, browser.grant);
     const config = loadConfig({
       ...process.env, GITLAB_FE_PR_TOKEN: gitlabToken,
       PUBLIC_BASE_URL: origin, CREDENTIALS_ROOT: credentialRoot, CREDENTIALS_ROOT_HOST: credentialRoot,
@@ -133,7 +133,7 @@ try {
       config, store, queue, runner: docker, userAuth,
       axBrowserSessions: {
         previewStatus: async task => {
-          const status = await bindings.previewStatus(task);
+          const status = await browser.previewStatus(task);
           return status === "ready" && !browser.displayPort ? "pending" : status;
         },
         artifactDirectory: taskId => path.join(artifactRoot, taskId),
@@ -178,7 +178,7 @@ try {
         if (current.status !== "RUNNING" && current.status !== "PENDING") {
           const logs = await store.getLogs(task.id);
           const safeProbeInput = JSON.stringify(logs);
-          const stages = safeProbeInput.matchAll(/Synthetic AX Selenium stage=(environment|webdriver-start|webdriver-page|direct-grid-denial|webdriver-screenshot|viewer-release|webdriver-end)(?=[^a-z-]|$)/gu);
+          const stages = safeProbeInput.matchAll(/Synthetic AX Selenium stage=(environment|webdriver-start|webdriver-page|direct-grid-denial|webdriver-screenshot|viewer-release|webdriver-end|webdriver-reopen)(?=[^a-z-]|$)/gu);
           const direct = safeProbeInput.match(/Synthetic AX direct Grid outcome=(grid-response|blocked-http|blocked-transport|uncertain) status=([0-9]{1,3}) grid=(true|false)/u);
           console.error(JSON.stringify({
             terminal: current.status, phase: current.workerPhase, route: savedRunnerRoute(current),
@@ -228,6 +228,16 @@ try {
         assert.equal(terminal.status, expected);
         await browser.retire();
         assert(browser.closed);
+        const leases = browser.releasedSessions;
+        assert.equal(leases.length, expected === "COMPLETED" ? 2 : 1);
+        assert.equal(leases[0]?.gridSessionId, receipt.gridSessionId);
+        if (expected === "COMPLETED") {
+          assert.notEqual(leases[1]?.gridSessionId, receipt.gridSessionId);
+          assert.notEqual(leases[1]?.displayId, receipt.displayId);
+          assert(browser.reopenedVideo);
+          await promisify(execFile)("ffmpeg", ["-v", "error", "-xerror", "-i", browser.reopenedVideo,
+            "-map", "0:v:0", "-f", "null", "-"], { timeout: 20_000 });
+        }
         await viewer.closed;
         const gone = await fetch(`${process.env.FIXTURE_BROWSER_GRID}/session/${receipt.gridSessionId}/url`);
         assert.equal(gone.status, 404);
@@ -236,11 +246,12 @@ try {
         assert(playback.videoTimeMs <= Number(duration.stdout.trim()) * 1_000 + 1_000);
         await promisify(execFile)("ffmpeg", ["-v", "error", "-xerror", "-i", playback.video, "-map", "0:v:0", "-f", "null", "-"], { timeout: 20_000 });
         console.log(JSON.stringify({ task: iid, terminal: expected, route: "ax", controlled: false,
-          exactSessionClosed: true, range: playback.range, playbackDecoded: true, pngSha256: playback.pngSha256 }));
+          exactSessionClosed: true, range: playback.range, playbackDecoded: true, ordinaryReopened: expected === "COMPLETED", pngSha256: playback.pngSha256 }));
       } finally {
         await viewer.stop();
       }
     } finally {
+      fixtureBrowserGrants.delete(browser.remote);
       await browser.close();
       await queue.close();
       await app.close();
