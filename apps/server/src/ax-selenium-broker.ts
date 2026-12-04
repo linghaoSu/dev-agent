@@ -7,6 +7,7 @@ export interface AxSeleniumDisplayLease {
   readonly nodeId: string;
   readonly displayId: string;
   readonly gridEndpoint: string;
+  readonly previewWebSocket?: string;
   readonly slot?: AxBrowserSlot;
   stopPreview(): Promise<void>;
   observeCreated(receipt: GridCreateReceipt): Promise<void>;
@@ -191,6 +192,15 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
       return response;
     },
 
+    /** Used only after the durable terminal sweep claims and restores this lease. */
+    async retireRestored(request: PendingBrowserSession, receipt: GridCreateReceipt, lease: AxSeleniumDisplayLease): Promise<void> {
+      const entry = active.get(key(request));
+      if (receipt.displayId !== lease.displayId || entry &&
+          (!sameSession(entry, receipt.gridSessionId) || entry.lease.displayId !== receipt.displayId)) {
+        throw new Error("Browser retirement differs from the exact active lease");
+      }
+      await retire(entry ?? { request, receipt, lease });
+    },
     async retireTerminal(taskId: string, isTerminal: (request: PendingBrowserSession) => Promise<boolean>): Promise<void> {
       const entries = [...active.values()].filter(entry => entry.request.taskId === taskId);
       for (const session of entries) {

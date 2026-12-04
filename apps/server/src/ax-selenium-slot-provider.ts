@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AxBrowserSlot, PendingBrowserSession, postgresAxBrowserSessions } from "./ax-browser-session-binding.ts";
 import type { AxSeleniumAllocator, AxSeleniumDisplayLease } from "./ax-selenium-broker.ts";
 
-interface AxSeleniumSlotProvision {
+export interface AxSeleniumSlotProvision {
   readonly slotId: string;
   readonly slotEpoch: string;
   /** Construct a handle over already provisioned isolated resources.

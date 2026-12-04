@@ -59,7 +59,9 @@ export function createAxBrowserRetirement(db: Pick<PrismaClient, "$queryRaw" | "
     return db.$transaction(async tx => {
       const now = await databaseClock(tx);
       const confirmed = await tx.axBrowserSessionBinding.updateMany({
-        where: { ...target, closedAt: null, retirementOwner: token, retirementClaimUntil: { gt: now } },
+        // The verified driver may already have written closure for this same
+        // exact lease. Only the current claim owner may settle its receipt.
+        where: { ...target, retirementOwner: token, retirementClaimUntil: { gt: now } },
         data: { closedAt: now, retirementOwner: null, retirementClaimUntil: null },
       });
       return confirmed.count === 1;

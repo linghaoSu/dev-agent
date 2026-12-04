@@ -51,7 +51,7 @@ async function currentExecution(tx: Prisma.TransactionClient, input: BrowserExec
 }
 
 export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" | "axBrowserSessionBinding">) {
-  async function activeBinding(task: Task): Promise<{ gridSessionId: string | null; displayId: string | null } | null> {
+  async function activeBinding(task: Task): Promise<{ requestId: string; gridSessionId: string | null; displayId: string | null } | null> {
     const { id, generation, runOwner, runnerExecution } = task;
     if (!runOwner || runnerExecution?.backend !== "ax") return null;
     return db.$transaction(async (tx) => {
@@ -59,7 +59,7 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
       if (!hash) return null;
       return tx.axBrowserSessionBinding.findFirst({
         where: { taskId: id, generation: generation ?? 0, runOwner, executionHash: hash, closedAt: null },
-        select: { gridSessionId: true, displayId: true },
+        select: { requestId: true, gridSessionId: true, displayId: true },
       });
     });
   }
@@ -188,6 +188,17 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
           select: { requestId: true },
         }));
       });
+    },
+    async readLiveDisplay(task: Task) {
+      const current = await activeBinding(task);
+      if (!current?.gridSessionId || !current.displayId || !task.runOwner || task.runnerExecution?.backend !== "ax") return undefined;
+      return {
+        request: {
+          taskId: task.id, generation: task.generation ?? 0, runOwner: task.runOwner, execution: task.runnerExecution.execution,
+          requestId: current.requestId,
+        },
+        receipt: { gridSessionId: current.gridSessionId, displayId: current.displayId },
+      };
     },
     /** Used for each authenticated upgrade, even after the detail URL was issued. */
     async matchesLiveDisplay(task: Task, display: GridCreateReceipt): Promise<boolean> {
