@@ -32,6 +32,7 @@ interface GitAuth {
   token: string;
   username: string;
   hardenPreparation?: boolean;
+  isolateConfig?: boolean;
 }
 
 export interface PreparedWorkspace {
@@ -275,22 +276,37 @@ export class WorkspaceProvider {
   async prepareProjectCommit(project: ProjectRef, source: AxProjectSource, sha: string): Promise<PreparedWorkspace> {
     assertAxProjectSource(source, project, sha);
     const target = this.projectWorkspacePath(project, `project-${source.ownerId}-${sha}`);
-    return this.preparePinnedCommits(target, [sha], (workspacePath, commit) =>
-      withWorkspaceGitRetry("fetch pinned project commit", () => runGit([
-        "fetch", "-q", "--depth", "1", "--no-tags", repoUrl(this.config.gitlabUrl, project.pathWithNamespace), commit,
-      ], workspacePath, this.preparationGitAuth(true))).then(() => undefined));
+    const url = repoUrl(this.config.gitlabUrl, project.pathWithNamespace);
+    const remote = "pinned-project";
+    const auth = { ...this.preparationGitAuth(), isolateConfig: true };
+    const networkAuth = { ...this.preparationGitAuth(true), isolateConfig: true };
+    return this.preparePinnedCommits(target, [sha], async (workspacePath, commit) => {
+      await runGit(["remote", "add", remote, url], workspacePath, auth);
+      try {
+        await withWorkspaceGitRetry("fetch pinned project commit", async () => {
+          await assertRemoteTargets(workspacePath, auth, remote, url);
+          await runGit([
+            "-c", "http.followRedirects=false", "fetch", "-q", "--depth", "1", "--no-tags",
+            "--no-recurse-submodules", remote, commit,
+          ], workspacePath, networkAuth);
+        });
+      } finally {
+        await runGit(["remote", "remove", remote], workspacePath, auth);
+      }
+    }, auth);
   }
 
   private async preparePinnedCommits(workspacePath: string, shas: readonly string[],
     fetchCommit: (workspacePath: string, sha: string) => Promise<void>,
+    auth = this.preparationGitAuth(),
   ): Promise<PreparedWorkspace> {
     const [headSha, ...others] = shas;
     if (!headSha) throw new Error("commits workspace requires its head");
     await this.discardIssueWorkspace(workspacePath);
     try {
       await mkdir(workspacePath, { recursive: true });
-      const auth = this.preparationGitAuth();
-      await runGit(["init", "--quiet", workspacePath], undefined, auth);
+      const initArgs = auth.isolateConfig ? ["--template="] : [];
+      await runGit(["init", "--quiet", ...initArgs, workspacePath], undefined, auth);
       const isCommit = (sha: string) => runGit(["cat-file", "-e", `${sha}^{commit}`], workspacePath, auth).then(() => true, () => false);
       const missing = await this.measureGit("commits_fetch", async () => {
         await fetchCommit(workspacePath, headSha);
@@ -1252,6 +1268,7 @@ async function runGit(
         ...authEnvironment.env,
         ...extraEnv,
         ...(auth?.hardenPreparation ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}),
+        ...(auth?.isolateConfig ? { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } : {}),
       },
     });
     return await new Promise((resolve, reject) => {
