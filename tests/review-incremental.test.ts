@@ -165,7 +165,7 @@ describe("§19.6.2 incremental re-review", () => {
       guest: { startProcess: vi.fn<AxGuestClient["startProcess"]>().mockResolvedValue(process),
         followProcess: vi.fn<AxGuestClient["followProcess"]>().mockRejectedValue(failure), stopProcess },
     })).rejects.toBe(failure);
-    expect(stopProcess).toHaveBeenCalledExactlyOnceWith(task, process.processId);
+    expect(stopProcess.mock.calls).toEqual([[task, process.processId]]);
   });
 
   it("uses the claimed AX Actor for exact Git and both missing indexes, and rejects a mismatched range receipt", async () => {
