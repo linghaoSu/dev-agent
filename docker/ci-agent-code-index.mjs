@@ -273,9 +273,19 @@ export class Indexer {
     const paths = scanned.sources;
     const localPackages = new Set();
     if (this.requireLocalPackages) {
-      for (const relative of scanned.configs.filter(path => path === "package.json" || path.endsWith("/package.json"))) {
-        const { name } = JSON.parse(readFileSync(join(this.repo, relative), "utf8"));
-        if (typeof name === "string") localPackages.add(name);
+      const manifests = scanned.configs.filter(path => path === "package.json" || path.endsWith("/package.json"))
+        .map(path => JSON.parse(readFileSync(join(this.repo, path), "utf8")));
+      for (const { name } of manifests) if (typeof name === "string") localPackages.add(name);
+      for (const manifest of manifests) {
+        for (const section of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+          for (const [alias, specifier] of Object.entries(manifest[section] ?? {})) {
+            if (typeof specifier !== "string") continue;
+            const versionAt = specifier.lastIndexOf("@");
+            const aliasTarget = specifier.slice(4, versionAt > 4 ? versionAt : undefined);
+            if (/^(workspace|file|link):/u.test(specifier) ||
+                (specifier.startsWith("npm:") && localPackages.has(aliasTarget))) localPackages.add(alias);
+          }
+        }
       }
     }
     // tsconfig paths, package exports, lockfiles, declaration files: when any changed, nothing cached is trusted.

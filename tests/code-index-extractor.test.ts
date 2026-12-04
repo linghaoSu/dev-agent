@@ -48,14 +48,15 @@ it("rejects an archived index when a local package cannot be resolved", async ()
   try {
     await writeTree(dir, {
       "tsconfig.json": tsconfig,
+      "package.json": JSON.stringify({ dependencies: { api: "workspace:@fixture/api@*" } }),
       "packages/api/package.json": JSON.stringify({ name: "@fixture/api", exports: "./index.ts" }),
       "packages/api/index.ts": "export function callApi() {}",
-      "src/use.ts": 'import { callApi } from "@fixture/api"; callApi();',
+      "src/use.ts": 'import { callApi } from "api"; callApi();',
     }, []);
     const options = { dir, out: path.join(dir, "index.json.gz"), fallbackTypescript: repoRoot, requireLocalPackages: true };
     expect(() => buildBundledCodeIndex(options)).toThrow("local package resolution unavailable");
     await writeFile(path.join(dir, "tsconfig.json"), JSON.stringify({
-      ...JSON.parse(tsconfig), compilerOptions: { ...JSON.parse(tsconfig).compilerOptions, paths: { "@fixture/api": ["./packages/api/index.ts"] } },
+      ...JSON.parse(tsconfig), compilerOptions: { ...JSON.parse(tsconfig).compilerOptions, paths: { api: ["./packages/api/index.ts"] } },
     }));
     expect(buildBundledCodeIndex(options)).toMatchObject({ ok: true, localPackagesVerified: true });
   } finally {

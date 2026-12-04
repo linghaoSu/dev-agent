@@ -54,8 +54,10 @@ function assertNoSymlinks(directory) {
       git(["init", "--quiet", "--bare", "--template=", gitDir], scratch);
       mkdirSync(join(gitDir, "info"), { recursive: true, mode: 0o700 });
       writeFileSync(join(gitDir, "info", "attributes"), "* -export-ignore -export-subst\n");
-      git(["archive", "--format=tar", "--output=" + archive, sha], gitDir,
-        { ...gitEnv, GIT_OBJECT_DIRECTORY: join(workspace, ".git", "objects") });
+      const objectEnv = { ...gitEnv, GIT_OBJECT_DIRECTORY: join(workspace, ".git", "objects") };
+      const modes = git(["ls-tree", "-r", "-z", "--format=%(objectmode)", sha], gitDir, objectEnv);
+      if (modes.split("\0").includes("160000")) throw new Error("index checkout has a submodule");
+      git(["archive", "--format=tar", "--output=" + archive, sha], gitDir, objectEnv);
       execFileSync("/usr/bin/tar", ["-xf", archive, "-C", tree], { timeout: 15_000, stdio: "ignore" });
       unlinkSync(archive);
       assertNoSymlinks(tree);
