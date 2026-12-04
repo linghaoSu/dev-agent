@@ -76,7 +76,7 @@ export function dragTo(hunk: DiffHunk, current: LineSelection, hunkId: string, r
   if (current.hunkId !== hunkId || hunk.hunkId !== hunkId || current.end === row) return current;
   if (current.side !== undefined) {
     const line = hunkLines(hunk)[row];
-    if (side !== current.side || !line || !showsOn(line, side)) return current;
+    if ((side !== undefined && side !== current.side) || !line || !showsOn(line, current.side)) return current;
   }
   return { ...current, end: row };
 }
@@ -86,16 +86,20 @@ export function orderedSelection(selection: LineSelection): LineSelection {
 }
 
 /** The anchor `POST …/comments` takes for a selection; null when a row is missing. */
-export function selectionAnchor(hunk: DiffHunk, selection: LineSelection): ReviewViewCommentAnchor | null {
+export function selectionAnchor(hunk: DiffHunk, selection: LineSelection, preferSide = false): ReviewViewCommentAnchor | null {
   const lines = hunkLines(hunk);
   const { start, end } = orderedSelection(selection);
   const first = lines[start];
   const last = lines[end];
   if (!first || !last) return null;
-  const from = sideOf(first);
+  const side = preferSide ? selection.side : undefined;
+  const address = (line: DiffLine) => side ? { side, line: side === "old" ? line.oldLine : line.newLine } : sideOf(line);
+  const from = address(first);
+  if (from.line === undefined) return null;
   const anchor: ReviewViewCommentAnchor = { hunkId: hunk.hunkId, side: from.side, line: from.line };
   if (end > start) {
-    const to = sideOf(last);
+    const to = address(last);
+    if (to.line === undefined) return null;
     anchor.endLine = to.line;
     if (to.side !== from.side) anchor.endSide = to.side;
   }

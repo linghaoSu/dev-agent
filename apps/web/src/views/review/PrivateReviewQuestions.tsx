@@ -1,0 +1,107 @@
+import { useEffect, useRef, useState } from "react";
+import { ApiError } from "../../api.ts";
+import { anchorLabel } from "./comments.ts";
+import { useModalDialog } from "./Dialogs.tsx";
+import { listPrivateQuestions, postPrivateQuestion, sameQuestionRevision, type QuestionRevision, type QuestionSelection } from "./private-questions.ts";
+
+const labels = { PENDING: "等待处理", RUNNING: "正在回答", COMPLETED: "已回答", FAILED: "提问失败", CANCELLED: "已取消" };
+
+export function PrivateReviewQuestions({ viewId, revision, open, selection, files, onClose }: {
+  viewId: string;
+  revision: QuestionRevision | null;
+  open: boolean;
+  selection: QuestionSelection | null;
+  files: ReadonlyMap<string, string>;
+  onClose: () => void;
+}) {
+  const ref = useModalDialog(open, onClose);
+  const [text, setText] = useState("");
+  const [questions, setQuestions] = useState<Awaited<ReturnType<typeof listPrivateQuestions>>>([]);
+  const [loadError, setLoadError] = useState(false);
+  const [error, setError] = useState("");
+  const [stale, setStale] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [submitted, setSubmitted] = useState<string | null>(null);
+  const attempt = useRef<{ key: string; id: string } | null>(null);
+  const selectionKey = JSON.stringify(selection);
+  useEffect(() => { attempt.current = null; }, [selectionKey]);
+
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    let timer: number | undefined;
+    const load = async () => {
+      try {
+        const rows = await listPrivateQuestions(viewId, controller.signal);
+        if (controller.signal.aborted) return;
+        setQuestions(rows);
+        setLoadError(false);
+        if (rows.some(({ status }) => status === "PENDING" || status === "RUNNING") ||
+            (submitted && !rows.some(({ id }) => id === submitted))) timer = window.setTimeout(load, 4000);
+      } catch {
+        if (controller.signal.aborted) return;
+        setQuestions([]);
+        setLoadError(true);
+      }
+    };
+    void load();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [open, viewId, submitted]);
+
+  const unavailable = stale || (selection !== null && !sameQuestionRevision(selection, revision));
+  const send = async () => {
+    if (!selection || unavailable || busy || !text.trim()) return;
+    const question = text.trim();
+    const key = JSON.stringify([selectionKey, question]);
+    if (attempt.current?.key !== key) attempt.current = { key, id: crypto.randomUUID() };
+    const id = attempt.current.id;
+    setBusy(true);
+    setError("");
+    try {
+      setSubmitted(await postPrivateQuestion(viewId, selection, question, id));
+      if (attempt.current?.id === id) {
+        setText("");
+        attempt.current = null;
+      }
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.reason === "review_view_stale") setStale(true);
+      else setError("提交失败，请重试。");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <dialog aria-label="私有提问" className="rv-evidence-dialog" ref={ref}>
+      {open ? <>
+        <div className="rv-dialog-head">
+          <h2>私有提问</h2>
+          <button className="rv-btn" onClick={onClose} type="button">关闭</button>
+        </div>
+        <div className="rv-dialog-body">
+          {selection && <form className="rv-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
+            <p className="rv-composer-anchor"><code>{selection.label}</code><code>{selection.headSha}</code></p>
+            {unavailable && <p role="status">此审查版本已不可提问。草稿保留在这里。</p>}
+            <div className="rv-composer-editor">
+              <textarea aria-label="问题" maxLength={4000} onChange={event => {
+                attempt.current = null;
+                setText(event.target.value);
+              }} readOnly={busy} rows={4} value={text} />
+            </div>
+            {error && <p className="rv-composer-error" role="alert">{error}</p>}
+            <button className="rv-btn rv-primary" disabled={unavailable || busy || !text.trim()} type="submit">提交私有提问</button>
+          </form>}
+          {loadError && <p role="status">无法读取私有提问。关闭后重新打开可重试。</p>}
+          {submitted && !questions.some(({ id }) => id === submitted) && <p role="status">等待处理</p>}
+          {questions.map(question => (
+            <section className="rv-discussion" key={question.id}>
+              <p><code>{anchorLabel(files.get(question.fileId) ?? question.fileId, question.anchor)}</code> · {labels[question.status]}</p>
+              <p>{question.question}</p>
+              {question.answer && <p style={{ whiteSpace: "pre-wrap" }}>{question.answer}</p>}
+            </section>
+          ))}
+        </div>
+      </> : null}
+    </dialog>
+  );
+}
