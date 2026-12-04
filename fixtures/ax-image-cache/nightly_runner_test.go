@@ -26,9 +26,9 @@ const stdout = execFileSync("codex", ["--version"], {
 }).trim();
 const receipt = JSON.stringify({stdout, exit: 0});
 require("node:http").createServer((request, response) => {
-  response.writeHead(request.url === "/readyz" ? 200 : 404);
+  response.writeHead(request.url === "/readyz" ? 200 : 404, {"Content-Type": "application/json"});
   response.end(receipt);
-}).listen(8080, "0.0.0.0");
+}).listen(80, "0.0.0.0");
 `
 
 func TestReleasedNightlyRunner(t *testing.T) {
@@ -90,7 +90,7 @@ func TestReleasedNightlyRunner(t *testing.T) {
 	spec.Containers = []*ateapipb.Container{{
 		Name: "version", Image: image, Command: []string{"node"}, Args: []string{"-e", nightlyVersionServer},
 		Readyz: &ateapipb.ContainerReadyz{
-			HttpGet: &ateapipb.HTTPGetAction{Path: "/readyz", Port: 8080}, TimeoutSeconds: 90,
+			HttpGet: &ateapipb.HTTPGetAction{Path: "/readyz", Port: 80}, TimeoutSeconds: 90,
 		},
 	}}
 	tmpl, err := api.CreateActorTemplate(ctx, &ateapipb.CreateActorTemplateRequest{ActorTemplate: spec})
@@ -154,7 +154,7 @@ func TestReleasedNightlyRunner(t *testing.T) {
 	if err != nil || response.StatusCode != 200 || json.Unmarshal(body, &version) != nil ||
 		version.Exit == nil || *version.Exit != 0 ||
 		!regexp.MustCompile(`^codex-cli [0-9]+\.[0-9]+\.[0-9]+([-+][a-zA-Z0-9.-]+)?$`).MatchString(version.Stdout) {
-		t.Fatal("Nightly guest did not return the native Codex version and an exit receipt")
+		t.Fatalf("Nightly guest did not return the native Codex version and an exit receipt (HTTP %d, %d bytes)", response.StatusCode, len(body))
 	}
 	t.Logf("nightly-exec actor=%s worker_pod=%s exit=%d stdout=%q", actor.GetMetadata().GetUid(), assignment.GetWorkerPodUid(), *version.Exit, version.Stdout)
 	warm := fixtureCacheLog(t, ctx, clients, worker.GetNodeName(), digest, image)
