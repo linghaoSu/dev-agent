@@ -154,7 +154,7 @@ On an **Issue** it manages the Issue implementation plan; on an **MR** it manage
   - the current head commit was already implemented directly via `--no-plan`;
   - a plan, implementation or write task is already running on the MR (deferred).
 - After an MR fix plan implementation failed (including being cancelled), sending `approve` again retries the implementation.
-- Clicking feedback / approve on the Plannotator page or the CI Agent archive page goes through the same flow, except that the action is written back to a GitLab comment before it is executed.
+- Clicking feedback / approve on the Plannotator page or the Dev Agent archive page goes through the same flow, except that the action is written back to a GitLab comment before it is executed.
 
 ### `/session`
 
@@ -165,7 +165,7 @@ On an **Issue** it manages the Issue implementation plan; on an **MR** it manage
 /session close
 ```
 
-See [Interactive sessions](session.md) for details. Key points: `open` only posts a link and starts no process — the container starts on first connect; the MR must have completed at least one task, otherwise you get "no recoverable context"; `url` (the default action) merely re-posts the link; `close` ends the session and deletes the container. With a session already open, `open` reuses it, and an `--agent` that differs from the session is rejected.
+See [Interactive sessions](session.md) for details. Key points: `open` only posts a link and starts no process — the container starts on first connect; the MR must have completed at least one task, otherwise you get "no recoverable context"; `url` (the default action) merely re-posts the link; `close` ends a Docker session and deletes its container. For an AX session, the owner closes it from the task’s Terminal tab. With a session already open, `open` reuses it, and an `--agent` that differs from the session is rejected.
 
 ### `/ask`
 
@@ -200,7 +200,7 @@ Without an argument it is equivalent to `all`. It posts a confirmation comment i
 
 ### `/cancel`
 
-Ends the bot lifecycle for this MR: cancels queued / running tasks, closes the interactive session, and stops retained containers. It posts no confirmation reply (status comments of the cancelled tasks are updated as usual), and afterwards commands that start tasks or act on plans do not run on this MR (the bot replies with a comment giving the reason) until the bot is requested for review again. Merging or closing the MR, or removing the bot from the Reviewers, triggers the same cleanup. Review views already generated become read-only and are deleted with the lifecycle's retention.
+Ends the bot lifecycle for this MR: cancels queued / running tasks, closes the interactive session, and stops retained containers. It posts no confirmation reply (status comments of the cancelled tasks are updated as usual), and afterwards commands that start tasks or act on plans do not run on this MR (the bot replies with a comment giving the reason) until the bot is requested for review again. Merging or closing the MR, or removing the bot from the Reviewers, triggers the same cleanup. Review views already generated become read-only. They are retained for 15 days by default, capped by the merge request lifecycle retention.
 
 ## Differences on experimental AX deployments
 

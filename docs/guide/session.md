@@ -53,7 +53,7 @@ CI_AGENT_SESSION_TOKEN='<one-time-token>' pnpm attach <task-id> --url wss://robo
 
 The CLI sends the token in the WebSocket handshake's `Authorization: Bearer` header, never in the URL; a self-managed reverse proxy must forward that header. The older `--token <one-time-token>` form still works (it wins when both are given), so previously copied commands keep connecting. The whole command line still goes into shell history; to keep the token out of it, paste it with `read -rs CI_AGENT_SESSION_TOKEN && export CI_AGENT_SESSION_TOKEN` first and then run the command without it.
 
-`/session url` merely re-publishes the current OAuth WebTTY link. `/session close` terminates the process and closes the session.
+`/session url` merely re-publishes the current OAuth WebTTY link. `/session close` terminates the process and closes a Docker session. To close an AX session, use the task’s Terminal tab as the session owner.
 
 On the console Terminal tab, the toolbar first shows that the connection is opening. Once connected, it shows that session verification and terminal preparation are still in progress. If preparation takes longer, keep waiting or try reconnecting to the same session. The terminal accepts input once ready and discards keys pressed during preparation. Older Docker servers fall back to the direct stream and accept input once connected.
 

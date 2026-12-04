@@ -10,7 +10,7 @@
 
 ## 安装
 
-使用部署提供的 CI Agent 服务地址安装：
+使用部署提供的 Dev Agent 服务地址安装：
 
 ```sh
 SERVER=https://ci-agent.example.com

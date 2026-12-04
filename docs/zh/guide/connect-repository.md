@@ -1,6 +1,6 @@
 # 接入仓库（使用者）
 
-让机器人能收到某个项目的事件，需要两件事：机器人是该项目的 **Developer** 成员，且项目上有指向 CI Agent 的 **Webhook**。控制台可以一键完成，不需要改项目的 CI 配置。
+让机器人能收到某个项目的事件，需要两件事：机器人是该项目的 **Developer** 成员，且项目上有指向 Dev Agent 的 **Webhook**。控制台可以一键完成，不需要改项目的 CI 配置。
 
 ## 前提
 
@@ -39,7 +39,7 @@
 2. 项目 **Settings → Webhooks** → 新建：
    - URL：`https://<host>/gitlab/webhook`
    - Secret token：与部署的 `GITLAB_WEBHOOK_SECRET` 一致（管理员知道）
-   - 事件：**Merge request events**、**Issues events**、**Comments**，开了自动修复的还要 **Pipeline events**
+   - 事件：**Merge request events**、**Issues events**、**Comments**、**Pipeline events**
    - 生产环境开启 SSL 校验
 3. 受保护分支保持只允许 Maintainer 推送——机器人只往 MR 源分支和 Issue 分支写。
 

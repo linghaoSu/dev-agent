@@ -53,7 +53,7 @@ CI_AGENT_SESSION_TOKEN='<one-time-token>' pnpm attach <task-id> --url wss://robo
 
 CLI 连接时把 token 放在 WebSocket 握手的 `Authorization: Bearer` 头里，不出现在 URL 中；自建反向代理需要转发该请求头。旧形式 `--token <one-time-token>` 仍然可用（同时给出时以 `--token` 为准），已经复制的旧命令照常能连。命令整行仍会进入 shell 历史；不想留在历史里时，可以先 `read -rs CI_AGENT_SESSION_TOKEN && export CI_AGENT_SESSION_TOKEN` 粘贴 token，再执行不带 token 的命令。
 
-`/session url` 只重新发布当前 OAuth WebTTY 链接。`/session close` 终止进程并关闭 Session。
+`/session url` 只重新发布当前 OAuth WebTTY 链接。`/session close` 终止进程并关闭 Docker 会话。AX 会话由所有者在任务的「终端」页签关闭。
 
 控制台「终端」页的工具栏先显示「正在建立终端连接…」，连接建立后显示「连接已建立，等待会话验证与终端就绪…」。准备时间较长时，可继续等待或尝试重新连接同一会话。终端就绪后才接收输入，准备期间的按键不会保存或补发。旧版 Docker 服务回退到直连方式，连接后即可输入。
 

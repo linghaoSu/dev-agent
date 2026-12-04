@@ -10,7 +10,7 @@ Every command connects to an existing task. None creates a task or a Session, an
 
 ## Installation
 
-Install from the deployment's CI Agent address:
+Install from the deployment's Dev Agent address:
 
 ```sh
 SERVER=https://ci-agent.example.com

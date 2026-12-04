@@ -1,6 +1,6 @@
 # Connect a repository (Users)
 
-For the bot to receive a project's events, two things must hold: the bot is a **Developer** member of the project, and the project has a **webhook** pointing at CI Agent. The console does both in one step; no changes to the project's CI configuration are needed.
+For the bot to receive a project's events, two things must hold: the bot is a **Developer** member of the project, and the project has a **webhook** pointing at Dev Agent. The console does both in one step; no changes to the project's CI configuration are needed.
 
 ## Prerequisites
 
@@ -39,7 +39,7 @@ Without console access you can do the same in GitLab by hand:
 2. Project **Settings → Webhooks** → new hook:
    - URL: `https://<host>/gitlab/webhook`
    - Secret token: same value as the deployment's `GITLAB_WEBHOOK_SECRET` (your administrator has it)
-   - Events: **Merge request events**, **Issues events**, **Comments**, plus **Pipeline events** if auto-fix is enabled
+   - Events: **Merge request events**, **Issues events**, **Comments**, and **Pipeline events**
    - Enable SSL verification in production
 3. Keep protected branches restricted to Maintainers — the bot only writes to MR source branches and issue branches.
 
