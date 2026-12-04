@@ -3,6 +3,7 @@ import type { FastifyRequest } from "fastify";
 
 import { hasReadScope, oauthUserFromRequest, type AuthenticatedGitLabUser } from "../../http/gitlab-user-auth.ts";
 import { REPORTER_ACCESS } from "../../http/route-access.ts";
+import type { PrivateQuestionRoute } from "../../ports/review-view-question.ts";
 import type { ReviewViewRecord } from "../../store.ts";
 import { reviewViewAskSelection } from "./ask-selection.ts";
 import { ReviewViewQuestionConflictError, type ReviewViewQuestionStore } from "./ask-store.ts";
@@ -11,8 +12,11 @@ import { notCurrentReason, type CurrentViewStore } from "./hover.ts";
 interface ReviewViewQuestionServiceDeps {
   views: CurrentViewStore;
   questions: Pick<ReviewViewQuestionStore, "create" | "listForOwner">;
-  gitlabForUser: (user: AuthenticatedGitLabUser) => Pick<GitLabClient, "getProjectAccessLevel" | "getMergeRequest">;
+  gitlabForUser: (user: AuthenticatedGitLabUser) => Pick<GitLabClient, "getProjectAccessLevel" | "getMergeRequest"> & Partial<Pick<GitLabClient, "getProject">>;
   expiresAt: () => Date;
+  enqueue?: (scope: Parameters<ReviewViewQuestionStore["create"]>[0],
+    requestId: string, selection: Parameters<ReviewViewQuestionStore["create"]>[2], question: string,
+    expiresAt: Date, readRoute: () => Promise<PrivateQuestionRoute | undefined>) => Promise<{ id: string } | undefined>;
 }
 
 type SelectionRequest = Parameters<typeof reviewViewAskSelection>[1];
@@ -55,7 +59,24 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
     if (!view || view.status !== "READY" || !sameSnapshot(original, view) || lifecycle?.headSha !== view.headSha ||
         notCurrentReason(view, lifecycle, ready[0])) return { ok: false, error: "review_view_stale" } as const;
 
-    return { ok: true, view, scope: { viewId: view.id, projectId: view.projectId, gitlabUserId: user.id } } as const;
+    async function readRoute(): Promise<PrivateQuestionRoute | undefined> {
+      if (!mr?.source_branch || !mr.target_branch || !mr.source_project_id || !gitlab.getProject) return;
+      const readProject = async (id: number) => {
+        const project = await gitlab.getProject!(id).catch(() => undefined);
+        if (project?.id !== id || !project.path_with_namespace) return;
+        return { id, pathWithNamespace: project.path_with_namespace, webUrl: project.web_url,
+          defaultBranch: project.default_branch ?? undefined };
+      };
+      const project = await readProject(view!.projectId);
+      if (!project) return;
+      const forked = mr.source_project_id !== project.id;
+      const sourceProject = forked ? await readProject(mr.source_project_id) : undefined;
+      if (forked && !sourceProject) return;
+      return { project, mergeRequest: { iid: view!.mergeRequestIid, sourceBranch: mr.source_branch,
+        targetBranch: mr.target_branch, sourceProject } };
+    }
+
+    return { ok: true, view, readRoute, scope: { viewId: view.id, projectId: view.projectId, gitlabUserId: user.id } } as const;
   }
 
   return {
@@ -65,7 +86,8 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
       const selection = reviewViewAskSelection(owner.view, input);
       if (!selection.ok) return selection;
       try {
-        const saved = await deps.questions.create(owner.scope, input.requestId, selection.selection, input.question, deps.expiresAt());
+        const args = [owner.scope, input.requestId, selection.selection, input.question, deps.expiresAt()] as const;
+        const saved = deps.enqueue ? await deps.enqueue(...args, owner.readRoute) : await deps.questions.create(...args);
         return saved ? { ok: true, id: saved.id } as const : { ok: false, error: "review_view_question_rejected" } as const;
       } catch (error) {
         if (error instanceof ReviewViewQuestionConflictError) return { ok: false, error: "review_view_question_changed" } as const;
