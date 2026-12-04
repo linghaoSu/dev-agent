@@ -1,3 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -12,6 +17,7 @@ import {
 } from "../apps/server/src/reconciliation.ts";
 import { applyStoredStateRetention } from "../apps/server/src/retention.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
+import { WorkspaceProvider } from "../apps/server/src/workspace.ts";
 import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts";
 import type { Task } from "../packages/shared/src/index.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
@@ -78,6 +84,43 @@ describe("startup lifecycle reconciliation", () => {
 
     await expect(reconcileTokenUsage({ backfillTokenUsage })).resolves.toBe(3);
     expect(backfillTokenUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips an absent saved checkout without blocking the other retained workspaces", async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "reconcile-workspace-"));
+    try {
+      const absent = join(scratch, "absent");
+      const config = createConfig();
+      execFileSync("git", ["init", "--quiet", scratch]);
+      const store = new InMemoryStore();
+      for (const [iid, workspacePath] of [[45, absent], [46, scratch]] as const) {
+        await store.upsertMergeRequestLifecycle({
+          projectId: 123, mergeRequestIid: iid, containerId: `fixture-${iid}`,
+          workspacePath, headSha: "sha-1", status: "OPEN",
+        });
+      }
+      const ensurePersistentContainer = vi.fn(async () => "fixture");
+      const runner = { containerLaunch: vi.fn(async () => undefined), ensurePersistentContainer };
+      const logger = { info: vi.fn(), warn: vi.fn() };
+      await reconcileOpenMergeRequestLifecycles({
+        store, runner, config, logger, workspaceProvider: new WorkspaceProvider(config),
+      });
+      expect(logger.warn).toHaveBeenCalledWith({ projectId: 123, mergeRequestIid: 45 },
+        "Skipping retained container startup because its saved workspace is absent");
+      expect(ensurePersistentContainer).toHaveBeenCalledTimes(1);
+      expect(ensurePersistentContainer).toHaveBeenCalledWith(expect.objectContaining({ workspaceHostPath: scratch }));
+      expect((await store.listOpenMergeRequestLifecycles()).map(row => row.workspacePath)).toContain(absent);
+
+      const missingExecutable = Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT" });
+      const configureLocalGitIdentity = vi.fn(async (path: string) => {
+        if (path === scratch) throw missingExecutable;
+      });
+      await expect(reconcileOpenMergeRequestLifecycles({
+        store, runner, config, workspaceProvider: { configureLocalGitIdentity },
+      })).rejects.toBe(missingExecutable);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
   });
 
   it("defers verification of an existing Codex gateway history mount to the next task", async () => {

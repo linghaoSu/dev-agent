@@ -1,3 +1,5 @@
+import { stat } from "node:fs/promises";
+
 import { CODEX_GATEWAY_HISTORY_LABEL } from "./codex-history-dir.ts";
 import type { AgentRunner } from "@ci-agent/runner";
 import { INTERACTIVE_LOGIN_PURPOSE, INTERACTIVE_LOGIN_PURPOSE_LABEL } from "@ci-agent/runner";
@@ -202,7 +204,21 @@ export async function reconcileOpenMergeRequestLifecycles({
         logger?.warn({ err: error, containerId: lifecycle.containerId }, "写入 credential_used 审计失败");
       });
     }
-    await workspaceProvider?.configureLocalGitIdentity(lifecycle.workspacePath);
+    try {
+      await workspaceProvider?.configureLocalGitIdentity(lifecycle.workspacePath);
+    } catch (error) {
+      // spawn reports ENOENT for both a missing executable and a missing cwd.
+      // Only a confirmed absent checkout is safe to skip during startup.
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT" ||
+          !(await stat(lifecycle.workspacePath).then(() => false, (cause: NodeJS.ErrnoException) => cause.code === "ENOENT"))) {
+        throw error;
+      }
+      logger?.warn(
+        { projectId: lifecycle.projectId, mergeRequestIid: lifecycle.mergeRequestIid },
+        "Skipping retained container startup because its saved workspace is absent",
+      );
+      continue;
+    }
     const runnerImage = runnerImageForAgent(config, config.defaultAgent);
     const containerName = lifecycle.containerId;
     await runner.ensurePersistentContainer({
