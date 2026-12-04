@@ -3,10 +3,18 @@ import { randomUUID } from "node:crypto";
 import Fastify from "fastify";
 import { setOauthUser } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { registerReviewViewQuestionRoutes } from "../../apps/server/src/modules/review-view/http/questions.ts";
+import { dispatchDockerPrivateQuestion } from "../../apps/server/src/modules/review-view/docker-question-dispatch.ts";
+import type { DockerPrivateQuestionAdmission } from "../../apps/server/src/ports/review-view-question.ts";
+import type { DockerQuestionScope } from "../../apps/server/src/modules/review-view/question-task-postgres.ts";
 import { InMemoryStore } from "../../apps/server/src/store.ts";
 import type { prepareDockerPrivateQuestions } from "./questions.ts";
 
-export async function verifyDockerQuestionAdmission(database: Awaited<ReturnType<typeof prepareDockerPrivateQuestions>>) {
+export async function verifyDockerQuestionAdmission(
+  database: Awaited<ReturnType<typeof prepareDockerPrivateQuestions>>,
+  authorizeAdmission: (admission: Readonly<DockerPrivateQuestionAdmission>, signal?: AbortSignal) => Promise<boolean>,
+  run: (scope: DockerQuestionScope, question: string) => Promise<void>,
+) {
+  const question = "A confidential fixture question";
   const { selection, viewer, tasks, project, mergeRequest, questions } = database;
   const { headSha, baseSha, startSha, oldPath, newPath } = selection.position;
   await tasks.updateReviewView(viewer.viewId, { diff: {
@@ -20,7 +28,7 @@ export async function verifyDockerQuestionAdmission(database: Awaited<ReturnType
   const preferences = new InMemoryStore();
   const setModel = (model: string) => preferences.upsertRunPreference({ scopeKind: "project", scopeRef: String(project.id) },
     { perAgent: { codex: { model } } });
-  await setModel("chosen-before-change");
+  await setModel("gpt-6.2-sol");
   const enqueued: string[] = [];
   let supersedeDuringCreate = false;
   const mr = {
@@ -66,7 +74,7 @@ export async function verifyDockerQuestionAdmission(database: Awaited<ReturnType
     const submit = (site: number, owner: number, requestId: string) =>
       fetch(`${urls[site]}/api/review-views/${viewer.viewId}/questions`, {
         method: "POST", headers: { "content-type": "application/json", "x-fixture-owner": String(owner) },
-        body: JSON.stringify({ requestId, question: "A confidential fixture question", fileId: selection.fileId,
+        body: JSON.stringify({ requestId, question, fileId: selection.fileId,
           headSha, baseSha, startSha, viewTaskId: selection.viewTaskId, anchor: selection.anchor }),
       });
     const read = (site: number, owner: number) =>
@@ -74,6 +82,8 @@ export async function verifyDockerQuestionAdmission(database: Awaited<ReturnType
     const requestId = randomUUID();
     const primary = viewer.gitlabUserId;
     const other = primary + 1;
+    await database.registerOwnerCredential(primary);
+    await database.registerOwnerCredential(other);
     const racing = await Promise.all([submit(0, primary, requestId), submit(1, primary, requestId)]);
     for (const response of racing) assert.equal(response.status, 202);
     const same = await Promise.all(racing.map(response => response.json()));
@@ -83,14 +93,14 @@ export async function verifyDockerQuestionAdmission(database: Awaited<ReturnType
     assert.equal(new Set(enqueued).size, 1);
     const taskId = enqueued[0]!;
     const expected = { taskId, questionId: same[0].id, gitlabUserId: primary, selection,
-      credentialId: `fixture-credential-${primary}`, model: "chosen-before-change" };
+      credentialId: `fixture-credential-${primary}`, model: "gpt-6.2-sol" };
     assert.deepEqual(await database.replicaPrivateTasks.readPendingDockerAdmission(taskId), expected);
     const stored = await tasks.getTask(taskId);
     assert(stored);
     assert.deepEqual(stored.payload, { runnerRoute: "docker", providerResolved: {
       actual: "custom", gateway: "codex-apikey", nativeMethod: "apiKey", model: expected.model, credentialId: expected.credentialId,
     } });
-    await database.assertNoTaskContext(taskId, "A confidential fixture question");
+    await database.assertNoTaskContext(taskId, question);
 
     assert.deepEqual(await (await read(1, other)).json(), { ok: true, questions: [] });
     const otherResponse = await submit(1, other, requestId);
@@ -118,6 +128,42 @@ export async function verifyDockerQuestionAdmission(database: Awaited<ReturnType
     assert(ax);
     assert.equal(await database.replicaPrivateTasks.readPendingDockerAdmission(ax.taskId), undefined);
 
+    let dispatches = 0;
+    const dispatch = (admissions: typeof database.privateTasks, id: string, runOwner: string,
+      duringAuthorization: () => Promise<void> = async () => {}) =>
+      dispatchDockerPrivateQuestion({
+        admissions, taskId: id, runOwner, claimUntil: new Date(Date.now() + 60_000),
+        async authorize(admission, signal) {
+          assert.equal(admission.credentialId, `fixture-credential-${admission.gitlabUserId}`);
+          const allowed = await authorizeAdmission(admission, signal);
+          await duringAuthorization();
+          if (!allowed) return;
+          return async scope => {
+            dispatches++;
+            assert.equal(admission.model, "gpt-6.2-sol");
+            await run(scope, question);
+            return true;
+          };
+        },
+      });
+    let authorized = 0;
+    const bothAuthorized = Promise.withResolvers<void>();
+    const waitForContender = async () => {
+      if (++authorized === 2) bothAuthorized.resolve();
+      await bothAuthorized.promise;
+    };
+    const claims = await Promise.all([dispatch(database.privateTasks, taskId, "fixture-primary", waitForContender),
+      dispatch(database.replicaPrivateTasks, taskId, "fixture-replica", waitForContender)]);
+    assert.equal(claims.filter(Boolean).length, 1);
+    assert.equal(dispatches, 1);
+    assert.equal((await tasks.getTask(taskId))?.status, "COMPLETED");
+    assert.equal((await (await read(0, primary)).json()).questions.find((item: { id: string }) => item.id === same[0].id)?.status, "COMPLETED");
+    assert.equal((await (await read(1, other)).json()).questions.some((item: { id: string }) => item.id === same[0].id), false);
+    assert.equal(await dispatch(database.replicaPrivateTasks, otherTaskId, "fixture-revoked",
+      () => database.revokeOwnerCredential(other)), undefined);
+    assert.equal((await tasks.getTask(otherTaskId))?.status, "PENDING");
+    assert.equal(dispatches, 1);
+
     const replacedRequest = randomUUID();
     const countBefore = enqueued.length;
     supersedeDuringCreate = true;
@@ -125,10 +171,12 @@ export async function verifyDockerQuestionAdmission(database: Awaited<ReturnType
     assert.equal(replaced.status, 422);
     assert.equal(enqueued.length, countBefore);
     assert.equal(await database.countOwnerRequest(replacedRequest, primary), 0);
-    assert.equal(await database.replicaPrivateTasks.readPendingDockerAdmission(taskId), undefined);
+    assert.equal(await dispatch(database.replicaPrivateTasks, newerTaskId, "fixture-stale"), undefined);
+    assert.equal(dispatches, 1);
+    assert.equal(await database.replicaPrivateTasks.readPendingDockerAdmission(newerTaskId), undefined);
     assert.equal(await database.privateTasks.readPendingDockerAdmission(otherTaskId), undefined);
     assert.equal((await submit(1, primary, requestId)).status, 409);
-    console.log("docker-private-admission owner_scoped=verified stable_duplicate=verified changed_choice=refused prior_pin=read fresh_pin=read stale_view=refused ax_unchanged=verified");
+    console.log("docker-private-admission owner_scoped=verified stable_duplicate=verified changed_choice=refused prior_pin=read fresh_pin=read stale_view=refused ax_unchanged=verified one_dispatch=verified revoked_no_dispatch=verified stale_no_dispatch=verified");
   } finally {
     await Promise.all([first.close(), second.close()]);
   }

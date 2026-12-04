@@ -54,6 +54,18 @@ export async function prepareDockerPrivateQuestions() {
 
     return {
       close, primary, secondary, tasks, viewer, questions, privateTasks, replicaPrivateTasks, project, mergeRequest, selection,
+      async registerOwnerCredential(gitlabUserId: number) {
+        const id = `fixture-credential-${gitlabUserId}`;
+        await db.$executeRawUnsafe(`INSERT INTO "AgentCredential"
+          (id, agent, method, label, "ownerGitlabUserId", "ownerUsername", "updatedAt")
+          VALUES ($1, 'codex', 'apikey', 'synthetic', $2, 'fixture', CURRENT_TIMESTAMP)
+          ON CONFLICT (id) DO NOTHING`, id, gitlabUserId);
+        return id;
+      },
+      async revokeOwnerCredential(gitlabUserId: number) {
+        await db.$executeRawUnsafe(`UPDATE "AgentCredential" SET "disabledReason" = 'manual' WHERE id = $1`,
+          `fixture-credential-${gitlabUserId}`);
+      },
       async countOwnerRequest(requestId: string, gitlabUserId: number) {
         const [row] = await db.$queryRaw<Array<{ count: number }>>`SELECT count(*)::int AS count
           FROM "ReviewViewQuestion" WHERE "requestId" = ${requestId} AND "gitlabUserId" = ${gitlabUserId}`;
