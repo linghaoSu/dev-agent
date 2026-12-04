@@ -105,7 +105,9 @@ export async function prepareDockerPrivateQuestions() {
           WHERE id = $1 AND "runOwner" = $2 AND status = 'RUNNING'`, taskId, runOwner), 1);
       },
       async readInterruptedExecution(taskId: string) {
-        const [row] = await db.$queryRaw<Array<{ stagedExecution: DockerPrivateEvidenceIdentity & { runOwner: string } }>>`
+        const [row] = await db.$queryRaw<Array<{
+          stagedExecution: DockerPrivateEvidenceIdentity & { runOwner: string; phase: string; removed?: boolean; exitCode?: number };
+        }>>`
           SELECT "stagedExecution" FROM "ReviewViewQuestion" WHERE "taskId" = ${taskId}`;
         return row?.stagedExecution;
       },

@@ -230,8 +230,8 @@ export async function verifyStatelessQuestions(input: {
         },
       });
     });
-    assert.equal(posts, 8);
-    assert.equal(proxyPosts, 6);
+    assert.equal(posts, 9);
+    assert.equal(proxyPosts, 7);
     console.log("docker-private-execution completed=verified failure=exact_removed no_second_dispatch=verified socket_cleanup=verified owner_only=verified");
     console.log("docker-private-stateless network=none mount=one_readonly_socket exact_input=verified fixed_model=verified duplicate_grant=denied grant=revoked owner_only=verified tool_output=refused host_credential=verified model_upstream=verified");
   } finally {

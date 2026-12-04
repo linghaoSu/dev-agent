@@ -349,22 +349,29 @@ export function postgresDockerPrivateQuestionReceipts(db: Pick<PrismaClient, "$e
     AND (q."stagedExecution" IS NULL OR (${releasedResponsesGrant}))`;
   return {
     async readExpired(taskId: string, runOwner: string, runtimeId: string) {
-      const [row] = await db.$queryRaw<Array<{ execution: (DockerQuestionIdentity & {runOwner: string}) | null }>>(Prisma.sql`
+      const [row] = await db.$queryRaw<Array<{ execution: (DockerQuestionIdentity & { runOwner: string }) | null }>>(Prisma.sql`
         SELECT q."stagedExecution" AS execution FROM "Task" t
         JOIN "ReviewViewQuestion" q ON q."taskId" = t.id JOIN "ReviewView" v ON v.id = q."viewId"
         WHERE ${expired(taskId, runOwner, runtimeId)}`);
       return row;
     },
-    async failExpired(taskId: string, runOwner: string, runtimeId: string, execution: unknown) {
-      return (await db.$executeRaw(Prisma.sql`
-        ${lockedTask(taskId)}, failed AS (
-          UPDATE "ReviewViewQuestion" q SET status = 'FAILED', "stagedAnswer" = NULL, "stagedExecution" = NULL
+    async finishExpired(taskId: string, runOwner: string, runtimeId: string, execution: unknown) {
+      const publish = Prisma.sql`${currentBinding} AND q."stagedAnswer" IS NOT NULL
+        AND q."stagedExecution" @> '{"phase":"exited","removed":true,"exitCode":0}'::jsonb`;
+      const [row] = await db.$queryRaw<Array<{ status: "COMPLETED" | "FAILED" }>>(Prisma.sql`
+        ${lockedTask(taskId)}, finished AS (
+          UPDATE "ReviewViewQuestion" q
+          SET status = CASE WHEN ${publish} THEN 'COMPLETED' ELSE 'FAILED' END,
+            answer = CASE WHEN ${publish} THEN q."stagedAnswer" ELSE NULL END,
+            "stagedAnswer" = NULL, "stagedExecution" = NULL
           FROM "ReviewView" v, t WHERE ${expired(taskId, runOwner, runtimeId)}
           AND q."stagedExecution" IS NOT DISTINCT FROM ${execution === null ? null : JSON.stringify(execution)}::jsonb
-          RETURNING q."taskId"
+          RETURNING q."taskId", q.status
         )
-        UPDATE "Task" task SET status = 'FAILED', "completedAt" = (clock_timestamp() AT TIME ZONE 'UTC'),
-          "runOwner" = NULL, "runClaimUntil" = NULL FROM failed WHERE task.id = failed."taskId"`)) === 1;
+        UPDATE "Task" task SET status = finished.status::"TaskStatus", "completedAt" = (clock_timestamp() AT TIME ZONE 'UTC'),
+          "runOwner" = NULL, "runClaimUntil" = NULL FROM finished
+        WHERE task.id = finished."taskId" RETURNING task.status`);
+      return row?.status;
     },
     async claim(scope: DockerQuestionScope, execution: DockerQuestionIdentity): Promise<boolean> {
       const identity = dockerIdentity(execution, scope);

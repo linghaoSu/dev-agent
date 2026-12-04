@@ -16,6 +16,7 @@ export interface RestartWorkerInput {
   config: AppConfig;
   queueName: string;
   upstream: string;
+  stopBeforeSettlement: boolean;
   user: Login;
   project: Awaited<ReturnType<GitLab["getProject"]>>;
   mr: Awaited<ReturnType<GitLab["getMergeRequest"]>>;
@@ -25,7 +26,22 @@ export interface RestartWorkerInput {
 
 const [input] = await once(process, "message") as [RestartWorkerInput];
 const rawDb = await openDockerPrivateQuestionDatabase();
-const db = rawDb as unknown as Composition["db"];
+const db = new Proxy(rawDb, {
+  get(target, property, receiver) {
+    const value = Reflect.get(target, property, receiver);
+    if (property === "$executeRaw" && input.stopBeforeSettlement) {
+      return (query: { sql?: string }, ...args: unknown[]) => {
+        if (query.sql?.includes(`SET status = 'COMPLETED', answer = q."stagedAnswer"`)) {
+          // stage() has committed through real PG; wait at the next call until killed.
+          process.send?.("staged");
+          return new Promise(() => {});
+        }
+        return value.call(target, query, ...args);
+      };
+    }
+    return typeof value === "function" ? value.bind(target) : value;
+  },
+}) as unknown as Composition["db"];
 const store = new PrismaTaskStore(rawDb);
 const { config, user } = input;
 const queue = createTaskQueue(process.env.EVIDENCE_FIXTURE_REDIS, { name: input.queueName });

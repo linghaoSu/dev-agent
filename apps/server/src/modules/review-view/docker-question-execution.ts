@@ -44,7 +44,8 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
           execution.attemptId !== attemptId || execution.runOwner !== task.expiredRunOwner)) return "retained";
       if (!await removePrivateDockerQuestionAttempt(attemptId, execution?.containerId)) return "retained";
       await rm(directory, { recursive: true, force: true });
-      return await deps.receipts.failExpired(task.taskId, task.expiredRunOwner, runtimeId, execution) ? "failed" : "retained";
+      const status = await deps.receipts.finishExpired(task.taskId, task.expiredRunOwner, runtimeId, execution);
+      return status === "COMPLETED" ? "completed" : status === "FAILED" ? "failed" : "retained";
     }
 
     let stopWatching: (() => Promise<void>) | undefined;
