@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+# Invoke from the hosted Kind lifecycle job. The command inherits only endpoint
+# and credential file locations. This fixture never uses a deployment context.
+[[ "${GITHUB_ACTIONS:-}" == true && "${KUBECTL_CONTEXT:-}" == kind-ax-data-cache ]]
+[[ $# -gt 0 ]]
+: "${RUNNER_TEMP:?}" "${AX_ROLLOUT_CONTROL_IMAGE:?}" "${AX_ROLLOUT_REDIS_IMAGE:?}" "${AX_ROLLOUT_NATIVE_BASE:?}" "${DATABASE_URL:?}" "${AX_GUEST_ADDRESS:?}"
+[[ "$AX_ROLLOUT_CONTROL_IMAGE" =~ ^(localhost:5001|ghcr[.]io/linghaosu)/[a-z0-9-]+@sha256:[a-f0-9]{64}$ ]]
+[[ "$AX_ROLLOUT_REDIS_IMAGE" =~ ^docker[.]io/library/redis@sha256:[a-f0-9]{64}$ ]]
+[[ "$AX_ROLLOUT_NATIVE_BASE" =~ ^(localhost:5001|ghcr[.]io/linghaosu)/[a-z0-9-]+@sha256:[a-f0-9]{64}$ ]]
+[[ "$DATABASE_URL" =~ ^postgresql://[^@]+@127[.]0[.]0[.]1:[0-9]+/[^/]+$ ]]
+[[ "$AX_GUEST_ADDRESS" =~ ^127[.]0[.]0[.]1:[0-9]+$ ]]
+kubectl_kind() { kubectl --context "$KUBECTL_CONTEXT" "$@"; }
+kube_server=$(kubectl_kind config view --minify -o jsonpath="{.clusters[0].cluster.server}")
+[[ "$kube_server" =~ ^https://127[.]0[.]0[.]1:[0-9]+$ ]]
+namespace=ax-controlled-rollout
+tmp=$(mktemp -d "$RUNNER_TEMP/ax-controlled-rollout.XXXXXX")
+owns_namespace=false
+forwarders=()
+cleanup() {
+  for forwarder in "${forwarders[@]}"; do kill "$forwarder" 2>/dev/null || true; done
+  if [[ "$owns_namespace" == true ]]; then kubectl_kind delete namespace "$namespace" --wait=false; fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+kubectl_kind create namespace "$namespace"
+owns_namespace=true
+
+authority=api.ate-system.svc
+# Reuse the upstream Kind client authentication policy. These tokens and CAs
+# are scoped to this disposable test control plane and never become artifacts.
+kubectl_kind -n ate-system create token ate-client --audience "$authority" --duration 30m > "$tmp/substrate.token"
+kubectl_kind get clustertrustbundles -l podcert.ate.dev/canarying=live -o json |
+  jq -er '[.items[] | select(.spec.signerName == "servicedns.podcert.ate.dev/identity") | .spec.trustBundle]
+    | select(length > 0) | join("\n")' > "$tmp/substrate.pem"
+kubectl_kind -n "$namespace" create secret generic fixture-substrate-auth \
+  --from-file=token="$tmp/substrate.token" --from-file=ca.pem="$tmp/substrate.pem"
+
+fixture_source=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+mkdir "$tmp/image"
+openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj "/CN=Disposable Codex fixture CA" \
+  -keyout "$tmp/ca.key" -out "$tmp/image/fixture-ca.crt" 2>/dev/null
+openssl req -new -newkey rsa:2048 -noenc -subj "/CN=api.openai.com" \
+  -keyout "$tmp/leaf.key" -out "$tmp/leaf.csr" 2>/dev/null
+printf "subjectAltName=DNS:api.openai.com,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n" > "$tmp/leaf.ext"
+openssl x509 -req -days 1 -in "$tmp/leaf.csr" -CA "$tmp/image/fixture-ca.crt" -CAkey "$tmp/ca.key" \
+  -CAcreateserial -extfile "$tmp/leaf.ext" -out "$tmp/leaf.pem" 2>/dev/null
+kubectl_kind -n "$namespace" create secret generic native-wire-tls --from-file=leaf.key="$tmp/leaf.key" --from-file=leaf.pem="$tmp/leaf.pem"
+kubectl_kind -n "$namespace" create configmap native-wire-code --from-file=native-wire.mjs="$fixture_source/native-wire.mjs"
+
+runner_tag=localhost:5001/ax-controlled-rollout-native:fixture
+docker build --network none --platform linux/amd64 --build-arg "AX_BASE=$AX_ROLLOUT_NATIVE_BASE" \
+  --label "org.opencontainers.image.revision=$GITHUB_SHA" -f "$fixture_source/Dockerfile" -t "$runner_tag" "$tmp/image"
+docker push "$runner_tag"
+AX_RUNNER_IMAGE=$(docker image inspect --format '{{index .RepoDigests 0}}' "$runner_tag")
+[[ "$AX_RUNNER_IMAGE" =~ ^localhost:5001/ax-controlled-rollout-native@sha256:[a-f0-9]{64}$ ]]
+export AX_RUNNER_IMAGE
+native_hash() {
+  docker run --pull=never --rm --network none --entrypoint node "$1" -e '
+    const fs=require("node:fs"), crypto=require("node:crypto");
+    const pin=require("/opt/ci-agent/codex-controlled-image-pins.json").executables.codex;
+    const hash=crypto.createHash("sha256").update(fs.readFileSync(pin.path)).digest("hex");
+    if (hash !== pin.sha256) process.exit(1);
+    process.stdout.write(hash);
+  '
+}
+# The parent is pulled by BuildKit, which can keep its cache separately from the local image store.
+docker pull --platform linux/amd64 "$AX_ROLLOUT_NATIVE_BASE"
+base_hash=$(native_hash "$AX_ROLLOUT_NATIVE_BASE")
+runner_hash=$(native_hash "$AX_RUNNER_IMAGE")
+[[ "$base_hash" =~ ^[a-f0-9]{64}$ && "$base_hash" == "$runner_hash" ]]
+printf "Native fixture image=%s verified-codex-sha256=%s\n" "$AX_RUNNER_IMAGE" "$runner_hash"
+# The hosted checkout owns the openssl outputs, while the image opens them
+# as its own UID with no DAC override. Keep the fixture copies owner-only.
+wire_identity=$(docker run --pull=never --rm --network none --cap-drop ALL \
+  --entrypoint node "$AX_RUNNER_IMAGE" -e 'process.stdout.write(process.getuid() + ":" + process.getgid())')
+[[ "$wire_identity" =~ ^[0-9]+:[0-9]+$ ]]
+install -m 0600 "$tmp/leaf.key" "$tmp/native-wire.key"
+install -m 0600 "$tmp/leaf.pem" "$tmp/native-wire.pem"
+sudo chown "$wire_identity" "$tmp/native-wire.key" "$tmp/native-wire.pem"
+docker run --pull=never --rm --network none --read-only --cap-drop ALL \
+  --tmpfs /tmp:mode=1777 --entrypoint node \
+  --mount "type=bind,source=$tmp/native-wire.pem,target=/run/fixture/leaf.pem,readonly" \
+  --mount "type=bind,source=$tmp/native-wire.key,target=/run/fixture/leaf.key,readonly" \
+  --mount "type=bind,source=$fixture_source,target=/opt/fixture,readonly" \
+  "$AX_RUNNER_IMAGE" /opt/fixture/probe/app-server.mjs
+
+
+cat <<YAML | kubectl_kind -n "$namespace" create -f -
+apiVersion: v1
+kind: Service
+metadata:
+  name: native-wire
+spec:
+  selector: {app: native-wire}
+  ports: [{port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: native-wire
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: native-wire}}
+  template:
+    metadata: {labels: {app: native-wire}}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: native-wire
+          image: $AX_RUNNER_IMAGE
+          command: ["node", "--input-type=module", "-e"]
+          args: ['const { startNativeWire } = await import("/opt/fixture/native-wire.mjs"); await startNativeWire();']
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+          readinessProbe: {httpGet: {path: /receipt, port: 8080}}
+          volumeMounts:
+            - {name: tls, mountPath: /run/fixture, readOnly: true}
+            - {name: code, mountPath: /opt/fixture, readOnly: true}
+      volumes:
+        - {name: tls, secret: {secretName: native-wire-tls}}
+        - {name: code, configMap: {name: native-wire-code}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+spec:
+  selector: {app: fixture-redis}
+  ports: [{port: 6379}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: fixture-redis}}
+  template:
+    metadata: {labels: {app: fixture-redis}}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: redis
+          image: $AX_ROLLOUT_REDIS_IMAGE
+          args: ["--save", "", "--appendonly", "no"]
+          readinessProbe: {tcpSocket: {port: 6379}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ax-control
+spec:
+  selector: {app: fixture-control}
+  ports: [{port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ax-control
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: fixture-control}}
+  template:
+    metadata: {labels: {app: fixture-control}}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: ax-control
+          image: $AX_ROLLOUT_CONTROL_IMAGE
+          env:
+            - name: AX_EGRESS_POLICY_JSON
+              value: '{"hostnames":["native-wire.ax-controlled-rollout.svc.cluster.local"]}'
+          args:
+            - --redis-addr=redis:6379
+            - --substrate-endpoint=api.ate-system.svc:443
+            - --substrate-authority=$authority
+            - --substrate-ca-file=/run/fixture/ca.pem
+            - --substrate-token-file=/run/fixture/token
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+          readinessProbe: {tcpSocket: {port: 8080}}
+          volumeMounts: [{name: substrate-auth, mountPath: /run/fixture, readOnly: true}]
+      volumes: [{name: substrate-auth, secret: {secretName: fixture-substrate-auth}}]
+YAML
+wait_for_fixture() {
+  local name=$1
+  if kubectl_kind -n "$namespace" rollout status "deployment/$name" --timeout=120s; then return; fi
+  kubectl_kind -n "$namespace" get pods -o json |
+    jq -c --arg name "$name" '[.items[] | .status.containerStatuses[]? | select(.name == $name) |
+      {ready, restartCount, waiting: .state.waiting.reason, exit: .state.terminated.exitCode, reason: .state.terminated.reason}]' >&2
+  return 1
+}
+wait_for_fixture native-wire
+wait_for_fixture redis
+wait_for_fixture ax-control
+
+# Keep forwards and credentials alive only while the caller runs.
+forward() {
+  local ns=$1 service=$2 port=$3 label=$4 selected
+  kubectl_kind -n "$ns" port-forward "service/$service" --address 127.0.0.1 ":$port" > "$tmp/$label.log" 2>&1 &
+  local pid=$!
+  forwarders+=("$pid")
+  for attempt in {1..30}; do
+    selected=$(sed -nE 's/^Forwarding from 127[.]0[.]0[.]1:([0-9]+) -> [0-9]+$/\1/p' "$tmp/$label.log")
+    if [[ "$selected" =~ ^[0-9]+$ ]]; then
+      printf -v "$label" "127.0.0.1:%s" "$selected"
+      export "$label"
+      return
+    fi
+    kill -0 "$pid"
+    sleep 1
+  done
+  return 1
+}
+forward "$namespace" native-wire 8080 FIXTURE_NATIVE_RECEIPT_ADDRESS
+forward "$namespace" ax-control 8080 AX_ADDRESS
+forward ate-system api 443 AX_SUBSTRATE_ADDRESS
+export AX_SUBSTRATE_CA_FILE="$tmp/substrate.pem" AX_SUBSTRATE_TOKEN_FILE="$tmp/substrate.token" AX_SUBSTRATE_AUTHORITY="$authority"
+export AX_ATESPACE=ax-controlled-rollout AX_HTTP_PROXY=http://native-wire.ax-controlled-rollout.svc.cluster.local:8080
+export GITLAB_USER_TOKEN_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+export AX_GUEST_UNAUTHENTICATED=isolated-network AX_INSECURE=true
+export RUNNER_BACKEND=docker RUNNER_AX_PROJECTS=123 TASK_CONTROL_ENABLED=true TASK_CONTROL_CODEX_MODEL=gpt-5.4
+"$@"
