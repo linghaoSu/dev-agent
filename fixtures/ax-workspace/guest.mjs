@@ -117,9 +117,17 @@ async function check() {
   assert.equal(project.headSha, head);
   assert.equal(git(project.workspacePath, "rev-parse", "HEAD"), head);
   const projectInput = await lifecycle.checkProjectInputs(root, project, git, run);
+  const goScratch = mkdtempSync(`${root}/go-symbols-`);
+  writeFileSync(`${goScratch}/modules.json`, JSON.stringify({ modules: ["example.test/internal/sdk"] }));
+  const goRefs = JSON.parse(execFileSync(process.execPath, [
+    "--input-type=commonjs", "-e", input.goCommand, "/fixture/ci-agent-goindex", head, project.workspacePath,
+  ], { cwd: goScratch, encoding: "utf8" }));
+  assert.deepEqual(goRefs, input.dockerGoRefs);
+  assert.equal(existsSync(`${goScratch}/tree/ignored.go`), false);
+  const goSymbols = { pinnedHead: head, matchedDocker: true, exportIgnored: true };
   const rebase = checkRebaseLease(root, { head, base: input.baseSha });
   const { proof, stop } = await lifecycle.launchAxLifecycle(root, result.workspacePath, head);
-  return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, ...hover, projectInput, rebase } };
+  return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, ...hover, projectInput, goSymbols, rebase } };
 }
 
 createServer(async (request, response) => {

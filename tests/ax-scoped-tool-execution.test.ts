@@ -77,7 +77,9 @@ function fixture() {
     retireAfterExit: vi.fn<ScopedAxToolRuntime["invocation"]["retireAfterExit"]>().mockResolvedValue(true),
   };
   const prepareCheckout = vi.fn<NonNullable<ScopedAxToolRuntime["prepareCheckout"]>>(async (_ref, project, source) => ({
-    headSha: source.shas[0]!, workspacePath: `/workspace/.ci-agent-runtime/repositories/${project.id}-commits-${source.ownerId}`,
+    headSha: source.kind === "project" ? source.headSha : source.shas[0]!,
+    workspacePath: `/workspace/.ci-agent-runtime/repositories/${project.id}-${source.kind === "project"
+      ? `project-${source.ownerId}-${source.headSha}` : `commits-${source.ownerId}`}`,
   }));
   const runtime = { client, guest, occupancy, invocation: journal, atespace: "test", image: "runner:test", timeoutMs: 200, prepareCheckout };
   const run = createScopedAxToolRunner(config, runtime);
@@ -131,6 +133,19 @@ describe("scoped AX tool execution", () => {
     const uploaded = JSON.parse(String(guest.writeFile.mock.calls[0]![2]));
     expect(uploaded.command).toEqual(["tool", `/workspace/.ci-agent-runtime/repositories/${request.project.id}-commits-${ownerId}`]);
     expect(uploaded.cwd).toBe(`${plan.execution.directory}/inputs`);
+    expect(journal.retireAfterExit).toHaveBeenCalledWith(use, plan.execution);
+  });
+
+  it("checks out the pinned project commit under the invocation owner without MR metadata", async () => {
+    const { client, runtime, guest, journal, run } = fixture();
+    await expect(run({ ...request, checkout: { kind: "project" } })).resolves.toMatchObject({ exitCode: 0 });
+    const [use, plan] = journal.start.mock.calls[0]!;
+    const ownerId = plan.execution.executionId;
+    expect(runtime.prepareCheckout).toHaveBeenCalledWith(client.ensureTask.mock.calls[0]![0].metadata, request.project,
+      { kind: "project", ownerId, headSha: request.commit }, expect.any(AbortSignal));
+    const uploaded = JSON.parse(String(guest.writeFile.mock.calls[0]![2]));
+    expect(uploaded.command).toEqual(["tool",
+      `/workspace/.ci-agent-runtime/repositories/${request.project.id}-project-${ownerId}-${request.commit}`]);
     expect(journal.retireAfterExit).toHaveBeenCalledWith(use, plan.execution);
   });
 

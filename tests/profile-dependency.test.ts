@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import { defaultReviewViewHoverConfig } from "../apps/server/src/config.ts";
+import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts";
+import { profileSymbolScanDeps } from "../apps/server/src/modules/project-profile/symbol-scan.ts";
 import type { GitLabScanProject, GitLabTreeEntry } from "../packages/gitlab/src/index.ts";
 import {
   gitlabModulePrefix,
@@ -760,5 +763,34 @@ describe("Go consumer references (§2.6.6)", () => {
     expect(outcome).toEqual({ status: "ok", usages: 1, reused: false });
     expect(built).toEqual([]);
     expect((await store.listDependencySymbolUsage({ packageName: "account.io/api" })).map((row) => row.exportName)).toEqual(["UsersClient.ListUsers"]);
+
+    const head = "a".repeat(40);
+    const getBranchHeadSha = vi.fn().mockResolvedValueOnce(head).mockResolvedValue("b".repeat(40));
+    const prepareCheckout = vi.fn();
+    const exportTree = vi.fn();
+    const runOnce = vi.fn();
+    const scopedAxRun = vi.fn().mockResolvedValue({ exitCode: 0, stderr: "", timedOut: false,
+      stdout: JSON.stringify({ files: { "b.go": [{ spec: "account.io/api", name: "PinnedExport", line: 3 }] } }) });
+    const root = path.join(os.tmpdir(), "go-project-refs-test");
+    const ax = profileSymbolScanDeps({
+      store, config: { reviewViewHover: defaultReviewViewHoverConfig(root) }, prepareCheckout, exportTree, log: () => {},
+    }, {
+      containers: { runOnce, scopedAxRun, canRunScopedAxTool: project => project.id === 30,
+        cancellable: vi.fn(), startSession: vi.fn(), sweepSessions: vi.fn(), runnerImage: () => "fixture:runner" },
+      storage: { dataRoot: (name: string) => path.join(root, name) } as ModulePorts["storage"],
+    }, { getBranchHeadSha });
+    expect(ax).toBeDefined();
+    expect(await scanConsumerSymbols(ax!, { id: 30, pathWithNamespace: "acme/be/billing", defaultBranch: "main" }))
+      .toEqual({ status: "ok", usages: 1, reused: false });
+    expect(getBranchHeadSha.mock.calls).toEqual([[30, "main"]]);
+    expect(scopedAxRun).toHaveBeenCalledTimes(1);
+    expect(scopedAxRun).toHaveBeenCalledWith(expect.objectContaining({
+      project: { id: 30, pathWithNamespace: "acme/be/billing" }, commit: head, checkout: { kind: "project" },
+    }));
+    expect(prepareCheckout).not.toHaveBeenCalled();
+    expect(exportTree).not.toHaveBeenCalled();
+    expect(runOnce).not.toHaveBeenCalled();
+    expect(await store.listDependencySymbolUsage({ packageName: "account.io/api" }))
+      .toEqual([expect.objectContaining({ exportName: "PinnedExport", scannedSha: head })]);
   });
 });
