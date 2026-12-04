@@ -46,7 +46,10 @@ try {
   assert.match(containerId, /^[a-f0-9]{64}$/);
   const fixtureContainer = containerId;
   const inside = (...args: string[]) => docker("exec", fixtureContainer, ...args);
-  inside("mkdir", "-p", "/repository", "/workspace");
+  // The bridge refuses a group/world-accessible cwd. Match the controlled
+  // runtime's private directory contract in this disposable container.
+  inside("install", "-d", "-m", "0700", "/repository", "/workspace");
+  assert.equal(inside("stat", "-c", "%a", "/repository"), "700");
   const target = await driver.inspectContainer(fixtureContainer);
   assert.equal(target.Config.Labels["dev-agent.fixture"], nonce);
   const pin = JSON.parse(inside("cat", "/opt/ci-agent/codex-controlled-image-pins.json"));
@@ -117,11 +120,20 @@ try {
   assert.equal(engineBefore.ContainerID, fixtureContainer);
   assert(engineBefore.Running && engineBefore.Pid > 0);
   const ready = await waitFor("the original bridge readiness receipt", async () => {
+    let receipts = [];
     try {
       const output = inside("cat", `${sealed.plan.execution.directory}/stdout.log`);
-      const receipts = output.split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(record => record.kind === "ready");
-      return receipts.length ? receipts : undefined;
-    } catch { return undefined; }
+      receipts = output.split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(record => record.kind === "ready");
+    } catch { /* The original process may still be opening its log. */ }
+    if (receipts.length) return receipts;
+    const state = await driver.inspectExec(execId);
+    if (state.Running) return undefined;
+    let bridgeCode = "unavailable";
+    try {
+      const error = JSON.parse(inside("tail", "-n", "1", `${sealed.plan.execution.directory}/stderr.log`));
+      if (error.kind === "error" && typeof error.code === "string" && /^[a-z_]{1,40}$/.test(error.code)) bridgeCode = error.code;
+    } catch { /* Only report the structured fixture code. */ }
+    throw new Error(`Original Docker Exec exited before bridge readiness (exit=${state.ExitCode}, bridge=${bridgeCode})`);
   });
   assert.equal(ready.length, 1);
   assert(Number.isSafeInteger(ready[0].pid) && ready[0].pid > 1);
