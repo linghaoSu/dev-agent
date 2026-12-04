@@ -238,7 +238,11 @@ async function saveNoteNativeExecution(input: Parameters<typeof import("../apps/
   return state;
 }
 
-async function controlledFixture(trigger: "SLASH_REVIEW" | "SLASH_FIX" = "SLASH_REVIEW", method: "oauth" | "apikey" | "copilot" = "oauth") {
+async function controlledFixture(
+  trigger: "SLASH_REVIEW" | "SLASH_FIX" = "SLASH_REVIEW",
+  method: "oauth" | "apikey" | "copilot" = "oauth",
+  routeMode: "primary" | "rollout" | "rollout-without-runtime" = "primary",
+) {
   const f = await fixture(trigger);
   if (trigger === "SLASH_FIX") {
     await f.store.updateTask(f.task.id, { generation: 1 });
@@ -289,8 +293,11 @@ async function controlledFixture(trigger: "SLASH_REVIEW" | "SLASH_FIX" = "SLASH_
     await f.store.updateTask(input.taskId, { workspacePath: "/workspace/.ci-agent-runtime/repositories/mr-1" });
   });
   const attribution = { credentialId, ownerUsername: "original-user", label: "Native fixture", source: "project" as const, method };
+  if (routeMode !== "primary") f.config.axProjects = [f.task.project.pathWithNamespace];
   const worker = await createEnforceWorker(f.store, f.config, f.docker as unknown as AgentRunner, f.reporter as unknown as GitLabReporter, {
-    ax: f.ax, resolveCredentialAttribution: async () => attribution,
+    ...(routeMode === "primary" ? { ax: f.ax } : {}),
+    ...(routeMode === "rollout" ? { axRollout: f.ax } : {}),
+    resolveCredentialAttribution: async () => attribution,
     enqueueReportRetry: vi.fn(async () => {}),
     credentialScopeGate: async () => ({ kind: "allowed", halt: false, attribution,
       resolution: { ...attribution, ok: true, bindingId: "fixture-binding", ownerGitlabUserId: 79, exclusions: [] } }),
@@ -396,6 +403,42 @@ async function controlledFixture(trigger: "SLASH_REVIEW" | "SLASH_FIX" = "SLASH_
 }
 
 describe("Worker public controlled AX execution", () => {
+  it("finishes a synthetic controlled turn on the explicitly configured rollout", async () => {
+    const f = await controlledFixture("SLASH_REVIEW", "oauth", "rollout");
+    remote.controlledRun.mockImplementationOnce(async (input) => {
+      expect(await f.store.getTask(input.taskId)).toMatchObject({
+        payload: { runnerRoute: "ax", runnerControlledBackend: { ref: f.route } },
+        status: "RUNNING",
+        runOwner: input.runOwner,
+      });
+      expect(input.injection).toMatchObject({ agent: "codex", method: "oauth" });
+      await f.saveControlledCompletion(input);
+      return 0;
+    });
+
+    await f.worker.processTask(f.task.id);
+
+    expect((await f.store.getTask(f.task.id))?.status).toBe("COMPLETED");
+    expect(remote.controlledRun).toHaveBeenCalledOnce();
+    expect(remote.run).not.toHaveBeenCalled();
+    expect(f.docker.executePrompt).not.toHaveBeenCalled();
+    expect(f.docker.executePromptInContainer).not.toHaveBeenCalled();
+  });
+
+  it("leaves the listed controlled candidate pending when its rollout runtime is unavailable", async () => {
+    const f = await controlledFixture("SLASH_REVIEW", "oauth", "rollout-without-runtime");
+
+    await f.worker.processTask(f.task.id);
+
+    expect((await f.store.getTask(f.task.id))?.status).toBe("PENDING");
+    expect((await f.store.getLogs(f.task.id)).map((log) => log.message))
+      .toContain("AX task requires its AX Worker; refusing Docker fallback");
+    expect(f.controlled.ensure).not.toHaveBeenCalled();
+    expect(remote.controlledRun).not.toHaveBeenCalled();
+    expect(f.docker.executePrompt).not.toHaveBeenCalled();
+    expect(f.docker.executePromptInContainer).not.toHaveBeenCalled();
+  });
+
   it("creates a missing MR lifecycle before registering a manual controlled review", async () => {
     const f = await controlledFixture();
     expect(await f.store.getMergeRequestLifecycle(1, 1)).toBeUndefined();
