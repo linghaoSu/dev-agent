@@ -580,9 +580,8 @@ describe("browser commands process-level", () => {
   }, 20000);
 
   it("shot --full works when the CLI runs outside the repo without node_modules (runner image layout)", async () => {
-    // docker/runner.Dockerfile copies this script alone into /usr/local/bin, so
-    // the `ws` package is NOT resolvable there. CDP commands must run on Node's
-    // built-in WebSocket; this copies the script to a bare temp dir to prove it.
+    // Mirror the Runner image's /usr/local/bin: the CLI and local MP4 helper,
+    // without node_modules. CDP commands must use Node's built-in WebSocket.
     const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
     const cdp = new WebSocketServer({ port: 0, host: "127.0.0.1" });
     await new Promise<void>((resolve) => cdp.once("listening", resolve));
@@ -602,6 +601,7 @@ describe("browser commands process-level", () => {
     const detachedCli = path.join(binDir, "ci-agent-selenium");
     try {
       await copyFile(CLI, detachedCli);
+      await copyFile(path.join(path.dirname(CLI), "selenium-mp4.mjs"), path.join(binDir, "selenium-mp4.mjs"));
       const { stdout } = await execFileAsync(process.execPath, [detachedCli, "shot", "detached", "--full"], {
         cwd: binDir,
         env: env(root),

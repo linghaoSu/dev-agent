@@ -175,6 +175,7 @@ describe("runner image release gate", () => {
     expect(dockerfile).toContain("util-linux");
     expect(dockerfile).toContain("COPY docker/runner-entrypoint.sh /usr/local/bin/ci-agent-runner-entrypoint");
     expect(dockerfile).toContain("COPY docker/ci-agent-selenium.mjs /usr/local/bin/ci-agent-selenium");
+    expect(dockerfile).toContain("COPY docker/selenium-mp4.mjs /usr/local/bin/selenium-mp4.mjs");
     expect(dockerfile).toContain("chmod +x /usr/local/bin/ci-agent-runner-entrypoint /usr/local/bin/ci-agent-selenium");
     expect(dockerfile).toContain('ENTRYPOINT ["/usr/local/bin/ci-agent-runner-entrypoint"]');
     expect(dockerfile).not.toContain("CODEX_HOME=");
