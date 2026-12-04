@@ -48,7 +48,22 @@ const client = new GitLabClient({ baseUrl: hostGitLab, token: config.gitlabToken
 const contextProvider = new GitLabContextProvider(client);
 const credentialDelivery = createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store) });
 let backend: Awaited<ReturnType<typeof loadAxBackend>>;
+let failed = false;
+
+async function within<T>(name: string, ms: number, operation: Promise<T>): Promise<T> {
+  const deadline = new AbortController();
+  try {
+    return await Promise.race([operation, sleep(ms, undefined, { signal: deadline.signal }).then(() => {
+      throw new Error(`Worker fixture timed out during ${name}`);
+    })]);
+  } finally {
+    deadline.abort();
+  }
+}
+
+let stage = "synthetic GitLab identity";
 try {
+  console.log(`Worker fixture: ${stage}`);
   const fixture = await fetch(`${hostGitLab}/receipt`).then(async response => {
     assert(response.ok);
     return response.json() as Promise<{ head: string; base: string }>;
@@ -57,6 +72,8 @@ try {
   assert.notEqual(fixture.head, fixture.base);
   assert.equal((await client.getUser(1))?.state, "active");
   assert.equal((await client.getProjectMemberAll(123, 1))?.access_level, 40);
+  stage = "synthetic credential persistence";
+  console.log(`Worker fixture: ${stage}`);
   const credential = await store.createCredential({ method: "apikey", agent: "codex", label: "Synthetic native key",
     ownerGitlabUserId: 1, ownerUsername: "fixture", storageDir: "native-fixture", verifiedOk: true,
     verifiedAt: new Date().toISOString() });
@@ -64,7 +81,9 @@ try {
   await store.createCredentialBinding({ credentialId: credential.id, runnerAgent: "codex",
     targetKind: "project", targetRef: "123", boundByUserId: 1 });
 
-  backend = await loadAxBackend(config, store, { credentialDelivery });
+  stage = "AX backend construction";
+  console.log(`Worker fixture: ${stage}`);
+  backend = await within(stage, 45_000, loadAxBackend(config, store, { credentialDelivery }));
   assert(backend?.worker.controlled);
   let dockerCommands = 0;
   const docker = new DockerAgentRunner(async () => {
@@ -98,17 +117,24 @@ try {
   });
   assert.equal(task.status, "PENDING");
   assert.equal(savedRunnerRoute(task), undefined);
-  await queue.enqueue(task.id);
+  stage = "listed task enqueue";
+  console.log(`Worker fixture: ${stage}`);
+  await within(stage, 15_000, queue.enqueue(task.id));
 
   const awaitTerminal = async (id: string) => {
+    let last = "";
     for (let attempt = 0; attempt < 120; attempt++) {
-      const current = await store.getTask(id);
+      const current = await within("Task state read", 5_000, store.getTask(id));
       assert(current, "Queued fixture task must remain queryable");
+      const state = `${current.status}/${current.workerPhase ?? "none"}`;
+      if (state !== last) console.log(`Worker fixture: ${stage} state=${state}`);
+      last = state;
       if (!["PENDING", "RUNNING"].includes(current.status)) return current;
       await sleep(1000);
     }
     throw new Error("Synthetic Worker task did not reach a terminal state");
   };
+  stage = "listed task completion";
   const terminal = await awaitTerminal(task.id);
   assert.equal(terminal.status, "COMPLETED");
   assert.equal(dockerCommands, 0);
@@ -136,16 +162,36 @@ try {
     triggerActor: { gitlabUserId: 1, username: "fixture" }, payload: { object_kind: "merge_request" }, headSha: fixture.head,
   });
   assert.equal(savedRunnerRoute(unlisted), undefined);
-  await queue.enqueue(unlisted.id);
+  stage = "unlisted task enqueue";
+  console.log(`Worker fixture: ${stage}`);
+  await within(stage, 15_000, queue.enqueue(unlisted.id));
+  stage = "unlisted task completion";
   const unlistedResult = await awaitTerminal(unlisted.id);
   assert.equal(savedRunnerRoute(unlistedResult), "docker");
   assert.equal(await backend.worker.controlled.store.get(unlisted.id), undefined);
   assert.deepEqual(await fetch(`${fixtureWire}/receipt`).then(response => response.json()), { responseCount: 1 });
 
   console.log(`Controlled Worker turn completed head=${fixture.head} image=${creation.image} backend=ax requests=1 reservations=0 policy=verified; unlisted route=docker, no controlled launch`);
+} catch (error) {
+  failed = true;
+  console.error(`Worker fixture failed during ${stage}`);
+  // Emit the original failure before graceful cleanup, which waits for active BullMQ jobs.
+  console.error(error);
+  throw error;
 } finally {
-  await queue.close();
-  await backend?.close();
-  await prisma.$disconnect();
-  await rm(appTemp, { recursive: true, force: true });
+  let cleanupFailure: unknown;
+  for (const [name, close] of [
+    ["queue close", () => queue.close()],
+    ["AX backend close", () => backend?.close()],
+    ["Prisma disconnect", () => prisma.$disconnect()],
+    ["fixture directory cleanup", () => rm(appTemp, { recursive: true, force: true })],
+  ] as const) {
+    try {
+      await within(name, 10_000, Promise.resolve().then(() => close()));
+    } catch (error) {
+      console.error(`Worker fixture: ${name} did not complete`);
+      cleanupFailure ??= error;
+    }
+  }
+  if (!failed && cleanupFailure) throw cleanupFailure;
 }

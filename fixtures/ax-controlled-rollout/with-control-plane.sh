@@ -266,11 +266,14 @@ export AX_GUEST_UNAUTHENTICATED=isolated-network AX_INSECURE=true
 export RUNNER_BACKEND=docker RUNNER_AX_PROJECTS=123 TASK_CONTROL_ENABLED=true TASK_CONTROL_CODEX_MODEL=gpt-5.4
 "$@"
 if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
+  echo "Worker fixture: starting GitLab and Redis forwards"
   forward "$namespace" git-fixture 8080 FIXTURE_GITLAB_ADDRESS
   forward "$namespace" redis 6379 FIXTURE_REDIS_ADDRESS
+  echo "Worker fixture: compiling and initializing the disposable Atespace"
   export GITLAB_URL=http://git-fixture.ax-controlled-rollout.svc.cluster.local:8080
   cp "$fixture_source/check-egress.go" "$GITHUB_WORKSPACE/substrate/controlled-rollout-check-egress.go"
-  (cd "$GITHUB_WORKSPACE/substrate" && go build -o "$tmp/check-egress" controlled-rollout-check-egress.go)
-  "$tmp/check-egress" --initialize
-  FIXTURE_EGRESS_CHECK="$tmp/check-egress" pnpm exec tsx "$fixture_source/worker-turn.mts"
+  (cd "$GITHUB_WORKSPACE/substrate" && timeout --kill-after=5s 90s go build -o "$tmp/check-egress" controlled-rollout-check-egress.go)
+  timeout --kill-after=5s 30s "$tmp/check-egress" --initialize
+  echo "Worker fixture: starting the bounded Worker turn"
+  FIXTURE_EGRESS_CHECK="$tmp/check-egress" timeout --kill-after=5s 6m pnpm exec tsx "$fixture_source/worker-turn.mts"
 fi
