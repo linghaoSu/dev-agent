@@ -76,7 +76,9 @@ compose run --rm server pnpm --filter @ci-agent/server exec prisma migrate deplo
 compose up -d --wait server web
 compose ps
 compose exec -T server curl -fsS http://127.0.0.1:8787/healthz
-curl -fsS http://127.0.0.1:8080/ -o /dev/null
+web_status="$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)"
+printf 'Web HTTP %s\n' "$web_status"
+test "$web_status" = 200
 ```
 
 若修改了 `WEB_PORT`，改查对应端口，并用真实 HTTPS 地址打开控制台确认可达。服务端健康探针位于容器内部。启动失败时，可在宿主机执行 `compose logs --tail=100 server postgres web`，请妥善保管日志。

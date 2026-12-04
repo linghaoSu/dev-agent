@@ -97,7 +97,9 @@ compose run --rm server pnpm --filter @ci-agent/server exec prisma migrate deplo
 compose up -d --wait server web
 compose ps
 compose exec -T server curl -fsS http://127.0.0.1:8787/healthz
-curl -fsS http://127.0.0.1:8080/ -o /dev/null
+web_status="$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)"
+printf 'Web HTTP %s\n' "$web_status"
+test "$web_status" = 200
 ```
 
 If you changed `WEB_PORT`, check that port instead. Verify the console through
