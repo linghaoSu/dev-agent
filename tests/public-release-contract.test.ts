@@ -175,6 +175,11 @@ esac`);
         cat release.json ;;
       PATCH)
         [[ "$4" == "repos/$GITHUB_REPOSITORY/releases/7" && "$*" == *draft=false* && "$*" == *make_latest=false* && -f stored.json ]]
+        [[ " $* " == *" tag_name=$RELEASE_TAG "* && " $* " == *" target_commitish=$GITHUB_SHA "* ]]
+        if [[ "${PATCH_RESPONSE_TAG:-}" ]]; then
+          jq --arg tag "$PATCH_RESPONSE_TAG" '.draft=false | .tag_name=$tag' release.json
+          exit
+        fi
         echo publish >> "$TRACE"
         jq '.draft=false' release.json > public.json; mv public.json release.json
         cat release.json ;;
@@ -198,6 +203,7 @@ esac`);
       expect(run("publish", "2", manifest.axRunner).status).not.toBe(0);
       expect(readFileSync(trace, "utf8")).toBe("create\n");
 
+      expect(run("publish", "2", "", { PATCH_RESPONSE_TAG: "untagged-fixture" }).status).not.toBe(0);
       expect(run("publish", "2").status).toBe(0);
       expect(run("publish", "3").status).toBe(0);
       expect(run("state", "3").status).toBe(0);
