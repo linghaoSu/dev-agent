@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
+import { createPrivateQuestionEvidenceReader } from "../apps/server/src/modules/review-view/question-evidence.ts";
 import type { ReviewViewAskSelection } from "../apps/server/src/ports/review-view-question.ts";
 import type { WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
 import { createEnforceWorker } from "./helpers/enforce-worker.ts";
@@ -409,7 +410,9 @@ async function controlledFixture(
 }
 
 describe("private AX review question worker", () => {
-  it.each([false, true])("opens no ordinary task output (authorized evidence: %s)", async (authorized) => {
+  it.each(["denied", "allowed", "unavailable-before", "unavailable-after"] as const)("keeps question output private (evidence: %s)", async evidenceStatus => {
+    const dispatched = evidenceStatus === "allowed" || evidenceStatus === "unavailable-after";
+    const unavailable = evidenceStatus.startsWith("unavailable");
     const f = await fixture();
     const secretQuestion = "private-question-fixture-nonce";
     const secretAnswer = "private-answer-fixture-nonce";
@@ -425,12 +428,26 @@ describe("private AX review question worker", () => {
     Object.assign(f.ax.guest, {
       startProcess: vi.fn(async () => ref), followProcess: vi.fn(async () => ({ process: ref })),
     });
+    const userAuth = { authenticateUserId: async () => ({ id: 1, username: "fixture-owner", name: "Owner",
+      email: "fixture@example.test", accessToken: "fixture-user", scopes: ["read_api"] }), hasWriteScope: () => false };
+    const load = async () => ({ questionId: "private-question", gitlabUserId: 1, question: secretQuestion,
+      selection: {} as ReviewViewAskSelection, stagedExecution: null });
+    const gitlabForUser = vi.fn(() => { throw new Error("Private diff must not be read when access is unavailable"); });
+    const readUnavailableEvidence = createPrivateQuestionEvidenceReader({
+      questions: { load }, userAuth, gitlabForUser, projectAccess: async () => "unavailable",
+    });
     const worker = await createEnforceWorker(f.store, f.config, f.docker as unknown as AgentRunner, f.reporter as unknown as GitLabReporter, {
       ax: f.ax,
-      userAuth: { authenticateUserId: async () => ({ id: 1, username: "fixture-owner", name: "Owner", email: "fixture@example.test", accessToken: "fixture-user", scopes: ["read_api"] }), hasWriteScope: () => false },
+      userAuth,
       privateQuestions: {
-        load: async () => ({ questionId: "private-question", gitlabUserId: 1, question: secretQuestion, selection: {} as ReviewViewAskSelection, stagedExecution: null }),
-        readEvidence: async () => authorized ? "pinned selected evidence" : undefined,
+        load,
+        readEvidence: async (task, runOwner, signal) => {
+          if (evidenceStatus === "denied") return undefined;
+          if (evidenceStatus === "unavailable-before" || (evidenceStatus === "unavailable-after" && stage.mock.calls.length)) {
+            return readUnavailableEvidence(task, runOwner, signal);
+          }
+          return "pinned selected evidence";
+        },
         stage, settle, fail,
       },
     });
@@ -455,12 +472,18 @@ describe("private AX review question worker", () => {
 
     await worker.processTask(created.id);
 
-    expect(await f.store.getTask(created.id)).toMatchObject({ status: authorized ? "COMPLETED" : "FAILED" });
-    expect(remote.run).toHaveBeenCalledTimes(authorized ? 1 : 0);
-    expect(stage).toHaveBeenCalledTimes(authorized ? 1 : 0);
-    expect(settle).toHaveBeenCalledTimes(authorized ? 1 : 0);
-    expect(fail).toHaveBeenCalledTimes(authorized ? 0 : 1);
-    expect(f.ax.client.ensureTask).toHaveBeenCalledTimes(authorized ? 1 : 0);
+    expect(await f.store.getTask(created.id)).toMatchObject({
+      status: unavailable ? "RUNNING" : dispatched ? "COMPLETED" : "FAILED",
+    });
+    if (evidenceStatus === "unavailable-after") {
+      expect((await f.store.getTask(created.id))?.runnerExecution).toMatchObject({ phase: "exited", exitCode: 0 });
+    }
+    expect(gitlabForUser).not.toHaveBeenCalled();
+    expect(remote.run).toHaveBeenCalledTimes(dispatched ? 1 : 0);
+    expect(stage).toHaveBeenCalledTimes(dispatched ? 1 : 0);
+    expect(settle).toHaveBeenCalledTimes(evidenceStatus === "allowed" ? 1 : 0);
+    expect(fail).toHaveBeenCalledTimes(evidenceStatus === "denied" ? 1 : 0);
+    expect(f.ax.client.ensureTask).toHaveBeenCalledTimes(dispatched ? 1 : 0);
     expect(remote.prepare).not.toHaveBeenCalled();
     expect(f.reporter.reportSuccess).not.toHaveBeenCalled();
     expect(f.reporter.reportFailure).not.toHaveBeenCalled();

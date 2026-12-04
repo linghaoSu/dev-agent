@@ -22,7 +22,8 @@ export function createPrivateQuestionEvidenceReader(deps: Dependencies) {
     const user = await deps.userAuth.authenticateUserId(binding.gitlabUserId);
     if (!user || user.id !== binding.gitlabUserId || !hasReadScope(user)) return;
     const level = await deps.projectAccess(user, task.project.id);
-    if (level === "unavailable" || level < REPORTER_ACCESS) return;
+    if (level === "unavailable") throw new Error("Private question GitLab project access is unavailable");
+    if (level < REPORTER_ACCESS) return;
 
     return loadAxMrAskContext({
       task, gitlab: deps.gitlabForUser(user), selection: binding.selection, selectionOnly: true, signal,
