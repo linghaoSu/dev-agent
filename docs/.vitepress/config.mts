@@ -9,6 +9,15 @@ const guides = [
   { link: '/roadmap', en: 'Roadmap', zh: '路线图' },
 ]
 
+const userPages = [
+  { link: '/guide/connect-repository', en: 'Connect a repository', zh: '接入仓库' },
+  { link: '/guide/commands', en: 'Command reference', zh: '命令参考' },
+  { link: '/guide/console', en: 'Web console', zh: 'Web 控制台' },
+  { link: '/guide/credentials', en: 'Credentials', zh: '接入凭证' },
+  { link: '/guide/session', en: 'Interactive sessions', zh: '交互会话' },
+  { link: '/guide/cli-watch', en: 'Command-line watching', zh: '命令行查看与控制' },
+]
+
 const handbook = [
   { link: '/development/', en: 'Developer handbook', zh: '开发者手册' },
   { link: '/development/architecture', en: 'Architecture', zh: '架构' },
@@ -33,7 +42,7 @@ function navigation(locale: 'en' | 'zh') {
   const prefix = locale === 'zh' ? '/zh' : ''
   const overview = { text: locale === 'zh' ? '文档总览' : 'Overview', link: prefix + '/overview' }
   const design = { text: locale === 'zh' ? '设计资料' : 'Design', link: prefix + '/design/feature-brief' }
-  const consoleGuide = { text: locale === 'zh' ? '控制台指南' : 'Console guide', link: prefix + '/guide/using-dev-agent#console' }
+  const consoleGuide = { text: locale === 'zh' ? '控制台指南' : 'Console guide', link: prefix + '/guide/console' }
   const localizedLink = (page: (typeof guides)[number]) => ({ text: page[locale], link: prefix + page.link })
   const guideItems = guides.map(localizedLink)
   const [handbookHome, ...handbookItems] = handbook.map(localizedLink)
@@ -50,7 +59,7 @@ function navigation(locale: 'en' | 'zh') {
     sidebar: [
       overview,
       quickStart,
-      usage,
+      { ...usage, collapsed: false, items: userPages.map(localizedLink) },
       { ...deployment, collapsed: false, items: operatorPages.map(localizedLink) },
       ...otherGuides,
       { ...handbookHome, collapsed: false, items: handbookItems },

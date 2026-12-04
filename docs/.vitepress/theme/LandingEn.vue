@@ -4,7 +4,7 @@ import { withBase } from "vitepress";
 import FeatureUpdates from './FeatureUpdates.vue';
 
 const logo = withBase("/logo-mark.png");
-const consoleUrl = withBase("/guide/using-dev-agent#console");
+const consoleUrl = withBase("/guide/console");
 
 const scenarios = [
   {
@@ -136,11 +136,11 @@ function onScenarioKey(event: KeyboardEvent) {
             <p>Developers who write code, open MRs and handle issues. No environment variables required.</p>
             <ul>
               <li><a :href="withBase('/guide/getting-started')">Getting started →</a></li>
-              <li><a :href="withBase('/guide/getting-started#connect-project')">Connect a repository →</a></li>
-              <li><a :href="withBase('/operations/auth')">Credentials →</a></li>
-              <li><a :href="withBase('/guide/using-dev-agent#commands')">Command reference →</a></li>
-              <li><a :href="withBase('/guide/using-dev-agent#console')">Web console →</a></li>
-              <li><a :href="withBase('/guide/using-dev-agent')">Interactive sessions →</a></li>
+              <li><a :href="withBase('/guide/connect-repository')">Connect a repository →</a></li>
+              <li><a :href="withBase('/guide/credentials')">Credentials →</a></li>
+              <li><a :href="withBase('/guide/commands')">Command reference →</a></li>
+              <li><a :href="withBase('/guide/console')">Web console →</a></li>
+              <li><a :href="withBase('/guide/session')">Interactive sessions →</a></li>
             </ul>
           </article>
           <article class="ca-panel ca-aud">
@@ -224,7 +224,7 @@ function onScenarioKey(event: KeyboardEvent) {
         <div class="ca-sec-head">
           <p class="ca-eyebrow">Slash commands</p>
           <h2 id="ca-cmd-title">Everything from an MR or Issue comment</h2>
-          <p class="ca-lead">All commands are typed in GitLab comments. Options, permissions and whether a task is started: see the <a :href="withBase('/guide/using-dev-agent#commands')">command reference</a>.</p>
+          <p class="ca-lead">All commands are typed in GitLab comments. Options, permissions and whether a task is started: see the <a :href="withBase('/guide/commands')">command reference</a>.</p>
         </div>
         <div class="ca-panel">
           <table class="ca-cmd-table">
@@ -330,7 +330,7 @@ function onScenarioKey(event: KeyboardEvent) {
 <span class="c"># plan an issue; once approved the bot implements it and opens a Draft MR</span>
 <span class="k">/plan</span> revise goal: server-side pagination; constraint: keep API paths
 <span class="k">/plan</span> approve</code></pre>
-            <p class="ca-note" style="margin: 0"><a :href="withBase('/guide/getting-started#connect-project')">Repository onboarding in detail →</a> · <a :href="withBase('/operations/auth')">Credentials →</a></p>
+            <p class="ca-note" style="margin: 0"><a :href="withBase('/guide/connect-repository')">Repository onboarding in detail →</a> · <a :href="withBase('/guide/credentials')">Credentials →</a></p>
           </div>
         </div>
       </div>
@@ -344,7 +344,7 @@ function onScenarioKey(event: KeyboardEvent) {
           <details><summary>Can I cancel a running task?</summary><p class="ca-faq-a">Use the task action in the console to cancel one run. In an MR comment, <code>/cancel</code> closes its current lifecycle, including active tasks and sessions.</p></details>
           <details><summary>Do I need to change the repository’s CI?</summary><p class="ca-faq-a">The bot receives GitLab events through a webhook. Connect it with project access and keep the repository’s own pipeline.</p></details>
           <details><summary>What if a task is blocked by authentication?</summary><p class="ca-faq-a">Check which credential was applied and ask your project maintainer if a binding is missing. <a :href="withBase('/operations/auth')">Authentication and credentials →</a></p></details>
-          <details><summary>Why can’t I attach a terminal?</summary><p class="ca-faq-a">Check that the session is still open and the runtime supports the requested operation. <a :href="consoleUrl">Console guide →</a></p></details>
+          <details><summary>Why can’t I attach a terminal?</summary><p class="ca-faq-a">Check that the session is still open and the runtime supports the requested operation. <a :href="withBase('/guide/session')">Interactive sessions →</a></p></details>
           <details><summary>Which source platform does the agent use?</summary><p class="ca-faq-a">The application uses GitLab webhooks and OAuth. The Dev Agent source and documentation are hosted on GitHub.</p></details>
         </div>
       </div>

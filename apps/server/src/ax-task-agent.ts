@@ -6,7 +6,7 @@ import { databaseClock, taskFromRow } from "./prisma-store.ts";
 import path from "node:path";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
-import { prepareAxAgentExecution, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
+import { prepareAxAgentExecution, prepareAxCodexEvidenceExecution, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
 import type { ExecutePromptOptions } from "@ci-agent/runner";
 import { composeRedactors, createTaskRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { isAxTerminalCleanupStatus, type TaskQueueStore, type TaskStore } from "./store.ts";
@@ -16,6 +16,7 @@ import { AxDeterministicRefusalError, axRefusal } from "./ax-refusal.ts";
 import { credentialServerDir } from "./credential-dirs.ts";
 import { codexApiKeyGatewayOverrides, providerResolvedFromTask, type ProviderResolvedRecord } from "./provider-config.ts";
 import { prepareAxCredentialFiles } from "./ax-credential-files.ts";
+import { axProxyEnv } from "./runner-options.ts";
 import { persistAxCredentialRefresh, readAxCredentialRefresh, readAxExecutionCredentialTokens } from "./ax-credential-refresh.ts";
 import { acquireAxCredentialReservation, AxCredentialBusyError, axNativeCredentialKey,
   restoreAxNativeAgentResult, claimAxTerminalCleanup, bindAxCredentialExecution, releaseAxCredentialReservation, releaseAxUnstartedCredentialReservation, writeAxReservedCredential,
@@ -97,6 +98,7 @@ export async function runTaskAxNativeAgent(input: {
   store: TaskStore; db: Parameters<typeof acquireAxCredentialReservation>[0]; config: AppConfig;
   guest: AxGuestClient; taskRef: AxTaskRef; taskId: string; runOwner: string; stage: string;
   options: ExecutePromptOptions; injection?: CredentialInjection; privateFiles?: AxPrivateFile[]; resumeExecution?: AxExecution;
+  evidenceOnly?: true;
   timeoutMs: number; redactor: SecretRedactor; onFinalizing?: () => void; tokenPhase?: string;
   /**
    * The agent's output as persisted (ax-execution.ts onPersistedOutput), for a caller that parses the round: handed on
@@ -193,7 +195,18 @@ export async function runTaskAxNativeAgent(input: {
       assertAxResumeExecution(input.resumeExecution, execution);
       const credentials = await prepareAxCredentialFiles({ config: input.config, agent: task.agent, injection,
         executionRoot: AX_WORKSPACE_ROOT, executionId, actualProvider: "default" });
-      execution = await prepareAxAgentExecution(input.guest, input.taskRef, {
+      if (input.evidenceOnly) {
+        if (task.agent !== "codex" || task.trigger !== "SESSION_ASK" || method !== "oauth" ||
+            input.options.codexResumeSessionId || input.options.codexForkSessionId || input.privateFiles?.length ||
+            credentials.privateFiles.length !== 1 || !credentials.privateFiles[0]) {
+          throw new AxDeterministicRefusalError("AX 公开问答需要独立的 Codex OAuth 只读执行");
+        }
+        execution = await prepareAxCodexEvidenceExecution(input.guest, input.taskRef, {
+          executionId, executionRoot: AX_WORKSPACE_ROOT, workspace: task.workspacePath!, prompt: input.options.prompt,
+          executable: input.options.executables?.codex, modelConfig: input.options.codexConfigOverrides,
+          codexAuth: credentials.privateFiles[0], proxyEnv: axProxyEnv(input.config, true), socksProxyUrl: credentials.socksProxyUrl,
+        }, signal);
+      } else execution = await prepareAxAgentExecution(input.guest, input.taskRef, {
         agent: task.agent, workspace: task.workspacePath!, executionRoot: AX_WORKSPACE_ROOT, executionId,
         projectPath: task.project.pathWithNamespace, sourceBranch: input.options.sourceBranch, prompt: input.options.prompt,
         executable: input.options.executables?.[task.agent], codexResumeSessionId: input.options.codexResumeSessionId,

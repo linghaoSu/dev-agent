@@ -1572,7 +1572,10 @@ describe("Worker optional AX path", () => {
     remote.run.mockImplementationOnce(async (input: Parameters<typeof import("../apps/server/src/ax-task-agent.ts").runTaskAxNativeAgent>[0]) => {
       expect(input.resumeExecution).toBeUndefined();
       expect(input.options.env).not.toHaveProperty("GITLAB_TOKEN");
-      expect(input.privateFiles).toContainEqual({ path: "mr-ask/context.json", content: expect.stringContaining(version.head_commit_sha) });
+      expect(input.privateFiles).toBeUndefined();
+      expect(input.evidenceOnly).toBe(true);
+      expect(input.options.prompt).toContain(version.head_commit_sha);
+      expect(input.options.prompt).toContain("Pinned GitLab diff:");
       return 0;
     });
 

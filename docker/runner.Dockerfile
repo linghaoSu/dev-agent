@@ -143,7 +143,7 @@ RUN set -eux; \
   rm -rf "$rtk_tmp"; \
   rtk --version
 
-ARG CODEX_CLI_VERSION=latest
+ARG CODEX_CLI_VERSION=0.174.0
 ARG OPENCODE_CLI_VERSION=latest
 ARG CODEGRAPH_VERSION=1.1.1
 RUN pnpm config set registry ${NPM_REGISTRY} \
@@ -205,8 +205,7 @@ COPY docker/ax-socks-proxy.mjs docker/ax-session-history.mjs /opt/ci-agent/
 # hand when a pinned file changes: the manifest is regenerated on every build.
 # It fails (`controlled_image_pins_failed: <code>`) only when a file is missing
 # or malformed, e.g. a new @openai/codex release moved its native binary.
-# Nothing uses the controlled runtime yet, and CODEX_CLI_VERSION floats, so by
-# default such a failure only warns and leaves the manifest out: the controlled
+# By default such a failure warns and leaves the manifest out: the controlled
 # runtime refuses an image without one, while ordinary tasks are unaffected.
 # Set CONTROLLED_IMAGE_PINS_REQUIRED=1 once the controlled runtime is wired in.
 # Not supported on this image yet: the bridge points COREPACK_HOME at

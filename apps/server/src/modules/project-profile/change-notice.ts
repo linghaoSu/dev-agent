@@ -7,13 +7,14 @@
  * the draft JSON. A maintainer edits and publishes it; published notices are
  * what downstream reviews read (`upstream-notice`).
  */
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import type { AgentName, ChangeNoticeItem, ChangeNoticeRecord, Task } from "@ci-agent/shared";
 
+import { hostProjectPlatformInputWriter } from "../../agent-input-writer.ts";
 import { extractBalancedJsonObjects, extractFencedJsonBlocks } from "../../json-extraction.ts";
 import { CHANGE_NOTICE_INPUT_FILE } from "../../ports/project-platform-input.ts";
-import { DEFAULT_WORKSPACE_CONTAINER_PATH } from "../../workspace-container-path.ts";
+import { dockerProjectPlatformInputPath } from "../../workspace-container-path.ts";
 import { impactTotals, impactedItems } from "./export-impact.ts";
 import { resolveProjectTaskAgent } from "../../project-task-agent.ts";
 import type { TaskEnqueuePort } from "../../ports/task-enqueue.ts";
@@ -217,7 +218,7 @@ async function prepareInDir(deps: ChangeNoticeRunDeps, task: Task, payload: Chan
       ...(item.generatedNames ? { generatedNames: item.generatedNames } : {}),
     })),
   };
-  await writeFile(path.join(dir, CHANGE_NOTICE_INPUT_FILE), `${JSON.stringify(input, null, 2)}\n`, "utf8");
+  await hostProjectPlatformInputWriter(dir, CHANGE_NOTICE_INPUT_FILE).writeInput(input);
   return { dir, needsAgent: true, input, changeSetId: set.id, impact: { projects: totals.projects, references: totals.references } };
 }
 
@@ -227,7 +228,7 @@ export const CHANGE_NOTICE_STATEMENT = [
 ].join("\n\n");
 
 export function changeNoticeInstructions(): string {
-  const file = `${DEFAULT_WORKSPACE_CONTAINER_PATH}/${CHANGE_NOTICE_INPUT_FILE}`;
+  const file = dockerProjectPlatformInputPath(CHANGE_NOTICE_INPUT_FILE);
   return [
     `Input: \`${file}\`. Read it first; it is the only input.`,
     "- `mergeRequest`: the merged MR's title and description (the author's intent; it may name replacements or a transition period).",

@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { cp, readdir, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -6,6 +7,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { once } from "node:events";
 import { createRequire } from "node:module";
 import { promisify } from "node:util";
+import { zstdDecompressSync } from "node:zlib";
 
 import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
@@ -13,13 +15,18 @@ import { describe, expect, it, vi } from "vitest";
 import { registerCodexApiKeyGateway } from "../apps/server/src/http/gateway-proxy.ts";
 import { codexApiKeyGatewayOverrides } from "../apps/server/src/provider-config.ts";
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
+import { buildCodexEvidenceCommand } from "../packages/runner/src/commands.ts";
+import { axMrAskEvidencePrompt } from "../apps/server/src/ax-mr-ask-readonly.ts";
 
 const codex = process.env.CODEX_GATEWAY_TEST_CLI;
+const codexVersion = /^ARG CODEX_CLI_VERSION=(\d+\.\d+\.\d+)$/m.exec(
+  readFileSync(new URL("../docker/runner.Dockerfile", import.meta.url), "utf8"),
+)?.[1];
 const exec = promisify(execFile);
 
-function runCodex(args: string[], options: { cwd?: string; env: NodeJS.ProcessEnv; timeout: number }) {
+function runCodex(args: string[], options: { cwd?: string; env: NodeJS.ProcessEnv; timeout: number }, input?: string) {
   const completed = exec(codex!, args, options);
-  completed.child.stdin?.end();
+  completed.child.stdin?.end(input);
   return completed.catch((error: Error & { stdout?: string; stderr?: string }) => {
     const diagnostics = [error.stdout, error.stderr].join("\n").slice(-3000);
     throw new Error(`Isolated Codex command failed: ${diagnostics || error.message}`);
@@ -99,7 +106,127 @@ http {
   }
 }
 
-describe.skipIf(!codex)("Codex 0.172.0 gateway history compatibility", () => {
+async function fixtureTls(root: string) {
+  const ca = path.join(root, "fixture-ca.pem");
+  const caKey = path.join(root, "fixture-ca.key");
+  const key = path.join(root, "fixture-server.key");
+  const cert = path.join(root, "fixture-server.pem");
+  const csr = path.join(root, "fixture-server.csr");
+  const extensions = path.join(root, "fixture-server.ext");
+  await writeFile(extensions, "subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n");
+  await exec("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+    "-subj", "/CN=Local test root", "-keyout", caKey, "-out", ca]);
+  await exec("openssl", ["req", "-new", "-newkey", "rsa:2048", "-nodes",
+    "-subj", "/CN=127.0.0.1", "-keyout", key, "-out", csr]);
+  await exec("openssl", ["x509", "-req", "-days", "1", "-in", csr, "-CA", ca, "-CAkey", caKey,
+    "-CAcreateserial", "-extfile", extensions, "-out", cert]);
+  return { ca, https: { key: await readFile(key), cert: await readFile(cert) } };
+}
+
+describe.skipIf(!codex)("Codex gateway history compatibility", () => {
+  it.each(["api-key", "oauth"] as const)("advertises no content-reading tools for an evidence question with %s auth", async mode => {
+    const root = await mkdtemp(path.join(tmpdir(), "codex-public-question-"));
+    const codexHome = path.join(root, ".codex");
+    const workspace = path.join(root, "workspace");
+    const tls = await fixtureTls(root);
+    const app = Fastify({ https: tls.https });
+    // ChatGPT OAuth can send zstd-compressed JSON. Validate Content-Length on
+    // the original bytes, then decode the wire body for the evidence checks.
+    app.removeContentTypeParser("application/json");
+    app.addContentTypeParser("application/json", { parseAs: "buffer" }, (request, body, done) => {
+      try {
+        const encoding = request.headers["content-encoding"];
+        if (encoding && encoding !== "zstd") throw new Error("Unexpected evidence fixture content encoding");
+        const json = encoding === "zstd" ? zstdDecompressSync(body as Buffer, { maxOutputLength: 1024 * 1024 }) : body;
+        done(null, JSON.parse(json.toString()));
+      } catch (error) {
+        done(error as Error);
+      }
+    });
+    const native = vi.fn<(credential: string | undefined, account: unknown, body: unknown, encoding: unknown) => void>();
+    const authMarker = "synthetic-evidence-question-auth";
+    const accountId = "synthetic-evidence-question-account";
+    const evidenceMarker = "pinned-diff-evidence";
+    const answer = "synthetic answer to the merge request question";
+    const encoded = (part: object) => Buffer.from(JSON.stringify(part)).toString("base64url");
+    const idToken = `${encoded({ alg: "none", typ: "JWT" })}.${encoded({
+      email: "test@example.com",
+      "https://api.openai.com/auth": { chatgpt_plan_type: "pro", chatgpt_account_id: accountId, chatgpt_user_id: "fixture-user" },
+    })}.c2ln`;
+    const auth = mode === "oauth" ? {
+      auth_mode: "chatgpt", OPENAI_API_KEY: null, last_refresh: new Date().toISOString(),
+      tokens: { id_token: idToken, access_token: authMarker, refresh_token: "synthetic-unused-refresh", account_id: accountId },
+    } : { OPENAI_API_KEY: authMarker };
+    try {
+      await mkdir(codexHome);
+      await mkdir(workspace);
+      await writeFile(path.join(codexHome, "auth.json"), JSON.stringify(auth), { mode: 0o600 });
+      if (mode === "oauth") {
+        app.get("/backend-api/wham/accounts/check", async (request, reply) => {
+          if (request.headers.authorization !== `Bearer ${authMarker}`) return reply.code(401).send();
+          return { accounts: [{ id: accountId, workspace_backend_origin: url, account_routing_override: "NO_CONSTRAINT" }] };
+        });
+        app.get("/backend-api/wham/config/bundle", async () => ({}));
+      }
+      for (const route of ["/native/v1/responses", "/backend-api/codex/responses"]) {
+        app.get(route, async (_request, reply) => reply.code(426).send());
+        app.post(route, async (request, reply) => {
+          native(request.headers.authorization, request.headers["chatgpt-account-id"], request.body, request.headers["content-encoding"]);
+          return reply.type("text/event-stream").send(responseStream(answer));
+        });
+      }
+      const url = await app.listen({ host: "127.0.0.1", port: 0 });
+      const [, ...args] = buildCodexEvidenceCommand({ workspace });
+      const prompt = axMrAskEvidencePrompt("What changed?", JSON.stringify({ files: [evidenceMarker] }));
+      const apiBase = mode === "oauth" ? `${url}/backend-api/codex` : `${url}/native/v1`;
+      const invoke = (command: string[]) => runCodex(["-c", "cli_auth_credentials_store=file",
+        "-c", `openai_base_url=${apiBase}`, "-c", `chatgpt_base_url=${url}/backend-api`,
+        ...command], {
+        cwd: workspace, timeout: 30_000,
+        env: { PATH: process.env.PATH, HOME: root, CODEX_HOME: codexHome, HTTP_PROXY: "http://127.0.0.1:1",
+          HTTPS_PROXY: "http://127.0.0.1:1", ALL_PROXY: "http://127.0.0.1:1", NO_PROXY: "127.0.0.1,localhost",
+          CODEX_CA_CERTIFICATE: tls.ca },
+      }, prompt);
+      const tools = (raw: unknown) => (raw as { tools?: Array<{ name?: string; type?: string }> }).tools ?? [];
+      const response = await invoke(args);
+      expect(response.stdout).toContain(answer);
+      expect(response.stdout).not.toContain(authMarker);
+      expect(native).toHaveBeenCalledOnce();
+      const [header, account, raw, encoding] = native.mock.calls[0]!;
+      expect(header).toBe(`Bearer ${authMarker}`);
+      expect(account).toBe(mode === "oauth" ? accountId : undefined);
+      expect(JSON.stringify(raw)).toContain(evidenceMarker);
+      expect(JSON.stringify(raw)).not.toContain(authMarker);
+      expect(tools(raw).filter(tool => tool.type !== "function" || tool.name !== "update_plan")).toEqual([]);
+      if (mode === "oauth") {
+        expect(encoding).toBe("zstd");
+        // The direct-tool model is rejected by the production command. Use
+        // it only in the fixture to observe image advertising without invoking a tool.
+        const directModel = args.map(arg => arg === 'model="gpt-6.2-sol"' ? 'model="gpt-5.5"' : arg);
+        const hasImageTool = (request: unknown) =>
+          tools(request).some(tool => tool.type === "namespace" && tool.name === "image_gen");
+        native.mockClear();
+        await invoke(directModel);
+        expect(native).toHaveBeenCalledOnce();
+        expect(hasImageTool(native.mock.calls[0]![2])).toBe(false);
+
+        const disabledImageGeneration = directModel.indexOf("image_generation");
+        expect(directModel[disabledImageGeneration - 1]).toBe("--disable");
+        const control = [...directModel];
+        control.splice(disabledImageGeneration - 1, 2, "--enable", "image_generation");
+        native.mockClear();
+        await invoke(control);
+        expect(native).toHaveBeenCalledOnce();
+        expect(tools(native.mock.calls[0]![2]).map(({type, name}) => ({type, name})))
+          .toContainEqual({ type: "namespace", name: "image_gen" });
+      }
+      expect((await readdir(codexHome, { recursive: true })).some(name => name.endsWith(".jsonl"))).toBe(false);
+    } finally {
+      await app.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 75_000);
+
   it.each(["direct", "nginx"])("sends the scoped bearer via %s, then cold-resumes the thread with its native key", async (ingress) => {
     const root = await mkdtemp(path.join(tmpdir(), "codex-gateway-cli-"));
     const home = path.join(root, "home");
@@ -151,7 +278,8 @@ describe.skipIf(!codex)("Codex 0.172.0 gateway history compatibility", () => {
         NO_PROXY: "127.0.0.1,localhost",
       };
       const common = ["-c", "check_for_update_on_startup=false", "-c", "cli_auth_credentials_store=file"];
-      expect((await runCodex(["--version"], { env, timeout: 10_000 })).stdout.trim()).toBe("codex-cli 0.172.0");
+      expect(codexVersion).toMatch(/^\d+\.\d+\.\d+$/);
+      expect((await runCodex(["--version"], { env, timeout: 10_000 })).stdout.trim()).toBe(`codex-cli ${codexVersion}`);
       const first = await runCodex([
         ...common, ...codexApiKeyGatewayOverrides(frontend?.base ?? server, credentialId).flatMap((pair) => ["-c", pair]),
         "exec", "--skip-git-repo-check", "--json", "--model", model, firstPrompt,

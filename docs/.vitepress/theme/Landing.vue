@@ -4,7 +4,7 @@ import { withBase } from "vitepress";
 import FeatureUpdates from './FeatureUpdates.vue';
 
 const logo = withBase("/logo-mark.png");
-const consoleUrl = withBase("/zh/guide/using-dev-agent#console");
+const consoleUrl = withBase("/zh/guide/console");
 
 const tabs = [
   { id: "review", label: "MR Review" },
@@ -214,7 +214,7 @@ function onTabKey(e: KeyboardEvent) {
         <div class="ca-sec-head">
           <p class="ca-eyebrow">Slash Command 速查</p>
           <h2 id="ca-cmd-title">在 MR 或 Issue 评论里一站式操作</h2>
-          <p class="ca-lead">所有命令都在 GitLab 评论中输入。选项、权限与是否启动任务见 <a :href="withBase('/zh/guide/using-dev-agent#commands')">命令参考</a>。</p>
+          <p class="ca-lead">所有命令都在 GitLab 评论中输入。选项、权限与是否启动任务见 <a :href="withBase('/zh/guide/commands')">命令参考</a>。</p>
         </div>
         <div class="ca-panel">
           <table class="ca-cmd-table">
@@ -290,7 +290,7 @@ function onTabKey(e: KeyboardEvent) {
                 <li><span>仓库接入</span><span class="ca-st completed">已配置 12</span></li>
               </ul>
             </div>
-            <p class="ca-console-foot">个人凭证（含界面交互式登录）、运行偏好、凭证绑定与一键仓库接入。<a :href="withBase('/zh/guide/using-dev-agent#console')">控制台指南 →</a></p>
+            <p class="ca-console-foot">个人凭证（含界面交互式登录）、运行偏好、凭证绑定与一键仓库接入。<a :href="withBase('/zh/guide/console')">控制台指南 →</a></p>
           </article>
         </div>
       </div>
@@ -339,7 +339,7 @@ function onTabKey(e: KeyboardEvent) {
 <span class="c"># 给 Issue 出方案，批准后由机器人实现并开 Draft MR</span>
 <span class="k">/plan</span> revise 目标：分页改为服务端；约束：不改 API 路径
 <span class="k">/plan</span> approve</code></pre>
-            <p class="ca-note" style="margin: 0"><a :href="withBase('/zh/guide/getting-started#connect-project')">接入仓库详细步骤 →</a> · <a :href="withBase('/zh/operations/auth')">接入凭证 →</a></p>
+            <p class="ca-note" style="margin: 0"><a :href="withBase('/zh/guide/connect-repository')">接入仓库详细步骤 →</a> · <a :href="withBase('/zh/guide/credentials')">接入凭证 →</a></p>
           </div>
         </div>
       </div>
@@ -371,7 +371,7 @@ function onTabKey(e: KeyboardEvent) {
           </details>
           <details>
             <summary>/session 为什么没反应？</summary>
-            <p class="ca-faq-a">先确认会话已开启、登录身份有项目访问权限，再从控制台连接。不同运行后端支持的会话操作见 <a :href="consoleUrl">使用指南</a>。</p>
+            <p class="ca-faq-a">先确认会话已开启、登录身份有项目访问权限，再从控制台连接。不同运行后端支持的会话操作见 <a :href="withBase('/zh/guide/session')">交互会话</a>。</p>
           </details>
           <details>
             <summary>支持 GitLab 以外的代码平台吗？</summary>
@@ -391,7 +391,7 @@ function onTabKey(e: KeyboardEvent) {
             <a :href="withBase('/zh/overview')">文档总览 →</a>
           </div>
           <ul class="ca-tier-list">
-            <li><span class="ca-aud-idx">使用者</span><a :href="withBase('/zh/guide/getting-started')">快速上手</a><a :href="withBase('/zh/guide/getting-started#connect-project')">接入仓库</a><a :href="withBase('/zh/operations/auth')">接入凭证</a><a :href="withBase('/zh/guide/using-dev-agent#commands')">命令参考</a><a :href="withBase('/zh/guide/using-dev-agent#console')">Web 控制台</a></li>
+            <li><span class="ca-aud-idx">使用者</span><a :href="withBase('/zh/guide/getting-started')">快速上手</a><a :href="withBase('/zh/guide/connect-repository')">接入仓库</a><a :href="withBase('/zh/guide/credentials')">接入凭证</a><a :href="withBase('/zh/guide/commands')">命令参考</a><a :href="withBase('/zh/guide/console')">Web 控制台</a></li>
             <li><span class="ca-aud-idx">运维</span><a :href="withBase('/zh/operations/deploy')">部署</a><a :href="withBase('/zh/operations/auth')">认证与凭证</a><a :href="withBase('/zh/operations/environment-variables')">环境变量</a></li>
             <li><span class="ca-aud-idx">开发者</span><a :href="withBase('/zh/development/')">开发者手册</a><a :href="withBase('/zh/development/architecture')">架构</a><a :href="withBase('/zh/development/gitlab-webhook')">Webhook 契约</a><a :href="withBase('/zh/development/e2e-testing')">端到端验证</a><a :href="withBase('/zh/development/testing')">测试约定</a></li>
           </ul>

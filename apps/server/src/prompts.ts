@@ -126,6 +126,7 @@ export interface PromptOptions {
   axAskPublishedReviewFile?: string;
   /** Trusted path to a question's pinned MR diff in the AX execution. */
   axAskContextFile?: string;
+  axAskEvidencePrompt?: string;
   /**
    * Capability modules' prompts by trigger (the agent task handlers' `prompt`, consolidation-plan-2026-11「1.3 的 MR 拆分」H7a).
    * Required for a module trigger whose prompt moved into its module: without it buildPrompt throws rather than falling
@@ -430,11 +431,18 @@ function buildPromptInternal(
   runtimeWarnings: string[],
   options: PromptOptions,
 ): { prompt: string; routedSkill?: RoutedSkillRecord } {
+  const track = (id: string, text: string): string => tracker ? tracker.track(id, text) : text;
+  if (task.trigger === "SESSION_ASK" && task.command?.kind === "ask" && options.axAskEvidencePrompt !== undefined) {
+    return { prompt: [
+      track("header", "Answer a question about the pinned merge request using only the supplied evidence."),
+      track("final-output-instructions", finalOutputInstructions()),
+      options.axAskEvidencePrompt,
+    ].join("\n\n") };
+  }
   const modulePrompt = modulePromptFor(task.trigger, options);
   const routing = slotRouting(task, skills, options.unavailableRoleSkill, options.roleText, options.roleSkillText);
   const routedSkill = routing?.record;
   const result = (prompt: string) => ({ prompt, ...(routedSkill ? { routedSkill } : {}) });
-  const track = (id: string, text: string): string => tracker ? tracker.track(id, text) : text;
   const trackOptional = (id: string, text: string | undefined): string | undefined => text !== undefined ? track(id, text) : text;
   const prefixes = options.integrationParamPrefixes ?? [];
   /** Who replaced the slot's generic methodology, when a skill or text owns the slot. */

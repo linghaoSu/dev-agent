@@ -74,7 +74,9 @@ describe("change notice drafts (§2.5.8)", () => {
         task,
       );
       expect(prepared.needsAgent).toBe(true);
-      const input = JSON.parse(await readFile(path.join(prepared.dir, CHANGE_NOTICE_INPUT_FILE), "utf8"));
+      const content = await readFile(path.join(prepared.dir, CHANGE_NOTICE_INPUT_FILE), "utf8");
+      expect(content).toBe(`${JSON.stringify(prepared.input, null, 2)}\n`);
+      const input = JSON.parse(content);
       expect(input.changes.map((change: { exportName: string }) => change.exportName)).toEqual(["User.email"]);
       expect(JSON.stringify(input)).not.toContain("acme/fe");
       const finalMessage = "草稿如下：\n```json\n" + JSON.stringify({

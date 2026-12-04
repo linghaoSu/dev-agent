@@ -108,6 +108,17 @@ describe("backendSupport (phase 2 2.0 E1)", () => {
     }
   });
 
+  it.each(["PROFILE_HARVEST", "PROFILE_CHANGE_NOTICE"] as const)(
+    "keeps %s unavailable until AX project reference isolation is confirmed",
+    (trigger) => {
+      expect(backendSupport(trigger, "docker", {})).toEqual({ status: "supported" });
+      expect(backendSupport(trigger, "ax", {})).toEqual({
+        status: "rejected",
+        reason: expect.stringContaining("尚未确认目标运行环境的项目只读工作区能力"),
+      });
+    },
+  );
+
   it("asks the module handler for a module trigger: every module trigger's handler declares it, and a missing handler is an assembly error", () => {
     for (const trigger of MODULE_TRIGGERS) {
       expect(typeof registry.forTrigger(trigger)?.backendSupport, trigger).toBe("function");

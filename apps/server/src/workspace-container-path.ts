@@ -1,6 +1,12 @@
 import type { Task } from "@ci-agent/shared";
 
+import type { ProjectPlatformInputFile } from "./ports/project-platform-input.ts";
+
 export const DEFAULT_WORKSPACE_CONTAINER_PATH = "/work";
+
+export function dockerProjectPlatformInputPath(file: ProjectPlatformInputFile): string {
+  return `${DEFAULT_WORKSPACE_CONTAINER_PATH}/${file}`;
+}
 
 export function workspaceContainerPathForTask(
   task: Pick<Task, "project" | "mergeRequest" | "issue">,

@@ -7,7 +7,7 @@
  * directory or file committed as a symlink would otherwise make the server write wherever it points, outside the
  * workspace. So no link is ever followed: each directory level must be a real directory (or absent, and is then
  * created), the resolved directory must still sit inside the workspace, and the files are opened with O_NOFOLLOW.
- * The refusal messages keep their original wording ("review view inputs"): the review view is still their only writer.
+ * The refusal messages keep their original wording for existing review view callers.
  */
 import { execFile as execFileCallback } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
@@ -15,7 +15,9 @@ import { appendFile, lstat, mkdir, open, readFile, realpath, unlink } from "node
 import path from "node:path";
 import { promisify } from "node:util";
 
+import type { ProjectPlatformInputFile, ProjectPlatformInputWriter } from "./ports/project-platform-input.ts";
 import type { AgentInputWriter } from "./ports/task-handler.ts";
+import { dockerProjectPlatformInputPath } from "./workspace-container-path.ts";
 
 const execFileAsync = promisify(execFileCallback);
 
@@ -35,6 +37,15 @@ export function hostAgentInputWriter(workspacePath: string, options?: { skipGitE
       }
       if (!options?.skipGitExclude) await excludeFromGit(workspacePath, `/${relativeDirectory.split("/")[0]}/`);
     },
+  };
+}
+
+/** The Docker runner mounts its existing project scratch directory at the work root. */
+export function hostProjectPlatformInputWriter(workspacePath: string, file: ProjectPlatformInputFile): ProjectPlatformInputWriter {
+  const writer = hostAgentInputWriter(workspacePath, { skipGitExclude: true });
+  return {
+    path: dockerProjectPlatformInputPath(file),
+    writeInput: (input) => writer.writeFiles(".", { [file]: `${JSON.stringify(input, null, 2)}\n` }),
   };
 }
 
