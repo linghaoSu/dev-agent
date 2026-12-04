@@ -51,6 +51,13 @@ export type CacheCloneCreateState =
   | { status: "absent" }
   | { status: "created"; receipt: CacheCloneReceipt };
 
+/** Only raised before the CreateTag transport is invoked. */
+export class CachePublicationNotSentError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : "Substrate cache publication preflight failed", { cause });
+  }
+}
+
 class MissingCacheActorError extends Error {
   constructor() { super("Substrate cache GetActor unconfirmed"); }
 }
@@ -203,6 +210,10 @@ export class AxSubstrateCacheClient {
     return ready;
   }
 
+  get templateIdentity(): Identity {
+    return { ...this.template };
+  }
+
   /** Checks the stopped producer's ATE provenance. The caller checks cache
    * contents and quiesces the writer before suspending, then keeps the exclusive
    * publication lease over this Actor and reserved tag name through readback. */
@@ -237,7 +248,12 @@ export class AxSubstrateCacheClient {
 
   async publishGeneration(publication: CacheGenerationPublication, signal?: AbortSignal): Promise<Identity> {
     const tag = refInCacheSpace(publication.tagName);
-    await this.verifyPublicationSource(publication, signal);
+    try {
+      await this.verifyPublicationSource(publication, signal);
+      signal?.throwIfAborted();
+    } catch (error) {
+      throw new CachePublicationNotSentError(error);
+    }
     const created = await this.rpc<Tag>("CreateTag", { tag: {
       metadata: tag, scope: PRIVATE, sourceActor: refInCacheSpace(publication.actor.name),
     } }, signal);
@@ -246,6 +262,18 @@ export class AxSubstrateCacheClient {
     const ready = await this.inspectPublishedGeneration(publication, signal);
     if (ready.uid !== expected.uid) throw new Error("Substrate cache published Tag identity changed");
     return ready;
+  }
+
+  async inspectTagName(tagName: string, signal?: AbortSignal): Promise<string | undefined> {
+    const ref = refInCacheSpace(tagName);
+    try {
+      const tag = await this.rpc<Tag>("GetTag", { tag: ref }, signal);
+      if (!sameRef(tag.metadata, ref) || !tag.metadata?.uid) throw new Error("Invalid reserved Tag lookup");
+      return refInCacheSpace(tag.metadata.uid).name;
+    } catch (error) {
+      if (error instanceof MissingCacheTagError) return;
+      throw error;
+    }
   }
 
   /** Read-only reconciliation at the original reserved name. Absent and

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as grpc from "@grpc/grpc-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AxSubstrateCacheClient, loadSubstrateCacheServiceDefinition } from "../packages/runner/src/ax/substrate-cache.ts";
+import { AxSubstrateCacheClient, CachePublicationNotSentError, loadSubstrateCacheServiceDefinition } from "../packages/runner/src/ax/substrate-cache.ts";
 
 const atespace = "ci-agent-1001-cache";
 const template = { atespace, name: `tool-cache-v1-${"a".repeat(40)}`, uid: "template-uid" };
@@ -321,7 +321,7 @@ describe("1001 Substrate cache clone wire contract", () => {
     getActor.mockReturnValue({ ...producer, status: { ...producer.status, externalSnapshot: {
       ...producer.status.externalSnapshot, snapshotUri: producer.status.externalSnapshot.snapshotUri.replace("snapshot-1", "snapshot-2"),
     } } });
-    await expect(client.publishGeneration(request)).rejects.toThrow("snapshot changed");
+    await expect(client.publishGeneration(request)).rejects.toThrow(CachePublicationNotSentError);
     expect(createTag).not.toHaveBeenCalled();
     getActor.mockReturnValue(producer);
     getTag.mockReturnValue({ ...published, status: { ...published.status, sourceActorUid: "foreign-uid" } });
