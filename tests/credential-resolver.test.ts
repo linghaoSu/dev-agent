@@ -102,6 +102,7 @@ function harness(options: HarnessOptions = {}) {
     },
     resolve: (overrides: Partial<ResolveCredentialInput> = {}): Promise<CredentialResolution> =>
       resolveCredential({ ...base, ...overrides }),
+    resolveLive: () => resolveCredential({ ...base, cache: undefined, requireLiveAccess: true }),
   };
 }
 
@@ -455,6 +456,18 @@ describe("bindingStillValid", () => {
     expect(app.getProjectMemberAll).toHaveBeenCalledTimes(1);
     await app.resolve();
     expect(app.getProjectMemberAll).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires live owner and target access even after a cached success", async () => {
+    const app = harness({ bindings: [binding({ id: "project", targetKind: "project", targetRef: "9" })] });
+    expect((await app.resolve()).ok).toBe(true);
+    app.getUser.mockRejectedValueOnce(statusError(503));
+    expect(await app.resolveLive()).toMatchObject({ ok: false, reason: "access_check_unavailable", retryable: true });
+    app.getProjectMemberAll.mockRejectedValueOnce(statusError(503));
+    expect(await app.resolveLive()).toMatchObject({ ok: false, reason: "access_check_unavailable", retryable: true });
+    app.getProjectMemberAll.mockResolvedValueOnce({ access_level: 0 });
+    expect(await app.resolveLive()).toMatchObject({ ok: false, reason: "owner_lost_access" });
+    expect((await app.resolve()).ok).toBe(true);
   });
 
   it("falls back to a stale verdict when a 5xx hits after the TTL but inside the stale window", async () => {

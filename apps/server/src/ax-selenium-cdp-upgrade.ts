@@ -3,7 +3,6 @@ import type { Duplex } from "node:stream";
 // @ts-expect-error ws is installed without declarations in this repository.
 import WebSocket, { WebSocketServer } from "ws";
 import type { PendingBrowserSession } from "./ax-browser-session-binding.ts";
-import type { createAxSeleniumBroker } from "./ax-selenium-broker.ts";
 
 const handshakeMs = 5_000;
 const maxCommandPayload = 4 * 1024 * 1024;
@@ -72,7 +71,11 @@ function relayPage(targetId: string, client: InstanceType<typeof WebSocket>, rem
 export function createAxSeleniumCdpUpgrade(options: {
   /** The HTTP/CDP listener accepts only the sealed task grant, never a viewer cookie. */
   authenticate: (grant: string, signal: AbortSignal) => Promise<PendingBrowserSession | undefined>;
-  broker: Pick<ReturnType<typeof createAxSeleniumBroker>, "resolveCdp">;
+  broker: {
+    resolveCdp(input: PendingBrowserSession, sessionId: string): Promise<{
+      endpoint: string; pageTargetId: string; closed: AbortSignal;
+    } | undefined>;
+  };
   basePath: string;
 }) {
   const listener = new WebSocketServer({ noServer: true, maxPayload: maxCommandPayload, perMessageDeflate: false });

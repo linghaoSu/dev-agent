@@ -1,17 +1,20 @@
 import { strict as assert } from "node:assert";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer, request as openRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { createDockerPrivateQuestionExecution } from "../../apps/server/src/modules/review-view/docker-question-execution.ts";
+import { createDockerPrivateQuestionProvider } from "../../apps/server/src/modules/review-view/docker-question-provider.ts";
 import { createDockerQuestionResponsesRelay } from "../../apps/server/src/modules/review-view/docker-question-relay.ts";
 import type { createDockerQuestionResponsesGrants } from "../../apps/server/src/modules/review-view/docker-question-responses.ts";
 import type { DockerQuestionScope } from "../../apps/server/src/modules/review-view/question-task-postgres.ts";
 import { DockerPrivateEvidenceFailedError, runDockerPrivateEvidence } from "../../packages/runner/src/docker-private-evidence.ts";
-import type { DockerPrivateQuestionAdmission, ReviewViewAskSelection } from "../../apps/server/src/ports/review-view-question.ts";
+import type { ReviewViewAskSelection } from "../../apps/server/src/ports/review-view-question.ts";
+import { verifyPrivateQuestionApplication } from "./application.ts";
 import { verifyDockerQuestionAdmission } from "./admission.ts";
 import type { prepareDockerPrivateQuestions } from "./questions.ts";
 
@@ -21,7 +24,7 @@ const answer = "The selected old-side symbol is privateOld.";
 
 export async function verifyStatelessQuestions(input: {
   promptFor(taskId: string, question?: string, selection?: ReviewViewAskSelection): Promise<string>;
-  authorizeAdmission(admission: Readonly<DockerPrivateQuestionAdmission>, signal?: AbortSignal): Promise<boolean>;
+  providerAccess: Pick<Parameters<typeof createDockerPrivateQuestionProvider>[0], "gitlabForUser" | "userAuth" | "projectAccess">;
   imageId: string;
   grants: ReturnType<typeof createDockerQuestionResponsesGrants>;
   database: Awaited<ReturnType<typeof prepareDockerPrivateQuestions>>;
@@ -31,9 +34,11 @@ export async function verifyStatelessQuestions(input: {
   let posts = 0;
   let expectedPrompt = "";
   let returnTool = false;
+  let expectedKey = "synthetic-stateless-upstream";
+  let proxyPosts = 0;
   const provider = createServer(async (request, response) => {
     assert.equal(request.url, "/v1/responses");
-    assert.equal(request.headers.authorization, "Bearer synthetic-stateless-upstream");
+    assert.equal(request.headers.authorization, `Bearer ${expectedKey}`);
     const body: Buffer[] = [];
     for await (const chunk of request) body.push(chunk);
     assert.deepEqual(JSON.parse(Buffer.concat(body).toString()), { model, input: expectedPrompt, store: false });
@@ -46,13 +51,40 @@ export async function verifyStatelessQuestions(input: {
     response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ status: "completed", output }));
   });
   try {
+    const userId = database.viewer.gitlabUserId;
+    const credentialRoot = path.join(directory, "credentials");
+    for (const id of [userId, userId + 1]) {
+      const authDir = path.join(credentialRoot, `fixture-credential-${id}`);
+      await mkdir(authDir, { recursive: true, mode: 0o700 });
+      await writeFile(path.join(authDir, "auth.json"), JSON.stringify({ OPENAI_API_KEY: `synthetic-owner-key-${id}` }),
+        { mode: 0o600 });
+    }
     provider.listen(0, "127.0.0.1");
     await once(provider, "listening");
     const upstream = new URL(`http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1/responses`);
-    async function execute(scope: DockerQuestionScope, socketName: string, question?: string) {
+    const authorizeAdmission = createDockerPrivateQuestionProvider({
+      ...input.providerAccess, store: database.tasks, admissions: database.privateTasks,
+      config: { credentialsRoot: credentialRoot },
+      credentialGitLab: {
+        getUser: async id => ({ id, state: "active" }), getProjectMemberAll: async () => ({ access_level: 30 }),
+        getGroupMemberAll: async () => undefined,
+      },
+      modelUpstream: {
+        async fetch(url, init) {
+          assert.equal(String(url), "https://api.openai.com/v1/responses");
+          assert.equal(init?.redirect, "error");
+          assert(init.signal instanceof AbortSignal);
+          assert.equal(new Headers(init.headers).get("authorization"), `Bearer ${expectedKey}`);
+          proxyPosts++;
+          return fetch(upstream, init);
+        },
+      },
+    });
+    async function execute(scope: DockerQuestionScope, socketName: string, question?: string,
+      authorizedRelay?: ReturnType<typeof createDockerQuestionResponsesRelay>) {
       expectedPrompt = await input.promptFor(scope.taskId, question, scope.selection);
       const socketPath = path.join(directory, socketName);
-      const relay = createDockerQuestionResponsesRelay({
+      const relay = authorizedRelay ?? createDockerQuestionResponsesRelay({
         scope, grants, stateless: { model }, upstream, upstreamAuthorization: "Bearer synthetic-stateless-upstream",
       });
       const listener = createServer(relay.handle);
@@ -95,6 +127,7 @@ export async function verifyStatelessQuestions(input: {
             const [container] = JSON.parse(stdout);
             assert.equal(container.State.Status, "created");
             assert.equal(container.HostConfig.NetworkMode, "none");
+            assert(!JSON.stringify(container.Config).includes(expectedKey));
             assert.deepEqual(container.Mounts.filter((mount: { Type: string }) => mount.Type === "bind")
               .map((mount: { Source: string; Destination: string; RW: boolean }) => [mount.Source, mount.Destination, mount.RW]),
             [[socketPath, "/run/private-evidence.sock", false]]);
@@ -130,14 +163,77 @@ export async function verifyStatelessQuestions(input: {
     assert.equal((await database.questions.listForOwner(database.viewer)).find(question => question.id === refused.questionId)?.answer, null);
     assert.equal(posts, 2);
     returnTool = false;
-    await verifyDockerQuestionAdmission(database, input.authorizeAdmission, async (scope, question) => {
-      const dispatched = await execute(scope, "admission.sock", question);
+    expectedKey = `synthetic-owner-key-${userId}`;
+    const socketRoot = path.join(directory, "runtime");
+    await mkdir(socketRoot, { mode: 0o700 });
+    let launched: string | undefined;
+    let failedReceipt: string | undefined;
+    const executeClaimed = createDockerPrivateQuestionExecution({
+      ...input.providerAccess, store: database.tasks, questions: database.privateTasks, authorize: authorizeAdmission,
+      grants, socketRoot, imageId: input.imageId,
+      receipts: { ...database.primary,
+        async claim(scope, identity) {
+          launched = identity.containerId;
+          const { stdout } = await exec("docker", ["inspect", identity.containerId]);
+          const [container] = JSON.parse(stdout);
+          assert.equal(container.State.Status, "created");
+          assert.equal(container.HostConfig.NetworkMode, "none");
+          assert(!JSON.stringify(container.Config).includes(expectedKey));
+          return database.primary.claim(scope, identity);
+        },
+        async fail(scope, receipt) {
+          assert.equal(receipt.removed, true);
+          failedReceipt = receipt.containerId;
+          return database.secondary.fail(scope, receipt);
+        },
+      },
+    });
+    await verifyDockerQuestionAdmission(database, authorizeAdmission, grants, async (scope, question, relay) => {
+      const dispatched = await execute(scope, "admission.sock", question, relay);
       assert.equal(dispatched.answer, answer);
       assert.equal(await database.primary.stage(scope, dispatched.receipt, dispatched.answer), true);
       assert.equal(await database.secondary.settle(scope, dispatched.receipt), true);
+    }, async (taskId, question, fail) => {
+      const snapshot = await database.privateTasks.readPendingDockerAdmission(taskId);
+      assert(snapshot);
+      expectedPrompt = await input.promptFor(taskId, question, snapshot.selection);
+      returnTool = fail;
+      launched = undefined;
+      failedReceipt = undefined;
+      const before = proxyPosts;
+      const task = { taskId, runOwner: "fixture-execution", claimUntil: new Date(Date.now() + 60_000) };
+      assert.equal(await executeClaimed(task), fail ? "failed" : "completed");
+      assert(launched);
+      await assert.rejects(exec("docker", ["inspect", launched]));
+      assert.deepEqual(await readdir(socketRoot), []);
+      assert.equal(failedReceipt, fail ? launched : undefined);
+      assert.equal(await executeClaimed({ ...task, runOwner: "fixture-second-dispatch" }), undefined);
+      assert.equal(proxyPosts, before + 1);
+      returnTool = false;
+    }, async () => {
+      const workspaceRoot = path.join(directory, "application");
+      await mkdir(workspaceRoot, { mode: 0o700 });
+      await verifyPrivateQuestionApplication({ database, imageId: input.imageId, credentialRoot, workspaceRoot,
+        providerAccess: { userAuth: { ...input.providerAccess.userAuth, enabled: true },
+          gitlabForUser: input.providerAccess.gitlabForUser, projectAccess: input.providerAccess.projectAccess },
+        modelUpstream: async (url, init) => {
+          assert.equal(String(url), "https://api.openai.com/v1/responses");
+          assert.equal(init?.redirect, "error");
+          assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${expectedKey}`);
+          proxyPosts++;
+          return fetch(upstream, init);
+        },
+        async expectPrompt(taskId, text) {
+          const pin = await database.privateTasks.readPendingDockerAdmission(taskId);
+          assert(pin);
+          expectedPrompt = await input.promptFor(taskId, text, pin.selection);
+        },
+      });
     });
-    assert.equal(posts, 3);
-    console.log("docker-private-stateless network=none mount=one_readonly_socket exact_input=verified fixed_model=verified duplicate_grant=denied grant=revoked owner_only=verified tool_output=refused");
+    assert.equal(posts, 9);
+    assert.equal(proxyPosts, 7);
+    console.log("docker-private-execution completed=verified failure=exact_removed no_second_dispatch=verified socket_cleanup=verified owner_only=verified");
+    console.log("docker-private-stateless network=none mount=one_readonly_socket exact_input=verified fixed_model=verified duplicate_grant=denied grant=revoked owner_only=verified tool_output=refused host_credential=verified model_upstream=verified");
   } finally {
     provider.closeAllConnections();
     provider.close();
