@@ -34,6 +34,13 @@ export function bindFixedTerminalViewport(terminal: Terminal, frame: HTMLElement
     const left = bounds.left + element.clientLeft;
     const top = bounds.top + element.clientTop;
     const x = cell.left + Math.min(buffer.cursorX, terminal.cols - 1) * width;
+    // At wide columns the DOM renderer's accumulated glyph advances can
+    // exceed the nominal grid, even though both use the same terminal font.
+    const paintedCursor = screen.querySelector(`.xterm-rows > div:nth-child(${buffer.cursorY + 1}) .xterm-cursor`)
+      ?.getBoundingClientRect();
+    const horizontal = paintedCursor && paintedCursor.width > 0
+      ? scrollDelta(paintedCursor.left, paintedCursor.right, left, left + element.clientWidth)
+      : scrollDelta(x, x + width, left, left + element.clientWidth);
     const y = cell.top + buffer.cursorY * height;
     const bottom = top + element.clientHeight;
     // A native redraw can move the prompt upward after printing an answer.
@@ -61,7 +68,7 @@ export function bindFixedTerminalViewport(terminal: Terminal, frame: HTMLElement
         Math.min(caretDelta, element.scrollHeight - element.clientHeight - element.scrollTop));
     }
     return {
-      x: scrollDelta(x, x + width, left, left + element.clientWidth),
+      x: horizontal,
       y: vertical,
     };
   }
@@ -93,7 +100,8 @@ export function bindFixedTerminalViewport(terminal: Terminal, frame: HTMLElement
       for (const element of containers) {
         const delta = offset(element, showRecentOutput);
         if (!delta) break;
-        element.scrollLeft += delta.x;
+        // Browsers can round scrollLeft to whole pixels. Round toward visible content.
+        element.scrollLeft += delta.x < 0 ? Math.floor(delta.x) : Math.ceil(delta.x);
         element.scrollTop += delta.y;
       }
       saved = position();
