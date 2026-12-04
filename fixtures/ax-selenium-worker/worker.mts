@@ -226,6 +226,27 @@ try {
           return current && current.status !== "RUNNING" && current.status !== "PENDING" ? current : undefined;
         }, "normal Worker terminal state");
         assert.equal(terminal.status, expected);
+        if (expected === "CANCELLED") {
+          const controller = new AbortController();
+          const enteredFinalize = browser.pauseNextFinalize();
+          const interrupted = browser.retire(controller.signal);
+          void interrupted.catch(() => undefined);
+          await Promise.race([enteredFinalize, sleep(8_000).then(() => { throw new Error("Terminal driver did not enter recording"); })]);
+          const shutdown = new Error("synthetic retirement caller cancelled");
+          controller.abort(shutdown);
+          await assert.rejects(interrupted, error => error === shutdown);
+          assert.equal(browser.closed, false);
+          const exact = { taskId: task.id, gridSessionId: receipt.gridSessionId, displayId: receipt.displayId };
+          const retained = await database.axBrowserSessionBinding.findFirst({ where: { ...exact, closedAt: null } });
+          assert(retained?.retirementOwner);
+          // Move only the fixture sweep claim clock. The same physical lease
+          // remains reserved until the retry confirms Grid and recording.
+          const expired = await database.axBrowserSessionBinding.updateMany({
+            where: { ...exact, retirementOwner: retained.retirementOwner, closedAt: null },
+            data: { retirementClaimUntil: new Date(0) },
+          });
+          assert.equal(expired.count, 1);
+        }
         await browser.retire();
         assert(browser.closed);
         const leases = browser.releasedSessions;
@@ -246,7 +267,7 @@ try {
         assert(playback.videoTimeMs <= Number(duration.stdout.trim()) * 1_000 + 1_000);
         await promisify(execFile)("ffmpeg", ["-v", "error", "-xerror", "-i", playback.video, "-map", "0:v:0", "-f", "null", "-"], { timeout: 20_000 });
         console.log(JSON.stringify({ task: iid, terminal: expected, route: "ax", controlled: false,
-          exactSessionClosed: true, range: playback.range, playbackDecoded: true, ordinaryReopened: expected === "COMPLETED", pngSha256: playback.pngSha256 }));
+          exactSessionClosed: true, range: playback.range, playbackDecoded: true, ordinaryReopened: expected === "COMPLETED", abortedRetirementRetried: expected === "CANCELLED", pngSha256: playback.pngSha256 }));
       } finally {
         await viewer.stop();
       }

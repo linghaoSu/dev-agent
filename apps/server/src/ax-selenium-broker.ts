@@ -9,12 +9,12 @@ export interface AxSeleniumDisplayLease {
   readonly gridEndpoint: string;
   readonly previewWebSocket?: string;
   readonly slot?: AxBrowserSlot;
-  stopPreview(): Promise<void>;
+  stopPreview(signal?: AbortSignal): Promise<void>;
   observeCreated(receipt: GridCreateReceipt): Promise<void>;
   observeScreenshot(gridSessionId: string, payload: unknown): Promise<void>;
   /** Complete recording or reject while the lease is still retained. */
-  finalizeRecording(gridSessionId: string): Promise<void>;
-  release(): Promise<void>;
+  finalizeRecording(gridSessionId: string, signal?: AbortSignal): Promise<void>;
+  release(signal?: AbortSignal): Promise<void>;
 }
 
 export interface AxSeleniumAllocator {
@@ -38,16 +38,18 @@ interface ActiveSession {
 // Default of ci-agent-selenium's SELENIUM_REQUEST_TIMEOUT_MS. A deployment
 // using a larger CLI budget must give the private broker at least that budget.
 const defaultTimeoutMs = 30_000;
+const retirementTimeoutMs = 90_000;
 const commandPath = /^\/session\/([a-f0-9]{32})(?:\/(?!\.{1,2}(?:\/|$))[a-zA-Z0-9_.-]+)*$/u;
 
 function reject(status: number, message: string): Response {
   return Response.json({ value: { error: message } }, { status });
 }
 
-function dispatch(endpoint: string, method: string, path: string, timeoutMs: number, body?: Uint8Array<ArrayBuffer>): Promise<Response> {
+function dispatch(endpoint: string, method: string, path: string, timeoutMs: number, body?: Uint8Array<ArrayBuffer>, signal?: AbortSignal): Promise<Response> {
+  const timeout = AbortSignal.timeout(timeoutMs);
   return fetch(endpoint.replace(/\/$/u, "") + path, {
     method, body, headers: body ? { "Content-Type": "application/json" } : undefined,
-    redirect: "error", signal: AbortSignal.timeout(timeoutMs),
+    redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
 }
 
@@ -66,16 +68,19 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
   ]);
   const sameSession = (entry: ActiveSession, id: string) => entry.receipt.gridSessionId === id;
 
-  async function close(entry: ActiveSession): Promise<void> {
+  async function close(entry: ActiveSession, signal?: AbortSignal): Promise<void> {
     if (entry.gridClosed) return;
     if (entry.closing) return entry.closing;
     entry.closing = (async () => {
       const { lease, receipt } = entry;
       await entry.observing?.catch(() => undefined);
-      await lease.stopPreview();
-      const closed = await dispatch(lease.gridEndpoint, "DELETE", `/session/${receipt.gridSessionId}`, timeoutMs);
+      signal?.throwIfAborted();
+      await lease.stopPreview(signal);
+      signal?.throwIfAborted();
+      const closed = await dispatch(lease.gridEndpoint, "DELETE", `/session/${receipt.gridSessionId}`, timeoutMs, undefined, signal);
       const details: unknown = closed.ok ? null : await closed.json();
       const invalid = closed.status === 404 && (details as { value?: { error?: unknown } })?.value?.error === "invalid session id";
+      signal?.throwIfAborted();
       if (!closed.ok && !invalid) throw new Error("Grid did not confirm browser close");
       entry.gridClosed = true;
     })();
@@ -86,17 +91,20 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
     }
   }
 
-  async function retire(entry: ActiveSession): Promise<void> {
+  async function retire(entry: ActiveSession, signal = AbortSignal.timeout(retirementTimeoutMs)): Promise<void> {
     if (entry.retiring) return entry.retiring;
     entry.retiring = (async () => {
-      await close(entry);
+      await close(entry, signal);
+      signal.throwIfAborted();
       const { lease, receipt, request } = entry;
       if (!entry.recordingFinalized) {
-        await lease.finalizeRecording(receipt.gridSessionId);
+        await lease.finalizeRecording(receipt.gridSessionId, signal);
+        signal.throwIfAborted();
         entry.recordingFinalized = true;
       }
       if (lease.slot && !entry.providerReleased) {
-        await lease.release();
+        await lease.release(signal);
+        signal.throwIfAborted();
         entry.providerReleased = true;
       }
       if (!entry.bindingClosed) {
@@ -105,7 +113,8 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
             !await bindings.hasClosed(request, receipt, lease.slot)) throw new Error("Browser close binding was not confirmed");
         entry.bindingClosed = true;
       }
-      if (!lease.slot) await lease.release();
+      if (!lease.slot) await lease.release(signal);
+      signal.throwIfAborted();
       active.delete(key(request));
     })();
     try {
@@ -193,14 +202,22 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
     },
 
     /** Used only after the durable terminal sweep claims and restores this lease. */
-    async retireRestored(request: PendingBrowserSession, receipt: GridCreateReceipt, lease: AxSeleniumDisplayLease): Promise<void> {
-      const entry = active.get(key(request));
-      if (receipt.displayId !== lease.displayId || entry &&
-          (!sameSession(entry, receipt.gridSessionId) || entry.lease.displayId !== receipt.displayId)) {
+    async retireRestored(request: PendingBrowserSession, receipt: GridCreateReceipt, lease: AxSeleniumDisplayLease, signal: AbortSignal): Promise<void> {
+      const keyForRequest = key(request);
+      const entry = active.get(keyForRequest) ?? { request, receipt, lease };
+      if (receipt.displayId !== lease.displayId || !sameSession(entry, receipt.gridSessionId) ||
+          entry.lease.displayId !== receipt.displayId) {
         throw new Error("Browser retirement differs from the exact active lease");
       }
-      await retire(entry ?? { request, receipt, lease });
+      signal.throwIfAborted();
+      // Keep confirmed recording and release progress on this exact lease until
+      // the binding acknowledges closure. Provisioners must also make these
+      // steps idempotent when the whole broker process restarts.
+      active.set(keyForRequest, entry);
+      await retire(entry, signal);
+      signal.throwIfAborted();
     },
+
     async retireTerminal(taskId: string, isTerminal: (request: PendingBrowserSession) => Promise<boolean>): Promise<void> {
       const entries = [...active.values()].filter(entry => entry.request.taskId === taskId);
       for (const session of entries) {

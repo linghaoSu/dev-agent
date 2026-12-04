@@ -68,6 +68,7 @@ export async function hostTaskBrowser(input: {
   let relay: ReturnType<typeof createPreviewRelay> | undefined;
   let displayPort: number | undefined;
   let released = false;
+  let pauseFinalize: (() => void) | undefined;
 
   const diagnostic = { attempts: 0, create: 0, commands: 0, checkpointReady: false, rejected: 0, errors: 0 };
   const runtime = createAxSeleniumRuntime({
@@ -109,9 +110,15 @@ export async function hostTaskBrowser(input: {
           },
           async observeScreenshot(session, response) { ownPlayback!.observe(session, response); },
           async stopPreview() { await ownRelay?.stop(); },
-          async finalizeRecording(session) {
+          async finalizeRecording(session, signal) {
             if (finalized) return;
-            await ownPlayback!.finalize(session);
+            if (pauseFinalize) {
+              const entered = pauseFinalize;
+              pauseFinalize = undefined;
+              entered();
+              await sleep(120_000, undefined, { signal });
+            }
+            await ownPlayback!.finalize(session, signal);
             finalized = true;
           },
           async release() {
@@ -192,6 +199,7 @@ export async function hostTaskBrowser(input: {
     attach(owned: Task) { assert(!task); task = owned; },
     openReleaseGate() { released = true; },
     retire: runtime.retire,
+    pauseNextFinalize() { return new Promise<void>(resolve => { pauseFinalize = resolve; }); },
     range: () => firstPlayback!,
     get reopenedVideo() { return reopenedPlayback?.video; },
     async close() {

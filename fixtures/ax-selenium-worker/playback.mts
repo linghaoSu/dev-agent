@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { waitForStableVideo } from "../../apps/server/src/browser-cleanup.ts";
 import type { Task } from "../../packages/shared/src/index.ts";
 
@@ -32,15 +33,23 @@ export function browserPlayback(task: Task, artifactRoot: string, videoRoot: str
       screenshot = { session, png };
       operations.push({ operationId: "worker-proof", action: "screenshot", status: "ok", videoTimeMs: Math.round(performance.now() - clock) });
     },
-    async finalize(session: string): Promise<void> {
+    async finalize(session: string, signal?: AbortSignal): Promise<void> {
       assert.equal(screenshot?.session, session);
       const rawVideo = path.join(videoRoot, `${session}.mp4`);
-      const finalized = await waitForStableVideo(videoRoot, session, 40_000);
+      const deadline = Date.now() + 40_000;
+      let finalized: string | undefined;
+      while (!finalized && Date.now() < deadline) {
+        signal?.throwIfAborted();
+        finalized = await waitForStableVideo(videoRoot, session, 2_500);
+        if (!finalized) await sleep(100, undefined, { signal });
+      }
+      signal?.throwIfAborted();
       assert.equal(finalized, rawVideo, "Recorder did not finalize the exact session MP4");
       await mkdir(path.dirname(path.join(scratch, proofPath)), { recursive: true });
       await mkdir(path.dirname(path.join(scratch, recordingPath)), { recursive: true });
       await writeFile(path.join(scratch, proofPath), screenshot!.png);
       await copyFile(rawVideo, path.join(scratch, recordingPath));
+      signal?.throwIfAborted();
       await writeFile(path.join(scratch, "sessions/bound/timeline.jsonl"), operations.map(operation => JSON.stringify(operation)).join("\n") + "\n");
       await writeFile(path.join(scratch, "manifest.json"), JSON.stringify({ sessions: ["bound"] }));
       await mkdir(path.dirname(target), { recursive: true });

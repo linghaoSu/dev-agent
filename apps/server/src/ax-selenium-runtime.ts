@@ -40,7 +40,7 @@ export function createAxSeleniumRuntime(input: {
       const restored = await provider.restore(request, target.displayId);
       if (restored?.gridSessionId !== target.gridSessionId) throw new Error("Browser retirement lost its original provision");
       signal.throwIfAborted();
-      await broker.retireRestored(request, { gridSessionId: target.gridSessionId, displayId: target.displayId }, restored.lease);
+      await broker.retireRestored(request, { gridSessionId: target.gridSessionId, displayId: target.displayId }, restored.lease, signal);
       return target;
     },
   });
