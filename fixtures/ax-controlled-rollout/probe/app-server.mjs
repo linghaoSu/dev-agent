@@ -57,7 +57,7 @@ async function positiveCheck() {
   console.log("Positive CONNECT/TLS check verified the fixture CA and reached the HTTPS handler");
 }
 
-async function appServer(label, base, viaProxy) {
+async function appServer(label, base, viaProxy, productionDefaults = false) {
   const home = await mkdtemp("/tmp/ax-native-app-server-");
   const codexHome = `${home}/.codex`;
   const wireBefore = await diagnostic();
@@ -68,7 +68,9 @@ async function appServer(label, base, viaProxy) {
     await mkdir(codexHome, { mode: 0o700 });
     await writeFile(`${codexHome}/auth.json`, JSON.stringify({ OPENAI_API_KEY: syntheticKey }), { mode: 0o600 });
     const env = { HOME: home, CODEX_HOME: codexHome, PATH: "/usr/local/bin:/usr/bin:/bin",
-      OPENAI_BASE_URL: base, SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt", CODEX_API_KEY: syntheticKey,
+      ...(!productionDefaults ? {
+        OPENAI_BASE_URL: base, SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt", CODEX_API_KEY: syntheticKey,
+      } : {}),
       ...(viaProxy ? { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: proxy,
         http_proxy: proxy, https_proxy: proxy, all_proxy: proxy, NO_PROXY: "localhost,127.0.0.1", no_proxy: "localhost,127.0.0.1" } : {}),
     };
@@ -76,7 +78,8 @@ async function appServer(label, base, viaProxy) {
     assert(/^codex-cli [0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.]+)?$/.test(version));
     console.log(`${label}: ${version}`);
     const args = ["app-server", "--stdio", "--disable", "multi_agent", "--disable", "plugins",
-      "--disable", "remote_plugin", "--disable", "apps", "-c", "cli_auth_credentials_store=file", "-c", "check_for_update_on_startup=false"];
+      "--disable", "remote_plugin", "--disable", "apps"];
+    if (!productionDefaults) args.push("-c", "cli_auth_credentials_store=file", "-c", "check_for_update_on_startup=false");
     const provider = viaProxy ? "openai" : "fixture";
     if (!viaProxy) args.push("-c", 'model_providers.fixture.name="Fixture"',
       "-c", `model_providers.fixture.base_url="${base}"`, "-c", 'model_providers.fixture.wire_api="responses"',
@@ -98,7 +101,8 @@ async function appServer(label, base, viaProxy) {
         observed.initialize = true;
         send(child, { method: "initialized", params: {} });
         send(child, { id: 2, method: "thread/start", params: { cwd: home, model: "gpt-5.4", modelProvider: provider,
-          approvalPolicy: "never", sandbox: "read-only", ephemeral: true } });
+          approvalPolicy: "never", sandbox: productionDefaults ? "danger-full-access" : "read-only",
+          ephemeral: !productionDefaults } });
       } else if (frame.id === 2 && frame.result?.thread?.id) {
         threadId = frame.result.thread.id;
         observed.thread = true;
@@ -153,6 +157,11 @@ try {
     await appServer("explicit-loopback-provider-control", `https://127.0.0.1:${relay.address().port}/v1`, false);
   }
   assert(primary.success, "The native HTTP proxy turn did not complete");
+  // Same app-server invocation and file-based synthetic key as the controlled
+  // Worker. The surrounding container has no network and only the fixture can
+  // answer the official host via its proxy and system-trusted test CA.
+  const defaults = await appServer("native-proxy-production-defaults", undefined, true, true);
+  assert(defaults.success, "The native HTTP proxy turn using controlled defaults did not complete");
 } finally {
   relay?.close();
   stop();
