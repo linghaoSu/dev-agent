@@ -91,8 +91,9 @@ export async function verifySocketQuestion(input: {
     const output = await new Promise<string>((resolve, reject) => {
       const child = execFile("docker", ["start", "--attach", "--interactive", identity.containerId], {
         signal, maxBuffer: 1024 * 1024,
-      }, (error, stdout) => {
-        if (error) reject(new Error("Native Codex failed over the private socket"));
+      }, (error, stdout, stderr) => {
+        const receipts = stderr.split("\n").filter(line => /^socket-fixture [a-z_]+=[A-Za-z0-9_]+$/.test(line));
+        if (error) reject(new Error(`Native Codex failed over the private socket (provider requests=${nativeRequests}; ${receipts.slice(0, 25).join("; ")})`));
         else resolve(stdout);
       });
       child.stdin?.on("error", () => {});
