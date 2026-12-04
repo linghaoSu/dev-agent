@@ -3,7 +3,7 @@ import type { ProfileInjectionRecord } from "@ci-agent/shared";
 import path from "node:path";
 import { hostAgentInputWriter } from "./agent-input-writer.ts";
 import { GitLabClient, type CreateDraftMergeRequestRequest, type GitLabCreatedMergeRequest } from "@ci-agent/gitlab";
-import type { AgentRunner, BatchExecutionOptions } from "@ci-agent/runner";
+import { RetainedDockerExecUnconfirmedError, type AgentRunner, type BatchExecutionOptions } from "@ci-agent/runner";
 import { codexForkFrame, codexStartedThreadId, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
@@ -1982,12 +1982,14 @@ export class Worker {
           const { id, containerId: containerName, workspacePath, headSha } = launchTask;
           if (!containerName) return this.runner.executePrompt(options, events);
           return this.runner.executePromptInContainer({ ...options, containerName,
-            beforeRetainedDispatch: async ({ containerId, imageId }) => {
+            bindEngineExec: launchTask.trigger === "SLASH_REVIEW" && launchTask.agent === "codex" &&
+              !admitted.agentHandler?.runAgent && !runnerContextPreparation.codexResumeSessionId && !options.continuation,
+            beforeRetainedDispatch: async ({ containerId, imageId, engine }) => {
               const current = await this.ensureTaskRunnableForRunner(launchTask, runOwner);
               return Boolean(workspacePath && headSha && current.containerId === containerName &&
                 current.workspacePath === workspacePath && current.headSha === headSha &&
                 await this.store.recordDockerRetainedExecution({ taskId: id, runOwner, containerName,
-                  containerId, imageId, workspacePath, headSha }));
+                  containerId, imageId, workspacePath, headSha, ...engine }));
             } }, events);
         };
 
@@ -2529,6 +2531,10 @@ export class Worker {
         ? "Task runner stopped because task is no longer owned by this worker"
         : "Task failure ignored because claim owner changed";
       await this.store.addLog(task.id, "system", `${prefix}: ${message}`);
+      return;
+    }
+    if (!admitted.ax && error instanceof RetainedDockerExecUnconfirmedError && currentTask.status === "RUNNING") {
+      await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { errorMessage: message });
       return;
     }
     if (state.axStatusNoteDrainFailed) throw error;

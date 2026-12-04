@@ -14,13 +14,13 @@ import type { CredentialDelivery } from "./credential-delivery.ts";
 import type { CredentialInjection } from "./credential-injection.ts";
 import type { AuthenticatedGitLabUser } from "./http/gitlab-user-auth.ts";
 import { actorIdentityFromOAuth, resolveTaskGitIdentity } from "./actor-identity.ts";
-import { prepareAxSessionWorkspace, type AxSessionWorkspacePhase } from "./ax-session-workspace.ts";
+import { prepareAxSessionWorkspace, type AxSessionWorkspacePhase } from "./runtime/ax/session/workspace.ts";
 import { axSessionExecutionId, claimAxSessionRuntime, ownedAxSessionRuntime, ownedAxSessionCleanupRuntime, ownedClosedAxSessionRuntime, readAxSessionCheckpoint, confirmedAxSessionTerminalSize, isPreparedAxSessionWorkspace,
   renewAxSessionRuntime, checkpointAxSessionRuntime, completeAxUnstartedSessionCleanup,
   completeAxSessionCleanup, axSessionStoppedForCleanup, assertAxSessionSandbox, type AxSessionCheckpoint } from "./ax-session-runtime.ts";
 import { recoverClosedAxSessionHistory } from "./runtime/ax/session/cleanup-recovery.ts";
 import { createAxSessionOutput } from "./runtime/ax/session/output.ts";
-import { startOrRecoverAxSession } from "./ax-session-execution.ts";
+import { startOrRecoverAxSession } from "./runtime/ax/session/execution.ts";
 import { recoverAxSessionTerminalResize } from "./runtime/ax/session/terminal.ts";
 import { prepareAxCredentialFiles, readAxSocksProxyUrl } from "./ax-credential-files.ts";
 import { databaseClock } from "./prisma-store.ts";

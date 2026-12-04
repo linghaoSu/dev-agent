@@ -8,6 +8,8 @@ on:
       - docker/agent-addons/**
       - scripts/build-nightly-claude-addon.sh
       - scripts/read-nightly-addon-provenance.sh
+      - scripts/nightly-addon-image-checks.sh
+      - scripts/verify-nightly-claude-addon.sh
       - scripts/github-test-nightly-addon-provenance.sh
 
 permissions:

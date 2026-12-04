@@ -39,6 +39,30 @@ export function retainedExecCommandHash(command: readonly string[]): string {
   return hash(JSON.stringify(command));
 }
 
+/** Forward the entire live stream. An overflow invalidates only the private
+ * recovery copy, leaving the caller's normal stream and exit intact. */
+export function captureRetainedExecOutput(
+  forward: (source: "stdout" | "stderr", chunk: Buffer) => void | Promise<void>, limit = totalOutputLimit,
+) {
+  if (!Number.isSafeInteger(limit) || limit <= 0 || limit > totalOutputLimit) throw new Error("Invalid retained exec output budget");
+  const chunks = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
+  let bytes = 0;
+  return {
+    async observe(source: "stdout" | "stderr", chunk: Buffer) {
+      if (bytes <= limit) {
+        bytes += chunk.length;
+        if (bytes <= limit) chunks[source].push(Buffer.from(chunk));
+        else { chunks.stdout.length = 0; chunks.stderr.length = 0; }
+      }
+      await forward(source, chunk);
+    },
+    result(): ExecOutput | undefined {
+      if (bytes > limit) return undefined;
+      return { stdout: Buffer.concat(chunks.stdout), stderr: Buffer.concat(chunks.stderr) };
+    },
+  };
+}
+
 export function createRetainedExecReceipts(root: string, engine: RetainedExecEngine, limit = totalOutputLimit) {
   if (!path.isAbsolute(root) || path.resolve(root) !== root ||
       !Number.isSafeInteger(limit) || limit <= 0 || limit > totalOutputLimit) throw new Error("Invalid retained exec spool");
