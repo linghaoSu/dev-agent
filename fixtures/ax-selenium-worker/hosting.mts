@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer, type IncomingMessage } from "node:http";
+import type { AddressInfo } from "node:net";
+import { setTimeout as sleep } from "node:timers/promises";
+// @ts-expect-error The standalone relay script is JavaScript.
+import { createPreviewRelay } from "../../scripts/selenium-preview-relay.mjs";
+import { createAxSeleniumBroker } from "../../apps/server/src/ax-selenium-broker.ts";
+import type { GridCreateReceipt, PendingBrowserSession, postgresAxBrowserSessions } from "../../apps/server/src/ax-browser-session-binding.ts";
+import type { Task } from "../../packages/shared/src/index.ts";
+import { browserPlayback } from "./playback.mts";
+
+async function readBody(request: IncomingMessage): Promise<Uint8Array<ArrayBuffer>> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const bytes = Buffer.from(chunk);
+    if ((size += bytes.length) > 256 * 1024) throw new Error("Synthetic WebDriver command too large");
+    chunks.push(bytes);
+  }
+  return Uint8Array.from(Buffer.concat(chunks, size));
+}
+
+export async function hostTaskBrowser(input: {
+  bind: string;
+  grid: string;
+  nodeId: string;
+  noVnc: string;
+  artifactRoot: string;
+  videoRoot: string;
+  bindings: ReturnType<typeof postgresAxBrowserSessions>;
+  readTask: (id: string) => Promise<Task | null | undefined>;
+}) {
+  assert(/^172\.[0-9]+\.[0-9]+\.[0-9]+$/u.test(input.bind));
+  assert.match(input.grid, /^http:\/\/127\.0\.0\.1:[0-9]+\/wd\/hub$/u);
+  assert.match(input.noVnc, /^ws:\/\/127\.0\.0\.1:[0-9]+\/websockify$/u);
+  assert.match(input.nodeId, /^[a-f0-9]{64}$/u);
+  const token = randomBytes(24).toString("hex");
+  console.log(`::add-mask::${token}`);
+  let taskId: string | undefined;
+  let issued: PendingBrowserSession | undefined;
+  let bound: GridCreateReceipt | undefined;
+  let playback: ReturnType<typeof browserPlayback> | undefined;
+  let relay: ReturnType<typeof createPreviewRelay> | undefined;
+  let displayPort: number | undefined;
+  let released = false;
+  let leased = false;
+  let closed = false;
+  const broker = createAxSeleniumBroker(input.bindings, {
+    async acquire(request) {
+      if (leased || !playback) return undefined;
+      leased = true;
+      const displayId = randomUUID();
+      return {
+        nodeId: input.nodeId, displayId, gridEndpoint: input.grid,
+        async observeCreated(receipt) {
+          bound = receipt;
+          playback!.started();
+          relay = createPreviewRelay({
+            taskId: request.taskId, upstreamUrl: input.noVnc,
+            authorizeDisplay: async (signal: AbortSignal) => {
+              const current = await input.readTask(request.taskId);
+              return Boolean(current && !signal.aborted && await input.bindings.matchesLiveDisplay(current, receipt));
+            },
+          });
+          relay.server.listen(0, "127.0.0.1");
+          await once(relay.server, "listening");
+          displayPort = (relay.server.address() as AddressInfo).port;
+        },
+        async observeScreenshot(session, response) { playback!.observe(session, response); },
+        async stopPreview() { await relay?.stop(); },
+        async finalizeRecording(session) { await playback!.finalize(session); },
+        async release() { closed = Boolean(bound); leased = false; },
+      };
+    },
+  });
+
+  const server = createServer(async (request, response) => {
+    try {
+      const url = request.url;
+      if (!url?.startsWith(`/${token}/`) || !taskId) { response.writeHead(404).end(); return; }
+      if (url === `/${token}/fixture-release` && request.method === "GET") {
+        response.writeHead(released ? 204 : 409).end();
+        return;
+      }
+      const prefix = `/${token}/wd/hub`;
+      if (!url.startsWith(prefix + "/session") || !request.method) { response.writeHead(404).end(); return; }
+      if (!issued && url === prefix + "/session" && request.method === "POST") {
+        const deadline = performance.now() + 4_000;
+        do {
+          const task = await input.readTask(taskId);
+          const checkpoint = task?.runnerExecution;
+          if (task?.runOwner && checkpoint?.backend === "ax" && checkpoint.phase === "running" && checkpoint.processId) {
+            issued ??= { taskId, generation: task.generation ?? 0, runOwner: task.runOwner, execution: checkpoint.execution, requestId: randomUUID() };
+            break;
+          }
+          await sleep(50);
+        } while (performance.now() < deadline);
+      }
+      if (!issued) {
+        response.writeHead(409).end(JSON.stringify({ value: { error: "task checkpoint not ready" } }));
+        return;
+      }
+      const body = request.method === "POST" ? await readBody(request) : undefined;
+      const upstream = await broker.forward(issued, request.method, url.slice(prefix.length), body);
+      const bytes = Buffer.from(await upstream.arrayBuffer());
+      response.writeHead(upstream.status, { "Content-Type": "application/json" }).end(bytes);
+    } catch {
+      response.writeHead(502, { "Content-Type": "application/json" }).end(JSON.stringify({ value: { error: "isolated browser broker failed" } }));
+    }
+  });
+  server.listen(0, input.bind);
+  await once(server, "listening");
+  const port = (server.address() as AddressInfo).port;
+  return {
+    remote: `http://${input.bind}:${port}/${token}/wd/hub`,
+    get receipt() { return bound; },
+    get displayPort() { return displayPort; },
+    get screenshot() { return playback?.screenshot; },
+    get closed() { return closed; },
+    attach(task: Task) { assert(!taskId); taskId = task.id; playback = browserPlayback(task, input.artifactRoot, input.videoRoot); },
+    openReleaseGate() { released = true; },
+    async retire() {
+      assert(taskId);
+      await broker.retireTerminal(taskId, async request => {
+        const current = await input.readTask(request.taskId);
+        return Boolean(current && (current.generation ?? 0) === request.generation &&
+          ["COMPLETED", "CANCELLED"].includes(current.status));
+      });
+    },
+    range: () => playback!,
+    async close() {
+      await relay?.stop();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    },
+  };
+}

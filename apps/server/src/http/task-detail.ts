@@ -41,6 +41,14 @@ export interface TaskDetailRouteDeps {
 export function registerTaskDetailRoutes(fastify: FastifyInstance, {
   config, store, sessions, axBrowserSessions, codexGatewayHistory, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
 }: TaskDetailRouteDeps): void {
+  function browserDirectories(task: Task): string[] {
+    if (axBrowserSessions?.artifactDirectory && savedRunnerRoute(task) === "ax") {
+      const directory = axBrowserSessions.artifactDirectory(task.id);
+      return directory ? [directory] : [];
+    }
+    return browserTaskArtifactDirCandidates(task, config);
+  }
+
   fastify.get("/api/tasks/:taskId", async (request, reply) => {
     const taskId = (request.params as { taskId: string }).taskId;
     const task = await taskForUser(request, reply, taskId, REPORTER_ACCESS);
@@ -48,7 +56,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const logs = await store.getLogs(taskId);
     const previousTaskId = runnerContextReuseFromPayload(task.payload)?.previous?.taskId;
     const baselineLogs = previousTaskId ? await store.getLogs(previousTaskId) : [];
-    const browserTaskDir = await resolveBrowserTaskArtifactDir(browserTaskArtifactDirCandidates(task, config));
+    const browserTaskDir = await resolveBrowserTaskArtifactDir(browserDirectories(task));
     const browserArtifacts = await readBrowserArtifacts(browserTaskDir);
     const verifiedAxPreview = axBrowserSessions && savedRunnerRoute(task) === "ax" ? axBrowserSessions : undefined;
     const preview = task.status === "RUNNING" ? browserPreviewUrlForTask(config, task.id, Boolean(verifiedAxPreview)) : undefined;
@@ -244,7 +252,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const task = await taskForUser(request, reply, taskId, REPORTER_ACCESS);
     if (!task) return reply;
     try {
-      const browserTaskDir = await resolveBrowserTaskArtifactDir(browserTaskArtifactDirCandidates(task, config));
+      const browserTaskDir = await resolveBrowserTaskArtifactDir(browserDirectories(task));
       const artifacts = await readBrowserArtifacts(browserTaskDir);
       const opened = await openBrowserArtifactFile(browserTaskDir, relativePath, artifacts);
       if (!opened) {

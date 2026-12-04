@@ -50,9 +50,16 @@ openssl x509 -req -days 1 -in "$tmp/leaf.csr" -CA "$tmp/image/fixture-ca.crt" -C
 kubectl_kind -n "$namespace" create secret generic native-wire-tls --from-file=leaf.key="$tmp/leaf.key" --from-file=leaf.pem="$tmp/leaf.pem"
 kubectl_kind -n "$namespace" create configmap native-wire-code --from-file=native-wire.mjs="$fixture_source/native-wire.mjs"
 
+if [[ "${FIXTURE_SELENIUM_WORKER:-}" == 1 ]]; then
+  cp "$fixture_source/../ax-selenium-worker/codex.mjs" "$tmp/image/fixture-selenium-codex"
+fi
 runner_tag=localhost:5001/ax-controlled-rollout-native:fixture
 docker build --network none --platform linux/amd64 --build-arg "AX_BASE=$AX_ROLLOUT_NATIVE_BASE" \
   --label "org.opencontainers.image.revision=$GITHUB_SHA" -f "$fixture_source/Dockerfile" -t "$runner_tag" "$tmp/image"
+if [[ "${FIXTURE_SELENIUM_WORKER:-}" == 1 ]]; then
+  docker build --network none --platform linux/amd64 --build-arg "AX_BASE=$runner_tag" \
+    -f "$fixture_source/../ax-selenium-worker/Dockerfile" -t "$runner_tag" "$tmp/image"
+fi
 docker push "$runner_tag"
 AX_RUNNER_IMAGE=$(docker image inspect --format '{{index .RepoDigests 0}}' "$runner_tag")
 [[ "$AX_RUNNER_IMAGE" =~ ^localhost:5001/ax-controlled-rollout-native@sha256:[a-f0-9]{64}$ ]]
@@ -117,6 +124,7 @@ spec:
         - name: git-fixture
           image: $AX_RUNNER_IMAGE
           command: ["node", "/opt/fixture/git-fixture.mjs"]
+          env: [{name: FIXTURE_SELENIUM_WORKER, value: "${FIXTURE_SELENIUM_WORKER:-0}"}]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
           readinessProbe: {httpGet: {path: /receipt, port: 8080}}
           volumeMounts:
@@ -128,6 +136,10 @@ spec:
 YAML
   kubectl_kind -n "$namespace" rollout status deployment/git-fixture --timeout=120s
   egress='{"hostnames":["native-wire.ax-controlled-rollout.svc.cluster.local","git-fixture.ax-controlled-rollout.svc.cluster.local"]}'
+  if [[ "${FIXTURE_SELENIUM_WORKER:-}" == 1 ]]; then
+    [[ "${FIXTURE_BROWSER_HOST:-}" =~ ^172[.][0-9]+[.][0-9]+[.][0-9]+$ ]]
+    egress=$(jq -c --arg broker "$FIXTURE_BROWSER_HOST/32" '. + {cidrs: [$broker]}' <<< "$egress")
+  fi
 fi
 
 
@@ -277,6 +289,10 @@ if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
   cp "$fixture_source/check-egress.go" "$GITHUB_WORKSPACE/substrate/controlled-rollout-check-egress.go"
   (cd "$GITHUB_WORKSPACE/substrate" && timeout --kill-after=5s 90s go build -o "$tmp/check-egress" controlled-rollout-check-egress.go)
   timeout --kill-after=5s 30s "$tmp/check-egress" --initialize
-  echo "Worker fixture: starting the bounded Worker turn"
-  FIXTURE_EGRESS_CHECK="$tmp/check-egress" timeout --kill-after=5s 6m pnpm exec tsx "$fixture_source/worker-turn.mts"
+  if [[ "${FIXTURE_SELENIUM_WORKER:-}" == 1 ]]; then
+    TASK_CONTROL_ENABLED=false timeout --kill-after=5s 10m pnpm exec tsx "$fixture_source/../ax-selenium-worker/worker.mts"
+  else
+    echo "Worker fixture: starting the bounded Worker turn"
+    FIXTURE_EGRESS_CHECK="$tmp/check-egress" timeout --kill-after=5s 6m pnpm exec tsx "$fixture_source/worker-turn.mts"
+  fi
 fi

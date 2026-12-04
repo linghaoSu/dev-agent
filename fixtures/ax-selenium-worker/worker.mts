@@ -1,0 +1,190 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
+import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
+import { postgresAxBrowserSessions } from "../../apps/server/src/ax-browser-session-binding.ts";
+import { loadConfig } from "../../apps/server/src/config.ts";
+import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
+import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
+import { writeCredentialMaterial } from "../../apps/server/src/credential-storage.ts";
+import { GitLabContextProvider } from "../../apps/server/src/gitlab-context.ts";
+import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
+import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
+import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
+import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
+import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
+import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
+import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
+import { GitLabClient } from "../../packages/gitlab/src/client.ts";
+import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
+import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
+import { defaultTaskHandlers } from "../../tests/helpers/enforce-worker.ts";
+import { hostTaskBrowser } from "./hosting.mts";
+import { watchBrowser } from "./watch.mts";
+
+assert.equal(process.env.GITHUB_ACTIONS, "true");
+assert.equal(process.env.KUBECTL_CONTEXT, "kind-ax-data-cache");
+assert.match(process.env.DATABASE_URL ?? "", /^postgresql:\/\/[^@]+@127\.0\.0\.1:[0-9]+\//u);
+const root = await mkdtemp(path.join(tmpdir(), "ax-selenium-worker-"));
+const database = new PrismaClient({ datasources: { db: { url: process.env.DATABASE_URL! } } });
+const store = new PrismaTaskStore(database as unknown as PrismaTaskStoreClient);
+const bindings = postgresAxBrowserSessions(database);
+const hostGitLab = `http://${process.env.FIXTURE_GITLAB_ADDRESS}`;
+assert.match(hostGitLab, /^http:\/\/127\.0\.0\.1:[0-9]+$/u);
+const redis = process.env.FIXTURE_REDIS_ADDRESS!;
+assert.match(redis, /^127\.0\.0\.1:[0-9]+$/u);
+const gitlabToken = "synthetic-gitlab-key";
+const client = new GitLabClient({ baseUrl: hostGitLab, token: gitlabToken });
+const fixture = await fetch(`${hostGitLab}/receipt`).then(response => response.json()) as { head: string };
+assert.match(fixture.head, /^[a-f0-9]{40}$/u);
+const cookie = "synthetic-fixture-viewer=yes";
+const origin = "https://ci-agent.example.com";
+
+async function waitFor<T>(read: () => Promise<T | undefined>, description: string, timeoutMs = 120_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  do {
+    const result = await read();
+    if (result !== undefined) return result;
+    await sleep(200);
+  } while (Date.now() < deadline);
+  throw new Error(`Timed out waiting for ${description}`);
+}
+
+try {
+  const credentialRoot = path.join(root, "credentials");
+  const artifactRoot = path.join(root, "trusted-browser-artifacts");
+  await mkdir(artifactRoot);
+  const credential = await store.createCredential({ method: "apikey", agent: "codex", label: "Synthetic browser agent",
+    ownerGitlabUserId: 1, ownerUsername: "fixture", storageDir: "native-fixture", verifiedOk: true,
+    verifiedAt: new Date().toISOString() });
+  await writeCredentialMaterial(path.join(credentialRoot, "native-fixture"), "codex", "apiKey", "fixture-native-api-key");
+  await store.createCredentialBinding({ credentialId: credential.id, runnerAgent: "codex",
+    targetKind: "project", targetRef: "123", boundByUserId: 1 });
+
+  for (const [iid, expected] of [[1, "COMPLETED"], [2, "CANCELLED"]] as const) {
+    const browser = await hostTaskBrowser({
+      bind: process.env.FIXTURE_BROWSER_HOST!,
+      grid: process.env.FIXTURE_BROWSER_GRID!,
+      nodeId: process.env.FIXTURE_BROWSER_WORKER_ID!,
+      noVnc: process.env.FIXTURE_BROWSER_VNC!,
+      videoRoot: process.env.FIXTURE_BROWSER_VIDEO_DIR!,
+      artifactRoot, bindings, readTask: id => store.getTask(id),
+    });
+    const config = loadConfig({
+      ...process.env, GITLAB_FE_PR_TOKEN: gitlabToken,
+      PUBLIC_BASE_URL: origin, CREDENTIALS_ROOT: credentialRoot, CREDENTIALS_ROOT_HOST: credentialRoot,
+      TASK_CONTROL_ENABLED: "false", CODEX_EXECUTABLE: "/opt/ci-agent/fixture-selenium-codex",
+      WORKSPACE_ROOT: path.join(root, "workspaces"), BROWSER_ARTIFACT_ROOT: path.join(root, "legacy-artifacts"),
+      BROWSER_RECORDING_ENABLED: "1", SELENIUM_REMOTE_URL: browser.remote,
+      SELENIUM_PREVIEW_URL: `${origin}/web/browser-preview/vnc.html`,
+      GITLAB_OAUTH_CLIENT_ID: "preview-fixture", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-secret",
+    });
+    assert.equal(config.taskControl, undefined);
+    const queue = createTaskQueue(`redis://${redis}/1`, { name: `selenium-worker-${iid}`, concurrency: 1 });
+    const credentialDelivery = createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store) });
+    const backend = await loadAxBackend(config, store, { credentialDelivery });
+    assert(backend);
+    const docker = new DockerAgentRunner(async () => { throw new Error("AX Selenium fell through to Docker"); });
+    const noDocker = () => { throw new Error("AX Selenium fell through to Docker"); };
+    docker.executePrompt = noDocker;
+    docker.executePromptInContainer = noDocker;
+    docker.ensurePersistentContainer = noDocker;
+
+    const userAuth = new GitLabUserAuth(config, store);
+    const authenticate = userAuth.authenticate.bind(userAuth);
+    userAuth.authenticate = async request => request.headers.cookie === cookie ? {
+      id: 42, username: "synthetic-viewer", scopes: ["api"], accessToken: "synthetic-viewer-token",
+      accessTokenExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+    } : authenticate(request);
+    userAuth.hasProjectAccess = async () => true;
+
+    const app = await createEnforceServerApp({
+      config, store, queue, runner: docker, userAuth,
+      axBrowserSessions: {
+        previewStatus: async task => {
+          const status = await bindings.previewStatus(task);
+          return status === "ready" && !browser.displayPort ? "pending" : status;
+        },
+        artifactDirectory: taskId => path.join(artifactRoot, taskId),
+      },
+    });
+    try {
+      const worker = createWorkerForQueue({ store, config, runner: docker, queue, axRollout: backend.worker,
+        credentialDelivery, gitlabClient: client, contextProvider: new GitLabContextProvider(client),
+        workspaceProvider: new WorkspaceProvider({ gitlabUrl: hostGitLab, gitlabToken,
+          gitlabUsername: config.botUsername, defaultBranch: config.defaultBranch, workspaceRoot: config.workspaceRoot }),
+        taskHandlers: defaultTaskHandlers(store, config, { gitlabClient: client }),
+        ...workerCredentialHooks({ store, gitlab: client, cache: createCredentialResolverCache(), config }),
+      });
+      queue.start(taskId => worker.processTask(taskId));
+      const { task } = await store.reserveMergeRequestReviewTask({
+        trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" },
+        project: { id: 123, pathWithNamespace: "synthetic/project", defaultBranch: "main" },
+        mergeRequest: { iid, title: "Synthetic browser Worker", sourceBranch: "fixture-change", targetBranch: "main" },
+        triggerActor: { gitlabUserId: 1, username: "fixture" }, payload: { object_kind: "merge_request" }, headSha: fixture.head,
+      });
+      assert.equal(task.status, "PENDING");
+      assert.equal(savedRunnerRoute(task), undefined);
+      browser.attach(task);
+      const api = await app.listen({ host: "127.0.0.1", port: 0 });
+      await queue.enqueue(task.id);
+      const running = await waitFor(async () => {
+        const current = await store.getTask(task.id);
+        assert(current);
+        if (current.status !== "RUNNING" && current.status !== "PENDING") throw new Error("Task ended before its browser receipt");
+        return current.status === "RUNNING" && current.runnerExecution?.phase === "running" &&
+          browser.receipt && browser.screenshot && browser.displayPort ? current : undefined;
+      }, "real AX Worker and browser screenshot");
+      assert.equal(savedRunnerRoute(running), "ax");
+      const runningProcess = running.runnerExecution!;
+      assert(runningProcess.processId);
+      const receipt = browser.receipt!;
+      assert.equal(receipt.gridSessionId, browser.screenshot!.session);
+      const detail = await app.inject({ method: "GET", url: `/api/tasks/${task.id}`, headers: { cookie } });
+      assert.equal(detail.statusCode, 200);
+      const live = detail.json() as { browserPreviewStatus?: string; browserPreviewUrl?: string };
+      assert.equal(live.browserPreviewStatus, "ready");
+      assert.equal(new URL(live.browserPreviewUrl!).searchParams.get("path"), `web/browser-preview/${task.id}/websockify`);
+      const viewer = await watchBrowser({ api, origin, cookie, taskId: task.id, relayPort: browser.displayPort!,
+        noVnc: process.env.FIXTURE_BROWSER_VNC!, directory: root });
+      try {
+        if (expected === "COMPLETED") browser.openReleaseGate();
+        else {
+          const request = await app.inject({ method: "POST", url: `/api/tasks/${task.id}/cancel`, headers: { cookie } });
+          assert.equal(request.statusCode, 200);
+        }
+        const terminal = await waitFor(async () => {
+          const current = await store.getTask(task.id);
+          return current && current.status !== "RUNNING" && current.status !== "PENDING" ? current : undefined;
+        }, "normal Worker terminal state");
+        assert.equal(terminal.status, expected);
+        await browser.retire();
+        assert(browser.closed);
+        await viewer.closed;
+        const gone = await fetch(`${process.env.FIXTURE_BROWSER_GRID}/session/${receipt.gridSessionId}/url`);
+        assert.equal(gone.status, 404);
+        const playback = await browser.range().assertRange(app, { cookie });
+        const duration = await promisify(execFile)("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", playback.video]);
+        assert(playback.videoTimeMs <= Number(duration.stdout.trim()) * 1_000 + 1_000);
+        await promisify(execFile)("ffmpeg", ["-v", "error", "-xerror", "-i", playback.video, "-map", "0:v:0", "-f", "null", "-"], { timeout: 20_000 });
+        console.log(JSON.stringify({ task: iid, terminal: expected, route: "ax", controlled: false,
+          exactSessionClosed: true, range: playback.range, playbackDecoded: true, pngSha256: playback.pngSha256 }));
+      } finally {
+        await viewer.stop();
+      }
+    } finally {
+      await browser.close();
+      await queue.close();
+      await app.close();
+      await backend.close();
+    }
+  }
+} finally {
+  await database.$disconnect();
+  await rm(root, { recursive: true, force: true });
+}

@@ -8,6 +8,8 @@ export interface AxSeleniumDisplayLease {
   readonly displayId: string;
   readonly gridEndpoint: string;
   stopPreview(): Promise<void>;
+  observeCreated(receipt: GridCreateReceipt): Promise<void>;
+  observeScreenshot(gridSessionId: string, payload: unknown): Promise<void>;
   /** Complete recording or reject while the lease is still retained. */
   finalizeRecording(gridSessionId: string): Promise<void>;
   release(): Promise<void>;
@@ -25,6 +27,7 @@ interface ActiveSession {
   closing?: Promise<void>;
   gridClosed?: true;
   bindingClosed?: true;
+  retiring?: Promise<void>;
 }
 
 const commandPath = /^\/session\/([a-f0-9]{32})(?:\/(?!\.{1,2}(?:\/|$))[a-zA-Z0-9_.-]+)*$/u;
@@ -52,17 +55,29 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
   const sameSession = (entry: ActiveSession, id: string) => entry.receipt.gridSessionId === id;
 
   async function close(entry: ActiveSession): Promise<void> {
+    if (entry.gridClosed) return;
     if (entry.closing) return entry.closing;
     entry.closing = (async () => {
-      const { lease, receipt, request } = entry;
+      const { lease, receipt } = entry;
       await lease.stopPreview();
-      if (!entry.gridClosed) {
-        const closed = await dispatch(lease.gridEndpoint, "DELETE", `/session/${receipt.gridSessionId}`);
-        const details: unknown = await closed.json();
-        const invalid = closed.status === 404 && (details as { value?: { error?: unknown } })?.value?.error === "invalid session id";
-        if (!closed.ok && !invalid) throw new Error("Grid did not confirm browser close");
-        entry.gridClosed = true;
-      }
+      const closed = await dispatch(lease.gridEndpoint, "DELETE", `/session/${receipt.gridSessionId}`);
+      const details: unknown = closed.ok ? null : await closed.json();
+      const invalid = closed.status === 404 && (details as { value?: { error?: unknown } })?.value?.error === "invalid session id";
+      if (!closed.ok && !invalid) throw new Error("Grid did not confirm browser close");
+      entry.gridClosed = true;
+    })();
+    try {
+      await entry.closing;
+    } finally {
+      entry.closing = undefined;
+    }
+  }
+
+  async function retire(entry: ActiveSession): Promise<void> {
+    if (entry.retiring) return entry.retiring;
+    entry.retiring = (async () => {
+      await close(entry);
+      const { lease, receipt, request } = entry;
       if (!entry.bindingClosed) {
         await lease.finalizeRecording(receipt.gridSessionId);
         if (!await bindings.markClosed(request, receipt)) throw new Error("Browser close binding was not confirmed");
@@ -72,9 +87,9 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
       active.delete(key(request));
     })();
     try {
-      await entry.closing;
+      await entry.retiring;
     } finally {
-      entry.closing = undefined;
+      entry.retiring = undefined;
     }
   }
 
@@ -96,6 +111,7 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
         const receipt = { gridSessionId: id, displayId: lease.displayId };
         if (!await bindings.confirm(input, receipt)) return reject(409, "browser binding not applied");
         active.set(key(input), { lease, request: input, receipt });
+        await lease.observeCreated(receipt);
         return response;
       }
 
@@ -109,13 +125,17 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
         await close(session);
         return Response.json({ value: null });
       }
-      return dispatch(session.lease.gridEndpoint, method, path, body);
+      const response = await dispatch(session.lease.gridEndpoint, method, path, body);
+      if (response.ok && method === "GET" && path.endsWith("/screenshot")) {
+        await session.lease.observeScreenshot(session.receipt.gridSessionId, await response.clone().json());
+      }
+      return response;
     },
 
     async retireTerminal(taskId: string, isTerminal: (request: PendingBrowserSession) => Promise<boolean>): Promise<void> {
       const entries = [...active.values()].filter(entry => entry.request.taskId === taskId);
       for (const session of entries) {
-        if (await isTerminal(session.request)) await close(session);
+        if (await isTerminal(session.request)) await retire(session);
       }
     },
   };

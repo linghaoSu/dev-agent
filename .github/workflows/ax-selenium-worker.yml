@@ -1,0 +1,101 @@
+name: Verify ordinary AX Worker Selenium
+
+on:
+  push:
+    branches: [codex/ax-selenium-worker-ci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  worker-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      KIND_CLUSTER_NAME: ax-data-cache
+      KUBECTL_CONTEXT: kind-ax-data-cache
+      SUBSTRATE_REVISION: 944abe3278b895ccbf5d45555a49dd0f2f6ceae7
+      SUBSTRATE_ARCHIVE_SHA256: e00705eb7276df62d883524421c7c22e2efc387e87c4748718a4c167afb8be33
+      AX_ROLLOUT_NATIVE_BASE: ghcr.io/linghaosu/dev-agent-ax-runner@sha256:7d6a0220f59474132c1d695801f858fa8d438cbb6c5941b93a54b8c6dbfccd4b
+      AX_ROLLOUT_REDIS_IMAGE: docker.io/library/redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prepare pinned Substrate
+        run: |
+          mkdir -p substrate "$RUNNER_TEMP/ax-worker-browser"
+          curl -fsSL --retry 3 --max-time 120 \
+            "https://codeload.github.com/agent-substrate/substrate/tar.gz/$SUBSTRATE_REVISION" \
+            -o "$RUNNER_TEMP/substrate.tar.gz"
+          printf '%s  %s\n' "$SUBSTRATE_ARCHIVE_SHA256" "$RUNNER_TEMP/substrate.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
+          git -C substrate init --quiet
+          printf 'KUBECONFIG=%s/ax-data-cache.kubeconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: substrate/go.mod
+          cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - name: Prepare the isolated cluster
+        working-directory: substrate
+        run: |
+          hack/create-kind-cluster.sh
+          hack/install-ate-kind.sh --deploy-ate-system --deploy-demo-counter --atenet-dataplane=envoy
+      - run: sudo apt-get update && sudo apt-get install -y nginx ffmpeg
+      - run: pnpm install --frozen-lockfile
+      - name: Start exclusive Grid, display and recorder
+        run: bash fixtures/ax-selenium-worker/start-grid.sh
+      - name: Run normal and cancelled AX Worker browser tasks
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/ax-worker-browser"
+          bash scripts/github-build-image.sh postgres dev-agent-postgres:ax-worker-browser
+          pg=$(docker run -d --rm --publish 127.0.0.1::5432 -e POSTGRES_PASSWORD=fixture dev-agent-postgres:ax-worker-browser)
+          kubectl --context "$KUBECTL_CONTEXT" -n ate-system port-forward svc/atenet-router --address 127.0.0.1 :80 > "$receipt/router-forward.log" 2>&1 &
+          forward=$!
+          trap 'kill "$forward" 2>/dev/null || true; docker stop "$pg" >/dev/null' EXIT
+          for attempt in {1..60}; do
+            if docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
+            if (( attempt == 60 )); then exit 1; fi
+            sleep 1
+          done
+          pg_port=$(docker port "$pg" 5432/tcp)
+          export DATABASE_URL="postgresql://postgres:fixture@127.0.0.1:${pg_port##*:}/postgres"
+          echo "::add-mask::$DATABASE_URL"
+          pnpm --filter @ci-agent/server prisma:generate
+          pnpm --filter @ci-agent/server exec prisma migrate deploy
+          router=$(sed -nE 's/^Forwarding from (127[.]0[.]0[.]1:[0-9]+) -> [0-9]+$/\1/p' "$receipt/router-forward.log")
+          [[ "$router" =~ ^127\.0\.0\.1:[0-9]+$ ]]
+          export AX_GUEST_ADDRESS="$router"
+          control=localhost:5001/ax-controlled-rollout-control:fixture
+          bash scripts/github-build-ax-image.sh ax-control "$control" "$GITHUB_SHA"
+          docker push "$control"
+          AX_ROLLOUT_CONTROL_IMAGE=$(docker image inspect --format '{{index .RepoDigests 0}}' "$control")
+          export AX_ROLLOUT_CONTROL_IMAGE
+          FIXTURE_CONTROLLED_WORKER_TURN=1 FIXTURE_SELENIUM_WORKER=1 \
+            bash fixtures/ax-controlled-rollout/with-control-plane.sh true | tee "$receipt/test.log"
+          grep -E '"task":1,"terminal":"COMPLETED","route":"ax","controlled":false,"exactSessionClosed":true,"range":206' "$receipt/test.log"
+          grep -E '"task":2,"terminal":"CANCELLED","route":"ax","controlled":false,"exactSessionClosed":true,"range":206' "$receipt/test.log"
+      - name: Preserve scoped receipt and remove the exclusive renderer
+        if: always()
+        run: |
+          for container in ax-selenium-worker-recorder ax-selenium-worker-grid ax-selenium-worker-page; do
+            if docker inspect "$container" >/dev/null 2>&1; then
+              docker rm -f "$container"
+            fi
+          done
+          if docker network inspect ax-selenium-worker-private >/dev/null 2>&1; then
+            docker network rm ax-selenium-worker-private
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ax-selenium-worker
+          path: ${{ runner.temp }}/ax-worker-browser/
+          if-no-files-found: ignore
+          retention-days: 14

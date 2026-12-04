@@ -1,0 +1,54 @@
+#!/usr/local/bin/node
+import { execFileSync } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
+
+if (process.argv[2] === "--version") {
+  console.log("codex-cli 0.1.0");
+  process.exit(0);
+}
+const remote = new URL(process.env.SELENIUM_REMOTE_URL ?? "");
+const marker = "worker-browser-proof";
+const page = "http://ax-selenium-worker-page/";
+const invoke = (...args) => execFileSync("/usr/local/bin/ci-agent-selenium", args, {
+  encoding: "utf8", timeout: 25_000, maxBuffer: 64 * 1024,
+  stdio: ["ignore", "pipe", "pipe"],
+}).trim();
+
+const emit = (record) => console.log(JSON.stringify(record));
+try {
+  if (remote.protocol !== "http:" || !/^\/[a-f0-9]{48}\/wd\/hub$/u.test(remote.pathname) ||
+      process.env.BROWSER_RECORDING_ENABLED !== "1" ||
+      !process.env.BROWSER_TASK_ARTIFACT_DIR?.endsWith("/browser-artifacts")) {
+    throw new Error("Expected the normal isolated browser environment");
+  }
+  emit({ type: "thread.started", thread_id: "617615d4-afde-4fcc-9514-1c5e9a0a8984" });
+  emit({ type: "turn.started" });
+  const started = JSON.parse(invoke("start", page));
+  if (!/^[a-f0-9]{32}$/u.test(started.seleniumSessionId) || invoke("text", "#proof") !== marker) {
+    throw new Error("The real browser did not load its proof page");
+  }
+  const receipt = JSON.parse(invoke("shot", "worker-proof", "--selector", "#proof"));
+  if (receipt.sessionId !== started.seleniumSessionId) throw new Error("Screenshot came from a different Grid session");
+  const gate = new URL(remote);
+  gate.pathname = remote.pathname.replace(/\/wd\/hub$/u, "/fixture-release");
+  const deadline = Date.now() + 65_000;
+  let released = false;
+  while (Date.now() < deadline) {
+    const response = await fetch(gate, { signal: AbortSignal.timeout(2_000), redirect: "error" });
+    await response.body?.cancel();
+    if (response.status === 204) {
+      released = true;
+      break;
+    }
+    if (response.status !== 409) throw new Error("Browser release is unavailable");
+    await sleep(150);
+  }
+  if (!released) throw new Error("Timed out waiting for the fixture viewer");
+  invoke("end");
+  emit({ type: "item.completed", item: { id: "browser-proof", type: "agent_message", text: marker } });
+  emit({ type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 2 } });
+} catch {
+  // Error details can include driver endpoints or child environment.
+  console.error("Synthetic AX Selenium action failed");
+  process.exitCode = 1;
+}

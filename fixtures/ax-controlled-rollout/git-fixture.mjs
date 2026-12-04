@@ -29,7 +29,7 @@ git(working, "commit", "-m", "Synthetic change");
 const head = git(working, "rev-parse", "HEAD");
 const bare = join(repositories, route.slice(1));
 git(working, "clone", "--bare", working, bare);
-git(bare, "update-ref", "refs/merge-requests/1/head", head);
+for (const iid of [1, 2]) git(bare, "update-ref", `refs/merge-requests/${iid}/head`, head);
 const file = "example.ts";
 const diff = git(working, "diff", base, head, "--", file);
 const project = { id: 123, name: basename(projectPath), path_with_namespace: projectPath, web_url: `${origin}/${projectPath}`,
@@ -50,6 +50,15 @@ const supplied = new Map([
   ["/api/v4/projects/123/repository/branches/fixture-change", { name: "fixture-change", commit: { id: head } }],
   ["/api/v4/projects/123/members/all/1", { id: 1, username: "fixture", access_level: 40 }],
 ]);
+if (process.env.FIXTURE_SELENIUM_WORKER === "1") {
+  const second = { ...mr, iid: 2, web_url: `${project.web_url}/-/merge_requests/2` };
+  const prefix = "/api/v4/projects/123/merge_requests/2";
+  supplied.set(prefix, second);
+  supplied.set(prefix + "/diffs", changes);
+  supplied.set(prefix + "/changes", { ...second, changes });
+  supplied.set(prefix + "/notes", []);
+  supplied.set(prefix + "/discussions", []);
+}
 
 createServer((request, reply) => {
   const url = new URL(request.url, origin);
