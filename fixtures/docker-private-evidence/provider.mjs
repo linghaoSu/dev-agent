@@ -25,6 +25,9 @@ createServer(async (request, response) => {
       return response.writeHead(400).end();
     }
     console.log("private-evidence-request-accepted");
+    if (text.includes("fixture-no-answer")) {
+      return response.writeHead(200, { "Content-Type": "text/event-stream" }).end(responseStream("", parsed.model));
+    }
     for (let attempt = 0; attempt < 300; attempt++) {
       if (await access("/tmp/release-provider").then(() => true, () => false)) {
         return response.writeHead(200, { "Content-Type": "text/event-stream" })
