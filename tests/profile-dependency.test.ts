@@ -775,14 +775,16 @@ describe("Go consumer references (§2.6.6)", () => {
     const ax = profileSymbolScanDeps({
       store, config: { reviewViewHover: defaultReviewViewHoverConfig(root) }, prepareCheckout, exportTree, log: () => {},
     }, {
-      containers: { runOnce, scopedAxRun, canRunScopedAxTool: project => project.id === 30 } as ModulePorts["containers"],
+      containers: { runOnce, scopedAxRun, canRunScopedAxTool: project => project.id === 30,
+        cancellable: vi.fn(), startSession: vi.fn(), sweepSessions: vi.fn(), runnerImage: () => "fixture:runner" },
       storage: { dataRoot: (name: string) => path.join(root, name) } as ModulePorts["storage"],
     }, { getBranchHeadSha });
     expect(ax).toBeDefined();
     expect(await scanConsumerSymbols(ax!, { id: 30, pathWithNamespace: "acme/be/billing", defaultBranch: "main" }))
       .toEqual({ status: "ok", usages: 1, reused: false });
-    expect(getBranchHeadSha).toHaveBeenCalledExactlyOnceWith(30, "main");
-    expect(scopedAxRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    expect(getBranchHeadSha.mock.calls).toEqual([[30, "main"]]);
+    expect(scopedAxRun).toHaveBeenCalledTimes(1);
+    expect(scopedAxRun).toHaveBeenCalledWith(expect.objectContaining({
       project: { id: 30, pathWithNamespace: "acme/be/billing" }, commit: head, checkout: { kind: "project" },
     }));
     expect(prepareCheckout).not.toHaveBeenCalled();
