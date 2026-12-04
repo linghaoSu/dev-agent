@@ -81,7 +81,7 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
         const result = await db.axBrowserSessionBinding.updateMany({
           where: {
             taskId: input.taskId, generation: input.generation, runOwner: input.runOwner,
-            executionHash: executionHash(input.execution), requestId: input.requestId, gridSessionId: null,
+            executionHash: executionHash(input.execution), requestId: input.requestId, gridSessionId: null, closedAt: null,
           },
           data: receipt,
         });
@@ -90,6 +90,20 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
         if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return false;
         throw error;
       }
+    },
+    /** Only after the trusted caller proves dispatch did not occur or the
+     * original request was definitively rejected before creating a session. */
+    async retireRejected(input: PendingBrowserSession, evidence: "not-dispatched" | "confirmed-no-session"): Promise<boolean> {
+      if (evidence !== "not-dispatched" && evidence !== "confirmed-no-session") return false;
+      const result = await db.axBrowserSessionBinding.updateMany({
+        where: {
+          taskId: input.taskId, generation: input.generation, runOwner: input.runOwner,
+          executionHash: executionHash(input.execution), requestId: input.requestId,
+          gridSessionId: null, displayId: null, closedAt: null,
+        },
+        data: { closedAt: new Date() },
+      });
+      return result.count === 1;
     },
     async markClosed(input: PendingBrowserSession, receipt: GridCreateReceipt): Promise<boolean> {
       const result = await db.axBrowserSessionBinding.updateMany({
@@ -106,15 +120,15 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
       if (!binding) return undefined;
       return binding.gridSessionId && binding.displayId ? "ready" : "pending";
     },
-    /** Trust the broker's frozen request only while it still owns the running task. */
+    /** WebDriver commands require the original running attempt and its exact Grid/display receipt. */
     async permitsCommand(input: PendingBrowserSession, display: GridCreateReceipt): Promise<boolean> {
-      return db.$transaction(async (tx) => {
+      return db.$transaction(async tx => {
         const hash = await currentExecution(tx, input);
         if (!hash) return false;
         return Boolean(await tx.axBrowserSessionBinding.findFirst({
           where: {
             taskId: input.taskId, generation: input.generation, runOwner: input.runOwner, executionHash: hash,
-            requestId: input.requestId, ...display, closedAt: null,
+            requestId: input.requestId, gridSessionId: display.gridSessionId, displayId: display.displayId, closedAt: null,
           },
           select: { requestId: true },
         }));
@@ -126,4 +140,23 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
       return Boolean(binding?.gridSessionId === display.gridSessionId && binding.displayId === display.displayId);
     },
   };
+}
+
+/** Keep tombstones while their Task can still present an old request. An open
+ * or unknown Grid request survives even if Task retention removed its Task. */
+export function reapClosedAxBrowserSessions(db: Pick<PrismaClient, "$executeRaw">, cutoff: Date): Promise<number> {
+  return db.$executeRaw(Prisma.sql`
+    WITH retired AS (
+      SELECT binding."taskId", binding.generation, binding."requestId"
+      FROM "AxBrowserSessionBinding" binding
+      WHERE binding."closedAt" < ${cutoff}
+        AND NOT EXISTS (SELECT 1 FROM "Task" WHERE id = binding."taskId")
+      ORDER BY binding."closedAt", binding."taskId", binding.generation, binding."requestId"
+      LIMIT 200
+      FOR UPDATE OF binding SKIP LOCKED
+    )
+    DELETE FROM "AxBrowserSessionBinding" binding USING retired
+    WHERE binding."taskId" = retired."taskId" AND binding.generation = retired.generation
+      AND binding."requestId" = retired."requestId"
+  `);
 }

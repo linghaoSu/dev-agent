@@ -2,7 +2,7 @@ name: Verify ordinary AX Worker Selenium
 
 on:
   push:
-    branches: [codex/ax-selenium-worker-ci]
+    branches: [codex/ax-selenium-trusted-broker-ci]
   workflow_dispatch:
 
 permissions:

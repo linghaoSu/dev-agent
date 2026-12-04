@@ -15,7 +15,7 @@ export interface AxSeleniumDisplayLease {
   release(): Promise<void>;
 }
 
-interface AxSeleniumAllocator {
+export interface AxSeleniumAllocator {
   /** No bound capacity must return undefined, with no fallback display. */
   acquire(request: PendingBrowserSession): Promise<AxSeleniumDisplayLease | undefined>;
 }
