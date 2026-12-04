@@ -43,6 +43,9 @@ export async function runAxExecution(input: {
       !task.runClaimUntil || !(Date.parse(task.runClaimUntil) > Date.now())) {
     throw new Error("AX execution worker claim is no longer valid");
   }
+  // Only the durable Task marker controls output visibility. The question row
+  // can expire independently; a leftover task must never become public.
+  const privateOutput = "privateReviewQuestion" in task && task.privateReviewQuestion === true;
   let state = task.runnerExecution;
   if (input.resumeOnly && (!state || !input.execution || !sameAxExecution(state.execution, input.execution))) {
     throw new Error("AX recovery requires its exact persisted execution");
@@ -50,7 +53,7 @@ export async function runAxExecution(input: {
   const save = async (patch: Partial<RunnerExecutionCheckpoint>, logs?: CheckpointRunnerExecutionInput["logs"], fresh = false): Promise<void> => {
     const checkpoint = { ...(fresh ? {} : state), ...patch, revision: (state?.revision ?? -1) + 1 } as RunnerExecutionCheckpoint;
     const saved = await input.store.checkpointRunnerExecution({
-      taskId: input.taskId, runOwner: input.runOwner, cleanupStatus: input.cleanupStatus, expectedRevision: state?.revision ?? -1, checkpoint, logs,
+      taskId: input.taskId, runOwner: input.runOwner, cleanupStatus: input.cleanupStatus, expectedRevision: state?.revision ?? -1, checkpoint, logs: privateOutput ? undefined : logs,
     });
     if (!saved?.runnerExecution) throw new Error("AX execution checkpoint lost its worker claim or revision");
     state = saved.runnerExecution;
@@ -60,10 +63,11 @@ export async function runAxExecution(input: {
     if (!input.execution) throw new Error("AX execution has no prepared or persisted identity");
     // A follow-up execution starts a new checkpoint; the previous one's owned
     // fields (for example a stopped controlledRuntime) must not carry over.
-    const phase = input.agentUsage?.tokenPhase;
+    const usage = privateOutput ? undefined : input.agentUsage;
+    const phase = usage?.tokenPhase;
     await save({
       backend: "ax", execution: input.execution, phase: "prepared", offsets: { stdout: 0, stderr: 0 },
-      ...(input.agentUsage ? { agentUsage: input.agentUsage } : {}),
+      ...(usage ? { agentUsage: usage } : {}),
     }, phase ? [{ stream: "system", message: tokenUsagePhaseLog(phase) }] : undefined, true);
   } else if (input.execution) {
     const before = state.execution;
@@ -121,6 +125,12 @@ export async function runAxExecution(input: {
     return save({ phase: "exited", exitCode }, logs.length ? logs : undefined);
   };
   const consume = async (source: "stdout" | "stderr", data: Buffer): Promise<void> => {
+    if (privateOutput) {
+      // The sealed guest files are the private source of truth. Checkpoint only
+      // byte positions, including partial lines, in the ordinary Task store.
+      await save({ offsets: { ...state!.offsets, [source]: state!.offsets[source] + data.length } });
+      return;
+    }
     const buffer = Buffer.concat([pending[source], data]);
     const end = buffer.lastIndexOf(10) + 1;
     if (buffer.length > 8 * 1024 * 1024) throw new Error("AX output line exceeds the 8 MiB persistence limit");
