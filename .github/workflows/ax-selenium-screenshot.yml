@@ -39,6 +39,8 @@ jobs:
             printf 'KUBECONFIG=%s/ax-selenium.kubeconfig\n' "$RUNNER_TEMP"
             printf 'FIXTURE_MARKER=ax-selenium-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
             printf 'AX_SELENIUM_SCREENSHOT=%s/selenium-receipt/element.png\n' "$RUNNER_TEMP"
+            printf 'AX_SELENIUM_VIDEO_DIR=%s/selenium-videos\n' "$RUNNER_TEMP"
+            printf 'AX_SELENIUM_RECORDING=%s/selenium-receipt/session.mp4\n' "$RUNNER_TEMP"
           } >> "$GITHUB_ENV"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -71,9 +73,16 @@ jobs:
             sleep 1
           done
           curl -fsS --max-time 2 "http://$grid/status" | jq -e '.value.ready' >/dev/null
+          # The recorder writes only to this disposable runner-local directory.
+          mkdir -m 0777 "$AX_SELENIUM_VIDEO_DIR"
+          docker run -d --network kind --name ax-selenium-recorder \
+            -e DISPLAY_CONTAINER_NAME=ax-selenium-grid -e SE_NODE_GRID_URL=http://ax-selenium-grid:4444 \
+            -e SE_VIDEO_FILE_NAME=auto -e SE_VIDEO_RECORD_STANDALONE=true \
+            -e SE_HUB_HOST=ax-selenium-grid -e SE_HUB_PORT=4444 \
+            -v "$AX_SELENIUM_VIDEO_DIR:/videos" selenium/video:ffmpeg-7.1-20241225
           ip="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").IPAddress}}' ax-selenium-grid)"
           printf 'AX_SELENIUM_GRID_IP=%s\nAX_SELENIUM_FIXTURE_IMAGE=%s\n' "$ip" "$immutable" >> "$GITHUB_ENV"
-      - name: Capture and verify a screenshot using the real AX Guest
+      - name: Verify screenshot and recording from the same real AX Guest session
         working-directory: substrate
         run: |
           set -o pipefail
@@ -83,10 +92,14 @@ jobs:
           hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^TestAXSeleniumScreenshot$' -count=1 2>&1 | tee "$log"
           LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$log" |
             grep -E '^--- PASS: TestAXSeleniumScreenshot( |$)'
-      - name: Remove the disposable browser and page
+      - name: Preserve recording diagnostics
+        if: failure()
+        run: docker logs --tail 150 ax-selenium-recorder > "$RUNNER_TEMP/selenium-receipt/recorder.log" 2>&1
+        continue-on-error: true
+      - name: Remove the disposable recorder, browser and page
         if: always()
         run: |
-          for container in ax-selenium-grid ax-selenium-page; do
+          for container in ax-selenium-recorder ax-selenium-grid ax-selenium-page; do
             if docker inspect "$container" >/dev/null 2>&1; then docker rm -f "$container"; fi
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
