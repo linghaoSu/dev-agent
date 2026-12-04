@@ -126,7 +126,8 @@ func TestWorkerImageCachePrewarm(t *testing.T) {
 	originGolden := originReady.GetStatus().GetGoldenSnapshotStatus().GetGoldenTag()
 	originTag, err := api.GetTag(ctx, &ateapipb.GetTagRequest{Tag: originGolden})
 	if err != nil || originTag.GetStatus().GetActorTemplateUid() != originTemplate.GetMetadata().GetUid() ||
-		originTag.GetStatus().GetSourceActorUid() == "" || originTag.GetStatus().GetSnapshot().GetSnapshotUri() == "" {
+		originTag.GetStatus().GetSourceActorUid() == "" || originTag.GetStatus().GetSnapshot().GetSnapshotUri() == "" ||
+		originTag.GetStatus().GetSnapshot().GetContentScope() != ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_DATA {
 		t.Fatal("origin golden receipt does not match the second template")
 	}
 	t.Logf("origin golden confirmed separately: tag=%s", originTag.GetMetadata().GetUid())
@@ -156,7 +157,8 @@ func TestWorkerImageCachePrewarm(t *testing.T) {
 	assignment := running.GetStatus().GetWorkerAssignment()
 	if err != nil || running.GetStatus().GetState() != ateapipb.ActorState_ACTOR_STATE_RUNNING ||
 		running.GetStatus().GetCurrentActorTemplateUid() != originTemplate.GetMetadata().GetUid() ||
-		running.GetStatus().GetExternalSnapshot() != nil || running.GetSourceTag() != nil ||
+		running.GetSourceTag() != nil ||
+		originReady.GetSnapshotsConfig().GetOnResume().GetFromData() != ateapipb.ResumeSource_RESUME_SOURCE_COLD_BOOT ||
 		assignment.GetNodeName() != worker.GetNodeName() || assignment.GetWorker().GetName() != workerRef.Name ||
 		assignment.GetWorkerPodUid() != worker.GetWorkerPodUid() {
 		t.Fatal("warm actor did not run on the prewarm worker")
