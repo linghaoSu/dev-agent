@@ -800,7 +800,7 @@ function ReviewWorkspace({
     }
     fetcher.invalidate();
     setAppliedHover(latestHover);
-    setToast("类型信息已加载");
+    if (latestHover.status !== "unavailable") setToast("类型信息已加载");
   };
 
   // §18.10.9: display preferences live in localStorage; `?diff=` / `?wrap=` override them for this page only.
