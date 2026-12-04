@@ -28,11 +28,15 @@ function describeRequest(request) {
       const classify = (value, allowed) => allowed.includes(value) ? value : "unknown";
       const describe = item => {
         const type = classify(item?.type ?? "message", ["message", "reasoning", "function_call", "function_call_output",
-          "custom_tool_call", "custom_tool_call_output", "item_reference"]);
+          "custom_tool_call", "custom_tool_call_output", "item_reference", "additional_tools", "configuration_update",
+          "compaction", "context_compaction", "compaction_trigger", "agent_message", "tool_search_output"]);
         const role = classify(item?.role, ["user", "assistant", "developer", "system"]);
         const kinds = Array.isArray(item?.content) ? item.content.map(part =>
           classify(part?.type, ["input_text", "output_text", "refusal", "input_file", "input_image"])).join(":") : typeof item?.content;
-        return `${type}-${role}-${kinds}`;
+        const declarations = Array.isArray(item?.tools) ? item.tools.map(tool =>
+          tool?.type === "function" && tool.name === "update_plan" ? "update_plan" : "other").join(":") : "-";
+        const effort = classify(item?.reasoning?.effort, ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+        return `${type}-${role}-${kinds}-${declarations}-${effort}`;
       };
       const types = Array.isArray(body.input) ? body.input.slice(0, 12).map(describe).join(",") : typeof body.input;
       const tools = Array.isArray(body.tools) ? body.tools.length : typeof body.tools;
