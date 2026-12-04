@@ -148,6 +148,11 @@ async function scenario() {
       assert.equal(starts.length, 2);
       assert.equal(starts[0], original.lines);
       assert(starts.every(line => line.endsWith(` ${git.head}`)));
+      const [secondPid] = starts[1]!.split(" ");
+      assert.match(secondPid!, /^[1-9][0-9]*$/);
+      assert.notEqual(secondPid, pid);
+      assert.equal(docker("exec", original.id, "sh", "-c",
+        'kill -0 "$1" && kill -0 "$2" && echo overlapping', "sh", pid!, secondPid!), "overlapping");
       docker("exec", original.id, "touch", "/tmp/retained-worker-release");
       return { status: "redispatched", starts: starts.length };
     });
