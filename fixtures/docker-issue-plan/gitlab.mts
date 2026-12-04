@@ -5,7 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 
-export async function startIssueGitLab(root: string) {
+export async function startIssueGitLab(root: string, includeMergeRequest = false) {
   const route = "/synthetic/project.git";
   const bare = join(root, route);
   const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", cwd: root }).trim();
@@ -13,7 +13,14 @@ export async function startIssueGitLab(root: string) {
   await writeFile(join(root, "seed.txt"), "synthetic repository\n");
   git("add", "seed.txt");
   git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-m", "Seed the synthetic repository");
-  const head = git("rev-parse", "HEAD");
+  const base = git("rev-parse", "HEAD");
+  if (includeMergeRequest) {
+    git("checkout", "-b", "feature");
+    await writeFile(join(root, "seed.txt"), "synthetic review change\n");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-am", "Change the synthetic repository");
+    git("checkout", "main");
+  }
+  const head = includeMergeRequest ? git("rev-parse", "feature") : base;
   git("clone", "--bare", ".", bare);
   git("--git-dir", bare, "config", "http.receivepack", "true");
 
@@ -37,6 +44,13 @@ export async function startIssueGitLab(root: string) {
           ["/api/v4/users/1"]: { id: 1, username: "fixture", state: "active" },
           ["/api/v4/user"]: { id: 2, username: "fixture-bot" },
         };
+        if (includeMergeRequest) {
+          const mrPath = `${path}/merge_requests/1`;
+          supplied[mrPath] = { iid: 1, title: "Synthetic retained review", state: "opened", sha: head,
+            source_branch: "feature", target_branch: "main", source_project_id: 1, target_project_id: 1,
+            diff_refs: { head_sha: head, base_sha: base, start_sha: base } };
+          for (const resource of ["notes", "discussions", "commits", "versions", "diffs"]) supplied[`${mrPath}/${resource}`] = [];
+        }
         if (Object.hasOwn(supplied, url.pathname)) return json(reply, supplied[url.pathname]);
       }
       if (request.method === "POST" && url.pathname === `${path}/issues/7/notes`) {
