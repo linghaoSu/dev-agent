@@ -42,7 +42,7 @@ function callTool(tool, model) {
 }
 
 const upstream = createServer(async (request, reply) => {
-  const mode = /^\/(enabled|disabled)\/v1\/responses$/.exec(request.url)?.[1];
+  const mode = /^\/(enabled|disabled|configured-grace|configured-other)\/v1\/responses$/.exec(request.url)?.[1];
   if (!mode) return reply.writeHead(404).end();
   if (request.method !== "POST") return reply.writeHead(426).end();
   const receipt = wire.get(mode);
@@ -57,6 +57,9 @@ const upstream = createServer(async (request, reply) => {
     const tool = graphTool(parsed.tools);
     receipt.requests++;
     const responded = stream => reply.writeHead(200, { "Content-Type": "text/event-stream" }).end(stream);
+    if (mode.startsWith("configured-")) {
+      return responded(responseStream("Preserved the selected configuration.", parsed.model));
+    }
     if (receipt.requests === 1) {
       assert(!body.includes(marker));
       receipt.catalog = (parsed.tools ?? []).map(entry =>
@@ -176,6 +179,19 @@ async function testLaunch(launch) {
     assert.equal(exit.exitCode, 0);
     assert.equal((await git("rev-parse", "HEAD")).stdout.trim(), sha);
     assert.match(result.stderr, /codegraph init completed/);
+    if (mode.startsWith("configured-")) {
+      const home = path.join(execution.directory, "private");
+      const config = await readFile(path.join(home, ".codex/config.toml"), "utf8");
+      const expected = mode === "configured-grace" ? /^mcp_optional_startup_grace_ms\s*=\s*25$/m
+        : /^\[mcp_servers\.fixture_extra\]$/m;
+      assert.match(config, expected);
+      const decision = await exec("node", ["/opt/ci-agent/ax-native-codegraph-config.mjs", "codex"], {
+        cwd: workspace, env: { ...process.env, HOME: home, CODEX_HOME: path.join(home, ".codex") },
+        timeout: 6_000,
+      });
+      assert.equal(decision.stdout, "");
+      receipt.preserved = true;
+    }
     assert.equal(receipt.advertised, mode === "enabled");
     assert.equal(receipt.called, mode === "enabled");
     assert.equal(receipt.sourceProof, mode === "enabled");

@@ -7,6 +7,7 @@ on:
       - "fixtures/ax-native-codegraph/**"
       - "tests/helpers/codex-responses-fixture.*"
       - "docker/runner-entrypoint.sh"
+      - "docker/ax-native-codegraph-config.mjs"
       - "docker/runner.Dockerfile"
       - "docker/ax-runner.Dockerfile"
       - "docker/ax-execute.mjs"
@@ -75,6 +76,7 @@ jobs:
             && npm install -g "@openai/codex@$CODEX_VERSION" "@colbymchenry/codegraph@$CODEGRAPH_VERSION" \
             && test "$(codex --version)" = "codex-cli $CODEX_VERSION" && codegraph version
           COPY docker/runner-entrypoint.sh /opt/ci-agent/ax-native-codegraph-install
+          COPY docker/ax-native-codegraph-config.mjs /opt/ci-agent/ax-native-codegraph-config.mjs
           COPY docker/ax-execute.mjs docker/ax-socks-proxy.mjs docker/ax-session-history.mjs /opt/ci-agent/
           COPY fixtures/ax-native-codegraph/guest.mjs fixtures/ax-native-codegraph/launches.json tests/helpers/codex-responses-fixture.mjs /fixture/
           ENTRYPOINT ["node", "/fixture/guest.mjs"]

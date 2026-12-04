@@ -903,7 +903,14 @@ export function buildGitLabAuthPreflightRunnerCommand(
     options.consumePromptStdin ? '"$prompt_file"' : undefined,
     taskPidFile ? '"$task_pid_file"' : undefined,
   ].filter((target): target is string => Boolean(target));
-  const commandInvocation = `${shellQuoteArgs(command)}${options.consumePromptStdin ? ' < "$prompt_file"' : ""}`;
+  const promptRedirect = options.consumePromptStdin ? ' < "$prompt_file"' : "";
+  const commandInvocation = shellQuoteArgs(command) + promptRedirect;
+  const useCodeGraphStartup = options.axNativeCodeGraph && !command.some(argument =>
+    /^\s*(?:mcp_servers(?:\.|\s*=)|mcp_optional_startup_grace_ms\s*=)/.test(argument));
+  const codegraphInvocation = useCodeGraphStartup ? shellQuoteArgs([
+    command[0]!, "-c", "mcp_optional_startup_grace_ms=0", "-c", "mcp_servers.codegraph.startup_timeout_sec=5",
+    ...command.slice(1),
+  ]) + promptRedirect : undefined;
   const preflightScript = [
     gitLabAuthPreflightScript(),
     ...(options.codegraph === false ? [] : codeGraphPreflightScript(options.workspace)),
@@ -945,6 +952,12 @@ export function buildGitLabAuthPreflightRunnerCommand(
       ? taskScopedRunnerScript(commandInvocation, cleanupTargets, preflightScript)
       : [
           ...preflightScript,
+          ...(codegraphInvocation ? [
+            "if [ -r /opt/ci-agent/ax-native-codegraph-config.mjs ] &&",
+            `  [ "$(timeout -k 1 5 node /opt/ci-agent/ax-native-codegraph-config.mjs ${shellQuote(command[0]!)})" = codegraph-only ]; then`,
+            `  exec ${codegraphInvocation}`,
+            "fi",
+          ] : []),
           `exec ${commandInvocation}`,
         ]),
   ].join("\n");

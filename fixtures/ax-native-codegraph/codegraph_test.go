@@ -17,6 +17,7 @@ import (
 )
 
 type codegraphReceipt struct {
+	Preserved bool `json:"preserved"`
 	Mode        string
 	SHA         string
 	Requests    int
@@ -89,7 +90,7 @@ func TestAXNativeCodeGraph(t *testing.T) {
 		t.Fatalf("CodeGraph Guest HTTP %d: %s", response.StatusCode, body)
 	}
 	var receipts []codegraphReceipt
-	if err := json.Unmarshal(body, &receipts); err != nil || len(receipts) != 2 {
+	if err := json.Unmarshal(body, &receipts); err != nil || len(receipts) != 4 {
 		t.Fatalf("invalid CodeGraph receipts: %v", err)
 	}
 	on, off := receipts[0], receipts[1]
@@ -98,13 +99,19 @@ func TestAXNativeCodeGraph(t *testing.T) {
 		off.Mode != "disabled" || off.Advertised || off.Called || off.SourceProof || off.Requests != 1+boolCount(off.Discovered) || off.ExitCode != 0 {
 		t.Fatalf("CodeGraph proof did not bind both launch modes: %+v", receipts)
 	}
+	for index, mode := range []string{"configured-grace", "configured-other"} {
+		item := receipts[index+2]
+		if item.Mode != mode || item.SHA != on.SHA || item.Requests != 1 || item.ExitCode != 0 || !item.Preserved {
+			t.Fatal("CodeGraph changed an existing optional startup setting or another configured MCP")
+		}
+	}
 	if _, err := api.DeleteActor(ctx, &ateapipb.DeleteActorRequest{Actor: ref.ToObjectRef(), AnyState: true}); err != nil {
 		t.Fatalf("delete CodeGraph Actor: %v", err)
 	}
 	if _, err := api.GetActor(ctx, &ateapipb.GetActorRequest{Actor: ref.ToObjectRef()}); status.Code(err) != codes.NotFound {
 		t.Fatalf("Actor removal unconfirmed: %v", err)
 	}
-	t.Logf("ax-native-codegraph sha=%s actor=%s worker_pod=%s tool=codegraph_explore discovery=%t source=verified disabled=absent actor=removed",
+	t.Logf("ax-native-codegraph sha=%s actor=%s worker_pod=%s tool=codegraph_explore discovery=%t source=verified disabled=absent configured_grace=preserved other_mcp=preserved actor=removed",
 		on.SHA, actor.GetMetadata().GetUid(), placement.GetWorkerPodUid(), on.Discovered)
 }
 

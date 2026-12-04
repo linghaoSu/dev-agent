@@ -4,7 +4,7 @@ import { prepareAxAgentExecution } from "../../packages/runner/src/ax/execution.
 const executionRoot = "/workspace/.ci-agent-runtime";
 const ref = { atespace: "fixture", name: "codegraph" };
 const launches = [];
-for (const mode of ["enabled", "disabled"] as const) {
+for (const mode of ["enabled", "disabled", "configured-grace", "configured-other"] as const) {
   const executionId = `fixture-${mode}`;
   const files: Array<{ path: string; content: string }> = [];
   const guest = {
@@ -17,16 +17,24 @@ for (const mode of ["enabled", "disabled"] as const) {
     codexConfigOverrides: [
       // The synthetic endpoint uses the standard Responses tool wire format.
       "model=gpt-5.5", "cli_auth_credentials_store=file",
-      ...(mode === "enabled" ? ["mcp_optional_startup_grace_ms=0", "mcp_servers.codegraph.startup_timeout_sec=5"] : []),
       `openai_base_url=http://127.0.0.1:14189/${mode}/v1`,
     ],
     env: {
-      CODEGRAPH_INSTALL_ENABLED: mode === "enabled" ? "1" : "0",
+      CODEGRAPH_INSTALL_ENABLED: mode === "disabled" ? "0" : "1",
       CODEGRAPH_INIT_ENABLED: "1", CODEGRAPH_TELEMETRY: "0",
       RUST_LOG: "warn,codex_mcp_startup=debug,codex_mcp=debug,rmcp=debug",
       CODEX_HOME: `${executionRoot}/.ci-agent/executions/${executionId}/private/.codex`,
     },
-    privateFiles: [{ path: ".codex/auth.json", content: JSON.stringify({ OPENAI_API_KEY: "synthetic-codegraph-fixture-key" }) }],
+    privateFiles: [
+      { path: ".codex/auth.json", content: JSON.stringify({ OPENAI_API_KEY: "synthetic-codegraph-fixture-key" }) },
+      ...(mode === "configured-grace" ? [{
+        path: ".codex/config.toml", content: "mcp_optional_startup_grace_ms = 25\n",
+      }] : []),
+      ...(mode === "configured-other" ? [{
+        path: ".codex/config.toml",
+        content: '[mcp_servers.fixture_extra]\ncommand = "codegraph"\nargs = ["serve", "--mcp"]\n',
+      }] : []),
+    ],
   });
   launches.push({ mode, workspace, execution, files });
 }
