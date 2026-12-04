@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { copyFile, writeFile } from "node:fs/promises";
+import { copyFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -9,7 +9,6 @@ import { createAxBrowserRetirement, type AxBrowserRetirementTarget } from "../..
 import { postgresAxBrowserSessions, type PendingBrowserSession } from "../../apps/server/src/ax-browser-session-binding.ts";
 import { createAxSeleniumBroker } from "../../apps/server/src/ax-selenium-broker.ts";
 import { createAxSeleniumSlotProvider } from "../../apps/server/src/ax-selenium-slot-provider.ts";
-import { waitForStableVideo } from "../../apps/server/src/browser-cleanup.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -28,14 +27,24 @@ const leaseByTask = new Map<string, Pick<AxBrowserRetirementTarget, "gridSession
 
 const attempts = new Map<string, PendingBrowserSession>();
 const restartedDb = new PrismaClient({ datasources: { db: { url: process.env.DATABASE_URL! } } });
+const physicallyReleased = new Set<string>();
+let firstReleaseAcknowledgementLost = false;
 const provision = {
   slotId: "isolated-browser",
   slotEpoch: "disposable-grid",
-  open(request: PendingBrowserSession) {
+  open(request: PendingBrowserSession, displayId: string) {
     return {
       nodeId: "standalone-grid", gridEndpoint: grid,
-      async stopPreview() {}, async observeScreenshot() {}, async release() {},
-      async finalizeRecording() {},
+      async stopPreview() {}, async observeScreenshot() {},
+      async release() {
+        if (physicallyReleased.has(displayId)) return;
+        physicallyReleased.add(displayId);
+        if (request.requestId === "request-completed") {
+          firstReleaseAcknowledgementLost = true;
+          throw new Error("Synthetic provisioner release acknowledgement lost");
+        }
+      },
+      async finalizeRecording(session: string) { await finalizedRecording(session, AbortSignal.timeout(40_000)); },
       async observeCreated(receipt: { gridSessionId: string; displayId: string }) {
         leaseByTask.set(request.taskId, { ...receipt, requestId: request.requestId });
       },
@@ -55,7 +64,7 @@ function driver(method: string, endpoint: string, body?: unknown, signal?: Abort
   });
 }
 
-async function openBrowser(tag: string) {
+async function seedTask(tag: string) {
   const task = await tasks.createTask({ trigger: "SLASH_FIX", agent: "codex", dedupeSuffix: tag,
     project: { id: 123, pathWithNamespace: "synthetic/browser-retirement" }, payload: { runnerRoute: "ax" } });
   const execution = { task: { atespace: "synthetic", name: `actor-${tag}` }, executionId: `agent-${tag}`,
@@ -65,12 +74,21 @@ async function openBrowser(tag: string) {
   await db.$executeRaw`UPDATE "Task" SET status = 'RUNNING', "runOwner" = ${input.runOwner}, "runClaimUntil" = NOW() + INTERVAL '3 minutes',
     "runnerExecutionJson" = ${JSON.stringify(checkpoint)}::jsonb WHERE id = ${task.id}`;
   attempts.set(task.id, input);
-  const creation = await broker.forward(input, "POST", "/session", Buffer.from(JSON.stringify({
+  return { task, input };
+}
+
+function createSession(input: PendingBrowserSession) {
+  return broker.forward(input, "POST", "/session", Buffer.from(JSON.stringify({
     capabilities: { alwaysMatch: {
       browserName: "chrome", "se:recordVideo": true,
       "goog:chromeOptions": { args: ["--no-sandbox", "--disable-dev-shm-usage"] },
     } },
   })));
+}
+
+async function openBrowser(tag: string) {
+  const { task, input } = await seedTask(tag);
+  const creation = await createSession(input);
   assert(creation.ok);
   const response = await creation.json() as { value: { sessionId: string } };
   const session = response.value.sessionId;
@@ -83,8 +101,12 @@ async function openBrowser(tag: string) {
   assert.equal(await restarted.restore({ ...input, runOwner: "another-owner" }, record.displayId), undefined);
   assert((await broker.forward(input, "POST", `/session/${session}/url`,
     Buffer.from(JSON.stringify({ url: `data:text/html,<h1>AX Selenium retirement ${tag}</h1>` })))).ok);
-  const started = await waitForStableVideo(videoRoot, session, 40_000);
-  assert.equal(started, path.join(videoRoot, `${session}.mp4`));
+  const recording = path.join(videoRoot, `${session}.mp4`);
+  const deadline = Date.now() + 40_000;
+  while (!await stat(recording).then(info => info.isFile() && info.size > 0, () => false)) {
+    assert(Date.now() < deadline, "Recorder did not open the exact Grid recording");
+    await delay(250);
+  }
   return { task, session };
 }
 
@@ -115,7 +137,10 @@ const retire = createAxBrowserRetirement(db, {
     assert(recovered?.gridSessionId === target.gridSessionId);
     driverRequests.push(target);
     const response = await driver("DELETE", `/session/${target.gridSessionId}`, undefined, signal);
-    assert(response.ok, "Grid did not acknowledge this exact session DELETE");
+    if (!response.ok) {
+      assert.equal(response.status, 404);
+      assert.equal((await response.json() as { value: { error: string } }).value.error, "invalid session id");
+    }
     const gone = await driver("GET", `/session/${target.gridSessionId}/url`, undefined, signal);
     assert.equal(gone.status, 404);
     const invalid = await gone.json() as { value: { error: string } };
@@ -124,6 +149,7 @@ const retire = createAxBrowserRetirement(db, {
     const artifact = path.join(evidence, `session-${driverRequests.length}.mp4`);
     await copyFile(file, artifact);
     await promisify(execFile)("ffmpeg", ["-v", "error", "-xerror", "-i", artifact, "-map", "0:v:0", "-f", "null", "-"], { timeout: 20_000, signal });
+    await recovered.lease.release();
     return target;
   },
 });
@@ -132,6 +158,12 @@ try {
   const first = await openBrowser("completed");
   assert.deepEqual(await retire(), { closed: 0, retained: 0 });
   await tasks.updateTask(first.task.id, { status: "COMPLETED" });
+  await assert.rejects(broker.retireTerminal(first.task.id, async () => true), /Synthetic provisioner release acknowledgement lost/u);
+  const pendingDisplay = leaseByTask.get(first.task.id)!.displayId;
+  assert(firstReleaseAcknowledgementLost && physicallyReleased.has(pendingDisplay));
+  assert((await restarted.restore(attempts.get(first.task.id)!, pendingDisplay))?.gridSessionId === first.session);
+  const contender = await seedTask("blocked-after-lost-ack");
+  assert.equal((await createSession(contender.input)).status, 409);
   assert.deepEqual(await retire(), { closed: 1, retained: 0 });
   assert.equal(driverRequests[0]?.gridSessionId, first.session);
   videos.push({ terminal: "COMPLETED", closed: true, decoded: true });
@@ -148,7 +180,7 @@ try {
   assert.deepEqual(driverRequests.map(request => request.gridSessionId), [first.session, second.session]);
   videos.push({ terminal: "CANCELLED", closed: true, decoded: true });
   await writeFile(path.join(evidence, "receipts.json"), JSON.stringify({
-    syntheticTerminalTasks: true, exclusiveGrid: true, exactRetirements: videos, laterSessionPreserved: true, exactSlotRestoredOnFreshProvider: true,
+    syntheticTerminalTasks: true, exclusiveGrid: true, exactRetirements: videos, laterSessionPreserved: true, exactSlotRestoredOnFreshProvider: true, lostReleaseAcknowledgementRecovered: true,
   }) + "\n");
 } finally {
   await Promise.all([db.$disconnect(), restartedDb.$disconnect()]);
