@@ -1,7 +1,12 @@
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import { loadAxMrAskContext } from "../../apps/server/src/ax-mr-ask-context.ts";
 import { axMrAskEvidencePrompt } from "../../apps/server/src/ax-mr-ask-readonly.ts";
+import { createDockerQuestionResponsesRelay } from "../../apps/server/src/modules/review-view/docker-question-relay.ts";
 import { createDockerQuestionResponsesGrants } from "../../apps/server/src/modules/review-view/docker-question-responses.ts";
 import type { DockerPrivateEvidenceIdentity } from "../../packages/runner/src/docker-private-evidence.ts";
 import type { prepareDockerPrivateQuestions } from "./questions.ts";
@@ -94,5 +99,79 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
   assert.equal(await secondary.verifyResponses(expiring, expiryIdentity, expiryGrant.bearer), false);
   assert.equal(await secondary.authorize(expiring, expiryIdentity, signal), null);
   assert.equal(await database.secondary.fail(expiring, { ...failure, ...expiryIdentity }), true);
-  console.log("docker-private-responses fixed_owner_and_diff=verified two_connections=one_grant revoked=denied expired=denied settlement=verified");
+  const relayed = await database.create();
+  const remote = await identityFor(relayed.taskId, "b".repeat(64));
+  const sent = Promise.withResolvers<void>();
+  const drained = Promise.withResolvers<void>();
+  let posts = 0;
+  const provider = createServer(async (request, response) => {
+    posts++;
+    assert.equal(request.url, "/v1/responses");
+    assert.equal(request.method, "POST");
+    assert.equal(request.headers.authorization, "Bearer synthetic-upstream-only");
+    assert.equal(request.headers.cookie, undefined);
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(chunk);
+    assert.equal(JSON.parse(Buffer.concat(chunks).toString()).store, false);
+    response.once("close", drained.resolve);
+    response.writeHead(200, { "Content-Type": "text/event-stream", "Set-Cookie": "unsafe-upstream-cookie=1" });
+    response.write('data: {"fixture":true}\n\n');
+    sent.resolve();
+  });
+  async function listen(server: Server) {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    return new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  }
+  const providerUrl = await listen(provider);
+  const relay = createDockerQuestionResponsesRelay({
+    scope: relayed, grants: primary, upstream: new URL("/v1/responses", providerUrl),
+    upstreamAuthorization: "Bearer synthetic-upstream-only",
+  });
+  const listener = createServer(relay.handle);
+  try {
+    const url = await listen(listener);
+    const payload = JSON.stringify({ model: "gpt-6.2-sol", input: "fixture", store: true });
+    const call = (bearer: string, body = payload) => fetch(new URL("/v1/responses", url), {
+      method: "POST", headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json",
+        Cookie: "untrusted=1" },
+      body,
+    });
+    assert.equal((await call(live.bearer)).status, 401);
+    assert.equal(await relay.authorizeResponses(remote, signal), null);
+    assert.equal(await database.primary.claim(relayed, remote), true);
+    const grant = await relay.authorizeResponses(remote, signal);
+    assert(grant);
+    assert.equal((await call(live.bearer)).status, 401);
+    assert.equal((await fetch(new URL("/v1/responses", url))).status, 405);
+    assert.equal((await fetch(new URL("/v1/models", url))).status, 404);
+    assert.equal((await call(grant.bearer, JSON.stringify({ model: "gpt-6.2-sol", previous_response_id: "foreign" }))).status, 400);
+    assert.equal(posts, 0);
+
+    const result = await call(grant.bearer);
+    await sent.promise;
+    assert.equal(result.status, 200);
+    assert.equal(result.headers.get("set-cookie"), null);
+    assert.equal(result.headers.get("cache-control"), "no-store");
+    const reader = result.body!.getReader();
+    const first = await reader.read();
+    assert.match(Buffer.from(first.value!).toString(), /fixture/);
+    assert.equal(await database.secondary.fail(relayed, { ...remote, outcome: "failed", removed: true }), false);
+    assert.equal((await call(grant.bearer)).status, 409);
+    await grant.revoke();
+    await Promise.race([
+      drained.promise,
+      delay(5_000, undefined, { ref: false }).then(() => { throw new Error("The upstream response was not cancelled"); }),
+    ]);
+    await assert.rejects(reader.read());
+    assert.equal((await call(grant.bearer)).status, 401);
+    assert.equal(posts, 1);
+    assert.equal(await database.secondary.fail(relayed, { ...remote, outcome: "failed", removed: true }), true);
+  } finally {
+    listener.closeAllConnections();
+    listener.close();
+    provider.closeAllConnections();
+    provider.close();
+  }
+  console.log("docker-private-responses fixed_owner_and_diff=verified two_connections=one_grant revoked=denied expired=denied settlement=verified relay=exact upstream_cancelled=verified");
 }
