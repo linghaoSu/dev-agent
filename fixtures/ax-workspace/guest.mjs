@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, mkdtempSync } from "node:fs";
+import { existsSync, readFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import lifecycle from "./ax-lifecycle.cjs";
 import { checkPinnedHover } from "./hover.mjs";
@@ -9,6 +9,75 @@ const input = JSON.parse(readFileSync("/fixture/input.json", "utf8"));
 let running;
 let stopped;
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+
+function checkRebaseLease(root, { head, base }) {
+  const repository = `${root}/rebase-writer`;
+  const recipient = `${root}/rebase-recipient.git`;
+  const sourceRef = "refs/heads/topic";
+  const targetRef = "refs/heads/main";
+  const updates = `${recipient}/fixture-updates`;
+  const readUpdates = () => existsSync(updates) ? readFileSync(updates, "utf8").trim().split("\n") : [];
+  const readSource = () => git(recipient, "rev-parse", sourceRef);
+  const readTarget = () => git(recipient, "rev-parse", targetRef);
+  // The pinned review checkout is shallow. Use the same fixture's full Git
+  // history in a separate writer so rebasing cannot modify the review snapshot.
+  git(root, "clone", "--quiet", "--no-local", "/fixture/repo/synthetic/project.git", repository);
+  git(root, "init", "--quiet", "--bare", "--initial-branch=main", recipient);
+  git(repository, "config", "user.name", "Fixture");
+  git(repository, "config", "user.email", "fixture@example.test");
+  git(repository, "switch", "--quiet", "--create", "rebase-target", base);
+  writeFileSync(`${repository}/target-only.txt`, "target-only\n");
+  git(repository, "add", "target-only.txt");
+  git(repository, "commit", "--quiet", "-m", "Advance target with an unrelated change");
+  const target = git(repository, "rev-parse", "HEAD");
+  git(repository, "remote", "add", "recipient", recipient);
+  git(repository, "push", "--quiet", "recipient", `${base}:${sourceRef}`, `${target}:${targetRef}`);
+  const stale = readSource();
+  assert.equal(stale, base);
+  assert.equal(readTarget(), target);
+
+  // A concurrent writer advances the source before we start recording the
+  // attempted rebase updates. The old lease must fail even with a valid candidate.
+  git(repository, "push", "--quiet", "recipient", `${head}:${sourceRef}`);
+  const source = readSource();
+  assert.equal(source, head);
+  writeFileSync(`${recipient}/hooks/post-receive`, "#!/bin/sh\ncat >> fixture-updates\n", { mode: 0o755 });
+
+  git(repository, "fetch", "--quiet", "--no-tags", "recipient");
+  assert.equal(git(repository, "rev-parse", "refs/remotes/recipient/main"), target);
+  git(repository, "switch", "--quiet", "--create", "topic", "refs/remotes/recipient/topic");
+  assert.equal(git(repository, "rev-parse", "HEAD"), source);
+  git(repository, "rebase", "--quiet", "--onto", target, base);
+  const candidate = git(repository, "rev-parse", "HEAD");
+  assert.notEqual(candidate, source);
+  assert.equal(git(repository, "rev-parse", "HEAD^"), target);
+  assert.equal(git(repository, "diff", "--binary", target, candidate), git(repository, "diff", "--binary", base, source));
+  const push = expected => spawnSync("git", ["push", "--porcelain", `--force-with-lease=${sourceRef}:${expected}`,
+    "recipient", `HEAD:${sourceRef}`], { cwd: repository, encoding: "utf8", timeout: 10_000, env: { ...process.env, LC_ALL: "C" } });
+
+  const rejected = push(stale);
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stdout, /stale info/);
+  assert.equal(readSource(), source);
+  assert.equal(readTarget(), target);
+  assert.deepEqual(readUpdates(), []);
+
+  const accepted = push(source);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.equal(readSource(), candidate);
+  assert.equal(readTarget(), target);
+  const expectedUpdates = [`${source} ${candidate} ${sourceRef}`];
+  assert.deepEqual(readUpdates(), expectedUpdates);
+
+  const retried = push(source);
+  assert.equal(retried.status, 0, retried.stderr);
+  assert.match(retried.stdout, /up to date/i);
+  assert.equal(readSource(), candidate);
+  assert.equal(readTarget(), target);
+  const updateCount = readUpdates().length;
+  assert.deepEqual(readUpdates(), expectedUpdates);
+  return { source, target, candidate, stale, updateCount, staleRejected: true, retryNoop: true };
+}
 
 async function check() {
   const root = mkdtempSync("/tmp/fixed-revision-");
@@ -48,8 +117,9 @@ async function check() {
   assert.equal(project.headSha, head);
   assert.equal(git(project.workspacePath, "rev-parse", "HEAD"), head);
   const projectInput = await lifecycle.checkProjectInputs(root, project, git, run);
+  const rebase = checkRebaseLease(root, { head, base: input.baseSha });
   const { proof, stop } = await lifecycle.launchAxLifecycle(root, result.workspacePath, head);
-  return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, ...hover, projectInput } };
+  return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, ...hover, projectInput, rebase } };
 }
 
 createServer(async (request, response) => {
