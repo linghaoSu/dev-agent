@@ -44,7 +44,7 @@ function onTabKey(e: KeyboardEvent) {
               <a class="ca-btn ca-btn-primary ca-btn-lg" :href="withBase('/zh/guide/getting-started')">快速上手</a>
               <a class="ca-btn ca-btn-lg" :href="consoleUrl">控制台指南</a>
             </div>
-            <p class="ca-hero-note">在控制台勾选仓库即可接入，不改项目的 CI 配置 · 支持 Codex、Claude Code、opencode</p>
+            <p class="ca-hero-note">接入仓库沿用原 CI 配置。标配 Codex 和 OpenCode，Claude Code 可按需接入。</p>
           </div>
 
           <div class="ca-panel ca-thread" aria-labelledby="ca-mock-title">
@@ -93,9 +93,9 @@ function onTabKey(e: KeyboardEvent) {
 
         <ul class="ca-points" aria-label="核心卖点">
           <li><h3>接入现有 GitLab 项目</h3><p>在控制台勾选仓库即可接入：机器人自动加为项目成员并配好 webhook，不改项目的 CI 配置。把 bot 加为 reviewer 即触发。</p></li>
-          <li><h3>多 Agent 可切换</h3><p>Codex（默认）、Claude Code、opencode。部署级默认，每条命令可用 <code>--agent</code> 覆盖，个人 / 项目 / group 层可设偏好。</p></li>
+          <li><h3>多 Agent 可切换</h3><p>标配 Codex 和 OpenCode，Claude Code 可选。部分命令支持 <code>--agent</code>，用 <code>/help</code> 查看对应选项。</p></li>
           <li><h3>人在环路的审批流</h3><p>Issue → 生成实现方案 → Plannotator 批注 → <code>/plan approve</code> → 机器人实现并开 Draft MR。</p></li>
-          <li><h3>隔离的执行环境</h3><p>每个任务在 Docker runner 里跑，工作区路径稳定，MR 生命周期内容器保留，重跑与后续命令直接复用上下文。</p></li>
+          <li><h3>隔离的执行环境</h3><p>Docker 任务可沿用合并请求的工作区。选用 AX 的项目在远程沙箱中执行，支持的复用和恢复能力取决于运行后端。</p></li>
         </ul>
       </div>
     </section>
@@ -110,10 +110,10 @@ function onTabKey(e: KeyboardEvent) {
         </div>
         <ol class="ca-stages">
           <li class="ca-stage"><span class="ca-stage-n">01</span><h3>GitLab 事件</h3><p>webhook 收到 MR 请求 reviewer、Issue 指派或评论中的 slash command。head commit 更新会自动重审，旧任务被取代。</p></li>
-          <li class="ca-stage"><span class="ca-stage-n">02</span><h3>隔离 Agent 执行</h3><p>任务在 Docker runner 里运行，工作区路径稳定，MR 生命周期内容器保留。runner 预装 RTK、CodeGraph、glab，启动时初始化代码索引。</p></li>
+          <li class="ca-stage"><span class="ca-stage-n">02</span><h3>隔离 Agent 执行</h3><p>任务由所选运行后端隔离执行。Docker 可复用保留的 MR 工作区，AX 使用远程沙箱。</p></li>
           <li class="ca-stage is-gate">
             <span class="ca-stage-n">03</span><h3>结果回写</h3>
-            <p>Review 以 MR discussion 加一条持续更新的状态评论回写；Fix 提交并 push 到源分支；Plan 在批准后开出 Draft MR。</p>
+            <p>Review 以 MR discussion 加一条持续更新的状态评论回写；修复提交推送到现有 MR 的源分支，议题方案批准后可以生成 Draft MR。</p>
             <span class="ca-gate-tag"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>写操作默认需人工 <code>/plan approve</code></span>
             <span class="ca-gate-tag"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg>Developer+ 可 <code>/fix --no-plan</code> 直接实施</span>
           </li>
@@ -146,7 +146,7 @@ function onTabKey(e: KeyboardEvent) {
               <li>head commit 更新自动重审，旧任务被取代，避免并发混乱。</li>
               <li>只读：不改文件、不 push。结果以 MR discussion 加一条持续更新的状态评论回写。</li>
               <li>支持 <code>--scope diff|full</code>。打开审查视图可以回看已审查提交的差异，比较两次审查并查看可用的悬停上下文。</li>
-              <li>回复 bot 开的讨论会带上下文重新评估；MR 合并、关闭、移除 reviewer 或 <code>/cancel</code> 时自动收尾并回收容器。</li>
+              <li>回复 bot 开的讨论会带上下文重新评估；MR 合并、关闭、从已配置的审查人或负责人字段移除机器人，或在 MR 运行 <code>/cancel</code> 时，会清理当前轮次的任务与会话。</li>
             </ul>
           </div>
           <div class="ca-panel ca-code-card">
@@ -155,7 +155,7 @@ function onTabKey(e: KeyboardEvent) {
 <span class="k">status</span>: <span class="s">completed</span>   <span class="k">agent</span>: <span class="s">codex</span>   <span class="k">scope</span>: <span class="s">diff</span>
 <span class="k">head</span>: <span class="s">a1f3c9e</span>   <span class="k">discussions</span>: 2   <span class="k">integration</span>: skipped
 
-<span class="c">回复本讨论可触发 follow-up；`/cancel` 取消当前任务。</span></code></pre>
+<span class="c">回复本讨论可触发后续处理。MR 中的 /cancel 结束当前生命周期。</span></code></pre>
           </div>
         </div>
 
@@ -167,7 +167,7 @@ function onTabKey(e: KeyboardEvent) {
               <li><code>/batch</code> 加一份 checklist：一次完成多项改动。</li>
               <li><code>/ci-rebase</code>：把源分支 rebase 到目标分支并解冲突，不需审批。</li>
               <li>回复 bot 的未解决 review 讨论会自动触发 follow-up；<code>/ask &lt;问题&gt;</code> 可在已有上下文里追问。</li>
-              <li>提交归因到真实触发人（附 Co-authored-by），push 始终用 bot 身份。</li>
+              <li>可归因的写入使用触发人的 GitLab 授权。提交署名与推送权限分别记录。</li>
               <li><span class="ca-tag-opt">可选 · 默认关闭</span> 评论命中规则或 pipeline 失败时自动排队 <code>MR_AUTO_FIX</code>；基础设施失败会先自动重试。</li>
             </ul>
           </div>
@@ -179,7 +179,7 @@ function onTabKey(e: KeyboardEvent) {
 - [ ] 更新 CHANGELOG 的 Unreleased 段
 
 <span class="c"># 换一个 agent 执行同样的修复</span>
-/fix --agent claude 按上面的 checklist 处理</code></pre>
+/fix --agent opencode 按上面的 checklist 处理</code></pre>
           </div>
         </div>
 
@@ -224,7 +224,7 @@ function onTabKey(e: KeyboardEvent) {
               <tr><td><code>/fix &lt;要求&gt;</code></td><td>生成修复计划；<code>--no-plan</code> 直接在 MR 源分支修改、提交并 push</td></tr>
               <tr><td><code>/batch</code> + checklist</td><td>一次完成多项改动</td></tr>
               <tr><td><code>/ci-rebase</code></td><td>把源分支 rebase 到目标分支并解冲突</td></tr>
-              <tr><td><code>/plan status|revise|approve</code></td><td>查看进度、修订方案、批准后实现并开 Draft MR</td></tr>
+              <tr><td><code>/plan status|revise|approve</code></td><td>查看或修订方案。批准后更新现有 MR 的源分支，议题实施可生成 Draft MR</td></tr>
               <tr><td><code>/session open|close|url</code></td><td>打开保留容器的 WebTTY 会话</td></tr>
               <tr><td><code>/ask &lt;问题&gt;</code></td><td>在已有上下文里追问，不改代码</td></tr>
               <tr><td><code>/help</code> <code>/clear-context</code> <code>/cancel</code></td><td>帮助、清上下文、取消</td></tr>
@@ -304,10 +304,10 @@ function onTabKey(e: KeyboardEvent) {
           <h2 id="ca-plat-title">多 Agent、隔离运行、可运维</h2>
         </div>
         <div class="ca-plat">
-          <article class="ca-panel"><h3>多 Agent 可切换</h3><ul><li>Codex（默认）、Claude Code、opencode</li><li>部署级默认 Agent，控制台运行时可改</li><li>每条命令可用 <code>--agent</code> 覆盖；可以在授权的范围管理运行偏好</li></ul></article>
+          <article class="ca-panel"><h3>多 Agent 可切换</h3><ul><li>Codex 与 OpenCode，Claude Code 为<a :href="withBase('/zh/operations/agent-addons')">可选扩展</a></li><li>部署级默认 Agent，控制台运行时可改</li><li>支持的命令可用 <code>--agent</code> 覆盖；可以在授权的范围管理运行偏好</li></ul></article>
           <article class="ca-panel"><h3>隔离的运行环境</h3><ul><li>隔离 Docker runner，稳定的 workspace 路径</li><li>MR 生命周期内保留容器与 workspace，后续任务复用上下文</li><li>WebTTY / CLI attach</li><li>镜像预装 RTK、CodeGraph、glab，启动时初始化代码索引</li><li>任务前自动认证检查，失败进入 <code>BLOCKED_AUTH</code> 并在 MR 上说明</li></ul></article>
           <article class="ca-panel"><h3>技能包与角色槽位</h3><ul><li>提示词与技术栈无关，评审 / 修复 / 计划各有内置通用方法</li><li>登记 git 仓库为技能包，按提交号锁定版本</li><li>项目 / group 按槽位绑定技能，替换通用方法；输出契约始终由 dev-agent 决定</li></ul></article>
-          <article class="ca-panel"><h3>安全与凭据</h3><ul><li>bot token 只用于 webhook 与后台任务，不注入用户 session</li><li>凭据按每凭证目录管理，绑定项目 / group / 系统层级，镜像不烘焙个人凭据</li><li>提交归因到真实触发人（Co-authored-by），push 始终用 bot 身份</li><li>webhook secret、忽略用户、项目 allowlist</li></ul></article>
+          <article class="ca-panel"><h3>安全与凭据</h3><ul><li>bot token 只用于 webhook 与后台任务，不注入用户 session</li><li>凭据按每凭证目录管理，绑定项目 / group / 系统层级，镜像不烘焙个人凭据</li><li>可归因的变更使用触发人的 GitLab 授权，提交署名单独记录</li><li>webhook secret、忽略用户、项目 allowlist</li></ul></article>
           <article class="ca-panel"><h3>存储与队列</h3><ul><li>存储：内存或 Prisma / Postgres</li><li>队列：进程内或 BullMQ / Redis，按需水平扩展</li><li>任务去重、重试、取消、保留策略；回写失败可重试</li></ul></article>
           <article class="ca-panel"><h3>部署</h3><ul><li>GitHub Actions 构建并验证镜像</li><li>Docker Compose 自托管部署</li><li>发布镜像按摘要固定版本</li><li><a :href="withBase('/zh/operations/deploy')">阅读部署文档 →</a></li></ul></article>
         </div>
@@ -331,7 +331,7 @@ function onTabKey(e: KeyboardEvent) {
           <div class="ca-panel ca-code-card">
             <div class="ca-code-head"><span>MR 评论示例</span><span class="ca-demo-tag">slash command</span></div>
             <pre class="ca-codeblock"><code><span class="c"># 手动 review，指定 agent 与范围</span>
-<span class="k">/review</span> --agent <span class="s">claude</span> --scope <span class="s">full</span>
+<span class="k">/review</span> --agent <span class="s">codex</span> --scope <span class="s">full</span>
 
 <span class="c"># 直接在源分支修改、测试、提交并 push</span>
 <span class="k">/fix</span> --no-plan 把 orders_spec 里依赖时间的断言改成固定时间
@@ -359,7 +359,7 @@ function onTabKey(e: KeyboardEvent) {
           </details>
           <details>
             <summary>可以中止正在运行的任务吗？</summary>
-            <p class="ca-faq-a">可以。在 MR 评论里发 <code>/cancel</code>，或在控制台任务详情里取消；MR 合并、关闭或移除 reviewer 时也会自动收尾并回收容器。head commit 更新后旧的 review 任务会被取代。</p>
+            <p class="ca-faq-a">在控制台选择需要取消的任务。MR 评论中的 <code>/cancel</code> 会关闭当前生命周期、取消该轮活动任务并关闭会话。</p>
           </details>
           <details>
             <summary>需要改项目的 CI 配置吗？</summary>
