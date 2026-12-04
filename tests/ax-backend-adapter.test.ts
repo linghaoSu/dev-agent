@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
-import { inertSecretRedactor } from "../packages/shared/src/index.ts";
+import { inertSecretRedactor, type Task } from "../packages/shared/src/index.ts";
 import { createAxBackend } from "../apps/server/src/ax-backend.ts";
 import type { CredentialDelivery } from "../apps/server/src/credential-delivery.ts";
 
@@ -75,8 +75,8 @@ function config(controlled = true, enabled = true): AppConfig {
 const backends: Array<Awaited<ReturnType<typeof createAxBackend>>> = [];
 // The production entry point builds one Copilot delivery and hands it to createAxBackend (1.6 C3).
 const credentialDelivery = { method: "copilot", revoke: vi.fn(async () => 0) } as unknown as CredentialDelivery;
-async function backend(configuration = config()) {
-  const result = await createAxBackend(configuration, new PrismaTaskStore({} as never), { credentialDelivery });
+async function backend(configuration = config(), store = new PrismaTaskStore({} as never)) {
+  const result = await createAxBackend(configuration, store, { credentialDelivery });
   backends.push(result);
   return result;
 }
@@ -88,12 +88,52 @@ beforeEach(() => {
 });
 afterEach(async () => { for (const value of backends.splice(0)) await value.close(); });
 
-it("delegates a saved process cancellation to the configured Guest even with task control disabled", async () => {
-  const result = await backend(config(false));
-  await result.worker.cancelSavedProcess(ref, "saved-process");
-  expect(h.guestStopProcess).toHaveBeenCalledOnce();
-  expect(h.guestStopProcess).toHaveBeenCalledWith(ref, "saved-process");
-  expect(h.stopTaskBackend).not.toHaveBeenCalled();
+describe("Worker's saved process cancellation adapter", () => {
+  const frozenRef = { atespace: "saved-space", name: "saved-sandbox" };
+  const checkpoint: NonNullable<Task["runnerExecution"]> = {
+    backend: "ax", phase: "running", revision: 4, processId: "saved-process",
+    execution: { task: frozenRef, executionId: "saved-execution", requestHash: "a".repeat(64),
+      requestPath: "/workspace/request.json", directory: "/workspace/execution" },
+    offsets: { stdout: 0, stderr: 0 },
+  };
+  const terminal = { id: "saved-task", status: "CANCELLED", runnerExecution: checkpoint } as Task;
+  async function fixture(row: Task | undefined) {
+    const store = new PrismaTaskStore({} as never);
+    const read = vi.spyOn(store, "getTask").mockResolvedValue(row);
+    const result = await backend(config(false), store);
+    return { read, cancel: () => result.worker.cancelSavedProcess(terminal.id, checkpoint.revision) };
+  }
+
+  it("stops the frozen sandbox and process of the exact terminal checkpoint with task control disabled", async () => {
+    const { read, cancel } = await fixture(terminal);
+    await expect(cancel()).resolves.toBe(true);
+    expect(read).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledWith(terminal.id);
+    expect(h.guestStopProcess).toHaveBeenCalledOnce();
+    expect(h.guestStopProcess).toHaveBeenCalledWith(frozenRef, checkpoint.processId);
+    expect(h.stopTaskBackend).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["task missing", undefined],
+    ["replacement owner running", { ...terminal, status: "RUNNING" as const, runOwner: "new" }],
+    ["checkpoint replaced", { ...terminal, runnerExecution: { ...checkpoint, revision: 5, processId: "another-process" } }],
+    ["checkpoint removed", { ...terminal, runnerExecution: undefined }],
+    ["prepared", { ...terminal, runnerExecution: { ...checkpoint, phase: "prepared" as const, processId: undefined } }],
+    ["exited", { ...terminal, runnerExecution: { ...checkpoint, phase: "exited" as const, exitCode: 0 } }],
+  ] as const)("does not stop a process when the current row is %s", async (_case, row) => {
+    const { cancel } = await fixture(row);
+    await expect(cancel()).resolves.toBe(false);
+    expect(h.guestStopProcess).not.toHaveBeenCalled();
+    expect(h.stopTaskBackend).not.toHaveBeenCalled();
+  });
+
+  it("preserves the unknown Start failure until cleanup can reconcile it", async () => {
+    const { cancel } = await fixture({ ...terminal, runnerExecution: { ...checkpoint,
+      phase: "unconfirmed", processId: undefined } });
+    await expect(cancel()).rejects.toThrow("AX start is unconfirmed; cancellation retains its reservation for reconciliation");
+    expect(h.guestStopProcess).not.toHaveBeenCalled();
+  });
 });
 
 it("recovers through the configured Guest and task store using the saved checkpoint", async () => {

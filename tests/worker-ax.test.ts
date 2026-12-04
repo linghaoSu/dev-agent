@@ -60,9 +60,7 @@ async function fixture(trigger: "SLASH_REVIEW" | "SLASH_FIX" | "MR_FIX_PLAN_REVI
   const stopProcess = vi.fn(async (_ref: { atespace: string; name: string }, _processId: string) => ({
     state: "PROCESS_STATE_EXITED", exitCode: 0,
   }));
-  const cancelSavedProcess = vi.fn(async (ref: { atespace: string; name: string }, processId: string) => {
-    await stopProcess(ref, processId);
-  });
+  const cancelSavedProcess = vi.fn(async (_taskId: string, _revision: number) => true);
   const sandboxes = new Map<string, AxTask>();
   // main judges AX leases on the database clock (databaseClock); the fake answers it.
   const ax = { guest: { stopProcess }, cancelSavedProcess, db: { $queryRaw: databaseNow }, atespace: "ci-agent", image: "ci-agent-ax-runner:local",
@@ -2430,7 +2428,7 @@ describe("Worker optional AX path", () => {
     expect(f.reporter.reportFailure).not.toHaveBeenCalled();
   });
 
-  it.each(["CANCELLED", "SUPERSEDED"] as const)("stops a %s saved process, but only detaches when a new Worker owns the live task", async (status) => {
+  it.each(["CANCELLED", "SUPERSEDED"] as const)("requests an exact stop for %s, but only detaches when the live task's ownership is lost", async (status) => {
     const f = await fixture();
     await f.store.claimProcessTask({ taskId: f.task.id, runOwner: "old", now: new Date().toISOString(), claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "EXECUTING" });
     const execution = { task: { name: "task-1", atespace: f.ax.atespace }, executionId: "agent-1", requestHash: "a".repeat(64), requestPath: "/workspace/request.json", directory: "/workspace/execution" };
@@ -2440,23 +2438,30 @@ describe("Worker optional AX path", () => {
         checkpoint: { backend: "ax", revision: ++revision, phase, execution, offsets: { stdout: 0, stderr: 0 }, ...(phase === "running" ? { processId: "p-1" } : {}) } });
     }
     const watch = (f.worker as unknown as { startRunnerCancellationWatcher: (id: string, owner: string, controller: AbortController, cancel: () => void) => () => Promise<void> }).startRunnerCancellationWatcher.bind(f.worker);
-    await f.store.updateTask(f.task.id, { runOwner: "new" });
-    const detached = new AbortController();
-    const stop = watch(f.task.id, "old", detached, () => {});
-    try { await vi.waitFor(() => expect(detached.signal.aborted).toBe(true)); } finally { await stop(); }
+    const detach = async (owner: string) => {
+      const controller = new AbortController();
+      const stop = watch(f.task.id, owner, controller, () => {});
+      try { await vi.waitFor(() => expect(controller.signal.aborted).toBe(true)); } finally { await stop(); }
+    };
+    await f.store.updateTask(f.task.id, { runClaimUntil: new Date(Date.now() - 60_000).toISOString() });
+    await detach("old");
+    await f.store.updateTask(f.task.id, { runOwner: "new", runClaimUntil: new Date(Date.now() + 60_000).toISOString() });
+    await detach("old");
     expect(f.cancelSavedProcess).not.toHaveBeenCalled();
     expect(f.stopProcess).not.toHaveBeenCalled();
+
     await f.store.updateTask(f.task.id, { status });
-    const cancelled = new AbortController();
-    const stopCancelled = watch(f.task.id, "new", cancelled, () => {});
-    try {
-      await vi.waitFor(() => expect(f.cancelSavedProcess).toHaveBeenCalledWith(execution.task, "p-1"));
-      expect(f.cancelSavedProcess).toHaveBeenCalledOnce();
-    } finally {
-      await stopCancelled();
-    }
-    expect(f.stopProcess).toHaveBeenCalledOnce();
-    expect(f.stopProcess).toHaveBeenCalledWith(execution.task, "p-1");
+    const confirmed = "AX remote process stop confirmed; terminal credential cleanup still requires reconciliation";
+    f.cancelSavedProcess.mockResolvedValueOnce(false);
+    await detach("new");
+    expect(f.cancelSavedProcess).toHaveBeenCalledOnce();
+    expect(f.cancelSavedProcess).toHaveBeenCalledWith(f.task.id, revision);
+    expect((await f.store.getLogs(f.task.id)).map(log => log.message)).not.toContain(confirmed);
+    f.cancelSavedProcess.mockClear();
+    await detach("new");
+    expect(f.cancelSavedProcess).toHaveBeenCalledOnce();
+    expect(f.cancelSavedProcess).toHaveBeenCalledWith(f.task.id, revision);
+    expect((await f.store.getLogs(f.task.id)).map(log => log.message)).toContain(confirmed);
   });
 
   it("leaves an existing AX execution with its owner when a Docker Worker receives it", async () => {

@@ -1,6 +1,4 @@
-import type { AxExecutionIdentity } from "@ci-agent/shared";
-
-/** Stop the exact runtime process selected by the caller's terminal-state check. */
 export interface TaskExecutionCancellation {
-  cancelSavedProcess(ref: AxExecutionIdentity["task"], processId: string): Promise<void>;
+  /** Stop the process of this exact terminal checkpoint. Return false if it no longer authorizes a stop. */
+  cancelSavedProcess(taskId: string, expectedRevision: number): Promise<boolean>;
 }

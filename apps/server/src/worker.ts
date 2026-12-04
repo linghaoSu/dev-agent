@@ -4382,9 +4382,7 @@ export class Worker {
         // state authorizes stopping the remote process.
         const state = latestTask?.runnerExecution;
         if (ax && latestTask && (await import("./prisma-store.ts")).TERMINAL_TASK_STATUSES.some((status) => status === latestTask.status) &&
-            state && state.phase !== "exited" && state.phase !== "prepared") {
-          if (!state.processId) throw new Error("AX start is unconfirmed; cancellation retains its reservation for reconciliation");
-          await ax.cancelSavedProcess(state.execution.task, state.processId);
+            state && await ax.cancelSavedProcess(taskId, state.revision)) {
           await this.store.addLog(taskId, "system", "AX remote process stop confirmed; terminal credential cleanup still requires reconciliation");
         }
       } catch (error) {
