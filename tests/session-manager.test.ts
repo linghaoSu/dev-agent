@@ -46,18 +46,21 @@ describe("SessionManager runtime ownership", () => {
     resetWorkspaceLeasesForTests();
   });
 
-  async function resizeFixture(supported: boolean | "verified-no-tty" = true) {
-    const store = new InMemoryStore(), task = await store.createTask({ ...createReviewInput(), workspacePath: undefined });
+  async function resizeFixture(supported: boolean | "verified-no-tty" = true, backend: "ax" | "docker" = "ax") {
+    const store = new InMemoryStore();
+    const input = createReviewInput();
+    const task = await store.createTask(backend === "ax" ? { ...input, workspacePath: undefined } : input);
     const process = Object.assign(new FakeInteractiveProcess(), { prepareTerminalResize: vi.fn(async () => supported),
       resize: vi.fn(async (cols: number, rows: number, authorize?: () => Promise<void>) => { await authorize?.(); return { cols, rows }; }) });
-    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
+    const runner = { startInteractive: () => process } as unknown as DockerAgentRunner;
+    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: backend }, runner,
       undefined, undefined, undefined, undefined, { start: async () => ({ process, redactor: createSecretRedactor([]) }) });
     await sessions.open(task);
     return { store, task, process, sessions };
   }
 
-  it("advertises resize only for supported opted-in attachments and acknowledges exact authorized readback", async () => {
-    const f = await resizeFixture(), legacy = new FakeSocket(), socket = new FakeSocket();
+  it.each(["ax", "docker"] as const)("acknowledges exact readback only for capable opted-in %s attachments", async backend => {
+    const f = await resizeFixture(true, backend), legacy = new FakeSocket(), socket = new FakeSocket();
     await f.sessions.attach(f.task.id, oauthUser(1, "alice"), legacy, { terminalProtocol: "ci-agent-terminal.v1" });
     expect(f.process.prepareTerminalResize).not.toHaveBeenCalled(); expect(JSON.parse(legacy.sent[0]!)).toEqual({ type: "ready" });
     await f.sessions.attach(f.task.id, oauthUser(1, "alice"), socket, { terminalProtocol: "ci-agent-terminal.v1", terminalResize: true });
@@ -65,8 +68,33 @@ describe("SessionManager runtime ownership", () => {
     socket.emit("message", JSON.stringify({ type: "resize", sequence: 1, cols: 189, rows: 64 }), false);
     await new Promise(resolve => setImmediate(resolve));
     expect(JSON.parse(socket.sent.at(-1)!)).toEqual({ type: "resized", sequence: 1, cols: 189, rows: 64 });
+    expect(f.process.resize).toHaveBeenCalledWith(189, 64, expect.any(Function));
     const binary = Buffer.from([0x1b, 0x5b, 0x4d, 0x60, 0x80, 0x21]); socket.emit("message", binary, true);
     expect(f.process.write).toHaveBeenCalledWith(binary); await f.sessions.close(f.task.id);
+  });
+
+  it("does not transfer geometry to a Docker attachment that disconnected during its probe", async () => {
+    const f = await resizeFixture(true, "docker"), current = new FakeSocket(), closed = new FakeSocket();
+    const user = oauthUser(1, "alice");
+    const options = { terminalProtocol: "ci-agent-terminal.v1" as const, terminalResize: true };
+    try {
+      await f.sessions.attach(f.task.id, user, current, options);
+      const entered = createDeferred<void>(), prepared = createDeferred<boolean>();
+      f.process.prepareTerminalResize.mockImplementationOnce(async () => {
+        entered.resolve();
+        return prepared.promise;
+      });
+      const attaching = f.sessions.attach(f.task.id, user, closed, options);
+      await entered.promise;
+      closed.emit("close");
+      prepared.resolve(true);
+      await attaching;
+      expect(current.close).not.toHaveBeenCalled();
+      expect(closed.sent).toEqual([]);
+      expect(closed.listenerCount("message")).toBe(0);
+      current.emit("message", JSON.stringify({ type: "resize", sequence: 1, cols: 120, rows: 40 }), false);
+      await vi.waitFor(() => expect(current.sent).toContain(JSON.stringify({ type: "resized", sequence: 1, cols: 120, rows: 40 })));
+    } finally { await f.sessions.close(f.task.id); }
   });
 
   it("moves geometry to the newest opted-in observer without terminating the Session", async () => {
@@ -1394,7 +1422,7 @@ describe("SessionManager runtime ownership", () => {
       } finally { await sessions.close(task.id); }
     });
 
-  it.each(["docker", "ax"] as const)("preserves CLI binary mouse and split UTF8 input through the %s transport while decoding browser text", async backend => {
+  it.each(["docker", "ax"] as const)("preserves CLI binary mouse and split UTF8 input through the %s transport while declining unconfirmed resize", async backend => {
     const store = new InMemoryStore(), task = await store.createTask(createReviewInput());
     const received: Array<string | Buffer> = [];
     const write = (data: string | Buffer) => { received.push(data); };
@@ -1412,7 +1440,8 @@ describe("SessionManager runtime ownership", () => {
       undefined, undefined, undefined, undefined, { start: async () => ({ process, redactor: createSecretRedactor([]) }) });
     try {
       await sessions.open(task); const socket = new FakeSocket();
-      await sessions.attach(task.id, oauthUser(1, "alice"), socket, { terminalProtocol: "ci-agent-terminal.v1" });
+      await sessions.attach(task.id, oauthUser(1, "alice"), socket, { terminalProtocol: "ci-agent-terminal.v1", terminalResize: true });
+      expect(JSON.parse(socket.sent[0]!)).toEqual({ type: "ready" });
       // Legacy wheel at column 96 contains 0x80, which cannot be decoded as UTF8.
       const legacy = Buffer.from([0x1b, 0x5b, 0x4d, 0x60, 0x80, 0x21]);
       const sgr = Buffer.from("\u001b[<64;96;1M"), utf8 = Buffer.from("你好\r");
