@@ -7,7 +7,23 @@ const home = process.env.HOME;
 if (!executable || !home || process.env.CODEX_HOME !== `${home}/.codex` ||
     /^(0|false|no|off)$/i.test(process.env.CODEGRAPH_INSTALL_ENABLED ?? "1")) process.exit(0);
 
-const child = spawn(executable, ["app-server", "--listen", "stdio://"], { stdio: ["pipe", "pipe", "ignore"] });
+const child = spawn(executable, ["app-server", "--listen", "stdio://"], {
+  detached: true, stdio: ["pipe", "pipe", "ignore"],
+});
+function closeProbe() {
+  child.stdin.destroy();
+  child.stdout.destroy();
+  if (!child.pid) return;
+  // The npm CLI launcher can own a separate native child. End only the
+  // process group this configuration probe just created.
+  try { process.kill(-child.pid, "SIGKILL"); }
+  catch { /* The group may have already exited. */ }
+  child.unref();
+}
+process.once("SIGTERM", () => {
+  closeProbe();
+  process.exit(1);
+});
 const send = message => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 const result = await new Promise(resolve => {
   const timer = setTimeout(() => settle(false), 3500);
@@ -46,7 +62,5 @@ const result = await new Promise(resolve => {
   });
   send({ id: 1, method: "initialize", params: { clientInfo: { name: "dev-agent-codegraph", version: "1" } } });
 });
-child.stdin.destroy();
-child.stdout.destroy();
-child.kill();
+closeProbe();
 if (result) process.stdout.write("codegraph-only");
