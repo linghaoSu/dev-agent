@@ -3686,7 +3686,7 @@ export class Worker {
         log(`AX session of stage ${stage} not carried: no completed result`);
         return;
       }
-      const { readAxExecutionSessionHistory } = await import("./ax-session-history.ts");
+      const { readAxExecutionSessionHistory } = await import("./runtime/ax/session/history.ts");
       const history = await readAxExecutionSessionHistory({ guest: ax.guest, task, execution: result.execution, exitCode: result.exitCode,
         sourceWorkspace: task.workspacePath, workspace: task.workspacePath, credentialId: providerResolvedFromTask(task)?.credentialId, currentSecrets });
       if (history.status !== "resumed") {
