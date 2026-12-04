@@ -48,7 +48,7 @@ RUN npm install --prefix /build-tools --no-audit --no-fund esbuild@0.28.0 \
 
 FROM node26 AS guest-smoke
 COPY --from=ax-build /out/ax-task-runner /usr/local/bin/ax-task-runner
-COPY docker/ax-execute.mjs docker/ax-socks-proxy.mjs docker/ax-session-history.mjs /opt/ci-agent/
+COPY docker/ax-execute.mjs docker/ax-socks-proxy.mjs docker/ax-session-history.mjs docker/ax-browser-screenshot.mjs /opt/ci-agent/
 COPY docker/codex-controlled-bridge.mjs docker/codex-controlled-quiescence.mjs docker/codex-controlled-environment.mjs /opt/ci-agent/
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/ax-task-runner"]
@@ -88,7 +88,7 @@ RUN node -e 'const fs=require("node:fs"),path=require("node:path"); \
     fs.writeFileSync(path.join(root,"installVersion"),"11\n");' \
     && command -v python3 && command -v make && command -v g++
 COPY --from=ax-build /out/ax-task-runner /usr/local/bin/ax-task-runner
-COPY docker/ax-execute.mjs docker/ax-socks-proxy.mjs docker/ax-session-history.mjs /opt/ci-agent/
+COPY docker/ax-execute.mjs docker/ax-socks-proxy.mjs docker/ax-session-history.mjs docker/ax-browser-screenshot.mjs /opt/ci-agent/
 COPY docker/codex-controlled-bridge.mjs docker/codex-controlled-quiescence.mjs docker/codex-controlled-environment.mjs docker/codex-controlled-image-pins.mjs /opt/ci-agent/
 COPY docker/ax-session-pty.mjs /opt/ci-agent/
 COPY --from=workspace-build /out/ax-workspace.mjs /opt/ci-agent/ax-workspace.mjs

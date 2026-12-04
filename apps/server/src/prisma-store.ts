@@ -854,6 +854,9 @@ export const TERMINAL_TASK_STATUSES = [
 ] as const satisfies readonly Task["status"][];
 
 export interface PrismaTaskStoreClient {
+  axMrSessionNoteReceipt?: {
+    createMany(input: { data: { projectId: number; mergeRequestIid: number; noteId: bigint }; skipDuplicates: true }): Promise<{ count: number }>;
+  };
   /** Optional so the narrow test doubles need not implement it; the generated client always has it. */
   $queryRawUnsafe?<T = unknown>(query: string): Promise<T>;
   task: PrismaTaskDelegate;
@@ -2158,6 +2161,16 @@ export class PrismaTaskStore implements TaskStore {
       );
     }
     return inserted;
+  }
+
+  async consumeAxMrSessionNote(projectId: number, mergeRequestIid: number, noteId: number): Promise<boolean> {
+    const receipts = this.prisma.axMrSessionNoteReceipt;
+    if (!receipts) throw new Error("AX MR session note receipt store unavailable");
+    const result = await receipts.createMany({
+      data: { projectId, mergeRequestIid, noteId: BigInt(noteId) },
+      skipDuplicates: true,
+    });
+    return result.count === 1;
   }
 
   async createSession(

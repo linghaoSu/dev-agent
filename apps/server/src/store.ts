@@ -2459,6 +2459,7 @@ export interface AuditStore {
 }
 
 export interface SessionStore {
+  consumeAxMrSessionNote?(projectId: number, mergeRequestIid: number, noteId: number): Promise<boolean>;
   createSession(
     taskId: string,
     agent: AgentName,

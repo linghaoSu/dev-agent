@@ -177,17 +177,19 @@ async function setup(behaviour: Behaviour = () => undefined, configPatch: Partia
     ensurePersistentContainer: vi.fn(async () => "ci-agent-mr-123-7"),
     checkAuth: vi.fn(async () => 0),
     executePromptInContainer: vi.fn(async (
-      options: { prompt: string; codexResumeSessionId?: string; codexForkSessionId?: string; executionId?: string; abortSignal?: AbortSignal; workspaceHostPath?: string },
+      options: { prompt: string; continuation?: { kind: "resume" | "fork"; id: string }; executionId?: string; abortSignal?: AbortSignal; workspaceHostPath?: string },
       events: RunnerEvents,
     ) => {
+      const resume = options.continuation?.kind === "resume" ? options.continuation.id : undefined;
+      const fork = options.continuation?.kind === "fork" ? options.continuation.id : undefined;
       const kind: Run["kind"] = options.prompt.includes("Review view plan contract:")
         ? "plan"
         : options.prompt.includes("Review view result contract:") ? "group" : "review";
       const run: Run = {
         kind,
         prompt: options.prompt,
-        ...(options.codexResumeSessionId ? { resumed: options.codexResumeSessionId } : {}),
-        ...(options.codexForkSessionId ? { forked: options.codexForkSessionId } : {}),
+        ...(resume ? { resumed: resume } : {}),
+        ...(fork ? { forked: fork } : {}),
         ...(options.executionId ? { executionId: options.executionId } : {}),
         ...(options.abortSignal ? { signal: options.abortSignal } : {}),
       };
@@ -198,7 +200,7 @@ async function setup(behaviour: Behaviour = () => undefined, configPatch: Partia
         return plan.exitCode;
       }
       // A cold or forked run leaves a new Codex exec session behind, as the real CLI does.
-      let thread = options.codexResumeSessionId;
+      let thread = resume;
       if (!thread) {
         sessionCount += 1;
         thread = `sess-${sessionCount}`;
@@ -208,7 +210,7 @@ async function setup(behaviour: Behaviour = () => undefined, configPatch: Partia
         );
       }
       // Usage is cumulative per session, and a fork starts from its parent's (as codex 0.167 reports it).
-      const before = usage.get(options.codexResumeSessionId ?? options.codexForkSessionId ?? "") ?? { input: 0, output: 0 };
+      const before = usage.get(resume ?? fork ?? "") ?? { input: 0, output: 0 };
       const after = { input: before.input + 100, output: before.output + 10 };
       usage.set(thread, after);
       events.onStdout?.(frame({ type: "thread.started", thread_id: thread }));

@@ -55,6 +55,7 @@ export interface GitLabMergeRequestDiff {
 
 export interface GitLabMergeRequestDiffVersion {
   id: number;
+  created_at?: string;
   merge_request_id: number;
   head_commit_sha: string;
   base_commit_sha: string;

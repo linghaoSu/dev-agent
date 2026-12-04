@@ -51,18 +51,20 @@ async function prepareInput(extra: Record<string, unknown>) {
 }
 
 describe("runTaskAxNativeAgent hands a round's sessions to prepareAxAgentExecution (2.3-6b-2)", () => {
-  it("passes the fork session", async () => {
+  it("normalizes the legacy fork session at the AX edge", async () => {
     const prepared = await prepareInput({ codexForkSessionId: "parent-session" });
-    expect(prepared).toMatchObject({ agent: "codex", workspace: WORKSPACE, codexForkSessionId: "parent-session" });
+    expect(prepared).toMatchObject({ agent: "codex", workspace: WORKSPACE, continuation: { kind: "fork", id: "parent-session" } });
+    expect(prepared).not.toHaveProperty("codexForkSessionId");
     expect(prepared.codexResumeSessionId).toBeUndefined();
   });
 
-  it("passes both when a round names both (resume wins in the command, commands.ts)", async () => {
-    expect(await prepareInput({ codexResumeSessionId: "resumed", codexForkSessionId: "parent-session" }))
-      .toMatchObject({ codexResumeSessionId: "resumed", codexForkSessionId: "parent-session" });
+  it("sends only the selected resume when the legacy resume and fork are both requested", async () => {
+    expect(await prepareInput({ codexResumeSessionId: "resumed", codexForkSessionId: "legacy-parent",
+      continuation: { kind: "fork", id: "intent-parent" } }))
+      .toMatchObject({ continuation: { kind: "resume", id: "resumed" } });
   });
 
   it("passes no fork session for a round that forks nothing", async () => {
-    expect((await prepareInput({})).codexForkSessionId).toBeUndefined();
+    expect((await prepareInput({})).continuation).toBeUndefined();
   });
 });

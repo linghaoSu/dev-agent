@@ -205,9 +205,11 @@ async function setup(options: { batchMaxFiles: number; sessions?: boolean; behav
     ensurePersistentContainer: vi.fn(async () => "ci-agent-mr-123-7"),
     checkAuth: vi.fn(async () => 0),
     executePromptInContainer: vi.fn(async (
-      runOptions: { prompt: string; codexResumeSessionId?: string; codexForkSessionId?: string; executionId?: string; workspaceHostPath?: string },
+      runOptions: { prompt: string; continuation?: { kind: "resume" | "fork"; id: string }; executionId?: string; workspaceHostPath?: string },
       events: RunnerEvents,
     ) => {
+      const resume = runOptions.continuation?.kind === "resume" ? runOptions.continuation.id : undefined;
+      const fork = runOptions.continuation?.kind === "fork" ? runOptions.continuation.id : undefined;
       const prompt = runOptions.prompt;
       const kind: Kind = prompt.includes("Review view comparison round contract")
         ? "compare"
@@ -219,8 +221,8 @@ async function setup(options: { batchMaxFiles: number; sessions?: boolean; behav
       const call: Omit<Run, "thread"> = {
         kind,
         prompt,
-        ...(runOptions.codexResumeSessionId ? { resumed: runOptions.codexResumeSessionId } : {}),
-        ...(runOptions.codexForkSessionId ? { forked: runOptions.codexForkSessionId } : {}),
+        ...(resume ? { resumed: resume } : {}),
+        ...(fork ? { forked: fork } : {}),
         ...(runOptions.executionId ? { executionId: runOptions.executionId } : {}),
       };
       const plan = options.behaviour?.(call, runs.length);
@@ -228,7 +230,7 @@ async function setup(options: { batchMaxFiles: number; sessions?: boolean; behav
         runs.push({ ...call, thread: "" });
         return plan.exitCode;
       }
-      let thread = runOptions.codexResumeSessionId;
+      let thread = resume;
       if (!thread) {
         sessionCount += 1;
         thread = `sess-${sessionCount}`;
@@ -249,7 +251,7 @@ async function setup(options: { batchMaxFiles: number; sessions?: boolean; behav
           : kind === "compare" ? compareAnswer(workspacePath) : viewAnswer(workspacePath, prompt);
       // Usage is cumulative per session, and a fork starts from its parent's (as codex reports it), so a resumed or forked
       // round's tokens are the difference — the same model as tests/review-view-batch-worker.test.ts.
-      const before = usage.get(runOptions.codexResumeSessionId ?? runOptions.codexForkSessionId ?? "") ?? { input: 0, output: 0 };
+      const before = usage.get(resume ?? fork ?? "") ?? { input: 0, output: 0 };
       const after = { input: before.input + 100, output: before.output + 10 };
       usage.set(thread, after);
       const lines = [

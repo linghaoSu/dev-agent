@@ -1,4 +1,5 @@
 import type { AgentName } from "@ci-agent/shared";
+import type { BatchExecutionContinuation } from "./agent-runner.ts";
 
 export type RunnerMode = "nonInteractive" | "interactive";
 
@@ -8,13 +9,12 @@ export interface RunnerCommandOptions {
   workspace: string;
   supportsYolo?: boolean;
   executable?: string;
+  /** Explicit native TUI session ID, or the legacy batch resume alias. */
   codexResumeSessionId?: string;
   /** AX private HOME may have no conversation. Default keeps Docker resume-last. */
   codexInteractiveFresh?: boolean;
-  /**
-   * `codex exec fork <id>`: start a new session from a copy of `<id>`
-   * (review-view-design §17.2). Ignored when `codexResumeSessionId` is set.
-   */
+  continuation?: BatchExecutionContinuation;
+  /** @deprecated Use the batch continuation intent. A resume command still takes precedence. */
   codexForkSessionId?: string;
   /**
    * `-c key=value` config overrides appended to Codex invocations for
@@ -28,6 +28,26 @@ export interface RunnerCommandOptions {
    * before any positional prompt marker.
    */
   extraArgs?: string[];
+}
+
+export function requestedBatchResumeId(options: Pick<RunnerCommandOptions, "continuation" | "codexResumeSessionId">): string | undefined {
+  return options.continuation?.kind === "resume" ? options.continuation.id : options.codexResumeSessionId;
+}
+
+export function requestedBatchForkId(options: Pick<RunnerCommandOptions, "continuation" | "codexForkSessionId">): string | undefined {
+  return options.continuation?.kind === "fork" ? options.continuation.id : options.codexForkSessionId;
+}
+
+type BatchContinuationInput = Pick<RunnerCommandOptions, "agent" | "continuation" | "codexResumeSessionId" | "codexForkSessionId">;
+
+/** Resolve the concrete batch command and the continuation used by its accounting. */
+export function selectBatchContinuation(options: BatchContinuationInput): BatchExecutionContinuation | undefined {
+  if (options.agent !== "codex") return undefined;
+  const resume = requestedBatchResumeId(options);
+  if (resume) return { kind: "resume", id: resume };
+  const fork = requestedBatchForkId(options);
+  if (fork) return { kind: "fork", id: fork };
+  return undefined;
 }
 
 export function buildRunnerCommand(options: RunnerCommandOptions): string[] {
@@ -65,51 +85,22 @@ export function buildCodexEvidenceCommand(input: { executable?: string; workspac
 
 function buildCodexCommand(options: RunnerCommandOptions): string[] {
   const executable = options.executable ?? "codex";
-  // -c flags are root-level (like --yolo) and valid before any subcommand.
-  const overrides = (options.codexConfigOverrides ?? []).flatMap((pair) => ["-c", pair]);
-  if (options.supportsYolo !== false) {
-    if (options.mode === "nonInteractive" && options.codexResumeSessionId) {
-      // -C must precede the `resume` subcommand: it is an `exec`-level flag, not a
-      // `resume` flag. Without it the resumed agent runs in the image WORKDIR (/work)
-      // instead of the MR/issue workspace, since docker exec passes no -w / cd.
-      return [executable, "--yolo", ...overrides, "exec", "-C", options.workspace, "resume", options.codexResumeSessionId, "--json", "-"];
-    }
-    if (options.mode === "nonInteractive" && options.codexForkSessionId) {
-      // Same placement as `resume`: -C is an `exec`-level flag.
-      return [executable, "--yolo", ...overrides, "exec", "-C", options.workspace, "fork", options.codexForkSessionId, "--json", "-"];
-    }
-    if (options.mode === "interactive") {
-      if (options.codexInteractiveFresh) return [executable, "--yolo", ...overrides, "-C", options.workspace];
-      return [executable, "--yolo", ...overrides, "resume", ...(options.codexResumeSessionId ? [options.codexResumeSessionId] : ["--last"]), "--include-non-interactive", "-C", options.workspace];
-    }
-    return [executable, "--yolo", ...overrides, "exec", "--json", "-C", options.workspace, "-"];
-  }
-
-  const bypass = [
-    "--dangerously-bypass-approvals-and-sandbox",
-    "-s",
-    "danger-full-access",
-    "-a",
-    "never",
-  ];
-
+  // Config overrides and --yolo are root-level flags.
+  const overrides = (options.codexConfigOverrides ?? []).flatMap(pair => ["-c", pair]);
+  const legacy = options.supportsYolo === false;
+  const prefix = [executable, ...(legacy ? [] : ["--yolo"]), ...overrides];
+  const bypass = legacy ? ["--dangerously-bypass-approvals-and-sandbox", "-s", "danger-full-access", "-a", "never"] : [];
+  const workspace = ["-C", options.workspace];
   if (options.mode === "interactive") {
-    if (options.codexInteractiveFresh) return [executable, ...overrides, ...bypass, "-C", options.workspace];
-    return [executable, ...overrides, "resume", ...bypass, ...(options.codexResumeSessionId ? [options.codexResumeSessionId] : ["--last"]), "--include-non-interactive", "-C", options.workspace];
+    if (options.codexInteractiveFresh) return [...prefix, ...bypass, ...workspace];
+    return [...prefix, "resume", ...bypass, options.codexResumeSessionId || "--last", "--include-non-interactive", ...workspace];
   }
 
-  if (options.codexResumeSessionId) {
-    // Same as the yolo branch: bypass flags and -C are `exec`-level and must precede
-    // the `resume` subcommand. The previous order put them after `resume`, which codex
-    // rejects (they are not `resume` flags), and dropped -C entirely.
-    return [executable, ...overrides, "exec", ...bypass, "-C", options.workspace, "resume", options.codexResumeSessionId, "--json", "-"];
-  }
-
-  if (options.codexForkSessionId) {
-    return [executable, ...overrides, "exec", ...bypass, "-C", options.workspace, "fork", options.codexForkSessionId, "--json", "-"];
-  }
-
-  return [executable, ...overrides, "exec", ...bypass, "--json", "-C", options.workspace, "-"];
+  const exec = [...prefix, "exec", ...bypass];
+  // -C belongs to exec rather than resume/fork. A requested resume takes precedence over a fork.
+  const continuation = selectBatchContinuation(options);
+  if (continuation) return [...exec, ...workspace, continuation.kind, continuation.id, "--json", "-"];
+  return [...exec, "--json", ...workspace, "-"];
 }
 
 function buildClaudeCommand(mode: RunnerMode, executable = "claude", extraArgs: string[] = []): string[] {

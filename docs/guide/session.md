@@ -1,7 +1,7 @@
 # Interactive Sessions (Users)
 
 ::: warning Availability
-MR sessions for AX projects require the operator to configure GitLab webhook verification and console sign-in. Legacy Docker WebTTY behavior below depends on the deployment.
+MR sessions for AX projects require the commenter to sign in to the console. Legacy Docker WebTTY behavior below depends on the deployment.
 :::
 
 Commenting `/session open` on an MR gets you a terminal connected to the agent container. This page explains how to connect, who can connect, and what you can change inside a session. For command options see [Command reference](commands.md#session).
@@ -12,7 +12,7 @@ Comment `/session open` on a Merge Request. With GitLab OAuth enabled, the bot c
 
 With Docker, the runner checks the selected executable inside the actual container. If it is missing, configure the corresponding [agent add-on](../operations/agent-addons.md) or an executable available in that image, then open a new session. When OAuth delays startup until first connection, the GitLab comment supplies a link to start the session and WebTTY reports the missing executable.
 
-On AX, sign in to the console with the same GitLab account you use to comment and hold Developer access or higher on the project. `/session open` posts a terminal link without a token in the MR comments for the latest resumable task at the current commit. Connecting requires signing in to GitLab as the session owner. The signed-in owner can retrieve the terminal link with `/session url` and can close the session in the console while they have Developer access or higher.
+On AX, sign in to the console with the same GitLab account you use to comment and hold Developer access or higher on the project. `/session open` posts a terminal link without a token in the MR comments for the latest resumable task at the current commit. Connecting requires signing in to GitLab as the session owner. If the deployment configures a webhook secret, the signed-in owner can retrieve the terminal link with `/session url`. The owner can close the session in the console while they have Developer access or higher.
 
 For Docker sessions with OAuth, visitors first log in through the GitLab OAuth "Session / write operations" tier. The first user to attach is atomically bound as the session's actual user; the same user can reconnect, and other users are rejected. A session does not require the actual user to be the comment author, but every operation can be attributed to the actually logged-in user.
 
@@ -55,7 +55,7 @@ CI_AGENT_SESSION_TOKEN='<one-time-token>' pnpm attach <task-id> --url wss://robo
 
 The CLI sends the token in the WebSocket handshake's `Authorization: Bearer` header, never in the URL; a self-managed reverse proxy must forward that header. The older `--token <one-time-token>` form still works (it wins when both are given), so previously copied commands keep connecting. The whole command line still goes into shell history; to keep the token out of it, paste it with `read -rs CI_AGENT_SESSION_TOKEN && export CI_AGENT_SESSION_TOKEN` first and then run the command without it.
 
-`/session url` merely re-publishes the current OAuth WebTTY link. `/session close` terminates the process and closes a Docker session. To close an AX session, use the task’s Terminal tab as the session owner with current Developer access or higher.
+`/session url` re-publishes the current OAuth WebTTY link. On AX this command requires a webhook secret. `/session close` terminates the process and closes a Docker session. To close an AX session, use the task’s Terminal tab as the session owner with current Developer access or higher.
 
 On the console Terminal tab, the toolbar first shows that the connection is opening. Once connected, it shows that session verification and terminal preparation are still in progress. If preparation takes longer, keep waiting or try reconnecting to the same session. The terminal accepts input once ready and discards keys pressed during preparation. Older Docker servers fall back to the direct stream and accept input once connected.
 

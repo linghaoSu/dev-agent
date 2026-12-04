@@ -21,7 +21,8 @@ const h = vi.hoisted(() => ({ events: [] as string[], task: undefined as any, st
   rows: new Map<string, any>(), factory: undefined as any, worker: vi.fn(), actualWorker: undefined as any,
   completeAfter: 1, loops: 0, unknown: false, stopPending: false, syncUnknown: false, sweepTruncated: false, stopClaimLost: false,
   claimCleanup: vi.fn(), acquire: vi.fn(), bind: vi.fn(), release: vi.fn(), releaseWriter: vi.fn(), unstarted: vi.fn(), restore: vi.fn(), write: vi.fn(), credentials: vi.fn(),
-  tokens: vi.fn(), refresh: vi.fn(), readRefresh: vi.fn(), transport: vi.fn(), persistence: vi.fn(), prepare: vi.fn(), advance: vi.fn(), nativeExecution: vi.fn() }));
+  tokens: vi.fn(), refresh: vi.fn(), readRefresh: vi.fn(), transport: vi.fn(), persistence: vi.fn(), prepare: vi.fn(), advance: vi.fn(), nativeExecution: vi.fn(), importScreenshot: vi.fn<(_: unknown) => Promise<void>>(async () => undefined) }));
+vi.mock("../apps/server/src/ax-browser-artifact.ts", () => ({ importAxBrowserScreenshot: h.importScreenshot }));
 vi.mock("../apps/server/src/ax-credential-reservation.ts", async original => ({ ...await original<object>(),
   claimAxTerminalCleanup: h.claimCleanup, acquireAxCredentialReservation: h.acquire, bindAxCredentialExecution: h.bind, releaseAxCredentialReservation: h.release,
   releaseAxUnstartedCredentialReservation: h.unstarted, releaseAxWorkspaceWriter: h.releaseWriter, restoreAxNativeAgentResult: h.restore, writeAxReservedCredential: h.write }));
@@ -320,11 +321,45 @@ describe("AX original controlled agent reservation adapter", () => {
     expect(h.factory.launch).not.toHaveBeenCalled();
   });
 
+  it("binds browser output to the initial controlled execution and collects after the confirmed stop", async () => {
+    await installPrepare();
+    const f = fixture();
+    Object.assign(f.options.env!, { SELENIUM_REMOTE_URL: "http://selenium.test", BROWSER_TASK_ARTIFACT_DIR: "/host/browser" });
+    let previousEvent: string | undefined;
+    h.importScreenshot.mockImplementationOnce(async () => { previousEvent = h.events.at(-1); });
+    expect(await runTaskAxControlledAgent(f)).toBe(0);
+    expect(h.prepare.mock.calls[0][0].environment.BROWSER_TASK_ARTIFACT_DIR).toBe(
+      `${h.record.plan.execution.directory}/browser-artifacts`,
+    );
+    expect(h.importScreenshot).toHaveBeenCalledTimes(1);
+    expect(h.importScreenshot).toHaveBeenCalledWith(expect.objectContaining({
+      execution: h.record.plan.execution, task: expect.objectContaining({ id: f.taskId }), runOwner: f.runOwner,
+    }));
+    expect(previousEvent).toBe("persist-stop");
+  });
+
   it("keeps the native task's reasoning preference without opening arbitrary config arguments", async () => {
-    await installPrepare(); const f = fixture(); f.options.codexConfigOverrides = ["model_reasoning_effort=high"];
+    await installPrepare(); const f = fixture();
+    f.options.codexConfigOverrides = [`model=${f.runtime.model}`, "model_reasoning_effort=high"];
     expect(await runTaskAxControlledAgent(f)).toBe(0);
     expect(h.prepare.mock.calls[0][0]).toMatchObject({ sandbox: "danger-full-access", reasoningEffort: "high" });
   });
+  it.each(["different model", "quoted model", "unknown config", "duplicate effort"] as const)(
+    "rejects %s before acquiring credentials or preparing a controlled launch", async scenario => {
+      const f = fixture();
+      const invalid = {
+        "different model": ["model=not-the-bound-model"],
+        "quoted model": [`model="${f.runtime.model}"`],
+        "unknown config": ["model_provider=openai"],
+        "duplicate effort": ["model_reasoning_effort=high", "model_reasoning_effort=low"],
+      } as const;
+      f.options.codexConfigOverrides = [...invalid[scenario]];
+      await expect(runTaskAxControlledAgent(f)).rejects.toThrow("additional native arguments");
+      expect(h.rows.size).toBe(0);
+      expect(h.prepare).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["oauth", "apiKey"] as const)("holds %s reservations until actual-bound stop/sweep/sync sequence then leaves MR writer for postflight", async method => {
     await installPrepare(); const f = fixture(method); expect(await runTaskAxControlledAgent(f)).toBe(0);
     expect(h.events).toEqual(["acquire-writer", "acquire-native", "snapshot-auth-once", "prepare-once", "launch", "register-launch", "bind-native", "bind-writer",
@@ -442,6 +477,9 @@ describe("AX original controlled agent reservation adapter", () => {
     await expect(runTaskAxControlledAgent(f)).rejects.toMatchObject({ code: "ax_agent_execution_pending" });
     expect(h.prepare).not.toHaveBeenCalled(); expect(h.release).not.toHaveBeenCalled();
     f.options.codexResumeSessionId = "legacy-session";
+    await expect(runTaskAxControlledAgent(f)).rejects.toThrow("does not support legacy resume"); expect(h.factory).toBeUndefined();
+    delete f.options.codexResumeSessionId;
+    f.options.continuation = { kind: "resume", id: "intent-session" };
     await expect(runTaskAxControlledAgent(f)).rejects.toThrow("does not support legacy resume"); expect(h.factory).toBeUndefined();
   });
   it("keeps an existing controlled runtime pending on claim loss before reacquiring reservations", async () => {

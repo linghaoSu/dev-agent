@@ -29,6 +29,8 @@ on:
       - 'scripts/substrate-patches/0001-terminate-never-started-actor.patch'
       - 'scripts/substrate-patches/0004-strict-backend-stop.patch'
       - 'scripts/github-build-ax-image.sh'
+      - 'apps/server/src/modules/project-profile/*symbol*.ts'
+      - 'docker/ci-agent-goindex/**'
       - 'packages/runner/src/docker-runner.ts'
       - 'packages/runner/src/commands.ts'
       - 'packages/runner/src/ax/execution.ts'
@@ -39,6 +41,7 @@ on:
       - 'apps/server/src/session.ts'
       - 'apps/server/src/session-terminal-replay.ts'
       - 'apps/server/src/credential-*.ts'
+      - 'apps/server/src/proxy-task-token.ts'
       - 'apps/server/src/provider-config.ts'
       - 'apps/server/src/runner-options.ts'
       - 'apps/server/src/runner-route.ts'
@@ -135,6 +138,11 @@ jobs:
           pnpm install --frozen-lockfile
           fixture="$RUNNER_TEMP/fixed-revision"
           docker_image=fixed-revision-docker:fixture
+          mkdir -p "$fixture/image"
+          (
+            cd docker/ci-agent-goindex
+            CGO_ENABLED=0 go build -o "$fixture/image/ci-agent-goindex" .
+          )
           docker build --target runtime -t "$docker_image" fixtures/ax-workspace
           pnpm exec tsx fixtures/ax-workspace/prepare-host.mts "$fixture" "$docker_image"
           pnpm exec tsx fixtures/ax-workspace/session-lifecycle.mts docker
@@ -200,6 +208,7 @@ jobs:
             sed 's|  .*/|  |' > "$receipt/fixture.sha256"
           cd "$GITHUB_WORKSPACE"
           controlled_inputs=(
+            .github/workflows/ax-data-cache.yml
             fixtures/ax-controlled-rollout/Dockerfile
             ':(glob)fixtures/ax-controlled-rollout/*.go'
             ':(glob)fixtures/ax-controlled-rollout/*.mjs'
@@ -207,10 +216,15 @@ jobs:
             ':(glob)fixtures/ax-controlled-rollout/*.mts'
             ':(glob)fixtures/ax-controlled-rollout/*.sh'
             apps/server/src/config.ts apps/server/src/startup-steps.ts apps/server/src/ax-backend.ts
+            apps/server/src/credential-delivery.ts apps/server/src/prisma-store.ts apps/server/src/proxy-task-token.ts
             apps/server/src/task-controlled-backend.ts apps/server/src/runner-route.ts
             apps/server/src/worker.ts apps/server/src/task-queue.ts ':(glob)apps/server/src/task-control*.ts'
             apps/server/src/ax-task-controlled-agent.ts apps/server/src/gitlab-context.ts tests/helpers/enforce-worker.ts
             ':(glob)packages/runner/src/ax/substrate-read*'
+            scripts/github-build-image.sh docker/postgres.Dockerfile
+            apps/server/prisma/schema.prisma apps/server/prisma/migrations/migration_lock.toml
+            ':(glob)apps/server/prisma/migrations/**/migration.sql'
+            package.json pnpm-lock.yaml pnpm-workspace.yaml
             docker/ax-control.Dockerfile ':(glob)scripts/ax-patches/*.patch'
             scripts/substrate-patches/0001-terminate-never-started-actor.patch
             scripts/substrate-patches/0004-strict-backend-stop.patch scripts/github-build-ax-image.sh

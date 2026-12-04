@@ -3,7 +3,7 @@ import type { ProfileInjectionRecord } from "@ci-agent/shared";
 import path from "node:path";
 import { hostAgentInputWriter } from "./agent-input-writer.ts";
 import { GitLabClient, type CreateDraftMergeRequestRequest, type GitLabCreatedMergeRequest } from "@ci-agent/gitlab";
-import type { AgentRunner } from "@ci-agent/runner";
+import type { AgentRunner, BatchExecutionOptions } from "@ci-agent/runner";
 import { codexForkFrame, codexStartedThreadId, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
@@ -1744,7 +1744,7 @@ export class Worker {
           ? profileBlock.compositionRecord.value as ProfileInjectionRecord : undefined;
         const upstreamImpact = promptContext.find((contribution) => contribution.slot === "upstreamImpact")?.text;
         const upstreamNotice = promptContext.find((contribution) => contribution.slot === "upstreamNotice")?.text;
-        const buildRunnerOptions = (taskForRun: Task, codexResumeSessionId?: string, stageFiles: AxStageFiles | undefined = axFiles) => {
+        const buildRunnerOptions = (taskForRun: Task, resumeSessionId?: string, stageFiles: AxStageFiles | undefined = axFiles): BatchExecutionOptions => {
           const env: Record<string, string> = {
             ...runnerEnvForTask(taskForRun, this.config, injection, Boolean(admitted.ax)),
             ...actorEnvOverride,
@@ -1818,7 +1818,7 @@ export class Worker {
             workspaceHostPath: taskForRun.workspacePath,
             workspaceContainerPath: ax ? taskForRun.workspacePath : workspaceContainerPathForTask(taskForRun),
             abortSignal: runnerAbortController.signal,
-            codexResumeSessionId,
+            ...(resumeSessionId ? { continuation: { kind: "resume", id: resumeSessionId } } : {}),
             codexConfigOverrides: providerInjection.codexConfigOverrides,
             extraArgs: providerInjection.extraArgs,
           };
@@ -1864,7 +1864,7 @@ export class Worker {
          * `captureLogs`) or nowhere; a handler's round passes its own buffer. They are never persisted again.
          */
         const runAgent = async (
-          options: typeof runnerOptions = runnerOptions,
+          options: BatchExecutionOptions = runnerOptions,
           sink: (stream: AgentLog["stream"], message: string) => void = recordRunnerLog,
           axStage: { stage: string; files: AxStageFiles; tokenPhase?: string } | undefined = undefined,
           axOutput?: (stream: "stdout" | "stderr", message: string) => void,
@@ -1905,17 +1905,13 @@ export class Worker {
               const { runTaskAxControlledAgent } = await import("./ax-task-controlled-agent.ts");
               const { taskControlHash, assertTaskControlTaskSnapshot } = await import("./task-control.ts");
               const { ControlledMrProofError } = await import("./task-controlled-writer.ts");
-              // The model becomes a fixed thread/start field rather than a
-              // legacy exec argument. Every other native override remains
-              // explicit and is validated by the controlled adapter.
-              const controlledOptions = { ...options, codexConfigOverrides: options.codexConfigOverrides?.filter(value => value !== `model=${model}`) };
               // Old saved launches remain frozen, including a missing scope.
               const writeScope = savedLaunch ? savedLaunch.writeScope
                 : executionTask.mergeRequest && taskWritesToRepo(executionTask)
                   ? await this.freezeControlledMrWriterScope(executionTask) : undefined;
               return runTaskAxControlledAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
                 taskRef: (await import("./ax-task-sandbox.ts")).taskAxSandboxRef(executionTask), taskId: executionTask.id, runOwner,
-                stage: "initial", options: controlledOptions, injection, privateFiles: axFiles?.privateFiles, timeoutMs: ax.timeoutMs, redactor: state.persistRedactor,
+                stage: "initial", options, injection, privateFiles: axFiles?.privateFiles, timeoutMs: ax.timeoutMs, redactor: state.persistRedactor,
                 controlStore: ax.controlled.store, runtime: { ...runtime, model, modelProvider: savedLaunch?.modelProvider ?? "openai" },
                 onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); },
                 writeScope,
@@ -2155,9 +2151,9 @@ export class Worker {
             }
             const ownFiles = axStage ? await axFilesFor(axStage) : axFiles;
             const stageFiles = ownFiles && carried ? { ...ownFiles, privateFiles: [...ownFiles.privateFiles, carried] } : ownFiles;
-            const options = {
+            const options: BatchExecutionOptions = {
               ...buildRunnerOptions(taskView, session.kind === "resume" ? session.id : undefined, stageFiles),
-              ...(session.kind === "fork" ? { codexForkSessionId: session.id } : {}),
+              ...(session.kind === "fork" ? { continuation: { kind: "fork", id: session.id } } : {}),
               ...(parallel
                 ? { executionId: parallel.executionId, abortSignal: AbortSignal.any([runnerAbortController.signal, parallel.signal]) }
                 : {}),

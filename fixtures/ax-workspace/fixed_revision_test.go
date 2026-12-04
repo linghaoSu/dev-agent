@@ -96,7 +96,21 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 		Unavailable          bool
 		Pid                  int
 		Content              string
-		ProjectInput         struct {
+		Rebase               struct {
+			Source        string
+			Target        string
+			Candidate     string
+			Stale         string
+			UpdateCount   int
+			StaleRejected bool
+			RetryNoop     bool
+		}
+		GoSymbols struct {
+			PinnedHead    string
+			MatchedDocker bool
+			ExportIgnored bool
+		}
+		ProjectInput struct {
 			PinnedHead         string
 			RecoveredInstalls  int
 			CrossScopeRejected bool
@@ -107,11 +121,23 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 		guest.HeadPath != "current.ts" || guest.BasePath != "previous.ts" || !guest.Unavailable ||
 		guest.Pid <= 0 || guest.Content != host.Docker.Content ||
 		guest.ProjectInput.PinnedHead != host.Head || guest.ProjectInput.RecoveredInstalls != 2 ||
-		!guest.ProjectInput.CrossScopeRejected {
+		!guest.ProjectInput.CrossScopeRejected || guest.GoSymbols.PinnedHead != host.Head ||
+		!guest.GoSymbols.MatchedDocker || !guest.GoSymbols.ExportIgnored {
 		t.Fatalf("Guest did not match the host pinned revision and advanced branch: %v", err)
 	}
 	t.Logf("AX project inputs image=%s pinned-head=%s recovered-installs=%d cross-scope-rejected=true",
 		image, guest.ProjectInput.PinnedHead, guest.ProjectInput.RecoveredInstalls)
+	t.Logf("AX Go symbols image=%s pinned-head=%s matched-Docker=true export-ignored=true", image, guest.GoSymbols.PinnedHead)
+	rebase := guest.Rebase
+	if rebase.Source != host.Head || rebase.Stale != host.Base || rebase.Target == rebase.Source ||
+		rebase.Candidate == rebase.Source || rebase.Candidate == rebase.Target ||
+		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(rebase.Target) ||
+		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(rebase.Candidate) ||
+		rebase.UpdateCount != 1 || !rebase.StaleRejected || !rebase.RetryNoop {
+		t.Fatalf("Invalid isolated rebase receipt: %+v", rebase)
+	}
+	t.Logf("AX rebase image=%s source=%s target=%s candidate=%s stale=%s source-updates=%d stale-rejected=%t retry-noop=%t",
+		image, rebase.Source, rebase.Target, rebase.Candidate, rebase.Stale, rebase.UpdateCount, rebase.StaleRejected, rebase.RetryNoop)
 	cancelled, err := callActorPath(t, actor, "POST", "/stop-fixed-revision")
 	if err != nil {
 		t.Fatal(err)

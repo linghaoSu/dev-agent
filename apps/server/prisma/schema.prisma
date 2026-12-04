@@ -1513,3 +1513,12 @@ model ProfileBackfill {
 }
 
 /// How a review finding ended once its MR merged or closed (design §2.2.1 source B); kept 365 days.
+
+/// A verified unsigned MR note can request AX session opening only once.
+model AxMrSessionNoteReceipt {
+  projectId       Int
+  mergeRequestIid Int
+  noteId          BigInt
+
+  @@id([projectId, mergeRequestIid, noteId])
+}

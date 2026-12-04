@@ -41,12 +41,13 @@ export function profileDependencyScanRunner(deps: ProfileDependencyScanDeps): (t
   const scanConfig = config.profileDependency ?? DEFAULT_PROFILE_DEPENDENCY_CONFIG;
   let symbols: { value: SymbolScanDeps | undefined } | undefined;
   return async (task, ports) => {
-    symbols ??= { value: profileSymbolScanDeps(deps, ports) };
+    const gitlab = dependencyScanGitLab(config, ports);
+    symbols ??= { value: profileSymbolScanDeps(deps, ports, gitlab) };
     const symbolScanDeps = symbols.value;
     return runDependencyScanTask(
       {
         store,
-        gitlab: dependencyScanGitLab(config, ports),
+        gitlab,
         config: scanConfig,
         ...(symbolScanDeps ? { symbols: symbolScanDeps } : {}),
         enqueueSymbolScan: async (projectId: number, batchTaskId: string) => {
