@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
+import type { DockerPrivateEvidenceResult } from "@ci-agent/runner/src/docker-private-evidence.ts";
 
 import { AX_WORKSPACE_EXECUTION_PREFIX } from "../../ax-workspace.ts";
 import type { PrivateQuestionExecution, PrivateQuestionRoute, PrivateReviewQuestionTask, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
@@ -14,6 +15,8 @@ const binding = Prisma.sql`q."taskId" = t.id AND t."privateReviewQuestion"
   AND t.trigger = 'SESSION_ASK' AND t.agent = 'codex'
   AND t."projectId" = v."projectId" AND t."mergeRequestIid" = v."mergeRequestIid"
   AND q."viewId" = v.id AND t.generation = q.generation AND t."headSha" = q."headSha"`;
+// Older AX tasks may have no runnerRoute marker. Docker is always explicit.
+const axQuestionRoute = Prisma.sql`COALESCE(t."payloadJson"->>'runnerRoute', 'ax') = 'ax'`;
 const currentBinding = Prisma.sql`${pinnedReviewQuestion} AND ${currentReviewQuestionView}`;
 const credentialReleased = Prisma.sql`NOT EXISTS (SELECT 1 FROM "AxCredentialReservation" r WHERE r."taskId" = t.id)`;
 
@@ -93,7 +96,7 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
       }>>(Prisma.sql`
         SELECT q.id AS "questionId", q."gitlabUserId", q.question, q.selection, q."stagedExecution"
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId" JOIN "Task" t ON t.id = q."taskId"
-        WHERE ${claimed(taskId, runOwner)} AND ${currentBinding} AND q.status = 'PENDING'`);
+        WHERE ${claimed(taskId, runOwner)} AND ${currentBinding} AND ${axQuestionRoute} AND q.status = 'PENDING'`);
       return row;
     },
     async stage(taskId, runOwner, execution, answer) {
@@ -105,7 +108,7 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
         UPDATE "ReviewViewQuestion" q
         SET "stagedAnswer" = ${text}, "stagedExecution" = ${identity}::jsonb
         FROM "ReviewView" v, t WHERE ${claimed(taskId, runOwner)}
-          AND q.status = 'PENDING' AND ${currentBinding} AND ${endedExecution(identity, true)}
+          AND q.status = 'PENDING' AND ${currentBinding} AND ${axQuestionRoute} AND ${endedExecution(identity, true)}
           AND (q."stagedExecution" IS NULL OR
             (q."stagedExecution" = ${identity}::jsonb AND q."stagedAnswer" = ${text}))`)) === 1;
     },
@@ -116,7 +119,7 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
         UPDATE "ReviewViewQuestion" q
         SET status = 'COMPLETED', answer = q."stagedAnswer", "stagedAnswer" = NULL, "stagedExecution" = NULL
         FROM "ReviewView" v, t WHERE ${claimed(taskId, runOwner)}
-          AND q.status = 'PENDING' AND ${currentBinding} AND q."stagedExecution" = ${identity}::jsonb AND ${endedExecution(identity, true)}
+          AND q.status = 'PENDING' AND ${currentBinding} AND ${axQuestionRoute} AND q."stagedExecution" = ${identity}::jsonb AND ${endedExecution(identity, true)}
           AND (t."payloadJson"#>'{axNativeResult,agentResult,execution}') @> ${identity}::jsonb
           AND ${credentialReleased} RETURNING q."taskId")
         UPDATE "Task" task SET status = 'COMPLETED', "completedAt" = (clock_timestamp() AT TIME ZONE 'UTC'),
@@ -134,8 +137,92 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
         ${lockedTask(taskId)}, finished AS (
         UPDATE "ReviewViewQuestion" q SET status = 'FAILED', "stagedAnswer" = NULL, "stagedExecution" = NULL
         FROM "ReviewView" v, t WHERE ${claimed(taskId, runOwner)}
-          AND q.status = 'PENDING' AND ${credentialReleased} AND ${evidence} RETURNING q."taskId")
+          AND q.status = 'PENDING' AND ${axQuestionRoute} AND ${credentialReleased} AND ${evidence} RETURNING q."taskId")
         UPDATE "Task" task SET status = 'FAILED', "completedAt" = (clock_timestamp() AT TIME ZONE 'UTC'),
+          "runOwner" = NULL, "runClaimUntil" = NULL
+        FROM finished WHERE task.id = finished."taskId"`)) === 1;
+    },
+  };
+}
+
+// Kept in the private question row: a generic Task must never contain the
+// rendered question, output, or an AX-shaped substitute for a Docker receipt.
+interface DockerQuestionScope {
+  taskId: string;
+  runOwner: string;
+  questionId: string;
+  gitlabUserId: number;
+  selection: ReviewViewAskSelection;
+}
+
+type DockerQuestionReceipt = DockerPrivateEvidenceResult["receipt"];
+type DockerQuestionIdentity = Omit<DockerQuestionReceipt, "exitCode" | "removed">;
+
+function dockerIdentity(execution: DockerQuestionIdentity, scope: DockerQuestionScope) {
+  if (execution.backend !== "docker" || execution.taskId !== scope.taskId ||
+      !/^[a-zA-Z0-9_-]{1,128}$/.test(execution.attemptId) ||
+      !/^[a-f0-9]{64}$/.test(execution.inputSha256) || !/^sha256:[a-f0-9]{64}$/.test(execution.imageId) ||
+      !/^[a-f0-9]{64}$/.test(execution.containerId)) return;
+  const { backend, taskId, attemptId, inputSha256, imageId, containerId } = execution;
+  return { backend, taskId, attemptId, inputSha256, imageId, containerId, runOwner: scope.runOwner };
+}
+
+function dockerScope(scope: DockerQuestionScope) {
+  return Prisma.sql`${claimed(scope.taskId, scope.runOwner)} AND ${currentBinding}
+    AND q.id = ${scope.questionId} AND q."gitlabUserId" = ${scope.gitlabUserId}
+    AND q.selection = ${JSON.stringify(scope.selection)}::jsonb AND q.status = 'PENDING'
+    AND t."payloadJson"->>'runnerRoute' = 'docker' AND t."runnerExecutionJson" IS NULL
+    AND ${credentialReleased}`;
+}
+
+const dockerTokensReleased = Prisma.sql`NOT EXISTS (
+  SELECT 1 FROM "ProxyTaskToken" token WHERE token."taskId" = t.id AND token."revokedAt" IS NULL
+    AND token."expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC'))`;
+
+function dockerCompletion(identity: ReturnType<typeof dockerIdentity>, receipt: DockerQuestionReceipt) {
+  return identity && receipt.exitCode === 0 && receipt.removed === true
+    ? { ...identity, exitCode: 0, removed: true, phase: "exited" }
+    : undefined;
+}
+
+/** Only internal execution code may supply receipts obtained from the runner.
+ * Create an inert container, bind it with claim(), then start only if claim()
+ * returned true. A lost claim reply is not evidence that it is safe to start. */
+export function postgresDockerPrivateQuestionReceipts(db: Pick<PrismaClient, "$executeRaw">) {
+  return {
+    async claim(scope: DockerQuestionScope, execution: DockerQuestionIdentity): Promise<boolean> {
+      const identity = dockerIdentity(execution, scope);
+      if (!identity) return false;
+      return (await db.$executeRaw(Prisma.sql`
+        ${lockedTask(scope.taskId)}
+        UPDATE "ReviewViewQuestion" q SET "stagedExecution" = ${JSON.stringify({ ...identity, phase: "claimed" })}::jsonb
+        FROM "ReviewView" v, t WHERE ${dockerScope(scope)}
+          AND q."stagedExecution" IS NULL AND q."stagedAnswer" IS NULL`)) === 1;
+    },
+    async stage(scope: DockerQuestionScope, receipt: DockerQuestionReceipt, answer: string): Promise<boolean> {
+      const identity = dockerIdentity(receipt, scope);
+      const completion = dockerCompletion(identity, receipt);
+      const text = answer.trim();
+      if (!completion || !identity || !text || text.length > 24_000) return false;
+      return (await db.$executeRaw(Prisma.sql`
+        ${lockedTask(scope.taskId)}
+        UPDATE "ReviewViewQuestion" q
+        SET "stagedAnswer" = ${text}, "stagedExecution" = ${JSON.stringify(completion)}::jsonb
+        FROM "ReviewView" v, t WHERE ${dockerScope(scope)} AND ${dockerTokensReleased}
+          AND ((q."stagedExecution" = ${JSON.stringify({ ...identity, phase: "claimed" })}::jsonb AND q."stagedAnswer" IS NULL)
+            OR (q."stagedExecution" = ${JSON.stringify(completion)}::jsonb AND q."stagedAnswer" = ${text}))`)) === 1;
+    },
+    async settle(scope: DockerQuestionScope, receipt: DockerQuestionReceipt): Promise<boolean> {
+      const completion = dockerCompletion(dockerIdentity(receipt, scope), receipt);
+      if (!completion) return false;
+      return (await db.$executeRaw(Prisma.sql`
+        ${lockedTask(scope.taskId)}, finished AS (
+          UPDATE "ReviewViewQuestion" q
+          SET status = 'COMPLETED', answer = q."stagedAnswer", "stagedAnswer" = NULL, "stagedExecution" = NULL
+          FROM "ReviewView" v, t WHERE ${dockerScope(scope)} AND ${dockerTokensReleased}
+            AND q."stagedExecution" = ${JSON.stringify(completion)}::jsonb AND q."stagedAnswer" IS NOT NULL
+          RETURNING q."taskId")
+        UPDATE "Task" task SET status = 'COMPLETED', "completedAt" = (clock_timestamp() AT TIME ZONE 'UTC'),
           "runOwner" = NULL, "runClaimUntil" = NULL
         FROM finished WHERE task.id = finished."taskId"`)) === 1;
     },

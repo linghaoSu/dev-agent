@@ -13,6 +13,7 @@ import { postgresReviewViewHoverDiffStore } from "../apps/server/src/modules/rev
 import { reviewViewAskSelection } from "../apps/server/src/modules/review-view/ask-selection.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
 import { composePrivateReviewQuestions } from "../apps/server/src/modules/review-view/private-question-composition.ts";
+import { postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "../apps/server/src/modules/review-view/question-task-postgres.ts";
 import { postgresReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-postgres.ts";
 import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/review-view/hover.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
@@ -232,7 +233,7 @@ describePrisma("private review view questions", () => {
     expect(await privateTasks.settle(taskId, owner, attempt)).toBe(false);
     expect(await questions.listForOwner(scope)).toMatchObject([{ status: "RUNNING", answer: null }]);
     await db.$executeRawUnsafe(`UPDATE "Task" SET "payloadJson" = $2::jsonb WHERE id = $1`, taskId,
-      JSON.stringify({ runnerRoute: "ax", axNativeResult: { agentResult: { execution: attempt } } }));
+      JSON.stringify({ axNativeResult: { agentResult: { execution: attempt } } }));
     expect(await worker.settle(taskId, owner, attempt)).toBe(true);
     expect(await tasks.getTask(taskId)).toMatchObject({ status: "COMPLETED" });
     expect(await questions.listForOwner(scope)).toMatchObject([{ answer: "Owner-only answer" }]);
@@ -300,6 +301,86 @@ describePrisma("private review view questions", () => {
     await db.$executeRawUnsafe('DELETE FROM "Task" WHERE id IN ($1, $2, $3)', taskId, pending!.taskId, ordinary.id);
     expect(await tasks.getTask(ordinary.id)).toBeUndefined();
     expect(await events()).toMatchObject([{ taskId: ordinary.id, totalTokens: 50 }]);
+  });
+
+  it("binds one Docker container before dispatch and publishes only its exact owner-visible receipt", async () => {
+    const db = await freshPrismaClient();
+    const secondDb = await freshPrismaClient({ truncate: false });
+    const store = new PrismaTaskStore(db);
+    const firstReplica = postgresDockerPrivateQuestionReceipts(db as Parameters<typeof postgresDockerPrivateQuestionReceipts>[0]);
+    const secondReplica = postgresDockerPrivateQuestionReceipts(secondDb as Parameters<typeof postgresDockerPrivateQuestionReceipts>[0]);
+    const privateTasks = postgresPrivateQuestionTasks(db as unknown as Parameters<typeof postgresPrivateQuestionTasks>[0]);
+    const questions = postgresReviewViewQuestions({ $queryRaw: db.$queryRaw.bind(db), $executeRaw: db.$executeRaw!.bind(db) });
+    const project = { id: 7, pathWithNamespace: "sample/review" };
+    const mergeRequest = { iid: 3, sourceBranch: "feature", targetBranch: "main" };
+    const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
+    const mr = { projectId: project.id, mergeRequestIid: mergeRequest.iid, generation: 1, headSha };
+    await store.upsertMergeRequestLifecycle({ ...mr, status: "OPEN", containerId: "", workspacePath: "" });
+    const producer = await store.createTask({ trigger: "MR_REVIEW_VIEW", agent: "codex", project, mergeRequest,
+      generation: mr.generation, headSha, payload: {} });
+    const { view } = await store.createReviewView({ ...mr, baseSha, startSha, reviewTaskId: producer.id, status: "GENERATING" });
+    await store.updateReviewView(view.id, { status: "READY", viewTaskId: producer.id });
+    const selection = { viewId: view.id, viewTaskId: producer.id, projectId: project.id, generation: mr.generation,
+      iid: mergeRequest.iid, fileId: "renamed-file", anchor: { hunkId: "hunk", side: "old" as const, line: 12 },
+      position: { oldPath: "old.ts", newPath: "new.ts", oldLine: 12, baseSha, startSha, headSha } };
+    const viewer = { viewId: view.id, projectId: project.id, gitlabUserId: 31 };
+    const expiresAt = new Date(Date.now() + 60_000);
+    const question = "Private synthetic question";
+    const answer = "Private synthetic answer";
+    const created = await privateTasks.create(viewer, randomUUID(), selection, question, expiresAt);
+    if (!created) throw new Error("Could not create the private question fixture");
+    const runOwner = "owner";
+    const scope = { ...created, runOwner, gitlabUserId: viewer.gitlabUserId, selection };
+    const execution = { backend: "docker" as const, taskId: created.taskId, attemptId: "attempt-one",
+      inputSha256: "1".repeat(64), imageId: `sha256:${"2".repeat(64)}`, containerId: "3".repeat(64) };
+    const receipt = { ...execution, exitCode: 0 as const, removed: true as const };
+    await db.$executeRawUnsafe(`UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = $3 WHERE id = $1`,
+      created.taskId, runOwner, expiresAt);
+    expect(await firstReplica.claim(scope, execution)).toBe(false);
+    // Simulate an already-selected, persisted Docker route. The production
+    // producer remains AX-only until the runtime and network are wired.
+    await db.$executeRawUnsafe(`UPDATE "Task" SET "payloadJson" = '{"runnerRoute":"docker"}'::jsonb WHERE id = $1`, created.taskId);
+    expect(await privateTasks.load(created.taskId, runOwner)).toBeUndefined();
+    expect(await privateTasks.fail(created.taskId, runOwner, { beforeDispatch: true })).toBe(false);
+    expect(await firstReplica.claim({ ...scope, gitlabUserId: 32 }, execution)).toBe(false);
+    expect(await firstReplica.claim({ ...scope, selection: { ...selection, fileId: "other" } }, execution)).toBe(false);
+    expect(await firstReplica.stage(scope, receipt, answer)).toBe(false);
+    expect((await Promise.all([firstReplica.claim(scope, execution), secondReplica.claim(scope, execution)])).sort()).toEqual([false, true]);
+    expect(await secondReplica.claim(scope, { ...execution, attemptId: "attempt-two" })).toBe(false);
+    expect(await firstReplica.settle(scope, receipt)).toBe(false);
+    expect(await firstReplica.stage(scope, { ...receipt, containerId: "4".repeat(64) }, answer)).toBe(false);
+    expect(await firstReplica.stage(scope, { ...receipt, inputSha256: "5".repeat(64) }, answer)).toBe(false);
+    const unremoved = { ...receipt, removed: false } as unknown as typeof receipt;
+    expect(await firstReplica.stage(scope, unremoved, answer)).toBe(false);
+    const unsuccessful = { ...receipt, exitCode: 1 } as unknown as typeof receipt;
+    expect(await firstReplica.stage(scope, unsuccessful, answer)).toBe(false);
+    await db.$executeRawUnsafe(`UPDATE "Task" SET "runOwner" = 'replacement' WHERE id = $1`, created.taskId);
+    expect(await firstReplica.stage({ ...scope, runOwner: "replacement" }, receipt, answer)).toBe(false);
+    await db.$executeRawUnsafe(`UPDATE "Task" SET "runOwner" = $2, "runClaimUntil" = CURRENT_TIMESTAMP - INTERVAL '1 second' WHERE id = $1`, created.taskId, runOwner);
+    expect(await firstReplica.stage(scope, receipt, answer)).toBe(false);
+    await db.$executeRawUnsafe(`UPDATE "Task" SET "runClaimUntil" = $2 WHERE id = $1`, created.taskId, expiresAt);
+
+    const token = "6".repeat(64);
+    await store.createProxyTaskToken({ tokenHash: token, taskId: created.taskId, credentialId: "fixture", expiresAt: expiresAt.toISOString() });
+    expect(await firstReplica.stage(scope, receipt, answer)).toBe(false);
+    await store.revokeProxyTaskTokens({ tokenHash: token });
+    expect(await firstReplica.stage(scope, receipt, answer)).toBe(true);
+    expect(await secondReplica.stage(scope, receipt, answer)).toBe(true);
+    expect(await secondReplica.stage(scope, receipt, "Replacement")).toBe(false);
+    expect(await questions.listForOwner(viewer)).toMatchObject([{ answer: null, status: "RUNNING" }]);
+    await db.$executeRawUnsafe(`UPDATE "MergeRequestLifecycle" SET "headSha" = $3 WHERE "projectId" = $1 AND "mergeRequestIid" = $2`,
+      project.id, mergeRequest.iid, "d".repeat(40));
+    expect(await firstReplica.settle(scope, receipt)).toBe(false);
+    await db.$executeRawUnsafe(`UPDATE "MergeRequestLifecycle" SET "headSha" = $3 WHERE "projectId" = $1 AND "mergeRequestIid" = $2`,
+      project.id, mergeRequest.iid, headSha);
+    expect((await Promise.all([firstReplica.settle(scope, receipt), secondReplica.settle(scope, receipt)])).sort()).toEqual([false, true]);
+    const saved = await store.getTask(created.taskId);
+    expect(saved).toMatchObject({ privateReviewQuestion: true, status: "COMPLETED", payload: { runnerRoute: "docker" } });
+    expect(saved?.runnerExecution).toBeUndefined();
+    expect(JSON.stringify(saved)).not.toContain(question);
+    expect(JSON.stringify(saved)).not.toContain(answer);
+    expect(await questions.listForOwner(viewer)).toMatchObject([{ answer, status: "COMPLETED" }]);
+    expect(await questions.listForOwner({ ...viewer, gitlabUserId: 32 })).toEqual([]);
   });
 
 });
