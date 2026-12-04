@@ -8,6 +8,11 @@ on:
       - 'fixtures/ax-selenium/*.mjs'
       - 'docker/ci-agent-selenium.mjs'
       - 'docker/ax-browser-screenshot.mjs'
+      - 'deploy/examples/selenium-preview.nginx.conf'
+      - 'scripts/selenium-preview-relay.mjs'
+      - 'scripts/test-selenium-authenticated-preview.sh'
+      - 'tests/selenium-preview-nginx.integration.test.ts'
+      - 'tests/fixtures/selenium-preview-display/assert-readonly-input.py'
   workflow_dispatch:
 
 permissions:
@@ -112,5 +117,28 @@ jobs:
         with:
           name: ax-selenium-screenshot
           path: ${{ runner.temp }}/selenium-receipt/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  authenticated-preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - run: sudo apt-get update && sudo apt-get install -y libxtst6 nginx novnc websockify x11-utils x11vnc xvfb
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @ci-agent/server prisma:generate
+      - run: bash scripts/test-selenium-authenticated-preview.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: selenium-authenticated-preview
+          path: ${{ runner.temp }}/selenium-live-preview/
           if-no-files-found: ignore
           retention-days: 14

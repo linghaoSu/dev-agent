@@ -1,10 +1,11 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 // @ts-expect-error ws is installed without declarations in this repository.
 import WebSocket, { WebSocketServer } from "ws";
 import { describe, expect, it, vi } from "vitest";
@@ -195,4 +196,91 @@ describe.runIf(process.env.SELENIUM_TEST_NGINX === "1")("Selenium preview with N
       await rm(root, { recursive: true, force: true });
     }
   }, 15_000);
+});
+
+describe.runIf(process.env.SELENIUM_TEST_LIVE_DISPLAY === "1")("Authenticated preview of a real read-only display", () => {
+  it("lets a non-initiator view without accepting their raw pointer or keyboard input", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "selenium-preview-live-"));
+    const noVnc = "http://127.0.0.1:7900";
+    const config = loadConfig({
+      PUBLIC_BASE_URL: origin,
+      GITLAB_OAUTH_CLIENT_ID: "preview-test", GITLAB_OAUTH_CLIENT_SECRET: "preview-test-secret",
+      GITLAB_USER_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
+    });
+    const store = new InMemoryStore();
+    const task = await store.createTask({
+      trigger: "SLASH_REVIEW", agent: "codex", project: { id: 1, pathWithNamespace: "synthetic/preview" },
+      triggerActor: { gitlabUserId: 7, username: "initiator" }, payload: {},
+    });
+    await store.updateTask(task.id, { status: "RUNNING" });
+    const socketPath = `${preview}/${task.id}/websockify`;
+    const userAuth = new GitLabUserAuth(config, store);
+    const authenticate = userAuth.authenticate.bind(userAuth);
+    const hasProjectAccess = vi.spyOn(userAuth, "hasProjectAccess").mockResolvedValue(false);
+    const viewerId = 42;
+    expect(viewerId).not.toBe(task.triggerActor?.gitlabUserId);
+    vi.spyOn(userAuth, "authenticate").mockImplementation(async request => request.headers.cookie === cookie
+      ? { id: viewerId, username: "viewer", scopes: ["read_api"], accessToken: "synthetic-read-token",
+        accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() }
+      : authenticate(request));
+    const app = await createEnforceServerApp({ config, store, userAuth, runner: {} as AgentRunner, queue: {} as TaskQueueAdapter });
+    const relay = createPreviewRelay({ taskId: task.id, upstreamUrl: "ws://127.0.0.1:7900/websockify" });
+    let ingress: Awaited<ReturnType<typeof nginxFixture>> | undefined;
+    let bridge: ReturnType<typeof createTcpServer> | undefined;
+    try {
+      const api = await app.listen({ host: "127.0.0.1", port: 0 });
+      relay.server.listen(0, "127.0.0.1");
+      await once(relay.server, "listening");
+      const relayPort = (relay.server.address() as AddressInfo).port;
+      ingress = await nginxFixture(root, api, noVnc, `http://127.0.0.1:${relayPort}`);
+      const { base } = ingress;
+      expect((await fetch(base + preview + "/vnc.html")).status).toBe(401);
+      expect(await socketResult(base, { origin }, socketPath)).toBe(401);
+      const headers = { cookie, origin };
+      const page = await fetch(base + preview + "/vnc.html", { headers });
+      expect(page.status).toBe(200);
+      expect(await page.text()).toMatch(/noVNC/u);
+      expect(await socketResult(base, headers, preview + "/other-task/websockify")).toBe(404);
+      const socketUrl = base.replace(/^http/u, "ws") + socketPath;
+      // Adapt the existing raw RFB probe to the authenticated WebSocket. It
+      // verifies a framebuffer response after sending input and observes X11
+      // while the connection is still open.
+      bridge = createTcpServer(connection => {
+        connection.pause();
+        const websocket = new WebSocket(socketUrl, ["binary"], { headers, handshakeTimeout: 3000 });
+        websocket.on("open", () => connection.resume());
+        websocket.on("message", (data: Buffer) => connection.write(data));
+        websocket.on("close", () => connection.destroy());
+        websocket.on("error", () => connection.destroy());
+        connection.on("data", data => websocket.send(data));
+        connection.on("error", () => websocket.terminate());
+        connection.on("close", () => websocket.terminate());
+      });
+      bridge.listen(0, "127.0.0.1");
+      await once(bridge, "listening");
+      const result = await promisify(execFile)("python3", ["tests/fixtures/selenium-preview-display/assert-readonly-input.py"], {
+        timeout: 10_000,
+        env: { ...process.env, PREVIEW_RFB_PORT: String((bridge.address() as AddressInfo).port) },
+      });
+      expect(result.stdout).toContain("without relaying key or mouse input");
+      expect(hasProjectAccess).not.toHaveBeenCalled();
+      const openViewer = new WebSocket(socketUrl, ["binary"], { headers, handshakeTimeout: 3000 });
+      const closed = once(openViewer, "close");
+      try {
+        const [banner] = await once(openViewer, "message");
+        expect(banner.toString()).toBe("RFB 003.008\n");
+        await relay.stop();
+        await closed;
+      } finally {
+        openViewer.terminate();
+      }
+      console.log("Live noVNC: authenticated non-initiator saw the framebuffer, anonymous denied, input held at X11 and relay drained.");
+    } finally {
+      bridge?.close();
+      await ingress?.stop();
+      await relay.stop();
+      await app.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 25_000);
 });
