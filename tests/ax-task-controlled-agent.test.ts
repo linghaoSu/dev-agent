@@ -443,6 +443,9 @@ describe("AX original controlled agent reservation adapter", () => {
     expect(h.prepare).not.toHaveBeenCalled(); expect(h.release).not.toHaveBeenCalled();
     f.options.codexResumeSessionId = "legacy-session";
     await expect(runTaskAxControlledAgent(f)).rejects.toThrow("does not support legacy resume"); expect(h.factory).toBeUndefined();
+    delete f.options.codexResumeSessionId;
+    f.options.continuation = { kind: "resume", id: "intent-session" };
+    await expect(runTaskAxControlledAgent(f)).rejects.toThrow("does not support legacy resume"); expect(h.factory).toBeUndefined();
   });
   it("keeps an existing controlled runtime pending on claim loss before reacquiring reservations", async () => {
     const f = await savedFixture(); h.task.runClaimUntil = new Date(Date.now() - 1_000).toISOString();

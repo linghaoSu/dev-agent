@@ -560,6 +560,7 @@ describe("AX execution checkpoint coordinator", () => {
     [{ codexForkSessionId: "parent-session" }, "fork parent-session"],
     [{ continuation: { kind: "fork", id: "parent-session" }, codexForkSessionId: "ignored-parent" }, "fork parent-session"],
     [{ codexResumeSessionId: "chosen-session", codexForkSessionId: "ignored-parent" }, "resume chosen-session"],
+    [{ continuation: { kind: "resume", id: "chosen-session" }, codexResumeSessionId: "ignored-parent" }, "resume chosen-session"],
   ] as const)("seals the Codex noninteractive continuation in the AX request (%j)", async (continuation, argv) => {
     const repository = path.join(fileRoot, "repo-continuation");
     await mkdir(repository);
