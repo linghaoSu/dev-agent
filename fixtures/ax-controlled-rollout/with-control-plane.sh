@@ -154,9 +154,10 @@ spec:
       containers:
         - name: native-wire
           image: $AX_RUNNER_IMAGE
-          command: ["node", "/opt/fixture/native-wire.mjs"]
+          command: ["node", "--input-type=module", "-e"]
+          args: ['const { startNativeWire } = await import("/opt/fixture/native-wire.mjs"); await startNativeWire();']
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
-          readinessProbe: {tcpSocket: {port: 8080}}
+          readinessProbe: {httpGet: {path: /receipt, port: 8080}}
           volumeMounts:
             - {name: tls, mountPath: /run/fixture, readOnly: true}
             - {name: code, mountPath: /opt/fixture, readOnly: true}
@@ -225,9 +226,17 @@ spec:
           volumeMounts: [{name: substrate-auth, mountPath: /run/fixture, readOnly: true}]
       volumes: [{name: substrate-auth, secret: {secretName: fixture-substrate-auth}}]
 YAML
-kubectl_kind -n "$namespace" rollout status deployment/native-wire --timeout=120s
-kubectl_kind -n "$namespace" rollout status deployment/redis --timeout=120s
-kubectl_kind -n "$namespace" rollout status deployment/ax-control --timeout=120s
+wait_for_fixture() {
+  local name=$1
+  if kubectl_kind -n "$namespace" rollout status "deployment/$name" --timeout=120s; then return; fi
+  kubectl_kind -n "$namespace" get pods -o json |
+    jq -c --arg name "$name" '[.items[] | .status.containerStatuses[]? | select(.name == $name) |
+      {ready, restartCount, waiting: .state.waiting.reason, exit: .state.terminated.exitCode, reason: .state.terminated.reason}]' >&2
+  return 1
+}
+wait_for_fixture native-wire
+wait_for_fixture redis
+wait_for_fixture ax-control
 
 # Keep forwards and credentials alive only while the caller runs.
 forward() {
