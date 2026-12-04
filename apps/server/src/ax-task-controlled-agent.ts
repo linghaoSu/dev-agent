@@ -68,8 +68,14 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
     || !Number.isSafeInteger(actor?.gitlabUserId) || (actor?.gitlabUserId ?? 0) < 1 || !Number.isSafeInteger(input.timeoutMs) || input.timeoutMs < 1 || input.timeoutMs > 2_147_483_647) {
     initialFailure("AX controlled agent differs from the prepared task workspace or actor");
   }
-  const overrides = input.options.codexConfigOverrides ?? [];
-  if (requestedBatchResumeId(input.options) || overrides.length > 1 || overrides.some(value => !/^model_reasoning_effort=(low|medium|high|xhigh)$/.test(value)) || input.options.extraArgs?.length
+  // The model is bound in the controlled launch. Only its exact legacy pair
+  // may be dropped, and only one reasoning preference can reach the bridge.
+  const [effortOverride, conflictingOverride] = (input.options.codexConfigOverrides ?? [])
+    .filter(value => value !== `model=${input.runtime.model}`);
+  const reasoningEffort = /^model_reasoning_effort=(low|medium|high|xhigh)$/.exec(effortOverride ?? "")?.[1] as
+    "low" | "medium" | "high" | "xhigh" | undefined;
+  if (requestedBatchResumeId(input.options) || conflictingOverride !== undefined ||
+    (effortOverride !== undefined && reasoningEffort === undefined) || input.options.extraArgs?.length
     || input.options.executables?.codex && input.options.executables.codex !== input.runtime.executable) {
     initialFailure("AX controlled agent does not support legacy resume or additional native arguments");
   }
@@ -172,7 +178,7 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
         executionRoot: AX_WORKSPACE_ROOT, executionId, executable: input.runtime.executable, executableHash: input.runtime.executableHash,
         // Preserve the original --yolo task behavior inside its dedicated AX
         // sandbox, including Git/network tools. CLI input cannot change this.
-        sandbox: "danger-full-access", ...(overrides[0] ? { reasoningEffort: overrides[0].split("=")[1] as "low" | "medium" | "high" | "xhigh" } : {}),
+        sandbox: "danger-full-access", ...(reasoningEffort ? { reasoningEffort } : {}),
         pins: input.runtime.pins, isolationPolicy: input.runtime.isolationPolicy,
         ...(input.writeScope ? { writeScope: input.writeScope } : {}),
         environment: { GITLAB_PROJECT: task.project.pathWithNamespace, ...(input.options.sourceBranch ? { GITLAB_PROJECT_BRANCH: input.options.sourceBranch } : {}),

@@ -1905,17 +1905,13 @@ export class Worker {
               const { runTaskAxControlledAgent } = await import("./ax-task-controlled-agent.ts");
               const { taskControlHash, assertTaskControlTaskSnapshot } = await import("./task-control.ts");
               const { ControlledMrProofError } = await import("./task-controlled-writer.ts");
-              // The model becomes a fixed thread/start field rather than a
-              // legacy exec argument. Every other native override remains
-              // explicit and is validated by the controlled adapter.
-              const controlledOptions = { ...options, codexConfigOverrides: options.codexConfigOverrides?.filter(value => value !== `model=${model}`) };
               // Old saved launches remain frozen, including a missing scope.
               const writeScope = savedLaunch ? savedLaunch.writeScope
                 : executionTask.mergeRequest && taskWritesToRepo(executionTask)
                   ? await this.freezeControlledMrWriterScope(executionTask) : undefined;
               return runTaskAxControlledAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
                 taskRef: (await import("./ax-task-sandbox.ts")).taskAxSandboxRef(executionTask), taskId: executionTask.id, runOwner,
-                stage: "initial", options: controlledOptions, injection, privateFiles: axFiles?.privateFiles, timeoutMs: ax.timeoutMs, redactor: state.persistRedactor,
+                stage: "initial", options, injection, privateFiles: axFiles?.privateFiles, timeoutMs: ax.timeoutMs, redactor: state.persistRedactor,
                 controlStore: ax.controlled.store, runtime: { ...runtime, model, modelProvider: savedLaunch?.modelProvider ?? "openai" },
                 onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); },
                 writeScope,
