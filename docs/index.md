@@ -1,11 +1,26 @@
-# Dev Agent
+---
+layout: home
 
-Dev Agent connects a self-hosted service to GitLab so your team can request code reviews, work on issues, and follow each task in a browser console.
+hero:
+  name: Dev Agent
+  text: Code review and issue work in GitLab
+  tagline: Run coding agents in isolated workspaces on infrastructure you control.
+  actions:
+    - theme: brand
+      text: Deploy Dev Agent
+      link: /guide/getting-started
+    - theme: alt
+      text: Explore the documentation
+      link: /overview
 
-## Deploy your first instance
-
-[Get started](./guide/getting-started.md) walks through a source checkout, the Docker Compose services, and connecting a GitLab project. The [deployment guide](./operations/deploy.md) covers configuration and optional components.
-
-## Use an instance
-
-[Use Dev Agent](./guide/using-dev-agent.md) explains how to trigger a task from GitLab, find its result, and use the console. The [roadmap](./roadmap.md) distinguishes available features from work still in progress.
+features:
+  - title: Use an instance
+    details: Trigger a review, approve a plan, or follow the resulting task in the console.
+    link: /guide/using-dev-agent
+  - title: Run an instance
+    details: Configure GitLab access, runner images, storage, and upgrades.
+    link: /operations/deploy
+  - title: Contribute
+    details: Follow a task from its webhook through the runner and verify your changes.
+    link: /development/
+---

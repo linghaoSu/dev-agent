@@ -22,12 +22,13 @@ const handbook = [
 
 function navigation(locale: 'en' | 'zh') {
   const prefix = locale === 'zh' ? '/zh' : ''
+  const overview = { text: locale === 'zh' ? '文档总览' : 'Overview', link: prefix + '/overview' }
   const localizedLink = (page: (typeof guides)[number]) => ({ text: page[locale], link: prefix + page.link })
   const guideItems = guides.map(localizedLink)
   const [handbookHome, ...handbookItems] = handbook.map(localizedLink)
   return {
-    nav: [guideItems[0], guideItems[1], handbookHome, guideItems[5]],
-    sidebar: [...guideItems, { ...handbookHome, collapsed: false, items: handbookItems }],
+    nav: [overview, guideItems[0], guideItems[1], handbookHome, guideItems[5]],
+    sidebar: [overview, ...guideItems, { ...handbookHome, collapsed: false, items: handbookItems }],
   }
 }
 
