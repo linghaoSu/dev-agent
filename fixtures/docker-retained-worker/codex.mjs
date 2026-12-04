@@ -8,7 +8,8 @@ if (process.argv.includes("--version")) {
 } else if (process.argv[2] === "login" && process.argv[3] === "status") {
   console.log("Synthetic fixture is authenticated");
 } else {
-  const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  console.error("retained fixture reached synthetic command");
+  const head = execFileSync("git", ["-c", `safe.directory=${process.cwd()}`, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   appendFileSync("/tmp/retained-worker-starts", `${process.pid} ${head}\n`);
   for (let attempts = 0; !existsSync("/tmp/retained-worker-release"); attempts++) {
     if (attempts === 240) throw Error("Fixture execution was not released");

@@ -103,6 +103,15 @@ async function scenario() {
     const original = await observe("first retained launch", async () => {
       const current = await store.getTask(task.id);
       const authFailure = /^(codex (?:auth check|preflight) failed with exit code [0-9]+)$/.exec(current?.errorMessage ?? "")?.[1];
+      if (current && !["PENDING", "RUNNING"].includes(current.status)) {
+        const diagnostics = (await store.getLogs(task.id)).map(({ message }) => message).join("\n");
+        console.error(JSON.stringify({
+          enteredFixture: diagnostics.includes("retained fixture reached synthetic command"),
+          unsafeGitDirectory: diagnostics.includes("detected dubious ownership"),
+          gitReadFailed: diagnostics.includes("rev-parse HEAD"),
+          missingExecutable: diagnostics.includes("not found"),
+        }));
+      }
       assert(current && ["PENDING", "RUNNING"].includes(current.status),
         `First Worker ended before the synthetic start: ${current?.status}${authFailure ? ` (${authFailure})` : ""}`);
       if (!current.containerId || !current.runOwner) return;
