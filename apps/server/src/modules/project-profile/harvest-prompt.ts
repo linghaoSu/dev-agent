@@ -6,7 +6,8 @@
  */
 import { PROFILE_RULE_CATEGORIES, PROFILE_RULE_LIMITS, PROFILE_RULE_STRENGTHS, PROFILE_RULE_TRIGGERS } from "@ci-agent/shared";
 
-import { dockerProjectPlatformInputPath, PROFILE_HARVEST_INPUT_FILE } from "../../ports/project-platform-input.ts";
+import { PROFILE_HARVEST_INPUT_FILE } from "../../ports/project-platform-input.ts";
+import { dockerProjectPlatformInputPath } from "../../workspace-container-path.ts";
 
 /** The file phase 1 writes into the task's scratch directory. */
 export { PROFILE_HARVEST_INPUT_FILE } from "../../ports/project-platform-input.ts";
