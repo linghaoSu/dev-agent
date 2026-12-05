@@ -10,6 +10,7 @@ on:
       - 'docker/playwright-*.mjs'
       - 'docker/ci-agent-playwright.mjs'
       - 'docker/playwright-runtime/**'
+      - 'packages/runner/src/launch-command.ts'
       - 'packages/runner/src/docker-runner.ts'
       - 'packages/runner/src/docker-playwright-egress.ts'
       - 'apps/server/src/worker.ts'
