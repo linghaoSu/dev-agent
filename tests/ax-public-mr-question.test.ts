@@ -123,6 +123,27 @@ describe("AX public MR question admission", () => {
     expect(task?.payload).not.toHaveProperty("runnerContextReuse");
   });
 
+  it("skips a newer empty publication without a zero-findings receipt", async () => {
+    const f = await fixture();
+    const { store } = f.request;
+    const older = (await store.getTask(f.source.id))!;
+    const newer = { ...older, id: "unpublished-findings", statusNoteId: "91", publishedReviewDiscussions: [] };
+    vi.spyOn(store, "listTaskGroupTasks").mockResolvedValue([newer, older]);
+    f.request.config.botUsername = "fixture-bot";
+    const gitlab = f.request.gitlabClient!;
+    gitlab.getCurrentUser = vi.fn(async () => ({ id: 5, username: "fixture-bot" }));
+    gitlab.getMergeRequestNote = vi.fn(async (_project, _iid, id) => String(id) === "91" ? {
+      id: 91, project_id: 42, noteable_id: 80, noteable_iid: 8, noteable_type: "MergeRequest",
+      author: { id: 5 }, system: false, internal: false, body: "Review contained findings but none were published.",
+    } : f.note);
+
+    const queued = await queueAxPublicMrQuestion(f.request);
+    expect(queued.status).toBe("queued");
+    expect((await store.getTask(String(queued.taskId)))?.payload).toMatchObject({
+      axPublicMrQuestion: { reviewTaskId: older.id },
+    });
+  });
+
   it("pins the requester's published review even when the shared view belongs to another reviewer", async () => {
     const f = await fixture();
     const { store } = f.request;

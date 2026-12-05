@@ -103,7 +103,7 @@ export async function cancelActiveMergeRequestTasks(
   store: TaskStore,
   queue: TaskQueueAdapter,
   statusReporter: ServerAppDependencies["statusReporter"],
-  runner: AgentRunner,
+  runner: Pick<AgentRunner, "cancelTask">,
   config: AppConfig,
   options: CancelTaskOptions = {},
 ): Promise<void> {
@@ -164,7 +164,7 @@ export async function cancelTaskIfActive(
   errorMessage?: string,
   queue?: TaskQueueAdapter,
   statusReporter?: ServerAppDependencies["statusReporter"],
-  runner?: AgentRunner,
+  runner?: Pick<AgentRunner, "cancelTask">,
   config?: AppConfig,
   options: CancelTaskOptions = {},
 ): Promise<boolean> {
@@ -224,7 +224,7 @@ export async function cancelMergeRequestReviewTask(
   store: TaskStore,
   queue: TaskQueueAdapter,
   statusReporter: ServerAppDependencies["statusReporter"],
-  runner: AgentRunner,
+  runner: Pick<AgentRunner, "cancelTask">,
   config: AppConfig,
   options: CancelTaskOptions & { errorMessage?: string } = {},
 ): Promise<boolean> {
@@ -287,7 +287,7 @@ export async function stopMergeRequestContainer(
   mergeRequestIid: number,
   recordedContainerId: string | undefined,
   generation: number,
-  runner: AgentRunner,
+  runner: Pick<AgentRunner, "stopPersistentContainer">,
   backend: AppConfig["runnerBackend"],
 ): Promise<void> {
   // Only a Docker-backed deployment owns persistent MR containers. Docker

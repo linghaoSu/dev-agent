@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { GitLabResponseTooLargeError, type GitLabMergeRequestDetails, type GitLabMergeRequestDiffVersion } from "../packages/gitlab/src/client.ts";
 import type { Task } from "../packages/shared/src/types.ts";
-import { loadAxMrAskContext } from "../apps/server/src/ax-mr-ask-context.ts";
+import { loadReviewQuestionContext } from "../apps/server/src/review-question-context.ts";
 import { prepareAxTaskFiles } from "../apps/server/src/ax-task-files.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { buildPrompt } from "../apps/server/src/prompts.ts";
@@ -68,8 +68,8 @@ describe("AX MR /ask diff context", () => {
     if (!selected.ok) throw new Error("missing range");
     expect(selected.selection.position.lineRange).toMatchObject({ start: { type: "old" }, end: { type: "new" } });
     const input = fixture();
-    const first = await loadAxMrAskContext({ ...input, selection: selected.selection });
-    const second = await loadAxMrAskContext({ ...fixture(), selection: selected.selection });
+    const first = await loadReviewQuestionContext({ ...input, selection: selected.selection });
+    const second = await loadReviewQuestionContext({ ...fixture(), selection: selected.selection });
     expect(first).toBe(second);
     expect(JSON.parse(first).mergeRequest.selection).toEqual({
       anchor: selected.selection.anchor, position: selected.selection.position, status: "available",
@@ -101,7 +101,7 @@ describe("AX MR /ask diff context", () => {
           diff: "@@ -1 +1 @@\n-" + "X".repeat(70_000) + `\n+unrelated\n@@ -${line} +${line} @@\n-old selected\n+new selected` },
       ],
     });
-    const context = JSON.parse(await loadAxMrAskContext({ ...input, selection: selected.selection }));
+    const context = JSON.parse(await loadReviewQuestionContext({ ...input, selection: selected.selection }));
     expect(context.mergeRequest.selection).toMatchObject({
       status: "available", position: { oldPath, newPath },
       lines: [{ oldLine: line, text: "old selected" }, { newLine: line, text: "new selected" }],
@@ -120,7 +120,7 @@ describe("AX MR /ask diff context", () => {
         diff: "@@ -1,2 +1,2 @@\n-old\n+new\n " + "X".repeat(17 * 1024),
       }],
     });
-    const context = JSON.parse(await loadAxMrAskContext({ ...input, selection: selected.selection }));
+    const context = JSON.parse(await loadReviewQuestionContext({ ...input, selection: selected.selection }));
     expect(context.mergeRequest.selection).toMatchObject({
       status: "available", lines: [{ oldLine: 1, text: "old" }, { newLine: 1, text: "new" }],
     });
@@ -135,7 +135,7 @@ describe("AX MR /ask diff context", () => {
     if (!selected.ok) throw new Error("missing selection");
     const input = fixture();
     input.gitlab.getMergeRequest.mockResolvedValue({ ...mr, diff_refs: { ...mr.diff_refs, base_sha: anotherSha } });
-    await expect(loadAxMrAskContext({ ...input, selection: selected.selection })).rejects.toThrow("selection does not match");
+    await expect(loadReviewQuestionContext({ ...input, selection: selected.selection })).rejects.toThrow("selection does not match");
     expect(input.gitlab.listMergeRequestDiffVersions).not.toHaveBeenCalled();
   });
 
@@ -146,7 +146,7 @@ describe("AX MR /ask diff context", () => {
     input.gitlab.getMergeRequestDiffVersion.mockResolvedValueOnce({ ...version, internal: "",
       diffs: [{ old_path: "src/run.ts", new_path: "src/run.ts", diff: "", collapsed: true }],
     });
-    const context = JSON.parse(await loadAxMrAskContext({ ...input, selection: selected.selection }));
+    const context = JSON.parse(await loadReviewQuestionContext({ ...input, selection: selected.selection }));
     expect(context.mergeRequest.selection).toMatchObject({
       status: "unavailable", reason: "selected_lines_not_in_gitlab_diff",
     });
@@ -183,7 +183,7 @@ describe("AX MR /ask diff context", () => {
 
   it("reads only the pinned diff version, then delivers bounded evidence in a private execution file", async () => {
     const input = fixture();
-    const askContext = await loadAxMrAskContext(input);
+    const askContext = await loadReviewQuestionContext(input);
     expect(input.gitlab.getMergeRequestDiffVersion).toHaveBeenCalledWith(1001, 46, 9, expect.any(AbortSignal));
     expect(input.stillCurrent).toHaveBeenCalledTimes(2);
     expect(JSON.parse(askContext)).toEqual({
@@ -214,7 +214,7 @@ describe("AX MR /ask diff context", () => {
       { ...file, renamed_file: true, old_path: "a".repeat(65_536) },
       { ...file, renamed_file: true, collapsed: undefined },
     ] });
-    const result = JSON.parse(await loadAxMrAskContext(input));
+    const result = JSON.parse(await loadReviewQuestionContext(input));
     expect(result.mergeRequest).toMatchObject({ incomplete: true, omittedFiles: 5 });
     expect(result.files).toEqual([
       { oldPath: "src/old.ts", newPath: "src/new.ts", diff: "", renamedFile: true },
@@ -228,15 +228,15 @@ describe("AX MR /ask diff context", () => {
     input.gitlab.getMergeRequestDiffVersion.mockResolvedValueOnce({
       ...await input.gitlab.getMergeRequestDiffVersion(), merge_request_id: 307,
     });
-    await expect(loadAxMrAskContext(input)).rejects.toThrow("does not match the pinned merge request version");
+    await expect(loadReviewQuestionContext(input)).rejects.toThrow("does not match the pinned merge request version");
     input.gitlab.getMergeRequest.mockResolvedValueOnce({ ...mr, project_id: 3402 });
-    await expect(loadAxMrAskContext(input)).rejects.toThrow("diff refs do not match");
+    await expect(loadReviewQuestionContext(input)).rejects.toThrow("diff refs do not match");
   });
 
   it("marks the entire pinned version omitted when the GitLab response exceeds its byte budget", async () => {
     const input = fixture();
     input.gitlab.getMergeRequestDiffVersion.mockRejectedValueOnce(new GitLabResponseTooLargeError(8 * 1024 * 1024));
-    const context = JSON.parse(await loadAxMrAskContext(input));
+    const context = JSON.parse(await loadReviewQuestionContext(input));
     expect(context).toEqual({
       mergeRequest: { projectId: 1001, iid: 46, generation: 8, versionId: 9, headSha, baseSha, startSha,
         incomplete: true, omittedFiles: null, omittedReason: "gitlab_response_too_large" },
@@ -245,14 +245,14 @@ describe("AX MR /ask diff context", () => {
     expect(input.stillCurrent).toHaveBeenCalledTimes(2);
     input.gitlab.getMergeRequestDiffVersion.mockRejectedValueOnce(new GitLabResponseTooLargeError(8 * 1024 * 1024));
     input.gitlab.getMergeRequest.mockResolvedValueOnce(mr).mockResolvedValueOnce({ ...mr, id: 307 });
-    await expect(loadAxMrAskContext(input)).rejects.toThrow("changed while preparing its diff");
+    await expect(loadReviewQuestionContext(input)).rejects.toThrow("changed while preparing its diff");
   });
 
   it("rejects a push during the read and a local owner losing their claim", async () => {
     const input = fixture();
     input.gitlab.getMergeRequest.mockResolvedValueOnce(mr).mockResolvedValueOnce({ ...mr, sha: "9".repeat(40) });
-    await expect(loadAxMrAskContext(input)).rejects.toThrow("changed while preparing");
+    await expect(loadReviewQuestionContext(input)).rejects.toThrow("changed while preparing");
     input.stillCurrent.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
-    await expect(loadAxMrAskContext(input)).rejects.toThrow("generation or task claim changed");
+    await expect(loadReviewQuestionContext(input)).rejects.toThrow("generation or task claim changed");
   });
 });

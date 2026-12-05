@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { expect, it } from "vitest";
-import type { DiffFile } from "../packages/shared/src/review-view.ts";
+import type { DiffFile, ReviewViewCompareResponse, ReviewViewVersion } from "../packages/shared/src/review-view.ts";
 
 import { devReviewView } from "../apps/web/src/views/review/dev-fixture.ts";
 import { hoverLanguage } from "../apps/web/src/views/review/hover.ts";
@@ -20,7 +20,7 @@ const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 
 const fixture = String.raw`
 import { createRoot } from "react-dom/client";
-import { BrowserRouter } from "react-router-dom";
+import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { ReviewViewPage } from "./src/views/review/ReviewViewPage.tsx";
 const root = createRoot(document.getElementById("fixture"));
 const toolbar = () => document.querySelector(".rv-type-state");
@@ -80,13 +80,40 @@ try {
   submit.click();
   await wait(() => dialog.textContent.includes("此审查版本已不可提问"), "stale notice not displayed");
   const staleDraftRetained = editor.value === "Keep this draft" && submit.disabled;
-  await fetch("/receipt", {method: "POST", body: JSON.stringify({absentQuiet, historical, waiting, unavailableWithoutReady, refreshAvailable, noFalseToast, oldPathVisible, answerVisible, staleDraftRetained})});
+
+  root.render(<BrowserRouter><ReviewViewPage key="regenerate-source" id="regenerate-source" /></BrowserRouter>);
+  const missingSource = () => document.querySelector(".rv-fatal-card");
+  await wait(() => missingSource()?.textContent.includes("评审沙箱已不可用"), "source-loss reason did not render");
+  const button = [...document.querySelectorAll("button")].find(button => button.textContent.trim() === "重新生成");
+  if (!button || button.disabled) throw new Error("Regenerate was not available after source loss");
+  button.click();
+  await wait(() => document.title.includes("MR !15") && document.querySelector(".rv-diff-toolbar") && !missingSource(), "view did not recover after regeneration");
+  const regenerated = Boolean(document.querySelector('button[aria-label^="选择旧代码第 12 行"]'));
+  window.history.replaceState(null, "", "/reviews/regenerate-source");
+  root.render(<BrowserRouter key="comparison"><Routes>
+    <Route path="/reviews/regenerate-source" element={<ReviewViewPage id="regenerate-source" />} />
+    <Route path="/reviews/regenerate-source/compare" element={<ReviewViewPage id="regenerate-source" compare />} />
+  </Routes></BrowserRouter>);
+  const versions = () => document.querySelector(".rv-version-button");
+  await wait(versions, "review version menu missing");
+  versions().click();
+  const compareLink = () => document.querySelector("a.rv-version-compare");
+  await wait(compareLink, "version menu did not offer a comparison");
+  compareLink().click();
+  const pair = () => [...document.querySelectorAll(".rv-compare-pickers code")].map(sha => sha.textContent);
+  const patch = () => document.querySelector('section[aria-label="range-diff"] .rv-range-file');
+  await wait(() => pair().length === 2 && patch(), "version comparison did not render");
+  patch().querySelector("summary").click();
+  const [added, reverted] = [...patch().querySelectorAll(".rv-range-lines")].map(section => section.innerText);
+  const comparison = { from: new URLSearchParams(location.search).get("from"), pair: pair(),
+    file: patch().querySelector(".rv-range-path").textContent, added, reverted };
+  await fetch("/receipt", {method: "POST", body: JSON.stringify({absentQuiet, historical, waiting, unavailableWithoutReady, refreshAvailable, noFalseToast, oldPathVisible, answerVisible, staleDraftRetained, regenerated, comparison})});
 } catch (error) {
   await fetch("/receipt", {method: "POST", body: JSON.stringify({error: String(error)})});
 }
 `;
 
-it.skipIf(!chrome)("renders hover states and submits the selected old-side lines on the real diff", async () => {
+it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-version comparison", async () => {
   const base = devReviewView("sample-hover-unavailable");
   const files = base.diff!.files.filter(file => file.newPath && hoverLanguage(file.newPath)).slice(0, 3);
   const initial = { ...base, diff: { ...base.diff!, files } };
@@ -116,8 +143,48 @@ it.skipIf(!chrome)("renders hover states and submits the selected old-side lines
     capabilities: { ...base.capabilities, comment: false, privateQuestions: true },
     diff: { ...withoutIndex.diff!, headSha: base.view.headSha, files: [renamed] },
   };
+  const current: ReviewViewVersion = {
+    id: "regenerate-source", version: 2, generation: 1, headSha: selectionView.view.headSha,
+    status: "READY", createdAt: selectionView.view.createdAt, readyAt: selectionView.view.readyAt,
+    units: 1, current: true, expired: false, closedAt: null,
+  };
+  const previous: ReviewViewVersion = { ...current, id: "previous-review", version: 1,
+    headSha: "0123456789abcdef0123456789abcdef01234567", status: "SUPERSEDED", current: false };
+  const comparison: ReviewViewCompareResponse = {
+    from: previous, to: current,
+    structural: { matchSource: "computed", units: [], splits: [], merges: [],
+      counts: { unchanged: 0, changed: 0, added: 0, removed: 0, merged: 0 } },
+    rangeDiff: { unchangedFiles: 0, files: [{ path: "src/review-after.ts", status: "changed",
+      added: [{ kind: "add", text: "return input * 3;", count: 1 }], addedLines: 1,
+      reverted: [{ kind: "add", text: "return input * 2;", count: 1 }], revertedLines: 1 }] },
+    estimate: { tokens: null, samples: 0 }, capabilities: { explain: false },
+  };
   const submitted: Array<Record<string, unknown>> = [];
+  let regenerations = 0;
   const server = createServer((req, res) => {
+    if (req.url === `/api/merge-requests/${selectionView.view.projectId}/15/review-views?generation=all`) {
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify([previous, current]));
+      return;
+    }
+    if (req.url === "/api/review-views/regenerate-source/compare?from=previous-review") {
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(comparison));
+      return;
+    }
+    if (req.url === "/api/review-views/regenerate-source") {
+      const view = { ...selectionView.view, id: "regenerate-source", mergeRequestIid: 15 };
+      const payload = regenerations === 0
+        ? { ...selectionView, content: null, diff: null, view: { ...view, status: "FAILED",
+          statusReason: "评审沙箱已不可用，本次无法续接评审会话，请在页面上重新生成（将不带续接）" } }
+        : { ...selectionView, view: { ...view, viewTaskId: "regenerated-view-task" }, generationInfo: { trigger: "regenerate" } };
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(payload));
+      return;
+    }
+    if (req.url === "/api/review-views/regenerate-source/regenerate" && req.method === "POST") {
+      regenerations += 1;
+      res.writeHead(202, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ id: "regenerate-source", status: "GENERATING", viewTaskId: "regenerated-view-task" }));
+      return;
+    }
     if (req.url === "/api/review-views/private-selection") {
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(selectionView));
       return;
@@ -178,7 +245,11 @@ it.skipIf(!chrome)("renders hover states and submits the selected old-side lines
     ]);
     console.log("Review hover browser receipt", observed);
     expect(observed).toEqual({ absentQuiet: true, historical: true, waiting: true, unavailableWithoutReady: true,
-      refreshAvailable: true, noFalseToast: true, oldPathVisible: true, answerVisible: true, staleDraftRetained: true });
+      refreshAvailable: true, noFalseToast: true, oldPathVisible: true, answerVisible: true, staleDraftRetained: true, regenerated: true,
+      comparison: { from: previous.id, pair: [previous.headSha.slice(0, 7), current.headSha.slice(0, 7)], file: "src/review-after.ts",
+        added: expect.stringMatching(/本版新增的改动行\s+\+.*return input \* 3;/),
+        reverted: expect.stringMatching(/本版撤回的改动行\s+\+.*return input \* 2;/) } });
+    expect(regenerations).toBe(1);
     expect(submitted).toHaveLength(2);
     expect(submitted[0]).toEqual({
       fileId: "question-file", anchor: { hunkId: "question-hunk", side: "old", line: 12, endLine: 13 },

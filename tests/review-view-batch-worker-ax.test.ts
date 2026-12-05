@@ -10,12 +10,12 @@
 //   sandbox workspace preparation, and the input installation, which copies the staged inputs into a local mirror of the
 //   sandbox's workspace so the stand-in agent reads the manifests the handler wrote;
 // - ../apps/server/src/workspace-snapshot.ts ("./workspace-snapshot.ts"): the host snapshot is the fixture's git repository;
-// - ../apps/server/src/ax-source-sandbox-read.ts (dynamic import in worker.ts): the review ran on Docker, so no history;
+// - ../apps/server/src/runtime/ax/session/ax-source-sandbox-read.ts (dynamic import in worker.ts): the review ran on Docker, so no history;
 // - ../apps/server/src/runtime/ax/session/history.ts ("./runtime/ax/session/history.ts"): each round's exported session, carried on;
 // - ../apps/server/src/ax-task-agent.ts ("./ax-task-agent.ts"): runTaskAxNativeAgent only, standing for its credential
 //   steps; it runs the REAL runAxExecution with the callback the Worker gives it, as the real one does
 //   (tests/ax-task-agent-output.test.ts);
-// - ../packages/runner/src/ax/execution.ts ("@ci-agent/runner/src/ax/execution.ts" in ax-execution.ts): the process start
+// - ../packages/runner/src/ax/execution.ts ("@ci-agent/runner/src/ax/execution.ts" in runtime/ax/execution/checkpoint.ts): the process start
 //   and follow, which stream the stand-in agent's frames through the real checkpoint coordinator.
 // The production view handler runs as it is; only its backendSupport is replaced to declare AX supported (2.3-8 does that).
 import { execFileSync } from "node:child_process";
@@ -25,7 +25,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_REVIEW_VIEW_CONFIG, loadConfig } from "../apps/server/src/config.ts";
-import { runAxExecution } from "../apps/server/src/ax-execution.ts";
+import { runAxExecution } from "../apps/server/src/runtime/ax/execution/checkpoint.ts";
 import { taskEnqueuePort } from "../apps/server/src/module-ports.ts";
 import { createReviewViewTask } from "../apps/server/src/modules/review-view/task.ts";
 import type { AgentTaskHandler } from "../apps/server/src/ports/task-handler.ts";
@@ -41,7 +41,7 @@ const lower = vi.hoisted(() => ({ prepare: vi.fn(), operate: vi.fn(), snapshot: 
 vi.mock("../apps/server/src/ax-task-workspace.ts", async (original) => ({ ...await original<object>(),
   prepareTaskAxWorkspace: lower.prepare, operateTaskAxWorkspace: lower.operate }));
 vi.mock("../apps/server/src/workspace-snapshot.ts", async (original) => ({ ...await original<object>(), prepareReviewViewSnapshot: lower.snapshot }));
-vi.mock("../apps/server/src/ax-source-sandbox-read.ts", async (original) => ({ ...await original<object>(), readAxSourceSessionHistory: lower.read }));
+vi.mock("../apps/server/src/runtime/ax/session/ax-source-sandbox-read.ts", async (original) => ({ ...await original<object>(), readAxSourceSessionHistory: lower.read }));
 vi.mock("../apps/server/src/runtime/ax/session/history.ts", async (original) => ({ ...await original<object>(), readAxExecutionSessionHistory: lower.history }));
 vi.mock("../apps/server/src/ax-task-agent.ts", async (original) => ({ ...await original<object>(), runTaskAxNativeAgent: lower.agent }));
 vi.mock("../packages/runner/src/ax/execution.ts", async (original) => ({ ...await original<object>(),

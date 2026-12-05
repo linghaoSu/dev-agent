@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { readBrowserArtifacts } from "../../apps/server/src/browser-artifacts.ts";
+import { browserArtifactsWithUrls, readBrowserArtifacts } from "../../apps/server/src/browser-artifacts.ts";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
@@ -23,6 +23,7 @@ import { loadAxBackend } from "../../apps/server/src/startup-steps.ts";
 import { hasRecoverableReportState, hasTerminalStatusNoteRecoveryState, InMemoryStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { createWorkerPreparationDependencies } from "../../apps/server/src/worker.ts";
+import { stageAxPlaywrightTimeline } from "../../apps/server/src/runtime/ax/playwright-timeline.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
@@ -94,7 +95,9 @@ const runner = ax?.backend.runner ?? new DockerAgentRunner();
 const user = { id: 1, username: "fixture", accessToken: "synthetic-oauth", email: "fixture@example.com",
   scopes: ["api", "write_repository"], accessTokenExpiresAt: new Date(Date.now() + 600_000).toISOString() };
 const userAuth = ax ? new GitLabUserAuth(config, store) : undefined;
+const viewerCookie = "ci_agent_session=synthetic-browser-viewer";
 if (userAuth) {
+  if (playwright) userAuth.authenticate = async request => request.headers.cookie === viewerCookie ? user : undefined;
   userAuth.authenticateUserId = async id => id === user.id ? user : undefined;
   userAuth.hasProjectAccess = async actor => actor.id === user.id;
 }
@@ -326,16 +329,80 @@ try {
       if (!ax) execFileSync("sudo", ["chown", "-R", fixtureUid, taskDir]);
       const receipt = await readBrowserArtifacts(taskDir);
       assert(receipt.available);
-      const open = receipt.operations.find(operation => operation.action === (ax ? "screenshot" : "open"));
+      const open = receipt.operations.find(operation => operation.action === "open");
       assert(open?.screenshotPath);
       assert.equal((await readFile(join(taskDir, open.screenshotPath))).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
-      if (!ax) {
-        assert(open.videoPath?.endsWith("/videos/session.webm"));
+      assert(open.videoPath?.endsWith("/videos/session.webm"));
+      const video = join(taskDir, open.videoPath);
+      assert.equal((await readFile(video)).subarray(0, 4).toString("hex"), "1a45dfa3");
+      if (ax) {
+        const sessions = new Set(receipt.operations.map(operation => operation.sessionId));
+        assert.equal(sessions.size, 2);
+        const opens = receipt.operations.filter(operation => operation.action === "open");
+        assert.equal(opens.length, 2);
+        for (const open of opens) {
+          assert(open.screenshotPath && open.videoPath);
+          assert.equal((await readFile(join(taskDir, open.screenshotPath))).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+          assert.equal((await readFile(join(taskDir, open.videoPath))).subarray(0, 4).toString("hex"), "1a45dfa3");
+          assert(receipt.operations.some(operation => operation.sessionId === open.sessionId && operation.action === "end"));
+        }
+        assert(receipt.operations.some(operation => operation.action === "fill" && Number.isFinite(operation.videoTimeMs)));
+        execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-xerror", "-i", video, "-map", "0:v:0", "-f", "null", "-"],
+          { timeout: 30_000, stdio: ["ignore", "ignore", "pipe"] });
+        const headers = { cookie: viewerCookie };
+        const detail = await app.inject({ url: `/api/tasks/${task.id}`, headers });
+        assert.equal(detail.statusCode, 200);
+        const url = detail.json().browserArtifacts.operations.find((operation: { videoUrl?: string }) => operation.videoUrl)?.videoUrl;
+        assert.equal(typeof url, "string");
+        assert.equal((await app.inject({ url })).statusCode, 401);
+        const partial = await app.inject({ url, headers: { ...headers, range: "bytes=0-3" } });
+        assert.equal(partial.statusCode, 206);
+        assert.equal(partial.headers["content-type"], "video/webm");
+        assert.match(String(partial.headers["content-range"]), /^bytes 0-3\/[1-9][0-9]+$/);
+        assert.equal(partial.rawPayload.toString("hex"), "1a45dfa3");
+        step = "verify-oversized-recording-keeps-screenshot";
+        const saved = (task.payload as { axNativeResult?: Parameters<typeof readAxMrAgentResult>[0] }).axNativeResult;
+        const agent = readAxMrAgentResult(saved ?? null);
+        assert(agent && ax.backend.worker);
+        const guest = ax.backend.worker.guest;
+        const execution = agent.execution;
+        const sessionRoot = execution.directory + "/browser-artifacts/sessions";
+        const oversizedVideoCapture = `
+          const { truncateSync } = require("node:fs");
+          const { join } = require("node:path");
+          const { execFileSync } = require("node:child_process");
+          const [root, id, session] = process.argv.slice(1);
+          truncateSync(join(root, session, "videos", "session.webm"), 32 * 1024 * 1024 + 1);
+          execFileSync("/usr/local/bin/node", ["/opt/ci-agent/ax-browser-screenshot.mjs", id, "playwright-v2"], { stdio: "inherit" });
+        `;
+        const capture = await guest.startProcess(execution.task, {
+          command: ["/usr/local/bin/node", "-e", oversizedVideoCapture, sessionRoot, execution.executionId, open.sessionId],
+          cwd: "/workspace", timeoutMs: 10_000,
+        });
+        const chunks: Buffer[] = [];
+        const { process } = await guest.followProcess(execution.task, capture.processId, {
+          timeoutMs: 10_000,
+          onOutput(stream, chunk) {
+            assert.equal(stream, "stdout");
+            chunks.push(chunk);
+          },
+        });
+        assert.equal(process.exitCode, 0);
+        const staged = await mkdtemp(join(root, "oversized-recording-"));
+        const capturePath = join(staged, "receipt");
+        await writeFile(capturePath, Buffer.concat(chunks));
+        assert(await stageAxPlaywrightTimeline(capturePath, staged));
+        const updated = await browserArtifactsWithUrls(staged, await readBrowserArtifacts(staged), path => path);
+        assert(updated.available);
+        const affected = updated.operations.find(operation => operation.sessionId === open.sessionId && operation.action === "open");
+        assert.equal(affected?.screenshotUrl, open.screenshotPath);
+        assert.equal(affected?.videoUrl, undefined);
+        assert(updated.operations.some(operation => operation.sessionId !== open.sessionId && operation.videoUrl));
+      } else {
         assert(receipt.operations.some(operation => operation.action === "end" && operation.status === "ok"));
-        assert.equal((await readFile(join(taskDir, open.videoPath))).subarray(0, 4).toString("hex"), "1a45dfa3");
       }
     }
-    console.log(ax ? "AX task browser fixture published a PNG after the sealed Guest browser close" :
+    console.log(ax ? "AX task browser fixture published both operation timelines after the sealed Guest browser close" :
       "Docker task browser fixture finalized two task-owned recordings before removing their containers");
   }
   if (ax) {

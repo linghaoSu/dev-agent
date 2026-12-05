@@ -32,6 +32,7 @@ import { buildPublicPlanSourceUrl, generateArtifactAccessToken, getPlanArtifactP
 import { buildPromptWithComposition, promptOptionsFromResolved, type PromptBlockText, type PromptOptions } from "./prompts.ts";
 import { classifyGitLabReportError, nextReportDelayMs, taskConsoleUrl, type GitLabReporter, type ReviewReportOutcome } from "./reporter.ts";
 import { reviewResultOfLogs } from "./review-result.ts";
+import { buildReviewQuestionPrompt } from "./review-question-prompt.ts";
 import { decideIncrementalReview, incrementalReviewMarkerOf, incrementalReviewStatement, previousCompletedReview, REVIEW_INCREMENTAL_PAYLOAD_KEY } from "./review-incremental.ts";
 import {
   applyReviewAutoResolve,
@@ -120,7 +121,7 @@ import type { AgentCredentialRecord, CredentialMethod, TaskStore, UpdateTaskPatc
 import { isAxTerminalCleanupStatus, PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
 import { AX_WORKER_CAPACITY_WAIT_KEY, AxDeterministicRefusalError, AxWorkerCapacityWaitError, axDeterministicRefusalMessage, axRefusal,
   readAxWorkerCapacityWait } from "./ax-refusal.ts";
-import { AxRoundOutput } from "./ax-round-output.ts";
+import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";
 import { headMovedDispatcher } from "./module-request-hooks.ts";
 import type { ModuleLifecycleHooks } from "./ports/module-hooks.ts";
 import { headChangeCategory, interruptOldHeadTasks, revokeSupersededTaskProxyTokens } from "./head-change.ts";
@@ -176,7 +177,7 @@ type DraftMergeRequestClient = {
   getCurrentUser?(signal?: AbortSignal): Promise<{ id?: number; username?: string }>;
   // 1.2 M8d-4: only the reads the worker itself makes (the lifecycle head after a push, the incremental re-review's base,
   // the profile's diffs); the review view's other reads go through its handler's deps since M8d-3.
-} & Partial<Pick<GitLabClient, "getMergeRequest" | "getMergeRequestDiscussion" | "listMergeRequestDiffs" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">>;
+} & Partial<Pick<GitLabClient, "getMergeRequest" | "getMergeRequestDiscussion" | "getMergeRequestNote" | "listMergeRequestDiffs" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">>;
 
 
 /** A custom gateway task's per-task token could not be issued (phase2 2.8 N7b); the cause is in the task log. */
@@ -1785,7 +1786,6 @@ export class Worker {
           if (!pin || provenance.credentialId !== pin.credentialId) {
             throw new AxDeterministicRefusalError("AX 公开问答缺少原始评论或凭证绑定");
           }
-          const { axMrAskEvidencePrompt } = await import("./ax-mr-ask-readonly.ts");
           const published = await this.prepareAxAskPublishedReview(executionTask, runnerAbortController.signal, pin.reviewTaskId);
           const recorded = axPublicMrQuestionEvidenceHash(executionTask);
           if (!published || (recorded && recorded !== published.fingerprint)) {
@@ -1801,7 +1801,7 @@ export class Worker {
           }
           const context = await this.loadAxAskContext(executionTask, runOwner, runnerAbortController.signal);
           if (executionTask.command?.kind !== "ask") throw new AxDeterministicRefusalError("AX 公开问答的原始命令已变更");
-          axAskEvidencePrompt = axMrAskEvidencePrompt(executionTask.command.message, context, published.text);
+          axAskEvidencePrompt = buildReviewQuestionPrompt(executionTask.command.message, context, published.text);
         }
         type AxStageFiles = Awaited<ReturnType<typeof import("./ax-task-files.ts").prepareAxTaskFiles>>;
         const axFilesFor = async (stage: string): Promise<AxStageFiles> => (await import("./ax-task-files.ts")).prepareAxTaskFiles({
@@ -1966,7 +1966,7 @@ export class Worker {
         ): Promise<number> => {
           // Only a run whose output is parsed takes it (!662 review): runMain while it captures, or a handler's round. An
           // ordinary AX run (a review, a fix) passes none, so its output is never held.
-          // Collected within bounds per stream (ax-round-output.ts), whichever AX path runs it (native or provider).
+          // Collected within bounds per stream (runtime/ax/execution/round-output.ts), whichever AX path runs it (native or provider).
           const captured = state.reviewViewRoundLogs;
           const capturedOutput = !axOutput && captured ? new AxRoundOutput() : undefined;
           const roundOutput = axOutput ?? (capturedOutput ? (stream: "stdout" | "stderr", message: string) => capturedOutput.push(stream, message) : undefined);
@@ -2275,7 +2275,7 @@ export class Worker {
             await this.persistPromptComposition(executionTask.id, lastPromptComposition, lastPromptBlockTexts, state.persistRedactor);
             const held: Array<{ stream: AgentLog["stream"]; message: string }> = [];
             // On AX the round's output is already in the log (the execution's checkpoints): kept apart, within bounds per
-            // stream (ax-round-output.ts), never persisted again.
+            // stream (runtime/ax/execution/round-output.ts), never persisted again.
             const axHeld = admitted.ax ? new AxRoundOutput() : undefined;
             let exitCode: number | undefined;
             let runError: unknown;
@@ -3062,7 +3062,7 @@ export class Worker {
     const { ensureTaskAxSandbox } = await import("./ax-task-sandbox.ts");
     const taskRef = await ensureTaskAxSandbox({ store: this.store, client: ax.client, taskId: task.id, runOwner,
       atespace: ax.atespace, image: ax.image, workerOptIn: ax.workerOptIn, resources: ax.resources, timeoutMs: ax.timeoutMs, signal });
-    const { createAxMrAskWorkspace, axMrAskEvidencePrompt } = await import("./ax-mr-ask-readonly.ts");
+    const { createAxMrAskWorkspace } = await import("./ax-mr-ask-readonly.ts");
     let workspacePath = task.workspacePath;
     if (!workspacePath) {
       workspacePath = await createAxMrAskWorkspace({ taskId: task.id, taskRef, guest: ax.guest, signal });
@@ -3082,7 +3082,7 @@ export class Worker {
         stillCurrent: async () => (await questions.load(task.id, runOwner))?.questionId === binding.questionId,
       },
       options: { taskId: task.id, agent: "codex", workspaceContainerPath: workspacePath, projectPath: task.project.pathWithNamespace,
-        prompt: axMrAskEvidencePrompt(binding.question, currentEvidence), runnerImage: ax.image, env: {}, abortSignal: signal },
+        prompt: buildReviewQuestionPrompt(binding.question, currentEvidence), runnerImage: ax.image, env: {}, abortSignal: signal },
       timeoutMs: ax.timeoutMs, injection, redactor: this.persistRedactorFor([ax.workspaceConfig.gitlabToken]) });
     const completed = (await this.store.getTask(task.id))?.runnerExecution;
     if (!completed || completed.execution.executionId !== stageId || completed.phase !== "exited") {
@@ -3630,11 +3630,13 @@ export class Worker {
     const { loadAxMrAskPublishedReview } = await import("./ax-mr-ask-published-review.ts");
     const redactor = this.persistRedactorFor([]);
     return loadAxMrAskPublishedReview({
-      task, signal, reviewTaskId, store: this.store, botUsername: this.config.botUsername, redact: value => redactor.redact(value),
+      task, signal, reviewTaskId,
+      store: this.store, botUsername: this.config.botUsername, redact: value => redactor.redact(value),
       gitlab: {
         getCurrentUser: gitlab.getCurrentUser.bind(gitlab),
         getMergeRequest: gitlab.getMergeRequest.bind(gitlab),
         getMergeRequestDiscussion: gitlab.getMergeRequestDiscussion.bind(gitlab),
+        getMergeRequestNote: gitlab.getMergeRequestNote?.bind(gitlab),
       },
     }).catch(error => {
       signal.throwIfAborted();
@@ -3719,7 +3721,7 @@ export class Worker {
     // The run's credential as tryPrepareNativeResume resolves it (resolveCodexHistoryDir): providerResolved is stamped later.
     const credentialId = (await Promise.resolve().then(() => this.preparation.resolveCredentialAttribution?.(task)).catch(() => undefined))?.credentialId
       ?? providerResolvedFromTask(task)?.credentialId;
-    const { AxSourceSandboxBusyError, AxSourceSandboxUnavailableError, readAxSourceSessionHistory } = await import("./ax-source-sandbox-read.ts");
+    const { AxSourceSandboxBusyError, AxSourceSandboxUnavailableError, readAxSourceSessionHistory } = await import("./runtime/ax/session/ax-source-sandbox-read.ts");
     let history: Awaited<ReturnType<typeof readAxSourceSessionHistory>>;
     try {
       history = await readAxSourceSessionHistory({ db: ax.db, client: ax.client, guest: ax.guest, store: this.store,
@@ -6144,8 +6146,8 @@ export class Worker {
     if (!task.mergeRequest || !client?.getMergeRequest || !client.listMergeRequestDiffVersions || !client.getMergeRequestDiffVersion) {
       throw new AxDeterministicRefusalError("AX /ask 缺少固定的 MR 差异读取入口");
     }
-    const { loadAxMrAskContext } = await import("./ax-mr-ask-context.ts");
-    return loadAxMrAskContext({
+    const { loadReviewQuestionContext } = await import("./review-question-context.ts");
+    return loadReviewQuestionContext({
       task, signal,
       gitlab: {
         getMergeRequest: client.getMergeRequest.bind(client),
@@ -6649,7 +6651,7 @@ export class Worker {
         stage: "prepare", expectedHeadSha: task.headSha, source });
       const prepared = await this.store.getTask(task.id);
       if (!prepared?.workspacePath) throw new Error("AX snapshot workspace was not recorded");
-      const { axAgentInputWriter } = await import("./ax-agent-input-writer.ts");
+      const { axAgentInputWriter } = await import("./runtime/ax/workspace/ax-agent-input-writer.ts");
       // Never the MR's container, even when a recovered row still names one (as prepareSnapshotTask).
       return { task: { ...prepared, containerId: undefined }, snapshot: host.snapshot, agentInputs: axAgentInputWriter(context, preparation, runOwner, beforeExecution) };
     } catch (error) {
