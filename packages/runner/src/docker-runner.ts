@@ -656,7 +656,12 @@ export class DockerAgentRunner implements AgentRunner {
     const command = buildGitLabAuthPreflightRunnerCommand(buildRunnerCommand({
       ...options, mode: "nonInteractive", workspace, supportsYolo: true,
       executable: options.executables?.[options.agent],
-    }), { consumePromptStdin: true, workspace, taskId: executionNameOf(options) });
+    }), {
+      consumePromptStdin: true,
+      workspace,
+      taskId: executionNameOf(options),
+      waitForCodeGraph: options.agent === "codex",
+    });
     let container = options.containerName;
     if (options.beforeRetainedDispatch) {
       const inspected = await this.containerLaunch(container);
@@ -796,6 +801,7 @@ export class DockerAgentRunner implements AgentRunner {
       : buildGitLabAuthPreflightRunnerCommand(command, {
         consumePromptStdin: true,
         workspace,
+        waitForCodeGraph: options.agent === "codex",
         ...(browser && browserDir && !isolatedBrowser ? { foregroundOwner: playwrightTaskOwnerArgs({
           ...browser, ...(egressSocket ? { relay: true as const } : {}),
           taskId: options.taskId, artifactRoot: browserDir,
@@ -1127,6 +1133,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
      */
     codegraph?: boolean;
     axNativeCodeGraph?: boolean;
+    waitForCodeGraph?: boolean;
     foregroundOwner?: readonly string[];
     startupMarker?: string;
   },
@@ -1139,12 +1146,21 @@ export function buildGitLabAuthPreflightRunnerCommand(
   const promptRedirect = options.consumePromptStdin && !options.foregroundOwner ? ' < "$prompt_file"' : "";
   const ownerArgs = options.foregroundOwner ?? [];
   const commandInvocation = shellQuoteArgs([...ownerArgs, ...command]) + promptRedirect;
-  const useCodeGraphStartup = options.axNativeCodeGraph && !command.some(argument =>
+  const useCodeGraphStartup = (options.axNativeCodeGraph || options.waitForCodeGraph) && !command.some(argument =>
     /^\s*(?:mcp_servers(?:\.|\s*=)|mcp_optional_startup_grace_ms\s*=)/.test(argument));
   const codegraphInvocation = useCodeGraphStartup ? shellQuoteArgs([
     ...ownerArgs, command[0]!, "-c", "mcp_optional_startup_grace_ms=0", "-c", "mcp_servers.codegraph.startup_timeout_sec=5",
     ...command.slice(1),
   ]) + promptRedirect : undefined;
+  const launchCommand = [
+    ...(codegraphInvocation ? [
+      "if [ -r /opt/ci-agent/ax-native-codegraph-config.mjs ] &&",
+      `  [ "$(timeout -k 1 5 node /opt/ci-agent/ax-native-codegraph-config.mjs ${shellQuote(command[0]!)})" = codegraph-only ]; then`,
+      `  exec ${codegraphInvocation}`,
+      "fi",
+    ] : []),
+    `exec ${commandInvocation}`,
+  ];
   const preflightScript = [
     gitLabAuthPreflightScript(),
     ...(options.codegraph === false ? [] : codeGraphPreflightScript(options.workspace)),
@@ -1183,17 +1199,11 @@ export function buildGitLabAuthPreflightRunnerCommand(
     ...(cleanupTargets.length > 0 ? [`trap 'rm -f ${cleanupTargets.join(" ")}' EXIT`] : []),
     ...(options.consumePromptStdin ? ['cat > "$prompt_file"'] : []),
     ...(taskPidFile
-      ? taskScopedRunnerScript(commandInvocation, cleanupTargets, preflightScript)
+      ? taskScopedRunnerScript(launchCommand, cleanupTargets, preflightScript)
       : [
           ...preflightScript,
           ...(options.foregroundOwner ? ['exec < "$prompt_file"', 'rm -f "$prompt_file"'] : []),
-          ...(codegraphInvocation ? [
-            "if [ -r /opt/ci-agent/ax-native-codegraph-config.mjs ] &&",
-            `  [ "$(timeout -k 1 5 node /opt/ci-agent/ax-native-codegraph-config.mjs ${shellQuote(command[0]!)})" = codegraph-only ]; then`,
-            `  exec ${codegraphInvocation}`,
-            "fi",
-          ] : []),
-          `exec ${commandInvocation}`,
+          ...launchCommand,
         ]),
   ].join("\n");
 
@@ -1201,7 +1211,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
 }
 
 function taskScopedRunnerScript(
-  commandInvocation: string,
+  launchCommand: string[],
   cleanupTargets: string[],
   preflightScript: string[],
 ): string[] {
@@ -1227,7 +1237,7 @@ function taskScopedRunnerScript(
     "trap 'forward_task_signal INT' INT",
     "run_task() {",
     ...preflightScript,
-    `exec ${commandInvocation}`,
+    ...launchCommand,
     "}",
     "run_task &",
     'runner_pid="$!"',
