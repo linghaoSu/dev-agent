@@ -40,6 +40,8 @@ export async function startIssueGitLab(root: string, includeMergeRequest = false
           [path]: project,
           [`${path}/issues/7`]: issue,
           [`${path}/issues/7/notes`]: notes,
+          [`${path}/merge_requests`]: drafts.filter(draft =>
+            draft.source_branch === url.searchParams.get("source_branch") && draft.target_branch === url.searchParams.get("target_branch")),
           [`${path}/members/all/1`]: { id: 1, username: "fixture", access_level: 40 },
           ["/api/v4/users/1"]: { id: 1, username: "fixture", state: "active" },
           ["/api/v4/user"]: { id: 2, username: "fixture-bot" },
@@ -61,12 +63,15 @@ export async function startIssueGitLab(root: string, includeMergeRequest = false
         return json(reply, note, 201);
       }
       if (request.method === "POST" && url.pathname === `${path}/merge_requests`) {
+        if (bindHost !== "127.0.0.1") assert.equal(request.headers.authorization, "Bearer synthetic-oauth");
         const input = await readBody(request);
         assert.equal(input.target_branch, "main");
         assert.match(String(input.source_branch), /^ci-agent\/issue-7-task-[a-f0-9]{8}$/);
         assert.match(String(input.title), /^Draft: /);
         assert.equal(git("--git-dir", bare, "merge-base", head, `refs/heads/${input.source_branch}`), head);
-        const draft = { ...input, iid: 1 + drafts.length, web_url: `${project.web_url}/-/merge_requests/${1 + drafts.length}` };
+        const draft = { ...input, iid: 1 + drafts.length, web_url: `${project.web_url}/-/merge_requests/${1 + drafts.length}`,
+          source_project_id: project.id, target_project_id: project.id,
+          sha: git("--git-dir", bare, "rev-parse", `refs/heads/${input.source_branch}`) };
         drafts.push(draft);
         return json(reply, draft, 201);
       }

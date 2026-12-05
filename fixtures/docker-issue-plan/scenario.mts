@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { writeSync } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { loadConfig } from "../../apps/server/src/config.ts";
+import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { taskAxSandboxRef } from "../../apps/server/src/ax-task-sandbox.ts";
+import { readAxMrAgentResult } from "../../apps/server/src/ax-credential-reservation.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
 import { runnerContextReuseFromPayload } from "../../apps/server/src/context-reuse.ts";
 import { planHash } from "../../apps/server/src/plan-artifacts.ts";
@@ -93,11 +96,18 @@ const worker = await createEnforceWorker(store, config, runner, undefined, {
   workspaceProvider, gitlabClient: client, ...(ax ? { ax: ax.backend.worker } : {}),
   ...(userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
 });
-queue.start(taskId => worker.processTask(taskId));
+let deliveredTaskId: string | undefined;
+queue.start(taskId => {
+  deliveredTaskId = taskId;
+  return worker.processTask(taskId);
+});
 const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client, userAuth });
 const containers = () => execFileSync("docker", ["ps", "-aq", "--filter", `ancestor=${image}`], { encoding: "utf8" }).trim();
 const actorTasks: ReturnType<typeof taskAxSandboxRef>[] = [];
 assert.equal(containers(), "");
+let step = "initial-plan";
+let failure = "assertion";
+let failedScenario = false;
 
 async function command(note: string, id: number, status: TaskStatus) {
   const result = await app.inject({ method: "POST", url: "/gitlab/webhook", headers: { "x-gitlab-token": "synthetic-issue-webhook" }, payload: {
@@ -108,19 +118,35 @@ async function command(note: string, id: number, status: TaskStatus) {
   } });
   assert.equal(result.statusCode, 200);
   const { status: outcome, taskId } = result.json<{ status: string; taskId: string }>();
-  assert.equal(outcome, "queued");
+  const queued = outcome === "queued" && typeof taskId === "string" && taskId.length > 0;
+  if (ax) console.log(`ax-issue-plan step=${step} webhook_status=200 admission=${queued ? "queued" : "not_queued"}`);
+  assert(queued);
+  let previousProgress = "";
   for (let attempt = 0; attempt < (ax ? 720 : 240); attempt++) {
     const task = await store.getTask(taskId);
     assert(task);
+    if (ax) {
+      const progress = JSON.stringify({ status: task.status, route: savedRunnerRoute(task) ?? "absent",
+        workerPhase: task.workerPhase ?? null, claimPresent: Boolean(task.runOwner), deliveryEntered: deliveredTaskId === taskId,
+        actorCheckpoint: task.runnerExecution?.backend === "ax" ? task.runnerExecution.phase : "absent" });
+      if (progress !== previousProgress) {
+        console.log(`ax-issue-plan step=${step} progress ${progress}`);
+        previousProgress = progress;
+      }
+    }
     if (task.status === status) {
       assert.equal(task.headSha, git.head);
       assert(task.workspacePath);
       if (ax) {
         const checkpoint = task.runnerExecution;
         assert(checkpoint && checkpoint.backend === "ax" && checkpoint.phase === "exited");
-        assert.equal(checkpoint.exitCode === 0, status === "COMPLETED");
+        const savedResult = (task.payload as { axNativeResult?: unknown }).axNativeResult;
+        const execution = readAxMrAgentResult((savedResult ?? null) as Parameters<typeof readAxMrAgentResult>[0]);
+        assert(execution);
+        assert.equal(execution.exitCode === 0, status === "COMPLETED");
         const ref = taskAxSandboxRef(task);
         assert.deepEqual(checkpoint.execution.task, ref);
+        assert.deepEqual(execution.execution.task, ref);
         const actor = await ax.substrate.getActor(ref);
         assert(actor?.metadata.uid && actor.status.workerAssignment?.workerPodUid);
         const template = await ax.substrate.getActorTemplate(actor.actorTemplate);
@@ -139,12 +165,13 @@ async function command(note: string, id: number, status: TaskStatus) {
       return task;
     }
     if (task.status !== "RUNNING" && task.status !== "PENDING") {
-      console.error((await store.getLogs(task.id)).slice(-12).map(({ stream, message }) => ({ stream, message })));
-      throw new Error(`${task.trigger} ended ${task.status} instead of ${status}: ${task.errorMessage ?? "no error detail"}`);
+      failure = "unexpected_terminal";
+      throw new Error("Issue fixture reached an unexpected terminal status");
     }
     await sleep(250);
   }
-  throw new Error("Docker Issue fixture Task exceeded the terminal wait");
+  failure = "terminal_wait";
+  throw new Error("Issue fixture Task exceeded the terminal wait");
 }
 
 try {
@@ -155,6 +182,7 @@ try {
   assert((await readFile(initialArtifact.sourcePath, "utf8")).split("\n").includes(artifactOnlyLine));
   assert(!(await store.getLogs(initial.id)).some(log => log.message.split("\n").includes(artifactOnlyLine)));
   assert(!git.notes.some(note => note.body.split("\n").includes(artifactOnlyLine)));
+  step = "revise-plan";
   const second = await command("/plan revise Include a rollback step.", 102, "COMPLETED");
   const secondArtifact = await store.getIssuePlanArtifactForTask(second.id);
   assert(secondArtifact && secondArtifact.id !== initialArtifact.id);
@@ -167,9 +195,11 @@ try {
   assert.equal(planHash(markdown), secondArtifact.planHash);
   assert(!(await store.getLogs(second.id)).some(log => log.stream === "stdout" && log.message.includes(marker)));
 
+  step = "first-approval";
   const failed = await command("/plan approve", 103, "FAILED");
   assert((await store.getLogs(failed.id)).some(log => log.message.includes("issue retry fixture stopped before writeback")));
   assert.deepEqual(git.drafts, []);
+  step = "retry-approval";
   const retry = await command("/plan approve", 104, "COMPLETED");
   assert.notEqual(retry.id, failed.id);
   assert((await store.getLogs(retry.id)).some(log => log.message.includes("issue retry observed a clean workspace")));
@@ -185,6 +215,7 @@ try {
   assert.match(git.show(branch, "E2E_IMPLEMENTATION.md"), /Generated deterministically by fake-codex/);
   assert.equal((await store.getIssuePlanArtifact(secondArtifact.id))?.draftMergeRequestIid, 1);
   if (ax) {
+    step = "release-actors";
     const budget = AbortSignal.timeout(120_000);
     do {
       budget.throwIfAborted();
@@ -199,10 +230,30 @@ try {
     assert.equal(actorTasks.length, 4);
   }
   console.log(`${ax ? "AX" : "Docker"} Issue fixture completed image=${image} base=${git.head} drafts=1`);
+} catch (error) {
+  failedScenario = true;
+  const category = error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name) ? "deadline" : failure;
+  writeSync(1, `issue-plan-fixture failure step=${step} category=${category}\n`);
+  process.exitCode = 1;
 } finally {
-  await queue.close();
-  await app.close();
-  await git.close();
-  await ax?.close();
-  await rm(root, { recursive: true, force: true });
+  // Job teardown owns the isolated cluster. Preserve the scenario verdict
+  // even if a stuck Worker cannot complete its client shutdown.
+  const cleanupDeadline = setTimeout(() => {
+    writeSync(1, "issue-plan-fixture shutdown=deadline\n");
+    process.exit(1);
+  }, 15_000);
+  try {
+    const alwaysClose = [() => worker.shutdown(5_000), () => queue.close(), () => app.close(),
+      () => git.close(), () => ax?.close(), () => rm(root, { recursive: true, force: true })];
+    for (const close of alwaysClose) {
+      try {
+        await close();
+      } catch {
+        if (!failedScenario) writeSync(1, "issue-plan-fixture shutdown=failed\n");
+        process.exitCode = 1;
+      }
+    }
+  } finally {
+    clearTimeout(cleanupDeadline);
+  }
 }
