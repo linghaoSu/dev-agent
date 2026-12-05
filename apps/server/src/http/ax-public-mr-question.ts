@@ -2,7 +2,7 @@ import { GitLabRequestError, mergeRequestFromPayload, projectFromPayload, type W
 import type { GitLabWebhookPayload, SlashCommand } from "@ci-agent/shared";
 
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
-import { emptyPublishedReviewNoteId, isReportedCodexReview } from "../ax-mr-ask-published-review.ts";
+import { emptyPublishedReviewNoteId, isReportedCodexReview, isVerifiedEmptyReviewNote } from "../ax-mr-ask-published-review.ts";
 import { AX_MR_QUESTION_MAX_LENGTH, axPublicMrQuestionDedupeSuffix, type AxPublicMrQuestion } from "../ax-public-mr-question.ts";
 import { providerResolvedFromTask } from "../provider-config.ts";
 import { savedRunnerRoute } from "../runner-route.ts";
@@ -86,17 +86,28 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
     store.getLatestReviewView(projectId, mergeRequestIid, generation),
   ]);
   const scope = { projectId, iid: mergeRequestIid, generation, headSha };
+  let botIdentity: ReturnType<NonNullable<typeof gitlabClient.getCurrentUser>> | undefined;
   let review: { taskId: string; credentialId: string } | undefined;
   for (const task of tasks) {
     if (task.triggerActor?.gitlabUserId !== userId || !isReportedCodexReview(task, scope)) continue;
     const discussions = task.publishedReviewDiscussions ??
       (view?.headSha === headSha && view.reviewTaskId === task.id ? view.findingDiscussions : undefined);
-    if (!discussions?.length && !emptyPublishedReviewNoteId(task)) continue;
     const provider = providerResolvedFromTask(task);
     if (provider?.actual !== "default" || provider.nativeMethod !== "oauth" || !provider.credentialId) continue;
     const credential = await store.getCredential(provider.credentialId);
     if (credential?.agent !== "codex" || credential.method !== "oauth" ||
         credential.ownerGitlabUserId !== userId || credential.disabledReason) continue;
+    if (!discussions?.length) {
+      const emptyNoteId = emptyPublishedReviewNoteId(task);
+      if (!emptyNoteId || !mr.id || !gitlabClient.getCurrentUser) continue;
+      botIdentity ??= gitlabClient.getCurrentUser();
+      const bot = await botIdentity.catch(missingGitLabEvidence);
+      if (!bot?.id || bot.username?.toLowerCase() !== input.config.botUsername.toLowerCase()) continue;
+      const emptyNote = await gitlabClient.getMergeRequestNote(projectId, mergeRequestIid, emptyNoteId, {
+        signal: AbortSignal.timeout(30_000), maxBytes: 512 * 1024,
+      }).catch(missingGitLabEvidence);
+      if (!isVerifiedEmptyReviewNote(emptyNote, task, { ...scope, mrId: mr.id, botId: bot.id })) continue;
+    }
     review = { taskId: task.id, credentialId: credential.id };
     break;
   }

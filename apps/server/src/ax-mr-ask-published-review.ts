@@ -17,6 +17,25 @@ export function emptyPublishedReviewNoteId(review: Task): string | undefined {
     review.statusNoteId && /^[1-9][0-9]*$/.test(review.statusNoteId) ? review.statusNoteId : undefined;
 }
 
+type PublicReviewNoteScope = { projectId: number; iid: number; mrId: number; botId: number };
+
+function isPublishedNote(note: GitLabMergeRequestNote | undefined, noteId: string,
+  { projectId, iid, mrId, botId }: PublicReviewNoteScope): note is GitLabMergeRequestNote & { body: string } {
+  return note !== undefined && String(note.id) === noteId && note.project_id === projectId &&
+    note.noteable_id === mrId && note.noteable_iid === iid && note.noteable_type === "MergeRequest" &&
+    note.author?.id === botId && note.system === false && note.internal !== true && note.confidential !== true &&
+    (note.internal === false || note.confidential === false) && typeof note.body === "string";
+}
+
+export function isVerifiedEmptyReviewNote(note: GitLabMergeRequestNote | undefined, source: Task,
+  scope: PublicReviewNoteScope): boolean {
+  const noteId = emptyPublishedReviewNoteId(source);
+  if (!noteId || !isPublishedNote(note, noteId, scope)) return false;
+  const lines = note.body.split("\n");
+  return lines[0] === `<!-- ci-agent:comment-kind=status trigger=${source.trigger} -->` &&
+    lines[1] === zeroFindingsStatusMarker(source);
+}
+
 export interface AxPublishedReviewEvidence {
   text: string;
   fingerprint: string;
@@ -69,12 +88,7 @@ export async function loadAxMrAskPublishedReview(input: {
   if (!mr.id || (mr.target_project_id ?? mr.project_id) !== projectId || mr.iid !== iid ||
       mr.state !== "opened" || mr.sha !== headSha) return;
 
-  function isPublishedNote(note: GitLabMergeRequestNote | undefined, noteId: string): note is GitLabMergeRequestNote & { body: string } {
-    return note !== undefined && String(note.id) === noteId && note.project_id === projectId &&
-      note.noteable_id === mr.id && note.noteable_iid === iid && note.noteable_type === "MergeRequest" &&
-      note.author?.id === bot.id && note.system === false && note.internal !== true && note.confidential !== true &&
-      (note.internal === false || note.confidential === false) && typeof note.body === "string";
-  }
+  const noteScope = { projectId, iid, mrId: mr.id, botId: bot.id };
 
   let verifiedEmptyNote = false;
   if (emptyNoteId && gitlab.getMergeRequestNote) {
@@ -82,10 +96,7 @@ export async function loadAxMrAskPublishedReview(input: {
       if (isGitLabNotFoundError(error)) return undefined;
       throw error;
     });
-    if (!isPublishedNote(note, emptyNoteId)) return;
-    const lines = note.body.split("\n");
-    if (lines[0] !== `<!-- ci-agent:comment-kind=status trigger=${source.trigger} -->` ||
-        lines[1] !== zeroFindingsStatusMarker(source)) return;
+    if (!isVerifiedEmptyReviewNote(note, source, noteScope)) return;
     verifiedEmptyNote = true;
   }
 
@@ -103,7 +114,7 @@ export async function loadAxMrAskPublishedReview(input: {
       throw error;
     });
     const note: GitLabMergeRequestNote | undefined = discussion?.notes?.[0];
-    if (discussion?.id !== discussionId || !isPublishedNote(note, noteId)) continue;
+    if (discussion?.id !== discussionId || !isPublishedNote(note, noteId, noteScope)) continue;
     const body = input.redact(note.body).trim();
     const size = Buffer.byteLength(JSON.stringify({ noteId, body })) + 1;
     if (!body || size > 16 * 1024 || bytes + size > 64 * 1024) continue;
