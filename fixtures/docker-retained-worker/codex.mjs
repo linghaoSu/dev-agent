@@ -15,5 +15,7 @@ if (process.argv.includes("--version")) {
     if (attempts === 240) throw Error("Fixture execution was not released");
     await sleep(250);
   }
-  console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Synthetic retained review complete." } }));
+  const token = process.env.OPENAI_API_KEY;
+  const text = `Synthetic retained review complete.${token ? ` Runtime token: ${token}` : ""}`;
+  console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } }));
 }
