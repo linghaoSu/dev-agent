@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { ensureTaskAxSandbox } from "../../apps/server/src/ax-task-sandbox.ts";
@@ -9,6 +11,7 @@ import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { axControlClientOptions, axGuestClientOptions } from "../../apps/server/src/runtime/ax/client-options.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { startAxBrowserCommandRelay } from "../../apps/server/src/runtime/ax/browser-command-relay.ts";
+import { importAxBrowserPublisherArtifacts } from "../../apps/server/src/runtime/ax/browser-publisher-artifacts.ts";
 import { axBrowserPublisherFramePath as framePath, createBoundAxBrowserPreviewFrames, ensureAxBrowserPublisher,
   retireAxBrowserPublisher, startAxBrowserPublisher } from "../../apps/server/src/runtime/ax/browser-publisher.ts";
 import type { TaskQueueAdapter } from "../../apps/server/src/task-queue.ts";
@@ -19,9 +22,10 @@ import { AxGuestClient } from "../../packages/runner/src/ax/guest.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
+const artifactRoot = await mkdtemp(join(tmpdir(), "ax-publisher-artifacts-"));
 const config = loadConfig({ ...process.env, TASK_CONTROL_ENABLED: "false", RUNNER_BACKEND: "ax",
   GITLAB_OAUTH_CLIENT_ID: "preview-fixture", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-preview-fixture",
-  PUBLIC_BASE_URL: "https://preview-fixture.example",
+  PUBLIC_BASE_URL: "https://preview-fixture.example", BROWSER_ARTIFACT_ROOT: artifactRoot,
 });
 assert(config.ax);
 const { atespace, image } = config.ax;
@@ -59,10 +63,14 @@ const lease = { taskId: task.id, generation: 3, runOwner: suffix };
 await store.updateTask(task.id, { status: "RUNNING", generation: 3, runOwner: suffix, runClaimUntil: new Date(Date.now() + 300_000).toISOString() });
 const userAuth = new GitLabUserAuth(config, store);
 const cookie = "ci_agent_session=publisher-fixture";
-userAuth.authenticate = async request => request.headers.cookie === cookie
-  ? { id: 42, username: "preview-viewer", scopes: ["read_api"], accessToken: "synthetic-only",
-    accessTokenExpiresAt: new Date(Date.now() + 300_000).toISOString() } : undefined;
-userAuth.hasProjectAccess = async () => false;
+const memberCookie = "ci_agent_session=publisher-member";
+userAuth.authenticate = async request => {
+  const id = request.headers.cookie === cookie ? 42 : request.headers.cookie === memberCookie ? 43 : undefined;
+  if (id === undefined) return;
+  return { id, username: "fixture-user-" + id, scopes: ["read_api"], accessToken: "synthetic-only",
+    accessTokenExpiresAt: new Date(Date.now() + 300_000).toISOString() };
+};
+userAuth.hasProjectAccess = async user => user.id === 43;
 
 const app = await createEnforceServerApp({ config, store, userAuth, runner: {} as AgentRunner, queue: {} as TaskQueueAdapter,
   axPlaywrightPreview: createBoundAxBrowserPreviewFrames(store, client, guest),
@@ -106,7 +114,7 @@ try {
   assert(Number.isInteger(port) && port > 0 && port <= 65_535);
   const url = "http://browser-publisher-fixture.invalid/";
   const started = await startAxBrowserPublisher({ store, guest, ref: publisher, lease, timeoutMs: 120_000, policy: {
-    origins: [new URL(url).origin], proxyUrl: "http://127.0.0.1:" + port, chromiumSandbox: false, recordVideo: false,
+    origins: [new URL(url).origin], proxyUrl: "http://127.0.0.1:" + port, chromiumSandbox: false, recordVideo: true,
   } });
   const relayInput = { store, guest, lease, agent, publisher, publisherEnv: started.env, timeoutMs: 120_000 };
   await assert.rejects(startAxBrowserCommandRelay({ ...relayInput, agent: publisher }), /does not match its agent sandbox/);
@@ -131,6 +139,20 @@ try {
   assert.equal((await app.inject({ url: `/api/tasks/${task.id}`, headers: { cookie } })).statusCode, 404);
   await relay.close();
   await started.close();
+  await importAxBrowserPublisherArtifacts({ store, db, guest, config, lease, publisher });
+  const memberHeaders = { cookie: memberCookie };
+  const taskUrl = `/api/tasks/${task.id}`;
+  const artifactDetail = await app.inject({ url: taskUrl, headers: memberHeaders });
+  assert.equal(artifactDetail.statusCode, 200);
+  const open = artifactDetail.json().browserArtifacts.operations.find((operation: { action?: string }) => operation.action === "open");
+  assert(open?.screenshotUrl && open?.videoUrl);
+  assert.equal((await app.inject({ url: open.videoUrl, headers: { cookie } })).statusCode, 404);
+  const screenshot = await app.inject({ url: open.screenshotUrl, headers: memberHeaders });
+  assert.equal(screenshot.statusCode, 200);
+  assert.equal(screenshot.rawPayload.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  const range = await app.inject({ url: open.videoUrl, headers: { ...memberHeaders, range: "bytes=0-3" } });
+  assert.equal(range.statusCode, 206);
+  assert.equal(range.rawPayload.toString("hex"), "1a45dfa3");
   assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 204);
   await store.updateTask(task.id, { runOwner: randomUUID() });
   assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 404);
@@ -138,6 +160,7 @@ try {
   await retireAxBrowserPublisher(reopened(), client, task.id);
   assert.equal(await client.getTask(publisher), undefined);
   assert.equal((await client.getTask(agent))?.status?.actor, agentActor);
+  assert.equal((await app.inject({ url: open.videoUrl, headers: memberHeaders })).statusCode, 200);
   assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 404);
   console.log("AX publisher fixture verified persisted ownership, agent commands, independent frames, and isolated teardown");
 } finally {
@@ -148,5 +171,6 @@ try {
     client.close();
     guest.close();
     await db.$disconnect();
+    await rm(artifactRoot, { recursive: true, force: true });
   }
 }
