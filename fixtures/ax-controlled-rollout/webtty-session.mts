@@ -178,6 +178,7 @@ export async function verifyHostedWebtty(input: {
     return result;
   }
   let exitedBeforeDelete = false;
+  let expirySweep: Awaited<ReturnType<Backend["sessions"]["reconcile"]>> | undefined;
   let cleanupState: { nativeExited: boolean; sessionClosed: boolean; sandboxAbsent: boolean; runtimeReleased: boolean; reservations: number } | undefined;
   const stopReceipts: Array<{ state: "pending" | "exited" | "other" | "failed"; elapsedMs?: number }> = [];
   const stopProcess = backend.worker.guest.stopProcess.bind(backend.worker.guest);
@@ -439,9 +440,17 @@ export async function verifyHostedWebtty(input: {
         return detail?.sessionId === row.id && ["timer", "ax_heartbeat"].includes(detail.via);
       }) || undefined;
     }, 120_000);
-    // The expiry audit records the closed row before Guest termination starts.
-    // Native TERM and KILL can each wait 30 seconds, then archive and delete.
-    await requireCleanup(row.id, 90_000);
+    // This fixture embeds createServerApp without the production index.ts scheduler.
+    // Reconcile once after the original owner finishes or its durable claim lapses.
+    await until("expired Session runtime claim to settle", async () => {
+      const [claim] = await db.$queryRaw<Array<{ active: boolean }>>`
+        SELECT "runClaimUntil" > clock_timestamp() AS active
+        FROM "AxSessionRuntime" WHERE "sessionId" = ${row.id}
+      `;
+      return !claim?.active || undefined;
+    }, 90_000);
+    expirySweep = await backend.sessions.reconcile();
+    await requireCleanup(row.id);
     const reconnect = attach(owner);
     assert.equal(await until("expired Session refuses reconnect", reconnect.closeCode), 4404);
     console.log("WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified");
@@ -504,6 +513,7 @@ export async function verifyHostedWebtty(input: {
           wireDelta,
           stopReceipts,
           cleanupState,
+          expirySweep,
           phase: checkpoint?.phase ?? "none",
           sourceReadPending: checkpoint?.sourceReadPending === true,
           sourceCleanupPending: Boolean(checkpoint?.sourceCleanupHash),
