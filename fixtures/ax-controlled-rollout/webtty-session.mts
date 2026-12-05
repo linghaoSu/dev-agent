@@ -117,7 +117,10 @@ export async function verifyHostedWebtty(input: {
   assert.equal(process.env.KUBECTL_CONTEXT, "kind-ax-data-cache");
   assert.equal(new URL(input.hostGitLab).hostname, "127.0.0.1");
   const config = { ...input.config, publicBaseUrl: "http://127.0.0.1", gitlabUrl: input.hostGitLab,
-    gitlabOAuthClientId: "fixture-session-client", gitlabOAuthClientSecret: "fixture-session-secret" };
+    gitlabOAuthClientId: "fixture-session-client", gitlabOAuthClientSecret: "fixture-session-secret",
+    // CodeGraph preflight can occupy the PTY shell before it execs Codex.
+    // Keep this terminal lifecycle fixture focused on the pinned native process.
+    codegraphInitEnabled: false };
   const gitlab = new GitLabClient({ baseUrl: config.gitlabUrl, token: config.gitlabToken });
   const gates = { config, gitlab, store, cache: createCredentialResolverCache() };
   const sessions = new SessionManager(store, config, runner, input.workspace,
