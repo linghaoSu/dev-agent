@@ -25,6 +25,18 @@ import type { prepareDockerPrivateQuestions } from "./questions.ts";
 type Composition = Parameters<typeof composePrivateReviewQuestions>[0];
 const exec = promisify(execFile);
 
+async function awaitRecoveryStage<T>(task: Promise<T>, budgetMs: number, error: Error): Promise<T> {
+  const timeout = new AbortController();
+  try {
+    return await Promise.race([
+      task,
+      delay(budgetMs, undefined, { ref: false, signal: timeout.signal }).then(() => { throw error; }),
+    ]);
+  } finally {
+    timeout.abort();
+  }
+}
+
 async function inspectReplacementJob(redisUrl: string, queueName: string, taskId: string): Promise<string> {
   const endpoint = new URL(redisUrl);
   assert.equal(endpoint.protocol, "redis:");
@@ -415,12 +427,20 @@ export async function verifyPrivateQuestionApplication(input: {
           assert.equal(await database.primary.readExpired(interruptedTaskId, execution.runOwner, runtimeId), undefined);
           await database.expireGrant(interruptedQuestionId);
         }
+        const recoverable = await database.primary.readExpired(interruptedTaskId, execution.runOwner, runtimeId);
+        assert.deepEqual(recoverable?.execution && {
+          attemptId: recoverable.execution.attemptId,
+          containerId: recoverable.execution.containerId,
+        }, { attemptId: execution.attemptId, containerId });
         worker = createWorker();
+        const delivered = Promise.withResolvers<void>();
         const replacement = Promise.withResolvers<void>();
-        let reachedReplacement = false;
+        const startedAt = performance.now();
+        let deliveredAt: number | undefined;
         queue.start(async taskId => {
           if (taskId !== interruptedTaskId) return worker.processTask(taskId);
-          reachedReplacement = true;
+          deliveredAt = performance.now();
+          delivered.resolve();
           try {
             await worker.processTask(taskId);
             replacement.resolve();
@@ -429,16 +449,19 @@ export async function verifyPrivateQuestionApplication(input: {
             throw error;
           }
         });
-        // The restarted BullMQ consumer first waits for the dead worker's stable-job lock to expire.
-        const deadline = new AbortController();
-        const timeout = new Error("Interrupted task recovery reached its 90-second deadline");
+        // Allow two BullMQ stalled checks after the dead consumer's lock
+        // expires. Once delivered, check the recovery independently: the
+        // Engine identity and serial remove/absence checks have their own budgets.
+        const deliveryTimeout = new Error("Interrupted task was not delivered to the replacement Worker within 90 seconds");
+        const recoveryTimeout = new Error("Replacement Worker did not settle the interrupted private question within 75 seconds of delivery");
         try {
-          await Promise.all([recover(interruptedTaskId), Promise.race([
-            replacement.promise,
-            delay(90_000, undefined, { ref: false, signal: deadline.signal }).then(() => { throw timeout; }),
-          ])]);
+          await Promise.all([
+            recover(interruptedTaskId),
+            awaitRecoveryStage(delivered.promise, 90_000, deliveryTimeout)
+              .then(() => awaitRecoveryStage(replacement.promise, 75_000, recoveryTimeout)),
+          ]);
         } catch (error) {
-          if (error !== timeout) throw error;
+          if (error !== deliveryTimeout && error !== recoveryTimeout) throw error;
           const [jobState, current] = await Promise.all([
             inspectReplacementJob(redis, queueOptions.name, interruptedTaskId),
             Promise.race([
@@ -447,13 +470,19 @@ export async function verifyPrivateQuestionApplication(input: {
             ]),
           ]);
           console.error("docker-private-replacement-timeout", JSON.stringify({
-            jobState, reachedReplacement, status: current?.status, workerPhase: current?.workerPhase,
+            jobState,
+            deliveryMs: deliveredAt === undefined ? null : Math.round(deliveredAt - startedAt),
+            recoveryMs: deliveredAt === undefined ? null : Math.round(performance.now() - deliveredAt),
+            status: current?.status, workerPhase: current?.workerPhase,
             originalOwnerRetained: current?.runOwner === execution.runOwner, stoppedAfterExit: stopBeforeSettlement,
           }));
-          throw timeout;
-        } finally {
-          deadline.abort();
+          throw error;
         }
+        assert(deliveredAt !== undefined);
+        console.log("docker-private-replacement", JSON.stringify({
+          deliveryMs: Math.round(deliveredAt - startedAt), recoveryMs: Math.round(performance.now() - deliveredAt),
+          stoppedAfterExit: stopBeforeSettlement,
+        }));
         const expected = stopBeforeSettlement ? "COMPLETED" : "FAILED";
         assert.equal((await tasks.getTask(interruptedTaskId))?.status, expected);
         const recovered = (await read(owner)).questions.find((item: { id: string }) => item.id === interruptedQuestionId);
