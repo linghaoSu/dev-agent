@@ -30,6 +30,7 @@ async function agentRelay() {
   const directory = await mkdtemp(path.join(tmpdir(), "ax-browser-"));
   const socketPath = path.join(directory, "browser.sock");
   const replies = createInterface({ input: process.stdin });
+  let sequence = 0;
   let waiting;
   let active;
   let closing = false;
@@ -43,11 +44,12 @@ async function agentRelay() {
       if (request?.taskId !== taskId || request?.token !== token || !isCommand(request?.argv)) {
         return socket.end(JSON.stringify(invalid));
       }
+      const command = { sequence: ++sequence, argv: request.argv };
       const response = new Promise((resolve, reject) => {
-        waiting = resolve;
+        waiting = { command, resolve };
         socket.once("close", reject);
       });
-      process.stdout.write(JSON.stringify(request.argv) + "\n");
+      process.stdout.write(JSON.stringify(command) + "\n");
       socket.end(await response);
     } catch {
       if (!socket.destroyed) socket.end(JSON.stringify(invalid));
@@ -57,7 +59,14 @@ async function agentRelay() {
     }
   });
   server.maxConnections = 4;
-  replies.on("line", line => waiting?.(line));
+  replies.on("line", line => {
+    const message = JSON.parse(line);
+    if (typeof message?.resume === "string") {
+      process.stdout.write(JSON.stringify({ resume: message.resume, command: waiting?.command }) + "\n");
+    } else if (waiting && waiting.command.sequence === message?.sequence) {
+      waiting.resolve(JSON.stringify(message.reply));
+    }
+  });
   const closed = once(replies, "close");
   try {
     const listening = once(server, "listening");
@@ -76,11 +85,11 @@ async function agentRelay() {
 }
 
 async function publisherCommand() {
-  const argv = JSON.parse(await readBytes(process.stdin, maximumRequest));
-  if (!isCommand(argv)) throw new Error(invalid.error);
+  const command = JSON.parse(await readBytes(process.stdin, maximumRequest));
+  if (!Number.isSafeInteger(command?.sequence) || command.sequence < 1 || !isCommand(command.argv)) throw new Error(invalid.error);
   const socket = createConnection(browserSocket);
   socket.setTimeout(120_000, () => socket.destroy(new Error("Browser command timed out")));
-  socket.on("connect", () => socket.end(JSON.stringify({ taskId, token, argv })));
+  socket.on("connect", () => socket.end(JSON.stringify({ taskId, token, sequence: command.sequence, argv: command.argv })));
   process.stdout.write(await readBytes(socket, maximumReply));
 }
 

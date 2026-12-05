@@ -20,6 +20,8 @@ interface BrowserPublisherBinding extends PlaywrightPreviewLease {
   image: string;
   ready?: true;
   processId?: string;
+  relayProcessId?: string;
+  viewerRunOwner?: string;
 }
 
 type PublisherStore = Pick<TaskStore, "getTask" | "setTaskPayloadKeyIfStatus">;
@@ -157,8 +159,38 @@ export function recoverableAxBrowserPublisher(task: Task) {
   if (savedRunnerRoute(task) === "ax" && binding?.ready && typeof binding.processId === "string" &&
       binding.generation === (task.generation ?? 1)) {
     return { lease: { taskId: task.id, generation: binding.generation, runOwner: binding.runOwner },
-      ref: binding.ref, processId: binding.processId };
+      ref: binding.ref, processId: binding.processId, relayProcessId: binding.relayProcessId };
   }
+}
+
+export async function recordAxBrowserRelay(store: PublisherStore, lease: PlaywrightPreviewLease, processId: string): Promise<void> {
+  const task = await store.getTask(lease.taskId);
+  const binding = task && publisherBinding(task);
+  if (!binding?.ready || !sameRun(lease, binding) ||
+      !await store.setTaskPayloadKeyIfStatus({ id: lease.taskId, status: "RUNNING", runOwner: lease.runOwner,
+        key: bindingKey, value: { ...binding, relayProcessId: processId } satisfies BrowserPublisherBinding })) {
+    throw new Error("AX browser relay lost its task claim");
+  }
+}
+
+export async function exposeResumedAxBrowserPublisher(
+  store: PublisherStore, lease: PlaywrightPreviewLease, runOwner: string,
+): Promise<void> {
+  const task = await store.getTask(lease.taskId);
+  const binding = task && publisherBinding(task);
+  if (!binding?.ready || !sameRun(lease, binding) ||
+      !await store.setTaskPayloadKeyIfStatus({ id: lease.taskId, status: "RUNNING", runOwner,
+        key: bindingKey, value: { ...binding, viewerRunOwner: runOwner } satisfies BrowserPublisherBinding })) {
+    throw new Error("AX browser publisher lost its recovered preview claim");
+  }
+}
+
+export async function resumeAxBrowserPublisher(
+  guest: Pick<AxGuestClient, "followProcess" | "getProcess" | "writeProcessInput">,
+  publisher: NonNullable<ReturnType<typeof recoverableAxBrowserPublisher>>, signal?: AbortSignal,
+) {
+  const env = await readPublisherCommandEnvironment(guest, publisher.ref, publisher.processId, publisher.lease.taskId, signal);
+  return { env, close: () => finishAxBrowserPublisherProcess(guest, publisher.ref, publisher.processId) };
 }
 
 async function readPublisherCommandEnvironment(
@@ -219,7 +251,8 @@ function readyBinding(task: Task | undefined) {
   if (!task || savedRunnerRoute(task) !== "ax") return;
   const lease = activePlaywrightPreviewLease(task);
   const binding = publisherBinding(task);
-  if (lease && binding?.ready === true && sameRun(lease, binding)) return binding;
+  if (lease && binding?.ready === true && lease.generation === binding.generation &&
+      (lease.runOwner === binding.runOwner || lease.runOwner === binding.viewerRunOwner)) return binding;
 }
 
 export function axBrowserPublisherRef(task: Task): AxTaskRef | undefined {
@@ -237,8 +270,8 @@ export function createBoundAxBrowserPreviewFrames(
   store: Pick<TaskStore, "getTask">, client: Pick<AxClient, "getTask">, guest: Pick<AxGuestClient, "readFile">,
 ): PlaywrightPreviewFrameSource & { previewUrl(task: Task): string | undefined } {
   async function currentBinding(lease: Readonly<PlaywrightPreviewLease>) {
-    const binding = readyBinding(await store.getTask(lease.taskId));
-    if (sameRun(lease, binding)) return binding;
+    const task = await store.getTask(lease.taskId);
+    if (sameRun(lease, activePlaywrightPreviewLease(task))) return readyBinding(task);
   }
 
   return {

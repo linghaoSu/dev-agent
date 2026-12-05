@@ -2048,12 +2048,14 @@ export class Worker {
             const agentTaskRef = (await import("./ax-task-sandbox.ts")).taskAxSandboxRef(executionTask);
             const nativeProvider = !isAxProviderRoute(providerResolvedFromTask(executionTask));
             const nativePolicy = nativeProvider && useAxBrowserPublisher ? options.playwrightBrowser : undefined;
-            const browser = nativePolicy && !executionTask.runnerExecution
-              ? await (await import("./runtime/ax/worker-browser.ts")).startWorkerAxBrowser({
-                  store: this.store, ax, config: this.config, taskId: executionTask.id, runOwner, agent: agentTaskRef,
-                  policy: nativePolicy, signal: options.abortSignal,
-                })
-              : undefined;
+            const browserInput = { store: this.store, ax, config: this.config, taskId: executionTask.id, runOwner,
+              agent: agentTaskRef, signal: options.abortSignal };
+            const browser = nativeProvider && executionTask.runnerExecution && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION"
+              ? await (await import("./runtime/ax/worker-browser.ts")).resumeWorkerAxBrowser(browserInput)
+              : nativePolicy
+                ? await (await import("./runtime/ax/worker-browser.ts")).startWorkerAxBrowser({ ...browserInput, policy: nativePolicy })
+                : undefined;
+            const browserToken = browser?.env.CI_AGENT_PLAYWRIGHT_TOKEN;
             const nativeOptions = nativePolicy
               ? { ...options, playwrightBrowser: undefined, env: { ...options.env, ...browser?.env } }
               : options;
@@ -2072,8 +2074,8 @@ export class Worker {
                   onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); }, ...(roundOutput ? { onOutput: roundOutput } : {}),
                   injection, privateFiles: (axStage?.files ?? axFiles)?.privateFiles, ...(axAskRecovery ? { resumeExecution: axAskRecovery } : {}),
                   ...(freshAxAsk ? { evidenceOnly: true } : {}),
-                  timeoutMs: ax.timeoutMs, redactor: browser ? composeRedactors(state.persistRedactor,
-                    createTaskRedactor({ secrets: [browser.env.CI_AGENT_PLAYWRIGHT_TOKEN!], patterns: false })) : state.persistRedactor });
+                  timeoutMs: ax.timeoutMs, redactor: browserToken ? composeRedactors(state.persistRedactor,
+                    createTaskRedactor({ secrets: [browserToken], patterns: false })) : state.persistRedactor });
             } catch (error) {
               await browser?.complete(false).catch(() => undefined);
               throw error;

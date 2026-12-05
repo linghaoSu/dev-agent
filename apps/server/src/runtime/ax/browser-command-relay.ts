@@ -5,7 +5,7 @@ import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { taskAxSandboxRef } from "../../ax-task-sandbox.ts";
 import { activePlaywrightPreviewLease, type PlaywrightPreviewLease } from "../../ports/playwright-preview.ts";
 import type { TaskStore } from "../../store.ts";
-import { axBrowserPublisherRef } from "./browser-publisher.ts";
+import { axBrowserPublisherRefForRun } from "./browser-publisher.ts";
 
 const commandProgram = ["/usr/local/bin/node", "/opt/ci-agent/playwright-ax-command-bridge.mjs"];
 const maxCommandBytes = 40_960;
@@ -23,18 +23,22 @@ export async function startAxBrowserCommandRelay(input: {
   publisherEnv: Record<string, string>;
   timeoutMs: number;
   signal?: AbortSignal;
-}): Promise<{ env: Record<string, string>; close(): Promise<void> }> {
-  const { store, guest, lease, agent, publisher, publisherEnv, timeoutMs, signal } = input;
+  recovery?: { processId: string; runOwner: string };
+}): Promise<{ processId: string; env: Record<string, string>; detach(): void; close(): Promise<void> }> {
+  const { store, guest, lease, agent, publisher, publisherEnv, timeoutMs, signal, recovery } = input;
   await requireCurrentRun();
   const agentEnv = { CI_AGENT_PLAYWRIGHT_TASK: lease.taskId, CI_AGENT_PLAYWRIGHT_TOKEN: randomBytes(32).toString("hex") };
-  const { processId } = await guest.startProcess(agent, {
+  const processId = recovery?.processId ?? (await guest.startProcess(agent, {
     command: [...commandProgram, "agent"], cwd: "/workspace", env: agentEnv, stdin: true, timeoutMs,
-  }, signal);
+  }, signal)).processId;
+  const follow = new AbortController();
+  const activeSignal = signal ? AbortSignal.any([signal, follow.signal]) : follow.signal;
+  const resume = recovery && randomBytes(16).toString("hex");
   const socket = Promise.withResolvers<string>();
   let pending = Buffer.alloc(0);
   let started = false;
   const following = guest.followProcess(agent, processId, {
-    timeoutMs,
+    timeoutMs, signal: follow.signal,
     async onOutput(source, bytes) {
       if (source !== "stdout") return;
       pending = Buffer.concat([pending, bytes]);
@@ -43,8 +47,16 @@ export async function startAxBrowserCommandRelay(input: {
         const line = pending.subarray(0, newline);
         pending = pending.subarray(newline + 1);
         if (line.length > maxCommandBytes) throw new Error("AX browser command exceeded its size limit");
+        const message = JSON.parse(line.toString("utf8"));
         if (!started) {
-          const { socketPath } = JSON.parse(line.toString("utf8"));
+          if (resume) {
+            if (message.resume !== resume) continue;
+            started = true;
+            socket.resolve("");
+            if (message.command) await dispatch(message.command);
+            continue;
+          }
+          const { socketPath } = message;
           if (typeof socketPath !== "string" || !/^\/tmp\/ax-browser-[A-Za-z0-9]+\/browser\.sock$/.test(socketPath)) {
             throw new Error("AX browser relay returned an invalid socket");
           }
@@ -52,15 +64,14 @@ export async function startAxBrowserCommandRelay(input: {
           socket.resolve(socketPath);
           continue;
         }
-        await requireCurrentRun();
-        const reply = await forwardBrowserCommand(guest, publisher, publisherEnv, line, signal);
-        await guest.writeProcessInput(agent, processId, reply + "\n", { signal });
+        if (message.sequence !== undefined) await dispatch(message);
       }
       if (pending.length > maxCommandBytes) throw new Error("AX browser command exceeded its size limit");
     },
   });
   void following.then(() => socket.reject(new Error("AX browser relay exited before readiness")), socket.reject);
   try {
+    if (resume) await guest.writeProcessInput(agent, processId, JSON.stringify({ resume }) + "\n", { signal });
     const socketPath = await Promise.race([
       socket.promise,
       delay(30_000, undefined, { ref: false, signal }).then(() => {
@@ -68,7 +79,9 @@ export async function startAxBrowserCommandRelay(input: {
       }),
     ]);
     return {
-      env: { ...agentEnv, CI_AGENT_PLAYWRIGHT_SOCKET: socketPath },
+      processId,
+      env: recovery ? {} : { ...agentEnv, CI_AGENT_PLAYWRIGHT_SOCKET: socketPath },
+      detach: () => follow.abort(),
       async close() {
         await guest.writeProcessInput(agent, processId, "", { close: true });
         const { process } = await following;
@@ -76,16 +89,24 @@ export async function startAxBrowserCommandRelay(input: {
       },
     };
   } catch (error) {
-    await guest.stopProcess(agent, processId).catch(() => undefined);
+    follow.abort();
+    if (!recovery) await guest.stopProcess(agent, processId).catch(() => undefined);
     throw error;
+  }
+
+  async function dispatch(command: { sequence: number }) {
+    await requireCurrentRun();
+    const reply = await forwardBrowserCommand(guest, publisher, publisherEnv, Buffer.from(JSON.stringify(command)), activeSignal);
+    await requireCurrentRun();
+    await guest.writeProcessInput(agent, processId, JSON.stringify({ sequence: command.sequence, reply }) + "\n", { signal: activeSignal });
   }
 
   async function requireCurrentRun() {
     signal?.throwIfAborted();
     const task = await store.getTask(lease.taskId);
     const current = task && activePlaywrightPreviewLease(task);
-    const bound = task && axBrowserPublisherRef(task);
-    if (!task || !current || current.generation !== lease.generation || current.runOwner !== lease.runOwner ||
+    const bound = task && axBrowserPublisherRefForRun(task, lease);
+    if (!task || !current || current.generation !== lease.generation || current.runOwner !== (recovery?.runOwner ?? lease.runOwner) ||
         !bound || bound.name !== publisher.name || bound.atespace !== publisher.atespace) {
       throw new Error("AX browser command lost its owning run");
     }
@@ -98,7 +119,7 @@ export async function startAxBrowserCommandRelay(input: {
 
 async function forwardBrowserCommand(
   guest: RelayGuest, publisher: AxTaskRef, env: Record<string, string>, line: Buffer, signal?: AbortSignal,
-): Promise<string> {
+): Promise<unknown> {
   const { processId } = await guest.startProcess(publisher, {
     command: [...commandProgram, "publisher"], cwd: "/workspace", env, stdin: true, timeoutMs: commandTimeoutMs,
   }, signal);
@@ -114,5 +135,5 @@ async function forwardBrowserCommand(
     },
   });
   if (process.exitCode !== 0) throw new Error("AX browser command transport failed");
-  return JSON.stringify(JSON.parse(Buffer.concat(output, size).toString("utf8")));
+  return JSON.parse(Buffer.concat(output, size).toString("utf8"));
 }

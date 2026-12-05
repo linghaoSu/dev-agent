@@ -11,9 +11,9 @@ import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { axControlClientOptions, axGuestClientOptions } from "../../apps/server/src/runtime/ax/client-options.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { startAxBrowserCommandRelay } from "../../apps/server/src/runtime/ax/browser-command-relay.ts";
-import { recoverWorkerAxBrowser } from "../../apps/server/src/runtime/ax/worker-browser.ts";
+import { recoverWorkerAxBrowser, resumeWorkerAxBrowser } from "../../apps/server/src/runtime/ax/worker-browser.ts";
 import { axBrowserPublisherFramePath as framePath, createBoundAxBrowserPreviewFrames, ensureAxBrowserPublisher,
-  retireAxBrowserPublisher, startAxBrowserPublisher } from "../../apps/server/src/runtime/ax/browser-publisher.ts";
+  recordAxBrowserRelay, retireAxBrowserPublisher, startAxBrowserPublisher } from "../../apps/server/src/runtime/ax/browser-publisher.ts";
 import type { TaskQueueAdapter } from "../../apps/server/src/task-queue.ts";
 import type { AgentRunner } from "../../packages/runner/src/agent-runner.ts";
 import { AxClient, type AxTaskRef } from "../../packages/runner/src/ax/client.ts";
@@ -116,9 +116,24 @@ try {
   const started = await startAxBrowserPublisher({ store, guest, ref: publisher, lease, timeoutMs: 120_000, policy: {
     origins: [new URL(url).origin], proxyUrl: "http://127.0.0.1:" + port, chromiumSandbox: false, recordVideo: true,
   } });
-  const relayInput = { store, guest, lease, agent, publisher, publisherEnv: started.env, timeoutMs: 120_000 };
+  let dropBrowserReply = false;
+  const replyDropped = Promise.withResolvers<void>();
+  const relayGuest = {
+    startProcess: guest.startProcess.bind(guest), followProcess: guest.followProcess.bind(guest),
+    stopProcess: guest.stopProcess.bind(guest),
+    async writeProcessInput(ref: AxTaskRef, id: string, value: Buffer | string, options?: Parameters<AxGuestClient["writeProcessInput"]>[3]) {
+      if (dropBrowserReply && ref.name === agent.name && typeof value === "string" && value) {
+        assert.equal(JSON.parse(value).reply.ok, true);
+        replyDropped.resolve();
+        throw new Error("Synthetic Worker interruption after the publisher's reply");
+      }
+      return guest.writeProcessInput(ref, id, value, options);
+    },
+  };
+  const relayInput = { store, guest: relayGuest, lease, agent, publisher, publisherEnv: started.env, timeoutMs: 120_000 };
   await assert.rejects(startAxBrowserCommandRelay({ ...relayInput, agent: publisher }), /does not match its agent sandbox/);
   const relay = await startAxBrowserCommandRelay(relayInput);
+  await recordAxBrowserRelay(store, lease, relay.processId);
   assert.notEqual(relay.env.CI_AGENT_PLAYWRIGHT_TOKEN, started.env.CI_AGENT_PLAYWRIGHT_TOKEN);
   const command = await guest.startProcess(agent, { command: ["/usr/local/bin/ci-agent-playwright", "open", url],
     cwd: "/workspace", env: relay.env, timeoutMs: 90_000 });
@@ -137,15 +152,32 @@ try {
   assert.equal(frame.rawPayload.subarray(0, 2).toString("hex"), "ffd8");
   assert.notDeepEqual(frame.rawPayload, inventedAgentBytes);
   assert.equal((await app.inject({ url: `/api/tasks/${task.id}`, headers: { cookie } })).statusCode, 404);
-  await relay.close();
+  dropBrowserReply = true;
+  const click = await guest.startProcess(agent, { command: ["/usr/local/bin/ci-agent-playwright", "click", "button"],
+    cwd: "/workspace", env: relay.env, timeoutMs: 90_000 });
+  await Promise.race([replyDropped.promise, delay(30_000, undefined, { ref: false }).then(() => {
+    throw new Error("The publisher did not return the interrupted browser command");
+  })]);
+  relay.detach();
   const completionOwner = randomUUID();
   await store.updateTask(task.id, { runOwner: completionOwner });
   assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 404);
-  const recovery = { store: reopened(), ax: { guest, db }, config, taskId: task.id, runOwner: completionOwner };
+  const recovery = { store: reopened(), ax: { guest, db, timeoutMs: 120_000 }, config, taskId: task.id, runOwner: completionOwner, agent };
   await recoverWorkerAxBrowser({ ...recovery, runOwner: lease.runOwner });
   assert.equal((await app.inject({ url: `/api/tasks/${task.id}`, headers: { cookie: memberCookie } }))
     .json().browserArtifacts.available, false);
-  await recoverWorkerAxBrowser(recovery);
+  const resumed = await resumeWorkerAxBrowser(recovery);
+  assert(resumed);
+  assert.equal((await guest.followProcess(agent, click.processId, { timeoutMs: 35_000 })).process.exitCode, 0);
+  const count = await guest.startProcess(agent, { command: ["/usr/local/bin/ci-agent-playwright", "text", "#count"],
+    cwd: "/workspace", env: relay.env, timeoutMs: 35_000 });
+  const countOutput: Buffer[] = [];
+  assert.equal((await guest.followProcess(agent, count.processId, { timeoutMs: 35_000, onOutput(stream, data) {
+    if (stream === "stdout") countOutput.push(data);
+  } })).process.exitCode, 0);
+  assert.equal(Buffer.concat(countOutput).toString("utf8").trim(), "1");
+  assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 200);
+  await resumed.complete(true);
   await recoverWorkerAxBrowser(recovery);
   const memberHeaders = { cookie: memberCookie };
   const taskUrl = `/api/tasks/${task.id}`;
@@ -160,7 +192,7 @@ try {
   const range = await app.inject({ url: open.videoUrl, headers: { ...memberHeaders, range: "bytes=0-3" } });
   assert.equal(range.statusCode, 206);
   assert.equal(range.rawPayload.toString("hex"), "1a45dfa3");
-  assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 404);
+  assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 204);
   await store.updateTask(task.id, { status: "COMPLETED" });
   await retireAxBrowserPublisher(reopened(), client, task.id);
   assert.equal(await client.getTask(publisher), undefined);

@@ -131,7 +131,7 @@ try {
   supervisor = await startPlaywrightTaskSupervisor(undefined, {
     taskId, artifactRoot, ownArtifact, signal: controller.signal, permittedOrigins: [...allowed],
     ...(dockerPublisher ? { transportRoot: "/run/ci-agent-playwright-command" } : {}),
-    chromiumSandbox, recordVideo, captureFrames: preview === true, proxy: { server: proxy.origin, bypass: "<-loopback>" },
+    chromiumSandbox, recordVideo, captureFrames: preview === true, replayCommands: axPublisher, proxy: { server: proxy.origin, bypass: "<-loopback>" },
     configureContext: async context => {
       await context.route("**/*", route => allowed.has(new URL(route.request().url()).origin)
         ? route.continue()
