@@ -16,14 +16,18 @@ type FixtureClient = PrismaTaskStoreClient & {
 };
 const prismaClientModule = "../../apps/server/node_modules/@prisma/client/index.js";
 
-export async function prepareDockerPrivateQuestions() {
+export async function openDockerPrivateQuestionDatabase() {
   const url = requireSafeTestDatabaseUrl();
-  await resetPrismaDatabase(url);
   const { PrismaClient } = await import(prismaClientModule) as {
     PrismaClient: new (options: { datasources: { db: { url: string } } }) => FixtureClient;
   };
-  const db = new PrismaClient({ datasources: { db: { url } } });
-  const replica = new PrismaClient({ datasources: { db: { url } } });
+  return new PrismaClient({ datasources: { db: { url } } });
+}
+
+export async function prepareDockerPrivateQuestions() {
+  await resetPrismaDatabase(requireSafeTestDatabaseUrl());
+  const db = await openDockerPrivateQuestionDatabase();
+  const replica = await openDockerPrivateQuestionDatabase();
   const close = () => Promise.all([db.$disconnect(), replica.$disconnect()]);
   try {
     const tasks = new PrismaTaskStore(db);
@@ -53,14 +57,24 @@ export async function prepareDockerPrivateQuestions() {
     };
 
     return {
-      close, primary, secondary, tasks, viewer, questions, privateTasks, replicaPrivateTasks, project, mergeRequest, selection,
+      db: db as unknown as Parameters<typeof postgresPrivateQuestionTasks>[0], close, primary, secondary, tasks, viewer, questions, privateTasks, replicaPrivateTasks, project, mergeRequest, selection,
       async registerOwnerCredential(gitlabUserId: number) {
         const id = `fixture-credential-${gitlabUserId}`;
         await db.$executeRawUnsafe(`INSERT INTO "AgentCredential"
           (id, agent, method, label, "ownerGitlabUserId", "ownerUsername", "updatedAt")
           VALUES ($1, 'codex', 'apikey', 'synthetic', $2, 'fixture', CURRENT_TIMESTAMP)
           ON CONFLICT (id) DO NOTHING`, id, gitlabUserId);
+        await tasks.createCredentialBinding({ credentialId: id, runnerAgent: "codex", targetKind: "project",
+          targetRef: String(project.id), boundByUserId: gitlabUserId });
         return id;
+      },
+      async removeOwnerBinding(gitlabUserId: number) {
+        const bindings = await tasks.listCredentialBindingsByCredential(`fixture-credential-${gitlabUserId}`);
+        for (const binding of bindings) await tasks.deleteCredentialBinding(binding.id);
+      },
+      async setOwnerCredentialMethod(gitlabUserId: number, method: string) {
+        await db.$executeRawUnsafe('UPDATE "AgentCredential" SET method = $2 WHERE id = $1',
+          `fixture-credential-${gitlabUserId}`, method);
       },
       async revokeOwnerCredential(gitlabUserId: number) {
         await db.$executeRawUnsafe(`UPDATE "AgentCredential" SET "disabledReason" = 'manual' WHERE id = $1`,
@@ -85,15 +99,28 @@ export async function prepareDockerPrivateQuestions() {
           SET "stagedExecution" = jsonb_set("stagedExecution", '{responsesGrant,expiresAt}', '0'::jsonb)
           WHERE id = $1`, questionId);
       },
-      async create() {
+      async expireProcessClaim(taskId: string, runOwner: string) {
+        assert.equal(await db.$executeRawUnsafe(`UPDATE "Task"
+          SET "runClaimUntil" = clock_timestamp() AT TIME ZONE 'UTC' - interval '1 second'
+          WHERE id = $1 AND "runOwner" = $2 AND status = 'RUNNING'`, taskId, runOwner), 1);
+      },
+      async readInterruptedExecution(taskId: string) {
+        const [row] = await db.$queryRaw<Array<{
+          stagedExecution: DockerPrivateEvidenceIdentity & { runOwner: string; phase: string; removed?: boolean; exitCode?: number };
+        }>>`
+          SELECT "stagedExecution" FROM "ReviewViewQuestion" WHERE "taskId" = ${taskId}`;
+        return row?.stagedExecution;
+      },
+      async create(runtimeId?: string) {
         const expiresAt = new Date(Date.now() + 120_000);
         const binding = await privateTasks.createDocker(viewer, randomUUID(), selection, "Synthetic private question", expiresAt,
           { project, mergeRequest }, { model: "gpt-6.2-sol", credentialId: "fixture-private-account" });
         if (!binding) throw new Error("Fixture question was not created");
         const runOwner = "fixture-worker";
         await db.$executeRawUnsafe(`
-          UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = $3
-          WHERE id = $1`, binding.taskId, runOwner, expiresAt);
+          UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = $3,
+            "payloadJson" = "payloadJson" || jsonb_build_object('privateDockerRuntimeId', $4::text)
+          WHERE id = $1`, binding.taskId, runOwner, expiresAt, runtimeId ?? null);
         return { ...binding, runOwner, gitlabUserId: viewer.gitlabUserId, selection };
       },
       async assertNoTaskContext(taskId: DockerPrivateEvidenceIdentity["taskId"], text: string) {
