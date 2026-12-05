@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { writeSync } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -57,6 +59,32 @@ const codexAuth = join(credentialRoot, enforceCredentialId("codex"));
 await mkdir(codexAuth, { recursive: true, mode: 0o700 });
 if (axHost) await writeFile(join(codexAuth, "auth.json"), "{}", { mode: 0o600 });
 const git = await startIssueGitLab(repoRoot, false, 1, axHost);
+const fixtureBrowserOrigin = "http://issue-browser.invalid";
+let browserRequests = 0;
+let refusedBrowserRequests = 0;
+const browserProxy = dockerPreview ? createServer((request, response) => {
+  if (!request.url?.startsWith(fixtureBrowserOrigin + "/") || request.headers.authorization || request.headers.cookie) {
+    refusedBrowserRequests++;
+    response.writeHead(403).end();
+    return;
+  }
+  if (request.url !== fixtureBrowserOrigin + "/fixture") {
+    response.writeHead(204).end();
+    return;
+  }
+  browserRequests++;
+  response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
+    '<input id="field" oninput="document.querySelector(&quot;#value&quot;).textContent=this.value"><output id="value"></output>',
+  );
+}) : undefined;
+let browserProxyUrl: string | undefined;
+if (browserProxy) {
+  await once(browserProxy.listen(0, "127.0.0.1"), "listening");
+  const address = browserProxy.address();
+  assert(address && typeof address !== "string");
+  browserProxyUrl = "http://127.0.0.1:" + address.port;
+}
+
 const config = loadConfig({
   ...(axHost ? process.env : {}),
   ...(axHost ? { GITLAB_OAUTH_CLIENT_ID: "fixture-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-oauth-client-secret" } : {}),
@@ -125,8 +153,9 @@ const worker = await createEnforceWorker(store, config, runner, reporter, {
   ...(playwright ? { [useAx ? "axPlaywrightBrowser" : "dockerPlaywrightBrowser"]: (task: Task) => {
     assert.equal(task.project.id, 1);
     assert.equal(task.issue?.iid, 7);
-    // The disposable Docker or gVisor sandbox uses its own loopback fixture.
-    return { origins: ["http://issue-browser.invalid"], proxyUrl: "http://127.0.0.1:17891", chromiumSandbox: false, ...(dockerPreview ? { preview: true as const } : {}) };
+    if (useAx) return { origins: [fixtureBrowserOrigin], proxyUrl: "http://127.0.0.1:17891", chromiumSandbox: false };
+    assert(browserProxyUrl);
+    return { origins: [fixtureBrowserOrigin], proxyUrl: browserProxyUrl, dockerRelay: true as const, chromiumSandbox: false, preview: true as const };
   } } : {}),
   ...(ax && userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
 });
@@ -234,11 +263,21 @@ async function command(note: string, id: number, status: TaskStatus) {
         if (!previewSeen) {
           const logs = await store.getLogs(taskId);
           const browserEntered = logs.some(log => log.message.includes("Task browser fixture used the scoped proxy"));
-          console.error(`docker-preview stage=${step} task_status=${task.status} browser_entered=${browserEntered}`);
+          const reasons = {
+            staging: /browser egress staging|(?:ENOENT|EACCES).*?(?:realpath|mkdtemp)/i,
+            bind: /invalid mount config|bind source path does not exist/i,
+            owner: /could not start the task browser owner/,
+          };
+          const category = Object.entries(reasons).find(([, pattern]) => logs.some(log => pattern.test(log.message)))?.[0] ?? "unknown";
+          console.error(`docker-preview stage=${step} task_status=${task.status} browser_entered=${browserEntered} egress=${category}`);
         }
         assert(previewSeen);
         assert.equal((await app.inject({ url: frameUrl, headers: viewerHeaders })).statusCode, 404);
         assert.deepEqual(await readdir(join(browserRoot, ".playwright-preview")), []);
+        assert(browserRequests > 0);
+        assert.equal(refusedBrowserRequests, 0, "The Docker socket must reject an off-policy origin before reaching the upstream");
+        assert.deepEqual(await readdir(join(browserRoot, ".playwright-egress")), [],
+          "Task cleanup must remove the egress socket and its directory");
       }
       if (ax) {
         const checkpoint = task.runnerExecution;
@@ -448,6 +487,10 @@ try {
   try {
     const alwaysClose = [() => worker.shutdown(5_000), () => queue.close(), () => app.close(),
       () => git.close(), () => ax?.close(), () => {
+        if (!browserProxy) return;
+        browserProxy.closeAllConnections();
+        return new Promise<void>(resolve => browserProxy.close(() => resolve()));
+      }, () => {
         if (playwright && !ax) execFileSync("sudo", ["chown", "-R", fixtureUid, browserRoot]);
         return rm(root, { recursive: true, force: true });
       }];

@@ -11,6 +11,7 @@ on:
       - 'docker/ci-agent-playwright.mjs'
       - 'docker/playwright-runtime/**'
       - 'packages/runner/src/docker-runner.ts'
+      - 'packages/runner/src/docker-playwright-egress.ts'
       - 'apps/server/src/worker.ts'
       - 'apps/server/src/docker-playwright-preview.ts'
       - 'apps/server/src/http/playwright-preview.ts'

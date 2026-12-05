@@ -15,6 +15,7 @@ import { createSecretRedactor, inertSecretRedactor, type SecretRedactor } from "
 import type { AgentName } from "@ci-agent/shared";
 import { agentProbeCommand } from "./auth.ts";
 import { buildRunnerCommand } from "./commands.ts";
+import { dockerPlaywrightEgressMount, startDockerPlaywrightEgress } from "./docker-playwright-egress.ts";
 import type {
   AgentRunner,
   AuthCheckOptions,
@@ -46,14 +47,18 @@ export interface PlaywrightTaskBrowserPolicy {
   chromiumSandbox: boolean;
   recordVideo?: boolean;
   preview?: true;
+  /** Reach the deployment proxy through an isolated, task-owned Docker relay. */
+  dockerRelay?: true;
 }
 
 export function playwrightTaskOwnerArgs(input: PlaywrightTaskBrowserPolicy & {
   taskId: string;
   artifactRoot: string;
   createArtifactRoot?: true;
+  relay?: true;
 }): string[] {
-  return ["/usr/local/bin/node", "/opt/ci-agent/playwright-task-owner.mjs", JSON.stringify(input), "--"];
+  const serialized = input.relay ? { ...input, proxyUrl: undefined } : input;
+  return ["/usr/local/bin/node", "/opt/ci-agent/playwright-task-owner.mjs", JSON.stringify(serialized), "--"];
 }
 
 export interface ExecutePromptOptions {
@@ -397,12 +402,28 @@ export class DockerAgentRunner implements AgentRunner {
   }
 
   async executePrompt(options: ExecutePromptOptions, events: RunnerEvents): Promise<number> {
+    const browser = options.playwrightBrowser;
+    if (!browser?.dockerRelay) return this.executeDisposablePrompt(options, events);
+    options.abortSignal?.throwIfAborted();
+    const root = options.env?.BROWSER_TASK_ARTIFACT_DIR;
+    if (!root || options.containerName || options.dockerNetwork !== "none") {
+      throw new Error("The browser egress relay requires a disposable network-disabled Docker task");
+    }
+    const relay = await startDockerPlaywrightEgress(root, browser);
+    try {
+      return await this.executeDisposablePrompt(options, events, relay.socketPath);
+    } finally {
+      await relay.close();
+    }
+  }
+
+  private async executeDisposablePrompt(options: ExecutePromptOptions, events: RunnerEvents, egressSocket?: string): Promise<number> {
     const ownedBrowser = options.playwrightBrowser !== undefined;
     if (ownedBrowser) options.abortSignal?.throwIfAborted();
     // An exact, single-use container name keeps delayed cancellation away from retries.
     const launchOptions = ownedBrowser ? { ...options, executionId: "playwright-" + randomBytes(16).toString("hex") } : options;
     const name = executionNameOf(launchOptions);
-    const child = spawnDocker(this.buildDockerArgs(launchOptions, "nonInteractive"), "pipe");
+    const child = spawnDocker(this.buildDockerArgs(launchOptions, "nonInteractive", undefined, egressSocket), "pipe");
     let closed = false;
     let cancelled = false;
     const unregister = this.registerExecution(
@@ -643,6 +664,7 @@ export class DockerAgentRunner implements AgentRunner {
     options: ExecutePromptOptions | InteractiveSessionOptions,
     mode: "nonInteractive" | "interactive",
     startupMarker?: string,
+    egressSocket?: string,
   ): DockerInvocation {
     const workspace = resolveWorkspaceContainerPath(options);
     const command = buildRunnerCommand(mode === "nonInteractive" ? {
@@ -667,7 +689,8 @@ export class DockerAgentRunner implements AgentRunner {
         consumePromptStdin: true,
         workspace,
         ...(browser && browserDir ? { foregroundOwner: playwrightTaskOwnerArgs({
-          ...browser, taskId: options.taskId, artifactRoot: browserDir,
+          ...browser, ...(egressSocket ? { relay: true as const } : {}),
+          taskId: options.taskId, artifactRoot: browserDir,
         }) } : { taskId: executionNameOf(options) }),
       });
     const args = [
@@ -678,6 +701,9 @@ export class DockerAgentRunner implements AgentRunner {
       mode === "nonInteractive" ? executionNameOf(options) : options.taskId,
     ];
     if (browser) args.push("--label", "io.dev-agent.playwright.task=" + options.taskId);
+    if (egressSocket) {
+      args.push("--mount", `type=bind,source=${egressSocket},target=${dockerPlaywrightEgressMount},readonly`);
+    }
     // nonInteractive keeps previous behavior (stdin stream attached, no host TTY required)
     // interactive uses script -qec inside container to provide a pseudo-terminal.
 

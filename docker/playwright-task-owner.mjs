@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { writeSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { constants } from "node:os";
+import { createConnection, createServer } from "node:net";
 import { lstat, rename, rm, writeFile } from "node:fs/promises";
 import { startPlaywrightTaskSupervisor } from "./playwright-task-supervisor.mjs";
 
@@ -12,8 +13,39 @@ let receivedSignal;
 let killTimer;
 let supervisor;
 let stopPreview;
+let stopEgress;
 let exitCode = 1;
 let awaitingGuestReceipt = false;
+
+async function startEgressListener() {
+  const socketPath = "/run/ci-agent-playwright-egress.sock";
+  if (!(await lstat(socketPath)).isSocket()) throw new Error("Missing task egress mount");
+  const sockets = new Set();
+  const server = createServer(client => {
+    const remote = createConnection(socketPath);
+    for (const socket of [client, remote]) {
+      sockets.add(socket);
+      socket.on("error", () => socket.destroy());
+      socket.once("close", () => sockets.delete(socket));
+    }
+    client.once("close", () => remote.destroy());
+    remote.once("close", () => client.destroy());
+    client.pipe(remote).pipe(client);
+  });
+  server.maxConnections = 32;
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => { server.off("error", reject); resolve(); });
+  });
+  return {
+    url: "http://127.0.0.1:" + server.address().port,
+    async close() {
+      const done = new Promise(resolve => server.close(resolve));
+      for (const socket of sockets) socket.destroy();
+      await done;
+    },
+  };
+}
 
 async function publishPreview(readFrame) {
   const directory = "/run/ci-agent-playwright-preview";
@@ -60,9 +92,11 @@ for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, termina
 try {
   const [serialized, separator, executable, ...args] = process.argv.slice(2);
   if (separator !== "--" || !executable) throw new Error("Missing agent command");
-  const { taskId, artifactRoot, origins, proxyUrl, chromiumSandbox, recordVideo, createArtifactRoot, preview } = JSON.parse(serialized);
+  const { taskId, artifactRoot, origins, proxyUrl, chromiumSandbox, recordVideo, createArtifactRoot, preview, relay } = JSON.parse(serialized);
   awaitingGuestReceipt = createArtifactRoot === true;
-  const proxy = new URL(proxyUrl);
+  const egress = relay === true ? await startEgressListener() : undefined;
+  stopEgress = egress?.close;
+  const proxy = new URL(egress?.url ?? proxyUrl);
   if (!["http:", "https:"].includes(proxy.protocol) || proxy.href !== proxy.origin + "/"
       || !Array.isArray(origins) || origins.length === 0 || origins.length > 32) {
     throw new Error("Invalid browser egress policy");
@@ -105,7 +139,11 @@ try {
   clearTimeout(killTimer);
   await stopPreview?.().catch(() => undefined);
   try {
-    await supervisor?.close();
+    try {
+      await supervisor?.close();
+    } finally {
+      await stopEgress?.();
+    }
     // Setup can fail before the agent starts. No browser can be opened until
     // the new supervisor has handed its command capability to the agent.
     if (awaitingGuestReceipt) writeSync(3, "playwright-closed");
