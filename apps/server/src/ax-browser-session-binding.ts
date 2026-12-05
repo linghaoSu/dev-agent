@@ -59,21 +59,31 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
 
   return {
     /** The broker may dispatch only when this returns true. */
-    async reserve(input: PendingBrowserSession): Promise<boolean> {
-      if (!safeHandle.test(input.requestId)) return false;
+    async reserve(input: PendingBrowserSession, lease?: { displayId: string }): Promise<boolean> {
+      if (!safeHandle.test(input.requestId) || lease && !safeHandle.test(lease.displayId)) return false;
       return db.$transaction(async (tx) => {
         const hash = await currentExecution(tx, input);
         if (!hash) return false;
         const key = { taskId: input.taskId, generation: input.generation };
         const result = await tx.axBrowserSessionBinding.createMany({
-          data: { ...key, runOwner: input.runOwner, executionHash: hash, requestId: input.requestId },
+          data: { ...key, runOwner: input.runOwner, executionHash: hash, requestId: input.requestId, displayId: lease?.displayId },
           skipDuplicates: true,
         });
         return result.count === 1;
       });
     },
+    /** A reserve acknowledgement can be lost after commit. Only inspect this
+     * request's original display, and keep any live Grid response protected. */
+    async readReservation(input: PendingBrowserSession, lease: { displayId: string }) {
+      return db.axBrowserSessionBinding.findFirst({
+        where: { taskId: input.taskId, generation: input.generation, runOwner: input.runOwner,
+          executionHash: executionHash(input.execution), requestId: input.requestId, displayId: lease.displayId },
+        select: { gridSessionId: true, closedAt: true },
+      });
+    },
     /** Called only with the exact successful Grid response and broker-owned display. */
-    async confirm(input: PendingBrowserSession, receipt: GridCreateReceipt): Promise<boolean> {
+    async confirm(input: PendingBrowserSession, receipt: GridCreateReceipt, lease?: { displayId: string }): Promise<boolean> {
+      if (lease && lease.displayId !== receipt.displayId) return false;
       if (!safeHandle.test(receipt.gridSessionId) || !safeHandle.test(receipt.displayId)) return false;
       try {
         // Record an authoritative response even if the owner lapsed while Grid
@@ -82,6 +92,7 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
           where: {
             taskId: input.taskId, generation: input.generation, runOwner: input.runOwner,
             executionHash: executionHash(input.execution), requestId: input.requestId, gridSessionId: null, closedAt: null,
+            displayId: lease?.displayId ?? null,
           },
           data: receipt,
         });
@@ -93,25 +104,26 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
     },
     /** Only after the trusted caller proves dispatch did not occur or the
      * original request was definitively rejected before creating a session. */
-    async retireRejected(input: PendingBrowserSession, evidence: "not-dispatched" | "confirmed-no-session"): Promise<boolean> {
+    async retireRejected(input: PendingBrowserSession, evidence: "not-dispatched" | "confirmed-no-session", lease?: { displayId: string }): Promise<boolean> {
       if (evidence !== "not-dispatched" && evidence !== "confirmed-no-session") return false;
       const result = await db.axBrowserSessionBinding.updateMany({
         where: {
           taskId: input.taskId, generation: input.generation, runOwner: input.runOwner,
           executionHash: executionHash(input.execution), requestId: input.requestId,
-          gridSessionId: null, displayId: null, closedAt: null,
+          gridSessionId: null, displayId: lease?.displayId ?? null, closedAt: null,
         },
         data: { closedAt: new Date() },
       });
       return result.count === 1;
     },
     /** A close write may have committed before the database response was lost. */
-    async hasClosed(input: PendingBrowserSession, receipt: GridCreateReceipt): Promise<boolean> {
+    async hasClosed(input: PendingBrowserSession, receipt: GridCreateReceipt, lease?: { displayId: string }): Promise<boolean> {
+      if (lease && lease.displayId !== receipt.displayId) return false;
       return Boolean(await db.axBrowserSessionBinding.findFirst({
         where: {
           taskId: input.taskId, generation: input.generation, runOwner: input.runOwner,
           executionHash: executionHash(input.execution), requestId: input.requestId, closedAt: { not: null },
-          OR: [receipt, { gridSessionId: null, displayId: null }],
+          OR: [receipt, { gridSessionId: null, displayId: lease?.displayId ?? null }],
         },
         select: { requestId: true },
       }));
