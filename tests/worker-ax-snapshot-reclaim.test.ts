@@ -39,7 +39,6 @@ vi.mock("../apps/server/src/ax-task-agent.ts", async (original) => ({ ...await o
 vi.mock("../apps/server/src/ax-credential-refresh.ts", async (original) => ({ ...await original<object>(), readAxExecutionCredentialTokens: lower.tokens }));
 
 const HEAD = "a".repeat(40);
-const WORKSPACE = "/workspace/.ci-agent-runtime/repositories/1-commits-view";
 const IMAGE = "ci-agent-ax-runner:local";
 const NATIVE_TOKEN = "synthetic-native-access-token-0123456789";
 const INTERRUPTED = "审查视图在生成途中被中断（服务重启或发版），不能接着已开始的轮次继续生成，请在页面上重新生成";
@@ -77,6 +76,7 @@ async function reclaimed(saved: { checkpoint?: { executionId: string; phase: Run
   const trigger = saved.trigger ?? "MR_REVIEW_VIEW";
   const created = await store.createTask({ trigger, agent: "codex", project: { id: 1, pathWithNamespace: "test/ax" },
     mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" }, headSha: HEAD, payload: {} });
+  const workspacePath = `/workspace/.ci-agent-runtime/repositories/1-commits-${created.id}`;
   const ref = { name: `ci-agent-${createHash("sha256").update(created.id).digest("hex").slice(0, 40)}`, atespace: "ci-agent" };
   const execution = (executionId: string) => ({ task: { ...ref }, executionId, requestHash: "e".repeat(64),
     requestPath: `/workspace/.ci-agent-runtime/state/.ci-agent/executions/${executionId}/request.json`,
@@ -87,7 +87,7 @@ async function reclaimed(saved: { checkpoint?: { executionId: string; phase: Run
   const issue = vi.spyOn(tokens, "issue");
   await store.updateTask(created.id, {
     status: "RUNNING", runOwner: "earlier-claim", runClaimUntil: new Date(Date.now() - 60_000).toISOString(), workerPhase: "EXECUTING",
-    workspacePath: WORKSPACE,
+    workspacePath,
     payload: { runnerSandbox: { version: 1, backend: "ax", ...ref, image: IMAGE },
       ...(saved.gateway ? { providerResolved: { actual: "custom", gateway: "codex-apikey", credentialId: "cred-openai" } } : {}),
       ...(saved.agentRan ? { axNativeResult: agentResult("agent-earlier-round") } : {}) },
@@ -112,7 +112,7 @@ async function reclaimed(saved: { checkpoint?: { executionId: string; phase: Run
     workspaceConfig: { gitlabUrl: config.gitlabUrl, gitlabToken: "fixture-token", defaultBranch: "main" } } as unknown as NonNullable<WorkerPreparationDependencies["ax"]>;
   lower.snapshot.mockResolvedValue({ path: hostSnapshot, elapsedMs: 1, retain: () => () => undefined, release: vi.fn(async () => undefined) });
   lower.upload.mockImplementation(async (_guest: unknown, taskRef: typeof ref, executionId: string) => ({ ...execution(executionId), task: { ...taskRef } }));
-  lower.receipt.mockResolvedValue({ workspacePath: WORKSPACE, headSha: HEAD });
+  lower.receipt.mockResolvedValue({ workspacePath, headSha: HEAD });
   // A preparation (given its execution) is checkpointed through its phases; with none given, the task's saved execution is
   // followed to its exit, as runAxExecution's recovery does.
   lower.run.mockImplementation(async (input: { taskId: string; runOwner: string; execution?: RunnerExecutionCheckpoint["execution"] }) => {
