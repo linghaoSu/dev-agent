@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { GitLabMergeRequestDetails, GitLabMergeRequestDiscussion, GitLabMergeRequestNote } from "../packages/gitlab/src/client.ts";
 import type { Task } from "../packages/shared/src/types.ts";
 import { loadAxMrAskPublishedReview } from "../apps/server/src/ax-mr-ask-published-review.ts";
-import { prepareAxTaskFiles } from "../apps/server/src/ax-task-files.ts";
+import { prepareAxTaskFiles } from "../apps/server/src/runtime/ax/execution/task-files.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import type { ReviewViewRecord } from "../apps/server/src/store.ts";
 

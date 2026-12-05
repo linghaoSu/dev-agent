@@ -1811,8 +1811,8 @@ export class Worker {
           if (executionTask.command?.kind !== "ask") throw new AxDeterministicRefusalError("AX 公开问答的原始命令已变更");
           axAskEvidencePrompt = buildReviewQuestionPrompt(executionTask.command.message, context, published.text);
         }
-        type AxStageFiles = Awaited<ReturnType<typeof import("./ax-task-files.ts").prepareAxTaskFiles>>;
-        const axFilesFor = async (stage: string): Promise<AxStageFiles> => (await import("./ax-task-files.ts")).prepareAxTaskFiles({
+        type AxStageFiles = Awaited<ReturnType<typeof import("./runtime/ax/execution/task-files.ts").prepareAxTaskFiles>>;
+        const axFilesFor = async (stage: string): Promise<AxStageFiles> => (await import("./runtime/ax/execution/task-files.ts")).prepareAxTaskFiles({
           taskId: executionTask.id, config: this.config, executionRoot: "/workspace/.ci-agent-runtime",
           executionId: (await import("./ax-task-agent.ts")).taskAxAgentExecutionId(executionTask.id, stage),
           skills, capabilities: artifactPreparation.capabilities,
