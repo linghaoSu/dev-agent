@@ -37,13 +37,18 @@ describe("reviewViewNotResumed", () => {
   it("explains a resumable view on AX whose agent is not Codex, which never tries (as on Docker)", () => {
     expect(reviewViewNotResumed(axTask(undefined, { runnerSandbox: { backend: "ax" } }, "claude")))
       .toEqual({ reason: "视图使用的是 claude，只有 Codex 能续接评审会话" });
-    // Not on Docker, and not for a view never meant to resume (a regeneration carries no runnerContextReuse).
-    expect(reviewViewNotResumed(axTask(undefined, {}, "claude"))).toBeUndefined();
+    expect(reviewViewNotResumed(axTask(undefined, {}, "claude")))
+      .toEqual({ reason: "视图使用的是 claude，只有 Codex 能续接评审会话" });
+    // A regeneration carries no runnerContextReuse and was never meant to resume.
     expect(reviewViewNotResumed({ agent: "claude", payload: { runnerSandbox: { backend: "ax" } } })).toBeUndefined();
   });
 
-  it("says nothing for a Docker view task, a resumed one, one never attempted, or no view task", () => {
-    expect(reviewViewNotResumed(axTask(fellBack("No previous context is available"), {}))).toBeUndefined();
+  it("explains a Docker history miss without exposing the history path", () => {
+    expect(reviewViewNotResumed(axTask(fellBack("No matching Codex exec session found for previous context in /work"), {})))
+      .toEqual({ reason: "找不到可续接的评审会话历史" });
+  });
+
+  it("says nothing for a resumed task, one never attempted, or no view task", () => {
     expect(reviewViewNotResumed(axTask({ attempted: true, succeeded: true, sessionId: "s", fallbackUsed: false }))).toBeUndefined();
     expect(reviewViewNotResumed(axTask({ attempted: false, succeeded: false, failedReason: "x", fallbackUsed: true }))).toBeUndefined();
     expect(reviewViewNotResumed(axTask(undefined))).toBeUndefined();

@@ -2,7 +2,7 @@ name: Verify ordinary retained Docker Worker reclaim
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, codex/docker-retained-redacted-receipt-assembly]
     paths:
       - '.github/workflows/docker-retained-worker.yml'
       - 'fixtures/docker-retained-worker/**'
@@ -10,6 +10,7 @@ on:
       - 'tests/helpers/enforce-worker.ts'
       - 'tests/helpers/enforce-fixture.ts'
       - 'apps/server/src/config.ts'
+      - 'apps/server/src/index.ts'
       - 'apps/server/src/credential-delivery.ts'
       - 'apps/server/src/credential-injection.ts'
       - 'apps/server/src/provider-config.ts'
