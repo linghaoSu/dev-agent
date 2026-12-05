@@ -1,0 +1,109 @@
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { chmod, mkdir, realpath, rm, stat } from "node:fs/promises";
+import { createServer } from "node:http";
+import path from "node:path";
+import { DockerPrivateEvidenceFailedError, localPrivateDockerEngineId, removePrivateDockerQuestionAttempt, runDockerPrivateEvidence } from "@ci-agent/runner/src/docker-private-evidence.ts";
+
+import { axMrAskEvidencePrompt } from "../../ax-mr-ask-readonly.ts";
+import type { DispatchDockerPrivateQuestion } from "../../ports/review-view-question.ts";
+import type { TaskStore } from "../../store.ts";
+import { dispatchDockerPrivateQuestion } from "./docker-question-dispatch.ts";
+import type { createDockerPrivateQuestionProvider } from "./docker-question-provider.ts";
+import type { createDockerQuestionResponsesGrants } from "./docker-question-responses.ts";
+import { readAuthorizedPrivateQuestionEvidence, type PrivateQuestionEvidenceAccess } from "./question-evidence.ts";
+import type { postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "./question-task-postgres.ts";
+
+export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEvidenceAccess & {
+  store: Pick<TaskStore, "getTask">;
+  questions: Pick<ReturnType<typeof postgresPrivateQuestionTasks>,
+    "readPendingDockerAdmission" | "claimPendingDockerAdmission" | "readClaimedDockerQuestion" | "failUnusableDockerAdmission">;
+  authorize: ReturnType<typeof createDockerPrivateQuestionProvider>;
+  grants: ReturnType<typeof createDockerQuestionResponsesGrants>;
+  receipts: ReturnType<typeof postgresDockerPrivateQuestionReceipts>;
+  socketRoot: string;
+  imageId: string;
+}): DispatchDockerPrivateQuestion {
+  return async (task) => {
+    const root = deps.socketRoot;
+    const info = await stat(root);
+    if (!/^\/[A-Za-z0-9_./-]+$/.test(root) || await realpath(root) !== root || !info.isDirectory() ||
+        (info.mode & 0o777) !== 0o700 || info.uid !== process.getuid?.() || !/^sha256:[a-f0-9]{64}$/.test(deps.imageId)) {
+      throw new Error("Private Docker question has no isolated runtime");
+    }
+
+    // The Task claim is persisted before a directory or an inert container exists.
+    const attemptId = createHash("sha256").update(JSON.stringify([task.taskId, task.expiredRunOwner ?? task.runOwner])).digest("hex").slice(0, 32);
+    const directory = path.join(root, attemptId);
+    const runtimeId = createHash("sha256").update(JSON.stringify([await localPrivateDockerEngineId(), root])).digest("hex");
+    if (task.expiredRunOwner) {
+      const retained = await deps.receipts.readExpired(task.taskId, task.expiredRunOwner, runtimeId);
+      if (!retained) return;
+      const execution = retained.execution;
+      if (execution !== null && (execution.backend !== "docker" || execution.taskId !== task.taskId ||
+          execution.attemptId !== attemptId || execution.runOwner !== task.expiredRunOwner)) return "retained";
+      if (!await removePrivateDockerQuestionAttempt(attemptId, execution?.containerId)) return "retained";
+      await rm(directory, { recursive: true, force: true });
+      const status = await deps.receipts.finishExpired(task.taskId, task.expiredRunOwner, runtimeId, execution);
+      return status === "COMPLETED" ? "completed" : status === "FAILED" ? "failed" : "retained";
+    }
+
+    let stopWatching: (() => Promise<void>) | undefined;
+    return dispatchDockerPrivateQuestion({
+      ...task,
+      admissions: {
+        readPendingDockerAdmission: deps.questions.readPendingDockerAdmission,
+        claimPendingDockerAdmission: (admission, owner, until) => deps.questions.claimPendingDockerAdmission(admission, owner, until, runtimeId),
+      },
+      onUnclaimed: admission => deps.questions.failUnusableDockerAdmission(admission),
+      async authorize(admission, signal) {
+        const createRelay = await deps.authorize(admission, signal);
+        if (!createRelay) return;
+        return async (scope) => {
+          stopWatching = task.watchClaim?.();
+          const claimed = await deps.store.getTask(scope.taskId);
+          const question = await deps.questions.readClaimedDockerQuestion(scope);
+          if (!claimed || !question) return "retained" as const;
+          const evidence = await readAuthorizedPrivateQuestionEvidence(deps, {
+            task: claimed, gitlabUserId: scope.gitlabUserId, selection: scope.selection, signal,
+            stillCurrent: async () => (await deps.questions.readClaimedDockerQuestion(scope)) === question,
+          });
+          if (evidence === undefined) return "retained" as const;
+          const relay = await createRelay(scope, deps.grants, signal);
+          if (!relay) return "retained" as const;
+
+          const socketPath = path.join(directory, "s");
+          if (Buffer.byteLength(socketPath) > 107) return "retained" as const;
+          await mkdir(directory, { mode: 0o700 });
+          const server = createServer(relay.handle);
+          const listening = once(server, "listening");
+          try {
+            server.listen(socketPath);
+            await listening;
+            // Only the socket is mounted into the unprivileged container. The host directory stays private.
+            await chmod(socketPath, 0o666);
+            const result = await runDockerPrivateEvidence({
+              image: deps.imageId, dockerHost: "unix:///var/run/docker.sock", stateless: { socketPath, model: admission.model },
+              authorizeResponses: relay.authorizeResponses,
+            }, {
+              taskId: scope.taskId, attemptId, prompt: axMrAskEvidencePrompt(question, evidence),
+              timeoutMs: 45_000, signal, claimContainer: identity => deps.receipts.claim(scope, identity),
+            });
+            if (await deps.receipts.stage(scope, result.receipt, result.answer) &&
+                await deps.receipts.settle(scope, result.receipt)) return "completed" as const;
+          } catch (error) {
+            // A runner failure is terminal only with its confirmed removal and an exact persisted claim.
+            if (error instanceof DockerPrivateEvidenceFailedError && await deps.receipts.fail(scope, error.receipt)) {
+              return "failed" as const;
+            }
+          } finally {
+            server.closeAllConnections();
+            await new Promise<void>(resolve => { server.close(() => resolve()); });
+            await rm(directory, { recursive: true, force: true });
+          }
+          return "retained" as const;
+        };
+      },
+    }).finally(() => stopWatching?.());
+  };
+}

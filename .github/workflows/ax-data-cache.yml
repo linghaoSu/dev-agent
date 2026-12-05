@@ -23,6 +23,7 @@ on:
       - 'apps/server/src/ax-task-controlled-agent.ts'
       - 'apps/server/src/gitlab-context.ts'
       - 'tests/helpers/enforce-worker.ts'
+      - 'packages/gitlab/src/client.ts'
       - 'packages/runner/src/ax/substrate-read*'
       - 'docker/ax-control.Dockerfile'
       - 'scripts/ax-patches/*.patch'
@@ -231,6 +232,8 @@ jobs:
             apps/server/src/ax-credential-refresh.ts apps/server/src/ax-controlled-request-environment.ts docker/codex-controlled-environment.mjs
             apps/server/src/worker.ts apps/server/src/task-queue.ts ':(glob)apps/server/src/task-control*.ts'
             apps/server/src/ax-task-controlled-agent.ts apps/server/src/gitlab-context.ts tests/helpers/enforce-worker.ts
+            apps/server/src/credential-resolver.ts apps/server/src/credential-storage.ts apps/server/src/workspace.ts
+            packages/gitlab/src/client.ts packages/runner/src/docker-runner.ts
             ':(glob)packages/runner/src/ax/substrate-read*'
             scripts/github-build-image.sh docker/postgres.Dockerfile
             apps/server/prisma/schema.prisma apps/server/prisma/migrations/migration_lock.toml

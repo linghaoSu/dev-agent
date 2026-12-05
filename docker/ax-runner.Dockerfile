@@ -91,6 +91,8 @@ COPY --from=ax-build /out/ax-task-runner /usr/local/bin/ax-task-runner
 COPY docker/ax-execute.mjs docker/ax-socks-proxy.mjs docker/ax-session-history.mjs docker/ax-browser-screenshot.mjs /opt/ci-agent/
 COPY docker/codex-controlled-bridge.mjs docker/codex-controlled-quiescence.mjs docker/codex-controlled-environment.mjs docker/codex-controlled-image-pins.mjs /opt/ci-agent/
 COPY docker/ax-session-pty.mjs /opt/ci-agent/
+COPY docker/runner-entrypoint.sh /opt/ci-agent/ax-native-codegraph-install
+COPY docker/ax-native-codegraph-config.mjs /opt/ci-agent/ax-native-codegraph-config.mjs
 COPY --from=workspace-build /out/ax-workspace.mjs /opt/ci-agent/ax-workspace.mjs
 RUN node --version && command -v codex && command -v opencode
 # Recompute after the AX image replaces Node and installs the actual Guest;

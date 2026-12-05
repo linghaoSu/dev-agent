@@ -54,6 +54,7 @@ export async function prepareAxAgentExecution(
   task: AxTaskRef,
   input: Omit<RunnerCommandOptions, "mode" | "supportsYolo"> & {
     executionId: string; executionRoot: string; projectPath: string; sourceBranch?: string; prompt: string;
+    installNativeCodeGraph?: boolean;
     env?: Record<string, string>; privateFiles?: AxPrivateFile[]; socksProxyUrl?: string;
   },
   signal?: AbortSignal,
@@ -63,6 +64,7 @@ export async function prepareAxAgentExecution(
   if (directory === repository || directory.startsWith(`${repository}/`)) throw new Error("AX private execution state must be outside the repository");
   const command = withAxNodeGypCache(buildGitLabAuthPreflightRunnerCommand(buildRunnerCommand({ ...input, mode: "nonInteractive", supportsYolo: true }), {
     consumePromptStdin: true, workspace: input.workspace,
+    axNativeCodeGraph: input.agent === "codex" && input.installNativeCodeGraph === true,
   }), path.posix.join(directory, "private"));
   return prepareAxExecution(guest, task, {
     ...input, workspace: input.executionRoot, command, cwd: input.workspace, privateFiles: input.privateFiles ?? [],

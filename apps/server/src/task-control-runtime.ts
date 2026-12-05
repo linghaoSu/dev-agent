@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import http from "node:http";
+import type { Readable } from "node:stream";
 import type { RunnerExecutionCheckpoint } from "@ci-agent/shared";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
@@ -1119,20 +1120,83 @@ export function createDockerControlledTransport(driver: ControlledDockerDriver):
   };
 }
 
-/** Explicit local socket only; does not consume DOCKER_HOST, credentials or
- * process.env. Only the fixed transport above should receive this driver. */
-export function createLocalDockerControlledDriver(socketPath: string): ControlledDockerDriver {
+type EngineOutput = (stream: "stdout" | "stderr", data: Buffer) => void | Promise<void>;
+
+/** Decode Docker multiplexed output with only one partial header retained.
+ * A downstream observer controls its storage budget independently. */
+function attachedFrameReader(output: EngineOutput) {
+  const header = Buffer.alloc(8);
+  let headerBytes = 0, remaining = 0;
+  let stream: "stdout" | "stderr" = "stdout";
+  return {
+    async consume(chunk: Buffer) {
+      for (let offset = 0; offset < chunk.length;) {
+        if (!remaining) {
+          const size = Math.min(header.length - headerBytes, chunk.length - offset);
+          chunk.copy(header, headerBytes, offset, offset + size);
+          offset += size;
+          headerBytes += size;
+          if (headerBytes !== header.length) continue;
+          if (![1, 2].includes(header[0]!) || header.subarray(1, 4).some(value => value !== 0)) fail("invalid_docker_output");
+          stream = header[0] === 1 ? "stdout" : "stderr";
+          remaining = header.readUInt32BE(4);
+          headerBytes = 0;
+        }
+        if (remaining && offset < chunk.length) {
+          const size = Math.min(remaining, chunk.length - offset);
+          await output(stream, chunk.subarray(offset, offset + size));
+          remaining -= size;
+          offset += size;
+        }
+      }
+    },
+    complete() { if (headerBytes || remaining) fail("invalid_docker_output"); },
+  };
+}
+
+/** Explicit local socket only; does not consume DOCKER_HOST, credentials or process.env. */
+export function createLocalDockerControlledDriver(socketPath: string): ControlledDockerDriver & {
+  createAttachedExec(id: string, command: readonly string[], env: readonly string[]): Promise<string>;
+  runAttachedStreams(id: string, stdin?: string): Promise<{ stdout: Buffer; stderr: Buffer }>;
+  runAttachedOutput(id: string, options: { stdin?: string; signal: AbortSignal }, output: EngineOutput): Promise<void>;
+} {
   if (!absolute(socketPath)) fail("invalid_docker_socket");
-  async function request(method: string, target: string, body?: Buffer | object, attached = false, stdin?: string): Promise<Buffer> {
+  async function request(method: string, target: string, body?: Buffer | object, attached = false, stdin?: string,
+    streaming?: { signal: AbortSignal; consume: (chunk: Buffer) => Promise<void> }): Promise<Buffer> {
+    streaming?.signal.throwIfAborted();
     const bytes = body === undefined ? undefined : Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body));
     return new Promise((resolve, reject) => {
       const req = http.request({ socketPath, method, path: target, headers: {
         ...(bytes ? { "Content-Length": bytes.length, "Content-Type": Buffer.isBuffer(body) ? "application/x-tar" : "application/json" } : {}),
         ...(attached ? { Connection: "Upgrade", Upgrade: "tcp" } : {}),
       } });
-      let count = 0, settled = false; const chunks: Buffer[] = [];
-      const end = (error?: Error) => { if (settled) return; settled = true; error ? reject(error) : resolve(Buffer.concat(chunks)); };
-      const consume = (stream: NodeJS.ReadableStream, first?: Buffer) => {
+      let count = 0, settled = false, outputStream: Readable | undefined;
+      const chunks: Buffer[] = [];
+      const end = (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        streaming?.signal.removeEventListener("abort", abort);
+        if (error) reject(error);
+        else resolve(Buffer.concat(chunks));
+      };
+      const abort = () => {
+        const error = new ControlledRuntimeError("docker_transport_unknown");
+        end(error);
+        outputStream?.destroy();
+        req.destroy();
+      };
+      const consume = (stream: Readable, first?: Buffer) => {
+        if (streaming) {
+          outputStream = stream;
+          void (async () => {
+            if (first?.length) await streaming.consume(first);
+            for await (const chunk of stream) {
+              streaming.signal.throwIfAborted();
+              await streaming.consume(chunk);
+            }
+          })().then(() => end(), error => { stream.destroy(); end(error); });
+          return;
+        }
         const data = (chunk: Buffer) => { count += chunk.length; if (count > OUTPUT_LIMIT + 64 * 1024) { req.destroy(); end(new ControlledRuntimeError("docker_response_limit")); } else chunks.push(chunk); };
         if (first?.length) data(first); stream.on("data", data); stream.on("end", () => end()); stream.on("error", end);
       };
@@ -1141,19 +1205,31 @@ export function createLocalDockerControlledDriver(socketPath: string): Controlle
       req.on("response", response => {
         if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) { response.resume(); end(new ControlledRuntimeError("docker_request_failed")); return; }
         if (stdin !== undefined) { response.destroy(); end(new ControlledRuntimeError("docker_stdin_not_hijacked")); return; }
+        if (streaming) req.setTimeout(0);
         consume(response);
       });
       req.on("upgrade", (response, socket, head) => {
         if (response.statusCode !== 101) { socket.destroy(); end(new ControlledRuntimeError("docker_upgrade_failed")); return; }
-        socket.setTimeout(15_000, () => socket.destroy(new ControlledRuntimeError("docker_transport_unknown")));
+        if (streaming) socket.setTimeout(0);
+        else socket.setTimeout(15_000, () => socket.destroy(new ControlledRuntimeError("docker_transport_unknown")));
         consume(socket, head);
         if (stdin !== undefined) { socket.setKeepAlive(false); socket.end(stdin); }
       });
-      req.end(bytes);
+      streaming?.signal.addEventListener("abort", abort, { once: true });
+      if (streaming?.signal.aborted) abort();
+      else req.end(bytes);
     });
   }
   const json = async (method: string, target: string, body?: object) => JSON.parse((await request(method, target, body)).toString("utf8"));
   const idPath = (id: string) => { if (!digest(id)) fail("full_docker_identity_required"); return id; };
+  async function runAttachedStreams(id: string, stdin?: string) {
+    const raw = await request("POST", `/exec/${idPath(id)}/start`, { Detach: false, Tty: false }, true, stdin);
+    const stdout: Buffer[] = [], stderr: Buffer[] = [];
+    const frames = attachedFrameReader((stream, data) => { (stream === "stdout" ? stdout : stderr).push(data); });
+    await frames.consume(raw);
+    frames.complete();
+    return { stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) };
+  }
   return {
     inspectContainer: id => json("GET", `/containers/${idPath(id)}/json`),
     async upload(id, filename, content) {
@@ -1167,26 +1243,34 @@ export function createLocalDockerControlledDriver(socketPath: string): Controlle
         AttachStdin: attachStdin, AttachStdout: attachOutput, AttachStderr: attachOutput });
       if (!digest(response.Id)) fail("exec_identity_unknown"); return response.Id;
     },
+    async createAttachedExec(id, command, env) {
+      const response = await json("POST", `/containers/${idPath(id)}/exec`, {
+        Cmd: command, Env: env, Tty: false, AttachStdin: true, AttachStdout: true, AttachStderr: true,
+      });
+      if (!digest(response.Id)) fail("exec_identity_unknown");
+      return response.Id;
+    },
     async startDetached(id) { await request("POST", `/exec/${idPath(id)}/start`, { Detach: true, Tty: false }); },
     inspectExec: id => json("GET", `/exec/${idPath(id)}/json`),
+    runAttachedStreams,
+    async runAttachedOutput(id, { signal, stdin }, output) {
+      const frames = attachedFrameReader(output);
+      await request("POST", `/exec/${idPath(id)}/start`, { Detach: false, Tty: false }, true, stdin,
+        { signal, consume: frames.consume });
+      frames.complete();
+    },
     async runAttached(id, stdin) {
-      const raw = await request("POST", `/exec/${idPath(id)}/start`, { Detach: false, Tty: false }, true, stdin);
-      const stdout: Buffer[] = [], stderr: Buffer[] = []; let stderrBytes = 0;
-      for (let offset = 0; offset < raw.length;) {
-        if (raw.length - offset < 8 || ![1, 2].includes(raw[offset]) || raw.subarray(offset + 1, offset + 4).some(byte => byte !== 0)) fail("invalid_docker_output");
-        const length = raw.readUInt32BE(offset + 4); if (length > raw.length - offset - 8) fail("invalid_docker_output");
-        if (raw[offset] === 1) stdout.push(raw.subarray(offset + 8, offset + 8 + length)); else { stderrBytes += length; stderr.push(raw.subarray(offset + 8, offset + 8 + length)); }
-        offset += 8 + length;
-      }
+      const { stdout, stderr } = await runAttachedStreams(id, stdin);
+      const stderrBytes = stderr.length;
       let stderrCode: string | undefined;
       // Only the fixed helper's small error code is observable; never return
       // its raw stderr or unexpected strings from a child process.
       if (stderrBytes && stderrBytes <= 256) try {
-        const value = JSON.parse(Buffer.concat(stderr).toString("utf8"));
+        const value = JSON.parse(stderr.toString("utf8"));
         if (value.version === 1 && value.kind === "error" && /^[A-Za-z_]{1,64}$/.test(value.code)
           && Object.keys(value).every(key => ["version", "kind", "code"].includes(key))) stderrCode = value.code;
       } catch { /* preserve failed exit without exposing text */ }
-      return { stdout: Buffer.concat(stdout).toString("utf8"), stderrBytes, ...(stderrCode ? { stderrCode } : {}) };
+      return { stdout: stdout.toString("utf8"), stderrBytes, ...(stderrCode ? { stderrCode } : {}) };
     },
   };
 }

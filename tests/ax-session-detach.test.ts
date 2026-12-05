@@ -6,10 +6,10 @@ import type { AgentRunner } from "../packages/runner/src/index.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
-import { startOrRecoverAxSession } from "../apps/server/src/ax-session-execution.ts";
-import * as sessionTerminal from "../apps/server/src/ax-session-terminal.ts";
+import { startOrRecoverAxSession } from "../apps/server/src/runtime/ax/session/execution.ts";
+import * as sessionTerminal from "../apps/server/src/runtime/ax/session/terminal.ts";
 import type { AxSessionCheckpoint } from "../apps/server/src/ax-session-runtime.ts";
-import { createAxSessionOutput } from "../apps/server/src/ax-session-output.ts";
+import { createAxSessionOutput } from "../apps/server/src/runtime/ax/session/output.ts";
 import { axSessionSandboxName } from "../apps/server/src/ax-session-runtime.ts";
 import { confirmedAxBusinessTask } from "./helpers/ax-console-session.ts";
 

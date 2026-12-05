@@ -347,11 +347,12 @@ export function TaskDetail({
             {activeTab === "provenance" ? <PromptProvenancePanel availableOrdinals={detail?.promptBlocksAvailable} task={detail?.task ?? selectedTask} /> : null}
 
             {activeTab === "recording" ? (
-              hasRecording ? (
+              hasRecording || detail?.browserPreviewStatus ? (
                 <div className="recording-body">
                   <BrowserArtifactsPanel
                     browserArtifacts={detail?.browserArtifacts}
                     browserPreviewUrl={detail?.browserPreviewUrl}
+                    browserPreviewStatus={detail?.browserPreviewStatus}
                     showHeader={false}
                   />
                 </div>

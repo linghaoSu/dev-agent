@@ -1,3 +1,4 @@
+import { savedRunnerRoute } from "../runner-route.ts";
 import type { CodexGatewayHistory } from "../codex-gateway-history.ts";
 import { providerResolvedFromTask } from "../provider-config.ts";
 // Console task detail: the task with its logs, usage, subagent threads and
@@ -29,6 +30,7 @@ export interface TaskDetailRouteDeps {
   taskForUser: RouteAccess["taskForUser"];
   taskApiOptions: () => TaskApiOptions;
   operatorLogRedactor: SecretRedactor;
+  axBrowserSessions?: ServerAppDependencies["axBrowserSessions"];
   /**
    * What the project profile output filter kept off GitLab for this task,
    * passed in so this kernel file does not import the project profile module.
@@ -37,7 +39,7 @@ export interface TaskDetailRouteDeps {
 }
 
 export function registerTaskDetailRoutes(fastify: FastifyInstance, {
-  config, store, sessions, codexGatewayHistory, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
+  config, store, sessions, axBrowserSessions, codexGatewayHistory, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
 }: TaskDetailRouteDeps): void {
   fastify.get("/api/tasks/:taskId", async (request, reply) => {
     const taskId = (request.params as { taskId: string }).taskId;
@@ -48,6 +50,9 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const baselineLogs = previousTaskId ? await store.getLogs(previousTaskId) : [];
     const browserTaskDir = await resolveBrowserTaskArtifactDir(browserTaskArtifactDirCandidates(task, config));
     const browserArtifacts = await readBrowserArtifacts(browserTaskDir);
+    const verifiedAxPreview = axBrowserSessions && savedRunnerRoute(task) === "ax" ? axBrowserSessions : undefined;
+    const preview = task.status === "RUNNING" ? browserPreviewUrlForTask(config, task.id, Boolean(verifiedAxPreview)) : undefined;
+    const browserPreviewStatus = preview ? await verifiedAxPreview?.previewStatus(task) : undefined;
     // `codex exec --json` projects the ROOT thread only, so a delegation shows
     // up on the stream as an empty `wait` and the child's work is invisible.
     // The child threads write their own rollout files naming this thread as
@@ -102,7 +107,8 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
         browserArtifacts,
         (relativePath) => browserArtifactUrl(taskId, relativePath),
       ),
-      browserPreviewUrl: task.status === "RUNNING" ? browserPreviewUrlForTask(config, task.id) : undefined,
+      browserPreviewUrl: !verifiedAxPreview || browserPreviewStatus === "ready" ? preview : undefined,
+      ...(browserPreviewStatus ? { browserPreviewStatus } : {}),
       auditEvents: (await store.listAuditEvents({ taskId })).map(auditForOperatorApi),
       session,
       ...(sessionTerminalResize ? { sessionTerminalResize: true } : {}),

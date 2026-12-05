@@ -527,6 +527,30 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("previous plan log");
   });
 
+  it.each([
+    { native: true, instruction: "Use the pinned plan below as the basis for this revision, even when native history is available." },
+    { native: undefined, instruction: "This run uses a new sandbox; do not resume the previous native session." },
+  ] as const)("renders the pinned plan with the correct native continuation instruction", ({ native, instruction }) => {
+    const prompt = buildPrompt({
+      ...createIssuePlanTask(),
+      trigger: "ISSUE_PLAN_REVISED",
+      command: { kind: "plan", action: "revise", feedback: "Include a rollback step" },
+    }, [], undefined, {
+      inheritContext: true,
+      target: "issue_plan",
+      previous: {
+        source: "plan_artifact",
+        taskId: "previous-task",
+        artifactId: "artifact-1",
+        planMarkdown: "# Previous plan content",
+        planMarkdownAllowsNativeResume: native,
+      },
+    });
+    expect(prompt).toContain("# Previous plan content");
+    expect(prompt).toContain(instruction);
+    if (native) expect(prompt).not.toContain("do not resume the previous native session");
+  });
+
   it("renders native resume fallback details in runner context reuse prompts", () => {
     const prompt = buildPrompt(
       {

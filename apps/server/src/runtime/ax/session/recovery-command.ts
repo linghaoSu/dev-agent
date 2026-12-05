@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import type { AxExecutionIdentity } from "@ci-agent/shared";
-import type { AxHistoryArchiveBinding, AxSessionNativeObservation } from "./ax-session-types.ts";
+import type { AxHistoryArchiveBinding, AxSessionNativeObservation } from "../../../ax-session-types.ts";
 
-export type { AxSessionNativeObservation } from "./ax-session-types.ts";
+export type { AxSessionNativeObservation } from "../../../ax-session-types.ts";
 
 export interface AxSessionRecoveryCommandInput {
   taskId: string;

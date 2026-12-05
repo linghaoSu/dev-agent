@@ -64,8 +64,8 @@ type AxEntry = BackendSupport | ((payload: unknown, context: BackendSupportConte
 /** AX 一列，只列内核触发类型。`satisfies` 让表覆盖全部内核触发类型：新增内核触发类型不填这里就编译不过。 */
 const AX_SUPPORT = {
   MR_ASSIGNED_REVIEW: SUPPORTED,
-  // 增量重审默认关闭（REVIEW_INCREMENTAL_ENABLED），关闭时 Docker 也是全量，两者没有差别；打开时 AX 下增量判断在宿主机上
-  // 对远端工作区执行 git，失败后退回全量并写任务日志（worker.ts incrementalReviewFor，阶段二 2.10-2）。
+  // 增量重审默认关闭（REVIEW_INCREMENTAL_ENABLED）。开启后，AX 仅使用已准备 Actor 的固定 Git 范围；
+  // 缺代码索引或无法确认范围时仍全量审查（worker.ts incrementalReviewFor，阶段二 2.10-2）。
   MR_UPDATED_REVIEW: SUPPORTED,
   SLASH_REVIEW: SUPPORTED,
 

@@ -388,7 +388,7 @@ describe("AX controlled backend creation authority", () => {
     expect(f.client.ensureTask).not.toHaveBeenCalled(); expect(f.client.resumeTask).not.toHaveBeenCalled();
   });
 
-  it.each(["default-fallback", "multiple-containers", "wrong-image", "wrong-runtime", "wrong-entrypoint", "args", "overlay", "snapshot-seed", "current-template"])("rejects actual backend %s even when Task.spec claims the right image", async change => {
+  it.each(["default-fallback", "multiple-containers", "wrong-image", "wrong-runtime", "wrong-entrypoint", "args", "overlay", "read-only-workspace", "snapshot-seed", "current-template"])("rejects actual backend %s even when Task.spec claims the right image", async change => {
     const f = await fixture();
     if (change === "default-fallback") f.actor.actorTemplate = { name: "default-template", atespace: "ax-system" };
     if (change === "multiple-containers") f.template.containers.push(structuredClone(f.template.containers[0]!));
@@ -396,6 +396,7 @@ describe("AX controlled backend creation authority", () => {
     if (change === "wrong-runtime") f.template.sandboxConfig.sandboxClass = 2;
     if (change === "wrong-entrypoint") f.template.containers[0]!.command = ["/bin/sh"];
     if (change === "args") f.template.containers[0]!.args = ["--task-file", "/workspace/writable.yaml"];
+    if (change === "read-only-workspace") f.template.containers[0]!.volumeMounts[0]!.readOnly = true;
     if (change === "overlay") f.template.containers[0]!.volumeMounts.push({ name: "foreign", mountPath: "/opt/ci-agent" });
     if (change === "snapshot-seed") f.actor.sourceTag = { name: "another-task", atespace: f.ref.atespace };
     if (change === "current-template") f.actor.status.currentActorTemplateUid = "33333333-3333-4333-8333-333333333333";

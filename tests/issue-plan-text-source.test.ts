@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createSecretRedactor, type IssueContextSnapshot } from "../packages/shared/src/index.ts";
 import { runnerContextReuseEnabled, type PlanRevisionContext } from "../apps/server/src/context-reuse.ts";
@@ -5,6 +8,7 @@ import { buildPrompt } from "../apps/server/src/prompts.ts";
 import {
   assertIssuePlanArtifactTextHash,
   assertIssuePlanArtifactTextSource,
+  readPinnedIssuePlanMarkdown,
   resolveAxIssuePlanText,
 } from "../apps/server/src/worker-support/issue-plan-text-source.ts";
 import { planHash } from "../apps/server/src/plan-artifacts.ts";
@@ -67,6 +71,29 @@ describe("AX issue plan text sources", () => {
       expect(() => assertIssuePlanArtifactTextSource(task, revision, { ...artifact, ...change })).toThrow(/pinned reference/);
     }
     expect(() => assertIssuePlanArtifactTextHash(artifact, "modified file")).toThrow(/source hash/);
+  });
+
+  it("reads and redacts the fixed source only after verifying its raw bytes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "issue-plan-source-"));
+    try {
+      const sourcePath = join(root, "source.md");
+      const secret = "synthetic-plan-source-secret";
+      const source = `# Plan\nKeep this rollback step. ${secret}\n`;
+      const planHashValue = planHash(source);
+      const store = { getIssuePlanArtifact: vi.fn(async () => ({ ...artifact, sourcePath, planHash: planHashValue })) };
+      const pin = { ...revision, planHash: planHashValue };
+      const redactor = createSecretRedactor([secret]);
+      await writeFile(sourcePath, source);
+      const result = await readPinnedIssuePlanMarkdown(store, task, pin, redactor);
+      expect(result.markdown).toContain("Keep this rollback step.");
+      expect(result.markdown).not.toContain(secret);
+      await expect(readPinnedIssuePlanMarkdown(store, task, { ...pin, mergeRequestIid: 5 }, redactor))
+        .rejects.toThrow(/pinned reference/);
+      await writeFile(sourcePath, "# Different plan\n");
+      await expect(readPinnedIssuePlanMarkdown(store, task, pin, redactor)).rejects.toThrow(/source hash/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("allows a pinned failed result with its own snapshot, and rejects a missing pinned snapshot", async () => {

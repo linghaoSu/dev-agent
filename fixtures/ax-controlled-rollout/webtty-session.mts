@@ -23,6 +23,17 @@ import type { DockerAgentRunner } from "../../packages/runner/src/docker-runner.
 type Backend = NonNullable<Awaited<ReturnType<typeof loadAxBackend>>>;
 type WireFrame = { type: string; data?: string; resize?: boolean; cols?: number; rows?: number; sequence?: number };
 const protocol = "ci-agent-terminal.v2";
+const startupPhases = [
+  "credential_resolution", "workspace", "native_ensure", "native_ready", "guest_init",
+  "workspace_upload", "workspace_run", "workspace_receipt", "credential_preparation",
+  "history", "upload", "recovery_validation", "execution_validation", "output_preparation", "native_start",
+] as const;
+const terminalPhases = ["ownership", "pending-readback", "manifest", "image-pins", "wrapper", "probe-launch", "probe-result", "binding"] as const;
+
+function pickPhase<T extends string>(value: unknown, allowed: readonly T[]) {
+  return typeof value === "string" && allowed.includes(value as T) ? value as T : "unclassified";
+}
+
 
 async function until<T>(label: string, callback: () => Promise<T | undefined> | T | undefined, ms = 25_000): Promise<T> {
   const deadline = performance.now() + ms;
@@ -182,7 +193,11 @@ export async function verifyHostedWebtty(input: {
       return { processId: observed.processId, execution: observed.execution, pty: observed.terminalPty };
     }
     async function resize(connection: ReturnType<typeof attach>, cols: number, rows: number) {
-      const ready = await until("native terminal readiness", () => connection.control("ready"), 85_000);
+      const ready = await until("native terminal readiness", () => {
+        const code = connection.closeCode();
+        if (code !== undefined) throw new Error(`WebTTY closed before native readiness (${code})`);
+        return connection.control("ready");
+      }, 85_000);
       assert.equal(ready.resize, true, "Fixed/unsupported terminal mode cannot prove native PTY resize");
       connection.send({ type: "resize", sequence: 1, cols, rows });
       assert.deepEqual(await until("PTY resize ACK", () => connection.control("resized")),
@@ -248,6 +263,49 @@ export async function verifyHostedWebtty(input: {
     const reconnect = attach(owner);
     assert.equal(await until("expired Session refuses reconnect", reconnect.closeCode), 4404);
     console.log("WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified");
+  } catch (error) {
+    if (opened) {
+      const sessionId = opened.id;
+      try {
+        const runtime = await db.axSessionRuntime.findUnique({ where: { sessionId } });
+        const checkpoint = runtime ? readAxSessionCheckpoint(runtime.checkpointJson) : undefined;
+        const evidence = await db.agentLog.findMany({
+          where: { taskId, stream: "system", OR: [
+            { message: { startsWith: "AX Session startup timings " } },
+            { message: { startsWith: "AX Session terminal preparation failed " } },
+          ] },
+          orderBy: { sequence: "desc" }, take: 8,
+        });
+        const projected = evidence.flatMap(record => {
+          if (record.message.length > 8192) return [];
+          const begin = record.message.indexOf("{");
+          if (begin < 0) return [];
+          try {
+            const data = JSON.parse(record.message.slice(begin));
+            if (data?.sessionId !== sessionId) return [];
+            if (record.message.startsWith("AX Session startup timings ") && Array.isArray(data.phases)) {
+              return [{ kind: "startup", phases: data.phases.slice(0, 16).map((item: { phase: unknown; outcome: unknown }) => ({
+                phase: pickPhase(item.phase, startupPhases),
+                outcome: item.outcome === "completed" || item.outcome === "failed" ? item.outcome : "unclassified",
+              })) }];
+            }
+            return [{ kind: "terminal", phase: pickPhase(data.stage, terminalPhases),
+              grpcCode: Number.isInteger(data.grpcCode) && data.grpcCode >= 0 && data.grpcCode <= 16 ? data.grpcCode : undefined }];
+          } catch { return []; }
+        });
+        console.log("WebTTY fixture failure projection", {
+          socketCloseCodes: sockets.map(socket => socket.closeCode() ?? "not-closed"),
+          phase: checkpoint?.phase ?? "none",
+          processBound: Boolean(checkpoint?.processId),
+          nativePidBound: Boolean(checkpoint?.terminalPty?.binding.native.pid),
+          geometryConfirmed: checkpoint?.terminalPty?.resize?.phase === "confirmed",
+          projected,
+        });
+      } catch {
+        console.log("WebTTY fixture failure projection unavailable");
+      }
+    }
+    throw error;
   } finally {
     backend.worker.client.deleteTask = deleteTask;
     for (const socket of sockets) socket.terminate();

@@ -17,7 +17,8 @@ createServer(async (request, response) => {
       if (text.length > 128 * 1024) return response.writeHead(413).end();
     }
     const parsed = JSON.parse(text);
-    const expectedBearer = request.headers.authorization === `Bearer ${key}`;
+    const granted = await access("/tmp/fixture-grant").then(() => true, () => false);
+    const expectedBearer = granted && request.headers.authorization === `Bearer ${key}`;
     const hasEvidence = text.includes(marker) && !text.includes(key);
     const restrictedTools = !(parsed.tools ?? []).some(tool => tool.type !== "function" || tool.name !== "update_plan");
     if (!expectedBearer || !hasEvidence || !restrictedTools) {
@@ -25,6 +26,9 @@ createServer(async (request, response) => {
       return response.writeHead(400).end();
     }
     console.log("private-evidence-request-accepted");
+    if (text.includes("fixture-no-answer")) {
+      return response.writeHead(200, { "Content-Type": "text/event-stream" }).end(responseStream("", parsed.model));
+    }
     for (let attempt = 0; attempt < 300; attempt++) {
       if (await access("/tmp/release-provider").then(() => true, () => false)) {
         return response.writeHead(200, { "Content-Type": "text/event-stream" })

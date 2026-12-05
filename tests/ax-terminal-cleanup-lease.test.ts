@@ -146,7 +146,7 @@ async function cleanupFixture() {
     createdAt: new Date(), completedAt: new Date(), runOwner: null, runClaimUntil: null,
     runnerExecutionJson: { backend: "ax", revision: 3, phase: "exited", execution, processId: "process-1", exitCode: 0, offsets: { stdout: 0, stderr: 0 } },
     payloadJson: { providerResolved: { actual: "default", nativeMethod: "apiKey", credentialId: "selected" } } };
-  const bag = { row, renewals: 0, rows: [{ key: axNativeCredentialKey("codex", "selected"), token: randomUUID(), taskId, attemptId: executionId,
+  const bag = { row, renewals: 0, rows: [{ backend: "ax", key: axNativeCredentialKey("codex", "selected"), token: randomUUID(), taskId, attemptId: executionId,
     executionJson: structuredClone(execution), syncComplete: false, syncOperationToken: null as string | null }] };
   const matches = (value: any, where: any): boolean => Object.entries(where).every(([key, expected]: [string, any]) => {
     if (key === "OR") return expected.some((test: any) => matches(value, test));

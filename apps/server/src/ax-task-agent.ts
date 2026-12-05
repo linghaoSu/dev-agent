@@ -245,6 +245,7 @@ export async function runTaskAxNativeAgent(input: {
           codexAuth: credentials.privateFiles[0], proxyEnv: axProxyEnv(input.config, true), socksProxyUrl: credentials.socksProxyUrl,
         }, signal);
       } else execution = await prepareAxAgentExecution(input.guest, input.taskRef, {
+        installNativeCodeGraph: task.agent === "codex",
         agent: task.agent, workspace: task.workspacePath!, executionRoot: AX_WORKSPACE_ROOT, executionId,
         projectPath: task.project.pathWithNamespace, sourceBranch: input.options.sourceBranch, prompt: input.options.prompt,
         executable: input.options.executables?.[task.agent], ...(continuation ? { continuation } : {}),
@@ -599,7 +600,7 @@ export async function cleanupTaskAxNativeAgent(input: {
   }, AX_TERMINAL_CLEANUP_HEARTBEAT_MS);
   heartbeat.unref?.();
   try {
-    const rows = await input.db.axCredentialReservation.findMany({ where: { taskId: task.id } });
+    const rows = await input.db.axCredentialReservation.findMany({ where: { taskId: task.id, backend: "ax" } });
     if (!rows.length) {
       // A provider execution without a writer (an Issue or project task, or a read-only snapshot task) holds no row at
       // all: it is still stopped. So is a workspace stage execution a task was ended during (its preparation takes no

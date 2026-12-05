@@ -92,6 +92,8 @@ export interface ServerAppDependencies {
   runner: AgentRunner;
   /** AX assembly only. Omitted by Docker; native writers then keep their existing path. */
   axCredentialDb?: PrismaClient;
+  /** Provided only when the trusted Grid broker and task-scoped relay are assembled. */
+  axBrowserSessions?: Pick<ReturnType<typeof import("./ax-browser-session-binding.ts").postgresAxBrowserSessions>, "previewStatus">;
   hoverDiffPostgres?: Parameters<typeof moduleTaskConsoleHooks>[0]["hoverDiffPostgres"];
   /**
    * consolidation-plan-2026-11 2.9 R4a: the AX credential lock for console credential writes whenever AX is loaded, the
@@ -240,6 +242,7 @@ export async function createServerApp({
   queue,
   runner,
   axCredentialDb,
+  axBrowserSessions,
   hoverDiffPostgres,
   axCredentialLockDb,
   axConfirmLoginStopped,
@@ -430,7 +433,7 @@ export async function createServerApp({
 
   registerApprovalRoutes(fastify, { config, store, plannotatorProxy, hasProjectAccess, filterByProjectAccess, taskApiOptions });
 
-  registerTaskDetailRoutes(fastify, { config, store, sessions, codexGatewayHistory, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered });
+  registerTaskDetailRoutes(fastify, { config, store, sessions, axBrowserSessions, codexGatewayHistory, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered });
 
   registerCliRoutes(fastify, {
     store, userAuth, cliControl, operatorLogRedactor, taskForUser, cliAction, requireCliPairing, requireCliControlPairing,
