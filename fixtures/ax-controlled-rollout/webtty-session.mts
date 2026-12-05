@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
 
 import { createServerApp } from "../../apps/server/src/app.ts";
-import { readAxSessionCheckpoint } from "../../apps/server/src/ax-session-runtime.ts";
+import { axSessionExecutionId, axSessionSandboxName, readAxSessionCheckpoint } from "../../apps/server/src/ax-session-runtime.ts";
 import type { AppConfig } from "../../apps/server/src/config.ts";
 import type { CredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
 import { createCredentialAttributionResolver, createCredentialScopeGateRunner } from "../../apps/server/src/credential-gate.ts";
@@ -427,8 +427,67 @@ export async function verifyHostedWebtty(input: {
       select: { status: true, reason: true },
     });
     assert.deepEqual(archived, { status: "resumed", reason: null }, "The stopped native session must have an enabled history archive");
+
+    async function waitForReleasedClaim(sessionId: string) {
+      await until("Session runtime claim to settle", async () => {
+        const [claim] = await db.$queryRaw<Array<{ active: boolean }>>`
+          SELECT "runClaimUntil" > clock_timestamp() AS active
+          FROM "AxSessionRuntime" WHERE "sessionId" = ${sessionId}
+        `;
+        return !claim?.active || undefined;
+      }, 90_000);
+    }
+
+    const interrupted = await open();
+    const interruptedOwner = interrupted.gitlabUserId;
+    assert.equal(interruptedOwner, 1);
+    const sandboxName = axSessionSandboxName(interrupted.id, interruptedOwner);
+    const proceed = Promise.withResolvers<void>();
+    const waitForReady = backend.worker.client.waitForReady.bind(backend.worker.client);
+    let workspaceReady = false;
+    backend.worker.client.waitForReady = async (...args: Parameters<typeof waitForReady>) => {
+      const ready = await waitForReady(...args);
+      if (args[0].name === sandboxName) {
+        workspaceReady = true;
+        await proceed.promise;
+      }
+      return ready;
+    };
+    try {
+      attach(owner);
+      await until("AX workspace sandbox ready before preparation dispatch", () => workspaceReady || undefined, 75_000);
+      const saved = await db.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: interrupted.id } });
+      const checkpoint = readAxSessionCheckpoint(saved.checkpointJson);
+      assert.equal(checkpoint.execution.task.name, sandboxName);
+      assert.equal(checkpoint.execution.executionId, axSessionExecutionId(interrupted.id, interruptedOwner, "workspace"));
+      assert.equal(checkpoint.phase, "prepared");
+      assert.equal(checkpoint.processId, undefined);
+
+      const closing = post("close", { sessionId: interrupted.id });
+      try {
+        await until("owner closed the preparing Session", async () => {
+          const session = await store.getSession(taskId);
+          return session?.id === interrupted.id && session.status === "CLOSED" || undefined;
+        });
+      } finally {
+        proceed.resolve();
+      }
+      const response = await closing;
+      assert.equal(response.status, 409);
+      assert.equal((await response.json()).reason, "cleanup_pending");
+      await waitForReleasedClaim(interrupted.id);
+      assert((await backend.sessions.reconcile()).cleaned >= 1);
+      assert.equal(await db.axSessionRuntime.count({ where: { sessionId: interrupted.id } }), 0);
+      assert.equal(await backend.worker.client.getTask(checkpoint.execution.task), undefined);
+    } finally {
+      proceed.resolve();
+      backend.worker.client.waitForReady = waitForReady;
+    }
+
     row = await open();
     assert.notEqual(row.id, firstSession);
+    assert.notEqual(row.id, interrupted.id);
+    console.log("WebTTY fixture: close during workspace preparation removed the exact sandbox and allowed a fresh Session");
     // Shorten only this isolated PostgreSQL fixture row before it has a native process.
     // SessionManager still reads the row and schedules the production expiration itself.
     assert.equal(await db.$executeRaw`UPDATE "AgentSession"
@@ -459,13 +518,7 @@ export async function verifyHostedWebtty(input: {
     }, 120_000);
     // This fixture embeds createServerApp without the production index.ts scheduler.
     // Reconcile once after the original owner finishes or its durable claim lapses.
-    await until("expired Session runtime claim to settle", async () => {
-      const [claim] = await db.$queryRaw<Array<{ active: boolean }>>`
-        SELECT "runClaimUntil" > clock_timestamp() AS active
-        FROM "AxSessionRuntime" WHERE "sessionId" = ${row.id}
-      `;
-      return !claim?.active || undefined;
-    }, 90_000);
+    await waitForReleasedClaim(row.id);
     expirySweep = await backend.sessions.reconcile();
     await requireCleanup(row.id);
     const reconnect = attach(owner);
