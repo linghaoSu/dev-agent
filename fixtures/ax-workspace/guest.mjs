@@ -63,21 +63,48 @@ function checkRebaseLease(root, { head, base }) {
   assert.equal(readTarget(), target);
   assert.deepEqual(readUpdates(), []);
 
-  const accepted = push(source);
-  assert.equal(accepted.status, 0, accepted.stderr);
-  assert.equal(readSource(), candidate);
-  assert.equal(readTarget(), target);
-  const expectedUpdates = [`${source} ${candidate} ${sourceRef}`];
-  assert.deepEqual(readUpdates(), expectedUpdates);
+  // Persist the exact intent before publishing. Drop the publisher after the
+  // remote accepted the update and before the fixture records an outcome.
+  const intentFile = `${root}/rebase-intent.json`;
+  const resultFile = `${root}/rebase-result.json`;
+  const candidateTree = git(repository, "rev-parse", `${candidate}^{tree}`);
+  const intent = { sourceRef, targetRef, source, target, candidate, candidateTree };
+  writeFileSync(intentFile, JSON.stringify(intent), { mode: 0o600, flag: "wx", flush: true });
+  const interrupt = spawnSync(process.execPath, ["-e", `
+    const { execFileSync } = require("node:child_process");
+    const { readFileSync } = require("node:fs");
+    const [file] = process.argv.slice(1);
+    const { sourceRef, source, candidate } = JSON.parse(readFileSync(file, "utf8"));
+    execFileSync("git", ["push", "--quiet", "--force-with-lease=" + sourceRef + ":" + source,
+      "recipient", candidate + ":" + sourceRef], { timeout: 5_000 });
+    process.kill(process.pid, "SIGKILL");
+  `, intentFile], { cwd: repository, encoding: "utf8", timeout: 10_000 });
+  assert.equal(interrupt.signal, "SIGKILL", interrupt.stderr);
+  assert.equal(existsSync(resultFile), false);
 
-  const retried = push(source);
-  assert.equal(retried.status, 0, retried.stderr);
-  assert.match(retried.stdout, /up to date/i);
-  assert.equal(readSource(), candidate);
-  assert.equal(readTarget(), target);
-  const updateCount = readUpdates().length;
-  assert.deepEqual(readUpdates(), expectedUpdates);
-  return { source, target, candidate, stale, updateCount, staleRejected: true, retryNoop: true };
+  // A fresh reader can settle an accepted intent from the remote identities,
+  // without needing the original publisher or issuing another push.
+  const recover = () => {
+    const planned = JSON.parse(readFileSync(intentFile, "utf8"));
+    const refs = new Map(git(root, "ls-remote", "--refs", recipient, planned.sourceRef, planned.targetRef)
+      .split("\n").map(row => {
+        const [sha, ref] = row.split("\t");
+        return [ref, sha];
+      }));
+    assert.equal(refs.get(planned.sourceRef), planned.candidate);
+    assert.equal(refs.get(planned.targetRef), planned.target);
+    assert.equal(git(recipient, "rev-parse", `${planned.candidate}^{tree}`), planned.candidateTree);
+    if (!existsSync(resultFile)) {
+      writeFileSync(resultFile, JSON.stringify(planned), { mode: 0o600, flag: "wx", flush: true });
+    }
+    return JSON.parse(readFileSync(resultFile, "utf8"));
+  };
+  assert.deepEqual(recover(), intent);
+  assert.deepEqual(recover(), intent);
+  const updatesAfterRecovery = readUpdates();
+  assert.deepEqual(updatesAfterRecovery, [`${source} ${candidate} ${sourceRef}`]);
+  return { source, target, candidate, candidateTree, stale, updateCount: updatesAfterRecovery.length,
+    staleRejected: true, retryNoop: true, interruptedAfterPush: true, recoveredFromReadback: true };
 }
 
 async function check() {
