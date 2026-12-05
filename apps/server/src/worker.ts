@@ -32,6 +32,7 @@ import { buildPublicPlanSourceUrl, generateArtifactAccessToken, getPlanArtifactP
 import { buildPromptWithComposition, promptOptionsFromResolved, type PromptBlockText, type PromptOptions } from "./prompts.ts";
 import { classifyGitLabReportError, nextReportDelayMs, taskConsoleUrl, type GitLabReporter, type ReviewReportOutcome } from "./reporter.ts";
 import { reviewResultOfLogs } from "./review-result.ts";
+import { buildReviewQuestionPrompt } from "./review-question-prompt.ts";
 import { decideIncrementalReview, incrementalReviewMarkerOf, incrementalReviewStatement, previousCompletedReview, REVIEW_INCREMENTAL_PAYLOAD_KEY } from "./review-incremental.ts";
 import {
   applyReviewAutoResolve,
@@ -1785,7 +1786,6 @@ export class Worker {
           if (!pin || provenance.credentialId !== pin.credentialId) {
             throw new AxDeterministicRefusalError("AX 公开问答缺少原始评论或凭证绑定");
           }
-          const { axMrAskEvidencePrompt } = await import("./ax-mr-ask-readonly.ts");
           const published = await this.prepareAxAskPublishedReview(executionTask, runnerAbortController.signal, pin.reviewTaskId);
           const recorded = axPublicMrQuestionEvidenceHash(executionTask);
           if (!published || (recorded && recorded !== published.fingerprint)) {
@@ -1801,7 +1801,7 @@ export class Worker {
           }
           const context = await this.loadAxAskContext(executionTask, runOwner, runnerAbortController.signal);
           if (executionTask.command?.kind !== "ask") throw new AxDeterministicRefusalError("AX 公开问答的原始命令已变更");
-          axAskEvidencePrompt = axMrAskEvidencePrompt(executionTask.command.message, context, published.text);
+          axAskEvidencePrompt = buildReviewQuestionPrompt(executionTask.command.message, context, published.text);
         }
         type AxStageFiles = Awaited<ReturnType<typeof import("./ax-task-files.ts").prepareAxTaskFiles>>;
         const axFilesFor = async (stage: string): Promise<AxStageFiles> => (await import("./ax-task-files.ts")).prepareAxTaskFiles({
@@ -3062,7 +3062,7 @@ export class Worker {
     const { ensureTaskAxSandbox } = await import("./runtime/ax/task/sandbox.ts");
     const taskRef = await ensureTaskAxSandbox({ store: this.store, client: ax.client, taskId: task.id, runOwner,
       atespace: ax.atespace, image: ax.image, workerOptIn: ax.workerOptIn, resources: ax.resources, timeoutMs: ax.timeoutMs, signal });
-    const { createAxMrAskWorkspace, axMrAskEvidencePrompt } = await import("./ax-mr-ask-readonly.ts");
+    const { createAxMrAskWorkspace } = await import("./ax-mr-ask-readonly.ts");
     let workspacePath = task.workspacePath;
     if (!workspacePath) {
       workspacePath = await createAxMrAskWorkspace({ taskId: task.id, taskRef, guest: ax.guest, signal });
@@ -3082,7 +3082,7 @@ export class Worker {
         stillCurrent: async () => (await questions.load(task.id, runOwner))?.questionId === binding.questionId,
       },
       options: { taskId: task.id, agent: "codex", workspaceContainerPath: workspacePath, projectPath: task.project.pathWithNamespace,
-        prompt: axMrAskEvidencePrompt(binding.question, currentEvidence), runnerImage: ax.image, env: {}, abortSignal: signal },
+        prompt: buildReviewQuestionPrompt(binding.question, currentEvidence), runnerImage: ax.image, env: {}, abortSignal: signal },
       timeoutMs: ax.timeoutMs, injection, redactor: this.persistRedactorFor([ax.workspaceConfig.gitlabToken]) });
     const completed = (await this.store.getTask(task.id))?.runnerExecution;
     if (!completed || completed.execution.executionId !== stageId || completed.phase !== "exited") {
@@ -3721,7 +3721,7 @@ export class Worker {
     // The run's credential as tryPrepareNativeResume resolves it (resolveCodexHistoryDir): providerResolved is stamped later.
     const credentialId = (await Promise.resolve().then(() => this.preparation.resolveCredentialAttribution?.(task)).catch(() => undefined))?.credentialId
       ?? providerResolvedFromTask(task)?.credentialId;
-    const { AxSourceSandboxBusyError, AxSourceSandboxUnavailableError, readAxSourceSessionHistory } = await import("./ax-source-sandbox-read.ts");
+    const { AxSourceSandboxBusyError, AxSourceSandboxUnavailableError, readAxSourceSessionHistory } = await import("./runtime/ax/session/ax-source-sandbox-read.ts");
     let history: Awaited<ReturnType<typeof readAxSourceSessionHistory>>;
     try {
       history = await readAxSourceSessionHistory({ db: ax.db, client: ax.client, guest: ax.guest, store: this.store,
@@ -6146,8 +6146,8 @@ export class Worker {
     if (!task.mergeRequest || !client?.getMergeRequest || !client.listMergeRequestDiffVersions || !client.getMergeRequestDiffVersion) {
       throw new AxDeterministicRefusalError("AX /ask 缺少固定的 MR 差异读取入口");
     }
-    const { loadAxMrAskContext } = await import("./ax-mr-ask-context.ts");
-    return loadAxMrAskContext({
+    const { loadReviewQuestionContext } = await import("./review-question-context.ts");
+    return loadReviewQuestionContext({
       task, signal,
       gitlab: {
         getMergeRequest: client.getMergeRequest.bind(client),

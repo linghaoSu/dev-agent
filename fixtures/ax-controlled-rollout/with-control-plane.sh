@@ -53,6 +53,10 @@ if [[ "${FIXTURE_AX_PLAYWRIGHT:-}" == 1 ]]; then
   test -n "${AX_ISSUE_PLAN_HOST:-}"
   install -m 0755 fixtures/docker-issue-plan/playwright-agent.mjs "$tmp/image/issue-fixture/playwright-agent"
 fi
+mkdir -p "$tmp/image/pty-fixture"
+if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
+  install -m 0644 docker/ax-session-pty.mjs "$tmp/image/pty-fixture/ax-session-pty.mjs"
+fi
 openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj "/CN=Disposable Codex fixture CA" \
   -keyout "$tmp/ca.key" -out "$tmp/image/fixture-ca.crt" 2>/dev/null
 openssl req -new -newkey rsa:2048 -noenc -subj "/CN=api.openai.com" \
@@ -89,6 +93,18 @@ base_hash=$(native_hash "$AX_ROLLOUT_NATIVE_BASE")
 runner_hash=$(native_hash "$AX_RUNNER_IMAGE")
 [[ "$base_hash" =~ ^[a-f0-9]{64}$ && "$base_hash" == "$runner_hash" ]]
 printf "Native fixture image=%s verified-codex-sha256=%s\n" "$AX_RUNNER_IMAGE" "$runner_hash"
+if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
+  docker run --pull=never --rm --network none --entrypoint node "$AX_RUNNER_IMAGE" -e '
+    const assert = require("node:assert/strict"), fs = require("node:fs"), crypto = require("node:crypto");
+    const pins = require("/opt/ci-agent/codex-controlled-image-pins.json").sessionPty;
+    assert(pins, "AX image does not ship the terminal helper pins");
+    for (const [path, expected] of [["/opt/ci-agent/ax-session-pty.mjs", pins.moduleHash], ["/usr/bin/stty", pins.sttyHash]]) {
+      assert.equal(crypto.createHash("sha256").update(fs.readFileSync(path)).digest("hex"), expected);
+    }
+    assert.equal(pins.moduleHash, process.argv[1]);
+    console.log("Pinned AX image includes the exact terminal helper and stty");
+  ' "$(sha256sum docker/ax-session-pty.mjs | cut -d ' ' -f 1)"
+fi
 # The hosted checkout owns the openssl outputs, while the image opens them
 # as its own UID with no DAC override. Keep the fixture copies owner-only.
 wire_identity=$(docker run --pull=never --rm --network none --cap-drop ALL \
@@ -139,6 +155,8 @@ spec:
         - name: git-fixture
           image: $AX_RUNNER_IMAGE
           command: ["node", "/opt/fixture/git-fixture.mjs"]
+          env:
+            - {name: FIXTURE_NATIVE_WEBTTY, value: "${FIXTURE_NATIVE_WEBTTY:-0}"}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
           readinessProbe: {httpGet: {path: /receipt, port: $wire_receipt_port}}
           volumeMounts:
@@ -259,6 +277,9 @@ spec:
           env:
             - name: AX_EGRESS_POLICY_JSON
               value: '$egress'
+            # The Kind installer provisions this bucket for its local object store.
+            - name: AX_SNAPSHOTS_BUCKET
+              value: gs://ate-snapshots/ax-controlled-rollout/
             # Workspace readiness uses the Actor HTTP router in the isolated Kind topology.
             - name: ATENET_ROUTER_ADDR
               value: atenet-router.ate-system.svc:80
