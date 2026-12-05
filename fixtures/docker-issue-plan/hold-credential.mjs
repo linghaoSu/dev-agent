@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 if (process.argv.includes("app-server")) {
@@ -9,10 +10,13 @@ if (process.argv.includes("app-server")) {
     const result = request.method === "account/read" ? { account: { type: "chatgpt" } } : {};
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\n");
   }
+} else if (process.argv.includes("login") && process.argv.includes("status")) {
+  process.stdout.write("Logged in using ChatGPT\n");
 } else if (process.argv.includes("login")) {
   process.stdout.write("Waiting for synthetic device login\n");
   process.stdin.resume();
 } else {
-  writeFileSync(process.env.CI_AGENT_FIXTURE_CREDENTIAL_MARKER, "running\n");
+  const marker = process.env.CI_AGENT_FIXTURE_CREDENTIAL_MARKER ?? join(process.env.CODEX_HOME, "fixture-running");
+  writeFileSync(marker, "running\n");
   setInterval(() => {}, 1000);
 }

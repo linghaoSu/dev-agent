@@ -447,7 +447,15 @@ jobs:
               test -n "$AX_ISSUE_PLAN_HOST"
               export AX_ISSUE_PLAN_HOST
               scenario_args=(--ax)
-              if [[ "$AX_VERIFICATION_SCENARIO" == issue ]]; then scenario_args+=(--ax-credential-exclusion); fi
+              if [[ "$AX_VERIFICATION_SCENARIO" == issue ]]; then
+                scenario_args+=(--ax-credential-exclusion)
+                docker build --network none -t docker-credential-worker:fixture -f - fixtures/docker-issue-plan <<'DOCKERFILE'
+          FROM node:26-bookworm-slim
+          COPY --chmod=0755 hold-credential.mjs /opt/fixture/hold-credential
+          DOCKERFILE
+                DOCKER_CREDENTIAL_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-credential-worker:fixture)
+                export DOCKER_CREDENTIAL_FIXTURE_IMAGE
+              fi
               if [[ "$AX_VERIFICATION_SCENARIO" == incremental-review ]]; then
                 runner=dev-agent-incremental-review-runner:fixture
                 ax_runner=localhost:5001/ax-incremental-review-native:fixture
@@ -481,7 +489,7 @@ jobs:
                 tee "$receipt/issue-plan.log"
               grep -q '^AX Issue fixture completed .* drafts=1$' "$receipt/issue-plan.log"
               if [[ "$AX_VERIFICATION_SCENARIO" == issue ]]; then
-                grep -qx 'Ordinary AX Issue deferred for the Docker credential and resumed after release' "$receipt/issue-plan.log"
+                grep -qx 'Ordinary AX Issue waited for retirement of the Docker Worker credential container' "$receipt/issue-plan.log"
               fi
               if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright ]]; then
                 grep -q '^AX task browser fixture published both operation timelines after the sealed Guest browser close$' "$receipt/issue-plan.log"

@@ -145,39 +145,87 @@ const worker = await createEnforceWorker(store, config, runner, reporter, {
   ...(userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
 });
 async function holdDockerCredentialForAx() {
-  assert(ax && image);
+  assert(ax);
+  const image = process.env.DOCKER_CREDENTIAL_FIXTURE_IMAGE;
+  assert(image && /^sha256:[a-f0-9]{64}$/.test(image));
+  const issueIid = 8;
+  const dockerRepo = join(root, "docker-fixture-git");
+  await mkdir(dockerRepo);
+  const dockerGit = await startIssueGitLab(dockerRepo, false, 1, "127.0.0.1", issueIid);
+  const dockerConfig = { ...config, runnerBackend: "docker" as const,
+    runnerImage: image, gitlabUrl: dockerGit.origin, codexExecutable: "/opt/fixture/hold-credential" };
+  const dockerClient = new GitLabClient({ baseUrl: dockerGit.origin, token: dockerConfig.gitlabToken });
+  const dockerQueue = createTaskQueue(undefined);
+  const dockerRunner = new DockerAgentRunner();
   const db = ax.backend.worker.db;
-  const task = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex",
-    project: { id: 1003, pathWithNamespace: "synthetic/docker-preparing" }, payload: { runnerRoute: "docker" } });
-  const runOwner = `credential-fixture-${task.id}`;
-  const now = await databaseClock(db);
-  const claim = await store.claimProcessTask({ taskId: task.id, runOwner, now: now.toISOString(),
-    claimUntil: new Date(now.getTime() + 120_000).toISOString(), workerPhase: "EXECUTING" });
-  assert.equal(claim?.runOwner, runOwner);
-  const owner = createDockerDisposableCredentialOwner(db);
-  const docker = new DockerAgentRunner();
-  let reachedBind!: () => void;
-  const ready = new Promise<void>(resolve => { reachedBind = resolve; });
-  const controller = new AbortController();
-  const launch = docker.executePrompt({
-    taskId: task.id, agent: "codex", runnerImage: image, projectPath: task.project.pathWithNamespace,
-    prompt: "credential exclusion fixture never starts this container", dockerNetwork: "none",
-    abortSignal: controller.signal,
-    reserveDisposableCredential: async (attemptId, engineId) => {
-      const reservation = await owner({ taskId: task.id, runOwner, attemptId, engineId, credentialId: enforceCredentialId("codex") });
-      return { ...reservation, async bind() {
-        reachedBind();
-        await sleep(120_000, undefined, { signal: controller.signal });
-        throw new Error("Docker credential fixture exceeded its wait for the AX task");
-      } };
-    },
-  }, { onStdout: () => {}, onStderr: () => {} });
-  await Promise.race([ready, launch.then(() => { throw new Error("Docker fixture exited before holding the credential"); })]);
-  return async () => {
-    controller.abort();
-    await assert.rejects(launch, { name: "AbortError" });
-    assert.equal(await db.axCredentialReservation.count({ where: { key: credentialKey, taskId: task.id } }), 0);
+  const dockerWorker = await createEnforceWorker(store, dockerConfig, dockerRunner, undefined, {
+    ...createWorkerPreparationDependencies({ queue: dockerQueue }),
+    gitlabClient: dockerClient,
+    workspaceProvider: new WorkspaceProvider({
+      gitlabUrl: dockerGit.origin, gitlabToken: dockerConfig.gitlabToken, gitlabUsername: dockerConfig.botUsername,
+      workspaceRoot: dockerConfig.workspaceRoot, defaultBranch: "main",
+    }),
+    ownDockerDisposableCredential: createDockerDisposableCredentialOwner(db),
+  });
+  dockerQueue.start(dockerWorker);
+  const dockerApp = await createEnforceServerApp({
+    config: dockerConfig, store, queue: dockerQueue, runner: dockerRunner, gitlabClient: dockerClient,
+  });
+  let taskId: string | undefined;
+  const close = async () => {
+    if (taskId) await dockerRunner.cancelTask(taskId);
+    await dockerWorker.shutdown(5_000);
+    await Promise.all([dockerQueue.close(), dockerApp.close(), dockerGit.close()]);
   };
+  try {
+    const result = await dockerApp.inject({
+      method: "POST", url: "/gitlab/webhook", headers: { "x-gitlab-token": "synthetic-issue-webhook" },
+      payload: {
+        object_kind: "note", event_type: "note", user: { id: 1, username: "fixture" },
+        project: { id: 1, path_with_namespace: "synthetic/project", default_branch: "main" },
+        object_attributes: { id: 801, note: "/plan revise Hold the shared credential.", action: "create", noteable_type: "Issue" },
+        issue: { iid: issueIid, title: "Docker credential holder", description: "Synthetic Issue", state: "opened" },
+      },
+    });
+    assert.equal(result.statusCode, 200);
+    const queued = result.json<{ status: string; taskId?: string }>();
+    assert.equal(queued.status, "queued");
+    assert(queued.taskId);
+    const heldTaskId = taskId = queued.taskId;
+
+    const deadline = AbortSignal.timeout(30_000);
+    while ((await readFile(join(codexAuth, "fixture-running"), "utf8").catch(() => "")) !== "running\n") {
+      const pending = await store.getTask(heldTaskId);
+      assert(pending && ["PENDING", "RUNNING"].includes(pending.status),
+        `Docker credential holder stopped before launch: ${pending?.status}`);
+      await sleep(100, undefined, { signal: deadline });
+    }
+    const task = await store.getTask(heldTaskId);
+    assert(task?.status === "RUNNING" && savedRunnerRoute(task) === "docker" && task.runOwner);
+    const row = await db.axCredentialReservation.findUnique({ where: { key: credentialKey } });
+    assert.equal(row?.taskId, heldTaskId);
+    const identity = row?.executionJson;
+    assert(identity && typeof identity === "object" && !Array.isArray(identity) && typeof identity.containerId === "string");
+    const { containerId } = identity;
+    const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8", timeout: 15_000 }).trim();
+    assert.equal(docker("inspect", "--format", "{{.State.Running}}", containerId), "true");
+    return async () => {
+      try {
+        assert.equal(await db.$executeRaw`
+          UPDATE "Task" SET "runOwner" = ${"abandoned-" + heldTaskId}, "runClaimUntil" = clock_timestamp() - interval '1 second'
+          WHERE id = ${heldTaskId} AND "runOwner" = ${task.runOwner}
+        `, 1);
+        await reconcileDockerCredentialReservations(db);
+        assert.equal(docker("ps", "-aq", "--no-trunc", "--filter", `id=${containerId}`), "");
+        assert.equal(await db.axCredentialReservation.count({ where: { key: credentialKey, taskId: heldTaskId } }), 0);
+      } finally {
+        await close();
+      }
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
 
 let releaseDockerHolder: (() => Promise<void>) | undefined;
@@ -220,7 +268,7 @@ async function command(note: string, id: number, status: TaskStatus) {
         const release = releaseDockerHolder;
         releaseDockerHolder = undefined;
         await release();
-        console.log("Ordinary AX Issue deferred for the Docker credential and resumed after release");
+        console.log("Ordinary AX Issue waited for retirement of the Docker Worker credential container");
       }
       if (step === "retry-approval" && !firstRetryWait && task.status === "RUNNING" && !task.runOwner) {
         firstRetryWait = true;
