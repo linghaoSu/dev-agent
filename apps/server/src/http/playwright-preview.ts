@@ -14,10 +14,13 @@ const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 const FRAME_READ_TIMEOUT_MS = 2_000;
 type PreviewRoute = { Params: { taskId: string } };
 
+export function isPlaywrightPreviewFramePath(path: string): boolean {
+  return /^\/api\/tasks\/[^/]+\/playwright-preview\.jpg$/.test(path);
+}
+
 export function isPlaywrightPreviewPath(url: string): boolean {
   const path = url.split("?", 1)[0] ?? "";
-  return /^\/api\/tasks\/[^/]+\/playwright-preview\.jpg$/.test(path) ||
-    /^\/web\/tasks\/[^/]+\/playwright-preview$/.test(path);
+  return isPlaywrightPreviewFramePath(path) || /^\/web\/tasks\/[^/]+\/playwright-preview$/.test(path);
 }
 
 export function registerPlaywrightPreviewRoutes(
@@ -27,7 +30,7 @@ export function registerPlaywrightPreviewRoutes(
   const origin = publicBaseOrigin(config);
   const options = { exposeHeadRoute: false, onRequest: setPreviewHeaders };
 
-  async function currentLease(request: FastifyRequest<PreviewRoute>, reply: FastifyReply): Promise<PlaywrightPreviewLease | undefined> {
+  async function currentLease(request: FastifyRequest<PreviewRoute>, reply: FastifyReply, document = false): Promise<PlaywrightPreviewLease | undefined> {
     // The global guard supplies the OAuth identity. A console with OAuth disabled
     // still requires a GitLab identity for these routes.
     if (!oauthUserFromRequest(request)) {
@@ -36,8 +39,9 @@ export function registerPlaywrightPreviewRoutes(
     }
     const { headers, params: { taskId }, url } = request;
     const fetchSite = headers["sec-fetch-site"];
-    if ((headers.origin !== undefined && headers.origin !== origin) ||
-        (fetchSite !== undefined && fetchSite !== "same-origin" && fetchSite !== "none")) {
+    const topLevelNavigation = document && headers["sec-fetch-mode"] === "navigate" && headers["sec-fetch-dest"] === "document";
+    if (!topLevelNavigation && ((headers.origin !== undefined && headers.origin !== origin) ||
+        (fetchSite !== undefined && fetchSite !== "same-origin" && fetchSite !== "none"))) {
       reply.code(403).send();
       return;
     }
@@ -65,12 +69,13 @@ export function registerPlaywrightPreviewRoutes(
 
     const jpeg = Buffer.from(frame.jpeg);
     const current = activeLease(await store.getTask(lease.taskId), lease.taskId);
-    if (!current || !sameLease(lease, current)) return reply.code(404).send();
+    if (!current) return reply.code(404).send();
+    if (!sameLease(lease, current)) return reply.code(204).send();
     return reply.type("image/jpeg").send(jpeg);
   });
 
   app.get<PreviewRoute>(VIEW_ROUTE, options, async (request, reply) => {
-    const lease = await currentLease(request, reply);
+    const lease = await currentLease(request, reply, true);
     if (!lease) return reply;
 
     const nonce = randomBytes(16).toString("base64url");

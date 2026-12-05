@@ -106,6 +106,16 @@ describe("task-bound read-only Playwright preview", () => {
     expect(projectAccess).toHaveBeenCalledWith(viewer, task.project.id, 20);
   });
 
+  it("opens a shared top-level preview link while keeping frame fetches same-origin", async () => {
+    const { app, pageUrl, frameUrl, latestFrame } = await fixture();
+    const headers = { accept: "text/html", "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+    expect((await app.inject({ url: pageUrl, headers })).statusCode).toBe(302);
+    expect((await app.inject({ url: pageUrl, headers: { ...headers, cookie } })).statusCode).toBe(200);
+    expect((await app.inject({ url: pageUrl, headers: { ...headers, cookie, "sec-fetch-dest": "iframe" } })).statusCode).toBe(403);
+    expect((await app.inject({ url: frameUrl, headers: { ...headers, cookie } })).statusCode).toBe(403);
+    expect(latestFrame).not.toHaveBeenCalled();
+  });
+
   it("rejects other origins, methods and request-selected sources before frame reads", async () => {
     const { app, getTask, latestFrame, frameUrl, pageUrl } = await fixture();
     const foreign = "https://other.example";
@@ -157,14 +167,19 @@ describe("task-bound read-only Playwright preview", () => {
         return { ...lease, jpeg };
       });
     expect((await getFrame()).statusCode).toBe(204);
-    for (let attempt = 0; attempt < 6; attempt++) {
+    for (let attempt = 0; attempt < 5; attempt++) {
       const unavailable = await getFrame();
       expect(unavailable.statusCode).toBe(404);
       expect(unavailable.rawPayload).toHaveLength(0);
     }
+    expect((await getFrame()).statusCode).toBe(204);
+    expect((await getFrame()).statusCode).toBe(200);
+    expect(latestFrame).toHaveBeenLastCalledWith({
+      taskId: task.id, generation: 4, runOwner: "new-worker",
+    }, expect.any(AbortSignal));
     await store.updateTask(task.id, { runClaimUntil: "2000-01-01T00:00:00.000Z" });
     expect((await getFrame()).statusCode).toBe(404);
-    expect(latestFrame).toHaveBeenCalledTimes(7);
+    expect(latestFrame).toHaveBeenCalledTimes(8);
   });
 
   it("uses the first generation for an older task without a stored generation", async () => {

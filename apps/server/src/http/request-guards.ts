@@ -7,6 +7,7 @@ import type { AppConfig } from "../config.ts";
 import { clearGitLabSessionCookie, hasReadScope, hasWriteScope, setOauthUser, type GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { hasSameOrigin, requiresSameOriginCookieAuth } from "./operator-auth.ts";
 import { isUsernameInList } from "./credentials.ts";
+import { isPlaywrightPreviewFramePath } from "./playwright-preview.ts";
 
 export interface RequestGuardDeps {
   userAuth: Pick<GitLabUserAuth, "enabled" | "authenticate">;
@@ -64,7 +65,9 @@ export function registerRequestGuards(fastify: FastifyInstance, { userAuth, conf
     if (!protectedRoute) return;
     let user;
     try {
-      user = await userAuth.authenticate(request);
+      user = request.method === "GET" && isPlaywrightPreviewFramePath(path)
+        ? await userAuth.authenticate(request, { previewFrame: true })
+        : await userAuth.authenticate(request);
     } catch (error) {
       if (isGitLabAuthUnavailable(error)) {
         return artifactManagementRoute

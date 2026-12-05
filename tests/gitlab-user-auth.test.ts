@@ -218,6 +218,23 @@ describe("GitLab OAuth user boundary", () => {
     }
   });
 
+  it("reuses verification only for preview polls with a present and unchanged OAuth credential", async () => {
+    const store = new InMemoryStore();
+    const credential = credentialFixture();
+    await store.upsertGitLabUserCredential(credential);
+    const fetcher = vi.fn(async () => Response.json({ id: 42, username: "alice" }));
+    const auth = new GitLabUserAuth(config(), store, fetcher as typeof fetch);
+    const request = { headers: { cookie: "ci_agent_gitlab_session=session-selector" } } as Parameters<GitLabUserAuth["authenticate"]>[0];
+    await expect(auth.authenticate(request, { previewFrame: true })).resolves.toMatchObject({ id: 42 });
+    await expect(auth.authenticate(request, { previewFrame: true })).resolves.toMatchObject({ id: 42 });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await expect(auth.authenticate(request)).resolves.toMatchObject({ id: 42 });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await store.deleteGitLabUserCredential(42, credential.selectorHash);
+    await expect(auth.authenticate(request, { previewFrame: true })).resolves.toBeUndefined();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
   it("fails closed instead of deleting credentials when the encryption key is missing", async () => {
     const store = new InMemoryStore();
     await store.upsertGitLabUserCredential(credentialFixture());
