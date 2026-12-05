@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { AxGuestClient, AxProcess } from "../packages/runner/src/ax/guest.ts";
+import { AX_INTERACTIVE_HANDOFF } from "../packages/runner/src/ax/execution.ts";
 import type { AxSessionCheckpoint } from "../apps/server/src/runtime/ax/session/runtime.ts";
 import { createAxSessionTerminal, recoverAxSessionTerminalResize } from "../apps/server/src/runtime/ax/session/terminal.ts";
 import { assertAxSessionTerminalState, assertAxSessionTerminalTransition, type AxSessionTerminalState } from "../apps/server/src/runtime/ax/session/terminal-state.ts";
@@ -63,6 +64,38 @@ function fixture() {
     checkpoint: () => cp, setCheckpoint: (value: AxSessionCheckpoint) => { cp = value; }, setReadback: (size: typeof readback) => { readback = size; } };
 }
 describe("AX Session image-pinned terminal geometry", () => {
+  it("waits for the sealed handoff before invoking the first native proof", async () => {
+    const f = fixture();
+    const handoff = "a".repeat(32);
+    const marker = `${f.checkpoint().execution.directory}/private/${AX_INTERACTIVE_HANDOFF}`;
+    const original = f.guest.readFile.bind(f.guest);
+    let reads = 0;
+    vi.spyOn(f.guest, "readFile").mockImplementation(async function* (task, file, signal, deadline) {
+      if (file === marker) {
+        expect(task).toEqual(f.checkpoint().execution.task);
+        expect(f.start).not.toHaveBeenCalled();
+        if (++reads === 1) throw Object.assign(new Error("missing"), { code: 5 });
+        yield Buffer.from(handoff);
+        return;
+      }
+      yield* original(task, file, signal, deadline);
+    });
+    const terminal = createAxSessionTerminal({ ...f.options, handoff });
+    await expect(terminal.prepare()).resolves.toBe(true);
+    expect(reads).toBe(2);
+    expect(f.start).toHaveBeenCalledOnce();
+  });
+
+  it("refuses an invalid handoff before launching the native proof", async () => {
+    const f = fixture();
+    const marker = `${f.checkpoint().execution.directory}/private/${AX_INTERACTIVE_HANDOFF}`;
+    f.files.set(marker, Buffer.from("b".repeat(32)));
+    const terminal = createAxSessionTerminal({ ...f.options, handoff: "a".repeat(32) });
+    await expect(terminal.prepare()).rejects.toThrow("terminal handoff is unconfirmed");
+    expect(f.onPreparationFailure).toHaveBeenCalledWith({ stage: "native-handoff" });
+    expect(f.start).not.toHaveBeenCalled();
+  });
+
   it("applies the long stream deadline only to the pinned Node executable", async () => {
     const f = fixture();
     const read = vi.spyOn(f.guest, "readFile");

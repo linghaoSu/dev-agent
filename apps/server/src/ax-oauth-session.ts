@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { isDeepStrictEqual } from "node:util";
 import type { PrismaClient } from "@prisma/client";
@@ -73,6 +73,7 @@ interface Metadata {
   injection?: CredentialInjection;
   archive?: Omit<AxHistoryArchiveBinding, "execution">;
   history?: { status: "fresh" | "resumed"; reason?: string; sessionId?: string };
+  terminalHandoff?: string;
 }
 const META = "CI_AGENT_AX_SESSION_METADATA";
 
@@ -291,10 +292,12 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
         metadata.history = history.status === "resumed" ? { status: "resumed", sessionId: history.sessionId } : { status: "fresh", reason: history.reason };
         startupSignal.throwIfAborted();
         await ownedAxSessionRuntime(db, claim, true);
+        if (metadata.agent === "codex") metadata.terminalHandoff = randomBytes(16).toString("hex");
         const upload = planAxInteractiveExecution(workspace.taskRef, {
           ...launch.command, agent: input.task.agent, workspace: workspace.workspacePath, executionRoot: "/workspace",
           ...(input.task.agent === "codex" ? { codexInteractiveFresh: history.status === "fresh",
             ...(history.status === "resumed" ? { codexResumeSessionId: history.sessionId } : {}) } : {}),
+          ...(metadata.terminalHandoff ? { terminalHandoff: metadata.terminalHandoff } : {}),
           executionId: agentId, projectPath: input.task.project.pathWithNamespace,
           sourceBranch: input.task.mergeRequest?.sourceBranch,
           env: { ...env, [META]: JSON.stringify(metadata) }, privateFiles: [...auth.privateFiles, ...history.files],
@@ -334,6 +337,7 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
       output,
       ...(metadata.agent === "codex" ? { terminalResize: {
         cwd: sealed.cwd,
+        ...(sealed.metadata.terminalHandoff ? { handoff: sealed.metadata.terminalHandoff } : {}),
         assertSandbox: async () => {
           const owned = await ownedAxSessionRuntime(db, claim);
           assertAxSessionSandbox(await client.getTask(execution.task), readAxSessionCheckpoint(owned.checkpointJson),
@@ -702,6 +706,10 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
     }
     if (metadata.actualProvider !== undefined && !["default", "copilot", "custom"].includes(metadata.actualProvider)) {
       throw new Error("AX Session sealed provider is invalid");
+    }
+    if (metadata.terminalHandoff !== undefined && (metadata.agent !== "codex" ||
+        typeof metadata.terminalHandoff !== "string" || !/^[a-f0-9]{32}$/.test(metadata.terminalHandoff))) {
+      throw new Error("AX Session sealed terminal handoff is invalid");
     }
     if (metadata.proxyTokenHash !== undefined && !/^[a-f0-9]{64}$/.test(metadata.proxyTokenHash)) {
       throw new Error("AX Session sealed proxy token identity is invalid");
