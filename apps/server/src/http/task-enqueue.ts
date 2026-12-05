@@ -288,7 +288,11 @@ export async function stopMergeRequestContainer(
   recordedContainerId: string | undefined,
   generation: number,
   runner: AgentRunner,
+  backend: AppConfig["runnerBackend"],
 ): Promise<void> {
+  // Only a Docker-backed deployment owns persistent MR containers. Docker
+  // deployments with AX rollout still retire any retained Docker container.
+  if (backend === "ax") return;
   const baseName = buildContainerName("mr", projectId, mergeRequestIid);
   const fallbackContainerId = generation > 1 ? `${baseName}-g${generation}` : baseName;
   await runner.stopPersistentContainer(recordedContainerId || fallbackContainerId);
