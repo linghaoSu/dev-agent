@@ -2,6 +2,9 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
+import { access } from "node:fs/promises";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:http";
 import { promisify } from "node:util";
 
@@ -28,6 +31,12 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
     await cli(["fill", "#field", "from the same task"]);
     assert.equal((await cli(["text", "#value"])).stdout.trim(), "from the same task");
     assert(requests > 0);
+    const artifactRoot = process.env.BROWSER_TASK_ARTIFACT_DIR;
+    if (artifactRoot?.startsWith("/workspace/.ci-agent-runtime/")) {
+      const observed = join(artifactRoot, ".fixture-preview-observed");
+      const deadline = AbortSignal.timeout(20_000);
+      while (!await access(observed).then(() => true, () => false)) await delay(100, undefined, { signal: deadline });
+    }
     // The foreground task owner closes the browser when the agent exits.
     console.error("Task browser fixture used the scoped proxy and preserved state across commands");
   } finally {

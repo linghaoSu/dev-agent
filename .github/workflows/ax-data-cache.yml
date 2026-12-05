@@ -2,7 +2,7 @@ name: Verify isolated AX lifecycle
 
 on:
   pull_request:
-    branches: [main, codex/phase2-playwright-docker-owner]
+    branches: [main, codex/phase2-playwright-docker-owner, codex/phase2-playwright-ax-owner]
     paths:
       - '.github/workflows/ax-data-cache.yml'
       - 'fixtures/ax-cache/**'
@@ -18,6 +18,7 @@ on:
       - 'apps/server/src/startup-steps.ts'
       - 'apps/server/src/ax-backend.ts'
       - 'apps/server/src/runtime/ax/client-options.ts'
+      - 'apps/server/src/ax-playwright-preview.ts'
       - 'apps/server/src/task-controlled-backend.ts'
       - 'apps/server/src/worker.ts'
       - 'apps/server/src/task-queue.ts'
@@ -180,7 +181,7 @@ jobs:
               controlled=$(path_changed "${controlled_inputs[@]}")
               issue=$(path_changed fixtures/docker-issue-plan)
               playwright=$(path_changed fixtures/docker-issue-plan apps/server/src/ax-browser-artifact.ts \
-                apps/server/src/worker.ts apps/server/src/ax-task-agent.ts apps/server/src/ax-execution.ts \
+                apps/server/src/ax-playwright-preview.ts apps/server/src/worker.ts apps/server/src/ax-task-agent.ts apps/server/src/ax-execution.ts \
                 packages/runner/src/ax/execution.ts packages/runner/src/docker-runner.ts \
                 docker/ax-execute.mjs docker/ax-runner.Dockerfile docker/runner.Dockerfile \
                 ':(glob)docker/playwright-*.mjs' docker/ci-agent-playwright.mjs docker/playwright-runtime)
@@ -197,7 +198,10 @@ jobs:
           fixtures=$(jq -cn --arg ordinary "$ordinary" --argjson issue "$issue" --argjson playwright "$playwright" '
             [{name: "isolated-data-cache", scenario: $ordinary, artifact: "ax-data-cache-evidence"}]
             | if $issue then . + [{name: "isolated-issue-plan", scenario: "issue", artifact: "ax-issue-plan-evidence"}] else . end
-            | if $playwright then . + [{name: "isolated-issue-playwright", scenario: "issue-playwright", artifact: "ax-issue-playwright-evidence"}] else . end
+            | if $playwright then . + [
+                {name: "isolated-issue-playwright", scenario: "issue-playwright", artifact: "ax-issue-playwright-evidence"},
+                {name: "isolated-issue-playwright-cancel", scenario: "issue-playwright-cancel", artifact: "ax-issue-playwright-cancel-evidence"}
+              ] else . end
             | {include: .}
           ')
           printf 'fixtures=%s\n' "$fixtures" >> "$GITHUB_OUTPUT"
@@ -248,7 +252,7 @@ jobs:
           node-version: '26'
       - run: pnpm install --frozen-lockfile
       - name: Verify the host snapshot and Docker runtime lifecycle
-        if: matrix.scenario != 'issue' && matrix.scenario != 'issue-playwright'
+        if: matrix.scenario != 'issue' && !startsWith(matrix.scenario, 'issue-playwright')
         run: |
           fixture="$RUNNER_TEMP/fixed-revision"
           docker_image=fixed-revision-docker:fixture
@@ -313,7 +317,7 @@ jobs:
           done
           [[ "$port" =~ ^[0-9]+$ ]]
           export FIXTURE_GUEST_ROUTER="127.0.0.1:$port"
-          if [[ "$AX_VERIFICATION_SCENARIO" != issue && "$AX_VERIFICATION_SCENARIO" != issue-playwright ]]; then
+          if [[ "$AX_VERIFICATION_SCENARIO" != issue && "$AX_VERIFICATION_SCENARIO" != issue-playwright* ]]; then
             hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^(TestPrivateDataTagReuse|TestFixedRevisionWorkspace|TestFixedRevisionGuestRouter)$' -count=1 2>&1 | tee "$receipt/test.log"
             LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$receipt/test.log" > "$receipt/test-plain.log"
             grep -E '^--- PASS: TestPrivateDataTagReuse( |$)' "$receipt/test-plain.log"
@@ -342,13 +346,13 @@ jobs:
                 tee "$receipt/controlled-rollout-preflight.log"
               grep -q '^Controlled Worker turn completed ' "$receipt/controlled-rollout-preflight.log"
               ;;
-            issue|issue-playwright)
+            issue|issue-playwright|issue-playwright-cancel)
               node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
               AX_ISSUE_PLAN_HOST="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")"
               test -n "$AX_ISSUE_PLAN_HOST"
               export AX_ISSUE_PLAN_HOST
               scenario_args=(--ax)
-              if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright ]]; then
+              if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright* ]]; then
                 runner=dev-agent-playwright-runner:fixture
                 ax_runner=localhost:5001/ax-playwright-native:fixture
                 docker build --platform linux/amd64 --target runner -f docker/runner.Dockerfile -t "$runner" .
@@ -361,11 +365,18 @@ jobs:
                 export FIXTURE_AX_PLAYWRIGHT=1
                 scenario_args+=(--playwright)
               fi
+              if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright-cancel ]]; then
+                scenario_args+=(--cancel-playwright)
+              fi
               bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/docker-issue-plan/scenario.mts "${scenario_args[@]}" |
                 tee "$receipt/issue-plan.log"
-              grep -q '^AX Issue fixture completed .* drafts=1$' "$receipt/issue-plan.log"
-              if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright ]]; then
-                grep -q '^AX task browser fixture published a PNG after the sealed Guest browser close$' "$receipt/issue-plan.log"
+              if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright-cancel ]]; then
+                grep -qx 'AX task browser fixture cancelled after a signed-in preview and verified the sealed browser exit' "$receipt/issue-plan.log"
+              else
+                grep -q '^AX Issue fixture completed .* drafts=1$' "$receipt/issue-plan.log"
+                if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright ]]; then
+                  grep -qx 'AX task browser fixture published a PNG after the sealed Guest browser close' "$receipt/issue-plan.log"
+                fi
               fi
               ;;
             *) exit 1 ;;

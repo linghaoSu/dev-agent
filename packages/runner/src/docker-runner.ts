@@ -45,6 +45,15 @@ export interface PlaywrightTaskBrowserPolicy {
   proxyUrl: string;
   chromiumSandbox: boolean;
   recordVideo?: boolean;
+  preview?: true;
+}
+
+export function playwrightTaskOwnerArgs(input: PlaywrightTaskBrowserPolicy & {
+  taskId: string;
+  artifactRoot: string;
+  createArtifactRoot?: true;
+}): string[] {
+  return ["/usr/local/bin/node", "/opt/ci-agent/playwright-task-owner.mjs", JSON.stringify(input), "--"];
 }
 
 export function playwrightTaskOwnerArgs(input: PlaywrightTaskBrowserPolicy & {

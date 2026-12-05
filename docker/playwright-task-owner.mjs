@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { writeSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { constants } from "node:os";
 import { startPlaywrightTaskSupervisor } from "./playwright-task-supervisor.mjs";
 
@@ -10,8 +10,35 @@ let child;
 let receivedSignal;
 let killTimer;
 let supervisor;
+let previewCleanup;
 let exitCode = 1;
 let awaitingGuestReceipt = false;
+
+function publishAxPreview(artifactRoot, latestFrame) {
+  const frame = artifactRoot + "/.live-frame.jpg";
+  const stage = artifactRoot + "/.live-frame.pending";
+  let working;
+  let stopped = false;
+  const timer = setInterval(() => {
+    if (stopped || working) return;
+    working = (async () => {
+      const current = latestFrame();
+      if (!current) return rm(frame, { force: true });
+      await writeFile(stage, current.data, { flag: "wx", mode: 0o600 });
+      await rename(stage, frame);
+    })().catch(() => rm(frame, { force: true }).catch(() => {})).finally(async () => {
+      await rm(stage, { force: true }).catch(() => {});
+      working = undefined;
+    });
+  }, 500);
+  timer.unref();
+  return async () => {
+    stopped = true;
+    clearInterval(timer);
+    await working;
+    await rm(frame, { force: true });
+  };
+}
 
 function terminate(signal) {
   if (receivedSignal) return;
@@ -29,7 +56,7 @@ for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, termina
 try {
   const [serialized, separator, executable, ...args] = process.argv.slice(2);
   if (separator !== "--" || !executable) throw new Error("Missing agent command");
-  const { taskId, artifactRoot, origins, proxyUrl, chromiumSandbox, recordVideo, createArtifactRoot } = JSON.parse(serialized);
+  const { taskId, artifactRoot, origins, proxyUrl, chromiumSandbox, recordVideo, createArtifactRoot, preview } = JSON.parse(serialized);
   awaitingGuestReceipt = createArtifactRoot === true;
   const proxy = new URL(proxyUrl);
   if (!["http:", "https:"].includes(proxy.protocol) || proxy.href !== proxy.origin + "/"
@@ -54,7 +81,7 @@ try {
   // destination policy even for requests that bypass Playwright interception.
   supervisor = await startPlaywrightTaskSupervisor(undefined, {
     taskId, artifactRoot, signal: controller.signal, permittedOrigins: [...allowed],
-    chromiumSandbox, recordVideo, proxy: { server: proxy.origin, bypass: "<-loopback>" },
+    chromiumSandbox, recordVideo, captureFrames: createArtifactRoot === true && preview === true, proxy: { server: proxy.origin, bypass: "<-loopback>" },
     configureContext: async context => {
       await context.route("**/*", route => allowed.has(new URL(route.request().url()).origin)
         ? route.continue()
@@ -63,6 +90,7 @@ try {
     },
   });
 
+  if (createArtifactRoot === true && preview === true) previewCleanup = publishAxPreview(artifactRoot, supervisor.latestFrame);
   controller.signal.throwIfAborted();
   child = spawn(executable, args, { stdio: "inherit", env: { ...process.env, ...supervisor.env } });
   const [code, signal] = await once(child, "exit");
@@ -72,9 +100,12 @@ try {
 } finally {
   clearTimeout(killTimer);
   try {
-    await supervisor?.close();
-    // Setup can fail before the agent starts. No browser can be opened until
-    // the new supervisor has handed its command capability to the agent.
+    try {
+      await previewCleanup?.();
+    } finally {
+      await supervisor?.close();
+    }
+    // A failed startup has no browser unless the supervisor started.
     if (awaitingGuestReceipt) writeSync(3, "playwright-closed");
   } catch {
     console.error("ci-agent: task browser cleanup did not finish");
