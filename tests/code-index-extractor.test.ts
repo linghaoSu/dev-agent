@@ -55,7 +55,7 @@ it("rejects an archived index when a local package cannot be resolved", async ()
     }, []);
     const options = { dir, out: path.join(dir, "index.json.gz"), fallbackTypescript: repoRoot, requireLocalPackages: true,
       expectedSources: ["packages/api/index.ts", "src/use.ts"] };
-    expect(() => buildBundledCodeIndex(options)).toThrow("local package resolution unavailable");
+    expect(() => buildBundledCodeIndex(options)).toThrow("Archived module resolution unavailable");
     await writeFile(path.join(dir, "tsconfig.json"), JSON.stringify({
       ...JSON.parse(tsconfig), compilerOptions: { ...JSON.parse(tsconfig).compilerOptions, paths: { api: ["./packages/api/index.ts"] } },
     }));
@@ -74,7 +74,7 @@ it.each<{ files: Record<string, string>; error: string }>([
       "src/use.ts": 'import { callApi } from "#api"; callApi();',
       "tsconfig.json": JSON.stringify({ compilerOptions: { module: "NodeNext", moduleResolution: "NodeNext" } }),
     },
-    error: "local package resolution unavailable",
+    error: "Archived module resolution unavailable",
   },
   {
     files: {
@@ -84,7 +84,7 @@ it.each<{ files: Record<string, string>; error: string }>([
       "packages/api/index.ts": "export function callApi() {}",
       "src/use.ts": 'import { callApi } from "api"; callApi();',
     },
-    error: "local package resolution unavailable",
+    error: "Archived module resolution unavailable",
   },
   ...[true, false].map(configured => ({
     files: {
@@ -94,8 +94,27 @@ it.each<{ files: Record<string, string>; error: string }>([
       "packages/globals/index.d.ts": "declare function fixtureGlobal(): number;",
       "src/use.ts": (configured ? "" : '/// <reference types="fixture-globals" />\n') + "export const value = fixtureGlobal();",
     },
-    error: "Local type-reference caller analysis unavailable",
+    error: "Archived type-reference caller analysis unavailable",
   })),
+  {
+    files: {
+      "tsconfig.json": tsconfig,
+      "package.json": JSON.stringify({ dependencies: { api: "catalog:" } }),
+      "pnpm-workspace.yaml": "catalog:\n  api: workspace:@fixture/api@*\n",
+      "packages/api/package.json": JSON.stringify({ name: "@fixture/api" }),
+      "packages/api/index.ts": "export function callApi() {}",
+      "src/use.ts": 'import { callApi } from "api"; callApi();',
+    },
+    error: "Archived module resolution unavailable",
+  },
+  {
+    files: {
+      "tsconfig.json": tsconfig,
+      "src/api.ts": "export function callApi() {}",
+      "src/use.ts": 'import { callApi } from "./api"; callApi(;',
+    },
+    error: "Archived TypeScript caller has syntax errors",
+  },
   {
     files: {
       "tsconfig.json": tsconfig,
@@ -145,7 +164,7 @@ it.each<{ files: Record<string, string>; error: string }>([
       "packages/api/calculate.ts": "export function callApi() {}",
       "src/use.ts": 'import { callApi } from "api/calculate"; callApi();',
     },
-    error: "local package resolution unavailable",
+    error: "Archived module resolution unavailable",
   },
 ])("rejects an archived graph when $error", async ({ files, error }) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "code-index-incomplete-"));

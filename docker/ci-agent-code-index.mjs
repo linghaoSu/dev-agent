@@ -30,6 +30,7 @@
  */
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { isBuiltin } from "node:module";
 import { dirname, join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -274,25 +275,9 @@ export class Indexer {
     const t0 = performance.now();
     const scanned = scanCheckout(this.repo, this.requireLocalPackages);
     const paths = scanned.sources;
-    const localPackages = new Set();
-    if (this.requireLocalPackages) {
-      // This builder cannot use repository-installed Volar. A partial graph
-      // would hide unchanged Vue callers from an incremental review.
-      if (paths.some(file => file.endsWith(".vue"))) throw new Error("Vue caller analysis unavailable");
-      const manifests = scanned.configs.filter(path => path === "package.json" || path.endsWith("/package.json"))
-        .map(path => JSON.parse(readFileSync(join(this.repo, path), "utf8")));
-      for (const { name } of manifests) if (typeof name === "string") localPackages.add(name);
-      for (const manifest of manifests) {
-        for (const section of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
-          for (const [alias, specifier] of Object.entries(manifest[section] ?? {})) {
-            if (typeof specifier !== "string") continue;
-            const versionAt = specifier.lastIndexOf("@");
-            const aliasTarget = specifier.slice(4, versionAt > 4 ? versionAt : undefined);
-            if (/^(workspace|file|link|portal):/u.test(specifier) ||
-                (specifier.startsWith("npm:") && localPackages.has(aliasTarget))) localPackages.add(alias);
-          }
-        }
-      }
+    // The archive builder has no repository-installed Volar.
+    if (this.requireLocalPackages && paths.some(file => file.endsWith(".vue"))) {
+      throw new Error("Vue caller analysis unavailable");
     }
     // tsconfig paths, package exports, lockfiles, declaration files: when any changed, nothing cached is trusted.
     const config = sha1(scanned.configs.map((path) => `${path}\0${sha1(readFileSync(join(this.repo, path)))}`).join("\n"));
@@ -319,23 +304,6 @@ export class Indexer {
     if (changed.size) {
       const projects = new Projects(this.repo, this.fallbackTypescript, this.bundledOnly);
       this.projects = projects;
-      const needsLocalResolution = spec => this.requireLocalPackages &&
-        (spec.startsWith("#") || localPackages.has(packageOfSpec(spec)));
-      function assertLocalTypeReferences(names) {
-        for (const name of names) {
-          const typesPackage = "@types/" + name.replace(/^@/, "").replace("/", "__");
-          // The index does not account for implicit uses of global declarations
-          // from an in-repository type package, even if its link resolves.
-          if (needsLocalResolution(name) || localPackages.has(typesPackage)) {
-            throw new Error("Local type-reference caller analysis unavailable");
-          }
-        }
-      }
-      function checkedImports(source) {
-        const { importedFiles, typeReferenceDirectives } = projects.ts.preProcessFile(source, true, true);
-        assertLocalTypeReferences(typeReferenceDirectives.map(({ fileName }) => fileName));
-        return importedFiles;
-      }
       const walkAll = (list) => {
         // Asked again on every pass: a pass may add files outside every tsconfig as extra roots,
         // and the language service only builds them into a new program (unchanged files are reused).
@@ -349,7 +317,6 @@ export class Indexer {
           const abs = join(this.repo, path);
           const project = projects.projectFor(abs);
           if (!project) {
-            if (this.requireLocalPackages && checkedImports(texts.get(path)).some(({ fileName }) => needsLocalResolution(fileName))) throw new Error("local package resolution unavailable");
             files[path] = { hash: hashes.get(path), symbols: [], edges: [], routes: [], http: [], metaReads: [], resolvedInto: [], note: "no tsconfig" };
             // A Vue project with only jsconfig.json: its components' package references, syntactically.
             if (path.endsWith(".vue")) {
@@ -379,22 +346,30 @@ export class Indexer {
           const program = programOf(project);
           if (tProgram === tList) tProgram = performance.now();
           const options = program.getCompilerOptions();
-          const localAliases = this.requireLocalPackages ? Object.keys(options.paths ?? {}) : [];
-          if (this.requireLocalPackages) assertLocalTypeReferences(options.types ?? []);
+          // The archived graph cannot prove uses of implicit global declaration
+          // packages. An ordinary dependency-installed index can still be reused.
+          if (this.requireLocalPackages && options.types?.length) {
+            throw new Error("Archived type-reference caller analysis unavailable");
+          }
           const checker = program.getTypeChecker();
           for (const path of group) {
             const abs = join(this.repo, path);
-            const source = program.getSourceFile(abs)?.text ?? texts.get(path);
-            if (this.requireLocalPackages && checkedImports(source).some(({ fileName }) => {
-              const mayResolveLocally = fileName.startsWith(".") || needsLocalResolution(fileName) || localAliases.some(pattern => {
-                const star = pattern.indexOf("*");
-                return star < 0 ? fileName === pattern
-                  : fileName.startsWith(pattern.slice(0, star)) && fileName.endsWith(pattern.slice(star + 1));
-              });
-              if (!mayResolveLocally) return false;
-              const resolved = resolveModule(projects.ts, fileName, abs, options, projects.side.sys);
-              return !resolved || !this.rel(resolved);
-            })) throw new Error("local package resolution unavailable");
+            if (this.requireLocalPackages) {
+              const source = program.getSourceFile(abs);
+              if (source && program.getSyntacticDiagnostics(source).length) {
+                throw new Error("Archived TypeScript caller has syntax errors");
+              }
+              const { importedFiles, typeReferenceDirectives } = projects.ts.preProcessFile(source?.text ?? texts.get(path), true, true);
+              if (typeReferenceDirectives.length) throw new Error("Archived type-reference caller analysis unavailable");
+              // The archive has no dependencies installed. An unresolved specifier
+              // can point back into this repository through any package manager's
+              // alias or compiler configuration. Let the caller use full review.
+              for (const { fileName } of importedFiles) {
+                if (fileName.startsWith("node:") && isBuiltin(fileName)) continue;
+                const resolved = resolveModule(projects.ts, fileName, abs, options, projects.side.sys);
+                if (!resolved || !this.rel(resolved)) throw new Error("Archived module resolution unavailable");
+              }
+            }
             files[path] = this.walkFile(projects, project, program, checker, path, texts.get(path), hashes.get(path));
           }
         }
