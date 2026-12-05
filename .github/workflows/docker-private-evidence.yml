@@ -28,6 +28,7 @@ on:
       - "fixtures/docker-private-evidence/**"
       - "packages/runner/src/docker-private-evidence.ts"
       - "packages/runner/src/commands.ts"
+      - "packages/runner/src/agents/**"
       - "packages/shared/src/agent-transcript.ts"
       - "tests/helpers/codex-responses-fixture.*"
   workflow_dispatch:

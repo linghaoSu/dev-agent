@@ -9,7 +9,7 @@ import { performance } from "node:perf_hooks";
 import { DEFAULT_AGENT_GIT_USER_EMAIL, DEFAULT_AGENT_GIT_USER_NAME } from "./agent-git-identity.ts";
 import type { IssueRef, MergeRequestRef, ProjectRef } from "@ci-agent/shared";
 import type { GitIdentity } from "./actor-identity.ts";
-import { assertAxProjectSource, type AxProjectSource } from "./ax-workspace-commits.ts";
+import { assertAxProjectSource, type AxProjectSource } from "./runtime/ax/workspace/ax-workspace-commits.ts";
 import { parseGitStatusPorcelain, type WorkspaceChangeSummary } from "./workspace-changes.ts";
 import { logWorkspaceGit, withWorkspaceGitRetry } from "./workspace-git-retry.ts";
 

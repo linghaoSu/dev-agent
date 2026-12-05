@@ -9,10 +9,8 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { ContainerMount, ContainerRunner } from "../../ports/container-exec.ts";
+import { CODE_INDEX_EXTRACTOR_PATH } from "../../runner-image-paths.ts";
 import { type CodeIndexStore } from "./code-index.ts";
-
-/** Where the runner image installs the extractor (next to `ci-agent-hover-ts.mjs`, which it imports). */
-export const CODE_INDEX_EXTRACTOR_PATH = "/usr/local/lib/ci-agent/ci-agent-code-index.mjs";
 
 export interface CodeIndexBuildInput {
   projectId: number;
