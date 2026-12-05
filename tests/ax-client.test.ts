@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AxClient, loadAxServiceDefinition, type AxTask } from "../packages/runner/src/ax/client.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { AxWorkerCapacityWaitError } from "../apps/server/src/ax-refusal.ts";
-import { ensureTaskAxSandbox, taskAxSandboxRef } from "../apps/server/src/ax-task-sandbox.ts";
+import { ensureTaskAxSandbox, taskAxSandboxRef } from "../apps/server/src/runtime/ax/task/sandbox.ts";
 
 describe("AX control protocol over real gRPC", () => {
   let server: grpc.Server;
