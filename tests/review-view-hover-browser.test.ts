@@ -60,7 +60,9 @@ try {
   last.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
   await wait(() => last.closest("tr")?.nextElementSibling?.contains(ask() ?? null), "selection did not extend to the second old line");
   ask().click();
-  const dialog = document.querySelector('dialog[aria-label="私有提问"]');
+  const questionDialog = 'dialog[aria-label="私有提问"][open]';
+  await wait(() => document.querySelector(questionDialog + " .rv-composer-anchor"), "private question form did not open");
+  const dialog = document.querySelector(questionDialog);
   const editor = dialog.querySelector('textarea[aria-label="问题"]');
   const submit = dialog.querySelector('button[type="submit"]');
   const oldPathVisible = dialog.querySelector(".rv-composer-anchor").textContent.includes("src/review-before.ts");
