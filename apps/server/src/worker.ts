@@ -1238,6 +1238,7 @@ export class Worker {
         credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.resolution : undefined,
         runnerAbortController.signal,
         credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.admittedCredential : undefined,
+        (close) => { state.closeRetainedCredential = close; },
       );
     }
     if (this.axLoaded) runnerAbortController.signal.throwIfAborted();
@@ -2998,14 +2999,19 @@ export class Worker {
       const run = await this.prepareRun(state, admitted, runnerAbortController);
       if (!run) return;
       const exitCode = await this.executeRun(state, admitted, run, runnerAbortController);
+      await this.closeRetainedCredential(state);
       await this.completeRun(state, admitted, run, exitCode, runnerAbortController);
     } catch (error) {
+      await this.closeRetainedCredential(state).catch(() =>
+        this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
       if (runningTask.privateReviewQuestion) {
         await this.retainPrivateReviewQuestion(runningTask.id, runOwner, state, error);
       } else {
         await this.failRun(state, admitted, error, runnerAbortController);
       }
     } finally {
+      await this.closeRetainedCredential(state).catch(() =>
+        this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
       if (!admitted.ax && task.trigger === "SLASH_REVIEW" && task.agent === "codex") {
         await this.preparation.retainedDockerReceipts?.releaseTerminal(taskId, runOwner).catch(() => undefined);
       }
@@ -3013,6 +3019,12 @@ export class Worker {
       // return discarding an exception still pending from the try or the catch, as it did inside the finally.
       if (await this.finalizeRun(state, admitted, taskId, stopClaimHeartbeat)) return;
     }
+  }
+
+  private async closeRetainedCredential(state: TaskRunState): Promise<void> {
+    const close = state.closeRetainedCredential;
+    state.closeRetainedCredential = undefined;
+    await close?.();
   }
 
   private async retainPrivateReviewQuestion(taskId: string, runOwner: string, state: TaskRunState, error: unknown): Promise<void> {
@@ -5560,6 +5572,7 @@ export class Worker {
     credential?: CredentialAttributionWithMethod,
     signal?: AbortSignal,
     admittedCredential?: AdmittedCredential,
+    onRetainedCredential?: (close: () => Promise<void>) => void,
   ): Promise<Task> {
     if (this.axFor(task)) {
       return this.prepareAxTask(task, runOwner, credential, signal);
@@ -5569,7 +5582,7 @@ export class Worker {
       if (triggerActor) task = await this.store.updateTask(task.id, { triggerActor });
     }
     if (task.mergeRequest) {
-      return this.prepareMergeRequestTask(task, runOwner, credential, admittedCredential);
+      return this.prepareMergeRequestTask(task, runOwner, credential, admittedCredential, onRetainedCredential);
     }
     if (task.issue) {
       return this.prepareIssueTask(task, runOwner);
@@ -5715,6 +5728,7 @@ export class Worker {
     runOwner: string,
     credential?: CredentialAttributionWithMethod,
     admittedCredential?: AdmittedCredential,
+    onRetainedCredential?: (close: () => Promise<void>) => void,
   ): Promise<Task> {
     if (!task.mergeRequest) {
       return task;
@@ -5837,7 +5851,7 @@ export class Worker {
       // binding immediately before Docker can create/start a retained
       // container; an unbind or disable during preparation must fail closed.
       await this.assertCredentialResolutionStillUsable(task, credential);
-      await this.runner.ensurePersistentContainer({
+      const options = {
         containerName,
         agent: task.agent,
         runnerImage: runnerImageForAgent(this.config, task.agent),
@@ -5856,7 +5870,17 @@ export class Worker {
           ...(historyMount ? [historyMount.destination] : []),
         ],
         dockerNetwork: this.config.runnerDockerNetwork,
-      });
+      };
+      const own = this.preparation.ownDockerDisposableCredential;
+      const startOwned = this.runner.startRetainedCredentialContainer;
+      if (startOwned && own && onRetainedCredential && task.agent === "codex" &&
+          ensuredInjection.method === "oauth" && ensuredInjection.hostDir) {
+        onRetainedCredential(await startOwned.call(this.runner, options, (attemptId, engineId) => own({
+          credentialId: ensuredInjection.credentialId, taskId: task.id, runOwner, attemptId, engineId,
+        })));
+      } else {
+        await this.runner.ensurePersistentContainer(options);
+      }
       containerEnsured = true;
       if (gatewayHistory) await gatewayHistory.release({ kind: "mounted", mounts: async () => {
         const container = await this.runner.containerLaunch(containerName);

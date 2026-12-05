@@ -110,6 +110,71 @@ try {
     await store.closeSession(task.id);
     await reconcileDockerCredentialReservations(db);
   }
+
+  const retainedTask = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex",
+    project: task.project, payload: { runnerRoute: "docker" } });
+  const retainedNow = await databaseClock(db);
+  const retainedOwner = `retained-fixture-${retainedTask.id}`;
+  const retainedClaim = await store.claimProcessTask({
+    taskId: retainedTask.id, runOwner: retainedOwner, now: retainedNow.toISOString(),
+    claimUntil: new Date(retainedNow.getTime() + 120_000).toISOString(), workerPhase: "EXECUTING",
+  });
+  assert.equal(retainedClaim?.runOwner, retainedOwner);
+  const containerName = `retained-credential-fixture-${retainedTask.id}`;
+  const options = {
+    containerName, agent: "codex" as const, runnerImage: image, workspaceHostPath: work,
+    workspaceContainerPath: "/work-credential-fixture", dockerNetwork: "none",
+    volumeMounts: [{ source: credentialHome, destination: "/run/fixture-codex-home", readOnly: false }],
+  };
+  const reserve = (attemptId: string, engineId: string) => ownCredential({
+    credentialId, taskId: retainedTask.id, runOwner: retainedOwner, attemptId, engineId,
+  });
+  const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
+  try {
+    const close = await runner.startRetainedCredentialContainer(options, reserve);
+    const containerId = docker("inspect", "--format", "{{.Id}}", containerName);
+    try {
+      await assert.rejects(acquireAxManualCredentialReservation(db, key), AxCredentialBusyError);
+      docker("exec", containerId, "touch", "/tmp/retained-credential-fixture");
+    } finally {
+      await close();
+    }
+    assert.equal(docker("inspect", "--format", "{{.State.Running}}", containerId), "false");
+    const axOwner = await acquireAxManualCredentialReservation(db, key);
+    await assert.rejects(runner.startRetainedCredentialContainer(options, reserve), /already in use/);
+    await releaseAxManualCredentialReservation(db, axOwner);
+    const closeAgain = await runner.startRetainedCredentialContainer(options, reserve);
+    try {
+      assert.equal(docker("inspect", "--format", "{{.Id}}", containerName), containerId);
+      docker("exec", containerId, "test", "-f", "/tmp/retained-credential-fixture");
+    } finally {
+      await closeAgain();
+    }
+    const retainedOpening = await store.createSession(retainedTask.id, "codex", undefined, sessionExpiry);
+    const retainedTerminal = await runner.startInteractive({
+      taskId: retainedTask.id, containerName, retainedCredentialContainerId: containerId,
+      agent: "codex", projectPath: task.project.pathWithNamespace, runnerImage: image,
+      workspaceContainerPath: options.workspaceContainerPath, executables: { codex: "/opt/fixture/hold-credential" },
+      env: { CI_AGENT_FIXTURE_CREDENTIAL_MARKER: "/run/fixture-codex-home/retained-terminal" },
+      reserveDisposableCredential: (attemptId, engineId) => ownSessionCredential({
+        credentialId, taskId: retainedTask.id, attemptId, engineId,
+        sessionId: retainedOpening.id, sessionCreatedAt: retainedOpening.createdAt,
+      }),
+    });
+    try {
+      await retainedTerminal.waitForExecutable(AbortSignal.timeout(30_000));
+      await assert.rejects(acquireAxManualCredentialReservation(db, key), AxCredentialBusyError);
+      docker("exec", containerId, "test", "-f", "/tmp/retained-credential-fixture");
+    } finally {
+      await retainedTerminal.terminate();
+      await store.closeSession(retainedTask.id, retainedOpening.id, undefined, retainedOpening.createdAt);
+    }
+    assert.equal(docker("inspect", "--format", "{{.State.Running}}", containerId), "false");
+    assert.equal(await db.axCredentialReservation.count({ where: { key } }), 0);
+    console.log("Retained Docker credential handoff preserved the exact container filesystem");
+  } finally {
+    await runner.stopPersistentContainer(containerName);
+  }
 } finally {
   await runner.cancelTask(task.id).catch(() => undefined);
   await writer;

@@ -90,6 +90,7 @@ export interface TaskRunMutableState {
    */
   reviewViewRoundLogs: Array<Pick<AgentLog, "message" | "stream" | "timestamp">> | undefined;
   releaseWorkspace: (() => void) | undefined;
+  closeRetainedCredential?: () => Promise<void>;
   releaseMergeRequest: (() => void) | undefined;
   /** §17.2: the review view's own snapshot, removed in the finally. */
   reviewViewSnapshot: ReviewViewSnapshot | undefined;

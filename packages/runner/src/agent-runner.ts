@@ -10,6 +10,7 @@ export interface RunnerVolumeMount {
 export interface InteractiveSessionOptions {
   nativeTerminal?: boolean;
   reserveDisposableCredential?: AuthCheckOptions["reserveDisposableCredential"];
+  retainedCredentialContainerId?: string;
   abortSignal?: AbortSignal;
   taskId: string;
   agent: AgentName;
@@ -169,6 +170,8 @@ export interface DisposableCredentialReservation {
 
 export interface PersistentContainerOptions {
   containerName: string;
+  /** Startup leaves a credential-owned container for its next authorized caller. */
+  deferCredentialOwnedContainer?: boolean;
   agent?: AgentName;
   runnerImage: string;
   workspaceHostPath: string;
@@ -259,6 +262,10 @@ export interface AgentRunner {
   startInteractiveLogin(options: InteractiveLoginOptions): InteractiveProcessHandle | Promise<InteractiveProcessHandle>;
   removeContainersByLabel(key: string, value: string): Promise<number>;
   ensurePersistentContainer(options: PersistentContainerOptions): Promise<string>;
+  startRetainedCredentialContainer?(
+    options: PersistentContainerOptions,
+    reserve: NonNullable<AuthCheckOptions["reserveDisposableCredential"]>,
+  ): Promise<() => Promise<void>>;
   executePromptInContainer(
     options: BatchExecutionOptions & RetainedContainerExecution,
     events: RunnerEvents,

@@ -40,7 +40,7 @@ On the experimental AX backend (`RUNNER_BACKEND=ax`) a few things differ; the de
 - If the platform cannot confirm the login sandbox stopped, the dialog says the login end is unconfirmed and the credential stays occupied. The user who started it can "Abandon login": once the platform confirms that login sandbox is deleted, the occupation is released and the credential files and previous verification stay as they were. A verification probe reports the same way ("auth probe end unconfirmed"); that occupation is released in the background on the schedule in the next item, after the probe is confirmed stopped, and verifying again before then still reports the credential in use.
 - A server restart drops in-progress login dialogs; leftover login occupations and unconfirmed verification occupations are cleaned up in the background, after their sandboxes are confirmed stopped, once older than the sandbox preparation timeout + login time limit + 5 minutes; one entry that cannot be confirmed yet does not hold up the others.
 
-If a Codex OAuth credential is in use, interactive login or live verification can return a conflict. Retry after the current operation ends. If another task takes the credential immediately after login, use **Verify** once the task finishes.
+Docker and AX share the occupancy of a Codex OAuth credential across tasks, terminals, interactive login and live verification. If another operation holds the credential, retry after it ends. Docker stops the previous retained container before handing over the credential and keeps its filesystem for the next task or terminal. If another task takes the credential immediately after login, use **Verify** once that task finishes.
 
 ### Verify
 

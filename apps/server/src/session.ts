@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { DOCKER_NATIVE_TERMINAL_IMAGE_LABEL, InteractiveExecutableUnavailableError, terminalResizeCapability, type AgentRunner, type InteractiveProcessHandle, type InteractiveSessionOptions, type RunnerVolumeMount } from "@ci-agent/runner";
+import { DOCKER_NATIVE_TERMINAL_IMAGE_LABEL, InteractiveExecutableUnavailableError, RETAINED_CREDENTIAL_OWNER_LABEL, terminalResizeCapability, type AgentRunner, type InteractiveProcessHandle, type InteractiveSessionOptions, type RunnerVolumeMount } from "@ci-agent/runner";
 import { createSecretRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
 import {
   parseArtifactWorkspaceCapabilities,
@@ -155,6 +155,7 @@ interface SessionCredentialResolution {
 /** attach 的 retained 容器复用判定结果。 */
 interface ReusableContainerDecision {
   containerName?: string;
+  retainedCredentialContainerId?: string;
   nativeTerminal?: boolean;
   /**
    * 复用的是一个没有凭证标签的老容器（enforce 切换前创建）。容器里挂的是切换前的
@@ -572,6 +573,7 @@ export class SessionManager {
     runnerImage: string,
     expectedCredentialId?: string,
     needsCodexNativeKey = false,
+    needsCredentialOwner = false,
   ): Promise<ReusableContainerDecision> {
     if (!task.containerId) return { legacyContainer: false };
     if (needsCodexNativeKey && providerResolvedFromTask(task)?.gateway === "codex-apikey") {
@@ -579,6 +581,7 @@ export class SessionManager {
     }
     const inspect = this.runner.containerLaunch;
     if (typeof inspect !== "function") {
+      if (needsCredentialOwner) return { legacyContainer: false };
       // 读不到标签就无从判断这是不是切换前的老容器；沿用「无法读取即按今天处理」
       // 的口径复用它，但不敢按本次解析的凭证记账。
       return { containerName: task.containerId, legacyContainer: true };
@@ -594,6 +597,12 @@ export class SessionManager {
     // mismatch would push every in-flight MR onto ephemeral containers on the
     // day enforce is enabled.
     const actualCredentialId = credentialIdFromLabels(actual?.labels);
+    const owned = actual?.labels?.[RETAINED_CREDENTIAL_OWNER_LABEL] === "true";
+    const retainedCredentialContainerId = owned && needsCredentialOwner && actualCredentialId === expectedCredentialId
+      ? actual?.containerId : undefined;
+    if ((owned || needsCredentialOwner) && !retainedCredentialContainerId) {
+      return { legacyContainer: false };
+    }
     const credentialMismatch = Boolean(expectedCredentialId) &&
       Boolean(actualCredentialId) &&
       actualCredentialId !== expectedCredentialId;
@@ -604,7 +613,7 @@ export class SessionManager {
     }
     const reason = !actual
       ? "no longer exists"
-      : !actual.running
+      : !actual.running && !retainedCredentialContainerId
         ? "is not running"
         : actual.image !== runnerImage
           ? `runs ${actual.image}; ${task.agent} needs ${runnerImage}`
@@ -628,6 +637,7 @@ export class SessionManager {
     }
     return {
       containerName: task.containerId,
+      retainedCredentialContainerId,
       legacyContainer: Boolean(expectedCredentialId) && !actualCredentialId,
       nativeTerminal: actual?.labels?.[DOCKER_NATIVE_TERMINAL_IMAGE_LABEL] === "1",
     };
@@ -1061,11 +1071,13 @@ export class SessionManager {
       // One gate run per open: its result feeds the reuse comparison, the
       // injection and the attribution stamp alike. Denied throws out of here.
       const credential = await this.resolveSessionCredential(task);
+      const credentialOwner = this.dockerSessionCredential(task.id, openedSession, credential.injection);
       const reuse = await this.reusableContainerFor(
         task,
         runnerImage,
         credential.outcome.kind === "allowed" ? credential.outcome.resolution.credentialId : undefined,
         task.agent === "codex" && credential.injection?.method === "apikey",
+        Boolean(credentialOwner.reserveDisposableCredential),
       );
       const containerName = reuse.containerName;
       const gatewayHistory = !containerName ? await this.codexGatewayHistoryForSession(task, credential.injection) : undefined;
@@ -1116,7 +1128,8 @@ export class SessionManager {
           runnerImage,
           containerName,
           ...(reuse.nativeTerminal ? { nativeTerminal: true } : {}),
-          ...(!containerName ? this.dockerSessionCredential(task.id, openedSession, credential.injection) : {}),
+          ...credentialOwner,
+          retainedCredentialContainerId: reuse.retainedCredentialContainerId,
           workspaceHostPath: task.workspacePath,
           workspaceContainerPath: workspaceContainerPathForTask(task),
           env: launchEnv,

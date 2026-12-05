@@ -113,11 +113,11 @@ export async function retireDockerCredentialContainer(db: PrismaClient, claim: D
   container: DockerContainerIdentity,
   removeAndConfirm: (engineId: string, containerId: string) => Promise<boolean>): Promise<boolean> {
   const where = { ...reservationIdentity(claim), executionJson: { equals: { ...queuedExecution(claim), ...container } } };
-  if (!await db.axCredentialReservation.findFirst({ where, select: { token: true } })) return false;
-  // A closed CLI stream or an expired Task lease may leave the container alive.
-  // Require removal of this immutable container on its original Docker Engine.
-  if (!await removeAndConfirm(claim.engineId, container.containerId)) return false;
-  return (await db.axCredentialReservation.deleteMany({ where })).count === 1;
+  return withLockedDockerCredential(db, where.key, claim.token, async tx => {
+    if (!await tx.axCredentialReservation.findFirst({ where, select: { token: true } })) return false;
+    if (!await removeAndConfirm(claim.engineId, container.containerId)) return false;
+    return (await tx.axCredentialReservation.deleteMany({ where })).count === 1;
+  });
 }
 
 /** A bound container may still be writing after its owner expires. */
@@ -142,12 +142,28 @@ export async function reconcileDockerCredentialReservations(db: PrismaClient): P
     if (!identity || typeof identity !== "object" || Array.isArray(identity) || typeof identity.engineId !== "string") {
       throw new Error("Disposable Docker credential reservation has no Engine identity");
     }
-    if (typeof identity.containerId === "string" &&
-      !await removeDisposableDockerCredentialContainer(identity.engineId, identity.containerId)) continue;
-    await db.axCredentialReservation.deleteMany({ where: {
+    const { engineId, containerId } = identity;
+    const where = {
       key: row.key, token: row.token, backend, executionJson: { equals: identity },
-    } });
+    };
+    await withLockedDockerCredential(db, row.key, row.token, async tx => {
+      if (!await tx.axCredentialReservation.findFirst({ where, select: { token: true } })) return false;
+      if (typeof containerId === "string" &&
+        !await removeDisposableDockerCredentialContainer(engineId, containerId)) return false;
+      return (await tx.axCredentialReservation.deleteMany({ where })).count === 1;
+    });
   }
+}
+
+/** Serialize cleanup before a retained physical container can be started under a new key owner. */
+async function withLockedDockerCredential(db: PrismaClient, key: string, token: string,
+  finish: (tx: Prisma.TransactionClient) => Promise<boolean>): Promise<boolean> {
+  return db.$transaction(async tx => {
+    const [row] = await tx.$queryRaw<Array<{ token: string }>>`
+      SELECT token FROM "AxCredentialReservation" WHERE key = ${key} AND token = ${token} FOR UPDATE
+    `;
+    return row ? finish(tx) : false;
+  }, { timeout: 60_000 });
 }
 
 function reservationIdentity(claim: DockerCredentialReservation) {

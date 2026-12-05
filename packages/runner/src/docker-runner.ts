@@ -20,6 +20,7 @@ import type {
   AgentRunner,
   AuthCheckOptions,
   BatchExecutionOptions,
+  DisposableCredentialReservation,
   InteractiveLoginOptions,
   InteractiveSessionOptions,
   PersistentContainerOptions,
@@ -77,6 +78,7 @@ export interface DockerExecOptions {
 }
 
 export interface DockerContainerInspection {
+  id?: string;
   /** Image reference the container was created from, as written (tag form). */
   image: string;
   /** Immutable image ID (sha256) the container is actually running. */
@@ -453,6 +455,11 @@ export class DockerAgentRunner implements AgentRunner {
     );
     // `secretEnv` reaches only new containers: the exec form
     // runs inside a container whose environment was fixed at creation.
+    if (options.containerName && options.reserveDisposableCredential) {
+      if (!options.retainedCredentialContainerId) throw new Error("Retained session requires its original Docker container ID");
+      return this.startReservedRetainedInteractive(options.retainedCredentialContainerId, options.reserveDisposableCredential,
+        command, options.env, startupMarker);
+    }
     if (!options.containerName && options.reserveDisposableCredential) {
       const name = "credential-webtty-" + randomBytes(16).toString("hex");
       return this.startReservedInteractive(
@@ -526,6 +533,71 @@ export class DockerAgentRunner implements AgentRunner {
       containerMismatchPolicy: "recreate",
     });
     return options.containerName;
+  }
+
+  async startRetainedCredentialContainer(
+    options: PersistentContainerOptions,
+    reserve: (attemptId: string, engineId: string) => Promise<DisposableCredentialReservation>,
+  ): Promise<() => Promise<void>> {
+    const client = new DockerCliContainerClient(true);
+    const held = await this.ownRetainedCredentialContainer(options.containerName, reserve, client, async () => {
+      await ensurePersistentContainerWithClient(client, {
+        ...options, labels: { ...options.labels, [RETAINED_CREDENTIAL_OWNER_LABEL]: "true" },
+      }, {
+        containerMismatchPolicy: "recreate", prepareOnly: true,
+      });
+    });
+    return held.close;
+  }
+
+  private async startReservedRetainedInteractive(
+    name: string, reserve: NonNullable<AuthCheckOptions["reserveDisposableCredential"]>,
+    command: string[], env: Record<string, string> | undefined, startupMarker: string,
+  ): Promise<InteractiveProcess> {
+    const held = await this.ownRetainedCredentialContainer(name, reserve, new DockerCliContainerClient());
+    try {
+      return new InteractiveProcess(spawnDocker(buildDockerExecArgs({ containerName: held.containerId, env, command }), "pipe"),
+        held.close, startupMarker);
+    } catch (error) {
+      await held.close();
+      throw error;
+    }
+  }
+
+  private async ownRetainedCredentialContainer(
+    name: string, reserve: NonNullable<AuthCheckOptions["reserveDisposableCredential"]>,
+    client: DockerCliContainerClient, prepare?: () => Promise<void>,
+  ): Promise<{ containerId: string; close(): Promise<void> }> {
+    const engineId = await disposableDockerEngineId();
+    const reservation = await reserve(randomBytes(16).toString("hex"), engineId);
+    let bound: { containerId: string; imageId: string } | undefined;
+    try {
+      await prepare?.();
+      const container = await client.inspectContainer(name);
+      if (!container?.id || !container.imageId || container.labels[RETAINED_CREDENTIAL_OWNER_LABEL] !== "true") {
+        throw new Error("Retained Docker credential container identity is unavailable");
+      }
+      const identity = { containerId: container.id, imageId: container.imageId };
+      // Remove writers left by a previous launch before granting this run access.
+      // Stopping keeps the retained filesystem and workspace for the next launch.
+      if (!await stopRetainedCredentialContainer(engineId, identity.containerId)) {
+        throw new Error("Retained Docker credential container did not stop");
+      }
+      if (!await reservation.bind(identity)) throw new Error("Retained Docker credential ownership changed before start");
+      bound = identity;
+      await client.startContainer(identity.containerId);
+      return { containerId: identity.containerId, async close() {
+        if (!await reservation.retire(identity, stopRetainedCredentialContainer)) {
+          throw new Error("Retained Docker credential shutdown is unconfirmed");
+        }
+      } };
+    } catch (error) {
+      // A failed Start can still have reached Docker. Remove the exact container
+      // before releasing a binding whose launch outcome is unknown.
+      if (bound) await reservation.retire(bound, removeDisposableDockerCredentialContainer);
+      else await reservation.releaseUnbound();
+      throw error;
+    }
   }
 
   async executePromptInContainer(
@@ -813,10 +885,9 @@ export function buildContainerName(kind: "mr" | "issue", projectId: number | str
   return `ci-agent-${kind}-${sanitizeIdentifier(String(projectId))}-${sanitizeIdentifier(String(iid))}`;
 }
 
-export function buildPersistentContainerArgs(options: PersistentContainerOptions): DockerInvocation {
+export function buildPersistentContainerArgs(options: PersistentContainerOptions, prepareOnly = false): DockerInvocation {
   const args = [
-    "run",
-    "-d",
+    ...(prepareOnly ? ["create"] : ["run", "-d"]),
     "--name",
     options.containerName,
     "-v",
@@ -851,6 +922,7 @@ export function buildPersistentContainerArgs(options: PersistentContainerOptions
  * manage (absolute container paths).
  */
 export const MANAGED_MOUNTS_LABEL = "ci-agent.managed-mounts";
+export const RETAINED_CREDENTIAL_OWNER_LABEL = "io.dev-agent.retained.credential-owner";
 
 /** Label key/value marking a credential interactive-login container (#82 P2-9). */
 export const INTERACTIVE_LOGIN_PURPOSE_LABEL = "ci-agent.purpose";
@@ -957,9 +1029,12 @@ export function planPersistentContainerReuse(
 export async function ensurePersistentContainerWithClient(
   dockerClient: DockerContainerClient,
   expected: PersistentContainerOptions,
-  options: { containerMismatchPolicy: "recreate" | "fail" },
+  options: { containerMismatchPolicy: "recreate" | "fail"; prepareOnly?: boolean },
 ): Promise<string> {
   const inspected = await dockerClient.inspectContainer(expected.containerName);
+  if (expected.deferCredentialOwnedContainer && inspected?.labels[RETAINED_CREDENTIAL_OWNER_LABEL] === "true") {
+    return expected.containerName;
+  }
   const plan = planPersistentContainerReuse(inspected, expected, {
     ...options,
     expectedImageId: await currentImageId(dockerClient, expected.runnerImage, inspected),
@@ -972,7 +1047,7 @@ export async function ensurePersistentContainerWithClient(
     return expected.containerName;
   }
   if (plan.action === "start") {
-    await dockerClient.startContainer(expected.containerName);
+    if (!options.prepareOnly) await dockerClient.startContainer(expected.containerName);
     return expected.containerName;
   }
   if (plan.action === "create") {
@@ -1522,10 +1597,13 @@ async function startDockerContainer(containerName: string): Promise<void> {
 }
 
 class DockerCliContainerClient implements DockerContainerClient {
+  constructor(private readonly prepareOnly = false) {}
+
   async inspectContainer(containerName: string): Promise<DockerContainerInspection | undefined> {
     try {
       const stdout = await dockerCommand(["container", "inspect", containerName]);
       const [inspection] = JSON.parse(stdout) as Array<{
+        Id?: string;
         Image?: string;
         Config?: { Image?: string; Env?: string[]; Labels?: Record<string, string> | null };
         NetworkSettings?: { Networks?: Record<string, unknown> };
@@ -1537,6 +1615,7 @@ class DockerCliContainerClient implements DockerContainerClient {
       }
       return {
         image: inspection.Config?.Image ?? "",
+        ...(inspection.Id ? { id: inspection.Id } : {}),
         ...(inspection.Image ? { imageId: inspection.Image } : {}),
         state: inspection.State?.Status ?? "",
         mounts: (inspection.Mounts ?? []).map((mount) => ({
@@ -1565,7 +1644,7 @@ class DockerCliContainerClient implements DockerContainerClient {
   }
 
   async createContainer(options: PersistentContainerOptions): Promise<void> {
-    await dockerCommand(buildPersistentContainerArgs(options));
+    await dockerCommand(buildPersistentContainerArgs(options, this.prepareOnly));
   }
 
   async removeContainer(containerName: string): Promise<void> {
@@ -1832,7 +1911,7 @@ async function currentImageId(
 async function createContainerOrRecoverConflict(
   dockerClient: DockerContainerClient,
   expected: PersistentContainerOptions,
-  options: { containerMismatchPolicy: "recreate" | "fail" },
+  options: { containerMismatchPolicy: "recreate" | "fail"; prepareOnly?: boolean },
 ): Promise<void> {
   try {
     await dockerClient.createContainer(expected);
@@ -1858,7 +1937,7 @@ async function createContainerOrRecoverConflict(
     return;
   }
   if (plan.action === "start") {
-    await dockerClient.startContainer(expected.containerName);
+    if (!options.prepareOnly) await dockerClient.startContainer(expected.containerName);
     return;
   }
   if (plan.action === "fail") {
@@ -1915,6 +1994,16 @@ export async function removeDisposableDockerCredentialContainer(engineId: string
     await dockerCommand(["container", "rm", "--force", containerId]).catch(() => undefined);
   }
   return !(await dockerCommand(query)).trim().split("\n").includes(containerId);
+}
+
+async function stopRetainedCredentialContainer(engineId: string, containerId: string): Promise<boolean> {
+  if (await disposableDockerEngineId() !== engineId) return false;
+  const client = new DockerCliContainerClient();
+  const stopped = (container: DockerContainerInspection | undefined) =>
+    !container || (container.id === containerId && ["created", "exited", "dead"].includes(container.state));
+  if (stopped(await client.inspectContainer(containerId))) return true;
+  await dockerCommand(["container", "stop", "--time", "3", containerId]).catch(() => undefined);
+  return stopped(await client.inspectContainer(containerId));
 }
 
 function dockerCommand(command: string[] | DockerInvocation): Promise<string> {
