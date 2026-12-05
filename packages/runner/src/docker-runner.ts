@@ -237,6 +237,17 @@ export interface RetainedDockerEngine {
     output: (stream: "stdout" | "stderr", data: Buffer) => void): Promise<void>;
 }
 
+export type ObserveBoundRetainedExec = (identity: Readonly<{
+  taskId: string;
+  containerId: string;
+  imageId: string;
+  execId: string;
+  commandHash: string;
+}>) => {
+  observe(source: "stdout" | "stderr", data: Buffer): void;
+  complete(exitCode: number): Promise<void>;
+};
+
 export class RetainedDockerExecUnconfirmedError extends Error {
   constructor() {
     super("A previous retained Docker execution is unconfirmed. Its workspace was preserved without restarting it.");
@@ -252,6 +263,7 @@ export class DockerAgentRunner implements AgentRunner {
   constructor(
     private readonly runDockerCommand: (args: string[]) => Promise<string> = dockerCommand,
     private readonly retainedEngine?: RetainedDockerEngine,
+    private readonly observeBoundRetainedExec?: ObserveBoundRetainedExec,
   ) {}
 
   /**
@@ -735,14 +747,20 @@ export class DockerAgentRunner implements AgentRunner {
     } }, options.abortSignal);
     try {
       stream.signal.throwIfAborted();
+      const observer = this.observeBoundRetainedExec?.({ ...identity, taskId: options.taskId, execId, commandHash: hash });
       dispatched = true;
       await engine.runAttachedOutput(execId, { stdin: options.prompt, signal: stream.signal }, (source, data) => {
+        observer?.observe(source, data);
         if (source === "stdout") events.onStdout(String(data));
         else events.onStderr(String(data));
       });
       const result = await inspect();
       if (result.Running || !Number.isInteger(result.ExitCode) || result.ExitCode < 0 || result.ExitCode > 255) {
         throw new RetainedDockerExecUnconfirmedError();
+      }
+      if (observer) {
+        stream.signal.throwIfAborted();
+        await observer.complete(result.ExitCode);
       }
       return result.ExitCode;
     } catch {
