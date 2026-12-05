@@ -16,8 +16,8 @@ import { createSecretRedactor, type Task } from "../packages/shared/src/index.ts
 const operate = vi.hoisted(() => vi.fn(async () => ({ kind: "installInputs", value: null })));
 vi.mock("../apps/server/src/ax-task-workspace.ts", async (original) => ({ ...await original<object>(), operateTaskAxWorkspace: operate }));
 
-const { axAgentInputWriter, axPlatformAgentInputWriter } = await import("../apps/server/src/ax-agent-input-writer.ts");
-const { AX_INPUT_MAX_TOTAL_BYTES, assertAxInputSize, assertAxInstallInputs, axPlatformInputExecutionId, axPlatformInputWorkspacePath } = await import("../apps/server/src/ax-agent-inputs.ts");
+const { axAgentInputWriter, axPlatformAgentInputWriter } = await import("../apps/server/src/runtime/ax/workspace/ax-agent-input-writer.ts");
+const { AX_INPUT_MAX_TOTAL_BYTES, assertAxInputSize, assertAxInstallInputs, axPlatformInputExecutionId, axPlatformInputWorkspacePath } = await import("../apps/server/src/runtime/ax/workspace/ax-agent-inputs.ts");
 
 const ROOT = "/workspace/.ci-agent-runtime";
 const workspacePath = `${ROOT}/repositories/1-commits-view-task`;
@@ -251,7 +251,7 @@ describe("axAgentInputWriter's only production caller is the Worker's AX snapsho
   it("is referenced in apps/server/src by its own file and worker.ts only", () => {
     const root = new URL("../apps/server/src/", import.meta.url).pathname;
     const files = (readdirSync(root, { recursive: true }) as string[]).filter((file) => file.endsWith(".ts"));
-    const callers = files.filter((file) => file !== "ax-agent-input-writer.ts" && readFileSync(path.join(root, file), "utf8").includes("axAgentInputWriter"));
+    const callers = files.filter((file) => file !== path.join("runtime", "ax", "workspace", "ax-agent-input-writer.ts") && readFileSync(path.join(root, file), "utf8").includes("axAgentInputWriter"));
     expect(callers).toEqual(["worker.ts"]);
   });
 });

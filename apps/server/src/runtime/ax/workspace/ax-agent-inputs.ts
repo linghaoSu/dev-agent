@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 import type { Task } from "@ci-agent/shared";
 
-import { CHANGE_NOTICE_INPUT_FILE, PROFILE_HARVEST_INPUT_FILE } from "./ports/project-platform-input.ts";
+import { CHANGE_NOTICE_INPUT_FILE, PROFILE_HARVEST_INPUT_FILE } from "../../../ports/project-platform-input.ts";
 
 export const AX_PLATFORM_INPUT_DIRECTORY = "inputs";
 export type AxPlatformInputTrigger = "PROFILE_HARVEST" | "PROFILE_CHANGE_NOTICE";

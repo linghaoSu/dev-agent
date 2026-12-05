@@ -8,7 +8,7 @@ import { databaseClock } from "./prisma-store.ts";
 import { acquireAxCredentialReservation, bindAxCredentialExecution } from "./ax-credential-reservation.ts";
 import { acquireAxWorkspaceWriter, axWorkspaceWriterClaim, readAxMrAgentResult, releaseAxWorkspaceWriter } from "./ax-workspace-writer.ts";
 import { axPlatformInputExecutionId, axPlatformInputExecutionPrefix, axPlatformInputWorkspacePath,
-  axPlatformPreparationMatches, type AxPlatformInputTrigger } from "./ax-agent-inputs.ts";
+  axPlatformPreparationMatches, type AxPlatformInputTrigger } from "./runtime/ax/workspace/ax-agent-inputs.ts";
 import { AxAgentExecutionPendingError } from "./ax-task-agent.ts";
 import { axRefusal } from "./ax-refusal.ts";
 import { fixedRevisionWorkspacePath } from "./workspace.ts";

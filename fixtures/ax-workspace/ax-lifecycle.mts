@@ -14,7 +14,7 @@ import type { AxGuestClient } from "../../packages/runner/src/ax/guest.ts";
 import {
   AX_PLATFORM_INPUT_DIRECTORY, axPlatformInputExecutionId, axPlatformInputFile, axPlatformInputWorkspacePath,
   type AxInstallInputsOperation,
-} from "../../apps/server/src/ax-agent-inputs.ts";
+} from "../../apps/server/src/runtime/ax/workspace/ax-agent-inputs.ts";
 
 const deadline = () => AbortSignal.timeout(10_000);
 const files = {
