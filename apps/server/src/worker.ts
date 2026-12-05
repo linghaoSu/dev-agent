@@ -1932,15 +1932,24 @@ export class Worker {
         // auth.json before the injected provider can make its first request.
         // AX has no local auth probe container; the sandbox launch checks its own credential.
         if (!ax && providerLaunch.resolved.provider !== "custom") {
+          // A disposable Codex OAuth status check only reads the login. Leave setup that
+          // writes into CODEX_HOME to the actual agent run.
+          const readOnlyCodexStatus = runnerOptions.agent === "codex" && injection.method === "oauth"
+            && !runnerOptions.containerName && Boolean(injection.hostDir);
           await this.checkRunnerAuth(
             executionTask,
             {
               taskId: runnerOptions.taskId,
               agent: runnerOptions.agent,
               runnerImage: runnerOptions.runnerImage,
-              env: runnerOptions.env,
+              env: readOnlyCodexStatus
+                ? { ...runnerOptions.env, RTK_INIT_ENABLED: "0", CODEGRAPH_INSTALL_ENABLED: "0" }
+                : runnerOptions.env,
               executables: runnerOptions.executables,
-              volumeMounts: runnerOptions.volumeMounts,
+              volumeMounts: readOnlyCodexStatus
+                ? runnerOptions.volumeMounts?.map((mount) => mount.destination === runnerOptions.env?.CODEX_HOME
+                  ? { ...mount, readOnly: true } : mount)
+                : runnerOptions.volumeMounts,
               dockerNetwork: runnerOptions.dockerNetwork,
               containerName: runnerOptions.containerName,
               workspaceHostPath: runnerOptions.workspaceHostPath,
