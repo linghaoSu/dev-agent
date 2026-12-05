@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { ensureTaskAxSandbox } from "../../apps/server/src/ax-task-sandbox.ts";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { axControlClientOptions, axGuestClientOptions } from "../../apps/server/src/runtime/ax/client-options.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { startAxBrowserCommandRelay } from "../../apps/server/src/runtime/ax/browser-command-relay.ts";
 import { axBrowserPublisherFramePath as framePath, createBoundAxBrowserPreviewFrames, ensureAxBrowserPublisher,
   retireAxBrowserPublisher, startAxBrowserPublisher } from "../../apps/server/src/runtime/ax/browser-publisher.ts";
 import type { TaskQueueAdapter } from "../../apps/server/src/task-queue.ts";
@@ -26,17 +28,8 @@ const { atespace, image } = config.ax;
 const client = new AxClient(axControlClientOptions(config.ax));
 const guest = new AxGuestClient(axGuestClientOptions(config.ax));
 const suffix = randomUUID();
-const agent = { atespace, name: "preview-agent-" + suffix };
+let cleanupAgent: AxTaskRef | undefined;
 const inventedAgentBytes = Buffer.from("synthetic agent workspace marker");
-
-async function start(ref: AxTaskRef) {
-  await client.ensureTask({ apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: ref,
-    spec: { image, command: ["sleep", "infinity"], debug: true } });
-  await client.resumeTask(ref);
-  const task = await client.waitForReady(ref, { timeoutMs: 75_000 });
-  assert(task.status?.actor);
-  return task.status.actor;
-}
 
 async function frameFrom(ref: AxTaskRef, signal: AbortSignal): Promise<Buffer | undefined> {
   const chunks: Buffer[] = [];
@@ -80,7 +73,11 @@ const app = await createEnforceServerApp({ config, store, userAuth, runner: {} a
 try {
   const frameUrl = `/api/tasks/${task.id}/playwright-preview.jpg`;
   assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 404);
-  const agentActor = await start(agent);
+  const agent = cleanupAgent = await ensureTaskAxSandbox({
+    store, client, taskId: task.id, runOwner: lease.runOwner, atespace, image, timeoutMs: 75_000,
+  });
+  const agentActor = (await client.getTask(agent))?.status?.actor;
+  assert(agentActor);
   const publisherInput = { client, lease, atespace, image, timeoutMs: 75_000 };
   const publisher = await ensureAxBrowserPublisher({ ...publisherInput, store });
   assert.notEqual(agentActor, publisher.name);
@@ -111,64 +108,12 @@ try {
   const started = await startAxBrowserPublisher({ store, guest, ref: publisher, lease, timeoutMs: 120_000, policy: {
     origins: [new URL(url).origin], proxyUrl: "http://127.0.0.1:" + port, chromiumSandbox: false, recordVideo: false,
   } });
-  const { env } = started;
-  const bridgePath = "/workspace/ax-browser-command-bridge.mjs";
-  const bridgeSource = await readFile(new URL("./ax-browser-command-bridge.mjs", import.meta.url));
-  await guest.writeFile(agent, bridgePath, bridgeSource);
-  await guest.writeFile(publisher, bridgePath, bridgeSource);
-  const agentEnv = { CI_AGENT_PLAYWRIGHT_TASK: "synthetic-ax-preview-agent",
-    CI_AGENT_PLAYWRIGHT_TOKEN: randomBytes(32).toString("hex") };
-  assert.notEqual(agentEnv.CI_AGENT_PLAYWRIGHT_TOKEN, env.CI_AGENT_PLAYWRIGHT_TOKEN);
-  const relay = await guest.startProcess(agent, {
-    command: ["/usr/local/bin/node", bridgePath, "agent"], cwd: "/workspace", env: agentEnv, stdin: true, timeoutMs: 120_000,
-  });
-  const relayReady = Promise.withResolvers<string>();
-  let pending = Buffer.alloc(0);
-  let readyLine = true;
-  const relayExit = guest.followProcess(agent, relay.processId, {
-    timeoutMs: 120_000,
-    async onOutput(source, bytes) {
-      if (source !== "stdout") return;
-      pending = Buffer.concat([pending, bytes]);
-      let newline: number;
-      while ((newline = pending.indexOf(10)) !== -1) {
-        const line = pending.subarray(0, newline).toString("utf8");
-        pending = pending.subarray(newline + 1);
-        if (Buffer.byteLength(line) > 40_960) throw new Error("Browser command relay exceeded the fixture frame limit");
-        if (readyLine) {
-          readyLine = false;
-          relayReady.resolve(JSON.parse(line).socketPath);
-          continue;
-        }
-        const owner = await store.getTask(task.id);
-        if (owner?.status !== "RUNNING" || owner.runOwner !== suffix || owner.generation !== 3) {
-          throw new Error("Browser command lost its owning run");
-        }
-        const command = await guest.startProcess(publisher, {
-          command: ["/usr/local/bin/node", bridgePath, "publisher"],
-          cwd: "/workspace", env, stdin: true, timeoutMs: 80_000,
-        });
-        await guest.writeProcessInput(publisher, command.processId, line, { close: true });
-        const output: Buffer[] = [];
-        const result = await guest.followProcess(publisher, command.processId, {
-          timeoutMs: 80_000, onOutput(stream, data) {
-            if (stream === "stdout") output.push(data);
-          },
-        });
-        assert.equal(result.process.exitCode, 0);
-        const response = JSON.parse(Buffer.concat(output).toString("utf8"));
-        await guest.writeProcessInput(agent, relay.processId, JSON.stringify(response) + "\n");
-      }
-      if (pending.length > 40_960) throw new Error("Browser command relay exceeded the fixture frame limit");
-    },
-  });
-  void relayExit.catch(relayReady.reject);
-  const socketPath = await Promise.race([
-    relayReady.promise,
-    delay(30_000, undefined, { ref: false }).then(() => { throw new Error("The agent browser command relay did not start"); }),
-  ]);
+  const relayInput = { store, guest, lease, agent, publisher, publisherEnv: started.env, timeoutMs: 120_000 };
+  await assert.rejects(startAxBrowserCommandRelay({ ...relayInput, agent: publisher }), /does not match its agent sandbox/);
+  const relay = await startAxBrowserCommandRelay(relayInput);
+  assert.notEqual(relay.env.CI_AGENT_PLAYWRIGHT_TOKEN, started.env.CI_AGENT_PLAYWRIGHT_TOKEN);
   const command = await guest.startProcess(agent, { command: ["/usr/local/bin/ci-agent-playwright", "open", url],
-    cwd: "/workspace", env: { ...agentEnv, CI_AGENT_PLAYWRIGHT_SOCKET: socketPath }, timeoutMs: 90_000 });
+    cwd: "/workspace", env: relay.env, timeoutMs: 90_000 });
   assert.equal((await guest.followProcess(agent, command.processId, { timeoutMs: 90_000 })).process.exitCode, 0);
   assert.deepEqual(await frameFrom(agent, AbortSignal.timeout(5_000)), inventedAgentBytes);
 
@@ -184,8 +129,7 @@ try {
   assert.equal(frame.rawPayload.subarray(0, 2).toString("hex"), "ffd8");
   assert.notDeepEqual(frame.rawPayload, inventedAgentBytes);
   assert.equal((await app.inject({ url: `/api/tasks/${task.id}`, headers: { cookie } })).statusCode, 404);
-  await guest.writeProcessInput(agent, relay.processId, "", { close: true });
-  assert.equal((await relayExit).process.exitCode, 0);
+  await relay.close();
   await started.close();
   assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 204);
   await store.updateTask(task.id, { runOwner: randomUUID() });
@@ -199,7 +143,7 @@ try {
 } finally {
   try {
     if ((await store.getTask(task.id))?.status === "RUNNING") await store.updateTask(task.id, { status: "FAILED" });
-    await Promise.all([retireAxBrowserPublisher(store, client, task.id), retire(agent), app.close()]);
+    await Promise.all([retireAxBrowserPublisher(store, client, task.id), cleanupAgent && retire(cleanupAgent), app.close()]);
   } finally {
     client.close();
     guest.close();

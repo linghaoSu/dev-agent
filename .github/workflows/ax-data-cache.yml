@@ -10,6 +10,7 @@ on:
       - 'codex/persist-ax-browser-publisher-binding'
       - 'codex/route-ax-preview-to-bound-publisher'
       - 'codex/run-ax-browser-publisher-owner'
+      - 'codex/start-ax-browser-publisher-process'
     paths:
       - '.github/workflows/ax-data-cache.yml'
       - 'fixtures/ax-cache/**'
@@ -26,6 +27,7 @@ on:
       - 'apps/server/src/ax-backend.ts'
       - 'apps/server/src/runtime/ax/client-options.ts'
       - 'apps/server/src/runtime/ax/browser-publisher.ts'
+      - 'apps/server/src/runtime/ax/browser-command-relay.ts'
       - 'apps/server/src/ax-playwright-preview.ts'
       - 'apps/server/src/app.ts'
       - 'apps/server/src/http/task-detail.ts'
@@ -197,6 +199,7 @@ jobs:
                 apps/server/src/ax-playwright-preview.ts apps/server/src/http/playwright-preview.ts \
                 apps/server/src/app.ts apps/server/src/http/task-detail.ts apps/server/src/index.ts \
                 apps/server/src/ports/playwright-preview.ts apps/server/src/runtime/ax/browser-publisher.ts \
+                apps/server/src/runtime/ax/browser-command-relay.ts \
                 apps/server/src/worker.ts apps/server/src/ax-task-agent.ts apps/server/src/ax-execution.ts \
                 packages/runner/src/ax/execution.ts packages/runner/src/docker-runner.ts \
                 docker/ax-execute.mjs docker/ax-runner.Dockerfile docker/runner.Dockerfile \

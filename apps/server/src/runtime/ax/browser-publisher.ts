@@ -189,16 +189,20 @@ export async function retireAxBrowserPublisher(
   while (await client.getTask(binding.ref, signal)) await delay(250, undefined, { signal });
 }
 
+function readyBinding(task: Task | undefined) {
+  if (!task || savedRunnerRoute(task) !== "ax") return;
+  const lease = activePlaywrightPreviewLease(task);
+  const binding = publisherBinding(task);
+  if (lease && binding?.ready === true && sameRun(lease, binding)) return binding;
+}
+
+export function axBrowserPublisherRef(task: Task): AxTaskRef | undefined {
+  return readyBinding(task)?.ref;
+}
+
 export function createBoundAxBrowserPreviewFrames(
   store: Pick<TaskStore, "getTask">, client: Pick<AxClient, "getTask">, guest: Pick<AxGuestClient, "readFile">,
 ): PlaywrightPreviewFrameSource & { previewUrl(task: Task): string | undefined } {
-  function readyBinding(task: Task | undefined) {
-    if (!task || savedRunnerRoute(task) !== "ax") return;
-    const lease = activePlaywrightPreviewLease(task);
-    const binding = publisherBinding(task);
-    if (lease && binding?.ready === true && sameRun(lease, binding)) return binding;
-  }
-
   async function currentBinding(lease: Readonly<PlaywrightPreviewLease>) {
     const binding = readyBinding(await store.getTask(lease.taskId));
     if (sameRun(lease, binding)) return binding;
