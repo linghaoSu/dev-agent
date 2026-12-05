@@ -803,6 +803,8 @@ async function verifyIssuePlan() {
     }
     console.log(`${ax ? "AX" : "Docker"} Issue fixture completed image=${image} base=${git.head} drafts=1`);
   }
+}
+
 try {
   if (rebase) await verifyRebase();
   else await verifyIssuePlan();
