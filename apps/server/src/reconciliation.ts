@@ -367,16 +367,19 @@ export async function reconcileReportRetries({
   }
 }
 
-/** Requeue only recovered Docker reports whose private input still exists.
+/** Requeue only recovered Docker reports with matching finalization evidence.
  * Ordinary report retries keep their existing schedule and claims. */
 export async function reconcileRetainedDockerReportRetries(
   db: Pick<PrismaClient, "$queryRaw">,
   queue: Pick<TaskQueueAdapter, "enqueueReportRetry">,
 ): Promise<void> {
   const due = await db.$queryRaw<Array<{ id: string }>>`
-    SELECT t.id FROM "DockerRetainedReviewTranscript" r JOIN "Task" t ON t.id = r."taskId"
-    WHERE t.status = 'COMPLETED' AND t."reportAttempts" < 3
-      AND r.generation = t."reportableGeneration" AND r."headSha" = t."reportableHeadSha"
+    SELECT t.id FROM "Task" t LEFT JOIN "DockerRetainedReviewTranscript" r ON r."taskId" = t.id
+    WHERE t."reportAttempts" < 3
+      AND ((t.status = 'COMPLETED' AND r.generation = t."reportableGeneration" AND r."headSha" = t."reportableHeadSha")
+        OR (t.status = 'FAILED' AND t."dockerRetainedExecutionJson"->>'taskId' = t.id
+          AND t."dockerRetainedExecutionJson"->>'headSha' = t."reportableHeadSha"
+          AND t."dockerRetainedExecutionJson"#>>'{consumed,exitCode}' ~ '^[1-9][0-9]{0,2}$'))
       AND (t."reportStatus" = 'PENDING' OR
         (t."reportStatus" IN ('RETRY_SCHEDULED', 'SENDING')
           AND t."nextReportAt" <= (clock_timestamp() AT TIME ZONE 'UTC')))
