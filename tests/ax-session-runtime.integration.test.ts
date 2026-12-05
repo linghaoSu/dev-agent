@@ -2219,9 +2219,18 @@ integration("AX Session durable ownership", () => {
   it("reports a missing AX Claude executable before launch and reclaims the prepared sandbox", async () => {
     const h = await oauthHarness("copilot", true, "claude");
     h.markExecutableMissing();
-    await expect(h.service.start(h.input)).rejects.toThrow(InteractiveExecutableUnavailableError);
+    const selectedPath = "/opt/claude/bin:/usr/bin:/bin";
+    const launch = await h.resolveLaunch();
+    await expect(h.service.start({ ...h.input, resolveLaunch: async () => ({
+      ...launch, env: { ...launch.env, PATH: selectedPath },
+    }) })).rejects.toThrow(InteractiveExecutableUnavailableError);
     const probe = vi.mocked(h.guest.startProcess).mock.calls.find(([, request]) => request.command[3] === "ci-agent-check-executable");
+    expect(probe?.[1].command.slice(0, 2)).toEqual(["sh", "-lc"]);
     expect(probe?.[1].command[4]).toBe("claude");
+    expect(probe?.[1].env).toEqual({
+      HOME: `/workspace/.ci-agent/executions/${axSessionExecutionId(h.f.session.id, 7, "agent")}/private`,
+      PATH: selectedPath,
+    });
     expect(h.startProcess).toHaveBeenCalledTimes(1);
     expect(h.client.deleteTask).toHaveBeenCalledOnce();
     expect((await h.f.store.getSession(h.f.task.id))?.status).toBe("CLOSED");

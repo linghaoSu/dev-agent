@@ -212,14 +212,16 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
         ...(input.task.agent === "codex" ? { beforeEnsure: (runOwner, signal, sourceCleanupHash) => measure("history", () => readBeforeEnsure(runOwner, signal, sourceCleanupHash)) } : {}) }));
       runOwner = workspace.runOwner;
       onOwned(runOwner);
+      const privateHome = `${axExecutionDirectory("/workspace", agentId)}/private`;
       if (input.task.agent === "claude") {
         const [executable] = buildRunnerCommand({ ...launch.command, agent: "claude",
           workspace: workspace.workspacePath, mode: "interactive", supportsYolo: true });
         const timeoutMs = 5_000;
+        // The interactive bridge runs a login shell with this private HOME.
         const probe = await guest.startProcess(workspace.taskRef, {
           command: ["sh", "-lc", 'if resolved=$(command -v "$1") && [ -x "$resolved" ]; then exit 0; fi; exit 1', "ci-agent-check-executable", executable!],
           cwd: workspace.workspacePath, timeoutMs,
-          ...(launch.env.PATH !== undefined ? { env: { PATH: launch.env.PATH } } : {}),
+          env: { HOME: privateHome, ...(launch.env.PATH !== undefined ? { PATH: launch.env.PATH } : {}) },
         }, startupSignal);
         const { process } = await guest.followProcess(workspace.taskRef, probe.processId, { timeoutMs, signal: startupSignal });
         startupSignal.throwIfAborted();
@@ -252,7 +254,6 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
       }, 20_000);
       heartbeat.unref();
       try {
-        const privateHome = `${axExecutionDirectory("/workspace", agentId)}/private`;
         // The upstream SOCKS URL (it may carry credentials) is never an env
         // pointer or private file: it travels as its own hash-bound execution
         // input, which ax-execute deletes before the agent starts.
