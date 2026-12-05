@@ -416,6 +416,35 @@ describe("DockerAgentRunner process commands", () => {
     expect(output.mock.calls).toEqual([["first prompt"]]);
   });
 
+  it("negotiates Docker PTY framing and confirms the kernel readback before accepting input", async () => {
+    const child = createChildProcess();
+    spawnMock.mockReturnValueOnce(child);
+    const process = new DockerAgentRunner().startInteractive({
+      taskId: "session-resize", agent: "claude", projectPath: "sample/project",
+      runnerImage: "runner:optional", workspaceContainerPath: "/work", containerName: "retained-runner", nativeTerminal: true,
+    });
+    const marker = spawnArgs().match(/(CI_AGENT_EXEC_[a-f0-9]+)_pty/)?.[1];
+    expect(marker).toBeDefined();
+    const verified = process.prepareTerminalResize();
+    child.stdout.emit("data", marker + "_pty\n" + marker + "_found\r\n");
+    await expect(verified).resolves.toBe(true);
+    const authorize = vi.fn().mockResolvedValue(undefined);
+    const resized = process.resize(96, 28, authorize);
+    await Promise.resolve();
+    expect(authorize).toHaveBeenCalledOnce();
+    expect(child.stdin.write).toHaveBeenLastCalledWith('{"type":"resize","id":1,"cols":96,"rows":28}\n');
+    expect(() => process.write("early")).toThrow("resize is pending");
+    child.stderr.emit("data", '{"type":"resized","id":1,"cols":96,');
+    child.stderr.emit("data", '"rows":28}\n');
+    await expect(resized).resolves.toEqual({ cols: 96, rows: 28 });
+    process.write(Buffer.from([255]));
+    expect(child.stdin.write).toHaveBeenLastCalledWith('{"type":"input","data":"/w=="}\n');
+    const closed = process.terminate();
+    expect(child.stdin.end).toHaveBeenCalledOnce();
+    child.emit("close", 0);
+    await closed;
+  });
+
   it("distinguishes a missing executable from Docker failing before it can check", async () => {
     for (const missing of [true, false]) {
       const child = createChildProcess();
@@ -1052,7 +1081,7 @@ function createChildProcess() {
   const child = new EventEmitter() as EventEmitter & {
     stdout: EventEmitter;
     stderr: EventEmitter;
-    stdin: { end: ReturnType<typeof vi.fn>; write: ReturnType<typeof vi.fn> };
+    stdin: { writable: boolean; end: ReturnType<typeof vi.fn>; write: ReturnType<typeof vi.fn> };
     kill: ReturnType<typeof vi.fn>;
     stdio: unknown[];
     secretInput: { end: ReturnType<typeof vi.fn>; on: ReturnType<typeof vi.fn> };
@@ -1060,6 +1089,7 @@ function createChildProcess() {
   child.stdout = new EventEmitter();
   child.stderr = new EventEmitter();
   child.stdin = {
+    writable: true,
     end: vi.fn(),
     write: vi.fn(),
   };
