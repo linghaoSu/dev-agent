@@ -45,7 +45,7 @@ async function fixture({ oauth = true, enabled = true } = {}) {
   const userAuth = new GitLabUserAuth(config, store);
   vi.spyOn(userAuth, "authenticate").mockImplementation(async (request) =>
     request.headers.cookie === cookie ? viewer : undefined);
-  const projectAccess = vi.spyOn(userAuth, "projectAccessLevel").mockResolvedValue(0);
+  const projectAccess = vi.spyOn(userAuth, "hasProjectAccess").mockResolvedValue(false);
   const getTask = vi.spyOn(store, "getTask");
   const latestFrame = vi.fn<PlaywrightPreviewFrameSource["latestFrame"]>(async (lease) => ({ ...lease, jpeg }));
   const app = await createEnforceServerApp({
@@ -103,7 +103,7 @@ describe("task-bound read-only Playwright preview", () => {
 
     const detail = await app.inject({ url: `/api/tasks/${task.id}`, headers });
     expect(detail.statusCode).toBe(404);
-    expect(projectAccess).toHaveBeenCalled();
+    expect(projectAccess).toHaveBeenCalledWith(viewer, task.project.id, 20);
   });
 
   it("rejects other origins, methods and request-selected sources before frame reads", async () => {
