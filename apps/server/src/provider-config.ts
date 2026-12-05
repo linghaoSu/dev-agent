@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { modelInjection } from "@ci-agent/runner";
 
 import { ProviderAuthError, isProviderConfigurableAgent, type ProviderConfigurableAgent, type ProviderName } from "./provider-auth.ts";
 import {
@@ -10,7 +11,6 @@ import {
   type ProxyTokenDelivery,
 } from "./proxy-token-file.ts";
 import { serializeFileWrites, writeJsonFileAtomic } from "./file-write-queue.ts";
-import { modelInjection } from "./model-selection.ts";
 import { preferenceWarnLogger, resolveModelSelection, systemRowPreferred, type SystemPreferenceSource } from "./run-preference.ts";
 import {
   groupPathFromProjectPath,
@@ -1355,7 +1355,7 @@ const SOURCE_TASK_RUNTIME_FIELDS = [
   // 2.9 R2a: the route a Task was claimed on (runner-route.ts); a rerun decides its own.
   "runnerRoute",
   // D-72 MR-3: the recovery retention count (worker.ts); a rerun starts from zero.
-  "axRecoveryRetention", "axWorkerCapacityWait",
+  "axRecoveryRetention", "axWorkerCapacityWait", "axBrowserPublisher",
 ] as const;
 
 /**

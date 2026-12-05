@@ -1,0 +1,31 @@
+name: Verify AX runner image smoke tests
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/ax-runner-smoke.yml'
+      - 'scripts/ax-native-build-smoke/**'
+      - 'scripts/verify-ax-runner-image.sh'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ax-runner-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ax-runner-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and verify the AX runner without publishing
+        run: |
+          bash scripts/github-build-image.sh runner dev-agent-runner:ax-smoke
+          docker build --platform linux/amd64 \
+            --build-arg AX_AGENT_IMAGE=dev-agent-runner:ax-smoke \
+            -f docker/ax-runner.Dockerfile -t dev-agent-ax-runner:ax-smoke .
+          bash scripts/verify-ax-runner-image.sh dev-agent-ax-runner:ax-smoke "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"

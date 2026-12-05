@@ -18,12 +18,12 @@
 import type { PrismaClient } from "@prisma/client";
 import type { Task } from "@ci-agent/shared";
 
-import { axIssueWorkspaceWriterKey, axMergeRequestWriterKey } from "./ax-credential-keys.ts";
+import { axIssueWorkspaceWriterKey, axMergeRequestWriterKey } from "../../../ax-credential-keys.ts";
 import {
   acquireAxCredentialReservation,
   readAxMrAgentResult,
   releaseAxWorkspaceWriter,
-} from "./ax-credential-reservation.ts";
+} from "../../../ax-credential-reservation.ts";
 
 export { axIssueWorkspaceWriterKey, axMergeRequestWriterKey, readAxMrAgentResult, releaseAxWorkspaceWriter };
 

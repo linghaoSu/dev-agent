@@ -13,7 +13,7 @@ vi.mock("../apps/server/src/ax-credential-reservation.ts", async (original) => (
   releaseAxWorkspaceWriter: release,
 }));
 
-const writer = await import("../apps/server/src/ax-workspace-writer.ts");
+const writer = await import("../apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts");
 const keys = await import("../apps/server/src/ax-credential-keys.ts");
 const reservation = await import("../apps/server/src/ax-credential-reservation.ts");
 

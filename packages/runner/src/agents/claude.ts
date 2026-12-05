@@ -1,4 +1,11 @@
-import type { RunnerMode } from "../commands.ts";
+import type { AgentModelPreference, RunnerMode } from "../commands.ts";
+
+export function claudeModelArgs({ model, effort }: AgentModelPreference): string[] {
+  const args: string[] = [];
+  if (model) args.push("--model", model);
+  if (effort) args.push("--effort", effort);
+  return args;
+}
 
 export function buildClaudeCommand(mode: RunnerMode, executable = "claude", extraArgs: string[] = []): string[] {
   const base = [
@@ -20,4 +27,8 @@ export function buildClaudeCommand(mode: RunnerMode, executable = "claude", extr
 
   // Claude Code rejects `-p --output-format stream-json` without --verbose.
   return [...base, "-p", "--verbose", "--output-format", "stream-json"];
+}
+
+export function buildClaudeAuthCheckCommand(executable = "claude"): string[] {
+  return [executable, "doctor"];
 }

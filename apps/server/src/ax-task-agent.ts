@@ -28,7 +28,7 @@ import { acquireAxCredentialReservation, AxCredentialBusyError, axNativeCredenti
 import {
   acquireAxWorkspaceWriter, axAgentStageWriterClaim, axWorkspaceWriterClaim, axWorkspaceWriterFlag, axWorkspaceWriterKey,
   findAxWorkspaceWriterRow, readAxMrAgentResult, releaseAxWorkspaceWriter,
-} from "./ax-workspace-writer.ts";
+} from "./runtime/ax/workspace/ax-workspace-writer.ts";
 import { runAxExecution, sameAxExecution } from "./runtime/ax/execution/checkpoint.ts";
 import { importAxBrowserScreenshot } from "./ax-browser-artifact.ts";
 import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";

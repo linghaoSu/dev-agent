@@ -5,7 +5,7 @@
  func (s *Service) ReadFile(req *ateenvv1alpha.ReadFileRequest, stream ateenvv1alpha.FileSystemService_ReadFileServer) error {
  	filePath, err := s.resolveAndValidatePath(req.GetPath())
 -	if err != nil {
-+	imageRead := status.Code(err) == codes.PermissionDenied && req.GetMode() == 0 && ciAgentImageReadPath(req.GetPath())
++	imageRead := req.GetMode() == 0 && (ciAgentPreviewFramePath(req.GetPath()) || (status.Code(err) == codes.PermissionDenied && ciAgentImageReadPath(req.GetPath())))
 +	if err != nil && !imageRead {
  		return err
  	}

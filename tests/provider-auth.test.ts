@@ -30,7 +30,8 @@ import {
 } from "../apps/server/src/provider-config.ts";
 import { seedProviderSelection } from "./helpers/provider-selection.ts";
 import { buildRunnerCommand } from "../packages/runner/src/commands.ts";
-import { getModelSelection, modelInjection, setModelSelection } from "../apps/server/src/model-selection.ts";
+import { getModelSelection, setModelSelection } from "../apps/server/src/model-selection.ts";
+import { modelInjection } from "../packages/runner/src/commands.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { PROXY_TASK_TOKEN_PREFIX } from "../apps/server/src/proxy-task-token.ts";
 import { createTaskLaunchGate, type TaskLaunchGate } from "../apps/server/src/task-launch-request.ts";

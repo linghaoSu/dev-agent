@@ -7,7 +7,7 @@ import { assertAxRebaseOperation } from "./runtime/ax/workspace/ax-rebase-public
 import { runAxExecution } from "./runtime/ax/execution/checkpoint.ts";
 import { databaseClock } from "./prisma-store.ts";
 import { acquireAxCredentialReservation, bindAxCredentialExecution } from "./ax-credential-reservation.ts";
-import { acquireAxWorkspaceWriter, axWorkspaceWriterClaim, readAxMrAgentResult, releaseAxWorkspaceWriter } from "./ax-workspace-writer.ts";
+import { acquireAxWorkspaceWriter, axWorkspaceWriterClaim, readAxMrAgentResult, releaseAxWorkspaceWriter } from "./runtime/ax/workspace/ax-workspace-writer.ts";
 import { axPlatformInputExecutionId, axPlatformInputExecutionPrefix, axPlatformInputWorkspacePath,
   axPlatformPreparationMatches, type AxPlatformInputTrigger } from "./runtime/ax/workspace/ax-agent-inputs.ts";
 import { AxAgentExecutionPendingError } from "./ax-task-agent.ts";

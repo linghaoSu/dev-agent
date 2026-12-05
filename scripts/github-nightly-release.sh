@@ -43,10 +43,11 @@ case "$action" in
       jq -cs --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)]')
     count=$(jq length <<< "$releases")
     published=false
+    body="Daily test build from $sha. Deploy by the immutable image references in deployment-manifest.json."
     if [[ "$count" == 0 ]]; then
       check_tag
       release=$(jq -n --arg tag "$RELEASE_TAG" --arg sha "$sha" \
-        --arg name "Nightly ${RELEASE_TAG##*.}" --arg body "Daily test build from $sha. Deploy by the immutable image references in deployment-manifest.json." \
+        --arg name "Nightly ${RELEASE_TAG##*.}" --arg body "$body" \
         '{tag_name:$tag,target_commitish:$sha,name:$name,body:$body,draft:true,prerelease:true,make_latest:"false"}' |
         gh api --method POST "repos/$repo/releases" --input -)
       jq -e '.draft == true' <<< "$release" >/dev/null
@@ -61,6 +62,21 @@ case "$action" in
       .id | select(type == "number" and . > 0)
     ' <<< "$release")
     if [[ "$(jq -r .draft <<< "$release")" == true ]]; then
+      if ! jq -e --arg sha "$sha" '.target_commitish == $sha' <<< "$release" >/dev/null; then
+        if [[ "$event" != workflow_dispatch ]]; then
+          echo 'The nightly draft targets an earlier commit. Use the manual nightly run to recover an empty draft.' >&2
+          exit 1
+        fi
+        refs=$(git ls-remote origin "refs/tags/$RELEASE_TAG")
+        if [[ -n "$refs" ]] || ! gh api --paginate "repos/$repo/releases/$id/assets" | jq -es '[.[][]] | length == 0' >/dev/null; then
+          echo 'Cannot retarget a nightly draft with an existing tag or attached assets.' >&2
+          exit 1
+        fi
+        release=$(gh api --method PATCH "repos/$repo/releases/$id" \
+          -f "target_commitish=$sha" -f "body=$body")
+        jq -e --arg tag "$RELEASE_TAG" --argjson id "$id" \
+          '.id == $id and .tag_name == $tag and .draft == true and .prerelease == true' <<< "$release" >/dev/null
+      fi
       jq -e --arg sha "$sha" '.target_commitish == $sha' <<< "$release" >/dev/null
       check_tag
     else

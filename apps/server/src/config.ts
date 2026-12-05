@@ -163,6 +163,8 @@ export interface AppConfig {
   /** Per-agent login argv override (`INTERACTIVE_LOGIN_COMMAND_<AGENT>`, space separated). */
   interactiveLoginCommands?: Partial<Record<AuthConfigurableAgent, string[]>>;
   runnerDockerNetwork?: string;
+  /** Deployment-owned origin policy. An unlisted project keeps its existing browser path. */
+  playwrightBrowser?: { proxyUrl: string; projectOrigins: Record<string, string[]> };
   seleniumRemoteUrl?: string;
   seleniumPreviewUrl?: string;
   seleniumVideoDir?: string;
@@ -833,10 +835,42 @@ function assertNoRetiredEnvNames(env: NodeJS.ProcessEnv): void {
   throw new Error(`Removed environment variable name(s): ${misses.map(([retired, current]) => `${retired} → set ${current} instead`).join("; ")}`);
 }
 
+function parsePlaywrightBrowserPolicy(value: string | undefined): AppConfig["playwrightBrowser"] {
+  if (!value?.trim()) return undefined;
+  const fail = () => new Error("PLAYWRIGHT_BROWSER_POLICY requires an HTTP proxy origin and up to 32 HTTP origins per GitLab project");
+  const origin = (input: unknown) => {
+    if (typeof input !== "string") throw fail();
+    const url = new URL(input);
+    if (!["http:", "https:"].includes(url.protocol) || url.href !== url.origin + "/") throw fail();
+    return url.origin;
+  };
+  try {
+    const input: unknown = JSON.parse(value);
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw fail();
+    const { proxyUrl, projectOrigins } = input as Record<string, unknown>;
+    if (!projectOrigins || typeof projectOrigins !== "object" || Array.isArray(projectOrigins)) throw fail();
+    const projects = Object.entries(projectOrigins);
+    if (!projects.length) throw fail();
+    const origins = projects.map(([id, values]): [string, string[]] => {
+      if (!/^[1-9][0-9]*$/.test(id) || !Number.isSafeInteger(Number(id)) ||
+          !Array.isArray(values) || !values.length || values.length > 32) throw fail();
+      return [id, [...new Set(values.map(origin))]];
+    });
+    return { proxyUrl: origin(proxyUrl), projectOrigins: Object.fromEntries(origins) };
+  } catch {
+    // Configuration errors never copy URL values into startup logs.
+    throw fail();
+  }
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   assertNoRetiredEnvNames(env);
   assertDatabaseTaskStore(env.TASK_STORE);
   const runnerBackend = parseRunnerBackend(env.RUNNER_BACKEND);
+  const playwrightBrowser = parsePlaywrightBrowserPolicy(env.PLAYWRIGHT_BROWSER_POLICY);
+  if (playwrightBrowser && runnerBackend === "docker" && env.RUNNER_DOCKER_NETWORK !== "none") {
+    throw new Error("PLAYWRIGHT_BROWSER_POLICY requires RUNNER_DOCKER_NETWORK=none for Docker");
+  }
   // 2.9 R1: a rollout list keeps docker as the main backend and needs the AX configuration all the same.
   const axProjects = parseList(env.RUNNER_AX_PROJECTS).map((entry) => entry.trim()).filter(Boolean);
   if (axProjects.length > 0 && runnerBackend !== "docker") {
@@ -1034,6 +1068,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       : {}),
     ...(parseInteractiveLoginCommands(env) ?? {}),
     runnerDockerNetwork: env.RUNNER_DOCKER_NETWORK,
+    playwrightBrowser,
     seleniumRemoteUrl: env.SELENIUM_REMOTE_URL,
     seleniumPreviewUrl: env.SELENIUM_PREVIEW_URL,
     seleniumVideoDir: env.SELENIUM_VIDEO_DIR,
