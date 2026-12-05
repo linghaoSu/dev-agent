@@ -102,7 +102,15 @@ export async function verifyHostedWebtty(input: {
   const deleteTask = backend.worker.client.deleteTask.bind(backend.worker.client);
   const suspendTask = backend.worker.client.suspendTask.bind(backend.worker.client);
   let sourceRoute: { name: string; atespace: string } | undefined;
-  const sourceSuspend: Array<{ outcome: string; phase?: string; exact?: boolean; grpcCode?: number }> = [];
+  type SuspendFailure = "snapshot-store" | "redis-state" | "task-read" | "controller" | "unknown";
+  const sourceSuspend: Array<{ outcome: string; phase?: string; exact?: boolean; grpcCode?: number; failure?: SuspendFailure }> = [];
+  function classifySuspendFailure(details: unknown): SuspendFailure {
+    if (typeof details !== "string" || details.length > 8192) return "unknown";
+    if (details.startsWith("getting task:")) return "task-read";
+    if (details.startsWith("updating task status:")) return "redis-state";
+    if (!details.startsWith("suspending task on substrate:")) return "unknown";
+    return details.includes("while building the snapshot URI for actor ") ? "snapshot-store" : "controller";
+  }
   const controlPhases = ["Pending", "Provisioning", "Resuming", "Running", "Suspending", "Suspended", "Failed", "Terminating"] as const;
   backend.worker.client.suspendTask = async (...args: Parameters<typeof suspendTask>) => {
     if (!sourceRoute || !isDeepStrictEqual(args[0], sourceRoute) || sourceSuspend.length >= 3) return suspendTask(...args);
@@ -113,8 +121,9 @@ export async function verifyHostedWebtty(input: {
       return after;
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+      const details = error && typeof error === "object" && "details" in error ? error.details : undefined;
       sourceSuspend.push({ outcome: "threw", grpcCode: typeof code === "number" && Number.isInteger(code) &&
-        code >= 0 && code <= 16 ? code : undefined });
+        code >= 0 && code <= 16 ? code : undefined, failure: classifySuspendFailure(details) });
       throw error;
     }
   };
