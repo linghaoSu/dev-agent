@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ProfileInjectionRecord } from "@ci-agent/shared";
 import path from "node:path";
 import { hostAgentInputWriter } from "./agent-input-writer.ts";
-import { GitLabClient, type CreateDraftMergeRequestRequest, type GitLabCreatedMergeRequest } from "@ci-agent/gitlab";
+import { GitLabClient, GitLabRequestError, type CreateDraftMergeRequestRequest, type GitLabCreatedMergeRequest } from "@ci-agent/gitlab";
 import { RetainedDockerExecUnconfirmedError, type AgentRunner, type BatchExecutionOptions } from "@ci-agent/runner";
 import { codexForkFrame, codexStartedThreadId, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
@@ -632,6 +632,9 @@ interface PreparedRun {
   /** H4: what the agent task handler's `prepare` returned (M8d-3: replaced by what its `runAgent` returned), handed to its `complete`. */
   moduleState?: unknown;
 }
+
+/** A read-only authorization check may be retried without launching or writing anything. */
+class AxPublicQuestionAuthorizationUnavailable extends GitLabUserAuthUnavailableError {}
 
 export class Worker {
   // AX only (preparation.ax): shutdown admission and in-flight work tracking.
@@ -2659,7 +2662,7 @@ export class Worker {
       typeof admitted.ax.db.axCredentialReservation?.findFirst === "function"
       ? await admitted.ax.db.axCredentialReservation.findFirst({ where: { taskId: task.id }, select: { key: true } }).then(Boolean).catch(() => true)
       : false;
-    if (!axFailure && admitted.ax && (heldAxReservation ||
+    if (!axFailure && admitted.ax && (heldAxReservation || error instanceof AxPublicQuestionAuthorizationUnavailable ||
         (error instanceof Error && "code" in error && error.code === "ax_agent_execution_pending") ||
         (currentTask.runnerExecution && currentTask.runnerExecution.phase !== "exited") ||
         (!currentTask.runnerExecution && (currentTask.payload as { runnerSandbox?: unknown } | undefined)?.runnerSandbox))) {
@@ -6102,16 +6105,32 @@ export class Worker {
     const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, iid);
     if (lifecycle?.status !== "OPEN" || lifecycle.generation !== task.generation || lifecycle.headSha !== task.headSha) return false;
     const credential = await this.store.getCredential(pin.credentialId);
-    const user = await this.preparation.userAuth?.authenticateUserId(pin.gitlabUserId);
+    const user = await this.preparation.userAuth?.authenticateUserId(pin.gitlabUserId).catch(error => {
+      if (error instanceof GitLabUserAuthUnavailableError) {
+        throw new AxPublicQuestionAuthorizationUnavailable("GitLab temporarily unavailable while authorizing the AX question", { cause: error });
+      }
+      throw error;
+    });
     if (!credential || credential.agent !== "codex" || credential.method !== "oauth" || credential.disabledReason ||
         credential.ownerGitlabUserId !== pin.gitlabUserId || !user || user.id !== pin.gitlabUserId || !hasReadScope(user)) return false;
-    signal?.throwIfAborted();
+    const deadline = AbortSignal.timeout(10_000);
+    const readSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    readSignal.throwIfAborted();
     const client = new GitLabClient({ baseUrl: this.config.gitlabUrl, token: user.accessToken, authType: "bearer" });
     const [live, note] = await Promise.all([
-      client.getMergeRequest(task.project.id, iid, signal),
-      client.getMergeRequestNote(task.project.id, iid, pin.noteId, signal ? { signal, maxBytes: 64 * 1024 } : undefined),
-    ]).catch(() => [undefined, undefined] as const);
-    signal?.throwIfAborted();
+      client.getMergeRequest(task.project.id, iid, readSignal),
+      client.getMergeRequestNote(task.project.id, iid, pin.noteId, { signal: readSignal, maxBytes: 64 * 1024 }),
+    ]).catch(error => {
+      signal?.throwIfAborted();
+      if (error instanceof GitLabRequestError && [401, 403, 404].includes(error.statusCode)) {
+        return [undefined, undefined] as const;
+      }
+      if (deadline.aborted || classifyGitLabReportError(error).retryable) {
+        throw new AxPublicQuestionAuthorizationUnavailable("GitLab temporarily unavailable while authorizing the AX question", { cause: error });
+      }
+      throw error;
+    });
+    readSignal.throwIfAborted();
     return live?.state === "opened" && live.iid === iid && live.project_id === task.project.id &&
       live.sha === task.headSha && String(note?.id) === String(pin.noteId) && note?.author?.id === pin.gitlabUserId &&
       matchesAxPublicMrQuestionCommand(note.body, task.command) &&

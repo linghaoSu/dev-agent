@@ -8,7 +8,7 @@ import type { ReviewViewAskSelection } from "../apps/server/src/ports/review-vie
 import type { WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
 import { createEnforceWorker } from "./helpers/enforce-worker.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
-import { GitLabClient } from "../packages/gitlab/src/client.ts";
+import { GitLabClient, GitLabRequestError } from "../packages/gitlab/src/client.ts";
 import { AxAgentExecutionPendingError, taskAxAgentExecutionId } from "../apps/server/src/ax-task-agent.ts";
 import { runAxExecution } from "../apps/server/src/ax-execution.ts";
 import { prepareControlledRuntime, type ControlledRuntimeRecord } from "../apps/server/src/task-control-runtime.ts";
@@ -1675,6 +1675,31 @@ describe("Worker optional AX path", () => {
       expect(remote.prepare).not.toHaveBeenCalled();
     },
   );
+
+  it("preserves a temporary GitLab authorization error for AX retry and still refuses a deleted note", async () => {
+    const f = await fixture("SESSION_ASK");
+    const actor = { id: 31, username: "fixture", email: "fixture@example.com", scopes: ["read_api"],
+      accessToken: "synthetic-oauth", accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() };
+    const credentialId = "synthetic-ax-public-question-oauth";
+    await f.store.createCredential({ id: credentialId, agent: "codex", method: "oauth", label: "fixture",
+      ownerGitlabUserId: actor.id, ownerUsername: actor.username });
+    const task = await f.store.updateTask(f.task.id, { generation: 1,
+      triggerActor: { gitlabUserId: actor.id, username: actor.username, email: actor.email },
+      payload: { axPublicMrQuestion: { gitlabUserId: actor.id, noteId: 32, reviewTaskId: "fixture-review", credentialId } } });
+    await f.store.upsertMergeRequestLifecycle({ projectId: 1, mergeRequestIid: 1, generation: 1, status: "OPEN",
+      headSha: task.headSha!, containerId: "", workspacePath: "" });
+    const worker = await createEnforceWorker(f.store, f.config, f.docker as unknown as AgentRunner, f.reporter as unknown as GitLabReporter,
+      { ...f.preparation, userAuth: { authenticateUserId: async () => actor, hasWriteScope: () => false } });
+    vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockResolvedValue({ id: 44, iid: 1, project_id: 1, state: "opened", sha: task.headSha });
+    vi.spyOn(GitLabClient.prototype, "getMergeRequestNote")
+      .mockRejectedValueOnce(new GitLabRequestError(503, "temporary GitLab read error"))
+      .mockResolvedValueOnce({ id: 32, author: { id: actor.id }, body: "/ask Ask about the old session", system: false, internal: false })
+      .mockRejectedValueOnce(new GitLabRequestError(404, "note deleted"));
+    const boundary = worker as unknown as { axPublicMrQuestionAuthorized(input: Task): Promise<boolean> };
+    await expect(boundary.axPublicMrQuestionAuthorized(task)).rejects.toMatchObject({ statusCode: 503 });
+    await expect(boundary.axPublicMrQuestionAuthorized(task)).resolves.toBe(true);
+    await expect(boundary.axPublicMrQuestionAuthorized(task)).resolves.toBe(false);
+  });
 
   it.each(["unchanged", "edited", "deleted"])("checks %s published evidence before writing the AX answer", async evidence => {
     const f = await fixture("SESSION_ASK");
