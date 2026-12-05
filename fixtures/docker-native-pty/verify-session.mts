@@ -1,0 +1,222 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import WebSocket from "ws";
+
+import { loadConfig } from "../../apps/server/src/config.ts";
+import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
+import { InMemoryStore } from "../../apps/server/src/store.ts";
+import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
+import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
+import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
+import { enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
+import { createEnforceSessionManager } from "../../tests/helpers/enforce-session.ts";
+
+assert.equal(process.env.GITHUB_ACTIONS, "true");
+const runnerImage = process.env.INTEGRATED_RUNNER_IMAGE;
+assert(runnerImage && /^sha256:[a-f0-9]{64}$/.test(runnerImage));
+
+const root = await mkdtemp(join(tmpdir(), "docker-webtty-oauth-"));
+await mkdir(join(root, "credentials", enforceCredentialId("claude")), { recursive: true, mode: 0o700 });
+const origin = "http://console.fixture.invalid";
+const gitlab = createServer(async (request, reply) => {
+  const path = request.url?.split("?", 1)[0];
+  if (path === "/oauth/token") {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const code = new URLSearchParams(body).get("code");
+    if (code !== "owner" && code !== "other") {
+      reply.writeHead(400).end();
+      return;
+    }
+    reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      access_token: `access-${code}`, refresh_token: `refresh-${code}`,
+      expires_in: 7200, scope: "api write_repository",
+    }));
+    return;
+  }
+  if (path === "/api/v4/user") {
+    const owner = request.headers.authorization === "Bearer access-owner";
+    if (!owner && request.headers.authorization !== "Bearer access-other") {
+      reply.writeHead(401).end();
+      return;
+    }
+    reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      id: owner ? 1 : 2, username: owner ? "owner" : "other",
+    }));
+    return;
+  }
+  if (path === "/api/v4/projects/123") {
+    reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      id: 123, permissions: { project_access: { access_level: 30 } },
+    }));
+    return;
+  }
+  reply.writeHead(404).end();
+});
+gitlab.listen(0, "127.0.0.1");
+await once(gitlab, "listening");
+gitlab.unref();
+const gitlabAddress = gitlab.address();
+assert(gitlabAddress && typeof gitlabAddress !== "string");
+
+const config = loadConfig({
+  PUBLIC_BASE_URL: origin,
+  GITLAB_URL: `http://127.0.0.1:${gitlabAddress.port}`,
+  GITLAB_FE_PR_TOKEN: "fixture-bot",
+  GITLAB_OAUTH_CLIENT_ID: "fixture-client",
+  GITLAB_OAUTH_CLIENT_SECRET: "fixture-secret",
+  GITLAB_USER_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
+  WORKSPACE_ROOT: root,
+  CREDENTIALS_ROOT: join(root, "credentials"),
+  CREDENTIALS_ROOT_HOST: join(root, "credentials"),
+  RUNNER_BACKEND: "docker",
+  RUNNER_DOCKER_NETWORK: "none",
+  RUNNER_IMAGE: runnerImage,
+  CLAUDE_EXECUTABLE: "/fixture-native",
+  CODEGRAPH_INSTALL_ENABLED: "0",
+  CODEGRAPH_INIT_ENABLED: "0",
+  BROWSER_ARTIFACT_ROOT: "",
+});
+
+class FixtureStore extends InMemoryStore {
+  deadline?: { taskId: string; expiresAt: string };
+
+  override createSession(...args: Parameters<InMemoryStore["createSession"]>) {
+    if (args[0] === this.deadline?.taskId) args[3] = this.deadline.expiresAt;
+    return super.createSession(...args);
+  }
+}
+
+const store = new FixtureStore();
+const runner = new DockerAgentRunner();
+const sessions = createEnforceSessionManager(store, config, runner);
+const userAuth = new GitLabUserAuth(config, store);
+const queue = createTaskQueue(undefined);
+const app = await createEnforceServerApp({ config, store, runner, sessions, userAuth, queue });
+app.log.level = "silent";
+const tasks: string[] = [];
+const sockets: WebSocket[] = [];
+
+function cookie(header: string | string[] | undefined, name: string): string {
+  const match = [header].flat().find(value => value?.startsWith(`${name}=`));
+  assert(match, `Missing ${name} cookie`);
+  return match.split(";")[0]!;
+}
+
+async function login(code: string): Promise<string> {
+  const start = await app.inject("/api/auth/gitlab/start");
+  assert.equal(start.statusCode, 302);
+  const state = new URL(String(start.headers.location)).searchParams.get("state");
+  assert(state);
+  const callback = await app.inject({
+    url: `/api/auth/gitlab/callback?${new URLSearchParams({ code, state })}`,
+    headers: { cookie: cookie(start.headers["set-cookie"], "ci_agent_oauth_state") },
+  });
+  assert.equal(callback.statusCode, 302);
+  return cookie(callback.headers["set-cookie"], "ci_agent_gitlab_session");
+}
+
+async function until<T>(description: string, read: () => T | undefined | Promise<T | undefined>): Promise<T> {
+  const deadline = performance.now() + 30_000;
+  while (performance.now() < deadline) {
+    const value = await read();
+    if (value !== undefined) return value;
+    await delay(25);
+  }
+  throw new Error(`Did not observe ${description}`);
+}
+
+function attach(address: string, taskId: string, cookieValue: string) {
+  const ws = new WebSocket(`${address}/api/tasks/${taskId}/session?terminalResize=1`, "ci-agent-terminal.v2", {
+    headers: { origin, cookie: cookieValue },
+  });
+  sockets.push(ws);
+  let output = "";
+  const controls: Array<{ type: string; resize?: boolean; cols?: number; rows?: number }> = [];
+  const closed = once(ws, "close");
+  ws.on("message", data => {
+    const frame = JSON.parse(data.toString());
+    if (frame.type === "data") output += frame.data;
+    else controls.push(frame);
+  });
+  return { ws, closed, control: (type: string) => controls.find(frame => frame.type === type),
+    text: (pattern: RegExp) => pattern.exec(output) ?? undefined };
+}
+
+function hasContainer(taskId: string): boolean {
+  return spawnSync("docker", ["inspect", taskId], { stdio: "ignore", timeout: 5_000 }).status === 0;
+}
+
+try {
+  const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+  const owner = await login("owner");
+  const other = await login("other");
+
+  for (const expires of [false, true]) {
+    const workspacePath = await mkdtemp(join(root, "workspace-"));
+    const task = await store.createTask({
+      trigger: "SESSION_OPEN", project: { id: 123, pathWithNamespace: "synthetic/project" },
+      agent: "claude", payload: {}, workspacePath,
+    });
+    tasks.push(task.id);
+    if (expires) store.deadline = { taskId: task.id, expiresAt: new Date(Date.now() + 15_000).toISOString() };
+    await sessions.open(task);
+    if (!expires) {
+      const url = `/web/tasks/${task.id}/terminal`;
+      assert.equal((await app.inject(url)).statusCode, 401);
+      const authenticated = await app.inject({ url, headers: { cookie: owner } });
+      assert.equal(authenticated.statusCode, 200);
+    }
+    const first = attach(address, task.id, owner);
+    assert.equal((await until("native resize readiness", () => first.control("ready"))).resize, true);
+    const [, pid] = await until("native process startup", () => first.text(/READY (\d+) 120 40 xterm-256color/));
+    first.ws.send(JSON.stringify({ type: "resize", sequence: 1, cols: 96, rows: 28 }));
+    assert.deepEqual(await until("96×28 resize receipt", () => first.control("resized")), { type: "resized", sequence: 1, cols: 96, rows: 28 });
+    first.ws.send(JSON.stringify({ type: "input", data: "first\n" }));
+    await until("96×28 native response", () => first.text(new RegExp(`first ${pid} 96 28`)));
+    if (expires) {
+      assert.equal((await first.closed)[0], 4401);
+      await until("natural expiry and container removal", async () =>
+        (await store.getSession(task.id))?.status === "CLOSED" && !hasContainer(task.id) ? true : undefined);
+      console.log("Signed-in Docker WebTTY expired naturally and removed the exact container");
+      continue;
+    }
+
+    first.ws.close(1000);
+    await first.closed;
+    const unauthorized = attach(address, task.id, other);
+    assert.equal((await unauthorized.closed)[0], 4403);
+
+    const reconnected = attach(address, task.id, owner);
+    assert.equal((await until("reconnect resize readiness", () => reconnected.control("ready"))).resize, true);
+    reconnected.ws.send(JSON.stringify({ type: "resize", sequence: 1, cols: 132, rows: 42 }));
+    assert.deepEqual(await until("132×42 resize receipt", () => reconnected.control("resized")), { type: "resized", sequence: 1, cols: 132, rows: 42 });
+    reconnected.ws.send(JSON.stringify({ type: "input", data: "reconnected\n" }));
+    await until("same native PID after reconnect", () => reconnected.text(new RegExp(`reconnected ${pid} 132 42`)));
+    reconnected.ws.close(1000);
+    await reconnected.closed;
+    await sessions.close(task.id);
+    assert.equal(hasContainer(task.id), false);
+    console.log("Signed-in Docker WebTTY confirmed owner-only reconnect, same native PID and exact kernel sizes");
+  }
+} catch (error) {
+  console.error("Docker WebTTY fixture failed", error);
+  throw error;
+} finally {
+  for (const socket of sockets) socket.terminate();
+  try {
+    for (const taskId of tasks) await sessions.close(taskId);
+  } finally {
+    await app.close();
+    await queue.close();
+    gitlab.close();
+    await once(gitlab, "close");
+    await rm(root, { force: true, recursive: true });
+  }
+}

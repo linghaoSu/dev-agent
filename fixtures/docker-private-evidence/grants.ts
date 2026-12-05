@@ -4,8 +4,8 @@ import { once } from "node:events";
 import { createServer, request as openRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
-import { loadAxMrAskContext } from "../../apps/server/src/ax-mr-ask-context.ts";
-import { axMrAskEvidencePrompt } from "../../apps/server/src/ax-mr-ask-readonly.ts";
+import { loadReviewQuestionContext } from "../../apps/server/src/review-question-context.ts";
+import { buildReviewQuestionPrompt } from "../../apps/server/src/review-question-prompt.ts";
 import { createDockerQuestionResponsesRelay } from "../../apps/server/src/modules/review-view/docker-question-relay.ts";
 import { createDockerQuestionResponsesGrants } from "../../apps/server/src/modules/review-view/docker-question-responses.ts";
 import type { DockerPrivateEvidenceIdentity } from "../../packages/runner/src/docker-private-evidence.ts";
@@ -48,9 +48,9 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
   async function promptFor(taskId: string, question = "Synthetic private question", selection = scope.selection as ReviewViewAskSelection) {
     const task = await access.getTask(taskId);
     assert(task);
-    const evidence = await loadAxMrAskContext({ gitlab, task, selection, selectionOnly: true,
+    const evidence = await loadReviewQuestionContext({ gitlab, task, selection, selectionOnly: true,
       stillCurrent: async () => true });
-    return axMrAskEvidencePrompt(question, evidence);
+    return buildReviewQuestionPrompt(question, evidence);
   }
   async function identityFor(taskId: string, containerId: string): Promise<DockerPrivateEvidenceIdentity> {
     return { backend: "docker", taskId, attemptId: "grant", imageId, containerId,

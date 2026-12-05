@@ -33,7 +33,8 @@ let fixtureRequests = 0;
 const server = createServer((request, response) => {
   if (request.url === popupUrl) {
     response.setHeader("content-type", "text/html; charset=utf-8");
-    response.end('<!doctype html><title>Focused pop-up</title><body style="background:orange">Pop-up evidence<button id="close" onclick="window.close()">Close</button></body>');
+    response.end('<!doctype html><title>Focused pop-up</title><body style="background:orange">Pop-up evidence' +
+      '<button id="action" onclick="count.textContent = Number(count.textContent) + 1">Activate</button><output id="count">0</output></body>');
     return;
   }
   if (request.url !== fixtureUrl && request.url !== longFixtureUrl) {
@@ -149,19 +150,29 @@ try {
   await cli(["focus", initialPage.id]);
   await waitForPageFrame(initialPage.id);
   await cli(["focus", popup.id]);
-  const closed = JSON.parse((await cli(["click", "#close", "--shot"])).stdout);
-  assert.equal(closed.screenshotPath, undefined);
-  assert.equal(closed.screenshotError, "Screenshot could not be captured");
+  const popupPage = launchedBrowser.contexts().flatMap(context => context.pages()).find(page => page.url() === popupUrl);
+  assert(popupPage);
+  const screenshot = popupPage.screenshot.bind(popupPage);
+  popupPage.screenshot = async options => {
+    if (options?.type === "png") throw new Error("Synthetic optional screenshot failure");
+    return screenshot(options);
+  };
+  const clicked = JSON.parse((await cli(["click", "#action", "--shot"])).stdout);
+  assert.equal(clicked.screenshotPath, undefined);
+  assert.equal(clicked.screenshotError, "Screenshot could not be captured");
+  assert.equal((await cli(["text", "#count"])).stdout.trim(), "1");
+  await popupPage.close();
+  await waitForPageFrame(initialPage.id);
   assert.equal(JSON.parse((await cli(["title"])).stdout).title, "Runner image browser");
 
   const timeline = (await readFile(path.join(sessionsDir, status.sessionId, "timeline.jsonl"), "utf8")).trimEnd().split("\n");
   const openRow = timeline.map(JSON.parse).find(row => row.action === "open");
   assert.equal(openRow?.screenshotPath, opened.screenshotPath);
   assert.equal(openRow.url, undefined);
-  const closingRow = timeline.map(JSON.parse).filter(row => row.action === "click").at(-1);
-  assert.equal(closingRow?.url, popupUrl);
-  assert.equal(closingRow.videoPath, undefined);
-  assert.equal(closingRow.status, "ok");
+  const popupClick = timeline.map(JSON.parse).filter(row => row.action === "click").at(-1);
+  assert.equal(popupClick?.url, popupUrl);
+  assert.equal(popupClick.videoPath, undefined);
+  assert.equal(popupClick.status, "ok");
 
   // Occupy the final video path so this task exercises a failed close.
   await mkdir(path.join(sessionsDir, status.sessionId, "videos", "session.webm"));

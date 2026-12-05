@@ -3,8 +3,9 @@ import type { GitLabWebhookPayload, SlashCommand } from "@ci-agent/shared";
 
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import { emptyPublishedReviewNoteId, isReportedCodexReview, isVerifiedEmptyReviewNote } from "../ax-mr-ask-published-review.ts";
-import { AX_MR_QUESTION_MAX_LENGTH, axPublicMrQuestionDedupeSuffix, type AxPublicMrQuestion } from "../ax-public-mr-question.ts";
+import { axPublicMrQuestionDedupeSuffix, type AxPublicMrQuestion } from "../ax-public-mr-question.ts";
 import { providerResolvedFromTask } from "../provider-config.ts";
+import { REVIEW_QUESTION_MAX_LENGTH } from "../review-question-prompt.ts";
 import { savedRunnerRoute } from "../runner-route.ts";
 import { buildProviderRequest, preflightLaunch } from "../task-launch-request.ts";
 import type { GitLabWebhookRouteDeps } from "./gitlab-webhook.ts";
@@ -77,8 +78,8 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
   )) {
     return refused("public_note_head_unverified");
   }
-  if (command.message.length > AX_MR_QUESTION_MAX_LENGTH) {
-    return refuse("question_too_long", `AX /ask 最多支持 ${AX_MR_QUESTION_MAX_LENGTH} 个字符，请缩短问题后重新发送。`);
+  if (command.message.length > REVIEW_QUESTION_MAX_LENGTH) {
+    return refuse("question_too_long", `AX /ask 最多支持 ${REVIEW_QUESTION_MAX_LENGTH} 个字符，请缩短问题后重新发送。`);
   }
   const generation = lifecycle.generation;
   const [tasks, view] = await Promise.all([

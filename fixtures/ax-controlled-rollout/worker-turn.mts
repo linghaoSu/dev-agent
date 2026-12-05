@@ -14,6 +14,7 @@ import { createCredentialResolverCache } from "../../apps/server/src/credential-
 import { writeCredentialMaterial } from "../../apps/server/src/credential-storage.ts";
 import { GitLabContextProvider } from "../../apps/server/src/gitlab-context.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
@@ -61,6 +62,8 @@ const queue = createTaskQueue(`redis://${redis.host}/1`, { name: "ax-controlled-
 const prisma = new PrismaClient({ datasources: { db: { url: config.databaseUrl } } });
 const store = new PrismaTaskStore(prisma as unknown as PrismaTaskStoreClient);
 const client = new GitLabClient({ baseUrl: hostGitLab, token: config.gitlabToken });
+const withNativeWebtty = process.env.FIXTURE_NATIVE_WEBTTY === "1";
+const reporter = withNativeWebtty ? new GitLabReporter(client, "http://127.0.0.1") : undefined;
 const contextProvider = new GitLabContextProvider(client);
 const credentialDelivery = createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store) });
 let backend: Awaited<ReturnType<typeof loadAxBackend>>;
@@ -129,17 +132,25 @@ try {
       initialFailureActorUid ??= actor.metadata.uid;
       const sameWorkerPod = initialFailurePodUid === undefined ? null : initialFailurePodUid === uid;
       initialFailurePodUid ??= uid;
-      const get = async (resource: string, selector?: string) => {
-        const args = ["--context", "kind-ax-data-cache", "-n", "ate-system", "get", resource, "-o", "json"];
-        if (selector) args.push("--field-selector", selector);
-        const { stdout } = await kubectl("kubectl", args, { timeout: 2_500, maxBuffer: 2 * 1024 * 1024 });
-        return JSON.parse(stdout);
+      const { workerNamespace, workerPod } = assignment;
+      if (!workerNamespace || !workerPod) {
+        console.log(`Worker Guest read failure routing grpcCode=${code} status=missing_pod_reference`);
+        return;
+      }
+      const get = async (...args: string[]) => {
+        const { stdout } = await kubectl("kubectl", ["--context", "kind-ax-data-cache", "-n", workerNamespace,
+          "get", ...args, "-o", "json"], { timeout: 2_500, maxBuffer: 2 * 1024 * 1024 });
+        return stdout.trim() ? JSON.parse(stdout) : undefined;
       };
-      const [pods, events] = await Promise.all([get("pods"), get("events", `involvedObject.uid=${uid}`).catch(() => undefined)]);
+      const [observedPod, events] = await Promise.all([
+        get("pod", workerPod, "--ignore-not-found"),
+        get("events", "--field-selector", `involvedObject.uid=${uid}`).catch(() => undefined),
+      ]);
       type Termination = { reason?: string; exitCode?: number };
-      const pod = (pods.items as Array<{ metadata: { uid: string }; status?: { phase?: string; reason?: string; containerStatuses?: Array<{
+      type WorkerPod = { metadata: { uid: string }; status?: { phase?: string; reason?: string; containerStatuses?: Array<{
         ready?: boolean; restartCount?: number; state?: { terminated?: Termination }; lastState?: { terminated?: Termination };
-      }> } }>).find(item => item.metadata.uid === uid);
+      }> } };
+      const pod = observedPod?.metadata.uid === uid ? observedPod as WorkerPod : undefined;
       const reason = (value?: string) => value && [
         "OOMKilled", "Error", "Completed", "ContainerCannotRun", "Evicted", "Killing",
         "BackOff", "Unhealthy", "NodeNotReady", "Preempting", "Failed", "MemoryPressure",
@@ -221,11 +232,15 @@ try {
   const workspaceProvider = new WorkspaceProvider({ gitlabUrl: hostGitLab, gitlabToken: config.gitlabToken,
     gitlabUsername: config.botUsername, defaultBranch: config.defaultBranch, workspaceRoot: config.workspaceRoot });
   const worker = createWorkerForQueue({ store, config, runner: docker, queue, axRollout: backend.worker,
-    credentialDelivery, gitlabClient: client, contextProvider, workspaceProvider,
+    credentialDelivery, gitlabClient: client, contextProvider, workspaceProvider, reporter,
     taskHandlers: defaultTaskHandlers(store, config, { gitlabClient: client }),
     ...workerCredentialHooks({ store, gitlab: client, cache: createCredentialResolverCache(), config }),
   });
-  queue.start(taskId => worker.processTask(taskId));
+  const finished = new Set<string>();
+  queue.start(async id => {
+    await worker.processTask(id);
+    if (withNativeWebtty) finished.add(id);
+  });
 
   const project = { id: 123, pathWithNamespace: "synthetic/project", defaultBranch: "main" };
   const mergeRequest = { iid: 1, title: "Synthetic controlled rollout", sourceBranch: "fixture-change", targetBranch: "main" };
@@ -409,6 +424,14 @@ try {
   assert.equal(await prisma.axCredentialReservation.count({ where: { taskId: unlisted.id } }), 0);
   assert.equal(await backend.worker.controlled.store.get(unlisted.id), undefined);
   assert.deepEqual(await fetch(`${fixtureWire}/receipt`).then(response => response.json()), { responseCount: 1 });
+
+  if (withNativeWebtty) {
+    stage = "native WebTTY lifecycle";
+    const { verifyHostedWebtty } = await import("./webtty-session.mts");
+    await verifyHostedWebtty({ config, taskId: task.id, hostGitLab, fixtureWire, backend, db: prisma, store,
+      queue, runner: docker, workspace: workspaceProvider, delivery: credentialDelivery,
+      workerFinished: () => finished.has(task.id) });
+  }
 
   console.log(`Controlled Worker turn completed head=${fixture.head} image=${creation.image} backend=ax requests=1 reservations=0 policy=verified; unbound refused before route claim, eligible unlisted route=docker, no controlled launch`);
 } catch (error) {
