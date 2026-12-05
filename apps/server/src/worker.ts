@@ -2042,13 +2042,15 @@ export class Worker {
                 },
                 assertRunnable: async () => { await this.ensureTaskRunnableForRunner(executionTask, runOwner); await this.assertCredentialResolutionStillUsable(executionTask, routableCredential); } });
             }
-            const { isAxProviderRoute, runTaskAxNativeAgent, runTaskAxProviderAgent } = await import("./ax-task-agent.ts");
+            const { isAxProviderRoute, runTaskAxNativeAgent, runTaskAxProviderAgent, taskAxAgentExecutionId } = await import("./ax-task-agent.ts");
             // phase2 2.8 N4: a credential row's Copilot or custom gateway route runs on the provider path (no native
             // reservation, no native credential file); the recorded route decides, so a recovered attempt keeps its path.
             const agentTaskRef = (await import("./ax-task-sandbox.ts")).taskAxSandboxRef(executionTask);
             const nativeProvider = !isAxProviderRoute(providerResolvedFromTask(executionTask));
             const nativePolicy = nativeProvider && useAxBrowserPublisher ? options.playwrightBrowser : undefined;
-            const browser = nativePolicy && !executionTask.runnerExecution
+            const resumingNativeAgent = executionTask.runnerExecution?.execution.executionId ===
+              taskAxAgentExecutionId(executionTask.id, axStage?.stage ?? "initial");
+            const browser = nativePolicy && !resumingNativeAgent
               ? await (await import("./runtime/ax/worker-browser.ts")).startWorkerAxBrowser({
                   store: this.store, ax, config: this.config, taskId: executionTask.id, runOwner, agent: agentTaskRef,
                   policy: nativePolicy, signal: options.abortSignal,
