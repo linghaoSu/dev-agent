@@ -38,7 +38,6 @@ on:
       - 'apps/server/src/ax-review-incremental.ts'
       - 'apps/server/src/review-incremental.ts'
       - 'apps/server/src/services/code-index/**'
-      - 'apps/server/src/ax-task-workspace.ts'
       - 'apps/server/src/modules/index.ts'
       - 'apps/server/src/modules/review-view/code-impact.ts'
       - 'apps/server/src/ports/review-context.ts'
@@ -258,7 +257,7 @@ jobs:
               controlled=$(path_changed "${controlled_inputs[@]}")
               issue=$(path_changed fixtures/docker-issue-plan)
               rebase=$(path_changed fixtures/docker-issue-plan/rebase-agent.mjs fixtures/docker-issue-plan/scenario.mts \
-                fixtures/docker-issue-plan/gitlab.mts apps/server/src/runtime/ax/workspace apps/server/src/ax-task-workspace.ts \
+                fixtures/docker-issue-plan/gitlab.mts apps/server/src/runtime/ax/workspace \
                 apps/server/src/workspace.ts apps/server/src/worker.ts apps/server/src/runner-options.ts apps/server/src/prompts.ts \
                 apps/server/src/http/merge-request-auto-fix.ts apps/server/src/trigger-backend-support.ts apps/server/src/reporter.ts \
                 apps/server/src/ax-task-controlled-agent.ts fixtures/ax-controlled-rollout/native-wire.mjs \
@@ -282,7 +281,7 @@ jobs:
                 docker/runner.Dockerfile docker/ax-runner.Dockerfile \
                 apps/server/src/ax-review-incremental.ts apps/server/src/review-incremental.ts \
                 apps/server/src/services/code-index apps/server/src/worker.ts apps/server/src/config.ts \
-                apps/server/src/ax-task-workspace.ts apps/server/src/modules/index.ts \
+                apps/server/src/runtime/ax/workspace/ax-task-workspace.ts apps/server/src/modules/index.ts \
                 apps/server/src/modules/review-view/code-impact.ts apps/server/src/ports/review-context.ts \
                 apps/server/src/http/gitlab-webhook.ts apps/server/src/http/merge-request-review.ts docker/ci-agent-code-index.mjs)
               public_ask=$(path_changed "${public_ask_inputs[@]}")

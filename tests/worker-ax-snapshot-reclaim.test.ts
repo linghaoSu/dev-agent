@@ -2,7 +2,7 @@
 // (docs/design/review-view-ax-continuation.md §2.2; the !631 review asked for a case with prepareTaskAxWorkspace unmocked).
 //
 // prepareTaskAxWorkspace runs for real. Mocked modules (paths checked against the importing files):
-// - ../apps/server/src/ax-workspace.ts ("./ax-workspace.ts" in ax-task-workspace.ts): the upload of a preparation and
+// - ../apps/server/src/ax-workspace.ts ("../../../ax-workspace.ts" in ax-task-workspace.ts): the upload of a preparation and
 //   the reading of its receipt, as tests/ax-task-workspace-preparation.test.ts replaces them;
 // - ../apps/server/src/runtime/ax/execution/checkpoint.ts: runAxExecution, which
 //   here checkpoints the execution it is given (a preparation) or the task's saved one (following it) to its exit on

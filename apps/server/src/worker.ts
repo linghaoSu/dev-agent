@@ -2531,7 +2531,7 @@ export class Worker {
       await this.publishAxRebase(runnableTask, runOwner, state, runnerAbortController.signal);
     } else if (admitted.ax && runnableTask.mergeRequest && taskWritesToRepo(runnableTask)) {
       const ax = admitted.ax;
-      const { operateTaskAxWorkspace } = await import("./ax-task-workspace.ts");
+      const { operateTaskAxWorkspace } = await import("./runtime/ax/workspace/ax-task-workspace.ts");
       const latest = await this.ensureTaskRunnableForCompletion(runnableTask, runOwner);
       // A controlled writer proves its frozen scope instead (postflight).
       const controlled = await this.controlledMrWriterState(latest);
@@ -5451,7 +5451,7 @@ export class Worker {
     const redactor = this.persistRedactorFor([...tokens,
       ...((operation.kind === "commitIssue" || operation.kind === "publishVerifiedRebase") && operation.input.auth
         ? [operation.input.auth.token] : [])]);
-    const result = await (await import("./ax-task-workspace.ts")).operateTaskAxWorkspace({ store: this.store, db: ax.db, guest: ax.guest,
+    const result = await (await import("./runtime/ax/workspace/ax-task-workspace.ts")).operateTaskAxWorkspace({ store: this.store, db: ax.db, guest: ax.guest,
       taskRef: (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(task), config: { ...ax.workspaceConfig, gitlabToken: "" },
       taskId: task.id, runOwner, stage: `${task.trigger === "CI_REBASE" ? "rebase" : "issue"}-${operation.kind}`, timeoutMs: ax.timeoutMs,
       redactor, signal }, operation);
@@ -5777,7 +5777,7 @@ export class Worker {
     let lifecycleBeforePrepare: MergeRequestLifecycle | undefined;
     if (!task.workspacePath) {
       if (task.mergeRequest) lifecycleBeforePrepare = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
-      const { prepareTaskAxWorkspace } = await import("./ax-task-workspace.ts");
+      const { prepareTaskAxWorkspace } = await import("./runtime/ax/workspace/ax-task-workspace.ts");
       await prepareTaskAxWorkspace({ store: this.store, guest: ax.guest, taskRef, config: ax.workspaceConfig,
         taskId: task.id, runOwner, stage: "prepare", timeoutMs: ax.timeoutMs, redactor: this.persistRedactorFor([ax.workspaceConfig.gitlabToken]), signal,
         expectedHeadSha: task.headSha, identity: resolveTaskGitIdentity(task, { name: this.config.agentGitUserName, email: this.config.agentGitUserEmail }) });
@@ -6488,7 +6488,7 @@ export class Worker {
     const ax = this.axFor(task)!;
     const writer = await import("./task-controlled-writer.ts");
     writer.controlledMrStop(latest, controlled);
-    const { operateTaskAxWorkspace } = await import("./ax-task-workspace.ts");
+    const { operateTaskAxWorkspace } = await import("./runtime/ax/workspace/ax-task-workspace.ts");
     const result = await operateTaskAxWorkspace({ store: this.store, db: ax.db, guest: ax.guest,
       taskRef: (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(task),
       config: { ...ax.workspaceConfig, gitlabToken: "" }, taskId: task.id, runOwner,
@@ -6863,7 +6863,7 @@ export class Worker {
           "AX snapshot task claimed again after its agent ran; earlier rounds are not reused");
       }
       // The preparation's own execution id, as prepareTaskAxWorkspace returns it (never read back from the task).
-      const { executionId: preparation } = await (await import("./ax-task-workspace.ts")).prepareTaskAxWorkspace({ ...context,
+      const { executionId: preparation } = await (await import("./runtime/ax/workspace/ax-task-workspace.ts")).prepareTaskAxWorkspace({ ...context,
         stage: "prepare", expectedHeadSha: task.headSha, source });
       const prepared = await this.store.getTask(task.id);
       if (!prepared?.workspacePath) throw new Error("AX snapshot workspace was not recorded");
@@ -6936,7 +6936,7 @@ export class Worker {
         read: (guest: WorkerAxRuntime["guest"], task: import("@ci-agent/runner/src/ax/client.ts").AxTaskRef) => Promise<T>,
       ) => {
         const { taskAxSandboxRef } = await import("./runtime/ax/task/sandbox.ts");
-        const { readClaimedAxWorkspaceTask } = await import("./ax-task-workspace.ts");
+        const { readClaimedAxWorkspaceTask } = await import("./runtime/ax/workspace/ax-task-workspace.ts");
         const taskRef = taskAxSandboxRef(task);
         const claimed = async () => {
           const current = await readClaimedAxWorkspaceTask({ store: this.store, db: ax.db, guest: ax.guest, taskRef,

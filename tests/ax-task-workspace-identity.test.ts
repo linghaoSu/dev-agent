@@ -6,7 +6,7 @@ import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 import type { AxExecution } from "../packages/runner/src/ax/execution.ts";
 import { createTaskRedactor, type Task } from "../packages/shared/src/index.ts";
 import type { AxWorkspaceOperation } from "../apps/server/src/runtime/ax/workspace/ax-workspace-types.ts";
-import { operateTaskAxWorkspace, workspaceIdentityInput } from "../apps/server/src/ax-task-workspace.ts";
+import { operateTaskAxWorkspace, workspaceIdentityInput } from "../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts";
 import { AxDeterministicRefusalError } from "../apps/server/src/runtime/ax/task/refusal.ts";
 
 /**

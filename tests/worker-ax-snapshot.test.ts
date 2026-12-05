@@ -1,8 +1,8 @@
 // Phase 2 2.3-5c: the Worker's AX preparation of a read-only snapshot task (the review view, its comparison).
 //
 // Mocked modules (paths checked against the Worker's own imports):
-// - ../apps/server/src/ax-task-workspace.ts — the Worker imports it as "./ax-task-workspace.ts" (dynamic import) and so does
-//   ax-agent-input-writer.ts: prepareTaskAxWorkspace / operateTaskAxWorkspace are spies standing for the sandbox commands.
+// - ../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts — loaded by the Worker and AX input writer.
+//   prepareTaskAxWorkspace / operateTaskAxWorkspace are spies standing for the sandbox commands.
 // - ../apps/server/src/workspace-snapshot.ts — the Worker imports prepareReviewViewSnapshot from "./workspace-snapshot.ts":
 //   the host snapshot is a spy returning a directory, so no git repository is needed.
 // The AX runtime's client and Guest are stand-ins whose calls are recorded; ensureTaskAxSandbox, the Worker's prepareRun and
@@ -22,7 +22,7 @@ import type { AgentRunner } from "../packages/runner/src/agent-runner.ts";
 import { createEnforceWorker, defaultTaskHandlers } from "./helpers/enforce-worker.ts";
 
 const remote = vi.hoisted(() => ({ prepare: vi.fn(), operate: vi.fn(), snapshot: vi.fn() }));
-vi.mock("../apps/server/src/ax-task-workspace.ts", async (original) => ({ ...await original<object>(),
+vi.mock("../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts", async (original) => ({ ...await original<object>(),
   prepareTaskAxWorkspace: remote.prepare, operateTaskAxWorkspace: remote.operate }));
 vi.mock("../apps/server/src/workspace-snapshot.ts", async (original) => ({ ...await original<object>(), prepareReviewViewSnapshot: remote.snapshot }));
 

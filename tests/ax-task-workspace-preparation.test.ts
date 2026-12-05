@@ -1,6 +1,6 @@
 // Phase 2 2.3-5c: prepareTaskAxWorkspace returns the execution id of the preparation it ran, and that is the execution the
 // task records. prepareTaskAxWorkspace runs for real; only the layers under it are replaced:
-// - ../apps/server/src/ax-workspace.ts (imported by ax-task-workspace.ts as "./ax-workspace.ts"): the upload of the
+// - ../apps/server/src/ax-workspace.ts (imported by ax-task-workspace.ts as "../../../ax-workspace.ts"): the upload of the
 //   preparation and the reading of its receipt;
 // - ../apps/server/src/runtime/ax/execution/checkpoint.ts: running it, which here checkpoints the given
 //   execution through its phases on the real in-memory store, as the real one does after the sandbox exits.
@@ -15,7 +15,7 @@ vi.mock("../apps/server/src/ax-workspace.ts", async (original) => ({ ...await or
   prepareAxWorkspaceExecution: lower.upload, readAxPreparedWorkspace: lower.receipt }));
 vi.mock("../apps/server/src/runtime/ax/execution/checkpoint.ts", async (original) => ({ ...await original<object>(), runAxExecution: lower.run }));
 
-const { prepareTaskAxWorkspace } = await import("../apps/server/src/ax-task-workspace.ts");
+const { prepareTaskAxWorkspace } = await import("../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts");
 const { axCommitsWorkspaceSource } = await import("../apps/server/src/runtime/ax/workspace/ax-workspace-commits.ts");
 
 describe("prepareTaskAxWorkspace and the preparation's execution id", () => {
