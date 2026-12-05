@@ -11,6 +11,7 @@ on:
       - 'apps/server/src/ax-public-mr-question.ts'
       - 'apps/server/src/ax-mr-ask-published-review.ts'
       - 'apps/server/src/ax-mr-ask-readonly.ts'
+      - 'apps/server/src/review-question-prompt.ts'
       - 'apps/server/src/ax-task-agent.ts'
       - 'apps/server/src/http/ax-public-mr-question.ts'
       - 'apps/server/src/http/ax-mr-session.ts'
@@ -184,7 +185,7 @@ jobs:
           public_ask_inputs=(
             .github/workflows/ax-data-cache.yml fixtures/ax-public-mr-question fixtures/ax-controlled-rollout
             apps/server/src/ax-public-mr-question.ts apps/server/src/ax-mr-ask-published-review.ts
-            apps/server/src/ax-mr-ask-readonly.ts apps/server/src/ax-task-agent.ts
+            apps/server/src/ax-mr-ask-readonly.ts apps/server/src/review-question-prompt.ts apps/server/src/ax-task-agent.ts
             packages/runner/src/commands.ts packages/runner/src/ax/execution.ts
             apps/server/src/http/ax-public-mr-question.ts apps/server/src/http/ax-mr-session.ts
             apps/server/src/http/gitlab-webhook.ts apps/server/src/reporter.ts apps/server/src/status-note.ts
