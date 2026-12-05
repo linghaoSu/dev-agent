@@ -251,6 +251,21 @@ async function operateSessionPty(binding, pins, resize) {
     return { cols, rows };
   } finally { if (executableFd !== undefined) fs.closeSync(executableFd); fs.closeSync(fd); }
 }
+function bindFailureCode(error) {
+  if (error instanceof PtyPreparationError) return error.message;
+  if (error?.code !== "ENOENT") return ["EACCES", "EPERM"].includes(error?.code) ? error.code : undefined;
+  const missing = error.path;
+  if (typeof missing !== "string") return "ENOENT";
+  if ([STTY, process.execPath, fileURLToPath(import.meta.url)].includes(missing)) return "pty_missing_pinned_file";
+  if (missing === "/proc/sys/kernel/random/boot_id") return "pty_missing_boot_id";
+  if (/^\/proc\/\d+\/task(?:\/\d+\/children)?$/.test(missing)) return "pty_missing_children";
+  if (/^\/proc\/\d+\/task\/\d+$/.test(missing)) return "pty_missing_thread";
+  if (/^\/proc\/\d+\/ns\/(pid|mnt|user)$/.test(missing)) return "pty_missing_namespace";
+  if (/^\/proc\/\d+\/fd\/[012]$/.test(missing)) return "pty_missing_stdio";
+  const field = /^\/proc\/\d+\/(stat|status|exe|cwd|cmdline)$/.exec(missing)?.[1];
+  return field ? `pty_missing_proc_${field}` : "ENOENT";
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     if (process.argv.length !== 4 || !["bind", "inspect", "resize"].includes(process.argv[2]) || process.argv[3].length > 32768) fail("pty_invalid_command");
@@ -262,9 +277,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   } catch (error) {
     // Bind has no mutation. Report only codes emitted by this helper or a
     // small allowlist of errno values, never filesystem or process details.
-    const reason = process.argv[2] === "bind"
-      ? (error instanceof PtyPreparationError ? error.message : ["EACCES", "EPERM", "ENOENT"].includes(error?.code) ? error.code : undefined)
-      : undefined;
+    const reason = process.argv[2] === "bind" ? bindFailureCode(error) : undefined;
     process.stderr.write(reason ? `ax_session_pty_unconfirmed ${reason}\n` : "ax_session_pty_unconfirmed\n");
     if (reason === "pty_native_chain_ambiguous" && error instanceof PtyPreparationError && error.chain) {
       process.stderr.write(`ax_session_pty_chain ${JSON.stringify(error.chain)}\n`);

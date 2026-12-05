@@ -39,7 +39,10 @@ kubectl_kind -n "$namespace" create secret generic fixture-substrate-auth \
   --from-file=token="$tmp/substrate.token" --from-file=ca.pem="$tmp/substrate.pem"
 
 fixture_source=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-mkdir "$tmp/image"
+mkdir -p "$tmp/image/pty-fixture"
+if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
+  install -m 0644 docker/ax-session-pty.mjs "$tmp/image/pty-fixture/ax-session-pty.mjs"
+fi
 openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj "/CN=Disposable Codex fixture CA" \
   -keyout "$tmp/ca.key" -out "$tmp/image/fixture-ca.crt" 2>/dev/null
 openssl req -new -newkey rsa:2048 -noenc -subj "/CN=api.openai.com" \
@@ -80,8 +83,9 @@ if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
     for (const [path, expected] of [["/opt/ci-agent/ax-session-pty.mjs", pins.moduleHash], ["/usr/bin/stty", pins.sttyHash]]) {
       assert.equal(crypto.createHash("sha256").update(fs.readFileSync(path)).digest("hex"), expected);
     }
+    assert.equal(pins.moduleHash, process.argv[1]);
     console.log("Pinned AX image includes the exact terminal helper and stty");
-  '
+  ' "$(sha256sum docker/ax-session-pty.mjs | cut -d ' ' -f 1)"
 fi
 # The hosted checkout owns the openssl outputs, while the image opens them
 # as its own UID with no DAC override. Keep the fixture copies owner-only.
