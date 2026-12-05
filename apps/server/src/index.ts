@@ -44,7 +44,7 @@ import { prepareDockerRetainedExecAssembly } from "./runtime/docker/retained-exe
 import { startServer } from "./startup.ts";
 import { createLanedTaskQueue, createTaskQueue } from "./task-queue.ts";
 import { createWorkerForQueue } from "./worker.ts";
-import { createDockerDisposableCredentialOwner, reconcileDockerCredentialReservations } from "./runtime/docker/credential-reservation.ts";
+import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, reconcileDockerCredentialReservations } from "./runtime/docker/credential-reservation.ts";
 import { WorkspaceProvider } from "./workspace.ts";
 import { GitLabUserAuth, hasWriteScope } from "./http/gitlab-user-auth.ts";
 import { createModulePorts } from "./module-ports.ts";
@@ -496,6 +496,7 @@ const app = await createServerApp({
   } } : {}),
   runner,
   axCredentialDb: axBackend?.worker.db,
+  ...(config.runnerBackend === "docker" ? { dockerCredentialProbeOwner: createDockerCredentialProbeOwner(prisma) } : {}),
   // 2.9 R4a: console credential writes take the AX credential lock whenever AX is loaded (the rollout too).
   axCredentialLockDb: loadedAxBackend?.worker.db,
   axConfirmLoginStopped: axBackend?.confirmLoginStopped,

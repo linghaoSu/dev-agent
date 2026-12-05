@@ -265,6 +265,12 @@ export class DockerAgentRunner implements AgentRunner {
     events: RunnerEvents,
     command: string[],
   ): Promise<number> {
+    if (options.reserveDisposableCredential) {
+      if (options.containerName) throw new Error("A disposable credential probe requires its own container");
+      const invocation = buildAuthCheckArgs(options, command, true);
+      return this.withDisposableCredential(invocation, options.reserveDisposableCredential, `${options.taskId}-auth`, options.abortSignal,
+        containerId => this.followProbe(spawnDocker({ args: ["start", "--attach", containerId] }, "ignore"), options, events, true));
+    }
     const invocation = options.containerName
       ? buildDockerExecArgs({
           containerName: options.containerName,
@@ -277,7 +283,11 @@ export class DockerAgentRunner implements AgentRunner {
           }),
         })
       : buildAuthCheckArgs(options, command);
-    const child = spawnDocker(invocation, "ignore");
+    return this.followProbe(spawnDocker(invocation, "ignore"), options, events);
+  }
+
+  private followProbe(child: ChildProcessByStdio<null, Readable, Readable>, options: AuthCheckOptions,
+    events: RunnerEvents, bound = false): Promise<number> {
     let closed = false;
     let cancelled = false;
     const unregister = this.registerExecution(
@@ -289,6 +299,7 @@ export class DockerAgentRunner implements AgentRunner {
           }
           cancelled = true;
           terminateChildProcess(child, () => closed);
+          if (bound) return;
           if (options.containerName) {
             terminateContainerTask(options.containerName, options.taskId);
           } else {
@@ -326,6 +337,15 @@ export class DockerAgentRunner implements AgentRunner {
     const invocation = this.buildDockerArgs(launchOptions, "nonInteractive", undefined, Boolean(reserve));
     if (!reserve) return this.followDisposablePrompt(spawnDocker(invocation, "pipe"), options, events, name);
 
+    return this.withDisposableCredential(invocation, reserve, name, options.abortSignal,
+      containerId => this.followDisposablePrompt(
+        spawnDocker({ args: ["start", "--attach", "--interactive", containerId] }, "pipe"), options, events, containerId,
+      ));
+  }
+
+  private async withDisposableCredential(invocation: DockerInvocation, reserve: NonNullable<AuthCheckOptions["reserveDisposableCredential"]>,
+    name: string, signal: AbortSignal | undefined, follow: (containerId: string) => Promise<number>): Promise<number> {
+    signal?.throwIfAborted();
     const engineId = await disposableDockerEngineId();
     const reservation = await reserve(name, engineId);
     let containerId: string | undefined;
@@ -336,15 +356,12 @@ export class DockerAgentRunner implements AgentRunner {
       containerId = created;
       const imageId = (await dockerCommand(["container", "inspect", "--format", "{{.Image}}", containerId])).trim();
       if (!/^sha256:[a-f0-9]{64}$/.test(imageId)) throw new Error("Docker did not return the disposable image ID");
-      options.abortSignal?.throwIfAborted();
+      signal?.throwIfAborted();
       const identity = { imageId, containerId };
       if (!await reservation.bind(identity)) throw new Error("Disposable Docker credential ownership changed before start");
       bound = identity;
-      options.abortSignal?.throwIfAborted();
-      return await this.followDisposablePrompt(
-        spawnDocker({ args: ["start", "--attach", "--interactive", containerId] }, "pipe"),
-        options, events, containerId,
-      );
+      signal?.throwIfAborted();
+      return await follow(containerId);
     } finally {
       if (bound) {
         if (!await reservation.retire(bound, removeDisposableDockerCredentialContainer)) {
@@ -842,10 +859,9 @@ function managedMountsFromLabel(value: string | undefined): string[] {
   return value ? value.split(",").filter((entry) => entry.length > 0) : [];
 }
 
-export function buildAuthCheckArgs(options: AuthCheckOptions, probeCommand?: string[]): DockerInvocation {
+export function buildAuthCheckArgs(options: AuthCheckOptions, probeCommand?: string[], createOnly = false): DockerInvocation {
   const args = [
-    "run",
-    "--rm",
+    ...(createOnly ? ["create"] : ["run", "--rm"]),
     "--name",
     `${options.taskId}-auth`,
   ];

@@ -36,6 +36,7 @@ export interface CredentialVerificationDeps {
   /** Only the logger: an AX probe that could not start is logged with the step that failed. */
   fastify: Pick<FastifyInstance, "log">;
   axCredentialDb: ServerAppDependencies["axCredentialDb"];
+  dockerCredentialProbeOwner?: ServerAppDependencies["dockerCredentialProbeOwner"];
   axConfirmLoginStopped: ServerAppDependencies["axConfirmLoginStopped"];
   axNativeCredentialAgents: ServerAppDependencies["axNativeCredentialAgents"];
   axConfirmProbeStopped: ServerAppDependencies["axConfirmProbeStopped"];
@@ -58,7 +59,7 @@ export interface CredentialVerification {
 
 export function createCredentialVerification({
   config, store, runner, copilotAuth, credentialEncryptionKey, fastify,
-  axCredentialDb, axConfirmLoginStopped, axNativeCredentialAgents, axConfirmProbeStopped,
+  axCredentialDb, axConfirmLoginStopped, axNativeCredentialAgents, axConfirmProbeStopped, dockerCredentialProbeOwner,
 }: CredentialVerificationDeps): CredentialVerification {
   /**
    * Env for a per-credential probe. Deliberately NOT
@@ -240,7 +241,7 @@ export function createCredentialVerification({
    */
   type AuthCheckProbeOptions = Pick<
     AuthCheckOptions,
-    "taskId" | "agent" | "runnerImage" | "env" | "executables" | "volumeMounts" | "dockerNetwork" | "abortSignal" | "live"
+    "taskId" | "agent" | "runnerImage" | "env" | "executables" | "volumeMounts" | "dockerNetwork" | "abortSignal" | "live" | "reserveDisposableCredential"
   >;
 
   const runNativeProbe = async (
@@ -281,6 +282,11 @@ export function createCredentialVerification({
         abortSignal: controller.signal,
         ...overrides,
       };
+      const credentialId = scope?.credentialId;
+      if (!axCredentialDb && dockerCredentialProbeOwner && credentialId && agent === "codex" && probeOptions.live) {
+        probeOptions.reserveDisposableCredential = (attemptId, engineId) =>
+          dockerCredentialProbeOwner({ taskId, credentialId, attemptId, engineId }, AUTH_VERIFY_TIMEOUT_MS);
+      }
       // The catalog IS the output, so stdout is accumulated whole rather than
       // sampled — but bounded in BYTES, not entries: each entry is a stream
       // chunk, so an entry cap says nothing about how much memory a misbehaving
@@ -344,6 +350,10 @@ export function createCredentialVerification({
           ...(detailTail() ? { detail: `退出码 ${exitCode}：${detailTail()}` } : { detail: `退出码 ${exitCode}` }),
         };
       } catch (error) {
+        if (probeOptions.reserveDisposableCredential) {
+          if (error instanceof Error && "code" in error && error.code === "credential_in_use") throw error;
+          return { ok: false, code: "runner_unavailable" };
+        }
         if (axCredentialDb && error && typeof error === "object" && "axLoginUnstarted" in error && error.axLoginUnstarted === true) {
           unstarted = true;
           logAxProbeUnavailable(taskId, error);

@@ -21,7 +21,7 @@ import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../.
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { loadAxBackend } from "../../apps/server/src/startup-steps.ts";
-import { createDockerDisposableCredentialOwner } from "../../apps/server/src/runtime/docker/credential-reservation.ts";
+import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, reconcileDockerCredentialReservations } from "../../apps/server/src/runtime/docker/credential-reservation.ts";
 import { hasRecoverableReportState, hasTerminalStatusNoteRecoveryState, InMemoryStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { createWorkerPreparationDependencies } from "../../apps/server/src/worker.ts";
@@ -337,8 +337,56 @@ async function releaseProvenActors(targets: typeof actorTasks) {
   console.log(`ax-issue-plan actor_release=verified count=${targets.length}`);
 }
 
+async function verifyConsoleProbe(db: NonNullable<typeof dockerDatabase>) {
+  step = "verify-live-docker-credential-probe";
+  const configForProbe = { ...config, codexExecutable: "/opt/fixture/hold-credential", gitlabOAuthClientId: "fixture-client",
+    gitlabOAuthClientSecret: "synthetic-oauth-client-secret", gitlabUserTokenEncryptionKey: Buffer.alloc(32, 1).toString("base64") };
+  const probeUser = new GitLabUserAuth(configForProbe, store);
+  probeUser.authenticate = async () => user;
+  const owner = createDockerCredentialProbeOwner(db);
+  let starts = 0;
+  const probeApp = await createEnforceServerApp({ config: configForProbe, store, queue, runner, userAuth: probeUser,
+    dockerCredentialProbeOwner: async (claim, timeoutMs) => {
+      const reservation = await owner(claim, timeoutMs);
+      return { ...reservation, async bind(container) {
+        if (!await reservation.bind(container)) return false;
+        await reconcileDockerCredentialReservations(db);
+        await assert.rejects(acquireAxManualCredentialReservation(db, credentialKey), AxCredentialBusyError);
+        starts++;
+        return true;
+      } };
+    } });
+  const credentialId = enforceCredentialId("codex");
+  const verify = () => probeApp.inject({ method: "POST", url: `/api/credentials/${credentialId}/verify`,
+    headers: { cookie: viewerCookie, origin: configForProbe.publicBaseUrl } });
+  try {
+    const before = await store.getCredential(credentialId);
+    const axReservation = await acquireAxManualCredentialReservation(db, credentialKey);
+    try {
+      const blocked = await verify();
+      assert.equal(blocked.statusCode, 409);
+      assert.equal(blocked.json().code, "credential_in_use");
+      assert.equal(starts, 0);
+      assert.equal(containers(), "");
+      assert.deepEqual(await store.getCredential(credentialId), before);
+    } finally {
+      await releaseAxManualCredentialReservation(db, axReservation);
+    }
+    const accepted = await verify();
+    assert.equal(accepted.statusCode, 200);
+    assert.equal(accepted.json().verified.ok, true);
+    assert.equal(starts, 1);
+    assert.equal(await db.axCredentialReservation.count({ where: { key: credentialKey } }), 0);
+    assert.equal(containers(), "");
+    console.log("Docker OAuth console probe verified shared ownership and exact retirement");
+  } finally {
+    await probeApp.close();
+  }
+}
+
 try {
   if (dockerDatabase) {
+    await verifyConsoleProbe(dockerDatabase);
     step = "reject-docker-while-ax-owns-credential";
     const axReservation = await acquireAxManualCredentialReservation(dockerDatabase, credentialKey);
     try {

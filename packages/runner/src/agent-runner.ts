@@ -67,6 +67,7 @@ export interface AuthCheckOptions {
    * credential verify; ignored for agents without a provider-side check.
    */
   live?: boolean;
+  reserveDisposableCredential?: (attemptId: string, engineId: string) => Promise<DisposableCredentialReservation>;
 }
 
 export interface RunnerEvents {
