@@ -8,6 +8,7 @@ on:
       - 'codex/ax-playwright-*'
       - 'codex/verify-ax-browser-publisher'
       - 'codex/persist-ax-browser-publisher-binding'
+      - 'codex/route-ax-preview-to-bound-publisher'
     paths:
       - '.github/workflows/ax-data-cache.yml'
       - 'fixtures/ax-cache/**'

@@ -173,12 +173,14 @@ try {
   }
   assert.equal(frame.statusCode, 200);
   assert.equal(frame.headers["content-type"], "image/jpeg");
+  assert.equal(frame.rawPayload.subarray(0, 2).toString("hex"), "ffd8");
   assert.notDeepEqual(frame.rawPayload, inventedAgentBytes);
   assert.equal((await app.inject({ url: `/api/tasks/${task.id}`, headers: { cookie } })).statusCode, 404);
   await guest.writeProcessInput(agent, relay.processId, "", { close: true });
   assert.equal((await relayExit).process.exitCode, 0);
   await guest.writeProcessInput(publisher, process.processId, "", { close: true });
   assert.equal((await guest.followProcess(publisher, process.processId, { timeoutMs: 30_000 })).process.exitCode, 0);
+  assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 204);
   await store.updateTask(task.id, { runOwner: randomUUID() });
   assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 404);
   await store.updateTask(task.id, { status: "COMPLETED" });

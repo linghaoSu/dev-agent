@@ -13,10 +13,10 @@ let supervisor;
 let previewCleanup;
 let exitCode = 1;
 let awaitingGuestReceipt = false;
+let publisher = false;
 
-function publishAxPreview(artifactRoot, latestFrame) {
-  const frame = artifactRoot + "/.live-frame.jpg";
-  const stage = artifactRoot + "/.live-frame.pending";
+function publishAxPreview(frame, latestFrame) {
+  const stage = frame + ".pending";
   let working;
   let stopped = false;
   const timer = setInterval(() => {
@@ -55,7 +55,8 @@ for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, termina
 
 try {
   const [serialized, separator, executable, ...args] = process.argv.slice(2);
-  if (separator !== "--" || !executable) throw new Error("Missing agent command");
+  publisher = separator === "--ax-browser-service";
+  if (!publisher && (separator !== "--" || !executable)) throw new Error("Missing agent command");
   const { taskId, artifactRoot, origins, proxyUrl, chromiumSandbox, recordVideo, createArtifactRoot, preview } = JSON.parse(serialized);
   awaitingGuestReceipt = createArtifactRoot === true;
   const proxy = new URL(proxyUrl);
@@ -70,7 +71,12 @@ try {
     }
     return url.origin;
   }));
-  if (awaitingGuestReceipt) {
+  if (publisher) {
+    if (artifactRoot !== "/workspace/browser-artifacts" || awaitingGuestReceipt || preview !== true) {
+      throw new Error("Invalid AX browser publisher directory or mode");
+    }
+    await mkdir(artifactRoot, { mode: 0o700 });
+  } else if (awaitingGuestReceipt) {
     // AX has no Docker bind mount. Only a fresh sealed attempt makes this directory.
     if (!/^\/workspace\/\.ci-agent-runtime\/\.ci-agent\/executions\/agent-[a-f0-9]{64}\/browser-artifacts$/.test(artifactRoot)) {
       throw new Error("Invalid Guest browser artifact directory");
@@ -81,7 +87,7 @@ try {
   // destination policy even for requests that bypass Playwright interception.
   supervisor = await startPlaywrightTaskSupervisor(undefined, {
     taskId, artifactRoot, signal: controller.signal, permittedOrigins: [...allowed],
-    chromiumSandbox, recordVideo, captureFrames: createArtifactRoot === true && preview === true, proxy: { server: proxy.origin, bypass: "<-loopback>" },
+    chromiumSandbox, recordVideo, captureFrames: preview === true && (publisher || awaitingGuestReceipt), proxy: { server: proxy.origin, bypass: "<-loopback>" },
     configureContext: async context => {
       await context.route("**/*", route => allowed.has(new URL(route.request().url()).origin)
         ? route.continue()
@@ -90,15 +96,28 @@ try {
     },
   });
 
-  if (createArtifactRoot === true && preview === true) previewCleanup = publishAxPreview(artifactRoot, supervisor.latestFrame);
+  if (publisher) previewCleanup = publishAxPreview("/workspace/frame.jpg", supervisor.latestFrame);
+  else if (awaitingGuestReceipt && preview === true) {
+    previewCleanup = publishAxPreview(artifactRoot + "/.live-frame.jpg", supervisor.latestFrame);
+  }
   controller.signal.throwIfAborted();
-  child = spawn(executable, args, { stdio: "inherit", env: { ...process.env, ...supervisor.env } });
-  const [code, signal] = await once(child, "exit");
-  exitCode = code ?? 128 + (constants.signals[signal] ?? 0);
+  if (publisher) {
+    process.stdout.write(JSON.stringify(supervisor.env) + "\n");
+    const ended = once(process.stdin, "end", { signal: controller.signal });
+    process.stdin.resume();
+    await ended;
+    exitCode = 0;
+  } else {
+    child = spawn(executable, args, { stdio: "inherit", env: { ...process.env, ...supervisor.env } });
+    const [code, signal] = await once(child, "exit");
+    exitCode = code ?? 128 + (constants.signals[signal] ?? 0);
+  }
 } catch {
-  if (!receivedSignal) console.error("ci-agent: could not start the task browser owner or agent process");
+  if (publisher && receivedSignal) exitCode = 0;
+  else if (!receivedSignal) console.error("ci-agent: could not start the task browser owner or agent process");
 } finally {
   clearTimeout(killTimer);
+  if (publisher) process.stdin.pause();
   try {
     try {
       await previewCleanup?.();
@@ -111,5 +130,5 @@ try {
     console.error("ci-agent: task browser cleanup did not finish");
     if (exitCode === 0) exitCode = 1;
   }
-  process.exitCode = receivedSignal ? 128 + constants.signals[receivedSignal] : exitCode;
+  process.exitCode = receivedSignal && !publisher ? 128 + constants.signals[receivedSignal] : exitCode;
 }
