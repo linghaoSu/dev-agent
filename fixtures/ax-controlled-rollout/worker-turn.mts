@@ -17,6 +17,7 @@ import { createCredentialResolverCache } from "../../apps/server/src/credential-
 import { writeCredentialMaterial } from "../../apps/server/src/credential-storage.ts";
 import { GitLabContextProvider } from "../../apps/server/src/gitlab-context.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
@@ -67,6 +68,8 @@ const queue = createTaskQueue(`redis://${redis.host}/1`, { name: "ax-controlled-
 const prisma = new PrismaClient({ datasources: { db: { url: config.databaseUrl } } });
 const store = new PrismaTaskStore(prisma as unknown as PrismaTaskStoreClient);
 const client = new GitLabClient({ baseUrl: hostGitLab, token: config.gitlabToken });
+const withNativeWebtty = process.env.FIXTURE_NATIVE_WEBTTY === "1";
+const reporter = withNativeWebtty ? new GitLabReporter(client, "http://127.0.0.1") : undefined;
 const contextProvider = new GitLabContextProvider(client);
 const credentialDelivery = createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store) });
 let backend: Awaited<ReturnType<typeof loadAxBackend>>;
@@ -227,14 +230,14 @@ try {
   const workspaceProvider = new WorkspaceProvider({ gitlabUrl: hostGitLab, gitlabToken: config.gitlabToken,
     gitlabUsername: config.botUsername, defaultBranch: config.defaultBranch, workspaceRoot: config.workspaceRoot });
   const worker = createWorkerForQueue({ store, config, runner: docker, queue, axRollout: backend.worker,
-    credentialDelivery, gitlabClient: client, contextProvider, workspaceProvider,
+    credentialDelivery, gitlabClient: client, contextProvider, workspaceProvider, reporter,
     taskHandlers: defaultTaskHandlers(store, config, { gitlabClient: client }),
     ...workerCredentialHooks({ store, gitlab: client, cache: createCredentialResolverCache(), config }),
   });
   const finished = new Set<string>();
   queue.start(async id => {
     await worker.processTask(id);
-    if (process.env.FIXTURE_NATIVE_WEBTTY === "1") finished.add(id);
+    if (withNativeWebtty) finished.add(id);
   });
 
   const project = { id: 123, pathWithNamespace: "synthetic/project", defaultBranch: "main" };
@@ -615,7 +618,7 @@ try {
   assert.equal(await backend.worker.controlled.store.get(unlisted.id), undefined);
   assert.deepEqual(await fetch(`${fixtureWire}/receipt`).then(response => response.json()), { responseCount: 1 });
 
-  if (process.env.FIXTURE_NATIVE_WEBTTY === "1") {
+  if (withNativeWebtty) {
     stage = "native WebTTY lifecycle";
     const { verifyHostedWebtty } = await import("./webtty-session.mts");
     await verifyHostedWebtty({ config, taskId: task.id, hostGitLab, backend, db: prisma, store,

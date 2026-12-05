@@ -70,12 +70,34 @@ const fixtureOauthUsers = new Map([
   ["other", { id: 2, username: "fixture-other", state: "active" }],
 ]);
 const fixtureOauthCodes = new Map();
+const reviewNoteReceipt = { count: 0, taskLink: null, completed: false };
 const oauthJson = (reply, status, value) =>
   reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
 
 createServer(async (request, reply) => {
   const url = new URL(request.url, origin);
   if (process.env.FIXTURE_NATIVE_WEBTTY === "1") {
+    if (request.method === "POST" && url.pathname === "/api/v4/projects/123/merge_requests/1/notes") {
+      if (request.headers["private-token"] !== "synthetic-gitlab-key") return reply.writeHead(403).end();
+      let bytes = 0;
+      const fragments = [];
+      for await (const fragment of request) {
+        bytes += fragment.length;
+        if (bytes > 64 * 1024) return reply.writeHead(413).end();
+        fragments.push(fragment);
+      }
+      let body;
+      try { body = JSON.parse(Buffer.concat(fragments).toString("utf8")).body; }
+      catch { return reply.writeHead(400).end(); }
+      if (typeof body !== "string") return reply.writeHead(400).end();
+      reviewNoteReceipt.count++;
+      reviewNoteReceipt.taskLink = /http:\/\/127[.]0[.]0[.]1\/\?task=([a-f0-9-]{36})/.exec(body)?.[1] ?? null;
+      reviewNoteReceipt.completed = body.includes("CI Agent 任务已完成");
+      return oauthJson(reply, 201, { id: 12345, body: "Synthetic completed note" });
+    }
+    if (request.method === "GET" && url.pathname === "/fixture/review-note") {
+      return oauthJson(reply, 200, reviewNoteReceipt);
+    }
     if (request.method === "GET" && url.pathname === "/oauth/authorize") {
       const username = url.searchParams.get("fixture_user");
       const callback = new URL(url.searchParams.get("redirect_uri") ?? origin);
