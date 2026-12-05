@@ -222,6 +222,8 @@ export async function openPlaywrightBrowserSession(chromium, {
     profile = await mkdtemp(path.join(tmpdir(), "ci-agent-playwright-"));
     browser = await chromium.launch({
       channel: "chromium", headless: true, chromiumSandbox, timeout: START_TIMEOUT_MS,
+      // The task owner drains recording and closes Chromium in its own signal handler.
+      handleSIGTERM: false, handleSIGINT: false, handleSIGHUP: false,
       proxy,
       env: { HOME: profile, PATH: process.env.PATH, LANG: process.env.LANG },
     });
