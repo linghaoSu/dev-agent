@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { AxGuestClient, AxProcess } from "../packages/runner/src/ax/guest.ts";
 import type { AxClient } from "../packages/runner/src/ax/client.ts";
-import { recoverClosedAxSessionHistory } from "../apps/server/src/ax-session-cleanup-recovery.ts";
-import { buildAxSessionRecoveryCommand } from "../apps/server/src/ax-session-recovery-command.ts";
-import { AX_SESSION_RECOVERY_PREDECESSOR_SCRIPT, AX_SESSION_RECOVERY_PREDECESSOR_SCRIPT_SHA256 } from "../apps/server/src/ax-session-recovery-predecessor.ts";
-import { AX_SESSION_RECOVERY_PREDECESSOR_V2_SCRIPT, AX_SESSION_RECOVERY_PREDECESSOR_V2_SCRIPT_SHA256 } from "../apps/server/src/ax-session-recovery-predecessor-v2.ts";
+import { recoverClosedAxSessionHistory } from "../apps/server/src/runtime/ax/session/cleanup-recovery.ts";
+import { buildAxSessionRecoveryCommand } from "../apps/server/src/runtime/ax/session/recovery-command.ts";
+import { AX_SESSION_RECOVERY_PREDECESSOR_SCRIPT, AX_SESSION_RECOVERY_PREDECESSOR_SCRIPT_SHA256 } from "../apps/server/src/runtime/ax/session/recovery-predecessor.ts";
+import { AX_SESSION_RECOVERY_PREDECESSOR_V2_SCRIPT, AX_SESSION_RECOVERY_PREDECESSOR_V2_SCRIPT_SHA256 } from "../apps/server/src/runtime/ax/session/recovery-predecessor-v2.ts";
 import { axSessionExecutionId, axSessionSandboxName, checkpointAxSessionRuntime, readAxSessionCheckpoint,
   type AxSessionCheckpoint, type AxSessionCleanupAttempt, type AxSessionCleanupFailedAttempt } from "../apps/server/src/ax-session-runtime.ts";
 

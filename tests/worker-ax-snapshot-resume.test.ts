@@ -31,7 +31,7 @@ vi.mock("../apps/server/src/ax-source-sandbox-read.ts", async (original) => ({ .
 vi.mock("../apps/server/src/ax-task-agent.ts", async (original) => ({ ...await original<object>(), runTaskAxNativeAgent: remote.run }));
 // 2.3-6b-4: the history each AX round's execution exported, read back after the round (its own parsing is tested in
 // tests/ax-session-history.test.ts and tests/ax-task-session-history.test.ts).
-vi.mock("../apps/server/src/ax-session-history.ts", async (original) => ({ ...await original<object>(), readAxExecutionSessionHistory: remote.history }));
+vi.mock("../apps/server/src/runtime/ax/session/history.ts", async (original) => ({ ...await original<object>(), readAxExecutionSessionHistory: remote.history }));
 
 const HEAD = "a".repeat(40);
 const SANDBOX = "/workspace/.ci-agent-runtime/repositories/1-commits-view";

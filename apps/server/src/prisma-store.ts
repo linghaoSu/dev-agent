@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAxMergeRequestAsk } from "./runner-route.ts";
+import { readRetainedReviewTranscript } from "./runtime/docker/retained-review-transcript.ts";
 import {
   Prisma,
   type AgentCredential as PrismaAgentCredentialModel,
@@ -906,7 +907,7 @@ export interface PrismaTaskStoreClient {
   skillImport: PrismaSkillImportDelegate;
   skillBinding: PrismaSkillBindingDelegate;
   $queryRaw<T = unknown>(query: TemplateStringsArray | Prisma.Sql, ...values: unknown[]): Promise<T>;
-  /** Only the output filter's raw DDL and writes use it (store-profile-embeddings.ts); test doubles may leave it out. */
+  /** Fixed internal SQL writes. Tests with narrow fake delegates may omit this method. */
   $executeRaw?(query: TemplateStringsArray | Prisma.Sql, ...values: unknown[]): Promise<number>;
   $transaction<R>(
     fn: (prisma: PrismaTaskStoreTransactionClient) => Promise<R>,
@@ -1243,133 +1244,7 @@ export class PrismaTaskStore implements TaskStore {
     input: FinalizeMergeRequestReviewTaskInput,
   ): Promise<FinalizeMergeRequestReviewTaskResult> {
     return this.withSerializableRetry(() =>
-      this.prisma.$transaction(async (tx) => {
-        const taskRow = await tx.task.findUnique({ where: { id: input.taskId } });
-        if (!taskRow) {
-          throw new Error(`Task not found: ${input.taskId}`);
-        }
-        const task = taskFromRow(taskRow);
-        if (input.runOwner && task.runOwner !== input.runOwner) {
-          return { task: summarizeTask(task), shouldReport: false };
-        }
-        if (!task.mergeRequest) {
-          const row = await tx.task.update({
-            where: { id: task.id },
-            data: taskPatchData(finalTaskPatch(task, input)),
-          });
-          return { task: summarizeTask(taskFromRow(row)), shouldReport: true };
-        }
-
-        const lifecycleWhere = {
-          projectId_mergeRequestIid: {
-            projectId: task.project.id,
-            mergeRequestIid: task.mergeRequest.iid,
-          },
-        };
-        const lifecycle = await tx.mergeRequestLifecycle.findUnique({ where: lifecycleWhere });
-        if (lifecycle?.status === "CLOSED") {
-          const cancelled = await this.cancelFinalizingTask(tx, taskRow, input.completedAt);
-          return { task: summarizeTask(taskFromRow(cancelled)), shouldReport: false };
-        }
-
-        if (taskRow.status !== "PENDING" && taskRow.status !== "RUNNING") {
-          return { task: summarizeTask(task), shouldReport: false };
-        }
-
-        // AX questions own their answer, independent of the MR review slot.
-        if (isAxMergeRequestAsk(task)) {
-          if (!input.runOwner || task.status !== "RUNNING") return { task: summarizeTask(task), shouldReport: false };
-          if (!task.headSha || task.generation === undefined || lifecycle?.status !== "OPEN" ||
-              lifecycle.generation !== task.generation || lifecycle.headSha !== task.headSha) {
-            const superseded = await this.supersedeTask(tx, taskRow, input);
-            return { task: summarizeTask(taskFromRow(superseded)), shouldReport: false };
-          }
-          const finalized = await tx.task.update({
-            where: { id: task.id },
-            data: taskPatchData({ ...finalTaskPatch(task, input), lastReviewedSha: task.lastReviewedSha }),
-          });
-          return { task: summarizeTask(taskFromRow(finalized)), shouldReport: true };
-        }
-
-        // Supersede only when someone else really holds the slot: a live holder,
-        // or a lifecycle that has moved past this task's head. A pointer left on
-        // a task that already ended (cancelled outside the lifecycle-aware path)
-        // at this same head is a free slot, the reading the reservation takes;
-        // superseding on it would discard a finished review with no follow-up.
-        const activeHolder = lifecycle?.activeTaskId && !lifecycleMatchesTaskRow(lifecycle, taskRow)
-          ? await tx.task.findUnique({ where: { id: lifecycle.activeTaskId } })
-          : null;
-        if (
-          lifecycle && lifecycle.activeTaskId && !lifecycleMatchesTaskRow(lifecycle, taskRow) &&
-          ((activeHolder && isActiveTaskRow(activeHolder)) || headMovedPast(lifecycle.headSha, taskRow.headSha))
-        ) {
-          const superseded = await this.supersedeTask(tx, taskRow, input);
-          return { task: summarizeTask(taskFromRow(superseded)), shouldReport: false };
-        }
-
-        if (lifecycle?.pendingTaskId && lifecycle.pendingHeadSha === task.headSha) {
-          const duplicatePendingTask = await tx.task.findUnique({ where: { id: lifecycle.pendingTaskId } });
-          if (duplicatePendingTask && isActiveTaskRow(duplicatePendingTask)) {
-            await this.supersedeTask(tx, duplicatePendingTask, input);
-          }
-        } else if (lifecycle?.pendingTaskId && lifecycle.pendingHeadSha && lifecycle.pendingHeadSha !== task.headSha) {
-          const followUpTaskId = lifecycle.pendingTaskId;
-          const followUpHeadSha = lifecycle.pendingHeadSha;
-          const superseded = await this.supersedeTask(tx, taskRow, input);
-          await tx.mergeRequestLifecycle.update({
-            where: lifecycleWhere,
-            data: {
-              headSha: followUpHeadSha,
-              activeTaskId: followUpTaskId,
-              activeHeadSha: followUpHeadSha,
-              pendingTaskId: null,
-              pendingHeadSha: null,
-            },
-          });
-          return {
-            task: summarizeTask(taskFromRow(superseded)),
-            shouldReport: false,
-            followUpTaskId,
-          };
-        }
-
-        if (taskRow.status !== "RUNNING") {
-          return { task: summarizeTask(task), shouldReport: false };
-        }
-
-        const finalized = await tx.task.update({
-          where: { id: task.id },
-          data: taskPatchData({
-            ...finalTaskPatch(task, input),
-            reportableGeneration: task.generation ?? lifecycle?.generation ?? 1,
-            reportableHeadSha: task.headSha ?? lifecycle?.headSha ?? undefined,
-          }),
-        });
-        await tx.mergeRequestLifecycle.upsert({
-          where: lifecycleWhere,
-          create: lifecycleData({
-            projectId: task.project.id,
-            mergeRequestIid: task.mergeRequest.iid,
-            generation: task.generation ?? 1,
-            generationStartedAt: task.startedAt ?? task.createdAt,
-            containerId: task.containerId ?? "",
-            workspacePath: task.workspacePath ?? "",
-            headSha: task.headSha,
-            lastReviewedSha: input.status === "COMPLETED" ? task.headSha : lifecycle?.lastReviewedSha ?? undefined,
-            status: "OPEN",
-          }),
-          update: pruneUndefined({
-            // Never moves the head back (same rule as the in-memory store).
-            headSha: lifecycle?.headSha ?? task.headSha,
-            lastReviewedSha: input.status === "COMPLETED" ? task.headSha : lifecycleLastReviewedShaForUpdate(lifecycle),
-            activeTaskId: null,
-            activeHeadSha: null,
-            pendingTaskId: null,
-            pendingHeadSha: null,
-          }),
-        });
-        return { task: summarizeTask(taskFromRow(finalized)), shouldReport: true };
-      }, { isolationLevel: "Serializable" }),
+      this.prisma.$transaction((tx) => finalizeMergeRequestReviewInTransaction(tx, input), { isolationLevel: "Serializable" }),
     );
   }
 
@@ -1665,6 +1540,18 @@ export class PrismaTaskStore implements TaskStore {
     return this.getTask(id);
   }
 
+  async recordDockerRetainedExecution(input: import("./store.ts").DockerRetainedExecutionIntent): Promise<boolean> {
+    if (!this.prisma.$executeRaw) return false;
+    const intent = JSON.stringify(input);
+    const updated = await this.prisma.$executeRaw`UPDATE "Task" SET "dockerRetainedExecutionJson" = ${intent}::jsonb
+      WHERE id = ${input.taskId} AND status = 'RUNNING' AND "workerPhase" = 'EXECUTING'
+        AND "runOwner" = ${input.runOwner} AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+        AND "containerId" = ${input.containerName} AND "workspacePath" = ${input.workspacePath} AND "headSha" = ${input.headSha}
+        AND "runnerExecutionJson" IS NULL
+        AND ("dockerRetainedExecutionJson" IS NULL OR "dockerRetainedExecutionJson" = ${intent}::jsonb)`;
+    return updated === 1;
+  }
+
   async claimStatusNoteCreation(id: string): Promise<Task | undefined> {
     const result = await this.prisma.task.updateMany({
       where: {
@@ -1717,7 +1604,8 @@ export class PrismaTaskStore implements TaskStore {
             startedAt: optionalIso(row.startedAt) ?? input.now,
             runOwner: input.runOwner,
             runClaimUntil: input.claimUntil,
-            workerPhase: input.workerPhase,
+            workerPhase: input.preserveDockerRetainedPhase && (row.dockerRetainedExecutionJson !== null ||
+              (row.status === "RUNNING" && row.workerPhase === "EXECUTING" && row.containerId)) ? "EXECUTING" : input.workerPhase,
           }),
         });
         return taskFromRow(claimed);
@@ -1797,7 +1685,7 @@ export class PrismaTaskStore implements TaskStore {
   }
 
   async updateTaskIfReportState(input: UpdateTaskIfReportStateInput): Promise<Task | undefined> {
-    const result = await this.prisma.task.updateMany({
+    const update = {
       where: {
         id: input.id,
         reportStatus: input.reportStatus,
@@ -1805,11 +1693,26 @@ export class PrismaTaskStore implements TaskStore {
         ...reportAttemptsMatchWhere(input.reportAttempts),
       },
       data: taskPatchData(input.patch),
-    });
-    if (result.count === 0) {
-      return undefined;
-    }
-    return this.getTask(input.id);
+    };
+    const { reportStatus } = input.patch;
+    const settles = input.cleanupRetainedDockerReviewTranscript &&
+      (reportStatus === "REPORTED" || reportStatus === "SUPPRESSED" || reportStatus === "FAILED_FINAL");
+    const result = await this.prisma.task.updateMany(settles ? {
+      ...update, where: { ...update.where, dockerRetainedReviewTranscript: { is: null } },
+    } : update);
+    if (result.count) return this.getTask(input.id);
+    if (!settles) return undefined;
+
+    // Only settle a present transcript in the same transaction as its report claim.
+    const withTranscript = { ...update.where, dockerRetainedReviewTranscript: { isNot: null } };
+    if (!await this.prisma.task.findFirst({ where: withTranscript, select: { id: true } })) return undefined;
+    const settled = await this.withSerializableRetry(() => this.prisma.$transaction(async tx => {
+      const result = await tx.task.updateMany({ ...update, where: withTranscript });
+      if (!result.count) return false;
+      await tx.$queryRaw`DELETE FROM "DockerRetainedReviewTranscript" WHERE "taskId" = ${input.id} RETURNING "taskId"`;
+      return true;
+    }, { isolationLevel: "Serializable" }));
+    return settled ? this.getTask(input.id) : undefined;
   }
 
   async appendPendingMergeRequestAutoFixSource(
@@ -2105,6 +2008,10 @@ export class PrismaTaskStore implements TaskStore {
       orderBy: [{ sequence: "asc" }, { timestamp: "asc" }],
     });
     return rows.map(logFromRow);
+  }
+
+  getRetainedDockerReviewReportLogs(task: Pick<Task, "id" | "generation" | "headSha">): Promise<AgentLog[] | undefined> {
+    return readRetainedReviewTranscript(this.prisma, task);
   }
 
   async getLogPage(taskId: string, input: GetLogPageInput = {}): Promise<TaskLogPage> {
@@ -5469,17 +5376,16 @@ export class PrismaTaskStore implements TaskStore {
   }
 
   async createProxyTaskToken(input: CreateProxyTaskTokenInput): Promise<ProxyTaskTokenRecord> {
-    const row = await this.prisma.proxyTaskToken.create({
-      data: {
-        tokenHash: input.tokenHash,
-        sessionId: input.sessionId ?? null,
-        gitlabUserId: input.gitlabUserId ?? null,
-        taskId: input.taskId,
-        credentialId: input.credentialId,
-        containerId: input.containerId ?? null,
-        expiresAt: new Date(input.expiresAt),
-      },
-    });
+    // Same Task row lock as private question settlement. Ordinary callers may
+    // still issue before a Task exists, as in the legacy gateway path.
+    const [row] = await this.prisma.$queryRaw<PrismaProxyTaskTokenRow[]>(Prisma.sql`
+      WITH task_scope AS MATERIALIZED (SELECT "privateReviewQuestion" FROM "Task" WHERE id = ${input.taskId} FOR UPDATE)
+      INSERT INTO "ProxyTaskToken" ("tokenHash", "sessionId", "gitlabUserId", "taskId", "credentialId", "containerId", "expiresAt")
+      SELECT ${input.tokenHash}, ${input.sessionId ?? null}, ${input.gitlabUserId ?? null}, ${input.taskId},
+        ${input.credentialId}, ${input.containerId ?? null}, ${new Date(input.expiresAt)}
+      WHERE NOT EXISTS (SELECT 1 FROM task_scope WHERE "privateReviewQuestion")
+      RETURNING *`);
+    if (!row) throw new Error("Business tokens are unavailable for private review questions");
     return proxyTaskTokenFromRow(row);
   }
 
@@ -5854,39 +5760,6 @@ export class PrismaTaskStore implements TaskStore {
       ));
   }
 
-  private async supersedeTask(
-    tx: PrismaTaskStoreTransactionClient,
-    task: PrismaTaskRow,
-    input: FinalizeMergeRequestReviewTaskInput,
-  ): Promise<PrismaTaskRow> {
-    return tx.task.update({
-      where: { id: task.id },
-      data: taskPatchData({
-        status: "SUPERSEDED",
-        completedAt: input.completedAt,
-        errorMessage: input.errorMessage,
-      }),
-    });
-  }
-
-  private async cancelFinalizingTask(
-    tx: PrismaTaskStoreTransactionClient,
-    task: PrismaTaskRow,
-    completedAt: string,
-  ): Promise<PrismaTaskRow> {
-    if (task.status !== "PENDING" && task.status !== "RUNNING") {
-      return task;
-    }
-    return tx.task.update({
-      where: { id: task.id },
-      data: taskPatchData({
-        status: "CANCELLED",
-        completedAt,
-        errorMessage: "Merge request lifecycle is closed",
-      }),
-    });
-  }
-
   /**
    * Every Serializable transaction in this store goes through here, so one
    * policy (`transaction-retry.ts`) decides how long a P2034 / 40001 / 40P01 is
@@ -5909,6 +5782,171 @@ export class PrismaTaskStore implements TaskStore {
       setTimeout(resolve, ms);
     });
   }
+}
+
+/** Shared database-only finalization. The caller owns the Serializable transaction. */
+export async function finalizeMergeRequestReviewInTransaction(
+  tx: PrismaTaskStoreTransactionClient,
+  input: FinalizeMergeRequestReviewTaskInput,
+): Promise<FinalizeMergeRequestReviewTaskResult> {
+  const taskRow = await tx.task.findUnique({ where: { id: input.taskId } });
+  if (!taskRow) {
+    throw new Error(`Task not found: ${input.taskId}`);
+  }
+  const task = taskFromRow(taskRow);
+  if (input.runOwner && task.runOwner !== input.runOwner) {
+    return { task: summarizeTask(task), shouldReport: false };
+  }
+  if (!task.mergeRequest) {
+    const row = await tx.task.update({
+      where: { id: task.id },
+      data: taskPatchData(finalTaskPatch(task, input)),
+    });
+    return { task: summarizeTask(taskFromRow(row)), shouldReport: true };
+  }
+
+  const lifecycleWhere = {
+    projectId_mergeRequestIid: {
+      projectId: task.project.id,
+      mergeRequestIid: task.mergeRequest.iid,
+    },
+  };
+  const lifecycle = await tx.mergeRequestLifecycle.findUnique({ where: lifecycleWhere });
+  if (lifecycle?.status === "CLOSED") {
+    const cancelled = await cancelFinalizingTask(tx, taskRow, input.completedAt);
+    return { task: summarizeTask(taskFromRow(cancelled)), shouldReport: false };
+  }
+
+  if (taskRow.status !== "PENDING" && taskRow.status !== "RUNNING") {
+    return { task: summarizeTask(task), shouldReport: false };
+  }
+
+  // AX questions own their answer, independent of the MR review slot.
+  if (isAxMergeRequestAsk(task)) {
+    if (!input.runOwner || task.status !== "RUNNING") return { task: summarizeTask(task), shouldReport: false };
+    if (!task.headSha || task.generation === undefined || lifecycle?.status !== "OPEN" ||
+        lifecycle.generation !== task.generation || lifecycle.headSha !== task.headSha) {
+      const superseded = await supersedeTask(tx, taskRow, input);
+      return { task: summarizeTask(taskFromRow(superseded)), shouldReport: false };
+    }
+    const finalized = await tx.task.update({
+      where: { id: task.id },
+      data: taskPatchData({ ...finalTaskPatch(task, input), lastReviewedSha: task.lastReviewedSha }),
+    });
+    return { task: summarizeTask(taskFromRow(finalized)), shouldReport: true };
+  }
+
+  // Supersede only when someone else really holds the slot: a live holder,
+  // or a lifecycle that has moved past this task's head. A pointer left on
+  // a task that already ended (cancelled outside the lifecycle-aware path)
+  // at this same head is a free slot, the reading the reservation takes;
+  // superseding on it would discard a finished review with no follow-up.
+  const activeHolder = lifecycle?.activeTaskId && !lifecycleMatchesTaskRow(lifecycle, taskRow)
+    ? await tx.task.findUnique({ where: { id: lifecycle.activeTaskId } })
+    : null;
+  if (
+    lifecycle && lifecycle.activeTaskId && !lifecycleMatchesTaskRow(lifecycle, taskRow) &&
+    ((activeHolder && isActiveTaskRow(activeHolder)) || headMovedPast(lifecycle.headSha, taskRow.headSha))
+  ) {
+    const superseded = await supersedeTask(tx, taskRow, input);
+    return { task: summarizeTask(taskFromRow(superseded)), shouldReport: false };
+  }
+
+  if (lifecycle?.pendingTaskId && lifecycle.pendingHeadSha === task.headSha) {
+    const duplicatePendingTask = await tx.task.findUnique({ where: { id: lifecycle.pendingTaskId } });
+    if (duplicatePendingTask && isActiveTaskRow(duplicatePendingTask)) {
+      await supersedeTask(tx, duplicatePendingTask, input);
+    }
+  } else if (lifecycle?.pendingTaskId && lifecycle.pendingHeadSha && lifecycle.pendingHeadSha !== task.headSha) {
+    const followUpTaskId = lifecycle.pendingTaskId;
+    const followUpHeadSha = lifecycle.pendingHeadSha;
+    const superseded = await supersedeTask(tx, taskRow, input);
+    await tx.mergeRequestLifecycle.update({
+      where: lifecycleWhere,
+      data: {
+        headSha: followUpHeadSha,
+        activeTaskId: followUpTaskId,
+        activeHeadSha: followUpHeadSha,
+        pendingTaskId: null,
+        pendingHeadSha: null,
+      },
+    });
+    return {
+      task: summarizeTask(taskFromRow(superseded)),
+      shouldReport: false,
+      followUpTaskId,
+    };
+  }
+
+  if (taskRow.status !== "RUNNING") {
+    return { task: summarizeTask(task), shouldReport: false };
+  }
+
+  const finalized = await tx.task.update({
+    where: { id: task.id },
+    data: taskPatchData({
+      ...finalTaskPatch(task, input),
+      reportableGeneration: task.generation ?? lifecycle?.generation ?? 1,
+      reportableHeadSha: task.headSha ?? lifecycle?.headSha ?? undefined,
+    }),
+  });
+  await tx.mergeRequestLifecycle.upsert({
+    where: lifecycleWhere,
+    create: lifecycleData({
+      projectId: task.project.id,
+      mergeRequestIid: task.mergeRequest.iid,
+      generation: task.generation ?? 1,
+      generationStartedAt: task.startedAt ?? task.createdAt,
+      containerId: task.containerId ?? "",
+      workspacePath: task.workspacePath ?? "",
+      headSha: task.headSha,
+      lastReviewedSha: input.status === "COMPLETED" ? task.headSha : lifecycle?.lastReviewedSha ?? undefined,
+      status: "OPEN",
+    }),
+    update: pruneUndefined({
+      // Never moves the head back (same rule as the in-memory store).
+      headSha: lifecycle?.headSha ?? task.headSha,
+      lastReviewedSha: input.status === "COMPLETED" ? task.headSha : lifecycleLastReviewedShaForUpdate(lifecycle),
+      activeTaskId: null,
+      activeHeadSha: null,
+      pendingTaskId: null,
+      pendingHeadSha: null,
+    }),
+  });
+  return { task: summarizeTask(taskFromRow(finalized)), shouldReport: true };
+}
+
+async function supersedeTask(
+  tx: PrismaTaskStoreTransactionClient,
+  task: PrismaTaskRow,
+  input: FinalizeMergeRequestReviewTaskInput,
+): Promise<PrismaTaskRow> {
+  return tx.task.update({
+    where: { id: task.id },
+    data: taskPatchData({
+      status: "SUPERSEDED",
+      completedAt: input.completedAt,
+      errorMessage: input.errorMessage,
+    }),
+  });
+}
+
+async function cancelFinalizingTask(
+  tx: PrismaTaskStoreTransactionClient,
+  task: PrismaTaskRow,
+  completedAt: string,
+): Promise<PrismaTaskRow> {
+  if (task.status !== "PENDING" && task.status !== "RUNNING") {
+    return task;
+  }
+  return tx.task.update({
+    where: { id: task.id },
+    data: taskPatchData({
+      status: "CANCELLED",
+      completedAt,
+      errorMessage: "Merge request lifecycle is closed",
+    }),
+  });
 }
 
 /** What terminal retention keeps of a candidate row across pages. */

@@ -1,0 +1,47 @@
+name: Verify Docker Issue plan retry
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/docker-issue-plan.yml"
+      - "fixtures/docker-issue-plan/**"
+      - "tests/e2e/fixtures/fake-agent/**"
+      - "scripts/e2e-bundle-fake-codex.mjs"
+      - "apps/server/src/http/issue-plan.ts"
+      - "apps/server/src/http/gitlab-webhook.ts"
+      - "apps/server/src/worker.ts"
+      - "apps/server/src/workspace.ts"
+      - "apps/server/src/plan-artifacts.ts"
+      - "packages/gitlab/src/client.ts"
+      - "packages/runner/src/docker-runner.ts"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-issue-plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - run: pnpm install --frozen-lockfile
+      - name: Build a disposable network-disabled runner fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/issue-plan-fixture"
+          node scripts/e2e-bundle-fake-codex.mjs "$RUNNER_TEMP/issue-plan-fixture/fake-codex"
+          docker build --network none -t docker-issue-plan:fixture -f - "$RUNNER_TEMP/issue-plan-fixture" <<'DOCKERFILE'
+          FROM node:26-bookworm-slim
+          COPY fake-codex /opt/fixture/fake-codex
+          DOCKERFILE
+          echo "ISSUE_PLAN_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-issue-plan:fixture)" >> "$GITHUB_ENV"
+      - name: Exercise normal issue webhook, runner, and Draft writeback
+        run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts

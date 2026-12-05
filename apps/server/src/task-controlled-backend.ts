@@ -12,6 +12,9 @@ import type { TaskQueueStore } from "./store.ts";
 
 const MANIFEST = "/opt/ci-agent/codex-controlled-image-pins.json";
 const GUEST = "/usr/local/bin/ax-task-runner";
+// The pinned native Codex ELF can exceed 290 MB. The Guest deadline covers
+// the whole stream, including cold reads and transport through the router.
+const IMAGE_EXECUTABLE_READ_TIMEOUT_MS = 30_000;
 const ANCHOR = Object.freeze(["/usr/local/bin/node", "-e", "setInterval(()=>{},2147483647)"]);
 const HELPERS = { bridgeModuleHash: "codex-controlled-bridge.mjs", censusModuleHash: "codex-controlled-quiescence.mjs",
   environmentModuleHash: "codex-controlled-environment.mjs", executeModuleHash: "ax-execute.mjs" } as const;
@@ -197,6 +200,7 @@ async function readCreation(input: Scope, intent: BackendIntent): Promise<ActorC
   if (actor.actorTemplate.atespace !== intent.ref.atespace || !new RegExp(`^${intent.ref.name}-tmpl-[a-f0-9]{8}$`).test(actor.actorTemplate.name)) fail("dedicated_template_required");
   const template = await input.substrate.getActorTemplate(actor.actorTemplate, input.signal);
   const container = template?.containers?.[0];
+  const workspaceMount = container?.volumeMounts[0];
   // Substrate's gVisor OCI creation contract starts each container in a new
   // PID namespace (the `pid` namespace entry has no host/join path):
   // github.com/agent-substrate/substrate/blob/944abe3278b895ccbf5d45555a49dd0f2f6ceae7/internal/ocispec/ocispec.go
@@ -207,7 +211,8 @@ async function readCreation(input: Scope, intent: BackendIntent): Promise<ActorC
     || !uuid(template.metadata.uid) || actor.status.currentActorTemplateUid !== template.metadata.uid
     || template.containers.length !== 1 || !container || container.name !== "guest" || container.image !== intent.image
     || !same(container.command, [GUEST]) || (container.args?.length ?? 0)
-    || !same(container.volumeMounts, [{ name: "workspace", mountPath: "/workspace" }])
+    || container.volumeMounts.length !== 1 || workspaceMount?.name !== "workspace" || workspaceMount.mountPath !== "/workspace"
+    || workspaceMount.readOnly === true
     || template.sandboxConfig?.sandboxClass !== 1 || template.sandboxConfig.configName !== "gvisor-default") fail("immutable_dedicated_guest_required");
   if (intent.workerOptIn && (!template.workerSelector || !same(template.workerSelector, { matchLabels: { "ate.dev/worker-opt-in": intent.workerOptIn } }))) fail("template_worker_opt_in_unconfirmed");
   await claimed(input);
@@ -238,7 +243,7 @@ async function readImage(input: Scope, ref: AxTaskRef): Promise<{ manifest: Imag
   try { manifest = JSON.parse(bytes.toString("utf8")); } catch { fail("invalid_image_manifest"); }
   validateManifest(manifest);
   for (const identity of Object.values(manifest.executables)) {
-    if (await readDigest(input, ref, identity.path, 512 * 1024 * 1024) !== identity.sha256) fail("image_executable_hash_changed");
+    if (await readDigest(input, ref, identity.path, 512 * 1024 * 1024, IMAGE_EXECUTABLE_READ_TIMEOUT_MS) !== identity.sha256) fail("image_executable_hash_changed");
   }
   for (const [key, filename] of Object.entries(HELPERS)) {
     if (await readDigest(input, ref, `/opt/ci-agent/${filename}`, 1024 * 1024) !== manifest.helpers[key as keyof typeof HELPERS]) fail("image_helper_hash_changed");
@@ -265,9 +270,9 @@ async function readBounded(input: Scope, ref: AxTaskRef, filename: string, limit
   if (!bytes) fail("empty_image_file");
   return Buffer.concat(chunks);
 }
-async function readDigest(input: Scope, ref: AxTaskRef, filename: string, limit: number): Promise<string> {
+async function readDigest(input: Scope, ref: AxTaskRef, filename: string, limit: number, timeoutMs?: number): Promise<string> {
   const hash = createHash("sha256"); let bytes = 0;
-  try { for await (const chunk of input.guest.readFile(ref, filename, input.signal)) {
+  try { for await (const chunk of input.guest.readFile(ref, filename, input.signal, timeoutMs)) {
     bytes += chunk.length; if (bytes > limit) fail("image_file_limit"); hash.update(chunk);
   } } catch (error) { readFailure(error, filename); }
   if (!bytes) fail("empty_image_file");

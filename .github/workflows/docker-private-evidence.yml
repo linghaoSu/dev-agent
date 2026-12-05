@@ -4,7 +4,27 @@ on:
   pull_request:
     paths:
       - ".github/workflows/docker-private-evidence.yml"
+      - "apps/server/src/ax-mr-ask-context.ts"
+      - "apps/server/src/ax-mr-ask-readonly.ts"
+      - "apps/server/src/modules/review-view/docker-question-dispatch.ts"
+      - "apps/server/src/modules/review-view/docker-question-execution.ts"
+      - "apps/server/src/modules/review-view/docker-question-provider.ts"
+      - "apps/server/src/modules/review-view/private-question-composition.ts"
+      - "apps/server/src/worker.ts"
+      - "apps/server/src/credential-resolver.ts"
+      - "apps/server/src/credential-storage.ts"
+      - "apps/server/src/outbound-http.ts"
+      - "apps/server/src/modules/review-view/docker-question-responses.ts"
+      - "apps/server/src/modules/review-view/docker-question-relay.ts"
+      - "apps/server/src/modules/review-view/question-evidence.ts"
+      - "apps/server/src/modules/review-view/question-task-postgres.ts"
+      - "apps/server/src/modules/review-view/http/questions.ts"
+      - "apps/server/src/modules/review-view/question-service.ts"
+      - "apps/server/src/modules/review-view/ask-store-postgres.ts"
+      - "apps/server/prisma/migrations/**"
+      - "docker/postgres.Dockerfile"
       - "docker/runner.Dockerfile"
+      - "docker/private-evidence-responses.mjs"
       - "fixtures/docker-private-evidence/**"
       - "packages/runner/src/docker-private-evidence.ts"
       - "packages/runner/src/commands.ts"
@@ -18,7 +38,7 @@ permissions:
 jobs:
   docker-private-evidence:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,7 +59,28 @@ jobs:
           ARG CODEX_VERSION
           RUN npm install -g "@openai/codex@$CODEX_VERSION" && test "$(codex --version)" = "codex-cli $CODEX_VERSION"
           COPY fixtures/docker-private-evidence/provider.mjs tests/helpers/codex-responses-fixture.mjs /fixture/
+          COPY docker/private-evidence-responses.mjs /opt/ci-agent/private-evidence-responses.mjs
+          LABEL io.dev-agent.private-question.responses="1"
           DOCKERFILE
           printf "EVIDENCE_FIXTURE_IMAGE=%s\n" "$(docker image inspect --format "{{.Id}}" private-evidence-fixture)" >> "$GITHUB_ENV"
-      - name: Check fixed evidence, isolation and actual container removal
-        run: pnpm exec tsx fixtures/docker-private-evidence/verify.ts
+      - name: Verify the Docker claim against migrated PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build -f docker/postgres.Dockerfile -t private-evidence-postgres .
+          postgres="$(docker run -d --rm -p 127.0.0.1::5432 \
+            -e POSTGRES_PASSWORD=integration -e POSTGRES_DB=ci_agent_test private-evidence-postgres)"
+          trap 'docker stop "$postgres" ${redis:+"$redis"} >/dev/null' EXIT
+          redis="$(docker run -d --rm -p 127.0.0.1::6379 redis:7-alpine)"
+          redis_port="$(docker port "$redis" 6379/tcp)"
+          export EVIDENCE_FIXTURE_REDIS="redis://127.0.0.1:${redis_port##*:}"
+          port="$(docker port "$postgres" 5432/tcp)"
+          for attempt in {1..30}; do
+            if docker exec "$postgres" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
+            test "$attempt" -lt 30
+            sleep 1
+          done
+          export TEST_DATABASE_URL="postgresql://postgres:integration@127.0.0.1:${port##*:}/ci_agent_test"
+          export ALLOW_TEST_DATABASE_RESET=1
+          pnpm --filter @ci-agent/server prisma:generate
+          pnpm exec tsx fixtures/docker-private-evidence/verify.ts

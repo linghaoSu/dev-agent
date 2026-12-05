@@ -3,7 +3,7 @@ import type { ProfileInjectionRecord } from "@ci-agent/shared";
 import path from "node:path";
 import { hostAgentInputWriter } from "./agent-input-writer.ts";
 import { GitLabClient, type CreateDraftMergeRequestRequest, type GitLabCreatedMergeRequest } from "@ci-agent/gitlab";
-import type { AgentRunner, BatchExecutionOptions } from "@ci-agent/runner";
+import { RetainedDockerExecUnconfirmedError, type AgentRunner, type BatchExecutionOptions } from "@ci-agent/runner";
 import { codexForkFrame, codexStartedThreadId, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
@@ -11,7 +11,7 @@ import type { PromptContribution, ReviewContextPort } from "./ports/review-conte
 import type { ModulePorts } from "./ports/capability-module.ts";
 import type { TaskExecutionCancellation } from "./ports/task-execution-cancellation.ts";
 import type { SavedTaskExecutionRecovery } from "./ports/task-execution-recovery.ts";
-import type { PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
+import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
 import type { ReviewLifecycleHooks } from "./ports/review-lifecycle.ts";
 import {
   reviewHooksAfterWriteback as dispatchAfterWriteback,
@@ -134,7 +134,7 @@ import { withWorkspaceGitLog } from "./workspace-git-retry.ts";
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
 import { workspaceAcquiredLog, workspaceBusyRetryDelayMs, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
-import { resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
+import { readPinnedIssuePlanMarkdown, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
 import { IssuePolicyError, STALE_ISSUE_CONTEXT_MESSAGE, UNKNOWN_ISSUE_CONTEXT_FRESHNESS_MESSAGE, approvedIssueBranchName, approvedIssueCommitSubject, approvedPlanPayload, formatPlanArtifactSubagentDetails, hasIssueContextFreshnessWarning, hasStaleIssueContextWarning, isApprovedIssueImplementationTask, isApprovedMergeRequestPlanImplementationTask, isIssueContextTask, isIssueImplementationTask, isIssuePlanTask, isMergeRequestPlanTask, issueImplementationCommitBody, issueImplementationDraftDescription, taskWritesToRepo } from "./worker-support/issue-plan.ts";
 import { ReportWritebackTimeoutError, StatusNoteCreationInProgressError, allowsReviewedHeadRerun, buildPlanArchiveUrl, codexSessionBindingForCurrentTask, generationForLegacyMergeRequestTask, invalidReportRetryPatch, isAutomaticMergeRequestReviewTask, isRecoverableReportStatus, isRunnerInfrastructureExitCode, isStandaloneMergeRequestFixTask, mergeRequestContainerName, mergeRequestContextPriorityNoteIds, mergeRequestContextSelector, messageFromError, nativeResumeBindingForTask, nativeResumeBindingInvalidReason, processDelayMs, processTaskRunOwner, redactPlanArtifactSecret, releaseProcessClaimPatch, runnerContextTargetForTask, summarizePlanAnnotationError, summarizeWorkerTask } from "./worker-support/misc.ts";
 import { createTaskRunState, type TaskRunState } from "./worker-support/task-run-state.ts";
@@ -154,6 +154,11 @@ type WorkerWorkspaceProvider =
     WorkspaceProvider,
     "commitAndPushIssueBranch" | "configureLocalGitIdentity" | "getWorkspaceChanges" | "fetchMergeRequestCommits"
   >>;
+
+function canUseRetainedDockerReviewTranscript(task: Task): boolean {
+  return task.status === "COMPLETED" && task.trigger === "SLASH_REVIEW" && task.agent === "codex" &&
+    Boolean(task.mergeRequest) && !task.privateReviewQuestion && !task.runnerExecution && savedRunnerRoute(task) !== "ax";
+}
 
 /** H4: the key of one run in Worker.agentSettledRuns. */
 function agentRunKey(taskId: string, runOwner: string): string {
@@ -317,6 +322,7 @@ export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionReco
 };
 
 type PrivateQuestionRuntime = PrivateReviewQuestionTask & {
+  dispatchDocker?: DispatchDockerPrivateQuestion;
   readEvidence(task: Task, runOwner: string, signal: AbortSignal): Promise<string | undefined>;
 };
 
@@ -897,6 +903,22 @@ export class Worker {
       return undefined;
     }
     const privateQuestion = task.privateReviewQuestion === true;
+    if (privateQuestion && savedRunnerRoute(task) === "docker") {
+      if (task.trigger === "SESSION_ASK" && task.agent === "codex" && !task.command &&
+          (task.status === "PENDING" || task.runOwner)) {
+        const runOwner = processTaskRunOwner();
+        await this.preparation.privateQuestions?.dispatchDocker?.({
+          taskId, runOwner, signal: runnerAbortController.signal,
+          expiredRunOwner: task.status === "RUNNING" ? task.runOwner : undefined,
+          claimUntil: new Date(Date.now() + PROCESS_TASK_CLAIM_TIMEOUT_MS),
+          watchClaim: () => this.startRunnerCancellationWatcher(taskId, runOwner, runnerAbortController, () => undefined, undefined, true),
+        }).catch(async () => {
+          // The database owns retries. A failed BullMQ job retains this task's stable job ID.
+          await this.store.addLog(taskId, "system", "Private Docker question delivery interrupted; waiting for recovery").catch(() => undefined);
+        });
+      }
+      return undefined;
+    }
     if (privateQuestion && (!this.preparation.privateQuestions || savedRunnerRoute(task) !== "ax" || !this.axFor(task) ||
         task.trigger !== "SESSION_ASK" || task.agent !== "codex" || task.command !== undefined)) return undefined;
     const laneHandler = privateQuestion ? undefined : this.preparation.taskHandlers?.registry.forTrigger(task.trigger);
@@ -977,12 +999,16 @@ export class Worker {
     }
 
     if (this.axLoaded && runnerAbortController.signal.aborted) return undefined;
+    // PostgreSQL preserves the original retained Docker phase inside the claim
+    // transaction. A stale pre-claim read must not permit checkout or redispatch.
+    const retainedDocker = !axRuntime && Boolean(task.mergeRequest) && agentHandler?.workspace !== "snapshot";
     const now = new Date();
     const runningTask = await this.store.claimProcessTask({
       taskId: task.id,
       runOwner: processTaskRunOwner(),
       claimUntil: new Date(now.getTime() + PROCESS_TASK_CLAIM_TIMEOUT_MS).toISOString(),
       workerPhase: "PREPARING",
+      preserveDockerRetainedPhase: retainedDocker,
       now: now.toISOString(),
     });
     if (!runningTask) {
@@ -993,7 +1019,17 @@ export class Worker {
       await this.store.addLog(task.id, "system", "Process claim missing run owner");
       return undefined;
     }
-    if (!privateQuestion && !runnerAbortController.signal.aborted && task.status === "RUNNING" && await this.classifyRecoveredMergeRequestTask(runningTask)) {
+    const retainedExecutionUnconfirmed = retainedDocker && runningTask.workerPhase === "EXECUTING";
+    if (!privateQuestion && !runnerAbortController.signal.aborted && task.status === "RUNNING" &&
+        await this.classifyRecoveredMergeRequestTask(runningTask, retainedExecutionUnconfirmed)) {
+      return undefined;
+    }
+    if (retainedExecutionUnconfirmed) {
+      const reason = "A previous retained Docker execution is unconfirmed. Its workspace was preserved without restarting it.";
+      if (task.errorMessage !== reason &&
+          await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { errorMessage: reason })) {
+        await this.store.addLog(task.id, "system", reason);
+      }
       return undefined;
     }
     if (unstartedAxClaim) return this.requeueUnstartedAxClaim(runningTask, runOwner);
@@ -1964,9 +2000,19 @@ export class Worker {
             onStdout: (line: string) => sink("stdout", line),
             onStderr: (line: string) => sink("stderr", line),
           };
-          return executionTask.containerId
-            ? await this.runner.executePromptInContainer({ ...options, containerName: executionTask.containerId }, events)
-            : await this.runner.executePrompt(options, events);
+          const launchTask = executionTask;
+          const { id, containerId: containerName, workspacePath, headSha } = launchTask;
+          if (!containerName) return this.runner.executePrompt(options, events);
+          return this.runner.executePromptInContainer({ ...options, containerName,
+            bindEngineExec: launchTask.trigger === "SLASH_REVIEW" && launchTask.agent === "codex" &&
+              !admitted.agentHandler?.runAgent && !runnerContextPreparation.codexResumeSessionId && !options.continuation,
+            beforeRetainedDispatch: async ({ containerId, imageId, engine }) => {
+              const current = await this.ensureTaskRunnableForRunner(launchTask, runOwner);
+              return Boolean(workspacePath && headSha && current.containerId === containerName &&
+                current.workspacePath === workspacePath && current.headSha === headSha &&
+                await this.store.recordDockerRetainedExecution({ taskId: id, runOwner, containerName,
+                  containerId, imageId, workspacePath, headSha, ...engine }));
+            } }, events);
         };
 
         /**
@@ -2507,6 +2553,10 @@ export class Worker {
         ? "Task runner stopped because task is no longer owned by this worker"
         : "Task failure ignored because claim owner changed";
       await this.store.addLog(task.id, "system", `${prefix}: ${message}`);
+      return;
+    }
+    if (!admitted.ax && error instanceof RetainedDockerExecUnconfirmedError && currentTask.status === "RUNNING") {
+      await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { errorMessage: message });
       return;
     }
     if (state.axStatusNoteDrainFailed) throw error;
@@ -3641,7 +3691,7 @@ export class Worker {
         log(`AX session of stage ${stage} not carried: no completed result`);
         return;
       }
-      const { readAxExecutionSessionHistory } = await import("./ax-session-history.ts");
+      const { readAxExecutionSessionHistory } = await import("./runtime/ax/session/history.ts");
       const history = await readAxExecutionSessionHistory({ guest: ax.guest, task, execution: result.execution, exitCode: result.exitCode,
         sourceWorkspace: task.workspacePath, workspace: task.workspacePath, credentialId: providerResolvedFromTask(task)?.credentialId, currentSecrets });
       if (history.status !== "resumed") {
@@ -3692,6 +3742,10 @@ export class Worker {
       return { ...previous, sessionId: undefined, contextSnapshotId: undefined, contextFetchedAt: undefined,
         staleLifecycleReference: artifact.generation !== (task.generation ?? 1), planMarkdown: this.persistRedactorFor([]).redact(markdown) };
     }
+    const pinnedIssuePlan = reuse.inheritContext && reuse.target === "issue_plan" &&
+        task.trigger === "ISSUE_PLAN_REVISED" && previous.source === "plan_artifact"
+      ? await readPinnedIssuePlanMarkdown(this.store, task, previous, this.persistRedactorFor([]))
+      : undefined;
     const recentLogs = previous.taskId
       ? (await this.store.getLogs(previous.taskId)).slice(-8).map((log) => ({
           stream: log.stream,
@@ -3706,6 +3760,7 @@ export class Worker {
         : undefined;
     return {
       ...previous,
+      ...(pinnedIssuePlan ? { planMarkdown: pinnedIssuePlan.markdown, planMarkdownAllowsNativeResume: true as const } : {}),
       ...(recentLogs?.length ? { recentLogs } : {}),
       ...(contextSnapshot ? { contextSnapshot } : {}),
     };
@@ -4451,6 +4506,7 @@ export class Worker {
       reportAttempts: task.reportAttempts ?? 0,
       nextReportAt: task.nextReportAt,
       patch,
+      ...(canUseRetainedDockerReviewTranscript(task) ? { cleanupRetainedDockerReviewTranscript: true } : {}),
     });
   }
 
@@ -5105,12 +5161,18 @@ export class Worker {
   /**
    * Human turns stay visible in task history, but only the final original AUTO
    * turn of a controlled task supplies a report or approval-plan artifact.
-   * Every other task (all Docker tasks) returns its stored logs unchanged.
+   * A recovered Docker review uses the complete report transcript from its receipt.
    */
   private async agentReportLogs(task: Task): Promise<AgentLog[]> {
     const payload = task.payload as Record<string, unknown> | undefined;
     const checkpoint = task.runnerExecution as (NonNullable<Task["runnerExecution"]> & { controlledRuntime?: unknown }) | undefined;
-    if (!checkpoint?.controlledRuntime && !payload?.runnerControlledStop && !payload?.runnerControlledBackend) return this.store.getLogs(task.id);
+    if (!checkpoint?.controlledRuntime && !payload?.runnerControlledStop && !payload?.runnerControlledBackend) {
+      if (canUseRetainedDockerReviewTranscript(task)) {
+        const recovered = await this.store.getRetainedDockerReviewReportLogs?.(task);
+        if (recovered) return recovered;
+      }
+      return this.store.getLogs(task.id);
+    }
     const current = await this.store.getTask(task.id) ?? task;
     const currentPayload = current.payload as Record<string, unknown> | undefined;
     const currentCheckpoint = current.runnerExecution as (NonNullable<Task["runnerExecution"]> & { controlledRuntime?: unknown }) | undefined;
@@ -7322,7 +7384,7 @@ export class Worker {
     return false;
   }
 
-  private async classifyRecoveredMergeRequestTask(task: Task): Promise<boolean> {
+  private async classifyRecoveredMergeRequestTask(task: Task, retainedExecutionUnconfirmed: boolean): Promise<boolean> {
     if (!task.mergeRequest || !isAutomaticMergeRequestReviewTask(task)) {
       return false;
     }
@@ -7365,6 +7427,9 @@ export class Worker {
       }
       return true;
     }
+    // A newer head in the same generation reuses this checkout. Leave its
+    // pending review behind the current task until the original exec is resolved.
+    if (retainedExecutionUnconfirmed) return false;
     if (task.generation === undefined) {
       const updated = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", task.runOwner ?? "", {
         generation,

@@ -26,8 +26,13 @@ import (
 func TestAXSeleniumScreenshot(t *testing.T) {
 	image := os.Getenv("AX_SELENIUM_FIXTURE_IMAGE")
 	marker := os.Getenv("FIXTURE_MARKER")
+	broker, brokerErr := netip.ParseAddr(os.Getenv("AX_SELENIUM_BROKER_IP"))
+	primaryGrant, otherGrant := os.Getenv("AX_SELENIUM_PRIMARY_GRANT"), os.Getenv("AX_SELENIUM_OTHER_GRANT")
+	validGrant := regexp.MustCompile(`^[a-f0-9]{48}$`)
 	grid, err := netip.ParseAddr(os.Getenv("AX_SELENIUM_GRID_IP"))
 	if e2e.KubeContext != "kind-ax-selenium" || err != nil || !grid.Is4() || !grid.IsPrivate() ||
+		brokerErr != nil || !broker.Is4() || !broker.IsPrivate() || broker == grid ||
+		!validGrant.MatchString(primaryGrant) || !validGrant.MatchString(otherGrant) || primaryGrant == otherGrant ||
 		!regexp.MustCompile(`^localhost:5001/ax-selenium@sha256:[a-f0-9]{64}$`).MatchString(image) ||
 		!regexp.MustCompile(`^ax-selenium-[0-9]+-[0-9]+$`).MatchString(marker) {
 		t.Fatal("requires the disposable Kind cluster, immutable fixture and its private Grid address")
@@ -51,7 +56,9 @@ func TestAXSeleniumScreenshot(t *testing.T) {
 				Name: "screenshot", Image: image,
 				Env: []*ateapipb.EnvVar{
 					{Name: "FIXTURE_MARKER", Value: marker},
-					{Name: "SELENIUM_REMOTE_URL", Value: "http://" + grid.String() + ":4444/wd/hub"},
+					{Name: "SELENIUM_REMOTE_URL", Value: "http://" + broker.String() + ":4444/" + primaryGrant + "/wd/hub"},
+					{Name: "GRID_DIRECT_URL", Value: "http://" + grid.String() + ":4444/wd/hub"},
+					{Name: "OTHER_TASK_GRANT", Value: otherGrant},
 				},
 				Readyz: &ateapipb.ContainerReadyz{
 					HttpGet: &ateapipb.HTTPGetAction{Port: 80, Path: "/readyz"}, TimeoutSeconds: 30,
@@ -71,7 +78,7 @@ func TestAXSeleniumScreenshot(t *testing.T) {
 		defer cancel()
 		_, _ = api.DeleteActor(ctx, &ateapipb.DeleteActorRequest{Actor: ref.ToObjectRef(), AnyState: true})
 	})
-	e2e.EnsureEgressPolicy(t, ctx, clients, ref.ToObjectRef(), e2e.EgressAllowCIDRs(grid.String()+"/32"))
+	e2e.EnsureEgressPolicy(t, ctx, clients, ref.ToObjectRef(), e2e.EgressAllowCIDRs(broker.String()+"/32"))
 	if _, err := api.ResumeActor(ctx, &ateapipb.ResumeActorRequest{Actor: ref.ToObjectRef()}); err != nil {
 		t.Fatalf("resume browser actor: %v", err)
 	}
@@ -106,7 +113,9 @@ func TestAXSeleniumScreenshot(t *testing.T) {
 	body, err := io.ReadAll(io.LimitReader(response.Body, 128*1024))
 	response.Body.Close()
 	if err != nil || response.StatusCode != 200 || response.Header.Get("Content-Type") != "image/png" ||
-		response.Header.Get("X-Fixture-Marker") != marker {
+		response.Header.Get("X-Fixture-Marker") != marker ||
+		response.Header.Get("X-Fixture-Grid-Access") != "broker-only" ||
+		response.Header.Get("X-Fixture-Foreign-Delete") != "denied" {
 		if response.StatusCode == 502 && len(body) < 100 {
 			t.Fatalf("Guest fixture HTTP 502: %s", body)
 		}

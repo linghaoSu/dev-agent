@@ -172,6 +172,14 @@ export class GitLabE2eClient {
     });
   }
 
+  async findBranchesByPrefix(prefix: string): Promise<string[]> {
+    const query = new URLSearchParams({ search: `^${prefix}`, per_page: "100" });
+    const branches = await this.request<Array<{ name: string }>>(
+      this.options.botToken, "GET", `${this.projectPath}/repository/branches?${query}`,
+    );
+    return branches.map(({ name }) => name).filter(name => name.startsWith(prefix));
+  }
+
   async deleteBranch(branchName: string): Promise<void> {
     await this.request(
       this.options.botToken,

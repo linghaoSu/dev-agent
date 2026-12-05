@@ -161,16 +161,20 @@ describe("fake-boundary rollout smoke", () => {
       const initialArtifact = await store.getIssuePlanArtifactForTask(initial.id);
       expect(initialArtifact).toBeDefined();
       const revisionContext = "synthetic-revision-context-only-in-prior-task-log";
-      expect(await readFile(initialArtifact!.sourcePath, "utf8")).not.toContain(revisionContext);
+      const artifactOnlyLine = `Task: ${initial.id}`;
+      const source = await readFile(initialArtifact!.sourcePath, "utf8");
+      expect(source.split("\n")).toContain(artifactOnlyLine);
+      expect(source).not.toContain(revisionContext);
+      expect((await store.getLogs(initial.id)).some(({ message }) => message.split("\n").includes(artifactOnlyLine))).toBe(false);
       await store.addLog(initial.id, "stderr", revisionContext);
 
       const revised = await planCommand("/plan revise preserve the rollback step", 602, "COMPLETED");
       const revisedArtifact = await store.getIssuePlanArtifactForTask(revised.id);
       expect(revisedArtifact?.id).toBeDefined();
       expect(revisedArtifact?.id).not.toBe(initialArtifact?.id);
-      expect(runner.executePrompt.mock.calls[1]?.[0]).toEqual(expect.objectContaining({
-        prompt: expect.stringContaining(revisionContext),
-      }));
+      const revisionRun = runner.executePrompt.mock.calls[1]?.[0] as { prompt: string };
+      expect(revisionRun.prompt).toContain(revisionContext);
+      expect(revisionRun.prompt.split("\n")).toContain(artifactOnlyLine);
 
       runner.executePrompt.mockImplementationOnce(async (_options, events) => {
         events.onStderr("synthetic failure before writeback");

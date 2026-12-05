@@ -1,0 +1,32 @@
+name: Verify one-shot Docker result recovery
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/docker-batch-result.yml'
+      - 'fixtures/docker-batch-result/**'
+      - 'packages/runner/src/docker-batch-result.ts'
+      - 'pnpm-lock.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-batch-result:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      FIXTURE_RUNNER_IMAGE: ghcr.io/linghaosu/dev-agent-runner@sha256:6e97d40c77eb98bb42ee6de032f66992ea54b14cb9cc568e0dbe1c54cd6d814b
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - run: pnpm install --frozen-lockfile
+      - run: docker pull --platform linux/amd64 "$FIXTURE_RUNNER_IMAGE"
+      - run: pnpm exec tsx fixtures/docker-batch-result/recover.mts

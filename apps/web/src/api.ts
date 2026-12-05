@@ -220,6 +220,7 @@ export interface TaskDetail {
   subagentThreads?: CodexSubagentThread[];
   browserArtifacts?: BrowserArtifactsPreview;
   browserPreviewUrl?: string;
+  browserPreviewStatus?: "pending" | "ready";
   session?: {
     id: string;
     status: "OPEN" | "CLOSED";

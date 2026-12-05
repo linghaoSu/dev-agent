@@ -25,7 +25,7 @@ if (process.env.FIXTURE_MODE === "page") {
   };
 
   const remote = process.env.SELENIUM_REMOTE_URL;
-  if (!/^http:\/\/(?:[0-9]+\.){3}[0-9]+:4444\/wd\/hub$/.test(remote)) throw new Error("Expected the disposable Grid address");
+  if (!/^http:\/\/(?:[0-9]+\.){3}[0-9]+:4444\/[a-f0-9]{48}\/wd\/hub$/.test(remote)) throw new Error("Expected the disposable browser grant");
   let started = false;
   let active;
   const invoke = async (dir, ...args) => (await run(process.execPath, ["/fixture/ci-agent-selenium.mjs", ...args], {
@@ -61,11 +61,24 @@ if (process.env.FIXTURE_MODE === "page") {
     if (request.method !== "POST" || request.url !== "/screenshot" || started) return response.writeHead(404).end();
     started = true;
     const dir = artifactRoot;
-    let stage = "start";
+    let stage = "broker";
     try {
+      const ready = await fetch(`${remote}/status`, { signal: AbortSignal.timeout(4000) });
+      if (!ready.ok || !(await ready.json()).value?.ready) throw new Error("Broker could not reach Grid");
+      const direct = await fetch(`${process.env.GRID_DIRECT_URL}/status`, { signal: AbortSignal.timeout(2000) })
+        .then(() => true, () => false);
+      if (direct) throw new Error("Guest could reach Grid directly");
+      stage = "start";
       const session = JSON.parse(await invoke(dir, "start", "http://ax-selenium-page/")).seleniumSessionId;
       if (!/^[a-f0-9]{32}$/.test(session)) throw new Error("Selenium returned no session");
       active = { dir, session };
+      stage = "cross-task";
+      const other = new URL(remote);
+      other.pathname = `/${process.env.OTHER_TASK_GRANT}/wd/hub/session/${session}`;
+      const foreign = await fetch(other, { method: "DELETE", signal: AbortSignal.timeout(4000) });
+      if (foreign.status !== 404 || (await foreign.json()).value?.error !== "invalid session id") {
+        throw new Error("Another task could address the current session");
+      }
       stage = "page";
       if (await invoke(dir, "text", "#proof") !== marker) throw new Error("Selenium did not see the test page marker");
       stage = "screenshot";
@@ -99,6 +112,7 @@ if (process.env.FIXTURE_MODE === "page") {
       }
       response.writeHead(200, {
         "Content-Type": "image/png", "X-Fixture-Marker": marker, "X-Fixture-Session": session,
+        "X-Fixture-Grid-Access": "broker-only", "X-Fixture-Foreign-Delete": "denied",
       });
       response.end(png);
     } catch {

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { once } from "node:events";
 import http from "node:http";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
@@ -118,6 +119,49 @@ describe("loadWebSocket", () => {
     expect(typeof Impl.prototype.on).toBe("function");
     expect(typeof Impl.prototype.once).toBe("function");
     expect(typeof Impl.prototype.terminate).toBe("function");
+  });
+
+  it("sends a bearer header through the actual Node WebSocket upgrade", async () => {
+    // @ts-expect-error ws is installed without declarations in this repository.
+    const { WebSocketServer } = await import("ws");
+    const listener = http.createServer();
+    const upstream = new WebSocketServer({ noServer: true });
+    const authorization = `Bearer ${"a".repeat(64)}`;
+    const received: Array<string | undefined> = [];
+    listener.on("upgrade", (request, socket, head) => {
+      received.push(request.headers.authorization);
+      if (request.headers.authorization !== authorization) {
+        socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        return;
+      }
+      upstream.handleUpgrade(request, socket, head, () => undefined);
+    });
+    listener.listen(0, "127.0.0.1");
+    await once(listener, "listening");
+    const url = `ws://127.0.0.1:${(listener.address() as AddressInfo).port}`;
+    const Impl = await loadWebSocket();
+    try {
+      const connect = (headers?: { authorization: string }) => new Promise<boolean>((resolve, reject) => {
+        const socket = new Impl(url, headers && { headers });
+        const deadline = setTimeout(() => {
+          socket.terminate();
+          reject(new Error("Timed out waiting for the loopback upgrade"));
+        }, 2_000);
+        const finish = (opened: boolean) => {
+          clearTimeout(deadline);
+          socket.terminate();
+          resolve(opened);
+        };
+        socket.once("open", () => finish(true));
+        socket.once("error", () => finish(false));
+      });
+      expect(await connect()).toBe(false);
+      expect(await connect({ authorization })).toBe(true);
+      expect(received).toEqual([undefined, authorization]);
+    } finally {
+      for (const socket of upstream.clients) socket.terminate();
+      await new Promise<void>(resolve => upstream.close(() => listener.close(() => resolve())));
+    }
   });
 
   it("falls back to the ws package only when no global WebSocket exists", async () => {

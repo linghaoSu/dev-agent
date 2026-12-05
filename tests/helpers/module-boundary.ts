@@ -113,3 +113,21 @@ export function portValueImports(srcRoot: string): string[] {
   }
   return out;
 }
+
+/** The neutral runner and Docker implementation do not depend on AX transport. */
+export function runnerAxTransportImports(srcRoot: string): string[] {
+  const files = listTsFiles(srcRoot);
+  const known = new Set(files);
+  const selfImportPrefix = "@ci-agent/runner/src/";
+  return files.filter((from) => !from.startsWith("ax/")).flatMap((from) => {
+    const source = readFileSync(path.join(srcRoot, from), "utf8");
+    return ts.preProcessFile(source, true, true).importedFiles.flatMap(({ fileName }) => {
+      const to = fileName.startsWith(selfImportPrefix)
+        ? fileName.slice(selfImportPrefix.length)
+        : resolveRelative(from, fileName, known);
+      const grpc = fileName === "@grpc/grpc-js" || fileName.startsWith("@grpc/grpc-js/")
+        || fileName === "@grpc/proto-loader" || fileName.startsWith("@grpc/proto-loader/");
+      return grpc || to?.startsWith("ax/") ? [`${from} -> ${to ?? fileName}`] : [];
+    });
+  }).sort();
+}
