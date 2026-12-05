@@ -64,11 +64,27 @@ export function codeImpactSnapshotOf(head: CodeIndex | undefined, previous: Code
 }
 
 /** 从审查视图的索引存储读两侧索引；读不到（未建、已回收、出错）按缺失处理。 */
+const MAX_TRANSFERRED_INDEX_BYTES = 128 * 1024 * 1024;
+
 export function codeImpactProvider(store: CodeIndexStore | undefined): CodeImpactProvider {
   return {
-    async snapshot(projectId, headSha, previousHeadSha) {
-      const head = store ? await store.load(projectId, headSha).catch(() => undefined) : undefined;
-      const previous = store ? await store.load(projectId, previousHeadSha).catch(() => undefined) : undefined;
+    async snapshot(projectId, headSha, previousHeadSha, buildMissing) {
+      if (!store) return codeImpactSnapshotOf(undefined, undefined);
+      const load = (sha: string) => store.load(projectId, sha).catch(() => undefined);
+      let head = await load(headSha);
+      let previous = await load(previousHeadSha);
+      if (buildMissing && (!head || !previous)) {
+        const missing = [...new Set([...(head ? [] : [headSha]), ...(previous ? [] : [previousHeadSha])])];
+        const built = await buildMissing(missing).catch(() => undefined);
+        const transferred = new Map<string, CodeIndex>();
+        for (const sha of missing) {
+          const index = built?.get(sha);
+          const validated = index && await store.publishNewTransferred(projectId, sha, index, MAX_TRANSFERRED_INDEX_BYTES).catch(() => undefined);
+          if (validated) transferred.set(sha, validated);
+        }
+        head ??= (await load(headSha)) ?? transferred.get(headSha);
+        previous ??= (await load(previousHeadSha)) ?? transferred.get(previousHeadSha);
+      }
       return codeImpactSnapshotOf(head, previous);
     },
   };

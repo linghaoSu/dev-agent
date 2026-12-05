@@ -4,7 +4,7 @@ import type { GitLabMergeRequestDetails } from "@ci-agent/gitlab";
 import { assertTaskControlTaskSnapshot, taskControlHash, type TaskControlAxMrWriteScope, type TaskControlState } from "./task-control.ts";
 import { createTaskControlledStopAttestation, createTaskControlledFailureStopAttestation, type TaskControlledStopAttestation,
   type TaskControlledFailureStopAttestation } from "./task-controlled-retention.ts";
-import type { ControlledMrLocalProof } from "./ax-workspace-types.ts";
+import type { ControlledMrLocalProof } from "./runtime/ax/workspace/ax-workspace-types.ts";
 import { taskWritesToRepo } from "./worker-support/issue-plan.ts";
 
 const sha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);

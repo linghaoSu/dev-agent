@@ -4,7 +4,7 @@ import type { SecretRedactor, Task } from "@ci-agent/shared";
 import { validateAxWorkerOptIn, type AxClient } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { uploadAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
-import { runAxExecution } from "../../../ax-execution.ts";
+import { runAxExecution } from "../execution/checkpoint.ts";
 import { initializeAxWorkspaceExecution, planAxSessionWorkspace, readAxPreparedWorkspace, type AxWorkspaceInput } from "../../../ax-workspace.ts";
 import { axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, checkpointAxSessionRuntime,
   assertAxSessionSandbox, lockOwnedAxSessionRuntime, ownedAxSessionRuntime, readAxSessionCheckpoint,

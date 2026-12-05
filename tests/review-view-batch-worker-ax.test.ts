@@ -15,7 +15,7 @@
 // - ../apps/server/src/ax-task-agent.ts ("./ax-task-agent.ts"): runTaskAxNativeAgent only, standing for its credential
 //   steps; it runs the REAL runAxExecution with the callback the Worker gives it, as the real one does
 //   (tests/ax-task-agent-output.test.ts);
-// - ../packages/runner/src/ax/execution.ts ("@ci-agent/runner/src/ax/execution.ts" in ax-execution.ts): the process start
+// - ../packages/runner/src/ax/execution.ts ("@ci-agent/runner/src/ax/execution.ts" in runtime/ax/execution/checkpoint.ts): the process start
 //   and follow, which stream the stand-in agent's frames through the real checkpoint coordinator.
 // The production view handler runs as it is; only its backendSupport is replaced to declare AX supported (2.3-8 does that).
 import { execFileSync } from "node:child_process";
@@ -25,7 +25,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_REVIEW_VIEW_CONFIG, loadConfig } from "../apps/server/src/config.ts";
-import { runAxExecution } from "../apps/server/src/ax-execution.ts";
+import { runAxExecution } from "../apps/server/src/runtime/ax/execution/checkpoint.ts";
 import { taskEnqueuePort } from "../apps/server/src/module-ports.ts";
 import { createReviewViewTask } from "../apps/server/src/modules/review-view/task.ts";
 import type { AgentTaskHandler } from "../apps/server/src/ports/task-handler.ts";

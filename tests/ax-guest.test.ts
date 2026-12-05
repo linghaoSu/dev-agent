@@ -11,7 +11,7 @@ import { AxGuestClient, loadAxGuestServiceDefinition, type AxProcess } from "../
 import { planAxExecution, uploadAxExecution, prepareAxExecution, prepareAxAgentExecution, prepareAxInteractiveExecution, startAxInteractiveExecution, startAxExecution, followAxExecution, recoverAxExecution, withAxNodeGypCache } from "../packages/runner/src/ax/execution.ts";
 import { buildInteractiveRunnerCommand } from "../packages/runner/src/docker-runner.ts";
 import { buildRunnerCommand } from "../packages/runner/src/commands.ts";
-import { runAxExecution } from "../apps/server/src/ax-execution.ts";
+import { runAxExecution } from "../apps/server/src/runtime/ax/execution/checkpoint.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 

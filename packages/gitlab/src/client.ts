@@ -1082,6 +1082,13 @@ export class GitLabClient {
     return response.json() as Promise<GitLabClosesIssue[]>;
   }
 
+  async listRecentMergeRequestNotes(projectId: number, mergeRequestIid: number, signal: AbortSignal): Promise<GitLabMergeRequestNote[]> {
+    const response = await this.request(
+      `${mergeRequestPath(projectId, mergeRequestIid)}/notes?per_page=20&sort=desc&order_by=created_at`, { signal },
+    );
+    return JSON.parse(await readBodyUpTo(response, 512 * 1024)) as Promise<GitLabMergeRequestNote[]>;
+  }
+
   async listMergeRequestNotes(projectId: number | string, mergeRequestIid: number): Promise<GitLabMergeRequestNote[]> {
     const response = await this.request(
       `/projects/${encodeURIComponent(String(projectId))}/merge_requests/${mergeRequestIid}/notes?per_page=100&sort=asc&order_by=created_at`,

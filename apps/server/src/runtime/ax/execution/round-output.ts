@@ -4,7 +4,7 @@
  * each stream within its own bound, keeping its latest part:
  * - stdout carries the agent's frames, its final answer and usage last (the parser reads only stdout:
  *   parseAgentTranscript / finalAssistantMessage in @ci-agent/shared); an AX output line is at most 8 MiB
- *   (ax-execution.ts), so its last full line always fits;
+ *   (checkpoint.ts), so its last full line always fits;
  * - stderr is never parsed: a little of it is kept for the round's own log reading, and a flood of it never pushes stdout out.
  * The Task's log keeps all of both.
  */
