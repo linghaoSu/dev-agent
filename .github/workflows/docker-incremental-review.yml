@@ -1,0 +1,82 @@
+name: Verify Docker incremental re-review parity
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/docker-incremental-review.yml'
+      - 'fixtures/incremental-review-parity/**'
+      - 'fixtures/docker-issue-plan/gitlab.mts'
+      - 'tests/helpers/enforce-*.ts'
+      - 'apps/server/src/http/gitlab-webhook.ts'
+      - 'apps/server/src/review-incremental.ts'
+      - 'apps/server/src/worker.ts'
+      - 'apps/server/src/prompts.ts'
+      - 'apps/server/src/services/code-index/**'
+      - 'apps/server/src/modules/review-view/code-impact.ts'
+      - 'apps/server/src/container-exec/docker.ts'
+      - 'apps/server/prisma/**'
+      - 'packages/gitlab/src/webhook.ts'
+      - 'packages/runner/src/docker-runner.ts'
+      - 'pnpm-lock.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  incremental-review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [indexed, missing-head]
+    env:
+      FIXTURE_RUNNER_IMAGE: ghcr.io/linghaosu/dev-agent-runner@sha256:6e97d40c77eb98bb42ee6de032f66992ea54b14cb9cc568e0dbe1c54cd6d814b
+    services:
+      postgres:
+        image: ghcr.io/linghaosu/dev-agent-postgres@sha256:3138f3b65ca2ed72ecc7ba70f13a83e9afaf201aa27b4a557212153d3f7248b7
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+      redis:
+        image: docker.io/library/redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - name: Prepare database and isolated runner
+        env:
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm --filter @ci-agent/server prisma:generate
+          pnpm --filter @ci-agent/server exec prisma migrate deploy
+          docker pull --platform linux/amd64 "$FIXTURE_RUNNER_IMAGE"
+          docker build --network none --build-arg "BASE=$FIXTURE_RUNNER_IMAGE" -t docker-incremental-review:fixture -f - fixtures/incremental-review-parity <<'DOCKERFILE'
+          ARG BASE
+          FROM $BASE
+          COPY --chmod=0755 codex.mjs /opt/incremental-fixture/codex.mjs
+          DOCKERFILE
+          echo "INCREMENTAL_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-incremental-review:fixture)" >> "$GITHUB_ENV"
+      - name: Exercise driver push and verify exact re-review
+        env:
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+          REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}
+          SCENARIO: ${{ matrix.scenario }}
+        run: pnpm exec tsx fixtures/incremental-review-parity/docker.mts "$SCENARIO"

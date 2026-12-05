@@ -103,7 +103,7 @@ function json(reply: ServerResponse, body: unknown, status = 200) {
   return reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
 }
 
-function gitHttp(request: IncomingMessage, reply: ServerResponse, root: string, url: URL) {
+export function gitHttp(request: IncomingMessage, reply: ServerResponse, root: string, url: URL) {
   const child = spawn("git", ["http-backend"], { env: { ...process.env, REQUEST_METHOD: request.method,
     GIT_PROJECT_ROOT: root, GIT_HTTP_EXPORT_ALL: "1", PATH_INFO: url.pathname, QUERY_STRING: url.search.slice(1),
     CONTENT_TYPE: request.headers["content-type"], CONTENT_LENGTH: request.headers["content-length"],
