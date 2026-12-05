@@ -244,6 +244,7 @@ export interface AgentRunner {
   containerLaunch(containerName: string): Promise<{
     image: string;
     imageId?: string;
+    containerId?: string;
     agent?: string;
     running: boolean;
     labels?: Record<string, string>;
