@@ -188,6 +188,7 @@ export async function verifyPrivateQuestionApplication(input: {
     GITLAB_USER_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 73).toString("base64") });
   const userAuth = new GitLabUserAuth(config, tasks);
   let temporaryOauthUnavailable = false;
+  let currentHead = selection.position.headSha;
   userAuth.authenticateUserId = async id => temporaryOauthUnavailable
     ? undefined : input.providerAccess.userAuth.authenticateUserId(id);
   userAuth.authenticate = request => userAuth.authenticateUserId(Number(request.headers["x-fixture-owner"]));
@@ -219,7 +220,8 @@ export async function verifyPrivateQuestionApplication(input: {
       const original = input.providerAccess.gitlabForUser(user);
       return { ...original, async getMergeRequest(id, iid, signal) {
         const mr = await original.getMergeRequest(id, iid, signal);
-        return { ...mr, source_project_id: project.id, source_branch: mergeRequest.sourceBranch, target_branch: mergeRequest.targetBranch };
+        return { ...mr, sha: currentHead, diff_refs: { ...mr.diff_refs, head_sha: currentHead },
+          source_project_id: project.id, source_branch: mergeRequest.sourceBranch, target_branch: mergeRequest.targetBranch };
       } };
     },
   };
@@ -266,6 +268,16 @@ export async function verifyPrivateQuestionApplication(input: {
         viewTaskId: selection.viewTaskId, anchor: selection.anchor }),
     });
     assert.equal((await submit(owner + 2, randomUUID())).status, 401);
+
+    const staleRequest = randomUUID();
+    currentHead = "e".repeat(40);
+    const stale = await submit(owner, staleRequest);
+    assert.equal(stale.status, 409);
+    assert.equal((await stale.json()).error, "review_view_stale");
+    assert.equal(await database.countOwnerRequest(staleRequest, owner), 0);
+    currentHead = headSha;
+    console.log("Docker private review question rejected the old selection after the GitLab head advanced");
+
     engineProbe = await injectFirstEngineProbeFailure(input.workspaceRoot);
     const responseCount = input.responseCount();
     const response = await submit(owner, requestId);
