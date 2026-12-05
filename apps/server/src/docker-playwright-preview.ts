@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, realpath, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, open, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import type { AppConfig } from "./config.ts";
 import type { PlaywrightPreviewFrameSource, PlaywrightPreviewLease } from "./ports/playwright-preview.ts";
@@ -44,9 +44,8 @@ export function createDockerPlaywrightPreviewFrames(config: Pick<AppConfig, "bro
         try {
           const info = await file.stat();
           if (!info.isFile() || info.nlink !== 1 || info.size < 5 || info.size > maxFrameBytes) return;
-          if (await realpath(location) !== location) return;
-          const current = await stat(location);
-          if (current.dev !== info.dev || current.ino !== info.ino || current.nlink !== 1) return;
+          // The producer replaces frames atomically. Read the snapshot already
+          // opened for this lease even if the next frame has since been published.
           const jpeg = Buffer.alloc(info.size);
           const { bytesRead } = await file.read(jpeg, 0, jpeg.length, 0);
           signal.throwIfAborted();
