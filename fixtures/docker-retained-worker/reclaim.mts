@@ -58,6 +58,7 @@ async function runReceiptWorker(config: ReturnType<typeof loadConfig>, workspace
     throw new Error(`Fixture requires the local Engine and private v2 receipt spool: ${JSON.stringify(diagnostics)}`);
   }
   const original = mode === "receipt-owner";
+  const closed = mode === "receipt-closed";
   if (original) {
     const execute = paired.runner.executePromptInContainer.bind(paired.runner);
     paired.runner.executePromptInContainer = async (...args) => {
@@ -99,6 +100,11 @@ async function runReceiptWorker(config: ReturnType<typeof loadConfig>, workspace
     async processTask(id) {
       await worker.processTask(id);
       if (original || id !== taskId) return;
+      if (closed) {
+        assert.equal((await store.getTask(id))?.status, "CANCELLED");
+        reported.resolve();
+        return;
+      }
       assert.equal(reportEnqueueAttempts, 1);
       await reconcileReportRetries({
         store: { listRecoverableReportTasks: async () => (await store.listRecoverableReportTasks()).filter(task => task.id === id),
@@ -115,7 +121,7 @@ async function runReceiptWorker(config: ReturnType<typeof loadConfig>, workspace
     else await reconcileProcessTasks({ store: { listRecoverableProcessTasks: async now =>
       (await store.listRecoverableProcessTasks(now)).filter(task => task.id === taskId) }, queue });
     await reported.promise;
-    assert.equal(reportEnqueueAttempts, 2);
+    assert.equal(reportEnqueueAttempts, closed ? 0 : 2);
     await worker.processTask(taskId);
     await worker.processReportRetry(taskId, new Date());
   } finally {
@@ -135,7 +141,7 @@ async function runWorker(root: string, origin: string, image: string, taskId: st
   const gitlabClient = new GitLabClient({ baseUrl: origin, token: config.gitlabToken });
   const workspaceProvider = new WorkspaceProvider({ gitlabUrl: origin, gitlabToken: config.gitlabToken,
     gitlabUsername: config.botUsername, defaultBranch: "main", workspaceRoot: config.workspaceRoot });
-  if (mode === "receipt-owner" || mode === "receipt-recover") {
+  if (mode === "receipt-owner" || mode === "receipt-recover" || mode === "receipt-closed") {
     return runReceiptWorker(config, workspaceProvider, gitlabClient, root, taskId, mode);
   }
   const engine = createLocalDockerControlledDriver("/var/run/docker.sock");
@@ -188,8 +194,8 @@ async function observe<T>(label: string, read: () => Promise<T | undefined>): Pr
 
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
 
-async function scenario(complete: boolean, receiptRecovery = false) {
-  const iid = receiptRecovery ? 3 : complete ? 2 : 1;
+async function scenario(complete: boolean, receipt?: "recover" | "closed") {
+  const iid = receipt === "closed" ? 4 : receipt === "recover" ? 3 : complete ? 2 : 1;
   const root = await realpath(await mkdtemp(join(tmpdir(), "retained-worker-")));
   const gitRoot = join(root, "git");
   await mkdir(gitRoot);
@@ -198,10 +204,7 @@ async function scenario(complete: boolean, receiptRecovery = false) {
   const image = "dev-agent-retained-worker:fixture";
   const children = new Set<ReturnType<typeof spawn>>();
   try {
-    if (receiptRecovery) {
-      await mkdir(join(root, "workspaces"), { mode: 0o700 });
-      await store.createCredential(copilotCredential);
-    }
+    if (receipt) await mkdir(join(root, "workspaces"), { mode: 0o700 });
     execFileSync("docker", ["build", "--network", "none", "-t", image, "-f", "-", "fixtures/docker-retained-worker"], {
       input: `FROM ${baseImage}\nCOPY codex.mjs /opt/retained-fixture/codex.mjs\n`, timeout: 90_000, stdio: ["pipe", "inherit", "inherit"],
     });
@@ -218,7 +221,7 @@ async function scenario(complete: boolean, receiptRecovery = false) {
       const exit = once(child, "exit").finally(() => children.delete(child));
       return { child, exit };
     };
-    const first = start(receiptRecovery ? "receipt-owner" : "enqueue");
+    const first = start(receipt ? "receipt-owner" : "enqueue");
     const original = await observe("first retained launch", async () => {
       assert(first.child.exitCode === null && first.child.signalCode === null,
         `First Worker exited before binding the retained execution (${first.child.exitCode ?? first.child.signalCode})`);
@@ -241,7 +244,7 @@ async function scenario(complete: boolean, receiptRecovery = false) {
       return { owner: current.runOwner, workspace: current.workspacePath, id: docker("inspect", "--format", "{{.Id}}", current.containerId), lines };
     });
     assert.match(original.lines, /^[1-9][0-9]* [a-f0-9]{40}$/);
-    if (receiptRecovery) {
+    if (receipt) {
       const [binding] = await db.$queryRaw<Array<{ execId: string; commandHash: string }>>`SELECT
         "dockerRetainedExecutionJson"->>'execId' AS "execId",
         "dockerRetainedExecutionJson"->>'commandHash' AS "commandHash"
@@ -284,10 +287,22 @@ async function scenario(complete: boolean, receiptRecovery = false) {
       assert.deepEqual(await first.exit, [null, "SIGKILL"]);
       assert.equal((await db.task.updateMany({ where: { id: task.id, runOwner: original.owner, status: "RUNNING" },
         data: { runClaimUntil: new Date(0) } })).count, 1);
-      const replacement = start("receipt-recover");
+      if (receipt === "closed") {
+        assert.equal((await store.closeMergeRequestLifecycle(task.project.id, iid))?.status, "CLOSED");
+      }
+      const replacement = start(receipt === "closed" ? "receipt-closed" : "receipt-recover");
       await observe("recovered receipt report", async () => replacement.child.exitCode ?? undefined);
       assert.deepEqual(await replacement.exit, [0, null]);
       const finalized = await store.getTask(task.id);
+      if (receipt === "closed") {
+        assert.equal(finalized?.status, "CANCELLED");
+        assert.equal(await db.dockerRetainedReviewTranscript.count({ where: { taskId: task.id } }), 0);
+        await assert.rejects(readFile(spoolFile), { code: "ENOENT" });
+        await assert.rejects(readFile(join(root, "recovered-report.jsonl")), { code: "ENOENT" });
+        assert.equal(docker("exec", original.id, "cat", "/tmp/retained-worker-starts"), original.lines);
+        console.log("Retired the sealed receipt of a reclaimed Docker review whose merge request closed");
+        return;
+      }
       assert(finalized?.status === "COMPLETED");
       assert.equal(finalized.reportStatus, "REPORTED");
       const reports = (await readFile(join(root, "recovered-report.jsonl"), "utf8")).trim().split("\n");
@@ -390,7 +405,9 @@ try {
   else {
     await scenario(true);
     await scenario(false);
-    await scenario(false, true);
+    await store.createCredential(copilotCredential);
+    await scenario(false, "recover");
+    await scenario(false, "closed");
   }
 } finally {
   await db.$disconnect();

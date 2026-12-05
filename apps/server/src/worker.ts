@@ -1026,6 +1026,10 @@ export class Worker {
     const retainedExecutionUnconfirmed = retainedDocker && runningTask.workerPhase === "EXECUTING";
     if (!privateQuestion && !runnerAbortController.signal.aborted && task.status === "RUNNING" &&
         await this.classifyRecoveredMergeRequestTask(runningTask, retainedExecutionUnconfirmed)) {
+      if (retainedExecutionUnconfirmed) {
+        // A replacement claim has a different owner from the sealed Exec.
+        await this.preparation.retainedDockerReceipts?.releaseTerminal(taskId).catch(() => undefined);
+      }
       return undefined;
     }
     if (retainedExecutionUnconfirmed) {
@@ -7413,7 +7417,10 @@ export class Worker {
   }
 
   private async classifyRecoveredMergeRequestTask(task: Task, retainedExecutionUnconfirmed: boolean): Promise<boolean> {
-    if (!task.mergeRequest || !isAutomaticMergeRequestReviewTask(task)) {
+    // Receipt consumption also requires the slash review's original open lifecycle.
+    const retainedReceiptReview = retainedExecutionUnconfirmed && Boolean(this.preparation.retainedDockerReceipts) &&
+      task.trigger === "SLASH_REVIEW" && task.agent === "codex" && providerResolvedFromTask(task)?.actual === "copilot";
+    if (!task.mergeRequest || (!isAutomaticMergeRequestReviewTask(task) && !retainedReceiptReview)) {
       return false;
     }
     const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);

@@ -111,11 +111,13 @@ export async function prepareDockerRetainedExecAssembly(input: {
 
   return {
     runner: new DockerAgentRunner(undefined, engine, observe),
-    async releaseTerminal(taskId: string, originalOwner: string): Promise<void> {
+    async releaseTerminal(taskId: string, originalOwner?: string): Promise<void> {
       const [row] = await db.$queryRaw<Array<{ intent: RetainedIntent }>>`
         SELECT "dockerRetainedExecutionJson" AS intent FROM "Task" WHERE id = ${taskId}
           AND status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'SUPERSEDED', 'BLOCKED_AUTH', 'BLOCKED_CREDENTIAL_SCOPE')
-          AND "dockerRetainedExecutionJson"->>'runOwner' = ${originalOwner}
+          AND trigger = 'SLASH_REVIEW' AND agent = 'codex'
+          AND "dockerRetainedExecutionJson"->>'taskId' = ${taskId}
+          AND (${originalOwner ?? null}::text IS NULL OR "dockerRetainedExecutionJson"->>'runOwner' = ${originalOwner ?? null}::text)
           AND "dockerRetainedExecutionJson" ? 'execId'`;
       if (row?.intent.taskId === taskId) await receipts.remove(receiptBinding(row.intent));
     },
