@@ -17,6 +17,7 @@ const pinnedImage = /@sha256:[a-f0-9]{64}$/;
 interface BrowserPublisherBinding extends PlaywrightPreviewLease {
   ref: AxTaskRef;
   image: string;
+  ready?: true;
 }
 
 type PublisherStore = Pick<TaskStore, "getTask" | "setTaskPayloadKeyIfStatus">;
@@ -78,6 +79,10 @@ export async function ensureAxBrowserPublisher(input: {
   if (!matchesPublisher(ready, { ...lease, ref, image }) || ready.status?.actor !== ref.name) {
     throw new Error("AX browser publisher readiness is unconfirmed");
   }
+  if (!saved?.ready && !await store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING",
+    runOwner: lease.runOwner, key: bindingKey, value: { ...lease, ref, image, ready: true } satisfies BrowserPublisherBinding })) {
+    throw new Error("AX browser publisher lost its claim before recording readiness");
+  }
   return ref;
 
   async function claimed(): Promise<Task> {
@@ -108,15 +113,23 @@ export async function retireAxBrowserPublisher(
 
 export function createBoundAxBrowserPreviewFrames(
   store: Pick<TaskStore, "getTask">, client: Pick<AxClient, "getTask">, guest: Pick<AxGuestClient, "readFile">,
-): PlaywrightPreviewFrameSource {
-  async function currentBinding(lease: Readonly<PlaywrightPreviewLease>) {
-    const task = await store.getTask(lease.taskId);
-    if (!task || savedRunnerRoute(task) !== "ax" || !sameRun(lease, activePlaywrightPreviewLease(task))) return;
+): PlaywrightPreviewFrameSource & { previewUrl(task: Task): string | undefined } {
+  function readyBinding(task: Task | undefined) {
+    if (!task || savedRunnerRoute(task) !== "ax") return;
+    const lease = activePlaywrightPreviewLease(task);
     const binding = publisherBinding(task);
+    if (lease && binding?.ready === true && sameRun(lease, binding)) return binding;
+  }
+
+  async function currentBinding(lease: Readonly<PlaywrightPreviewLease>) {
+    const binding = readyBinding(await store.getTask(lease.taskId));
     if (sameRun(lease, binding)) return binding;
   }
 
   return {
+    previewUrl(task) {
+      if (readyBinding(task)) return `/web/tasks/${encodeURIComponent(task.id)}/playwright-preview`;
+    },
     async latestFrame(lease, signal) {
       const binding = await currentBinding(lease);
       if (!binding) return;

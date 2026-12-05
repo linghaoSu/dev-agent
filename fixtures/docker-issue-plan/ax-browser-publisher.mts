@@ -72,9 +72,14 @@ userAuth.authenticate = async request => request.headers.cookie === cookie
 userAuth.hasProjectAccess = async () => false;
 
 const app = await createEnforceServerApp({ config, store, userAuth, runner: {} as AgentRunner, queue: {} as TaskQueueAdapter,
-  playwrightPreviewFrames: createBoundAxBrowserPreviewFrames(store, client, guest),
+  axPlaywrightPreview: createBoundAxBrowserPreviewFrames(store, client, guest),
+  playwrightPreviewFrames: {
+    async latestFrame() { throw new Error("The Docker reader received a preview request for an AX task"); },
+  },
 });
 try {
+  const frameUrl = `/api/tasks/${task.id}/playwright-preview.jpg`;
+  assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 404);
   const agentActor = await start(agent);
   const publisherInput = { client, lease, atespace, image, timeoutMs: 75_000 };
   const publisher = await ensureAxBrowserPublisher({ ...publisherInput, store });
@@ -159,7 +164,6 @@ try {
   assert.equal((await guest.followProcess(agent, command.processId, { timeoutMs: 90_000 })).process.exitCode, 0);
   assert.deepEqual(await frameFrom(agent, AbortSignal.timeout(5_000)), inventedAgentBytes);
 
-  const frameUrl = `/api/tasks/${task.id}/playwright-preview.jpg`;
   assert.equal((await app.inject({ url: frameUrl })).statusCode, 401);
   const deadline = AbortSignal.timeout(25_000);
   let frame = await app.inject({ url: frameUrl, headers: { cookie } });
@@ -176,7 +180,7 @@ try {
   await guest.writeProcessInput(publisher, process.processId, "", { close: true });
   assert.equal((await guest.followProcess(publisher, process.processId, { timeoutMs: 30_000 })).process.exitCode, 0);
   await store.updateTask(task.id, { runOwner: randomUUID() });
-  assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 204);
+  assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 404);
   await store.updateTask(task.id, { status: "COMPLETED" });
   await retireAxBrowserPublisher(reopened(), client, task.id);
   assert.equal(await client.getTask(publisher), undefined);

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { Task } from "@ci-agent/shared";
 import type { AppConfig } from "../config.ts";
 import { activePlaywrightPreviewLease, type PlaywrightPreviewFrame, type PlaywrightPreviewFrameSource, type PlaywrightPreviewLease } from "../ports/playwright-preview.ts";
 import type { TaskStore } from "../store.ts";
@@ -24,12 +25,16 @@ export function isPlaywrightPreviewPath(url: string): boolean {
 
 export function registerPlaywrightPreviewRoutes(
   app: FastifyInstance,
-  { config, store, frames }: { config: AppConfig; store: Pick<TaskStore, "getTask">; frames: PlaywrightPreviewFrameSource },
+  { config, store, framesForTask }: {
+    config: AppConfig;
+    store: Pick<TaskStore, "getTask">;
+    framesForTask(task: Task): PlaywrightPreviewFrameSource | undefined;
+  },
 ): void {
   const origin = publicBaseOrigin(config);
   const options = { exposeHeadRoute: false, onRequest: setPreviewHeaders };
 
-  async function currentLease(request: FastifyRequest<PreviewRoute>, reply: FastifyReply, document = false): Promise<PlaywrightPreviewLease | undefined> {
+  async function currentPreview(request: FastifyRequest<PreviewRoute>, reply: FastifyReply, document = false) {
     // The global guard supplies the OAuth identity. A console with OAuth disabled
     // still requires a GitLab identity for these routes.
     if (!oauthUserFromRequest(request)) {
@@ -48,14 +53,17 @@ export function registerPlaywrightPreviewRoutes(
       reply.code(404).send();
       return;
     }
-    const lease = activePlaywrightPreviewLease(await store.getTask(taskId));
-    if (!lease) reply.code(404).send();
-    return lease;
+    const task = await store.getTask(taskId);
+    const lease = activePlaywrightPreviewLease(task);
+    const frames = task && lease ? framesForTask(task) : undefined;
+    if (lease && frames) return { lease, frames };
+    reply.code(404).send();
   }
 
   app.get<PreviewRoute>(FRAME_ROUTE, options, async (request, reply) => {
-    const lease = await currentLease(request, reply);
-    if (!lease) return reply;
+    const preview = await currentPreview(request, reply);
+    if (!preview) return reply;
+    const { lease, frames } = preview;
 
     let frame: PlaywrightPreviewFrame | undefined;
     try {
@@ -74,8 +82,9 @@ export function registerPlaywrightPreviewRoutes(
   });
 
   app.get<PreviewRoute>(VIEW_ROUTE, options, async (request, reply) => {
-    const lease = await currentLease(request, reply, true);
-    if (!lease) return reply;
+    const preview = await currentPreview(request, reply, true);
+    if (!preview) return reply;
+    const { lease } = preview;
 
     const nonce = randomBytes(16).toString("base64url");
     reply.header(
