@@ -255,7 +255,8 @@ async function scenario(complete: boolean, receiptRecovery = false) {
       assert.equal(retainedExecCommandHash([started.ProcessConfig.entrypoint, ...started.ProcessConfig.arguments]), binding.commandHash);
       const sealed = once(first.child, "message", { signal: AbortSignal.timeout(35_000) });
       docker("exec", original.id, "touch", "/tmp/retained-worker-release");
-      assert.deepEqual(await sealed, ["receipt-sealed"]);
+      const [message] = await sealed;
+      assert.equal(message, "receipt-sealed");
       const stopped = await engine.inspectExec(binding.execId);
       assert.equal(stopped.ID, started.ID);
       assert.equal(stopped.ContainerID, started.ContainerID);
