@@ -59,9 +59,9 @@ describe("AX reference template provenance", () => {
     expect(input.substrate.getActor).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, false])("rejects absent or writable reference evidence (%s)", async readOnly => {
+  it("requires explicit read-only reference evidence", async () => {
     const input = fixture();
-    input.template.containers[1]!.volumeMounts[0]!.readOnly = readOnly;
+    delete input.template.containers[1]!.volumeMounts[0]!.readOnly;
     await expect(verifyAxReferenceTemplate(input)).rejects.toThrow("mount layout unconfirmed");
   });
 

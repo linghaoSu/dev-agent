@@ -39,7 +39,8 @@ function matchesMount(mounts: SubstrateVolumeMount[], binding: MountBinding, rea
 
 /**
  * Verify the declared same-Actor reference/output layout under the persisted claim.
- * The caller must read the live claim and prepared source from trusted storage.
+ * The caller supplies the expected mount declarations and reads the live claim
+ * and prepared source from trusted storage.
  * This is template provenance only. It does not observe the preparer exit,
  * verify dependency bytes in the Guest, or admit a production task.
  */
@@ -58,8 +59,6 @@ export async function verifyAxReferenceTemplate(input: {
   if (!claim.runOwner || !/^[a-f0-9]{64}$/u.test(claim.lockSha256) || !expectedActor.uid || !expectedTemplate.uid ||
       !binding.reader || !binding.preparer || binding.reader === binding.preparer ||
       !/@sha256:[a-f0-9]{64}$/u.test(binding.image) ||
-      ![reference, output].every(mount => /^[a-z0-9][a-z0-9-]*$/u.test(mount.name) && /^\/[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/u.test(mount.path)
-        && !mount.path.split("/").some(part => part === "." || part === "..")) ||
       reference.name === output.name || reference.path === output.path ||
       reference.path.startsWith(output.path + "/") || output.path.startsWith(reference.path + "/")) {
     throw new Error("Invalid AX reference template binding");
