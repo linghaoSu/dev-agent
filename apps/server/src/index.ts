@@ -44,7 +44,7 @@ import { prepareDockerRetainedExecAssembly } from "./runtime/docker/retained-exe
 import { startServer } from "./startup.ts";
 import { createLanedTaskQueue, createTaskQueue } from "./task-queue.ts";
 import { createWorkerForQueue } from "./worker.ts";
-import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, reconcileDockerCredentialReservations } from "./runtime/docker/credential-reservation.ts";
+import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, createDockerSessionCredentialOwner, reconcileDockerCredentialReservations } from "./runtime/docker/credential-reservation.ts";
 import { WorkspaceProvider } from "./workspace.ts";
 import { GitLabUserAuth, hasWriteScope } from "./http/gitlab-user-auth.ts";
 import { createModulePorts } from "./module-ports.ts";
@@ -338,6 +338,7 @@ const sessions = new SessionManager(
   loadedAxBackend?.sessions,
   credentialDeliveries,
   codexGatewayHistory,
+  config.runnerBackend === "docker" ? createDockerSessionCredentialOwner(prisma) : undefined,
 );
 // `app` (and with it `app.log`) is only built further down, but the decider has
 // to exist before createServerApp receives it. The holder keeps one logger

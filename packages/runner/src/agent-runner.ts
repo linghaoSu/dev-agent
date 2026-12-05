@@ -9,6 +9,8 @@ export interface RunnerVolumeMount {
 
 export interface InteractiveSessionOptions {
   nativeTerminal?: boolean;
+  reserveDisposableCredential?: AuthCheckOptions["reserveDisposableCredential"];
+  abortSignal?: AbortSignal;
   taskId: string;
   agent: AgentName;
   projectPath: string;

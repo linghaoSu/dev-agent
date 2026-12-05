@@ -14,6 +14,7 @@ import { promoteLatestCodexExecSession } from "./codex-session-history.ts";
 import type { CodexGatewayHistory } from "./codex-gateway-history.ts";
 import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount } from "./codex-history-dir.ts";
 import type { AppConfig } from "./config.ts";
+import type { createDockerSessionCredentialOwner } from "./runtime/docker/credential-reservation.ts";
 import { CopilotRouteUnavailableError, launchPreferenceFromTask, mergeProviderResolvedPayload, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ResolvedLaunchProvider } from "./provider-config.ts";
 import type { CredentialAttributionResolver, CredentialAttribution } from "./credential-attribution.ts";
 import { credentialDeniedNote } from "./credential-attribution.ts";
@@ -296,6 +297,7 @@ export class SessionManager {
      */
     private readonly credentialDeliveries?: CredentialDeliveryRegistry,
     private readonly codexGatewayHistory?: Pick<CodexGatewayHistory, "prepare">,
+    private readonly ownDockerSessionCredential?: ReturnType<typeof createDockerSessionCredentialOwner>,
   ) {}
 
   /**
@@ -1114,6 +1116,7 @@ export class SessionManager {
           runnerImage,
           containerName,
           ...(reuse.nativeTerminal ? { nativeTerminal: true } : {}),
+          ...(!containerName ? this.dockerSessionCredential(task.id, openedSession, credential.injection) : {}),
           workspaceHostPath: task.workspacePath,
           workspaceContainerPath: workspaceContainerPathForTask(task),
           env: launchEnv,
@@ -1982,6 +1985,8 @@ export class SessionManager {
         workspaceContainerPath: workspaceContainerPathForTask(task),
         env: launchEnv,
         secretEnv: { GITLAB_TOKEN },
+        abortSignal: signal,
+        ...this.dockerSessionCredential(task.id, session, credential.injection),
         executables: runnerExecutables(this.config),
         codexConfigOverrides: providerInjection.codexConfigOverrides,
         extraArgs: providerInjection.extraArgs,
@@ -2025,6 +2030,18 @@ export class SessionManager {
       }
       throw error;
     }
+  }
+
+  private dockerSessionCredential(taskId: string, session: SessionOpening, injection?: CredentialInjection):
+    Pick<InteractiveSessionOptions, "reserveDisposableCredential"> {
+    const own = this.ownDockerSessionCredential;
+    if (!own || injection?.agent !== "codex" || injection.method !== "oauth" || !injection.hostDir) return {};
+    return {
+      reserveDisposableCredential: (attemptId, engineId) => own({
+        taskId, attemptId, engineId, credentialId: injection.credentialId,
+        sessionId: session.id, sessionCreatedAt: session.createdAt,
+      }),
+    };
   }
 
   private async startDockerInteractive(options: InteractiveSessionOptions): Promise<InteractiveProcessHandle> {

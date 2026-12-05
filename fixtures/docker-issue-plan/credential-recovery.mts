@@ -11,7 +11,7 @@ import {
 } from "../../apps/server/src/ax-credential-reservation.ts";
 import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import {
-  createDockerDisposableCredentialOwner, reconcileDockerCredentialReservations,
+  createDockerDisposableCredentialOwner, createDockerSessionCredentialOwner, reconcileDockerCredentialReservations,
 } from "../../apps/server/src/runtime/docker/credential-reservation.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 
@@ -23,6 +23,7 @@ const db = new PrismaClient({ datasources: { db: { url } } });
 const store = new PrismaTaskStore(db as unknown as PrismaTaskStoreClient);
 const runner = new DockerAgentRunner();
 const ownCredential = createDockerDisposableCredentialOwner(db);
+const ownSessionCredential = createDockerSessionCredentialOwner(db);
 const work = await mkdtemp(join(tmpdir(), "docker-credential-recovery-"));
 const credentialHome = await mkdtemp(join(tmpdir(), "docker-credential-recovery-oauth-"));
 const task = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex",
@@ -65,6 +66,50 @@ try {
   const successor = await acquireAxManualCredentialReservation(db, key);
   await releaseAxManualCredentialReservation(db, successor);
   console.log("Docker credential stayed occupied after claim expiry until the running container was removed");
+
+  const sessionExpiry = new Date((await databaseClock(db)).getTime() + 120_000).toISOString();
+  const opening = await store.createSession(task.id, "codex", undefined, sessionExpiry);
+  const terminal = await runner.startInteractive({
+    taskId: task.id, agent: "codex", projectPath: task.project.pathWithNamespace, runnerImage: image,
+    workspaceHostPath: work, workspaceContainerPath: "/work-credential-fixture", dockerNetwork: "none",
+    executables: { codex: "/opt/fixture/hold-credential" },
+    volumeMounts: [{ source: credentialHome, destination: "/run/fixture-codex-home", readOnly: false }],
+    env: {
+      CODEGRAPH_INSTALL_ENABLED: "0", CODEGRAPH_INIT_ENABLED: "0", RTK_INIT_ENABLED: "0",
+      CI_AGENT_FIXTURE_CREDENTIAL_MARKER: "/run/fixture-codex-home/terminal",
+    },
+    reserveDisposableCredential: (attemptId, engineId) => ownSessionCredential({
+      credentialId, taskId: task.id, attemptId, engineId, sessionId: opening.id, sessionCreatedAt: opening.createdAt,
+    }),
+  });
+  try {
+    const startup = AbortSignal.timeout(30_000);
+    await terminal.waitForExecutable(startup);
+    while ((await readFile(join(credentialHome, "terminal"), "utf8").catch(() => "")) !== "running\n") {
+      await delay(100, undefined, { signal: startup });
+    }
+    const row = await db.axCredentialReservation.findUnique({ where: { key } });
+    const identity = row?.executionJson;
+    assert(identity && typeof identity === "object" && !Array.isArray(identity) && typeof identity.containerId === "string");
+    await reconcileDockerCredentialReservations(db);
+    await assert.rejects(acquireAxManualCredentialReservation(db, key), AxCredentialBusyError);
+
+    await store.closeSession(task.id, opening.id, undefined, opening.createdAt);
+    const replacement = await store.createSession(task.id, "codex", undefined, sessionExpiry);
+    assert.equal(replacement.id, opening.id);
+    assert.notEqual(replacement.createdAt, opening.createdAt);
+    await assert.rejects(acquireAxManualCredentialReservation(db, key), AxCredentialBusyError);
+    await reconcileDockerCredentialReservations(db);
+    assert.equal(execFileSync("docker", ["ps", "-aq", "--no-trunc", "--filter", `id=${identity.containerId}`], { encoding: "utf8" }).trim(), "");
+    assert.equal((await store.getSession(task.id))?.createdAt, replacement.createdAt);
+    const next = await acquireAxManualCredentialReservation(db, key);
+    await releaseAxManualCredentialReservation(db, next);
+    console.log("Docker WebTTY blocked AX until cleanup of the exact previous session opening");
+  } finally {
+    await terminal.terminate();
+    await store.closeSession(task.id);
+    await reconcileDockerCredentialReservations(db);
+  }
 } finally {
   await runner.cancelTask(task.id).catch(() => undefined);
   await writer;

@@ -434,7 +434,9 @@ export class DockerAgentRunner implements AgentRunner {
     });
   }
 
-  startInteractive(options: InteractiveSessionOptions): InteractiveProcess {
+  startInteractive(options: InteractiveSessionOptions & { reserveDisposableCredential?: undefined }): InteractiveProcess;
+  startInteractive(options: InteractiveSessionOptions): InteractiveProcess | Promise<InteractiveProcess>;
+  startInteractive(options: InteractiveSessionOptions): InteractiveProcess | Promise<InteractiveProcess> {
     const workspace = resolveWorkspaceContainerPath(options);
     const startupMarker = "CI_AGENT_EXEC_" + randomBytes(16).toString("hex");
     const terminalCommand = options.nativeTerminal ? buildDockerInteractiveRunnerCommand : buildInteractiveRunnerCommand;
@@ -450,8 +452,15 @@ export class DockerAgentRunner implements AgentRunner {
       }),
       workspace, startupMarker,
     );
-    // `secretEnv` reaches only the `docker run` form, as before: the exec form
+    // `secretEnv` reaches only new containers: the exec form
     // runs inside a container whose environment was fixed at creation.
+    if (!options.containerName && options.reserveDisposableCredential) {
+      const name = "credential-webtty-" + randomBytes(16).toString("hex");
+      return this.startReservedInteractive(
+        this.buildDockerArgs(options, "interactive", startupMarker, true, name),
+        options.reserveDisposableCredential, name, startupMarker, options.abortSignal,
+      );
+    }
     const invocation = options.containerName
       ? buildDockerExecArgs({ containerName: options.containerName, env: options.env, command })
       : this.buildDockerArgs(options, "interactive", startupMarker);
@@ -471,7 +480,9 @@ export class DockerAgentRunner implements AgentRunner {
    */
   startInteractiveLogin(options: InteractiveLoginOptions): InteractiveProcess | Promise<InteractiveProcess> {
     if (options.reserveDisposableCredential) {
-      return this.startReservedInteractiveLogin(options, options.reserveDisposableCredential);
+      return this.startReservedInteractive(
+        buildInteractiveLoginArgs(options, true), options.reserveDisposableCredential, options.containerName,
+      );
     }
     const child = spawnDocker(buildInteractiveLoginArgs(options), "pipe");
     return new InteractiveProcess(child, async () => {
@@ -479,14 +490,17 @@ export class DockerAgentRunner implements AgentRunner {
     });
   }
 
-  private async startReservedInteractiveLogin(options: InteractiveLoginOptions,
-    reserve: NonNullable<AuthCheckOptions["reserveDisposableCredential"]>): Promise<InteractiveProcess> {
-    const prepared = await this.prepareDisposableCredential(buildInteractiveLoginArgs(options, true), reserve, options.containerName);
+  private async startReservedInteractive(
+    invocation: DockerInvocation, reserve: NonNullable<AuthCheckOptions["reserveDisposableCredential"]>,
+    name: string, startupMarker?: string, signal?: AbortSignal,
+  ): Promise<InteractiveProcess> {
+    const prepared = await this.prepareDisposableCredential(invocation, reserve, name, signal);
     let retirement: Promise<void> | undefined;
     const retire = () => retirement ??= prepared.retire();
     try {
+      signal?.throwIfAborted();
       const child = spawnDocker({ args: ["start", "--attach", "--interactive", prepared.containerId] }, "pipe");
-      return Object.assign(new InteractiveProcess(child, retire), { confirmCredentialStopped: retire });
+      return Object.assign(new InteractiveProcess(child, retire, startupMarker), { confirmCredentialStopped: retire });
     } catch (error) {
       await retire();
       throw error;
@@ -648,6 +662,7 @@ export class DockerAgentRunner implements AgentRunner {
     mode: "nonInteractive" | "interactive",
     startupMarker?: string,
     createOnly = false,
+    name = mode === "nonInteractive" ? executionNameOf(options) : options.taskId,
   ): DockerInvocation {
     const workspace = resolveWorkspaceContainerPath(options);
     const command = buildRunnerCommand(mode === "nonInteractive" ? {
@@ -678,7 +693,7 @@ export class DockerAgentRunner implements AgentRunner {
       ...(createOnly ? ["create"] : ["run", "--rm"]),
       "-i",
       "--name",
-      mode === "nonInteractive" ? executionNameOf(options) : options.taskId,
+      name,
     ];
     if (browser) args.push("--label", "io.dev-agent.playwright.task=" + options.taskId);
     // nonInteractive keeps previous behavior (stdin stream attached, no host TTY required)
