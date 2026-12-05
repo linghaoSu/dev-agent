@@ -24,12 +24,15 @@ const MATRIX = [
   [1300, 720, 1, 80, 24, "fixed"],
 ] as const;
 const FIXTURE_SCRIPT = String.raw`
-  socket.addEventListener("message", () => {
+  function onInitialOutput(event) {
+    if (JSON.parse(event.data).type !== "data") return;
+    socket.removeEventListener("message", onInitialOutput);
     const subscription = terminal.onWriteParsed(() => {
       subscription.dispose();
       checkTerminal().catch(error => report({ error: error.message }));
     });
-  }, { once: true });
+  }
+  socket.addEventListener("message", onInitialOutput);
   const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   const report = result => fetch("/result", { method: "POST", body: JSON.stringify(result) });
   async function remoteWrite(path) {
@@ -156,7 +159,7 @@ describe.skipIf(!browser)("standalone WebTTY in Chromium", () => {
         });
       } else if (req.url === "/cursor-query" || req.url === "/repaint") {
         const message = req.url === "/cursor-query" ? "\u001b[6n" : "\u001b[0m";
-        for (const socket of sockets.clients) socket.send(message);
+        for (const socket of sockets.clients) socket.send(JSON.stringify({ type: "data", data: message }));
         res.writeHead(204).end();
       } else if (req.url === "/viewport-fixture") {
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(
@@ -175,13 +178,15 @@ describe.skipIf(!browser)("standalone WebTTY in Chromium", () => {
       connected = true;
       const messages: string[] = [];
       socket.on("message", data => {
-        messages.push(data.toString());
+        messages.push(JSON.parse(data.toString()).data);
         inputCount = messages.length;
         if (messages.length === 4) readInput(messages);
       });
-      socket.send(Array.from({ length: 70 }, (_, index) => `prior line ${index}\r\n`).join("") +
+      socket.send(JSON.stringify({ type: "ready" }));
+      const display = Array.from({ length: 70 }, (_, index) => `prior line ${index}\r\n`).join("") +
         (rawAx ? "\u001b[32;1H113 minus 46\u001b[35;1HAnswer: 67" : "") +
-        `\u001b[${rows};${cols - 24}HQueued: fixture response`);
+        `\u001b[${rows};${cols - 24}HQueued: fixture response`;
+      socket.send(JSON.stringify({ type: "data", data: display }));
     });
 
     const profile = await mkdtemp(path.join(os.tmpdir(), "webtty-chromium-"));

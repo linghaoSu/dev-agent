@@ -140,7 +140,7 @@ export function renderTerminalPage(taskId: string, token: string, geometry: { co
         status.textContent = "xterm failed to load";
         throw new Error("xterm failed to load");
       }
-      // This raw link does not negotiate PTY resize.
+      // The standalone terminal observes the remote size without requesting resize.
       const fixedSize = ${JSON.stringify(geometry)};
       const terminal = new TerminalCtor({
         ...fixedSize,
@@ -224,19 +224,30 @@ export function renderTerminalPage(taskId: string, token: string, geometry: { co
       terminal.focus();
       terminal.writeln("Connecting to CI Agent session...");
       const protocol = location.protocol === "https:" ? "wss" : "ws";
-      const socket = new WebSocket(protocol + "://" + location.host + "/api/tasks/${encodeURIComponent(taskId)}/session?${sessionQuery.toString()}");
-      socket.binaryType = "arraybuffer";
+      const socket = new WebSocket(
+        protocol + "://" + location.host + "/api/tasks/${encodeURIComponent(taskId)}/session?${sessionQuery.toString()}",
+        "ci-agent-terminal.v2"
+      );
+      let ready = false;
+      terminal.options.disableStdin = true;
       terminal.onData((data) => {
-        if (socket.readyState === WebSocket.OPEN) socket.send(data);
+        if (ready && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "input", data }));
       });
       socket.addEventListener("open", () => {
-        status.textContent = "connected";
-        terminal.write("\\r\\nConnected. Type directly in this terminal.\\r\\n");
-        terminal.focus();
+        status.textContent = "preparing";
+        terminal.writeln("Connection established. Preparing the session...");
       });
       socket.addEventListener("message", (event) => {
-        const data = typeof event.data === "string" ? event.data : new Uint8Array(event.data);
-        terminal.write(data, followCursor);
+        const packet = JSON.parse(event.data);
+        if (packet.type === "ready") {
+          if (packet.size) terminal.resize(packet.size.cols, packet.size.rows);
+          ready = true;
+          terminal.options.disableStdin = false;
+          status.textContent = "ready";
+          terminal.focus();
+        } else if (packet.type === "data") {
+          terminal.write(packet.data, followCursor);
+        }
       });
       socket.addEventListener("error", () => {
         status.textContent = "error";
@@ -244,11 +255,14 @@ export function renderTerminalPage(taskId: string, token: string, geometry: { co
       });
       socket.addEventListener("close", (event) => {
         status.textContent = "closed";
+        terminal.options.disableStdin = true;
         const message = event.code === 4409 && event.reason === "custom_gateway_token_issue_failed"
           ? "自定义网关的代理令牌签发失败。请稍后开启新会话，或在 MR 中重新执行 /session open。"
           : event.code === 4410 && event.reason === "agent_executable_unavailable"
             ? "Runner 镜像找不到所选 Agent 的可执行文件。请联系管理员配置对应的 Agent，然后开启新会话。"
-            : "Disconnected (" + event.code + ").";
+            : event.code === 1011 && event.reason === "Session attach failed" && !ready
+              ? "终端未能启动。请在任务详情的运行过程查看启动日志和会话状态。"
+              : "Disconnected (" + event.code + ").";
         terminal.write("\\r\\n" + message + "\\r\\n");
       });
     </script>

@@ -20,9 +20,11 @@ function mountTerminal(width: number, height: number, devicePixelRatio: number) 
   let keyboard: () => void = () => {};
   let input: (text: string) => void = () => {};
   const ctor = vi.fn();
+  let onMessage: (event: { data: string }) => void = () => {};
   class Terminal {
     cols = 120;
     rows = 40;
+    options = { disableStdin: false };
     element = { querySelector: () => screen };
     buffer = { active };
     constructor(options: unknown) { ctor(options); }
@@ -37,7 +39,7 @@ function mountTerminal(width: number, height: number, devicePixelRatio: number) 
     static OPEN = 1;
     readyState = 1;
     send = send;
-    addEventListener() {}
+    addEventListener(event: string, listener: typeof onMessage) { if (event === "message") onMessage = listener; }
   }
   runInNewContext(script, {
     document: { getElementById: (id: string) => id === "terminal" ? frame : {} },
@@ -49,6 +51,7 @@ function mountTerminal(width: number, height: number, devicePixelRatio: number) 
       observe() {}
     },
   });
+  onMessage({ data: JSON.stringify({ type: "ready" }) });
   return {
     markup, frame, active, send, ctor,
     cursor: () => cursor(),
@@ -62,7 +65,7 @@ function mountTerminal(width: number, height: number, devicePixelRatio: number) 
   };
 }
 
-describe("standalone raw WebTTY", () => {
+describe("standalone fixed-size WebTTY", () => {
   it.each([[1300, 720, 1], [1915, 1050, 1], [1300, 720, 1.25], [1915, 1050, 1.25]])(
     "keeps the Docker terminal cursor visible at %s by %s and scale %s", (width, height, scale) => {
       const f = mountTerminal(Math.floor(width / scale), Math.floor(height / scale) - 38, scale);
@@ -84,18 +87,18 @@ describe("standalone raw WebTTY", () => {
     expect(f.send).not.toHaveBeenCalled();
   });
 
-  it("preserves history while viewing scrollback and restores the cursor on explicit raw input", () => {
+  it("preserves history while viewing scrollback and restores the cursor on explicit input", () => {
     const f = mountTerminal(800, 500, 1);
     f.active.viewportY = 1;
     f.cursor();
     expect(f.frame.scrollTop).toBe(0);
     expect(f.send).not.toHaveBeenCalled();
     f.reply("\u001b[40;120R");
-    expect(f.send).toHaveBeenLastCalledWith("\u001b[40;120R");
+    expect(f.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "input", data: "\u001b[40;120R" }));
     expect(f.active.viewportY).toBe(1);
     expect(f.frame.scrollTop).toBe(0);
     f.type("next prompt\r");
     expect(f.frame.scrollTop).toBe(312);
-    expect(f.send).toHaveBeenLastCalledWith("next prompt\r");
+    expect(f.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "input", data: "next prompt\r" }));
   });
 });
