@@ -27,6 +27,8 @@ docker buildx build --platform linux/amd64 \
 
 在部署者自己的 GitHub Actions 作业中，检出包含以下构建脚本、已经审阅的确切提交。使用隔离的 Linux amd64 Runner，准备 GitHub CLI、jq、Docker Buildx 和部署者镜像仓库写权限。先为目标镜像配置受限访问，再分别授予 Docker 宿主或 AX 工位拉取权限。公开项目的 Nightly 工作流不构建这些扩展镜像。
 
+可手动运行 **Nightly add-on provenance**，在临时 GitHub Actions Runner 中从指定的已发布 Nightly 构建两种 Claude 扩展镜像，并断网检查 CLI 版本。该作业只做构建验收，不上传镜像或生成部署回执。
+
 按需为两个后端分别执行命令。目标镜像变量填部署者镜像仓库的名称，不含 tag。
 
 ```bash
