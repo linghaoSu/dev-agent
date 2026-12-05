@@ -94,6 +94,7 @@ on:
       - 'apps/server/src/workspace-git-retry.ts'
       - 'apps/server/src/fixed-revision-workspace.ts'
       - 'apps/server/src/ax-workspace*.ts'
+      - 'apps/server/src/runtime/ax/workspace/**'
       - 'scripts/bundle-ax-workspace.mjs'
       - 'package.json'
       - 'pnpm-lock.yaml'

@@ -3,13 +3,13 @@ import { constants } from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { DEFAULT_AGENT_GIT_USER_EMAIL, DEFAULT_AGENT_GIT_USER_NAME } from "./agent-git-identity.ts";
-import { assertRemoteTargets, isReusableWorkspace, WorkspaceProvider } from "./workspace.ts";
-import { withWorkspaceGitLog } from "./workspace-git-retry.ts";
+import { DEFAULT_AGENT_GIT_USER_EMAIL, DEFAULT_AGENT_GIT_USER_NAME } from "../../../agent-git-identity.ts";
+import { assertRemoteTargets, isReusableWorkspace, WorkspaceProvider } from "../../../workspace.ts";
+import { withWorkspaceGitLog } from "../../../workspace-git-retry.ts";
 import { assertAxCommitsSource, assertAxProjectSource } from "./ax-workspace-commits.ts";
-import { assertAxInputSize, assertAxInstallInputs, type AxInstallInputsOperation } from "./ax-agent-inputs.ts";
-import { hostAgentInputWriter } from "./agent-input-writer.ts";
-import type { AxWorkspaceInput, AxWorkspaceOperationInput, AxWorkspaceOperationResult } from "./ax-workspace.ts";
+import { assertAxInputSize, assertAxInstallInputs, type AxInstallInputsOperation } from "../../../ax-agent-inputs.ts";
+import { hostAgentInputWriter } from "../../../agent-input-writer.ts";
+import type { AxWorkspaceInput, AxWorkspaceOperationInput, AxWorkspaceOperationResult } from "../../../ax-workspace.ts";
 
 async function readPostflightGit(workspace: string, args: string[], input?: string): Promise<string> {
   try {

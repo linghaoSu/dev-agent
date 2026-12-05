@@ -1,9 +1,9 @@
 import path from "node:path";
 import type { PreparedWorkspace } from "./workspace.ts";
 import { assertFixedRevisionProject, isCommitSha } from "./fixed-revision-workspace.ts";
-import { assertAxCommitsSource, assertAxProjectSource } from "./ax-workspace-commits.ts";
+import { assertAxCommitsSource, assertAxProjectSource } from "./runtime/ax/workspace/ax-workspace-commits.ts";
 import { assertAxInstallInputs } from "./ax-agent-inputs.ts";
-import type { AxWorkspaceInput, AxWorkspaceOperation, AxWorkspaceOperationInput, AxWorkspaceOperationResult } from "./ax-workspace-types.ts";
+import type { AxWorkspaceInput, AxWorkspaceOperation, AxWorkspaceOperationInput, AxWorkspaceOperationResult } from "./runtime/ax/workspace/ax-workspace-types.ts";
 import { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import { axExecutionDirectory, planAxExecution, prepareAxExecution, recoverAxExecution, type AxExecution } from "@ci-agent/runner/src/ax/execution.ts";
@@ -12,7 +12,7 @@ export const AX_WORKSPACE_ROOT = "/workspace/.ci-agent-runtime";
 /** Every AX workspace stage execution id starts with this (ax-task-workspace.ts); an agent execution's never does. */
 export const AX_WORKSPACE_EXECUTION_PREFIX = "ws-";
 
-export type { AxWorkspaceInput, AxWorkspaceOperation, AxWorkspaceOperationInput, AxWorkspaceOperationResult } from "./ax-workspace-types.ts";
+export type { AxWorkspaceInput, AxWorkspaceOperation, AxWorkspaceOperationInput, AxWorkspaceOperationResult } from "./runtime/ax/workspace/ax-workspace-types.ts";
 
 /** Session journals the preparation before native I/O; private directories must
  * be initialized separately before uploading its secret-bearing input. */

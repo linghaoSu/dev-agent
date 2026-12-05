@@ -16,7 +16,7 @@ vi.mock("../apps/server/src/ax-workspace.ts", async (original) => ({ ...await or
 vi.mock("../apps/server/src/ax-execution.ts", async (original) => ({ ...await original<object>(), runAxExecution: lower.run }));
 
 const { prepareTaskAxWorkspace } = await import("../apps/server/src/ax-task-workspace.ts");
-const { axCommitsWorkspaceSource } = await import("../apps/server/src/ax-workspace-commits.ts");
+const { axCommitsWorkspaceSource } = await import("../apps/server/src/runtime/ax/workspace/ax-workspace-commits.ts");
 
 describe("prepareTaskAxWorkspace and the preparation's execution id", () => {
   it.each([
