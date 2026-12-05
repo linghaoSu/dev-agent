@@ -33,7 +33,7 @@ let fixtureRequests = 0;
 const server = createServer((request, response) => {
   if (request.url === popupUrl) {
     response.setHeader("content-type", "text/html; charset=utf-8");
-    response.end('<!doctype html><title>Focused pop-up</title><body style="background:orange">Pop-up evidence</body>');
+    response.end('<!doctype html><title>Focused pop-up</title><body style="background:orange">Pop-up evidence<button id="close" onclick="window.close()">Close</button></body>');
     return;
   }
   if (request.url !== fixtureUrl && request.url !== longFixtureUrl) {
@@ -148,11 +148,20 @@ try {
   assert.notDeepEqual(focusedFrame, initialFrame);
   await cli(["focus", initialPage.id]);
   await waitForPageFrame(initialPage.id);
+  await cli(["focus", popup.id]);
+  const closed = JSON.parse((await cli(["click", "#close", "--shot"])).stdout);
+  assert.equal(closed.screenshotPath, undefined);
+  assert.equal(closed.screenshotError, "Screenshot could not be captured");
+  assert.equal(JSON.parse((await cli(["title"])).stdout).title, "Runner image browser");
 
   const timeline = (await readFile(path.join(sessionsDir, status.sessionId, "timeline.jsonl"), "utf8")).trimEnd().split("\n");
   const openRow = timeline.map(JSON.parse).find(row => row.action === "open");
   assert.equal(openRow?.screenshotPath, opened.screenshotPath);
   assert.equal(openRow.url, undefined);
+  const closingRow = timeline.map(JSON.parse).filter(row => row.action === "click").at(-1);
+  assert.equal(closingRow?.url, popupUrl);
+  assert.equal(closingRow.videoPath, undefined);
+  assert.equal(closingRow.status, "ok");
 
   // Occupy the final video path so this task exercises a failed close.
   await mkdir(path.join(sessionsDir, status.sessionId, "videos", "session.webm"));
