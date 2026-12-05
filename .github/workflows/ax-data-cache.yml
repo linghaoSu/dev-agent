@@ -142,9 +142,10 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '26'
+      - run: pnpm install --frozen-lockfile
       - name: Verify the host snapshot and Docker runtime lifecycle
+        if: ${{ !inputs.native-webtty }}
         run: |
-          pnpm install --frozen-lockfile
           fixture="$RUNNER_TEMP/fixed-revision"
           docker_image=fixed-revision-docker:fixture
           mkdir -p "$fixture/image/node_modules"
@@ -209,14 +210,17 @@ jobs:
           done
           [[ "$port" =~ ^[0-9]+$ ]]
           export FIXTURE_GUEST_ROUTER="127.0.0.1:$port"
-          hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^(TestPrivateDataTagReuse|TestFixedRevisionWorkspace|TestFixedRevisionGuestRouter)$' -count=1 2>&1 | tee "$receipt/test.log"
-          LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$receipt/test.log" > "$receipt/test-plain.log"
-          grep -E '^--- PASS: TestPrivateDataTagReuse( |$)' "$receipt/test-plain.log"
-          grep -E '^--- PASS: TestFixedRevisionWorkspace( |$)' "$receipt/test-plain.log"
-          grep -E '^--- PASS: TestFixedRevisionGuestRouter( |$)' "$receipt/test-plain.log"
-          printf '%s\n' "$SUBSTRATE_REVISION" > "$receipt/substrate-revision"
-          sha256sum "$GITHUB_WORKSPACE/fixtures/ax-cache/data_tag_reuse_test.go" |
-            sed 's|  .*/|  |' > "$receipt/fixture.sha256"
+          if [[ "$FIXTURE_NATIVE_WEBTTY" != 1 ]]; then
+            hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^(TestPrivateDataTagReuse|TestFixedRevisionWorkspace|TestFixedRevisionGuestRouter)$' -count=1 2>&1 | tee "$receipt/test.log"
+            LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$receipt/test.log" > "$receipt/test-plain.log"
+            grep -E '^--- PASS: TestPrivateDataTagReuse( |$)' "$receipt/test-plain.log"
+            grep -E '^--- PASS: TestFixedRevisionWorkspace( |$)' "$receipt/test-plain.log"
+            grep -E '^--- PASS: TestFixedRevisionGuestRouter( |$)' "$receipt/test-plain.log"
+            printf '%s\n' "$SUBSTRATE_REVISION" > "$receipt/substrate-revision"
+            sha256sum "$GITHUB_WORKSPACE/fixtures/ax-cache/data_tag_reuse_test.go" |
+              sed 's|  .*/|  |' > "$receipt/fixture.sha256"
+          fi
+
           cd "$GITHUB_WORKSPACE"
           controlled_inputs=(
             .github/workflows/ax-data-cache.yml
