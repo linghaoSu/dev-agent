@@ -20,7 +20,12 @@ message Actor {
   ActorStatus status = 7;
 }
 message ActorStatus { int32 state = 1; WorkerAssignment worker_assignment = 2; string current_actor_template_uid = 11; }
-message WorkerAssignment { string worker_pod_uid = 4; ObjectRef worker = 6; }
+message WorkerAssignment {
+  string worker_namespace = 1;
+  string worker_pod = 3;
+  string worker_pod_uid = 4;
+  ObjectRef worker = 6;
+}
 message Worker { ResourceMetadata metadata = 1; string worker_pod_uid = 5; }
 message ActorTemplate {
   ResourceMetadata metadata = 1;

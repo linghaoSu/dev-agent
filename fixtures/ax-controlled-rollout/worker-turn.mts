@@ -132,17 +132,25 @@ try {
       initialFailureActorUid ??= actor.metadata.uid;
       const sameWorkerPod = initialFailurePodUid === undefined ? null : initialFailurePodUid === uid;
       initialFailurePodUid ??= uid;
-      const get = async (resource: string, selector?: string) => {
-        const args = ["--context", "kind-ax-data-cache", "-n", "ate-system", "get", resource, "-o", "json"];
-        if (selector) args.push("--field-selector", selector);
-        const { stdout } = await kubectl("kubectl", args, { timeout: 2_500, maxBuffer: 2 * 1024 * 1024 });
-        return JSON.parse(stdout);
+      const { workerNamespace, workerPod } = assignment;
+      if (!workerNamespace || !workerPod) {
+        console.log(`Worker Guest read failure routing grpcCode=${code} status=missing_pod_reference`);
+        return;
+      }
+      const get = async (...args: string[]) => {
+        const { stdout } = await kubectl("kubectl", ["--context", "kind-ax-data-cache", "-n", workerNamespace,
+          "get", ...args, "-o", "json"], { timeout: 2_500, maxBuffer: 2 * 1024 * 1024 });
+        return stdout.trim() ? JSON.parse(stdout) : undefined;
       };
-      const [pods, events] = await Promise.all([get("pods"), get("events", `involvedObject.uid=${uid}`).catch(() => undefined)]);
+      const [observedPod, events] = await Promise.all([
+        get("pod", workerPod, "--ignore-not-found"),
+        get("events", "--field-selector", `involvedObject.uid=${uid}`).catch(() => undefined),
+      ]);
       type Termination = { reason?: string; exitCode?: number };
-      const pod = (pods.items as Array<{ metadata: { uid: string }; status?: { phase?: string; reason?: string; containerStatuses?: Array<{
+      type WorkerPod = { metadata: { uid: string }; status?: { phase?: string; reason?: string; containerStatuses?: Array<{
         ready?: boolean; restartCount?: number; state?: { terminated?: Termination }; lastState?: { terminated?: Termination };
-      }> } }>).find(item => item.metadata.uid === uid);
+      }> } };
+      const pod = observedPod?.metadata.uid === uid ? observedPod as WorkerPod : undefined;
       const reason = (value?: string) => value && [
         "OOMKilled", "Error", "Completed", "ContainerCannotRun", "Evicted", "Killing",
         "BackOff", "Unhealthy", "NodeNotReady", "Preempting", "Failed", "MemoryPressure",

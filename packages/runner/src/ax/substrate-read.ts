@@ -10,7 +10,7 @@ export interface SubstrateActor {
   metadata: SubstrateMetadata;
   actorTemplate: AxTaskRef;
   sourceTag?: AxTaskRef;
-  status: { state: number; currentActorTemplateUid: string; workerAssignment?: { workerPodUid: string; worker: AxTaskRef } };
+  status: { state: number; currentActorTemplateUid: string; workerAssignment?: { workerNamespace?: string; workerPod?: string; workerPodUid: string; worker: AxTaskRef } };
 }
 export interface SubstrateWorker { metadata: SubstrateMetadata; workerPodUid: string; }
 export interface SubstrateActorTemplate {
