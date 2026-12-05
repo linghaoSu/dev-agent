@@ -30,11 +30,11 @@ import { acquireAxCredentialReservation, axNativeCredentialKey,
 import { acquireAxWorkspaceWriter, axMergeRequestWriterClaim, axMergeRequestWriterKey, releaseAxWorkspaceWriter } from "./ax-workspace-writer.ts";
 import { persistAxCredentialRefresh, readAxExecutionCredentialTokens } from "./ax-credential-refresh.ts";
 import { assertAxSessionHistorySource, axHistorySecrets, axSessionHistorySourceBinding, prepareAxSessionHistory,
-  readAxExecutionSessionHistory, readClosedAxSessionHistory, type AxSessionHistory } from "./ax-session-history.ts";
+  readAxExecutionSessionHistory, readClosedAxSessionHistory, type AxSessionHistory } from "./runtime/ax/session/history.ts";
 
 import { readAxSourceForSession, recoverAxSessionSourceWorker } from "./ax-source-sandbox-read.ts";
 import { axHistoryArchiveKey, confirmedAxHistoryArchive, MAX_AX_HISTORY_ROLLOUT_BYTES, loadAxHistoryArchive, openAxHistoryArchive, saveAxHistoryArchive,
-  sealAxHistoryArchive, type AxHistoryArchiveBinding } from "./ax-session-history-archive.ts";
+  sealAxHistoryArchive, type AxHistoryArchiveBinding } from "./runtime/ax/session/history-archive.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
 import type { AxHistoryArchiveScope, AxStagedSourceHistory } from "./ax-session-types.ts";
 
