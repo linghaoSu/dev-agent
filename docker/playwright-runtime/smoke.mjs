@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { lstat, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -108,17 +108,25 @@ try {
   const status = JSON.parse((await cli(["status"])).stdout);
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   assert.equal(manifest.fixture, "preserved");
-  assert.equal(manifest.sessions[0], "legacy");
-  assert.equal(manifest.sessions[1].sessionId, status.sessionId);
+  assert.equal(manifest.sessions[0].sessionId, status.sessionId);
+  assert.equal(manifest.sessions[1], "legacy");
 
-  owner.abort();
-  const stopped = await supervisor.close();
-  assert.equal(stopped.videoPath, "sessions/" + status.sessionId + "/videos/session.webm");
-  assert.equal((await readFile(path.join(artifactRoot, stopped.videoPath))).subarray(0, 4).toString("hex"), "1a45dfa3");
   const timeline = (await readFile(path.join(sessionsDir, status.sessionId, "timeline.jsonl"), "utf8")).trimEnd().split("\n");
   const openRow = timeline.map(JSON.parse).find(row => row.action === "open");
   assert.equal(openRow?.screenshotPath, opened.screenshotPath);
   assert.equal(openRow.url, undefined);
+
+  // Occupy the final video path so this task exercises a failed close.
+  await mkdir(path.join(sessionsDir, status.sessionId, "videos", "session.webm"));
+  await assert.rejects(cli(["end"]), /Browser command failed/);
+  assert.deepEqual(JSON.parse((await cli(["status"])).stdout), { active: false });
+  await cli(["open", fixtureUrl]);
+  const replacement = JSON.parse((await cli(["status"])).stdout);
+  assert(replacement.active && replacement.sessionId !== status.sessionId);
+  owner.abort();
+  const stopped = await supervisor.close();
+  assert.equal(stopped.videoPath, "sessions/" + replacement.sessionId + "/videos/session.webm");
+  assert.equal((await readFile(path.join(artifactRoot, stopped.videoPath))).subarray(0, 4).toString("hex"), "1a45dfa3");
   await assert.rejects(lstat(supervisor.env.CI_AGENT_PLAYWRIGHT_SOCKET), { code: "ENOENT" });
 } finally {
   await supervisor?.close().catch(() => {});

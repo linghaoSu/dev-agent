@@ -75,7 +75,7 @@ async function registerSession(artifactRoot, session) {
     throw new Error("Invalid or full browser artifact manifest");
   }
 
-  manifest.sessions.push({
+  manifest.sessions.unshift({
     sessionId: session.sessionId, browserSessionId: session.sessionId, browser: "playwright",
     browserVersion: session.browserVersion, startedAt: new Date().toISOString(),
   });
@@ -134,9 +134,9 @@ export async function startPlaywrightTaskSupervisor(chromium, {
     const { name, first, second, shot } = command;
     if (name === "status") return { active: Boolean(session?.listPages().some(page => page.active)), sessionId: session?.sessionId };
     if (name === "end") {
-      const result = await session?.close();
+      const ending = session;
       session = undefined;
-      return result;
+      return ending?.close();
     }
     if ((name === "start" || name === "open") && first) {
       const url = new URL(first);
