@@ -2,11 +2,13 @@ name: Verify Playwright runner image
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, codex/phase2-playwright-browser-runtime]
     paths:
       - '.github/workflows/playwright-runner-image.yml'
       - 'docker/runner.Dockerfile'
       - 'docker/playwright-browser-session.mjs'
+      - 'docker/playwright-task-supervisor.mjs'
+      - 'docker/ci-agent-playwright.mjs'
       - 'docker/playwright-runtime/**'
       - '.dockerignore'
 

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout } from "node:timers/promises";
+import { promisify } from "node:util";
 import { loadPackagedPlaywrightChromium, openPlaywrightBrowserSession } from "/opt/ci-agent/playwright-browser-session.mjs";
+import { startPlaywrightTaskSupervisor } from "/opt/ci-agent/playwright-task-supervisor.mjs";
 
 const packageRoot = "/opt/ci-agent/playwright/node_modules/playwright-core";
 const browsersPath = "/opt/ci-agent/playwright/browsers";
@@ -34,9 +36,11 @@ const server = createServer((request, response) => {
   fixtureRequests += 1;
   response.setHeader("content-type", "text/html; charset=utf-8");
   response.end(`<!doctype html><title>Runner image browser</title>
-    <input id="name"><button id="go" onclick="document.body.style.background='lightblue'">Go</button>`);
+    <input id="name" oninput="document.querySelector('#seen').textContent=this.value">
+    <output id="seen"></output><button id="go" onclick="document.body.style.background='lightblue'">Go</button>`);
 });
 let session;
+let supervisor;
 try {
   await once(server.listen(0, "127.0.0.1"), "listening");
   await assert.rejects(openPlaywrightBrowserSession(chromium, { artifactRoot, sessionId: "missing-sandbox-mode" }),
@@ -66,7 +70,46 @@ try {
   const video = path.join(artifactRoot, videoPath);
   assert((await stat(video)).size > 0);
   assert.equal((await readFile(video)).subarray(0, 4).toString("hex"), "1a45dfa3");
+
+  // The build has no network beyond local sockets, and only serves this
+  // synthetic HTTP origin. Chromium sandbox opt-out is confined to this smoke.
+  const origin = new URL(fixtureUrl).origin;
+  const owner = new AbortController();
+  const manifestPath = path.join(artifactRoot, "manifest.json");
+  await writeFile(manifestPath, JSON.stringify({ sessions: ["legacy"], fixture: "preserved" }));
+  supervisor = await startPlaywrightTaskSupervisor(undefined, {
+    taskId: "task-smoke", artifactRoot, signal: owner.signal, permittedOrigins: [origin], chromiumSandbox: false,
+    proxy: { server: "http://127.0.0.1:" + server.address().port },
+    configureContext: context => context.route("**/*", route =>
+      new URL(route.request().url()).origin === origin ? route.continue() : route.abort()),
+  });
+  const cli = (args, overrides = {}) => promisify(execFile)("/usr/local/bin/ci-agent-playwright", args, {
+    env: { ...process.env, ...supervisor.env, ...overrides }, timeout: 30_000,
+  });
+  assert.deepEqual(JSON.parse((await cli(["status"])).stdout), { active: false });
+  await assert.rejects(cli(["open", origin], { CI_AGENT_PLAYWRIGHT_TASK: "other-task" }), /outside this task/);
+  await assert.rejects(cli(["open", origin], { CI_AGENT_PLAYWRIGHT_TOKEN: "0".repeat(64) }), /outside this task/);
+  await assert.rejects(cli(["eval", "document.title"]), /Unsupported browser command/);
+  await assert.rejects(cli(["open", "https://outside.invalid"]), /outside this task/);
+  assert.deepEqual(JSON.parse((await cli(["status"])).stdout), { active: false });
+  const opened = JSON.parse((await cli(["open", fixtureUrl])).stdout);
+  assert.equal(opened.status, 200);
+  const filled = JSON.parse((await cli(["fill", "#name", "persisted", "--shot"])).stdout);
+  assert.equal((await cli(["text", "#seen"])).stdout.trim(), "persisted");
+  assert.equal((await readFile(path.join(artifactRoot, filled.screenshotPath))).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  const status = JSON.parse((await cli(["status"])).stdout);
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  assert.equal(manifest.fixture, "preserved");
+  assert.equal(manifest.sessions[0], "legacy");
+  assert.equal(manifest.sessions[1].sessionId, status.sessionId);
+
+  owner.abort();
+  const stopped = await supervisor.close();
+  assert.equal(stopped.videoPath, "sessions/" + status.sessionId + "/videos/session.webm");
+  assert.equal((await readFile(path.join(artifactRoot, stopped.videoPath))).subarray(0, 4).toString("hex"), "1a45dfa3");
+  await assert.rejects(lstat(supervisor.env.CI_AGENT_PLAYWRIGHT_SOCKET), { code: "ENOENT" });
 } finally {
+  await supervisor?.close().catch(() => {});
   await session?.close().catch(() => {});
   await new Promise((resolve) => server.close(resolve));
   await rm(artifactRoot, { recursive: true, force: true });
