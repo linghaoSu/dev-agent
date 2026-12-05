@@ -3,7 +3,7 @@ import { lstat, mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { DockerAgentRunner, type ObserveBoundRetainedExec } from "@ci-agent/runner";
-import { localPrivateDockerEngineId } from "@ci-agent/runner/src/docker-private-evidence.ts";
+import { localPrivateDockerEngineId, permitsDefaultLocalDockerEndpoint } from "@ci-agent/runner/src/docker-private-evidence.ts";
 import { inertSecretRedactor } from "@ci-agent/shared";
 import { databaseClock, type PrismaTaskStoreClient } from "../../prisma-store.ts";
 import type { DockerRetainedExecutionIntent } from "../../store.ts";
@@ -49,8 +49,7 @@ async function prepareSpool(workspaceRoot: string) {
 async function localEngineMatchesCli(): Promise<boolean> {
   const endpoint = `unix://${socket}`;
   try {
-    if ((process.env.DOCKER_CONTEXT && process.env.DOCKER_CONTEXT !== "default") ||
-        (process.env.DOCKER_HOST && process.env.DOCKER_HOST !== endpoint) || !(await lstat(socket)).isSocket()) return false;
+    if (!permitsDefaultLocalDockerEndpoint() || !(await lstat(socket)).isSocket()) return false;
     const read = async (args: string[]) => (await readDockerCli("docker", args, { timeout: 3_000, maxBuffer: 64 * 1024 })).stdout.trim();
     const context = await read(["context", "show"]);
     if (context !== "default" || await read(["context", "inspect", "--format", "{{.Endpoints.docker.Host}}", context]) !== endpoint) return false;
