@@ -203,6 +203,7 @@ WORKDIR /work
 
 COPY docker/third-party/codex.LICENSE docker/third-party/opencode.LICENSE docker/third-party/codegraph.LICENSE docker/third-party/rtk.LICENSE docker/third-party/glab.LICENSE /usr/share/licenses/dev-agent/
 COPY docker/runner-entrypoint.sh /usr/local/bin/ci-agent-runner-entrypoint
+COPY docker/ax-native-codegraph-config.mjs /opt/ci-agent/
 COPY docker/docker-session-pty.py /opt/ci-agent/docker-session-pty.py
 LABEL io.dev-agent.terminal-pty="1"
 COPY docker/private-evidence-responses.mjs /opt/ci-agent/private-evidence-responses.mjs
