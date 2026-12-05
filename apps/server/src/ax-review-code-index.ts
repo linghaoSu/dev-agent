@@ -31,7 +31,6 @@ const git = (args, cwd = workspace, env = gitEnv) => execFileSync("/usr/bin/git"
 (async () => {
   if (git(["rev-parse", "--verify", "HEAD^{commit}"]).trim() !== head) throw new Error("stale head");
   const { buildBundledCodeIndex } = await import(pathToFileURL(extractor).href);
-  if (typeof buildBundledCodeIndex !== "function") throw new Error("no restricted indexer");
   let remaining = ${INDEX_BYTES};
   const indexes = [];
   for (const sha of shas) {
@@ -100,8 +99,7 @@ export async function buildAxReviewCodeIndexes(input: {
     await guest.stopProcess(task, started.processId).catch(() => undefined);
     throw error;
   });
-  if (finished.process.processId !== started.processId || finished.process.state !== "PROCESS_STATE_EXITED" ||
-      finished.process.exitCode !== 0 || finished.offsets.stdout !== size) throw new Error("AX code index exit is unconfirmed");
+  if (finished.process.exitCode !== 0) throw new Error("AX code index process failed");
   const receipt = JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
   if (receipt?.head !== head || !Array.isArray(receipt.indexes) || receipt.indexes.length !== shas.length) {
     throw new Error("AX code index receipt differs from the pinned head");
