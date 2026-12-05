@@ -395,8 +395,9 @@ jobs:
               fi
               ;;
             public-ask)
-              AX_PUBLIC_MR_ASK_FIXTURE=true bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-public-mr-question/scenario.mts |
+              AX_PUBLIC_MR_ASK_FIXTURE=true AX_FIXTURE_LOSE_QUEUED_NOTE_RESPONSE=true bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-public-mr-question/scenario.mts |
                 tee "$receipt/public-mr-question.log"
+              grep -qx 'ax-public-mr-ask queued_note_readback=verified answer_writes=1' "$receipt/public-mr-question.log"
               grep -q '^ax-public-mr-ask route=ax .*separate_view_owner=verified note_replay=once credential_released=verified$' "$receipt/public-mr-question.log"
               ;;
             *) exit 1 ;;
