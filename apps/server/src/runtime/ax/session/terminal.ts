@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { TerminalResizePreparation } from "@ci-agent/runner/src/agent-runner.ts";
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
 import { AX_INTERACTIVE_HANDOFF, isAxReadFileNotFoundError, planAxExecution, uploadAxExecution, startAxExecution, followAxExecution, recoverAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
-import type { AxSessionCheckpoint } from "../../../ax-session-runtime.ts";
+import type { AxSessionCheckpoint } from "./runtime.ts";
 import { assertAxSessionTerminalState, type AxSessionPtyBinding, type AxSessionTerminalState } from "./terminal-state.ts";
 
 const MANIFEST = "/opt/ci-agent/codex-controlled-image-pins.json", MODULE = "/opt/ci-agent/ax-session-pty.mjs";
