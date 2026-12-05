@@ -263,6 +263,7 @@ export async function reconcileOpenMergeRequestLifecycles({
       // mount，重建不丢工作区）。其间 /session 会识别出过期镜像并回落临时容器。
       // 镜像一致但其他轴不一致（挂载、env、标签）仍照旧在启动期重建。
       staleImagePolicy: "defer",
+      deferCredentialOwnedContainer: true,
       onStaleImageDeferred: () => {
         staleImageDeferred.push(containerName);
       },
@@ -416,6 +417,7 @@ export const PROCESS_RECLAIM_INTERVAL_MS = 60_000;
 export interface StartProcessTaskReclaimInput extends ReconcileProcessTasksInput {
   retainedDockerReports?: { db: Pick<PrismaClient, "$queryRaw">; queue: Pick<TaskQueueAdapter, "enqueueReportRetry"> };
   reapDockerReceipts?: () => Promise<void>;
+  reapDockerCredentialReservations?: () => Promise<void>;
   onError?: (error: unknown) => void;
 }
 
@@ -438,6 +440,7 @@ export function startProcessTaskReclaim({
   queue,
   retainedDockerReports,
   reapDockerReceipts,
+  reapDockerCredentialReservations,
   onError,
 }: StartProcessTaskReclaimInput): () => Promise<void> {
   let stopped = false;
@@ -449,7 +452,10 @@ export function startProcessTaskReclaim({
     }
     pending = (async () => {
       const results = await Promise.allSettled([
-        reconcileProcessTasks({ store, queue }),
+        (async () => {
+          try { await reapDockerCredentialReservations?.(); }
+          finally { await reconcileProcessTasks({ store, queue }); }
+        })(),
         retainedDockerReports && reconcileRetainedDockerReportRetries(retainedDockerReports.db, retainedDockerReports.queue),
         reapDockerReceipts?.(),
       ]);

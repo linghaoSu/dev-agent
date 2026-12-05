@@ -105,6 +105,7 @@ export interface ServerAppDependencies {
    * Interactive logins and verification probes keep reading `axCredentialDb` (they run on the main backend).
    */
   axCredentialLockDb?: PrismaClient;
+  dockerCredentialProbeOwner?: ReturnType<typeof import("./runtime/docker/credential-reservation.ts").createDockerCredentialProbeOwner>;
   axConfirmLoginStopped?: (resourceName: string, options?: { discardAuth?: boolean }) => Promise<void>;
   axNativeCredentialAgents?: readonly ("codex" | "claude" | "opencode" | "cursor")[];
   axConfirmProbeStopped?: (resourceName: string) => Promise<void>;
@@ -246,6 +247,7 @@ export async function createServerApp({
   queue,
   runner,
   axCredentialDb,
+  dockerCredentialProbeOwner,
   axBrowserSessions,
   playwrightPreviewFrames,
   hoverDiffPostgres,
@@ -431,7 +433,7 @@ export async function createServerApp({
 
   const { interactiveLogin, verifyCredentialById, runNativeProbe } = createCredentialVerification({
     config, store, runner, copilotAuth, credentialEncryptionKey, fastify: { log: fastify.log },
-    axCredentialDb, axConfirmLoginStopped, axNativeCredentialAgents, axConfirmProbeStopped,
+    axCredentialDb, axConfirmLoginStopped, axNativeCredentialAgents, axConfirmProbeStopped, dockerCredentialProbeOwner,
   });
   registerCredentialVerifyRoutes(fastify, { store, userAuth, interactiveLogin, verifyCredentialById });
 

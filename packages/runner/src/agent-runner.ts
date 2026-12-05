@@ -9,6 +9,9 @@ export interface RunnerVolumeMount {
 
 export interface InteractiveSessionOptions {
   nativeTerminal?: boolean;
+  reserveDisposableCredential?: AuthCheckOptions["reserveDisposableCredential"];
+  retainedCredentialContainerId?: string;
+  abortSignal?: AbortSignal;
   taskId: string;
   agent: AgentName;
   projectPath: string;
@@ -47,6 +50,7 @@ export interface InteractiveLoginOptions {
   volumeMounts?: RunnerVolumeMount[];
   dockerNetwork?: string;
   labels: Record<string, string>;
+  reserveDisposableCredential?: AuthCheckOptions["reserveDisposableCredential"];
 }
 
 export interface AuthCheckOptions {
@@ -67,6 +71,7 @@ export interface AuthCheckOptions {
    * credential verify; ignored for agents without a provider-side check.
    */
   live?: boolean;
+  reserveDisposableCredential?: (attemptId: string, engineId: string) => Promise<DisposableCredentialReservation>;
 }
 
 export interface RunnerEvents {
@@ -109,6 +114,7 @@ export interface InteractiveProcessHandle extends EventEmitter {
   /** Binary terminal input remains bytes; wheel marks a single fallback up/down arrow. */
   write(input: string | Buffer, options?: { kind: "wheel" }): void;
   terminate(): Promise<void>;
+  confirmCredentialStopped?(): Promise<void>;
 }
 
 export type BatchExecutionContinuation = { kind: "resume" | "fork"; id: string };
@@ -148,10 +154,24 @@ export interface BatchExecutionOptions {
    * processes do not collide. `cancelTask(taskId)` still stops all of them.
    */
   executionId?: string;
+  reserveDisposableCredential?: (attemptId: string, engineId: string) => Promise<DisposableCredentialReservation>;
+}
+
+export interface DisposableDockerIdentity {
+  containerId: string;
+  imageId: string;
+}
+
+export interface DisposableCredentialReservation {
+  bind(container: DisposableDockerIdentity): Promise<boolean>;
+  releaseUnbound(): Promise<boolean>;
+  retire(container: DisposableDockerIdentity, removeAndConfirm: (engineId: string, containerId: string) => Promise<boolean>): Promise<boolean>;
 }
 
 export interface PersistentContainerOptions {
   containerName: string;
+  /** Startup leaves a credential-owned container for its next authorized caller. */
+  deferCredentialOwnedContainer?: boolean;
   agent?: AgentName;
   runnerImage: string;
   workspaceHostPath: string;
@@ -242,6 +262,10 @@ export interface AgentRunner {
   startInteractiveLogin(options: InteractiveLoginOptions): InteractiveProcessHandle | Promise<InteractiveProcessHandle>;
   removeContainersByLabel(key: string, value: string): Promise<number>;
   ensurePersistentContainer(options: PersistentContainerOptions): Promise<string>;
+  startRetainedCredentialContainer?(
+    options: PersistentContainerOptions,
+    reserve: NonNullable<AuthCheckOptions["reserveDisposableCredential"]>,
+  ): Promise<() => Promise<void>>;
   executePromptInContainer(
     options: BatchExecutionOptions & RetainedContainerExecution,
     events: RunnerEvents,

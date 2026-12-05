@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { DOCKER_NATIVE_TERMINAL_IMAGE_LABEL, InteractiveExecutableUnavailableError, terminalResizeCapability, type AgentRunner, type InteractiveProcessHandle, type InteractiveSessionOptions, type RunnerVolumeMount } from "@ci-agent/runner";
+import { DOCKER_NATIVE_TERMINAL_IMAGE_LABEL, InteractiveExecutableUnavailableError, RETAINED_CREDENTIAL_OWNER_LABEL, terminalResizeCapability, type AgentRunner, type InteractiveProcessHandle, type InteractiveSessionOptions, type RunnerVolumeMount } from "@ci-agent/runner";
 import { createSecretRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
 import {
   parseArtifactWorkspaceCapabilities,
@@ -14,6 +14,7 @@ import { promoteLatestCodexExecSession } from "./codex-session-history.ts";
 import type { CodexGatewayHistory } from "./codex-gateway-history.ts";
 import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount } from "./codex-history-dir.ts";
 import type { AppConfig } from "./config.ts";
+import type { createDockerSessionCredentialOwner } from "./runtime/docker/credential-reservation.ts";
 import { CopilotRouteUnavailableError, launchPreferenceFromTask, mergeProviderResolvedPayload, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ResolvedLaunchProvider } from "./provider-config.ts";
 import type { CredentialAttributionResolver, CredentialAttribution } from "./credential-attribution.ts";
 import { credentialDeniedNote } from "./credential-attribution.ts";
@@ -154,6 +155,7 @@ interface SessionCredentialResolution {
 /** attach 的 retained 容器复用判定结果。 */
 interface ReusableContainerDecision {
   containerName?: string;
+  retainedCredentialContainerId?: string;
   nativeTerminal?: boolean;
   /**
    * 复用的是一个没有凭证标签的老容器（enforce 切换前创建）。容器里挂的是切换前的
@@ -296,6 +298,7 @@ export class SessionManager {
      */
     private readonly credentialDeliveries?: CredentialDeliveryRegistry,
     private readonly codexGatewayHistory?: Pick<CodexGatewayHistory, "prepare">,
+    private readonly ownDockerSessionCredential?: ReturnType<typeof createDockerSessionCredentialOwner>,
   ) {}
 
   /**
@@ -570,6 +573,7 @@ export class SessionManager {
     runnerImage: string,
     expectedCredentialId?: string,
     needsCodexNativeKey = false,
+    needsCredentialOwner = false,
   ): Promise<ReusableContainerDecision> {
     if (!task.containerId) return { legacyContainer: false };
     if (needsCodexNativeKey && providerResolvedFromTask(task)?.gateway === "codex-apikey") {
@@ -577,6 +581,7 @@ export class SessionManager {
     }
     const inspect = this.runner.containerLaunch;
     if (typeof inspect !== "function") {
+      if (needsCredentialOwner) return { legacyContainer: false };
       // 读不到标签就无从判断这是不是切换前的老容器；沿用「无法读取即按今天处理」
       // 的口径复用它，但不敢按本次解析的凭证记账。
       return { containerName: task.containerId, legacyContainer: true };
@@ -592,6 +597,12 @@ export class SessionManager {
     // mismatch would push every in-flight MR onto ephemeral containers on the
     // day enforce is enabled.
     const actualCredentialId = credentialIdFromLabels(actual?.labels);
+    const owned = actual?.labels?.[RETAINED_CREDENTIAL_OWNER_LABEL] === "true";
+    const retainedCredentialContainerId = owned && needsCredentialOwner && actualCredentialId === expectedCredentialId
+      ? actual?.containerId : undefined;
+    if ((owned || needsCredentialOwner) && !retainedCredentialContainerId) {
+      return { legacyContainer: false };
+    }
     const credentialMismatch = Boolean(expectedCredentialId) &&
       Boolean(actualCredentialId) &&
       actualCredentialId !== expectedCredentialId;
@@ -602,7 +613,7 @@ export class SessionManager {
     }
     const reason = !actual
       ? "no longer exists"
-      : !actual.running
+      : !actual.running && !retainedCredentialContainerId
         ? "is not running"
         : actual.image !== runnerImage
           ? `runs ${actual.image}; ${task.agent} needs ${runnerImage}`
@@ -626,6 +637,7 @@ export class SessionManager {
     }
     return {
       containerName: task.containerId,
+      retainedCredentialContainerId,
       legacyContainer: Boolean(expectedCredentialId) && !actualCredentialId,
       nativeTerminal: actual?.labels?.[DOCKER_NATIVE_TERMINAL_IMAGE_LABEL] === "1",
     };
@@ -1059,11 +1071,13 @@ export class SessionManager {
       // One gate run per open: its result feeds the reuse comparison, the
       // injection and the attribution stamp alike. Denied throws out of here.
       const credential = await this.resolveSessionCredential(task);
+      const credentialOwner = this.dockerSessionCredential(task.id, openedSession, credential.injection);
       const reuse = await this.reusableContainerFor(
         task,
         runnerImage,
         credential.outcome.kind === "allowed" ? credential.outcome.resolution.credentialId : undefined,
         task.agent === "codex" && credential.injection?.method === "apikey",
+        Boolean(credentialOwner.reserveDisposableCredential),
       );
       const containerName = reuse.containerName;
       const gatewayHistory = !containerName ? await this.codexGatewayHistoryForSession(task, credential.injection) : undefined;
@@ -1114,6 +1128,8 @@ export class SessionManager {
           runnerImage,
           containerName,
           ...(reuse.nativeTerminal ? { nativeTerminal: true } : {}),
+          ...credentialOwner,
+          retainedCredentialContainerId: reuse.retainedCredentialContainerId,
           workspaceHostPath: task.workspacePath,
           workspaceContainerPath: workspaceContainerPathForTask(task),
           env: launchEnv,
@@ -1982,6 +1998,8 @@ export class SessionManager {
         workspaceContainerPath: workspaceContainerPathForTask(task),
         env: launchEnv,
         secretEnv: { GITLAB_TOKEN },
+        abortSignal: signal,
+        ...this.dockerSessionCredential(task.id, session, credential.injection),
         executables: runnerExecutables(this.config),
         codexConfigOverrides: providerInjection.codexConfigOverrides,
         extraArgs: providerInjection.extraArgs,
@@ -2025,6 +2043,18 @@ export class SessionManager {
       }
       throw error;
     }
+  }
+
+  private dockerSessionCredential(taskId: string, session: SessionOpening, injection?: CredentialInjection):
+    Pick<InteractiveSessionOptions, "reserveDisposableCredential"> {
+    const own = this.ownDockerSessionCredential;
+    if (!own || injection?.agent !== "codex" || injection.method !== "oauth" || !injection.hostDir) return {};
+    return {
+      reserveDisposableCredential: (attemptId, engineId) => own({
+        taskId, attemptId, engineId, credentialId: injection.credentialId,
+        sessionId: session.id, sessionCreatedAt: session.createdAt,
+      }),
+    };
   }
 
   private async startDockerInteractive(options: InteractiveSessionOptions): Promise<InteractiveProcessHandle> {

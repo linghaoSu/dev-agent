@@ -39,8 +39,8 @@ import type { AgentCredentialRecord, TaskStore } from "./store.ts";
  * process, so a persisted row could only ever be a ghost after a restart.
  * Containers a dead process left behind are reaped by the startup reconcile
  * step instead (`reconcileInteractiveLoginContainers`).
- * AX additionally retains credential occupancy in PostgreSQL across restarts;
- * its absence/timeout is never inferred from these in-memory UI sessions.
+ * Credential occupancy for shared OAuth writers is retained in PostgreSQL across restarts.
+ * A Docker login with a reservation is recovered by the reservation reaper.
  */
 
 /**
@@ -102,6 +102,7 @@ export interface InteractiveLoginDeps {
   config: AppConfig;
   runner: Pick<AgentRunner, "startInteractiveLogin">;
   axCredentialDb?: PrismaClient;
+  dockerCredentialProbeOwner?: ReturnType<typeof import("./runtime/docker/credential-reservation.ts").createDockerCredentialProbeOwner>;
   /** AX must confirm the remote writer stopped. Explicit abandonment may
    * discard only its independent login sandbox after confirmed deletion. */
   axConfirmStopped?: (resourceName: string, options?: { discardAuth?: boolean }) => Promise<void>;
@@ -272,7 +273,8 @@ export class InteractiveLoginManager {
     // the result of this one.
     this.recentVerdicts.delete(credential.id);
     this.owners.delete(credential.id);
-    const { config, runner } = this.deps;
+    const { config, runner, dockerCredentialProbeOwner } = this.deps;
+    const reserveDockerLogin = !this.deps.axCredentialDb && agent === "codex" ? dockerCredentialProbeOwner : undefined;
     const timeoutMs = config.interactiveLoginTimeoutMs ?? DEFAULT_INTERACTIVE_LOGIN_TIMEOUT_MS;
     const storageDir = credential.storageDir ?? credential.id;
     const sessionId = randomSessionId();
@@ -307,24 +309,20 @@ export class InteractiveLoginManager {
         session.axReservation = await acquireAxManualCredentialReservation(this.deps.axCredentialDb,
           axNativeCredentialKey(agent, credential.id), `manual-login:${session.containerName}`);
       }
-      session.filesBefore = await (this.deps.snapshotFiles ?? snapshotCredentialFiles)(
-        credentialServerDir(config, storageDir),
-        agent,
-      );
-      // The snapshot yielded: a concurrent delete / owner sweep may have
-      // aborted the placeholder meanwhile. Starting the container now would
-      // hand a RW mount of a removed directory to a process nothing tracks.
-      if (session.finished || this.sessions.get(credential.id) !== session) {
-        throw new InteractiveLoginError(409, "凭证在登录启动期间已被删除或停用", "credential_unavailable");
-      }
-      if (session.axReservation) {
-        const fresh = await this.deps.store.getCredential(credential.id);
-        if (!fresh || fresh.disabledReason !== credential.disabledReason || fresh.agent !== agent || fresh.method !== "oauth" ||
-            fresh.ownerGitlabUserId !== credential.ownerGitlabUserId || (fresh.storageDir ?? fresh.id) !== storageDir) {
-          throw new InteractiveLoginError(409, "凭证在登录启动期间已被删除或停用", "credential_unavailable");
+      const snapshot = async (requiresCurrentCredential: boolean) => {
+        session.filesBefore = await (this.deps.snapshotFiles ?? snapshotCredentialFiles)(credentialServerDir(config, storageDir), agent);
+        if (requiresCurrentCredential) {
+          const fresh = await this.deps.store.getCredential(credential.id);
+          if (!fresh || fresh.disabledReason !== credential.disabledReason || fresh.agent !== agent || fresh.method !== "oauth" ||
+              fresh.ownerGitlabUserId !== credential.ownerGitlabUserId || (fresh.storageDir ?? fresh.id) !== storageDir) {
+            throw new InteractiveLoginError(409, "凭证在登录启动期间已被删除或停用", "credential_unavailable");
+          }
         }
-        if (session.finished) throw new InteractiveLoginError(409, "登录启动已取消", "credential_unavailable");
-      }
+        if (session.finished || this.sessions.get(credential.id) !== session) {
+          throw new InteractiveLoginError(409, "登录启动已取消", "credential_unavailable");
+        }
+      };
+      if (!reserveDockerLogin) await snapshot(Boolean(session.axReservation));
       session.launchAttempted = true;
       session.launch = Promise.resolve(runner.startInteractiveLogin({
         containerName: session.containerName,
@@ -335,9 +333,19 @@ export class InteractiveLoginManager {
         volumeMounts: interactiveLoginMounts(agent, hostDir, config),
         ...(config.runnerDockerNetwork ? { dockerNetwork: config.runnerDockerNetwork } : {}),
         labels: {
-          [INTERACTIVE_LOGIN_PURPOSE_LABEL]: INTERACTIVE_LOGIN_PURPOSE,
+          [INTERACTIVE_LOGIN_PURPOSE_LABEL]: reserveDockerLogin ? "reserved-interactive-login" : INTERACTIVE_LOGIN_PURPOSE,
           [INTERACTIVE_LOGIN_CREDENTIAL_LABEL]: credential.id,
         },
+        ...(reserveDockerLogin ? { reserveDisposableCredential: async (attemptId: string, engineId: string) => {
+          const ownership = await reserveDockerLogin({ credentialId: credential.id, taskId: session.containerName, attemptId, engineId }, timeoutMs);
+          try {
+            await snapshot(true);
+            return ownership;
+          } catch (error) {
+            await ownership.releaseUnbound();
+            throw error;
+          }
+        } } : {}),
       }));
       session.process = await session.launch;
       if (session.finished) throw new InteractiveLoginError(409, "登录启动已取消", "credential_unavailable");
@@ -637,6 +645,19 @@ export class InteractiveLoginManager {
       } catch {
         session.verified = { ok: false, at: new Date(this.now()).toISOString(), code: "login_completion_unconfirmed",
           message: "登录结束尚未确认，凭证占用已保留；请管理员确认远程进程与写入者停止后处理" };
+      }
+    } else if (session.process?.confirmCredentialStopped) {
+      try {
+        await session.process.confirmCredentialStopped();
+        session.verified = await this.verdictFor(session);
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "credential_in_use") {
+          session.verified = { ok: false, at: new Date(this.now()).toISOString(), code: "credential_in_use",
+            message: "登录容器已停止；凭证正在使用，请稍后手动验证" };
+        } else {
+          session.verified = { ok: false, at: new Date(this.now()).toISOString(), code: "login_completion_unconfirmed",
+            message: "无法确认登录和验证已结束，请稍后重试" };
+        }
       }
     } else session.verified = await this.verdictFor(session);
     session.status = "closed";
