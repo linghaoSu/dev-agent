@@ -252,6 +252,9 @@ spec:
           env:
             - name: AX_EGRESS_POLICY_JSON
               value: '$egress'
+            # The Kind installer provisions this bucket for its local object store.
+            - name: AX_SNAPSHOTS_BUCKET
+              value: gs://ate-snapshots/ax-controlled-rollout/
             # Workspace readiness uses the Actor HTTP router in the isolated Kind topology.
             - name: ATENET_ROUTER_ADDR
               value: atenet-router.ate-system.svc:80
