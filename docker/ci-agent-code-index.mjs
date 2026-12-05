@@ -273,6 +273,9 @@ export class Indexer {
     const paths = scanned.sources;
     const localPackages = new Set();
     if (this.requireLocalPackages) {
+      // This builder cannot use repository-installed Volar. A partial graph
+      // would hide unchanged Vue callers from an incremental review.
+      if (paths.some(file => file.endsWith(".vue"))) throw new Error("Vue caller analysis unavailable");
       const manifests = scanned.configs.filter(path => path === "package.json" || path.endsWith("/package.json"))
         .map(path => JSON.parse(readFileSync(join(this.repo, path), "utf8")));
       for (const { name } of manifests) if (typeof name === "string") localPackages.add(name);
@@ -313,6 +316,8 @@ export class Indexer {
     if (changed.size) {
       const projects = new Projects(this.repo, this.fallbackTypescript, this.bundledOnly);
       this.projects = projects;
+      const needsLocalResolution = spec => this.requireLocalPackages &&
+        (spec.startsWith("#") || localPackages.has(packageOfSpec(spec)));
       const walkAll = (list) => {
         // Asked again on every pass: a pass may add files outside every tsconfig as extra roots,
         // and the language service only builds them into a new program (unchanged files are reused).
@@ -326,8 +331,8 @@ export class Indexer {
           const abs = join(this.repo, path);
           const project = projects.projectFor(abs);
           if (!project) {
-            if (localPackages.size > 0 && projects.ts.preProcessFile(texts.get(path), true, true).importedFiles
-              .some(({ fileName }) => localPackages.has(packageOfSpec(fileName)))) throw new Error("local package resolution unavailable");
+            if (this.requireLocalPackages && projects.ts.preProcessFile(texts.get(path), true, true).importedFiles
+              .some(({ fileName }) => needsLocalResolution(fileName))) throw new Error("local package resolution unavailable");
             files[path] = { hash: hashes.get(path), symbols: [], edges: [], routes: [], http: [], metaReads: [], resolvedInto: [], note: "no tsconfig" };
             // A Vue project with only jsconfig.json: its components' package references, syntactically.
             if (path.endsWith(".vue")) {
@@ -343,6 +348,16 @@ export class Indexer {
           if (!byProject.has(project)) byProject.set(project, []);
           byProject.get(project).push(path);
         }
+        if (this.requireLocalPackages) {
+          // Validate each config visited during project discovery, including
+          // a solution config or inherited config above the selected project.
+          for (const config of projects.side.parsed.values()) {
+            const read = projects.ts.readConfigFile(config.configPath, projects.side.sys.readFile);
+            if (read.error || config.errors.some(error => error.category === projects.ts.DiagnosticCategory.Error)) {
+              throw new Error("TypeScript configuration unavailable");
+            }
+          }
+        }
         for (const [project, group] of byProject) {
           const program = programOf(project);
           if (tProgram === tList) tProgram = performance.now();
@@ -350,8 +365,8 @@ export class Indexer {
           for (const path of group) {
             const abs = join(this.repo, path);
             const source = program.getSourceFile(abs)?.text ?? texts.get(path);
-            if (localPackages.size > 0 && projects.ts.preProcessFile(source, true, true).importedFiles.some(({ fileName }) => {
-              if (!localPackages.has(packageOfSpec(fileName))) return false;
+            if (this.requireLocalPackages && projects.ts.preProcessFile(source, true, true).importedFiles.some(({ fileName }) => {
+              if (!needsLocalResolution(fileName)) return false;
               const resolved = resolveModule(projects.ts, fileName, abs, program.getCompilerOptions(), projects.side.sys);
               return !resolved || !this.rel(resolved);
             })) throw new Error("local package resolution unavailable");

@@ -64,6 +64,45 @@ it("rejects an archived index when a local package cannot be resolved", async ()
   }
 });
 
+it.each<{ files: Record<string, string>; error: string }>([
+  {
+    files: {
+      "package.json": JSON.stringify({ type: "module", imports: { "#api": "@fixture/api" } }),
+      "packages/api/package.json": JSON.stringify({ name: "@fixture/api", exports: "./index.ts" }),
+      "packages/api/index.ts": "export function callApi() {}",
+      "src/use.ts": 'import { callApi } from "#api"; callApi();',
+      "tsconfig.json": JSON.stringify({ compilerOptions: { module: "NodeNext", moduleResolution: "NodeNext" } }),
+    },
+    error: "local package resolution unavailable",
+  },
+  {
+    files: {
+      "tsconfig.json": JSON.stringify({ extends: "@fixture/tsconfig" }),
+      "src/api.ts": "export function callApi() {}",
+      "src/use.ts": 'import { callApi } from "app/api"; callApi();',
+    },
+    error: "TypeScript configuration unavailable",
+  },
+  {
+    files: {
+      "tsconfig.json": tsconfig,
+      "src/api.ts": "export function callApi() {}",
+      "src/Caller.vue": '<script setup lang="ts">import { callApi } from "./api"; callApi();</script>',
+    },
+    error: "Vue caller analysis unavailable",
+  },
+])("rejects an archived graph when $error", async ({ files, error }) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "code-index-incomplete-"));
+  try {
+    await writeTree(dir, files, []);
+    const out = path.join(dir, "index.json.gz");
+    expect(() => buildBundledCodeIndex({ dir, out, fallbackTypescript: repoRoot, requireLocalPackages: true })).toThrow(error);
+    await expect(readFile(out)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
+});
+
 const tsFiles: Record<string, string> = {
   "tsconfig.json": tsconfig,
   // A minimal stand-in for fastify's types: the route detection keys on the receiver's type name.
