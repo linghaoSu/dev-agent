@@ -28,7 +28,7 @@ const startupPhases = [
   "workspace_upload", "workspace_run", "workspace_receipt", "credential_preparation",
   "history", "upload", "recovery_validation", "execution_validation", "output_preparation", "native_start",
 ] as const;
-const terminalPhases = ["ownership", "pending-readback", "manifest", "image-pins", "wrapper", "probe-launch", "probe-result", "binding"] as const;
+const terminalPhases = ["ownership", "pending-readback", "manifest", "image-pins", "wrapper", "native-handoff", "probe-launch", "probe-result", "binding"] as const;
 const terminalProbeFailures = ["follow", "output-limit", "exit", "parse", "binding-receipt"] as const;
 const terminalHelperCodes = [
   "EACCES", "EPERM", "ENOENT", "pty_metadata_limit", "pty_invalid_stat", "pty_native_not_live",
@@ -118,9 +118,7 @@ export async function verifyHostedWebtty(input: {
   assert.equal(new URL(input.hostGitLab).hostname, "127.0.0.1");
   const config = { ...input.config, publicBaseUrl: "http://127.0.0.1", gitlabUrl: input.hostGitLab,
     gitlabOAuthClientId: "fixture-session-client", gitlabOAuthClientSecret: "fixture-session-secret",
-    // CodeGraph preflight can occupy the PTY shell before it execs Codex.
-    // Keep this terminal lifecycle fixture focused on the pinned native process.
-    codegraphInitEnabled: false };
+    codegraphInitEnabled: true };
   const gitlab = new GitLabClient({ baseUrl: config.gitlabUrl, token: config.gitlabToken });
   const gates = { config, gitlab, store, cache: createCredentialResolverCache() };
   const sessions = new SessionManager(store, config, runner, input.workspace,

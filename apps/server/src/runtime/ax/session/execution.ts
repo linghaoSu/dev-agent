@@ -20,6 +20,7 @@ export async function startOrRecoverAxSession(input: {
   persistOutput?: boolean;
   terminalResize?: {
     cwd: string;
+    handoff?: string;
     assertSandbox: () => Promise<void>;
     onPreparationFailure?: (diagnostic: PreparationDiagnostic) => void;
   };
@@ -166,7 +167,7 @@ export async function startOrRecoverAxSession(input: {
       },
     };
     const terminal = input.terminalResize ? createAxSessionTerminal({ guest: input.guest, cwd: input.terminalResize.cwd,
-      checkpoint: () => state, save: terminalPty => save({ terminalPty }), assertOpen: assertOpenOwner,
+      handoff: input.terminalResize.handoff, checkpoint: () => state, save: terminalPty => save({ terminalPty }), assertOpen: assertOpenOwner,
       assertSandbox: input.terminalResize.assertSandbox, onPreparationFailure: input.terminalResize.onPreparationFailure }) : undefined;
     // Resolve only a saved helper receipt before deciding the new handle's input
     // fence. Never reset a handle that failed live IO or replay a resize helper.
