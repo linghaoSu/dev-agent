@@ -9,6 +9,7 @@ on:
       - 'codex/verify-ax-browser-publisher'
       - 'codex/persist-ax-browser-publisher-binding'
       - 'codex/route-ax-preview-to-bound-publisher'
+      - 'codex/run-ax-browser-publisher-owner'
     paths:
       - '.github/workflows/ax-data-cache.yml'
       - 'fixtures/ax-cache/**'

@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { validateAxTaskRef, type AxClient, type AxTask, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import { isAxReadFileNotFoundError } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
+import type { PlaywrightTaskBrowserPolicy } from "@ci-agent/runner/src/docker-runner.ts";
 import type { Task } from "@ci-agent/shared";
 import { activePlaywrightPreviewLease, type PlaywrightPreviewFrameSource, type PlaywrightPreviewLease } from "../../ports/playwright-preview.ts";
 import { savedRunnerRoute } from "../../runner-route.ts";
@@ -79,10 +80,6 @@ export async function ensureAxBrowserPublisher(input: {
   if (!matchesPublisher(ready, { ...lease, ref, image }) || ready.status?.actor !== ref.name) {
     throw new Error("AX browser publisher readiness is unconfirmed");
   }
-  if (!saved?.ready && !await store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING",
-    runOwner: lease.runOwner, key: bindingKey, value: { ...lease, ref, image, ready: true } satisfies BrowserPublisherBinding })) {
-    throw new Error("AX browser publisher lost its claim before recording readiness");
-  }
   return ref;
 
   async function claimed(): Promise<Task> {
@@ -93,6 +90,87 @@ export async function ensureAxBrowserPublisher(input: {
     }
     return task;
   }
+}
+
+/** Start the packaged browser process only in the publisher Actor bound to this run. */
+export async function startAxBrowserPublisher(input: {
+  store: PublisherStore;
+  guest: Pick<AxGuestClient, "startProcess" | "followProcess" | "writeProcessInput" | "stopProcess">;
+  lease: PlaywrightPreviewLease;
+  ref: AxTaskRef;
+  policy: PlaywrightTaskBrowserPolicy;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}): Promise<{ env: Record<string, string>; close(): Promise<void> }> {
+  const { store, guest, lease, ref, policy, timeoutMs, signal } = input;
+  const task = await store.getTask(lease.taskId);
+  const saved = task && publisherBinding(task);
+  if (!task || savedRunnerRoute(task) !== "ax" || !sameRun(lease, activePlaywrightPreviewLease(task)) ||
+      !saved || saved.ready || !sameRun(lease, saved) || saved.ref.atespace !== ref.atespace || saved.ref.name !== ref.name) {
+    throw new Error("AX browser process requires an unused publisher for the active task claim");
+  }
+  const { processId } = await guest.startProcess(ref, {
+    command: ["/usr/local/bin/node", "/opt/ci-agent/playwright-task-owner.mjs", JSON.stringify({
+      ...policy, taskId: lease.taskId, artifactRoot: "/workspace/browser-artifacts", preview: true,
+    }), "--ax-browser-service"],
+    cwd: "/workspace", stdin: true, timeoutMs,
+  }, signal);
+  try {
+    const env = await readPublisherCommandEnvironment(guest, ref, processId, lease.taskId, signal);
+    if (!await store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner: lease.runOwner,
+      key: bindingKey, value: { ...saved, ready: true } satisfies BrowserPublisherBinding })) {
+      throw new Error("AX browser publisher lost its claim before recording readiness");
+    }
+    return {
+      env,
+      async close() {
+        await guest.writeProcessInput(ref, processId, "", { close: true });
+        const { process } = await guest.followProcess(ref, processId, { timeoutMs: 35_000 });
+        if (process.exitCode !== 0) throw new Error("AX browser publisher did not finish recording cleanup");
+      },
+    };
+  } catch (error) {
+    await guest.stopProcess(ref, processId, 35_000).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function readPublisherCommandEnvironment(
+  guest: Pick<AxGuestClient, "followProcess">, ref: AxTaskRef, processId: string, taskId: string, signal?: AbortSignal,
+): Promise<Record<string, string>> {
+  const receipt = new AbortController();
+  const ready = Symbol("AX browser publisher ready");
+  const observe = signal ? AbortSignal.any([signal, receipt.signal]) : receipt.signal;
+  let line = "";
+  try {
+    await guest.followProcess(ref, processId, { timeoutMs: 30_000, signal: observe,
+      onOutput(stream, bytes) {
+        if (stream !== "stdout") return;
+        line += bytes.toString("utf8");
+        if (line.length > 1024) throw new Error("AX browser publisher readiness receipt is too large");
+        if (line.includes("\n")) receipt.abort(ready);
+      },
+    });
+    throw new Error("AX browser publisher exited before readiness");
+  } catch (error) {
+    if (error !== ready) throw error;
+  }
+  let env: unknown;
+  try {
+    env = JSON.parse(line.split("\n", 1)[0]!);
+  } catch {
+    throw new Error("Malformed AX browser publisher readiness receipt");
+  }
+  if (typeof env !== "object" || env === null ||
+      !("CI_AGENT_PLAYWRIGHT_TASK" in env) || env.CI_AGENT_PLAYWRIGHT_TASK !== taskId ||
+      !("CI_AGENT_PLAYWRIGHT_SOCKET" in env) || typeof env.CI_AGENT_PLAYWRIGHT_SOCKET !== "string" ||
+      !/^\/tmp\/ci-playwright-[A-Za-z0-9]+\/browser\.sock$/.test(env.CI_AGENT_PLAYWRIGHT_SOCKET) ||
+      !("CI_AGENT_PLAYWRIGHT_TOKEN" in env) || typeof env.CI_AGENT_PLAYWRIGHT_TOKEN !== "string" ||
+      !/^[a-f0-9]{64}$/.test(env.CI_AGENT_PLAYWRIGHT_TOKEN)) {
+    throw new Error("Invalid AX browser publisher readiness receipt");
+  }
+  return { CI_AGENT_PLAYWRIGHT_TASK: taskId, CI_AGENT_PLAYWRIGHT_SOCKET: env.CI_AGENT_PLAYWRIGHT_SOCKET,
+    CI_AGENT_PLAYWRIGHT_TOKEN: env.CI_AGENT_PLAYWRIGHT_TOKEN };
 }
 
 /** Terminal cleanup can retire the saved Actor even after the task releases its claim. */

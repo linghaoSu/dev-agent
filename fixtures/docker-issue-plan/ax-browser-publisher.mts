@@ -8,7 +8,7 @@ import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { axControlClientOptions, axGuestClientOptions } from "../../apps/server/src/runtime/ax/client-options.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { axBrowserPublisherFramePath as framePath, createBoundAxBrowserPreviewFrames, ensureAxBrowserPublisher,
-  retireAxBrowserPublisher } from "../../apps/server/src/runtime/ax/browser-publisher.ts";
+  retireAxBrowserPublisher, startAxBrowserPublisher } from "../../apps/server/src/runtime/ax/browser-publisher.ts";
 import type { TaskQueueAdapter } from "../../apps/server/src/task-queue.ts";
 import type { AgentRunner } from "../../packages/runner/src/agent-runner.ts";
 import { AxClient, type AxTaskRef } from "../../packages/runner/src/ax/client.ts";
@@ -86,24 +86,32 @@ try {
   assert.notEqual(agentActor, publisher.name);
   assert.deepEqual(await ensureAxBrowserPublisher({ ...publisherInput, store: reopened() }), publisher);
   await guest.writeFile(agent, framePath, inventedAgentBytes);
-  const script = "/workspace/ax-browser-publisher.mjs";
-  await guest.writeFile(publisher, script, await readFile(new URL("./ax-browser-publisher.mjs", import.meta.url)));
-  const process = await guest.startProcess(publisher, { command: ["/usr/local/bin/node", script], cwd: "/workspace", stdin: true, timeoutMs: 120_000 });
-  let stdout = "";
-  const ready = new AbortController();
-  const readyMarker = Symbol("publisher ready");
-  const observed = await guest.followProcess(publisher, process.processId, {
-    timeoutMs: 45_000, signal: ready.signal, onOutput(source, bytes) {
-      if (source !== "stdout") return;
-      stdout += bytes.toString("utf8");
-      if (stdout.includes("\n")) ready.abort(readyMarker);
-    },
-  }).then(() => false, error => {
-    if (error !== readyMarker) throw error;
-    return true;
+  assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 404);
+  const proxyScript = "/workspace/ax-browser-fixture-proxy.mjs";
+  await guest.writeFile(publisher, proxyScript, await readFile(new URL("./ax-browser-fixture-proxy.mjs", import.meta.url)));
+  const proxy = await guest.startProcess(publisher, {
+    command: ["/usr/local/bin/node", proxyScript], cwd: "/workspace", timeoutMs: 120_000,
   });
-  assert(observed, "The browser publisher exited before handing out the command endpoint");
-  const { url, env } = JSON.parse(stdout.split("\n", 1)[0]!);
+  const proxyReady = new AbortController();
+  const proxyReadyMarker = Symbol("proxy ready");
+  let proxyOutput = "";
+  await guest.followProcess(publisher, proxy.processId, {
+    timeoutMs: 30_000, signal: proxyReady.signal,
+    onOutput(stream, bytes) {
+      if (stream !== "stdout") return;
+      proxyOutput += bytes.toString("utf8");
+      if (proxyOutput.includes("\n")) proxyReady.abort(proxyReadyMarker);
+    },
+  }).then(() => { throw new Error("The proxy exited before readiness"); }, error => {
+    if (error !== proxyReadyMarker) throw error;
+  });
+  const port = Number(proxyOutput.trim());
+  assert(Number.isInteger(port) && port > 0 && port <= 65_535);
+  const url = "http://browser-publisher-fixture.invalid/";
+  const started = await startAxBrowserPublisher({ store, guest, ref: publisher, lease, timeoutMs: 120_000, policy: {
+    origins: [new URL(url).origin], proxyUrl: "http://127.0.0.1:" + port, chromiumSandbox: false, recordVideo: false,
+  } });
+  const { env } = started;
   const bridgePath = "/workspace/ax-browser-command-bridge.mjs";
   const bridgeSource = await readFile(new URL("./ax-browser-command-bridge.mjs", import.meta.url));
   await guest.writeFile(agent, bridgePath, bridgeSource);
@@ -178,8 +186,7 @@ try {
   assert.equal((await app.inject({ url: `/api/tasks/${task.id}`, headers: { cookie } })).statusCode, 404);
   await guest.writeProcessInput(agent, relay.processId, "", { close: true });
   assert.equal((await relayExit).process.exitCode, 0);
-  await guest.writeProcessInput(publisher, process.processId, "", { close: true });
-  assert.equal((await guest.followProcess(publisher, process.processId, { timeoutMs: 30_000 })).process.exitCode, 0);
+  await started.close();
   assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 204);
   await store.updateTask(task.id, { runOwner: randomUUID() });
   assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 404);
