@@ -1,0 +1,617 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { isDeepStrictEqual } from "node:util";
+import { setTimeout as sleep } from "node:timers/promises";
+import WebSocket from "ws";
+
+import { createServerApp } from "../../apps/server/src/app.ts";
+import { axSessionExecutionId, axSessionSandboxName, readAxSessionCheckpoint } from "../../apps/server/src/runtime/ax/session/runtime.ts";
+import type { AppConfig } from "../../apps/server/src/config.ts";
+import type { CredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
+import { createCredentialAttributionResolver, createCredentialScopeGateRunner } from "../../apps/server/src/credential-gate.ts";
+import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
+import type { PrismaTaskStore } from "../../apps/server/src/prisma-store.ts";
+import { SessionManager } from "../../apps/server/src/session.ts";
+import { assertAxBusinessTaskSessionAllowed } from "../../apps/server/src/store.ts";
+import type { loadAxBackend } from "../../apps/server/src/startup-steps.ts";
+import { createTaskLaunchGate } from "../../apps/server/src/task-launch-request.ts";
+import type { createTaskQueue } from "../../apps/server/src/task-queue.ts";
+import type { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
+import type { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
+import { GitLabClient } from "../../packages/gitlab/src/client.ts";
+import type { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
+
+type Backend = NonNullable<Awaited<ReturnType<typeof loadAxBackend>>>;
+type WireFrame = { type: string; data?: string; resize?: boolean; cols?: number; rows?: number; sequence?: number };
+const protocol = "ci-agent-terminal.v2";
+const { Terminal } = createRequire(import.meta.url)("@xterm/headless") as typeof import("@xterm/headless");
+const trustPrompt = "Trust this folder?";
+const trustOption = "Trust and continue";
+const composer = "Ask Codex to do anything";
+// Codex 0.174.0 treats Enter as pasted text for 120 ms after a raw paste burst.
+const pasteEnterWindowMs = 125;
+const wireCounters = ["connect", "tls", "tlsErrors", "postResponses", "unauthorized", "webttyRequests",
+  "deniedExpectedModel", "deniedAlternateModel", "deniedOtherHostname"] as const;
+const startupPhases = [
+  "credential_resolution", "workspace", "native_ensure", "native_ready", "guest_init",
+  "workspace_upload", "workspace_run", "workspace_receipt", "credential_preparation",
+  "history", "upload", "recovery_validation", "execution_validation", "output_preparation", "native_start",
+] as const;
+const terminalPhases = ["ownership", "pending-readback", "manifest", "image-pins", "wrapper", "native-handoff", "probe-launch", "probe-result", "binding"] as const;
+const terminalProbeFailures = ["follow", "output-limit", "exit", "parse", "binding-receipt"] as const;
+const terminalHelperCodes = [
+  "EACCES", "EPERM", "ENOENT", "pty_metadata_limit", "pty_invalid_stat", "pty_native_not_live",
+  "pty_invalid_image_file", "pty_image_hash_changed", "pty_image_file_changed", "pty_invalid_pid",
+  "pty_invalid_executable", "pty_birth_changed", "pty_thread_limit", "pty_invalid_child",
+  "pty_child_limit", "pty_invalid_child_group", "pty_native_birth_changed", "pty_native_stdio_not_slave_tty",
+  "pty_stdio_identity_changed", "pty_invalid_image_pins", "pty_invalid_scope", "pty_wrapper_identity_changed",
+  "pty_descendant_identity_changed", "pty_native_chain_ambiguous", "pty_native_chain_cycle",
+  "pty_native_binding_missing", "pty_invalid_binding", "pty_wrapper_birth_changed", "pty_native_identity_changed",
+  "pty_invalid_command",
+] as const;
+const terminalProcessKinds = ["shell", "script", "node", "native", "other"] as const;
+
+function pickPhase<T extends string>(value: unknown, allowed: readonly T[]) {
+  return typeof value === "string" && allowed.includes(value as T) ? value as T : "unclassified";
+}
+
+function projectTerminalChain(value: unknown) {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 8) return;
+  const chain = [];
+  for (const step of value) {
+    const parent = pickPhase(step?.parent, terminalProcessKinds);
+    if (parent === "unclassified" || !step.counts || typeof step.counts !== "object") return;
+    const counts = { shell: 0, script: 0, node: 0, native: 0, other: 0 };
+    for (const kind of terminalProcessKinds) {
+      const count: unknown = step.counts[kind];
+      if (typeof count !== "number" || !Number.isInteger(count) || count < 0 || count > 32) return;
+      counts[kind] = count;
+    }
+    const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+    if (total > 32 || (total - counts.other === 1) !== (chain.length < value.length - 1)) return;
+    chain.push({ parent, counts });
+  }
+  return chain;
+}
+
+async function until<T>(label: string, callback: () => Promise<T | undefined> | T | undefined, ms = 25_000): Promise<T> {
+  const deadline = performance.now() + ms;
+  while (performance.now() < deadline) {
+    const result = await callback();
+    if (result !== undefined) return result;
+    await sleep(120);
+  }
+  throw new Error(`WebTTY fixture did not observe ${label}`);
+}
+
+function openSocket(origin: string, pathname: string, cookies: string) {
+  const url = new URL(`${pathname}?terminalResize=1`, origin.replace(/^http:/, "ws:"));
+  const socket = new WebSocket(url, protocol, { headers: { Cookie: cookies, Origin: origin }, maxPayload: 64 * 1024 });
+  let closeCode: number | undefined;
+  let text = "";
+  let frames = 0;
+  const terminal = new Terminal({ cols: 80, rows: 24, scrollback: 100, allowProposedApi: true });
+  let finalScreen: string | undefined;
+  const visibleScreen = () => {
+    if (finalScreen !== undefined) return finalScreen;
+    const buffer = terminal.buffer.active;
+    return Array.from({ length: terminal.rows }, (_, row) =>
+      buffer.getLine(buffer.viewportY + row)?.translateToString(true) ?? "").join("\n");
+  };
+  let invalid = false;
+  const control: WireFrame[] = [];
+  socket.on("error", () => { invalid = true; });
+  socket.on("close", code => {
+    closeCode = code;
+    finalScreen = visibleScreen();
+    terminal.dispose();
+  });
+  socket.on("message", frame => {
+    try {
+      const packet = JSON.parse(frame.toString()) as WireFrame;
+      if (packet.type === "data" && typeof packet.data === "string") {
+        frames = Math.min(frames + 1, 10_000);
+        text = (text + packet.data).slice(-64 * 1024);
+        terminal.write(packet.data);
+      }
+      else if (control.length < 16) control.push(packet);
+      else invalid = true;
+    } catch { invalid = true; }
+  });
+  return {
+    send(packet: object) { socket.send(JSON.stringify(packet)); },
+    resize(cols: number, rows: number) { terminal.resize(cols, rows); },
+    hasVisibleText(marker: string) { return visibleScreen().includes(marker); },
+    close() { socket.close(1000); },
+    terminate() { socket.terminate(); },
+    closeCode: () => closeCode,
+    control(type: string) {
+      assert(!invalid, "WebTTY fixture socket failed");
+      return control.find(packet => packet.type === type);
+    },
+    hasReply(marker: string) {
+      return text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").includes(marker);
+    },
+    screenHints() {
+      const screen = visibleScreen();
+      return { frames, trust: screen.includes(trustPrompt), option: screen.includes(trustOption),
+        composer: screen.includes(composer),
+        login: /sign in (with|to)|use an api key/i.test(screen),
+        noHistory: /no saved session|could not (find|resume)|no sessions found/i.test(screen),
+        requestEcho: screen.includes("WEBTTY_FIXTURE_REQUEST") };
+    },
+  };
+}
+
+export async function verifyHostedWebtty(input: {
+  config: AppConfig; taskId: string; hostGitLab: string; fixtureWire: string; backend: Backend; db: PrismaClient;
+  store: PrismaTaskStore; queue: ReturnType<typeof createTaskQueue>; runner: DockerAgentRunner;
+  workspace: WorkspaceProvider; delivery: CredentialDelivery; workerFinished: () => boolean;
+}) {
+  const { taskId, db, store, backend, queue, runner, delivery } = input;
+  assert.equal(process.env.GITHUB_ACTIONS, "true");
+  assert.equal(process.env.KUBECTL_CONTEXT, "kind-ax-data-cache");
+  assert.equal(new URL(input.hostGitLab).hostname, "127.0.0.1");
+  const config = { ...input.config, publicBaseUrl: "http://127.0.0.1", gitlabUrl: input.hostGitLab,
+    gitlabOAuthClientId: "fixture-session-client", gitlabOAuthClientSecret: "fixture-session-secret",
+    codegraphInitEnabled: true };
+  const gitlab = new GitLabClient({ baseUrl: config.gitlabUrl, token: config.gitlabToken });
+  const gates = { config, gitlab, store, cache: createCredentialResolverCache() };
+  const sessions = new SessionManager(store, config, runner, input.workspace,
+    createCredentialAttributionResolver(gates), createCredentialScopeGateRunner(gates), delivery, backend.sessions);
+  const app = await createServerApp({ config, store, queue, runner, gitlabClient: gitlab, sessions,
+    credentialDelivery: delivery, launchGate: createTaskLaunchGate(gates) });
+  app.log.level = "silent"; // OAuth callback query parameters never enter hosted job output.
+  const sockets: ReturnType<typeof openSocket>[] = [];
+  let opened: { id: string; createdAt: Date } | undefined;
+  let expectedExit: { processId: string; task: { name: string; atespace: string } } | undefined;
+  let wireBeforeInput: Partial<Record<(typeof wireCounters)[number], number>> | undefined;
+  async function inspectModelWire() {
+    const response = await fetch(`${input.fixtureWire}/diagnostics`, { signal: AbortSignal.timeout(3_000) });
+    assert.equal(response.status, 200);
+    const data = await response.json() as Record<string, unknown>;
+    const result: Partial<Record<(typeof wireCounters)[number], number>> = {};
+    for (const key of wireCounters) {
+      const value = data[key];
+      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) result[key] = value;
+    }
+    return result;
+  }
+  let exitedBeforeDelete = false;
+  let expirySweep: Awaited<ReturnType<Backend["sessions"]["reconcile"]>> | undefined;
+  let cleanupState: { nativeExited: boolean; sessionClosed: boolean; sandboxAbsent: boolean; runtimeReleased: boolean; reservations: number } | undefined;
+  const stopReceipts: Array<{ state: "pending" | "exited" | "other" | "failed"; elapsedMs?: number }> = [];
+  const stopProcess = backend.worker.guest.stopProcess.bind(backend.worker.guest);
+  backend.worker.guest.stopProcess = async (...args: Parameters<typeof stopProcess>) => {
+    const bound = expectedExit;
+    if (!bound || !isDeepStrictEqual(args[0], bound.task) || args[1] !== bound.processId) return stopProcess(...args);
+    const receipt: (typeof stopReceipts)[number] = { state: "pending" };
+    stopReceipts.push(receipt);
+    const startedAt = performance.now();
+    try {
+      const result = await stopProcess(...args);
+      receipt.state = result.processId === bound.processId && result.state === "PROCESS_STATE_EXITED" ? "exited" : "other";
+      return result;
+    } catch (error) {
+      receipt.state = "failed";
+      throw error;
+    } finally {
+      receipt.elapsedMs = Math.round(performance.now() - startedAt);
+    }
+  };
+  let terminalInput: { processId: string; task: { name: string; atespace: string } } | undefined;
+  const inputWrites: Array<{ bytes: number; state: "sent" | "confirmed" | "failed" }> = [];
+  const writeProcessInput = backend.worker.guest.writeProcessInput.bind(backend.worker.guest);
+  backend.worker.guest.writeProcessInput = async (...args: Parameters<typeof writeProcessInput>) => {
+    if (args[1] !== terminalInput?.processId || !isDeepStrictEqual(args[0], terminalInput.task)) {
+      return writeProcessInput(...args);
+    }
+    const write = { bytes: Buffer.byteLength(args[2]), state: "sent" as "sent" | "confirmed" | "failed" };
+    inputWrites.push(write);
+    try {
+      await writeProcessInput(...args);
+      write.state = "confirmed";
+    } catch (error) {
+      write.state = "failed";
+      throw error;
+    }
+  };
+  const deleteTask = backend.worker.client.deleteTask.bind(backend.worker.client);
+  const suspendTask = backend.worker.client.suspendTask.bind(backend.worker.client);
+  let sourceRoute: { name: string; atespace: string } | undefined;
+  type SuspendFailure = "snapshot-store" | "redis-state" | "task-read" | "controller" | "unknown";
+  const sourceSuspend: Array<{ outcome: string; phase?: string; exact?: boolean; grpcCode?: number; failure?: SuspendFailure }> = [];
+  function classifySuspendFailure(details: unknown): SuspendFailure {
+    if (typeof details !== "string" || details.length > 8192) return "unknown";
+    if (details.startsWith("getting task:")) return "task-read";
+    if (details.startsWith("updating task status:")) return "redis-state";
+    if (!details.startsWith("suspending task on substrate:")) return "unknown";
+    return details.includes("while building the snapshot URI for actor ") ? "snapshot-store" : "controller";
+  }
+  const controlPhases = ["Pending", "Provisioning", "Resuming", "Running", "Suspending", "Suspended", "Failed", "Terminating"] as const;
+  backend.worker.client.suspendTask = async (...args: Parameters<typeof suspendTask>) => {
+    if (!sourceRoute || !isDeepStrictEqual(args[0], sourceRoute) || sourceSuspend.length >= 3) return suspendTask(...args);
+    try {
+      const after = await suspendTask(...args);
+      sourceSuspend.push({ outcome: "returned", phase: pickPhase(after.status?.phase, controlPhases),
+        exact: after.metadata?.name === sourceRoute.name && after.metadata?.atespace === sourceRoute.atespace });
+      return after;
+    } catch (error) {
+      const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+      const details = error && typeof error === "object" && "details" in error ? error.details : undefined;
+      sourceSuspend.push({ outcome: "threw", grpcCode: typeof code === "number" && Number.isInteger(code) &&
+        code >= 0 && code <= 16 ? code : undefined, failure: classifySuspendFailure(details) });
+      throw error;
+    }
+  };
+  backend.worker.client.deleteTask = async (...args: Parameters<typeof deleteTask>) => {
+    const bound = expectedExit;
+    if (bound && isDeepStrictEqual(args[0], bound.task)) {
+      try {
+        const process = await backend.worker.guest.getProcess(bound.task, bound.processId, AbortSignal.timeout(2_000));
+        exitedBeforeDelete ||= process.processId === bound.processId && process.state === "PROCESS_STATE_EXITED";
+      } catch { /* Leave the fixture proof missing without altering product cleanup. */ }
+    }
+    return deleteTask(...args);
+  };
+  try {
+    const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+    config.publicBaseUrl = origin;
+    const headers = { Origin: origin };
+    const get = (url: string, cookie?: string) => fetch(new URL(url, origin), {
+      redirect: "manual", headers: { ...headers, ...(cookie ? { Cookie: cookie } : {}) }, signal: AbortSignal.timeout(10_000),
+    });
+    async function login(user: string) {
+      const start = await get("/api/auth/gitlab/start");
+      assert.equal(start.status, 302);
+      const authorize = new URL(start.headers.get("location")!);
+      assert.equal(authorize.origin, new URL(input.hostGitLab).origin);
+      authorize.searchParams.set("fixture_user", user);
+      const authorized = await get(authorize.href);
+      assert.equal(authorized.status, 302);
+      const callback = new URL(authorized.headers.get("location")!);
+      assert.equal(callback.origin, origin);
+      const state = start.headers.getSetCookie()[0]?.split(";")[0];
+      assert(state);
+      const verified = await get(callback.href, state);
+      assert.equal(verified.status, 302);
+      const cookies = verified.headers.getSetCookie().filter(value => !value.includes("Max-Age=0")).map(value => value.split(";")[0]).join("; ");
+      assert(cookies);
+      assert.equal((await get("/api/auth/gitlab/me", cookies)).status, 200);
+      return cookies;
+    }
+    const owner = await login("owner");
+    const other = await login("other");
+    const endpoint = `/api/tasks/${taskId}`;
+    const detail = await get(endpoint, owner);
+    assert.equal(detail.status, 200);
+    assert.equal((await detail.json()).task.id, taskId);
+    const post = (operation: string, body: object) => fetch(new URL(`${endpoint}/session/${operation}`, origin), {
+      method: "POST", headers: { ...headers, Cookie: owner, "Content-Type": "application/json" },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(20_000),
+    });
+    async function openFailure(response: Response) {
+      const receipt = await response.json().catch(() => undefined) as { reason?: unknown } | undefined;
+      switch (receipt?.reason) {
+        case "task_not_resumable": case "task_retiring": case "merge_request_changed":
+        case "session_busy": case "session_changed": case "session_cleanup_incomplete":
+        case "oauth_ax_required": case "gitlab_unavailable": case "session_unavailable":
+          return receipt.reason;
+        default: return "unclassified";
+      }
+    }
+    const source = await until("normal report finalized and source Worker returned", async () => {
+      const task = await store.getTask(taskId);
+      return task?.status === "COMPLETED" && task.reportStatus === "REPORTED" &&
+        !task.runOwner && !task.runClaimUntil && input.workerFinished() ? task : undefined;
+    });
+    assertAxBusinessTaskSessionAllowed(source);
+    sourceRoute = source.runnerExecution?.execution.task;
+    const note = await get(`${input.hostGitLab}/fixture/review-note`);
+    assert.equal(note.status, 200);
+    assert.deepEqual(await note.json(), { count: 1, taskLink: taskId, completed: true });
+    console.log("WebTTY fixture: one real GitLab reporter write, REPORTED and original source claim cleared");
+
+    async function open() {
+      const response = await post("open", {});
+      if (response.status !== 200) {
+        throw new Error(`Authorized AX Session open returned ${response.status} (${await openFailure(response)})`);
+      }
+      const session = (await response.json()).session;
+      assert.equal(session.status, "OPEN");
+      const row = await db.agentSession.findUniqueOrThrow({ where: { id: session.id } });
+      assert.equal(row.taskId, taskId);
+      assert.equal(row.gitlabUserId, 1);
+      opened = row;
+      return row;
+    }
+    let row = await open();
+    const attach = (cookie: string) => {
+      const connection = openSocket(origin, `${endpoint}/session`, cookie);
+      sockets.push(connection);
+      return connection;
+    };
+    async function checkpoint() {
+      const runtime = await db.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: row.id } });
+      const observed = readAxSessionCheckpoint(runtime.checkpointJson);
+      assert(observed.processId && observed.terminalPty, "Native AX process has no pinned PTY binding");
+      return { processId: observed.processId, execution: observed.execution, pty: observed.terminalPty };
+    }
+    async function resize(connection: ReturnType<typeof attach>, cols: number, rows: number) {
+      const ready = await until("native terminal readiness", () => {
+        const code = connection.closeCode();
+        if (code !== undefined) throw new Error(`WebTTY closed before native readiness (${code})`);
+        return connection.control("ready");
+      }, 85_000);
+      assert.equal(ready.resize, true, "Fixed/unsupported terminal mode cannot prove native PTY resize");
+      connection.resize(cols, rows);
+      connection.send({ type: "resize", sequence: 1, cols, rows });
+      assert.deepEqual(await until("PTY resize ACK", () => connection.control("resized")),
+        { type: "resized", sequence: 1, cols, rows });
+      const result = await checkpoint();
+      assert.equal(result.pty.resize?.phase, "confirmed");
+      assert.deepEqual([result.pty.resize?.cols, result.pty.resize?.rows], [cols, rows]);
+      return result;
+    }
+
+    const first = attach(owner);
+    const before = await resize(first, 112, 37);
+    const unauthorized = attach(other);
+    assert.equal(await until("another developer refused", unauthorized.closeCode), 4403);
+    first.close();
+    assert.equal(await until("first socket disconnected", first.closeCode), 1000);
+    const next = attach(owner);
+    const after = await resize(next, 94, 31);
+    assert.equal(after.processId, before.processId);
+    assert.deepEqual(after.execution, before.execution);
+    assert.deepEqual(after.pty.binding, before.pty.binding);
+    assert.equal((await store.getSession(taskId))?.id, row.id);
+    assert(!next.hasReply("WEBTTY_FIXTURE_RESPONSE"));
+    const prompt = "WEBTTY_FIXTURE_REQUEST";
+    terminalInput = { processId: after.processId, task: after.execution.task };
+    async function writeTerminal(connection: ReturnType<typeof attach>, data: string, label: string) {
+      const index = inputWrites.length;
+      connection.send({ type: "input", data });
+      await until(label, () => {
+        const state = inputWrites[index]?.state;
+        assert.notEqual(state, "failed", "Guest rejected the WebTTY input");
+        return state === "confirmed" || undefined;
+      });
+    }
+    async function trustSyntheticWorkspace(connection: ReturnType<typeof attach>) {
+      await writeTerminal(connection, "1", "Guest confirmed the trust option selection");
+      await writeTerminal(connection, "\r", "Guest confirmed the explicit trust choice");
+    }
+    const showsTrust = (connection: ReturnType<typeof attach>) =>
+      connection.hasVisibleText(trustPrompt) && connection.hasVisibleText(trustOption);
+    // Reconnect replays terminal output containing old prompts, so read the rendered screen.
+    await until("visible synthetic workspace trust prompt", () =>
+      showsTrust(next) || undefined, 45_000);
+    await trustSyntheticWorkspace(next);
+    await until("visible Codex composer after trust", () =>
+      !next.hasVisibleText(trustPrompt) && next.hasVisibleText(composer) || undefined, 45_000);
+    wireBeforeInput = await inspectModelWire();
+    await writeTerminal(next, prompt, "Guest confirmed the complete WebTTY input");
+    await until("Codex rendered the complete draft", () => next.hasVisibleText(prompt) || undefined);
+    await sleep(pasteEnterWindowMs);
+    await writeTerminal(next, "\r", "Guest confirmed the WebTTY prompt submission");
+    await until("native model received the submitted WebTTY input", async () => {
+      const { webttyRequests } = await inspectModelWire();
+      assert(typeof webttyRequests === "number" && typeof wireBeforeInput?.webttyRequests === "number");
+      return webttyRequests > wireBeforeInput.webttyRequests || undefined;
+    }, 45_000);
+    assert(await until("native synthetic answer", () => next.hasReply("WEBTTY_FIXTURE_RESPONSE") || undefined, 25_000));
+    expectedExit = { task: after.execution.task, processId: after.processId };
+    assert.equal((await post("close", { sessionId: row.id })).status, 200);
+    async function requireCleanup(sessionId: string, budgetMs?: number) {
+      await until("native exit, sandbox deletion and release", async () => {
+        const bound = expectedExit!;
+        const [current, sandboxAbsent, runtimeCount, reservations] = await Promise.all([
+          store.getSession(taskId),
+          backend.worker.client.getTask(bound.task, AbortSignal.timeout(3_000)).then(task => !task),
+          db.axSessionRuntime.count({ where: { sessionId } }),
+          db.axCredentialReservation.count({ where: { taskId } }),
+        ]);
+        cleanupState = { nativeExited: exitedBeforeDelete, sessionClosed: current?.status === "CLOSED" && current.id === sessionId,
+          sandboxAbsent, runtimeReleased: runtimeCount === 0, reservations };
+        return cleanupState.nativeExited && cleanupState.sessionClosed && cleanupState.sandboxAbsent &&
+          cleanupState.runtimeReleased && reservations === 0 || undefined;
+      }, budgetMs);
+    }
+    await requireCleanup(row.id);
+    console.log("WebTTY fixture: authenticated task, pinned native PTY changed twice, same process on reconnect, native response and close verified");
+
+    const firstSession = row.id;
+    const archived = await db.axSessionHistoryArchive.findFirst({
+      where: { taskId, sourceSessionId: firstSession, gitlabUserId: 1, executionId: after.execution.executionId },
+      select: { status: true, reason: true },
+    });
+    assert.deepEqual(archived, { status: "resumed", reason: null }, "The stopped native session must have an enabled history archive");
+
+    async function waitForReleasedClaim(sessionId: string) {
+      await until("Session runtime claim to settle", async () => {
+        const [claim] = await db.$queryRaw<Array<{ active: boolean }>>`
+          SELECT "runClaimUntil" > clock_timestamp() AS active
+          FROM "AxSessionRuntime" WHERE "sessionId" = ${sessionId}
+        `;
+        return !claim?.active || undefined;
+      }, 90_000);
+    }
+
+    const interrupted = await open();
+    const interruptedOwner = interrupted.gitlabUserId;
+    assert.equal(interruptedOwner, 1);
+    const sandboxName = axSessionSandboxName(interrupted.id, interruptedOwner);
+    const proceed = Promise.withResolvers<void>();
+    const waitForReady = backend.worker.client.waitForReady.bind(backend.worker.client);
+    let workspaceReady = false;
+    backend.worker.client.waitForReady = async (...args: Parameters<typeof waitForReady>) => {
+      const ready = await waitForReady(...args);
+      if (args[0].name === sandboxName) {
+        workspaceReady = true;
+        await proceed.promise;
+      }
+      return ready;
+    };
+    try {
+      attach(owner);
+      await until("AX workspace sandbox ready before preparation dispatch", () => workspaceReady || undefined, 75_000);
+      const saved = await db.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: interrupted.id } });
+      const checkpoint = readAxSessionCheckpoint(saved.checkpointJson);
+      assert.equal(checkpoint.execution.task.name, sandboxName);
+      assert.equal(checkpoint.execution.executionId, axSessionExecutionId(interrupted.id, interruptedOwner, "workspace"));
+      assert.equal(checkpoint.phase, "prepared");
+      assert.equal(checkpoint.processId, undefined);
+
+      const closing = post("close", { sessionId: interrupted.id });
+      try {
+        await until("owner closed the preparing Session", async () => {
+          const session = await store.getSession(taskId);
+          return session?.id === interrupted.id && session.status === "CLOSED" || undefined;
+        });
+      } finally {
+        proceed.resolve();
+      }
+      const response = await closing;
+      assert.equal(response.status, 409);
+      assert.equal((await response.json()).reason, "cleanup_pending");
+      await waitForReleasedClaim(interrupted.id);
+      assert((await backend.sessions.reconcile()).cleaned >= 1);
+      assert.equal(await db.axSessionRuntime.count({ where: { sessionId: interrupted.id } }), 0);
+      assert.equal(await backend.worker.client.getTask(checkpoint.execution.task), undefined);
+    } finally {
+      proceed.resolve();
+      backend.worker.client.waitForReady = waitForReady;
+    }
+
+    row = await open();
+    assert.notEqual(row.id, firstSession);
+    assert.notEqual(row.id, interrupted.id);
+    console.log("WebTTY fixture: close during workspace preparation removed the exact sandbox and allowed a fresh Session");
+    // Shorten only this isolated PostgreSQL fixture row before it has a native process.
+    // SessionManager still reads the row and schedules the production expiration itself.
+    assert.equal(await db.$executeRaw`UPDATE "AgentSession"
+      SET "expiresAt" = clock_timestamp() + interval '105 seconds'
+      WHERE id = ${row.id} AND "taskId" = ${taskId} AND "createdAt" = ${row.createdAt}
+        AND status = 'OPEN' AND "gitlabUserId" = 1`, 1);
+    const expiring = attach(owner);
+    const expiryProcess = await resize(expiring, 100, 33);
+    assert.notEqual(expiryProcess.execution.executionId, after.execution.executionId);
+    terminalInput = { processId: expiryProcess.processId, task: expiryProcess.execution.task };
+    const resumedScreen = await until("resumed Codex screen", () => {
+      if (showsTrust(expiring)) return "trust";
+      if (expiring.hasVisibleText(composer) || expiring.hasReply("WEBTTY_FIXTURE_RESPONSE")) return "ready";
+    });
+    if (resumedScreen === "trust") await trustSyntheticWorkspace(expiring);
+    await until("previous reply restored in the new native process", () => expiring.hasReply("WEBTTY_FIXTURE_RESPONSE") || undefined);
+    console.log("WebTTY fixture: original reply restored from the archive in a distinct native process");
+    exitedBeforeDelete = false;
+    cleanupState = undefined;
+    stopReceipts.length = 0;
+    expectedExit = { task: expiryProcess.execution.task, processId: expiryProcess.processId };
+    await until("production expiry audit", async () => {
+      const events = await db.auditEvent.findMany({ where: { taskId, action: "session_close", source: "system", result: "expired" } });
+      return events.some(event => {
+        const detail = event.detail ? JSON.parse(event.detail) : undefined;
+        return detail?.sessionId === row.id && ["timer", "ax_heartbeat"].includes(detail.via);
+      }) || undefined;
+    }, 120_000);
+    // This fixture embeds createServerApp without the production index.ts scheduler.
+    // Reconcile once after the original owner finishes or its durable claim lapses.
+    await waitForReleasedClaim(row.id);
+    expirySweep = await backend.sessions.reconcile();
+    await requireCleanup(row.id);
+    const reconnect = attach(owner);
+    assert.equal(await until("expired Session refuses reconnect", reconnect.closeCode), 4404);
+    console.log("WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified");
+  } catch (error) {
+    if (opened) {
+      const sessionId = opened.id;
+      try {
+        const runtime = await db.axSessionRuntime.findUnique({ where: { sessionId } });
+        const checkpoint = runtime ? readAxSessionCheckpoint(runtime.checkpointJson) : undefined;
+        const evidence = await db.agentLog.findMany({
+          where: { taskId, stream: "system", OR: [
+            { message: { startsWith: "AX Session startup timings " } },
+            { message: { startsWith: "AX Session terminal preparation failed " } },
+            { message: { startsWith: "AX source sandbox " } },
+          ] },
+          orderBy: { sequence: "desc" }, take: 8,
+        });
+        const projected = evidence.flatMap(record => {
+          if (record.message.length > 8192) return [];
+          const prefix = `AX source sandbox of task ${taskId} `;
+          if (record.message.startsWith(prefix)) {
+            const message = record.message.slice(prefix.length);
+            const category = message.startsWith("left running:") ? "lease-or-use-unconfirmed"
+              : message.startsWith("not suspended again now:") ? "source-phase-not-suspendable"
+              : message.startsWith("was not suspended again:") ? "suspend-unconfirmed" : undefined;
+            return category ? [{ kind: "source-cleanup", category }] : [];
+          }
+          if (record.message.startsWith(`AX source sandbox read of task ${taskId}: its lease had already lapsed`)) {
+            return [{ kind: "source-cleanup", category: "source-lease-release-rejected" }];
+          }
+          const begin = record.message.indexOf("{");
+          if (begin < 0) return [];
+          try {
+            const data = JSON.parse(record.message.slice(begin));
+            if (data?.sessionId !== sessionId) return [];
+            if (record.message.startsWith("AX Session startup timings ") && Array.isArray(data.phases)) {
+              return [{ kind: "startup", phases: data.phases.slice(0, 16).map((item: { phase: unknown; outcome: unknown }) => ({
+                phase: pickPhase(item.phase, startupPhases),
+                outcome: item.outcome === "completed" || item.outcome === "failed" ? item.outcome : "unclassified",
+              })) }];
+            }
+            const helperCode = typeof data.helperCode === "string" ? pickPhase(data.helperCode, terminalHelperCodes) : undefined;
+            return [{ kind: "terminal", phase: pickPhase(data.stage, terminalPhases), helperCode,
+              probeFailure: typeof data.probeFailure === "string" ? pickPhase(data.probeFailure, terminalProbeFailures) : undefined,
+              chain: helperCode === "pty_native_chain_ambiguous" ? projectTerminalChain(data.chain) : undefined,
+              grpcCode: Number.isInteger(data.grpcCode) && data.grpcCode >= 0 && data.grpcCode <= 16 ? data.grpcCode : undefined }];
+          } catch { return []; }
+        });
+        const sourceAfter = await store.getTask(taskId);
+        const confirmedSuspend = sourceSuspend.some(event => event.outcome === "returned" && event.phase === "Suspended" && event.exact);
+        const wireAfterInput = await inspectModelWire().catch(() => undefined);
+        const wireDelta = Object.fromEntries(wireCounters.flatMap(key => {
+          const before = wireBeforeInput?.[key], after = wireAfterInput?.[key];
+          return before !== undefined && after !== undefined && after >= before ? [[key, after - before]] : [];
+        }));
+        console.log("WebTTY fixture failure projection", JSON.stringify({
+          socketCloseCodes: sockets.map(socket => socket.closeCode() ?? "not-closed"),
+          screenHints: sockets.map(socket => socket.screenHints()),
+          inputWrites,
+          wireDelta,
+          stopReceipts,
+          cleanupState,
+          expirySweep,
+          phase: checkpoint?.phase ?? "none",
+          sourceReadPending: checkpoint?.sourceReadPending === true,
+          sourceCleanupPending: Boolean(checkpoint?.sourceCleanupHash),
+          exactSourceSuspend: sourceSuspend,
+          cleanupLedger: !checkpoint ? "absent" : checkpoint.sourceCleanupHash ?
+            (confirmedSuspend ? "retained-after-confirmed-suspend" : "retained") : "cleared",
+          sourceReadLeaseStillHeld: sourceAfter?.runOwner?.startsWith("ax-history-read-") === true,
+          sourceReservations: await db.axCredentialReservation.count({ where: { taskId } }),
+          processBound: Boolean(checkpoint?.processId),
+          nativePidBound: Boolean(checkpoint?.terminalPty?.binding.native.pid),
+          geometryConfirmed: checkpoint?.terminalPty?.resize?.phase === "confirmed",
+          projected,
+        }));
+      } catch {
+        console.log("WebTTY fixture failure projection unavailable");
+      }
+    }
+    throw error;
+  } finally {
+    backend.worker.client.deleteTask = deleteTask;
+    backend.worker.guest.stopProcess = stopProcess;
+    backend.worker.guest.writeProcessInput = writeProcessInput;
+    backend.worker.client.suspendTask = suspendTask;
+    for (const socket of sockets) socket.terminate();
+    try {
+      if (opened && (await store.getSession(taskId))?.status === "OPEN") await sessions.close(taskId);
+    } finally {
+      await app.close();
+    }
+  }
+}

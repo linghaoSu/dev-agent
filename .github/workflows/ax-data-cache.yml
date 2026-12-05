@@ -93,6 +93,10 @@ on:
       - 'pnpm-workspace.yaml'
   workflow_dispatch:
     inputs:
+      native-webtty:
+        description: Verify the authenticated native AX WebTTY lifecycle
+        type: boolean
+        default: false
       issue-plan:
         description: Verify the ordinary Issue plan, revision and approval retry on AX
         type: boolean
@@ -118,6 +122,7 @@ jobs:
       - name: Select the scoped AX fixtures
         id: select
         env:
+          RUN_NATIVE_WEBTTY: ${{ inputs.native-webtty }}
           RUN_AX_ISSUE_PLAN: ${{ inputs.issue-plan }}
           RUN_CONTROLLED_PREFLIGHT: ${{ inputs.controlled-rollout-preflight }}
         run: |
@@ -163,6 +168,10 @@ jobs:
               issue=$(path_changed fixtures/docker-issue-plan)
               ;;
             workflow_dispatch)
+              if [[ "$RUN_NATIVE_WEBTTY" == true ]]; then
+                printf '%s\n' 'fixtures={"include":[{"name":"isolated-native-webtty","scenario":"webtty","artifact":"ax-native-webtty-evidence"}]}' >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
               controlled=$RUN_CONTROLLED_PREFLIGHT
               issue=$RUN_AX_ISSUE_PLAN
               ;;
@@ -223,7 +232,7 @@ jobs:
           node-version: '26'
       - run: pnpm install --frozen-lockfile
       - name: Verify the host snapshot and Docker runtime lifecycle
-        if: matrix.scenario != 'issue'
+        if: matrix.scenario == 'data' || matrix.scenario == 'controlled'
         run: |
           fixture="$RUNNER_TEMP/fixed-revision"
           docker_image=fixed-revision-docker:fixture
@@ -288,7 +297,7 @@ jobs:
           done
           [[ "$port" =~ ^[0-9]+$ ]]
           export FIXTURE_GUEST_ROUTER="127.0.0.1:$port"
-          if [[ "$AX_VERIFICATION_SCENARIO" != issue ]]; then
+          if [[ "$AX_VERIFICATION_SCENARIO" == data || "$AX_VERIFICATION_SCENARIO" == controlled ]]; then
             hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^(TestPrivateDataTagReuse|TestFixedRevisionWorkspace|TestFixedRevisionGuestRouter)$' -count=1 2>&1 | tee "$receipt/test.log"
             LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$receipt/test.log" > "$receipt/test-plain.log"
             grep -E '^--- PASS: TestPrivateDataTagReuse( |$)' "$receipt/test-plain.log"
@@ -316,6 +325,13 @@ jobs:
               FIXTURE_CONTROLLED_WORKER_TURN=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-controlled-rollout/preflight.mts |
                 tee "$receipt/controlled-rollout-preflight.log"
               grep -q '^Controlled Worker turn completed ' "$receipt/controlled-rollout-preflight.log"
+              ;;
+            webtty)
+              FIXTURE_NATIVE_WEBTTY=1 FIXTURE_CONTROLLED_WORKER_TURN=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-controlled-rollout/preflight.mts |
+                tee "$receipt/native-webtty.log"
+              grep -Fx 'WebTTY fixture: original reply restored from the archive in a distinct native process' "$receipt/native-webtty.log"
+              grep -Fx 'WebTTY fixture: close during workspace preparation removed the exact sandbox and allowed a fresh Session' "$receipt/native-webtty.log"
+              grep -Fx 'WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified' "$receipt/native-webtty.log"
               ;;
             issue)
               node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
