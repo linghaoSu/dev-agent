@@ -1839,6 +1839,11 @@ export class Worker {
             ...(historyMount ? { CODEX_HOME: path.posix.dirname(historyMount.destination) } : {}),
             ...stageFiles?.env,
           };
+          if (axRebaseCandidate) {
+            // CodeGraph setup can leave an untracked index in the rebase workspace.
+            env.CODEGRAPH_INSTALL_ENABLED = "0";
+            env.CODEGRAPH_INIT_ENABLED = "0";
+          }
           for (const key of proxyTokenEnvKeysToDrop) delete env[key];
           if (playwrightBrowser) {
             delete env.SELENIUM_REMOTE_URL;
