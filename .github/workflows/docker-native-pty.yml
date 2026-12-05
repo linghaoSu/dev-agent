@@ -1,0 +1,29 @@
+name: Verify Docker native PTY resize
+on:
+  pull_request:
+    paths:
+      - .github/workflows/docker-native-pty.yml
+      - docker/docker-session-pty.py
+      - fixtures/docker-native-pty/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-pty:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      FIXTURE_RUNNER_IMAGE: ghcr.io/linghaosu/dev-agent-runner@sha256:6e97d40c77eb98bb42ee6de032f66592ea54b14cb9cc568e0dbe1c54cd6d814b
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - name: Verify fresh and retained native sessions
+        run: |
+          docker pull "$FIXTURE_RUNNER_IMAGE"
+          node fixtures/docker-native-pty/verify.mjs
