@@ -73,7 +73,7 @@ case "$action" in
           exit 1
         fi
         release=$(gh api --method PATCH "repos/$repo/releases/$id" \
-          -f "target_commitish=$sha" -f "body=$body")
+          -f "tag_name=$RELEASE_TAG" -f "target_commitish=$sha" -f "body=$body")
         jq -e --arg tag "$RELEASE_TAG" --argjson id "$id" \
           '.id == $id and .tag_name == $tag and .draft == true and .prerelease == true' <<< "$release" >/dev/null
       fi
