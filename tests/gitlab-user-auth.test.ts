@@ -222,17 +222,28 @@ describe("GitLab OAuth user boundary", () => {
     const store = new InMemoryStore();
     const credential = credentialFixture();
     await store.upsertGitLabUserCredential(credential);
-    const fetcher = vi.fn(async () => Response.json({ id: 42, username: "alice" }));
-    const auth = new GitLabUserAuth(config(), store, fetcher as typeof fetch);
+    const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      expect(String(url)).toBe("https://gitlab.example/api/v4/user");
+      expect(new Headers(init?.headers).get("authorization")).toMatch(/^Bearer (plain|replacement)-access-token$/);
+      return Response.json({ id: 42, username: "alice" });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const auth = new GitLabUserAuth(config(), store);
     const request = { headers: { cookie: "ci_agent_gitlab_session=session-selector" } } as Parameters<GitLabUserAuth["authenticate"]>[0];
     await expect(auth.authenticate(request, { previewFrame: true })).resolves.toMatchObject({ id: 42 });
     await expect(auth.authenticate(request, { previewFrame: true })).resolves.toMatchObject({ id: 42 });
     expect(fetcher).toHaveBeenCalledTimes(1);
     await expect(auth.authenticate(request)).resolves.toMatchObject({ id: 42 });
     expect(fetcher).toHaveBeenCalledTimes(2);
+    await store.upsertGitLabUserCredential({
+      ...credential,
+      encryptedAccessToken: encrypt("replacement-access-token", Buffer.alloc(32, 7)),
+    });
+    await expect(auth.authenticate(request, { previewFrame: true })).resolves.toMatchObject({ accessToken: "replacement-access-token" });
+    expect(fetcher).toHaveBeenCalledTimes(3);
     await store.deleteGitLabUserCredential(42, credential.selectorHash);
     await expect(auth.authenticate(request, { previewFrame: true })).resolves.toBeUndefined();
-    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenCalledTimes(3);
   });
 
   it("fails closed instead of deleting credentials when the encryption key is missing", async () => {
