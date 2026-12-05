@@ -52,6 +52,9 @@ if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
   else
     node scripts/e2e-bundle-fake-codex.mjs "$tmp/image/issue-fixture/fake-codex"
   fi
+  if [[ "${FIXTURE_AX_CREDENTIAL_EXCLUSION:-}" == 1 ]]; then
+    install -m 0755 fixtures/docker-issue-plan/ax-credential-agent.mjs "$tmp/image/issue-fixture/ax-credential-agent"
+  fi
 fi
 if [[ "${FIXTURE_AX_REBASE:-}" == 1 ]]; then
   install -m 0755 fixtures/docker-issue-plan/rebase-agent.mjs "$tmp/image/issue-fixture/rebase-agent"

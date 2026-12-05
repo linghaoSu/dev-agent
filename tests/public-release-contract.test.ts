@@ -174,9 +174,10 @@ esac`);
         echo create >> "$TRACE"
         cat release.json ;;
       PATCH)
-        [[ "$4" == "repos/$GITHUB_REPOSITORY/releases/7" && " $* " == *" target_commitish=$GITHUB_SHA "* ]]
+        [[ "$4" == "repos/$GITHUB_REPOSITORY/releases/7" ]]
         if [[ "$*" != *draft=false* ]]; then
-          [[ ! -f stored.json && "$*" == *"Daily test build from $GITHUB_SHA"* ]]
+          [[ " $* " == *" target_commitish=$GITHUB_SHA "* && ! -f stored.json &&
+             "$*" == *"Daily test build from $GITHUB_SHA"* ]]
           tag=untagged-fixture
           if [[ " $* " == *" tag_name=$RELEASE_TAG "* ]]; then tag=$RELEASE_TAG; fi
           jq --arg sha "$GITHUB_SHA" --arg tag "$tag" '
@@ -187,7 +188,7 @@ esac`);
           cat release.json
           exit
         fi
-        [[ " $* " == *" tag_name=$RELEASE_TAG "* && "$*" == *make_latest=false* && -f stored.json ]]
+        [[ "$#" == 6 && "$5" == "-F" && "$6" == "draft=false" && -f stored.json ]]
         if [[ "\${PATCH_RESPONSE_TAG:-}" ]]; then
           jq --arg tag "$PATCH_RESPONSE_TAG" '.draft=false | .tag_name=$tag' release.json
           exit

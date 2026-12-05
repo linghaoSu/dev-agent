@@ -110,6 +110,51 @@ describe("DockerAgentRunner process commands", () => {
     expect(child.stdin.end).toHaveBeenCalledWith("review");
   });
 
+  it.each([true, false])("starts a writable disposable container only after its credential bind (%s)", async permitted => {
+    const runner = new DockerAgentRunner();
+    const containerId = "a".repeat(64);
+    const imageId = "sha256:" + "b".repeat(64);
+    const commands: string[] = [];
+    const bind = vi.fn(async () => {
+      commands.push("bind");
+      return permitted;
+    });
+    const releaseUnbound = vi.fn(async () => true);
+    const retire = vi.fn(async () => true);
+    spawnMock.mockImplementation((_program: string, args: string[]) => {
+      const child = createChildProcess();
+      commands.push(args[0]!);
+      const output = args[0] === "info" ? "test-engine" : args[0] === "create" ? containerId :
+        args[0] === "container" ? imageId : "";
+      queueMicrotask(() => {
+        if (output) child.stdout.emit("data", output + "\n");
+        child.emit("close", 0);
+      });
+      return child;
+    });
+    const result = runner.executePrompt({
+      taskId: "task-writer", agent: "codex", prompt: "review", projectPath: "group/project", runnerImage: "runner:latest",
+      reserveDisposableCredential: async (_attemptId, engine) => {
+        expect(engine).toBe("test-engine");
+        commands.push("reserve");
+        return { bind, releaseUnbound, retire };
+      },
+    }, { onStdout: vi.fn(), onStderr: vi.fn() });
+
+    if (permitted) {
+      await expect(result).resolves.toBe(0);
+      expect(commands).toEqual(["info", "reserve", "create", "container", "bind", "start"]);
+      expect(spawnMock).toHaveBeenLastCalledWith("docker", ["start", "--attach", "--interactive", containerId], expect.anything());
+      expect(retire).toHaveBeenCalledWith({ imageId, containerId }, expect.any(Function));
+    } else {
+      await expect(result).rejects.toThrow("credential ownership changed before start");
+      expect(commands).not.toContain("start");
+      expect(releaseUnbound).toHaveBeenCalledOnce();
+      expect(retire).not.toHaveBeenCalled();
+    }
+    expect(bind).toHaveBeenCalledWith({ imageId, containerId });
+  });
+
   it("executes retained container prompts with the target-specific Codex cwd", async () => {
     const child = createChildProcess();
     spawnMock.mockReturnValueOnce(child);

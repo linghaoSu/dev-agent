@@ -5,7 +5,14 @@ import { writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 
-export async function startIssueGitLab(root: string, includeMergeRequest = false, mergeRequestIid = 1, bindHost = "127.0.0.1", rebaseMode: boolean | "fork" = false) {
+export async function startIssueGitLab(
+  root: string,
+  includeMergeRequest = false,
+  mergeRequestIid = 1,
+  bindHost = "127.0.0.1",
+  rebaseMode: boolean | "fork" = false,
+  issueIid = 7,
+) {
   const rebase = Boolean(rebaseMode);
   const forkRebase = rebaseMode === "fork";
   const route = "/synthetic/project.git";
@@ -56,13 +63,13 @@ export async function startIssueGitLab(root: string, includeMergeRequest = false
         default_branch: "main", web_url: `${origin}/synthetic/project`, http_url_to_repo: origin + route };
       const sourceProject = { ...project, id: sourceProjectId, name: "fork", path_with_namespace: sourceProjectPath,
         web_url: `${origin}/${sourceProjectPath}`, http_url_to_repo: origin + sourceRoute };
-      const issue = { id: 7, iid: 7, project_id: 1, title: "E2E issue retry scenario",
-        description: "Synthetic Issue", state: "opened", web_url: `${project.web_url}/-/issues/7` };
+      const issue = { id: issueIid, iid: issueIid, project_id: 1, title: "E2E issue retry scenario",
+        description: "Synthetic Issue", state: "opened", web_url: `${project.web_url}/-/issues/${issueIid}` };
       if (request.method === "GET") {
         const supplied: Record<string, unknown> = {
           [path]: project,
-          [`${path}/issues/7`]: issue,
-          [`${path}/issues/7/notes`]: notes,
+          [`${path}/issues/${issueIid}`]: issue,
+          [`${path}/issues/${issueIid}/notes`]: notes,
           [`${path}/merge_requests`]: drafts.filter(draft =>
             draft.source_branch === url.searchParams.get("source_branch") && draft.target_branch === url.searchParams.get("target_branch")),
           [`${path}/members/all/1`]: { id: 1, username: "fixture", access_level: 40 },
@@ -92,7 +99,7 @@ export async function startIssueGitLab(root: string, includeMergeRequest = false
         }
         if (Object.hasOwn(supplied, url.pathname)) return json(reply, supplied[url.pathname]);
       }
-      const notePath = rebase ? `${mrPath}/notes` : `${path}/issues/7/notes`;
+      const notePath = rebase ? `${mrPath}/notes` : `${path}/issues/${issueIid}/notes`;
       if (request.method === "POST" && url.pathname === notePath) {
         const input = await readBody(request);
         assert.equal(typeof input.body, "string");
@@ -112,7 +119,7 @@ export async function startIssueGitLab(root: string, includeMergeRequest = false
         if (bindHost !== "127.0.0.1") assert.equal(request.headers.authorization, "Bearer synthetic-oauth");
         const input = await readBody(request);
         assert.equal(input.target_branch, "main");
-        assert.match(String(input.source_branch), /^ci-agent\/issue-7-task-[a-f0-9]{8}$/);
+        assert.match(String(input.source_branch), new RegExp(`^ci-agent/issue-${issueIid}-task-[a-f0-9]{8}$`));
         assert.match(String(input.title), /^Draft: /);
         assert.equal(git("--git-dir", bare, "merge-base", head, `refs/heads/${input.source_branch}`), head);
         const draft = { ...input, iid: 1 + drafts.length, web_url: `${project.web_url}/-/merge_requests/${1 + drafts.length}`,

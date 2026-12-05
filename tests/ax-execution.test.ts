@@ -556,6 +556,18 @@ describe("AX execution checkpoint coordinator", () => {
     await expect(prepareAxAgentExecution(client, task, { ...options, executionRoot: repository })).rejects.toThrow("outside the repository");
   });
 
+  it("seals CodeGraph setup for native OpenCode without Codex startup arguments", async () => {
+    const repository = path.join(fileRoot, "opencode-repository");
+    await mkdir(repository);
+    const execution = await prepareAxAgentExecution(client, task, { agent: "opencode", executionId: "opencode-codegraph",
+      executionRoot: fileRoot, workspace: repository, prompt: "OpenCode task", projectPath: "test/project",
+      installNativeCodeGraph: true });
+    const request = JSON.parse(await readFile(execution.requestPath, "utf8"));
+    expect(request.command[2]).toContain("ax-native-codegraph-install");
+    expect(request.command[2]).not.toContain("mcp_optional_startup_grace_ms");
+    expect(request.env.CI_AGENT_RUNNER_AGENT).toBe("opencode");
+  });
+
   it.each([
     [{ codexForkSessionId: "parent-session" }, "fork parent-session"],
     [{ continuation: { kind: "fork", id: "parent-session" }, codexForkSessionId: "ignored-parent" }, "fork parent-session"],
