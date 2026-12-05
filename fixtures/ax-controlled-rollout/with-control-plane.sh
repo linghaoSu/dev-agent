@@ -44,7 +44,11 @@ if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
   [[ "$AX_ISSUE_PLAN_HOST" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]
   node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
   [[ "$AX_ISSUE_PLAN_HOST" == "$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")" ]]
-  node scripts/e2e-bundle-fake-codex.mjs "$tmp/image/issue-fixture/fake-codex"
+  if [[ "${FIXTURE_AX_INCREMENTAL_REVIEW:-}" == 1 ]]; then
+    install -m 0755 fixtures/incremental-review-parity/codex.mjs "$tmp/image/issue-fixture/incremental-codex"
+  else
+    node scripts/e2e-bundle-fake-codex.mjs "$tmp/image/issue-fixture/fake-codex"
+  fi
 fi
 if [[ "${FIXTURE_AX_PLAYWRIGHT:-}" == 1 ]]; then
   test -n "${AX_ISSUE_PLAN_HOST:-}"
