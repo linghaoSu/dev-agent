@@ -12,6 +12,12 @@ assert.equal(process.env.GL_TOKEN, undefined);
 assert.deepEqual(readdirSync(process.cwd()), []);
 let input = "";
 for await (const chunk of process.stdin) input += chunk;
+if (input.includes("private-selection-question")) {
+  assert(input.includes("src/previous.ts") && input.includes("privateOld"));
+  assert(!input.includes("privateNew") && !input.includes("published-finding-marker") && !input.includes("private-only-marker"));
+  console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "The selected old-side symbol is privateOld." } }));
+  process.exit(0);
+}
 const noFindings = input.includes("diff-only-marker");
 assert.equal(input.includes("published-finding-marker"), !noFindings);
 assert(!input.includes("zero-review-summary-marker"));

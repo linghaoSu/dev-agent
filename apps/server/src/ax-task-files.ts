@@ -4,7 +4,7 @@ import path from "node:path";
 import type { SkillSnapshot } from "@ci-agent/shared";
 import { axExecutionDirectory, type AxPrivateFile } from "../../../packages/runner/src/ax/execution.ts";
 import type { AppConfig } from "./config.ts";
-import { readAxPrivateSourceFile } from "./ax-credential-files.ts";
+import { readAxPrivateSourceFile } from "./runtime/ax/credentials/ax-credential-files.ts";
 import { artifactCapabilitiesEnv, taskCapabilitiesHostDir } from "./runner-options.ts";
 import { parseArtifactWorkspaceCapabilities } from "./artifacts/pin.ts";
 import { blobFileNameForDigest, stripSha256Prefix } from "./artifacts/types.ts";

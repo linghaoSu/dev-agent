@@ -11,6 +11,7 @@ import { createDockerQuestionResponsesGrants } from "../../apps/server/src/modul
 import type { DockerPrivateEvidenceIdentity } from "../../packages/runner/src/docker-private-evidence.ts";
 import type { ReviewViewAskSelection } from "../../apps/server/src/ports/review-view-question.ts";
 import { verifyStatelessQuestions } from "./stateless.ts";
+import { verifySocketQuestion } from "./socket-proof.ts";
 import type { prepareDockerPrivateQuestions } from "./questions.ts";
 
 export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<typeof prepareDockerPrivateQuestions>>, imageId: string) {
@@ -280,6 +281,11 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     provider.closeAllConnections();
     provider.close();
   }
+  const socketScope = await database.create();
+  await verifySocketQuestion({
+    scope: socketScope, prompt: await promptFor(socketScope.taskId), imageId, grants: primary, database,
+  });
+  // Stateless admission ends by replacing the review view to verify stale selections are refused.
   await verifyStatelessQuestions({
     promptFor, imageId, grants: primary, database,
     providerAccess: {

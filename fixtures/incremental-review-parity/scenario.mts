@@ -15,7 +15,7 @@ const implementation = "src/calculate.ts";
 const caller = "src/receipt.ts";
 const branch = "review";
 
-export async function seedIncrementalReviewHistory(repository: string) {
+export async function seedIncrementalReviewHistory(repository: string, options: { unindexedCaller?: boolean } = {}) {
   const env = { ...process.env, GIT_AUTHOR_NAME: "Synthetic Driver", GIT_AUTHOR_EMAIL: "driver@example.invalid",
     GIT_COMMITTER_NAME: "Synthetic Driver", GIT_COMMITTER_EMAIL: "driver@example.invalid",
     GIT_AUTHOR_DATE: "2001-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2001-01-01T00:00:00Z" };
@@ -37,6 +37,10 @@ export async function seedIncrementalReviewHistory(repository: string) {
   await writeFile(join(repository, implementation), "export function calculate(input: number) {\n  return input;\n}\n");
   await writeFile(join(repository, caller),
     'import { calculate } from "./calculate";\nexport const makeReceipt = () => calculate(4);\n');
+  if (options.unindexedCaller) {
+    await writeFile(join(repository, "src/legacy.cjs"),
+      'const { calculate } = require("./calculate.ts");\nexports.legacyReceipt = () => calculate(9);\n');
+  }
   const base = await commit("Base");
   await git("switch", "-c", branch);
   const additions = Array.from({ length: 24 }, (_, index) => `export const sample${index} = ${index};`).join("\n");
@@ -56,6 +60,21 @@ type Tasks = {
   getTask(id: string): Promise<Task | undefined>;
   getLogs(id: string): Promise<Array<{ stream: string; message: string }>>;
 };
+
+export function assertReviewCanFinish(task: Task | undefined, step: "first-review" | "updated-review"): asserts task is Task {
+  if (task && ["PENDING", "RUNNING", "COMPLETED"].includes(task.status) && task.reportStatus !== "FAILED_FINAL") return;
+  // The hosted log only gets process state and fixed categories, never raw command output or credentials.
+  const message = [task?.errorMessage, task?.lastReportError].filter(Boolean).join("\n");
+  const category = /auth|credential/i.test(message) ? "credential" :
+    /workspace|checkout|clone|rev-parse|git (?:fetch|remote)/i.test(message) ? "workspace" :
+    /GitLab|report|writeback/i.test(message) ? "gitlab" :
+    /substate|substrate|worker|actor|sandbox|gRPC/i.test(message) ? "runtime" :
+    /executable|agent|codex|process/i.test(message) ? "agent" : message ? "other" : "unrecorded";
+  assert.fail("Incremental review could not finish " + JSON.stringify({
+    step, category, status: task?.status, reportStatus: task?.reportStatus, workerPhase: task?.workerPhase,
+    workspacePrepared: Boolean(task?.workspacePath), executionPhase: task?.runnerExecution?.phase,
+  }));
+}
 
 export async function prepareIncrementalIndexInputs(input: {
   scenario: "indexed" | "missing-head";
@@ -126,7 +145,8 @@ export async function verifyIncrementalDriverUpdate(input: {
   for (;;) {
     signal.throwIfAborted();
     const task = await tasks.getTask(taskId);
-    assert(task && task.trigger === "MR_UPDATED_REVIEW" && task.headSha === history.h2 && task.mergeRequest?.iid === iid);
+    assertReviewCanFinish(task, "updated-review");
+    assert(task.trigger === "MR_UPDATED_REVIEW" && task.headSha === history.h2 && task.mergeRequest?.iid === iid);
     if (task.status === "COMPLETED" && task.reportStatus === "REPORTED") {
       const marker = incrementalReviewMarkerOf(task.payload);
       if (input.scenario === "indexed") {
@@ -139,7 +159,6 @@ export async function verifyIncrementalDriverUpdate(input: {
       await input.assertObservedRun(task, { narrowed: input.scenario === "indexed", affectedPath: caller });
       return task;
     }
-    assert(["PENDING", "RUNNING", "COMPLETED"].includes(task.status) && task.reportStatus !== "FAILED_FINAL");
     await delay(250, undefined, { signal });
   }
 }

@@ -1932,15 +1932,24 @@ export class Worker {
         // auth.json before the injected provider can make its first request.
         // AX has no local auth probe container; the sandbox launch checks its own credential.
         if (!ax && providerLaunch.resolved.provider !== "custom") {
+          // A disposable Codex OAuth status check only reads the login. Leave setup that
+          // writes into CODEX_HOME to the actual agent run.
+          const readOnlyCodexStatus = runnerOptions.agent === "codex" && injection.method === "oauth"
+            && !runnerOptions.containerName && Boolean(injection.hostDir);
           await this.checkRunnerAuth(
             executionTask,
             {
               taskId: runnerOptions.taskId,
               agent: runnerOptions.agent,
               runnerImage: runnerOptions.runnerImage,
-              env: runnerOptions.env,
+              env: readOnlyCodexStatus
+                ? { ...runnerOptions.env, RTK_INIT_ENABLED: "0", CODEGRAPH_INSTALL_ENABLED: "0" }
+                : runnerOptions.env,
               executables: runnerOptions.executables,
-              volumeMounts: runnerOptions.volumeMounts,
+              volumeMounts: readOnlyCodexStatus
+                ? runnerOptions.volumeMounts?.map((mount) => mount.destination === runnerOptions.env?.CODEX_HOME
+                  ? { ...mount, readOnly: true } : mount)
+                : runnerOptions.volumeMounts,
               dockerNetwork: runnerOptions.dockerNetwork,
               containerName: runnerOptions.containerName,
               workspaceHostPath: runnerOptions.workspaceHostPath,
@@ -3082,7 +3091,8 @@ export class Worker {
         stillCurrent: async () => (await questions.load(task.id, runOwner))?.questionId === binding.questionId,
       },
       options: { taskId: task.id, agent: "codex", workspaceContainerPath: workspacePath, projectPath: task.project.pathWithNamespace,
-        prompt: buildReviewQuestionPrompt(binding.question, currentEvidence), runnerImage: ax.image, env: {}, abortSignal: signal },
+        prompt: buildReviewQuestionPrompt(binding.question, currentEvidence), runnerImage: ax.image, env: {},
+        executables: runnerExecutables(this.config), abortSignal: signal },
       timeoutMs: ax.timeoutMs, injection, redactor: this.persistRedactorFor([ax.workspaceConfig.gitlabToken]) });
     const completed = (await this.store.getTask(task.id))?.runnerExecution;
     if (!completed || completed.execution.executionId !== stageId || completed.phase !== "exited") {
@@ -3721,7 +3731,7 @@ export class Worker {
     // The run's credential as tryPrepareNativeResume resolves it (resolveCodexHistoryDir): providerResolved is stamped later.
     const credentialId = (await Promise.resolve().then(() => this.preparation.resolveCredentialAttribution?.(task)).catch(() => undefined))?.credentialId
       ?? providerResolvedFromTask(task)?.credentialId;
-    const { AxSourceSandboxBusyError, AxSourceSandboxUnavailableError, readAxSourceSessionHistory } = await import("./ax-source-sandbox-read.ts");
+    const { AxSourceSandboxBusyError, AxSourceSandboxUnavailableError, readAxSourceSessionHistory } = await import("./runtime/ax/session/ax-source-sandbox-read.ts");
     let history: Awaited<ReturnType<typeof readAxSourceSessionHistory>>;
     try {
       history = await readAxSourceSessionHistory({ db: ax.db, client: ax.client, guest: ax.guest, store: this.store,
@@ -5325,7 +5335,7 @@ export class Worker {
     const current = await this.store.getTask(task.id) ?? task;
     const { readAxMrAgentResult } = await import("./ax-credential-reservation.ts");
     const native = readAxMrAgentResult(((current.payload as { axNativeResult?: unknown } | undefined)?.axNativeResult ?? null) as Parameters<typeof readAxMrAgentResult>[0]);
-    const tokens = native ? await (await import("./ax-credential-refresh.ts")).readAxExecutionCredentialTokens(ax.guest, native.execution, task.agent) : [];
+    const tokens = native ? await (await import("./runtime/ax/credentials/ax-credential-refresh.ts")).readAxExecutionCredentialTokens(ax.guest, native.execution, task.agent) : [];
     const redactor = this.persistRedactorFor([...tokens,
       ...(operation.kind === "commitIssue" && operation.input.auth ? [operation.input.auth.token] : [])]);
     const result = await (await import("./ax-task-workspace.ts")).operateTaskAxWorkspace({ store: this.store, db: ax.db, guest: ax.guest,
@@ -6635,7 +6645,7 @@ export class Worker {
         // token; a native credential's tokens are swept again by the terminal cleanup.
         const left = claimed.runnerExecution.execution;
         const tokens = left.executionId.startsWith("agent-")
-          ? await (await import("./ax-credential-refresh.ts")).readAxExecutionCredentialTokens(ax.guest, left, task.agent).catch(() => [] as string[]) : [];
+          ? await (await import("./runtime/ax/credentials/ax-credential-refresh.ts")).readAxExecutionCredentialTokens(ax.guest, left, task.agent).catch(() => [] as string[]) : [];
         const redactor = left.executionId.startsWith("agent-")
           ? composeRedactors(context.redactor, createTaskRedactor({ secrets: tokens }), (await import("./proxy-task-token.ts")).createProxyTaskTokenRedactor())
           : context.redactor;

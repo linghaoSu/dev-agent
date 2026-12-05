@@ -418,6 +418,7 @@ describe("private AX review question worker", () => {
     const dispatched = evidenceStatus === "allowed" || evidenceStatus === "unavailable-after";
     const unavailable = evidenceStatus.startsWith("unavailable");
     const f = await fixture();
+    f.config.codexExecutable = "/opt/fixture/private-codex";
     const secretQuestion = "private-question-fixture-nonce";
     const secretAnswer = "private-answer-fixture-nonce";
     const created = await f.store.createTask({ trigger: "SESSION_ASK", agent: "codex", project: f.task.project,
@@ -459,6 +460,7 @@ describe("private AX review question worker", () => {
     remote.run.mockImplementationOnce(async input => {
       expect(input).toMatchObject({ evidenceOnly: true, options: {
         prompt: expect.stringContaining(secretQuestion), env: {},
+        executables: { codex: "/opt/fixture/private-codex" },
       } });
       expect(input.options.prompt).toContain("pinned selected evidence");
       expect(input.onOutput).toBeUndefined();

@@ -25,7 +25,10 @@ if (process.argv.includes("--version")) {
   assert(initial !== updated, "Unexpected review task statement");
   const from = /^Incremental re-review: the previous review covered ([a-f0-9]{40})\./m.exec(prompt)?.[1] ?? null;
   const directCaller = /Read these direct callers of what changed, and report where the change breaks them:\n- src\/receipt\.ts \(/.test(prompt);
-  appendFileSync("/tmp/incremental-review-receipts", JSON.stringify({ head, updated, from, directCaller }) + "\n");
+  // Guest Router can read the sandbox workspace but cannot read /tmp.
+  const receipts = process.cwd().startsWith("/workspace/.ci-agent-runtime/repositories/")
+    ? "/workspace/incremental-review-receipts" : "/tmp/incremental-review-receipts";
+  appendFileSync(receipts, JSON.stringify({ head, updated, from, directCaller }) + "\n");
   console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message",
     text: JSON.stringify({ changeSummary: "Synthetic incremental fixture review", comments: [] }) } }));
 }

@@ -28,6 +28,12 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
     await cli(["fill", "#field", "from the same task"]);
     assert.equal((await cli(["text", "#value"])).stdout.trim(), "from the same task");
     assert(requests > 0);
+    if (process.env.BROWSER_TASK_ARTIFACT_DIR?.startsWith("/workspace/.ci-agent-runtime/")) {
+      await cli(["end"]);
+      const reopened = JSON.parse((await cli(["open", fixtureUrl])).stdout);
+      assert.equal(reopened.status, 200);
+      assert(reopened.screenshotPath && reopened.screenshotPath !== opened.screenshotPath);
+    }
     // The foreground task owner closes the browser when the agent exits.
     console.error("Task browser fixture used the scoped proxy and preserved state across commands");
   } finally {

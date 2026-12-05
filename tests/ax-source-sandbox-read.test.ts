@@ -1,7 +1,7 @@
 // Phase 2 2.3-6b-1: reading a source Task's history in its sandbox (readAxSourceSessionHistory): lease, resume, read,
 // suspend again, restore.
 //
-// Mocked module: ../apps/server/src/ax-task-session-history.ts (the reader imports it as "./ax-task-session-history.ts"):
+// Mocked module: ../apps/server/src/runtime/ax/session/ax-task-session-history.ts (the reader imports it as "./ax-task-session-history.ts"):
 // prepareAxTaskSessionHistory is a spy (its own reads are tests/ax-task-session-history.test.ts). The database is an
 // in-memory stand-in shaped like tests/ax-idle-sandbox-suspend.test.ts's, under which the real lease functions
 // (ax-credential-reservation.ts claimAxSourceSandboxRead, axSourceSandboxSuspendable, releaseAxSourceSandboxRead) run;
@@ -14,8 +14,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Task } from "../packages/shared/src/types.ts";
 
 const prepare = vi.hoisted(() => vi.fn());
-vi.mock("../apps/server/src/ax-task-session-history.ts", async (original) => ({ ...await original<object>(), prepareAxTaskSessionHistory: prepare }));
-const { AxSourceSandboxBusyError, AxSourceSandboxUnavailableError, readAxSourceSessionHistory } = await import("../apps/server/src/ax-source-sandbox-read.ts");
+vi.mock("../apps/server/src/runtime/ax/session/ax-task-session-history.ts", async (original) => ({ ...await original<object>(), prepareAxTaskSessionHistory: prepare }));
+const { AxSourceSandboxBusyError, AxSourceSandboxUnavailableError, readAxSourceSessionHistory } = await import("../apps/server/src/runtime/ax/session/ax-source-sandbox-read.ts");
 const { AX_SOURCE_READ_HEARTBEAT_MS } = await import("../apps/server/src/ax-credential-reservation.ts");
 
 const RESUMED = { status: "resumed", sessionId: "review-session", files: [] };
@@ -289,7 +289,7 @@ describe("readAxSourceSessionHistory's only production caller is the Worker's AX
   it("is referenced in apps/server/src by its own file and worker.ts only", () => {
     const root = new URL("../apps/server/src/", import.meta.url).pathname;
     const files = (readdirSync(root, { recursive: true }) as string[]).filter((file) => file.endsWith(".ts"));
-    const callers = files.filter((file) => file !== "ax-source-sandbox-read.ts" && readFileSync(path.join(root, file), "utf8").includes("readAxSourceSessionHistory"));
+    const callers = files.filter((file) => file !== path.join("runtime", "ax", "session", "ax-source-sandbox-read.ts") && readFileSync(path.join(root, file), "utf8").includes("readAxSourceSessionHistory"));
     expect(callers).toEqual(["worker.ts"]);
   });
 });

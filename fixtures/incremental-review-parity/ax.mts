@@ -1,0 +1,126 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+import type { Task } from "@ci-agent/shared";
+import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
+import { claimAxSandboxIdleSuspend, readAxMrAgentResult, releaseAxSandboxIdleSuspend } from "../../apps/server/src/ax-credential-reservation.ts";
+import { taskAxSandboxRef } from "../../apps/server/src/ax-task-sandbox.ts";
+import { loadConfig } from "../../apps/server/src/config.ts";
+import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
+import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
+import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
+import { loadAxBackend } from "../../apps/server/src/startup-steps.ts";
+import { AxSubstrateReadClient } from "../../packages/runner/src/ax/substrate-read.ts";
+import { enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
+import { driveIncrementalReview } from "./drive.mts";
+import { startIncrementalGitLab } from "./gitlab.mts";
+import { seedIncrementalReviewHistory } from "./scenario.mts";
+
+assert.equal(process.env.GITHUB_ACTIONS, "true");
+const scenario = process.argv[2];
+assert(scenario === "indexed" || scenario === "missing-head");
+const { RUNNER_TEMP: runnerTemp, AX_ISSUE_PLAN_HOST: host, DATABASE_URL: databaseUrl, AX_RUNNER_IMAGE: image,
+  AX_SUBSTRATE_ADDRESS: address, AX_SUBSTRATE_CA_FILE: caFile, AX_SUBSTRATE_TOKEN_FILE: tokenFile,
+  AX_SUBSTRATE_AUTHORITY: authority } = process.env;
+assert(runnerTemp && host && databaseUrl && new URL(databaseUrl).hostname === "127.0.0.1");
+assert(image && /^localhost:5001\/ax-controlled-rollout-native@sha256:[a-f0-9]{64}$/.test(image));
+assert(address && /^127[.]0[.]0[.]1:[0-9]+$/.test(address) && caFile && tokenFile && authority);
+const root = await mkdtemp(join(runnerTemp, "ax-incremental-review-"));
+const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+const store = new PrismaTaskStore(db as unknown as PrismaTaskStoreClient);
+const substrate = new AxSubstrateReadClient({ address, caFile, tokenFile, authority });
+let gitlab: Awaited<ReturnType<typeof startIncrementalGitLab>> | undefined;
+let backend: Awaited<ReturnType<typeof loadAxBackend>>;
+try {
+  const source = join(root, "source");
+  const credentials = join(root, "credentials");
+  const codexAuth = join(credentials, enforceCredentialId("codex"));
+  await mkdir(source);
+  await mkdir(codexAuth, { recursive: true, mode: 0o700 });
+  await writeFile(join(codexAuth, "auth.json"), "{}", { mode: 0o600 });
+  const history = await seedIncrementalReviewHistory(source, { unindexedCaller: scenario === "missing-head" });
+  const projectId = scenario === "indexed" ? 703 : 704;
+  const iid = 3;
+  gitlab = await startIncrementalGitLab({ root: join(root, "gitlab"), source, history, projectId, iid, host });
+  const config = loadConfig({
+    ...process.env,
+    GITLAB_URL: gitlab.origin, GITLAB_FE_PR_TOKEN: gitlab.botToken, GITLAB_FE_PR_TOKEN_NAME: gitlab.reviewer.username,
+    GITLAB_WEBHOOK_SECRET: "synthetic-incremental-webhook", PUBLIC_BASE_URL: "https://dev-agent.example",
+    GITLAB_OAUTH_CLIENT_ID: "fixture-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-oauth-client-secret",
+    REDIS_URL: "", RUNNER_BACKEND: "ax", RUNNER_AX_PROJECTS: "", RUNNER_IMAGE: image,
+    DEFAULT_AGENT: "codex", CODEX_EXECUTABLE: "/opt/fixture/incremental-codex", TASK_CONTROL_ENABLED: "false",
+    WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: credentials, CREDENTIALS_ROOT_HOST: credentials,
+    CODEGRAPH_INIT_ENABLED: "0", CODEGRAPH_INSTALL_ENABLED: "0", BROWSER_ARTIFACT_ROOT: "", REVIEW_VIEW_ENABLED: "0",
+    REVIEW_VIEW_HOVER_ROOT: join(root, "review-view"), REVIEW_VIEW_HOVER_ENABLED: "1", REVIEW_VIEW_CODE_INDEX_ENABLED: "1",
+    REVIEW_VIEW_CODE_INDEX_TIMEOUT_MS: "30000", REVIEW_INCREMENTAL_ENABLED: "1",
+  });
+  const credentialDelivery = createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store) });
+  backend = await loadAxBackend(config, store, { credentialDelivery });
+  assert(backend?.runner && backend.worker && !backend.worker.controlled);
+  const ax = backend.worker;
+  const signal = AbortSignal.timeout(240_000);
+
+  async function observe(task: Task, expected: { updated: boolean; from: string | null; directCaller: boolean }) {
+    assert.equal(savedRunnerRoute(task), "ax");
+    assert.equal(task.trigger, expected.updated ? "MR_UPDATED_REVIEW" : "SLASH_REVIEW");
+    assert.equal(task.headSha, expected.updated ? history.h2 : history.h1);
+    const ref = taskAxSandboxRef(task);
+    const before = await substrate.getActor(ref, signal);
+    assert(before?.metadata.uid && before.status.workerAssignment?.workerPodUid);
+    const template = await substrate.getActorTemplate(before.actorTemplate, signal);
+    assert(template && template.metadata.uid === before.status.currentActorTemplateUid);
+    assert.equal(template.sandboxConfig.configName, "gvisor-default");
+    assert(template.containers.some(container => container.image === image));
+    const saved = (task.payload as { axNativeResult?: Parameters<typeof readAxMrAgentResult>[0] } | undefined)?.axNativeResult;
+    const execution = readAxMrAgentResult(saved ?? null);
+    assert(execution && execution.exitCode === 0);
+    assert.deepEqual(execution.execution.task, ref);
+    const chunks: Buffer[] = [];
+    for await (const chunk of ax.guest.readFile(ref, "/workspace/incremental-review-receipts", signal)) chunks.push(chunk);
+    assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString("utf8")), { head: task.headSha, ...expected });
+    assert.equal(await ax.db.axCredentialReservation.count({ where: { taskId: task.id } }), 0);
+
+    // Return the exact Worker slot through the production idle-claim fence.
+    for (;;) {
+      signal.throwIfAborted();
+      const claim = await claimAxSandboxIdleSuspend(ax.db, task.id, await databaseClock(ax.db));
+      if (!claim) {
+        await delay(250, undefined, { signal });
+        continue;
+      }
+      try {
+        assert.deepEqual(taskAxSandboxRef(claim.task), ref);
+        assert.equal((await substrate.getActor(ref, signal))?.metadata.uid, before.metadata.uid);
+        const suspended = await ax.client.suspendTask(ref, { timeoutMs: 30_000, signal });
+        assert.equal(suspended.status?.phase, "Suspended");
+      } finally {
+        await releaseAxSandboxIdleSuspend(ax.db, claim);
+      }
+      const retired = await substrate.getActor(ref, signal);
+      assert.equal(retired?.metadata.uid, before.metadata.uid);
+      assert(!retired?.status.workerAssignment?.workerPodUid);
+      return;
+    }
+  }
+
+  await driveIncrementalReview({
+    config, store, gitlabFixture: gitlab, history, scenario, signal,
+    runtime: { kind: "ax", runner: backend.runner, ax },
+    assertFirstRun: task => observe(task, { updated: false, from: null, directCaller: false }),
+    async assertObservedRun(task, expected) {
+      assert.equal(expected.narrowed, scenario === "indexed");
+      assert.equal(expected.affectedPath, history.caller);
+      await observe(task, { updated: true, from: expected.narrowed ? history.h1 : null, directCaller: expected.narrowed });
+    },
+  });
+  console.log(`AX incremental review verified ${scenario}, exact revisions, caller scope and GitLab writeback`);
+} finally {
+  try { await backend?.close(); }
+  finally {
+    substrate.close();
+    await Promise.all([gitlab?.close(), db.$disconnect(), rm(root, { recursive: true, force: true })]);
+  }
+}
