@@ -105,6 +105,57 @@ describe("GitLabReporter", () => {
     expect(other).not.toHaveBeenCalled();
   });
 
+  it.each(["persisted", "different author", "ambiguous", "rate limited"] as const)(
+    "recovers an AX question's original queued note only from one matching bot note (%s)", async mode => {
+      const mrNotes = "/api/v4/projects/1/merge_requests/7/notes";
+      const recent = mrNotes + "?per_page=20&sort=desc&order_by=created_at";
+      let persisted = "";
+      let creates = 0;
+      let reads = 0;
+      const server = createServer(async (request, response) => {
+        if (request.method === "POST" && request.url === mrNotes) {
+          creates += 1;
+          if (mode === "rate limited") return response.writeHead(429).end("retry later");
+          let body = "";
+          for await (const chunk of request) body += String(chunk);
+          persisted = (JSON.parse(body).body as string).trimEnd();
+          return response.destroy();
+        }
+        if (request.method === "GET" && request.url === "/api/v4/user") {
+          return response.writeHead(200).end(JSON.stringify({ id: 22, username: "fixture-bot" }));
+        }
+        if (request.method !== "GET" || request.url !== recent) return response.writeHead(404).end();
+        reads += 1;
+        const note = { id: 1234, project_id: 1, noteable_iid: 7, noteable_type: "MergeRequest",
+          system: false, internal: false, author: { id: mode === "different author" ? 42 : 22 }, body: persisted };
+        return response.writeHead(200).end(JSON.stringify(mode === "ambiguous" ? [note, { ...note, id: 1235 }] : [note]));
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      try {
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("Cannot bind synthetic GitLab HTTP server");
+        const client = new GitLabClient({ baseUrl: `http://127.0.0.1:${address.port}`, token: "synthetic", requestTimeoutMs: 2_000 });
+        const reporter = new GitLabReporter(client, "https://bot.example/tasks");
+        const task = baseTask({
+          status: "PENDING", trigger: "SESSION_ASK", command: { kind: "ask", message: "Explain the change" },
+          triggerActor: { gitlabUserId: 42, username: "fixture" },
+          payload: { runnerRoute: "ax", axPublicMrQuestion: {
+            gitlabUserId: 42, noteId: 21, reviewTaskId: "original-review", credentialId: "fixture-credential",
+          } },
+        });
+        const result = reporter.reportQueued(task);
+        if (mode === "persisted") await expect(result).resolves.toBe("1234");
+        else await expect(result).rejects.toThrow(mode === "rate limited" ? /429/u : /fetch failed/u);
+        expect(creates).toBe(1);
+        expect(reads).toBe(mode === "rate limited" ? 0 : 1);
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+      }
+    },
+  );
+
   it("creates an initial queued status note and returns its GitLab id", async () => {
     const calls: Array<{ projectId: number | string; mergeRequestIid: number; body: string }> = [];
     const reporter = new GitLabReporter(
