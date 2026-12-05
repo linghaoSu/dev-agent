@@ -80,13 +80,22 @@ try {
   submit.click();
   await wait(() => dialog.textContent.includes("此审查版本已不可提问"), "stale notice not displayed");
   const staleDraftRetained = editor.value === "Keep this draft" && submit.disabled;
-  await fetch("/receipt", {method: "POST", body: JSON.stringify({absentQuiet, historical, waiting, unavailableWithoutReady, refreshAvailable, noFalseToast, oldPathVisible, answerVisible, staleDraftRetained})});
+
+  root.render(<BrowserRouter><ReviewViewPage key="regenerate-source" id="regenerate-source" /></BrowserRouter>);
+  const missingSource = () => document.querySelector(".rv-fatal-card");
+  await wait(() => missingSource()?.textContent.includes("评审沙箱已不可用"), "source-loss reason did not render");
+  const button = [...document.querySelectorAll("button")].find(button => button.textContent.trim() === "重新生成");
+  if (!button || button.disabled) throw new Error("Regenerate was not available after source loss");
+  button.click();
+  await wait(() => document.title.includes("MR !15") && document.querySelector(".rv-diff-toolbar") && !missingSource(), "view did not recover after regeneration");
+  const regenerated = Boolean(document.querySelector('button[aria-label^="选择旧代码第 12 行"]'));
+  await fetch("/receipt", {method: "POST", body: JSON.stringify({absentQuiet, historical, waiting, unavailableWithoutReady, refreshAvailable, noFalseToast, oldPathVisible, answerVisible, staleDraftRetained, regenerated})});
 } catch (error) {
   await fetch("/receipt", {method: "POST", body: JSON.stringify({error: String(error)})});
 }
 `;
 
-it.skipIf(!chrome)("renders hover states and submits the selected old-side lines on the real diff", async () => {
+it.skipIf(!chrome)("renders hover states, submits selected lines, and regenerates after source loss", async () => {
   const base = devReviewView("sample-hover-unavailable");
   const files = base.diff!.files.filter(file => file.newPath && hoverLanguage(file.newPath)).slice(0, 3);
   const initial = { ...base, diff: { ...base.diff!, files } };
@@ -117,7 +126,23 @@ it.skipIf(!chrome)("renders hover states and submits the selected old-side lines
     diff: { ...withoutIndex.diff!, headSha: base.view.headSha, files: [renamed] },
   };
   const submitted: Array<Record<string, unknown>> = [];
+  let regenerations = 0;
   const server = createServer((req, res) => {
+    if (req.url === "/api/review-views/regenerate-source") {
+      const view = { ...selectionView.view, id: "regenerate-source", mergeRequestIid: 15 };
+      const payload = regenerations === 0
+        ? { ...selectionView, content: null, diff: null, view: { ...view, status: "FAILED",
+          statusReason: "评审沙箱已不可用，本次无法续接评审会话，请在页面上重新生成（将不带续接）" } }
+        : { ...selectionView, view: { ...view, viewTaskId: "regenerated-view-task" }, generationInfo: { trigger: "regenerate" } };
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(payload));
+      return;
+    }
+    if (req.url === "/api/review-views/regenerate-source/regenerate" && req.method === "POST") {
+      regenerations += 1;
+      res.writeHead(202, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ id: "regenerate-source", status: "GENERATING", viewTaskId: "regenerated-view-task" }));
+      return;
+    }
     if (req.url === "/api/review-views/private-selection") {
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(selectionView));
       return;
@@ -178,7 +203,8 @@ it.skipIf(!chrome)("renders hover states and submits the selected old-side lines
     ]);
     console.log("Review hover browser receipt", observed);
     expect(observed).toEqual({ absentQuiet: true, historical: true, waiting: true, unavailableWithoutReady: true,
-      refreshAvailable: true, noFalseToast: true, oldPathVisible: true, answerVisible: true, staleDraftRetained: true });
+      refreshAvailable: true, noFalseToast: true, oldPathVisible: true, answerVisible: true, staleDraftRetained: true, regenerated: true });
+    expect(regenerations).toBe(1);
     expect(submitted).toHaveLength(2);
     expect(submitted[0]).toEqual({
       fileId: "question-file", anchor: { hunkId: "question-hunk", side: "old", line: 12, endLine: 13 },

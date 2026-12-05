@@ -7,12 +7,12 @@
 // - ../apps/server/src/ax-credential-refresh.ts: the execution's credential tokens (read from its sandbox in production) and
 //   the refreshed credential's writeback;
 // - ../packages/runner/src/ax/execution.ts ("@ci-agent/runner/src/ax/execution.ts"): prepareAxAgentExecution;
-// - ../apps/server/src/ax-execution.ts ("./ax-execution.ts"): runAxExecution records its input, then refuses.
+// - ../apps/server/src/runtime/ax/execution/checkpoint.ts: runAxExecution records its input, then refuses.
 // runTaskAxNativeAgent itself runs for real up to runAxExecution.
 import { describe, expect, it, vi } from "vitest";
 
 import { runTaskAxNativeAgent } from "../apps/server/src/ax-task-agent.ts";
-import { AX_ROUND_OUTPUT_MAX_BYTES } from "../apps/server/src/ax-round-output.ts";
+import { AX_ROUND_OUTPUT_MAX_BYTES } from "../apps/server/src/runtime/ax/execution/round-output.ts";
 import { AX_WORKSPACE_ROOT } from "../apps/server/src/ax-workspace.ts";
 import { credentialServerDir } from "../apps/server/src/credential-dirs.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
@@ -27,7 +27,7 @@ vi.mock("../apps/server/src/ax-credential-files.ts", async (original) => ({ ...a
 vi.mock("../apps/server/src/ax-credential-refresh.ts", async (original) => ({ ...await original<object>(),
   readAxExecutionCredentialTokens: h.tokens, persistAxCredentialRefresh: h.refresh }));
 vi.mock("../packages/runner/src/ax/execution.ts", async (original) => ({ ...await original<object>(), prepareAxAgentExecution: h.prepare, prepareAxCodexEvidenceExecution: h.prepareEvidence }));
-vi.mock("../apps/server/src/ax-execution.ts", async (original) => ({ ...await original<object>(), runAxExecution: h.run }));
+vi.mock("../apps/server/src/runtime/ax/execution/checkpoint.ts", async (original) => ({ ...await original<object>(), runAxExecution: h.run }));
 
 const WORKSPACE = `${AX_WORKSPACE_ROOT}/repositories/1-commits-view-task`;
 const config = { credentialsRoot: "/srv/credentials" } as AppConfig;

@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChangeNoticeInput } from "../apps/server/src/modules/project-profile/change-notice.ts";
 import type { HarvestInputFile } from "../apps/server/src/modules/project-profile/harvest-collect.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
-import { runAxExecution } from "../apps/server/src/ax-execution.ts";
+import { runAxExecution } from "../apps/server/src/runtime/ax/execution/checkpoint.ts";
 import { planAxExecution } from "../packages/runner/src/ax/execution.ts";
 import { createSecretRedactor, type Task } from "../packages/shared/src/index.ts";
 

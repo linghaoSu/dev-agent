@@ -3,7 +3,7 @@ import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { Task } from "@ci-agent/shared";
 import type { GitIdentity } from "./actor-identity.ts";
 import type { TaskQueueStore } from "./store.ts";
-import { runAxExecution } from "./ax-execution.ts";
+import { runAxExecution } from "./runtime/ax/execution/checkpoint.ts";
 import { databaseClock } from "./prisma-store.ts";
 import { acquireAxCredentialReservation, bindAxCredentialExecution } from "./ax-credential-reservation.ts";
 import { acquireAxWorkspaceWriter, axWorkspaceWriterClaim, readAxMrAgentResult, releaseAxWorkspaceWriter } from "./ax-workspace-writer.ts";
