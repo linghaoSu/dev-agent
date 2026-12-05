@@ -17,9 +17,9 @@ import { assertInjectionUnderEnforce, MissingCredentialInjectionError, resolveCr
 import { AxDeterministicRefusalError, axRefusal } from "./ax-refusal.ts";
 import { credentialServerDir } from "./credential-dirs.ts";
 import { codexApiKeyGatewayOverrides, providerResolvedFromTask, type ProviderResolvedRecord } from "./provider-config.ts";
-import { prepareAxCredentialFiles } from "./ax-credential-files.ts";
+import { prepareAxCredentialFiles } from "./runtime/ax/credentials/ax-credential-files.ts";
 import { axProxyEnv } from "./runner-options.ts";
-import { persistAxCredentialRefresh, readAxCredentialRefresh, readAxExecutionCredentialTokens } from "./ax-credential-refresh.ts";
+import { persistAxCredentialRefresh, readAxCredentialRefresh, readAxExecutionCredentialTokens } from "./runtime/ax/credentials/ax-credential-refresh.ts";
 import { acquireAxCredentialReservation, AxCredentialBusyError, axNativeCredentialKey,
   restoreAxNativeAgentResult, claimAxTerminalCleanup, bindAxCredentialExecution, releaseAxCredentialReservation, releaseAxUnstartedCredentialReservation, writeAxReservedCredential,
   AxCredentialWritebackRefusedError, type AxCredentialWritebackRefusal,

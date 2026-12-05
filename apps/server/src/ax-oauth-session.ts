@@ -22,13 +22,13 @@ import { recoverClosedAxSessionHistory } from "./runtime/ax/session/cleanup-reco
 import { createAxSessionOutput } from "./runtime/ax/session/output.ts";
 import { startOrRecoverAxSession } from "./runtime/ax/session/execution.ts";
 import { recoverAxSessionTerminalResize } from "./runtime/ax/session/terminal.ts";
-import { prepareAxCredentialFiles, readAxSocksProxyUrl } from "./ax-credential-files.ts";
+import { prepareAxCredentialFiles, readAxSocksProxyUrl } from "./runtime/ax/credentials/ax-credential-files.ts";
 import { databaseClock } from "./prisma-store.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey,
   bindAxCredentialExecution, releaseAxCredentialReservation,
   writeAxReservedCredential, releaseAxUnstartedCredentialReservation, AxCredentialBusyError } from "./ax-credential-reservation.ts";
 import { acquireAxWorkspaceWriter, axMergeRequestWriterClaim, axMergeRequestWriterKey, releaseAxWorkspaceWriter } from "./runtime/ax/workspace/ax-workspace-writer.ts";
-import { persistAxCredentialRefresh, readAxExecutionCredentialTokens } from "./ax-credential-refresh.ts";
+import { persistAxCredentialRefresh, readAxExecutionCredentialTokens } from "./runtime/ax/credentials/ax-credential-refresh.ts";
 import { assertAxSessionHistorySource, axHistorySecrets, axSessionHistorySourceBinding, prepareAxSessionHistory,
   readAxExecutionSessionHistory, readClosedAxSessionHistory, type AxSessionHistory } from "./runtime/ax/session/history.ts";
 

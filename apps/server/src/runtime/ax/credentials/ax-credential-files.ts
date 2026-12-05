@@ -1,11 +1,11 @@
 import path from "node:path";
 import type { AgentName } from "@ci-agent/shared";
-import { axExecutionDirectory, type AxPrivateFile } from "../../../packages/runner/src/ax/execution.ts";
-import type { AppConfig } from "./config.ts";
-import { assertInjectionUnderEnforce, type CredentialInjection } from "./credential-injection.ts";
-import { credentialFilesFor, CURSOR_API_KEY_FILE, OPENCODE_AUTH_FILE } from "./credential-storage.ts";
-import { credentialContainerDir, credentialDirEnvKey } from "./runner-options.ts";
-import { readPrivateSourceFile as readAxPrivateSourceFile } from "./private-source-file.ts";
+import { axExecutionDirectory, type AxPrivateFile } from "../../../../../../packages/runner/src/ax/execution.ts";
+import type { AppConfig } from "../../../config.ts";
+import { assertInjectionUnderEnforce, type CredentialInjection } from "../../../credential-injection.ts";
+import { credentialFilesFor, CURSOR_API_KEY_FILE, OPENCODE_AUTH_FILE } from "../../../credential-storage.ts";
+import { credentialContainerDir, credentialDirEnvKey } from "../../../runner-options.ts";
+import { readPrivateSourceFile as readAxPrivateSourceFile } from "../../../private-source-file.ts";
 
 export { readAxPrivateSourceFile };
 

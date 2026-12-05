@@ -6,7 +6,7 @@ import { isNonZeroAxUuid, type AxTaskRef } from "@ci-agent/runner/src/ax/client.
 import type { AppConfig } from "./config.ts";
 import { credentialServerDir } from "./credential-dirs.ts";
 import { credentialFingerprintForFiles } from "./credential-storage.ts";
-import { readAxPrivateSourceFile } from "./ax-credential-files.ts";
+import { readAxPrivateSourceFile } from "./runtime/ax/credentials/ax-credential-files.ts";
 import { axMergeRequestWriterKey, axNativeCredentialKey } from "./ax-credential-keys.ts";
 import { AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC } from "./credential-system-fallback.ts";
 import { providerResolvedFromTask } from "./provider-config.ts";
