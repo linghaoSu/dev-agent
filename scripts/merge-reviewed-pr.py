@@ -109,8 +109,14 @@ def main():
     check_merge_state(args.repo, args.number, head)
     print(f"PR #{args.number} at {head} has resolved review discussions and successful required checks.", flush=True)
     if args.merge:
-        subprocess.run(["gh", "pr", "merge", str(args.number), "--repo", f"github.com/{args.repo}",
-                        "--squash", "--match-head-commit", head, "--delete-branch"], check=True)
+        merge = ["gh", "pr", "merge", str(args.number), "--repo", f"github.com/{args.repo}",
+                 "--squash", "--match-head-commit", head]
+        dependents = api(args.repo, "pulls", state="open", base=pr["head"]["ref"], per_page=1)
+        if dependents:
+            print("Source branch is still the base of an open pull request. Delete it after moving the dependent PR.", flush=True)
+        else:
+            merge.append("--delete-branch")
+        subprocess.run(merge, check=True)
 
 
 if __name__ == "__main__":
