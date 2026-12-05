@@ -310,9 +310,29 @@ export async function verifyHostedWebtty(input: {
     assert(!next.hasReply("WEBTTY_FIXTURE_RESPONSE"));
     const prompt = "WEBTTY_FIXTURE_REQUEST";
     terminalInput = { processId: after.processId, task: after.execution.task };
-    next.send({ type: "input", data: prompt });
-    await until("Guest confirmed the complete WebTTY input", () => inputWrites[0]?.state === "confirmed" || undefined, 25_000);
-    next.send({ type: "input", data: "\r" });
+    async function writeTerminal(data: string, label: string) {
+      const index = inputWrites.length;
+      next.send({ type: "input", data });
+      await until(label, () => {
+        const state = inputWrites[index]?.state;
+        assert.notEqual(state, "failed", "Guest rejected the WebTTY input");
+        return state === "confirmed" || undefined;
+      });
+    }
+    const composer = "Ask Codex to do anything";
+    const startup = await until("synthetic workspace trust prompt or Codex composer", () => {
+      if (next.hasReply(composer)) return "composer";
+      if (next.hasReply("Trust this folder?") && next.hasReply("Trust and continue")) return "trust";
+    });
+    if (startup === "trust") {
+      // This fixture creates and controls its entire repository. Make the same
+      // explicit trust choice as the user, then wait for Codex to render its editor.
+      await writeTerminal("1", "Guest confirmed the trust option selection");
+      await writeTerminal("\r", "Guest confirmed the explicit trust choice");
+      await until("native Codex composer after trust", () => next.hasReply(composer) || undefined, 45_000);
+    }
+    await writeTerminal(prompt, "Guest confirmed the complete WebTTY input");
+    await writeTerminal("\r", "Guest confirmed the WebTTY prompt submission");
     await until("native model received the submitted WebTTY input", async () => {
       const response = await get(`${input.fixtureWire}/diagnostics`);
       assert.equal(response.status, 200);
