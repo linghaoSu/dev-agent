@@ -45,6 +45,7 @@ export interface PlaywrightTaskBrowserPolicy {
   proxyUrl: string;
   chromiumSandbox: boolean;
   recordVideo?: boolean;
+  preview?: true;
 }
 
 export function playwrightTaskOwnerArgs(input: PlaywrightTaskBrowserPolicy & {
@@ -655,6 +656,10 @@ export class DockerAgentRunner implements AgentRunner {
     if (browser && (options.containerName || options.dockerNetwork !== "none" || !browserDir
         || !options.volumeMounts?.some(mount => mount.destination === browserDir && mount.source === browserDir && mount.readOnly === false))) {
       throw new Error("The Playwright pilot requires a disposable network-disabled Docker task and task artifact mount");
+    }
+    if (browser?.preview && !options.volumeMounts?.some(mount =>
+      mount.destination === "/run/ci-agent-playwright-preview" && mount.readOnly === false)) {
+      throw new Error("Playwright preview requires a task-owned frame mount");
     }
     const wrappedCommand = mode === "interactive"
       ? buildInteractiveRunnerCommand(command, workspace, startupMarker)

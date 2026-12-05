@@ -6,6 +6,7 @@ import { GitLabClient, GitLabRequestError, type CreateDraftMergeRequestRequest, 
 import { RetainedDockerExecUnconfirmedError, type AgentRunner, type BatchExecutionOptions } from "@ci-agent/runner";
 import { codexForkFrame, codexStartedThreadId, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
+import { dockerPlaywrightPreviewMount, prepareDockerPlaywrightPreview } from "./docker-playwright-preview.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
@@ -2059,7 +2060,24 @@ export class Worker {
           };
           const launchTask = executionTask;
           const { id, containerId: containerName, workspacePath, headSha } = launchTask;
-          if (!containerName) return this.runner.executePrompt(options, events);
+          if (!containerName) {
+            if (!options.playwrightBrowser?.preview || !this.config.browserArtifactRoot) {
+              return this.runner.executePrompt(options, events);
+            }
+            const preview = await prepareDockerPlaywrightPreview(this.config.browserArtifactRoot, {
+              taskId: id, generation: launchTask.generation ?? 1, runOwner,
+            });
+            try {
+              return await this.runner.executePrompt({
+                ...options,
+                volumeMounts: [...(options.volumeMounts ?? []), {
+                  source: preview.dir, destination: dockerPlaywrightPreviewMount, readOnly: false,
+                }],
+              }, events);
+            } finally {
+              await preview.close().catch(() => undefined);
+            }
+          }
           const coldReview = launchTask.trigger === "SLASH_REVIEW" && launchTask.agent === "codex" &&
             !admitted.agentHandler?.runAgent && !runnerContextPreparation.codexResumeSessionId && !options.continuation;
           // The initial receipt route only admits an issued Copilot token that
