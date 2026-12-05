@@ -12,10 +12,11 @@ const NODE_ATTESTATION_TIMEOUT_MS = 60_000;
 const digest = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
 type Pins = { moduleHash: string; sttyHash: string; nodeHash: string; nativeHash: string; nativePath: string };
 type PreparationStage = "ownership" | "pending-readback" | "manifest" | "image-pins" | "wrapper" | "probe-launch" | "probe-result" | "binding";
+type ProbeFailure = "follow" | "output-limit" | "exit" | "parse" | "binding-receipt";
 const ptyProcessKinds = ["shell", "script", "node", "native", "other"] as const;
 type PtyProcessKind = typeof ptyProcessKinds[number];
 type PtyChainStep = { parent: PtyProcessKind; counts: Record<PtyProcessKind, number> };
-export type PreparationDiagnostic = { stage: PreparationStage; helperCode?: string; grpcCode?: number; chain?: PtyChainStep[] };
+export type PreparationDiagnostic = { stage: PreparationStage; probeFailure?: ProbeFailure; helperCode?: string; grpcCode?: number; chain?: PtyChainStep[] };
 
 function ptyChainDiagnostic(receipt: string): PtyChainStep[] | undefined {
   if (!receipt.startsWith("ax_session_pty_chain ") || receipt.length > 1536) return;
@@ -130,14 +131,20 @@ export function createAxSessionTerminal(input: {
       env: { HOME: "/workspace", PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C" },
     }, signal);
     diagnostic.stage = "probe-result";
+    diagnostic.probeFailure = "follow";
     const chunks: Buffer[] = [], errors: Buffer[] = []; let bytes = 0;
     const observed = await input.guest.followProcess(cp.execution.task, probe.processId, { timeoutMs: 15_000, signal, onOutput: (source, b) => {
-      bytes += b.length; if (bytes > 32768) throw new Error("AX Session terminal binding evidence is too large");
+      bytes += b.length;
+      if (bytes > 32768) {
+        diagnostic.probeFailure = "output-limit";
+        throw new Error("AX Session terminal binding evidence is too large");
+      }
       if (source === "stderr") { if (b.length) errors.push(b); }
       else chunks.push(b);
     } });
     if (observed.process.processId !== probe.processId || observed.process.state !== "PROCESS_STATE_EXITED" ||
         observed.process.exitCode !== 0 || errors.length) {
+      diagnostic.probeFailure = "exit";
       const lines = Buffer.concat(errors).toString("utf8").split("\n");
       const [reason, receipt, tail] = lines;
       const code = /^ax_session_pty_unconfirmed (pty_[a-z0-9_]{1,50}|EACCES|EPERM|ENOENT)$/.exec(reason ?? "")?.[1];
@@ -152,10 +159,13 @@ export function createAxSessionTerminal(input: {
       }
       throw new Error("AX Session terminal binding is unconfirmed");
     }
+    diagnostic.probeFailure = "parse";
     const proof = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    diagnostic.probeFailure = "binding-receipt";
     if (proof.version === 1 && proof.operation === "bind" && !previous &&
         isDeepStrictEqual(proof.result, { unavailable: "no-controlling-tty" })) {
       diagnostic.stage = "binding";
+      delete diagnostic.probeFailure;
       if (!isDeepStrictEqual(before, await wrapper())) throw new Error("AX Session terminal wrapper changed during binding");
       await unsupported();
       return "verified-no-tty";
@@ -164,6 +174,7 @@ export function createAxSessionTerminal(input: {
         (previous && (!Number.isSafeInteger(proof.result?.cols) || !Number.isSafeInteger(proof.result?.rows))) ||
         (recovered && (proof.result?.cols !== recovered.resize!.cols || proof.result?.rows !== recovered.resize!.rows))) throw new Error("AX Session terminal binding receipt differs");
     diagnostic.stage = "binding";
+    delete diagnostic.probeFailure;
     const terminal: AxSessionTerminalState = previous ?? { version: 1, image, manifestHash, processId: cp.processId!, binding: proof.result as AxSessionPtyBinding };
     assertAxSessionTerminalState(terminal, cp.execution, cp.processId);
     if (!isDeepStrictEqual(before, await wrapper())) throw new Error("AX Session terminal wrapper changed during binding");

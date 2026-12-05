@@ -29,11 +29,41 @@ const startupPhases = [
   "history", "upload", "recovery_validation", "execution_validation", "output_preparation", "native_start",
 ] as const;
 const terminalPhases = ["ownership", "pending-readback", "manifest", "image-pins", "wrapper", "probe-launch", "probe-result", "binding"] as const;
+const terminalProbeFailures = ["follow", "output-limit", "exit", "parse", "binding-receipt"] as const;
+const terminalHelperCodes = [
+  "EACCES", "EPERM", "ENOENT", "pty_metadata_limit", "pty_invalid_stat", "pty_native_not_live",
+  "pty_invalid_image_file", "pty_image_hash_changed", "pty_image_file_changed", "pty_invalid_pid",
+  "pty_invalid_executable", "pty_birth_changed", "pty_thread_limit", "pty_invalid_child",
+  "pty_child_limit", "pty_invalid_child_group", "pty_native_birth_changed", "pty_native_stdio_not_slave_tty",
+  "pty_stdio_identity_changed", "pty_invalid_image_pins", "pty_invalid_scope", "pty_wrapper_identity_changed",
+  "pty_descendant_identity_changed", "pty_native_chain_ambiguous", "pty_native_chain_cycle",
+  "pty_native_binding_missing", "pty_invalid_binding", "pty_wrapper_birth_changed", "pty_native_identity_changed",
+  "pty_invalid_command",
+] as const;
+const terminalProcessKinds = ["shell", "script", "node", "native", "other"] as const;
 
 function pickPhase<T extends string>(value: unknown, allowed: readonly T[]) {
   return typeof value === "string" && allowed.includes(value as T) ? value as T : "unclassified";
 }
 
+function projectTerminalChain(value: unknown) {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 8) return;
+  const chain = [];
+  for (const step of value) {
+    const parent = pickPhase(step?.parent, terminalProcessKinds);
+    if (parent === "unclassified" || !step.counts || typeof step.counts !== "object") return;
+    const counts = { shell: 0, script: 0, node: 0, native: 0, other: 0 };
+    for (const kind of terminalProcessKinds) {
+      const count: unknown = step.counts[kind];
+      if (typeof count !== "number" || !Number.isInteger(count) || count < 0 || count > 32) return;
+      counts[kind] = count;
+    }
+    const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+    if (total > 32 || (total - counts.other === 1) !== (chain.length < value.length - 1)) return;
+    chain.push({ parent, counts });
+  }
+  return chain;
+}
 
 async function until<T>(label: string, callback: () => Promise<T | undefined> | T | undefined, ms = 25_000): Promise<T> {
   const deadline = performance.now() + ms;
@@ -329,7 +359,10 @@ export async function verifyHostedWebtty(input: {
                 outcome: item.outcome === "completed" || item.outcome === "failed" ? item.outcome : "unclassified",
               })) }];
             }
-            return [{ kind: "terminal", phase: pickPhase(data.stage, terminalPhases),
+            const helperCode = typeof data.helperCode === "string" ? pickPhase(data.helperCode, terminalHelperCodes) : undefined;
+            return [{ kind: "terminal", phase: pickPhase(data.stage, terminalPhases), helperCode,
+              probeFailure: typeof data.probeFailure === "string" ? pickPhase(data.probeFailure, terminalProbeFailures) : undefined,
+              chain: helperCode === "pty_native_chain_ambiguous" ? projectTerminalChain(data.chain) : undefined,
               grpcCode: Number.isInteger(data.grpcCode) && data.grpcCode >= 0 && data.grpcCode <= 16 ? data.grpcCode : undefined }];
           } catch { return []; }
         });

@@ -199,7 +199,7 @@ describe("AX Session image-pinned terminal geometry", () => {
     ["ax_session_pty_unconfirmed\n", undefined],
     ["ax_session_pty_unconfirmed pty_wrapper_identity_changed\n", "pty_wrapper_identity_changed"],
     ["synthetic diagnostic with a private path\n", undefined],
-  ])("fails closed on an unsuccessful bind and reports only a safe phase and optional code", async (stderr, helperCode) => {
+  ])("fails closed on an unsuccessful bind and reports only a safe phase, failure category and optional code", async (stderr, helperCode) => {
     const f = fixture();
     f.follow.mockImplementationOnce(async (_ref, _id, options) => {
       await options.onOutput?.("stderr", Buffer.from(stderr), { stdout: 0, stderr: stderr.length });
@@ -207,7 +207,7 @@ describe("AX Session image-pinned terminal geometry", () => {
     });
     await expect(f.service.prepare()).rejects.toThrow("binding is unconfirmed");
     expect(f.save).not.toHaveBeenCalled();
-    expect(f.onPreparationFailure).toHaveBeenCalledWith({ stage: "probe-result", ...(helperCode ? { helperCode } : {}) });
+    expect(f.onPreparationFailure).toHaveBeenCalledWith({ stage: "probe-result", probeFailure: "exit", ...(helperCode ? { helperCode } : {}) });
   });
   it.each([0, 2])("reports only bounded chain classes for %i candidates and refuses binding", async (candidates) => {
     const f = fixture();
@@ -222,7 +222,7 @@ describe("AX Session image-pinned terminal geometry", () => {
     });
     await expect(f.service.prepare()).rejects.toThrow("binding is unconfirmed");
     expect(f.save).not.toHaveBeenCalled();
-    expect(f.onPreparationFailure).toHaveBeenCalledWith({ stage: "probe-result", helperCode: "pty_native_chain_ambiguous", chain });
+    expect(f.onPreparationFailure).toHaveBeenCalledWith({ stage: "probe-result", probeFailure: "exit", helperCode: "pty_native_chain_ambiguous", chain });
   });
   it.each(["\n", "\nextra stderr\n"])("rejects a diagnostic frame with trailing records %j", async suffix => {
     const f = fixture();
@@ -234,7 +234,7 @@ describe("AX Session image-pinned terminal geometry", () => {
     });
     await expect(f.service.prepare()).rejects.toThrow("binding is unconfirmed");
     expect(f.save).not.toHaveBeenCalled();
-    expect(f.onPreparationFailure).toHaveBeenCalledWith({ stage: "probe-result" });
+    expect(f.onPreparationFailure).toHaveBeenCalledWith({ stage: "probe-result", probeFailure: "exit" });
   });
   it("discards a malformed chain report with extra data", async () => {
     const f = fixture();
@@ -246,7 +246,7 @@ describe("AX Session image-pinned terminal geometry", () => {
     });
     await expect(f.service.prepare()).rejects.toThrow("binding is unconfirmed");
     expect(f.save).not.toHaveBeenCalled();
-    expect(f.onPreparationFailure).toHaveBeenCalledWith({ stage: "probe-result", helperCode: "pty_native_chain_ambiguous" });
+    expect(f.onPreparationFailure).toHaveBeenCalledWith({ stage: "probe-result", probeFailure: "exit", helperCode: "pty_native_chain_ambiguous" });
   });
   it("keeps a previously confirmed binding fenced if its image evidence disappears", async () => {
     const f = fixture();
@@ -256,12 +256,29 @@ describe("AX Session image-pinned terminal geometry", () => {
     expect(f.checkpoint().terminalPty?.binding).toEqual(f.binding);
     expect(f.start).toHaveBeenCalledTimes(1);
   });
-  it("keeps an unconfirmed probe read closed and reports its gRPC code", async () => {
+  it.each([undefined, 4])("keeps an unconfirmed probe read closed and classifies gRPC code %s", async code => {
     const f = fixture();
-    f.follow.mockRejectedValueOnce(Object.assign(new Error("synthetic deadline"), { code: 4 }));
-    await expect(f.service.prepare()).rejects.toThrow("synthetic deadline");
+    f.follow.mockRejectedValueOnce(Object.assign(new Error("synthetic stream failure"), { code }));
+    await expect(f.service.prepare()).rejects.toThrow("synthetic stream failure");
     expect(f.save).not.toHaveBeenCalled();
-    expect(f.onPreparationFailure).toHaveBeenCalledWith({ stage: "probe-result", grpcCode: 4 });
+    expect(f.onPreparationFailure).toHaveBeenCalledWith({
+      stage: "probe-result", probeFailure: "follow", ...(code === undefined ? {} : { grpcCode: code }),
+    });
+  });
+  it.each([
+    { failure: "output-limit", output: Buffer.alloc(32769), error: "binding evidence is too large" },
+    { failure: "parse", output: Buffer.from("{"), error: SyntaxError },
+    { failure: "binding-receipt", output: Buffer.from('{"version":1,"operation":"inspect"}'), error: "binding receipt differs" },
+  ])("reports $failure without exposing or persisting the probe output", async ({ failure, output, error }) => {
+    const f = fixture();
+    f.follow.mockImplementationOnce(async (_ref, _id, options) => {
+      const offsets = { stdout: output.length, stderr: 0 };
+      await options.onOutput?.("stdout", output, offsets);
+      return { process: { processId: "helper", state: "PROCESS_STATE_EXITED", exitCode: 0 }, offsets };
+    });
+    await expect(f.service.prepare()).rejects.toThrow(error);
+    expect(f.save).not.toHaveBeenCalled();
+    expect(f.onPreparationFailure).toHaveBeenCalledWith({ stage: "probe-result", probeFailure: failure });
   });
   it.each(["owner", "sandbox", "image-hash", "wrapper-command", "wrapper-replaced"])("rejects %s before advertising capability", async kind => {
     const f = fixture();
@@ -271,7 +288,8 @@ describe("AX Session image-pinned terminal geometry", () => {
     if (kind === "wrapper-command") f.p.command = ["sleep", "infinity"];
     if (kind === "wrapper-replaced") vi.mocked(f.guest.getProcess).mockResolvedValueOnce(f.p).mockResolvedValueOnce({ ...f.p, pid: 999 });
     await expect(f.service.prepare()).rejects.toThrow(); expect(f.save).not.toHaveBeenCalled();
-    if (kind !== "wrapper-replaced") expect(f.start).not.toHaveBeenCalled();
+    if (kind === "wrapper-replaced") expect(f.onPreparationFailure).toHaveBeenCalledWith({ stage: "binding" });
+    else expect(f.start).not.toHaveBeenCalled();
   });
   it("preserves a lost resize launch intent across a new observer without replay", async () => {
     const f = fixture(); await f.service.prepare(); f.start.mockRejectedValueOnce(new Error("lost reply"));
