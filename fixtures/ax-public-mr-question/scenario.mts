@@ -9,7 +9,7 @@ import Fastify from "fastify";
 
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { axPublicMrQuestionFromTask } from "../../apps/server/src/ax-public-mr-question.ts";
-import { taskAxSandboxRef } from "../../apps/server/src/ax-task-sandbox.ts";
+import { taskAxSandboxRef } from "../../apps/server/src/runtime/ax/task/sandbox.ts";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";

@@ -43,6 +43,7 @@ on:
       - 'apps/server/src/ax-backend.ts'
       - 'apps/server/src/runtime/ax/client-options.ts'
       - 'apps/server/src/runtime/ax/agent-runner.ts'
+      - 'apps/server/src/runtime/ax/task/**'
       - 'apps/server/src/task-controlled-backend.ts'
       - 'apps/server/src/worker.ts'
       - 'apps/server/src/task-queue.ts'
@@ -195,6 +196,7 @@ jobs:
             ':(glob)fixtures/ax-controlled-rollout/*.sh'
             apps/server/src/config.ts apps/server/src/startup-steps.ts apps/server/src/ax-backend.ts
             apps/server/src/runtime/ax/agent-runner.ts
+            ':(glob)apps/server/src/runtime/ax/task/**'
             apps/server/src/credential-delivery.ts apps/server/src/prisma-store.ts apps/server/src/proxy-task-token.ts
             apps/server/src/task-controlled-backend.ts apps/server/src/runner-route.ts
             ':(glob)apps/server/src/runtime/ax/credentials/*.ts' apps/server/src/ax-controlled-request-environment.ts docker/codex-controlled-environment.mjs
@@ -275,7 +277,10 @@ jobs:
             [{name: "isolated-data-cache", scenario: $ordinary, artifact: "ax-data-cache-evidence"}]
             | if $issue then . + [{name: "isolated-issue-plan", scenario: "issue", artifact: "ax-issue-plan-evidence"}] else . end
             | if $playwright then . + [{name: "isolated-issue-playwright", scenario: "issue-playwright", artifact: "ax-issue-playwright-evidence"}] else . end
-            | if $incremental then . + [{name: "isolated-incremental-review", scenario: "incremental-review", artifact: "ax-incremental-review-evidence"}] else . end
+            | if $incremental then . + [
+                {name: "isolated-incremental-indexed", scenario: "incremental-review", reviewCase: "indexed", artifact: "ax-incremental-indexed"},
+                {name: "isolated-incremental-missing-head", scenario: "incremental-review", reviewCase: "missing-head", artifact: "ax-incremental-missing-head"}
+              ] else . end
             | if $native then . + [{name: "isolated-native-webtty", scenario: "webtty", artifact: "ax-native-webtty-evidence"}] else . end
             | if $public_ask then . + [{name: "isolated-public-ask", scenario: "public-ask", artifact: "ax-public-ask-evidence"}] else . end
             | {include: .}
@@ -366,6 +371,7 @@ jobs:
       - name: Verify the selected AX fixtures
         env:
           AX_VERIFICATION_SCENARIO: ${{ matrix.scenario }}
+          AX_INCREMENTAL_CASE: ${{ matrix.reviewCase }}
         working-directory: substrate
         run: |
           set -o pipefail
@@ -452,13 +458,9 @@ jobs:
                 [[ "$AX_ROLLOUT_NATIVE_BASE" =~ ^localhost:5001/ax-incremental-review-native@sha256:[a-f0-9]{64}$ ]]
                 printf '%s\n' "$AX_ROLLOUT_NATIVE_BASE" > "$receipt/incremental-review-runner-image"
                 FIXTURE_AX_INCREMENTAL_REVIEW=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh \
-                  bash -e -c 'for scenario in indexed missing-head; do
-                    pnpm exec tsx fixtures/incremental-review-parity/ax.mts "$scenario"
-                  done' |
+                  pnpm exec tsx fixtures/incremental-review-parity/ax.mts "$AX_INCREMENTAL_CASE" |
                   tee "$receipt/incremental-review.log"
-                for scenario in indexed missing-head; do
-                  grep -qx "AX incremental review verified $scenario, exact revisions, caller scope and GitLab writeback" "$receipt/incremental-review.log"
-                done
+                grep -qx "AX incremental review verified $AX_INCREMENTAL_CASE, exact revisions, caller scope and GitLab writeback" "$receipt/incremental-review.log"
                 exit 0
               fi
               if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright ]]; then
@@ -485,10 +487,13 @@ jobs:
               fi
               ;;
             public-ask)
-              AX_PUBLIC_MR_ASK_FIXTURE=true AX_FIXTURE_LOSE_QUEUED_NOTE_RESPONSE=true bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-public-mr-question/scenario.mts |
-                tee "$receipt/public-mr-question.log"
+              AX_PUBLIC_MR_ASK_FIXTURE=true bash fixtures/ax-controlled-rollout/with-control-plane.sh bash -ec '
+                AX_FIXTURE_LOSE_QUEUED_NOTE_RESPONSE=true pnpm exec tsx fixtures/ax-public-mr-question/scenario.mts
+                pnpm exec tsx fixtures/ax-public-mr-question/private-selection.mts
+              ' | tee "$receipt/public-mr-question.log"
               grep -qx 'ax-public-mr-ask queued_note_readback=verified answer_writes=1' "$receipt/public-mr-question.log"
               grep -q '^ax-public-mr-ask route=ax .*separate_view_owner=verified note_replay=once credential_released=verified$' "$receipt/public-mr-question.log"
+              grep -qx 'ax-private-review-selection old_side=verified stale_head=rejected owner_only=verified request_replay=once credential_released=verified' "$receipt/public-mr-question.log"
               ;;
             *) exit 1 ;;
           esac

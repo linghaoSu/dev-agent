@@ -14,7 +14,7 @@ import { isAxTerminalCleanupStatus, type TaskQueueStore, type TaskStore } from "
 import type { AppConfig } from "./config.ts";
 import type { PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
 import { assertInjectionUnderEnforce, MissingCredentialInjectionError, resolveCredentialInjection, type CredentialInjection } from "./credential-injection.ts";
-import { AxDeterministicRefusalError, axRefusal } from "./ax-refusal.ts";
+import { AxDeterministicRefusalError, axRefusal } from "./runtime/ax/task/refusal.ts";
 import { credentialServerDir } from "./credential-dirs.ts";
 import { codexApiKeyGatewayOverrides, providerResolvedFromTask, type ProviderResolvedRecord } from "./provider-config.ts";
 import { prepareAxCredentialFiles } from "./runtime/ax/credentials/ax-credential-files.ts";
