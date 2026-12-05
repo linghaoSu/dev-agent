@@ -140,6 +140,7 @@ const backend = await loadAxBackend(config, store, {
 });
 assert(backend?.runner && backend.worker && !backend.worker.controlled, "Ordinary AX backend assembly was not ready");
 const runner = backend.runner;
+const sandboxClient = backend.worker.client;
 await store.createCredential({ id: credential, agent: "codex", method: "oauth", label: "synthetic", ownerGitlabUserId: owner.id,
   ownerUsername: owner.username, storageDir: credential });
 await store.createCredential({ id: otherCredential, agent: "codex", method: "oauth", label: "synthetic other reviewer",
@@ -234,6 +235,13 @@ async function reportPreparationEvidence(task: Task) {
     ]);
     writeSync(1, `ax-public-mr-ask preparation_audit=${preparationAudit}\n`);
   }
+}
+
+async function retireSandbox(task: Task) {
+  const ref = taskAxSandboxRef(task);
+  const signal = AbortSignal.timeout(30_000);
+  await sandboxClient.deleteTask(ref, signal);
+  while (await sandboxClient.getTask(ref, signal)) await delay(250, undefined, { signal });
 }
 
 try {
@@ -347,7 +355,11 @@ try {
         assert.equal(notes.find(note => note.id === Number(nextTask.statusNoteId))?.body, expectedFollowup);
         assert.equal(await db.axCredentialReservation.count({ where: { taskId: nextTask.id } }), 0);
         console.log("ax-public-mr-ask prior_public_answer=verified follow_up_replay=once credential_released=verified");
+        await retireSandbox(nextTask);
       }
+      // The later fixtures share this worker pool, but never reuse this sandbox.
+      step = "retire-sandbox";
+      await retireSandbox(task);
       break;
     }
     await delay(250, undefined, { signal: budget });
