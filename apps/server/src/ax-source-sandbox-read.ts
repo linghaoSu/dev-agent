@@ -36,7 +36,7 @@
  */
 import { isDeepStrictEqual } from "node:util";
 import type { Task } from "@ci-agent/shared";
-import { axSessionHistorySourceBinding } from "./ax-session-history.ts";
+import { axSessionHistorySourceBinding } from "./runtime/ax/session/history.ts";
 import { setAxSessionSourceCleanup } from "./ax-session-runtime.ts";
 import type { PrismaClient } from "@prisma/client";
 import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";

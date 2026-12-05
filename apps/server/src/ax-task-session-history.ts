@@ -1,7 +1,7 @@
 /**
  * Phase 2 2.3-6a: the Codex session history of a business source task on AX, for a business task that resumes it (the
  * review view resuming its review, phase2-2.3-review-view-ax-plan 2.3-6). The interactive Session's reader
- * (ax-session-history.ts prepareAxSessionHistory) requires the reader to be the source's trigger user, a privacy rule of
+ * (runtime/ax/session/history.ts prepareAxSessionHistory) requires the reader to be the source's trigger user, a privacy rule of
  * the user Session; a business task follows Docker's resume checks instead (worker-support/misc.ts
  * nativeResumeBindingInvalidReason with worker.ts tryPrepareNativeResume): the same merge request, generation and head,
  * and the same credential when both runs know theirs. No user is checked.
@@ -25,7 +25,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Task } from "@ci-agent/shared";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import type { Prisma } from "@prisma/client";
-import { readAxExecutionSessionHistory, type AxSessionHistory } from "./ax-session-history.ts";
+import { readAxExecutionSessionHistory, type AxSessionHistory } from "./runtime/ax/session/history.ts";
 import { readAxMrAgentResult } from "./ax-workspace-writer.ts";
 import { sameAxExecution } from "./ax-execution.ts";
 import { providerResolvedFromTask } from "./provider-config.ts";

@@ -5,7 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 
-export async function startIssueGitLab(root: string, includeMergeRequest = false, mergeRequestIid = 1) {
+export async function startIssueGitLab(root: string, includeMergeRequest = false, mergeRequestIid = 1, bindHost = "127.0.0.1") {
   const route = "/synthetic/project.git";
   const bare = join(root, route);
   const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", cwd: root }).trim();
@@ -40,6 +40,8 @@ export async function startIssueGitLab(root: string, includeMergeRequest = false
           [path]: project,
           [`${path}/issues/7`]: issue,
           [`${path}/issues/7/notes`]: notes,
+          [`${path}/merge_requests`]: drafts.filter(draft =>
+            draft.source_branch === url.searchParams.get("source_branch") && draft.target_branch === url.searchParams.get("target_branch")),
           [`${path}/members/all/1`]: { id: 1, username: "fixture", access_level: 40 },
           ["/api/v4/users/1"]: { id: 1, username: "fixture", state: "active" },
           ["/api/v4/user"]: { id: 2, username: "fixture-bot" },
@@ -60,13 +62,24 @@ export async function startIssueGitLab(root: string, includeMergeRequest = false
         notes.push(note);
         return json(reply, note, 201);
       }
+      if (request.method === "PUT" && url.pathname.startsWith(`${path}/issues/7/notes/`)) {
+        const note = notes.find(entry => url.pathname === `${path}/issues/7/notes/${entry.id}`);
+        if (!note) return reply.writeHead(404).end();
+        const input = await readBody(request);
+        assert.equal(typeof input.body, "string");
+        note.body = input.body as string;
+        return json(reply, note);
+      }
       if (request.method === "POST" && url.pathname === `${path}/merge_requests`) {
+        if (bindHost !== "127.0.0.1") assert.equal(request.headers.authorization, "Bearer synthetic-oauth");
         const input = await readBody(request);
         assert.equal(input.target_branch, "main");
         assert.match(String(input.source_branch), /^ci-agent\/issue-7-task-[a-f0-9]{8}$/);
         assert.match(String(input.title), /^Draft: /);
         assert.equal(git("--git-dir", bare, "merge-base", head, `refs/heads/${input.source_branch}`), head);
-        const draft = { ...input, iid: 1 + drafts.length, web_url: `${project.web_url}/-/merge_requests/${1 + drafts.length}` };
+        const draft = { ...input, iid: 1 + drafts.length, web_url: `${project.web_url}/-/merge_requests/${1 + drafts.length}`,
+          source_project_id: project.id, target_project_id: project.id,
+          sha: git("--git-dir", bare, "rev-parse", `refs/heads/${input.source_branch}`) };
         drafts.push(draft);
         return json(reply, draft, 201);
       }
@@ -81,11 +94,11 @@ export async function startIssueGitLab(root: string, includeMergeRequest = false
       reply.writeHead(500).end();
     }
   });
-  server.listen(0, "127.0.0.1");
+  server.listen(0, bindHost);
   await once(server, "listening");
   const address = server.address();
   assert(address && typeof address === "object");
-  origin = `http://127.0.0.1:${address.port}`;
+  origin = `http://${bindHost}:${address.port}`;
   return { origin, head, drafts, notes, show: (branch: string, file: string) => git("--git-dir", bare, "show", `${branch}:${file}`),
     close: () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) };
 }
@@ -103,7 +116,7 @@ function json(reply: ServerResponse, body: unknown, status = 200) {
   return reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
 }
 
-function gitHttp(request: IncomingMessage, reply: ServerResponse, root: string, url: URL) {
+export function gitHttp(request: IncomingMessage, reply: ServerResponse, root: string, url: URL) {
   const child = spawn("git", ["http-backend"], { env: { ...process.env, REQUEST_METHOD: request.method,
     GIT_PROJECT_ROOT: root, GIT_HTTP_EXPORT_ALL: "1", PATH_INFO: url.pathname, QUERY_STRING: url.search.slice(1),
     CONTENT_TYPE: request.headers["content-type"], CONTENT_LENGTH: request.headers["content-length"],

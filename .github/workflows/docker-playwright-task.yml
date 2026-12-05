@@ -1,0 +1,55 @@
+name: Verify the disposable Docker task browser
+
+on:
+  pull_request:
+    branches: [main, codex/phase2-playwright-task-supervisor]
+    paths:
+      - '.github/workflows/docker-playwright-task.yml'
+      - 'docker/runner.Dockerfile'
+      - 'docker/runner-entrypoint.sh'
+      - 'docker/playwright-*.mjs'
+      - 'docker/ci-agent-playwright.mjs'
+      - 'docker/playwright-runtime/**'
+      - 'packages/runner/src/docker-runner.ts'
+      - 'apps/server/src/worker.ts'
+      - 'apps/server/src/prompts.ts'
+      - 'apps/server/src/prompt-methodology.ts'
+      - 'fixtures/docker-issue-plan/**'
+      - 'tests/e2e/fixtures/fake-agent/**'
+      - 'scripts/e2e-bundle-fake-codex.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  docker-playwright-task:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - run: pnpm install --frozen-lockfile
+      - name: Build the disposable fixture with the ordinary entrypoint
+        shell: bash
+        run: |
+          docker build --target playwright-runtime -f docker/runner.Dockerfile -t dev-agent-playwright-image:fixture .
+          fixture="$RUNNER_TEMP/docker-playwright-task"
+          mkdir "$fixture"
+          node scripts/e2e-bundle-fake-codex.mjs "$fixture/fake-codex"
+          cp docker/runner-entrypoint.sh fixtures/docker-issue-plan/playwright-agent.mjs "$fixture/"
+          docker build --network none -t docker-playwright-task:fixture -f - "$fixture" <<'DOCKERFILE'
+          FROM dev-agent-playwright-image:fixture
+          ENV RTK_INIT_ENABLED=0 IS_SANDBOX=1
+          COPY --chmod=0755 runner-entrypoint.sh /usr/local/bin/ci-agent-runner-entrypoint
+          COPY --chmod=0755 fake-codex /opt/fixture/fake-codex
+          COPY --chmod=0755 playwright-agent.mjs /opt/fixture/playwright-agent
+          ENTRYPOINT ["/usr/local/bin/ci-agent-runner-entrypoint"]
+          DOCKERFILE
+          echo "ISSUE_PLAN_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-playwright-task:fixture)" >> "$GITHUB_ENV"
+      - name: Verify normal Issue execution and task-owned browser cleanup
+        run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright

@@ -4,19 +4,19 @@ import { isDeepStrictEqual } from "node:util";
 import { createTaskRedactor, type Task } from "@ci-agent/shared";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { recoverAxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
-import type { AxSessionHistory } from "./ax-session-types.ts";
-import type { TaskStore } from "./store.ts";
-import { providerResolvedFromTask } from "./provider-config.ts";
-import { readAxMrAgentResult } from "./ax-credential-reservation.ts";
-import { sameAxExecution } from "./ax-execution.ts";
-import { validateSealedAxControlledRequest } from "./ax-credential-refresh.ts";
-import { assertControlledRuntimeTransition } from "./task-control-runtime.ts";
-import type { ControlledRuntimeRecord } from "./task-control-types.ts";
+import type { AxSessionHistory } from "../../../ax-session-types.ts";
+import type { TaskStore } from "../../../store.ts";
+import { providerResolvedFromTask } from "../../../provider-config.ts";
+import { readAxMrAgentResult } from "../../../ax-credential-reservation.ts";
+import { sameAxExecution } from "../../../ax-execution.ts";
+import { validateSealedAxControlledRequest } from "../../../ax-credential-refresh.ts";
+import { assertControlledRuntimeTransition } from "../../../task-control-runtime.ts";
+import type { ControlledRuntimeRecord } from "../../../task-control-types.ts";
 import type { PrismaClient } from "@prisma/client";
-import { ownedAxSessionRuntime, readAxSessionCheckpoint } from "./ax-session-runtime.ts";
+import { ownedAxSessionRuntime, readAxSessionCheckpoint } from "../../../ax-session-runtime.ts";
 
 interface SealedRequest { version: number; executionId: string; cwd: string; env: Record<string, string>; files: Array<{ path?: string; content: string }> }
-export type { AxSessionHistory } from "./ax-session-types.ts";
+export type { AxSessionHistory } from "../../../ax-session-types.ts";
 const MAX_FILE = 8 * 1024 * 1024;
 const MAX_TOTAL = 32 * 1024 * 1024;
 function invalid(): never { throw new Error("AX Session history is invalid or its source identity changed"); }

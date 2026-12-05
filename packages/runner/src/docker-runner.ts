@@ -33,6 +33,13 @@ export interface DockerVolumeMount {
   readOnly?: boolean;
 }
 
+export interface DockerPlaywrightPolicy {
+  origins: string[];
+  proxyUrl: string;
+  chromiumSandbox: boolean;
+  recordVideo?: boolean;
+}
+
 export interface ExecutePromptOptions {
   taskId: string;
   agent: AgentName;
@@ -48,6 +55,7 @@ export interface ExecutePromptOptions {
   workspaceHostPath?: string;
   workspaceContainerPath?: string;
   abortSignal?: AbortSignal;
+  playwrightBrowser?: DockerPlaywrightPolicy;
   continuation?: BatchExecutionContinuation;
   /** @deprecated Use the batch continuation intent. Docker still accepts this field at its launch edge. */
   codexResumeSessionId?: string;
@@ -76,6 +84,7 @@ interface RunnerExecutionHandle {
 }
 
 const RUNNER_CANCEL_GRACE_MS = 2_000;
+const PLAYWRIGHT_DOCKER_STOP_SECONDS = 50;
 
 export interface InteractiveSessionOptions {
   taskId: string;
@@ -237,6 +246,17 @@ export interface RetainedDockerEngine {
     output: (stream: "stdout" | "stderr", data: Buffer) => void): Promise<void>;
 }
 
+export type ObserveBoundRetainedExec = ((identity: Readonly<{
+  taskId: string;
+  containerId: string;
+  imageId: string;
+  execId: string;
+  commandHash: string;
+}>, redactor?: RetainedContainerExecution["receiptRedactor"]) => {
+  observe(source: "stdout" | "stderr", data: Buffer): void;
+  complete(exitCode: number): Promise<void>;
+} | undefined) & { requiresOriginalRedactor?: boolean };
+
 export class RetainedDockerExecUnconfirmedError extends Error {
   constructor() {
     super("A previous retained Docker execution is unconfirmed. Its workspace was preserved without restarting it.");
@@ -252,6 +272,7 @@ export class DockerAgentRunner implements AgentRunner {
   constructor(
     private readonly runDockerCommand: (args: string[]) => Promise<string> = dockerCommand,
     private readonly retainedEngine?: RetainedDockerEngine,
+    private readonly observeBoundRetainedExec?: ObserveBoundRetainedExec,
   ) {}
 
   /**
@@ -426,7 +447,12 @@ export class DockerAgentRunner implements AgentRunner {
   }
 
   async executePrompt(options: ExecutePromptOptions, events: RunnerEvents): Promise<number> {
-    const child = spawnDocker(this.buildDockerArgs(options, "nonInteractive"), "pipe");
+    const ownedBrowser = options.playwrightBrowser !== undefined;
+    if (ownedBrowser) options.abortSignal?.throwIfAborted();
+    // An exact, single-use container name keeps delayed cancellation away from retries.
+    const launchOptions = ownedBrowser ? { ...options, executionId: "playwright-" + randomBytes(16).toString("hex") } : options;
+    const name = executionNameOf(launchOptions);
+    const child = spawnDocker(this.buildDockerArgs(launchOptions, "nonInteractive"), "pipe");
     let closed = false;
     let cancelled = false;
     const unregister = this.registerExecution(
@@ -437,8 +463,24 @@ export class DockerAgentRunner implements AgentRunner {
             return;
           }
           cancelled = true;
-          terminateChildProcess(child, () => closed);
-          removeEphemeralContainer(executionNameOf(options));
+          if (ownedBrowser) {
+            const stop = () => {
+              if (!closed) terminateChildProcess(child, () => closed);
+              removeEphemeralContainer(name);
+            };
+            const watchdog = setTimeout(stop, (PLAYWRIGHT_DOCKER_STOP_SECONDS + 2) * 1000);
+            watchdog.unref();
+            child.once("close", () => clearTimeout(watchdog));
+            void stopPlaywrightContainer(name, () => closed).then(stopped => {
+              if (!stopped) {
+                clearTimeout(watchdog);
+                stop();
+              }
+            });
+          } else {
+            terminateChildProcess(child, () => closed);
+            removeEphemeralContainer(name);
+          }
         },
       },
       options.abortSignal,
@@ -528,6 +570,7 @@ export class DockerAgentRunner implements AgentRunner {
     options: ExecutePromptOptions & RetainedContainerExecution,
     events: RunnerEvents,
   ): Promise<number> {
+    if (options.playwrightBrowser) throw new Error("The Playwright browser requires a disposable Docker task");
     const workspace = resolveWorkspaceContainerPath(options);
     const command = buildGitLabAuthPreflightRunnerCommand(buildRunnerCommand({
       ...options, mode: "nonInteractive", workspace, supportsYolo: true,
@@ -541,7 +584,8 @@ export class DockerAgentRunner implements AgentRunner {
         throw new Error("Retained Docker launch identity could not be recorded");
       }
       const identity = { containerId: inspected.containerId, imageId: inspected.imageId };
-      if (options.bindEngineExec && this.retainedEngine) {
+      if (options.bindEngineExec && this.retainedEngine &&
+          (!this.observeBoundRetainedExec?.requiresOriginalRedactor || options.receiptRedactor)) {
         return this.executeBoundRetainedExec(this.retainedEngine, options, events, identity, command);
       }
       if (!await options.beforeRetainedDispatch(identity)) throw new Error("Retained Docker launch identity could not be recorded");
@@ -657,12 +701,22 @@ export class DockerAgentRunner implements AgentRunner {
       agent: options.agent, mode, workspace, supportsYolo: true, executable: options.executables?.[options.agent],
       codexConfigOverrides: options.codexConfigOverrides, extraArgs: options.extraArgs,
     });
+    const browser = mode === "nonInteractive" && "playwrightBrowser" in options ? options.playwrightBrowser : undefined;
+    const browserDir = options.env?.BROWSER_TASK_ARTIFACT_DIR;
+    if (browser && (options.containerName || options.dockerNetwork !== "none" || !browserDir
+        || !options.volumeMounts?.some(mount => mount.destination === browserDir && mount.source === browserDir && mount.readOnly === false))) {
+      throw new Error("The Playwright pilot requires a disposable network-disabled Docker task and task artifact mount");
+    }
+    const agentCommand = browser ? [
+      "/usr/local/bin/node", "/opt/ci-agent/playwright-docker-owner.mjs",
+      JSON.stringify({ ...browser, taskId: options.taskId, artifactRoot: browserDir }), "--", ...command,
+    ] : command;
     const wrappedCommand = mode === "interactive"
       ? buildInteractiveRunnerCommand(command, workspace, startupMarker)
-      : buildGitLabAuthPreflightRunnerCommand(command, {
-        consumePromptStdin: mode === "nonInteractive",
+      : buildGitLabAuthPreflightRunnerCommand(agentCommand, {
+        consumePromptStdin: true,
         workspace,
-        taskId: mode === "nonInteractive" ? executionNameOf(options) : undefined,
+        ...(browser ? { foregroundOwner: true } : { taskId: executionNameOf(options) }),
       });
     const args = [
       "run",
@@ -671,6 +725,7 @@ export class DockerAgentRunner implements AgentRunner {
       "--name",
       mode === "nonInteractive" ? executionNameOf(options) : options.taskId,
     ];
+    if (browser) args.push("--label", "io.dev-agent.playwright.task=" + options.taskId);
     // nonInteractive keeps previous behavior (stdin stream attached, no host TTY required)
     // interactive uses script -qec inside container to provide a pseudo-terminal.
 
@@ -712,31 +767,41 @@ export class DockerAgentRunner implements AgentRunner {
     }
     options.abortSignal?.throwIfAborted();
     const env = dockerEnvEntries(options.env, undefined).map(([name, value]) => `${name}=${value}`);
-    const execId = await engine.createAttachedExec(containerId, command, env);
-    const commandHash = (argv: string[]) => createHash("sha256").update(JSON.stringify(argv)).digest("hex");
-    const hash = commandHash(command);
-    const inspect = async () => {
-      const actual = await engine.inspectExec(execId);
-      if (actual.ID !== execId || actual.ContainerID !== containerId ||
-          commandHash([actual.ProcessConfig.entrypoint, ...actual.ProcessConfig.arguments]) !== hash) {
-        throw new RetainedDockerExecUnconfirmedError();
-      }
-      return actual;
-    };
-    if ((await inspect()).Running || !await options.beforeRetainedDispatch?.({ ...identity, engine: { execId, commandHash: hash } })) {
-      throw new Error("Retained Docker Exec could not be bound before dispatch");
-    }
-    const stream = new AbortController();
-    let dispatched = false;
-    const unregister = this.registerExecution(options.taskId, { cancel: () => {
-      if (stream.signal.aborted) return;
-      stream.abort();
-      if (dispatched) terminateContainerTask(containerId, executionNameOf(options));
-    } }, options.abortSignal);
+    let unregister: (() => void) | undefined;
+    let uncertainExecution = true;
     try {
+      // A lost create response does not prove absence. From this point through
+      // receipt publication, leave the original retained execution unconfirmed.
+      const execId = await engine.createAttachedExec(containerId, command, env);
+      const commandHash = (argv: string[]) => createHash("sha256").update(JSON.stringify(argv)).digest("hex");
+      const hash = commandHash(command);
+      const inspect = async () => {
+        const actual = await engine.inspectExec(execId);
+        if (actual.ID !== execId || actual.ContainerID !== containerId ||
+            commandHash([actual.ProcessConfig.entrypoint, ...actual.ProcessConfig.arguments]) !== hash) {
+          throw new RetainedDockerExecUnconfirmedError();
+        }
+        return actual;
+      };
+      if ((await inspect()).Running) throw new RetainedDockerExecUnconfirmedError();
+      // An exact non-running Exec has no output to recover before Start.
+      uncertainExecution = false;
+      if (!await options.beforeRetainedDispatch?.({ ...identity, engine: { execId, commandHash: hash } })) {
+        throw new Error("Retained Docker execution dispatch was not authorized");
+      }
+      const stream = new AbortController();
+      unregister = this.registerExecution(options.taskId, { cancel: () => {
+        if (stream.signal.aborted) return;
+        stream.abort();
+        if (uncertainExecution) terminateContainerTask(containerId, executionNameOf(options));
+      } }, options.abortSignal);
       stream.signal.throwIfAborted();
-      dispatched = true;
+      const observer = this.observeBoundRetainedExec?.(
+        { ...identity, taskId: options.taskId, execId, commandHash: hash }, options.receiptRedactor,
+      );
+      uncertainExecution = true;
       await engine.runAttachedOutput(execId, { stdin: options.prompt, signal: stream.signal }, (source, data) => {
+        observer?.observe(source, data);
         if (source === "stdout") events.onStdout(String(data));
         else events.onStderr(String(data));
       });
@@ -744,11 +809,15 @@ export class DockerAgentRunner implements AgentRunner {
       if (result.Running || !Number.isInteger(result.ExitCode) || result.ExitCode < 0 || result.ExitCode > 255) {
         throw new RetainedDockerExecUnconfirmedError();
       }
+      if (observer) {
+        stream.signal.throwIfAborted();
+        await observer.complete(result.ExitCode);
+      }
       return result.ExitCode;
-    } catch {
-      if (dispatched) throw new RetainedDockerExecUnconfirmedError();
-      throw new Error("Retained Docker Exec was cancelled before dispatch");
-    } finally { unregister(); }
+    } catch (error) {
+      if (!uncertainExecution) throw error;
+      throw new RetainedDockerExecUnconfirmedError();
+    } finally { unregister?.(); }
   }
 
   private registerExecution(taskId: string, handle: RunnerExecutionHandle, abortSignal?: AbortSignal): () => void {
@@ -972,6 +1041,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
      */
     codegraph?: boolean;
     axNativeCodeGraph?: boolean;
+    foregroundOwner?: boolean;
     startupMarker?: string;
   },
 ): string[] {
@@ -980,7 +1050,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
     options.consumePromptStdin ? '"$prompt_file"' : undefined,
     taskPidFile ? '"$task_pid_file"' : undefined,
   ].filter((target): target is string => Boolean(target));
-  const promptRedirect = options.consumePromptStdin ? ' < "$prompt_file"' : "";
+  const promptRedirect = options.consumePromptStdin && !options.foregroundOwner ? ' < "$prompt_file"' : "";
   const commandInvocation = shellQuoteArgs(command) + promptRedirect;
   const useCodeGraphStartup = options.axNativeCodeGraph && !command.some(argument =>
     /^\s*(?:mcp_servers(?:\.|\s*=)|mcp_optional_startup_grace_ms\s*=)/.test(argument));
@@ -1035,6 +1105,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
             `  exec ${codegraphInvocation}`,
             "fi",
           ] : []),
+          ...(options.foregroundOwner ? ['exec < "$prompt_file"', 'rm -f "$prompt_file"'] : []),
           `exec ${commandInvocation}`,
         ]),
   ].join("\n");
@@ -1082,6 +1153,19 @@ function taskScopedRunnerScript(
     cleanupCommand,
     'exit "$exit_code"',
   ];
+}
+
+async function stopPlaywrightContainer(name: string, closed: () => boolean): Promise<boolean> {
+  const args = ["stop", "--time", String(PLAYWRIGHT_DOCKER_STOP_SECONDS), name];
+  const deadline = Date.now() + 5_000;
+  // The run CLI can already exist while its Docker container is still being
+  // created. Retry an unsuccessful stop without interrupting a graceful stop.
+  do {
+    if (await dockerCommandSucceeds(args).catch(() => false)) return true;
+    if (closed()) return false;
+    await new Promise<void>(resolve => setTimeout(resolve, 250).unref());
+  } while (Date.now() < deadline && !closed());
+  return false;
 }
 
 function removeEphemeralContainer(taskId: string): void {

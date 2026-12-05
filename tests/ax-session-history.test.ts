@@ -6,7 +6,7 @@ import { codexBridgeBindingHash } from "../packages/runner/src/codex-controlled-
 import { prepareControlledRuntime, type ControlledRuntimeRecord } from "../apps/server/src/task-control-runtime.ts";
 import { taskControlHash } from "../apps/server/src/task-control.ts";
 import { syntheticBirth, syntheticIsolationPolicy, syntheticIsolationRecord } from "./helpers/controlled-runtime-fixture.ts";
-import { axHistorySecrets, prepareAxSessionHistory } from "../apps/server/src/ax-session-history.ts";
+import { axHistorySecrets, prepareAxSessionHistory } from "../apps/server/src/runtime/ax/session/history.ts";
 
 const hash = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
 const synthetic = (name: string) => ["fixture", name, "1234567890"].join("-");

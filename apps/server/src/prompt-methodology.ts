@@ -120,7 +120,14 @@ export function runtimeValidationContract(): string {
  * for every task once a deployment enables the browser stack. Testing policy
  * (what to assert, which states to drive) is not here — that is the skill's.
  */
-export function browserToolContract(): string {
+export function browserToolContract(playwright = false): string {
+  if (playwright) return [
+    "Task browser contract:",
+    "Use `ci-agent-playwright status` for the current session and `ci-agent-playwright open <url>` for an allowed page and screenshot.",
+    "Use `text <selector>`, `click <selector>`, `fill <selector> <value>`, `press <key>`, or `shot [label]` through the same tool. Click and fill accept `--shot`.",
+    "The tool records browser evidence under BROWSER_TASK_ARTIFACT_DIR. Use `ci-agent-playwright end` to finish the session and save its WebM when recording is enabled.",
+    "Keep credentials out of browser logs and evidence. Report any part of browser validation you could not perform.",
+  ].join("\n");
   return [
     "Browser tool contract:",
     "Run `ci-agent-selenium --help` for the full command set, flags and exit codes; it is installed in this container and is the authoritative reference. Do not guess flags — read it once when you first need the browser, and not at all when you do not.",

@@ -1,0 +1,70 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { constants } from "node:os";
+import { startPlaywrightTaskSupervisor } from "./playwright-task-supervisor.mjs";
+
+const controller = new AbortController();
+let child;
+let receivedSignal;
+let killTimer;
+let supervisor;
+let exitCode = 1;
+
+function terminate(signal) {
+  if (receivedSignal) return;
+  receivedSignal = signal;
+  controller.abort();
+  if (child?.pid) {
+    child.kill(signal);
+    killTimer = setTimeout(() => child.kill("SIGKILL"), 2000);
+    killTimer.unref();
+  }
+}
+
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, terminate);
+
+try {
+  const [serialized, separator, executable, ...args] = process.argv.slice(2);
+  if (separator !== "--" || !executable) throw new Error("Missing agent command");
+  const { taskId, artifactRoot, origins, proxyUrl, chromiumSandbox, recordVideo } = JSON.parse(serialized);
+  const proxy = new URL(proxyUrl);
+  if (!["http:", "https:"].includes(proxy.protocol) || proxy.href !== proxy.origin + "/"
+      || !Array.isArray(origins) || origins.length === 0 || origins.length > 32) {
+    throw new Error("Invalid browser egress policy");
+  }
+  const allowed = new Set(origins.map(origin => {
+    const url = new URL(origin);
+    if (!["http:", "https:"].includes(url.protocol) || url.href !== url.origin + "/") {
+      throw new Error("Invalid browser entry origin");
+    }
+    return url.origin;
+  }));
+  // The enclosing task network and its allowlisting proxy enforce the
+  // destination policy even for requests that bypass Playwright interception.
+  supervisor = await startPlaywrightTaskSupervisor(undefined, {
+    taskId, artifactRoot, signal: controller.signal, permittedOrigins: [...allowed],
+    chromiumSandbox, recordVideo, proxy: { server: proxy.origin, bypass: "<-loopback>" },
+    configureContext: async context => {
+      await context.route("**/*", route => allowed.has(new URL(route.request().url()).origin)
+        ? route.continue()
+        : route.abort("blockedbyclient"));
+      await context.routeWebSocket("**/*", socket => socket.close({ code: 1008, reason: "Task browser policy" }));
+    },
+  });
+
+  controller.signal.throwIfAborted();
+  child = spawn(executable, args, { stdio: "inherit", env: { ...process.env, ...supervisor.env } });
+  const [code, signal] = await once(child, "exit");
+  exitCode = code ?? 128 + (constants.signals[signal] ?? 0);
+} catch {
+  if (!receivedSignal) console.error("ci-agent: could not start the task browser owner or agent process");
+} finally {
+  clearTimeout(killTimer);
+  try {
+    await supervisor?.close();
+  } catch {
+    console.error("ci-agent: task browser cleanup did not finish");
+    if (exitCode === 0) exitCode = 1;
+  }
+  process.exitCode = receivedSignal ? 128 + constants.signals[receivedSignal] : exitCode;
+}
