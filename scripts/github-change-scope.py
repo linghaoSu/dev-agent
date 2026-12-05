@@ -13,6 +13,7 @@ DOCS_ONLY_FILES = {
     b"README.zh-CN.md",
     b"scripts/verify-published-docs.py",
 }
+NON_PRODUCT_FILES = DOCS_ONLY_FILES | {b"AGENTS.md"}
 SITE_INPUTS = DOCS_ONLY_FILES | {
     b"package.json",
     b"pnpm-lock.yaml",
@@ -76,7 +77,7 @@ def scope(event_name, event, head):
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
         return True, True
 
-    product = any(not (path.startswith(b"docs/") or path in DOCS_ONLY_FILES) for path in paths)
+    product = any(not (path.startswith(b"docs/") or path in NON_PRODUCT_FILES) for path in paths)
     return product, site_inputs_changed(paths)
 
 
