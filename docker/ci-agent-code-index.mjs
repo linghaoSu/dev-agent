@@ -727,9 +727,14 @@ export class Indexer {
           }
         }
       }
-      // Dynamic import / require of a literal path
-      if (ts.isCallExpression(node) && node.arguments.length && ts.isStringLiteralLike(node.arguments[0])
+      // Dynamic import / require can contribute an edge only if the target is known.
+      if (ts.isCallExpression(node) && node.arguments.length
         && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) {
+        if (!ts.isStringLiteralLike(node.arguments[0])) {
+          if (this.expectedSources) throw new Error("Archived dynamic module target unavailable");
+          ts.forEachChild(node, visitRefs);
+          return;
+        }
         const line = lineOf(node.getStart(sourceFile));
         const resolved = resolveModule(ts, node.arguments[0].text, abs, program.getCompilerOptions(), this.projects.side.sys);
         const targetFile = resolved ? this.rel(resolved) : undefined;

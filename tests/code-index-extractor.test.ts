@@ -88,6 +88,14 @@ it.each<{ files: Record<string, string>; error: string }>([
     files: {
       "tsconfig.json": tsconfig,
       "src/api.ts": "export function callApi() {}",
+      "src/use.ts": "export async function load(moduleName: string) { return import(moduleName); }",
+    },
+    error: "Archived dynamic module target unavailable",
+  },
+  {
+    files: {
+      "tsconfig.json": tsconfig,
+      "src/api.ts": "export function callApi() {}",
       "src/use.cjs": 'const { callApi } = require("./api"); callApi();',
     },
     error: "Archived source coverage unavailable",
