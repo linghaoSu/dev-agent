@@ -62,6 +62,14 @@ export async function startIssueGitLab(root: string, includeMergeRequest = false
         notes.push(note);
         return json(reply, note, 201);
       }
+      if (request.method === "PUT" && url.pathname.startsWith(`${path}/issues/7/notes/`)) {
+        const note = notes.find(entry => url.pathname === `${path}/issues/7/notes/${entry.id}`);
+        if (!note) return reply.writeHead(404).end();
+        const input = await readBody(request);
+        assert.equal(typeof input.body, "string");
+        note.body = input.body as string;
+        return json(reply, note);
+      }
       if (request.method === "POST" && url.pathname === `${path}/merge_requests`) {
         if (bindHost !== "127.0.0.1") assert.equal(request.headers.authorization, "Bearer synthetic-oauth");
         const input = await readBody(request);

@@ -10,15 +10,18 @@ import { loadConfig } from "../../apps/server/src/config.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { taskAxSandboxRef } from "../../apps/server/src/ax-task-sandbox.ts";
-import { readAxMrAgentResult } from "../../apps/server/src/ax-credential-reservation.ts";
+import { claimAxSandboxIdleSuspend, readAxMrAgentResult, releaseAxSandboxIdleSuspend } from "../../apps/server/src/ax-credential-reservation.ts";
+import { readAxWorkerCapacityWait } from "../../apps/server/src/ax-refusal.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
 import { runnerContextReuseFromPayload } from "../../apps/server/src/context-reuse.ts";
 import { planHash } from "../../apps/server/src/plan-artifacts.ts";
-import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
+import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { loadAxBackend } from "../../apps/server/src/startup-steps.ts";
 import { InMemoryStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
+import { createWorkerPreparationDependencies } from "../../apps/server/src/worker.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
@@ -92,18 +95,21 @@ const workspaceProvider = new WorkspaceProvider({
   gitlabUrl: git.origin, gitlabToken: config.gitlabToken, gitlabUsername: config.botUsername,
   workspaceRoot: config.workspaceRoot, defaultBranch: "main",
 });
-const worker = await createEnforceWorker(store, config, runner, undefined, {
+const reporter = ax ? new GitLabReporter(client, config.publicBaseUrl) : undefined;
+const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies({ queue });
+const worker = await createEnforceWorker(store, config, runner, reporter, {
+  enqueueTask, enqueueReportRetry,
   workspaceProvider, gitlabClient: client, ...(ax ? { ax: ax.backend.worker } : {}),
   ...(userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
 });
 let deliveredTaskId: string | undefined;
-queue.start(taskId => {
+queue.start({ processTask(taskId) {
   deliveredTaskId = taskId;
   return worker.processTask(taskId);
-});
-const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client, userAuth });
+}, processReportRetry: (taskId, now) => worker.processReportRetry(taskId, now) });
+const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client, userAuth, statusReporter: reporter });
 const containers = () => execFileSync("docker", ["ps", "-aq", "--filter", `ancestor=${image}`], { encoding: "utf8" }).trim();
-const actorTasks: ReturnType<typeof taskAxSandboxRef>[] = [];
+const actorTasks: Array<{ taskId: string; ref: ReturnType<typeof taskAxSandboxRef>; actorUid: string }> = [];
 assert.equal(containers(), "");
 let step = "initial-plan";
 let failure = "assertion";
@@ -122,10 +128,17 @@ async function command(note: string, id: number, status: TaskStatus) {
   if (ax) console.log(`ax-issue-plan step=${step} webhook_status=200 admission=${queued ? "queued" : "not_queued"}`);
   assert(queued);
   let previousProgress = "";
+  let firstRetryWait = false;
   for (let attempt = 0; attempt < (ax ? 720 : 240); attempt++) {
     const task = await store.getTask(taskId);
     assert(task);
     if (ax) {
+      if (step === "retry-approval" && !firstRetryWait && task.status === "RUNNING" && !task.runOwner) {
+        firstRetryWait = true;
+        const retention = (task.payload as { axRecoveryRetention?: unknown } | undefined)?.axRecoveryRetention;
+        const reason = readAxWorkerCapacityWait(task.payload) ? "worker_capacity" : retention ? "retained_runtime" : "not_recorded";
+        console.log(`ax-issue-plan step=retry-approval deferred=${reason}`);
+      }
       const progress = JSON.stringify({ status: task.status, route: savedRunnerRoute(task) ?? "absent",
         workerPhase: task.workerPhase ?? null, claimPresent: Boolean(task.runOwner), deliveryEntered: deliveredTaskId === taskId,
         actorCheckpoint: task.runnerExecution?.backend === "ax" ? task.runnerExecution.phase : "absent" });
@@ -155,7 +168,7 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert.equal(template.sandboxConfig.configName, "gvisor-default");
         assert(template.containers.some(container => container.image === image));
         assert.equal(await ax.backend.worker.db.axCredentialReservation.count({ where: { taskId } }), 0);
-        actorTasks.push(ref);
+        actorTasks.push({ taskId, ref, actorUid: actor.metadata.uid });
         console.log(`AX Issue fixture: ${task.trigger} ${status}, actor=${actor.metadata.uid} worker_pod=${actor.status.workerAssignment.workerPodUid}`);
       } else {
         await assert.rejects(access(task.workspacePath), { code: "ENOENT" });
@@ -172,6 +185,43 @@ async function command(note: string, id: number, status: TaskStatus) {
   }
   failure = "terminal_wait";
   throw new Error("Issue fixture Task exceeded the terminal wait");
+}
+
+async function releaseProvenActors(targets: typeof actorTasks) {
+  if (!ax) return;
+  const db = ax.backend.worker.db;
+  const budget = AbortSignal.timeout(120_000);
+  const pending = [...targets];
+  while (pending.length) {
+    budget.throwIfAborted();
+    const target = pending[0]!;
+    // Use the production idle-suspend fence, scoped to a completed fixture
+    // Task. The fixture supplies a current cutoff instead of an idle delay.
+    const claimed = await claimAxSandboxIdleSuspend(db, target.taskId, await databaseClock(db));
+    if (claimed) {
+      try {
+        assert.deepEqual(taskAxSandboxRef(claimed.task), target.ref);
+        assert.equal(claimed.task.runnerExecution?.phase, "exited");
+        const before = await ax.substrate.getActor(target.ref, budget);
+        assert.equal(before?.metadata.uid, target.actorUid);
+        const task = await ax.backend.worker.client.getTask(target.ref, budget);
+        assert(task);
+        if (task.status?.phase === "Running") {
+          const suspended = await ax.backend.worker.client.suspendTask(target.ref, { timeoutMs: 30_000, signal: budget });
+          assert.equal(suspended.status?.phase, "Suspended");
+        }
+      } finally {
+        await releaseAxSandboxIdleSuspend(db, claimed);
+      }
+      const [task, actor] = await Promise.all([ax.backend.worker.client.getTask(target.ref, budget), ax.substrate.getActor(target.ref, budget)]);
+      if (task?.status?.phase === "Suspended" && actor?.metadata.uid === target.actorUid && !actor.status.workerAssignment?.workerPodUid) {
+        pending.shift();
+        continue;
+      }
+    }
+    await sleep(1_000, undefined, { signal: budget });
+  }
+  console.log(`ax-issue-plan actor_release=verified count=${targets.length}`);
 }
 
 try {
@@ -199,6 +249,11 @@ try {
   const failed = await command("/plan approve", 103, "FAILED");
   assert((await store.getLogs(failed.id)).some(log => log.message.includes("issue retry fixture stopped before writeback")));
   assert.deepEqual(git.drafts, []);
+  if (ax) {
+    step = "release-before-retry";
+    assert.equal(actorTasks.length, 3);
+    await releaseProvenActors(actorTasks);
+  }
   step = "retry-approval";
   const retry = await command("/plan approve", 104, "COMPLETED");
   assert.notEqual(retry.id, failed.id);
@@ -216,18 +271,8 @@ try {
   assert.equal((await store.getIssuePlanArtifact(secondArtifact.id))?.draftMergeRequestIid, 1);
   if (ax) {
     step = "release-actors";
-    const budget = AbortSignal.timeout(120_000);
-    do {
-      budget.throwIfAborted();
-      await ax.backend.suspendIdleSandboxes(error => { throw error; });
-      const released = await Promise.all(actorTasks.map(async ref => {
-        const [task, actor] = await Promise.all([ax.backend.worker.client.getTask(ref), ax.substrate.getActor(ref)]);
-        return (!task || task.status?.phase === "Suspended") && !actor?.status.workerAssignment?.workerPodUid;
-      }));
-      if (released.every(Boolean)) break;
-      await sleep(1000, undefined, { signal: budget });
-    } while (true);
     assert.equal(actorTasks.length, 4);
+    await releaseProvenActors(actorTasks.slice(3));
   }
   console.log(`${ax ? "AX" : "Docker"} Issue fixture completed image=${image} base=${git.head} drafts=1`);
 } catch (error) {
