@@ -4,7 +4,7 @@ import { writeSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { constants } from "node:os";
 import { createConnection, createServer } from "node:net";
-import { lstat, rename, rm, writeFile } from "node:fs/promises";
+import { lchown, lstat, rename, rm, writeFile } from "node:fs/promises";
 import { startPlaywrightTaskSupervisor } from "./playwright-task-supervisor.mjs";
 
 const controller = new AbortController();
@@ -117,8 +117,12 @@ try {
   }
   // The enclosing task network and its allowlisting proxy enforce the
   // destination policy even for requests that bypass Playwright interception.
+  const owner = await lstat(artifactRoot);
+  const ownArtifact = owner.uid !== process.getuid() || owner.gid !== process.getgid()
+    ? destination => lchown(destination, owner.uid, owner.gid)
+    : undefined;
   supervisor = await startPlaywrightTaskSupervisor(undefined, {
-    taskId, artifactRoot, signal: controller.signal, permittedOrigins: [...allowed],
+    taskId, artifactRoot, ownArtifact, signal: controller.signal, permittedOrigins: [...allowed],
     chromiumSandbox, recordVideo, captureFrames: preview === true, proxy: { server: proxy.origin, bypass: "<-loopback>" },
     configureContext: async context => {
       await context.route("**/*", route => allowed.has(new URL(route.request().url()).origin)

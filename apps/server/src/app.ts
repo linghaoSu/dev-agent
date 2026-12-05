@@ -60,6 +60,7 @@ import { createModuleConsole } from "./http/module-console.ts";
 import { registerHealthRoute } from "./http/health.ts";
 import { registerTaskDetailRoutes } from "./http/task-detail.ts";
 import { isPlaywrightPreviewPath, registerPlaywrightPreviewRoutes } from "./http/playwright-preview.ts";
+import { createDockerPlaywrightPreviewFrames } from "./docker-playwright-preview.ts";
 import type { PlaywrightPreviewFrameSource } from "./ports/playwright-preview.ts";
 import { registerTaskActionRoutes } from "./http/task-actions.ts";
 import { registerTaskSessionRoutes } from "./http/task-session.ts";
@@ -247,7 +248,7 @@ export async function createServerApp({
   runner,
   axCredentialDb,
   axBrowserSessions,
-  playwrightPreviewFrames,
+  playwrightPreviewFrames: suppliedPlaywrightFrames,
   hoverDiffPostgres,
   axCredentialLockDb,
   axConfirmLoginStopped,
@@ -345,6 +346,8 @@ export async function createServerApp({
   };
   // CLI watch / control pairing (http/cli-pairing.ts, consolidation-plan-2026-11「阶段一零散退出项」S4). Called here on purpose:
   // its two onClose hooks (the pairing stores) must still be registered before cors and before the capability modules' hooks.
+  const playwrightPreviewFrames = suppliedPlaywrightFrames ??
+    (userAuth.enabled && config.playwrightBrowser ? createDockerPlaywrightPreviewFrames(config) : undefined);
   const { cliAction, requireCliPairing, requireCliControlPairing } = createCliPairing(fastify, { config, store, userAuth, cliControl });
   await fastify.register(cors, {
     delegator: (request, callback) => callback(null, {
@@ -442,7 +445,7 @@ export async function createServerApp({
 
   registerApprovalRoutes(fastify, { config, store, plannotatorProxy, hasProjectAccess, filterByProjectAccess, taskApiOptions });
 
-  registerTaskDetailRoutes(fastify, { config, store, sessions, axBrowserSessions, codexGatewayHistory, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered });
+  registerTaskDetailRoutes(fastify, { config, store, sessions, axBrowserSessions, playwrightPreviewEnabled: Boolean(playwrightPreviewFrames), codexGatewayHistory, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered });
   if (playwrightPreviewFrames) {
     registerPlaywrightPreviewRoutes(fastify, { config, store, frames: playwrightPreviewFrames });
   }

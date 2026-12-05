@@ -7,7 +7,7 @@ import { RetainedDockerExecUnconfirmedError, type AgentRunner, type BatchExecuti
 import { codexForkFrame, codexStartedThreadId, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
 import { dockerPlaywrightPreviewMount, prepareDockerPlaywrightPreview } from "./docker-playwright-preview.ts";
-import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
+import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
 import type { TaskExecutionCancellation } from "./ports/task-execution-cancellation.ts";
@@ -1764,10 +1764,17 @@ export class Worker {
         }
         // AX: skills and capability files travel as private execution files of the sandbox.
         const ax = admitted.ax;
+        const browserPolicy = this.config.playwrightBrowser;
+        const allowedOrigins = browserPolicy?.projectOrigins[String(executionTask.project.id)];
         let playwrightBrowser: BatchExecutionOptions["playwrightBrowser"];
         if (!executionTask.containerId && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
           if (!ax) {
-            playwrightBrowser = this.preparation.dockerPlaywrightBrowser?.(executionTask);
+            playwrightBrowser = this.preparation.dockerPlaywrightBrowser?.(executionTask) ??
+              (browserPolicy && allowedOrigins && this.config.browserArtifactRoot ? {
+                origins: allowedOrigins, proxyUrl: browserPolicy.proxyUrl, dockerRelay: true as const,
+                chromiumSandbox: false,
+                ...(gitlabUserAuthConfigured(this.config) ? { preview: true as const } : {}),
+              } : undefined);
           } else if (!ax.controlled && !this.config.taskControl && providerLaunch.resolved.provider === "default") {
             playwrightBrowser = this.preparation.axPlaywrightBrowser?.(executionTask);
           }
@@ -1920,6 +1927,12 @@ export class Worker {
           };
         };
         let runnerOptions = buildRunnerOptions(executionTask, runnerContextPreparation.codexResumeSessionId);
+        const browserDirectory = runnerOptions.env?.BROWSER_TASK_ARTIFACT_DIR;
+        if (playwrightBrowser?.dockerRelay && browserDirectory) {
+          // Docker's authorization probe also mounts this directory.
+          // Establish the service as its owner before Docker can create it.
+          await mkdir(browserDirectory, { recursive: true, mode: 0o700 });
+        }
         if (!resumeAxAsk) await this.persistPromptComposition(
           executionTask.id,
           lastPromptComposition,

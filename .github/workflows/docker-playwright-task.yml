@@ -2,7 +2,7 @@ name: Verify the disposable Docker task browser
 
 on:
   pull_request:
-    branches: [main, codex/phase2-playwright-task-supervisor, codex/phase2-playwright-docker-owner, codex/docker-playwright-frame-relay]
+    branches: [main, codex/phase2-playwright-task-supervisor, codex/phase2-playwright-docker-owner, codex/docker-playwright-frame-relay, codex/docker-playwright-isolated-egress]
     paths:
       - '.github/workflows/docker-playwright-task.yml'
       - 'docker/runner.Dockerfile'
@@ -13,6 +13,9 @@ on:
       - 'packages/runner/src/docker-runner.ts'
       - 'packages/runner/src/docker-playwright-egress.ts'
       - 'apps/server/src/worker.ts'
+      - 'apps/server/src/config.ts'
+      - 'apps/server/src/app.ts'
+      - 'apps/server/src/http/task-detail.ts'
       - 'apps/server/src/docker-playwright-preview.ts'
       - 'apps/server/src/http/playwright-preview.ts'
       - 'apps/server/src/prompts.ts'

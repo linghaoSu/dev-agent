@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { createDockerPlaywrightPreviewFrames } from "../../apps/server/src/docker-playwright-preview.ts";
 import { readBrowserArtifacts } from "../../apps/server/src/browser-artifacts.ts";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
@@ -94,6 +93,8 @@ const config = loadConfig({
   RUNNER_AX_PROJECTS: "", TASK_CONTROL_ENABLED: "false",
   RUNNER_IMAGE: image, RUNNER_DOCKER_NETWORK: "none", CODEGRAPH_INIT_ENABLED: "0",
   BROWSER_ARTIFACT_ROOT: playwright ? browserRoot : "",
+  PLAYWRIGHT_BROWSER_POLICY: browserProxyUrl
+    ? JSON.stringify({ proxyUrl: browserProxyUrl, projectOrigins: { 1: [fixtureBrowserOrigin] } }) : "",
   ...(playwright ? {
     CODEGRAPH_INSTALL_ENABLED: "0",
     GITLAB_OAUTH_CLIENT_ID: "fixture-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-oauth-client-secret",
@@ -150,12 +151,10 @@ const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies(
 const worker = await createEnforceWorker(store, config, runner, reporter, {
   enqueueTask, enqueueReportRetry,
   workspaceProvider, gitlabClient: client, ...(ax ? { ax: ax.backend.worker } : {}),
-  ...(playwright ? { [useAx ? "axPlaywrightBrowser" : "dockerPlaywrightBrowser"]: (task: Task) => {
+  ...(useAx && playwright ? { axPlaywrightBrowser: (task: Task) => {
     assert.equal(task.project.id, 1);
     assert.equal(task.issue?.iid, 7);
-    if (useAx) return { origins: [fixtureBrowserOrigin], proxyUrl: "http://127.0.0.1:17891", chromiumSandbox: false };
-    assert(browserProxyUrl);
-    return { origins: [fixtureBrowserOrigin], proxyUrl: browserProxyUrl, dockerRelay: true as const, chromiumSandbox: false, preview: true as const };
+    return { origins: [fixtureBrowserOrigin], proxyUrl: "http://127.0.0.1:17891", chromiumSandbox: false };
   } } : {}),
   ...(ax && userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
 });
@@ -169,9 +168,7 @@ queue.start({ async processTask(taskId) {
     finishedTaskId = taskId;
   }
 }, processReportRetry: (taskId, now) => worker.processReportRetry(taskId, now) });
-const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client, userAuth, statusReporter: reporter,
-  ...(dockerPreview ? { playwrightPreviewFrames: createDockerPlaywrightPreviewFrames(config) } : {}),
-});
+const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client, statusReporter: reporter, userAuth });
 const containers = () => execFileSync("docker", ["ps", "-aq", "--filter", `ancestor=${image}`], { encoding: "utf8" }).trim();
 const actorTasks: Array<{ taskId: string; ref: ReturnType<typeof taskAxSandboxRef>; actorUid: string }> = [];
 assert.equal(containers(), "");
@@ -226,6 +223,11 @@ async function command(note: string, id: number, status: TaskStatus) {
       if (response.statusCode === 200) {
         assert.equal(response.headers["content-type"], "image/jpeg");
         assert.equal(response.rawPayload.subarray(0, 2).toString("hex"), "ffd8");
+        const ownerDetail = await app.inject({ url: `/api/tasks/${taskId}`, headers: { ...viewerHeaders, cookie: ownerCookie } });
+        assert.equal(ownerDetail.statusCode, 200);
+        assert.deepEqual({
+          url: ownerDetail.json().browserPreviewUrl, status: ownerDetail.json().browserPreviewStatus,
+        }, { url: `/web/tasks/${taskId}/playwright-preview`, status: "ready" });
         const anonymous = (await app.inject({ url: frameUrl })).statusCode;
         const detail = (await app.inject({ url: `/api/tasks/${taskId}`, headers: viewerHeaders })).statusCode;
         console.log(`docker-preview stage=${step} anonymous_status=${anonymous} nonmember_detail_status=${detail}`);
@@ -445,7 +447,6 @@ try {
         }
         step = "verify-published-browser-artifacts";
         const taskDir = join(browserRoot, task.id);
-        if (!ax) execFileSync("sudo", ["chown", "-R", fixtureUid, taskDir]);
         const receipt = await readBrowserArtifacts(taskDir);
         assert(receipt.available);
         const open = receipt.operations.find(operation => operation.action === (ax ? "screenshot" : "open"));

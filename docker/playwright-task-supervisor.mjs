@@ -58,7 +58,7 @@ function commandOf(argv) {
   }
 }
 
-async function registerSession(artifactRoot, session) {
+async function registerSession(artifactRoot, session, ownArtifact) {
   const destination = path.join(artifactRoot, "manifest.json");
   let file;
   let manifest = { sessions: [] };
@@ -85,6 +85,7 @@ async function registerSession(artifactRoot, session) {
   const staging = destination + "." + randomUUID();
   try {
     await writeFile(staging, contents, { mode: 0o600, flag: "wx" });
+    await ownArtifact?.(staging);
     await rename(staging, destination);
   } finally {
     await rm(staging, { force: true });
@@ -106,7 +107,7 @@ function acceptsToken(candidate, token) {
  * If close cannot confirm cleanup, the owner must terminate the process boundary.
  */
 export async function startPlaywrightTaskSupervisor(chromium, {
-  taskId, artifactRoot, signal, permittedOrigins, configureContext, transportRoot = tmpdir(),
+  taskId, artifactRoot, ownArtifact, signal, permittedOrigins, configureContext, transportRoot = tmpdir(),
   chromiumSandbox, proxy, recordVideo = true, captureFrames = false,
 }) {
   signal.throwIfAborted();
@@ -158,11 +159,11 @@ export async function startPlaywrightTaskSupervisor(chromium, {
       const browserType = chromium ?? await loadPackagedPlaywrightChromium();
       const sessionId = randomUUID();
       session = await openPlaywrightBrowserSession(browserType, {
-        sessionId, artifactRoot, signal: controller.signal, configureContext,
+        sessionId, artifactRoot, ownArtifact, signal: controller.signal, configureContext,
         chromiumSandbox, proxy, recordVideo, captureFrames,
       });
       try {
-        await registerSession(artifactRoot, session);
+        await registerSession(artifactRoot, session, ownArtifact);
       } catch (error) {
         try {
           await session.close();

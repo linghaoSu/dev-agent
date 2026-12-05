@@ -59,7 +59,7 @@ function visiblePageUrl(page) {
  * No Playwright endpoint or browser object leaves this module.
  */
 export async function openPlaywrightBrowserSession(chromium, {
-  artifactRoot, sessionId, signal, configureContext, recordVideo = false, captureFrames = false,
+  artifactRoot, ownArtifact, sessionId, signal, configureContext, recordVideo = false, captureFrames = false,
   chromiumSandbox, proxy,
 }) {
   signal?.throwIfAborted();
@@ -73,6 +73,7 @@ export async function openPlaywrightBrowserSession(chromium, {
   const sessions = path.join(artifactRoot, "sessions");
   await mkdir(sessions, { recursive: true, mode: 0o700 });
   await requireDirectory(sessions);
+  await ownArtifact?.(sessions);
   const sessionRelative = "sessions/" + sessionId;
   const sessionDir = path.join(artifactRoot, sessionRelative);
   await mkdir(sessionDir, { mode: 0o700 });
@@ -170,6 +171,7 @@ export async function openPlaywrightBrowserSession(chromium, {
         await timedClose(recordingPage.screencast.stop(), "Browser screencast did not stop");
         if (videoPath) {
           if ((await stat(stagedVideo)).size === 0) throw new Error("Browser recording is empty");
+          await ownArtifact?.(stagedVideo);
           await rename(stagedVideo, path.join(artifactRoot, videoPath));
           finalizedVideo = videoPath;
         }
@@ -251,6 +253,7 @@ export async function openPlaywrightBrowserSession(chromium, {
     const staged = destination + ".pending";
     try {
       await writeFile(staged, png, { flag: "wx", mode: 0o600 });
+      await ownArtifact?.(staged);
       await rename(staged, destination);
     } finally {
       await rm(staged, { force: true });
@@ -259,9 +262,18 @@ export async function openPlaywrightBrowserSession(chromium, {
   }
 
   try {
-    await mkdir(path.join(sessionDir, "screenshots"), { mode: 0o700 });
-    if (recordVideo) await mkdir(path.join(sessionDir, "videos"), { mode: 0o700 });
-    timeline = await open(path.join(sessionDir, "timeline.jsonl"), "wx", 0o600);
+    await ownArtifact?.(sessionDir);
+    const screenshots = path.join(sessionDir, "screenshots");
+    await mkdir(screenshots, { mode: 0o700 });
+    await ownArtifact?.(screenshots);
+    if (recordVideo) {
+      const videos = path.join(sessionDir, "videos");
+      await mkdir(videos, { mode: 0o700 });
+      await ownArtifact?.(videos);
+    }
+    const timelinePath = path.join(sessionDir, "timeline.jsonl");
+    timeline = await open(timelinePath, "wx", 0o600);
+    await ownArtifact?.(timelinePath);
     profile = await mkdtemp(path.join(tmpdir(), "ci-agent-playwright-"));
     browser = await chromium.launch({
       channel: "chromium", headless: true, chromiumSandbox, timeout: START_TIMEOUT_MS,

@@ -677,7 +677,7 @@ export class DockerAgentRunner implements AgentRunner {
     const browserDir = options.env?.BROWSER_TASK_ARTIFACT_DIR;
     if (browser && (options.containerName || options.dockerNetwork !== "none" || !browserDir
         || !options.volumeMounts?.some(mount => mount.destination === browserDir && mount.source === browserDir && mount.readOnly === false))) {
-      throw new Error("The Playwright pilot requires a disposable network-disabled Docker task and task artifact mount");
+      throw new Error("Playwright requires a disposable Docker task, scoped egress and a task artifact mount");
     }
     if (browser?.preview && !options.volumeMounts?.some(mount =>
       mount.destination === "/run/ci-agent-playwright-preview" && mount.readOnly === false)) {

@@ -145,6 +145,8 @@ Rebases the source branch onto the target branch, resolves conflicts, and pushes
 /plan approve --no-inherit-context
 ```
 
+For approved Issue implementations on a Docker project where Playwright is enabled, open the live browser from the task detail. The view is read-only and requires GitLab sign-in. Recordings remain subject to the project's usual task permissions.
+
 On an **Issue** it manages the Issue implementation plan; on an **MR** it manages the fix plan produced by `/fix` / `/batch`.
 
 - `status` (the default action): replies with the plan hash, approval state, head SHA, Plannotator link, archive link, and the implementation task id. The review link opens the Plannotator page where you can select text and annotate; if the annotation process of a pending plan has exited, opening the link restores it from the saved plan. The archive link shows the status, history, and plan source. If the MR head commit changed, it tells you the old plan is void.

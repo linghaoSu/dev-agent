@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rm } from "node:fs/promises";
 import path from "node:path";
+import type { Task } from "@ci-agent/shared";
 import type { AppConfig } from "./config.ts";
 import type { PlaywrightPreviewFrameSource, PlaywrightPreviewLease } from "./ports/playwright-preview.ts";
 
@@ -28,6 +29,24 @@ export async function prepareDockerPlaywrightPreview(root: string, lease: Readon
   await checkPrivateDirectory(parent);
   await mkdir(dir, { mode: 0o700 });
   return { dir, close: () => rm(dir, { recursive: true, force: true }) };
+}
+
+export async function dockerPlaywrightPreviewUrl(
+  config: Pick<AppConfig, "browserArtifactRoot">,
+  task: Pick<Task, "id" | "status" | "generation" | "runOwner" | "runClaimUntil">,
+): Promise<string | undefined> {
+  if (!config.browserArtifactRoot || task.status !== "RUNNING" || !task.runOwner ||
+      !task.runClaimUntil || !(Date.parse(task.runClaimUntil) > Date.now())) return;
+  try {
+    const dir = leaseDirectory(await realpath(config.browserArtifactRoot), {
+      taskId: task.id, generation: task.generation ?? 1, runOwner: task.runOwner,
+    });
+    await checkPrivateDirectory(path.dirname(dir));
+    await checkPrivateDirectory(dir);
+    return "/web/tasks/" + encodeURIComponent(task.id) + "/playwright-preview";
+  } catch {
+    return undefined;
+  }
 }
 
 export function createDockerPlaywrightPreviewFrames(config: Pick<AppConfig, "browserArtifactRoot">): PlaywrightPreviewFrameSource {

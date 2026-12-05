@@ -11,6 +11,7 @@ import path from "node:path";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { agentTokenUsageBaseline, parseAgentThreadId, parseAgentTokenUsage, parseSkillContent, type ReviewViewProfileFiltered, type SecretRedactor, type Task } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
+import { dockerPlaywrightPreviewUrl } from "../docker-playwright-preview.ts";
 import { browserArtifactsWithUrls, browserPreviewUrlForTask, openBrowserArtifactFile, readBrowserArtifacts, resolveBrowserTaskArtifactDir } from "../browser-artifacts.ts";
 import { codexHistoryDirForTask } from "../codex-history-dir.ts";
 import { readCodexSubagentThreads } from "../codex-subagent-history.ts";
@@ -31,6 +32,7 @@ export interface TaskDetailRouteDeps {
   taskApiOptions: () => TaskApiOptions;
   operatorLogRedactor: SecretRedactor;
   axBrowserSessions?: ServerAppDependencies["axBrowserSessions"];
+  playwrightPreviewEnabled?: boolean;
   /**
    * What the project profile output filter kept off GitLab for this task,
    * passed in so this kernel file does not import the project profile module.
@@ -39,7 +41,7 @@ export interface TaskDetailRouteDeps {
 }
 
 export function registerTaskDetailRoutes(fastify: FastifyInstance, {
-  config, store, sessions, axBrowserSessions, codexGatewayHistory, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
+  config, store, sessions, axBrowserSessions, playwrightPreviewEnabled, codexGatewayHistory, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
 }: TaskDetailRouteDeps): void {
   fastify.get("/api/tasks/:taskId", async (request, reply) => {
     const taskId = (request.params as { taskId: string }).taskId;
@@ -51,8 +53,14 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const browserTaskDir = await resolveBrowserTaskArtifactDir(browserTaskArtifactDirCandidates(task, config));
     const browserArtifacts = await readBrowserArtifacts(browserTaskDir);
     const verifiedAxPreview = axBrowserSessions && savedRunnerRoute(task) === "ax" ? axBrowserSessions : undefined;
-    const preview = task.status === "RUNNING" ? browserPreviewUrlForTask(config, task.id, Boolean(verifiedAxPreview)) : undefined;
-    const browserPreviewStatus = preview ? await verifiedAxPreview?.previewStatus(task) : undefined;
+    const playwrightTask = savedRunnerRoute(task) !== "ax" && !task.containerId &&
+      task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && Boolean(config.playwrightBrowser?.projectOrigins[String(task.project.id)]);
+    const preview = playwrightTask
+      ? playwrightPreviewEnabled ? await dockerPlaywrightPreviewUrl(config, task) : undefined
+      : task.status === "RUNNING" ? browserPreviewUrlForTask(config, task.id, Boolean(verifiedAxPreview)) : undefined;
+    const browserPreviewStatus = preview
+      ? playwrightTask ? "ready" : await verifiedAxPreview?.previewStatus(task)
+      : undefined;
     // `codex exec --json` projects the ROOT thread only, so a delegation shows
     // up on the stream as an empty `wait` and the child's work is invisible.
     // The child threads write their own rollout files naming this thread as
