@@ -30,7 +30,7 @@ import {
   findAxWorkspaceWriterRow, readAxMrAgentResult, releaseAxWorkspaceWriter,
 } from "./runtime/ax/workspace/ax-workspace-writer.ts";
 import { runAxExecution, sameAxExecution } from "./runtime/ax/execution/checkpoint.ts";
-import { importAxBrowserScreenshot } from "./ax-browser-artifact.ts";
+import { importAxBrowserScreenshot } from "./runtime/ax/browser-artifact.ts";
 import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
 import { createProxyTaskTokenRedactor, createProxyTaskTokenService } from "./proxy-task-token.ts";
