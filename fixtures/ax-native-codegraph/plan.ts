@@ -43,4 +43,35 @@ for (const mode of ["enabled", "disabled", "configured-grace", "configured-other
   });
   launches.push({ mode, workspace, execution, files, dockerCommand, prompt });
 }
-process.stdout.write(JSON.stringify(launches));
+const mode = "opencode";
+const workspace = `${executionRoot}/repositories/${mode}`;
+const executionId = "fixture-opencode";
+const home = `${executionRoot}/.ci-agent/executions/${executionId}/private`;
+const files: Array<{ path: string; content: string }> = [];
+const guest = {
+  writeFile: async (_ref, path, content) => { files.push({ path, content: Buffer.from(content).toString("base64") }); },
+} satisfies Pick<AxGuestClient, "writeFile">;
+const prompt = "Use CodeGraph to explore graphProof.";
+const command = { agent: "opencode" as const, workspace, extraArgs: ["--model", "fixture/proof"] };
+const env = {
+  OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_MODELS_FETCH: "1",
+  CODEGRAPH_INIT_ENABLED: "1", CODEGRAPH_INSTALL_ENABLED: "1", CODEGRAPH_TELEMETRY: "0",
+};
+const config = JSON.stringify({
+  provider: { fixture: {
+    npm: "@ai-sdk/openai-compatible", name: "Fixture",
+    options: { baseURL: "http://127.0.0.1:14189/opencode/v1", apiKey: "synthetic-codegraph-fixture-key" },
+    models: { proof: { name: "Fixture Proof", tool_call: true } },
+  } },
+});
+const configPath = ".config/opencode/opencode.json";
+const execution = await prepareAxAgentExecution(guest as AxGuestClient, ref, {
+  ...command,
+  installNativeCodeGraph: true, executionId, executionRoot, projectPath: "fixture/codegraph", prompt,
+  env: { ...env, XDG_CONFIG_HOME: `${home}/.config`, XDG_DATA_HOME: `${home}/.local/share`, XDG_CACHE_HOME: `${home}/.cache` },
+  privateFiles: [{ path: configPath, content: config }],
+});
+const dockerCommand = buildGitLabAuthPreflightRunnerCommand(buildRunnerCommand({
+  ...command, mode: "nonInteractive", supportsYolo: true,
+}), { consumePromptStdin: true, workspace, taskId: executionId });
+process.stdout.write(JSON.stringify([...launches, { mode, workspace, execution, files, dockerCommand, prompt, config, configPath, env }]));

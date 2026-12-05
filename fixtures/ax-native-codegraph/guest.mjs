@@ -41,7 +41,48 @@ function callTool(tool, model) {
     status: "completed", arguments: JSON.stringify({ query: "graphProof" }) }, model);
 }
 
+async function openCodeCompletion(request, reply) {
+  const receipt = wire.get("opencode");
+  if (!receipt || request.headers.authorization !== `Bearer ${key}`) return reply.writeHead(401).end();
+  try {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const { model, messages, tools } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const tool = tools?.find(entry => entry.function?.name.endsWith("codegraph_explore"));
+    const output = messages.find(message => message.role === "tool" && message.tool_call_id === "call_graph");
+    let delta = { content: "Read the fixed graph symbol." };
+    let finishReason = "stop";
+    if (output) {
+      const evidence = JSON.stringify(output.content);
+      assert(evidence.includes("proof.ts") && evidence.includes(marker), "OpenCode did not return the pinned source symbol");
+      receipt.sourceProof = true;
+      receipt.requests++;
+    } else if (tool) {
+      assert(!JSON.stringify(messages).includes(marker));
+      receipt.advertised = true;
+      receipt.requests++;
+      delta = { tool_calls: [{ index: 0, id: "call_graph", type: "function",
+        function: { name: tool.function.name, arguments: JSON.stringify({ query: "graphProof" }) } }] };
+      finishReason = "tool_calls";
+    } else {
+      // Auxiliary title requests do not count toward the tool-call receipt.
+      delta = { content: "CodeGraph fixture" };
+    }
+    const frame = (delta, reason) => ({
+      id: "chatcmpl_graph", object: "chat.completion.chunk", created: 1, model,
+      choices: [{ index: 0, delta, finish_reason: reason }],
+    });
+    const frames = [frame({ role: "assistant", ...delta }, null), frame({}, finishReason)];
+    return reply.writeHead(200, { "Content-Type": "text/event-stream" })
+      .end(frames.map(item => `data: ${JSON.stringify(item)}\n\n`).join("") + "data: [DONE]\n\n");
+  } catch (error) {
+    receipt.failure ??= error.message;
+    return reply.writeHead(400).end();
+  }
+}
+
 const upstream = createServer(async (request, reply) => {
+  if (request.method === "POST" && request.url === "/opencode/v1/chat/completions") return openCodeCompletion(request, reply);
   const mode = /^\/(enabled|disabled|configured-grace|configured-other)\/v1\/responses$/.exec(request.url)?.[1];
   if (!mode) return reply.writeHead(404).end();
   if (request.method !== "POST") return reply.writeHead(426).end();
@@ -169,12 +210,18 @@ async function testLaunch(launch) {
     const result = await exec("node", [
       "/opt/ci-agent/ax-execute.mjs", execution.requestPath, execution.directory, execution.requestHash,
     ], { cwd: workspace, timeout: 75_000, maxBuffer: 1024 * 1024 });
-    receipt.called = observedCodeGraphCall(result.stdout);
+    receipt.called = mode === "opencode" ? receipt.sourceProof : observedCodeGraphCall(result.stdout);
     const exit = JSON.parse(await readFile(path.join(execution.directory, "result.json"), "utf8"));
     assert.equal(exit.requestHash, execution.requestHash);
     assert.equal(exit.exitCode, 0);
     assert.equal((await git("rev-parse", "HEAD")).stdout.trim(), sha);
     assert.match(result.stderr, /codegraph init completed/);
+    if (mode === "opencode") {
+      assert.equal(receipt.advertised, true);
+      assert.equal(receipt.sourceProof, true);
+      assert.equal(receipt.requests, 2);
+      return { ...receipt, exitCode: exit.exitCode };
+    }
     if (mode.startsWith("configured-")) {
       const home = path.join(execution.directory, "private");
       const config = await readFile(path.join(home, ".codex/config.toml"), "utf8");
@@ -194,6 +241,12 @@ async function testLaunch(launch) {
     assert.equal(receipt.requests, (mode === "enabled" ? 2 : 1) + Number(Boolean(receipt.discovered)));
     return { ...receipt, exitCode: exit.exitCode };
   } catch (error) {
+    if (mode === "opencode") {
+      const stderr = await readFile(path.join(execution.directory, "stderr.log"), "utf8").catch(() => "");
+      const diagnostics = stderr.split("\n").filter(line => /error|mcp|codegraph|model/i.test(line))
+        .slice(-5).join("\n").replaceAll(key, "[fixture-key]").slice(-1200);
+      throw new Error(`AX OpenCode: requests=${receipt.requests}; ${receipt.failure ?? error.code ?? error.message}; ${diagnostics}`);
+    }
     const config = await readFile(path.join(execution.directory, "private/.codex/config.toml"), "utf8").catch(() => "");
     const mcpSection = config.includes("[mcp_servers.codegraph]");
     const setup = await readFile(path.join(execution.directory, "stdout.log"), "utf8").catch(() => "");
@@ -231,22 +284,36 @@ async function testDockerLaunch(launch) {
   const promptFile = path.join(home, "prompt.txt");
   await mkdir(codexHome, { recursive: true, mode: 0o700 });
   await writeFile(path.join(codexHome, "auth.json"), JSON.stringify({ OPENAI_API_KEY: key }), { mode: 0o600 });
+  if (mode === "opencode") {
+    const configPath = path.join(home, launch.configPath);
+    await mkdir(path.dirname(configPath), { recursive: true });
+    await writeFile(configPath, launch.config);
+  }
   await writeFile(promptFile, prompt, { mode: 0o600 });
   try {
     const { stdout } = await exec("/bin/sh", ["-c", 'exec "$@" < "$CODEGRAPH_FIXTURE_PROMPT_FILE"', "fixture",
       "/opt/ci-agent/runner-entrypoint.sh", ...dockerCommand], {
       cwd: workspace, timeout: 75_000, maxBuffer: 1024 * 1024,
       env: { ...process.env, HOME: home, CODEX_HOME: codexHome, CODEGRAPH_FIXTURE_PROMPT_FILE: promptFile,
-        CI_AGENT_RUNNER_AGENT: "codex", RTK_INIT_ENABLED: "0", CODEGRAPH_INIT_ENABLED: "1",
-        CODEGRAPH_INSTALL_ENABLED: mode === "enabled" ? "1" : "0", CODEGRAPH_TELEMETRY: "0" },
+        ...launch.env, XDG_CONFIG_HOME: path.join(home, ".config"),
+        XDG_DATA_HOME: path.join(home, ".local/share"), XDG_CACHE_HOME: path.join(home, ".cache"),
+        CI_AGENT_RUNNER_AGENT: mode === "opencode" ? "opencode" : "codex", RTK_INIT_ENABLED: "0", CODEGRAPH_INIT_ENABLED: "1",
+        CODEGRAPH_INSTALL_ENABLED: mode === "disabled" ? "0" : "1", CODEGRAPH_TELEMETRY: "0" },
     });
     assert.equal((await git("rev-parse", "HEAD")).stdout.trim(), sha);
+    if (mode === "opencode") {
+      assert.equal(receipt.advertised, true);
+      assert.equal(receipt.sourceProof, true);
+      assert.equal(receipt.requests, 2);
+      return sha;
+    }
     assert.equal(receipt.advertised, mode === "enabled");
     assert.equal(observedCodeGraphCall(stdout), mode === "enabled");
     assert.equal(receipt.sourceProof, mode === "enabled");
     assert.equal(receipt.requests, (mode === "enabled" ? 2 : 1) + Number(Boolean(receipt.discovered)));
     return sha;
   } catch (error) {
+    if (mode === "opencode") throw new Error(`Docker OpenCode: ${receipt.failure ?? error.message}`);
     const config = await readFile(path.join(codexHome, "config.toml"), "utf8").catch(() => "");
     const configured = /^\[mcp_servers\.codegraph\]$/m.test(config);
     const setup = String(error.stderr ?? "");
@@ -265,19 +332,44 @@ if (process.argv[2] === "--docker") {
     const [enabled, disabled] = launches;
     const sha = await testDockerLaunch(enabled);
     assert.equal(await testDockerLaunch(disabled), sha);
+    assert.equal(await testDockerLaunch(launches.find(launch => launch.mode === "opencode")), sha);
     process.stdout.write(`${sha}\n`);
   } finally {
     upstream.close();
   }
 } else {
-  let started = false;
+  let codexStarted = false;
+  let openCode;
   createServer(async (request, response) => {
     if (request.method === "GET" && request.url === "/readyz") return response.writeHead(200).end();
-    if (request.method !== "POST" || request.url !== "/codegraph" || started) return response.writeHead(404).end();
-    started = true;
+    if (request.url === "/opencode") {
+      // The router HTTP client gives each request 30 seconds. The sealed
+      // launch has its own deadline and can finish after the initiating request.
+      if (request.method === "POST" && !openCode) {
+        openCode = { status: 202, body: "" };
+        console.log("opencode-fixture-start");
+        void testLaunch(launches.find(launch => launch.mode === "opencode")).then(
+          receipt => {
+            openCode = { status: 200, body: JSON.stringify([receipt]) };
+            console.log("opencode-fixture-finished");
+          },
+          error => {
+            openCode = { status: 502, body: error.message };
+            console.log("opencode-fixture-error");
+          },
+        );
+      }
+      if (openCode && ["GET", "POST"].includes(request.method)) {
+        return response.writeHead(openCode.status).end(openCode.body);
+      }
+    }
+    if (request.method !== "POST" || request.url !== "/codegraph" || codexStarted) {
+      return response.writeHead(404).end();
+    }
+    codexStarted = true;
     try {
       const results = [];
-      for (const launch of launches) results.push(await testLaunch(launch));
+      for (const launch of launches.filter(launch => launch.mode !== "opencode")) results.push(await testLaunch(launch));
       response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(results));
     } catch (error) {
       response.writeHead(502).end(error.message);

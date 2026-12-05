@@ -33,6 +33,7 @@ jobs:
     env:
       KIND_CLUSTER_NAME: ax-codegraph
       KUBECTL_CONTEXT: kind-ax-codegraph
+      OPENCODE_FIXTURE_VERSION: 1.19.6
       SUBSTRATE_REVISION: 944abe3278b895ccbf5d45555a49dd0f2f6ceae7
       SUBSTRATE_ARCHIVE_SHA256: e00705eb7276df62d883524421c7c22e2efc387e87c4748718a4c167afb8be33
     steps:
@@ -74,13 +75,14 @@ jobs:
           graph="$(sed -n "s/^ARG CODEGRAPH_VERSION=//p" docker/runner.Dockerfile)"
           [[ "$codex" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$graph" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           image=localhost:5001/ax-codegraph:fixture
-          docker build --build-arg "CODEX_VERSION=$codex" --build-arg "CODEGRAPH_VERSION=$graph" -t "$image" -f - . <<'DOCKERFILE'
+          docker build --build-arg "CODEX_VERSION=$codex" --build-arg "CODEGRAPH_VERSION=$graph" --build-arg "OPENCODE_VERSION=$OPENCODE_FIXTURE_VERSION" -t "$image" -f - . <<'DOCKERFILE'
           FROM node:26-bookworm-slim
           ARG CODEX_VERSION
           ARG CODEGRAPH_VERSION
+          ARG OPENCODE_VERSION
           RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* \
-            && npm install -g "@openai/codex@$CODEX_VERSION" "@colbymchenry/codegraph@$CODEGRAPH_VERSION" \
-            && test "$(codex --version)" = "codex-cli $CODEX_VERSION" && codegraph version
+            && npm install -g "@openai/codex@$CODEX_VERSION" "@colbymchenry/codegraph@$CODEGRAPH_VERSION" "opencode-ai@$OPENCODE_VERSION" \
+            && test "$(codex --version)" = "codex-cli $CODEX_VERSION" && test "$(opencode --version)" = "$OPENCODE_VERSION" && codegraph version
           COPY docker/runner-entrypoint.sh /opt/ci-agent/ax-native-codegraph-install
           COPY --chmod=0755 docker/runner-entrypoint.sh /opt/ci-agent/runner-entrypoint.sh
           COPY docker/ax-native-codegraph-config.mjs /opt/ci-agent/ax-native-codegraph-config.mjs
@@ -101,7 +103,7 @@ jobs:
           [[ -z "$(docker ps -aq --filter "name=^/$container$")" ]]
           printf 'DOCKER_CODEGRAPH_FIXTURE_SHA=%s\n' "$sha" >> "$GITHUB_ENV"
           printf 'Docker verified CodeGraph at %s and removed the fixture container\n' "$sha"
-      - name: Verify a real Codex MCP tool call and Actor removal
+      - name: Verify Codex and OpenCode MCP tool calls and Actor removal
         working-directory: substrate
         run: |
           set -o pipefail
