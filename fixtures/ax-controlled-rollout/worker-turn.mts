@@ -420,7 +420,7 @@ try {
   if (withNativeWebtty) {
     stage = "native WebTTY lifecycle";
     const { verifyHostedWebtty } = await import("./webtty-session.mts");
-    await verifyHostedWebtty({ config, taskId: task.id, hostGitLab, backend, db: prisma, store,
+    await verifyHostedWebtty({ config, taskId: task.id, hostGitLab, fixtureWire, backend, db: prisma, store,
       queue, runner: docker, workspace: workspaceProvider, delivery: credentialDelivery,
       workerFinished: () => finished.has(task.id) });
   }

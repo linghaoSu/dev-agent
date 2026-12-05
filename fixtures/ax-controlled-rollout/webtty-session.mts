@@ -108,7 +108,7 @@ function openSocket(origin: string, pathname: string, cookies: string) {
 }
 
 export async function verifyHostedWebtty(input: {
-  config: AppConfig; taskId: string; hostGitLab: string; backend: Backend; db: PrismaClient;
+  config: AppConfig; taskId: string; hostGitLab: string; fixtureWire: string; backend: Backend; db: PrismaClient;
   store: PrismaTaskStore; queue: ReturnType<typeof createTaskQueue>; runner: DockerAgentRunner;
   workspace: WorkspaceProvider; delivery: CredentialDelivery; workerFinished: () => boolean;
 }) {
@@ -280,8 +280,18 @@ export async function verifyHostedWebtty(input: {
     assert.deepEqual(after.pty.binding, before.pty.binding);
     assert.equal((await store.getSession(taskId))?.id, row.id);
     assert(!next.hasReply("WEBTTY_FIXTURE_RESPONSE"));
-    next.send({ type: "input", data: "WEBTTY_FIXTURE_REQUEST\r" });
-    assert(await until("native synthetic answer", () => next.hasReply("WEBTTY_FIXTURE_RESPONSE") || undefined, 45_000));
+    const prompt = "WEBTTY_FIXTURE_REQUEST";
+    next.send({ type: "input", data: prompt });
+    await until("native editor echoed the WebTTY input", () => next.hasReply(prompt) || undefined, 25_000);
+    next.send({ type: "input", data: "\r" });
+    await until("native model received the submitted WebTTY input", async () => {
+      const response = await get(`${input.fixtureWire}/diagnostics`);
+      assert.equal(response.status, 200);
+      const { webttyRequests } = await response.json() as { webttyRequests?: number };
+      assert(typeof webttyRequests === "number");
+      return webttyRequests > 0 || undefined;
+    }, 45_000);
+    assert(await until("native synthetic answer", () => next.hasReply("WEBTTY_FIXTURE_RESPONSE") || undefined, 25_000));
     expectedExit = { task: after.execution.task, processId: after.processId };
     assert.equal((await post("close", { sessionId: row.id })).status, 200);
     async function requireCleanup(sessionId: string) {

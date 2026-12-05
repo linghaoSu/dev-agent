@@ -100,7 +100,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false } = {}) 
     connect: 0, denied: 0, deniedProtocol: 0, deniedHostname: 0, deniedPort: 0,
     deniedExpectedModel: 0, deniedKnownTelemetry: 0, deniedAlternateModel: 0, deniedOtherHostname: 0,
     tls: 0, tlsErrors: 0, tlsHttp1OrDefault: 0, requests: 0, postResponses: 0,
-    postModelMatch: 0, postResponseCreateType: 0, unauthorized: 0,
+    postModelMatch: 0, postResponseCreateType: 0, webttyRequests: 0, unauthorized: 0,
     upgrades: 0, upgradeResponses: 0, upgradeAuthenticated: 0,
     upgradeWebSocket13: 0, upgradeUnexpectedBytes: 0, upgrade426Flushed: 0,
     upgradeCleanClose: 0, upgradeUncleanClose: 0,
@@ -130,7 +130,10 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false } = {}) 
     try {
       const requestText = Buffer.concat(body).toString("utf8");
       const parsed = JSON.parse(requestText);
-      if (requestText.includes("WEBTTY_FIXTURE_REQUEST")) replyText = "WEBTTY_FIXTURE_RESPONSE";
+      if (requestText.includes("WEBTTY_FIXTURE_REQUEST")) {
+        wire.webttyRequests++;
+        replyText = "WEBTTY_FIXTURE_RESPONSE";
+      }
       if (parsed?.model === model) wire.postModelMatch++;
       if (parsed?.type === "response.create") wire.postResponseCreateType++;
     } catch { /* Preserve the fixture's existing HTTP response. */ }
