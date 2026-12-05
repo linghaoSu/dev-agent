@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { AxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import type { Task } from "@ci-agent/shared";
-import { sameAxExecution } from "./ax-execution.ts";
+import { sameAxExecution } from "./runtime/ax/execution/checkpoint.ts";
 import { AX_TERMINAL_CLEANUP_STATUSES, assertRunnerExecutionCheckpoint, hasRecoverableReportState, hasTerminalStatusNoteRecoveryState,
   isAxTerminalCleanupStatus, type AxTerminalCleanupStatus } from "./store.ts";
 import { databaseClock, taskFromRow, TERMINAL_TASK_STATUSES } from "./prisma-store.ts";
