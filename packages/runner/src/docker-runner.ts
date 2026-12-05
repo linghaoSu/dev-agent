@@ -10,7 +10,6 @@ import { closeSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Readable } from "node:stream";
-import { setTimeout as delay } from "node:timers/promises";
 
 import { createSecretRedactor, inertSecretRedactor, type SecretRedactor } from "@ci-agent/shared";
 import type { AgentName } from "@ci-agent/shared";
@@ -1155,7 +1154,7 @@ async function stopPlaywrightContainer(name: string, closed: () => boolean): Pro
   do {
     if (await dockerCommandSucceeds(args).catch(() => false)) return true;
     if (closed()) return false;
-    await delay(250, undefined, { ref: false });
+    await new Promise<void>(resolve => setTimeout(resolve, 250).unref());
   } while (Date.now() < deadline && !closed());
   return false;
 }
