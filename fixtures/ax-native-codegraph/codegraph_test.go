@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	corev1 "k8s.io/api/core/v1"
 )
 
 type codegraphReceipt struct {
@@ -54,28 +56,42 @@ func TestAXNativeCodeGraph(t *testing.T) {
 			}}
 		},
 	})
-	ref := resources.ActorRef{Atespace: demoAtespace, Name: "codegraph-" + ns.Name}
-	actor, err := api.CreateActor(ctx, &ateapipb.CreateActorRequest{Actor: &ateapipb.Actor{
-		Metadata: &ateapipb.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name}, ActorTemplate: e2e.TemplateRef(template),
-	}})
-	if err != nil {
-		t.Fatalf("create CodeGraph Actor: %v", err)
+	startActor := func(suffix string) (resources.ActorRef, *ateapipb.Actor, *ateapipb.WorkerAssignment) {
+		t.Helper()
+		ref := resources.ActorRef{Atespace: demoAtespace, Name: "codegraph-" + suffix + "-" + ns.Name}
+		actor, err := api.CreateActor(ctx, &ateapipb.CreateActorRequest{Actor: &ateapipb.Actor{
+			Metadata: &ateapipb.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name}, ActorTemplate: e2e.TemplateRef(template),
+		}})
+		if err != nil {
+			t.Fatalf("create %s Actor: %v", suffix, err)
+		}
+		t.Cleanup(func() {
+			cleanup, done := context.WithTimeout(context.Background(), time.Minute)
+			defer done()
+			_, _ = api.DeleteActor(cleanup, &ateapipb.DeleteActorRequest{Actor: ref.ToObjectRef(), AnyState: true})
+		})
+		if _, err := api.ResumeActor(ctx, &ateapipb.ResumeActorRequest{Actor: ref.ToObjectRef()}); err != nil {
+			t.Fatalf("resume %s Actor: %v", suffix, err)
+		}
+		running, err := api.GetActor(ctx, &ateapipb.GetActorRequest{Actor: ref.ToObjectRef()})
+		placement := running.GetStatus().GetWorkerAssignment()
+		if err != nil || running.GetMetadata().GetUid() != actor.GetMetadata().GetUid() ||
+			running.GetStatus().GetState() != ateapipb.ActorState_ACTOR_STATE_RUNNING ||
+			placement.GetWorkerNamespace() != ns.Name || placement.GetWorkerPool() != "codegraph" || placement.GetWorkerPodUid() == "" {
+			t.Fatalf("%s Actor did not reach the dedicated gVisor worker", suffix)
+		}
+		return ref, actor, placement
 	}
-	t.Cleanup(func() {
-		cleanup, done := context.WithTimeout(context.Background(), time.Minute)
-		defer done()
-		_, _ = api.DeleteActor(cleanup, &ateapipb.DeleteActorRequest{Actor: ref.ToObjectRef(), AnyState: true})
-	})
-	if _, err := api.ResumeActor(ctx, &ateapipb.ResumeActorRequest{Actor: ref.ToObjectRef()}); err != nil {
-		t.Fatalf("resume CodeGraph Actor: %v", err)
+	removeActor := func(ref resources.ActorRef) {
+		t.Helper()
+		if _, err := api.DeleteActor(ctx, &ateapipb.DeleteActorRequest{Actor: ref.ToObjectRef(), AnyState: true}); err != nil {
+			t.Fatalf("delete CodeGraph Actor: %v", err)
+		}
+		if _, err := api.GetActor(ctx, &ateapipb.GetActorRequest{Actor: ref.ToObjectRef()}); status.Code(err) != codes.NotFound {
+			t.Fatalf("Actor removal unconfirmed: %v", err)
+		}
 	}
-	running, err := api.GetActor(ctx, &ateapipb.GetActorRequest{Actor: ref.ToObjectRef()})
-	placement := running.GetStatus().GetWorkerAssignment()
-	if err != nil || running.GetMetadata().GetUid() != actor.GetMetadata().GetUid() ||
-		running.GetStatus().GetState() != ateapipb.ActorState_ACTOR_STATE_RUNNING ||
-		placement.GetWorkerNamespace() != ns.Name || placement.GetWorkerPool() != "codegraph" || placement.GetWorkerPodUid() == "" {
-		t.Fatal("CodeGraph Actor did not reach the dedicated gVisor worker")
-	}
+	ref, actor, placement := startActor("codex")
 	router, err := e2e.NewRouterClient(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +123,31 @@ func TestAXNativeCodeGraph(t *testing.T) {
 			t.Fatal("CodeGraph changed an existing optional startup setting or another configured MCP")
 		}
 	}
-	started, err := router.PostJSON(ctx, ref, "/opencode", []byte("{}"))
+	removeActor(ref)
+	openCodeRef, _, openCodePlacement := startActor("opencode")
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		discover, done := context.WithTimeout(context.Background(), 10*time.Second)
+		defer done()
+		live, err := api.GetActor(discover, &ateapipb.GetActorRequest{Actor: openCodeRef.ToObjectRef()})
+		t.Logf("opencode Actor state=%s api=%s", live.GetStatus().GetState(), status.Code(err))
+		tail, bytes := int64(160), int64(64*1024)
+		log, err := clients.K8s.CoreV1().Pods(openCodePlacement.GetWorkerNamespace()).GetLogs(
+			openCodePlacement.GetWorkerPod(), &corev1.PodLogOptions{TailLines: &tail, LimitBytes: &bytes},
+		).DoRaw(discover)
+		if err == nil {
+			for _, line := range strings.Split(string(log), "\n") {
+				for _, marker := range []string{"opencode-fixture-start", "opencode-fixture-finished", "opencode-fixture-error", "OOMKilled", "out of memory"} {
+					if strings.Contains(line, marker) {
+						t.Logf("opencode worker signal=%s", marker)
+					}
+				}
+			}
+		}
+	}()
+	started, err := router.PostJSON(ctx, openCodeRef, "/opencode", []byte("{}"))
 	if err != nil {
 		t.Fatalf("start OpenCode Guest call: %v", err)
 	}
@@ -124,7 +164,7 @@ func TestAXNativeCodeGraph(t *testing.T) {
 			t.Fatalf("OpenCode Guest did not produce a receipt: %v", openCodePoll.Err())
 		case <-time.After(time.Second):
 		}
-		response, err := router.Get(openCodePoll, ref, "/opencode")
+		response, err := router.Get(openCodePoll, openCodeRef, "/opencode")
 		if err != nil {
 			t.Fatalf("get OpenCode Guest receipt: %v", err)
 		}
@@ -149,12 +189,7 @@ func TestAXNativeCodeGraph(t *testing.T) {
 		!openCode.Called || !openCode.SourceProof || openCode.Requests != 2 || openCode.ExitCode != 0 {
 		t.Fatalf("OpenCode proof did not bind the same source revision and tool: %+v", openCode)
 	}
-	if _, err := api.DeleteActor(ctx, &ateapipb.DeleteActorRequest{Actor: ref.ToObjectRef(), AnyState: true}); err != nil {
-		t.Fatalf("delete CodeGraph Actor: %v", err)
-	}
-	if _, err := api.GetActor(ctx, &ateapipb.GetActorRequest{Actor: ref.ToObjectRef()}); status.Code(err) != codes.NotFound {
-		t.Fatalf("Actor removal unconfirmed: %v", err)
-	}
+	removeActor(openCodeRef)
 	t.Logf("ax-native-codegraph sha=%s actor=%s worker_pod=%s tool=codegraph_explore opencode=verified discovery=%t source=verified disabled=absent configured_grace=preserved other_mcp=preserved actor=removed",
 		on.SHA, actor.GetMetadata().GetUid(), placement.GetWorkerPodUid(), on.Discovered)
 }

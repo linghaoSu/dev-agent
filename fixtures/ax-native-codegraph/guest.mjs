@@ -347,9 +347,16 @@ if (process.argv[2] === "--docker") {
       // launch has its own deadline and can finish after the initiating request.
       if (request.method === "POST" && !openCode) {
         openCode = { status: 202, body: "" };
+        console.log("opencode-fixture-start");
         void testLaunch(launches.find(launch => launch.mode === "opencode")).then(
-          receipt => { openCode = { status: 200, body: JSON.stringify([receipt]) }; },
-          error => { openCode = { status: 502, body: error.message }; },
+          receipt => {
+            openCode = { status: 200, body: JSON.stringify([receipt]) };
+            console.log("opencode-fixture-finished");
+          },
+          error => {
+            openCode = { status: 502, body: error.message };
+            console.log("opencode-fixture-error");
+          },
         );
       }
       if (openCode && ["GET", "POST"].includes(request.method)) {
