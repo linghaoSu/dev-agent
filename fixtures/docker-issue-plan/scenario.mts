@@ -11,7 +11,8 @@ import { loadConfig } from "../../apps/server/src/config.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { taskAxSandboxRef } from "../../apps/server/src/ax-task-sandbox.ts";
-import { claimAxSandboxIdleSuspend, readAxMrAgentResult, releaseAxSandboxIdleSuspend } from "../../apps/server/src/ax-credential-reservation.ts";
+import { acquireAxManualCredentialReservation, axNativeCredentialKey, AxCredentialBusyError, claimAxSandboxIdleSuspend,
+  readAxMrAgentResult, releaseAxManualCredentialReservation, releaseAxSandboxIdleSuspend } from "../../apps/server/src/ax-credential-reservation.ts";
 import { readAxWorkerCapacityWait } from "../../apps/server/src/ax-refusal.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
 import { runnerContextReuseFromPayload } from "../../apps/server/src/context-reuse.ts";
@@ -20,6 +21,7 @@ import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../.
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { loadAxBackend } from "../../apps/server/src/startup-steps.ts";
+import { createDockerDisposableCredentialOwner } from "../../apps/server/src/runtime/docker/credential-reservation.ts";
 import { hasRecoverableReportState, hasTerminalStatusNoteRecoveryState, InMemoryStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { createWorkerPreparationDependencies } from "../../apps/server/src/worker.ts";
@@ -88,7 +90,18 @@ async function connectAx() {
   } };
 }
 const ax = axHost ? await connectAx() : undefined;
-const store = ax?.store ?? new InMemoryStore();
+async function connectDockerDatabase() {
+  const url = process.env.DATABASE_URL;
+  if (useAx || !url) return undefined;
+  assert.equal(new URL(url).hostname, "127.0.0.1");
+  const { PrismaClient } = await import("../../apps/server/node_modules/@prisma/client/index.js");
+  return new PrismaClient({ datasources: { db: { url } } });
+}
+const dockerDatabase = await connectDockerDatabase();
+const store = ax?.store ?? (dockerDatabase ? new PrismaTaskStore(dockerDatabase as unknown as PrismaTaskStoreClient) : new InMemoryStore());
+const credentialKey = axNativeCredentialKey("codex", enforceCredentialId("codex"));
+const ownDockerCredential = dockerDatabase ? createDockerDisposableCredentialOwner(dockerDatabase) : undefined;
+let dockerBinds = 0;
 const queue = createTaskQueue(undefined);
 const runner = ax?.backend.runner ?? new DockerAgentRunner();
 const user = { id: 1, username: "fixture", accessToken: "synthetic-oauth", email: "fixture@example.com",
@@ -109,6 +122,17 @@ const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies(
 const worker = await createEnforceWorker(store, config, runner, reporter, {
   enqueueTask, enqueueReportRetry,
   workspaceProvider, gitlabClient: client, ...(ax ? { ax: ax.backend.worker } : {}),
+  ...(dockerDatabase && ownDockerCredential ? {
+    ownDockerDisposableCredential: async claim => {
+      const reservation = await ownDockerCredential(claim);
+      return { ...reservation, async bind(container) {
+        if (!await reservation.bind(container)) return false;
+        await assert.rejects(acquireAxManualCredentialReservation(dockerDatabase, credentialKey), AxCredentialBusyError);
+        dockerBinds++;
+        return true;
+      } };
+    },
+  } : {}),
   ...(playwright ? { [useAx ? "axPlaywrightBrowser" : "dockerPlaywrightBrowser"]: (task: Task) => {
     assert.equal(task.project.id, 1);
     assert.equal(task.issue?.iid, 7);
@@ -265,6 +289,18 @@ async function releaseProvenActors(targets: typeof actorTasks) {
 }
 
 try {
+  if (dockerDatabase) {
+    step = "reject-docker-while-ax-owns-credential";
+    const axReservation = await acquireAxManualCredentialReservation(dockerDatabase, credentialKey);
+    try {
+      const blocked = await command("/plan revise Verify credential exclusion.", 100, "FAILED");
+      assert.match(blocked.errorMessage ?? "", /native Codex credential is already in use/);
+      assert.equal(dockerBinds, 0);
+    } finally {
+      await releaseAxManualCredentialReservation(dockerDatabase, axReservation);
+    }
+  }
+  step = "initial-plan";
   const initial = await command("/plan revise Draft an implementation plan.", 101, "COMPLETED");
   const initialArtifact = await store.getIssuePlanArtifactForTask(initial.id);
   assert(initialArtifact);
@@ -394,6 +430,11 @@ try {
     assert.equal(actorTasks.length, 4);
     await releaseProvenActors(actorTasks.slice(3));
   }
+  if (dockerDatabase) {
+    assert(dockerBinds >= 4);
+    assert.equal(await dockerDatabase.axCredentialReservation.count({ where: { key: credentialKey } }), 0);
+    console.log("Ordinary Docker Issue workers bound and released the shared AX credential key");
+  }
   console.log(`${ax ? "AX" : "Docker"} Issue fixture completed image=${image} base=${git.head} drafts=1`);
 } catch (error) {
   failedScenario = true;
@@ -414,7 +455,7 @@ try {
   }, 15_000);
   try {
     const alwaysClose = [() => worker.shutdown(5_000), () => queue.close(), () => app.close(),
-      () => git.close(), () => ax?.close(), () => {
+      () => git.close(), () => ax?.close(), () => dockerDatabase?.$disconnect(), () => {
         if (playwright && !ax) execFileSync("sudo", ["chown", "-R", fixtureUid, browserRoot]);
         return rm(root, { recursive: true, force: true });
       }];
