@@ -43,7 +43,7 @@ WORKDIR /build
 COPY apps/server/src ./apps/server/src
 # Same esbuild version as tsx in pnpm-lock.yaml; compiler stays out of the final image.
 RUN npm install --prefix /build-tools --no-audit --no-fund esbuild@0.28.0 \
-    && /build-tools/node_modules/.bin/esbuild apps/server/src/ax-workspace-command.ts \
+    && /build-tools/node_modules/.bin/esbuild apps/server/src/runtime/ax/workspace/ax-workspace-command.ts \
        --bundle --platform=node --target=node26 --format=esm --outfile=/out/ax-workspace.mjs
 
 FROM node26 AS guest-smoke

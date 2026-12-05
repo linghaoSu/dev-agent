@@ -5,7 +5,7 @@ import { connect, constants, createServer } from "node:http2";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
-import { runAxExecution } from "../../apps/server/src/ax-execution.ts";
+import { runAxExecution } from "../../apps/server/src/runtime/ax/execution/checkpoint.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { createTaskRedactor } from "../../packages/shared/src/index.ts";
 import { AxGuestClient } from "../../packages/runner/src/ax/guest.ts";

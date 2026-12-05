@@ -4,6 +4,9 @@
  * modules/review-view/hover.ts、hover-go.ts 保留同名再导出。
  */
 
+/** 代码索引工具与悬停提取器同目录安装。 */
+export const CODE_INDEX_EXTRACTOR_PATH = "/usr/local/lib/ci-agent/ci-agent-code-index.mjs";
+
 export const HOVER_EXTRACTOR_PATH = "/usr/local/lib/ci-agent/ci-agent-hover-ts.mjs";
 
 /** 镜像自带的 TypeScript，项目没装 typescript 时悬停与代码索引用它。 */

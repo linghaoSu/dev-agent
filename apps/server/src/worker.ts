@@ -120,7 +120,7 @@ import type { AgentCredentialRecord, CredentialMethod, TaskStore, UpdateTaskPatc
 import { isAxTerminalCleanupStatus, PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
 import { AX_WORKER_CAPACITY_WAIT_KEY, AxDeterministicRefusalError, AxWorkerCapacityWaitError, axDeterministicRefusalMessage, axRefusal,
   readAxWorkerCapacityWait } from "./ax-refusal.ts";
-import { AxRoundOutput } from "./ax-round-output.ts";
+import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";
 import { headMovedDispatcher } from "./module-request-hooks.ts";
 import type { ModuleLifecycleHooks } from "./ports/module-hooks.ts";
 import { headChangeCategory, interruptOldHeadTasks, revokeSupersededTaskProxyTokens } from "./head-change.ts";
@@ -149,7 +149,7 @@ import type { AxPublishedReviewEvidence } from "./ax-mr-ask-published-review.ts"
 // Type-only: the controlled modules are imported dynamically on the AX path, so
 // a Docker Worker never loads them.
 import type { TaskControlAxMrWriteScope, TaskControlState } from "./task-control.ts";
-import type { ControlledMrLocalProof } from "./ax-workspace-types.ts";
+import type { ControlledMrLocalProof } from "./runtime/ax/workspace/ax-workspace-types.ts";
 
 type WorkerWorkspaceProvider =
   Pick<WorkspaceProvider, "prepareMergeRequest" | "prepareIssue" | "isWorkspaceDirty" | "discardIssueWorkspace"> &
@@ -176,7 +176,7 @@ type DraftMergeRequestClient = {
   getCurrentUser?(signal?: AbortSignal): Promise<{ id?: number; username?: string }>;
   // 1.2 M8d-4: only the reads the worker itself makes (the lifecycle head after a push, the incremental re-review's base,
   // the profile's diffs); the review view's other reads go through its handler's deps since M8d-3.
-} & Partial<Pick<GitLabClient, "getMergeRequest" | "getMergeRequestDiscussion" | "listMergeRequestDiffs" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">>;
+} & Partial<Pick<GitLabClient, "getMergeRequest" | "getMergeRequestDiscussion" | "getMergeRequestNote" | "listMergeRequestDiffs" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">>;
 
 
 /** A custom gateway task's per-task token could not be issued (phase2 2.8 N7b); the cause is in the task log. */
@@ -314,7 +314,7 @@ export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionReco
   image: string;
   workerOptIn?: string;
   resources?: import("@ci-agent/runner/src/ax/client.ts").AxTask["spec"]["resources"];
-  workspaceConfig: import("./ax-workspace-types.ts").AxWorkspaceInput["config"];
+  workspaceConfig: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceInput["config"];
   timeoutMs: number;
   backendStop?: import("./ax-controlled-backend-stop.ts").AxControlledBackendStopAdapter;
   controlled?: {
@@ -1966,7 +1966,7 @@ export class Worker {
         ): Promise<number> => {
           // Only a run whose output is parsed takes it (!662 review): runMain while it captures, or a handler's round. An
           // ordinary AX run (a review, a fix) passes none, so its output is never held.
-          // Collected within bounds per stream (ax-round-output.ts), whichever AX path runs it (native or provider).
+          // Collected within bounds per stream (runtime/ax/execution/round-output.ts), whichever AX path runs it (native or provider).
           const captured = state.reviewViewRoundLogs;
           const capturedOutput = !axOutput && captured ? new AxRoundOutput() : undefined;
           const roundOutput = axOutput ?? (capturedOutput ? (stream: "stdout" | "stderr", message: string) => capturedOutput.push(stream, message) : undefined);
@@ -2275,7 +2275,7 @@ export class Worker {
             await this.persistPromptComposition(executionTask.id, lastPromptComposition, lastPromptBlockTexts, state.persistRedactor);
             const held: Array<{ stream: AgentLog["stream"]; message: string }> = [];
             // On AX the round's output is already in the log (the execution's checkpoints): kept apart, within bounds per
-            // stream (ax-round-output.ts), never persisted again.
+            // stream (runtime/ax/execution/round-output.ts), never persisted again.
             const axHeld = admitted.ax ? new AxRoundOutput() : undefined;
             let exitCode: number | undefined;
             let runError: unknown;
@@ -3630,11 +3630,13 @@ export class Worker {
     const { loadAxMrAskPublishedReview } = await import("./ax-mr-ask-published-review.ts");
     const redactor = this.persistRedactorFor([]);
     return loadAxMrAskPublishedReview({
-      task, signal, reviewTaskId, store: this.store, botUsername: this.config.botUsername, redact: value => redactor.redact(value),
+      task, signal, reviewTaskId,
+      store: this.store, botUsername: this.config.botUsername, redact: value => redactor.redact(value),
       gitlab: {
         getCurrentUser: gitlab.getCurrentUser.bind(gitlab),
         getMergeRequest: gitlab.getMergeRequest.bind(gitlab),
         getMergeRequestDiscussion: gitlab.getMergeRequestDiscussion.bind(gitlab),
+        getMergeRequestNote: gitlab.getMergeRequestNote?.bind(gitlab),
       },
     }).catch(error => {
       signal.throwIfAborted();
@@ -5318,7 +5320,7 @@ export class Worker {
   }
 
   /** AX only: runs an Issue workspace operation inside the task's sandbox, redacting the execution's own tokens. */
-  private async operateIssueAxWorkspace(task: Task, runOwner: string, operation: import("./ax-workspace-types.ts").AxWorkspaceOperation, signal?: AbortSignal) {
+  private async operateIssueAxWorkspace(task: Task, runOwner: string, operation: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceOperation, signal?: AbortSignal) {
     const ax = this.axFor(task)!;
     const current = await this.store.getTask(task.id) ?? task;
     const { readAxMrAgentResult } = await import("./ax-credential-reservation.ts");
@@ -6616,7 +6618,7 @@ export class Worker {
     }
     if (!task.mergeRequest || !task.headSha) throw new Error("Review view task has no merge request head");
     const requiredShas = (await handler.snapshotShas?.(task, this.preparation.taskHandlers!.ports)) ?? [];
-    const { axCommitsWorkspaceSource } = await import("./ax-workspace-commits.ts");
+    const { axCommitsWorkspaceSource } = await import("./runtime/ax/workspace/ax-workspace-commits.ts");
     // Checked here (assertAxCommitsSource), before any AX record; prepareTaskAxWorkspace checks it again before upload.
     const source = axCommitsWorkspaceSource(task, requiredShas);
     const host = await this.prepareSnapshotTask(task, runOwner, { requiredShas: async () => requiredShas, record: false });
@@ -6712,11 +6714,13 @@ export class Worker {
         return undefined;
       }
       // The code index service, through the review context port (consolidation-plan-2026-11 §2.3); none → review it all.
-      const codeImpact = found ? await this.preparation.reviewContext?.codeImpact?.snapshot(task.project.id, task.headSha, found.review.headSha!) : undefined;
-      const readGitEvidence = ax && found ? async () => {
+      const codeImpactProvider = this.preparation.reviewContext?.codeImpact;
+      const codeImpact = !ax && found ? await codeImpactProvider?.snapshot(task.project.id, task.headSha, found.review.headSha!) : undefined;
+      const withAxEvidence = ax && found && codeImpactProvider ? async <T,>(
+        read: (guest: WorkerAxRuntime["guest"], task: import("@ci-agent/runner/src/ax/client.ts").AxTaskRef) => Promise<T>,
+      ) => {
         const { taskAxSandboxRef } = await import("./ax-task-sandbox.ts");
         const { readClaimedAxWorkspaceTask } = await import("./ax-task-workspace.ts");
-        const { readAxIncrementalReviewGit } = await import("./ax-review-incremental.ts");
         const taskRef = taskAxSandboxRef(task);
         const claimed = async () => {
           const current = await readClaimedAxWorkspaceTask({ store: this.store, db: ax.db, guest: ax.guest, taskRef,
@@ -6732,15 +6736,23 @@ export class Worker {
           return current.runnerExecution;
         };
         const checkpoint = await claimed();
-        const evidence = await readAxIncrementalReviewGit({
-          guest: ax.guest, task: taskRef, workspace: task.workspacePath!,
-          fromHeadSha: found.review.headSha!, toHeadSha: task.headSha!, baseSha, signal,
-        });
+        const evidence = await read(ax.guest, taskRef);
         const current = await claimed();
         if (current.revision !== checkpoint.revision || current.execution.requestHash !== checkpoint.execution.requestHash ||
             current.execution.executionId !== checkpoint.execution.executionId) throw new Error("AX review preparation changed");
         return evidence;
       } : undefined;
+      const readGitEvidence = withAxEvidence && found ? () => withAxEvidence(async (guest, taskRef) =>
+        (await import("./ax-review-incremental.ts")).readAxIncrementalReviewGit({
+          guest, task: taskRef, workspace: task.workspacePath!,
+          fromHeadSha: found.review.headSha!, toHeadSha: task.headSha!, baseSha, signal,
+        })) : undefined;
+      const readCodeImpact = withAxEvidence && found && codeImpactProvider
+        ? () => codeImpactProvider.snapshot(task.project.id, task.headSha!, found.review.headSha!, shas =>
+          withAxEvidence(async (guest, taskRef) => (await import("./ax-review-code-index.ts")).buildAxReviewCodeIndexes({
+            guest, task: taskRef, workspace: task.workspacePath!, head: task.headSha!, shas, signal,
+          })))
+        : undefined;
       const decision = await decideIncrementalReview({
         config,
         task,
@@ -6751,6 +6763,7 @@ export class Worker {
           : undefined,
         ...(codeImpact ? { codeImpact } : {}),
         ...(readGitEvidence ? { readGitEvidence } : {}),
+        ...(readCodeImpact ? { readCodeImpact } : {}),
       });
       if (decision.kind === "full") {
         await log(`增量重审：全量审查（${decision.reason}）`);
