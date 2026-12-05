@@ -288,7 +288,9 @@ async function scenario(complete: boolean, receipt?: "recover" | "closed") {
       assert.equal((await db.task.updateMany({ where: { id: task.id, runOwner: original.owner, status: "RUNNING" },
         data: { runClaimUntil: new Date(0) } })).count, 1);
       if (receipt === "closed") {
-        assert.equal((await store.closeMergeRequestLifecycle(task.project.id, iid))?.status, "CLOSED");
+        const current = await store.getTask(task.id);
+        assert(current?.project.id === 1 && current.mergeRequest?.iid === iid && current.status === "RUNNING");
+        assert.equal((await store.closeMergeRequestLifecycle(current.project.id, iid))?.status, "CLOSED");
       }
       const replacement = start(receipt === "closed" ? "receipt-closed" : "receipt-recover");
       await observe("recovered receipt report", async () => replacement.child.exitCode ?? undefined);
