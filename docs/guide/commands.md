@@ -222,7 +222,8 @@ Applies only when the deployment sets `RUNNER_BACKEND=ax`, or the operator has p
 | `/session` | Developers and above can sign in with their own GitLab OAuth account, grant write access, and open WebTTY from a resumable AX task in the console. Developers can also post `/session open` on an MR. The owner closes the session in the console. |
 | Review views (generated after a review, regenerated on the page, version comparisons) | Supported. A view resumes its review's session in its first round; for the differences from Docker see "Review views" below |
 | `/ask` | On ordinary AX, ask about the current diff and your published Codex OAuth review. The answer appears on that MR. |
-| `/ci-rebase`, automatic project profile harvests, interface change notices | Not supported (see below) |
+| `/ci-rebase` | Supported with the triggering user’s GitLab OAuth and permission to push the source branch. AX pins the source and target commits before publishing. |
+| Automatic project profile harvests, interface change notices | Not supported (see below) |
 
 **Asking about a published AX review.** Sign in with the GitLab account that ran the Codex OAuth review. Post `/ask your question` on that MR while its reviewed commit is current. If your terminal is open, close it in the console first. This command uses the current diff and your published findings. If a finding used in the answer changes or is deleted while the task runs, the answer is withheld. To try again, post a new `/ask` comment on the MR. Without a webhook secret, GitLab must confirm the author and that the comment was posted for the current revision within the last 15 minutes. For private terminal history, keep asking in WebTTY. When your public review reported no findings, the answer uses the current diff alone.
 
