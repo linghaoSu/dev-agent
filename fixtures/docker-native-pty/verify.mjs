@@ -62,8 +62,8 @@ async function verify(mode, invocation) {
   }
 }
 
-await verify("fresh Docker session", ["run", "--rm", "-i", "--network", "none", ...mounts, "--entrypoint", command[0], image, ...command.slice(1)]);
-const retained = run("run", "-d", "--network", "none", ...mounts, "--entrypoint", "sleep", image, "120");
+await verify("fresh Docker session", ["run", "--rm", "-i", "--platform", "linux/amd64", "--network", "none", ...mounts, "--entrypoint", command[0], image, ...command.slice(1)]);
+const retained = run("run", "-d", "--platform", "linux/amd64", "--network", "none", ...mounts, "--entrypoint", "sleep", image, "120");
 try {
   await verify("retained Docker session", ["exec", "-i", retained, ...command]);
   assert.equal(run("inspect", "--format", "{{.State.Running}}", retained), "true");

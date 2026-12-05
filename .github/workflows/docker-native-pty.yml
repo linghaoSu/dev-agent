@@ -25,5 +25,5 @@ jobs:
           node-version: '26'
       - name: Verify fresh and retained native sessions
         run: |
-          docker pull "$FIXTURE_RUNNER_IMAGE"
+          docker pull --platform linux/amd64 "$FIXTURE_RUNNER_IMAGE"
           node fixtures/docker-native-pty/verify.mjs
