@@ -99,6 +99,37 @@ describe("public AX MR ask review context", () => {
     expect(f.gitlab.getMergeRequestDiscussion).toHaveBeenCalledOnce();
   });
 
+  it("uses only the diff after verifying an original public zero-findings receipt", async () => {
+    const f = fixture();
+    const source = { ...report, statusNoteId: "30", publishedReviewDiscussions: [] };
+    const note = { ...visible, body: [
+      "<!-- ci-agent:comment-kind=status trigger=SLASH_REVIEW -->",
+      `<!-- ci-agent:review-result=empty task=review head=${headSha} -->`,
+      "- 状态: `COMPLETED`",
+      `- 提交 SHA: \`${headSha}\``,
+      "- 完整任务记录: https://agent.example/?task=review",
+      "#### 审查结果",
+      "无明显问题，审查通过。",
+    ].join("\n") };
+    const getMergeRequestNote = vi.fn(async () => note);
+    f.store.getTask.mockResolvedValue(source);
+    const input = { ...f, reviewTaskId: source.id, gitlab: { ...f.gitlab, getMergeRequestNote } };
+
+    const result = await loadAxMrAskPublishedReview(input);
+    expect(result).toEqual({ text: "", fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(f.gitlab.getMergeRequestDiscussion).not.toHaveBeenCalled();
+    expect(f.store.getLatestReviewView).not.toHaveBeenCalled();
+    getMergeRequestNote.mockResolvedValueOnce({ ...note, body: note.body + "\nEdited" });
+    expect((await loadAxMrAskPublishedReview(input))?.fingerprint).toBe(result?.fingerprint);
+    const [header, marker, ...body] = note.body.split("\n");
+    getMergeRequestNote.mockResolvedValueOnce({ ...note, body: [header, ...body, marker].join("\n") });
+    expect(await loadAxMrAskPublishedReview(input)).toBeUndefined();
+    getMergeRequestNote.mockResolvedValueOnce({ ...note, internal: true });
+    expect(await loadAxMrAskPublishedReview(input)).toBeUndefined();
+    getMergeRequestNote.mockResolvedValueOnce({ ...note, body: note.body.replace(headSha, "c".repeat(40)) });
+    expect(await loadAxMrAskPublishedReview(input)).toBeUndefined();
+  });
+
   it("propagates cancellation while the GitLab bot identity body is pending", async () => {
     const f = fixture();
     const controller = new AbortController();
@@ -112,7 +143,7 @@ describe("public AX MR ask review context", () => {
     expect(f.gitlab.getMergeRequest).not.toHaveBeenCalled();
   });
 
-  it("keeps zero-findings and summary-only reviews eligible for a question without review-note context", async () => {
+  it("does not infer a zero-findings receipt from an empty legacy view", async () => {
     const f = fixture();
     f.store.getLatestReviewView.mockResolvedValueOnce({ ...view, findingDiscussions: [] });
     expect(await loadAxMrAskPublishedReview(f)).toBeUndefined();

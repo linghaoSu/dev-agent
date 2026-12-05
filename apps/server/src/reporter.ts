@@ -248,6 +248,9 @@ export class GitLabReporter {
     if (await this.writeAutoFixDiscussionReply(task, logs, taskUrl, "success")) {
       return undefined;
     }
+    const extraction = reviewOutcomeFromTranscript(parseAgentTranscript(logs), task);
+    const noFindings = triggerTraits(task.trigger).mrContext === "review" &&
+      extraction.comments.length === 0 && extraction.funnel.parsedBlocks > 0 && !extraction.parseFailure;
     await this.writeTaskNote(
       task,
       formatGitLabTaskNote({
@@ -263,13 +266,14 @@ export class GitLabReporter {
         ...(options.reviewViewDeferred ? { reviewViewDeferred: true } : {}),
         ...(options.hiddenFindingIndexes?.length ? { hiddenFindingIndexes: options.hiddenFindingIndexes } : {}),
         ...(options.footerLines?.length ? { footerLines: [...options.footerLines] } : {}),
+        zeroFindings: noFindings && status === "COMPLETED",
       }),
       { confirmLostUpdateAck: task.trigger === "SLASH_REVIEW" && savedRunnerRoute(task) !== "ax" },
     );
     if (await this.writeReviewFollowupReply(task, logs, taskUrl, "success")) {
       return undefined;
     }
-    return this.writeReviewDiscussions(task, parseAgentTranscript(logs), taskUrl, new Set(options.hiddenFindingIndexes ?? []));
+    return this.writeReviewDiscussions(task, extraction, taskUrl, new Set(options.hiddenFindingIndexes ?? []), noFindings);
   }
 
   /**
@@ -490,19 +494,22 @@ export class GitLabReporter {
 
   private async writeReviewDiscussions(
     task: Task,
-    transcript: AgentTranscriptItem[],
+    { comments, funnel, parseFailure }: ReviewExtraction,
     taskUrl: string,
-    filtered: ReadonlySet<number> = new Set(),
+    filtered: ReadonlySet<number>,
+    noFindings: boolean,
   ): Promise<ReviewReportOutcome | undefined> {
     if (!task.mergeRequest || !this.client.createMergeRequestDiscussion) {
       return undefined;
     }
-    const { comments, funnel, parseFailure } = reviewOutcomeFromTranscript(transcript, task);
     // The failure record is observability only: it is produced *before* the
     // early return below and returned on every path, so a message that both
     // failed schema validation and yielded zero comments still leaves a trace.
     const outcome = reportOutcomeOf({ comments, funnel, parseFailure }, task);
     if (comments.length === 0) {
+      if (noFindings) {
+        return { ...outcome, findingDiscussions: [] };
+      }
       return outcome;
     }
 
@@ -1285,6 +1292,11 @@ function effortNoteLine(
 /** §20.5: after the link of a view generated on its first open. */
 export const REVIEW_VIEW_DEFERRED_NOTE_HINT = "（首次打开时生成，约需几分钟）";
 
+/** Machine-readable acknowledgement placed before agent content in the public note. */
+export function zeroFindingsStatusMarker(task: Pick<Task, "id" | "headSha">): string {
+  return `<!-- ci-agent:review-result=empty task=${encodeURIComponent(task.id)} head=${task.headSha} -->`;
+}
+
 export function formatGitLabTaskNote(input: {
   task: Task;
   status: string;
@@ -1301,6 +1313,7 @@ export function formatGitLabTaskNote(input: {
   footerLines?: string[];
   /** Review findings (by index) the digest must not list: the ones the output filter held back. */
   hiddenFindingIndexes?: readonly number[];
+  zeroFindings?: boolean;
 }): string {
   const target = input.task.mergeRequest
     ? `MR !${input.task.mergeRequest.iid}`
@@ -1332,6 +1345,7 @@ export function formatGitLabTaskNote(input: {
   const digest = buildGitLabDigest(transcript, new Set(input.hiddenFindingIndexes ?? []));
   const body = [
     `<!-- ci-agent:comment-kind=status trigger=${input.task.trigger} -->`,
+    ...(input.zeroFindings && input.task.headSha ? [zeroFindingsStatusMarker(input.task)] : []),
     "",
     `### ${localizedTaskTitle(input.title)}`,
     "",

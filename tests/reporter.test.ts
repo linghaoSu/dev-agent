@@ -1820,6 +1820,7 @@ describe("GitLabReporter", () => {
         createMergeRequestNote: async (request) => {
           notes.push(request);
         },
+        createMergeRequestDiscussion: async () => { throw new Error("unexpected finding"); },
         createIssueNote: async () => {
           throw new Error("unexpected issue note");
         },
@@ -1827,8 +1828,8 @@ describe("GitLabReporter", () => {
       "https://bot.example/tasks/task-1",
     );
 
-    await reporter.reportSuccess(
-      baseTask({ headSha: "head-sha", lastReviewedSha: "head-sha" }),
+    const outcome = await reporter.reportSuccess(
+      baseTask({ headSha: "a".repeat(40) }),
       [
         agentLog(
           "stdout",
@@ -1844,7 +1845,9 @@ describe("GitLabReporter", () => {
       ],
     );
 
+    expect(outcome?.findingDiscussions).toEqual([]);
     const body = notes[0]?.body ?? "";
+    expect(body.split("\n")[1]).toBe(`<!-- ci-agent:review-result=empty task=task-1 head=${"a".repeat(40)} -->`);
     expect(body).toContain("#### 变更摘要\n本 MR 只调整文档说明，没有需要发起 discussion 的问题。");
     expect(body).toContain("#### 审查结果\n无明显问题，审查通过。");
     expect(body).not.toContain("审查完成，未返回结构化审查评论。");

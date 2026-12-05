@@ -176,7 +176,7 @@ type DraftMergeRequestClient = {
   getCurrentUser?(signal?: AbortSignal): Promise<{ id?: number; username?: string }>;
   // 1.2 M8d-4: only the reads the worker itself makes (the lifecycle head after a push, the incremental re-review's base,
   // the profile's diffs); the review view's other reads go through its handler's deps since M8d-3.
-} & Partial<Pick<GitLabClient, "getMergeRequest" | "getMergeRequestDiscussion" | "listMergeRequestDiffs" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">>;
+} & Partial<Pick<GitLabClient, "getMergeRequest" | "getMergeRequestDiscussion" | "getMergeRequestNote" | "listMergeRequestDiffs" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">>;
 
 
 /** A custom gateway task's per-task token could not be issued (phase2 2.8 N7b); the cause is in the task log. */
@@ -3630,11 +3630,13 @@ export class Worker {
     const { loadAxMrAskPublishedReview } = await import("./ax-mr-ask-published-review.ts");
     const redactor = this.persistRedactorFor([]);
     return loadAxMrAskPublishedReview({
-      task, signal, reviewTaskId, store: this.store, botUsername: this.config.botUsername, redact: value => redactor.redact(value),
+      task, signal, reviewTaskId,
+      store: this.store, botUsername: this.config.botUsername, redact: value => redactor.redact(value),
       gitlab: {
         getCurrentUser: gitlab.getCurrentUser.bind(gitlab),
         getMergeRequest: gitlab.getMergeRequest.bind(gitlab),
         getMergeRequestDiscussion: gitlab.getMergeRequestDiscussion.bind(gitlab),
+        getMergeRequestNote: gitlab.getMergeRequestNote?.bind(gitlab),
       },
     }).catch(error => {
       signal.throwIfAborted();
