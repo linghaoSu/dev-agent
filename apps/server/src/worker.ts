@@ -4151,8 +4151,8 @@ export class Worker {
         writtenTask = successTask;
         writtenLogs = logs;
       } else if (isReportFailureStatus(claimedTask.status)) {
-        await this.withReportWritebackTimeout(() =>
-          this.reporter?.reportFailure(reportTask, reportTask.errorMessage ?? claimedTask.errorMessage ?? "Task failed")
+        await this.withReportWritebackTimeout(signal =>
+          this.reportFailure(reportTask, reportTask.errorMessage ?? claimedTask.errorMessage ?? "Task failed", signal)
         );
       } else {
         return;
@@ -4268,7 +4268,7 @@ export class Worker {
         await this.store.addLog(reportTask.id, "system", `Report writeback skipped because task is ${reportTask.status}`);
         return;
       }
-      await this.withReportWritebackTimeout(() => this.reporter?.reportFailure(reportTask, errorMessage));
+      await this.withReportWritebackTimeout(signal => this.reportFailure(reportTask, errorMessage, signal));
     } catch (error) {
       await this.handleReportWritebackError(sendingTask, error, {
         baseTime: now,
@@ -4278,6 +4278,19 @@ export class Worker {
       return;
     }
     await this.markReportReportedSafely(sendingTask, sendingTask.reportAttempts ?? 0);
+  }
+
+  private async reportFailure(task: Task, errorMessage: string, signal: AbortSignal): Promise<void> {
+    const reporter = this.reporter;
+    if (!reporter) return;
+    let target = task;
+    if (axPublicMrQuestionFromTask(task) && !task.statusNoteId && task.statusNoteState === "RETRYABLE") {
+      if (!await this.axPublicMrQuestionAuthorized(task, signal)) {
+        throw new AxDeterministicRefusalError("AX 公开问答的 MR、评论或登录授权已变更");
+      }
+      target = await ensurePublicQuestionStatusNote(task, this.store, reporter, signal);
+    }
+    await reporter.reportFailure(target, errorMessage);
   }
 
   private async handleReportWritebackError(

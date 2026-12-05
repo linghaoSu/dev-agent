@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAxMergeRequestAsk } from "./runner-route.ts";
+import { REPORT_FAILURE_STATUSES } from "./worker-support/report-status.ts";
 import { readRetainedReviewTranscript } from "./runtime/docker/retained-review-transcript.ts";
 import {
   Prisma,
@@ -1559,11 +1560,14 @@ export class PrismaTaskStore implements TaskStore {
         id,
         statusNoteId: null,
         ...(reportClaim ? {
-          status: { in: ["COMPLETED", "COMPLETED_WITH_POLICY_VIOLATION"] },
           reportStatus: "SENDING",
           reportAttempts: reportClaim.reportAttempts,
           nextReportAt: new Date(reportClaim.nextReportAt),
-          OR: [{ statusNoteState: null }, { statusNoteState: "RETRYABLE" }],
+          OR: [
+            { status: { in: ["COMPLETED", "COMPLETED_WITH_POLICY_VIOLATION"] },
+              OR: [{ statusNoteState: null }, { statusNoteState: "RETRYABLE" }] },
+            { status: { in: [...REPORT_FAILURE_STATUSES] }, statusNoteState: "RETRYABLE" },
+          ],
         } : {
           status: { in: ["PENDING", "RUNNING"] },
           statusNoteState: null,

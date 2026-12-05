@@ -5,6 +5,7 @@ import { classifyGitLabReportError, nextReportDelayMs, type GitLabReporter } fro
 import { isAxMergeRequestAsk } from "./runner-route.ts";
 import type { TaskStore, UpdateTaskPatch } from "./store.ts";
 import { StatusNoteCreationInProgressError } from "./worker-support/misc.ts";
+import { isReportableStatus, isReportSuccessStatus } from "./worker-support/report-status.ts";
 
 const STATUS_NOTE_WRITEBACK_TIMEOUT_MS = 45_000;
 /**
@@ -255,7 +256,7 @@ async function createClaimedQueuedStatusNote(
   claimedTask: Task | undefined,
   store: TaskStore,
   statusReporter: StatusReporter | undefined,
-  completedPublicQuestion = false,
+  reportingPublicQuestion = false,
   signal?: AbortSignal,
 ): Promise<Task | undefined> {
   if (!claimedTask || !statusReporter) return;
@@ -263,10 +264,11 @@ async function createClaimedQueuedStatusNote(
     const latestTask = await store.getTask(claimedTask.id);
     if (!latestTask || latestTask.statusNoteState !== "CREATING" || latestTask.statusNoteId) return;
     const publicQuestion = isAxMergeRequestAsk(latestTask) && Boolean(axPublicMrQuestionFromTask(latestTask));
-    const eligible = publicQuestion && (latestTask.status === "COMPLETED" || latestTask.status === "COMPLETED_WITH_POLICY_VIOLATION") ||
-      !completedPublicQuestion && (latestTask.status === "PENDING" || latestTask.status === "RUNNING");
+    const eligible = reportingPublicQuestion
+      ? publicQuestion && isReportableStatus(latestTask.status)
+      : publicQuestion && isReportSuccessStatus(latestTask.status) || latestTask.status === "PENDING" || latestTask.status === "RUNNING";
     if (!eligible) return;
-    if (completedPublicQuestion && (latestTask.reportStatus !== "SENDING" ||
+    if (reportingPublicQuestion && (latestTask.reportStatus !== "SENDING" ||
         latestTask.nextReportAt !== claimedTask.nextReportAt ||
         latestTask.reportAttempts !== claimedTask.reportAttempts)) return;
     signal?.throwIfAborted();
@@ -279,7 +281,7 @@ async function createClaimedQueuedStatusNote(
       const retryable = publicQuestion && error instanceof GitLabRequestError && error.statusCode === 429;
       await store.updateTask(claimedTask.id, { statusNoteState: retryable ? "RETRYABLE" : "FAILED" });
       await store.addLog(claimedTask.id, "gitlab", `Failed to create GitLab status note: ${messageFromError(error)}`);
-      if (completedPublicQuestion && retryable) throw error;
+      if (reportingPublicQuestion && retryable) throw error;
       return;
     }
     const updatedTask = await store.updateTask(claimedTask.id, {
@@ -315,7 +317,7 @@ async function createClaimedQueuedStatusNote(
     if (current?.statusNoteState === "CREATING") {
       await store.updateTask(claimedTask.id, { statusNoteState: "FAILED" }).catch(() => undefined);
     }
-    if (completedPublicQuestion) throw error;
+    if (reportingPublicQuestion) throw error;
     await store.addLog(claimedTask.id, "gitlab", `Failed to create GitLab status note: ${messageFromError(error)}`);
   }
 }

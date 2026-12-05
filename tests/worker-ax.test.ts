@@ -27,7 +27,7 @@ import { mergeRunnerContextReusePayload, runnerContextReuseEnabled, type Resolve
 import { planHash } from "../apps/server/src/plan-artifacts.ts";
 import { buildIssueRunnerContextReuse } from "../apps/server/src/http/task-rerun.ts";
 import type { AgentRunner } from "../packages/runner/src/agent-runner.ts";
-import type { GitLabReporter } from "../apps/server/src/reporter.ts";
+import { GitLabReporter } from "../apps/server/src/reporter.ts";
 import type { AxTask } from "../packages/runner/src/ax/client.ts";
 import type { AgentLog, Task } from "../packages/shared/src/index.ts";
 import { enforceCredentialId } from "./helpers/enforce-fixture.ts";
@@ -1699,6 +1699,35 @@ describe("Worker optional AX path", () => {
     await expect(boundary.axPublicMrQuestionAuthorized(task)).rejects.toMatchObject({ statusCode: 503 });
     await expect(boundary.axPublicMrQuestionAuthorized(task)).resolves.toBe(true);
     await expect(boundary.axPublicMrQuestionAuthorized(task)).resolves.toBe(false);
+  });
+
+  it("reports an AX question failure after GitLab explicitly rejected the queued note", async () => {
+    const f = await fixture("SESSION_ASK");
+    const headSha = f.task.headSha!;
+    await f.store.upsertMergeRequestLifecycle({ projectId: 1, mergeRequestIid: 1, generation: 1, status: "OPEN",
+      headSha, containerId: "", workspacePath: "" });
+    await f.store.updateTask(f.task.id, { generation: 1, status: "FAILED", reportStatus: "RETRY_SCHEDULED",
+      reportableGeneration: 1, reportableHeadSha: headSha, statusNoteState: "RETRYABLE",
+      nextReportAt: new Date(0).toISOString(), errorMessage: "Synthetic execution failed",
+      triggerActor: { gitlabUserId: 31, username: "fixture", email: "fixture@example.com" },
+      payload: { runnerRoute: "ax", axPublicMrQuestion: { gitlabUserId: 31, noteId: 32,
+        reviewTaskId: "fixture-published-review", credentialId: enforceCredentialId("codex") } },
+    });
+    const createMergeRequestNote = vi.fn(async () => ({ id: 101 }));
+    const updateMergeRequestNote = vi.fn(async () => {});
+    const reporter = new GitLabReporter({ createMergeRequestNote, updateMergeRequestNote, createIssueNote: async () => {} }, "https://agent.example.com");
+    const worker = await createEnforceWorker(f.store, f.config, f.docker as unknown as AgentRunner, reporter,
+      { ...f.preparation, enqueueReportRetry: async () => {} });
+    vi.spyOn(worker as unknown as { axPublicMrQuestionAuthorized(): Promise<boolean> }, "axPublicMrQuestionAuthorized").mockResolvedValue(true);
+
+    await worker.processReportRetry(f.task.id, new Date());
+
+    expect(createMergeRequestNote).toHaveBeenCalledOnce();
+    expect(updateMergeRequestNote).toHaveBeenCalledOnce();
+    expect(updateMergeRequestNote).toHaveBeenCalledWith(expect.objectContaining({
+      noteId: "101", body: expect.stringContaining("Synthetic execution failed"),
+    }));
+    expect(await f.store.getTask(f.task.id)).toMatchObject({ reportStatus: "REPORTED", statusNoteId: "101" });
   });
 
   it.each(["unchanged", "edited", "deleted", "withdrawn", "withdrawn-retry"])("checks %s evidence and authorization before writing the AX answer", async evidence => {

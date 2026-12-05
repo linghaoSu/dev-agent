@@ -135,7 +135,7 @@ export function defineTaskStoreContract({
       });
     });
 
-    it("reuses a reported public AX question on redelivery and reserves a different note", async () => {
+    it.each(["COMPLETED", "FAILED"] as const)("replays a reported AX note and claims a %s replacement after 429", async status => {
       await withStore(createStore, async (store) => {
         const input = (noteId: number): CreateTaskInput => createReviewInput({
           trigger: "SESSION_ASK",
@@ -163,7 +163,7 @@ export function defineTaskStoreContract({
 
         const reportClaim = { reportAttempts: 1, nextReportAt: new Date(Date.now() + 60_000).toISOString() };
         await store.updateTask(different.task.id, {
-          status: "COMPLETED", reportStatus: "SENDING", statusNoteState: "RETRYABLE", ...reportClaim,
+          status, reportStatus: "SENDING", statusNoteState: "RETRYABLE", ...reportClaim,
         });
         await expect(store.claimStatusNoteCreation(different.task.id, { ...reportClaim, reportAttempts: 0 })).resolves.toBeUndefined();
         const noteClaims = await Promise.all([

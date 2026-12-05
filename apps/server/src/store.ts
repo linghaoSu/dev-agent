@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { axPublicMrQuestionDedupeSuffix, axPublicMrQuestionFromTask } from "./ax-public-mr-question.ts";
 import { isAxMergeRequestAsk } from "./runner-route.ts";
+import { isReportFailureStatus } from "./worker-support/report-status.ts";
 
 import type {
   AgentLog,
@@ -3392,8 +3393,9 @@ export class InMemoryStore implements TaskStore {
   async claimStatusNoteCreation(id: string, reportClaim?: StatusNoteReportClaim): Promise<Task | undefined> {
     const task = this.tasks.get(id);
     if (!task || task.statusNoteId) return;
+    const successful = task.status === "COMPLETED" || task.status === "COMPLETED_WITH_POLICY_VIOLATION";
     const eligible = reportClaim
-      ? (task.status === "COMPLETED" || task.status === "COMPLETED_WITH_POLICY_VIOLATION") &&
+      ? (successful || (isReportFailureStatus(task.status) && task.statusNoteState === "RETRYABLE")) &&
         task.reportStatus === "SENDING" && (task.reportAttempts ?? 0) === reportClaim.reportAttempts &&
         task.nextReportAt === reportClaim.nextReportAt &&
         (task.statusNoteState === undefined || task.statusNoteState === "RETRYABLE")
