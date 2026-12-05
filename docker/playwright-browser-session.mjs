@@ -30,6 +30,13 @@ function webUrl(value) {
   return url;
 }
 
+/** Load the image-owned package from a dedicated browser supervisor process. */
+export async function loadPackagedPlaywrightChromium() {
+  process.env.PLAYWRIGHT_BROWSERS_PATH = "/opt/ci-agent/playwright/browsers";
+  const { chromium } = await import("/opt/ci-agent/playwright/node_modules/playwright-core/index.mjs");
+  return chromium;
+}
+
 function visiblePageUrl(page) {
   const value = page.url();
   if (!URL.canParse(value)) return undefined;
@@ -42,14 +49,18 @@ function visiblePageUrl(page) {
  * The supervisor supplies its private artifact root and owns task admission, egress policy,
  * manifest updates and publication. It passes the owning task's cancellation signal
  * and terminates its browser process boundary if graceful cleanup times out.
+ * The supervisor specifies the runtime sandbox mode and configured browser proxy.
  * configureContext is trusted runner code and runs before creating the page.
  * No Playwright endpoint or browser object leaves this module.
  */
 export async function openPlaywrightBrowserSession(chromium, {
   artifactRoot, sessionId, signal, configureContext, recordVideo = false, captureFrames = false,
-  chromiumSandbox = true,
+  chromiumSandbox, proxy,
 }) {
   signal?.throwIfAborted();
+  if (typeof chromiumSandbox !== "boolean") {
+    throw new Error("The browser supervisor must specify the Chromium sandbox mode");
+  }
   if (!path.isAbsolute(artifactRoot) || !/^[A-Za-z0-9_-]{1,100}$/.test(sessionId)) {
     throw new Error("Invalid browser session destination");
   }
@@ -177,6 +188,7 @@ export async function openPlaywrightBrowserSession(chromium, {
     profile = await mkdtemp(path.join(tmpdir(), "ci-agent-playwright-"));
     browser = await chromium.launch({
       channel: "chromium", headless: true, chromiumSandbox, timeout: START_TIMEOUT_MS,
+      proxy,
       env: { HOME: profile, PATH: process.env.PATH, LANG: process.env.LANG },
     });
     signal?.throwIfAborted();

@@ -6,12 +6,11 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { openPlaywrightBrowserSession } from "/opt/ci-agent/playwright-browser-session.mjs";
+import { loadPackagedPlaywrightChromium, openPlaywrightBrowserSession } from "/opt/ci-agent/playwright-browser-session.mjs";
 
 const packageRoot = "/opt/ci-agent/playwright/node_modules/playwright-core";
 const browsersPath = "/opt/ci-agent/playwright/browsers";
-process.env.PLAYWRIGHT_BROWSERS_PATH = browsersPath;
-const { chromium } = await import(`${packageRoot}/index.mjs`);
+const chromium = await loadPackagedPlaywrightChromium();
 const release = JSON.parse(await readFile(`${packageRoot}/package.json`, "utf8"));
 const manifest = JSON.parse(await readFile(`${packageRoot}/browsers.json`, "utf8"));
 const pinnedChromium = manifest.browsers.find((browser) => browser.name === "chromium");
@@ -25,7 +24,14 @@ assert.equal(chromium.executablePath(), executable);
 assert.match(execFileSync(executable, ["--version"], { encoding: "utf8", timeout: 5_000 }), /\b159\.0\.8154\.6\s*$/u);
 
 const artifactRoot = await mkdtemp(path.join(tmpdir(), "playwright-image-smoke-"));
-const server = createServer((_request, response) => {
+const fixtureUrl = "http://runner-image.invalid/fixture";
+let fixtureRequests = 0;
+const server = createServer((request, response) => {
+  if (request.url !== fixtureUrl) {
+    response.writeHead(404).end();
+    return;
+  }
+  fixtureRequests += 1;
   response.setHeader("content-type", "text/html; charset=utf-8");
   response.end(`<!doctype html><title>Runner image browser</title>
     <input id="name"><button id="go" onclick="document.body.style.background='lightblue'">Go</button>`);
@@ -33,10 +39,14 @@ const server = createServer((_request, response) => {
 let session;
 try {
   await once(server.listen(0, "127.0.0.1"), "listening");
+  await assert.rejects(openPlaywrightBrowserSession(chromium, { artifactRoot, sessionId: "missing-sandbox-mode" }),
+    /must specify the Chromium sandbox mode/u);
   session = await openPlaywrightBrowserSession(chromium, {
     artifactRoot, sessionId: "image-smoke", recordVideo: true, captureFrames: true, chromiumSandbox: false,
+    proxy: { server: `http://127.0.0.1:${server.address().port}` },
   });
-  assert.equal((await session.navigate(`http://127.0.0.1:${server.address().port}/`)).status, 200);
+  assert.equal((await session.navigate(fixtureUrl)).status, 200);
+  assert(fixtureRequests > 0, "Chromium must use the configured browser proxy");
   await session.fill("#name", "runner image");
   await session.click("#go");
   const { screenshotPath } = await session.screenshot();
