@@ -260,6 +260,42 @@ describe("DockerAgentRunner process commands", () => {
     expect(spawnMock).toHaveBeenNthCalledWith(2, "docker", ["rm", "-f", "task-1-auth"], { stdio: "ignore" });
   });
 
+  it("retries a Playwright stop that arrives before the container starts", async () => {
+    vi.useFakeTimers();
+    try {
+      const child = createChildProcess();
+      const missedStop = createChildProcess();
+      const gracefulStop = createChildProcess();
+      spawnMock.mockReturnValueOnce(child).mockReturnValueOnce(missedStop).mockReturnValueOnce(gracefulStop);
+      const controller = new AbortController();
+      const result = new DockerAgentRunner().executePrompt({
+        taskId: "playwright-task",
+        agent: "codex",
+        prompt: "review",
+        projectPath: "group/project",
+        runnerImage: "runner:latest",
+        dockerNetwork: "none",
+        env: { BROWSER_TASK_ARTIFACT_DIR: "/artifacts/task" },
+        volumeMounts: [{ source: "/artifacts/task", destination: "/artifacts/task", readOnly: false }],
+        playwrightBrowser: { origins: ["http://browser.example"], proxyUrl: "http://127.0.0.1:1234", chromiumSandbox: false },
+        abortSignal: controller.signal,
+      }, { onStdout: vi.fn(), onStderr: vi.fn() });
+
+      controller.abort();
+      const firstStop = spawnMock.mock.calls[1]?.[1];
+      expect(firstStop).toEqual(["stop", "--time", "50", expect.stringContaining("playwright-")]);
+      missedStop.emit("close", 1);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(spawnMock).toHaveBeenNthCalledWith(3, "docker", firstStop, { stdio: "ignore" });
+      gracefulStop.emit("close", 0);
+      child.emit("close", 143);
+      await expect(result).resolves.toBe(143);
+      expect(child.kill).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("cancels retained container prompts with a container pid-file fallback", async () => {
     const child = createChildProcess();
     const cleanup = createChildProcess();

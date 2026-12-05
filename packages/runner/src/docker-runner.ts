@@ -10,6 +10,7 @@ import { closeSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Readable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { createSecretRedactor, inertSecretRedactor, type SecretRedactor } from "@ci-agent/shared";
 import type { AgentName } from "@ci-agent/shared";
@@ -464,12 +465,19 @@ export class DockerAgentRunner implements AgentRunner {
           }
           cancelled = true;
           if (ownedBrowser) {
-            spawnCleanup(["stop", "--time", String(PLAYWRIGHT_DOCKER_STOP_SECONDS), name]);
-            // Also cover a stop that raced Docker creating the container.
-            setTimeout(() => {
+            const stop = () => {
               if (!closed) terminateChildProcess(child, () => closed);
               removeEphemeralContainer(name);
-            }, (PLAYWRIGHT_DOCKER_STOP_SECONDS + 2) * 1000).unref();
+            };
+            const watchdog = setTimeout(stop, (PLAYWRIGHT_DOCKER_STOP_SECONDS + 2) * 1000);
+            watchdog.unref();
+            child.once("close", () => clearTimeout(watchdog));
+            void stopPlaywrightContainer(name, () => closed).then(stopped => {
+              if (!stopped) {
+                clearTimeout(watchdog);
+                stop();
+              }
+            });
           } else {
             terminateChildProcess(child, () => closed);
             removeEphemeralContainer(name);
@@ -1137,6 +1145,19 @@ function taskScopedRunnerScript(
     cleanupCommand,
     'exit "$exit_code"',
   ];
+}
+
+async function stopPlaywrightContainer(name: string, closed: () => boolean): Promise<boolean> {
+  const args = ["stop", "--time", String(PLAYWRIGHT_DOCKER_STOP_SECONDS), name];
+  const deadline = Date.now() + 5_000;
+  // The run CLI can already exist while its Docker container is still being
+  // created. Retry an unsuccessful stop without interrupting a graceful stop.
+  do {
+    if (await dockerCommandSucceeds(args).catch(() => false)) return true;
+    if (closed()) return false;
+    await delay(250, undefined, { ref: false });
+  } while (Date.now() < deadline && !closed());
+  return false;
 }
 
 function removeEphemeralContainer(taskId: string): void {
