@@ -251,6 +251,9 @@ spec:
             # Workspace readiness uses the Actor HTTP router in the isolated Kind topology.
             - name: ATENET_ROUTER_ADDR
               value: atenet-router.ate-system.svc:80
+            # Keep disposable Actor snapshots in the bucket provisioned by Kind.
+            - name: AX_SNAPSHOTS_BUCKET
+              value: gs://ate-snapshots/ax-controlled-rollout/
           args:
             - --redis-addr=redis:6379
             - --substrate-endpoint=api.ate-system.svc:443

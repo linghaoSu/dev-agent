@@ -19,7 +19,7 @@ import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../.
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { loadAxBackend } from "../../apps/server/src/startup-steps.ts";
-import { InMemoryStore } from "../../apps/server/src/store.ts";
+import { hasRecoverableReportState, hasTerminalStatusNoteRecoveryState, InMemoryStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { createWorkerPreparationDependencies } from "../../apps/server/src/worker.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
@@ -114,6 +114,7 @@ assert.equal(containers(), "");
 let step = "initial-plan";
 let failure = "assertion";
 let failedScenario = false;
+let releaseStage: "idle_claim" | "actor_identity" | "task_status" | "suspend" | "claim_release" | "placement_readback" | undefined;
 
 async function command(note: string, id: number, status: TaskStatus) {
   const result = await app.inject({ method: "POST", url: "/gitlab/webhook", headers: { "x-gitlab-token": "synthetic-issue-webhook" }, payload: {
@@ -192,35 +193,59 @@ async function releaseProvenActors(targets: typeof actorTasks) {
   const db = ax.backend.worker.db;
   const budget = AbortSignal.timeout(120_000);
   const pending = [...targets];
+  let claimWaitRecorded = false;
   while (pending.length) {
     budget.throwIfAborted();
     const target = pending[0]!;
     // Use the production idle-suspend fence, scoped to a completed fixture
     // Task. The fixture supplies a current cutoff instead of an idle delay.
+    releaseStage = "idle_claim";
     const claimed = await claimAxSandboxIdleSuspend(db, target.taskId, await databaseClock(db));
     if (claimed) {
+      let failedBeforeRelease = false;
       try {
+        releaseStage = "actor_identity";
         assert.deepEqual(taskAxSandboxRef(claimed.task), target.ref);
         assert.equal(claimed.task.runnerExecution?.phase, "exited");
         const before = await ax.substrate.getActor(target.ref, budget);
         assert.equal(before?.metadata.uid, target.actorUid);
+        releaseStage = "task_status";
         const task = await ax.backend.worker.client.getTask(target.ref, budget);
         assert(task);
         if (task.status?.phase === "Running") {
+          releaseStage = "suspend";
           const suspended = await ax.backend.worker.client.suspendTask(target.ref, { timeoutMs: 30_000, signal: budget });
           assert.equal(suspended.status?.phase, "Suspended");
         }
+      } catch (error) {
+        failedBeforeRelease = true;
+        throw error;
       } finally {
-        await releaseAxSandboxIdleSuspend(db, claimed);
+        if (!failedBeforeRelease) releaseStage = "claim_release";
+        try {
+          await releaseAxSandboxIdleSuspend(db, claimed);
+        } catch (error) {
+          if (!failedBeforeRelease) throw error;
+          writeSync(1, "ax-issue-plan release_guard=failed\n");
+        }
       }
+      releaseStage = "placement_readback";
       const [task, actor] = await Promise.all([ax.backend.worker.client.getTask(target.ref, budget), ax.substrate.getActor(target.ref, budget)]);
       if (task?.status?.phase === "Suspended" && actor?.metadata.uid === target.actorUid && !actor.status.workerAssignment?.workerPodUid) {
         pending.shift();
         continue;
       }
+    } else if (!claimWaitRecorded) {
+      claimWaitRecorded = true;
+      const task = await store.getTask(target.taskId);
+      console.log("ax-issue-plan release_wait " + JSON.stringify({
+        seen: Boolean(task), reportPending: task ? hasRecoverableReportState(task.reportStatus) || hasTerminalStatusNoteRecoveryState(task) : null,
+        liveClaim: task ? Boolean(task.runOwner && task.runClaimUntil && Date.parse(task.runClaimUntil) > Date.now()) : null,
+      }));
     }
     await sleep(1_000, undefined, { signal: budget });
   }
+  releaseStage = undefined;
   console.log(`ax-issue-plan actor_release=verified count=${targets.length}`);
 }
 
@@ -279,6 +304,11 @@ try {
   failedScenario = true;
   const category = error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name) ? "deadline" : failure;
   writeSync(1, `issue-plan-fixture failure step=${step} category=${category}\n`);
+  if (releaseStage) {
+    const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+    const grpcCode = typeof code === "number" && Number.isInteger(code) && code >= 1 && code <= 16 ? code : null;
+    writeSync(1, "ax-issue-plan release_failure " + JSON.stringify({ releaseStage, grpcCode }) + "\n");
+  }
   process.exitCode = 1;
 } finally {
   // Job teardown owns the isolated cluster. Preserve the scenario verdict
