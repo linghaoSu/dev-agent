@@ -2,9 +2,9 @@ import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { isDeepStrictEqual } from "node:util";
 import type { PrismaClient } from "@prisma/client";
-import type { InteractiveProcessHandle } from "@ci-agent/runner";
+import { InteractiveExecutableUnavailableError, type InteractiveProcessHandle } from "@ci-agent/runner";
 import { createSecretRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
-import type { RunnerCommandOptions } from "@ci-agent/runner/src/commands.ts";
+import { buildRunnerCommand, type RunnerCommandOptions } from "@ci-agent/runner/src/commands.ts";
 import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
 import { axExecutionDirectory, planAxInteractiveExecution, uploadAxExecution, type AxExecution, type AxPrivateFile, recoverAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
@@ -212,6 +212,23 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
         ...(input.task.agent === "codex" ? { beforeEnsure: (runOwner, signal, sourceCleanupHash) => measure("history", () => readBeforeEnsure(runOwner, signal, sourceCleanupHash)) } : {}) }));
       runOwner = workspace.runOwner;
       onOwned(runOwner);
+      if (input.task.agent === "claude") {
+        const [executable] = buildRunnerCommand({ ...launch.command, agent: "claude",
+          workspace: workspace.workspacePath, mode: "interactive", supportsYolo: true });
+        const timeoutMs = 5_000;
+        const probe = await guest.startProcess(workspace.taskRef, {
+          command: ["sh", "-lc", 'if resolved=$(command -v "$1") && [ -x "$resolved" ]; then exit 0; fi; exit 1', "ci-agent-check-executable", executable!],
+          cwd: workspace.workspacePath, timeoutMs,
+          ...(launch.env.PATH !== undefined ? { env: { PATH: launch.env.PATH } } : {}),
+        }, startupSignal);
+        const { process } = await guest.followProcess(workspace.taskRef, probe.processId, { timeoutMs, signal: startupSignal });
+        startupSignal.throwIfAborted();
+        if (process.processId !== probe.processId || process.state !== "PROCESS_STATE_EXITED" ||
+            (process.exitCode !== 0 && process.exitCode !== 1)) {
+          throw new Error("AX could not confirm the Claude Code executable");
+        }
+        if (process.exitCode === 1) throw new InteractiveExecutableUnavailableError();
+      }
       metadata = { sessionId: input.sessionId, gitlabUserId: input.user.id, agent: input.task.agent, nativeMethod: launch.nativeMethod, actualProvider: launch.actualProvider ?? "default",
         ...(launch.proxyTokenHash ? { proxyTokenHash: launch.proxyTokenHash } : {}),
         ...(launch.injection ? { injection: launch.injection } : {}) };
