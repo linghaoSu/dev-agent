@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { link, open, realpath, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import type { ObserveBoundRetainedExec } from "@ci-agent/runner";
 
 const totalOutputLimit = 3 * 1024 * 1024;
 const hash = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
@@ -48,13 +49,13 @@ export function captureRetainedExecOutput(
   const chunks = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
   let bytes = 0;
   return {
-    async observe(source: "stdout" | "stderr", chunk: Buffer) {
+    observe(source: "stdout" | "stderr", chunk: Buffer) {
       if (bytes <= limit) {
         bytes += chunk.length;
         if (bytes <= limit) chunks[source].push(Buffer.from(chunk));
         else { chunks.stdout.length = 0; chunks.stderr.length = 0; }
       }
-      await forward(source, chunk);
+      return forward(source, chunk);
     },
     result(): ExecOutput | undefined {
       if (bytes > limit) return undefined;
@@ -97,11 +98,12 @@ export function createRetainedExecReceipts(root: string, engine: RetainedExecEng
 
   return {
     /** Only the trusted observer that received complete attached Engine output may publish. */
-    async publish(binding: RetainedExecBinding, output: ExecOutput): Promise<void> {
+    async publish(binding: RetainedExecBinding, output: ExecOutput, observedExitCode?: number): Promise<void> {
       const filename = await receiptFile(binding);
       if (output.stdout.length + output.stderr.length > limit) throw new Error("Retained exec output exceeded its budget");
       const exitCode = await inspectExit(binding);
       if (exitCode === undefined) throw new Error("Retained exec is still running");
+      if (observedExitCode !== undefined && exitCode !== observedExitCode) throw new Error("Retained exec exit proof changed");
       const encode = (bytes: Buffer): EncodedStream => ({ encoded: bytes.toString("base64"), sha256: hash(bytes) });
       const stored: StoredResult = { version: 1, binding, exitCode, stdout: encode(output.stdout), stderr: encode(output.stderr) };
       const payload = JSON.stringify(stored);
@@ -158,5 +160,28 @@ export function createRetainedExecReceipts(root: string, engine: RetainedExecEng
       await assertHeld();
       return { stdout, stderr, exitCode };
     },
+  };
+}
+
+/** Capture the already attached Engine execution. The caller supplies only a
+ * persisted binding, and the runner calls complete after EOF and exact inspect. */
+export function observeRetainedExecReceipt(
+  receipts: Pick<ReturnType<typeof createRetainedExecReceipts>, "publish">,
+  resolveBinding: (identity: Parameters<ObserveBoundRetainedExec>[0]) => Promise<RetainedExecBinding | undefined>,
+): ObserveBoundRetainedExec {
+  return identity => {
+    const capture = captureRetainedExecOutput(() => {});
+    return {
+      observe: capture.observe,
+      async complete(exitCode) {
+        const output = capture.result();
+        if (!output) return;
+        const binding = await resolveBinding(identity);
+        if (!binding || binding.taskId !== identity.taskId || binding.containerId !== identity.containerId ||
+            binding.imageId !== identity.imageId || binding.execId !== identity.execId ||
+            binding.commandHash !== identity.commandHash) throw new Error("Retained exec receipt binding changed");
+        await receipts.publish(binding, output, exitCode);
+      },
+    };
   };
 }
