@@ -1761,9 +1761,12 @@ describe("Worker optional AX path", () => {
       listMergeRequestDiffVersions: vi.fn(async () => [version]),
       getMergeRequestDiffVersion: getDiff,
     };
-    const notePut = vi.fn(async (task: Task, _options: unknown) => task.statusNoteId);
+    const notePut = vi.fn(async (task: Task, _options: Parameters<GitLabReporter["reportSuppressedStatus"]>[1]) => task.statusNoteId);
     if (evidence === "withdrawn-retry") notePut.mockRejectedValueOnce(new GitLabRequestError(503, "fixture note unavailable"));
-    const reporter = Object.assign(f.reporter, { reportSuppressedStatus: notePut });
+    const reporter = Object.assign(f.reporter, {
+      reportSuppressedStatus: vi.fn<GitLabReporter["reportSuppressedStatus"]>((task, options) =>
+        options.status === "RUNNING" ? Promise.resolve(task.statusNoteId) : notePut(task, options)),
+    });
     const enqueueReportRetry = vi.fn(async () => {});
     const worker = await createEnforceWorker(f.store, f.config, f.docker as unknown as AgentRunner, reporter as unknown as GitLabReporter,
       { ...f.preparation, gitlabClient, enqueueReportRetry });
