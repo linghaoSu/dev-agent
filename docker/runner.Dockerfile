@@ -203,6 +203,7 @@ WORKDIR /work
 
 COPY docker/third-party/codex.LICENSE docker/third-party/opencode.LICENSE docker/third-party/codegraph.LICENSE docker/third-party/rtk.LICENSE docker/third-party/glab.LICENSE /usr/share/licenses/dev-agent/
 COPY docker/runner-entrypoint.sh /usr/local/bin/ci-agent-runner-entrypoint
+COPY docker/ax-native-codegraph-config.mjs /opt/ci-agent/
 COPY docker/private-evidence-responses.mjs /opt/ci-agent/private-evidence-responses.mjs
 LABEL io.dev-agent.private-question.responses="1"
 COPY --from=playwright-runtime /opt/ci-agent/playwright-browser-session.mjs /opt/ci-agent/playwright-task-supervisor.mjs /opt/ci-agent/playwright-task-owner.mjs /opt/ci-agent/playwright-ax-command-bridge.mjs /opt/ci-agent/

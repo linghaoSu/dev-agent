@@ -28,7 +28,8 @@ type PublisherStore = Pick<TaskStore, "getTask" | "setTaskPayloadKeyIfStatus">;
 
 function publisherName(lease: PlaywrightPreviewLease): string {
   const identity = JSON.stringify([lease.taskId, lease.generation, lease.runOwner]);
-  return "ci-agent-browser-" + createHash("sha256").update(identity).digest("hex").slice(0, 40);
+  // AX appends a 14-byte template suffix to this DNS label.
+  return "ci-agent-browser-" + createHash("sha256").update(identity).digest("hex").slice(0, 32);
 }
 
 function publisherBinding(task: Pick<Task, "id" | "payload">): BrowserPublisherBinding | undefined {
