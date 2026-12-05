@@ -754,7 +754,8 @@ export async function queueCiRebaseFromSlashCommand(input: TaskCreationDeps & {
   // The agent the gate resolved a credential for (preference obey under
   // enforce); the rebase task must run that same agent.
   const rebaseLaunchAgent = rebasePreflight.payload.providerPreResolved?.agent ?? rebaseAgent;
-  const targetProjectId = mergeRequest.targetProject?.id ?? project.id;
+  // The MR is resolved in its target project. A fork is only the push source.
+  const targetProjectId = project.id;
   const targetHead = await input.gitlabClient?.getBranchHeadSha?.(targetProjectId, mergeRequest.targetBranch).catch(() => undefined);
   const targetHeadSha = targetHead && /^[a-f0-9]{40}$/.test(targetHead) ? targetHead : undefined;
   const reservation = await input.store.tryCreateTask({
