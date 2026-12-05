@@ -89,6 +89,16 @@ describe("public AX MR ask review context", () => {
     expect(edited?.fingerprint).not.toBe(original?.fingerprint);
   });
 
+  it("loads a pinned review's own discussion references independently of the shared view", async () => {
+    const f = fixture();
+    const source = { ...report, publishedReviewDiscussions: [view.findingDiscussions![0]!] };
+    f.store.getTask.mockResolvedValue(source);
+    f.store.getLatestReviewView.mockResolvedValue({ ...view, reviewTaskId: "another-reviewer" });
+    expect((await loadAxMrAskPublishedReview({ ...f, reviewTaskId: source.id }))?.text).toContain("published finding");
+    expect(f.store.getLatestReviewView).not.toHaveBeenCalled();
+    expect(f.gitlab.getMergeRequestDiscussion).toHaveBeenCalledOnce();
+  });
+
   it("propagates cancellation while the GitLab bot identity body is pending", async () => {
     const f = fixture();
     const controller = new AbortController();

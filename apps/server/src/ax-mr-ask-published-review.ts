@@ -15,6 +15,16 @@ export interface AxPublishedReviewEvidence {
   fingerprint: string;
 }
 
+export function isReportedCodexReview(task: Task | undefined, scope: {
+  projectId: number; iid: number; generation: number; headSha: string;
+}): task is Task {
+  return task !== undefined && task.project.id === scope.projectId && task.mergeRequest?.iid === scope.iid &&
+    task.agent === "codex" && REVIEW_TRIGGERS.has(task.trigger) &&
+    (task.status === "COMPLETED" || task.status === "COMPLETED_WITH_POLICY_VIOLATION") &&
+    task.generation === scope.generation && task.headSha === scope.headSha && task.reportStatus === "REPORTED" &&
+    task.reportableGeneration === scope.generation && task.reportableHeadSha === scope.headSha;
+}
+
 export async function loadAxMrAskPublishedReview(input: {
   task: Task;
   store: PublishedReviewStore;
@@ -31,13 +41,16 @@ export async function loadAxMrAskPublishedReview(input: {
   if (task.trigger !== "SESSION_ASK" || task.agent !== "codex" || !iid || !generation ||
       !headSha || !/^[a-f0-9]{40}$/.test(headSha)) return;
   input.signal?.throwIfAborted();
-  const view = await store.getLatestReviewView(projectId, iid, generation);
-  if (!view || view.projectId !== projectId || view.mergeRequestIid !== iid || view.generation !== generation ||
-      view.headSha !== headSha || !view.findingDiscussions?.length) return;
-  const reportTaskId = view.reviewTaskId;
-  if (input.reviewTaskId !== undefined && reportTaskId !== input.reviewTaskId) return;
+  const scope = { projectId, iid, generation, headSha };
+  const fallbackView = input.reviewTaskId ? undefined : await readView();
+  const reportTaskId = input.reviewTaskId ?? fallbackView?.reviewTaskId;
+  if (!reportTaskId) return;
   const source = await store.getTask(reportTaskId);
-  if (!stillReported(source)) return;
+  if (!isReportedCodexReview(source, scope) || source.id !== reportTaskId ||
+      (task.triggerActor && source.triggerActor?.gitlabUserId !== task.triggerActor.gitlabUserId)) return;
+  const view = source.publishedReviewDiscussions === undefined ? fallbackView ?? await readView() : undefined;
+  const discussions = source.publishedReviewDiscussions ?? (view?.reviewTaskId === source.id ? view.findingDiscussions : undefined);
+  if (!discussions?.length) return;
 
   const deadline = AbortSignal.timeout(30_000);
   const signal = input.signal ? AbortSignal.any([deadline, input.signal]) : deadline;
@@ -52,7 +65,7 @@ export async function loadAxMrAskPublishedReview(input: {
   let bytes = 0;
   const filtered = (review: Task | undefined) => (outputFilterResultOf(review?.payload)?.filteredFindings ?? []).map(finding => finding.index);
   const filteredIndexes = filtered(source);
-  for (const { discussionId, noteUrl } of view.findingDiscussions.filter(finding => !filteredIndexes.includes(finding.findingIndex)).slice(0, 8)) {
+  for (const { discussionId, noteUrl } of discussions.filter(finding => !filteredIndexes.includes(finding.findingIndex)).slice(0, 8)) {
     const noteId = /#note_([1-9][0-9]*)$/.exec(noteUrl)?.[1];
     if (!noteId || !/^[a-zA-Z0-9_-]{1,128}$/.test(discussionId) || notes.some(note => note.noteId === noteId)) continue;
     signal.throwIfAborted();
@@ -73,21 +86,22 @@ export async function loadAxMrAskPublishedReview(input: {
     bytes += size;
   }
   const [readBack, currentSource, currentMr] = await Promise.all([
-    store.getLatestReviewView(projectId, iid, generation),
+    view && readView(),
     store.getTask(reportTaskId),
     gitlab.getMergeRequest(projectId, iid, signal),
   ]);
   signal.throwIfAborted();
-  if (!notes.length || !readBack || readBack.id !== view.id || readBack.reviewTaskId !== reportTaskId ||
-      readBack.projectId !== projectId || readBack.mergeRequestIid !== iid || readBack.generation !== generation ||
-      readBack.headSha !== headSha || !isDeepStrictEqual(readBack.findingDiscussions, view.findingDiscussions) ||
-      !stillReported(currentSource) || !isDeepStrictEqual(sourceIdentity(currentSource), sourceIdentity(source)) ||
+  if (!notes.length || (view && (readBack?.id !== view.id || readBack?.reviewTaskId !== reportTaskId ||
+      !isDeepStrictEqual(readBack?.findingDiscussions, discussions))) ||
+      !isReportedCodexReview(currentSource, scope) || currentSource.id !== reportTaskId ||
+      !isDeepStrictEqual(currentSource.publishedReviewDiscussions, source.publishedReviewDiscussions) ||
+      !isDeepStrictEqual(sourceIdentity(currentSource), sourceIdentity(source)) ||
       !isDeepStrictEqual(filtered(currentSource), filteredIndexes) || currentMr.id !== mr.id || currentMr.sha !== headSha || currentMr.state !== "opened" ||
       (currentMr.target_project_id ?? currentMr.project_id) !== projectId || currentMr.iid !== iid) return;
   return {
     text: JSON.stringify({ projectId, iid, generation, headSha, reportTaskId, notes }) + "\n",
     fingerprint: createHash("sha256").update(JSON.stringify({
-      projectId, iid, generation, headSha, reviewTaskId: reportTaskId, viewId: view.id,
+      projectId, iid, generation, headSha, reviewTaskId: reportTaskId, viewId: view?.id,
       source: sourceIdentity(source), filteredIndexes, contents,
     })).digest("hex"),
   };
@@ -100,11 +114,9 @@ export async function loadAxMrAskPublishedReview(input: {
     };
   }
 
-  function stillReported(review: Task | undefined): review is Task {
-    return review !== undefined && review.id === reportTaskId && review.project.id === projectId && review.mergeRequest?.iid === iid &&
-      review.agent === "codex" && REVIEW_TRIGGERS.has(review.trigger) &&
-      (review.status === "COMPLETED" || review.status === "COMPLETED_WITH_POLICY_VIOLATION") &&
-      review.generation === generation && review.headSha === headSha && review.reportStatus === "REPORTED" &&
-      review.reportableGeneration === generation && review.reportableHeadSha === headSha;
+  async function readView() {
+    const found = await store.getLatestReviewView(scope.projectId, scope.iid, scope.generation);
+    return found?.projectId === projectId && found.mergeRequestIid === iid && found.generation === generation &&
+      found.headSha === headSha ? found : undefined;
   }
 }

@@ -4165,7 +4165,7 @@ export class Worker {
       });
       return;
     }
-    await this.markReportReported(claimedTask, existingAttempts + 1);
+    await this.markReportReported(claimedTask, existingAttempts + 1, reportOutcome?.findingDiscussions);
     if (writtenTask) {
       await this.reviewHooksAfterWriteback(writtenTask, beforeWriteback, reportOutcome);
       await this.autoResolveReviewDiscussions(writtenTask, writtenLogs);
@@ -4246,7 +4246,7 @@ export class Worker {
       });
       return;
     }
-    await this.markReportReportedSafely(sendingTask, sendingTask.reportAttempts ?? 0);
+    await this.markReportReportedSafely(sendingTask, sendingTask.reportAttempts ?? 0, reportOutcome?.findingDiscussions);
     if (writtenTask) {
       await this.reviewHooksAfterWriteback(writtenTask, beforeWriteback, reportOutcome);
       await this.autoResolveReviewDiscussions(writtenTask, recentLogs);
@@ -4348,12 +4348,13 @@ export class Worker {
     });
   }
 
-  private async markReportReported(task: Task, reportAttempts: number): Promise<void> {
+  private async markReportReported(task: Task, reportAttempts: number, publishedReviewDiscussions?: Task["publishedReviewDiscussions"]): Promise<void> {
     await this.updateReportClaim(task, {
       reportStatus: "REPORTED",
       reportAttempts,
       nextReportAt: undefined,
       lastReportError: undefined,
+      ...(publishedReviewDiscussions ? { publishedReviewDiscussions } : {}),
       ...releaseProcessClaimPatch(),
     });
   }
@@ -4639,8 +4640,8 @@ export class Worker {
     }
   }
 
-  private async markReportReportedSafely(task: Task, reportAttempts: number): Promise<void> {
-    await this.markReportReported(task, reportAttempts).catch((error) =>
+  private async markReportReportedSafely(task: Task, reportAttempts: number, publishedReviewDiscussions?: Task["publishedReviewDiscussions"]): Promise<void> {
+    await this.markReportReported(task, reportAttempts, publishedReviewDiscussions).catch((error) =>
       this.store.addLog(task.id, "system", `Failed to record GitLab report state: ${messageFromError(error)}`)
         .catch(() => undefined)
     );

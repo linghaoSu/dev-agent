@@ -1745,6 +1745,7 @@ export type UpdateTaskPatch = Partial<
     | "feSkillsProbe"
     | "reviewExtractionFunnel"
     | "reviewParseFailure"
+    | "publishedReviewDiscussions"
   >
   >;
 

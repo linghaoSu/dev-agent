@@ -123,6 +123,25 @@ describe("AX public MR question admission", () => {
     expect(task?.payload).not.toHaveProperty("runnerContextReuse");
   });
 
+  it("pins the requester's published review even when the shared view belongs to another reviewer", async () => {
+    const f = await fixture();
+    const { store } = f.request;
+    const actor = f.source.triggerActor!;
+    await store.updateTask(f.source.id, { triggerActor: { ...actor, gitlabUserId: 10 } });
+    const own = await store.createTask({ project: f.source.project, mergeRequest: f.source.mergeRequest, headSha,
+      generation: 1, trigger: "SLASH_REVIEW", agent: "codex", triggerActor: actor,
+      dedupeSuffix: "second-reviewer", payload: f.source.payload });
+    await store.updateTask(own.id, { status: "COMPLETED", reportStatus: "REPORTED", reportableGeneration: 1,
+      reportableHeadSha: headSha, publishedReviewDiscussions: [{ findingIndex: 0, discussionId: "second-public",
+        noteUrl: "/merge_requests/8#note_18" }] });
+
+    const queued = await queueAxPublicMrQuestion(f.request);
+    expect(queued.status).toBe("queued");
+    expect((await store.getTask(String(queued.taskId)))?.payload).toMatchObject({
+      axPublicMrQuestion: { reviewTaskId: own.id, credentialId: "owner-oauth", gitlabUserId: 9 },
+    });
+  });
+
   it("recovers a failed first enqueue by resubmitting the same pending task", async () => {
     const f = await fixture();
     const { store } = f.request;

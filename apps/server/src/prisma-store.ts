@@ -6111,6 +6111,9 @@ export function taskFromRow(row: PrismaTaskRow): Task {
     feSkillsProbe: feSkillsProbeFromJson(row.feSkillsProbeJson),
     reviewExtractionFunnel: reviewExtractionFunnelFromRow(row.reviewExtractionFunnelJson),
     reviewParseFailure: reviewParseFailureFromRow(row.reviewParseFailureJson),
+    ...(Array.isArray(row.publishedReviewDiscussionsJson) ? {
+      publishedReviewDiscussions: row.publishedReviewDiscussionsJson as unknown as Task["publishedReviewDiscussions"],
+    } : {}),
     createdAt: toIso(row.createdAt),
     startedAt: optionalIso(row.startedAt),
     completedAt: optionalIso(row.completedAt),
@@ -6808,6 +6811,9 @@ function taskPatchData(patch: UpdateTaskPatch): Prisma.TaskUpdateManyMutationInp
   }
   if ("reviewParseFailure" in patch) {
     data.reviewParseFailureJson = patch.reviewParseFailure ? toJson(patch.reviewParseFailure) : Prisma.JsonNull;
+  }
+  if ("publishedReviewDiscussions" in patch) {
+    data.publishedReviewDiscussionsJson = patch.publishedReviewDiscussions ? toJson(patch.publishedReviewDiscussions) : Prisma.JsonNull;
   }
   return data;
 }

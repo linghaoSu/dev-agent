@@ -3002,7 +3002,7 @@ describe("Worker", () => {
     expect(enqueueReportRetry).toHaveBeenCalledWith(task.id, 60_000);
   });
 
-  it("persists the review extraction funnel to the store on a successful review report", async () => {
+  it("persists review diagnostics and confirmed discussions on a successful review report", async () => {
     const store = new InMemoryStore();
     const task = await store.createTask(createStatusInput());
     await store.updateTask(task.id, {
@@ -3014,13 +3014,14 @@ describe("Worker", () => {
       lastReportError: "GitLab request failed 503: unavailable",
     });
     const funnel = { candidateBlocks: 2, parsedBlocks: 1, extractedComments: 1 };
+    const findingDiscussions = [{ findingIndex: 0, discussionId: "reported-finding", noteUrl: "/merge_requests/1#note_10" }];
     const runner = {
       executePrompt: vi.fn(async () => {
         throw new Error("runner should not run for report retry jobs");
       }),
     } as unknown as DockerAgentRunner;
     const reporter = {
-      reportSuccess: vi.fn<GitLabReporter["reportSuccess"]>(async () => ({ funnel })),
+      reportSuccess: vi.fn<GitLabReporter["reportSuccess"]>(async () => ({ funnel, findingDiscussions })),
       reportFailure: vi.fn<GitLabReporter["reportFailure"]>(async () => undefined),
     } as unknown as GitLabReporter;
     const enqueueReportRetry = vi.fn(async (_taskId: string, _delayMs: number) => undefined);
@@ -3032,6 +3033,7 @@ describe("Worker", () => {
     const updated = await store.getTask(task.id);
     expect(updated?.reportStatus).toBe("REPORTED");
     expect(updated?.reviewExtractionFunnel).toEqual(funnel);
+    expect(updated?.publishedReviewDiscussions).toEqual(findingDiscussions);
   });
 
   it("persists the review parse failure record alongside the funnel", async () => {

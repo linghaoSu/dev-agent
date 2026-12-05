@@ -2,6 +2,7 @@ import { GitLabRequestError, mergeRequestFromPayload, projectFromPayload, type W
 import type { GitLabWebhookPayload, SlashCommand } from "@ci-agent/shared";
 
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
+import { isReportedCodexReview } from "../ax-mr-ask-published-review.ts";
 import { AX_MR_QUESTION_MAX_LENGTH, axPublicMrQuestionDedupeSuffix, type AxPublicMrQuestion } from "../ax-public-mr-question.ts";
 import { providerResolvedFromTask } from "../provider-config.ts";
 import { savedRunnerRoute } from "../runner-route.ts";
@@ -80,32 +81,41 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
     return refuse("question_too_long", `AX /ask 最多支持 ${AX_MR_QUESTION_MAX_LENGTH} 个字符，请缩短问题后重新发送。`);
   }
   const generation = lifecycle.generation;
-  const view = await store.getLatestReviewView(projectId, mergeRequestIid, generation);
-  const source = view && await store.getTask(view.reviewTaskId);
-  const provider = source && providerResolvedFromTask(source);
-  const credential = provider?.credentialId ? await store.getCredential(provider.credentialId) : undefined;
-  if (view?.headSha !== headSha || !view.findingDiscussions?.length || source?.agent !== "codex" ||
-      (source.status !== "COMPLETED" && source.status !== "COMPLETED_WITH_POLICY_VIOLATION") ||
-      source.reportStatus !== "REPORTED" || source.reportableGeneration !== generation || source.reportableHeadSha !== headSha ||
-      source.headSha !== headSha || source.generation !== generation || source.project.id !== projectId ||
-      source.mergeRequest?.iid !== mergeRequestIid || source.triggerActor?.gitlabUserId !== userId ||
-      provider?.actual !== "default" || provider.nativeMethod !== "oauth" || !credential ||
-      credential.agent !== "codex" || credential.method !== "oauth" || credential.ownerGitlabUserId !== userId || credential.disabledReason) {
+  const [tasks, view] = await Promise.all([
+    store.listTaskGroupTasks(`mr:${projectId}:${mergeRequestIid}`),
+    store.getLatestReviewView(projectId, mergeRequestIid, generation),
+  ]);
+  const scope = { projectId, iid: mergeRequestIid, generation, headSha };
+  let review: { taskId: string; credentialId: string } | undefined;
+  for (const task of tasks) {
+    if (task.triggerActor?.gitlabUserId !== userId || !isReportedCodexReview(task, scope)) continue;
+    const discussions = task.publishedReviewDiscussions ??
+      (view?.headSha === headSha && view.reviewTaskId === task.id ? view.findingDiscussions : undefined);
+    if (!discussions?.length) continue;
+    const provider = providerResolvedFromTask(task);
+    if (provider?.actual !== "default" || provider.nativeMethod !== "oauth" || !provider.credentialId) continue;
+    const credential = await store.getCredential(provider.credentialId);
+    if (credential?.agent !== "codex" || credential.method !== "oauth" ||
+        credential.ownerGitlabUserId !== userId || credential.disabledReason) continue;
+    review = { taskId: task.id, credentialId: credential.id };
+    break;
+  }
+  if (!review) {
     return refuse("published_review_required", "请先用本人绑定的 Codex OAuth 在当前提交完成一次带公开意见的评审。AX /ask 只读取这些已公开意见和当前差异。");
   }
   const active = await store.listOpenMergeRequestSessions(projectId, mergeRequestIid);
   if (active.some(({ session, task }) => session.gitlabUserId === userId && Date.parse(session.expiresAt) > Date.now() && savedRunnerRoute(task) === "ax")) {
     return refuse("ax_session_active", "请先在控制台关闭当前 AX 终端，再重新发送 /ask。此命令只读取公开评审，不会读取终端会话。");
   }
-  const pin: AxPublicMrQuestion = { reviewTaskId: source.id, noteId, gitlabUserId: userId, credentialId: credential.id };
+  const pin: AxPublicMrQuestion = { reviewTaskId: review.taskId, noteId, gitlabUserId: userId, credentialId: review.credentialId };
   const triggerActor = actorIdentityFromOAuth(user, input.config.gitlabUrl);
-  const explicit = { credentialId: credential.id };
+  const explicit = { credentialId: review.credentialId };
   const route = { runnerRoute: "ax", axPublicMrQuestion: pin };
   const preflight = await preflightLaunch(input.launchGate, {
     project, mergeRequest, agent: "codex", trigger: "SESSION_ASK", lockAgent: true,
     explicit, triggerActor, headSha, payload: route,
   });
-  if (!preflight.admit || preflight.payload.providerPreResolved?.credentialId !== credential.id ||
+  if (!preflight.admit || preflight.payload.providerPreResolved?.credentialId !== review.credentialId ||
       preflight.payload.providerPreResolved.method !== "oauth") {
     return refuse("credential_scope_changed", "当前项目无法使用此前评审时本人绑定的 Codex OAuth。请检查凭证绑定后重新发送 /ask。");
   }
