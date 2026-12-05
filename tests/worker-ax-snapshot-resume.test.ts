@@ -309,7 +309,7 @@ describe("a resumed AX view keeps what its agent stage recorded (!658 review, be
 
 describe("an AX round's output is collected within bounds, whichever AX path ran it (!662 review)", () => {
   it("parses the round's final answer after more than the stdout bound and a flood of stderr", async () => {
-    const { AX_ROUND_OUTPUT_MAX_BYTES } = await import("../apps/server/src/ax-round-output.ts");
+    const { AX_ROUND_OUTPUT_MAX_BYTES } = await import("../apps/server/src/runtime/ax/execution/round-output.ts");
     let outcome: { ok: boolean; finalMessage?: string; reason?: string } | undefined;
     const handler = viewHandler();
     handler.runAgent = async (_ctx, state, rounds) => {

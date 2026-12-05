@@ -117,7 +117,7 @@ export interface ServerAppDependencies {
   skillResolver?: Pick<SkillResolver, "resolve">;
   gitlabClient?: {
     getMergeRequest(projectId: number | string, mergeRequestIid: number): Promise<GitLabMergeRequestDetails>;
-    getMergeRequestNote?(projectId: number | string, mergeRequestIid: number, noteId: number | string): Promise<GitLabMergeRequestNote>;
+    getMergeRequestNote?(...args: Parameters<GitLabClient["getMergeRequestNote"]>): Promise<GitLabMergeRequestNote>;
     listMergeRequestDiffVersions?(projectId: number, mergeRequestIid: number): Promise<GitLabMergeRequestDiffVersion[]>;
     listMergeRequestNotes?(projectId: number | string, mergeRequestIid: number): Promise<GitLabMergeRequestNote[]>;
     listMergeRequestDiscussions?(

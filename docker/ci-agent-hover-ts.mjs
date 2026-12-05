@@ -291,6 +291,7 @@ export class Side {
     } else {
       const read = ts.readConfigFile(configPath, this.sys.readFile);
       parsed = ts.parseJsonConfigFileContent(read.config ?? {}, this.sys, dirname(configPath), undefined, configPath);
+      if (read.error) parsed.errors.unshift(read.error);
     }
     parsed.configPath = configPath;
     parsed.extraRoots = new Set();
