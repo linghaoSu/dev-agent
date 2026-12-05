@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { writeSync } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -20,6 +22,7 @@ import { planHash } from "../../apps/server/src/plan-artifacts.ts";
 import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
+import { axBrowserPublisherRef, createBoundAxBrowserPreviewFrames } from "../../apps/server/src/runtime/ax/browser-publisher.ts";
 import { loadAxBackend } from "../../apps/server/src/startup-steps.ts";
 import { hasRecoverableReportState, hasTerminalStatusNoteRecoveryState, InMemoryStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
@@ -39,6 +42,8 @@ assert.equal(process.env.GITHUB_ACTIONS, "true");
 const useAx = process.argv.includes("--ax");
 const playwright = process.argv.includes("--playwright");
 const cancelPlaywright = process.argv.includes("--cancel-playwright");
+const independent = process.argv.includes("--independent-publisher");
+assert(!independent || (useAx && playwright && !cancelPlaywright));
 if (cancelPlaywright) assert(useAx && playwright, "Cancellation requires the AX Playwright fixture");
 if (useAx && playwright) assert.equal(process.env.FIXTURE_AX_PLAYWRIGHT, "1");
 const axHost = useAx ? process.env.AX_ISSUE_PLAN_HOST : undefined;
@@ -91,6 +96,23 @@ async function connectAx() {
     await db.$disconnect();
   } };
 }
+const proxy = independent ? createServer((request, reply) => {
+  if (request.url !== "http://issue-browser.invalid/fixture" || request.headers.authorization || request.headers.cookie) {
+    reply.writeHead(403).end();
+    return;
+  }
+  reply.setHeader("Content-Type", "text/html");
+  reply.end('<input id="field" oninput="document.querySelector(&quot;#value&quot;).textContent=this.value"><output id="value"></output>');
+}) : undefined;
+let proxyUrl = "http://127.0.0.1:17891";
+if (proxy) {
+  const listening = once(proxy, "listening");
+  proxy.listen(0, axHost);
+  await listening;
+  const address = proxy.address();
+  assert(address && typeof address !== "string");
+  proxyUrl = `http://${axHost}:${address.port}`;
+}
 const ax = axHost ? await connectAx() : undefined;
 const store = ax?.store ?? new InMemoryStore();
 const queue = createTaskQueue(undefined);
@@ -120,11 +142,11 @@ const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies(
 const worker = await createEnforceWorker(store, config, runner, reporter, {
   enqueueTask, enqueueReportRetry,
   workspaceProvider, gitlabClient: client, ...(ax ? { ax: ax.backend.worker } : {}),
-  ...(playwright ? { [useAx ? "axPlaywrightBrowser" : "dockerPlaywrightBrowser"]: (task: Task) => {
+  ...(playwright ? { [independent ? "axPublisherBrowser" : useAx ? "axPlaywrightBrowser" : "dockerPlaywrightBrowser"]: (task: Task) => {
     assert.equal(task.project.id, 1);
     assert.equal(task.issue?.iid, 7);
     // The disposable Docker or gVisor sandbox uses its own loopback fixture.
-    return { origins: ["http://issue-browser.invalid"], proxyUrl: "http://127.0.0.1:17891", chromiumSandbox: false, ...(useAx ? { preview: true as const } : {}) };
+    return { origins: ["http://issue-browser.invalid"], proxyUrl, chromiumSandbox: false, ...(independent ? { recordVideo: true } : {}), ...(useAx ? { preview: true as const } : {}) };
   } } : {}),
   ...(userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
 });
@@ -136,7 +158,9 @@ queue.start({ async processTask(taskId) {
   finishedTasks.add(taskId);
 }, processReportRetry: (taskId, now) => worker.processReportRetry(taskId, now) });
 const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client, userAuth, statusReporter: reporter,
-  ...(ax && playwright ? { axPlaywrightPreview: createAxPlaywrightPreviewFrames(store, ax.backend.worker.guest) } : {}),
+  ...(ax && playwright ? { axPlaywrightPreview: independent
+    ? createBoundAxBrowserPreviewFrames(store, ax.backend.worker.client, ax.backend.worker.guest)
+    : createAxPlaywrightPreviewFrames(store, ax.backend.worker.guest) } : {}),
 });
 const containers = () => execFileSync("docker", ["ps", "-aq", "--filter", `ancestor=${image}`], { encoding: "utf8" }).trim();
 const actorTasks: Array<{ taskId: string; ref: ReturnType<typeof taskAxSandboxRef>; actorUid: string }> = [];
@@ -162,6 +186,7 @@ async function command(note: string, id: number, status: TaskStatus) {
   let previousProgress = "";
   let firstRetryWait = false;
   let previewSeen = false;
+  let previewPublisher: ReturnType<typeof axBrowserPublisherRef>;
   let cancelledExecution: { execution: NonNullable<Task["runnerExecution"]>["execution"]; processId: string } | undefined;
   const frameUrl = `/api/tasks/${taskId}/playwright-preview.jpg`;
   const viewerHeaders = { cookie: viewerCookie, origin: config.publicBaseUrl, "sec-fetch-site": "same-origin" };
@@ -184,7 +209,7 @@ async function command(note: string, id: number, status: TaskStatus) {
       }
     }
     if (ax && playwright && !previewSeen && task.status === "RUNNING" &&
-        task.runnerExecution?.phase === "running" && task.runnerExecution.execution.playwright) {
+        task.runnerExecution?.phase === "running" && (independent || task.runnerExecution.execution.playwright)) {
       const { execution } = task.runnerExecution;
       const response = await app.inject({ url: frameUrl, headers: viewerHeaders });
       if (response.statusCode === 200) {
@@ -236,7 +261,13 @@ async function command(note: string, id: number, status: TaskStatus) {
           assert.equal(cancel.json<{ cancelled: boolean }>().cancelled, true);
           cancelledExecution = { execution, processId };
         } else {
-          await ax.backend.worker.guest.writeFile(execution.task, execution.directory + "/browser-artifacts/.fixture-preview-observed", "observed");
+          if (independent) {
+            previewPublisher = axBrowserPublisherRef(task);
+            assert(previewPublisher && previewPublisher.name !== execution.task.name && task.workspacePath);
+            await ax.backend.worker.guest.writeFile(execution.task, join(task.workspacePath, ".fixture-preview-observed"), "observed");
+          } else {
+            await ax.backend.worker.guest.writeFile(execution.task, execution.directory + "/browser-artifacts/.fixture-preview-observed", "observed");
+          }
         }
         previewSeen = true;
       } else {
@@ -270,6 +301,14 @@ async function command(note: string, id: number, status: TaskStatus) {
       assert.equal(task.headSha, git.head);
       assert(task.workspacePath);
       if (ax && playwright && note === "/plan approve") {
+        if (independent && !finishedTasks.has(taskId)) {
+          await sleep(250);
+          continue;
+        }
+        if (independent) {
+          assert(previewPublisher);
+          assert.equal(await ax.backend.worker.client.getTask(previewPublisher), undefined);
+        }
         assert(previewSeen);
         assert.equal((await app.inject({ url: frameUrl, headers: viewerHeaders })).statusCode, 404);
       }
@@ -401,6 +440,10 @@ try {
     await command("/plan approve", 103, "CANCELLED");
     console.log("AX task browser fixture cancelled after a signed-in preview and verified the sealed browser exit");
   } else {
+    if (independent) {
+      step = "release-before-publisher";
+      await releaseProvenActors(actorTasks);
+    }
     step = "first-approval";
     const failed = await command("/plan approve", 103, "FAILED");
     assert((await store.getLogs(failed.id)).some(log => log.message.includes("issue retry fixture stopped before writeback")));
@@ -408,7 +451,7 @@ try {
     if (ax) {
       step = "release-before-retry";
       assert.equal(actorTasks.length, 3);
-      await releaseProvenActors(actorTasks);
+      await releaseProvenActors(independent ? actorTasks.slice(2) : actorTasks);
     }
     step = "retry-approval";
     const retry = await command("/plan approve", 104, "COMPLETED");
@@ -435,26 +478,27 @@ try {
           const saved = (task.payload as { axNativeResult?: unknown }).axNativeResult;
           const agent = readAxMrAgentResult((saved ?? null) as Parameters<typeof readAxMrAgentResult>[0]);
           // A later repo/commit stage owns the latest generic Guest checkpoint.
-          assert.equal(agent?.execution.playwright, true);
+          assert.equal(agent?.execution.playwright === true, !independent);
           assert.equal(agent?.exitCode === 0, task === retry);
-          if (task === failed) continue;
+          if (task === failed && !independent) continue;
         }
         step = "verify-published-browser-artifacts";
         const taskDir = join(browserRoot, task.id);
         if (!ax) execFileSync("sudo", ["chown", "-R", fixtureUid, taskDir]);
         const receipt = await readBrowserArtifacts(taskDir);
         assert(receipt.available);
-        const open = receipt.operations.find(operation => operation.action === (ax ? "screenshot" : "open"));
+        const open = receipt.operations.find(operation => operation.action === (ax && !independent ? "screenshot" : "open"));
         assert(open?.screenshotPath);
         assert.equal((await readFile(join(taskDir, open.screenshotPath))).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
-        if (!ax) {
+        if (!ax || independent) {
           assert(open.videoPath?.endsWith("/videos/session.webm"));
           assert(receipt.operations.some(operation => operation.action === "end" && operation.status === "ok"));
           assert.equal((await readFile(join(taskDir, open.videoPath))).subarray(0, 4).toString("hex"), "1a45dfa3");
         }
       }
-      console.log(ax ? "AX task browser fixture published a PNG after the sealed Guest browser close" :
-        "Docker task browser fixture finalized two task-owned recordings before removing their containers");
+      console.log(independent ? "AX Issue Worker served preview and retained both recordings after publisher retirement" :
+        ax ? "AX task browser fixture published a PNG after the sealed Guest browser close" :
+          "Docker task browser fixture finalized two task-owned recordings before removing their containers");
     }
     if (ax) {
       step = "release-actors";
@@ -491,6 +535,10 @@ try {
   try {
     const alwaysClose = [() => worker.shutdown(5_000), () => queue.close(), () => app.close(),
       () => git.close(), () => ax?.close(), () => {
+        if (!proxy) return;
+        proxy.closeAllConnections();
+        return new Promise<void>(resolve => proxy.close(() => resolve()));
+      }, () => {
         if (playwright && !ax) execFileSync("sudo", ["chown", "-R", fixtureUid, browserRoot]);
         return rm(root, { recursive: true, force: true });
       }];

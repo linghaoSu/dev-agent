@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { access } from "node:fs/promises";
+import { access, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:http";
@@ -23,25 +23,31 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
     );
   });
   try {
-    await once(proxy.listen(17891, "127.0.0.1"), "listening");
+    const externalOwner = process.env.CI_AGENT_PLAYWRIGHT_SOCKET?.startsWith("/tmp/ax-browser-");
+    if (!externalOwner) await once(proxy.listen(17891, "127.0.0.1"), "listening");
     const cli = (args) => promisify(execFile)("ci-agent-playwright", args, { timeout: 30_000 });
     const opened = JSON.parse((await cli(["open", fixtureUrl])).stdout);
     assert.equal(opened.status, 200);
     assert(opened.screenshotPath);
     await cli(["fill", "#field", "from the same task"]);
     assert.equal((await cli(["text", "#value"])).stdout.trim(), "from the same task");
-    assert(requests > 0);
+    assert(externalOwner || requests > 0);
     const artifactRoot = process.env.BROWSER_TASK_ARTIFACT_DIR;
-    if (artifactRoot?.startsWith("/workspace/.ci-agent-runtime/")) {
-      const observed = join(artifactRoot, ".fixture-preview-observed");
+    const marker = ".fixture-preview-observed";
+    const observed = externalOwner ? marker : artifactRoot?.startsWith("/workspace/.ci-agent-runtime/")
+      ? join(artifactRoot, marker) : undefined;
+    if (observed) {
       const deadline = AbortSignal.timeout(20_000);
       while (!await access(observed).then(() => true, () => false)) await delay(100, undefined, { signal: deadline });
+      if (externalOwner) await rm(observed);
     }
     // The foreground task owner closes the browser when the agent exits.
     console.error("Task browser fixture used the scoped proxy and preserved state across commands");
   } finally {
-    proxy.closeAllConnections();
-    await new Promise(resolve => proxy.close(resolve));
+    if (proxy.listening) {
+      proxy.closeAllConnections();
+      await new Promise(resolve => proxy.close(resolve));
+    }
   }
 }
 
