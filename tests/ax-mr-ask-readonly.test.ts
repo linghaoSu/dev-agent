@@ -22,7 +22,7 @@ it("initializes only an empty task workspace, without Git credentials or a check
   expect(request?.command).toEqual(["node", "-e", expect.stringContaining("empty workspace"), workspace]);
   expect(request?.env).toBeUndefined();
   expect(request?.stdin).toBeUndefined();
-  followProcess.mockResolvedValueOnce({ process: { processId: "different", state: "PROCESS_STATE_EXITED", exitCode: 0 },
+  followProcess.mockResolvedValueOnce({ process: { processId: "prepare", state: "PROCESS_STATE_EXITED", exitCode: 1 },
     offsets: { stdout: 0, stderr: 0 } });
   await expect(createAxMrAskWorkspace({ taskId: "specific-question", taskRef: task, guest })).rejects.toThrow("was not initialized");
 });

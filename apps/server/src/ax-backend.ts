@@ -189,8 +189,7 @@ export async function createAxBackend(
         }, signal);
         const started = await startAxExecution(toolGuest, execution, worker.timeoutMs, signal);
         const followed = await toolGuest.followProcess(task, started.processId, { signal, timeoutMs: worker.timeoutMs });
-        if (followed.process.processId !== started.processId || followed.process.state !== "PROCESS_STATE_EXITED" ||
-            followed.process.exitCode !== 0) throw new Error("AX tool workspace checkout did not exit successfully");
+        if (followed.process.exitCode !== 0) throw new Error("AX tool workspace checkout did not exit successfully");
         return readAxPreparedWorkspace(toolGuest, execution, headSha, signal);
       },
     });

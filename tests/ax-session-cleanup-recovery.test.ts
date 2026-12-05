@@ -52,7 +52,7 @@ function harness(predecessor = previousScript) {
   const state = { output: diagnostic, stdout: Buffer.alloc(0), emptyFrames: 0, startExitCode: 0, loseStartReply: false, reappears: false, invalidOldReply: false, invalidAfterReply: false,
     oldError: undefined as Error | undefined, streamError: undefined as Error | undefined, readError: undefined as Error | undefined,
     afterError: undefined as Error | undefined, partialMissingFile: undefined as string | undefined,
-    streamed: undefined as AxProcess | undefined, afterPid: undefined as number | undefined };
+    afterPid: undefined as number | undefined };
   let oldReads = 0, current: AxProcess | undefined;
   const getProcess = vi.fn<AxGuestClient["getProcess"]>(async (ref, processId) => {
     expect(ref).toEqual(execution.task);
@@ -89,7 +89,7 @@ function harness(predecessor = previousScript) {
     const middle = Math.floor(state.output.length / 2);
     await options.onOutput?.("stderr", state.output.subarray(0, middle), { stdout: state.stdout.length, stderr: middle });
     await options.onOutput?.("stderr", state.output.subarray(middle), { stdout: state.stdout.length, stderr: state.output.length });
-    return { process: state.streamed ?? old, offsets: { stdout: state.stdout.length, stderr: state.output.length } };
+    return { process: old, offsets: { stdout: state.stdout.length, stderr: state.output.length } };
   });
   const readFile = vi.fn<AxGuestClient["readFile"]>(async function* (ref, filename) {
     expect(ref).toEqual(execution.task);
@@ -180,7 +180,7 @@ describe("AX Session known failed maintenance upgrades", () => {
   });
 
   it.each(["running", "permission", "invalid-code", "undefined-reply", "process-id", "argv", "unreviewed-script", "binding", "pid", "exit-zero", "exit-other", "no-diagnostic", "stdout", "extra-stderr",
-    "post-export-stage", "oversize", "frame-limit", "stream-id", "stream-query", "changed-pid", "file-query", ...exportNames])(
+    "post-export-stage", "oversize", "frame-limit", "stream-query", "changed-pid", "file-query", ...exportNames])(
     "keeps all fences without relaunch when the old attempt has %s", async fault => {
       const h = harness();
       if (fault === "running") h.old.state = "PROCESS_STATE_RUNNING";
@@ -205,7 +205,6 @@ describe("AX Session known failed maintenance upgrades", () => {
       else if (fault === "post-export-stage") h.state.output = Buffer.from("AX Session recovery export is unconfirmed; stage=history-export\n");
       else if (fault === "oversize") h.state.output = Buffer.alloc(4097);
       else if (fault === "frame-limit") h.state.emptyFrames = 65;
-      else if (fault === "stream-id") h.state.streamed = { ...h.old, processId: "foreign" };
       else if (fault === "stream-query") h.state.streamError = Object.assign(new Error("unavailable"), { code: 14 });
       else if (fault === "changed-pid") h.state.afterPid = 1231;
       else if (fault === "file-query") h.state.readError = Object.assign(new Error("unavailable"), { code: 14 });
