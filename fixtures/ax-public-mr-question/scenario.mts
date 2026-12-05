@@ -32,7 +32,8 @@ const { AX_SUBSTRATE_ADDRESS: address, AX_SUBSTRATE_CA_FILE: caFile,
 assert(image && /^localhost:5001\/ax-controlled-rollout-native@sha256:[a-f0-9]{64}$/.test(image));
 assert(address && /^127[.]0[.]0[.]1:[0-9]+$/.test(address) && caFile && tokenFile && authority);
 
-const project = { id: 321, pathWithNamespace: "synthetic/project" };
+const noFindings = process.argv.includes("--no-findings");
+const project = { id: noFindings ? 322 : 321, pathWithNamespace: "synthetic/project" };
 const mergeRequest = { iid: 23, sourceBranch: "change", targetBranch: "main" };
 const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
 const mr = { id: 223, iid: mergeRequest.iid, project_id: project.id, state: "opened", sha: headSha, source_branch: "change",
@@ -41,14 +42,15 @@ const owner = { id: 42, username: "fixture-owner", accessToken: "synthetic-oauth
   accessTokenExpiresAt: new Date(Date.now() + 600_000).toISOString() };
 const otherReviewer = { id: 43, username: "fixture-other-reviewer", email: "reviewer@example.com" };
 const path = `/api/v4/projects/${project.id}/merge_requests/${mr.iid}`;
-const asked = { id: 291, body: "/ask what did the review find?", author: { id: owner.id, username: owner.username },
+const asked = { id: 291, body: noFindings ? "/ask what does the diff-only-marker change?" : "/ask what did the review find?", author: { id: owner.id, username: owner.username },
   created_at: new Date().toISOString(), system: false, internal: false, confidential: false };
 const version = { id: 37, merge_request_id: mr.id, created_at: new Date(Date.now() - 60_000).toISOString(),
   head_commit_sha: headSha, base_commit_sha: baseSha, start_commit_sha: startSha, state: "collected" };
 const published = { id: 29, body: "published-finding-marker", author: { id: 99 }, system: false, internal: false, confidential: false,
   project_id: project.id, noteable_id: mr.id, noteable_iid: mr.iid, noteable_type: "MergeRequest" };
 const notes: Array<{ id: number; body: string }> = [];
-const expectedAnswer = "Answer from published-finding-marker and current-diff-marker.";
+const expectedAnswer = noFindings ? "Answer from current-diff-marker alone."
+  : "Answer from published-finding-marker and current-diff-marker.";
 const answerWrites: number[] = [];
 const noteWrites: Array<{ method: "POST" | "PUT"; status: number }> = [];
 let otherDiscussionReads = 0;
@@ -80,7 +82,7 @@ gitlab.get(path + "/discussions/other-reviewer", async () => {
 gitlab.get(path + "/notes/:id", async (request, reply) => {
   const { id } = request.params as { id: string };
   const result = id === String(asked.id) ? asked : notes.find(note => String(note.id) === id);
-  return result ?? reply.code(404).send();
+  return result ? { ...published, ...result } : reply.code(404).send();
 });
 gitlab.get(path + "/notes", async request => {
   const query = request.query as { per_page?: string; sort?: string };
@@ -110,8 +112,8 @@ gitlab.put(path + "/notes/:id", async (request, reply) => {
 });
 const origin = await gitlab.listen({ host: "127.0.0.1", port: 0 });
 const root = await mkdtemp(join(tmpdir(), "ax-public-ask-"));
-const credential = "fixture-ask-oauth-owner";
-const otherCredential = "fixture-ask-oauth-other";
+const credential = `fixture-ask-oauth-owner-${project.id}`;
+const otherCredential = `fixture-ask-oauth-other-${project.id}`;
 await mkdir(join(root, "credentials", credential), { recursive: true, mode: 0o700 });
 await writeFile(join(root, "credentials", credential, "auth.json"), "{}", { mode: 0o600 });
 const config = loadConfig({ ...process.env, RUNNER_BACKEND: "ax", RUNNER_AX_PROJECTS: "", TASK_CONTROL_ENABLED: "false",
@@ -149,8 +151,27 @@ const source = await store.createTask({ project, mergeRequest, headSha, generati
   payload: { providerResolved: { actual: "default", nativeMethod: "oauth", credentialId: credential }, privateText: "private-only-marker" },
 });
 const publication = { status: "COMPLETED", reportStatus: "REPORTED", reportableGeneration: 1, reportableHeadSha: headSha } as const;
-await store.updateTask(source.id, { ...publication, publishedReviewDiscussions: [{ findingIndex: 0, discussionId: "published",
-  noteUrl: `${origin}/synthetic/project/-/merge_requests/${mr.iid}#note_29` }] });
+if (noFindings) {
+  const reviewStatusNoteId = await reporter.reportQueued(source);
+  assert(reviewStatusNoteId);
+  const output = JSON.stringify({
+    type: "item.completed", item: {
+      type: "agent_message", text: JSON.stringify({ changeSummary: "zero-review-summary-marker", comments: [] }),
+    },
+  });
+  const outcome = await reporter.reportSuccess({ ...source, status: "COMPLETED", statusNoteId: reviewStatusNoteId }, [output]);
+  assert(outcome);
+  assert.deepEqual(outcome.findingDiscussions, []);
+  await store.updateTask(source.id, { ...publication, statusNoteId: reviewStatusNoteId,
+    publishedReviewDiscussions: outcome.findingDiscussions });
+  noteWrites.length = 0;
+  queuedNoteCreates = 0;
+  queuedNoteReadbacks = 0;
+} else {
+  await store.updateTask(source.id, { ...publication, publishedReviewDiscussions: [{ findingIndex: 0, discussionId: "published",
+    noteUrl: `${origin}/synthetic/project/-/merge_requests/${mr.iid}#note_29` }] });
+}
+const priorNotes = notes.map(note => ({ ...note }));
 await store.addLog(source.id, "stdout", "private-only-marker");
 const other = await store.createTask({ project, mergeRequest, headSha, generation: 1, trigger: "SLASH_REVIEW", agent: "codex",
   triggerActor: { gitlabUserId: otherReviewer.id, username: otherReviewer.username, email: otherReviewer.email },
@@ -271,7 +292,7 @@ try {
       if (!loseQueuedNoteResponse) {
         assert.deepEqual(noteWrites.filter(entry => entry.method === "POST"), [{ method: "POST", status: 201 }]);
       }
-      assert.deepEqual(notes, [{ id: statusNoteId, body: expectedAnswer }]);
+      assert.deepEqual(notes, [...priorNotes, { id: statusNoteId, body: expectedAnswer }]);
       const firstWrites = noteWrites.slice();
 
       step = "replay";
@@ -296,8 +317,8 @@ try {
       assert.equal(queuedNoteReadbacks, loseQueuedNoteResponse ? 1 : 0);
       if (loseQueuedNoteResponse) console.log("ax-public-mr-ask queued_note_readback=verified answer_writes=1");
       assert.deepEqual(answerWrites, [statusNoteId]);
-      assert.deepEqual(notes, [{ id: statusNoteId, body: expectedAnswer }]);
-      console.log(`ax-public-mr-ask route=ax actor=${actor.metadata.uid} exact_published_review=verified separate_view_owner=verified note_replay=once credential_released=verified`);
+      assert.deepEqual(notes, [...priorNotes, { id: statusNoteId, body: expectedAnswer }]);
+      console.log(`ax-public-mr-ask route=ax actor=${actor.metadata.uid} mode=${noFindings ? "zero-findings" : "findings"} exact_published_review=verified separate_view_owner=verified note_replay=once credential_released=verified`);
       break;
     }
     await delay(250, undefined, { signal: budget });

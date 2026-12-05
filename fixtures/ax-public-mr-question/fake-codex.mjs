@@ -18,8 +18,10 @@ if (input.includes("private-selection-question")) {
   console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "The selected old-side symbol is privateOld." } }));
   process.exit(0);
 }
-assert(input.includes("published-finding-marker"));
+const noFindings = input.includes("diff-only-marker");
+assert.equal(input.includes("published-finding-marker"), !noFindings);
+assert(!input.includes("zero-review-summary-marker"));
 assert(input.includes("current-diff-marker"));
 assert(!input.includes("private-only-marker"));
 assert(!input.includes("other-reviewer-marker"));
-console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Answer from published-finding-marker and current-diff-marker." } }));
+console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: noFindings ? "Answer from current-diff-marker alone." : "Answer from published-finding-marker and current-diff-marker." } }));

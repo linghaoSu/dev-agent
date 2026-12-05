@@ -53,7 +53,7 @@ try {
     REDIS_URL: "", RUNNER_BACKEND: "ax", RUNNER_AX_PROJECTS: "", RUNNER_IMAGE: image,
     DEFAULT_AGENT: "codex", CODEX_EXECUTABLE: "/opt/fixture/incremental-codex", TASK_CONTROL_ENABLED: "false",
     WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: credentials, CREDENTIALS_ROOT_HOST: credentials,
-    CODEGRAPH_INIT_ENABLED: "0", CODEGRAPH_INSTALL_ENABLED: "0", BROWSER_ARTIFACT_ROOT: "", REVIEW_VIEW_ENABLED: "0",
+    CODEGRAPH_INIT_ENABLED: "0", CODEGRAPH_INSTALL_ENABLED: "0", BROWSER_ARTIFACT_ROOT: "", REVIEW_VIEW_ENABLED: "1",
     REVIEW_VIEW_HOVER_ROOT: join(root, "review-view"), REVIEW_VIEW_HOVER_ENABLED: "1", REVIEW_VIEW_CODE_INDEX_ENABLED: "1",
     REVIEW_VIEW_CODE_INDEX_TIMEOUT_MS: "30000", REVIEW_INCREMENTAL_ENABLED: "1",
   });
@@ -83,7 +83,9 @@ try {
     assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString("utf8")), { head: task.headSha, ...expected });
     assert.equal(await ax.db.axCredentialReservation.count({ where: { taskId: task.id } }), 0);
 
-    // Return the exact Worker slot through the production idle-claim fence.
+    // The updated review is still the source of an automatically queued view.
+    // Keep that Actor available until the comparison and MR close have run.
+    if (expected.updated) return;
     for (;;) {
       signal.throwIfAborted();
       const claim = await claimAxSandboxIdleSuspend(ax.db, task.id, await databaseClock(ax.db));
