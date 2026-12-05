@@ -11,6 +11,7 @@ import { axPlatformInputExecutionId, axPlatformInputExecutionPrefix, axPlatformI
   axPlatformPreparationMatches, type AxPlatformInputTrigger } from "./ax-agent-inputs.ts";
 import { AxAgentExecutionPendingError } from "./ax-task-agent.ts";
 import { axRefusal } from "./ax-refusal.ts";
+import { fixedRevisionWorkspacePath } from "./workspace.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT, prepareAxWorkspaceExecution, prepareAxWorkspaceOperation,
   readAxPreparedWorkspace, readAxWorkspaceOperationResult,
   type AxWorkspaceInput, type AxWorkspaceOperation, type AxWorkspaceOperationInput } from "./ax-workspace.ts";
@@ -38,6 +39,10 @@ export async function prepareTaskAxWorkspace(context: AxTaskWorkspaceContext & {
     expectedHeadSha: context.expectedHeadSha, identity: context.identity };
   const execution = await workspaceExecution(context, task, input, "prepare");
   const workspace = await readAxPreparedWorkspace(context.guest, execution, context.expectedHeadSha, context.signal);
+  if (source.kind === "commits" &&
+      workspace.workspacePath !== fixedRevisionWorkspacePath(`${AX_WORKSPACE_ROOT}/repositories`, task.project.id, task.id)) {
+    throw axRefusal("AX 审查快照目录与当前任务不符", "AX workspace receipt differs from the task-owned snapshot");
+  }
   const latest = await readClaimedAxWorkspaceTask(context);
   const state = latest.runnerExecution;
   if (!state || state.execution.executionId !== execution.executionId) throw new Error("AX workspace checkpoint changed before metadata commit");
