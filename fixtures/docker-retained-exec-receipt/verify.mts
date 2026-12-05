@@ -414,7 +414,9 @@ async function run() {
       ...finish, finalizeReview: { ...finish.finalizeReview, generation: 2 }, apply: refuse,
     }), "fenced");
     await db.mergeRequestLifecycle.update({ where: lifecycleWhere, data: { generation: 1 } });
-    const finalized = await consumeRetainedExecReceipt({ ...finish, async apply(tx, output, outcome) {
+    const finalized = await consumeRetainedExecReceipt({ ...finish,
+      finalizeReview: { ...finish.finalizeReview, status: "FROM_EXIT" },
+      async apply(tx, output, outcome) {
       assert.equal(output.exitCode, 23);
       assert.equal(outcome?.shouldReport, true);
       await tx.agentLog.create({ data: { taskId: finishing.id, stream: "system", message: output.receiptDigest } });
@@ -426,6 +428,7 @@ async function run() {
       SELECT status, "reportStatus", "dockerRetainedExecutionJson" ? 'consumed' AS consumed FROM "Task" WHERE id = ${finishing.id}`;
     assert.deepEqual(finalizedState, { status: "FAILED", reportStatus: "PENDING", consumed: true });
     assert.equal((await store.getTask(finishing.id))?.reportableGeneration, 1);
+    assert.equal((await store.getTask(finishing.id))?.errorMessage, "Agent exited with code 23");
     assert.equal((await store.getLogs(finishing.id)).length, 1);
     assert.equal(await consumeRetainedExecReceipt({ ...finish, apply: refuse }), "fenced");
     await verifyRecoveredReport(finalizedSpool, finalizingContainer, workspace, 3, "REPORTED");

@@ -102,10 +102,15 @@ function docker(args: string[], options: {
   });
 }
 
+/** The ambient Docker CLI must use the same local endpoint as the pinned driver. */
+export function permitsDefaultLocalDockerEndpoint(): boolean {
+  const { DOCKER_HOST, DOCKER_CONTEXT } = process.env;
+  return (!DOCKER_HOST || DOCKER_HOST === localDocker.host) && (!DOCKER_CONTEXT || DOCKER_CONTEXT === "default");
+}
+
 export async function inspectPrivateDockerQuestionImage(image: string): Promise<string | undefined> {
-  const host = "unix:///var/run/docker.sock";
-  if ((process.env.DOCKER_HOST && process.env.DOCKER_HOST !== host) ||
-      (process.env.DOCKER_CONTEXT && process.env.DOCKER_CONTEXT !== "default")) return;
+  const { host } = localDocker;
+  if (!permitsDefaultLocalDockerEndpoint()) return;
   try {
     if (!(await lstat("/var/run/docker.sock")).isSocket() ||
         await docker(["context", "show"], { stage: "local context", timeout: 3000 }) !== "default") return;
