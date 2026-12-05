@@ -293,14 +293,16 @@ export async function verifyHostedWebtty(input: {
               grpcCode: Number.isInteger(data.grpcCode) && data.grpcCode >= 0 && data.grpcCode <= 16 ? data.grpcCode : undefined }];
           } catch { return []; }
         });
-        console.log("WebTTY fixture failure projection", {
+        console.log("WebTTY fixture failure projection", JSON.stringify({
           socketCloseCodes: sockets.map(socket => socket.closeCode() ?? "not-closed"),
           phase: checkpoint?.phase ?? "none",
+          sourceReadPending: checkpoint?.sourceReadPending === true,
+          sourceCleanupPending: Boolean(checkpoint?.sourceCleanupHash),
           processBound: Boolean(checkpoint?.processId),
           nativePidBound: Boolean(checkpoint?.terminalPty?.binding.native.pid),
           geometryConfirmed: checkpoint?.terminalPty?.resize?.phase === "confirmed",
           projected,
-        });
+        }));
       } catch {
         console.log("WebTTY fixture failure projection unavailable");
       }
