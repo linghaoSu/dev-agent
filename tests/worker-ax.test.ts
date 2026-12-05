@@ -1701,7 +1701,7 @@ describe("Worker optional AX path", () => {
     await expect(boundary.axPublicMrQuestionAuthorized(task)).resolves.toBe(false);
   });
 
-  it.each(["unchanged", "edited", "deleted"])("checks %s published evidence before writing the AX answer", async evidence => {
+  it.each(["unchanged", "edited", "deleted", "withdrawn"])("checks %s evidence and authorization before writing the AX answer", async evidence => {
     const f = await fixture("SESSION_ASK");
     const head = f.task.headSha!;
     const base = "b".repeat(40);
@@ -1740,7 +1740,8 @@ describe("Worker optional AX path", () => {
       ? { ...published, fingerprint: "b".repeat(64) } : published;
     const loadReview = vi.spyOn(workspace, "prepareAxAskPublishedReview")
       .mockResolvedValueOnce(published).mockResolvedValue(recheck);
-    vi.spyOn(workspace, "axPublicMrQuestionAuthorized").mockResolvedValue(true);
+    vi.spyOn(workspace, "axPublicMrQuestionAuthorized").mockImplementation(async () =>
+      evidence !== "withdrawn" || loadReview.mock.calls.length < 2);
     vi.spyOn(workspace, "prepareAxTask").mockImplementation(task => {
       const payload = task.payload && typeof task.payload === "object" && !Array.isArray(task.payload) ? task.payload : {};
       return f.store.updateTask(task.id, { workspacePath, payload: { ...payload, runnerSandbox: {

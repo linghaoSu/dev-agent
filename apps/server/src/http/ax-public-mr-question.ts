@@ -1,17 +1,21 @@
-import { mergeRequestFromPayload, projectFromPayload, type WebhookDecisionConfig } from "@ci-agent/gitlab";
+import { GitLabRequestError, mergeRequestFromPayload, projectFromPayload, type WebhookDecisionConfig } from "@ci-agent/gitlab";
 import type { GitLabWebhookPayload, SlashCommand } from "@ci-agent/shared";
 
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
-import { axPublicMrQuestionDedupeSuffix, type AxPublicMrQuestion } from "../ax-public-mr-question.ts";
+import { AX_MR_QUESTION_MAX_LENGTH, axPublicMrQuestionDedupeSuffix, type AxPublicMrQuestion } from "../ax-public-mr-question.ts";
 import { providerResolvedFromTask } from "../provider-config.ts";
 import { savedRunnerRoute } from "../runner-route.ts";
 import { buildProviderRequest, preflightLaunch } from "../task-launch-request.ts";
 import type { GitLabWebhookRouteDeps } from "./gitlab-webhook.ts";
 import { hasReadScope } from "./gitlab-user-auth.ts";
-import { readAxSessionMergeRequest } from "./ax-session-open.ts";
 import { commentMatchesCurrentDiff, verifyUnsignedSessionNote } from "./ax-mr-session.ts";
 import { REPORTER_ACCESS } from "./route-access.ts";
 import { enqueueWithQueuedStatusNote } from "./task-enqueue.ts";
+
+function missingGitLabEvidence(error: unknown): undefined {
+  if (error instanceof GitLabRequestError && [401, 403, 404].includes(error.statusCode)) return;
+  throw error;
+}
 
 export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps,
   "config" | "store" | "gitlabClient" | "userAuth" | "gitlabUserClientFactory" | "launchGate" | "queue" | "statusReporter"> & {
@@ -34,9 +38,10 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
       !gitlabClient?.getMergeRequestNote) return refused("gitlab_webhook_auth_required");
   const unsigned = input.webhookAuthenticated ? undefined : await verifyUnsignedSessionNote({
     payload, gitlabClient, projectId, mergeRequestIid, webhookDecisionConfig: input.webhookDecisionConfig,
+    onReadError: missingGitLabEvidence,
   });
   const note = input.webhookAuthenticated
-    ? await gitlabClient.getMergeRequestNote(projectId, mergeRequestIid, noteId).catch(() => undefined)
+    ? await gitlabClient.getMergeRequestNote(projectId, mergeRequestIid, noteId).catch(missingGitLabEvidence)
     : unsigned?.note;
   if (!note || String(note.id) !== String(noteId) || note.author?.id !== userId || note.body !== payload.object_attributes?.note ||
       note.system !== false || note.internal === true || note.confidential === true ||
@@ -55,21 +60,29 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
   }
   if (command.agent && command.agent !== "codex") return refuse("agent_unsupported", "AX 的 MR /ask 目前需要本人绑定的 Codex OAuth。");
   const headSha = payload.merge_request?.last_commit?.id;
-  const mr = await readAxSessionMergeRequest(input.gitlabUserClientFactory, user, projectId, mergeRequestIid).catch(() => undefined);
+  const mrClient = input.gitlabUserClientFactory(user.accessToken);
+  if (!mrClient.getMergeRequest) throw new Error("Unavailable caller MR client");
+  const mr = await mrClient.getMergeRequest(projectId, mergeRequestIid).catch(missingGitLabEvidence);
   const lifecycle = await store.getMergeRequestLifecycle(projectId, mergeRequestIid);
   if (!headSha || !/^[a-f0-9]{40}$/.test(headSha) || mr?.state !== "opened" || mr.iid !== mergeRequestIid ||
       mr.project_id !== projectId || mr.sha !== headSha || lifecycle?.status !== "OPEN" || lifecycle.headSha !== headSha) {
     return refuse("merge_request_changed", "无法确认这条问题属于当前 MR 提交。请在当前版本重新发送 /ask。");
   }
-  if (unsigned && !await commentMatchesCurrentDiff({ gitlabClient, projectId, mergeRequestIid }, mr, headSha, unsigned.createdAt)) {
+  if (unsigned && !await commentMatchesCurrentDiff(
+    { gitlabClient, projectId, mergeRequestIid, onReadError: missingGitLabEvidence }, mr, headSha, unsigned.createdAt,
+  )) {
     return refused("public_note_head_unverified");
+  }
+  if (command.message.length > AX_MR_QUESTION_MAX_LENGTH) {
+    return refuse("question_too_long", `AX /ask 最多支持 ${AX_MR_QUESTION_MAX_LENGTH} 个字符，请缩短问题后重新发送。`);
   }
   const generation = lifecycle.generation;
   const view = await store.getLatestReviewView(projectId, mergeRequestIid, generation);
   const source = view && await store.getTask(view.reviewTaskId);
   const provider = source && providerResolvedFromTask(source);
   const credential = provider?.credentialId ? await store.getCredential(provider.credentialId) : undefined;
-  if (view?.headSha !== headSha || !view.findingDiscussions?.length || source?.agent !== "codex" || source.status !== "COMPLETED" ||
+  if (view?.headSha !== headSha || !view.findingDiscussions?.length || source?.agent !== "codex" ||
+      (source.status !== "COMPLETED" && source.status !== "COMPLETED_WITH_POLICY_VIOLATION") ||
       source.reportStatus !== "REPORTED" || source.reportableGeneration !== generation || source.reportableHeadSha !== headSha ||
       source.headSha !== headSha || source.generation !== generation || source.project.id !== projectId ||
       source.mergeRequest?.iid !== mergeRequestIid || source.triggerActor?.gitlabUserId !== userId ||

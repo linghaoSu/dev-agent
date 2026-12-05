@@ -56,14 +56,17 @@ function isGitLabId(id: unknown): id is number {
   return typeof id === "number" && Number.isSafeInteger(id) && id > 0;
 }
 
-export async function verifyUnsignedSessionNote({ payload, gitlabClient, projectId, mergeRequestIid, webhookDecisionConfig }:
-  Pick<AxMrSessionInput, "payload" | "gitlabClient" | "projectId" | "mergeRequestIid" | "webhookDecisionConfig">) {
+export async function verifyUnsignedSessionNote({
+  payload, gitlabClient, projectId, mergeRequestIid, webhookDecisionConfig, onReadError = () => undefined,
+}: Pick<AxMrSessionInput, "payload" | "gitlabClient" | "projectId" | "mergeRequestIid" | "webhookDecisionConfig"> & {
+  onReadError?: (error: unknown) => undefined;
+}) {
   const noteId = payload.object_attributes?.id;
   const body = payload.object_attributes?.note;
   if (!isGitLabId(noteId) || typeof body !== "string") return;
   const readNote = gitlabClient?.getMergeRequestNote?.bind(gitlabClient);
   if (!readNote) return;
-  const note = await Promise.resolve().then(() => readNote(projectId, mergeRequestIid, noteId)).catch(() => undefined);
+  const note = await Promise.resolve().then(() => readNote(projectId, mergeRequestIid, noteId)).catch(onReadError);
   const authorId = note?.author?.id;
   if (note?.id !== noteId || note.body !== body || note.system !== false ||
       !isGitLabId(authorId) || authorId !== payload.user?.id ||
@@ -71,11 +74,14 @@ export async function verifyUnsignedSessionNote({ payload, gitlabClient, project
   return { noteId, authorId, createdAt: gitLabTimestamp(note.created_at), note };
 }
 
-export async function commentMatchesCurrentDiff(input: Pick<AxMrSessionInput, "gitlabClient" | "projectId" | "mergeRequestIid">,
+export async function commentMatchesCurrentDiff(
+  input: Pick<AxMrSessionInput, "gitlabClient" | "projectId" | "mergeRequestIid"> & {
+    onReadError?: (error: unknown) => undefined;
+  },
   mergeRequest: GitLabMergeRequestDetails, headSha: string, noteCreatedAt: number): Promise<boolean> {
   const { gitlabClient, projectId, mergeRequestIid } = input;
   if (!isGitLabId(mergeRequest.id)) return false;
-  const versions = await gitlabClient?.listMergeRequestDiffVersions?.(projectId, mergeRequestIid).catch(() => undefined);
+  const versions = await gitlabClient?.listMergeRequestDiffVersions?.(projectId, mergeRequestIid).catch(input.onReadError ?? (() => undefined));
   if (!Array.isArray(versions) || !versions.length) return false;
   const ordered = versions.map(version => ({ version, createdAt: gitLabTimestamp(version?.created_at) }));
   if (ordered.some(({ version, createdAt }) => version?.merge_request_id !== mergeRequest.id || !Number.isFinite(createdAt))) return false;

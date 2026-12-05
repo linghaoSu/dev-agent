@@ -1,5 +1,6 @@
 import { parseSlashCommand, type Task } from "@ci-agent/shared";
 
+export const AX_MR_QUESTION_MAX_LENGTH = 4_000;
 export const AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY = "axPublicMrQuestionEvidenceHash";
 
 export interface AxPublicMrQuestion {

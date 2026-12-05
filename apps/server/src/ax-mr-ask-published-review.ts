@@ -102,7 +102,8 @@ export async function loadAxMrAskPublishedReview(input: {
 
   function stillReported(review: Task | undefined): review is Task {
     return review !== undefined && review.id === reportTaskId && review.project.id === projectId && review.mergeRequest?.iid === iid &&
-      review.agent === "codex" && REVIEW_TRIGGERS.has(review.trigger) && review.status === "COMPLETED" &&
+      review.agent === "codex" && REVIEW_TRIGGERS.has(review.trigger) &&
+      (review.status === "COMPLETED" || review.status === "COMPLETED_WITH_POLICY_VIOLATION") &&
       review.generation === generation && review.headSha === headSha && review.reportStatus === "REPORTED" &&
       review.reportableGeneration === generation && review.reportableHeadSha === headSha;
   }

@@ -5390,6 +5390,9 @@ export class Worker {
           throw new AxDeterministicRefusalError("AX 公开问答的原始评审意见已变更或删除");
         }
       }
+      if (!await this.axPublicMrQuestionAuthorized(target, signal)) {
+        throw new AxDeterministicRefusalError("AX 公开问答的 MR、评论或登录授权已变更");
+      }
       const latest = await this.store.getTask(task.id);
       signal.throwIfAborted();
       if (!latest || latest.status !== task.status || latest.reportStatus !== "SENDING" ||

@@ -204,6 +204,31 @@ describe("AX public MR question admission", () => {
     expect(f.enqueue).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])("preserves temporary note errors for webhook retry (signed=%s)", async webhookAuthenticated => {
+    const f = await fixture();
+    const request = { ...f.request, webhookAuthenticated,
+      config: { ...f.request.config, webhookSecret: undefined } };
+    const unavailable = new GitLabRequestError(503, "fixture temporarily unavailable");
+    f.getMergeRequestNote.mockRejectedValueOnce(unavailable);
+    await expect(queueAxPublicMrQuestion(request)).rejects.toBe(unavailable);
+    f.getMergeRequestNote.mockRejectedValueOnce(new GitLabRequestError(404, "fixture note removed"));
+    await expect(queueAxPublicMrQuestion(request)).resolves.toMatchObject({ reason: "public_note_unverified" });
+    expect(f.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("admits a reported review with policy warnings and refuses oversized questions", async () => {
+    const f = await fixture();
+    const message = "x".repeat(4_001);
+    const body = `/ask ${message}`;
+    f.getMergeRequestNote.mockResolvedValueOnce({ ...f.note, body });
+    await expect(queueAxPublicMrQuestion({ ...f.request, command: { kind: "ask", message },
+      payload: { ...f.request.payload, object_attributes: { id: f.note.id, note: body } },
+    })).resolves.toMatchObject({ reason: "question_too_long" });
+    expect(f.enqueue).not.toHaveBeenCalled();
+    await f.request.store.updateTask(f.source.id, { status: "COMPLETED_WITH_POLICY_VIOLATION" });
+    await expect(queueAxPublicMrQuestion(f.request)).resolves.toMatchObject({ status: "queued" });
+  });
+
   it("refuses a controlled deployment instead of switching to ordinary execution", async () => {
     const f = await fixture();
     const config = { ...f.request.config, taskControl: { codexModel: "fixture-model" } };
