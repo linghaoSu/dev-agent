@@ -282,6 +282,10 @@ export class GitLabReporter {
       return undefined;
     }
     const taskUrl = this.taskUrl(task.id);
+    const rebaseHead = task.trigger === "CI_REBASE" && savedRunnerRoute(task) === "ax" ? task.reportableHeadSha : undefined;
+    const footerLines = rebaseHead
+      ? [...(options.footerLines ?? []), `已发布变基提交 \`${rebaseHead}\`。`]
+      : options.footerLines;
 
     if (await this.writeAutoFixDiscussionReply(task, logs, taskUrl, "success")) {
       return undefined;
@@ -303,7 +307,7 @@ export class GitLabReporter {
         reviewViewUrl: options.reviewViewUrl,
         ...(options.reviewViewDeferred ? { reviewViewDeferred: true } : {}),
         ...(options.hiddenFindingIndexes?.length ? { hiddenFindingIndexes: options.hiddenFindingIndexes } : {}),
-        ...(options.footerLines?.length ? { footerLines: [...options.footerLines] } : {}),
+        ...(footerLines?.length ? { footerLines: [...footerLines] } : {}),
         zeroFindings: noFindings && status === "COMPLETED",
       }),
       { confirmLostUpdateAck: task.trigger === "SLASH_REVIEW" && savedRunnerRoute(task) !== "ax" },

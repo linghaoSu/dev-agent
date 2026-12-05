@@ -36,7 +36,37 @@ async function render(id, iid) {
   root.render(<BrowserRouter><ReviewViewPage key={id} id={id} /></BrowserRouter>);
   await wait(() => document.title.includes("MR !" + iid) && document.querySelector(".rv-diff-toolbar"), "diff did not render");
 }
-try {
+async function verifySignedOut(width) {
+  const target = "/reviews/signed-out?view=files";
+  const frame = document.createElement("iframe");
+  frame.width = String(width);
+  frame.height = "640";
+  frame.style.cssText = "position:absolute;visibility:hidden;border:0";
+  frame.src = target;
+  document.body.append(frame);
+  try {
+    const login = () => frame.contentDocument?.querySelector('a[href^="/api/auth/gitlab/start?"]');
+    await wait(login, "signed-out review did not render");
+    const doc = frame.contentDocument;
+    const section = login().closest(".rv-state-page");
+    const main = section.closest(".rv-main");
+    const panel = section.getBoundingClientRect();
+    const workspace = main.closest(".rv-workspace").getBoundingClientRect();
+    const button = login().getBoundingClientRect();
+    return Math.abs(panel.left + panel.right - workspace.left - workspace.right) < 2
+      && button.left >= workspace.left && button.right <= workspace.right
+      && doc.documentElement.scrollWidth <= doc.documentElement.clientWidth
+      && main.scrollWidth <= main.clientWidth
+      && new URL(login().href).searchParams.get("returnTo") === target;
+  } finally {
+    frame.remove();
+  }
+}
+if (location.pathname === "/reviews/signed-out") {
+  root.render(<BrowserRouter><ReviewViewPage id="signed-out" /></BrowserRouter>);
+} else try {
+  const signedOutDesktop = await verifySignedOut(1280);
+  const signedOutMobile = await verifySignedOut(360);
   await render("without-index", 11);
   const absentQuiet = !toolbar() && !notice();
   await render("history", 12);
@@ -107,7 +137,7 @@ try {
   const [added, reverted] = [...patch().querySelectorAll(".rv-range-lines")].map(section => section.innerText);
   const comparison = { from: new URLSearchParams(location.search).get("from"), pair: pair(),
     file: patch().querySelector(".rv-range-path").textContent, added, reverted };
-  await fetch("/receipt", {method: "POST", body: JSON.stringify({absentQuiet, historical, waiting, unavailableWithoutReady, refreshAvailable, noFalseToast, oldPathVisible, answerVisible, staleDraftRetained, regenerated, comparison})});
+  await fetch("/receipt", {method: "POST", body: JSON.stringify({signedOutDesktop, signedOutMobile, absentQuiet, historical, waiting, unavailableWithoutReady, refreshAvailable, noFalseToast, oldPathVisible, answerVisible, staleDraftRetained, regenerated, comparison})});
 } catch (error) {
   await fetch("/receipt", {method: "POST", body: JSON.stringify({error: String(error)})});
 }
@@ -162,6 +192,10 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
   const submitted: Array<Record<string, unknown>> = [];
   let regenerations = 0;
   const server = createServer((req, res) => {
+    if (req.url === "/api/review-views/signed-out") {
+      res.writeHead(401, { "Content-Type": "application/json" }).end("{}");
+      return;
+    }
     if (req.url === `/api/merge-requests/${selectionView.view.projectId}/15/review-views?generation=all`) {
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify([previous, current]));
       return;
@@ -244,7 +278,7 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No review hover browser receipt")), 28_000); }),
     ]);
     console.log("Review hover browser receipt", observed);
-    expect(observed).toEqual({ absentQuiet: true, historical: true, waiting: true, unavailableWithoutReady: true,
+    expect(observed).toEqual({ signedOutDesktop: true, signedOutMobile: true, absentQuiet: true, historical: true, waiting: true, unavailableWithoutReady: true,
       refreshAvailable: true, noFalseToast: true, oldPathVisible: true, answerVisible: true, staleDraftRetained: true, regenerated: true,
       comparison: { from: previous.id, pair: [previous.headSha.slice(0, 7), current.headSha.slice(0, 7)], file: "src/review-after.ts",
         added: expect.stringMatching(/本版新增的改动行\s+\+.*return input \* 3;/),

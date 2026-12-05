@@ -250,14 +250,15 @@ async function installInputs(operation: AxInstallInputsOperation): Promise<void>
 async function operate(root: string, receipt?: string): Promise<void> {
   const input = await readInput(root, receipt) as AxWorkspaceOperationInput;
   if (!input?.config || !input.operation ||
-      !["changes", "identity", "attribution", "controlledMrPostflight", "commitIssue", "discardIssue", "installInputs"].includes(input.operation.kind)) {
+      !["changes", "identity", "attribution", "controlledMrPostflight", "rebaseCandidateProof", "publishVerifiedRebase", "commitIssue", "discardIssue", "installInputs"].includes(input.operation.kind)) {
     throw new Error("Invalid AX workspace operation");
   }
   // Phase 2 2.3-5b: checked again here, before anything is read or written.
   if (input.operation.kind === "installInputs") assertAxInstallInputs(input.operation, root);
   const operation = input.operation;
   if (!receipt && operation.kind !== "controlledMrPostflight") throw new Error("Controlled probe only supports a fixed readonly Git proof");
-  const workspace = operation.kind === "commitIssue" ? operation.input.workspacePath : operation.workspacePath;
+  const workspace = operation.kind === "commitIssue" || operation.kind === "publishVerifiedRebase"
+    ? operation.input.workspacePath : operation.workspacePath;
   const prefix = `${root}/repositories/`;
   if (typeof workspace !== "string" || !workspace.startsWith(prefix) ||
       !/^[A-Za-z0-9_.-]+$/.test(workspace.slice(prefix.length)) || [".", ".."].includes(workspace.slice(prefix.length))) {
@@ -331,6 +332,31 @@ async function operate(root: string, receipt?: string): Promise<void> {
         attributionHash: createHash("sha256").update(JSON.stringify({ range, commits, policy, botEmail, trailer })).digest("hex") } };
       break;
     }
+    case "rebaseCandidateProof": {
+      const { sourceBranch, sourceSha, targetSha } = operation;
+      const sha = /^[a-f0-9]{40}$/;
+      if (typeof sourceBranch !== "string" || !sourceBranch || sourceBranch.length > 256 ||
+          !sha.test(sourceSha) || !sha.test(targetSha)) throw new Error("AX rebase proof requires a frozen source and target");
+      const git = (args: string[]) => readPostflightGit(workspace, args);
+      const branch = await git(["symbolic-ref", "--quiet", "HEAD"]);
+      if (branch !== `refs/heads/${sourceBranch}`) throw new Error("AX rebase candidate is on the wrong source branch");
+      for (const commit of [sourceSha, targetSha]) {
+        if (await git(["rev-parse", "--verify", `${commit}^{commit}`]) !== commit) {
+          throw new Error("AX rebase proof did not resolve a frozen commit");
+        }
+      }
+      const candidateSha = await git(["rev-parse", "--verify", "HEAD^{commit}"]);
+      try { await git(["merge-base", "--is-ancestor", targetSha, candidateSha]); }
+      catch { throw new Error("AX rebase candidate does not contain the frozen target"); }
+      const candidateTree = await git(["rev-parse", "--verify", `${candidateSha}^{tree}`]);
+      if (await git(["status", "--porcelain"]) || await git(["rev-parse", "--verify", "HEAD^{commit}"]) !== candidateSha ||
+          await git(["symbolic-ref", "--quiet", "HEAD"]) !== branch) throw new Error("AX rebase workspace changed during verification");
+      result = { kind: operation.kind, value: { sourceBranch, sourceSha, targetSha, candidateSha, candidateTree } };
+      break;
+    }
+    case "publishVerifiedRebase":
+      result = { kind: operation.kind, value: await provider.publishVerifiedRebase(operation.input) };
+      break;
     case "commitIssue":
       // An agent can edit local Git config. Recheck effective targets before
       // passing push credentials; a remote alias alone does not prove identity.

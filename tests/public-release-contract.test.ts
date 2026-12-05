@@ -177,7 +177,11 @@ esac`);
         [[ "$4" == "repos/$GITHUB_REPOSITORY/releases/7" && " $* " == *" target_commitish=$GITHUB_SHA "* ]]
         if [[ "$*" != *draft=false* ]]; then
           [[ ! -f stored.json && "$*" == *"Daily test build from $GITHUB_SHA"* ]]
-          jq --arg sha "$GITHUB_SHA" 'select(.draft == true) | .target_commitish=$sha' release.json > updated.json
+          tag=untagged-fixture
+          if [[ " $* " == *" tag_name=$RELEASE_TAG "* ]]; then tag=$RELEASE_TAG; fi
+          jq --arg sha "$GITHUB_SHA" --arg tag "$tag" '
+            select(.draft == true) | .target_commitish=$sha | .tag_name=$tag
+          ' release.json > updated.json
           mv updated.json release.json
           echo retarget >> "$TRACE"
           cat release.json
@@ -209,7 +213,9 @@ esac`);
       expect(run("state", "2", "", manual).status).not.toBe(0);
       rmSync(join(dir, "stored.json"));
       expect(run("state", "2", "", manual).status).toBe(0);
-      expect(JSON.parse(readFileSync(join(dir, "release.json"), "utf8")).target_commitish).toBe(sha);
+      expect(JSON.parse(readFileSync(join(dir, "release.json"), "utf8"))).toMatchObject({
+        id: 7, draft: true, prerelease: true, tag_name: tag, target_commitish: sha,
+      });
       expect(readFileSync(output, "utf8").trim().split("\n")).toEqual(
         Array(2).fill([`tag=${tag}`, "id=7", "published=false"]).flat(),
       );

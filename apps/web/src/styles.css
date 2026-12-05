@@ -9977,7 +9977,7 @@ a.actor-badge:hover .actor-name {
 @container (max-width:251px){.review-view .rv-vswitch-long{display:none}}
 /* §18.10.10 the sidebar's right edge: drag to resize. Pinned: over the edge of the sidebar's grid cell; floating: on the panel's edge. */
 .review-view .rv-workspace:not(.rv-sidebar-floating):not(.rv-fullscreen)>.rv-sidebar-shell>.rv-sidebar{grid-column:1;grid-row:1}
-.review-view .rv-workspace:not(.rv-sidebar-floating):not(.rv-fullscreen)>.rv-main{grid-column:2;grid-row:1}
+.review-view .rv-workspace:not(.rv-sidebar-floating):not(.rv-fullscreen):not(.rv-without-sidebar)>.rv-main{grid-column:2;grid-row:1}
 .review-view .rv-sidebar-resize{grid-column:1;grid-row:1;justify-self:end;position:relative;z-index:4;width:9px;margin-right:-5px;cursor:col-resize;touch-action:none;outline:none}
 .review-view .rv-sidebar-shell.rv-floating>.rv-sidebar-resize{position:absolute;top:0;bottom:0;right:-5px;margin:0}
 .review-view .rv-sidebar-resize::after{content:"";position:absolute;left:4px;top:0;bottom:0;width:1px;background:transparent;transition:background 120ms}
@@ -10215,6 +10215,7 @@ a.actor-badge:hover .actor-name {
 .review-view .rv-state-banner .rv-banner-action{margin-left:auto;min-height:32px;font-size:11px;text-decoration:underline;text-underline-offset:4px}
 .review-view .rv-demo-tag{font-size:10px;border:1px solid var(--border-strong);border-radius:4px;padding:1px 5px;color:var(--text-muted);white-space:nowrap}
 .review-view .rv-state-page{max-width:800px;padding-top:34px}
+.review-view .rv-state-page.rv-login-page{max-width:32rem;margin-inline:auto;overflow-wrap:anywhere}
 .review-view .rv-state-page h1{font-size:26px;margin:12px 0}
 .review-view .rv-state-page>.rv-state-desc{font-size:13px;color:var(--text-muted);max-width:62ch;line-height:1.9}
 .review-view .rv-state-glyph{display:grid;place-items:center;width:44px;height:44px;border:1px solid var(--border-strong);border-radius:10px;color:var(--text-muted);background:var(--surface)}

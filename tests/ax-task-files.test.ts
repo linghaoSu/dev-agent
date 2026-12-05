@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { renderSkillPrompt } from "../packages/runner/src/skill-resolver.ts";
 import type { SkillSnapshot } from "../packages/shared/src/index.ts";
-import { prepareAxTaskFiles } from "../apps/server/src/ax-task-files.ts";
+import { prepareAxTaskFiles } from "../apps/server/src/runtime/ax/execution/task-files.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { blobFileNameForDigest } from "../apps/server/src/artifacts/types.ts";
 

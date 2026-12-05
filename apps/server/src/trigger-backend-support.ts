@@ -2,6 +2,7 @@ import type { TriggerType } from "@ci-agent/shared";
 
 import { runnerContextReuseFromPayload } from "./context-reuse.ts";
 import type { BackendSupport, SupportedRunnerBackend, TaskHandler } from "./ports/task-handler.ts";
+import { frozenRebaseTarget } from "./runtime/ax/workspace/ax-rebase-publication.ts";
 import { TRIGGER_TRAITS } from "./trigger-traits.ts";
 
 /**
@@ -110,8 +111,8 @@ const AX_SUPPORT = {
   ISSUE_PLANNED_IMPLEMENTATION: SUPPORTED,
 
   // 静态推断：变基后提交归属校验与受控 postflight 不成立，推送成功但任务失败。保守按拒绝，待集群第一轮验证确认（2.10-1）。
-  CI_REBASE: rejected(
-    "AX 运行环境暂不支持 `/ci-rebase`：变基后的提交校验还没适配，会出现分支已推送、任务却显示失败的情况。请先在本地或 GitLab 页面上手动变基。",
+  CI_REBASE: (payload) => frozenRebaseTarget(payload) ? SUPPORTED : rejected(
+    "AX 执行 /ci-rebase 需要先从 GitLab 读取目标分支提交。请确认目标分支可访问后重新触发。",
   ),
 
   SLASH_FIX: SUPPORTED,
