@@ -11,7 +11,6 @@ if (process.argv.includes("--version")) {
   for await (const chunk of process.stdin) input.push(chunk);
   const prompt = Buffer.concat(input);
   if (prompt.includes("WAIT_FOR_AX_CREDENTIAL_PEER")) {
-    console.error("AX Issue credential holder is running");
     const marker = ".fixture-credential-continue";
     const timeout = AbortSignal.timeout(60_000);
     while (!await access(marker).then(() => true, () => false)) await delay(100, undefined, { signal: timeout });

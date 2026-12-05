@@ -368,12 +368,14 @@ async function command(note: string, id: number, status: TaskStatus) {
         await release();
         console.log("Ordinary AX Issue waited for retirement of the Docker Worker credential container");
       }
-      if (axCredentialExclusion && step === "initial-plan" && !observedAxHoldingCredential &&
-          !releaseDockerHolder && (await store.getLogs(task.id)).some(log => log.message === "AX Issue credential holder is running")) {
-        assert(task.status === "RUNNING" && task.workspacePath && task.runnerExecution?.processId);
-        const execution = task.runnerExecution;
+      const execution = task.runnerExecution;
+      if (axCredentialExclusion && step === "initial-plan" && !observedAxHoldingCredential && !releaseDockerHolder &&
+          execution?.phase === "running" && execution.execution.executionId.startsWith("agent-") && execution.processId &&
+          (await ax.backend.worker.guest.getProcess(execution.execution.task, execution.processId)).state === "PROCESS_STATE_RUNNING") {
+        assert(task.status === "RUNNING" && task.workspacePath);
         const lease = await ax.backend.worker.db.axCredentialReservation.findUnique({ where: { key: credentialKey } });
         assert.equal(lease?.taskId, task.id);
+        console.log("AX credential holder process and reservation confirmed");
         const peer = await startDockerCredentialPeer(9);
         try {
           const deadline = AbortSignal.timeout(30_000);
@@ -387,7 +389,7 @@ async function command(note: string, id: number, status: TaskStatus) {
             assert(["PENDING", "RUNNING"].includes(contender.status), "Docker credential contender reached an unexpected status");
             await sleep(100, undefined, { signal: deadline });
           }
-          assert.equal((await ax.backend.worker.guest.getProcess(execution.execution.task, execution.processId!)).state, "PROCESS_STATE_RUNNING");
+          assert.equal((await ax.backend.worker.guest.getProcess(execution.execution.task, execution.processId)).state, "PROCESS_STATE_RUNNING");
           assert.equal((await ax.backend.worker.db.axCredentialReservation.findUnique({ where: { key: credentialKey } }))?.taskId, task.id);
           await ax.backend.worker.guest.writeFile(execution.execution.task,
             join(task.workspacePath, ".fixture-credential-continue"), "continue");
