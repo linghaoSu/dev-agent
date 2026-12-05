@@ -4,7 +4,7 @@ import type { PrismaClient } from "@prisma/client";
 import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
 import { recoverAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
-import type { AxHistoryArchiveBinding } from "../../../ax-session-history-archive.ts";
+import type { AxHistoryArchiveBinding } from "./history-archive.ts";
 import { buildAxSessionRecoveryCommand, type AxSessionNativeObservation } from "./recovery-command.ts";
 import { AX_SESSION_RECOVERY_PREDECESSOR_SCRIPT, AX_SESSION_RECOVERY_PREDECESSOR_SCRIPT_SHA256 } from "./recovery-predecessor.ts";
 import { AX_SESSION_RECOVERY_PREDECESSOR_V2_SCRIPT, AX_SESSION_RECOVERY_PREDECESSOR_V2_SCRIPT_SHA256 } from "./recovery-predecessor-v2.ts";

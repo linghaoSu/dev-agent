@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { Task } from "../packages/shared/src/types.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
-import { axHistorySecrets, prepareAxSessionHistory } from "../apps/server/src/ax-session-history.ts";
+import { axHistorySecrets, prepareAxSessionHistory } from "../apps/server/src/runtime/ax/session/history.ts";
 
 const hash = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
 const synthetic = (name: string) => ["fixture", name, "1234567890"].join("-");
