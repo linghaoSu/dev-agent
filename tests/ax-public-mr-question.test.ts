@@ -1,0 +1,278 @@
+import { GitLabRequestError } from "../packages/gitlab/src/index.ts";
+import { describe, expect, it, vi } from "vitest";
+
+import { queueAxPublicMrQuestion } from "../apps/server/src/http/ax-public-mr-question.ts";
+import { rerunTask } from "../apps/server/src/http/task-rerun.ts";
+import { matchesAxPublicMrQuestionCommand } from "../apps/server/src/ax-public-mr-question.ts";
+import { GitLabReporter } from "../apps/server/src/reporter.ts";
+import { claimQueuedStatusNoteCreation, drainAxStatusNoteWork, enableAxStatusNoteDrain, ensurePublicQuestionStatusNote } from "../apps/server/src/status-note.ts";
+import { InMemoryStore } from "../apps/server/src/store.ts";
+
+type Request = Parameters<typeof queueAxPublicMrQuestion>[0];
+const headSha = "a".repeat(40);
+
+async function fixture() {
+  const store = new InMemoryStore();
+  const project = { id: 42, pathWithNamespace: "sample/project" };
+  const mergeRequest = { iid: 8, sourceBranch: "topic", targetBranch: "main" };
+  const scope = { projectId: project.id, mergeRequestIid: mergeRequest.iid, headSha, generation: 1 };
+  await store.upsertMergeRequestLifecycle({ ...scope, status: "OPEN", workspacePath: "", containerId: "" });
+  const source = await store.createTask({ project, mergeRequest, headSha, generation: 1, trigger: "SLASH_REVIEW", agent: "codex",
+    triggerActor: { gitlabUserId: 9, username: "sample", email: "sample@example.com" },
+    payload: { providerResolved: { actual: "default", nativeMethod: "oauth", credentialId: "owner-oauth" } } });
+  await store.updateTask(source.id, { status: "COMPLETED", reportStatus: "REPORTED", reportableGeneration: 1, reportableHeadSha: headSha });
+  const { view } = await store.createReviewView({ ...scope, baseSha: "b".repeat(40), startSha: "c".repeat(40),
+    reviewTaskId: source.id, status: "GENERATING" });
+  await store.updateReviewView(view.id, { status: "READY",
+    findingDiscussions: [{ findingIndex: 0, discussionId: "public", noteUrl: "/merge_requests/8#note_15" }] });
+  await store.createCredential({ id: "owner-oauth", agent: "codex", method: "oauth", label: "synthetic",
+    ownerGitlabUserId: 9, ownerUsername: "sample" });
+  const enqueue = vi.fn(async (_id: string) => {});
+  const createMergeRequestNote = vi.fn(async () => undefined);
+  const preflight = vi.fn(async () => ({ admit: true, payload: { providerPreResolved: { agent: "codex", credentialId: "owner-oauth",
+    method: "oauth", resolvedAt: new Date().toISOString() } } }));
+  const note = { id: 292, author: { id: 9 }, body: "/ask what changed?", system: false, internal: false };
+  const getMergeRequestNote = vi.fn(async () => note);
+  const request = {
+    config: { gitlabUrl: "https://gitlab.example.com", webhookSecret: "synthetic" }, webhookAuthenticated: true,
+    command: { kind: "ask", message: "what changed?" },
+    payload: { project: { id: 42, path_with_namespace: "sample/project" }, user: { id: 9 },
+      merge_request: { iid: 8, source_branch: "topic", target_branch: "main", last_commit: { id: headSha } },
+      object_attributes: { id: 292, note: note.body } },
+    store, queue: { enqueue },
+    userAuth: { authenticateUserId: async () => ({ id: 9, username: "sample", scopes: ["read_api"], accessToken: "synthetic",
+      accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() }),
+      projectAccessLevel: vi.fn(async (): Promise<number | "unavailable"> => 20) },
+    gitlabClient: { getMergeRequestNote, createMergeRequestNote },
+    gitlabUserClientFactory: () => ({ getMergeRequest: async () => ({ id: 80, iid: 8, state: "opened", project_id: 42, sha: headSha }) }),
+    launchGate: { preflight },
+  } as unknown as Request;
+  return { request, enqueue, preflight, note, getMergeRequestNote, createMergeRequestNote, source };
+}
+
+describe("AX public MR question admission", () => {
+  it("allows webhook redelivery after a temporary membership read failure", async () => {
+    const f = await fixture();
+    const readAccess = vi.mocked(f.request.userAuth.projectAccessLevel);
+    readAccess.mockResolvedValueOnce("unavailable").mockResolvedValueOnce(0);
+    await expect(queueAxPublicMrQuestion(f.request)).rejects.toMatchObject({ statusCode: 503 });
+    expect(f.createMergeRequestNote).not.toHaveBeenCalled();
+    await expect(queueAxPublicMrQuestion(f.request)).resolves.toMatchObject({ reason: "gitlab_login_required" });
+    expect(f.enqueue).not.toHaveBeenCalled();
+    await expect(queueAxPublicMrQuestion(f.request)).resolves.toMatchObject({ status: "queued" });
+    expect(f.enqueue).toHaveBeenCalledOnce();
+  });
+
+  it("reserves one original status note and reuses it for the answer across webhook replays", async () => {
+    const f = await fixture();
+    const { store } = f.request;
+    enableAxStatusNoteDrain(store);
+    const createMergeRequestNote = vi.fn(async () => ({ id: 101 }));
+    const updateMergeRequestNote = vi.fn(async () => {});
+    const reporter = new GitLabReporter({ createMergeRequestNote, updateMergeRequestNote, createIssueNote: async () => {} }, "https://agent.example.com");
+    const request = { ...f.request, statusReporter: reporter };
+    const queued = await queueAxPublicMrQuestion(request);
+    expect(queued.status).toBe("queued");
+    const taskId = String(queued.taskId);
+    expect(await queueAxPublicMrQuestion(request)).toEqual(queued);
+    await drainAxStatusNoteWork(store, taskId);
+    expect((await store.getTask(taskId))?.statusNoteId).toBe("101");
+    expect(createMergeRequestNote).toHaveBeenCalledTimes(1);
+    const task = await store.updateTask(taskId, { status: "COMPLETED" });
+    await reporter.reportSuccess(task, [JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "A synthetic answer" } })]);
+    expect(await queueAxPublicMrQuestion(request)).toEqual(queued);
+    expect(createMergeRequestNote).toHaveBeenCalledTimes(1);
+    // The pending replay resubmits the same queue ID; neither replay creates an extra note.
+    expect(f.enqueue.mock.calls).toEqual([[taskId], [taskId]]);
+    expect(updateMergeRequestNote).toHaveBeenCalledTimes(1);
+    expect(updateMergeRequestNote).toHaveBeenCalledWith(expect.objectContaining({
+      projectId: 42, mergeRequestIid: 8, noteId: "101", body: expect.stringContaining("A synthetic answer"),
+    }));
+  });
+
+  it.each(["legacy", "private", "docker"])("keeps %s questions outside queued status-note creation", async kind => {
+    const f = await fixture();
+    const { store } = f.request;
+    const queued = await queueAxPublicMrQuestion(f.request);
+    const taskId = String(queued.taskId);
+    const task = await store.getTask(taskId);
+    expect(task).toBeDefined();
+    if (kind === "private") {
+      // The queued note helper must refuse even when every other public pin is present.
+      vi.spyOn(store, "getTask").mockResolvedValue({ ...task!, privateReviewQuestion: true });
+    } else {
+      const payload = { ...(task!.payload as Record<string, unknown>) };
+      if (kind === "legacy") delete payload.axPublicMrQuestion;
+      else payload.runnerRoute = "docker";
+      await store.updateTask(taskId, { payload });
+    }
+    expect(await claimQueuedStatusNoteCreation(taskId, store, { reportQueued: vi.fn() })).toBeUndefined();
+  });
+
+  it("pins verified author, public source, exact revision and credential across pending replays", async () => {
+    const f = await fixture();
+    const first = await queueAxPublicMrQuestion(f.request);
+    expect(first.status).toBe("queued");
+    const replay = await queueAxPublicMrQuestion(f.request);
+    expect(replay).toEqual(first);
+    expect(f.enqueue.mock.calls).toEqual([[first.taskId], [first.taskId]]);
+    const task = await f.request.store.getTask(String(first.taskId));
+    expect(task).toMatchObject({ agent: "codex", generation: 1, headSha, payload: { runnerRoute: "ax", axPublicMrQuestion: {
+      reviewTaskId: f.source.id, credentialId: "owner-oauth", gitlabUserId: 9, noteId: 292,
+    } } });
+    expect(task?.payload).not.toHaveProperty("runnerContextReuse");
+  });
+
+  it("pins the requester's published review even when the shared view belongs to another reviewer", async () => {
+    const f = await fixture();
+    const { store } = f.request;
+    const actor = f.source.triggerActor!;
+    await store.updateTask(f.source.id, { triggerActor: { ...actor, gitlabUserId: 10 } });
+    const own = await store.createTask({ project: f.source.project, mergeRequest: f.source.mergeRequest, headSha,
+      generation: 1, trigger: "SLASH_REVIEW", agent: "codex", triggerActor: actor,
+      dedupeSuffix: "second-reviewer", payload: f.source.payload });
+    await store.updateTask(own.id, { status: "COMPLETED", reportStatus: "REPORTED", reportableGeneration: 1,
+      reportableHeadSha: headSha, publishedReviewDiscussions: [{ findingIndex: 0, discussionId: "second-public",
+        noteUrl: "/merge_requests/8#note_18" }] });
+
+    const queued = await queueAxPublicMrQuestion(f.request);
+    expect(queued.status).toBe("queued");
+    expect((await store.getTask(String(queued.taskId)))?.payload).toMatchObject({
+      axPublicMrQuestion: { reviewTaskId: own.id, credentialId: "owner-oauth", gitlabUserId: 9 },
+    });
+  });
+
+  it("recovers a failed first enqueue by resubmitting the same pending task", async () => {
+    const f = await fixture();
+    const { store } = f.request;
+    enableAxStatusNoteDrain(store);
+    const reportQueued = vi.fn(async () => "101");
+    const request = { ...f.request, statusReporter: { reportQueued } };
+    f.enqueue.mockRejectedValueOnce(new Error("queue unavailable"));
+    await expect(queueAxPublicMrQuestion(request)).rejects.toThrow("queue unavailable");
+    const [attempt] = f.enqueue.mock.calls;
+    const taskId = attempt![0];
+    expect(await store.getTask(taskId)).toMatchObject({ status: "PENDING", statusNoteState: undefined });
+    expect(reportQueued).not.toHaveBeenCalled();
+    await expect(queueAxPublicMrQuestion(request)).resolves.toEqual({ status: "queued", taskId });
+    await drainAxStatusNoteWork(store, taskId);
+    expect(await store.getTask(taskId)).toMatchObject({ statusNoteId: "101" });
+    expect(f.enqueue.mock.calls).toEqual([[taskId], [taskId]]);
+    await store.updateTask(taskId, { status: "COMPLETED" });
+    await expect(queueAxPublicMrQuestion(request)).resolves.toEqual({ status: "queued", taskId });
+    expect(f.enqueue).toHaveBeenCalledTimes(2);
+    expect(reportQueued).toHaveBeenCalledOnce();
+  });
+
+  it("retries a definite queued-note rejection once and updates only its confirmed ID", async () => {
+    const f = await fixture();
+    const { store } = f.request;
+    enableAxStatusNoteDrain(store);
+    const createMergeRequestNote = vi.fn(async () => ({ id: 101 }))
+      .mockRejectedValueOnce(new GitLabRequestError(429, "rate limited"));
+    const updateMergeRequestNote = vi.fn(async () => {});
+    const reporter = new GitLabReporter({ createMergeRequestNote, updateMergeRequestNote, createIssueNote: async () => {} }, "https://agent.example.com");
+    const queued = await queueAxPublicMrQuestion({ ...f.request, statusReporter: reporter });
+    const taskId = String(queued.taskId);
+    await drainAxStatusNoteWork(store, taskId);
+    expect(await store.getTask(taskId)).toMatchObject({ statusNoteState: "RETRYABLE" });
+    const task = await store.updateTask(taskId, {
+      status: "COMPLETED", reportStatus: "SENDING", reportAttempts: 0,
+      nextReportAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const results = await Promise.allSettled([
+      ensurePublicQuestionStatusNote(task, store, reporter),
+      ensurePublicQuestionStatusNote(task, store, reporter),
+    ]);
+    const created = results.find(result => result.status === "fulfilled");
+    expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+    expect(created).toMatchObject({ value: { statusNoteId: "101", statusNoteState: "CREATED" } });
+    if (created?.status !== "fulfilled") throw new Error("queued note was not recovered");
+    await reporter.reportSuccess(created.value, [JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Original answer" } })]);
+    expect(createMergeRequestNote).toHaveBeenCalledTimes(2);
+    expect(updateMergeRequestNote).toHaveBeenCalledOnce();
+    expect(updateMergeRequestNote).toHaveBeenCalledWith(expect.objectContaining({ noteId: "101", body: expect.stringContaining("Original answer") }));
+  });
+
+  it("never creates another note after an ambiguous POST or falls back to a failure note", async () => {
+    const f = await fixture();
+    const { store } = f.request;
+    enableAxStatusNoteDrain(store);
+    const createMergeRequestNote = vi.fn(async () => ({ id: 101 }))
+      .mockRejectedValueOnce(new GitLabRequestError(503, "upstream timed out"));
+    const updateMergeRequestNote = vi.fn(async () => {});
+    const reporter = new GitLabReporter({ createMergeRequestNote, updateMergeRequestNote, createIssueNote: async () => {} }, "https://agent.example.com");
+    const queued = await queueAxPublicMrQuestion({ ...f.request, statusReporter: reporter });
+    const taskId = String(queued.taskId);
+    await drainAxStatusNoteWork(store, taskId);
+    expect(await store.getTask(taskId)).toMatchObject({ statusNoteState: "FAILED" });
+    const task = await store.updateTask(taskId, { status: "COMPLETED" });
+    await expect(ensurePublicQuestionStatusNote(task, store, reporter)).rejects.toThrow("status note was not confirmed");
+    await reporter.reportFailure({ ...task, status: "FAILED" }, "cannot confirm original note");
+    expect(createMergeRequestNote).toHaveBeenCalledTimes(1);
+    expect(updateMergeRequestNote).not.toHaveBeenCalled();
+  });
+
+  it("rejects a generic rerun of the note-scoped public task", async () => {
+    const f = await fixture();
+    const { config, store, queue } = f.request;
+    const first = await queueAxPublicMrQuestion(f.request);
+    const task = await store.updateTask(String(first.taskId), { status: "COMPLETED" });
+    const rerun = await rerunTask({ sourceTask: task, config, store, queue, moduleRerunnable: () => true });
+    expect(rerun.statusCode).toBe(400);
+    expect(f.enqueue.mock.calls).toEqual([[task.id]]);
+    expect((await store.listTasks()).map(candidate => candidate.id)).toEqual(expect.arrayContaining([task.id, f.source.id]));
+    expect(await store.listTasks()).toHaveLength(2);
+  });
+
+  it("cannot enqueue unsigned, mismatched or private notes", async () => {
+    const f = await fixture();
+    expect((await queueAxPublicMrQuestion({ ...f.request, webhookAuthenticated: false })).reason).toBe("gitlab_webhook_auth_required");
+    f.getMergeRequestNote.mockResolvedValueOnce({ ...f.note, author: { id: 15 } });
+    expect((await queueAxPublicMrQuestion(f.request)).reason).toBe("public_note_unverified");
+    f.getMergeRequestNote.mockResolvedValueOnce({ ...f.note, internal: true });
+    expect((await queueAxPublicMrQuestion(f.request)).reason).toBe("public_note_unverified");
+    expect(f.preflight).not.toHaveBeenCalled();
+    expect(f.enqueue).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("preserves temporary note errors for webhook retry (signed=%s)", async webhookAuthenticated => {
+    const f = await fixture();
+    const request = { ...f.request, webhookAuthenticated,
+      config: { ...f.request.config, webhookSecret: undefined } };
+    const unavailable = new GitLabRequestError(503, "fixture temporarily unavailable");
+    f.getMergeRequestNote.mockRejectedValueOnce(unavailable);
+    await expect(queueAxPublicMrQuestion(request)).rejects.toBe(unavailable);
+    f.getMergeRequestNote.mockRejectedValueOnce(new GitLabRequestError(404, "fixture note removed"));
+    await expect(queueAxPublicMrQuestion(request)).resolves.toMatchObject({ reason: "public_note_unverified" });
+    expect(f.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("admits a reported review with policy warnings and refuses oversized questions", async () => {
+    const f = await fixture();
+    const message = "x".repeat(4_001);
+    const body = `/ask ${message}`;
+    f.getMergeRequestNote.mockResolvedValueOnce({ ...f.note, body });
+    await expect(queueAxPublicMrQuestion({ ...f.request, command: { kind: "ask", message },
+      payload: { ...f.request.payload, object_attributes: { id: f.note.id, note: body } },
+    })).resolves.toMatchObject({ reason: "question_too_long" });
+    expect(f.enqueue).not.toHaveBeenCalled();
+    await f.request.store.updateTask(f.source.id, { status: "COMPLETED_WITH_POLICY_VIOLATION" });
+    await expect(queueAxPublicMrQuestion(f.request)).resolves.toMatchObject({ status: "queued" });
+  });
+
+  it("refuses a controlled deployment instead of switching to ordinary execution", async () => {
+    const f = await fixture();
+    const config = { ...f.request.config, taskControl: { codexModel: "fixture-model" } };
+    expect((await queueAxPublicMrQuestion({ ...f.request, config })).reason).toBe("controlled_ax_question_unsupported");
+    expect(f.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("treats an invalid or edited command as unavailable at writeback", () => {
+    const expected = { kind: "ask", message: "what changed?" } as const;
+    expect(matchesAxPublicMrQuestionCommand("/ask what changed?", expected)).toBe(true);
+    expect(matchesAxPublicMrQuestionCommand("/ask", expected)).toBe(false);
+    expect(matchesAxPublicMrQuestionCommand("/ask something else", expected)).toBe(false);
+    expect(matchesAxPublicMrQuestionCommand("/ask --agent missing what changed?", expected)).toBe(false);
+  });
+});

@@ -163,8 +163,8 @@ export async function runTaskAxNativeAgent(input: {
     runOwner: input.runOwner, attemptId: executionId };
   // The native agent stage holds only the MR workspace writer (an Issue workspace is the Task's own); a read-only
   // snapshot task (review view, comparison) holds none (phase 2 2.3-2).
-  // Private questions read pinned evidence in their own empty task workspace.
-  const writerClaim = input.privateQuestion ? undefined : axAgentStageWriterClaim(task, claim);
+  // Evidence-only questions have their own empty workspace.
+  const writerClaim = input.evidenceOnly ? undefined : axAgentStageWriterClaim(task, claim);
   const writerRow = writerClaim ? await acquireAxWorkspaceWriter(input.db, writerClaim) : undefined;
   if (writerClaim && !writerRow) throw new AxAgentExecutionPendingError(new AxMrWriterBusyError());
   const writer = writerClaim && writerRow ? { ...writerClaim, token: writerRow.token } : undefined;

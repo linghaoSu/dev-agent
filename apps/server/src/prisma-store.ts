@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAxMergeRequestAsk } from "./runner-route.ts";
+import { REPORT_FAILURE_STATUSES } from "./worker-support/report-status.ts";
 import { readRetainedReviewTranscript } from "./runtime/docker/retained-review-transcript.ts";
 import {
   Prisma,
@@ -110,6 +111,7 @@ import {
   headMovedPast,
   PREEMPTED_BY_NEWER_HEAD_MESSAGE,
   preemptsAutomaticReviewOnHeadChange,
+  isAxPublicMrQuestionNoteInput,
   isExclusiveMergeRequestWriteInput,
   isNoPlanTask,
   isNoPlanTaskInput,
@@ -1552,13 +1554,24 @@ export class PrismaTaskStore implements TaskStore {
     return updated === 1;
   }
 
-  async claimStatusNoteCreation(id: string): Promise<Task | undefined> {
+  async claimStatusNoteCreation(id: string, reportClaim?: import("./store.ts").StatusNoteReportClaim): Promise<Task | undefined> {
     const result = await this.prisma.task.updateMany({
       where: {
         id,
-        status: { in: ["PENDING", "RUNNING"] },
         statusNoteId: null,
-        statusNoteState: null,
+        ...(reportClaim ? {
+          reportStatus: "SENDING",
+          reportAttempts: reportClaim.reportAttempts,
+          nextReportAt: new Date(reportClaim.nextReportAt),
+          OR: [
+            { status: { in: ["COMPLETED", "COMPLETED_WITH_POLICY_VIOLATION"] },
+              OR: [{ statusNoteState: null }, { statusNoteState: "RETRYABLE" }] },
+            { status: { in: [...REPORT_FAILURE_STATUSES] }, statusNoteState: "RETRYABLE" },
+          ],
+        } : {
+          status: { in: ["PENDING", "RUNNING"] },
+          statusNoteState: null,
+        }),
       },
       data: taskPatchData({ statusNoteState: "CREATING" }),
     });
@@ -5427,8 +5440,13 @@ export class PrismaTaskStore implements TaskStore {
       });
       return { task: taskFromRow(row), created: true };
     }
-    if (isNoPlanTaskInput(input) && input.rerunReason !== "manual_task_rerun") {
-      const replay = await tx.task.findFirst({ where: { dedupeKey } });
+    const publicQuestion = isAxPublicMrQuestionNoteInput(input);
+    if (publicQuestion || (isNoPlanTaskInput(input) && input.rerunReason !== "manual_task_rerun")) {
+      const replay = await tx.task.findFirst({
+        where: { dedupeKey },
+        // Existing installations may already have duplicate questions. Reuse the first one.
+        orderBy: publicQuestion ? [{ createdAt: "asc" }, { id: "asc" }] : undefined,
+      });
       if (replay) {
         return { task: taskFromRow(replay), created: false };
       }
@@ -6097,6 +6115,9 @@ export function taskFromRow(row: PrismaTaskRow): Task {
     feSkillsProbe: feSkillsProbeFromJson(row.feSkillsProbeJson),
     reviewExtractionFunnel: reviewExtractionFunnelFromRow(row.reviewExtractionFunnelJson),
     reviewParseFailure: reviewParseFailureFromRow(row.reviewParseFailureJson),
+    ...(Array.isArray(row.publishedReviewDiscussionsJson) ? {
+      publishedReviewDiscussions: row.publishedReviewDiscussionsJson as unknown as Task["publishedReviewDiscussions"],
+    } : {}),
     createdAt: toIso(row.createdAt),
     startedAt: optionalIso(row.startedAt),
     completedAt: optionalIso(row.completedAt),
@@ -6795,6 +6816,9 @@ function taskPatchData(patch: UpdateTaskPatch): Prisma.TaskUpdateManyMutationInp
   if ("reviewParseFailure" in patch) {
     data.reviewParseFailureJson = patch.reviewParseFailure ? toJson(patch.reviewParseFailure) : Prisma.JsonNull;
   }
+  if ("publishedReviewDiscussions" in patch) {
+    data.publishedReviewDiscussionsJson = patch.publishedReviewDiscussions ? toJson(patch.publishedReviewDiscussions) : Prisma.JsonNull;
+  }
   return data;
 }
 
@@ -6824,7 +6848,7 @@ function reportStatusFromRow(value: string | null | undefined): ReportStatus | u
 }
 
 function statusNoteStateFromRow(value: string | null | undefined): Task["statusNoteState"] {
-  if (value === "CREATING" || value === "CREATED" || value === "FAILED") {
+  if (value === "CREATING" || value === "CREATED" || value === "FAILED" || value === "RETRYABLE") {
     return value;
   }
   return undefined;

@@ -8,7 +8,7 @@ import type { ReviewViewAskSelection } from "../apps/server/src/ports/review-vie
 import type { WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
 import { createEnforceWorker } from "./helpers/enforce-worker.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
-import { GitLabClient } from "../packages/gitlab/src/client.ts";
+import { GitLabClient, GitLabRequestError } from "../packages/gitlab/src/client.ts";
 import { AxAgentExecutionPendingError, taskAxAgentExecutionId } from "../apps/server/src/ax-task-agent.ts";
 import { runAxExecution } from "../apps/server/src/ax-execution.ts";
 import { prepareControlledRuntime, type ControlledRuntimeRecord } from "../apps/server/src/task-control-runtime.ts";
@@ -27,7 +27,7 @@ import { mergeRunnerContextReusePayload, runnerContextReuseEnabled, type Resolve
 import { planHash } from "../apps/server/src/plan-artifacts.ts";
 import { buildIssueRunnerContextReuse } from "../apps/server/src/http/task-rerun.ts";
 import type { AgentRunner } from "../packages/runner/src/agent-runner.ts";
-import type { GitLabReporter } from "../apps/server/src/reporter.ts";
+import { GitLabReporter } from "../apps/server/src/reporter.ts";
 import type { AxTask } from "../packages/runner/src/ax/client.ts";
 import type { AgentLog, Task } from "../packages/shared/src/index.ts";
 import { enforceCredentialId } from "./helpers/enforce-fixture.ts";
@@ -1676,13 +1676,77 @@ describe("Worker optional AX path", () => {
     },
   );
 
-  it("prepares pinned question material when a first-stage AX workspace has no sealed execution", async () => {
+  it("retries GitLab outages and refuses an AX question after membership is downgraded or the note is deleted", async () => {
+    const f = await fixture("SESSION_ASK");
+    const actor = { id: 31, username: "fixture", email: "fixture@example.com", scopes: ["read_api"],
+      accessToken: "synthetic-oauth", accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() };
+    const credentialId = "synthetic-ax-public-question-oauth";
+    await f.store.createCredential({ id: credentialId, agent: "codex", method: "oauth", label: "fixture",
+      ownerGitlabUserId: actor.id, ownerUsername: actor.username });
+    const task = await f.store.updateTask(f.task.id, { generation: 1,
+      triggerActor: { gitlabUserId: actor.id, username: actor.username, email: actor.email },
+      payload: { axPublicMrQuestion: { gitlabUserId: actor.id, noteId: 32, reviewTaskId: "fixture-review", credentialId } } });
+    await f.store.upsertMergeRequestLifecycle({ projectId: 1, mergeRequestIid: 1, generation: 1, status: "OPEN",
+      headSha: task.headSha!, containerId: "", workspacePath: "" });
+    const worker = await createEnforceWorker(f.store, f.config, f.docker as unknown as AgentRunner, f.reporter as unknown as GitLabReporter,
+      { ...f.preparation, userAuth: { authenticateUserId: async () => actor, hasWriteScope: () => false } });
+    vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockResolvedValue({ id: 44, iid: 1, project_id: 1, state: "opened", sha: task.headSha });
+    vi.spyOn(GitLabClient.prototype, "getMergeRequestNote")
+      .mockRejectedValueOnce(new GitLabRequestError(503, "temporary GitLab read error"))
+      .mockRejectedValueOnce(new GitLabRequestError(404, "note deleted"))
+      .mockResolvedValue({ id: 32, author: { id: actor.id }, body: "/ask Ask about the old session", system: false, internal: false });
+    const membership = vi.spyOn(GitLabClient.prototype, "getProjectAccessLevel").mockResolvedValue(20);
+    const boundary = worker as unknown as { axPublicMrQuestionAuthorized(input: Task): Promise<boolean> };
+    await expect(boundary.axPublicMrQuestionAuthorized(task)).rejects.toMatchObject({ statusCode: 503 });
+    await expect(boundary.axPublicMrQuestionAuthorized(task)).resolves.toBe(false);
+    await expect(boundary.axPublicMrQuestionAuthorized(task)).resolves.toBe(true);
+    membership.mockResolvedValueOnce(10);
+    await expect(boundary.axPublicMrQuestionAuthorized(task)).resolves.toBe(false);
+    membership.mockRejectedValueOnce(new GitLabRequestError(503, "temporary GitLab membership error"));
+    await expect(boundary.axPublicMrQuestionAuthorized(task)).rejects.toMatchObject({ statusCode: 503 });
+  });
+
+  it("reports an AX question failure after GitLab explicitly rejected the queued note", async () => {
+    const f = await fixture("SESSION_ASK");
+    const headSha = f.task.headSha!;
+    await f.store.upsertMergeRequestLifecycle({ projectId: 1, mergeRequestIid: 1, generation: 1, status: "OPEN",
+      headSha, containerId: "", workspacePath: "" });
+    await f.store.updateTask(f.task.id, { generation: 1, status: "FAILED", reportStatus: "RETRY_SCHEDULED",
+      reportableGeneration: 1, reportableHeadSha: headSha, statusNoteState: "RETRYABLE",
+      nextReportAt: new Date(0).toISOString(), errorMessage: "Synthetic execution failed",
+      triggerActor: { gitlabUserId: 31, username: "fixture", email: "fixture@example.com" },
+      payload: { runnerRoute: "ax", axPublicMrQuestion: { gitlabUserId: 31, noteId: 32,
+        reviewTaskId: "fixture-published-review", credentialId: enforceCredentialId("codex") } },
+    });
+    const createMergeRequestNote = vi.fn(async () => ({ id: 101 }));
+    const updateMergeRequestNote = vi.fn(async () => {});
+    const reporter = new GitLabReporter({ createMergeRequestNote, updateMergeRequestNote, createIssueNote: async () => {} }, "https://agent.example.com");
+    const worker = await createEnforceWorker(f.store, f.config, f.docker as unknown as AgentRunner, reporter,
+      { ...f.preparation, enqueueReportRetry: async () => {} });
+    vi.spyOn(worker as unknown as { axPublicMrQuestionAuthorized(): Promise<boolean> }, "axPublicMrQuestionAuthorized").mockResolvedValue(true);
+
+    await worker.processReportRetry(f.task.id, new Date());
+
+    expect(createMergeRequestNote).toHaveBeenCalledOnce();
+    expect(updateMergeRequestNote).toHaveBeenCalledOnce();
+    expect(updateMergeRequestNote).toHaveBeenCalledWith(expect.objectContaining({
+      noteId: "101", body: expect.stringContaining("Synthetic execution failed"),
+    }));
+    expect(await f.store.getTask(f.task.id)).toMatchObject({ reportStatus: "REPORTED", statusNoteId: "101" });
+  });
+
+  it.each(["unchanged", "edited", "deleted", "withdrawn", "withdrawn-retry"])("checks %s evidence and authorization before writing the AX answer", async evidence => {
     const f = await fixture("SESSION_ASK");
     const head = f.task.headSha!;
     const base = "b".repeat(40);
     const start = "c".repeat(40);
     const workspacePath = "/workspace/.ci-agent-runtime/repositories/mr-1";
-    await f.store.updateTask(f.task.id, { generation: 1 });
+    await f.store.updateTask(f.task.id, { generation: 1, statusNoteId: "fixture-note", statusNoteState: "CREATED",
+      triggerActor: { gitlabUserId: 31, username: "fixture", email: "fixture@example.com" },
+      payload: { ...(f.task.payload as Record<string, unknown>), axPublicMrQuestion: {
+        gitlabUserId: 31, noteId: 32, reviewTaskId: "fixture-published-review", credentialId: enforceCredentialId("codex"),
+      } },
+    });
     await f.store.upsertMergeRequestLifecycle({ projectId: 1, mergeRequestIid: 1, generation: 1, status: "OPEN",
       headSha: head, containerId: "", workspacePath });
     const version = { id: 9, merge_request_id: 32, state: "collected",
@@ -1697,11 +1761,28 @@ describe("Worker optional AX path", () => {
       listMergeRequestDiffVersions: vi.fn(async () => [version]),
       getMergeRequestDiffVersion: getDiff,
     };
-    const worker = await createEnforceWorker(f.store, f.config, f.docker as unknown as AgentRunner, f.reporter as unknown as GitLabReporter,
-      { ...f.preparation, gitlabClient });
-    // This one test supplies the initial workspace a future admission path
-    // would provide. The production admission still explicitly refuses it.
-    const workspace = worker as unknown as { prepareAxTask(task: Task): Promise<Task> };
+    const notePut = vi.fn(async (task: Task, _options: Parameters<GitLabReporter["reportSuppressedStatus"]>[1]) => task.statusNoteId);
+    if (evidence === "withdrawn-retry") notePut.mockRejectedValueOnce(new GitLabRequestError(503, "fixture note unavailable"));
+    const reporter = Object.assign(f.reporter, {
+      reportSuppressedStatus: vi.fn<GitLabReporter["reportSuppressedStatus"]>((task, options) =>
+        options.status === "RUNNING" ? Promise.resolve(task.statusNoteId) : notePut(task, options)),
+    });
+    const enqueueReportRetry = vi.fn(async () => {});
+    const worker = await createEnforceWorker(f.store, f.config, f.docker as unknown as AgentRunner, reporter as unknown as GitLabReporter,
+      { ...f.preparation, gitlabClient, enqueueReportRetry });
+    // Keep this fixture focused on the exact diff and the evidence-only runner.
+    const workspace = worker as unknown as {
+      prepareAxTask(task: Task): Promise<Task>;
+      prepareAxAskPublishedReview(): Promise<{ text: string; fingerprint: string } | undefined>;
+      axPublicMrQuestionAuthorized(): Promise<boolean>;
+    };
+    const published = { text: "fixture-published-text", fingerprint: "a".repeat(64) };
+    const recheck = evidence === "deleted" ? undefined : evidence === "edited"
+      ? { ...published, fingerprint: "b".repeat(64) } : published;
+    const loadReview = vi.spyOn(workspace, "prepareAxAskPublishedReview")
+      .mockResolvedValueOnce(published).mockResolvedValue(recheck);
+    vi.spyOn(workspace, "axPublicMrQuestionAuthorized").mockImplementation(async () =>
+      !evidence.startsWith("withdrawn") || loadReview.mock.calls.length < 2);
     vi.spyOn(workspace, "prepareAxTask").mockImplementation(task => {
       const payload = task.payload && typeof task.payload === "object" && !Array.isArray(task.payload) ? task.payload : {};
       return f.store.updateTask(task.id, { workspacePath, payload: { ...payload, runnerSandbox: {
@@ -1716,6 +1797,7 @@ describe("Worker optional AX path", () => {
       expect(input.evidenceOnly).toBe(true);
       expect(input.options.prompt).toContain(version.head_commit_sha);
       expect(input.options.prompt).toContain("Pinned GitLab diff:");
+      expect(input.options.prompt).toContain("fixture-published-text");
       return 0;
     });
 
@@ -1724,7 +1806,29 @@ describe("Worker optional AX path", () => {
     expect(getDiff).toHaveBeenCalledWith(1, 1, 9, expect.any(AbortSignal));
     expect(gitlabClient.getMergeRequest).toHaveBeenCalledTimes(2);
     expect(remote.run).toHaveBeenCalledOnce();
-    expect((await f.store.getTask(f.task.id))?.status, JSON.stringify(await f.store.getLogs(f.task.id))).toBe("COMPLETED");
+    expect(loadReview).toHaveBeenCalledTimes(2);
+    const finished = await f.store.getTask(f.task.id);
+    expect(finished?.status, JSON.stringify(await f.store.getLogs(f.task.id))).toBe("COMPLETED");
+    if (evidence === "unchanged") {
+      expect(f.reporter.reportSuccess).toHaveBeenCalledOnce();
+      expect(finished?.reportStatus).toBe("REPORTED");
+    } else {
+      expect(f.reporter.reportSuccess).not.toHaveBeenCalled();
+      expect(notePut).toHaveBeenCalledWith(expect.objectContaining({ statusNoteId: "fixture-note" }),
+        expect.objectContaining({ lines: ["公开问答未发布，原提问、评审内容或访问授权已变更。"] }));
+      if (evidence === "withdrawn-retry") {
+        expect(finished?.reportStatus).toBe("RETRY_SCHEDULED");
+        expect(enqueueReportRetry).toHaveBeenCalledWith(f.task.id, expect.any(Number));
+        await worker.processReportRetry(f.task.id, new Date(finished!.nextReportAt!));
+        expect(notePut).toHaveBeenCalledTimes(2);
+        expect(f.reporter.reportSuccess).not.toHaveBeenCalled();
+        expect(loadReview).toHaveBeenCalledTimes(2);
+        expect((await f.store.getTask(f.task.id))?.reportStatus).toBe("SUPPRESSED");
+      } else {
+        expect(notePut).toHaveBeenCalledOnce();
+        expect(finished?.reportStatus).toBe("SUPPRESSED");
+      }
+    }
   });
 
   it("still rejects a native resume reference before creating any AX sandbox", async () => {

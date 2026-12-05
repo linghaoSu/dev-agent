@@ -1252,8 +1252,8 @@ export class GitLabClient {
    * membership endpoint, which is authoritative — `userId` is required for that
    * second call and the fallback is skipped without it.
    */
-  async getProjectAccessLevel(projectId: number | string, userId?: number): Promise<number> {
-    const response = await this.request(`/projects/${encodeURIComponent(String(projectId))}`);
+  async getProjectAccessLevel(projectId: number | string, userId?: number, signal?: AbortSignal): Promise<number> {
+    const response = await this.request(`/projects/${encodeURIComponent(String(projectId))}`, { signal });
     const project = await response.json() as GitLabProjectPermissions;
     const fromPermissions = Math.max(
       project.permissions?.project_access?.access_level ?? 0,
@@ -1262,7 +1262,7 @@ export class GitLabClient {
     // Only a zero is ambiguous: any positive level is already the real answer,
     // and paying a second request for it would double the cost of every check.
     if (fromPermissions > 0 || userId === undefined) return fromPermissions;
-    const member = await this.getProjectMemberAll(projectId, userId);
+    const member = await this.getProjectMemberAll(projectId, userId, signal);
     return member?.access_level ?? 0;
   }
 

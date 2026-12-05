@@ -1,4 +1,5 @@
 import type { ProfileInjectionRecord } from "./project-profile.ts";
+import type { ReviewViewFindingDiscussion } from "./review-view.ts";
 
 export type AgentName = "codex" | "claude" | "opencode" | "cursor";
 
@@ -65,7 +66,7 @@ export type ReportStatus =
   | "FAILED_FINAL"
   | "SUPPRESSED";
 
-export type StatusNoteState = "CREATING" | "CREATED" | "FAILED";
+export type StatusNoteState = "CREATING" | "CREATED" | "FAILED" | "RETRYABLE";
 
 export type WorkerPhase = "PREPARING" | "EXECUTING" | "REPORTING";
 
@@ -173,6 +174,8 @@ export interface Task {
   feSkillsProbe?: FeSkillsProbe;
   reviewExtractionFunnel?: ReviewExtractionFunnel;
   reviewParseFailure?: ReviewParseFailure;
+  /** GitLab discussion references confirmed by this task's successful review writeback. */
+  publishedReviewDiscussions?: ReviewViewFindingDiscussion[];
   /**
    * D4 read-only auth-source fact, derived per response by the operator API
    * (never a persisted task column). Lives on the shared `Task` so every

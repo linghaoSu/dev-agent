@@ -1,4 +1,5 @@
 import { buildPlanArchiveUrl, isPlanAnnotationPending } from "./plan-archive.ts";
+import { AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY } from "../ax-public-mr-question.ts";
 import { taskAuthSource } from "../auth-sources.ts";
 import { planReviewUrl } from "../plan-artifacts.ts";
 import type { AppConfig } from "../config.ts";
@@ -29,8 +30,14 @@ export function taskForOperatorApi(task: Task, options?: TaskApiOptions): Task {
   // caller can drop the D4 field by forgetting an argument. The launch record
   // travels on the task's own payload, so no overview read is needed either.
   const authSource = taskAuthSource(task, options);
+  let payload = task.payload;
+  if (payload && typeof payload === "object" && Object.hasOwn(payload, AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY)) {
+    payload = { ...payload };
+    delete (payload as Record<string, unknown>)[AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY];
+  }
   const decorated: Task = {
     ...task,
+    payload,
     triggerActor: publicActor(task.triggerActor),
     approvalActor: publicActor(task.approvalActor),
     ...(authSource ? { authSource } : {}),

@@ -1,21 +1,39 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isGitLabNotFoundError, type GitLabClient, type GitLabMergeRequestDiscussion, type GitLabMergeRequestNote } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
+import { providerResolvedFromTask } from "./provider-config.ts";
 import { outputFilterResultOf } from "./review-task-payload.ts";
 import type { TaskStore } from "./store.ts";
 import { REVIEW_TRIGGERS } from "./trigger-traits.ts";
 
 type PublishedReviewReader = Pick<GitLabClient, "getCurrentUser" | "getMergeRequest" | "getMergeRequestDiscussion">;
-type PublishedReviewStore = Pick<TaskStore, "getTask" | "getLatestReviewView" | "getReviewView">;
+type PublishedReviewStore = Pick<TaskStore, "getTask" | "getLatestReviewView">;
+
+export interface AxPublishedReviewEvidence {
+  text: string;
+  fingerprint: string;
+}
+
+export function isReportedCodexReview(task: Task | undefined, scope: {
+  projectId: number; iid: number; generation: number; headSha: string;
+}): task is Task {
+  return task !== undefined && task.project.id === scope.projectId && task.mergeRequest?.iid === scope.iid &&
+    task.agent === "codex" && REVIEW_TRIGGERS.has(task.trigger) &&
+    (task.status === "COMPLETED" || task.status === "COMPLETED_WITH_POLICY_VIOLATION") &&
+    task.generation === scope.generation && task.headSha === scope.headSha && task.reportStatus === "REPORTED" &&
+    task.reportableGeneration === scope.generation && task.reportableHeadSha === scope.headSha;
+}
 
 export async function loadAxMrAskPublishedReview(input: {
   task: Task;
   store: PublishedReviewStore;
   gitlab: PublishedReviewReader;
   botUsername: string;
+  reviewTaskId?: string;
   signal?: AbortSignal;
   redact: (value: string) => string;
-}): Promise<string | undefined> {
+}): Promise<AxPublishedReviewEvidence | undefined> {
   const { task, store, gitlab } = input;
   const projectId = task.project.id;
   const iid = task.mergeRequest?.iid;
@@ -23,12 +41,16 @@ export async function loadAxMrAskPublishedReview(input: {
   if (task.trigger !== "SESSION_ASK" || task.agent !== "codex" || !iid || !generation ||
       !headSha || !/^[a-f0-9]{40}$/.test(headSha)) return;
   input.signal?.throwIfAborted();
-  const view = await store.getLatestReviewView(projectId, iid, generation);
-  if (!view || view.projectId !== projectId || view.mergeRequestIid !== iid || view.generation !== generation ||
-      view.headSha !== headSha || !view.findingDiscussions?.length) return;
-  const reportTaskId = view.reviewTaskId;
+  const scope = { projectId, iid, generation, headSha };
+  const fallbackView = input.reviewTaskId ? undefined : await readView();
+  const reportTaskId = input.reviewTaskId ?? fallbackView?.reviewTaskId;
+  if (!reportTaskId) return;
   const source = await store.getTask(reportTaskId);
-  if (!stillReported(source)) return;
+  if (!isReportedCodexReview(source, scope) || source.id !== reportTaskId ||
+      (task.triggerActor && source.triggerActor?.gitlabUserId !== task.triggerActor.gitlabUserId)) return;
+  const view = source.publishedReviewDiscussions === undefined ? fallbackView ?? await readView() : undefined;
+  const discussions = source.publishedReviewDiscussions ?? (view?.reviewTaskId === source.id ? view.findingDiscussions : undefined);
+  if (!discussions?.length) return;
 
   const deadline = AbortSignal.timeout(30_000);
   const signal = input.signal ? AbortSignal.any([deadline, input.signal]) : deadline;
@@ -39,10 +61,11 @@ export async function loadAxMrAskPublishedReview(input: {
       mr.state !== "opened" || mr.sha !== headSha) return;
 
   const notes: Array<{ noteId: string; body: string }> = [];
+  const contents: Array<{ discussionId: string; noteId: string; bodyHash: string }> = [];
   let bytes = 0;
   const filtered = (review: Task | undefined) => (outputFilterResultOf(review?.payload)?.filteredFindings ?? []).map(finding => finding.index);
   const filteredIndexes = filtered(source);
-  for (const { discussionId, noteUrl } of view.findingDiscussions.filter(finding => !filteredIndexes.includes(finding.findingIndex)).slice(0, 8)) {
+  for (const { discussionId, noteUrl } of discussions.filter(finding => !filteredIndexes.includes(finding.findingIndex)).slice(0, 8)) {
     const noteId = /#note_([1-9][0-9]*)$/.exec(noteUrl)?.[1];
     if (!noteId || !/^[a-zA-Z0-9_-]{1,128}$/.test(discussionId) || notes.some(note => note.noteId === noteId)) continue;
     signal.throwIfAborted();
@@ -59,25 +82,41 @@ export async function loadAxMrAskPublishedReview(input: {
     const size = Buffer.byteLength(JSON.stringify({ noteId, body })) + 1;
     if (!body || size > 16 * 1024 || bytes + size > 64 * 1024) continue;
     notes.push({ noteId, body });
+    contents.push({ discussionId, noteId, bodyHash: createHash("sha256").update(note.body).digest("hex") });
     bytes += size;
   }
   const [readBack, currentSource, currentMr] = await Promise.all([
-    store.getReviewView(view.id),
+    view && readView(),
     store.getTask(reportTaskId),
     gitlab.getMergeRequest(projectId, iid, signal),
   ]);
   signal.throwIfAborted();
-  if (!notes.length || !readBack || readBack.id !== view.id || readBack.reviewTaskId !== reportTaskId ||
-      readBack.projectId !== projectId || readBack.mergeRequestIid !== iid || readBack.generation !== generation ||
-      readBack.headSha !== headSha || !isDeepStrictEqual(readBack.findingDiscussions, view.findingDiscussions) ||
-      !stillReported(currentSource) || !isDeepStrictEqual(filtered(currentSource), filteredIndexes) || currentMr.id !== mr.id || currentMr.sha !== headSha || currentMr.state !== "opened" ||
+  if (!notes.length || (view && (readBack?.id !== view.id || readBack?.reviewTaskId !== reportTaskId ||
+      !isDeepStrictEqual(readBack?.findingDiscussions, discussions))) ||
+      !isReportedCodexReview(currentSource, scope) || currentSource.id !== reportTaskId ||
+      !isDeepStrictEqual(currentSource.publishedReviewDiscussions, source.publishedReviewDiscussions) ||
+      !isDeepStrictEqual(sourceIdentity(currentSource), sourceIdentity(source)) ||
+      !isDeepStrictEqual(filtered(currentSource), filteredIndexes) || currentMr.id !== mr.id || currentMr.sha !== headSha || currentMr.state !== "opened" ||
       (currentMr.target_project_id ?? currentMr.project_id) !== projectId || currentMr.iid !== iid) return;
-  return JSON.stringify({ projectId, iid, generation, headSha, reportTaskId, notes }) + "\n";
+  return {
+    text: JSON.stringify({ projectId, iid, generation, headSha, reportTaskId, notes }) + "\n",
+    fingerprint: createHash("sha256").update(JSON.stringify({
+      projectId, iid, generation, headSha, reviewTaskId: reportTaskId, viewId: view?.id,
+      source: sourceIdentity(source), filteredIndexes, contents,
+    })).digest("hex"),
+  };
 
-  function stillReported(review: Task | undefined) {
-    return review !== undefined && review.id === reportTaskId && review.project.id === projectId && review.mergeRequest?.iid === iid &&
-      review.agent === "codex" && REVIEW_TRIGGERS.has(review.trigger) && review.status === "COMPLETED" &&
-      review.generation === generation && review.headSha === headSha && review.reportStatus === "REPORTED" &&
-      review.reportableGeneration === generation && review.reportableHeadSha === headSha;
+  function sourceIdentity(review: Task) {
+    const provider = providerResolvedFromTask(review);
+    return {
+      actor: review.triggerActor?.gitlabUserId, credential: provider?.credentialId,
+      route: provider?.actual, method: provider?.nativeMethod,
+    };
+  }
+
+  async function readView() {
+    const found = await store.getLatestReviewView(scope.projectId, scope.iid, scope.generation);
+    return found?.projectId === projectId && found.mergeRequestIid === iid && found.generation === generation &&
+      found.headSha === headSha ? found : undefined;
   }
 }

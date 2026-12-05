@@ -129,7 +129,7 @@ export async function enqueueWithQueuedStatusNote(
   queue: TaskQueueAdapter,
   store: TaskStore,
   statusReporter: ServerAppDependencies["statusReporter"],
-  options: { delayMs?: number } = {},
+  options: { delayMs?: number; updateExistingQueuedNote?: boolean } = {},
 ): Promise<void> {
   const claimedStatusNoteTask = await claimQueuedStatusNoteCreation(taskId, store, statusReporter);
   try {
@@ -144,7 +144,7 @@ export async function enqueueWithQueuedStatusNote(
     }
     throw error;
   }
-  if (!claimedStatusNoteTask) {
+  if (!claimedStatusNoteTask && options.updateExistingQueuedNote !== false) {
     const task = await store.getTask(taskId);
     if (task?.statusNoteId) {
       try {
