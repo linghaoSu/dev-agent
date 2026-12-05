@@ -39,7 +39,13 @@ kubectl_kind -n "$namespace" create secret generic fixture-substrate-auth \
   --from-file=token="$tmp/substrate.token" --from-file=ca.pem="$tmp/substrate.pem"
 
 fixture_source=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-mkdir "$tmp/image"
+mkdir -p "$tmp/image/issue-fixture"
+if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
+  [[ "$AX_ISSUE_PLAN_HOST" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]
+  node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
+  [[ "$AX_ISSUE_PLAN_HOST" == "$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")" ]]
+  node scripts/e2e-bundle-fake-codex.mjs "$tmp/image/issue-fixture/fake-codex"
+fi
 openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj "/CN=Disposable Codex fixture CA" \
   -keyout "$tmp/ca.key" -out "$tmp/image/fixture-ca.crt" 2>/dev/null
 openssl req -new -newkey rsa:2048 -noenc -subj "/CN=api.openai.com" \
@@ -88,6 +94,53 @@ docker run --pull=never --rm --network none --read-only --cap-drop ALL \
   "$AX_RUNNER_IMAGE" /opt/fixture/probe/app-server.mjs
 
 
+socks_wire=false
+wire_receipt_port=8080
+egress='{"hostnames":["native-wire.ax-controlled-rollout.svc.cluster.local"]}'
+if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
+  egress="$(jq -nc --arg cidr "$AX_ISSUE_PLAN_HOST/32" '{cidrs:[$cidr]}')"
+fi
+if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
+  kubectl_kind -n "$namespace" create configmap synthetic-git-code --from-file=git-fixture.mjs="$fixture_source/git-fixture.mjs"
+  cat <<YAML | kubectl_kind -n "$namespace" create -f -
+apiVersion: v1
+kind: Service
+metadata:
+  name: git-fixture
+spec:
+  selector: {app: synthetic-git}
+  ports: [{port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: git-fixture
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: synthetic-git}
+  template:
+    metadata:
+      labels: {app: synthetic-git}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: git-fixture
+          image: $AX_RUNNER_IMAGE
+          command: ["node", "/opt/fixture/git-fixture.mjs"]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+          readinessProbe: {httpGet: {path: /receipt, port: $wire_receipt_port}}
+          volumeMounts:
+            - {name: code, mountPath: /opt/fixture, readOnly: true}
+            - {name: scratch, mountPath: /tmp}
+      volumes:
+        - {name: code, configMap: {name: synthetic-git-code}}
+        - {name: scratch, emptyDir: {}}
+YAML
+  kubectl_kind -n "$namespace" rollout status deployment/git-fixture --timeout=120s
+fi
+
+
 cat <<YAML | kubectl_kind -n "$namespace" create -f -
 apiVersion: v1
 kind: Service
@@ -96,7 +149,30 @@ metadata:
 spec:
   selector: {app: native-wire}
   ports: [{port: 8080}]
----
+YAML
+if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
+  socks_wire=true
+  wire_receipt_port=8081
+  # The Guest connects to this disposable SOCKS Service. Its response is
+  # confined to the local TLS fixture, so no public route is needed.
+  fixture_proxy_service_ip=$(kubectl_kind -n "$namespace" get svc native-wire -o json | node -e '
+    const assert = require("node:assert/strict"), { BlockList, isIPv4 } = require("node:net");
+    const privateAddresses = new BlockList();
+    privateAddresses.addSubnet("10.0.0.0", 8);
+    privateAddresses.addSubnet("172.16.0.0", 12);
+    privateAddresses.addSubnet("192.168.0.0", 16);
+    const service = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+    const { metadata, spec } = service;
+    assert(service.kind === "Service" && metadata.namespace === "ax-controlled-rollout" &&
+      metadata.name === "native-wire" && metadata.uid && spec.type === "ClusterIP" && !spec.externalIPs?.length);
+    assert(isIPv4(spec.clusterIP) && privateAddresses.check(spec.clusterIP) && spec.ports.length === 1 && spec.ports[0].port === 8080 &&
+      spec.ports[0].targetPort === 8080 && spec.ports[0].protocol === "TCP");
+    process.stdout.write(spec.clusterIP);
+  ')
+  export FIXTURE_PROXY_SERVICE_CIDR="$fixture_proxy_service_ip/32"
+  printf -v egress '{"hostnames":["git-fixture.ax-controlled-rollout.svc.cluster.local"],"cidrs":["%s"]}' "$FIXTURE_PROXY_SERVICE_CIDR"
+fi
+cat <<YAML | kubectl_kind -n "$namespace" create -f -
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -112,9 +188,9 @@ spec:
         - name: native-wire
           image: $AX_RUNNER_IMAGE
           command: ["node", "--input-type=module", "-e"]
-          args: ['const { startNativeWire } = await import("/opt/fixture/native-wire.mjs"); await startNativeWire();']
+          args: ['const { startNativeWire } = await import("/opt/fixture/native-wire.mjs"); await startNativeWire("0.0.0.0", { socks: $socks_wire });']
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
-          readinessProbe: {httpGet: {path: /receipt, port: 8080}}
+          readinessProbe: {httpGet: {path: /receipt, port: $wire_receipt_port}}
           volumeMounts:
             - {name: tls, mountPath: /run/fixture, readOnly: true}
             - {name: code, mountPath: /opt/fixture, readOnly: true}
@@ -171,7 +247,13 @@ spec:
           image: $AX_ROLLOUT_CONTROL_IMAGE
           env:
             - name: AX_EGRESS_POLICY_JSON
-              value: '{"hostnames":["native-wire.ax-controlled-rollout.svc.cluster.local"]}'
+              value: '$egress'
+            # Workspace readiness uses the Actor HTTP router in the isolated Kind topology.
+            - name: ATENET_ROUTER_ADDR
+              value: atenet-router.ate-system.svc:80
+            # Keep disposable Actor snapshots in the bucket provisioned by Kind.
+            - name: AX_SNAPSHOTS_BUCKET
+              value: gs://ate-snapshots/ax-controlled-rollout/
           args:
             - --redis-addr=redis:6379
             - --substrate-endpoint=api.ate-system.svc:443
@@ -198,7 +280,7 @@ wait_for_fixture ax-control
 # Keep forwards and credentials alive only while the caller runs.
 forward() {
   local ns=$1 service=$2 port=$3 label=$4 selected
-  kubectl_kind -n "$ns" port-forward "service/$service" --address 127.0.0.1 ":$port" > "$tmp/$label.log" 2>&1 &
+  kubectl_kind -n "$ns" port-forward "$service" --address 127.0.0.1 ":$port" > "$tmp/$label.log" 2>&1 &
   local pid=$!
   forwarders+=("$pid")
   for attempt in {1..30}; do
@@ -213,12 +295,56 @@ forward() {
   done
   return 1
 }
-forward "$namespace" native-wire 8080 FIXTURE_NATIVE_RECEIPT_ADDRESS
-forward "$namespace" ax-control 8080 AX_ADDRESS
-forward ate-system api 443 AX_SUBSTRATE_ADDRESS
+if [[ "$socks_wire" == true ]]; then
+  forward "$namespace" deployment/native-wire 8081 FIXTURE_NATIVE_RECEIPT_ADDRESS
+  forward "$namespace" service/native-wire 8080 FIXTURE_SOCKS_CHECK_ADDRESS
+  node --input-type=module <<'JS'
+import assert from "node:assert/strict";
+import { createConnection } from "node:net";
+
+const address = /^127[.]0[.]0[.]1:([0-9]+)$/.exec(process.env.FIXTURE_SOCKS_CHECK_ADDRESS);
+assert(address);
+const socket = createConnection(Number(address[1]), "127.0.0.1");
+socket.setTimeout(3_000, () => socket.destroy(new Error("SOCKS rejection probe timed out")));
+socket.write(Buffer.from([5, 1, 0]));
+let bytes = Buffer.alloc(0);
+let sent = false;
+for await (const chunk of socket) {
+  bytes = Buffer.concat([bytes, chunk]);
+  assert(bytes.length <= 12);
+  if (!sent && bytes.length >= 2) {
+    assert.deepEqual(bytes.subarray(0, 2), Buffer.from([5, 0]));
+    const deniedHost = Buffer.from("outside.invalid");
+    socket.write(Buffer.concat([Buffer.from([5, 1, 0, 3, deniedHost.length]), deniedHost, Buffer.from([1, 187])]));
+    sent = true;
+  }
+}
+assert.deepEqual(bytes, Buffer.from([5, 0, 5, 2, 0, 1, 0, 0, 0, 0, 0, 0]));
+console.log("Fixed SOCKS responder rejected a non-fixture destination before the Worker turn");
+JS
+else
+  forward "$namespace" service/native-wire 8080 FIXTURE_NATIVE_RECEIPT_ADDRESS
+fi
+forward "$namespace" service/ax-control 8080 AX_ADDRESS
+forward ate-system service/api 443 AX_SUBSTRATE_ADDRESS
 export AX_SUBSTRATE_CA_FILE="$tmp/substrate.pem" AX_SUBSTRATE_TOKEN_FILE="$tmp/substrate.token" AX_SUBSTRATE_AUTHORITY="$authority"
 export AX_ATESPACE=ax-controlled-rollout AX_HTTP_PROXY=http://native-wire.ax-controlled-rollout.svc.cluster.local:8080
 export GITLAB_USER_TOKEN_ENCRYPTION_KEY="$(openssl rand -base64 32)"
 export AX_GUEST_UNAUTHENTICATED=isolated-network AX_INSECURE=true
 export RUNNER_BACKEND=docker RUNNER_AX_PROJECTS=123 TASK_CONTROL_ENABLED=true TASK_CONTROL_CODEX_MODEL=gpt-5.4
 "$@"
+if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
+  echo "Worker fixture: starting GitLab and Redis forwards"
+  forward "$namespace" service/git-fixture 8080 FIXTURE_GITLAB_ADDRESS
+  forward "$namespace" service/redis 6379 FIXTURE_REDIS_ADDRESS
+  echo "Worker fixture: compiling and initializing the disposable Atespace"
+  export GITLAB_URL=http://git-fixture.ax-controlled-rollout.svc.cluster.local:8080
+  cp "$fixture_source/check-egress.go" "$GITHUB_WORKSPACE/substrate/controlled-rollout-check-egress.go"
+  (cd "$GITHUB_WORKSPACE/substrate" && timeout --kill-after=5s 90s go build -o "$tmp/check-egress" controlled-rollout-check-egress.go)
+  timeout --kill-after=5s 30s "$tmp/check-egress" --initialize
+  unset AX_HTTP_PROXY
+  (umask 077; printf '%s\n' 'socks5h://native-wire.ax-controlled-rollout.svc.cluster.local:8080' > "$tmp/synthetic-socks")
+  export AX_SOCKS_PROXY_FILE="$tmp/synthetic-socks"
+  echo "Worker fixture: starting the bounded Worker turn with the Actor-local SOCKS broker"
+  FIXTURE_EGRESS_CHECK="$tmp/check-egress" timeout --kill-after=5s 6m pnpm exec tsx "$fixture_source/worker-turn.mts"
+fi

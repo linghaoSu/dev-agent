@@ -19,7 +19,11 @@ const { prepareTaskAxWorkspace } = await import("../apps/server/src/ax-task-work
 const { axCommitsWorkspaceSource } = await import("../apps/server/src/ax-workspace-commits.ts");
 
 describe("prepareTaskAxWorkspace and the preparation's execution id", () => {
-  it("returns the execution id of the preparation it ran, the one the task records", async () => {
+  it.each([
+    { description: "records the task-owned snapshot", owned: true },
+    { description: "refuses another task's snapshot at the same commit", owned: false },
+  ])("$description", async ({ owned }) => {
+    vi.clearAllMocks();
     const store = new InMemoryStore();
     const head = "a".repeat(40);
     const task = await store.createTask({ trigger: "MR_REVIEW_VIEW", agent: "codex", project: { id: 1, pathWithNamespace: "group/project" },
@@ -27,7 +31,7 @@ describe("prepareTaskAxWorkspace and the preparation's execution id", () => {
     await store.claimProcessTask({ taskId: task.id, runOwner: "owner", now: new Date().toISOString(),
       claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "PREPARING" });
     const taskRef = { name: "sandbox", atespace: "ci-agent" };
-    const workspacePath = "/workspace/.ci-agent-runtime/repositories/1-commits-view";
+    const workspacePath = `/workspace/.ci-agent-runtime/repositories/1-commits-${owned ? task.id : "other-task"}`;
     lower.upload.mockImplementation(async (_guest: unknown, ref: typeof taskRef, executionId: string) => ({ task: { ...ref }, executionId,
       requestHash: "e".repeat(64), requestPath: `/workspace/.ci-agent-runtime/state/.ci-agent/executions/${executionId}/inputs/r/request.json`,
       directory: `/workspace/.ci-agent-runtime/state/.ci-agent/executions/${executionId}` }));
@@ -43,10 +47,16 @@ describe("prepareTaskAxWorkspace and the preparation's execution id", () => {
     });
     lower.receipt.mockResolvedValue({ workspacePath, headSha: head });
 
-    const prepared = await prepareTaskAxWorkspace({ store, guest: {} as never, taskRef, taskId: task.id, runOwner: "owner", stage: "prepare",
+    const preparing = prepareTaskAxWorkspace({ store, guest: {} as never, taskRef, taskId: task.id, runOwner: "owner", stage: "prepare",
       config: { gitlabUrl: "https://gitlab.example.com", gitlabToken: "probe", defaultBranch: "main" }, timeoutMs: 10_000,
       redactor: createTaskRedactor({ secrets: [] }), expectedHeadSha: head, source: axCommitsWorkspaceSource(task, ["b".repeat(40)]) });
 
+    if (!owned) {
+      await expect(preparing).rejects.toThrow("AX workspace receipt differs from the task-owned snapshot");
+      expect((await store.getTask(task.id))?.workspacePath).toBeUndefined();
+      return;
+    }
+    const prepared = await preparing;
     const uploaded = lower.upload.mock.calls[0]![2] as string;
     expect(uploaded).toMatch(/^ws-[a-f0-9]{24}-[a-f0-9]{64}$/);
     expect(prepared).toEqual({ workspacePath, headSha: head, executionId: uploaded });

@@ -4,10 +4,10 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import type { AxSessionCheckpoint } from "../apps/server/src/ax-session-runtime.ts";
+import type { AxSessionCheckpoint } from "../apps/server/src/runtime/ax/session/runtime.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
-import { prepareAxSessionWorkspace } from "../apps/server/src/ax-session-workspace.ts";
+import { prepareAxSessionWorkspace } from "../apps/server/src/runtime/ax/session/workspace.ts";
 import { measureAxSessionStartupPhase, type AxSessionStartupTiming } from "../apps/server/src/ax-oauth-session.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";

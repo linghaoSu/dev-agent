@@ -49,7 +49,7 @@ async function fixture(nativePath = native, arch = "amd64", workerOptIn?: string
   });
   const client = { getTask, ensureTask, resumeTask: vi.fn(async () => sandbox!), waitForReady: vi.fn(async () => sandbox!) };
   const substrate = { getActor: vi.fn(async () => sandbox ? actor : undefined), getActorTemplate: vi.fn(async () => template) };
-  const guest = { readFile: vi.fn(async function* (_ref: AxTaskRef, filename: string) {
+  const guest = { readFile: vi.fn(async function* (_ref: AxTaskRef, filename: string, _signal?: AbortSignal, _timeoutMs?: number) {
     const data = files.get(filename); if (!data) throw new Error("synthetic private error with hidden credential");
     yield data.subarray(0, 5); yield data.subarray(5);
   }) };
@@ -388,7 +388,7 @@ describe("AX controlled backend creation authority", () => {
     expect(f.client.ensureTask).not.toHaveBeenCalled(); expect(f.client.resumeTask).not.toHaveBeenCalled();
   });
 
-  it.each(["default-fallback", "multiple-containers", "wrong-image", "wrong-runtime", "wrong-entrypoint", "args", "overlay", "snapshot-seed", "current-template"])("rejects actual backend %s even when Task.spec claims the right image", async change => {
+  it.each(["default-fallback", "multiple-containers", "wrong-image", "wrong-runtime", "wrong-entrypoint", "args", "overlay", "read-only-workspace", "snapshot-seed", "current-template"])("rejects actual backend %s even when Task.spec claims the right image", async change => {
     const f = await fixture();
     if (change === "default-fallback") f.actor.actorTemplate = { name: "default-template", atespace: "ax-system" };
     if (change === "multiple-containers") f.template.containers.push(structuredClone(f.template.containers[0]!));
@@ -396,6 +396,7 @@ describe("AX controlled backend creation authority", () => {
     if (change === "wrong-runtime") f.template.sandboxConfig.sandboxClass = 2;
     if (change === "wrong-entrypoint") f.template.containers[0]!.command = ["/bin/sh"];
     if (change === "args") f.template.containers[0]!.args = ["--task-file", "/workspace/writable.yaml"];
+    if (change === "read-only-workspace") f.template.containers[0]!.volumeMounts[0]!.readOnly = true;
     if (change === "overlay") f.template.containers[0]!.volumeMounts.push({ name: "foreign", mountPath: "/opt/ci-agent" });
     if (change === "snapshot-seed") f.actor.sourceTag = { name: "another-task", atespace: f.ref.atespace };
     if (change === "current-template") f.actor.status.currentActorTemplateUid = "33333333-3333-4333-8333-333333333333";
@@ -412,6 +413,24 @@ describe("AX controlled backend creation authority", () => {
     if (change === "path") { const json = JSON.parse(f.files.get(manifestPath)!.toString()); json.executables.codex.path = "/workspace/vendor/x86_64-unknown-linux-musl/codex/codex"; f.files.set(manifestPath, Buffer.from(JSON.stringify(json))); }
     await expect(prepareTaskAxControlledRuntime(f.input)).rejects.toThrow(/image_/);
     expect((await f.saved()).runnerControlledBackend.state).toBe("ready");
+  });
+
+  it("uses a bounded full-stream deadline only for pinned image executables in both attestation passes", async () => {
+    const f = await fixture(), signal = new AbortController().signal;
+    const input = { ...f.input, signal };
+    await ensureTaskAxControlledBackend(input);
+    await prepareTaskAxControlledRuntime(input);
+    const executablePaths = [native, "/usr/local/bin/node", "/usr/local/bin/ax-task-runner"];
+    for (const filename of executablePaths) {
+      expect(f.guest.readFile.mock.calls.filter(call => call[1] === filename)).toEqual([
+        [f.ref, filename, signal, 30_000],
+        [f.ref, filename, signal, 30_000],
+      ]);
+    }
+    const otherReads = f.guest.readFile.mock.calls.filter(call => !executablePaths.includes(call[1]));
+    expect(otherReads.some(call => call[1] === manifestPath)).toBe(true);
+    expect(otherReads.some(call => call[1] === "/opt/ci-agent/codex-controlled-bridge.mjs")).toBe(true);
+    expect(otherReads.every(call => call[2] === signal && call[3] === undefined)).toBe(true);
   });
 
   it("cannot adopt a late receipt after workspace creation when the early attestation failed", async () => {

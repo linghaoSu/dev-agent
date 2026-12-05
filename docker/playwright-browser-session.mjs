@@ -1,0 +1,296 @@
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, mkdtemp, open, rename, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+const START_TIMEOUT_MS = 30_000;
+const ACTION_TIMEOUT_MS = 15_000;
+const CLOSE_TIMEOUT_MS = 10_000;
+const VIEWPORT = { width: 1280, height: 720 };
+const MAX_FRAME_BYTES = 2 * 1024 * 1024;
+const MAX_SCREENSHOT_BYTES = 16 * 1024 * 1024;
+export const MAX_PLAYWRIGHT_TASK_COMMANDS = 500;
+// The server reads the first MiB of a timeline. Reserve start and end rows.
+const MAX_TIMELINE_ROW_BYTES = Math.floor(1024 * 1024 / (MAX_PLAYWRIGHT_TASK_COMMANDS + 2));
+
+function withTimeout(promise, timeoutMs, message) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    timer.unref();
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
+
+async function requireDirectory(directory) {
+  if (!(await lstat(directory)).isDirectory()) throw new Error("Expected a browser artifact directory");
+}
+
+function webUrl(value) {
+  const url = new URL(value);
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+    throw new Error("Browser navigation requires an HTTP or HTTPS URL without credentials");
+  }
+  return url;
+}
+
+/** Load the image-owned package from a dedicated browser supervisor process. */
+export async function loadPackagedPlaywrightChromium() {
+  process.env.PLAYWRIGHT_BROWSERS_PATH = "/opt/ci-agent/playwright/browsers";
+  const { chromium } = await import("/opt/ci-agent/playwright/node_modules/playwright-core/index.mjs");
+  return chromium;
+}
+
+function visiblePageUrl(page) {
+  const value = page.url();
+  if (!URL.canParse(value)) return undefined;
+  const url = new URL(value);
+  return ["http:", "https:"].includes(url.protocol) ? (url.origin + url.pathname).slice(0, 4096) : undefined;
+}
+
+/**
+ * Start one task-owned browser session with the image's pinned Playwright Chromium.
+ * The supervisor supplies its private artifact root and owns task admission, egress policy,
+ * manifest updates and publication. It passes the owning task's cancellation signal
+ * and terminates its browser process boundary if graceful cleanup times out.
+ * The supervisor specifies the runtime sandbox mode and configured browser proxy.
+ * configureContext is trusted runner code and runs before creating the page.
+ * No Playwright endpoint or browser object leaves this module.
+ */
+export async function openPlaywrightBrowserSession(chromium, {
+  artifactRoot, sessionId, signal, configureContext, recordVideo = false, captureFrames = false,
+  chromiumSandbox, proxy,
+}) {
+  signal?.throwIfAborted();
+  if (typeof chromiumSandbox !== "boolean") {
+    throw new Error("The browser supervisor must specify the Chromium sandbox mode");
+  }
+  if (!path.isAbsolute(artifactRoot) || !/^[A-Za-z0-9_-]{1,100}$/.test(sessionId)) {
+    throw new Error("Invalid browser session destination");
+  }
+  await requireDirectory(artifactRoot);
+  const sessions = path.join(artifactRoot, "sessions");
+  await mkdir(sessions, { recursive: true, mode: 0o700 });
+  await requireDirectory(sessions);
+  const sessionRelative = "sessions/" + sessionId;
+  const sessionDir = path.join(artifactRoot, sessionRelative);
+  await mkdir(sessionDir, { mode: 0o700 });
+
+  let timeline;
+  let profile;
+  let browser;
+  let context;
+  let page;
+  let frame;
+  const pageIds = new WeakMap();
+  let active;
+  let closing;
+  let closeTimedOut = false;
+  const videoPath = recordVideo ? sessionRelative + "/videos/session.webm" : undefined;
+  const stagedVideo = path.join(sessionDir, "videos", ".session.webm");
+  let startedAt;
+
+  const timedClose = (promise, message) => withTimeout(promise, CLOSE_TIMEOUT_MS, message);
+  const abort = () => { void close().catch(() => {}); };
+
+  function close() {
+    closing ??= finish();
+    return closing;
+  }
+
+  async function finish() {
+    signal?.removeEventListener("abort", abort);
+    const errors = [];
+    const attempt = async (operation) => {
+      try {
+        await operation();
+      } catch (error) {
+        errors.push(error);
+      }
+    };
+
+    if (active) {
+      await attempt(async () => {
+        try {
+          await withTimeout(active.catch(() => {}), ACTION_TIMEOUT_MS, "Browser operation did not stop");
+        } catch (error) {
+          closeTimedOut = true;
+          throw error;
+        }
+      });
+    }
+    frame = undefined;
+    const endTimeMs = Math.round(performance.now() - startedAt);
+    let finalizedVideo;
+    if (recordVideo || captureFrames) {
+      await attempt(async () => {
+        await timedClose(page.screencast.stop(), "Browser screencast did not stop");
+        if (videoPath) {
+          if ((await stat(stagedVideo)).size === 0) throw new Error("Browser recording is empty");
+          await rename(stagedVideo, path.join(artifactRoot, videoPath));
+          finalizedVideo = videoPath;
+        }
+      });
+    }
+    await attempt(() => appendOperation({
+      operationId: randomUUID(), action: "end", status: errors.length ? "failed" : "ok",
+    }, endTimeMs));
+    await attempt(() => timedClose(context.close(), "Browser context did not close"));
+    await attempt(() => timedClose(browser.close(), "Chromium did not close"));
+    await attempt(() => timeline.close());
+    await attempt(() => rm(profile, { recursive: true, force: true }));
+    await attempt(() => rm(stagedVideo, { force: true }));
+    if (errors.length) throw new AggregateError(errors, "Browser session cleanup failed");
+    return { ...(finalizedVideo ? { videoPath: finalizedVideo } : {}) };
+  }
+
+  function run(action, operation, screenshot) {
+    if (closing || signal?.aborted || !browser.isConnected() || page.isClosed()) {
+      return Promise.reject(new Error("Browser session is closed"));
+    }
+    if (active) return Promise.reject(new Error("Browser session already has an operation in progress"));
+    active = runAndRecord(action, operation, screenshot).finally(() => { active = undefined; });
+    return active;
+  }
+
+  async function runAndRecord(action, operation, screenshot) {
+    const operationId = randomUUID();
+    let result;
+    try {
+      result = await operation(operationId);
+      if (screenshot === "required") result = { ...result, ...await capture(operationId) };
+      if (screenshot === "optional") {
+        try {
+          result = { ...result, ...await capture(operationId) };
+        } catch {
+          // A click or fill has already succeeded. Keep the action result so a
+          // capture failure cannot cause the caller to repeat the interaction.
+          result = { screenshotError: "Screenshot could not be captured" };
+        }
+      }
+    } catch (error) {
+      try {
+        await appendOperation({ operationId, action, status: "failed" });
+      } catch (recordingError) {
+        throw new AggregateError([error, recordingError], "Browser operation and timeline write failed");
+      }
+      throw error;
+    }
+    await appendOperation({
+      operationId, action, status: "ok",
+      ...(result?.screenshotPath ? { screenshotPath: result.screenshotPath } : {}),
+      ...(result?.screenshotError ? { screenshotError: result.screenshotError } : {}),
+    });
+    return result;
+  }
+
+  async function appendOperation(operation, videoTimeMs = Math.round(performance.now() - startedAt)) {
+    if (closeTimedOut) return;
+    const url = visiblePageUrl(page);
+    const row = {
+      ...operation,
+      timestamp: new Date().toISOString(),
+      videoTimeMs,
+      ...(videoPath ? { videoPath } : {}),
+    };
+    const withUrl = url ? JSON.stringify({ ...row, url }) : undefined;
+    const line = withUrl && Buffer.byteLength(withUrl) < MAX_TIMELINE_ROW_BYTES ? withUrl : JSON.stringify(row);
+    await timeline.writeFile(line + "\n");
+  }
+
+  async function capture(operationId, { fullPage = false, selector } = {}) {
+    const target = selector ? page.locator(selector) : page;
+    const png = await target.screenshot({ type: "png", ...(!selector ? { fullPage } : {}) });
+    if (png.length > MAX_SCREENSHOT_BYTES) throw new Error("Screenshot exceeds the task capture limit");
+    const screenshotPath = sessionRelative + "/screenshots/" + operationId + ".png";
+    if (closeTimedOut) throw new Error("Browser session closed before capturing the screenshot");
+    const destination = path.join(artifactRoot, screenshotPath);
+    const staged = destination + ".pending";
+    try {
+      await writeFile(staged, png, { flag: "wx", mode: 0o600 });
+      await rename(staged, destination);
+    } finally {
+      await rm(staged, { force: true });
+    }
+    return { screenshotPath };
+  }
+
+  try {
+    await mkdir(path.join(sessionDir, "screenshots"), { mode: 0o700 });
+    if (recordVideo) await mkdir(path.join(sessionDir, "videos"), { mode: 0o700 });
+    timeline = await open(path.join(sessionDir, "timeline.jsonl"), "wx", 0o600);
+    profile = await mkdtemp(path.join(tmpdir(), "ci-agent-playwright-"));
+    browser = await chromium.launch({
+      channel: "chromium", headless: true, chromiumSandbox, timeout: START_TIMEOUT_MS,
+      proxy,
+      env: { HOME: profile, PATH: process.env.PATH, LANG: process.env.LANG },
+    });
+    signal?.throwIfAborted();
+    context = await withTimeout(browser.newContext({
+      viewport: VIEWPORT, acceptDownloads: false, serviceWorkers: "block",
+    }), START_TIMEOUT_MS, "Browser context did not start");
+    if (configureContext) {
+      await withTimeout(Promise.resolve(configureContext(context)), START_TIMEOUT_MS, "Browser context policy did not start");
+    }
+    signal?.throwIfAborted();
+    page = await withTimeout(context.newPage(), START_TIMEOUT_MS, "Browser page did not start");
+    signal?.throwIfAborted();
+    page.setDefaultTimeout(ACTION_TIMEOUT_MS);
+    startedAt = performance.now();
+    if (recordVideo || captureFrames) {
+      await withTimeout(page.screencast.start({
+        ...(recordVideo ? { path: stagedVideo } : {}),
+        ...(captureFrames ? { onFrame: (next) => {
+          if (!closing && next.data.length <= MAX_FRAME_BYTES) frame = next;
+        } } : {}),
+        size: { width: 960, height: 540 },
+      }), START_TIMEOUT_MS, "Browser screencast did not start");
+    }
+    signal?.throwIfAborted();
+    await appendOperation({ operationId: randomUUID(), action: "start", status: "ok" });
+    signal?.throwIfAborted();
+  } catch (error) {
+    const results = await Promise.allSettled([
+      browser && timedClose(browser.close(), "Chromium did not close after startup failed"),
+      timeline?.close(),
+    ]);
+    results.push(...await Promise.allSettled([
+      profile && rm(profile, { recursive: true, force: true }),
+      rm(sessionDir, { recursive: true, force: true }),
+    ]));
+    const failures = results.filter(result => result.status === "rejected").map(result => result.reason);
+    if (failures.length) throw new AggregateError([error, ...failures], "Browser session startup and cleanup failed");
+    throw error;
+  }
+  signal?.addEventListener("abort", abort, { once: true });
+  browser.once("disconnected", abort);
+
+  return {
+    sessionId,
+    browserVersion: browser.version(),
+    isActive: () => !closing && browser.isConnected() && !page.isClosed(),
+    navigate: (url, { shot = false } = {}) => run(shot ? "open" : "navigate", async () => {
+      const response = await page.goto(webUrl(url).href, { waitUntil: "domcontentloaded" });
+      return { status: response?.status() };
+    }, shot ? "required" : undefined),
+    click: (selector, { shot = false } = {}) => run("click", () => page.locator(selector).click(), shot ? "optional" : undefined),
+    fill: (selector, value, { shot = false } = {}) => run("fill", () => page.locator(selector).fill(value), shot ? "optional" : undefined),
+    press: (selector, key) => run("press", () => selector ? page.locator(selector).press(key) : page.keyboard.press(key)),
+    text: (selector) => run("text", async () => (await page.locator(selector).innerText()).slice(0, 16_384)),
+    title: () => run("title", async () => ({ title: (await page.title()).slice(0, 1024) })),
+    url: () => run("url", async () => ({ url: page.url().slice(0, 4096) })),
+    screenshot: (options) => run(options?.label ? "shot " + options.label.slice(0, 200) : "screenshot", operationId => capture(operationId, options)),
+    // Include pop-ups in observations. Actions and recording stay on the initial
+    // page until the supervisor can explicitly hand off focus and video capture.
+    listPages: () => closing ? [] : context.pages().slice(0, 20).map((candidate) => {
+      let id = pageIds.get(candidate);
+      if (!id) {
+        id = randomUUID();
+        pageIds.set(candidate, id);
+      }
+      return { id, active: candidate === page, url: visiblePageUrl(candidate) };
+    }),
+    latestFrame: () => frame && { ...frame, data: Buffer.from(frame.data) },
+    close,
+  };
+}

@@ -8,7 +8,7 @@ import { acquireAxCredentialReservation, axNativeCredentialKey, bindAxCredential
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
 import { suspendIdleAxTaskSandboxes } from "../apps/server/src/ax-retention.ts";
-import { axSessionExecutionId } from "../apps/server/src/ax-session-runtime.ts";
+import { axSessionExecutionId } from "../apps/server/src/runtime/ax/session/runtime.ts";
 import { cleanupTaskAxNativeAgent, runTaskAxNativeAgent, taskAxAgentExecutionId } from "../apps/server/src/ax-task-agent.ts";
 import { createTaskRedactor } from "../packages/shared/src/secret-redaction.ts";
 import { PrismaTaskControlStore, taskControlHash } from "../apps/server/src/task-control.ts";
@@ -174,6 +174,45 @@ integration("AX credential persistent PostgreSQL exclusion", () => {
     await expect(writeAxReservedCredential(first, f.nativeOwned, async () => {})).rejects.toThrow();
     await expect(releaseAxWorkspaceWriter(second, f.writerOwned)).rejects.toThrow();
     expect(await first.axCredentialReservation.count({ where: { taskId: f.task.id } })).toBe(2);
+  });
+
+  it("assigns AX to rows written before and by clients unaware of the discriminator", async () => {
+    const migration = await readFile(new URL(
+      "../apps/server/prisma/migrations/20261205201500_credential_reservation_backend/migration.sql", import.meta.url,
+    ), "utf8");
+    const insertLegacyRow = (tx: Pick<PrismaClient, "$executeRaw">, key: string) => tx.$executeRaw`
+      INSERT INTO "AxCredentialReservation" (key, token, "taskId", "attemptId", "updatedAt")
+      VALUES (${key}, ${randomUUID()}, 'legacy', 'legacy-agent', CURRENT_TIMESTAMP)`;
+    await first.$transaction(async tx => {
+      // Keep the schema round-trip in this isolated transaction. A failure rolls it back.
+      await tx.$executeRaw`ALTER TABLE "AxCredentialReservation" DROP COLUMN backend`;
+      await insertLegacyRow(tx, "pre-migration");
+      await tx.$executeRawUnsafe(migration);
+      await insertLegacyRow(tx, "old-client");
+      expect(await tx.axCredentialReservation.findMany({ select: { backend: true }, orderBy: { key: "asc" } }))
+        .toEqual([{ backend: "ax" }, { backend: "ax" }]);
+    });
+  });
+
+  it("leaves a Docker-labeled occupied key to its owner even when AX is given the same task and token", async () => {
+    const owner = await claimed("docker-labeled-owner");
+    const other = await claimed("other-owner");
+    const occupant = await first.axCredentialReservation.create({ data: {
+      backend: "docker", key: owner.input.key, taskId: owner.task.id, attemptId: owner.input.attemptId,
+    } });
+    const owned = { ...owner.input, token: occupant.token };
+    const write = vi.fn(async () => {});
+    expect(await acquireAxCredentialReservation(second, owner.input)).toBeUndefined();
+    expect(await acquireAxCredentialReservation(second, other.input)).toBeUndefined();
+    expect(await listAxTerminalCleanupTaskIds(second)).not.toContain(owner.task.id);
+    await expect(writeAxReservedCredential(second, owned, write)).rejects.toThrow("ownership changed");
+    await expect(releaseAxUnstartedCredentialReservation(second, owned)).rejects.toThrow("ownership changed");
+    expect(write).not.toHaveBeenCalled();
+
+    const legacy = await acquireAxCredentialReservation(second, { ...other.input, key: axNativeCredentialKey("codex", "other") });
+    expect(legacy?.backend).toBe("ax");
+    expect(await listAxTerminalCleanupTaskIds(first)).toContain(other.task.id);
+    expect(await second.axCredentialReservation.findUnique({ where: { key: occupant.key } })).toEqual(occupant);
   });
 
   it("excludes MR writers across independent clients and releases only the exact confirmed attempt under a live claim", async () => {

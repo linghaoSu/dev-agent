@@ -3,11 +3,11 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import type { DockerPrivateEvidenceFailureReceipt, DockerPrivateEvidenceIdentity, DockerPrivateEvidenceResult } from "@ci-agent/runner/src/docker-private-evidence.ts";
 
 import { AX_WORKSPACE_EXECUTION_PREFIX } from "../../ax-workspace.ts";
-import type { PrivateQuestionExecution, PrivateQuestionRoute, PrivateReviewQuestionTask, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
+import type { DockerPrivateQuestionAdmission, DockerPrivateQuestionLaunch, PrivateQuestionExecution, PrivateQuestionRoute, PrivateReviewQuestionTask, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import {
   currentReviewQuestionView, pinnedReviewQuestion, postgresReviewViewQuestions,
 } from "./ask-store-postgres.ts";
-import type { AskScope } from "./ask-store.ts";
+import { ReviewViewQuestionConflictError, type AskScope } from "./ask-store.ts";
 
 class QuestionProducerUnavailable extends Error {}
 
@@ -17,8 +17,20 @@ const binding = Prisma.sql`q."taskId" = t.id AND t."privateReviewQuestion"
   AND q."viewId" = v.id AND t.generation = q.generation AND t."headSha" = q."headSha"`;
 // Older AX tasks may have no runnerRoute marker. Docker is always explicit.
 const axQuestionRoute = Prisma.sql`COALESCE(t."payloadJson"->>'runnerRoute', 'ax') = 'ax'`;
+const newestReadyView = Prisma.sql`NOT EXISTS (
+  SELECT 1 FROM "ReviewView" newer WHERE newer."projectId" = v."projectId"
+    AND newer."mergeRequestIid" = v."mergeRequestIid" AND newer.generation = v.generation
+    AND newer.status = 'READY' AND (newer."createdAt", newer.id) > (v."createdAt", v.id))`;
 const currentBinding = Prisma.sql`${pinnedReviewQuestion} AND ${currentReviewQuestionView}`;
 const credentialReleased = Prisma.sql`NOT EXISTS (SELECT 1 FROM "AxCredentialReservation" r WHERE r."taskId" = t.id)`;
+
+const pendingDockerBinding = Prisma.sql`${binding} AND ${currentBinding} AND ${newestReadyView}
+  AND t.status = 'PENDING' AND t."startedAt" IS NULL AND t."runOwner" IS NULL AND t."runClaimUntil" IS NULL
+  AND t."runnerExecutionJson" IS NULL AND q.status = 'PENDING' AND q."stagedExecution" IS NULL
+  AND q."stagedAnswer" IS NULL AND ${credentialReleased}
+  AND t."payloadJson" @> '{"runnerRoute":"docker","providerResolved":{"actual":"custom","gateway":"codex-apikey","nativeMethod":"apiKey"}}'::jsonb
+  AND jsonb_typeof(t."payloadJson"#>'{providerResolved,credentialId}') = 'string'
+  AND jsonb_typeof(t."payloadJson"#>'{providerResolved,model}') = 'string'`;
 
 function claimed(taskId: string, runOwner: string) {
   return Prisma.sql`t.id = ${taskId} AND t."runOwner" = ${runOwner} AND t.status = 'RUNNING'
@@ -42,52 +54,135 @@ function endedExecution(identity: string, success: boolean) {
   })}::jsonb`;
 }
 
+function validDockerLaunch(launch: DockerPrivateQuestionLaunch) {
+  return /^[A-Za-z0-9_-]{1,128}$/.test(launch.credentialId) && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(launch.model);
+}
+
 export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transaction" | "$queryRaw" | "$executeRaw">): PrivateReviewQuestionTask & {
   create(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date, route?: PrivateQuestionRoute):
     Promise<{ questionId: string; taskId: string } | undefined>;
+  createDocker(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
+    route: PrivateQuestionRoute, launch: DockerPrivateQuestionLaunch): Promise<{ questionId: string; taskId: string } | undefined>;
+  readPendingDockerAdmission(taskId: string): Promise<DockerPrivateQuestionAdmission | undefined>;
+  readClaimedDockerQuestion(scope: DockerQuestionScope): Promise<string | undefined>;
+  failUnusableDockerAdmission(admission: DockerPrivateQuestionAdmission): Promise<void>;
+  claimPendingDockerAdmission(admission: DockerPrivateQuestionAdmission, runOwner: string, claimUntil: Date, runtimeId?: string): Promise<boolean>;
 } {
+  async function create(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
+    route?: PrivateQuestionRoute, docker?: DockerPrivateQuestionLaunch) {
+    if (docker && (!route || !validDockerLaunch(docker))) return;
+    const payload = JSON.stringify(docker ? {
+      runnerRoute: "docker",
+      providerResolved: {
+        actual: "custom", gateway: "codex-apikey", nativeMethod: "apiKey", model: docker.model, credentialId: docker.credentialId,
+      },
+    } : { runnerRoute: "ax" });
+    if (route && (route.project.id !== selection.projectId || route.mergeRequest.iid !== selection.iid ||
+        !route.project.pathWithNamespace || !route.mergeRequest.sourceBranch || !route.mergeRequest.targetBranch)) return;
+    const fork = route?.mergeRequest.sourceProject;
+    return db.$transaction(async tx => {
+      const created = await postgresReviewViewQuestions(tx).create(scope, requestId, selection, question, expiresAt);
+      if (!created) return;
+      const [row] = await tx.$queryRaw<Array<{ taskId: string | null; matches: boolean | null }>>(Prisma.sql`
+        SELECT q."taskId", CASE WHEN ${Boolean(docker)} THEN t."payloadJson" @> ${payload}::jsonb
+          ELSE t.id IS NOT NULL AND ${axQuestionRoute} END AS matches
+        FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
+        LEFT JOIN "Task" t ON ${binding}
+        WHERE q.id = ${created.id} AND q."gitlabUserId" = ${scope.gitlabUserId}
+          AND v.id = ${scope.viewId} AND v."projectId" = ${scope.projectId}
+          AND ${currentBinding} AND (NOT ${Boolean(docker)} OR ${newestReadyView})
+        FOR UPDATE OF q`);
+      if (!row) throw new QuestionProducerUnavailable();
+      if (row.taskId) {
+        if (!row.matches) throw new ReviewViewQuestionConflictError("requestId is already bound to a different execution");
+        return { questionId: created.id, taskId: row.taskId };
+      }
+      const taskId = randomUUID();
+      const count = await tx.$executeRaw(Prisma.sql`
+        INSERT INTO "Task" (id, "privateReviewQuestion", trigger, agent, "projectId", "projectPath",
+          "projectDefaultBranch", "mergeRequestIid", "sourceBranch", "targetBranch",
+          "sourceProjectId", "sourceProjectPath", "sourceProjectWebUrl", "sourceProjectDefaultBranch",
+          generation, "headSha", "dedupeKey", "groupKey", "payloadJson")
+        SELECT ${taskId}, true, 'SESSION_ASK', 'codex', v."projectId", COALESCE(source."projectPath", ${route?.project.pathWithNamespace ?? null}),
+          COALESCE(source."projectDefaultBranch", ${route?.project.defaultBranch ?? null}), v."mergeRequestIid",
+          COALESCE(source."sourceBranch", ${route?.mergeRequest.sourceBranch ?? null}),
+          COALESCE(source."targetBranch", ${route?.mergeRequest.targetBranch ?? null}),
+          COALESCE(source."sourceProjectId", ${fork?.id ?? null}), COALESCE(source."sourceProjectPath", ${fork?.pathWithNamespace ?? null}),
+          COALESCE(source."sourceProjectWebUrl", ${fork?.webUrl ?? null}), COALESCE(source."sourceProjectDefaultBranch", ${fork?.defaultBranch ?? null}),
+          q.generation, q."headSha", ${`private-question:${created.id}`}, ${`task:${taskId}`}, ${payload}::jsonb
+        FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
+          LEFT JOIN "Task" source ON source.id = v."viewTaskId" AND source."projectId" = v."projectId"
+            AND source."mergeRequestIid" = v."mergeRequestIid" AND source."headSha" = v."headSha" AND NOT source."privateReviewQuestion"
+        WHERE q.id = ${created.id} AND ${currentBinding}
+          AND (NOT ${Boolean(docker)} OR ${newestReadyView})
+          AND (source.id IS NOT NULL OR ${Boolean(route)})`);
+      if (count !== 1) throw new QuestionProducerUnavailable();
+      await tx.$executeRaw(Prisma.sql`
+        UPDATE "ReviewViewQuestion" SET "taskId" = ${taskId} WHERE id = ${created.id}`);
+      return { questionId: created.id, taskId };
+    }).catch(error => {
+      if (!(error instanceof QuestionProducerUnavailable)) throw error;
+      return undefined;
+    });
+  }
   return {
-    async create(scope, requestId, selection, question, expiresAt, route) {
-      if (route && (route.project.id !== selection.projectId || route.mergeRequest.iid !== selection.iid ||
-          !route.project.pathWithNamespace || !route.mergeRequest.sourceBranch || !route.mergeRequest.targetBranch)) return;
-      const fork = route?.mergeRequest.sourceProject;
-      return db.$transaction(async tx => {
-        const created = await postgresReviewViewQuestions(tx).create(scope, requestId, selection, question, expiresAt);
-        if (!created) return;
-        const [row] = await tx.$queryRaw<Array<{ taskId: string | null }>>(Prisma.sql`
-          SELECT q."taskId" FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
-          WHERE q.id = ${created.id} AND q."gitlabUserId" = ${scope.gitlabUserId}
-            AND v.id = ${scope.viewId} AND v."projectId" = ${scope.projectId}
-            AND ${pinnedReviewQuestion} AND ${currentReviewQuestionView}
-          FOR UPDATE OF q`);
-        if (!row) throw new QuestionProducerUnavailable();
-        if (row.taskId) return { questionId: created.id, taskId: row.taskId };
-        const taskId = randomUUID();
-        const count = await tx.$executeRaw(Prisma.sql`
-          INSERT INTO "Task" (id, "privateReviewQuestion", trigger, agent, "projectId", "projectPath",
-            "projectDefaultBranch", "mergeRequestIid", "sourceBranch", "targetBranch",
-            "sourceProjectId", "sourceProjectPath", "sourceProjectWebUrl", "sourceProjectDefaultBranch",
-            generation, "headSha", "dedupeKey", "groupKey", "payloadJson")
-          SELECT ${taskId}, true, 'SESSION_ASK', 'codex', v."projectId", COALESCE(source."projectPath", ${route?.project.pathWithNamespace ?? null}),
-            COALESCE(source."projectDefaultBranch", ${route?.project.defaultBranch ?? null}), v."mergeRequestIid",
-            COALESCE(source."sourceBranch", ${route?.mergeRequest.sourceBranch ?? null}),
-            COALESCE(source."targetBranch", ${route?.mergeRequest.targetBranch ?? null}),
-            COALESCE(source."sourceProjectId", ${fork?.id ?? null}), COALESCE(source."sourceProjectPath", ${fork?.pathWithNamespace ?? null}),
-            COALESCE(source."sourceProjectWebUrl", ${fork?.webUrl ?? null}), COALESCE(source."sourceProjectDefaultBranch", ${fork?.defaultBranch ?? null}),
-            q.generation, q."headSha", ${`private-question:${created.id}`}, ${`task:${taskId}`}, '{"runnerRoute":"ax"}'::jsonb
+    create: (scope, requestId, selection, question, expiresAt, route) =>
+      create(scope, requestId, selection, question, expiresAt, route),
+    createDocker: (scope, requestId, selection, question, expiresAt, route, launch) =>
+      create(scope, requestId, selection, question, expiresAt, route, launch),
+    async readPendingDockerAdmission(taskId) {
+      const [row] = await db.$queryRaw<DockerPrivateQuestionAdmission[]>(Prisma.sql`
+        SELECT t.id AS "taskId", q.id AS "questionId", q."gitlabUserId", q.selection,
+          t."payloadJson"#>>'{providerResolved,credentialId}' AS "credentialId",
+          t."payloadJson"#>>'{providerResolved,model}' AS model
+        FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId" JOIN "Task" t ON t.id = q."taskId"
+        WHERE t.id = ${taskId} AND ${pendingDockerBinding}`);
+      return row && validDockerLaunch(row) ? row : undefined;
+    },
+    async readClaimedDockerQuestion(scope) {
+      const [row] = await db.$queryRaw<Array<{ question: string }>>(Prisma.sql`
+        SELECT q.question FROM "ReviewViewQuestion" q, "ReviewView" v, "Task" t
+        WHERE ${dockerScope(scope)} AND ${newestReadyView} AND ${dockerTokensReleased}
+          AND q."stagedExecution" IS NULL AND q."stagedAnswer" IS NULL`);
+      return row?.question;
+    },
+    async failUnusableDockerAdmission(admission) {
+      await db.$executeRaw(Prisma.sql`
+        WITH stopped AS (
+          UPDATE "Task" t SET status = 'FAILED', "completedAt" = clock_timestamp() AT TIME ZONE 'UTC'
           FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
-            LEFT JOIN "Task" source ON source.id = v."viewTaskId" AND source."projectId" = v."projectId"
-              AND source."mergeRequestIid" = v."mergeRequestIid" AND source."headSha" = v."headSha" AND NOT source."privateReviewQuestion"
-          WHERE q.id = ${created.id} AND ${pinnedReviewQuestion} AND ${currentReviewQuestionView}
-            AND (source.id IS NOT NULL OR ${Boolean(route)})`);
-        if (count !== 1) throw new QuestionProducerUnavailable();
-        await tx.$executeRaw(Prisma.sql`
-          UPDATE "ReviewViewQuestion" SET "taskId" = ${taskId} WHERE id = ${created.id}`);
-        return { questionId: created.id, taskId };
-      }).catch(error => {
-        if (!(error instanceof QuestionProducerUnavailable)) throw error;
-        return undefined;
-      });
+          WHERE t.id = ${admission.taskId} AND q.id = ${admission.questionId}
+            AND q."gitlabUserId" = ${admission.gitlabUserId} AND q.selection = ${JSON.stringify(admission.selection)}::jsonb
+            AND t."payloadJson"#>>'{providerResolved,credentialId}' = ${admission.credentialId}
+            AND t."payloadJson"#>>'{providerResolved,model}' = ${admission.model}
+            AND ${pendingDockerBinding}
+            AND NOT EXISTS (SELECT 1 FROM "AgentCredential" c WHERE c.id = ${admission.credentialId}
+              AND c."ownerGitlabUserId" = q."gitlabUserId" AND c.agent = 'codex' AND c.method = 'apikey'
+              AND c."disabledReason" IS NULL)
+          RETURNING q.id
+        )
+        UPDATE "ReviewViewQuestion" q SET status = 'FAILED' FROM stopped WHERE q.id = stopped.id`);
+    },
+    async claimPendingDockerAdmission(admission, runOwner, claimUntil, runtimeId) {
+      if (!runOwner || !validDockerLaunch(admission) || !Number.isFinite(claimUntil.getTime())) return false;
+      return (await db.$executeRaw(Prisma.sql`
+        WITH credential AS MATERIALIZED (
+          SELECT id, "ownerGitlabUserId" FROM "AgentCredential"
+          WHERE id = ${admission.credentialId} AND agent = 'codex' AND method = 'apikey' AND "disabledReason" IS NULL
+          FOR SHARE
+        )
+        UPDATE "Task" t SET status = 'RUNNING', "runOwner" = ${runOwner},
+          "payloadJson" = t."payloadJson" || jsonb_build_object('privateDockerRuntimeId', ${runtimeId ?? null}::text),
+          "runClaimUntil" = ${claimUntil}, "startedAt" = clock_timestamp() AT TIME ZONE 'UTC', "workerPhase" = 'PREPARING'
+        FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
+          JOIN credential c ON c."ownerGitlabUserId" = q."gitlabUserId"
+        WHERE t.id = ${admission.taskId} AND q.id = ${admission.questionId}
+          AND q."gitlabUserId" = ${admission.gitlabUserId} AND q.selection = ${JSON.stringify(admission.selection)}::jsonb
+          AND t."payloadJson"#>>'{providerResolved,credentialId}' = c.id
+          AND t."payloadJson"#>>'{providerResolved,model}' = ${admission.model}
+          AND ${pendingDockerBinding}
+          AND (t."processAfter" IS NULL OR t."processAfter" <= (clock_timestamp() AT TIME ZONE 'UTC'))
+          AND ${claimUntil} > (clock_timestamp() AT TIME ZONE 'UTC')`)) === 1;
     },
     async load(taskId, runOwner) {
       const [row] = await db.$queryRaw<Array<{
@@ -245,8 +340,39 @@ function dockerCompletion(identity: ReturnType<typeof dockerIdentity>, receipt: 
 /** Only internal execution code may supply receipts obtained from the runner.
  * Create an inert container, bind it with claim(), then start only if claim()
  * returned true. A lost claim reply is not evidence that it is safe to start. */
-export function postgresDockerPrivateQuestionReceipts(db: Pick<PrismaClient, "$executeRaw">) {
+export function postgresDockerPrivateQuestionReceipts(db: Pick<PrismaClient, "$executeRaw" | "$queryRaw">) {
+  const expired = (taskId: string, runOwner: string, runtimeId: string) => Prisma.sql`t.id = ${taskId} AND t.status = 'RUNNING'
+    AND t."runOwner" = ${runOwner} AND t."runClaimUntil" <= (clock_timestamp() AT TIME ZONE 'UTC')
+    AND ${binding} AND t."payloadJson"->>'runnerRoute' = 'docker' AND t."runnerExecutionJson" IS NULL
+    AND t."payloadJson"->>'privateDockerRuntimeId' = ${runtimeId}
+    AND q.status = 'PENDING' AND ${credentialReleased} AND ${dockerTokensReleased}
+    AND (q."stagedExecution" IS NULL OR (${releasedResponsesGrant}))`;
   return {
+    async readExpired(taskId: string, runOwner: string, runtimeId: string) {
+      const [row] = await db.$queryRaw<Array<{ execution: (DockerQuestionIdentity & { runOwner: string }) | null }>>(Prisma.sql`
+        SELECT q."stagedExecution" AS execution FROM "Task" t
+        JOIN "ReviewViewQuestion" q ON q."taskId" = t.id JOIN "ReviewView" v ON v.id = q."viewId"
+        WHERE ${expired(taskId, runOwner, runtimeId)}`);
+      return row;
+    },
+    async finishExpired(taskId: string, runOwner: string, runtimeId: string, execution: unknown) {
+      const publish = Prisma.sql`${currentBinding} AND q."stagedAnswer" IS NOT NULL
+        AND q."stagedExecution" @> '{"phase":"exited","removed":true,"exitCode":0}'::jsonb`;
+      const [row] = await db.$queryRaw<Array<{ status: "COMPLETED" | "FAILED" }>>(Prisma.sql`
+        ${lockedTask(taskId)}, finished AS (
+          UPDATE "ReviewViewQuestion" q
+          SET status = CASE WHEN ${publish} THEN 'COMPLETED' ELSE 'FAILED' END,
+            answer = CASE WHEN ${publish} THEN q."stagedAnswer" ELSE NULL END,
+            "stagedAnswer" = NULL, "stagedExecution" = NULL
+          FROM "ReviewView" v, t WHERE ${expired(taskId, runOwner, runtimeId)}
+          AND q."stagedExecution" IS NOT DISTINCT FROM ${execution === null ? null : JSON.stringify(execution)}::jsonb
+          RETURNING q."taskId", q.status
+        )
+        UPDATE "Task" task SET status = finished.status::"TaskStatus", "completedAt" = (clock_timestamp() AT TIME ZONE 'UTC'),
+          "runOwner" = NULL, "runClaimUntil" = NULL FROM finished
+        WHERE task.id = finished."taskId" RETURNING task.status`);
+      return row?.status;
+    },
     async claim(scope: DockerQuestionScope, execution: DockerQuestionIdentity): Promise<boolean> {
       const identity = dockerIdentity(execution, scope);
       if (!identity) return false;

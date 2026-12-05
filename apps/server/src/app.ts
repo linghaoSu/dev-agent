@@ -59,6 +59,8 @@ import { registerTaskListRoutes } from "./http/task-list.ts";
 import { createModuleConsole } from "./http/module-console.ts";
 import { registerHealthRoute } from "./http/health.ts";
 import { registerTaskDetailRoutes } from "./http/task-detail.ts";
+import { isPlaywrightPreviewPath, registerPlaywrightPreviewRoutes } from "./http/playwright-preview.ts";
+import type { PlaywrightPreviewFrameSource } from "./ports/playwright-preview.ts";
 import { registerTaskActionRoutes } from "./http/task-actions.ts";
 import { registerTaskSessionRoutes } from "./http/task-session.ts";
 import { registerCliRoutes } from "./http/cli-routes.ts";
@@ -92,6 +94,10 @@ export interface ServerAppDependencies {
   runner: AgentRunner;
   /** AX assembly only. Omitted by Docker; native writers then keep their existing path. */
   axCredentialDb?: PrismaClient;
+  /** Provided only when the trusted Grid broker and task-scoped relay are assembled. */
+  axBrowserSessions?: Pick<ReturnType<typeof import("./ax-browser-session-binding.ts").postgresAxBrowserSessions>, "previewStatus">;
+  /** Trusted read-only publisher port. Omit until the backend supplies task-bound frames. */
+  playwrightPreviewFrames?: PlaywrightPreviewFrameSource;
   hoverDiffPostgres?: Parameters<typeof moduleTaskConsoleHooks>[0]["hoverDiffPostgres"];
   /**
    * consolidation-plan-2026-11 2.9 R4a: the AX credential lock for console credential writes whenever AX is loaded, the
@@ -240,6 +246,8 @@ export async function createServerApp({
   queue,
   runner,
   axCredentialDb,
+  axBrowserSessions,
+  playwrightPreviewFrames,
   hoverDiffPostgres,
   axCredentialLockDb,
   axConfirmLoginStopped,
@@ -338,7 +346,11 @@ export async function createServerApp({
   // CLI watch / control pairing (http/cli-pairing.ts, consolidation-plan-2026-11「阶段一零散退出项」S4). Called here on purpose:
   // its two onClose hooks (the pairing stores) must still be registered before cors and before the capability modules' hooks.
   const { cliAction, requireCliPairing, requireCliControlPairing } = createCliPairing(fastify, { config, store, userAuth, cliControl });
-  await fastify.register(cors, { origin: true });
+  await fastify.register(cors, {
+    delegator: (request, callback) => callback(null, {
+      origin: !playwrightPreviewFrames || !isPlaywrightPreviewPath(request.url),
+    }),
+  });
   // Confirm only subprotocols the server speaks, in the client's order. ws's
   // default echoes the client's first entry, which would let a client believe
   // an unknown protocol was accepted while it receives the legacy raw stream.
@@ -430,7 +442,10 @@ export async function createServerApp({
 
   registerApprovalRoutes(fastify, { config, store, plannotatorProxy, hasProjectAccess, filterByProjectAccess, taskApiOptions });
 
-  registerTaskDetailRoutes(fastify, { config, store, sessions, codexGatewayHistory, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered });
+  registerTaskDetailRoutes(fastify, { config, store, sessions, axBrowserSessions, codexGatewayHistory, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered });
+  if (playwrightPreviewFrames) {
+    registerPlaywrightPreviewRoutes(fastify, { config, store, frames: playwrightPreviewFrames });
+  }
 
   registerCliRoutes(fastify, {
     store, userAuth, cliControl, operatorLogRedactor, taskForUser, cliAction, requireCliPairing, requireCliControlPairing,

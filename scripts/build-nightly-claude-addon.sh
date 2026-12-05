@@ -26,13 +26,14 @@ esac
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 recipe="$(git rev-parse HEAD)"
 recipe_files=(
-  scripts/build-nightly-claude-addon.sh scripts/read-nightly-addon-provenance.sh
+  scripts/build-nightly-claude-addon.sh scripts/read-nightly-addon-provenance.sh scripts/nightly-addon-image-checks.sh
   docker/runner-agent-addons.Dockerfile docker/agent-addons/package.json docker/agent-addons/package-lock.json
 )
 if ! git diff --quiet HEAD -- "${recipe_files[@]}"; then
   printf 'The add-on build and verification recipe must match the checked-out commit.\n' >&2
   exit 1
 fi
+source scripts/nightly-addon-image-checks.sh
 temp="$(mktemp -d)"
 trap 'rm -rf -- "$temp"' EXIT
 
@@ -53,21 +54,12 @@ base="$(jq -er --arg upstream "$upstream" --arg tag "$tag" --arg commit "$commit
 [[ "$commit" =~ ^[a-f0-9]{40}$ && "$base" == "$registry-$component@"* &&
    "${base#*@}" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
 
-docker pull --platform linux/amd64 "$base"
-docker image inspect "$base" > "$temp/base.json"
-jq -e --arg commit "$commit" --arg source "https://github.com/$upstream" '
-  .[0] | .Os == "linux" and .Architecture == "amd64"
-  and .Config.Labels["org.opencontainers.image.revision"] == $commit
-  and .Config.Labels["org.opencontainers.image.source"] == $source
-' "$temp/base.json" >/dev/null
-if [[ "$backend" == ax ]]; then
-  core="$(jq -er '.images.runner' "$temp/deployment-manifest.json")"
-  target_core="$(jq -er '.[0].Config.Labels["io.dev-agent.core-runner"]' "$temp/base.json")"
-  [[ "$core" == "$target_core" ]]
-fi
+core="$(jq -er '.images.runner' "$temp/deployment-manifest.json")"
+inspect_nightly_addon_base "$base" "$temp" "$commit" "https://github.com/$upstream" "$backend" "$core"
 
 docker buildx build --platform linux/amd64 --target claude --attest type=provenance,mode=min,version=v0.2 \
   --build-arg "PUBLIC_RUNNER_IMAGE=$base" \
+  --label "io.dev-agent.claude-addon.recipe-revision=$recipe" \
   --label "org.opencontainers.image.base.name=${base%@*}" \
   --label "org.opencontainers.image.base.digest=${base#*@}" \
   --metadata-file "$temp/build.json" --file docker/runner-agent-addons.Dockerfile \
@@ -75,27 +67,7 @@ docker buildx build --platform linux/amd64 --target claude --attest type=provena
 
 digest="$(jq -er '."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$"))' "$temp/build.json")"
 image="$destination@$digest"
-docker pull --platform linux/amd64 "$image"
-docker image inspect "$image" > "$temp/derived.json"
-jq -e --slurpfile old "$temp/base.json" --arg baseName "${base%@*}" --arg baseDigest "${base#*@}" '
-  .[0] as $new | $old[0][0] as $base
-  | ($base.RootFS.Layers | length) as $layers
-  | $layers > 0 and ($new.RootFS.Layers[:$layers] == $base.RootFS.Layers)
-  and ($new.RootFS.Layers | length) > $layers
-  and $new.Os == $base.Os and $new.Architecture == $base.Architecture
-  and $new.Config.Entrypoint == $base.Config.Entrypoint
-  and $new.Config.Cmd == $base.Config.Cmd
-  and $new.Config.User == $base.Config.User
-  and $new.Config.WorkingDir == $base.Config.WorkingDir
-  and $new.Config.Labels["org.opencontainers.image.source"] == $base.Config.Labels["org.opencontainers.image.source"]
-  and $new.Config.Labels["org.opencontainers.image.revision"] == $base.Config.Labels["org.opencontainers.image.revision"]
-  and $new.Config.Labels["io.dev-agent.core-runner"] == $base.Config.Labels["io.dev-agent.core-runner"]
-  and $new.Config.Labels["org.opencontainers.image.base.name"] == $baseName
-  and $new.Config.Labels["org.opencontainers.image.base.digest"] == $baseDigest
-' "$temp/derived.json" >/dev/null
-bash scripts/read-nightly-addon-provenance.sh "$image" > "$temp/provenance.json"
-
-version="$(jq -er '.[0].Config.Labels["io.dev-agent.claude-cli.version"] | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' "$temp/derived.json")"
+version="$(inspect_nightly_addon_image "$base" "$image" "$temp" "$recipe")"
 reported="$(docker run --rm --network none --entrypoint /usr/local/bin/claude "$image" --version)"
 [[ "$reported" == "$version" || "$reported" == "$version "* ]]
 jq -n --arg tag "$tag" --arg commit "$commit" --arg manifestDigest "$asset_digest" \

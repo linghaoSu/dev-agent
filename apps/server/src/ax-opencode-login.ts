@@ -138,8 +138,8 @@ export class AxOpencodeLogin {
     signal?.throwIfAborted();
     const db = this.deps.db;
     const rows = await db.axCredentialReservation.findMany({ where: kind === "native-login"
-      ? { taskId: `manual-login:${resourceName}`, attemptId: "manual" }
-      : { attemptId: "manual", executionJson: { equals: { kind: "native-probe", resourceName } } } });
+      ? { backend: "ax", taskId: `manual-login:${resourceName}`, attemptId: "manual" }
+      : { backend: "ax", attemptId: "manual", executionJson: { equals: { kind: "native-probe", resourceName } } } });
     if (rows.length !== 1) throw new Error("AX native login requires its unique manual credential reservation");
     const row = rows[0]!;
     if (kind === "native-login" && row.executionJson !== null) throw new Error("AX native login already has a saved execution");
@@ -240,7 +240,7 @@ export class AxOpencodeLogin {
   }
 
   private async current(resourceName: string) {
-    const rows = await this.deps.db.axCredentialReservation.findMany({ where: { attemptId: "manual",
+    const rows = await this.deps.db.axCredentialReservation.findMany({ where: { backend: "ax", attemptId: "manual",
       executionJson: { path: ["resourceName"], equals: resourceName } } });
     if (rows.length !== 1) throw new Error("AX native runtime reservation is unavailable");
     const row = rows[0]!; const stored = row.executionJson as unknown as StoredRuntime;
@@ -258,7 +258,7 @@ export class AxOpencodeLogin {
   }
 
   private async replace(saved: Awaited<ReturnType<AxOpencodeLogin["current"]>>, value: Runtime | Binding | null) {
-    const changed = await this.deps.db.axCredentialReservation.updateMany({ where: { key: saved.row.key, token: saved.row.token,
+    const changed = await this.deps.db.axCredentialReservation.updateMany({ where: { key: saved.row.key, backend: "ax", token: saved.row.token,
       taskId: saved.row.taskId, attemptId: "manual", executionJson: { equals: saved.row.executionJson ?? Prisma.DbNull } },
       data: { executionJson: value === null ? Prisma.DbNull : value as unknown as Prisma.InputJsonValue } });
     if (changed.count !== 1) throw new Error("AX native runtime ownership changed");

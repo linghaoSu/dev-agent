@@ -4,15 +4,18 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 
+import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_REVIEW_VIEW_CONFIG, defaultReviewViewHoverConfig, type AppConfig } from "../apps/server/src/config.ts";
 import type { ReviewViewHoverDeps, ReviewViewHoverInput } from "../apps/server/src/modules/review-view/hover.ts";
+import { setOauthUser } from "../apps/server/src/http/gitlab-user-auth.ts";
+import { registerReviewViewRoutes } from "../apps/server/src/modules/review-view/http/views.ts";
 import { reconcileProcessTasks } from "../apps/server/src/reconciliation.ts";
 import { GitLabReporter } from "../apps/server/src/reporter.ts";
 import { recoverOrphanedReviewViewHovers } from "../apps/server/src/modules/review-view/hover.ts";
 import { reviewViewDiffKey } from "../apps/server/src/modules/review-view/commits.ts";
-import { ensureReviewViewDiffTask } from "../apps/server/src/modules/review-view/diff-task.ts";
+import { ensureReviewViewDiffTask, reviewViewDiffTaskPayloadOf } from "../apps/server/src/modules/review-view/diff-task.ts";
 import { createReviewViewHoverPrewarmTask, ensureReviewViewHoverTask, hasActiveReviewViewHoverTask, reviewViewHoverPrewarmOf, reviewViewHoverTaskPayloadOf } from "../apps/server/src/modules/review-view/hover-task.ts";
 import { preemptStaleReviewViews, reviewViewTaskInput, reviewViewTaskPayloadOf } from "../apps/server/src/modules/review-view/task.ts";
 import { isTaskGroupRow, reviewViewOwnerTaskId } from "../packages/shared/src/index.ts";
@@ -39,7 +42,7 @@ afterEach(() => {
   dir = undefined;
 });
 
-function gitRepo(): { workspace: string; base: string; head: string } {
+function gitRepo(withPreviousRevision = false): { workspace: string; base: string; head: string } {
   dir = mkdtempSync(path.join(tmpdir(), "review-view-worker-"));
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
   git("init", "-q");
@@ -49,6 +52,11 @@ function gitRepo(): { workspace: string; base: string; head: string } {
   git("add", ".");
   git("commit", "-qm", "base");
   const base = git("rev-parse", "HEAD");
+  if (withPreviousRevision) {
+    writeFileSync(path.join(dir, "index.go"), "package index\n\nfunc Commit() error {\n\treturn retry(2)\n}\n");
+    git("add", ".");
+    git("commit", "-qm", "previous review revision");
+  }
   writeFileSync(path.join(dir, "index.go"), "package index\n\nfunc Commit() error {\n\treturn retry(3)\n}\n");
   git("add", ".");
   git("commit", "-qm", "head");
@@ -117,6 +125,7 @@ async function setup(
   configPatch: Partial<AppConfig> = {},
   options: {
     projectOptedIn?: boolean;
+    withPreviousRevision?: boolean;
     reviewViewHover?: HoverPrewarmTestHook["reviewViewHover"];
     reviewViewHoverPrewarm?: HoverPrewarmTestHook["reviewViewHoverPrewarm"];
     /** Runs when the view agent starts, before it answers (§19.2: what the row already has). */
@@ -125,7 +134,7 @@ async function setup(
     hoverDiffPostgres?: HoverPrewarmTestHook["hoverDiffPostgres"];
   } = {},
 ) {
-  const { workspace, base, head } = gitRepo();
+  const { workspace, base, head } = gitRepo(options.withPreviousRevision);
   const store = new InMemoryStore();
   // §14: views are opt-in per project.
   if (options.projectOptedIn !== false) {
@@ -1010,21 +1019,61 @@ describe("review view through the worker", () => {
     expect(Object.values(stored.map!).flat().every((entry) => entry !== null)).toBe(true);
   });
 
-  it("§19.3.2 computes an on-demand comparison in its own snapshot, without an agent", async () => {
-    const { store, worker, reviewTaskId, base, head, prompts } = await setup();
+  it("serves the exact old and new lines through the signed-in on-demand comparison", async () => {
+    const { store, worker, reviewTaskId, workspace, head, prompts } = await setup(0, {}, { withPreviousRevision: true });
+    const previousHead = execFileSync("git", ["rev-parse", "HEAD^"], { cwd: workspace, encoding: "utf8" }).trim();
     await worker.processTask(reviewTaskId);
     const generating = (await store.getLatestReviewView(123, 7))!;
     await worker.processTask(generating.viewTaskId!);
     const view = (await store.getReviewView(generating.id))!;
-    const key = reviewViewDiffKey(base, head);
+    const key = reviewViewDiffKey(previousHead, head);
     await store.deleteReviewViewDiff(view.id, key);
     const promptsBefore = prompts.length;
-    const ensured = (await ensureReviewViewDiffTask({ store, tasks: taskEnqueuePort({ store }), view, fromSha: base, toSha: head, key }))!;
-    expect(ensured.status).toBe("PENDING");
-    await worker.processTask(ensured.task!.id);
-    expect((await store.getTask(ensured.task!.id))?.status).toBe("COMPLETED");
-    expect((await store.getReviewViewDiff(view.id, key))?.status).toBe("READY");
-    expect(prompts).toHaveLength(promptsBefore);
+    const app = Fastify();
+    app.addHook("preHandler", async request => {
+      setOauthUser(request, { id: 42, username: "reader", scopes: ["read_api"],
+        accessToken: "synthetic", accessTokenExpiresAt: "2099-01-01T00:00:00.000Z" });
+    });
+    const comparisonTasks: string[] = [];
+    registerReviewViewRoutes(app, {
+      store,
+      tasks: taskEnqueuePort({ store }),
+      config: config(),
+      hasProjectAccess: async (_request, projectId, minimum) => projectId === 123 && minimum <= 20,
+      enqueueTask: async id => { comparisonTasks.push(id); },
+    });
+    try {
+      const endpoint = `/api/review-views/${view.id}/diffs`;
+      const query = `?from=${previousHead}&to=${head}`;
+      expect((await app.inject(endpoint + query)).statusCode).toBe(202);
+      expect(comparisonTasks).toHaveLength(1);
+      const comparisonTaskId = comparisonTasks[0]!;
+      const queued = await store.getTask(comparisonTaskId);
+      expect(reviewViewDiffTaskPayloadOf(queued?.payload)).toMatchObject({
+        viewId: view.id, reviewTaskId, fromSha: previousHead, toSha: head,
+      });
+      await worker.processTask(comparisonTaskId);
+      expect((await store.getTask(comparisonTaskId))?.status).toBe("COMPLETED");
+      const comparison = await app.inject(endpoint + query);
+      expect(comparison.statusCode).toBe(200);
+      const body = comparison.json();
+      expect(body).toMatchObject({ status: "READY", fromSha: previousHead, toSha: head });
+      expect(body.diff.files).toHaveLength(1);
+      const [file] = body.diff.files;
+      expect(file).toMatchObject({ oldPath: "index.go", newPath: "index.go" });
+      const details = await app.inject(`${endpoint}/files/${file.fileId}${query}`);
+      expect(details.statusCode).toBe(200);
+      expect(details.json().hunks[0].lines).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: "del", oldLine: 4, text: "\treturn retry(2)" }),
+        expect.objectContaining({ kind: "add", newLine: 4, text: "\treturn retry(3)" }),
+      ]));
+      const unrelated = await app.inject(`${endpoint}?from=${"f".repeat(40)}&to=${head}`);
+      expect(unrelated.statusCode).toBe(400);
+      expect(comparisonTasks).toHaveLength(1);
+      expect(prompts).toHaveLength(promptsBefore);
+    } finally {
+      await app.close();
+    }
   });
 
   it("§19.3.2 computes a comparison of a merged MR's view too: it only reads the view's commits (!251 review)", async () => {

@@ -10,10 +10,10 @@ import type { AxClient, AxTask } from "../packages/runner/src/ax/client.ts";
 import { planAxExecution, uploadAxExecution, startAxInteractiveExecution, recoverAxExecution } from "../packages/runner/src/ax/execution.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
 import { axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, checkpointAxSessionRuntime,
-  readAxSessionCheckpoint, type AxSessionCheckpoint } from "../apps/server/src/ax-session-runtime.ts";
-import { recoverClosedAxSessionHistory } from "../apps/server/src/ax-session-cleanup-recovery.ts";
-import { readClosedAxSessionHistory } from "../apps/server/src/ax-session-history.ts";
-import type { AxHistoryArchiveBinding } from "../apps/server/src/ax-session-history-archive.ts";
+  readAxSessionCheckpoint, type AxSessionCheckpoint } from "../apps/server/src/runtime/ax/session/runtime.ts";
+import { recoverClosedAxSessionHistory } from "../apps/server/src/runtime/ax/session/cleanup-recovery.ts";
+import { readClosedAxSessionHistory } from "../apps/server/src/runtime/ax/session/history.ts";
+import type { AxHistoryArchiveBinding } from "../apps/server/src/runtime/ax/session/history-archive.ts";
 import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase } from "./helpers/test-database.ts";
 
 const image = process.env.AX_SESSION_CLEANUP_GUEST_TEST_IMAGE;

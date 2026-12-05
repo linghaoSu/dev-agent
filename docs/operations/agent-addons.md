@@ -77,3 +77,24 @@ After configuration, open a new Claude session on each intended route.
 Confirm that Claude starts, the configured model answers a short prompt, and
 the session closes normally. The build receipt verifies the image and CLI.
 Authentication and session behavior are verified by this deployment check.
+
+### Verify a receipt before deploying
+
+Run the verifier on an isolated Linux amd64 runner with read access to the
+approved registry. Supply the manifest, asset digest, tag, and commit from your
+trusted Nightly release check. Obtain the approved image digest and recipe
+commit from your operator approval, independently of the receipt.
+
+```bash
+scripts/verify-nightly-claude-addon.sh deployment-manifest.json "$MANIFEST_SHA256" \
+  "$NIGHTLY_TAG" "$RELEASE_COMMIT" ax "$APPROVED_AX_IMAGE" \
+  "$APPROVED_RECIPE_COMMIT" ax-addon.json
+```
+
+Use `docker` and the approved Docker image for the Docker receipt. The verifier
+reads the base and add-on by digest, compares actual image metadata and layers,
+and reads the actual provenance. It prints the verified image reference on
+success. It requires the recipe revision label emitted by the current builder.
+The operator's approval identifies the trusted artifact. Image labels and
+BuildKit provenance can describe an artifact, but do not independently identify
+its publisher. The verifier does not run the add-on.

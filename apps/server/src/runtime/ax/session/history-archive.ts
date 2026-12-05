@@ -2,11 +2,11 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { createTaskRedactor, type Task, type AxExecutionIdentity } from "@ci-agent/shared";
-import { encrypt, decrypt } from "./token-cipher.ts";
-import type { AxHistoryArchiveBinding, AxHistoryArchiveScope as Scope, AxSessionHistory, AxStagedSourceHistory } from "./ax-session-types.ts";
-import { axSessionStoppedForCleanup, lockOwnedAxSessionRuntime, readAxSessionCheckpoint } from "./ax-session-runtime.ts";
+import { encrypt, decrypt } from "../../../token-cipher.ts";
+import type { AxHistoryArchiveBinding, AxHistoryArchiveScope as Scope, AxSessionHistory, AxStagedSourceHistory } from "./types.ts";
+import { axSessionStoppedForCleanup, lockOwnedAxSessionRuntime, readAxSessionCheckpoint } from "./runtime.ts";
 
-export type { AxHistoryArchiveBinding } from "./ax-session-types.ts";
+export type { AxHistoryArchiveBinding } from "./types.ts";
 export const MAX_AX_HISTORY_ROLLOUT_BYTES = 8 * 1024 * 1024;
 const MAX_ENVELOPE = 12 * 1024 * 1024;
 const MAX_CIPHERTEXT = 17 * 1024 * 1024;

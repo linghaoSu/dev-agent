@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { postgresAxBrowserSessions, reapClosedAxBrowserSessions } from "../apps/server/src/ax-browser-session-binding.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { moduleTaskConsoleHooks } from "../apps/server/src/modules/index.ts";
 import { ensureReviewViewHoverTask } from "../apps/server/src/modules/review-view/hover-task.ts";
@@ -71,6 +72,141 @@ async function freshPrismaClient(options: { truncate: boolean } = { truncate: tr
 
 afterEach(async () => {
   await Promise.all(openClients.splice(0).map((client) => client.$disconnect()));
+});
+
+describePrisma("AX browser session binding", () => {
+  it("reserves the exact running execution once and exposes only its confirmed live display", async () => {
+    const db = await freshPrismaClient();
+    const connect = (client: PrismaClientForTest) => postgresAxBrowserSessions(
+      client as unknown as Parameters<typeof postgresAxBrowserSessions>[0],
+    );
+    const first = connect(db);
+    const second = connect(await freshPrismaClient({ truncate: false }));
+    const tasks = new PrismaTaskStore(db);
+    const createTask = (dedupeSuffix: string) => tasks.createTask({
+      trigger: "SLASH_FIX", agent: "codex", project: { id: 123, pathWithNamespace: "test/browser" },
+      payload: { runnerRoute: "ax" }, dedupeSuffix,
+    });
+    const task = await createTask("primary");
+    const otherTask = await createTask("other");
+    expect(task.id).not.toBe(otherTask.id);
+    const execution = {
+      task: { atespace: "test-ax", name: "synthetic-task" },
+      executionId: "browser-agent", requestHash: "b".repeat(64),
+      requestPath: "/workspace/request.json", directory: "/workspace/execution",
+    };
+    const checkpoint = { backend: "ax", phase: "running", processId: "process", revision: 2, execution, offsets: { stdout: 0, stderr: 0 } };
+    const attempt = { taskId: task.id, generation: 0, runOwner: "owner", execution, requestId: "request" };
+    const setRunning = (id: string) => db.$executeRawUnsafe(
+      `UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = clock_timestamp() + interval '1 minute',
+        "runnerExecutionJson" = $3::jsonb WHERE id = $1`, id, attempt.runOwner, JSON.stringify(checkpoint));
+    await setRunning(task.id);
+    await setRunning(otherTask.id);
+    const running = (await tasks.getTask(task.id))!;
+    expect(await first.previewStatus(running)).toBeUndefined();
+    expect(await first.reserve({ ...attempt, runOwner: "foreign" })).toBe(false);
+    expect(await first.reserve({ ...attempt, generation: 1 })).toBe(false);
+    expect(await first.reserve({ ...attempt, execution: { ...execution, requestHash: "different" } })).toBe(false);
+    const lease = { displayId: "reserved-display" };
+    const reservations = await Promise.all([first.reserve(attempt, lease), second.reserve(attempt, lease)]);
+    expect(reservations.sort()).toEqual([false, true]);
+    expect(await second.reserve({ ...attempt, requestId: "different" })).toBe(false);
+    expect(await first.previewStatus(running)).toBe("pending");
+    expect(await first.retireRejected({ ...attempt, requestId: "different" }, "not-dispatched")).toBe(false);
+    expect(await second.readReservation(attempt, lease)).toEqual({ gridSessionId: null, closedAt: null });
+    expect(await second.readReservation(attempt, { displayId: "other-lease" })).toBeNull();
+    expect(await second.readReservation({ ...attempt, runOwner: "foreign" }, lease)).toBeNull();
+    expect(await first.retireRejected(attempt, "confirmed-no-session", { displayId: "other-lease" })).toBe(false);
+    expect(await first.retireRejected(attempt, "confirmed-no-session", lease)).toBe(true);
+    expect(await second.readReservation(attempt, lease)).toEqual({ gridSessionId: null, closedAt: expect.any(Date) });
+    const rejectedReceipt = { gridSessionId: "closed-grid", displayId: lease.displayId };
+    expect(await second.hasClosed(attempt, rejectedReceipt, lease)).toBe(true);
+    expect(await second.hasClosed(attempt, rejectedReceipt, { displayId: "other-lease" })).toBe(false);
+    expect(await first.confirm(attempt, { gridSessionId: "late-unused-session", displayId: "late-unused-display" })).toBe(false);
+    expect(await second.reserve(attempt)).toBe(false);
+    const retry = { ...attempt, requestId: "retry-after-definitive-rejection" };
+    expect(await second.reserve(retry)).toBe(true);
+    const response = { gridSessionId: "grid-session", displayId: "local-display" };
+    expect(await first.confirm({ ...attempt, requestId: "different" }, response)).toBe(false);
+    expect(await second.permitsCommand(retry, response)).toBe(false);
+    expect(await first.confirm(retry, response)).toBe(true);
+    expect(await second.permitsCommand(retry, response)).toBe(true);
+    expect(await second.permitsCommand(attempt, response)).toBe(false);
+    expect(await second.permitsCommand(retry, { ...response, displayId: "foreign" })).toBe(false);
+    expect(await first.retireRejected(retry, "not-dispatched")).toBe(false);
+    const otherAttempt = { ...attempt, taskId: otherTask.id };
+    expect(await second.reserve(otherAttempt)).toBe(true);
+    expect(await second.confirm(otherAttempt, { ...response, displayId: "other-display" })).toBe(false);
+    expect(await second.confirm(otherAttempt, { ...response, gridSessionId: "other-session" })).toBe(false);
+    expect(await second.previewStatus((await tasks.getTask(otherTask.id))!)).toBe("pending");
+    expect(await second.previewStatus(running)).toBe("ready");
+    expect(await second.matchesLiveDisplay(running, response)).toBe(true);
+    expect(await second.matchesLiveDisplay(running, { ...response, displayId: "unbound" })).toBe(false);
+    expect(await second.matchesLiveDisplay((await tasks.getTask(otherTask.id))!, response)).toBe(false);
+    await db.$executeRawUnsafe('UPDATE "Task" SET "runOwner" = $2 WHERE id = $1', task.id, "replacement-owner");
+    expect(await second.previewStatus(running)).toBeUndefined();
+    expect(await second.permitsCommand(retry, response)).toBe(false);
+    expect(await second.matchesLiveDisplay(running, response)).toBe(false);
+    expect(await second.previewStatus((await tasks.getTask(task.id))!)).toBeUndefined();
+    expect(await first.markClosed(retry, { ...response, displayId: "foreign" })).toBe(false);
+    expect(await first.markClosed(retry, response)).toBe(true);
+    const replacement = { ...attempt, runOwner: "replacement-owner" };
+    expect(await second.reserve(replacement)).toBe(false);
+    const newAttempt = { ...replacement, requestId: "replacement-request" };
+    expect(await second.reserve(newAttempt)).toBe(true);
+    expect(await first.confirm(attempt, response)).toBe(false);
+    expect(await second.previewStatus((await tasks.getTask(task.id))!)).toBe("pending");
+    const newResponse = { gridSessionId: "replacement-session", displayId: "replacement-display" };
+    expect(await second.confirm(newAttempt, newResponse)).toBe(true);
+    expect(await first.markClosed(retry, response)).toBe(false);
+    expect(await first.markClosed(retry, newResponse)).toBe(false);
+    expect(await second.previewStatus((await tasks.getTask(task.id))!)).toBe("ready");
+    expect(await second.permitsCommand(newAttempt, newResponse)).toBe(true);
+    expect(await second.permitsCommand(retry, newResponse)).toBe(false);
+    expect(await second.markClosed(newAttempt, newResponse)).toBe(true);
+    expect(await second.permitsCommand(newAttempt, newResponse)).toBe(false);
+    expect(await second.previewStatus((await tasks.getTask(task.id))!)).toBeUndefined();
+
+    await db.$executeRawUnsafe(`UPDATE "AxBrowserSessionBinding" SET "closedAt" = NOW() - INTERVAL '2 days' WHERE "closedAt" IS NOT NULL`);
+    const cutoff = new Date(Date.now() - 86_400_000);
+    expect(await reapClosedAxBrowserSessions(db as unknown as Parameters<typeof reapClosedAxBrowserSessions>[0], cutoff)).toBe(0);
+    await db.$executeRawUnsafe('DELETE FROM "Task" WHERE id IN ($1, $2)', task.id, otherTask.id);
+    expect(await reapClosedAxBrowserSessions(db as unknown as Parameters<typeof reapClosedAxBrowserSessions>[0], cutoff)).toBe(3);
+    expect(await db.$queryRawUnsafe('SELECT "taskId", "closedAt" FROM "AxBrowserSessionBinding"')).toEqual([
+      { taskId: otherTask.id, closedAt: null },
+    ]);
+  });
+});
+
+describePrisma("ordinary retained Docker execution fence", () => {
+  it.each([true, false])("retains prior executing phase across reclaim (intent=%s)", async withIntent => {
+    const db = await freshPrismaClient();
+    const first = new PrismaTaskStore(db);
+    const second = new PrismaTaskStore(await freshPrismaClient({ truncate: false }));
+    const task = await first.createTask(createReviewInput());
+    const binding = { taskId: task.id, runOwner: "first", containerName: "retained", containerId: "c".repeat(64),
+      imageId: `sha256:${"a".repeat(64)}`, workspacePath: "/fixture", headSha: "f".repeat(40) };
+    const claim = { taskId: task.id, now: new Date().toISOString(), claimUntil: new Date(Date.now() + 60_000).toISOString(),
+      workerPhase: "PREPARING" as const, preserveDockerRetainedPhase: true };
+    await expect(first.claimProcessTask({ ...claim, runOwner: "first" })).resolves.toMatchObject({ workerPhase: "PREPARING" });
+    await first.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", "first", {
+      workerPhase: "EXECUTING", containerId: binding.containerName, workspacePath: binding.workspacePath, headSha: binding.headSha,
+    });
+    if (withIntent) {
+      expect(await second.recordDockerRetainedExecution({ ...binding, runOwner: "not-owner" })).toBe(false);
+      expect(await first.recordDockerRetainedExecution(binding)).toBe(true);
+      expect(await first.recordDockerRetainedExecution({ ...binding, containerId: "e".repeat(64) })).toBe(false);
+      // Ordinary payload updates and a phase change cannot erase private dispatch evidence.
+      await first.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", "first", { payload: {}, workerPhase: "PREPARING" });
+    }
+    expect(await second.claimProcessTask({ ...claim, runOwner: "second" })).toBeUndefined();
+    await db.$executeRawUnsafe(`UPDATE "Task" SET "runClaimUntil" = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '1 second' WHERE id = $1`, task.id);
+    expect(await first.recordDockerRetainedExecution(binding)).toBe(false);
+    await expect(second.claimProcessTask({ ...claim, runOwner: "second" })).resolves.toMatchObject({
+      runOwner: "second", workerPhase: "EXECUTING", containerId: binding.containerName,
+    });
+    if (withIntent) expect(await second.recordDockerRetainedExecution({ ...binding, runOwner: "second" })).toBe(false);
+  });
 });
 
 describePrisma("AX MR session note consumption", () => {
@@ -178,11 +314,11 @@ describePrisma("private review view questions", () => {
         projectAccess: async () => 10,
       },
     };
-    expect(composePrivateReviewQuestions({ ...productionInputs, axAvailable: false }).worker).toBeUndefined();
-    expect(composePrivateReviewQuestions({
+    expect((await composePrivateReviewQuestions({ ...productionInputs, axAvailable: false })).worker).toBeUndefined();
+    expect((await composePrivateReviewQuestions({
       ...productionInputs, userAuth: { ...productionInputs.userAuth, enabled: false },
-    }).worker).toBeUndefined();
-    const { questions, worker, privateTasks } = composePrivateReviewQuestions(productionInputs);
+    })).worker).toBeUndefined();
+    const { questions, worker, privateTasks } = await composePrivateReviewQuestions(productionInputs);
     if (!worker || !privateTasks) throw new Error("Private question runtime was not composed");
     const project = { id: 7, pathWithNamespace: "sample/review" };
     const mergeRequest = { iid: 3, sourceBranch: "feature", targetBranch: "main",

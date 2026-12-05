@@ -4319,6 +4319,31 @@ describe("worker-owned task preparation", () => {
     }
   });
 
+  it("does not promote a pending head over an unconfirmed retained Docker execution", async () => {
+    const store = new InMemoryStore();
+    const workspacePath = "/tmp/retained-fixture";
+    const active = await store.createTask(createReviewInput({ generation: 1, headSha: "sha-a", workspacePath }));
+    const pending = await store.createTask(createReviewInput({ generation: 1, trigger: "MR_UPDATED_REVIEW", headSha: "sha-b" }));
+    await store.upsertMergeRequestLifecycle({
+      projectId: active.project.id, mergeRequestIid: active.mergeRequest!.iid, generation: 1,
+      containerId: active.containerId!, workspacePath, headSha: "sha-b", status: "OPEN",
+      activeTaskId: active.id, activeHeadSha: "sha-a", pendingTaskId: pending.id, pendingHeadSha: "sha-b",
+    });
+    await store.updateTask(active.id, {
+      status: "RUNNING", runOwner: "expired", runClaimUntil: new Date(0).toISOString(), workerPhase: "EXECUTING",
+    });
+    const { worker, workspaceProvider, runner, enqueueTask } = await createWorkerHarness(store);
+
+    await worker.processTask(active.id);
+
+    expect(await store.getTask(active.id)).toMatchObject({ status: "RUNNING", workerPhase: "EXECUTING", workspacePath });
+    expect(await store.getMergeRequestLifecycle(active.project.id, active.mergeRequest!.iid))
+      .toMatchObject({ activeTaskId: active.id, pendingTaskId: pending.id });
+    expect(workspaceProvider.prepareMergeRequest).not.toHaveBeenCalled();
+    expect(runner.executePromptInContainer).not.toHaveBeenCalled();
+    expect(enqueueTask).not.toHaveBeenCalled();
+  });
+
   it("resumes an expired recovered null-generation MR claim from the current lifecycle generation", async () => {
     const store = new InMemoryStore();
     const task = await store.createTask(createReviewInput({
