@@ -223,6 +223,7 @@ export async function verifyStatelessQuestions(input: {
           proxyPosts++;
           return fetch(upstream, init);
         },
+        responseCount: () => proxyPosts,
         async expectPrompt(taskId, text) {
           const pin = await database.privateTasks.readPendingDockerAdmission(taskId);
           assert(pin);
