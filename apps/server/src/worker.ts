@@ -146,7 +146,7 @@ import { GitLabUserAuthUnavailableError } from "./http/gitlab-user-auth.ts";
 // Type-only: the controlled modules are imported dynamically on the AX path, so
 // a Docker Worker never loads them.
 import type { TaskControlAxMrWriteScope, TaskControlState } from "./task-control.ts";
-import type { ControlledMrLocalProof } from "./ax-workspace-types.ts";
+import type { ControlledMrLocalProof } from "./runtime/ax/workspace/ax-workspace-types.ts";
 
 type WorkerWorkspaceProvider =
   Pick<WorkspaceProvider, "prepareMergeRequest" | "prepareIssue" | "isWorkspaceDirty" | "discardIssueWorkspace"> &
@@ -311,7 +311,7 @@ export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionReco
   image: string;
   workerOptIn?: string;
   resources?: import("@ci-agent/runner/src/ax/client.ts").AxTask["spec"]["resources"];
-  workspaceConfig: import("./ax-workspace-types.ts").AxWorkspaceInput["config"];
+  workspaceConfig: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceInput["config"];
   timeoutMs: number;
   backendStop?: import("./ax-controlled-backend-stop.ts").AxControlledBackendStopAdapter;
   controlled?: {
@@ -5258,7 +5258,7 @@ export class Worker {
   }
 
   /** AX only: runs an Issue workspace operation inside the task's sandbox, redacting the execution's own tokens. */
-  private async operateIssueAxWorkspace(task: Task, runOwner: string, operation: import("./ax-workspace-types.ts").AxWorkspaceOperation, signal?: AbortSignal) {
+  private async operateIssueAxWorkspace(task: Task, runOwner: string, operation: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceOperation, signal?: AbortSignal) {
     const ax = this.axFor(task)!;
     const current = await this.store.getTask(task.id) ?? task;
     const { readAxMrAgentResult } = await import("./ax-credential-reservation.ts");
@@ -6460,7 +6460,7 @@ export class Worker {
     }
     if (!task.mergeRequest || !task.headSha) throw new Error("Review view task has no merge request head");
     const requiredShas = (await handler.snapshotShas?.(task, this.preparation.taskHandlers!.ports)) ?? [];
-    const { axCommitsWorkspaceSource } = await import("./ax-workspace-commits.ts");
+    const { axCommitsWorkspaceSource } = await import("./runtime/ax/workspace/ax-workspace-commits.ts");
     // Checked here (assertAxCommitsSource), before any AX record; prepareTaskAxWorkspace checks it again before upload.
     const source = axCommitsWorkspaceSource(task, requiredShas);
     const host = await this.prepareSnapshotTask(task, runOwner, { requiredShas: async () => requiredShas, record: false });

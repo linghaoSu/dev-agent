@@ -242,7 +242,7 @@ export interface ControlledRuntimeTransport {
   readBootstrapFailure?(plan: ControlledRuntimePlan, processId: string): Promise<Omit<ControlledRuntimeBootstrapFailure, "census"> | undefined>;
   bridge(plan: ControlledRuntimePlan): CodexBridgeTransport;
   censusPair(plan: ControlledRuntimePlan): Promise<ControlledHelperReceipt>;
-  writerHeadProbe?(plan: ControlledRuntimePlan, input: import("./ax-workspace-types.ts").AxWorkspaceOperationInput): Promise<ControlledHelperReceipt>;
+  writerHeadProbe?(plan: ControlledRuntimePlan, input: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceOperationInput): Promise<ControlledHelperReceipt>;
   assertWriterHeadPins?(plan: ControlledRuntimePlan): Promise<void>;
 }
 
@@ -944,7 +944,7 @@ export class ControlledTaskRuntimeFactory {
 
   /** Fixed readonly image helper, bracketed by frozen native status/censuses.
    * No business checkpoint, reservation binding or native turn is replaced. */
-  probeWriterHead(config: import("./ax-workspace-types.ts").AxWorkspaceOperationInput["config"]): Promise<import("./ax-workspace-types.ts").ControlledMrLocalProof> {
+  probeWriterHead(config: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceOperationInput["config"]): Promise<import("./runtime/ax/workspace/ax-workspace-types.ts").ControlledMrLocalProof> {
     return this.serial(async () => {
       const snapshot = await this.checked(), scope = this.plan.launch.writeScope;
       if (!scope || !this.plan.pins.gitProof || !snapshot.record.frozen || !snapshot.record.isolationRoles || !this.transport.writerHeadProbe || !this.transport.assertWriterHeadPins) fail("fenced_writer_required");
