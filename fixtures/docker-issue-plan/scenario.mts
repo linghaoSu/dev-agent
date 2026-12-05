@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { readBrowserArtifacts } from "../../apps/server/src/browser-artifacts.ts";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
@@ -34,6 +35,8 @@ import { startIssueGitLab } from "./gitlab.mts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const useAx = process.argv.includes("--ax");
+const playwright = process.argv.includes("--playwright");
+assert(!(useAx && playwright), "The Playwright pilot uses the ordinary disposable Docker route");
 const axHost = useAx ? process.env.AX_ISSUE_PLAN_HOST : undefined;
 if (useAx) assert(axHost, "The disposable AX Issue run requires the verified Kind node gateway");
 const image = axHost ? process.env.AX_RUNNER_IMAGE : process.env.ISSUE_PLAN_FIXTURE_IMAGE;
@@ -42,7 +45,10 @@ assert(image && (axHost ? /^localhost:5001\/ax-controlled-rollout-native@sha256:
 const root = await mkdtemp(join(tmpdir(), "docker-issue-plan-"));
 const repoRoot = join(root, "git");
 const credentialRoot = join(root, "credentials");
+const browserRoot = join(root, "browser-artifacts");
+const fixtureUid = String(process.getuid!());
 await mkdir(repoRoot);
+if (playwright) await mkdir(browserRoot);
 const codexAuth = join(credentialRoot, enforceCredentialId("codex"));
 await mkdir(codexAuth, { recursive: true, mode: 0o700 });
 if (axHost) await writeFile(join(codexAuth, "auth.json"), "{}", { mode: 0o600 });
@@ -55,9 +61,10 @@ const config = loadConfig({
   PUBLIC_BASE_URL: "https://dev-agent.example", DEFAULT_AGENT: "codex", RUNNER_BACKEND: axHost ? "ax" : "docker",
   RUNNER_AX_PROJECTS: "", TASK_CONTROL_ENABLED: "false",
   RUNNER_IMAGE: image, RUNNER_DOCKER_NETWORK: "none", CODEGRAPH_INIT_ENABLED: "0",
-  BROWSER_ARTIFACT_ROOT: "", // This fixture does not create browser artifacts.
+  BROWSER_ARTIFACT_ROOT: playwright ? browserRoot : "",
+  ...(playwright ? { CODEGRAPH_INSTALL_ENABLED: "0" } : {}),
   WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: credentialRoot, CREDENTIALS_ROOT_HOST: credentialRoot,
-  CODEX_EXECUTABLE: "/opt/fixture/fake-codex",
+  CODEX_EXECUTABLE: playwright ? "/opt/fixture/playwright-agent" : "/opt/fixture/fake-codex",
   PLANNOTATOR_EXECUTABLE: "/bin/false", PLANNOTATOR_ARTIFACT_DIR: join(root, "artifacts"),
 });
 assert.equal(config.runnerDockerNetwork, "none");
@@ -100,6 +107,12 @@ const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies(
 const worker = await createEnforceWorker(store, config, runner, reporter, {
   enqueueTask, enqueueReportRetry,
   workspaceProvider, gitlabClient: client, ...(ax ? { ax: ax.backend.worker } : {}),
+  ...(playwright ? { dockerPlaywrightBrowser: (task) => {
+    assert.equal(task.project.id, 1);
+    assert.equal(task.issue?.iid, 7);
+    // The disposable fixture runs as root and has no external network.
+    return { origins: ["http://issue-browser.invalid"], proxyUrl: "http://127.0.0.1:17891", chromiumSandbox: false };
+  } } : {}),
   ...(userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
 });
 let deliveredTaskId: string | undefined;
@@ -294,6 +307,24 @@ try {
   assert.equal(git.drafts[0]?.source_branch, branch);
   assert.match(git.show(branch, "E2E_IMPLEMENTATION.md"), /Generated deterministically by fake-codex/);
   assert.equal((await store.getIssuePlanArtifact(secondArtifact.id))?.draftMergeRequestIid, 1);
+  if (playwright) {
+    step = "verify-task-browser-artifacts";
+    for (const task of [failed, retry]) {
+      const taskDir = join(browserRoot, task.id);
+      assert((await store.getLogs(task.id)).some(log => log.message.includes("Docker task browser fixture used the scoped proxy")));
+      // The disposable Docker runner writes owner-only receipts as container root.
+      execFileSync("sudo", ["chown", "-R", fixtureUid, taskDir]);
+      const receipt = await readBrowserArtifacts(taskDir);
+      assert(receipt.available);
+      const open = receipt.operations.find(operation => operation.action === "open");
+      assert(open?.screenshotPath && open.videoPath);
+      assert(open.videoPath.endsWith("/videos/session.webm"));
+      assert(receipt.operations.some(operation => operation.action === "end" && operation.status === "ok"));
+      assert.equal((await readFile(join(taskDir, open.screenshotPath))).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+      assert.equal((await readFile(join(taskDir, open.videoPath))).subarray(0, 4).toString("hex"), "1a45dfa3");
+    }
+    console.log("Docker task browser fixture finalized two task-owned recordings before removing their containers");
+  }
   if (ax) {
     step = "release-actors";
     assert.equal(actorTasks.length, 4);
@@ -319,7 +350,10 @@ try {
   }, 15_000);
   try {
     const alwaysClose = [() => worker.shutdown(5_000), () => queue.close(), () => app.close(),
-      () => git.close(), () => ax?.close(), () => rm(root, { recursive: true, force: true })];
+      () => git.close(), () => ax?.close(), () => {
+        if (playwright) execFileSync("sudo", ["chown", "-R", fixtureUid, browserRoot]);
+        return rm(root, { recursive: true, force: true });
+      }];
     for (const close of alwaysClose) {
       try {
         await close();

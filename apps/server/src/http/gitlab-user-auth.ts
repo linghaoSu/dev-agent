@@ -14,6 +14,8 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 const SESSION_COOKIE = "ci_agent_gitlab_session";
 const STATE_COOKIE = "ci_agent_oauth_state";
 const REFRESH_EARLY_MS = 60_000;
+const PREVIEW_IDENTITY_TTL_MS = 30_000;
+const PREVIEW_IDENTITY_LIMIT = 256;
 const STATE_MAX_AGE_SECONDS = 600;
 const MAX_RETURN_TO_LENGTH = 2_048;
 
@@ -57,6 +59,9 @@ class IdentityChangedError extends Error {}
 export class GitLabUserAuth {
   private readonly key: Buffer | undefined;
   private readonly refreshes = new Map<string, Promise<GitLabUserCredential>>();
+  private readonly previewIdentities = new Map<string, {
+    encryptedAccessToken: string; gitlabUserId: number; username: string; expiresAt: number;
+  }>();
   private onCredentialUpserted?: (gitlabUserId: number) => Promise<void> | void;
 
   constructor(
@@ -171,16 +176,24 @@ export class GitLabUserAuth {
       .redirect(state.returnTo);
   }
 
-  async authenticate(request: FastifyRequest): Promise<AuthenticatedGitLabUser | undefined> {
+  async authenticate(request: FastifyRequest, options?: { previewFrame: true }): Promise<AuthenticatedGitLabUser | undefined> {
     const selector = cookieValue(request, SESSION_COOKIE);
     if (!selector) return undefined;
-    let credential = await this.store.getGitLabUserCredentialBySelectorHash(hash(selector));
+    const selectorHash = hash(selector);
+    // Always read the credential row so logout or a replacement revokes the
+    // cached identity immediately. Only frame polls reuse upstream verification.
+    let credential = await this.store.getGitLabUserCredentialBySelectorHash(selectorHash);
     if (!credential) return undefined;
     try {
       if (new Date(credential.accessTokenExpiresAt).getTime() - Date.now() <= REFRESH_EARLY_MS) {
         credential = await this.refresh(credential);
       }
       let accessToken = this.decryptCredential(credential.encryptedAccessToken);
+      const cached = options?.previewFrame && this.previewIdentities.get(selectorHash);
+      if (cached && cached.expiresAt > Date.now() && cached.encryptedAccessToken === credential.encryptedAccessToken &&
+          cached.gitlabUserId === credential.gitlabUserId && cached.username === credential.username) {
+        return userFromCredential(credential, accessToken);
+      }
       let verified: GitLabUserDetails;
       try {
         verified = await this.verify(accessToken);
@@ -191,6 +204,17 @@ export class GitLabUserAuth {
         verified = await this.verify(accessToken);
       }
       if (verified.id !== credential.gitlabUserId || verified.username !== credential.username) throw new IdentityChangedError("GitLab identity changed");
+      if (options?.previewFrame) {
+        this.previewIdentities.delete(selectorHash);
+        if (this.previewIdentities.size >= PREVIEW_IDENTITY_LIMIT) {
+          const oldest = this.previewIdentities.keys().next().value;
+          if (oldest !== undefined) this.previewIdentities.delete(oldest);
+        }
+        this.previewIdentities.set(selectorHash, {
+          encryptedAccessToken: credential.encryptedAccessToken, gitlabUserId: verified.id,
+          username: verified.username, expiresAt: Date.now() + PREVIEW_IDENTITY_TTL_MS,
+        });
+      }
       return userFromCredential(credential, accessToken);
     } catch (error) {
       return this.handleAuthenticationError(credential, error);

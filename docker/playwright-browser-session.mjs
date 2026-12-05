@@ -83,7 +83,6 @@ export async function openPlaywrightBrowserSession(chromium, {
   let context;
   let page;
   let recordingPage;
-  let recording;
   let frame;
   let recordingFrame;
   let frameTimer;
@@ -165,21 +164,21 @@ export async function openPlaywrightBrowserSession(chromium, {
     await frameRead;
     const endTimeMs = Math.round(performance.now() - startedAt);
     let finalizedVideo;
-    if (captureFrames && !recordingPage.isClosed()) {
-      await attempt(() => timedClose(recordingPage.screencast.stop(), "Browser screencast did not stop"));
-    }
-    await attempt(() => timedClose(context.close(), "Browser context did not close"));
-    if (recording && videoPath) {
+    if (recordVideo || (captureFrames && !recordingPage.isClosed())) {
       await attempt(async () => {
-        await timedClose(recording.saveAs(stagedVideo), "Browser recording could not be saved");
-        if ((await stat(stagedVideo)).size === 0) throw new Error("Browser recording is empty");
-        await rename(stagedVideo, path.join(artifactRoot, videoPath));
-        finalizedVideo = videoPath;
+        if (recordingPage.isClosed()) throw new Error("Browser recording ended when the original page closed");
+        await timedClose(recordingPage.screencast.stop(), "Browser screencast did not stop");
+        if (videoPath) {
+          if ((await stat(stagedVideo)).size === 0) throw new Error("Browser recording is empty");
+          await rename(stagedVideo, path.join(artifactRoot, videoPath));
+          finalizedVideo = videoPath;
+        }
       });
     }
     await attempt(() => appendOperation({
       operationId: randomUUID(), action: "end", status: errors.length ? "failed" : "ok",
     }, page, endTimeMs));
+    await attempt(() => timedClose(context.close(), "Browser context did not close"));
     await attempt(() => timedClose(browser.close(), "Chromium did not close"));
     await attempt(() => timeline.close());
     await attempt(() => rm(profile, { recursive: true, force: true }));
@@ -272,7 +271,6 @@ export async function openPlaywrightBrowserSession(chromium, {
     signal?.throwIfAborted();
     context = await withTimeout(browser.newContext({
       viewport: VIEWPORT, acceptDownloads: false, serviceWorkers: "block",
-      ...(recordVideo ? { recordVideo: { dir: path.join(profile, "recordings"), size: { width: 960, height: 540 } } } : {}),
     }), START_TIMEOUT_MS, "Browser context did not start");
     if (configureContext) {
       await withTimeout(Promise.resolve(configureContext(context)), START_TIMEOUT_MS, "Browser context policy did not start");
@@ -288,16 +286,15 @@ export async function openPlaywrightBrowserSession(chromium, {
     });
     recordingPage = page = await withTimeout(context.newPage(), START_TIMEOUT_MS, "Browser page did not start");
     signal?.throwIfAborted();
-    recording = recordVideo ? page.video() : undefined;
-    if (recordVideo && !recording) throw new Error("Browser recording did not start");
     startedAt = performance.now();
-    if (captureFrames) {
+    if (recordVideo || captureFrames) {
       await withTimeout(page.screencast.start({
-        onFrame: ({ data }) => {
+        ...(recordVideo ? { path: stagedVideo } : {}),
+        ...(captureFrames ? { onFrame: ({ data }) => {
           if (closing || data.length > MAX_FRAME_BYTES) return;
           recordingFrame = { data, pageId: pageId(recordingPage) };
           rememberFrame(recordingPage, data);
-        },
+        } } : {}),
         size: { width: 960, height: 540 },
       }), START_TIMEOUT_MS, "Browser screencast did not start");
     }

@@ -265,7 +265,7 @@ export class WorkspaceProvider {
    */
   async prepareMergeRequestCommits(project: ProjectRef, mergeRequest: MergeRequestRef, ownerId: string, shas: readonly string[]): Promise<PreparedWorkspace> {
     assertFixedRevisionProject(project, mergeRequest);
-    return this.preparePinnedCommits(this.projectWorkspacePath(project, `commits-${ownerId}`), shas,
+    return this.preparePinnedCommits(fixedRevisionWorkspacePath(this.config.workspaceRoot, project.id, ownerId), shas,
       (workspacePath, sha) => this.fetchMergeRequestCommits(workspacePath, project, mergeRequest, [sha]));
   }
 
@@ -1195,6 +1195,11 @@ function isSameProject(left: ProjectRef, right: ProjectRef): boolean {
 
 function hasConflictingProjectIdentity(left: ProjectRef, right: ProjectRef): boolean {
   return (left.id === right.id || left.pathWithNamespace === right.pathWithNamespace) && !isSameProject(left, right);
+}
+
+/** Directory for an MR read snapshot owned by one task. */
+export function fixedRevisionWorkspacePath(root: string, projectId: number, ownerId: string): string {
+  return path.join(root, `${sanitizePathPart(String(projectId))}-${sanitizePathPart(`commits-${ownerId}`)}`);
 }
 
 function sanitizePathPart(value: string): string {
