@@ -2,7 +2,7 @@ name: Verify isolated AX lifecycle
 
 on:
   pull_request:
-    branches: [main, codex/phase2-playwright-docker-owner, codex/phase2-playwright-ax-owner]
+    branches: [main, codex/phase2-playwright-docker-owner, codex/phase2-playwright-ax-owner, codex/ax-review-index-on-demand]
     paths:
       - '.github/workflows/ax-data-cache.yml'
       - 'fixtures/ax-cache/**'
@@ -27,6 +27,15 @@ on:
       - 'fixtures/ax-controlled-rollout/*.mts'
       - 'fixtures/ax-controlled-rollout/*.sh'
       - 'fixtures/docker-issue-plan/**'
+      - 'fixtures/incremental-review-parity/**'
+      - 'apps/server/src/ax-review-code-index.ts'
+      - 'apps/server/src/ax-review-incremental.ts'
+      - 'apps/server/src/review-incremental.ts'
+      - 'apps/server/src/services/code-index/**'
+      - 'apps/server/src/ax-task-workspace.ts'
+      - 'apps/server/src/modules/index.ts'
+      - 'apps/server/src/modules/review-view/code-impact.ts'
+      - 'apps/server/src/ports/review-context.ts'
       - 'apps/server/src/ax-browser-artifact.ts'
       - 'apps/server/src/runtime/ax/playwright-timeline.ts'
       - 'apps/server/src/config.ts'
@@ -34,6 +43,7 @@ on:
       - 'apps/server/src/ax-backend.ts'
       - 'apps/server/src/runtime/ax/client-options.ts'
       - 'apps/server/src/runtime/ax/agent-runner.ts'
+      - 'apps/server/src/runtime/ax/task/**'
       - 'apps/server/src/task-controlled-backend.ts'
       - 'apps/server/src/worker.ts'
       - 'apps/server/src/task-queue.ts'
@@ -42,6 +52,8 @@ on:
       - 'apps/server/src/ax-task-agent.ts'
       - 'apps/server/src/ax-browser-artifact.ts'
       - 'apps/server/src/gitlab-context.ts'
+      - 'apps/server/src/http/gitlab-webhook.ts'
+      - 'apps/server/src/http/merge-request-review.ts'
       - 'tests/helpers/enforce-worker.ts'
       - 'packages/gitlab/src/client.ts'
       - 'packages/runner/src/ax/substrate-read*'
@@ -138,6 +150,10 @@ on:
         description: Verify the ordinary Issue plan, revision and approval retry on AX
         type: boolean
         default: false
+      incremental-review:
+        description: Verify an ordinary GitLab MR update with on-demand AX review indexes
+        type: boolean
+        default: false
       controlled-rollout-preflight:
         description: Verify isolated AX Control, native TLS, and Worker rollout
         type: boolean
@@ -166,6 +182,7 @@ jobs:
           RUN_AX_ISSUE_PLAYWRIGHT: ${{ inputs.issue-playwright }}
           RUN_NATIVE_WEBTTY: ${{ inputs.native-webtty }}
           RUN_AX_ISSUE_PLAN: ${{ inputs.issue-plan }}
+          RUN_AX_INCREMENTAL_REVIEW: ${{ inputs.incremental-review }}
           RUN_AX_PUBLIC_ASK: ${{ inputs.public-mr-question }}
           RUN_CONTROLLED_PREFLIGHT: ${{ inputs.controlled-rollout-preflight }}
         run: |
@@ -180,6 +197,7 @@ jobs:
             apps/server/src/config.ts apps/server/src/startup-steps.ts apps/server/src/ax-backend.ts
             apps/server/src/runtime/ax/agent-runner.ts
             apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts
+            ':(glob)apps/server/src/runtime/ax/task/**'
             apps/server/src/credential-delivery.ts apps/server/src/prisma-store.ts apps/server/src/proxy-task-token.ts
             apps/server/src/task-controlled-backend.ts apps/server/src/runner-route.ts
             ':(glob)apps/server/src/runtime/ax/credentials/*.ts' apps/server/src/ax-controlled-request-environment.ts docker/codex-controlled-environment.mjs
@@ -231,6 +249,14 @@ jobs:
                 packages/runner/src/ax/execution.ts packages/runner/src/docker-runner.ts \
                 docker/ax-execute.mjs docker/ax-browser-screenshot.mjs docker/ax-runner.Dockerfile docker/runner.Dockerfile \
                 ':(glob)docker/playwright-*.mjs' docker/ci-agent-playwright.mjs docker/playwright-runtime)
+              incremental=$(path_changed fixtures/incremental-review-parity apps/server/src/ax-review-code-index.ts \
+                fixtures/ax-controlled-rollout/with-control-plane.sh fixtures/ax-controlled-rollout/Dockerfile \
+                docker/runner.Dockerfile docker/ax-runner.Dockerfile \
+                apps/server/src/ax-review-incremental.ts apps/server/src/review-incremental.ts \
+                apps/server/src/services/code-index apps/server/src/worker.ts apps/server/src/config.ts \
+                apps/server/src/ax-task-workspace.ts apps/server/src/modules/index.ts \
+                apps/server/src/modules/review-view/code-impact.ts apps/server/src/ports/review-context.ts \
+                apps/server/src/http/gitlab-webhook.ts apps/server/src/http/merge-request-review.ts docker/ci-agent-code-index.mjs)
               public_ask=$(path_changed "${public_ask_inputs[@]}")
               ;;
             workflow_dispatch)
@@ -241,6 +267,7 @@ jobs:
               controlled=$RUN_CONTROLLED_PREFLIGHT
               issue=$RUN_AX_ISSUE_PLAN
               playwright=$RUN_AX_ISSUE_PLAYWRIGHT
+              incremental=$RUN_AX_INCREMENTAL_REVIEW
               native=false
               public_ask=$RUN_AX_PUBLIC_ASK
               ;;
@@ -248,10 +275,11 @@ jobs:
           esac
           ordinary=data
           if [[ "$controlled" == true ]]; then ordinary=controlled; fi
-          fixtures=$(jq -cn --arg ordinary "$ordinary" --argjson issue "$issue" --argjson playwright "$playwright" --argjson native "$native" --argjson public_ask "$public_ask" '
+          fixtures=$(jq -cn --arg ordinary "$ordinary" --argjson issue "$issue" --argjson playwright "$playwright" --argjson incremental "$incremental" --argjson native "$native" --argjson public_ask "$public_ask" '
             [{name: "isolated-data-cache", scenario: $ordinary, artifact: "ax-data-cache-evidence"}]
             | if $issue then . + [{name: "isolated-issue-plan", scenario: "issue", artifact: "ax-issue-plan-evidence"}] else . end
             | if $playwright then . + [{name: "isolated-issue-playwright", scenario: "issue-playwright", artifact: "ax-issue-playwright-evidence"}] else . end
+            | if $incremental then . + [{name: "isolated-incremental-review", scenario: "incremental-review", artifact: "ax-incremental-review-evidence"}] else . end
             | if $native then . + [{name: "isolated-native-webtty", scenario: "webtty", artifact: "ax-native-webtty-evidence"}] else . end
             | if $public_ask then . + [{name: "isolated-public-ask", scenario: "public-ask", artifact: "ax-public-ask-evidence"}] else . end
             | {include: .}
@@ -410,12 +438,32 @@ jobs:
               grep -Fx 'WebTTY fixture: close during workspace preparation removed the exact sandbox and allowed a fresh Session' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified' "$receipt/native-webtty.log"
               ;;
-            issue|issue-playwright)
+            issue|issue-playwright|incremental-review)
               node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
               AX_ISSUE_PLAN_HOST="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")"
               test -n "$AX_ISSUE_PLAN_HOST"
               export AX_ISSUE_PLAN_HOST
               scenario_args=(--ax)
+              if [[ "$AX_VERIFICATION_SCENARIO" == incremental-review ]]; then
+                runner=dev-agent-incremental-review-runner:fixture
+                ax_runner=localhost:5001/ax-incremental-review-native:fixture
+                docker build --platform linux/amd64 --target runner -f docker/runner.Dockerfile -t "$runner" .
+                docker build --platform linux/amd64 --build-arg "AX_AGENT_IMAGE=$runner" \
+                  --label "org.opencontainers.image.revision=$GITHUB_SHA" -f docker/ax-runner.Dockerfile -t "$ax_runner" .
+                docker push "$ax_runner"
+                AX_ROLLOUT_NATIVE_BASE=$(docker image inspect --format '{{index .RepoDigests 0}}' "$ax_runner")
+                [[ "$AX_ROLLOUT_NATIVE_BASE" =~ ^localhost:5001/ax-incremental-review-native@sha256:[a-f0-9]{64}$ ]]
+                printf '%s\n' "$AX_ROLLOUT_NATIVE_BASE" > "$receipt/incremental-review-runner-image"
+                FIXTURE_AX_INCREMENTAL_REVIEW=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh \
+                  bash -e -c 'for scenario in indexed missing-head; do
+                    pnpm exec tsx fixtures/incremental-review-parity/ax.mts "$scenario"
+                  done' |
+                  tee "$receipt/incremental-review.log"
+                for scenario in indexed missing-head; do
+                  grep -qx "AX incremental review verified $scenario, exact revisions, caller scope and GitLab writeback" "$receipt/incremental-review.log"
+                done
+                exit 0
+              fi
               if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright ]]; then
                 runner=dev-agent-playwright-runner:fixture
                 ax_runner=localhost:5001/ax-playwright-native:fixture
@@ -437,10 +485,13 @@ jobs:
               fi
               ;;
             public-ask)
-              AX_PUBLIC_MR_ASK_FIXTURE=true AX_FIXTURE_LOSE_QUEUED_NOTE_RESPONSE=true bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-public-mr-question/scenario.mts |
-                tee "$receipt/public-mr-question.log"
+              AX_PUBLIC_MR_ASK_FIXTURE=true bash fixtures/ax-controlled-rollout/with-control-plane.sh bash -ec '
+                AX_FIXTURE_LOSE_QUEUED_NOTE_RESPONSE=true pnpm exec tsx fixtures/ax-public-mr-question/scenario.mts
+                pnpm exec tsx fixtures/ax-public-mr-question/private-selection.mts
+              ' | tee "$receipt/public-mr-question.log"
               grep -qx 'ax-public-mr-ask queued_note_readback=verified answer_writes=1' "$receipt/public-mr-question.log"
               grep -q '^ax-public-mr-ask route=ax .*separate_view_owner=verified note_replay=once credential_released=verified$' "$receipt/public-mr-question.log"
+              grep -qx 'ax-private-review-selection old_side=verified stale_head=rejected owner_only=verified request_replay=once credential_released=verified' "$receipt/public-mr-question.log"
               ;;
             *) exit 1 ;;
           esac

@@ -418,6 +418,7 @@ describe("private AX review question worker", () => {
     const dispatched = evidenceStatus === "allowed" || evidenceStatus === "unavailable-after";
     const unavailable = evidenceStatus.startsWith("unavailable");
     const f = await fixture();
+    f.config.codexExecutable = "/opt/fixture/private-codex";
     const secretQuestion = "private-question-fixture-nonce";
     const secretAnswer = "private-answer-fixture-nonce";
     const created = await f.store.createTask({ trigger: "SESSION_ASK", agent: "codex", project: f.task.project,
@@ -459,6 +460,7 @@ describe("private AX review question worker", () => {
     remote.run.mockImplementationOnce(async input => {
       expect(input).toMatchObject({ evidenceOnly: true, options: {
         prompt: expect.stringContaining(secretQuestion), env: {},
+        executables: { codex: "/opt/fixture/private-codex" },
       } });
       expect(input.options.prompt).toContain("pinned selected evidence");
       expect(input.onOutput).toBeUndefined();
@@ -2648,7 +2650,7 @@ describe("Worker optional AX path", () => {
       triggerActor: actor, headSha: "a".repeat(40), payload: { issueAutomation: { intent: "implementation", labels: ["copilot/planned"] } } });
     const owner = "reviewer-owner";
     await f.store.claimProcessTask({ taskId: task.id, runOwner: owner, now: new Date().toISOString(), claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "EXECUTING" });
-    await (await import("../apps/server/src/ax-task-sandbox.ts")).ensureTaskAxSandbox({ store: f.store,
+    await (await import("../apps/server/src/runtime/ax/task/sandbox.ts")).ensureTaskAxSandbox({ store: f.store,
       client: f.ax.client, taskId: task.id, runOwner: owner, atespace: f.ax.atespace, image: f.ax.image, timeoutMs: f.ax.timeoutMs });
     const ready = await f.store.updateTask(task.id, { workspacePath: "/workspace/.ci-agent-runtime/repositories/issue-9" });
     const userAuth = { authenticateUserId: async () => ({ id: 79, username: "actor", name: "Actor", email: "actor@example.com", accessToken: "actor-write-token", scopes: ["write_repository"] }), hasWriteScope: () => true };
@@ -2688,7 +2690,7 @@ describe("Worker optional AX path", () => {
     if (!label) await f.store.approveIssuePlanArtifact({ artifactId: artifact.id, approvalNoteId: "901", approvedByUsername: "actor", implementationTaskId: task.id });
     const owner = "postflight-owner";
     await f.store.claimProcessTask({ taskId: task.id, runOwner: owner, now: new Date().toISOString(), claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "EXECUTING" });
-    await (await import("../apps/server/src/ax-task-sandbox.ts")).ensureTaskAxSandbox({ store: f.store,
+    await (await import("../apps/server/src/runtime/ax/task/sandbox.ts")).ensureTaskAxSandbox({ store: f.store,
       client: f.ax.client, taskId: task.id, runOwner: owner, atespace: f.ax.atespace, image: f.ax.image, timeoutMs: f.ax.timeoutMs });
     const ready = await f.store.updateTask(task.id, { workspacePath: "/workspace/.ci-agent-runtime/repositories/issue-9" });
     const userAuth = { authenticateUserId: async () => ({ id: 79, username: "actor", name: "Actor", email: "actor@example.com", accessToken: "actor-write-token", scopes: ["write_repository"] }), hasWriteScope: () => true };

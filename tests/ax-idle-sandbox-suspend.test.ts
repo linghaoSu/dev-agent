@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { retireTaskAxSandbox, suspendIdleAxTaskSandboxes } from "../apps/server/src/ax-retention.ts";
+import { retireTaskAxSandbox, suspendIdleAxTaskSandboxes } from "../apps/server/src/runtime/ax/task/retention.ts";
 
 function fixture(overrides: { phase?: string; reservations?: number; sessions?: number; liveClaim?: boolean } = {}) {
   const taskId = randomUUID();
