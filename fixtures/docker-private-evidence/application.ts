@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { createServer } from "node:http";
+import { createServer, get } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -37,8 +37,19 @@ if [ "$#" -eq 5 ] && [ "$*" = '--host unix:///var/run/docker.sock info --format 
     printf '%s\\n' probe_failed >> '${events}'
     exit 1
   fi
-  identity=$('${realDocker}' "$@")
-  printf '%s\\n' probe_read >> '${events}'
+  printf '%s\\n' probe_real_started >> '${events}'
+  if ! identity=$('${realDocker}' "$@" 2>/dev/null); then
+    printf '%s\\n' probe_exit_failed >> '${events}'
+    exit 1
+  fi
+  case "$identity" in
+    ''|*[!a-zA-Z0-9:_-]*) printf '%s\\n' probe_id_invalid >> '${events}' ;;
+    *) if [ "\${#identity}" -ge 16 ] && [ "\${#identity}" -le 128 ]; then
+         printf '%s\\n' probe_read >> '${events}'
+       else
+         printf '%s\\n' probe_id_invalid >> '${events}'
+       fi ;;
+  esac
   printf '%s\\n' "$identity"
   exit 0
 fi
@@ -59,6 +70,31 @@ exec '${realDocker}' "$@"
       else process.env.PATH = originalPath;
     },
   };
+}
+
+async function checkUnixEngineIdentity(): Promise<"valid" | "invalid" | "unavailable"> {
+  try {
+    const response = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
+      get({ socketPath: "/var/run/docker.sock", path: "/info", signal: AbortSignal.timeout(3_000), agent: false }, resolve)
+        .once("error", reject);
+    });
+    if (response.statusCode !== 200) {
+      response.destroy();
+      return "unavailable";
+    }
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of response) {
+      size += chunk.length;
+      if (size > 1024 * 1024) return "unavailable";
+      chunks.push(chunk);
+    }
+    const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const identity = body && typeof body === "object" && "ID" in body ? body.ID : undefined;
+    return typeof identity === "string" && /^[a-zA-Z0-9:_-]{16,128}$/.test(identity) ? "valid" : "invalid";
+  } catch {
+    return "unavailable";
+  }
 }
 
 export async function verifyPrivateQuestionApplication(input: {
@@ -169,21 +205,37 @@ export async function verifyPrivateQuestionApplication(input: {
     const { id } = await response.json();
     const taskId = await queued.promise;
     const timeout = AbortSignal.timeout(30_000);
-    for (;;) {
-      timeout.throwIfAborted();
-      const visible = (await read(owner)).questions.find((item: { id: string }) => item.id === id);
-      if (visible?.status === "COMPLETED") {
-        assert.equal(typeof visible.answer, "string");
-        break;
+    try {
+      for (;;) {
+        timeout.throwIfAborted();
+        const visible = (await read(owner)).questions.find((item: { id: string }) => item.id === id);
+        if (visible?.status === "COMPLETED") {
+          assert.equal(typeof visible.answer, "string");
+          break;
+        }
+        assert.notEqual(visible?.status, "FAILED");
+        await delay(50, undefined, { signal: timeout });
       }
-      assert.notEqual(visible?.status, "FAILED");
-      await delay(50, undefined, { signal: timeout });
+    } catch (error) {
+      if (timeout.aborted) {
+        const events = await engineProbe.observed().catch(() => []);
+        const exitOk = events.includes("probe_read") || events.includes("probe_id_invalid");
+        const idValid = events.includes("probe_read");
+        const rejected = events.includes("probe_exit_failed") || events.includes("probe_id_invalid");
+        console.error("docker-private-engine-identity-timeout", JSON.stringify({
+          injected: events.includes("probe_failed"), realStarted: events.includes("probe_real_started"),
+          exitOk: exitOk ? true : rejected ? false : null, idValid: exitOk ? idValid : null,
+          containerStarted: events.includes("container_start"),
+          unixInfo: rejected ? await checkUnixEngineIdentity() : "not_requested",
+        }));
+      }
+      throw error;
     }
     assert.equal((await read(owner + 1)).questions.some((item: { id: string }) => item.id === id), false);
     await database.assertNoTaskContext(taskId, question);
     await processed.promise;
     await worker.processTask(taskId);
-    assert.deepEqual(await engineProbe.observed(), ["probe_failed", "probe_read", "container_create", "container_start"]);
+    assert.deepEqual(await engineProbe.observed(), ["probe_failed", "probe_real_started", "probe_read", "container_create", "container_start"]);
     assert.equal(input.responseCount(), responseCount + 1);
     engineProbe.restore();
     engineProbe = undefined;
