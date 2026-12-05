@@ -2,7 +2,7 @@
 // task records. prepareTaskAxWorkspace runs for real; only the layers under it are replaced:
 // - ../apps/server/src/ax-workspace.ts (imported by ax-task-workspace.ts as "./ax-workspace.ts"): the upload of the
 //   preparation and the reading of its receipt;
-// - ../apps/server/src/ax-execution.ts (imported as "./ax-execution.ts"): running it, which here checkpoints the given
+// - ../apps/server/src/runtime/ax/execution/checkpoint.ts: running it, which here checkpoints the given
 //   execution through its phases on the real in-memory store, as the real one does after the sandbox exits.
 import { describe, expect, it, vi } from "vitest";
 
@@ -13,7 +13,7 @@ import { createTaskRedactor } from "../packages/shared/src/index.ts";
 const lower = vi.hoisted(() => ({ upload: vi.fn(), receipt: vi.fn(), run: vi.fn() }));
 vi.mock("../apps/server/src/ax-workspace.ts", async (original) => ({ ...await original<object>(),
   prepareAxWorkspaceExecution: lower.upload, readAxPreparedWorkspace: lower.receipt }));
-vi.mock("../apps/server/src/ax-execution.ts", async (original) => ({ ...await original<object>(), runAxExecution: lower.run }));
+vi.mock("../apps/server/src/runtime/ax/execution/checkpoint.ts", async (original) => ({ ...await original<object>(), runAxExecution: lower.run }));
 
 const { prepareTaskAxWorkspace } = await import("../apps/server/src/ax-task-workspace.ts");
 const { axCommitsWorkspaceSource } = await import("../apps/server/src/ax-workspace-commits.ts");

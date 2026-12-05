@@ -56,7 +56,7 @@ on:
       - 'tests/helpers/enforce-fixture.ts'
       - 'packages/runner/src/ax/guest*'
       - 'packages/runner/src/ax/grpc.ts'
-      - 'apps/server/src/ax-execution.ts'
+      - 'apps/server/src/runtime/ax/execution/**'
       - 'apps/server/src/prisma-store.ts'
       - 'apps/server/src/store.ts'
       - 'apps/server/prisma/schema.prisma'

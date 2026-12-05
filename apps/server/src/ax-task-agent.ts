@@ -29,9 +29,9 @@ import {
   acquireAxWorkspaceWriter, axAgentStageWriterClaim, axWorkspaceWriterClaim, axWorkspaceWriterFlag, axWorkspaceWriterKey,
   findAxWorkspaceWriterRow, readAxMrAgentResult, releaseAxWorkspaceWriter,
 } from "./ax-workspace-writer.ts";
-import { runAxExecution, sameAxExecution } from "./ax-execution.ts";
+import { runAxExecution, sameAxExecution } from "./runtime/ax/execution/checkpoint.ts";
 import { importAxBrowserScreenshot } from "./ax-browser-artifact.ts";
-import { AxRoundOutput } from "./ax-round-output.ts";
+import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
 import { createProxyTaskTokenRedactor, createProxyTaskTokenService } from "./proxy-task-token.ts";
 import { stopAxCancelledPristineBootstrap, type AxControlledBackendStopAdapter } from "./ax-controlled-backend-stop.ts";
@@ -132,7 +132,7 @@ export async function runTaskAxNativeAgent(input: {
   privateQuestion?: Pick<PrivateReviewQuestionTask, "stage"> & { stillCurrent(): Promise<boolean> };
   timeoutMs: number; redactor: SecretRedactor; onFinalizing?: () => void; tokenPhase?: string;
   /**
-   * The agent's output as persisted (ax-execution.ts onPersistedOutput), for a caller that parses the round: handed on
+   * The agent's output as persisted (runtime/ax/execution/checkpoint.ts onPersistedOutput), for a caller that parses the round: handed on
    * once the execution exited and the log was swept, redacted with the credential tokens it ended with.
    */
   onOutput?: (stream: "stdout" | "stderr", chunk: string) => void;
@@ -274,7 +274,7 @@ export async function runTaskAxNativeAgent(input: {
     const redactor = composeRedactors(input.redactor, createTaskRedactor({ secrets: await readAxExecutionCredentialTokens(input.guest, execution, task.agent) }));
     // Held until the sweep below: a token the agent refreshed during the run is known only at its end, and the caller
     // parses this output into content of its own (the review view's rounds), which the log sweep never reaches (!662 review).
-    // Bounded per stream, as the Worker collects it (ax-round-output.ts); the log keeps all of it.
+    // Bounded per stream, as the Worker collects it (runtime/ax/execution/round-output.ts); the log keeps all of it.
     const held = input.onOutput ? new AxRoundOutput() : undefined;
     const exitCode = await runAxExecution({ store: input.store, guest: input.guest, taskId: task.id, runOwner: input.runOwner,
       execution, timeoutMs: input.timeoutMs, redactor, signal,

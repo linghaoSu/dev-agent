@@ -22,7 +22,7 @@ vi.mock("../apps/server/src/ax-workspace.ts", async (original) => ({
   prepareAxWorkspaceExecution: remote.prepareExecution,
   readAxWorkspaceOperationResult: remote.readResult,
 }));
-vi.mock("../apps/server/src/ax-execution.ts", () => ({ runAxExecution: remote.run }));
+vi.mock("../apps/server/src/runtime/ax/execution/checkpoint.ts", () => ({ runAxExecution: remote.run }));
 
 
 const WORKSPACE = "/workspace/.ci-agent-runtime/repositories/1-issue-1";
