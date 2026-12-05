@@ -30,6 +30,7 @@ try {
   const [serialized, separator, executable, ...args] = process.argv.slice(2);
   if (separator !== "--" || !executable) throw new Error("Missing agent command");
   const { taskId, artifactRoot, origins, proxyUrl, chromiumSandbox, recordVideo, createArtifactRoot } = JSON.parse(serialized);
+  awaitingGuestReceipt = createArtifactRoot === true;
   const proxy = new URL(proxyUrl);
   if (!["http:", "https:"].includes(proxy.protocol) || proxy.href !== proxy.origin + "/"
       || !Array.isArray(origins) || origins.length === 0 || origins.length > 32) {
@@ -42,8 +43,7 @@ try {
     }
     return url.origin;
   }));
-  if (createArtifactRoot === true) {
-    awaitingGuestReceipt = true;
+  if (awaitingGuestReceipt) {
     // AX has no Docker bind mount. Only a fresh sealed attempt makes this directory.
     if (!/^\/workspace\/\.ci-agent-runtime\/\.ci-agent\/executions\/agent-[a-f0-9]{64}\/browser-artifacts$/.test(artifactRoot)) {
       throw new Error("Invalid Guest browser artifact directory");
@@ -73,7 +73,9 @@ try {
   clearTimeout(killTimer);
   try {
     await supervisor?.close();
-    if (awaitingGuestReceipt && supervisor) writeSync(3, "playwright-closed");
+    // Setup can fail before the agent starts. No browser can be opened until
+    // the new supervisor has handed its command capability to the agent.
+    if (awaitingGuestReceipt) writeSync(3, "playwright-closed");
   } catch {
     console.error("ci-agent: task browser cleanup did not finish");
     if (exitCode === 0) exitCode = 1;
