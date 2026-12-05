@@ -4,11 +4,10 @@ import { chmod, lstat, mkdtemp, open, rename, rm, writeFile } from "node:fs/prom
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { loadPackagedPlaywrightChromium, openPlaywrightBrowserSession } from "./playwright-browser-session.mjs";
+import { loadPackagedPlaywrightChromium, MAX_PLAYWRIGHT_TASK_COMMANDS, openPlaywrightBrowserSession } from "./playwright-browser-session.mjs";
 
 const MAX_REQUEST_BYTES = 40_960;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
-const MAX_BROWSER_COMMANDS = 500;
 
 function shotCommand(args) {
   const command = { name: "shot" };
@@ -149,15 +148,20 @@ export async function startPlaywrightTaskSupervisor(chromium, {
     }
     if (!session) {
       const browserType = chromium ?? await loadPackagedPlaywrightChromium();
+      const sessionId = randomUUID();
       session = await openPlaywrightBrowserSession(browserType, {
-        sessionId: randomUUID(), artifactRoot, signal: controller.signal, configureContext,
+        sessionId, artifactRoot, signal: controller.signal, configureContext,
         chromiumSandbox, proxy, recordVideo, captureFrames,
       });
       try {
         await registerSession(artifactRoot, session);
       } catch (error) {
-        await session.close();
-        session = undefined;
+        try {
+          await session.close();
+        } finally {
+          session = undefined;
+          await rm(path.join(artifactRoot, "sessions", sessionId), { recursive: true, force: true });
+        }
         throw error;
       }
     }
@@ -204,7 +208,7 @@ export async function startPlaywrightTaskSupervisor(chromium, {
       const command = commandOf(request.argv);
       if (!command) return reply({ ok: false, error: "Unsupported browser command or arguments" });
       if (closing || pending) return reply({ ok: false, error: "Browser supervisor is closing or busy" });
-      if (command.name !== "status" && command.name !== "end" && ++commandCount > MAX_BROWSER_COMMANDS) {
+      if (command.name !== "status" && command.name !== "end" && ++commandCount > MAX_PLAYWRIGHT_TASK_COMMANDS) {
         return reply({ ok: false, error: "Browser command limit reached" });
       }
       pending = dispatch(command).then(

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { lstat, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -27,9 +27,10 @@ assert.match(execFileSync(executable, ["--version"], { encoding: "utf8", timeout
 
 const artifactRoot = await mkdtemp(path.join(tmpdir(), "playwright-image-smoke-"));
 const fixtureUrl = "http://runner-image.invalid/fixture";
+const longFixtureUrl = fixtureUrl + "/" + "x".repeat(3000);
 let fixtureRequests = 0;
 const server = createServer((request, response) => {
-  if (request.url !== fixtureUrl) {
+  if (request.url !== fixtureUrl && request.url !== longFixtureUrl) {
     response.writeHead(404).end();
     return;
   }
@@ -92,7 +93,14 @@ try {
   await assert.rejects(cli(["eval", "document.title"]), /Unsupported browser command/);
   await assert.rejects(cli(["open", "https://outside.invalid"]), /outside this task/);
   assert.deepEqual(JSON.parse((await cli(["status"])).stdout), { active: false });
-  const opened = JSON.parse((await cli(["open", fixtureUrl])).stdout);
+  const sessionsDir = path.join(artifactRoot, "sessions");
+  const registeredDirs = await readdir(sessionsDir);
+  await writeFile(manifestPath, JSON.stringify({ sessions: Array.from({ length: 20 }, (_, index) => "legacy-" + index) }));
+  await assert.rejects(cli(["start"]), /Browser command failed/);
+  assert.deepEqual(await readdir(sessionsDir), registeredDirs);
+  await writeFile(manifestPath, JSON.stringify({ sessions: ["legacy"], fixture: "preserved" }));
+
+  const opened = JSON.parse((await cli(["open", longFixtureUrl])).stdout);
   assert.equal(opened.status, 200);
   const filled = JSON.parse((await cli(["fill", "#name", "persisted", "--shot"])).stdout);
   assert.equal((await cli(["text", "#seen"])).stdout.trim(), "persisted");
@@ -107,6 +115,10 @@ try {
   const stopped = await supervisor.close();
   assert.equal(stopped.videoPath, "sessions/" + status.sessionId + "/videos/session.webm");
   assert.equal((await readFile(path.join(artifactRoot, stopped.videoPath))).subarray(0, 4).toString("hex"), "1a45dfa3");
+  const timeline = (await readFile(path.join(sessionsDir, status.sessionId, "timeline.jsonl"), "utf8")).trimEnd().split("\n");
+  const openRow = timeline.map(JSON.parse).find(row => row.action === "open");
+  assert.equal(openRow?.screenshotPath, opened.screenshotPath);
+  assert.equal(openRow.url, undefined);
   await assert.rejects(lstat(supervisor.env.CI_AGENT_PLAYWRIGHT_SOCKET), { code: "ENOENT" });
 } finally {
   await supervisor?.close().catch(() => {});

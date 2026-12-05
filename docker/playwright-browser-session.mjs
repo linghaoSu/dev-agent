@@ -9,6 +9,9 @@ const CLOSE_TIMEOUT_MS = 10_000;
 const VIEWPORT = { width: 1280, height: 720 };
 const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 const MAX_SCREENSHOT_BYTES = 16 * 1024 * 1024;
+export const MAX_PLAYWRIGHT_TASK_COMMANDS = 500;
+// The server reads the first MiB of a timeline. Reserve start and end rows.
+const MAX_TIMELINE_ROW_BYTES = Math.floor(1024 * 1024 / (MAX_PLAYWRIGHT_TASK_COMMANDS + 2));
 
 function withTimeout(promise, timeoutMs, message) {
   let timer;
@@ -184,13 +187,15 @@ export async function openPlaywrightBrowserSession(chromium, {
   async function appendOperation(operation, videoTimeMs = Math.round(performance.now() - startedAt)) {
     if (closeTimedOut) return;
     const url = visiblePageUrl(page);
-    await timeline.writeFile(JSON.stringify({
+    const row = {
       ...operation,
       timestamp: new Date().toISOString(),
       videoTimeMs,
-      ...(url ? { url } : {}),
       ...(videoPath ? { videoPath } : {}),
-    }) + "\n");
+    };
+    const withUrl = url ? JSON.stringify({ ...row, url }) : undefined;
+    const line = withUrl && Buffer.byteLength(withUrl) < MAX_TIMELINE_ROW_BYTES ? withUrl : JSON.stringify(row);
+    await timeline.writeFile(line + "\n");
   }
 
   async function capture(operationId, { fullPage = false, selector } = {}) {
@@ -266,7 +271,7 @@ export async function openPlaywrightBrowserSession(chromium, {
     text: (selector) => run("text", async () => (await page.locator(selector).innerText()).slice(0, 16_384)),
     title: () => run("title", async () => ({ title: (await page.title()).slice(0, 1024) })),
     url: () => run("url", async () => ({ url: page.url().slice(0, 4096) })),
-    screenshot: (options) => run(options?.label ? "shot " + options.label : "screenshot", operationId => capture(operationId, options)),
+    screenshot: (options) => run(options?.label ? "shot " + options.label.slice(0, 200) : "screenshot", operationId => capture(operationId, options)),
     // Include pop-ups in observations. Actions and recording stay on the initial
     // page until the supervisor can explicitly hand off focus and video capture.
     listPages: () => closing ? [] : context.pages().slice(0, 20).map((candidate) => {
