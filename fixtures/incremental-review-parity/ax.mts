@@ -83,7 +83,9 @@ try {
     assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString("utf8")), { head: task.headSha, ...expected });
     assert.equal(await ax.db.axCredentialReservation.count({ where: { taskId: task.id } }), 0);
 
-    // Return the exact Worker slot through the production idle-claim fence.
+    // The updated review is still the source of an automatically queued view.
+    // Keep that Actor available until the comparison and MR close have run.
+    if (expected.updated) return;
     for (;;) {
       signal.throwIfAborted();
       const claim = await claimAxSandboxIdleSuspend(ax.db, task.id, await databaseClock(ax.db));
