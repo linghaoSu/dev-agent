@@ -357,8 +357,10 @@ async function verifyConsoleProbe(db: NonNullable<typeof dockerDatabase>) {
       } };
     } });
   const credentialId = enforceCredentialId("codex");
-  const verify = () => probeApp.inject({ method: "POST", url: `/api/credentials/${credentialId}/verify`,
-    headers: { cookie: viewerCookie, origin: configForProbe.publicBaseUrl } });
+  const headers = { cookie: viewerCookie, origin: configForProbe.publicBaseUrl };
+  const verify = () => probeApp.inject({ method: "POST", url: `/api/credentials/${credentialId}/verify`, headers });
+  const loginUrl = `/api/credentials/${credentialId}/interactive-login`;
+  const login = () => probeApp.inject({ method: "POST", url: loginUrl, headers });
   try {
     const before = await store.getCredential(credentialId);
     const axReservation = await acquireAxManualCredentialReservation(db, credentialKey);
@@ -366,6 +368,9 @@ async function verifyConsoleProbe(db: NonNullable<typeof dockerDatabase>) {
       const blocked = await verify();
       assert.equal(blocked.statusCode, 409);
       assert.equal(blocked.json().code, "credential_in_use");
+      const blockedLogin = await login();
+      assert.equal(blockedLogin.statusCode, 409);
+      assert.equal(blockedLogin.json().code, "credential_in_use");
       assert.equal(starts, 0);
       assert.equal(containers(), "");
       assert.deepEqual(await store.getCredential(credentialId), before);
@@ -379,7 +384,20 @@ async function verifyConsoleProbe(db: NonNullable<typeof dockerDatabase>) {
     assert.equal(await db.axCredentialReservation.count({ where: { key: credentialKey } }), 0);
     assert.equal(containers(), "");
     console.log("Docker OAuth console probe verified shared ownership and exact retirement");
+    const live = await login();
+    assert.equal(live.statusCode, 201);
+    assert.equal(starts, 2);
+    await assert.rejects(acquireAxManualCredentialReservation(db, credentialKey), AxCredentialBusyError);
+    assert.equal((await verify()).statusCode, 409);
+    const stopped = await probeApp.inject({ method: "DELETE", url: loginUrl + "?abandon=1", headers });
+    assert.equal(stopped.statusCode, 204);
+    assert.equal(await db.axCredentialReservation.count({ where: { key: credentialKey } }), 0);
+    assert.equal(containers(), "");
+    const result = await probeApp.inject({ method: "GET", url: loginUrl, headers });
+    assert.equal(result.json().session?.verified?.code, "login_abandoned");
+    console.log("Docker interactive OAuth login verified shared ownership and exact retirement");
   } finally {
+    await probeApp.interactiveLogin.closeAll();
     await probeApp.close();
   }
 }

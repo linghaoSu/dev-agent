@@ -47,6 +47,7 @@ export interface InteractiveLoginOptions {
   volumeMounts?: RunnerVolumeMount[];
   dockerNetwork?: string;
   labels: Record<string, string>;
+  reserveDisposableCredential?: AuthCheckOptions["reserveDisposableCredential"];
 }
 
 export interface AuthCheckOptions {
@@ -110,6 +111,7 @@ export interface InteractiveProcessHandle extends EventEmitter {
   /** Binary terminal input remains bytes; wheel marks a single fallback up/down arrow. */
   write(input: string | Buffer, options?: { kind: "wheel" }): void;
   terminate(): Promise<void>;
+  confirmCredentialStopped?(): Promise<void>;
 }
 
 export type BatchExecutionContinuation = { kind: "resume" | "fork"; id: string };

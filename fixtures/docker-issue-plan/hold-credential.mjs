@@ -9,6 +9,9 @@ if (process.argv.includes("app-server")) {
     const result = request.method === "account/read" ? { account: { type: "chatgpt" } } : {};
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\n");
   }
+} else if (process.argv.includes("login")) {
+  process.stdout.write("Waiting for synthetic device login\n");
+  process.stdin.resume();
 } else {
   writeFileSync(process.env.CI_AGENT_FIXTURE_CREDENTIAL_MARKER, "running\n");
   setInterval(() => {}, 1000);

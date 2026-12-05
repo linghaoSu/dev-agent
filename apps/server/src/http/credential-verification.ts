@@ -223,6 +223,7 @@ export function createCredentialVerification({
     config,
     runner,
     ...(axCredentialDb ? { axCredentialDb, axConfirmStopped: axConfirmLoginStopped, axLoginAgents: axNativeCredentialAgents } : {}),
+    dockerCredentialProbeOwner,
     verify: verifyCredentialById,
   });
 

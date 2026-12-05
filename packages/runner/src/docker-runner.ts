@@ -345,11 +345,21 @@ export class DockerAgentRunner implements AgentRunner {
 
   private async withDisposableCredential(invocation: DockerInvocation, reserve: NonNullable<AuthCheckOptions["reserveDisposableCredential"]>,
     name: string, signal: AbortSignal | undefined, follow: (containerId: string) => Promise<number>): Promise<number> {
+    const prepared = await this.prepareDisposableCredential(invocation, reserve, name, signal);
+    try {
+      signal?.throwIfAborted();
+      return await follow(prepared.containerId);
+    } finally {
+      await prepared.retire();
+    }
+  }
+
+  private async prepareDisposableCredential(invocation: DockerInvocation, reserve: NonNullable<AuthCheckOptions["reserveDisposableCredential"]>,
+    name: string, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const engineId = await disposableDockerEngineId();
     const reservation = await reserve(name, engineId);
     let containerId: string | undefined;
-    let bound: DisposableDockerIdentity | undefined;
     try {
       const created = (await dockerCommand(invocation)).trim();
       if (!/^[a-f0-9]{64}$/.test(created)) throw new Error("Docker did not return the disposable container ID");
@@ -359,18 +369,15 @@ export class DockerAgentRunner implements AgentRunner {
       signal?.throwIfAborted();
       const identity = { imageId, containerId };
       if (!await reservation.bind(identity)) throw new Error("Disposable Docker credential ownership changed before start");
-      bound = identity;
-      signal?.throwIfAborted();
-      return await follow(containerId);
-    } finally {
-      if (bound) {
-        if (!await reservation.retire(bound, removeDisposableDockerCredentialContainer)) {
+      return { containerId, async retire() {
+        if (!await reservation.retire(identity, removeDisposableDockerCredentialContainer)) {
           throw new Error("Disposable Docker credential retirement is unconfirmed");
         }
-      } else {
-        if (containerId) await removeDisposableDockerCredentialContainer(engineId, containerId);
-        await reservation.releaseUnbound();
-      }
+      } };
+    } catch (error) {
+      if (containerId) await removeDisposableDockerCredentialContainer(engineId, containerId);
+      await reservation.releaseUnbound();
+      throw error;
     }
   }
 
@@ -462,11 +469,28 @@ export class DockerAgentRunner implements AgentRunner {
    * one shares with task execution — the workspace mount, the `cd` into it,
    * the GitLab secret env — is precisely what this must not carry.
    */
-  startInteractiveLogin(options: InteractiveLoginOptions): InteractiveProcess {
+  startInteractiveLogin(options: InteractiveLoginOptions): InteractiveProcess | Promise<InteractiveProcess> {
+    if (options.reserveDisposableCredential) {
+      return this.startReservedInteractiveLogin(options, options.reserveDisposableCredential);
+    }
     const child = spawnDocker(buildInteractiveLoginArgs(options), "pipe");
     return new InteractiveProcess(child, async () => {
       spawnCleanup(["rm", "-f", options.containerName]);
     });
+  }
+
+  private async startReservedInteractiveLogin(options: InteractiveLoginOptions,
+    reserve: NonNullable<AuthCheckOptions["reserveDisposableCredential"]>): Promise<InteractiveProcess> {
+    const prepared = await this.prepareDisposableCredential(buildInteractiveLoginArgs(options, true), reserve, options.containerName);
+    let retirement: Promise<void> | undefined;
+    const retire = () => retirement ??= prepared.retire();
+    try {
+      const child = spawnDocker({ args: ["start", "--attach", "--interactive", prepared.containerId] }, "pipe");
+      return Object.assign(new InteractiveProcess(child, retire), { confirmCredentialStopped: retire });
+    } catch (error) {
+      await retire();
+      throw error;
+    }
   }
 
   /**
@@ -828,8 +852,8 @@ export const INTERACTIVE_LOGIN_PURPOSE = "interactive-login";
  */
 export const INTERACTIVE_LOGIN_CREDENTIAL_LABEL = "ci-agent.login-credential-id";
 
-export function buildInteractiveLoginArgs(options: InteractiveLoginOptions): DockerInvocation {
-  const args = ["run", "--rm", "-i", "--name", options.containerName];
+export function buildInteractiveLoginArgs(options: InteractiveLoginOptions, createOnly = false): DockerInvocation {
+  const args = [...(createOnly ? ["create"] : ["run", "--rm"]), "-i", "--name", options.containerName];
   // No `--user`: the image's entrypoint runs under `set -e` and creates config
   // links under the image's own HOME, so pinning a foreign uid makes the
   // container exit before the login flow starts — and it would only ever be
