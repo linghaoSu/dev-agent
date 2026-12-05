@@ -2,6 +2,10 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { Task } from "../packages/shared/src/types.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
+import { codexBridgeBindingHash } from "../packages/runner/src/codex-controlled-bridge.ts";
+import { prepareControlledRuntime, type ControlledRuntimeRecord } from "../apps/server/src/task-control-runtime.ts";
+import { taskControlHash } from "../apps/server/src/task-control.ts";
+import { syntheticBirth, syntheticIsolationPolicy, syntheticIsolationRecord } from "./helpers/controlled-runtime-fixture.ts";
 import { axHistorySecrets, prepareAxSessionHistory } from "../apps/server/src/ax-session-history.ts";
 
 const hash = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
@@ -47,6 +51,58 @@ function fixture() {
   return { source, manifest, files, execution, input, reads, rollout, secret };
 }
 
+function controlledFixture(rewrite?: (request: Record<string, unknown>) => void) {
+  const f = fixture();
+  const syntheticProcess = "controlled-process";
+  const { plan, upload } = prepareControlledRuntime({
+    backend: "ax", route: f.execution.task, executionId: "controlled-review", executionRoot: "/workspace/.ci-agent-runtime",
+    binding: { taskId: f.source.id, userId: f.input.gitlabUserId, credentialId: f.input.credentialId,
+      provider: "default", model: "synthetic", modelProvider: "openai", cwd: f.source.workspacePath! },
+    executable: "/opt/native/codex", executableHash: hash("native"), sandbox: "read-only",
+    pins: { bridgeModuleHash: hash("bridge"), censusModuleHash: hash("census"), executeModuleHash: hash("execute"),
+      environmentModuleHash: hash("environment") },
+    isolationPolicy: syntheticIsolationPolicy("ax", hash("isolation")),
+    environment: { NO_PROXY: "127.0.0.1", CI_AGENT_AX_SOCKS_PROXY_FILE: "/workspace/.ci-agent-runtime/.ci-agent/executions/controlled-review/private/network/socks-proxy-url" },
+    socksProxyUrl: "socks5h://fixture.invalid:8080",
+  });
+  const request = JSON.parse(upload.request);
+  let raw = upload.request;
+  if (rewrite) {
+    rewrite(request);
+    raw = JSON.stringify(request);
+    plan.launch.initialRequestHash = plan.execution.requestHash = hash(raw);
+  }
+  const { execution } = plan;
+  const threadStart = { ...plan.bootstrap.threadStart, kind: "thread-start" as const, state: "ACKNOWLEDGED" as const };
+  const nativeBirth = syntheticBirth(3);
+  const result = JSON.stringify({ version: 1, executionId: execution.executionId, requestHash: execution.requestHash, exitCode: 0, signal: null });
+  const quietFence = { journalCursor: "100", turnEndReceiptHash: hash("turn-end"), turnId: "turn", epoch: 0,
+    threadId: "thread", nativeBirthHash: taskControlHash(nativeBirth) };
+  const completionHash = hash("completion");
+  const opId = taskControlHash({ kind: "shutdown", taskId: plan.launch.taskId, executionId: execution.executionId,
+    requestHash: execution.requestHash, completionHash, quietFence });
+  const record: ControlledRuntimeRecord = syntheticIsolationRecord({
+    version: 1, plan, phase: "exited", processId: syntheticProcess, ownerPid: 2,
+    initialize: { state: "ACKNOWLEDGED", receipt: { ...plan.bootstrap.initialize, kind: "initialize", state: "ACKNOWLEDGED" } },
+    threadStart: { state: "ACKNOWLEDGED", receipt: threadStart },
+    frozen: { daemonBirth: syntheticBirth(4), nativeBirth, native: { processId: syntheticProcess, pid: 3,
+      birthTime: taskControlHash(nativeBirth), threadId: "thread", model: plan.launch.model, modelProvider: plan.launch.modelProvider,
+      cwd: plan.launch.cwd, executableHash: plan.launch.executableHash }, freshThread: true, threadStartReceiptHash: taskControlHash(threadStart) },
+    shutdown: { opId, bodyHash: taskControlHash({ version: 1, bindingHash: codexBridgeBindingHash(plan.bridgeLaunch.binding),
+      kind: "shutdown", opId, quietFence }), quietFence, completionHash, state: "CONFIRMED",
+      receipt: { nativeExitHash: hash("native-exit"), acknowledgementHash: hash("shutdown"),
+        journalCursor: "200", postCensusHash: hash("post-census"), owner: { processId: syntheticProcess,
+          executionId: execution.executionId, requestHash: execution.requestHash, exitCode: 0, resultHash: hash(result),
+          offsets: { stdout: 0, stderr: 0 } } } },
+  });
+  const checkpoint = { ...f.source.runnerExecution!, execution, processId: syntheticProcess, controlledRuntime: record };
+  f.source.runnerExecution = checkpoint;
+  f.input.task = structuredClone(f.source);
+  f.files.set(execution.requestPath, Buffer.from(raw));
+  f.files.set(`${execution.directory}/result.json`, Buffer.from(result));
+  return { ...f, execution, checkpoint };
+}
+
 function postflightFixture() {
   const f = fixture();
   const nativeResult = { ...structuredClone(f.execution), agentResult: { execution: structuredClone(f.execution), exitCode: 0,
@@ -68,6 +124,45 @@ function postflightFixture() {
 }
 
 describe("AX Codex history handoff", () => {
+  it("opens fresh when the original confirmed controlled review cannot export a Codex history manifest", async () => {
+    const f = controlledFixture();
+    expect(await prepareAxSessionHistory(f.input)).toEqual({ status: "fresh", reason: "source_controlled_history_not_exported", files: [] });
+    expect(f.reads).toEqual([`${f.execution.directory}/result.json`, f.execution.requestPath]);
+  });
+
+  it("rejects a controlled request whose bytes changed", async () => {
+    const f = controlledFixture();
+    f.files.set(f.execution.requestPath, Buffer.from("{}"));
+    await expect(prepareAxSessionHistory(f.input)).rejects.toThrow("identity changed");
+  });
+
+  it("rejects a resealed request with an unknown controlled command", async () => {
+    const f = controlledFixture(request => { request.command = ["node", "/workspace/unrelated.mjs"]; });
+    await expect(prepareAxSessionHistory(f.input)).rejects.toThrow("identity changed");
+  });
+
+  it.each(["owner", "exit", "process"] as const)("rejects changed controlled %s proof", async change => {
+    const f = controlledFixture();
+    if (change === "owner") f.checkpoint.controlledRuntime.plan.launch.userId++;
+    else if (change === "exit") f.checkpoint.exitCode = 1;
+    else f.checkpoint.processId = "other-process";
+    await expect(prepareAxSessionHistory(f.input)).rejects.toThrow("identity changed");
+    expect(f.reads).toEqual([]);
+  });
+
+  it("keeps the native agent marker mandatory for ordinary execution history", async () => {
+    const f = fixture();
+    const request = JSON.parse(f.files.get(f.execution.requestPath)!.toString());
+    delete request.env.CI_AGENT_RUNNER_AGENT;
+    const raw = JSON.stringify(request);
+    f.execution.requestHash = hash(raw);
+    f.files.set(f.execution.requestPath, Buffer.from(raw));
+    f.files.set(`${f.execution.directory}/result.json`, Buffer.from(JSON.stringify({
+      version: 1, executionId: f.execution.executionId, requestHash: f.execution.requestHash, exitCode: 0,
+    })));
+    await expect(prepareAxSessionHistory(f.input)).rejects.toThrow("identity changed");
+  });
+
   it("selects the latest main conversation, promotes it into the new cwd and redacts old and current auth", async () => {
     const f = fixture();
     const before = structuredClone(f.source);
