@@ -132,6 +132,7 @@ describe("Worker", () => {
     const { task } = await store.reserveMergeRequestReviewTask({ ...createStatusInput(), trigger: "SLASH_REVIEW",
       command: { kind: "review", scope: "diff" }, headSha: "a".repeat(40),
       mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" } });
+    if (!task) throw new Error("Expected a reserved Docker review task");
     const runOwner = "fixture-review-owner";
     const running = await store.updateTask(task.id, { status: "RUNNING", runOwner,
       runClaimUntil: new Date(Date.now() + 60_000).toISOString() });
