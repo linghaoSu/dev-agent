@@ -11,7 +11,7 @@ import type { TaskStore } from "./store.ts";
 import { assertInjectionUnderEnforce, type CredentialInjection } from "./credential-injection.ts";
 import { credentialServerDir } from "./credential-dirs.ts";
 import { providerResolvedFromTask } from "./provider-config.ts";
-import { importAxBrowserScreenshot } from "./ax-browser-artifact.ts";
+import { importAxBrowserScreenshot } from "./runtime/ax/browser-artifact.ts";
 import { prepareAxCredentialFiles } from "./runtime/ax/credentials/ax-credential-files.ts";
 import { persistAxCredentialRefresh, readAxCredentialRefresh, readAxExecutionCredentialTokens } from "./runtime/ax/credentials/ax-credential-refresh.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey, AxCredentialBusyError,

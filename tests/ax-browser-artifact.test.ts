@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { expect, it, vi } from "vitest";
 import type { Task } from "../packages/shared/src/types.ts";
-import { importAxBrowserScreenshot } from "../apps/server/src/ax-browser-artifact.ts";
+import { importAxBrowserScreenshot } from "../apps/server/src/runtime/ax/browser-artifact.ts";
 import { stageAxPlaywrightTimeline } from "../apps/server/src/runtime/ax/playwright-timeline.ts";
 import { browserArtifactsWithUrls, openBrowserArtifactFile, readBrowserArtifacts } from "../apps/server/src/browser-artifacts.ts";
 
