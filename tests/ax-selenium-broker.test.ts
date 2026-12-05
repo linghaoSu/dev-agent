@@ -15,6 +15,7 @@ function fixture(options?: Parameters<typeof createAxSeleniumBroker>[2]) {
     reserve: vi.fn(async () => true), confirm: vi.fn(async () => true),
     permitsCommand: vi.fn(async () => true), markClosed: vi.fn(async () => true),
     retireRejected: vi.fn(async () => false), hasClosed: vi.fn(async () => false),
+    readReservation: vi.fn(async (): Promise<{ gridSessionId: string | null; closedAt: Date | null } | null> => null),
   };
   const lease = {
     nodeId: "isolated-node", displayId: "display-lease", gridEndpoint: "http://private-grid.invalid/wd/hub",
@@ -84,7 +85,7 @@ describe("isolated AX Selenium broker", () => {
     bindings.reserve.mockRejectedValueOnce(new Error("database offline"));
     await expect(broker.forward(request, "POST", "/session")).rejects.toThrow("database offline");
     expect(grid).not.toHaveBeenCalled();
-    expect(lease.release).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(lease.release).toHaveBeenCalledOnce());
   });
 
   it.each([true, false])("releases only a definitive rejected Grid Create (%s)", async definitive => {
@@ -94,7 +95,7 @@ describe("isolated AX Selenium broker", () => {
     bindings.retireRejected.mockResolvedValueOnce(true);
     expect((await broker.forward(request, "POST", "/session")).status).toBe(definitive ? 400 : 503);
     if (definitive) {
-      expect(bindings.retireRejected).toHaveBeenCalledWith(request, "confirmed-no-session");
+      await vi.waitFor(() => expect(bindings.retireRejected).toHaveBeenCalledWith(request, "confirmed-no-session", lease));
       expect(lease.release).toHaveBeenCalledOnce();
     } else {
       expect(bindings.retireRejected).not.toHaveBeenCalled();
@@ -124,11 +125,11 @@ describe("isolated AX Selenium broker", () => {
     expect(lease.release).toHaveBeenCalledOnce();
   });
 
-  it("acknowledges explicit DELETE while finalizing the same recording and releasing its lease", async () => {
+  it("acknowledges explicit DELETE while retrying finalization for the same recording and lease", async () => {
     const { lease, bindings, broker } = fixture();
     let finishRecording!: () => void;
     const recording = new Promise<void>(resolve => { finishRecording = resolve; });
-    lease.finalizeRecording.mockImplementationOnce(async () => recording);
+    lease.finalizeRecording.mockRejectedValueOnce(new Error("recorder busy")).mockImplementationOnce(async () => recording);
     expect((await broker.forward(request, "POST", "/session")).status).toBe(200);
     expect((await broker.forward(request, "DELETE", `/session/${gridSessionId}`)).status).toBe(200);
     expect(bindings.markClosed).not.toHaveBeenCalled();
@@ -175,25 +176,128 @@ describe("isolated AX Selenium broker", () => {
     ]);
   });
 
-  it.each([false, true])("retains the exact created browser when confirmation is unresolved (lost ACK %s)", async lostAck => {
+  it.each([false, true])("recovers exact cleanup when creation confirmation is unresolved (lost ACK %s)", async lostAck => {
     const { bindings, broker, grid, lease } = fixture();
+    bindings.markClosed.mockRejectedValueOnce(new Error("close acknowledgement lost")).mockResolvedValueOnce(false);
+    bindings.retireRejected.mockResolvedValueOnce(!lostAck);
+    bindings.hasClosed.mockResolvedValueOnce(lostAck);
     if (lostAck) bindings.confirm.mockRejectedValueOnce(new Error("creation confirmation acknowledgement lost"));
     else bindings.confirm.mockResolvedValueOnce(false);
     const created = broker.forward(request, "POST", "/session");
     if (lostAck) await expect(created).rejects.toThrow("acknowledgement lost");
     else expect((await created).status).toBe(409);
     expect(lease.observeCreated).not.toHaveBeenCalled();
-    expect(lease.release).not.toHaveBeenCalled();
-
-    bindings.markClosed.mockRejectedValueOnce(new Error("close acknowledgement lost")).mockResolvedValueOnce(false);
-    bindings.retireRejected.mockResolvedValueOnce(!lostAck);
-    bindings.hasClosed.mockResolvedValueOnce(lostAck);
-    await expect(broker.retireTerminal(request.taskId, async () => true)).rejects.toThrow("close acknowledgement lost");
-    await expect(broker.retireTerminal(request.taskId, async () => true)).resolves.toBeUndefined();
-    expect(grid.mock.calls.filter(([, options]) => options?.method === "DELETE")).toEqual([
-      [`http://private-grid.invalid/wd/hub/session/${gridSessionId}`, expect.objectContaining({ method: "DELETE" })],
-    ]);
+    await vi.waitFor(() => expect(bindings.markClosed).toHaveBeenCalledTimes(2));
+    expect(grid.mock.calls.filter(([, options]) => options?.method === "DELETE")).toHaveLength(1);
     expect(lease.finalizeRecording).toHaveBeenCalledOnce();
     expect(lease.release).toHaveBeenCalledOnce();
+  });
+
+  it.each(["reserve acknowledgement", "definitive Grid rejection"])("keeps the exact pending binding after %s", async mode => {
+    const { bindings, broker, grid, lease } = fixture();
+    bindings.readReservation.mockResolvedValue({ gridSessionId: null, closedAt: null });
+    bindings.retireRejected.mockRejectedValueOnce(new Error("transient close failure")).mockResolvedValueOnce(true);
+    if (mode === "reserve acknowledgement") {
+      bindings.reserve.mockRejectedValueOnce(new Error("reserve acknowledgement lost"));
+      await expect(broker.forward(request, "POST", "/session")).rejects.toThrow("reserve acknowledgement lost");
+    } else {
+      grid.mockResolvedValueOnce(Response.json({ value: { error: "invalid argument" } }, { status: 400 }));
+      expect((await broker.forward(request, "POST", "/session")).status).toBe(400);
+    }
+    await vi.waitFor(() => expect(bindings.retireRejected).toHaveBeenCalledTimes(2));
+    expect(bindings.readReservation).toHaveBeenCalledWith(request, lease);
+    expect(lease.release).toHaveBeenCalledOnce();
+    expect(grid).toHaveBeenCalledTimes(mode === "reserve acknowledgement" ? 0 : 1);
+  });
+
+  it("retires a confirmed browser that could not be exposed", async () => {
+    const { bindings, broker, grid, lease } = fixture();
+    lease.observeCreated.mockRejectedValueOnce(new Error("recorder setup failed"));
+    await expect(broker.forward(request, "POST", "/session")).rejects.toThrow("recorder setup failed");
+    await vi.waitFor(() => expect(bindings.markClosed).toHaveBeenCalledOnce());
+    expect(grid.mock.calls.filter(([, options]) => options?.method === "DELETE")).toHaveLength(1);
+    expect(lease.release).toHaveBeenCalledOnce();
+  });
+
+  it("retries an unexposed session whose close failed twice before creating the next session", async () => {
+    const { bindings, broker, grid, lease, allocator } = fixture();
+    const fetchGrid = grid.getMockImplementation()!;
+    let failures = 0;
+    grid.mockImplementation(async (url, init) => {
+      if (init?.method === "DELETE" && failures < 2) {
+        failures++;
+        return Response.json({ value: { error: "unavailable" } }, { status: 503 });
+      }
+      return fetchGrid(url, init);
+    });
+    lease.observeCreated.mockRejectedValueOnce(new Error("recorder setup failed"));
+    await expect(broker.forward(request, "POST", "/session")).rejects.toThrow("recorder setup failed");
+    await vi.waitFor(() => expect(failures).toBe(2));
+    expect(lease.release).not.toHaveBeenCalled();
+
+    const nextId = "d".repeat(32);
+    const successor = { ...lease, displayId: "successor" };
+    allocator.acquire.mockImplementationOnce(async () => {
+      expect(bindings.markClosed).toHaveBeenCalledWith(request, { gridSessionId, displayId: lease.displayId });
+      grid.mockResolvedValueOnce(Response.json({ value: { sessionId: nextId } }));
+      return successor;
+    });
+    const next = await broker.forward({ ...request, requestId: "next-browser" }, "POST", "/session");
+    expect(next.status).toBe(200);
+    expect(await next.json()).toMatchObject({ value: { sessionId: nextId } });
+    expect(grid.mock.calls.filter(([, options]) => options?.method === "DELETE")).toHaveLength(3);
+    expect(lease.release).toHaveBeenCalledExactlyOnceWith({ nodeId: lease.nodeId, displayId: lease.displayId });
+  });
+
+  it("does not expose a session closed during the final permission read", async () => {
+    const { bindings, broker, lease } = fixture();
+    let atPermission!: () => void;
+    let finishPermission!: (allowed: boolean) => void;
+    const pendingRead = new Promise<void>(resolve => { atPermission = resolve; });
+    const permission = new Promise<boolean>(resolve => { finishPermission = resolve; });
+    bindings.permitsCommand.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
+      atPermission();
+      return permission;
+    });
+    const opened = broker.forward(request, "POST", "/session");
+    await pendingRead;
+    try {
+      await broker.retireTerminal(request.taskId, async () => true);
+      expect(lease.release).toHaveBeenCalledOnce();
+    } finally {
+      finishPermission(true);
+    }
+    expect((await opened).status).toBe(409);
+  });
+
+  it("fences new commands and drains a screenshot before terminal retirement", async () => {
+    const { bindings, broker, grid, lease } = fixture();
+    let started!: () => void;
+    let finish!: () => void;
+    const observing = new Promise<void>(resolve => { started = resolve; });
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    lease.observeScreenshot.mockImplementationOnce(async () => { started(); await pending; });
+    expect((await broker.forward(request, "POST", "/session")).status).toBe(200);
+    const screenshot = broker.forward(request, "GET", `/session/${gridSessionId}/screenshot`);
+    await observing;
+    const retirement = broker.retireTerminal(request.taskId, async () => true);
+    await vi.waitFor(async () => {
+      expect((await broker.forward(request, "GET", `/session/${gridSessionId}/url`)).status).toBe(404);
+    });
+    expect(grid.mock.calls.filter(([, options]) => options?.method === "DELETE")).toHaveLength(0);
+    expect(lease.finalizeRecording).not.toHaveBeenCalled();
+    expect(lease.release).not.toHaveBeenCalled();
+    finish();
+    await screenshot;
+    await retirement;
+    expect(bindings.markClosed).toHaveBeenCalledOnce();
+  });
+
+  it("denies HTTP control routes that are outside the scoped WebSocket", async () => {
+    const { broker, grid } = fixture();
+    await broker.forward(request, "POST", "/session");
+    grid.mockClear();
+    expect((await broker.forward(request, "POST", `/session/${gridSessionId}/goog/cdp/execute`)).status).toBe(404);
+    expect(grid).not.toHaveBeenCalled();
   });
 });
