@@ -4,19 +4,28 @@ set -euo pipefail
 umask 077
 
 usage() {
-  printf 'Usage: %s NIGHTLY_TAG docker|ax DESTINATION_REPOSITORY RECEIPT_FILE\n' "$0" >&2
+  printf 'Usage: %s NIGHTLY_TAG docker|ax DESTINATION_REPOSITORY RECEIPT_FILE\n       %s --verify-only NIGHTLY_TAG docker|ax\n' "$0" "$0" >&2
   exit 2
 }
-[[ $# == 4 ]] || usage
+verify_only=false
+if [[ "${1:-}" == --verify-only ]]; then
+  verify_only=true
+  shift
+  [[ $# == 2 ]] || usage
+else
+  [[ $# == 4 ]] || usage
+fi
 tag=$1
 backend=$2
-destination=$3
-receipt="$(realpath -m -- "$4")"
 upstream=linghaoSu/dev-agent
 registry=ghcr.io/linghaosu/dev-agent
 [[ "$tag" =~ ^v0\.0\.0-nightly\.[0-9]{8}$ ]] || usage
-[[ "$destination" == */* && "$destination" != *@* && "${destination##*/}" != *:* &&
-   "${destination,,}" != "$registry"* && ! -e "$receipt" ]] || usage
+if [[ "$verify_only" == false ]]; then
+  destination=$3
+  receipt="$(realpath -m -- "$4")"
+  [[ "$destination" == */* && "$destination" != *@* && "${destination##*/}" != *:* &&
+     "${destination,,}" != "$registry"* && ! -e "$receipt" ]] || usage
+fi
 case "$backend" in
   docker) component=runner ;;
   ax) component=ax-runner ;;
@@ -57,19 +66,38 @@ base="$(jq -er --arg upstream "$upstream" --arg tag "$tag" --arg commit "$commit
 core="$(jq -er '.images.runner' "$temp/deployment-manifest.json")"
 inspect_nightly_addon_base "$base" "$temp" "$commit" "https://github.com/$upstream" "$backend" "$core"
 
-docker buildx build --platform linux/amd64 --target claude --attest type=provenance,mode=min,version=v0.2 \
-  --build-arg "PUBLIC_RUNNER_IMAGE=$base" \
-  --label "io.dev-agent.claude-addon.recipe-revision=$recipe" \
-  --label "org.opencontainers.image.base.name=${base%@*}" \
-  --label "org.opencontainers.image.base.digest=${base#*@}" \
-  --metadata-file "$temp/build.json" --file docker/runner-agent-addons.Dockerfile \
+verify_cli_version() {
+  local image_ref=$1 version=$2 reported
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  reported="$(docker run --rm --network none --entrypoint /usr/local/bin/claude "$image_ref" --version)"
+  [[ "$reported" == "$version" || "$reported" == "$version "* ]]
+}
+
+build_args=(--platform linux/amd64 --target claude
+  --build-arg "PUBLIC_RUNNER_IMAGE=$base"
+  --label "io.dev-agent.claude-addon.recipe-revision=$recipe"
+  --label "org.opencontainers.image.base.name=${base%@*}"
+  --label "org.opencontainers.image.base.digest=${base#*@}"
+  --file docker/runner-agent-addons.Dockerfile
+)
+
+if [[ "$verify_only" == true ]]; then
+  local_image="dev-agent-claude-addon-smoke:$tag-$backend"
+  docker buildx build "${build_args[@]}" --load --tag "$local_image" .
+  version="$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.claude-cli.version" }}' "$local_image")"
+  verify_cli_version "$local_image" "$version"
+  printf 'Claude add-on smoke passed: backend=%s base=%s version=%s\n' "$backend" "$base" "$version"
+  exit 0
+fi
+
+docker buildx build "${build_args[@]}" --attest type=provenance,mode=min,version=v0.2 \
+  --metadata-file "$temp/build.json" \
   --tag "$destination:$tag-$backend" --push .
 
 digest="$(jq -er '."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$"))' "$temp/build.json")"
 image="$destination@$digest"
 version="$(inspect_nightly_addon_image "$base" "$image" "$temp" "$recipe")"
-reported="$(docker run --rm --network none --entrypoint /usr/local/bin/claude "$image" --version)"
-[[ "$reported" == "$version" || "$reported" == "$version "* ]]
+verify_cli_version "$image" "$version"
 jq -n --arg tag "$tag" --arg commit "$commit" --arg manifestDigest "$asset_digest" \
   --arg recipeCommit "$recipe" --arg backend "$backend" --arg base "$base" --arg image "$image" \
   --arg claudeVersion "$version" --slurpfile provenance "$temp/provenance.json" \

@@ -50,6 +50,11 @@ registry. Create the destination packages with restricted access before
 building. Grant pull access separately to the Docker host or AX runner pool.
 The public repository's Nightly workflow does not build these packages.
 
+The manual **Nightly add-on provenance** workflow can build both Claude variants
+in disposable GitHub Actions runners and check the CLI version with networking
+disabled. It uses the selected published Nightly, with no package upload or
+deployment receipt.
+
 Run one command for each backend you use. Set the two destination variables to
 operator-owned repository references without a tag.
 
