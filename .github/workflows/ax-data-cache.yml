@@ -234,7 +234,7 @@ jobs:
                 apps/server/src/ports/playwright-preview.ts apps/server/src/runtime/ax/browser-publisher.ts \
                 apps/server/src/runtime/ax/browser-command-relay.ts apps/server/src/runtime/ax/browser-publisher-artifacts.ts \
                 apps/server/src/runtime/ax/worker-browser.ts \
-                apps/server/src/worker.ts apps/server/src/ax-task-agent.ts apps/server/src/ax-execution.ts \
+                apps/server/src/worker.ts apps/server/src/ax-task-agent.ts apps/server/src/runtime/ax/execution \
                 packages/runner/src/ax/execution.ts packages/runner/src/docker-runner.ts \
                 docker/ax-execute.mjs docker/ax-browser-screenshot.mjs docker/ax-runner.Dockerfile docker/runner.Dockerfile \
                 ':(glob)docker/playwright-*.mjs' docker/ci-agent-playwright.mjs docker/playwright-runtime)

@@ -1,7 +1,7 @@
 import type { Task } from "@ci-agent/shared";
 import { axExecutionDirectory, isAxReadFileNotFoundError } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
-import { sameAxExecution } from "./ax-execution.ts";
+import { sameAxExecution } from "./runtime/ax/execution/checkpoint.ts";
 import { AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
 import { activePlaywrightPreviewLease, type PlaywrightPreviewFrameSource, type PlaywrightPreviewLease } from "./ports/playwright-preview.ts";
 import { savedRunnerRoute } from "./runner-route.ts";
