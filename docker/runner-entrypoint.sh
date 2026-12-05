@@ -175,9 +175,15 @@ codegraph_install_for_agent() {
 # The AX image copies this entrypoint under a distinct filename. Its native
 # batch launch has already staged the private credential home.
 if [ "${0##*/}" = "ax-native-codegraph-install" ]; then
-  if [ -n "${HOME:-}" ] && [ "${CODEX_HOME:-}" = "$HOME/.codex" ] &&
-    is_enabled "${CODEGRAPH_INSTALL_ENABLED:-1}"; then
-    codegraph_install_for_agent codex
+  if [ -n "${HOME:-}" ] && is_enabled "${CODEGRAPH_INSTALL_ENABLED:-1}"; then
+    case "${CI_AGENT_RUNNER_AGENT:-codex}" in
+      codex)
+        if [ "${CODEX_HOME:-}" = "$HOME/.codex" ]; then codegraph_install_for_agent codex; fi
+        ;;
+      opencode)
+        if [ "${XDG_CONFIG_HOME:-}" = "$HOME/.config" ]; then codegraph_install_for_agent opencode; fi
+        ;;
+    esac
   fi
   exit 0
 fi
