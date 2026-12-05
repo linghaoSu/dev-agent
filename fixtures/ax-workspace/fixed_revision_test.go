@@ -36,12 +36,14 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 			Exited      int
 			Removed     bool
 		}
+
+		WrongProjectRejected bool
 	}
 	raw, err := os.ReadFile(os.Getenv("FIXED_REVISION_HOST_RECEIPT"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = json.Unmarshal(raw, &host); err != nil || !host.Released ||
+	if err = json.Unmarshal(raw, &host); err != nil || !host.Released || !host.WrongProjectRejected ||
 		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(host.Head) ||
 		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(host.Base) || host.Head == host.Tip || host.Base == host.Head ||
 		host.Docker.Head != host.Head || host.Docker.Pid <= 0 || host.Docker.Content != "original\n" ||
@@ -91,6 +93,7 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 		Base                 string
 		Tip                  string
 		InvalidOwnerRejected bool
+		WrongProjectRejected bool
 		HeadPath             string
 		BasePath             string
 		Unavailable          bool
@@ -134,7 +137,7 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 			CrossScopeRejected bool
 		}
 	}
-	if err := json.Unmarshal([]byte(body), &guest); err != nil || !guest.InvalidOwnerRejected ||
+	if err := json.Unmarshal([]byte(body), &guest); err != nil || !guest.InvalidOwnerRejected || !guest.WrongProjectRejected ||
 		guest.Head != host.Head || guest.Base != host.Base || guest.Tip != host.Tip ||
 		guest.HeadPath != "current.ts" || guest.BasePath != "previous.ts" || !guest.Unavailable ||
 		guest.Pid <= 0 || guest.Content != host.Docker.Content ||
@@ -147,6 +150,7 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 		!guest.ReviewGit.MatchesHost || !guest.ReviewGit.WrongHeadRejected || !guest.ReviewGit.NonAncestor {
 		t.Fatalf("Guest did not match the host pinned revision and advanced branch: %v", err)
 	}
+	t.Log("Fixed revision: Docker and AX rejected the same mismatched merge request project")
 	t.Logf("AX project inputs image=%s pinned-head=%s recovered-installs=%d cross-scope-rejected=true",
 		image, guest.ProjectInput.PinnedHead, guest.ProjectInput.RecoveredInstalls)
 	t.Logf("AX Go symbols image=%s pinned-head=%s matched-Docker=true export-ignored=true", image, guest.GoSymbols.PinnedHead)

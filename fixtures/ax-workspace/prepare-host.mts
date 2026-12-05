@@ -63,6 +63,7 @@ const snapshotInput = { workspaceRoot: path.join(directory, "host"), task, headS
   requiredShas: [base, head, base], sourceWorkspace: seed };
 const mismatched = { ...task, project: { ...project, pathWithNamespace: "synthetic/other" } };
 await assert.rejects(prepareReviewViewSnapshot({ ...snapshotInput, task: mismatched }), /merge request target project does not match task project/);
+await assert.rejects(access(snapshotInput.workspaceRoot), { code: "ENOENT" });
 assert.throws(() => axCommitsWorkspaceSource({ ...mismatched, headSha: head }, snapshotInput.requiredShas),
   /merge request target project does not match task project/);
 const source = axCommitsWorkspaceSource({ ...task, headSha: head }, snapshotInput.requiredShas);
@@ -108,13 +109,13 @@ git("init", "--bare", "-q", "-b", "main", other);
 git("--git-dir", other, "fetch", "--quiet", "--depth=1", seed, `${base}:refs/heads/main`);
 await writeFile(path.join(directory, "image", "input.json"), JSON.stringify({
   config: { gitlabUrl: "/fixture/repo", gitlabToken: "", defaultBranch: "main" },
-  project, expectedHeadSha: head, baseSha: base,
+  project, mismatchedProject: mismatched.project, expectedHeadSha: head, baseSha: base,
   reviewGitCommand: AX_INCREMENTAL_REVIEW_GIT, source, goCommand: SCAN_AX_GO_REFS, dockerGoRefs,
   expectedReviewDiffs: [head, base].map(from => git("-c", "core.quotePath=false", "diff", "-U0", "--no-color",
     "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", from, tip, "--")),
   tsCommand: SCAN_AX_TYPESCRIPT_INDEX, mixedCommand: SCAN_AX_MIXED_SYMBOLS, dockerTypeScriptIndex,
 }));
-await writeFile(path.join(directory, "host.json"), JSON.stringify({ head, base, tip, released: true, docker }) + "\n");
+await writeFile(path.join(directory, "host.json"), JSON.stringify({ head, base, tip, released: true, wrongProjectRejected: true, docker }) + "\n");
 const require = createRequire(import.meta.url);
 const { build } = createRequire(require.resolve("tsx"))("esbuild");
 await build({ entryPoints: ["fixtures/ax-workspace/hover.mts"], outfile: path.join(directory, "image", "hover.mjs"),

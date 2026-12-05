@@ -92,6 +92,10 @@ async function check() {
   const bad = run("wrong-owner", { ...input, source: { ...input.source, ownerId: "../outside" } });
   assert.equal(bad.operation.status, 1);
   assert.match(bad.operation.stderr, /Invalid AX commits workspace source/);
+  const mismatched = run("mismatched-target", { ...input, project: input.mismatchedProject });
+  assert.equal(mismatched.operation.status, 1);
+  assert.match(mismatched.operation.stderr, /merge request target project does not match task project/);
+  assert.equal(existsSync(mismatched.receipt), false);
   const { operation, receipt } = run("valid", input);
   assert.equal(operation.status, 0, operation.stderr);
   const result = JSON.parse(readFileSync(receipt, "utf8"));
@@ -196,7 +200,7 @@ async function check() {
   const reviewGit = { from: head, to: tip, base: input.baseSha, matchesHost: true, wrongHeadRejected: true, nonAncestor: true };
   const rebase = checkRebaseLease(root, { head, base: input.baseSha });
   const { proof, stop } = await lifecycle.launchAxLifecycle(root, result.workspacePath, head);
-  return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, ...hover, projectInput, goSymbols, tsIndex, mixedSymbols, reviewGit, rebase } };
+  return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, wrongProjectRejected: true, ...hover, projectInput, goSymbols, tsIndex, mixedSymbols, reviewGit, rebase } };
 }
 
 createServer(async (request, response) => {
