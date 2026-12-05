@@ -13,9 +13,13 @@ const privateAttemptLabel = "io.dev-agent.private-question.attempt";
 const localDocker = { host: "unix:///var/run/docker.sock" } as const;
 
 export async function localPrivateDockerEngineId(): Promise<string> {
-  const id = await docker(["info", "--format", "{{.ID}}"], { ...localDocker, timeout: 3000, stage: "private Engine identity" });
-  if (!/^[a-zA-Z0-9:_-]{16,128}$/.test(id)) throw new Error("Private Docker Engine identity unavailable");
-  return id;
+  async function probe() {
+    const id = await docker(["info", "--format", "{{.ID}}"], { ...localDocker, timeout: 3000, stage: "private Engine identity" });
+    if (!/^[a-zA-Z0-9:_-]{16,128}$/.test(id)) throw new Error("Private Docker Engine identity unavailable");
+    return id;
+  }
+  // This read precedes the Task claim and has no side effects.
+  return probe().catch(() => probe());
 }
 
 export async function removePrivateDockerQuestionAttempt(attemptId: string, containerId?: string): Promise<boolean> {
