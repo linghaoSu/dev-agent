@@ -225,7 +225,7 @@ export async function stopAxCancelledPristineBootstrap(input: StopInput): Promis
       data: { disabledReason: AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC, verifiedOk: null, verifiedAt: null, verificationCode: null } });
     if (changed.count !== 1) fail();
     for (const row of body.reservations) {
-      const deleted = await tx.axCredentialReservation.deleteMany({ where: { key: row.key, token: row.token, taskId: input.taskId,
+      const deleted = await tx.axCredentialReservation.deleteMany({ where: { key: row.key, backend: "ax", token: row.token, taskId: input.taskId,
         attemptId: row.attemptId, syncOperationToken: null, syncComplete: false } });
       if (deleted.count !== 1) fail();
     }
@@ -265,7 +265,7 @@ async function credentialSnapshot(tx: Prisma.TransactionClient, task: Task, conf
   if (!id) fail();
   // Same locking order as manual native writes: Task/reservations first, then
   // the credential row. The source is read under its original reservation.
-  await tx.$queryRaw(Prisma.sql`SELECT "key" FROM "AxCredentialReservation" WHERE "taskId" = ${task.id} ORDER BY "key" FOR UPDATE`);
+  await tx.$queryRaw(Prisma.sql`SELECT "key" FROM "AxCredentialReservation" WHERE "taskId" = ${task.id} AND backend = 'ax' ORDER BY "key" FOR UPDATE`);
   await tx.$queryRaw(Prisma.sql`SELECT id FROM "AgentCredential" WHERE id = ${id} FOR UPDATE`);
   const row = await tx.agentCredential.findUnique({ where: { id } });
   const method = provider.nativeMethod === "apiKey" ? "apikey" : provider.nativeMethod;
@@ -277,7 +277,7 @@ async function credentialSnapshot(tx: Prisma.TransactionClient, task: Task, conf
     storageDir: row.storageDir, fingerprint: row.fingerprint, sourceFingerprint };
 }
 async function reservationSnapshot(tx: Prisma.TransactionClient, task: Task, credentialId: string): Promise<ReservationIdentity[]> {
-  const rows = await tx.axCredentialReservation.findMany({ where: { taskId: task.id }, orderBy: { key: "asc" } });
+  const rows = await tx.axCredentialReservation.findMany({ where: { taskId: task.id, backend: "ax" }, orderBy: { key: "asc" } });
   const execution = task.runnerExecution!.execution;
   const keys = [axNativeCredentialKey("codex", credentialId), axMergeRequestWriterKey(task.project.id, task.mergeRequest!.iid)].sort();
   if (rows.length !== 2 || !equal(rows.map(row => row.key), keys) || rows.some(row => row.attemptId !== execution.executionId

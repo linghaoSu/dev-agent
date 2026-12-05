@@ -51,6 +51,18 @@ export type BatchExecutionContinuation = { kind: "resume" | "fork"; id: string }
 /** Batch requests use a continuation intent. Concrete adapters may also accept their legacy option. */
 export type BatchExecutionOptions = Omit<ExecutePromptOptions, "codexResumeSessionId" | "codexForkSessionId">;
 
+export interface RetainedContainerExecution {
+  containerName: string;
+  bindEngineExec?: boolean;
+  /** Original owner's redactor for the complete private receipt. */
+  receiptRedactor?: { redact(text: string): string };
+  beforeRetainedDispatch?: (identity: {
+    containerId: string;
+    imageId: string;
+    engine?: { execId: string; commandHash: string };
+  }) => Promise<boolean>;
+}
+
 export interface AgentRunner {
   /** Launch facts of a retained sandbox; undefined when it does not exist. */
   containerLaunch(containerName: string): Promise<{
@@ -75,7 +87,7 @@ export interface AgentRunner {
   removeContainersByLabel(key: string, value: string): Promise<number>;
   ensurePersistentContainer(options: PersistentContainerOptions): Promise<string>;
   executePromptInContainer(
-    options: BatchExecutionOptions & { containerName: string },
+    options: BatchExecutionOptions & RetainedContainerExecution,
     events: RunnerEvents,
   ): Promise<number>;
   cancelTask(taskId: string, reason?: string): Promise<void>;

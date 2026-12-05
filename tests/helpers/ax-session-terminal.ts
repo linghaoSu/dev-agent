@@ -1,6 +1,6 @@
 import path from "node:path";
-import type { AxSessionCheckpoint } from "../../apps/server/src/ax-session-runtime.ts";
-import type { AxSessionTerminalState } from "../../apps/server/src/ax-session-terminal-state.ts";
+import type { AxSessionCheckpoint } from "../../apps/server/src/runtime/ax/session/runtime.ts";
+import type { AxSessionTerminalState } from "../../apps/server/src/runtime/ax/session/terminal-state.ts";
 
 /** Public synthetic metadata only; never supplies production native authority. */
 export function syntheticAxSessionTerminal(cp: AxSessionCheckpoint): AxSessionTerminalState {

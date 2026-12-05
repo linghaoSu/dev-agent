@@ -55,6 +55,7 @@ export interface RunnerContextReuse {
 
 export interface ResolvedPlanRevisionContext extends PlanRevisionContext {
   planMarkdown?: string;
+  planMarkdownAllowsNativeResume?: true;
   recentLogs?: Array<Pick<AgentLog, "stream" | "message" | "timestamp">>;
   contextSnapshot?: GitLabContextSnapshot;
   issueSnapshotText?: string;
@@ -145,12 +146,16 @@ export function renderRunnerContextReuse(
     ].join("\n");
   }
 
-  const previousPlanMarkdown = (reuse.previous as ResolvedPlanRevisionContext | undefined)?.planMarkdown;
+  const resolved = reuse.previous as ResolvedPlanRevisionContext | undefined;
+  const previousPlanMarkdown = resolved?.planMarkdown;
+  const allowsNativeResume = resolved?.planMarkdownAllowsNativeResume === true;
   const lines: Array<string | undefined> = [
     "Runner/agent context reuse:",
     "- Status: enabled",
     previousPlanMarkdown !== undefined
-      ? "- Instruction: Use the persisted plan below as text reference only. This run uses a new sandbox; do not resume the previous native session."
+      ? allowsNativeResume
+        ? "- Instruction: Use the pinned plan below as the basis for this revision, even when native history is available."
+        : "- Instruction: Use the persisted plan below as text reference only. This run uses a new sandbox; do not resume the previous native session."
       : "- Instruction: Prefer the persisted context package below before re-discovering prior plan/fix context. Native agent resume is optional; continue normally if it is unavailable.",
   ];
   const previous = reuse.previous;
@@ -188,7 +193,7 @@ export function renderRunnerContextReuse(
     );
     const resolvedPrevious = previous as ResolvedPlanRevisionContext;
     if (previousPlanMarkdown !== undefined) {
-      lines.push("", "Persisted previous plan (text reference only):", previousPlanMarkdown);
+      lines.push("", allowsNativeResume ? "Pinned previous plan:" : "Persisted previous plan (text reference only):", previousPlanMarkdown);
     }
     if (resolvedPrevious.contextSnapshot) {
       lines.push(...renderContextSnapshotSummary(resolvedPrevious.contextSnapshot));

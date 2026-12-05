@@ -678,9 +678,9 @@ export class InteractiveLoginManager {
     // A standalone verification probe whose stop or completion could not be
     // confirmed keeps its `manual-probe:` row; nothing else ever retries it.
     // No live probe outlives AX preparation plus its 60s run, far below the cutoff.
-    const probes = (await db.axCredentialReservation.findMany({ where: { taskId: { startsWith: "manual-probe:" }, attemptId: "manual",
+    const probes = (await db.axCredentialReservation.findMany({ where: { backend: "ax", taskId: { startsWith: "manual-probe:" }, attemptId: "manual",
       createdAt }, select })).filter(row => row.taskId.startsWith("manual-probe:"));
-    const logins = (await db.axCredentialReservation.findMany({ where: { taskId: { startsWith: "manual-login:" }, attemptId: "manual",
+    const logins = (await db.axCredentialReservation.findMany({ where: { backend: "ax", taskId: { startsWith: "manual-login:" }, attemptId: "manual",
       createdAt }, select })).filter(row => row.taskId.startsWith("manual-login:"));
     const { releaseAxManualCredentialReservation } = await import("./ax-credential-reservation.ts");
     let reclaimed = 0;
@@ -726,7 +726,7 @@ export class InteractiveLoginManager {
     // The post-login verification binds a probe to this same row; if its end
     // was unconfirmed the row still carries it and release would never match.
     const saved = await this.deps.axCredentialDb!.axCredentialReservation.findUnique({
-      where: { key: reservation.key }, select: { token: true, executionJson: true },
+      where: { backend: "ax", key: reservation.key }, select: { token: true, executionJson: true },
     });
     const probe = saved?.token === reservation.token ? boundAxProbe(saved.executionJson) : undefined;
     if (probe) await this.settleBoundAxProbe(reservation, probe);

@@ -19,10 +19,11 @@ import { sameAxExecution } from "./ax-execution.ts";
 import { writeSecretFile } from "./file-write-queue.ts";
 import { credentialServerDir } from "./credential-dirs.ts";
 import { clearCredentialVerification } from "./credential-verify.ts";
-import { axSessionStoppedForCleanup, ownedAxSessionRuntime, readAxSessionCheckpoint } from "./ax-session-runtime.ts";
+import { axSessionStoppedForCleanup, ownedAxSessionRuntime, readAxSessionCheckpoint } from "./runtime/ax/session/runtime.ts";
 import { assertControlledBootstrapFailure, assertControlledRuntimeTransition, type ControlledRuntimeRecord } from "./task-control-runtime.ts";
 import { codexBridgeBindingHash } from "../../../packages/runner/src/codex-controlled-bridge.ts";
-import { validateCodexControlledEnvironment, validateCodexControlledTransportEnvironment } from "../../../docker/codex-controlled-environment.mjs";
+import { validateCodexControlledEnvironment } from "../../../docker/codex-controlled-environment.mjs";
+import { validateControlledRequestEnvironment } from "./ax-controlled-request-environment.ts";
 
 type RefreshInput = {
   cleanupStatus?: AxTerminalCleanupStatus;
@@ -352,7 +353,7 @@ function credentialLayout(request: Record<string, unknown>, execution: AxExecuti
     capsule = parseRecord(raw);
     env = validateCodexControlledEnvironment(capsule, scope);
   } else if (seen.has("bridge/task-env.json")) throw new Error("AX controlled credential environment is not bound");
-  validateCodexControlledTransportEnvironment(request.env, capsule, scope);
+  validateControlledRequestEnvironment(request.env, capsule, scope);
   if (env.HOME !== home || env.CODEX_HOME !== `${home}/.codex` || env.CI_AGENT_RUNNER_AGENT !== "codex") {
     throw new Error("AX controlled credential environment differs from its private home");
   }

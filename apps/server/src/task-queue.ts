@@ -3,9 +3,14 @@ import IORedis from "ioredis";
 
 export interface TaskQueueAdapter {
   enqueue(taskId: string, options?: { delayMs?: number }): Promise<void>;
-  enqueueReportRetry(taskId: string, delayMs: number): Promise<void>;
+  enqueueReportRetry(taskId: string, delayMs: number, options?: ReportRetryQueueOptions): Promise<void>;
   start(handlers: TaskQueueHandlers | ((taskId: string) => Promise<void>)): void;
   close(): Promise<void>;
+}
+
+interface ReportRetryQueueOptions {
+  /** Coalesce due jobs submitted by repeated database recovery sweeps. */
+  recover?: true;
 }
 
 export interface TaskQueueHandlers {
@@ -44,7 +49,7 @@ export function createLanedTaskQueue(
       const lane = (await isSideLane(taskId).catch(() => false)) ? side : main;
       await lane.enqueue(taskId, options);
     },
-    enqueueReportRetry: (taskId, delayMs) => main.enqueueReportRetry(taskId, delayMs),
+    enqueueReportRetry: (...args) => main.enqueueReportRetry(...args),
     start(handlers) {
       main.start(handlers);
       side.start(handlers);
@@ -96,14 +101,13 @@ class InMemoryTaskQueue implements TaskQueueAdapter {
     void this.drain();
   }
 
-  async enqueueReportRetry(taskId: string, delayMs: number): Promise<void> {
+  async enqueueReportRetry(taskId: string, delayMs: number, options?: ReportRetryQueueOptions): Promise<void> {
     if (this.closed) {
       throw new Error("Task queue is closed");
     }
-    this.pendingReportRetries.push({
-      taskId,
-      dueAt: Date.now() + Math.max(0, delayMs),
-    });
+    const dueAt = Date.now() + Math.max(0, delayMs);
+    if (options?.recover && this.pendingReportRetries.some(job => job.taskId === taskId && job.dueAt <= dueAt)) return;
+    this.pendingReportRetries.push({ taskId, dueAt });
     this.scheduleReportRetryDrain();
   }
 
@@ -270,13 +274,14 @@ class BullMqTaskQueue implements TaskQueueAdapter {
     await this.queue.add("process-task", { taskId }, jobOptions);
   }
 
-  async enqueueReportRetry(taskId: string, delayMs: number): Promise<void> {
+  async enqueueReportRetry(taskId: string, delayMs: number, retry?: ReportRetryQueueOptions): Promise<void> {
     if (this.closed) {
       throw new Error("Task queue is closed");
     }
     const options: JobsOptions = {
+      ...(retry?.recover ? { jobId: `retained-report-${taskId}` } : {}),
       removeOnComplete: true,
-      removeOnFail: 100,
+      removeOnFail: retry?.recover ? true : 100,
       attempts: 3,
       backoff: { type: "fixed", delay: 30_000 },
       delay: Math.max(0, delayMs),

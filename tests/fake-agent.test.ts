@@ -83,6 +83,26 @@ function stdoutToAgentLogs(stdout: string): AgentLogLike[] {
 }
 
 describe("fake-codex fixture (scenario-aware guard)", () => {
+  it("fails the first approved Issue attempt and rejects a retry with its dirty workspace", async () => {
+    const workspace = await mkdtemp(path.join(os.tmpdir(), "fake-issue-retry-"));
+    try {
+      const args = ["exec", "--json", "-C", workspace, "-"];
+      const prompt = `${IMPLEMENTATION_PROMPT}\nIssue title: E2E issue retry scenario`;
+      const first = await runFakeCodex(args, prompt);
+      expect(first.exitCode).toBe(23);
+      expect(first.stderr).toContain("issue retry fixture stopped before writeback");
+      const retryPrompt = `${prompt}\n- Previous status: FAILED`;
+      expect((await runFakeCodex(args, retryPrompt)).exitCode).toBe(24);
+      await rm(path.join(workspace, ".failed-issue-implementation"));
+      const retry = await runFakeCodex(args, retryPrompt);
+      expect(retry.exitCode).toBe(0);
+      expect(retry.stderr).toContain("issue retry observed a clean workspace");
+      expect(await readFile(path.join(workspace, IMPLEMENTATION_FILE_NAME), "utf8")).toBe(IMPLEMENTATION_FILE_CONTENT);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
   it("reports success for `login status`", async () => {
     const result = await runFakeCodex(["login", "status"], "");
     expect(result.exitCode).toBe(0);

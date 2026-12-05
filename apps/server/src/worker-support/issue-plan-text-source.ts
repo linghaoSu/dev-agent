@@ -5,7 +5,7 @@ import { planHash } from "../plan-artifacts.ts";
 import type { IssuePlanArtifact, TaskStore } from "../store.ts";
 import { approvedPlanPayload, isApprovedIssueImplementationTask, isIssueContextTask, isRetryableIssuePlanImplementationTask } from "./issue-plan.ts";
 
-type IssueTask = Pick<Task, "id" | "project" | "issue">;
+type IssueTask = Pick<Task, "id" | "project" | "issue" | "mergeRequest">;
 type ArtifactPin = Pick<IssuePlanArtifact, "id" | "planHash">;
 
 export function assertIssuePlanArtifactTextSource(
@@ -13,19 +13,35 @@ export function assertIssuePlanArtifactTextSource(
   reference: PlanRevisionContext,
   artifact: IssuePlanArtifact | undefined,
 ): asserts artifact is IssuePlanArtifact {
-  if (!artifact || reference.source !== "plan_artifact" ||
+  if (!artifact || reference.source !== "plan_artifact" || task.mergeRequest ||
+      reference.mergeRequestIid !== undefined || reference.staleLifecycleReference ||
       artifact.id !== reference.artifactId || artifact.taskId !== reference.taskId ||
       artifact.taskId === task.id || artifact.planHash !== reference.planHash ||
       !matchesIssueScope(task, reference) ||
       artifact.projectId !== task.project.id || artifact.issueIid !== task.issue?.iid) {
-    throw new Error("AX previous issue plan artifact does not match its pinned reference");
+    throw new Error("Previous issue plan artifact does not match its pinned reference");
   }
 }
 
 export function assertIssuePlanArtifactTextHash(artifact: ArtifactPin, markdown: string): void {
   if (planHash(markdown) !== artifact.planHash) {
-    throw new Error("AX previous issue plan source hash does not match its pinned reference");
+    throw new Error("Previous issue plan source hash does not match its pinned reference");
   }
+}
+
+export async function readPinnedIssuePlanMarkdown(
+  store: Pick<TaskStore, "getIssuePlanArtifact">,
+  task: IssueTask,
+  reference: PlanRevisionContext,
+  redactor: SecretRedactor,
+): Promise<{ artifact: IssuePlanArtifact; markdown: string }> {
+  const artifact = reference.artifactId ? await store.getIssuePlanArtifact(reference.artifactId) : undefined;
+  assertIssuePlanArtifactTextSource(task, reference, artifact);
+  const markdown = await readFile(artifact.sourcePath, "utf8").catch(() => {
+    throw new Error("Previous issue plan source is unavailable");
+  });
+  assertIssuePlanArtifactTextHash(artifact, markdown);
+  return { artifact, markdown: redactor.redact(markdown) };
 }
 
 function assertMatchingSourceTask(
@@ -59,20 +75,15 @@ export async function resolveAxIssuePlanText(
 ): Promise<ResolvedPlanRevisionContext> {
   const textOnly = { source: reference.source, taskId: reference.taskId, projectId: task.project.id, issueIid: task.issue?.iid };
   if (!matchesIssueScope(task, reference) || reference.mergeRequestIid !== undefined || reference.staleLifecycleReference) {
-    throw new Error("AX previous issue plan context does not belong to this issue");
+    throw new Error("Previous issue plan context does not belong to this issue");
   }
   const implementationRetry = isApprovedIssueImplementationTask(task);
   if (implementationRetry && reference.source !== "task") {
     throw new Error("AX Issue implementation retry requires a pinned previous implementation task");
   }
   if (reference.source === "plan_artifact") {
-    const artifact = reference.artifactId ? await store.getIssuePlanArtifact(reference.artifactId) : undefined;
-    assertIssuePlanArtifactTextSource(task, reference, artifact);
-    const markdown = await readFile(artifact.sourcePath, "utf8").catch(() => {
-      throw new Error("AX previous issue plan source is unavailable");
-    });
-    assertIssuePlanArtifactTextHash(artifact, markdown);
-    return { ...textOnly, artifactId: artifact.id, planHash: artifact.planHash, planMarkdown: redactor.redact(markdown) };
+    const { artifact, markdown } = await readPinnedIssuePlanMarkdown(store, task, reference, redactor);
+    return { ...textOnly, artifactId: artifact.id, planHash: artifact.planHash, planMarkdown: markdown };
   }
 
   const source = reference.taskId ? await store.getTask(reference.taskId) : undefined;

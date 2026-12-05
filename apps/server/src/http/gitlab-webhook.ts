@@ -25,7 +25,7 @@ import type { ServerAppDependencies } from "../app.ts";
 import { DEVELOPER_ACCESS } from "./route-access.ts";
 import { gitLabRetryErrorCategory } from "../gitlab-retry.ts";
 import { explainClosedCommand, isClosedCommandAnswer } from "./closed-lifecycle-reply.ts";
-import { handleAxMrSessionCommand } from "./ax-mr-session.ts";
+import { createUnsignedAxMrSessionAdmission, handleAxMrSessionCommand } from "./ax-mr-session.ts";
 import { launchRouteConfig } from "../launch-runner-support.ts";
 import { decideRunnerRoute, savedRunnerRoute } from "../runner-route.ts";
 
@@ -160,6 +160,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
     issuePlanTriggerLabels: [...ISSUE_PLAN_TRIGGER_LABELS],
     issuePlannedImplementationLabels: [...ISSUE_PLANNED_IMPLEMENTATION_LABELS],
   };
+  const tryAdmitUnsignedAxMrSession = createUnsignedAxMrSessionAdmission();
   const webhookInboxConfig = config.webhookInbox ?? DEFAULT_WEBHOOK_INBOX_CONFIG;
 
   fastify.post("/gitlab/webhook", async (request, reply) => {
@@ -490,11 +491,18 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
             session.gitlabUserId !== undefined && session.gitlabUserId === payload.user?.id &&
             session.expiresAt > now && savedRunnerRoute(task) === "ax");
         if (route === "ax" || ownerWithAxSession) {
-          return commandReply.send(await handleAxMrSessionCommand({
-            payload, action: command.action, publicBaseUrl: config.publicBaseUrl, projectId: project.id, mergeRequestIid: mergeRequest.iid,
-            requestedAgent: command.action === "open" ? command.agent : undefined, webhookAuthenticated,
-            store, sessions, gitlabClient, gitlabUserClientFactory, userAuth,
-          }));
+          const unsignedOpen = !webhookAuthenticated && command.action === "open";
+          const release = unsignedOpen ? tryAdmitUnsignedAxMrSession() : undefined;
+          if (unsignedOpen && !release) return commandReply.send({ status: "session_open_failed", reason: "session_note_rate_limited" });
+          try {
+            return commandReply.send(await handleAxMrSessionCommand({
+              payload, action: command.action, publicBaseUrl: config.publicBaseUrl, projectId: project.id, mergeRequestIid: mergeRequest.iid,
+              requestedAgent: command.action === "open" ? command.agent : undefined, webhookAuthenticated, webhookDecisionConfig,
+              store, sessions, gitlabClient, gitlabUserClientFactory, userAuth,
+            }));
+          } finally {
+            release?.();
+          }
         }
       }
 

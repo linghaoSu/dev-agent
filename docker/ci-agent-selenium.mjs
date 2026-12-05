@@ -2,9 +2,10 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { waitForStableVideo } from "./selenium-mp4.mjs";
 
 const remote = process.env.SELENIUM_REMOTE_URL ?? "http://selenium:4444/wd/hub";
 const command = process.argv[2] ?? "status";
@@ -397,8 +398,12 @@ async function endSession() {
     await wd("DELETE", `/session/${session.seleniumSessionId}`).catch((error) => {
       console.warn(error instanceof Error ? error.message : String(error));
     });
-    const entry = timelineEntry(session, { action: "end" });
-    const videoPath = await moveVideo(session);
+    const recording = session.recording ?? recordingEnabled();
+    const videoPath = await moveVideo(session, artifactRoot(), recording);
+    // Leave the marker for terminal cleanup if the configured recorder has
+    // not produced a finalized file within the existing CLI budget.
+    if (recording && process.env.SELENIUM_VIDEO_DIR && !videoPath) continue;
+    const entry = timelineEntry(session, { action: "end" }, recording);
     if (videoPath) {
       entry.videoPath = videoPath;
     }
@@ -479,9 +484,9 @@ async function recordResource(event, name, note) {
   }
 }
 
-export async function moveVideo(session, root = artifactRoot(), recording = recordingEnabled()) {
+export async function moveVideo(session, root = artifactRoot(), recording = session.recording ?? recordingEnabled()) {
   if (!recording) {
-    // Nothing was recorded, so skip scanAndWaitVideo entirely rather than
+    // Nothing was recorded, so skip the video scan entirely rather than
     // burning its 60s poll waiting for a file that will never appear.
     return undefined;
   }
@@ -490,9 +495,9 @@ export async function moveVideo(session, root = artifactRoot(), recording = reco
     console.warn("SELENIUM_VIDEO_DIR is not set; skipping video move");
     return undefined;
   }
-  const source = await scanAndWaitVideo(session.seleniumSessionId, 60_000);
+  const source = await waitForStableVideo(videoDir, session.seleniumSessionId, 60_000);
   if (!source) {
-    console.warn(`Selenium video did not appear in time: ${path.join(videoDir, `${session.seleniumSessionId}*.mp4`)}`);
+    console.warn(`Selenium video did not finalize in time: ${path.join(videoDir, `${session.seleniumSessionId}*.mp4`)}`);
     return undefined;
   }
   const videoPath = `sessions/${session.sessionName}/videos/session.mp4`;
@@ -534,13 +539,23 @@ async function isAlive(sessionId) {
   }
 }
 
+async function brokerGrantHeaders() {
+  const file = process.env.CI_AGENT_SELENIUM_GRANT_FILE;
+  if (!file) return undefined;
+  const grant = (await readFile(file, "utf8")).trim();
+  if (!/^[a-f0-9]{64}$/u.test(grant)) throw new Error("Invalid Selenium task grant");
+  return { authorization: `Bearer ${grant}` };
+}
+
 export async function wd(method, route, body, doFetch = globalThis.fetch, baseUrl = remote) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), Number(process.env.SELENIUM_REQUEST_TIMEOUT_MS ?? 30000));
   try {
+    const headers = baseUrl === remote ? await brokerGrantHeaders() : undefined;
     const response = await doFetch(`${baseUrl}${route}`, {
       method,
-      headers: body ? { "content-type": "application/json" } : undefined,
+      headers: body ? { ...headers, "content-type": "application/json" } : headers,
+      ...(headers ? { redirect: "error" } : {}),
       body: body ? JSON.stringify(body) : undefined,
       signal: controller.signal,
     });
@@ -706,37 +721,6 @@ function artifactPath(relativePath, rootDir = artifactRoot()) {
 
 function sessionFile() {
   return artifactPath(`sessions/${sessionName}/session.json`);
-}
-
-async function scanAndWaitVideo(sessionId, timeoutMs) {
-  const videoDir = process.env.SELENIUM_VIDEO_DIR;
-  const deadline = Date.now() + timeoutMs;
-  let lastPath;
-  let lastSize = -1;
-  while (Date.now() < deadline) {
-    try {
-      const candidates = (await Promise.all((await readdir(videoDir))
-        .filter((name) => name.startsWith(sessionId) && name.endsWith(".mp4"))
-        .map(async (name) => {
-          const filePath = path.join(videoDir, name);
-          const file = await stat(filePath);
-          return file.isFile() ? { filePath, size: file.size } : undefined;
-        })))
-        .filter(Boolean)
-        .sort((left, right) => right.size - left.size);
-      const video = candidates[0];
-      if (video?.size > 0 && video.filePath === lastPath && video.size === lastSize) {
-        return video.filePath;
-      }
-      lastPath = video?.filePath;
-      lastSize = video?.size ?? -1;
-    } catch {
-      lastPath = undefined;
-      lastSize = -1;
-    }
-    await sleep(1000);
-  }
-  return undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -1228,7 +1212,8 @@ async function runResize(session, argv) {
         const nextId = { value: 1 };
         wireCdpResponses(probe, pending);
         probe.on("error", () => {});
-        await cdpSend(probe, pending, nextId, "Emulation.setDeviceMetricsOverride", {
+        const page = await bindCdpPage(probe, pending, nextId, session.seleniumSessionId);
+        await page.send("Emulation.setDeviceMetricsOverride", {
           width: options.width,
           height: options.height,
           deviceScaleFactor: options.dpr,
@@ -1410,8 +1395,8 @@ export async function loadWebSocket(globalImpl = globalThis.WebSocket) {
   // `null` is an explicit "no global" (tests); `undefined` takes the default.
   if (typeof globalImpl === "function") {
     return class BuiltinSocket {
-      constructor(url) {
-        this.raw = new globalImpl(url);
+      constructor(url, options) {
+        this.raw = options ? new globalImpl(url, options) : new globalImpl(url);
         this.raw.binaryType = "arraybuffer";
       }
 
@@ -1456,9 +1441,17 @@ export async function loadWebSocket(globalImpl = globalThis.WebSocket) {
   return WebSocketImpl;
 }
 
-function openCdp(cdpUrl, WebSocketImpl, timeoutMs = Number(process.env.CDP_CONNECT_TIMEOUT_MS ?? 6000)) {
+async function openCdp(cdpUrl, WebSocketImpl, timeoutMs = Number(process.env.CDP_CONNECT_TIMEOUT_MS ?? 6000)) {
+  const headers = await brokerGrantHeaders();
+  if (headers) {
+    const endpoint = new URL(cdpUrl);
+    const sessionId = /\/session\/([a-f0-9]{32})\/se\/cdp$/u.exec(endpoint.pathname)?.[1];
+    if (!sessionId || endpoint.href !== new URL(deriveCdpUrl(remote, sessionId)).href) {
+      throw new Error("CDP requires the Task broker's exact session endpoint");
+    }
+  }
   return new Promise((resolve, reject) => {
-    const socket = new WebSocketImpl(cdpUrl);
+    const socket = headers ? new WebSocketImpl(cdpUrl, { headers }) : new WebSocketImpl(cdpUrl);
     const timer = setTimeout(() => {
       socket.terminate?.();
       reject(new Error(`CDP websocket connect timed out after ${timeoutMs}ms`));
@@ -1474,18 +1467,42 @@ function openCdp(cdpUrl, WebSocketImpl, timeoutMs = Number(process.env.CDP_CONNE
   });
 }
 
-function cdpSend(socket, pending, nextId, method, params) {
+function cdpSend(socket, pending, nextId, method, params, sessionId) {
   const id = nextId.value;
   nextId.value += 1;
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params }), (error) => {
+    socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }), (error) => {
       if (error) {
         pending.delete(id);
         reject(error);
       }
     });
   });
+}
+
+async function bindCdpPage(socket, pending, nextId, seleniumSessionId) {
+  const send = (method, params, sessionId) => cdpSend(socket, pending, nextId, method, params, sessionId);
+  if (!process.env.CI_AGENT_SELENIUM_GRANT_FILE) {
+    return { send, accepts: () => true };
+  }
+
+  // Grid's browser-level endpoint needs a flattened page attachment. Use the
+  // current WebDriver window's id, never the first tab, URL or a Guest argument.
+  if (!/^[a-f0-9]{32}$/u.test(seleniumSessionId)) throw new Error("Invalid Task browser session");
+  const windowHandle = await wd("GET", `/session/${seleniumSessionId}/window`);
+  const targetId = typeof windowHandle === "string" && /^(?:CDwindow-)?([a-f0-9]{32})$/iu.exec(windowHandle)?.[1];
+  if (!targetId) throw new Error("CDP has no exact WebDriver window");
+  const { targetInfos } = await send("Target.getTargets", {});
+  const pages = Array.isArray(targetInfos) ? targetInfos.filter(info =>
+    info?.type === "page" && typeof info.targetId === "string" && info.targetId.toLowerCase() === targetId.toLowerCase()) : [];
+  if (pages.length !== 1) throw new Error("CDP has no exact page target for the WebDriver window");
+  const { sessionId } = await send("Target.attachToTarget", { targetId: pages[0].targetId, flatten: true });
+  if (typeof sessionId !== "string" || !/^[a-f0-9]{32}$/iu.test(sessionId)) throw new Error("CDP did not confirm the exact page attachment");
+  return {
+    send: (method, params) => send(method, params, sessionId),
+    accepts: event => event.sessionId === sessionId,
+  };
 }
 
 function wireCdpResponses(socket, pending, onEvent) {
@@ -1540,9 +1557,12 @@ async function holdCdp(cdpUrlArg, seleniumSessionId, label, setup, onEvent) {
     console.error(`${label} websocket error: ${error instanceof Error ? error.message : String(error)}`);
     closed = true;
   });
-  const send = (method, params) => cdpSend(socket, pending, nextId, method, params);
-  wireCdpResponses(socket, pending, onEvent ? (event) => onEvent(event, send) : undefined);
-  await setup(send);
+  let page;
+  wireCdpResponses(socket, pending, onEvent ? event => {
+    if (page?.accepts(event)) onEvent(event, page.send);
+  } : undefined);
+  page = await bindCdpPage(socket, pending, nextId, seleniumSessionId);
+  await setup(page.send);
   while (!closed) {
     if (!await isAlive(seleniumSessionId)) {
       break;
@@ -1615,9 +1635,10 @@ async function runForceState(session, argv) {
       const nextId = { value: 1 };
       wireCdpResponses(probe, pending);
       probe.on("error", () => {});
-      await cdpSend(probe, pending, nextId, "DOM.enable", {});
-      const root = await cdpSend(probe, pending, nextId, "DOM.getDocument", {});
-      const { nodeId } = await cdpSend(probe, pending, nextId, "DOM.querySelector", { nodeId: root.root.nodeId, selector });
+      const page = await bindCdpPage(probe, pending, nextId, session.seleniumSessionId);
+      await page.send("DOM.enable", {});
+      const root = await page.send("DOM.getDocument", {});
+      const { nodeId } = await page.send("DOM.querySelector", { nodeId: root.root.nodeId, selector });
       probe.close();
       if (!nodeId) {
         throw noSuchElement(selector);
@@ -1800,13 +1821,14 @@ async function runMock(session, argv) {
       const nextId = { value: 1 };
       wireCdpResponses(probe, pending);
       probe.on("error", () => {});
+      const page = await bindCdpPage(probe, pending, nextId, session.seleniumSessionId);
       const enableTimeoutMs = Number(process.env.CDP_CONNECT_TIMEOUT_MS ?? 6000);
       // The timer must not keep the event loop (and this process) alive after
       // Fetch.enable wins the race, so track and clear it explicitly.
       let enableTimer;
       try {
         await Promise.race([
-          cdpSend(probe, pending, nextId, "Fetch.enable", fetchEnablePatterns(fixtures)),
+          page.send("Fetch.enable", fetchEnablePatterns(fixtures)),
           new Promise((_, reject) => {
             enableTimer = setTimeout(
               () => reject(new Error(`Fetch.enable got no response within ${enableTimeoutMs}ms`)),
@@ -1939,8 +1961,9 @@ async function runShot(session, argv) {
       const nextId = { value: 1 };
       wireCdpResponses(socket, pending);
       socket.on("error", () => {});
-      await cdpSend(socket, pending, nextId, "Page.enable", {});
-      const shot = await cdpSend(socket, pending, nextId, "Page.captureScreenshot", { captureBeyondViewport: true, format: "png" });
+      const page = await bindCdpPage(socket, pending, nextId, session.seleniumSessionId);
+      await page.send("Page.enable", {});
+      const shot = await page.send("Page.captureScreenshot", { captureBeyondViewport: true, format: "png" });
       socket.close();
       return { url: current, base64: shot.data };
     } catch (error) {

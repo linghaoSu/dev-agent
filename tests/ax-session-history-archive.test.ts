@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { axHistoryArchiveKey, sealAxHistoryArchive, openAxHistoryArchive, type AxHistoryArchiveBinding } from "../apps/server/src/ax-session-history-archive.ts";
+import { axHistoryArchiveKey, sealAxHistoryArchive, openAxHistoryArchive, type AxHistoryArchiveBinding } from "../apps/server/src/runtime/ax/session/history-archive.ts";
 import { decrypt, encrypt } from "../apps/server/src/token-cipher.ts";
 
 function fixture() {

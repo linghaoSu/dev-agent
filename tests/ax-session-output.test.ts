@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createAxSessionOutput } from "../apps/server/src/ax-session-output.ts";
+import { createAxSessionOutput } from "../apps/server/src/runtime/ax/session/output.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 import type { AxExecution } from "../packages/runner/src/ax/execution.ts";
 

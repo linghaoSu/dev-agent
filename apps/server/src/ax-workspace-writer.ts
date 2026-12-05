@@ -11,7 +11,7 @@
  * 拆成独立的表推到 3.6（docs/design/debt-list.md D-41）。届时除本文件与 ax-credential-reservation.ts 外还要改：
  * - 按 key 直接读写者行：ax-task-controlled-agent.ts 的自举失败核对与受控 MR 写者核对；
  * - 自己拼写者 key 或写者标记：ax-oauth-session.ts 的会话清理两处、ax-controlled-backend-stop.ts 的两处快照；
- * - 从占用模块取结果台账：ax-session-history.ts、worker.ts 的 readAxMrAgentResult；
+ * - 从占用模块取结果台账：runtime/ax/session/history.ts、worker.ts 的 readAxMrAgentResult；
  * - 按 taskId 判断「是否仍持有占用行」的各处：沙箱挂起 / 退役、ax-retention.ts、ax-session-runtime.ts、ax-oauth-session.ts、
  *   ax-task-agent.ts 终态清理、ax-controlled-backend-stop.ts、worker.ts 三处（逐处清单见 1.6 W1 的 MR 描述，!574）。
  */

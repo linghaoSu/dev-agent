@@ -7,6 +7,33 @@ on:
       - '.github/workflows/ax-data-cache.yml'
       - 'fixtures/ax-cache/**'
       - 'fixtures/ax-workspace/**'
+      - 'fixtures/ax-controlled-rollout/Dockerfile'
+      - 'fixtures/ax-controlled-rollout/*.go'
+      - 'fixtures/ax-controlled-rollout/*.mjs'
+      - 'fixtures/ax-controlled-rollout/probe/*.mjs'
+      - 'fixtures/ax-controlled-rollout/*.mts'
+      - 'fixtures/ax-controlled-rollout/*.sh'
+      - 'fixtures/docker-issue-plan/**'
+      - 'apps/server/src/config.ts'
+      - 'apps/server/src/startup-steps.ts'
+      - 'apps/server/src/ax-backend.ts'
+      - 'apps/server/src/task-controlled-backend.ts'
+      - 'apps/server/src/worker.ts'
+      - 'apps/server/src/task-queue.ts'
+      - 'apps/server/src/task-control*.ts'
+      - 'apps/server/src/ax-task-controlled-agent.ts'
+      - 'apps/server/src/gitlab-context.ts'
+      - 'tests/helpers/enforce-worker.ts'
+      - 'packages/gitlab/src/client.ts'
+      - 'packages/runner/src/ax/substrate-read*'
+      - 'docker/ax-control.Dockerfile'
+      - 'scripts/ax-patches/*.patch'
+      - 'scripts/substrate-patches/0001-terminate-never-started-actor.patch'
+      - 'scripts/substrate-patches/0004-strict-backend-stop.patch'
+      - 'scripts/github-build-ax-image.sh'
+      - 'apps/server/src/modules/project-profile/*symbol*.ts'
+      - 'docker/ci-agent-goindex/**'
+      - 'docker/ci-agent-code-index.mjs'
       - 'packages/runner/src/docker-runner.ts'
       - 'packages/runner/src/commands.ts'
       - 'packages/runner/src/ax/execution.ts'
@@ -17,6 +44,9 @@ on:
       - 'apps/server/src/session.ts'
       - 'apps/server/src/session-terminal-replay.ts'
       - 'apps/server/src/credential-*.ts'
+      - 'apps/server/src/ax-credential-refresh.ts'
+      - 'apps/server/src/ax-controlled-request-environment.ts'
+      - 'apps/server/src/proxy-task-token.ts'
       - 'apps/server/src/provider-config.ts'
       - 'apps/server/src/runner-options.ts'
       - 'apps/server/src/runner-route.ts'
@@ -37,10 +67,9 @@ on:
       - 'docker/postgres.Dockerfile'
       - 'docker/ax-runner.Dockerfile'
       - 'docker/ax-guest-image-read*'
-      - 'scripts/ax-patches/0003-strict-backend-stop.patch'
-      - 'scripts/ax-patches/0005-task-worker-opt-in.patch'
       - 'docker/ax-execute.mjs'
       - 'docker/ax-socks-proxy.mjs'
+      - 'docker/codex-controlled-environment.mjs'
       - 'docker/ax-session-history.mjs'
       - 'docker/ci-agent-hover-ts.mjs'
       - 'apps/server/src/modules/review-view/hover-ax.ts'
@@ -63,12 +92,97 @@ on:
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
   workflow_dispatch:
+    inputs:
+      issue-plan:
+        description: Verify the ordinary Issue plan, revision and approval retry on AX
+        type: boolean
+        default: false
+      controlled-rollout-preflight:
+        description: Verify isolated AX Control, native TLS, and Worker rollout
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  select-fixtures:
+    runs-on: ubuntu-24.04
+    outputs:
+      fixtures: ${{ steps.select.outputs.fixtures }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select the scoped AX fixtures
+        id: select
+        env:
+          RUN_AX_ISSUE_PLAN: ${{ inputs.issue-plan }}
+          RUN_CONTROLLED_PREFLIGHT: ${{ inputs.controlled-rollout-preflight }}
+        run: |
+          controlled_inputs=(
+            .github/workflows/ax-data-cache.yml
+            fixtures/ax-controlled-rollout/Dockerfile
+            ':(glob)fixtures/ax-controlled-rollout/*.go'
+            ':(glob)fixtures/ax-controlled-rollout/*.mjs'
+            ':(glob)fixtures/ax-controlled-rollout/probe/*.mjs'
+            ':(glob)fixtures/ax-controlled-rollout/*.mts'
+            ':(glob)fixtures/ax-controlled-rollout/*.sh'
+            apps/server/src/config.ts apps/server/src/startup-steps.ts apps/server/src/ax-backend.ts
+            apps/server/src/credential-delivery.ts apps/server/src/prisma-store.ts apps/server/src/proxy-task-token.ts
+            apps/server/src/task-controlled-backend.ts apps/server/src/runner-route.ts
+            apps/server/src/ax-credential-refresh.ts apps/server/src/ax-controlled-request-environment.ts docker/codex-controlled-environment.mjs
+            apps/server/src/worker.ts apps/server/src/task-queue.ts ':(glob)apps/server/src/task-control*.ts'
+            apps/server/src/ax-task-controlled-agent.ts apps/server/src/gitlab-context.ts tests/helpers/enforce-worker.ts
+            apps/server/src/credential-resolver.ts apps/server/src/credential-storage.ts apps/server/src/workspace.ts
+            packages/gitlab/src/client.ts packages/runner/src/docker-runner.ts
+            ':(glob)packages/runner/src/ax/substrate-read*'
+            scripts/github-build-image.sh docker/postgres.Dockerfile
+            apps/server/prisma/schema.prisma apps/server/prisma/migrations/migration_lock.toml
+            ':(glob)apps/server/prisma/migrations/**/migration.sql'
+            package.json pnpm-lock.yaml pnpm-workspace.yaml
+            docker/ax-control.Dockerfile ':(glob)scripts/ax-patches/*.patch'
+            scripts/substrate-patches/0001-terminate-never-started-actor.patch
+            scripts/substrate-patches/0004-strict-backend-stop.patch scripts/github-build-ax-image.sh
+          )
+
+          path_changed() {
+            if git diff --quiet HEAD^1 HEAD -- "$@"; then
+              printf false
+            else
+              local status=$?
+              [[ "$status" == 1 ]] || return "$status"
+              printf true
+            fi
+          }
+
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              controlled=$(path_changed "${controlled_inputs[@]}")
+              issue=$(path_changed fixtures/docker-issue-plan)
+              ;;
+            workflow_dispatch)
+              controlled=$RUN_CONTROLLED_PREFLIGHT
+              issue=$RUN_AX_ISSUE_PLAN
+              ;;
+            *) exit 1 ;;
+          esac
+          ordinary=data
+          if [[ "$controlled" == true ]]; then ordinary=controlled; fi
+          fixtures=$(jq -cn --arg ordinary "$ordinary" --argjson issue "$issue" '
+            [{name: "isolated-data-cache", scenario: $ordinary, artifact: "ax-data-cache-evidence"}]
+            | if $issue then . + [{name: "isolated-issue-plan", scenario: "issue", artifact: "ax-issue-plan-evidence"}] else . end
+            | {include: .}
+          ')
+          printf 'fixtures=%s\n' "$fixtures" >> "$GITHUB_OUTPUT"
+
   isolated-data-cache:
+    name: ${{ matrix.name }}
+    needs: select-fixtures
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.select-fixtures.outputs.fixtures) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -79,10 +193,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - name: Prepare pinned Substrate source
         run: |
           mkdir -p substrate "$RUNNER_TEMP/ax-cache-receipt"
+          git rev-parse HEAD > "$RUNNER_TEMP/ax-cache-receipt/source-revision"
           curl -fsSL --retry 3 --max-time 120 \
             "https://codeload.github.com/agent-substrate/substrate/tar.gz/$SUBSTRATE_REVISION" \
             -o "$RUNNER_TEMP/substrate.tar.gz"
@@ -96,6 +212,7 @@ jobs:
           go-version-file: substrate/go.mod
           cache: false
       - name: Prepare a disposable gVisor cluster
+        id: cluster
         working-directory: substrate
         run: |
           hack/create-kind-cluster.sh
@@ -104,24 +221,31 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '26'
+      - run: pnpm install --frozen-lockfile
       - name: Verify the host snapshot and Docker runtime lifecycle
+        if: matrix.scenario != 'issue'
         run: |
-          pnpm install --frozen-lockfile
           fixture="$RUNNER_TEMP/fixed-revision"
           docker_image=fixed-revision-docker:fixture
+          mkdir -p "$fixture/image/node_modules"
+          cp docker/{ci-agent-code-index,ci-agent-hover-ts}.mjs "$fixture/image/"
+          cp -RL node_modules/typescript "$fixture/image/node_modules/typescript"
+          (
+            cd docker/ci-agent-goindex
+            CGO_ENABLED=0 go build -o "$fixture/image/ci-agent-goindex" .
+          )
           docker build --target runtime -t "$docker_image" fixtures/ax-workspace
           pnpm exec tsx fixtures/ax-workspace/prepare-host.mts "$fixture" "$docker_image"
           pnpm exec tsx fixtures/ax-workspace/session-lifecycle.mts docker
           node scripts/bundle-ax-workspace.mjs "$fixture/image/workspace.mjs"
-          cp fixtures/ax-workspace/{Dockerfile,guest.mjs,lifecycle-process.mjs,interactive-child.mjs} docker/ci-agent-hover-ts.mjs "$fixture/image/"
+          cp fixtures/ax-workspace/{Dockerfile,guest.mjs,lifecycle-process.mjs,interactive-child.mjs} "$fixture/image/"
           cp fixtures/ax-workspace/router-bootstrap.mjs "$fixture/image/"
           docker build --target guest-smoke -f docker/ax-runner.Dockerfile -t fixed-revision-ax-guest:fixture .
           guest=$(docker create fixed-revision-ax-guest:fixture)
           trap 'docker rm "$guest" >/dev/null' EXIT
           docker cp "$guest:/usr/local/bin/ax-task-runner" "$fixture/image/ax-task-runner"
-          mkdir -p "$fixture/image/node_modules" "$fixture/image/ax-helpers"
+          mkdir -p "$fixture/image/ax-helpers"
           cp docker/{ax-execute.mjs,ax-socks-proxy.mjs,ax-session-history.mjs} "$fixture/image/ax-helpers/"
-          cp -RL node_modules/typescript "$fixture/image/node_modules/typescript"
           image=localhost:5001/fixed-revision:fixture
           docker build -t "$image" "$fixture/image"
           docker push "$image"
@@ -129,7 +253,9 @@ jobs:
           [[ "$digest" =~ ^localhost:5001/fixed-revision@sha256:[0-9a-f]{64}$ ]]
           cp "$fixture/host.json" "$RUNNER_TEMP/ax-cache-receipt/fixed-revision-host.json"
           printf 'FIXED_REVISION_IMAGE=%s\nFIXED_REVISION_HOST_RECEIPT=%s\n' "$digest" "$fixture/host.json" >> "$GITHUB_ENV"
-      - name: Verify DATA Tag reuse and fixed workspace lifecycle
+      - name: Verify the selected AX fixtures
+        env:
+          AX_VERIFICATION_SCENARIO: ${{ matrix.scenario }}
         working-directory: substrate
         run: |
           set -o pipefail
@@ -162,19 +288,59 @@ jobs:
           done
           [[ "$port" =~ ^[0-9]+$ ]]
           export FIXTURE_GUEST_ROUTER="127.0.0.1:$port"
-          hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^(TestPrivateDataTagReuse|TestFixedRevisionWorkspace|TestFixedRevisionGuestRouter)$' -count=1 2>&1 | tee "$receipt/test.log"
-          LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$receipt/test.log" > "$receipt/test-plain.log"
-          grep -E '^--- PASS: TestPrivateDataTagReuse( |$)' "$receipt/test-plain.log"
-          grep -E '^--- PASS: TestFixedRevisionWorkspace( |$)' "$receipt/test-plain.log"
-          grep -E '^--- PASS: TestFixedRevisionGuestRouter( |$)' "$receipt/test-plain.log"
-          printf '%s\n' "$SUBSTRATE_REVISION" > "$receipt/substrate-revision"
-          sha256sum "$GITHUB_WORKSPACE/fixtures/ax-cache/data_tag_reuse_test.go" |
-            sed 's|  .*/|  |' > "$receipt/fixture.sha256"
+          if [[ "$AX_VERIFICATION_SCENARIO" != issue ]]; then
+            hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^(TestPrivateDataTagReuse|TestFixedRevisionWorkspace|TestFixedRevisionGuestRouter)$' -count=1 2>&1 | tee "$receipt/test.log"
+            LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$receipt/test.log" > "$receipt/test-plain.log"
+            grep -E '^--- PASS: TestPrivateDataTagReuse( |$)' "$receipt/test-plain.log"
+            grep -E '^--- PASS: TestFixedRevisionWorkspace( |$)' "$receipt/test-plain.log"
+            grep -E '^--- PASS: TestFixedRevisionGuestRouter( |$)' "$receipt/test-plain.log"
+            printf '%s\n' "$SUBSTRATE_REVISION" > "$receipt/substrate-revision"
+            sha256sum "$GITHUB_WORKSPACE/fixtures/ax-cache/data_tag_reuse_test.go" |
+              sed 's|  .*/|  |' > "$receipt/fixture.sha256"
+          fi
+          if [[ "$AX_VERIFICATION_SCENARIO" == data ]]; then exit 0; fi
+
+          cd "$GITHUB_WORKSPACE"
+          control=localhost:5001/ax-controlled-rollout-control:fixture
+          bash scripts/github-build-ax-image.sh ax-control "$control" "$GITHUB_SHA"
+          docker push "$control"
+          AX_ROLLOUT_CONTROL_IMAGE=$(docker image inspect --format '{{index .RepoDigests 0}}' "$control")
+          [[ "$AX_ROLLOUT_CONTROL_IMAGE" =~ ^localhost:5001/ax-controlled-rollout-control@sha256:[a-f0-9]{64}$ ]]
+          printf '%s\n' "$AX_ROLLOUT_CONTROL_IMAGE" > "$receipt/control-image"
+          export AX_ROLLOUT_CONTROL_IMAGE
+          export AX_ROLLOUT_NATIVE_BASE=ghcr.io/linghaosu/dev-agent-ax-runner@sha256:7d6a0220f59474132c1d695801f858fa8d438cbb6c5941b93a54b8c6dbfccd4b
+          export AX_ROLLOUT_REDIS_IMAGE=docker.io/library/redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+          export AX_GUEST_ADDRESS="$FIXTURE_GUEST_ROUTER"
+          case "$AX_VERIFICATION_SCENARIO" in
+            controlled)
+              FIXTURE_CONTROLLED_WORKER_TURN=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-controlled-rollout/preflight.mts |
+                tee "$receipt/controlled-rollout-preflight.log"
+              grep -q '^Controlled Worker turn completed ' "$receipt/controlled-rollout-preflight.log"
+              ;;
+            issue)
+              node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
+              AX_ISSUE_PLAN_HOST="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")"
+              test -n "$AX_ISSUE_PLAN_HOST"
+              export AX_ISSUE_PLAN_HOST
+              bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/docker-issue-plan/scenario.mts --ax |
+                tee "$receipt/issue-plan.log"
+              grep -q '^AX Issue fixture completed .* drafts=1$' "$receipt/issue-plan.log"
+              ;;
+            *) exit 1 ;;
+          esac
+      - name: Delete the disposable Kind cluster
+        if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
+        working-directory: substrate
+        run: |
+          hack/kind.sh delete cluster --name "$KIND_CLUSTER_NAME"
+          nodes=$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$KIND_CLUSTER_NAME")
+          test -z "$nodes"
+          printf '%s\n' "Kind cluster $KIND_CLUSTER_NAME deleted" | tee "$RUNNER_TEMP/ax-cache-receipt/cluster-cleanup"
       - name: Upload fixture evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ax-data-cache-evidence
+          name: ${{ matrix.artifact }}
           path: ${{ runner.temp }}/ax-cache-receipt/
           if-no-files-found: ignore
           retention-days: 14

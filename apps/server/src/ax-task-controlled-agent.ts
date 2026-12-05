@@ -4,13 +4,14 @@ import type { BatchExecutionOptions } from "@ci-agent/runner";
 import { requestedBatchResumeId } from "@ci-agent/runner/src/commands.ts";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
-import { axExecutionDirectory, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
+import { axBrowserArtifactEnvironment, axExecutionDirectory, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
 import { composeRedactors, createTaskRedactor, type SecretRedactor } from "@ci-agent/shared";
 import type { AppConfig } from "./config.ts";
 import type { TaskStore } from "./store.ts";
 import { assertInjectionUnderEnforce, type CredentialInjection } from "./credential-injection.ts";
 import { credentialServerDir } from "./credential-dirs.ts";
 import { providerResolvedFromTask } from "./provider-config.ts";
+import { importAxBrowserScreenshot } from "./ax-browser-artifact.ts";
 import { prepareAxCredentialFiles } from "./ax-credential-files.ts";
 import { persistAxCredentialRefresh, readAxCredentialRefresh, readAxExecutionCredentialTokens } from "./ax-credential-refresh.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey, AxCredentialBusyError,
@@ -68,8 +69,14 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
     || !Number.isSafeInteger(actor?.gitlabUserId) || (actor?.gitlabUserId ?? 0) < 1 || !Number.isSafeInteger(input.timeoutMs) || input.timeoutMs < 1 || input.timeoutMs > 2_147_483_647) {
     initialFailure("AX controlled agent differs from the prepared task workspace or actor");
   }
-  const overrides = input.options.codexConfigOverrides ?? [];
-  if (requestedBatchResumeId(input.options) || overrides.length > 1 || overrides.some(value => !/^model_reasoning_effort=(low|medium|high|xhigh)$/.test(value)) || input.options.extraArgs?.length
+  // The model is bound in the controlled launch. Only its exact legacy pair
+  // may be dropped, and only one reasoning preference can reach the bridge.
+  const [effortOverride, conflictingOverride] = (input.options.codexConfigOverrides ?? [])
+    .filter(value => value !== `model=${input.runtime.model}`);
+  const reasoningEffort = /^model_reasoning_effort=(low|medium|high|xhigh)$/.exec(effortOverride ?? "")?.[1] as
+    "low" | "medium" | "high" | "xhigh" | undefined;
+  if (requestedBatchResumeId(input.options) || conflictingOverride !== undefined ||
+    (effortOverride !== undefined && reasoningEffort === undefined) || input.options.extraArgs?.length
     || input.options.executables?.codex && input.options.executables.codex !== input.runtime.executable) {
     initialFailure("AX controlled agent does not support legacy resume or additional native arguments");
   }
@@ -106,11 +113,13 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
       const markers = task.payload as { runnerControlledStop?: TaskControlledStopAttestation; runnerControlledFailureStop?: TaskControlledFailureStopAttestation } | undefined;
       const stop = state?.failure ? markers?.runnerControlledFailureStop : markers?.runnerControlledStop;
       if (!state || !saved && !stop) throw new Error("AX controlled released result has no confirmed stop identity");
-      await persistStop(state, saved ?? stop!.record);
+      const record = saved ?? stop!.record;
+      await persistStop(state, record);
       if (state.failure) { await releaseFailureWriter(state); return 1; }
       // The native owner exits 0 after a confirmed stop even when Codex failed
       // the turn; recovery must report that failure like the first attempt.
       if (failedFinalTurn(state)) return 1;
+      await collectScreenshot(record.plan.execution, input.options.abortSignal);
     } catch (error) { throw new AxAgentExecutionPendingError(error); }
     return result.exitCode;
   }
@@ -172,11 +181,12 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
         executionRoot: AX_WORKSPACE_ROOT, executionId, executable: input.runtime.executable, executableHash: input.runtime.executableHash,
         // Preserve the original --yolo task behavior inside its dedicated AX
         // sandbox, including Git/network tools. CLI input cannot change this.
-        sandbox: "danger-full-access", ...(overrides[0] ? { reasoningEffort: overrides[0].split("=")[1] as "low" | "medium" | "high" | "xhigh" } : {}),
+        sandbox: "danger-full-access", ...(reasoningEffort ? { reasoningEffort } : {}),
         pins: input.runtime.pins, isolationPolicy: input.runtime.isolationPolicy,
         ...(input.writeScope ? { writeScope: input.writeScope } : {}),
         environment: { GITLAB_PROJECT: task.project.pathWithNamespace, ...(input.options.sourceBranch ? { GITLAB_PROJECT_BRANCH: input.options.sourceBranch } : {}),
-          ...input.options.env, ...credentials.env, ...proxyMarker }, privateFiles: [...privateFiles, ...input.privateFiles ?? []],
+          ...input.options.env, ...credentials.env, ...proxyMarker,
+          ...axBrowserArtifactEnvironment(input.options.env, axExecutionDirectory(AX_WORKSPACE_ROOT, executionId)) }, privateFiles: [...privateFiles, ...input.privateFiles ?? []],
         ...(credentials.socksProxyUrl !== undefined ? { socksProxyUrl: credentials.socksProxyUrl } : {}),
       };
       prepared = prepareControlledRuntime(preparation); plan = prepared.plan;
@@ -285,7 +295,9 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
       } });
     // The final AUTO turn was finalized either way; only a completed turn succeeds.
     const final = await input.controlStore.get(task.id);
-    return final?.completion && final.activeTurn?.id === final.completion.turnId && final.activeTurn.status === "completed" ? 0 : 1;
+    if (!final?.completion || final.activeTurn?.id !== final.completion.turnId || final.activeTurn.status !== "completed") return 1;
+    await collectScreenshot(plan.execution, controller.signal);
+    return 0;
   } catch (error) {
     if (error instanceof ControlledWorkerHandoffFailedError) return 1;
     const stopped = ((await input.store.getTask(task.id))?.runnerExecution as typeof previous & { controlledRuntime?: ControlledRuntimeRecord })?.controlledRuntime;
@@ -298,6 +310,12 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
     throw new AxAgentExecutionPendingError(error);
   }
   finally { clearTimeout(timer); input.options.abortSignal?.removeEventListener("abort", abort); }
+
+  async function collectScreenshot(execution: AxExecution, signal: AbortSignal | undefined): Promise<void> {
+    if (input.stage === "initial" && task) {
+      await importAxBrowserScreenshot({ ...input, task, execution, signal }).catch(() => undefined);
+    }
+  }
 
   async function finalizeBootstrapFailure(record: ControlledRuntimeRecord): Promise<void> {
     assertControlledRuntimeTransition(record, record); assertControlledBootstrapFailure(record); assertPlan(record.plan);
@@ -312,8 +330,8 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
     await assertBootstrapRunnable();
     // This durable, state-bound stop marker precedes every credential effect.
     await persistStop(state, record);
-    const native = await input.db.axCredentialReservation.findUnique({ where: { key: claim.key } });
-    const workspace = writerClaim ? await input.db.axCredentialReservation.findUnique({ where: { key: writerClaim.key } }) : undefined;
+    const native = await input.db.axCredentialReservation.findUnique({ where: { backend: "ax", key: claim.key } });
+    const workspace = writerClaim ? await input.db.axCredentialReservation.findUnique({ where: { backend: "ax", key: writerClaim.key } }) : undefined;
     const exact = (row: typeof native, key: string) => row && row.key === key && row.taskId === task!.id && row.attemptId === executionId
       && !!row.token && !!row.executionJson && sameAxExecution(row.executionJson as unknown as AxExecution, record.plan.execution);
     if (native && !exact(native, claim.key) || workspace && !exact(workspace, writerClaim!.key) || native && writerClaim && !workspace) {
@@ -338,7 +356,7 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
         await assertBootstrapRunnable();
       });
       await assertBootstrapRunnable();
-      const synced = await input.db.axCredentialReservation.findUnique({ where: { key: claim.key } });
+      const synced = await input.db.axCredentialReservation.findUnique({ where: { backend: "ax", key: claim.key } });
       if (!exact(synced, claim.key) || synced?.token !== native.token || !synced.syncComplete) throw new Error("AX bootstrap failure credential synchronization is unconfirmed");
       await releaseAxCredentialReservation(input.db, heldNative, heldWriter);
       if (await input.db.axCredentialReservation.findUnique({ where: { key: claim.key } })) throw new Error("AX bootstrap failure native release is unconfirmed");
@@ -478,12 +496,12 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
     }
   }
   async function checkHeld(bound: boolean) {
-    const native = await input.db.axCredentialReservation.findUnique({ where: { key: reservation.key } });
+    const native = await input.db.axCredentialReservation.findUnique({ where: { backend: "ax", key: reservation.key } });
     const exact = (value: typeof native, owned: typeof reservation, requireBinding: boolean) => value && value.key === owned.key && value.token === owned.token
       && value.taskId === owned.taskId && (value.attemptId === owned.attemptId || (!requireBinding && owned.key === writer?.key))
       && (!requireBinding || !!value.executionJson && sameAxExecution(value.executionJson as unknown as AxExecution, plan.execution));
     if (!exact(native, reservation, bound || !!native?.executionJson)) throw new Error("AX controlled native reservation changed");
-    if (writer) { const mr = await input.db.axCredentialReservation.findUnique({ where: { key: writer.key } });
+    if (writer) { const mr = await input.db.axCredentialReservation.findUnique({ where: { backend: "ax", key: writer.key } });
       if (!exact(mr, writer, bound || !!saved)) throw new Error("AX controlled MR writer reservation changed"); }
     return native!;
   }

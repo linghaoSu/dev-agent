@@ -55,6 +55,7 @@ export interface GitLabMergeRequestDiff {
 
 export interface GitLabMergeRequestDiffVersion {
   id: number;
+  created_at?: string;
   merge_request_id: number;
   head_commit_sha: string;
   base_commit_sha: string;
@@ -627,10 +628,12 @@ export class GitLabClient {
     return jsonOrUndefined<GitLabNote>(response);
   }
 
-  async getMergeRequestNote(projectId: number | string, mergeRequestIid: number, noteId: number | string): Promise<GitLabMergeRequestNote> {
+  async getMergeRequestNote(projectId: number | string, mergeRequestIid: number, noteId: number | string,
+    options?: { signal: AbortSignal; maxBytes: number }): Promise<GitLabMergeRequestNote> {
     const response = await this.request(
-      `${mergeRequestPath(projectId, mergeRequestIid)}/notes/${encodedNoteId(noteId)}`,
+      `${mergeRequestPath(projectId, mergeRequestIid)}/notes/${encodedNoteId(noteId)}`, { signal: options?.signal },
     );
+    if (options) return JSON.parse(await readBodyUpTo(response, options.maxBytes)) as GitLabMergeRequestNote;
     return response.json() as Promise<GitLabMergeRequestNote>;
   }
 

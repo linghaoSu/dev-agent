@@ -183,7 +183,7 @@ export async function createAxBackend(
     const runScopedTool = createScopedAxToolRunner(config, { ...worker,
       occupancy: toolOccupancy, invocation: toolInvocation,
       prepareCheckout: async (task, project, source, signal) => {
-        const headSha = source.shas[0]!;
+        const headSha = source.kind === "project" ? source.headSha : source.shas[0]!;
         const execution = await prepareAxWorkspaceExecution(toolGuest, task, `ws-${source.ownerId}`, {
           config: worker.workspaceConfig, project, expectedHeadSha: headSha, source,
         }, signal);

@@ -112,6 +112,7 @@ model Task {
   reviewParseFailureJson Json?
   feSkillsProbeJson Json?
   runnerExecutionJson Json?
+  dockerRetainedExecutionJson Json?
   /// Console queue group: `mr:<projectId>:<iid>`, `issue:<projectId>:<iid>` or
   /// `task:<id>` (packages/shared/src/task-groups.ts). Nullable only so the
   /// migration can add it before the backfill; every row has one.
@@ -130,6 +131,7 @@ model Task {
   mergeRequestPlanArtifacts MergeRequestPlanArtifact[]
   tokenUsageIngestState TokenUsageIngestState?
   taskControl     TaskControl?
+  dockerRetainedReviewTranscript DockerRetainedReviewTranscript?
 
   @@index([status, createdAt])
   @@index([dedupeKey, status])
@@ -142,6 +144,17 @@ model Task {
   @@index([groupKey, createdAt])
   @@index([projectId, mergeRequestIid, headSha, status, generation])
   @@index([projectId, issueIid, trigger, status, createdAt])
+}
+
+/// Private report input for a successfully recovered ordinary Docker review.
+model DockerRetainedReviewTranscript {
+  taskId         String @id
+  generation     Int
+  headSha        String
+  receiptDigest  String
+  stdout         Bytes
+  stderr         Bytes
+  task           Task   @relation(fields: [taskId], references: [id], onDelete: Cascade)
 }
 
 /// Internal controlled Codex runtime. Watch never creates this row.
@@ -729,7 +742,9 @@ model AxHoverCacheReader {
 /// AX-only native credential exclusion. No TTL or FK: an orphaned Task or
 /// expired Worker claim is not evidence that its remote process/write stopped.
 model AxCredentialReservation {
+  // The key remains unique across backends. Existing AX rows keep their ownership.
   key                String   @id
+  backend            String   @default("ax")
   token              String   @default(uuid())
   taskId             String
   attemptId          String
@@ -1513,3 +1528,28 @@ model ProfileBackfill {
 }
 
 /// How a review finding ended once its MR merged or closed (design §2.2.1 source B); kept 365 days.
+
+/// A verified unsigned MR note can request AX session opening only once.
+model AxMrSessionNoteReceipt {
+  projectId       Int
+  mergeRequestIid Int
+  noteId          BigInt
+
+  @@id([projectId, mergeRequestIid, noteId])
+}
+
+/// A server-owned Grid creation request and its exact response.
+/// Keep pending rows if dispatch is uncertain. Task retention must not be used
+/// as proof that Grid has closed the corresponding browser and display.
+model AxBrowserSessionBinding {
+  taskId        String
+  generation    Int
+  runOwner      String
+  executionHash String
+  requestId     String
+  gridSessionId String?   @unique
+  displayId     String?   @unique
+  closedAt      DateTime?
+
+  @@id([taskId, generation, requestId])
+}

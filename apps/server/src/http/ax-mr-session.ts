@@ -1,3 +1,4 @@
+import { shouldProcessSlashCommand, type GitLabMergeRequestDetails, type WebhookDecisionConfig } from "@ci-agent/gitlab";
 import type { AgentName, GitLabWebhookPayload } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
 import { savedRunnerRoute } from "../runner-route.ts";
@@ -14,29 +15,108 @@ type AxMrSessionInput = Parameters<typeof openAxTaskSession>[0] & {
   mergeRequestIid: number;
   requestedAgent?: AgentName;
   webhookAuthenticated: boolean;
-  store: Pick<ServerAppDependencies["store"], "findAxMergeRequestSessionSource" | "listOpenMergeRequestSessions">;
+  webhookDecisionConfig: WebhookDecisionConfig;
+  store: Pick<ServerAppDependencies["store"], "findAxMergeRequestSessionSource" | "listOpenMergeRequestSessions" | "consumeAxMrSessionNote">;
   sessions: Pick<NonNullable<ServerAppDependencies["sessions"]>, "axSessionsAvailable">;
   gitlabClient: ServerAppDependencies["gitlabClient"];
   userAuth: Pick<GitLabUserAuth, "enabled" | "authenticateUserId" | "hasProjectAccess">;
 };
 
+const UNSIGNED_NOTE_REQUESTS_PER_MINUTE = 8;
+const UNSIGNED_NOTE_IN_FLIGHT = 2;
+const MINUTE_MS = 60_000;
+const UNSIGNED_NOTE_MAX_AGE_MS = 15 * 60 * 1000;
+const GITLAB_CLOCK_SKEW_MS = 60 * 1000;
+
+/** Unsigned attempts share an app-wide budget, independent of any claimed project or user. */
+export function createUnsignedAxMrSessionAdmission() {
+  const starts: number[] = [];
+  let inFlight = 0;
+  return () => {
+    const now = performance.now();
+    while (starts[0] !== undefined && starts[0] <= now - MINUTE_MS) starts.shift();
+    if (starts.length >= UNSIGNED_NOTE_REQUESTS_PER_MINUTE || inFlight >= UNSIGNED_NOTE_IN_FLIGHT) return;
+    starts.push(now);
+    inFlight += 1;
+    return () => { inFlight -= 1; };
+  };
+}
+
+function gitLabTimestamp(value?: string): number {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+    ? Date.parse(value)
+    : NaN;
+}
+
+function canUseNoteAt(createdAt: number, now: number): boolean {
+  return createdAt >= now - UNSIGNED_NOTE_MAX_AGE_MS && createdAt <= now + GITLAB_CLOCK_SKEW_MS;
+}
+
+function isGitLabId(id: unknown): id is number {
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0;
+}
+
+async function verifyUnsignedSessionNote({ payload, gitlabClient, projectId, mergeRequestIid, webhookDecisionConfig }:
+  Pick<AxMrSessionInput, "payload" | "gitlabClient" | "projectId" | "mergeRequestIid" | "webhookDecisionConfig">) {
+  const noteId = payload.object_attributes?.id;
+  const body = payload.object_attributes?.note;
+  if (!isGitLabId(noteId) || typeof body !== "string") return;
+  const readNote = gitlabClient?.getMergeRequestNote?.bind(gitlabClient);
+  if (!readNote) return;
+  const note = await Promise.resolve().then(() => readNote(projectId, mergeRequestIid, noteId)).catch(() => undefined);
+  const authorId = note?.author?.id;
+  if (note?.id !== noteId || note.body !== body || note.system !== false ||
+      !isGitLabId(authorId) || authorId !== payload.user?.id ||
+      !shouldProcessSlashCommand({ ...payload, user: { id: authorId, username: note.author?.username } }, webhookDecisionConfig)) return;
+  return { noteId, authorId, createdAt: gitLabTimestamp(note.created_at) };
+}
+
+async function commentMatchesCurrentDiff(input: Pick<AxMrSessionInput, "gitlabClient" | "projectId" | "mergeRequestIid">,
+  mergeRequest: GitLabMergeRequestDetails, headSha: string, noteCreatedAt: number): Promise<boolean> {
+  const { gitlabClient, projectId, mergeRequestIid } = input;
+  if (!isGitLabId(mergeRequest.id)) return false;
+  const versions = await gitlabClient?.listMergeRequestDiffVersions?.(projectId, mergeRequestIid).catch(() => undefined);
+  if (!Array.isArray(versions) || !versions.length) return false;
+  const ordered = versions.map(version => ({ version, createdAt: gitLabTimestamp(version?.created_at) }));
+  if (ordered.some(({ version, createdAt }) => version?.merge_request_id !== mergeRequest.id || !Number.isFinite(createdAt))) return false;
+  ordered.sort((left, right) => right.createdAt - left.createdAt);
+  const [latest, previous] = ordered;
+  return !!latest && latest.createdAt !== previous?.createdAt && latest.version.head_commit_sha === headSha &&
+    noteCreatedAt >= latest.createdAt && canUseNoteAt(noteCreatedAt, Date.now());
+}
+
 export async function handleAxMrSessionCommand({
-  payload, action, publicBaseUrl, projectId, mergeRequestIid, requestedAgent, webhookAuthenticated,
+  payload, action, publicBaseUrl, projectId, mergeRequestIid, requestedAgent, webhookAuthenticated, webhookDecisionConfig,
   store, sessions, gitlabClient, gitlabUserClientFactory, userAuth,
 }: AxMrSessionInput): Promise<Record<string, unknown>> {
   const post = async (body: string) => gitlabClient?.createMergeRequestNote?.({ projectId, mergeRequestIid, body });
   const failureStatus = action === "open" ? "session_open_failed" : "session_url_failed";
+  const receipt = webhookAuthenticated || action !== "open" || !store.consumeAxMrSessionNote
+    ? undefined
+    : await verifyUnsignedSessionNote({ payload, projectId, mergeRequestIid, gitlabClient, webhookDecisionConfig });
+  if (!webhookAuthenticated && !receipt) return { status: failureStatus, reason: "gitlab_webhook_auth_required" };
+  if (receipt && !canUseNoteAt(receipt.createdAt, Date.now())) {
+    return { status: failureStatus, reason: "session_note_stale" };
+  }
+  let consumed = false;
+  const consumeOnce = async () => {
+    if (!receipt || consumed) return;
+    if (!canUseNoteAt(receipt.createdAt, Date.now())) return "session_note_stale";
+    consumed = Boolean(await store.consumeAxMrSessionNote?.(projectId, mergeRequestIid, receipt.noteId));
+    if (!consumed) return "session_note_already_consumed";
+  };
   const refuse = async (reason: string, message: string) => {
+    if (!gitlabClient?.createMergeRequestNote) return { status: failureStatus, reason };
+    const rejection = await consumeOnce();
+    if (rejection) return { status: failureStatus, reason: rejection };
     await post(message);
     return { status: failureStatus, reason };
   };
-  // An installation without a webhook secret cannot prove the commenter ID.
-  if (!webhookAuthenticated) return { status: failureStatus, reason: "gitlab_webhook_auth_required" };
   if (!userAuth.enabled || (action === "open" && !sessions.axSessionsAvailable())) {
     return refuse("oauth_ax_required", "此部署未提供 AX GitLab 登录会话，请联系部署方。");
   }
-  const userId = payload.user?.id;
-  const user = typeof userId === "number" && Number.isSafeInteger(userId) && userId > 0
+  const userId = receipt?.authorId ?? payload.user?.id;
+  const user = isGitLabId(userId)
     ? await userAuth.authenticateUserId(userId)
     : undefined;
   if (!user || user.id !== userId) {
@@ -76,9 +156,19 @@ export async function handleAxMrSessionCommand({
       return refuse("session_agent_mismatch", `最近一条可恢复的 MR 任务使用 ${task.agent}，请使用同一 Agent 打开会话。`);
     }
     taskId = task.id;
-    ({ webUrl } = await openAxTaskSession({ store, sessions, gitlabUserClientFactory }, task, user, "gitlab"));
+    const consumeNote = receipt && (async () => {
+      if (!(await commentMatchesCurrentDiff({ gitlabClient, projectId, mergeRequestIid }, details, headSha, receipt.createdAt))) {
+        throw new SessionActionError("session_note_head_unverified", 409, "Post a new session command for the current merge request revision");
+      }
+      const rejection = await consumeOnce();
+      if (rejection) throw new SessionActionError(rejection, 409, "Post a new command to request a session");
+    });
+    ({ webUrl } = await openAxTaskSession({ store, sessions, gitlabUserClientFactory }, task, user, "gitlab", consumeNote));
   } catch (error) {
     if (!(error instanceof SessionActionError)) throw error;
+    if (receipt && ["session_note_already_consumed", "session_note_stale", "session_note_head_unverified", "gitlab_unavailable"].includes(error.reason)) {
+      return { status: failureStatus, reason: error.reason };
+    }
     if (error.reason === "task_not_resumable" || error.reason === "merge_request_changed") {
       return refuse(error.reason, "当前 MR 的最新任务无法恢复 AX 会话，请确认 MR 仍开启并在当前提交执行 `/review`。");
     }

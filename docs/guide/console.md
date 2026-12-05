@@ -21,7 +21,7 @@ Every review, fix, or plan the bot has run is a task.
   - The outer task detail panel restores each tab’s scroll position. **Overview** starts at the task summary on the first visit. If you return to **Terminal** and reconnect at a fixed size, the panel scrolls to the current cursor. The log list in **Run trace** scrolls independently.
   - **Skills**: which skills from which packages were loaded this run, their versions, and content hashes.
   - **Provenance**: which parts the prompt was composed of and which layer each belongs to (contract / context / methodology / skill index); which slot skill and version ran, and whether it replaced the methodology; "查看全文（分层着色）" shows the whole prompt coloured by layer.
-  - **Recordings**: screenshots, video and timeline from browser verification. When the deployment enables Selenium live preview, sign in to the console with GitLab to watch from this link.
+  - **Recordings**: screenshots, video and timeline from browser verification. When the deployment enables Selenium live preview, sign in to the console with GitLab to watch from this link. On AX, a successful task can show one screenshot from its initial execution when the deployment has Selenium and the updated AX Runner. When a deployment supplies Playwright live preview frames, any signed-in GitLab user with the direct preview link can watch the running task's browser. Task details and recorded artifacts use their existing access rules.
 - **Re-run**: once a task reaches a terminal state it can be re-run, and the dropdown lets you switch agents (defaults to the original task's agent). When re-running with a different agent, only "which agent to switch to" is inherited; the model and reasoning effort are decided afresh by the new agent from the preference layers. `SESSION_OPEN` / `SESSION_CLOSE` cannot be re-run; neither is `MR_REVIEW_VIEW` (the review view task), which you rebuild with **Regenerate** on the review view page instead, nor `MR_REVIEW_VIEW_COMPARE` (the explanation of how two versions of a review view differ), which you simply request again after a failure. For issue plan implementation, you can rerun only the task currently bound to the plan. If a historical task returns 409, run `/plan status` on the issue to find the current task ID and open its details.
 - **Cancel**: in-flight tasks can be cancelled.
   - A review view task (`MR_REVIEW_VIEW` / `MR_REVIEW_VIEW_COMPARE`) can be **cancelled on its own** from its details: only that task stops, the view it was building turns 生成失败 (failed) at once with the cancellation as the reason and can be regenerated from the review view page, and the review that produced it, the MR's state and later reviews are not affected. Hover type calculation can be queued again by regenerating the view. On the AX route, if the temporary diff exceeds 4 MiB or handoff storage is full, the view can still be generated and hover types are skipped for that run.
@@ -40,6 +40,8 @@ Common status meanings:
 | `CANCELLED` | Cancelled, or cancelled as a consequence of the MR closing / `/cancel` | — |
 
 ## Review view
+
+When a review view starts without the original review session, it shows the reason. The view still uses the original findings and diff for that revision.
 
 After the bot writes its review back to GitLab it runs one more task, `MR_REVIEW_VIEW`, which turns the MR's changes into a review page organized by semantic units: each unit says what that group of changes does, whether it is right, and whether a person has to decide. Every claim cites evidence the server has verified one by one; anything it could not verify is marked as unverified.
 
@@ -61,7 +63,7 @@ After the bot writes its review back to GitLab it runs one more task, `MR_REVIEW
 
 In the current, ready review view, select a line or range in the diff using the line numbers. Click one line, drag over a range, or hold Shift to extend your selection. With the keyboard, focus a line number and press Enter, or Shift+Enter to extend the selection. Choose **询问 Agent** (Ask Agent), enter your question, and submit it. Open **私有提问** (Private questions) in the review view to check progress or read your answer.
 
-Only the GitLab account that asked the question can read it and its answer in the review view. They are not posted to the merge request. This feature is available to eligible signed-in viewers, including Reporters, when the deployment enables private questions for the project's AX route. The action is separate from the permission to post a GitLab comment.
+Only the GitLab account that asked the question can read it and its answer in the review view. They are not posted to the merge request. Eligible signed-in viewers, including Reporters, can ask when the project has a supported private-question route. Docker needs a compatible local runner and a Codex API-key credential bound to the viewer. The action is separate from the permission to post a GitLab comment.
 
 A question is tied to the selected lines and the exact review version. If the MR changes before submission, open its new ready review view and select the lines again. If a temporary error occurs, retry from the same selection and draft.
 
@@ -170,4 +172,4 @@ The 审查视图 (review view) card is visible to every signed-in user and edita
 
 ## Interactive sessions (WebTTY)
 
-On an AX deployment with GitLab OAuth, open a resumable task and use its **Terminal** tab to start or reconnect to your session. An AX merge request comment can open a session when the deployment verifies GitLab webhooks. On Docker, availability depends on the deployment's session settings. See [Interactive sessions](session.md) for permissions, fixed-size terminals, CLI, and iTerm.
+On an AX deployment with GitLab OAuth, open a resumable task and use its **Terminal** tab to start or reconnect to your session. You can also post `/session open` on a merge request to open an AX session. On Docker, availability depends on the deployment's session settings. See [Interactive sessions](session.md) for permissions, fixed-size terminals, CLI, and iTerm.

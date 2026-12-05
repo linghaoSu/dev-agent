@@ -1,21 +1,21 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { MAX_AX_HISTORY_ROLLOUT_BYTES, saveAxHistoryArchive, loadAxHistoryArchive, axHistoryArchiveKey, type AxHistoryArchiveBinding } from "../apps/server/src/ax-session-history-archive.ts";
+import { MAX_AX_HISTORY_ROLLOUT_BYTES, saveAxHistoryArchive, loadAxHistoryArchive, axHistoryArchiveKey, type AxHistoryArchiveBinding } from "../apps/server/src/runtime/ax/session/history-archive.ts";
 import { readFile, mkdtemp, writeFile, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { RunnerExecutionCheckpoint } from "../packages/shared/src/types.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
 import { axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, checkpointAxSessionRuntime, completeAxSessionCleanup, ownedAxSessionRuntime, readAxSessionCheckpoint, renewAxSessionRuntime, setAxSessionWorkspace,
-  type AxSessionCheckpoint, type AxSessionCleanupFailedAttempt } from "../apps/server/src/ax-session-runtime.ts";
-import { prepareAxSessionWorkspace } from "../apps/server/src/ax-session-workspace.ts";
+  type AxSessionCheckpoint, type AxSessionCleanupFailedAttempt } from "../apps/server/src/runtime/ax/session/runtime.ts";
+import { prepareAxSessionWorkspace } from "../apps/server/src/runtime/ax/session/workspace.ts";
 import { retireTaskAxSandbox } from "../apps/server/src/ax-retention.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey, axMergeRequestWriterKey, bindAxCredentialExecution, claimAxSandboxRetirement,
   releaseAxCredentialReservation, releaseAxUnstartedCredentialReservation, releaseAxWorkspaceWriter, writeAxReservedCredential } from "../apps/server/src/ax-credential-reservation.ts";
-import { reconcileExitedAxSession, startOrRecoverAxSession } from "../apps/server/src/ax-session-execution.ts";
-import { createAxSessionOutput } from "../apps/server/src/ax-session-output.ts";
+import { reconcileExitedAxSession, startOrRecoverAxSession } from "../apps/server/src/runtime/ax/session/execution.ts";
+import { createAxSessionOutput } from "../apps/server/src/runtime/ax/session/output.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 import { recoverAxExecution } from "../packages/runner/src/ax/execution.ts";
 import type { AxInteractiveProcess } from "../packages/runner/src/ax/interactive.ts";
@@ -93,7 +93,7 @@ integration("AX Session durable ownership", () => {
     return first.$executeRawUnsafe(statement);
   }
 
-  async function fixture(workspace = false, mr = false, agent: "codex" | "claude" = "codex") {
+  async function fixture(workspace = false, mr = false, agent: "codex" | "claude" | "opencode" = "codex") {
     const store = new PrismaTaskStore(first);
     const task = await store.createTask({ trigger: "SLASH_REVIEW", agent, project: { id: 1, pathWithNamespace: "test/session" }, payload: {},
       ...(workspace ? { issue: { iid: 1 }, headSha: "b".repeat(40) } : {}),
@@ -235,6 +235,63 @@ integration("AX Session durable ownership", () => {
     await checkpointAxSessionRuntime(first, { ...owner, checkpoint: cp });
     return { f, image, owner, cp, upload };
   }
+
+  it.each(["lost delete reply", "missing sandbox", "different sandbox", "unconfirmed workspace start", "active owner"] as const)(
+    "reconciles a CLOSED prepared workspace safely: %s", async scenario => {
+      const f = await fixture(true, false, "opencode");
+      const image = `fixture/runner@sha256:${"a".repeat(64)}`;
+      const checkpoint: AxSessionCheckpoint = { ...f.prepared, sandboxImage: image, execution: {
+        ...f.prepared.execution, executionId: axSessionExecutionId(f.session.id, 7, "workspace"),
+      } };
+      const claimed = (await claimAxSessionRuntime(first, { ...f.identity, prepared: checkpoint }))!;
+      if (scenario === "unconfirmed workspace start") {
+        await checkpointAxSessionRuntime(first, { ...f.identity, runOwner: claimed.runOwner,
+          checkpoint: { ...checkpoint, revision: 1, phase: "starting" } });
+      }
+      await f.store.closeSession(f.task.id, f.session.id);
+      const expire = () => first.axSessionRuntime.update({ where: { sessionId: f.session.id }, data: { runClaimUntil: new Date(0) } });
+      if (scenario !== "active owner") await expire();
+
+      let deleted = false;
+      const getTask = vi.fn(async () => deleted || scenario === "missing sandbox" ? undefined : {
+        apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: checkpoint.execution.task,
+        spec: { image: scenario === "different sandbox" ? `fixture/runner@sha256:${"b".repeat(64)}` : image,
+          command: ["sleep", "infinity"], debug: true },
+        status: { phase: "Resuming" },
+      });
+      const deleteTask = vi.fn(async () => {
+        const before = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
+        expect(readAxSessionCheckpoint(before.checkpointJson)).toEqual({ ...checkpoint, revision: 1, workspaceDeleteIntent: true });
+        deleted = true;
+        throw new Error("synthetic lost DeleteTask acknowledgement");
+      });
+      const client = { getTask, deleteTask } as unknown as AxClient;
+      const g = guestFixture(checkpoint);
+      const adapter = (db: PrismaClient) => new AxOAuthSessions({
+        db, store: f.store, guest: g.guest, client, config: { ax: { image } } as AppConfig, delivery: copilotDelivery(f.store),
+      });
+      const cleanup = await adapter(second).reconcile();
+      expect(cleanup).toEqual({ cleaned: 0, retained: scenario === "active owner" ? 0 : 1 });
+      expect(g.start).not.toHaveBeenCalled();
+      expect(g.stop).not.toHaveBeenCalled();
+      const retained = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
+      if (scenario !== "lost delete reply") {
+        expect(deleteTask).not.toHaveBeenCalled();
+        expect(readAxSessionCheckpoint(retained.checkpointJson).workspaceDeleteIntent).toBeUndefined();
+        return;
+      }
+      expect(deleteTask).toHaveBeenCalledTimes(1);
+      expect(deleteTask).toHaveBeenCalledWith(checkpoint.execution.task);
+      expect(retained.runOwner).not.toBe(claimed.runOwner);
+      await expire();
+      expect(await adapter(first).reconcile()).toEqual({ cleaned: 1, retained: 0 });
+      expect(deleteTask).toHaveBeenCalledTimes(1);
+      expect(await first.axSessionRuntime.count()).toBe(0);
+      expect((await f.store.getSession(f.task.id))?.status).toBe("CLOSED");
+      const reopened = await f.store.createSession(f.task.id, "opencode", undefined, f.session.expiresAt, { freshAxIdentity: true });
+      expect(reopened.id).not.toBe(f.session.id);
+    },
+  );
 
   it("reads only the current owner's confirmed AX terminal size for an open Session", async () => {
     const { f, owner, cp } = await unconfirmedResizeFixture();

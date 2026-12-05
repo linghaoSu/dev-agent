@@ -12,6 +12,8 @@ AX runs remote workspaces and agent processes. The server selects a backend, dis
 
 Distinguish a retained development workspace, a read-only snapshot used for review, and a task's scratch directory. Each has its own write and cleanup rules. For a workspace pinned to a commit, verify the selected repository and the checked-out revision before using it as agent input. Resolve staged inputs against the current preparation and owner.
 
+For review and revision comparison, the task supplies the project, merge request, owner, and ordered commit list. The first commit is the pinned head. Docker verifies the checkout before returning the task-owned host snapshot and releases that snapshot when its final reader finishes. AX accepts the prepared workspace only after the sealed execution succeeds and its receipt matches both the pinned head and the directory for that task. AX runtime cleanup owns sandbox teardown.
+
 A lost response can leave a remote operation running or already finished. Resume by observing the saved execution or receipt. Assert that the result still belongs to the current claim before accepting it. Release reservations when the owning operation is confirmed to have finished.
 
 ## Routing and sessions

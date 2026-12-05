@@ -96,7 +96,39 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 		Unavailable          bool
 		Pid                  int
 		Content              string
-		ProjectInput         struct {
+		Rebase               struct {
+			Source        string
+			Target        string
+			Candidate     string
+			Stale         string
+			UpdateCount   int
+			StaleRejected bool
+			RetryNoop     bool
+		}
+		ReviewGit struct {
+			From              string
+			To                string
+			Base              string
+			MatchesHost       bool
+			WrongHeadRejected bool
+			NonAncestor       bool
+		}
+		MixedSymbols struct {
+			PinnedHead         string
+			MatchedDocker      bool
+			IndependentFailure bool
+		}
+		TSIndex struct {
+			PinnedHead          string
+			MatchedDocker       bool
+			RepoCompilerIgnored bool
+		}
+		GoSymbols struct {
+			PinnedHead    string
+			MatchedDocker bool
+			ExportIgnored bool
+		}
+		ProjectInput struct {
 			PinnedHead         string
 			RecoveredInstalls  int
 			CrossScopeRejected bool
@@ -107,11 +139,31 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 		guest.HeadPath != "current.ts" || guest.BasePath != "previous.ts" || !guest.Unavailable ||
 		guest.Pid <= 0 || guest.Content != host.Docker.Content ||
 		guest.ProjectInput.PinnedHead != host.Head || guest.ProjectInput.RecoveredInstalls != 2 ||
-		!guest.ProjectInput.CrossScopeRejected {
+		!guest.ProjectInput.CrossScopeRejected || guest.GoSymbols.PinnedHead != host.Head ||
+		!guest.GoSymbols.MatchedDocker || !guest.GoSymbols.ExportIgnored || guest.TSIndex.PinnedHead != host.Head ||
+		!guest.TSIndex.MatchedDocker || !guest.TSIndex.RepoCompilerIgnored || guest.MixedSymbols.PinnedHead != host.Head ||
+		!guest.MixedSymbols.MatchedDocker || !guest.MixedSymbols.IndependentFailure ||
+		guest.ReviewGit.From != host.Head || guest.ReviewGit.To != host.Tip || guest.ReviewGit.Base != host.Base ||
+		!guest.ReviewGit.MatchesHost || !guest.ReviewGit.WrongHeadRejected || !guest.ReviewGit.NonAncestor {
 		t.Fatalf("Guest did not match the host pinned revision and advanced branch: %v", err)
 	}
 	t.Logf("AX project inputs image=%s pinned-head=%s recovered-installs=%d cross-scope-rejected=true",
 		image, guest.ProjectInput.PinnedHead, guest.ProjectInput.RecoveredInstalls)
+	t.Logf("AX Go symbols image=%s pinned-head=%s matched-Docker=true export-ignored=true", image, guest.GoSymbols.PinnedHead)
+	t.Logf("AX TypeScript index image=%s pinned-head=%s matched-Docker=true repo-compiler-ignored=true", image, guest.TSIndex.PinnedHead)
+	t.Logf("AX mixed symbols image=%s pinned-head=%s matched-Docker=true independent-failure=true", image, guest.MixedSymbols.PinnedHead)
+	t.Logf("AX review Git image=%s from=%s to=%s base=%s matches-host=true wrong-head-rejected=true non-ancestor=true",
+		image, guest.ReviewGit.From, guest.ReviewGit.To, guest.ReviewGit.Base)
+	rebase := guest.Rebase
+	if rebase.Source != host.Head || rebase.Stale != host.Base || rebase.Target == rebase.Source ||
+		rebase.Candidate == rebase.Source || rebase.Candidate == rebase.Target ||
+		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(rebase.Target) ||
+		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(rebase.Candidate) ||
+		rebase.UpdateCount != 1 || !rebase.StaleRejected || !rebase.RetryNoop {
+		t.Fatalf("Invalid isolated rebase receipt: %+v", rebase)
+	}
+	t.Logf("AX rebase image=%s source=%s target=%s candidate=%s stale=%s source-updates=%d stale-rejected=%t retry-noop=%t",
+		image, rebase.Source, rebase.Target, rebase.Candidate, rebase.Stale, rebase.UpdateCount, rebase.StaleRejected, rebase.RetryNoop)
 	cancelled, err := callActorPath(t, actor, "POST", "/stop-fixed-revision")
 	if err != nil {
 		t.Fatal(err)
