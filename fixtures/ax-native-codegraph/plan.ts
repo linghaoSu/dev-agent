@@ -20,7 +20,7 @@ for (const mode of ["enabled", "disabled", "configured-grace", "configured-other
   ];
   const dockerCommand = buildGitLabAuthPreflightRunnerCommand(buildRunnerCommand({
     agent: "codex", mode: "nonInteractive", workspace, supportsYolo: true, codexConfigOverrides,
-  }), { consumePromptStdin: true, workspace, taskId: executionId });
+  }), { consumePromptStdin: true, workspace, taskId: executionId, waitForCodeGraph: true });
   const execution = await prepareAxAgentExecution(guest as AxGuestClient, ref, {
     agent: "codex", installNativeCodeGraph: true, executionId, executionRoot, workspace, projectPath: "fixture/codegraph",
     prompt, codexConfigOverrides,

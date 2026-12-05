@@ -3,6 +3,7 @@ import type { Task } from "@ci-agent/shared";
 import type { AgentRunner } from "@ci-agent/runner";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AppConfig } from "../../apps/server/src/config.ts";
+import { GitLabContextProvider } from "../../apps/server/src/gitlab-context.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { createModulePorts } from "../../apps/server/src/module-ports.ts";
 import { moduleReviewContext } from "../../apps/server/src/modules/index.ts";
@@ -14,7 +15,7 @@ import { createWorkerPreparationDependencies, type WorkerPreparationDependencies
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 import type { startIncrementalGitLab } from "./gitlab.mts";
-import { prepareIncrementalIndexInputs, verifyIncrementalDriverUpdate } from "./scenario.mts";
+import { assertReviewCanFinish, prepareIncrementalIndexInputs, verifyIncrementalDriverUpdate } from "./scenario.mts";
 
 type ReviewUpdate = Parameters<typeof verifyIncrementalDriverUpdate>[0];
 type IndexInputs = Parameters<typeof prepareIncrementalIndexInputs>[0];
@@ -28,7 +29,8 @@ interface IncrementalFixtureInput {
   store: TaskStore;
   gitlabFixture: Awaited<ReturnType<typeof startIncrementalGitLab>>;
   runtime: PreparedRuntime;
-  index: Pick<IndexInputs, "checkout" | "exec">;
+  index?: Pick<IndexInputs, "checkout" | "exec">;
+  assertFirstRun?: (task: Task) => Promise<void>;
   history: ReviewUpdate["history"];
   scenario: ReviewUpdate["scenario"];
   assertObservedRun: ReviewUpdate["assertObservedRun"];
@@ -50,8 +52,10 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
   const userAuth = new GitLabUserAuth(config, store);
   const ports = createModulePorts({ config, store, userAuth, gitlabBot: gitlab, enqueue: id => queue.enqueue(id), log: () => {} });
   const reviewContext = moduleReviewContext({ store, config, gitlab: () => gitlab, log: () => {} }, ports);
+  const contextProvider = new GitLabContextProvider(gitlab, { botUsername: config.botUsername,
+    integrationParamPrefixes: config.integrationParamPrefixes ?? [] });
   const worker = await createEnforceWorker(store, config, runtime.runner, reporter, {
-    gitlabClient: gitlab, enqueueTask, enqueueReportRetry, reviewContext,
+    contextProvider, gitlabClient: gitlab, enqueueTask, enqueueReportRetry, reviewContext,
     ...(runtime.kind === "ax" ? { ax: runtime.ax } : { workspaceProvider: runtime.workspaceProvider }),
   });
   const app = await createEnforceServerApp({ config, store, runner: runtime.runner, queue, gitlabClient: gitlab, userAuth,
@@ -73,7 +77,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     for (;;) {
       signal.throwIfAborted();
       const task = await store.getTask(taskId);
-      assert(task && ["PENDING", "RUNNING", "COMPLETED"].includes(task.status) && task.reportStatus !== "FAILED_FINAL");
+      assertReviewCanFinish(task, "first-review");
       if (task.status === "COMPLETED" && task.reportStatus === "REPORTED") {
         previousReview = task;
         break;
@@ -82,11 +86,23 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     }
     assert.equal(previousReview.trigger, "SLASH_REVIEW");
     assert.equal(previousReview.headSha, input.history.h1);
+    const firstContext = await store.getLatestGitLabContextSnapshotForTask(previousReview.id);
+    assert(firstContext && "mergeRequest" in firstContext);
+    assert.equal(firstContext.mergeRequest.headSha, input.history.h1);
     await gitlabFixture.assertReportedTask(previousReview);
-    await prepareIncrementalIndexInputs({
-      scenario: input.scenario, projectId: project.id, config, storage: ports.storage,
-      history: input.history, ...input.index,
-    });
+    await input.assertFirstRun?.(previousReview);
+    if (input.index) {
+      await prepareIncrementalIndexInputs({
+        scenario: input.scenario, projectId: project.id, config, storage: ports.storage,
+        history: input.history, ...input.index,
+      });
+    } else {
+      assert(runtime.kind === "ax");
+      const indexes = reviewContext.codeImpact;
+      assert(indexes);
+      assert.deepEqual(await indexes.snapshot(project.id, input.history.h2, input.history.h1), { ok: false, missing: "head" });
+      assert.deepEqual(await indexes.snapshot(project.id, input.history.h1, input.history.h2), { ok: false, missing: "head" });
+    }
     const reviewed = await verifyIncrementalDriverUpdate({
       ...input, project, driver, reviewer, pushAndExposeHead, previousReview, tasks: store, submitWebhook,
       async assertObservedRun(task, expected) {
@@ -103,12 +119,20 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
       },
     });
     await gitlabFixture.assertReportedTask(reviewed);
-    if (runtime.kind === "docker") {
-      const closed = await submitWebhook(await gitlabFixture.closeMergeRequest());
-      assert.equal(closed.statusCode, 200);
-      assert.equal((closed.json() as { status?: string }).status, "lifecycle_closed");
-      assert.equal((await store.getMergeRequestLifecycle(project.id, reviewed.mergeRequest!.iid))?.status, "CLOSED");
+    if (!input.index) {
+      const indexes = await reviewContext.codeImpact?.snapshot(project.id, input.history.h2, input.history.h1);
+      if (input.scenario === "indexed") {
+        assert(indexes?.ok);
+        assert(indexes.snapshot.covers("head", input.history.implementation));
+        assert(indexes.snapshot.covers("previous", input.history.implementation));
+      } else {
+        assert.deepEqual(indexes, { ok: false, missing: "head" });
+      }
     }
+    const closed = await submitWebhook(await gitlabFixture.closeMergeRequest());
+    assert.equal(closed.statusCode, 200);
+    assert.equal((closed.json() as { status?: string }).status, "lifecycle_closed");
+    assert.equal((await store.getMergeRequestLifecycle(project.id, reviewed.mergeRequest!.iid))?.status, "CLOSED");
     return reviewed;
   } finally {
     await worker.shutdown(5_000).catch(() => undefined);
