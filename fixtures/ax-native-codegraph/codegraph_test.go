@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/http"
 	"os"
 	"regexp"
 	"testing"
@@ -106,14 +107,38 @@ func TestAXNativeCodeGraph(t *testing.T) {
 			t.Fatal("CodeGraph changed an existing optional startup setting or another configured MCP")
 		}
 	}
-	openCodeResponse, err := router.PostJSON(ctx, ref, "/opencode", []byte("{}"))
+	started, err := router.PostJSON(ctx, ref, "/opencode", []byte("{}"))
 	if err != nil {
-		t.Fatalf("OpenCode Guest call: %v", err)
+		t.Fatalf("start OpenCode Guest call: %v", err)
 	}
-	openCodeBody, err := io.ReadAll(io.LimitReader(openCodeResponse.Body, 4096))
-	openCodeResponse.Body.Close()
-	if err != nil || openCodeResponse.StatusCode != 200 {
-		t.Fatalf("OpenCode Guest HTTP %d: %s", openCodeResponse.StatusCode, openCodeBody)
+	started.Body.Close()
+	if started.StatusCode != http.StatusAccepted {
+		t.Fatalf("start OpenCode Guest returned HTTP %d", started.StatusCode)
+	}
+	openCodePoll, cancelOpenCode := context.WithTimeout(ctx, 90*time.Second)
+	defer cancelOpenCode()
+	var openCodeBody []byte
+	for {
+		select {
+		case <-openCodePoll.Done():
+			t.Fatalf("OpenCode Guest did not produce a receipt: %v", openCodePoll.Err())
+		case <-time.After(time.Second):
+		}
+		response, err := router.Get(openCodePoll, ref, "/opencode")
+		if err != nil {
+			t.Fatalf("get OpenCode Guest receipt: %v", err)
+		}
+		openCodeBody, err = io.ReadAll(io.LimitReader(response.Body, 4096))
+		response.Body.Close()
+		if err != nil {
+			t.Fatalf("read OpenCode Guest receipt: %v", err)
+		}
+		if response.StatusCode == http.StatusOK {
+			break
+		}
+		if response.StatusCode != http.StatusAccepted {
+			t.Fatalf("OpenCode Guest HTTP %d: %s", response.StatusCode, openCodeBody)
+		}
 	}
 	var openCodeReceipts []codegraphReceipt
 	if err := json.Unmarshal(openCodeBody, &openCodeReceipts); err != nil || len(openCodeReceipts) != 1 {

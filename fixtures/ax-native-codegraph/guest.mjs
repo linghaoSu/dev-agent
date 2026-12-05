@@ -241,7 +241,12 @@ async function testLaunch(launch) {
     assert.equal(receipt.requests, (mode === "enabled" ? 2 : 1) + Number(Boolean(receipt.discovered)));
     return { ...receipt, exitCode: exit.exitCode };
   } catch (error) {
-    if (mode === "opencode") throw new Error(`AX OpenCode: ${receipt.failure ?? error.message}`);
+    if (mode === "opencode") {
+      const stderr = await readFile(path.join(execution.directory, "stderr.log"), "utf8").catch(() => "");
+      const diagnostics = stderr.split("\n").filter(line => /error|mcp|codegraph|model/i.test(line))
+        .slice(-5).join("\n").replaceAll(key, "[fixture-key]").slice(-1200);
+      throw new Error(`AX OpenCode: requests=${receipt.requests}; ${receipt.failure ?? error.code ?? error.message}; ${diagnostics}`);
+    }
     const config = await readFile(path.join(execution.directory, "private/.codex/config.toml"), "utf8").catch(() => "");
     const mcpSection = config.includes("[mcp_servers.codegraph]");
     const setup = await readFile(path.join(execution.directory, "stdout.log"), "utf8").catch(() => "");
@@ -333,19 +338,31 @@ if (process.argv[2] === "--docker") {
     upstream.close();
   }
 } else {
-  const started = new Set();
+  let codexStarted = false;
+  let openCode;
   createServer(async (request, response) => {
     if (request.method === "GET" && request.url === "/readyz") return response.writeHead(200).end();
-    if (request.method !== "POST" || !["/codegraph", "/opencode"].includes(request.url) || started.has(request.url)) {
+    if (request.url === "/opencode") {
+      // The router HTTP client gives each request 30 seconds. The sealed
+      // launch has its own deadline and can finish after the initiating request.
+      if (request.method === "POST" && !openCode) {
+        openCode = { status: 202, body: "" };
+        void testLaunch(launches.find(launch => launch.mode === "opencode")).then(
+          receipt => { openCode = { status: 200, body: JSON.stringify([receipt]) }; },
+          error => { openCode = { status: 502, body: error.message }; },
+        );
+      }
+      if (openCode && ["GET", "POST"].includes(request.method)) {
+        return response.writeHead(openCode.status).end(openCode.body);
+      }
+    }
+    if (request.method !== "POST" || request.url !== "/codegraph" || codexStarted) {
       return response.writeHead(404).end();
     }
-    started.add(request.url);
+    codexStarted = true;
     try {
       const results = [];
-      const openCode = request.url === "/opencode";
-      for (const launch of launches.filter(launch => (launch.mode === "opencode") === openCode)) {
-        results.push(await testLaunch(launch));
-      }
+      for (const launch of launches.filter(launch => launch.mode !== "opencode")) results.push(await testLaunch(launch));
       response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(results));
     } catch (error) {
       response.writeHead(502).end(error.message);
