@@ -2,7 +2,7 @@ name: Verify the disposable Docker task browser
 
 on:
   pull_request:
-    branches: [main, codex/phase2-playwright-task-supervisor]
+    branches: [main, codex/phase2-playwright-task-supervisor, codex/phase2-playwright-docker-owner, codex/docker-playwright-frame-relay]
     paths:
       - '.github/workflows/docker-playwright-task.yml'
       - 'docker/runner.Dockerfile'
@@ -12,6 +12,8 @@ on:
       - 'docker/playwright-runtime/**'
       - 'packages/runner/src/docker-runner.ts'
       - 'apps/server/src/worker.ts'
+      - 'apps/server/src/docker-playwright-preview.ts'
+      - 'apps/server/src/http/playwright-preview.ts'
       - 'apps/server/src/prompts.ts'
       - 'apps/server/src/prompt-methodology.ts'
       - 'fixtures/docker-issue-plan/**'
@@ -53,3 +55,5 @@ jobs:
           echo "ISSUE_PLAN_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-playwright-task:fixture)" >> "$GITHUB_ENV"
       - name: Verify normal Issue execution and task-owned browser cleanup
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright
+      - name: Cancel an ordinary running browser task and verify teardown
+        run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --cancel-playwright

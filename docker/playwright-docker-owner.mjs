@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { constants } from "node:os";
+import { lstat, rename, rm, writeFile } from "node:fs/promises";
 import { startPlaywrightTaskSupervisor } from "./playwright-task-supervisor.mjs";
 
 const controller = new AbortController();
@@ -8,7 +9,37 @@ let child;
 let receivedSignal;
 let killTimer;
 let supervisor;
+let stopPreview;
 let exitCode = 1;
+
+async function publishPreview(readFrame) {
+  const directory = "/run/ci-agent-playwright-preview";
+  if (!(await lstat(directory)).isDirectory()) throw new Error("Missing task preview mount");
+  const destination = directory + "/frame.jpg";
+  const pending = directory + "/frame.pending";
+  let stopped = false;
+  let working;
+  const update = () => {
+    if (stopped || working) return;
+    working = (async () => {
+      const frame = readFrame();
+      if (!frame) return rm(destination, { force: true });
+      await writeFile(pending, frame.data, { mode: 0o644, flag: "wx" });
+      await rename(pending, destination);
+    })().catch(() => rm(destination, { force: true }).catch(() => {})).finally(async () => {
+      await rm(pending, { force: true }).catch(() => {});
+      working = undefined;
+    });
+  };
+  const timer = setInterval(update, 500);
+  timer.unref();
+  return async () => {
+    stopped = true;
+    clearInterval(timer);
+    await working;
+    await rm(destination, { force: true });
+  };
+}
 
 function terminate(signal) {
   if (receivedSignal) return;
@@ -26,7 +57,7 @@ for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, termina
 try {
   const [serialized, separator, executable, ...args] = process.argv.slice(2);
   if (separator !== "--" || !executable) throw new Error("Missing agent command");
-  const { taskId, artifactRoot, origins, proxyUrl, chromiumSandbox, recordVideo } = JSON.parse(serialized);
+  const { taskId, artifactRoot, origins, proxyUrl, chromiumSandbox, recordVideo, preview } = JSON.parse(serialized);
   const proxy = new URL(proxyUrl);
   if (!["http:", "https:"].includes(proxy.protocol) || proxy.href !== proxy.origin + "/"
       || !Array.isArray(origins) || origins.length === 0 || origins.length > 32) {
@@ -43,7 +74,7 @@ try {
   // destination policy even for requests that bypass Playwright interception.
   supervisor = await startPlaywrightTaskSupervisor(undefined, {
     taskId, artifactRoot, signal: controller.signal, permittedOrigins: [...allowed],
-    chromiumSandbox, recordVideo, proxy: { server: proxy.origin, bypass: "<-loopback>" },
+    chromiumSandbox, recordVideo, captureFrames: preview === true, proxy: { server: proxy.origin, bypass: "<-loopback>" },
     configureContext: async context => {
       await context.route("**/*", route => allowed.has(new URL(route.request().url()).origin)
         ? route.continue()
@@ -52,6 +83,7 @@ try {
     },
   });
 
+  if (preview === true) stopPreview = await publishPreview(supervisor.latestFrame);
   controller.signal.throwIfAborted();
   child = spawn(executable, args, { stdio: "inherit", env: { ...process.env, ...supervisor.env } });
   const [code, signal] = await once(child, "exit");
@@ -60,6 +92,7 @@ try {
   if (!receivedSignal) console.error("ci-agent: could not start the task browser owner or agent process");
 } finally {
   clearTimeout(killTimer);
+  await stopPreview?.().catch(() => undefined);
   try {
     await supervisor?.close();
   } catch {

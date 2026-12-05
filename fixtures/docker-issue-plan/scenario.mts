@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { writeSync } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { createDockerPlaywrightPreviewFrames } from "../../apps/server/src/docker-playwright-preview.ts";
 import { readBrowserArtifacts } from "../../apps/server/src/browser-artifacts.ts";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
@@ -36,6 +37,8 @@ import { startIssueGitLab } from "./gitlab.mts";
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const useAx = process.argv.includes("--ax");
 const playwright = process.argv.includes("--playwright");
+const cancelPlaywright = process.argv.includes("--cancel-playwright");
+assert(!cancelPlaywright || (playwright && !useAx));
 assert(!(useAx && playwright), "The Playwright pilot uses the ordinary disposable Docker route");
 const axHost = useAx ? process.env.AX_ISSUE_PLAN_HOST : undefined;
 if (useAx) assert(axHost, "The disposable AX Issue run requires the verified Kind node gateway");
@@ -62,7 +65,11 @@ const config = loadConfig({
   RUNNER_AX_PROJECTS: "", TASK_CONTROL_ENABLED: "false",
   RUNNER_IMAGE: image, RUNNER_DOCKER_NETWORK: "none", CODEGRAPH_INIT_ENABLED: "0",
   BROWSER_ARTIFACT_ROOT: playwright ? browserRoot : "",
-  ...(playwright ? { CODEGRAPH_INSTALL_ENABLED: "0" } : {}),
+  ...(playwright ? {
+    CODEGRAPH_INSTALL_ENABLED: "0",
+    GITLAB_OAUTH_CLIENT_ID: "fixture-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-oauth-client-secret",
+    GITLAB_USER_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
+  } : {}),
   WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: credentialRoot, CREDENTIALS_ROOT_HOST: credentialRoot,
   CODEX_EXECUTABLE: playwright ? "/opt/fixture/playwright-agent" : "/opt/fixture/fake-codex",
   PLANNOTATOR_EXECUTABLE: "/bin/false", PLANNOTATOR_ARTIFACT_DIR: join(root, "artifacts"),
@@ -93,8 +100,15 @@ const queue = createTaskQueue(undefined);
 const runner = ax?.backend.runner ?? new DockerAgentRunner();
 const user = { id: 1, username: "fixture", accessToken: "synthetic-oauth", email: "fixture@example.com",
   scopes: ["api", "write_repository"], accessTokenExpiresAt: new Date(Date.now() + 600_000).toISOString() };
-const userAuth = ax ? new GitLabUserAuth(config, store) : undefined;
+const viewerCookie = "ci_agent_session=synthetic-preview-only";
+const ownerCookie = "ci_agent_session=synthetic-cancel-owner";
+const viewer = { ...user, id: 2, username: "preview-viewer", scopes: ["read_api"] };
+const userAuth = ax || playwright ? new GitLabUserAuth(config, store) : undefined;
 if (userAuth) {
+  if (playwright) userAuth.authenticate = async request => {
+    if (request.headers.cookie === viewerCookie) return viewer;
+    if (request.headers.cookie === ownerCookie) return user;
+  };
   userAuth.authenticateUserId = async id => id === user.id ? user : undefined;
   userAuth.hasProjectAccess = async actor => actor.id === user.id;
 }
@@ -111,16 +125,23 @@ const worker = await createEnforceWorker(store, config, runner, reporter, {
     assert.equal(task.project.id, 1);
     assert.equal(task.issue?.iid, 7);
     // The disposable fixture runs as root and has no external network.
-    return { origins: ["http://issue-browser.invalid"], proxyUrl: "http://127.0.0.1:17891", chromiumSandbox: false };
+    return { origins: ["http://issue-browser.invalid"], proxyUrl: "http://127.0.0.1:17891", chromiumSandbox: false, preview: true };
   } } : {}),
-  ...(userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
+  ...(ax && userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
 });
 let deliveredTaskId: string | undefined;
-queue.start({ processTask(taskId) {
+let finishedTaskId: string | undefined;
+queue.start({ async processTask(taskId) {
   deliveredTaskId = taskId;
-  return worker.processTask(taskId);
+  try {
+    await worker.processTask(taskId);
+  } finally {
+    finishedTaskId = taskId;
+  }
 }, processReportRetry: (taskId, now) => worker.processReportRetry(taskId, now) });
-const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client, userAuth, statusReporter: reporter });
+const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client, userAuth, statusReporter: reporter,
+  ...(playwright ? { playwrightPreviewFrames: createDockerPlaywrightPreviewFrames(config) } : {}),
+});
 const containers = () => execFileSync("docker", ["ps", "-aq", "--filter", `ancestor=${image}`], { encoding: "utf8" }).trim();
 const actorTasks: Array<{ taskId: string; ref: ReturnType<typeof taskAxSandboxRef>; actorUid: string }> = [];
 assert.equal(containers(), "");
@@ -143,6 +164,11 @@ async function command(note: string, id: number, status: TaskStatus) {
   assert(queued);
   let previousProgress = "";
   let firstRetryWait = false;
+  let previewSeen = false;
+  let lastFrameStatus: number | undefined;
+  const expectPreview = playwright && note === "/plan approve";
+  const frameUrl = `/api/tasks/${taskId}/playwright-preview.jpg`;
+  const viewerHeaders = { cookie: viewerCookie, origin: config.publicBaseUrl, "sec-fetch-site": "same-origin" };
   for (let attempt = 0; attempt < (ax ? 720 : 240); attempt++) {
     const task = await store.getTask(taskId);
     assert(task);
@@ -161,9 +187,58 @@ async function command(note: string, id: number, status: TaskStatus) {
         previousProgress = progress;
       }
     }
+    if (expectPreview && !previewSeen && task.status === "RUNNING" && task.runOwner) {
+      const response = await app.inject({ url: frameUrl, headers: viewerHeaders });
+      if (response.statusCode !== lastFrameStatus) {
+        lastFrameStatus = response.statusCode;
+        console.log(`docker-preview stage=${step} frame_status=${lastFrameStatus}`);
+      }
+      if (response.statusCode === 200) {
+        assert.equal(response.headers["content-type"], "image/jpeg");
+        assert.equal(response.rawPayload.subarray(0, 2).toString("hex"), "ffd8");
+        const anonymous = (await app.inject({ url: frameUrl })).statusCode;
+        const detail = (await app.inject({ url: `/api/tasks/${taskId}`, headers: viewerHeaders })).statusCode;
+        console.log(`docker-preview stage=${step} anonymous_status=${anonymous} nonmember_detail_status=${detail}`);
+        assert.equal(anonymous, 401);
+        assert.equal(detail, 404);
+        previewSeen = true;
+        if (status === "CANCELLED") {
+          step = "cancel-active-browser-task";
+          assert.match(containers(), /^[a-f0-9]{12,64}$/);
+          const url = `/api/tasks/${taskId}/cancel`;
+          const denied = await app.inject({ method: "POST", url, headers: viewerHeaders });
+          assert.equal(denied.statusCode, 403);
+          const cancelled = await app.inject({ method: "POST", url, headers: { ...viewerHeaders, cookie: ownerCookie } });
+          assert.equal(cancelled.statusCode, 200);
+          assert.equal(cancelled.json().cancelled, true);
+        } else {
+          const previewRoot = join(browserRoot, ".playwright-preview");
+          const mounts = await readdir(previewRoot);
+          assert.equal(mounts.length, 1);
+          assert.match(mounts[0]!, /^[a-f0-9]{64}$/);
+          await writeFile(join(previewRoot, mounts[0]!, "fixture-preview-observed"), "observed");
+        }
+      } else {
+        assert.equal(response.statusCode, 204);
+      }
+    }
     if (task.status === status) {
+      if (status === "CANCELLED" && finishedTaskId !== taskId) {
+        await sleep(250);
+        continue;
+      }
       assert.equal(task.headSha, git.head);
       assert(task.workspacePath);
+      if (expectPreview) {
+        if (!previewSeen) {
+          const logs = await store.getLogs(taskId);
+          const browserEntered = logs.some(log => log.message.includes("Docker task browser fixture used the scoped proxy"));
+          console.error(`docker-preview stage=${step} task_status=${task.status} browser_entered=${browserEntered}`);
+        }
+        assert(previewSeen);
+        assert.equal((await app.inject({ url: frameUrl, headers: viewerHeaders })).statusCode, 404);
+        assert.deepEqual(await readdir(join(browserRoot, ".playwright-preview")), []);
+      }
       if (ax) {
         const checkpoint = task.runnerExecution;
         assert(checkpoint && checkpoint.backend === "ax" && checkpoint.phase === "exited");
@@ -283,54 +358,62 @@ try {
   assert.equal(planHash(markdown), secondArtifact.planHash);
   assert(!(await store.getLogs(second.id)).some(log => log.stream === "stdout" && log.message.includes(marker)));
 
-  step = "first-approval";
-  const failed = await command("/plan approve", 103, "FAILED");
-  assert((await store.getLogs(failed.id)).some(log => log.message.includes("issue retry fixture stopped before writeback")));
-  assert.deepEqual(git.drafts, []);
-  if (ax) {
-    step = "release-before-retry";
-    assert.equal(actorTasks.length, 3);
-    await releaseProvenActors(actorTasks);
-  }
-  step = "retry-approval";
-  const retry = await command("/plan approve", 104, "COMPLETED");
-  assert.notEqual(retry.id, failed.id);
-  assert((await store.getLogs(retry.id)).some(log => log.message.includes("issue retry observed a clean workspace")));
-  for (const task of [failed, retry]) {
-    const approved = (task.payload as { approvedPlan: { artifactId: string; planHash: string; previousTaskId?: string } }).approvedPlan;
-    assert.equal(approved.artifactId, secondArtifact.id);
-    assert.equal(approved.planHash, secondArtifact.planHash);
-    assert.equal(approved.previousTaskId, task.id === retry.id ? failed.id : undefined);
-  }
-  assert.equal(git.drafts.length, 1);
-  const branch = `ci-agent/issue-7-task-${retry.id.slice(0, 8)}`;
-  assert.equal(git.drafts[0]?.source_branch, branch);
-  assert.match(git.show(branch, "E2E_IMPLEMENTATION.md"), /Generated deterministically by fake-codex/);
-  assert.equal((await store.getIssuePlanArtifact(secondArtifact.id))?.draftMergeRequestIid, 1);
-  if (playwright) {
-    step = "verify-task-browser-artifacts";
-    for (const task of [failed, retry]) {
-      const taskDir = join(browserRoot, task.id);
-      assert((await store.getLogs(task.id)).some(log => log.message.includes("Docker task browser fixture used the scoped proxy")));
-      // The disposable Docker runner writes owner-only receipts as container root.
-      execFileSync("sudo", ["chown", "-R", fixtureUid, taskDir]);
-      const receipt = await readBrowserArtifacts(taskDir);
-      assert(receipt.available);
-      const open = receipt.operations.find(operation => operation.action === "open");
-      assert(open?.screenshotPath && open.videoPath);
-      assert(open.videoPath.endsWith("/videos/session.webm"));
-      assert(receipt.operations.some(operation => operation.action === "end" && operation.status === "ok"));
-      assert.equal((await readFile(join(taskDir, open.screenshotPath))).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
-      assert.equal((await readFile(join(taskDir, open.videoPath))).subarray(0, 4).toString("hex"), "1a45dfa3");
+  if (cancelPlaywright) {
+    step = "approve-before-live-cancellation";
+    const cancelled = await command("/plan approve", 103, "CANCELLED");
+    assert.equal(cancelled.runOwner, undefined);
+    assert.deepEqual(git.drafts, []);
+    console.log("Cancelled an ordinary Docker Issue task with an active browser and removed its container, workspace and preview");
+  } else {
+    step = "first-approval";
+    const failed = await command("/plan approve", 103, "FAILED");
+    assert((await store.getLogs(failed.id)).some(log => log.message.includes("issue retry fixture stopped before writeback")));
+    assert.deepEqual(git.drafts, []);
+    if (ax) {
+      step = "release-before-retry";
+      assert.equal(actorTasks.length, 3);
+      await releaseProvenActors(actorTasks);
     }
-    console.log("Docker task browser fixture finalized two task-owned recordings before removing their containers");
+    step = "retry-approval";
+    const retry = await command("/plan approve", 104, "COMPLETED");
+    assert.notEqual(retry.id, failed.id);
+    assert((await store.getLogs(retry.id)).some(log => log.message.includes("issue retry observed a clean workspace")));
+    for (const task of [failed, retry]) {
+      const approved = (task.payload as { approvedPlan: { artifactId: string; planHash: string; previousTaskId?: string } }).approvedPlan;
+      assert.equal(approved.artifactId, secondArtifact.id);
+      assert.equal(approved.planHash, secondArtifact.planHash);
+      assert.equal(approved.previousTaskId, task.id === retry.id ? failed.id : undefined);
+    }
+    assert.equal(git.drafts.length, 1);
+    const branch = `ci-agent/issue-7-task-${retry.id.slice(0, 8)}`;
+    assert.equal(git.drafts[0]?.source_branch, branch);
+    assert.match(git.show(branch, "E2E_IMPLEMENTATION.md"), /Generated deterministically by fake-codex/);
+    assert.equal((await store.getIssuePlanArtifact(secondArtifact.id))?.draftMergeRequestIid, 1);
+    if (playwright) {
+      step = "verify-task-browser-artifacts";
+      for (const task of [failed, retry]) {
+        const taskDir = join(browserRoot, task.id);
+        assert((await store.getLogs(task.id)).some(log => log.message.includes("Docker task browser fixture used the scoped proxy")));
+        // The disposable Docker runner writes owner-only receipts as container root.
+        execFileSync("sudo", ["chown", "-R", fixtureUid, taskDir]);
+        const receipt = await readBrowserArtifacts(taskDir);
+        assert(receipt.available);
+        const open = receipt.operations.find(operation => operation.action === "open");
+        assert(open?.screenshotPath && open.videoPath);
+        assert(open.videoPath.endsWith("/videos/session.webm"));
+        assert(receipt.operations.some(operation => operation.action === "end" && operation.status === "ok"));
+        assert.equal((await readFile(join(taskDir, open.screenshotPath))).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+        assert.equal((await readFile(join(taskDir, open.videoPath))).subarray(0, 4).toString("hex"), "1a45dfa3");
+      }
+      console.log("Docker task browser fixture finalized two task-owned recordings before removing their containers");
+    }
+    if (ax) {
+      step = "release-actors";
+      assert.equal(actorTasks.length, 4);
+      await releaseProvenActors(actorTasks.slice(3));
+    }
+    console.log(`${ax ? "AX" : "Docker"} Issue fixture completed image=${image} base=${git.head} drafts=1`);
   }
-  if (ax) {
-    step = "release-actors";
-    assert.equal(actorTasks.length, 4);
-    await releaseProvenActors(actorTasks.slice(3));
-  }
-  console.log(`${ax ? "AX" : "Docker"} Issue fixture completed image=${image} base=${git.head} drafts=1`);
 } catch (error) {
   failedScenario = true;
   const category = error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name) ? "deadline" : failure;
