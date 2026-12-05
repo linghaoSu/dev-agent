@@ -203,7 +203,7 @@ export async function verifyHostedWebtty(input: {
   const inputWrites: Array<{ bytes: number; state: "sent" | "confirmed" | "failed" }> = [];
   const writeProcessInput = backend.worker.guest.writeProcessInput.bind(backend.worker.guest);
   backend.worker.guest.writeProcessInput = async (...args: Parameters<typeof writeProcessInput>) => {
-    if (inputWrites.length >= 4 || args[1] !== terminalInput?.processId || !isDeepStrictEqual(args[0], terminalInput.task)) {
+    if (args[1] !== terminalInput?.processId || !isDeepStrictEqual(args[0], terminalInput.task)) {
       return writeProcessInput(...args);
     }
     const write = { bytes: Buffer.byteLength(args[2]), state: "sent" as "sent" | "confirmed" | "failed" };
