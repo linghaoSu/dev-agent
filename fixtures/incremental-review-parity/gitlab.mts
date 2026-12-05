@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { Task } from "@ci-agent/shared";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
-import { computeDiffSnapshot } from "../../apps/server/src/modules/review-view/diff.ts";
 import { gitHttp } from "../docker-issue-plan/gitlab.mts";
 import { seedIncrementalReviewHistory } from "./scenario.mts";
 
@@ -174,7 +173,6 @@ export async function startIncrementalGitLab(input: {
   const client = new GitLabClient({ baseUrl: origin, token: botToken });
   return {
     origin, client, project, driver, reviewer, botToken,
-    snapshotAt: (headSha: string) => computeDiffSnapshot({ cwd: bare, headSha, baseSha: history.base, startSha: history.base }),
     firstReviewNote: { object_kind: "note", event_type: "note", project, user: driver, merge_request: await mr(),
       object_attributes: { ...sourceNote, action: "create", note: sourceNote.body, noteable_type: "MergeRequest",
         noteable_id: mrId, noteable_iid: iid, created_at: new Date().toISOString() } },

@@ -38,7 +38,7 @@ try {
   const source = join(root, "source");
   const credentials = join(root, "credentials");
   await mkdir(source);
-  await mkdir(join(credentials, enforceCredentialId("codex")), { recursive: true });
+  await mkdir(join(credentials, enforceCredentialId("codex"), "sessions"), { recursive: true, mode: 0o700 });
   const history = await seedIncrementalReviewHistory(source);
   gitlab = await startIncrementalGitLab({ root: join(root, "gitlab"), source, history, projectId, iid });
   const config = loadConfig({
