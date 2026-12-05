@@ -19,7 +19,7 @@ import { cleanupTaskAxNativeAgent } from "./ax-task-agent.ts";
 import { runAxExecution } from "./ax-execution.ts";
 import type { AxControlledBackendStopAdapter } from "./ax-controlled-backend-stop.ts";
 import type { ControlledRuntimeRecord } from "./task-control-types.ts";
-import { axControlClientOptions, axGuestClientOptions } from "./ax-client-options.ts";
+import { axControlClientOptions, axGuestClientOptions } from "./runtime/ax/client-options.ts";
 import { AxToolSandboxInvocation } from "./container-exec/ax-tool-sandbox-invocation.ts";
 import { sweepAxToolSandboxRetirement } from "./container-exec/ax-tool-sandbox-retirement.ts";
 import { AxToolSandboxStore } from "./container-exec/ax-tool-sandbox-store.ts";
