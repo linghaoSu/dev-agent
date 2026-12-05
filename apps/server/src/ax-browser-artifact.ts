@@ -6,7 +6,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { databaseClock } from "./prisma-store.ts";
 import type { RunnerExecutionCheckpoint, Task } from "@ci-agent/shared";
 import { AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
-import { sameAxExecution } from "./ax-execution.ts";
+import { sameAxExecution } from "./runtime/ax/execution/checkpoint.ts";
 import { browserTaskArtifactDir } from "./runner-options.ts";
 import type { AppConfig } from "./config.ts";
 import type { TaskQueueStore } from "./store.ts";
