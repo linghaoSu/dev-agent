@@ -1,7 +1,7 @@
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
-import { AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
-import type { IncrementalReviewGitEvidence } from "./review-incremental.ts";
+import { AX_WORKSPACE_ROOT } from "../../../ax-workspace.ts";
+import type { IncrementalReviewGitEvidence } from "../../../review-incremental.ts";
 
 const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
 const MAX_DIFF_BYTES = 768 * 1024;
