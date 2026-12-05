@@ -213,6 +213,7 @@ export async function verifyStatelessQuestions(input: {
     }, async () => {
       const workspaceRoot = path.join(directory, "application");
       await mkdir(workspaceRoot, { mode: 0o700 });
+      let responseCount = 0;
       await verifyPrivateQuestionApplication({ database, imageId: input.imageId, credentialRoot, workspaceRoot,
         providerAccess: { userAuth: { ...input.providerAccess.userAuth, enabled: true },
           gitlabForUser: input.providerAccess.gitlabForUser, projectAccess: input.providerAccess.projectAccess },
@@ -221,8 +222,11 @@ export async function verifyStatelessQuestions(input: {
           assert.equal(init?.redirect, "error");
           assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${expectedKey}`);
           proxyPosts++;
-          return fetch(upstream, init);
+          const response = await fetch(upstream, init);
+          responseCount++;
+          return response;
         },
+        responseCount: () => responseCount,
         async expectPrompt(taskId, text) {
           const pin = await database.privateTasks.readPendingDockerAdmission(taskId);
           assert(pin);

@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { execFile, fork } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { createRequire } from "node:module";
 import { lstat, rename } from "node:fs/promises";
 import path from "node:path";
 import { createServer } from "node:http";
@@ -35,6 +36,7 @@ export async function verifyPrivateQuestionApplication(input: {
   };
   modelUpstream: typeof fetch;
   expectPrompt(taskId: string, text: string): Promise<void>;
+  responseCount(): number;
 }) {
   const { database } = input;
   const { tasks, viewer, selection, project, mergeRequest } = database;
@@ -97,7 +99,9 @@ export async function verifyPrivateQuestionApplication(input: {
     privateReviewQuestions: { questions: composition.questions, privateTasks: composition.privateTasks, docker: composition.docker,
       axAvailable: false, handlers: { forTrigger: () => ({ kind: "agent" }) }, expiresAt: () => new Date(Date.now() + 120_000) },
   });
+  let deliveredTaskId: string | undefined;
   const handleDelivery = async (taskId: string) => {
+    deliveredTaskId = taskId;
     try {
       await worker.processTask(taskId);
       processed.resolve();
@@ -123,20 +127,68 @@ export async function verifyPrivateQuestionApplication(input: {
         viewTaskId: selection.viewTaskId, anchor: selection.anchor }),
     });
     assert.equal((await submit(owner + 2, randomUUID())).status, 401);
+    const since = Math.floor(Date.now() / 1000);
+    const firstResponseCount = input.responseCount();
     const response = await submit(owner, requestId);
     assert.equal(response.status, 202);
     const { id } = await response.json();
     const taskId = await queued.promise;
     const timeout = AbortSignal.timeout(30_000);
-    for (;;) {
-      timeout.throwIfAborted();
-      const visible = (await read(owner)).questions.find((item: { id: string }) => item.id === id);
-      if (visible?.status === "COMPLETED") {
-        assert.equal(typeof visible.answer, "string");
-        break;
+    try {
+      for (;;) {
+        timeout.throwIfAborted();
+        const visible = (await read(owner)).questions.find((item: { id: string }) => item.id === id);
+        if (visible?.status === "COMPLETED") {
+          assert.equal(typeof visible.answer, "string");
+          break;
+        }
+        assert.notEqual(visible?.status, "FAILED");
+        await delay(50, undefined, { signal: timeout });
       }
-      assert.notEqual(visible?.status, "FAILED");
-      await delay(50, undefined, { signal: timeout });
+    } catch (error) {
+      if (timeout.aborted) {
+        const result = async <T>(read: () => Promise<T>) => Promise.race([
+          Promise.resolve().then(read).catch(() => undefined),
+          delay(2_000, undefined, { ref: false }),
+        ]);
+        const [task, bull, containerStarted] = await Promise.all([
+          result(() => tasks.getTask(taskId)),
+          result(async () => {
+            // Use the same BullMQ package and stable job ID as the server adapter.
+            const require = createRequire(new URL("../../apps/server/package.json", import.meta.url));
+            const { Queue } = require("bullmq");
+            const Redis = require("ioredis").default;
+            const connection = new Redis(redis, { connectTimeout: 1_000, maxRetriesPerRequest: 0, retryStrategy: () => null });
+            const observer = new Queue(queueOptions.name, { connection });
+            try {
+              const [job, workerCount] = await Promise.all([observer.getJob(taskId), observer.getWorkersCount()]);
+              return { jobState: job ? await job.getState() : "absent", workerPresent: workerCount > 0 };
+            } finally {
+              connection.disconnect();
+              await observer.close();
+            }
+          }),
+          result(async () => {
+            const execution = await database.readInterruptedExecution(taskId);
+            if (!execution || !/^[a-f0-9]{64}$/.test(execution.containerId)) return undefined;
+            const { stdout } = await exec("docker", ["--host", "unix:///var/run/docker.sock", "events",
+              "--since", String(since), "--until", String(Math.ceil(Date.now() / 1000)),
+              "--filter", `container=${execution.containerId}`, "--filter", "event=start", "--format", "{{.Actor.ID}}"],
+              { timeout: 1_750 });
+            return stdout.trim().split("\n").includes(execution.containerId);
+          }),
+        ]);
+        console.error("docker-private-first-answer-timeout", JSON.stringify({
+          taskStatus: task?.status ?? "unknown",
+          claimPresent: task ? Boolean(task.runOwner) : null,
+          jobState: bull?.jobState ?? "unknown",
+          workerPresent: bull?.workerPresent ?? null,
+          deliveryEntered: deliveredTaskId === taskId,
+          containerStarted: containerStarted ?? null,
+          responseCount: input.responseCount() - firstResponseCount,
+        }));
+      }
+      throw error;
     }
     assert.equal((await read(owner + 1)).questions.some((item: { id: string }) => item.id === id), false);
     await database.assertNoTaskContext(taskId, question);
