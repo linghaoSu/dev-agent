@@ -57,7 +57,10 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
   const app = await createEnforceServerApp({ config, store, runner: runtime.runner, queue, gitlabClient: gitlab, userAuth,
     statusReporter: reporter, modulePorts: ports });
   const submitWebhook: ReviewUpdate["submitWebhook"] = payload => app.inject({ method: "POST", url: "/gitlab/webhook",
-    headers: config.webhookSecret ? { "x-gitlab-token": config.webhookSecret } : {},
+    headers: {
+      "content-type": "application/json",
+      ...(config.webhookSecret ? { "x-gitlab-token": config.webhookSecret } : {}),
+    },
     payload: JSON.stringify(payload),
   });
   queue.start({ processTask: id => worker.processTask(id), processReportRetry: (id, now) => worker.processReportRetry(id, now) });
