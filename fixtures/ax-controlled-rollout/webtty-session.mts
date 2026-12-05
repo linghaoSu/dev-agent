@@ -418,6 +418,11 @@ export async function verifyHostedWebtty(input: {
     console.log("WebTTY fixture: authenticated task, pinned native PTY changed twice, same process on reconnect, native response and close verified");
 
     const firstSession = row.id;
+    const archived = await db.axSessionHistoryArchive.findFirst({
+      where: { taskId, sourceSessionId: firstSession, gitlabUserId: 1, executionId: after.execution.executionId },
+      select: { status: true, reason: true },
+    });
+    assert.deepEqual(archived, { status: "resumed", reason: null }, "The stopped native session must have an enabled history archive");
     row = await open();
     assert.notEqual(row.id, firstSession);
     // Shorten only this isolated PostgreSQL fixture row before it has a native process.
@@ -429,6 +434,8 @@ export async function verifyHostedWebtty(input: {
     const expiring = attach(owner);
     const expiryProcess = await resize(expiring, 100, 33);
     assert.notEqual(expiryProcess.execution.executionId, after.execution.executionId);
+    await until("previous reply restored in the new native process", () => expiring.hasReply("WEBTTY_FIXTURE_RESPONSE") || undefined);
+    console.log("WebTTY fixture: original reply restored from the archive in a distinct native process");
     exitedBeforeDelete = false;
     cleanupState = undefined;
     stopReceipts.length = 0;
