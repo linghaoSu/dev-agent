@@ -364,17 +364,24 @@ async function command(note: string, id: number, status: TaskStatus) {
       }
       const { execution, processId } = cancelledExecution;
       const guest = ax.backend.worker.guest;
+      step = "verify-cancelled-agent-exit";
       const stopped = await guest.getProcess(execution.task, processId);
       assert.equal(stopped.state, "PROCESS_STATE_EXITED");
       const receipt = await readAxExecutionReceipt(guest, execution);
       assert(receipt && receipt.exitCode === stopped.exitCode);
       if (independent) {
+        step = "verify-cancelled-publisher-retirement";
         assert(previewPublisher);
         assert.equal(await ax.backend.worker.client.getTask(previewPublisher), undefined);
+        step = "verify-cancelled-publisher-artifacts";
         const detail = await app.inject({ url: `/api/tasks/${taskId}`, headers: { ...viewerHeaders, cookie: ownerCookie } });
         assert.equal(detail.statusCode, 200);
         const opened = detail.json().browserArtifacts.operations.find((operation: { action?: string }) => operation.action === "open");
+        if (!opened?.screenshotUrl || !opened.videoUrl) {
+          await logBrowserOutcome(task, previewSeen);
+        }
         assert(opened?.screenshotUrl && opened?.videoUrl);
+        step = "verify-cancelled-recording-playback";
         const denied = await app.inject({ url: opened.videoUrl, headers: viewerHeaders });
         assert.equal(denied.statusCode, 404);
         const playback = await app.inject({ url: opened.videoUrl,
@@ -388,6 +395,7 @@ async function command(note: string, id: number, status: TaskStatus) {
           }
         }, isAxReadFileNotFoundError);
       }
+      step = "verify-cancelled-browser-visibility";
       assert.equal((await app.inject({ url: frameUrl, headers: viewerHeaders })).statusCode, 404);
       assert.equal(await ax.backend.worker.db.axCredentialReservation.count({ where: { taskId } }), 0);
       assert.deepEqual(git.drafts, []);
@@ -406,6 +414,7 @@ async function command(note: string, id: number, status: TaskStatus) {
           continue;
         }
         if (independent) {
+          if (!previewSeen) await logBrowserOutcome(task, previewSeen);
           assert(previewPublisher);
           assert.equal(await ax.backend.worker.client.getTask(previewPublisher), undefined);
         }
@@ -461,23 +470,7 @@ async function command(note: string, id: number, status: TaskStatus) {
     }
     if (task.status !== "RUNNING" && task.status !== "PENDING") {
       if (expectPreview || expectAxPreview) {
-        const logs = await store.getLogs(taskId);
-        const hasLog = (marker: string) => logs.some(log => log.message.includes(marker));
-        const reason = task.errorMessage ?? "";
-        const runnerExit = /^Runner exited with code (\d{1,3})(?::|$)/.exec(reason)?.[1];
-        const failedPhase = /browser publisher|browser command relay|AX browser requires/i.test(reason) ? "publisher" :
-          runnerExit !== undefined ? "agent_exit" :
-          reason.includes("approved plan artifact") ? "approval" :
-          reason.includes("GitLab API") ? "gitlab" : "unclassified";
-        const browserStep = logs.map(log => /Task browser fixture failed step=(proxy|open|fill|read|preview)\b/.exec(log.message)?.[1]).find(Boolean);
-        console.error("playwright-preview unexpected_terminal " + JSON.stringify({
-          backend: ax ? "ax" : "docker", status: task.status, workerPhase: task.workerPhase,
-          previewSeen, failedPhase, runnerExit, browserStep,
-          browserWorkflowFinished: hasLog("Task browser fixture used the scoped proxy"),
-          cleanRetryWorkspace: hasLog("issue retry observed a clean workspace"),
-          publisherCleanupFailed: hasLog("task browser cleanup did not finish"),
-          draftCount: git.drafts.length,
-        }));
+        await logBrowserOutcome(task, previewSeen);
       }
       failure = "unexpected_terminal";
       throw new Error("Issue fixture reached an unexpected terminal status");
@@ -486,6 +479,28 @@ async function command(note: string, id: number, status: TaskStatus) {
   }
   failure = "terminal_wait";
   throw new Error("Issue fixture Task exceeded the terminal wait");
+}
+
+async function logBrowserOutcome(task: Task, previewSeen: boolean): Promise<void> {
+  const logs = await store.getLogs(task.id);
+  const hasLog = (marker: string) => logs.some(log => log.message.includes(marker));
+  const reason = task.errorMessage ?? "";
+  const runnerExit = /^Runner exited with code (\d{1,3})(?::|$)/.exec(reason)?.[1];
+  const failedPhase = /browser publisher|browser command relay|AX browser requires/i.test(reason) ? "publisher" :
+    runnerExit !== undefined ? "agent_exit" :
+    reason.includes("approved plan artifact") ? "approval" :
+    reason.includes("GitLab API") ? "gitlab" : "unclassified";
+  const browserStep = logs.map(log => /Task browser fixture failed step=(proxy|open|fill|read|preview)\b/.exec(log.message)?.[1]).find(Boolean);
+  console.error("playwright-preview outcome " + JSON.stringify({
+    backend: ax ? "ax" : "docker", status: task.status, workerPhase: task.workerPhase,
+    previewSeen, failedPhase, runnerExit, browserStep, browserRequests, refusedBrowserRequests,
+    browserWorkflowFinished: hasLog("Task browser fixture used the scoped proxy"),
+    plannedFirstFailure: hasLog("issue retry fixture stopped before writeback"),
+    cleanRetryWorkspace: hasLog("issue retry observed a clean workspace"),
+    publisherCleanupFailed: hasLog("task browser cleanup did not finish") ||
+      hasLog("AX browser publisher did not finish") || hasLog("AX browser recording finalization failed"),
+    draftCount: git.drafts.length,
+  }));
 }
 
 async function releaseProvenActors(targets: typeof actorTasks) {

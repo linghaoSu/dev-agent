@@ -2088,7 +2088,9 @@ export class Worker {
                   timeoutMs: ax.timeoutMs, redactor: browserToken ? composeRedactors(state.persistRedactor,
                     createTaskRedactor({ secrets: [browserToken], patterns: false })) : state.persistRedactor });
             } catch (error) {
-              await browser?.complete(false).catch(() => undefined);
+              await browser?.complete(false).catch((cleanupError) => {
+                sink("system", `AX browser recording finalization failed: ${state.persistRedactor.redact(messageFromError(cleanupError))}`);
+              });
               throw error;
             }
             if (browser) {
