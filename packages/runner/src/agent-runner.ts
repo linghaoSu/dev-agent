@@ -1,12 +1,78 @@
 import type { EventEmitter } from "node:events";
-import type {
-  AuthCheckOptions,
-  ExecutePromptOptions,
-  InteractiveLoginOptions,
-  InteractiveSessionOptions,
-  PersistentContainerOptions,
-  RunnerEvents,
-} from "./docker-runner.ts";
+import type { AgentName } from "@ci-agent/shared";
+import type { ExecutePromptOptions, PersistentContainerOptions } from "./docker-runner.ts";
+
+export interface RunnerVolumeMount {
+  source: string;
+  destination: string;
+  readOnly?: boolean;
+}
+
+export interface InteractiveSessionOptions {
+  taskId: string;
+  agent: AgentName;
+  projectPath: string;
+  sourceBranch?: string;
+  runnerImage: string;
+  env?: Record<string, string>;
+  secretEnv?: Record<string, string>;
+  executables?: Partial<Record<AgentName, string>>;
+  volumeMounts?: RunnerVolumeMount[];
+  dockerNetwork?: string;
+  containerName?: string;
+  workspaceHostPath?: string;
+  workspaceContainerPath?: string;
+  /** Per-launch `-c` overrides for codex; see RunnerCommandOptions. */
+  codexConfigOverrides?: string[];
+  /** Extra CLI flags for claude/opencode (see RunnerCommandOptions.extraArgs). */
+  extraArgs?: string[];
+}
+
+/**
+ * A credential interactive-login container (#82 P2-9). Deliberately NOT an
+ * `InteractiveSessionOptions`: there is no task, no project, no workspace and
+ * no GitLab token — the container exists only to run one CLI's own login flow
+ * against one mounted credential directory. The command is passed in whole
+ * because which subcommand logs an agent in is a server-side decision the
+ * runner must not guess.
+ */
+export interface InteractiveLoginOptions {
+  /** Container name; also the `--name` and the handle the caller stops it by. */
+  containerName: string;
+  agent: AgentName;
+  runnerImage: string;
+  /** Complete login argv, executable included. */
+  command: string[];
+  env?: Record<string, string>;
+  volumeMounts?: RunnerVolumeMount[];
+  dockerNetwork?: string;
+  labels: Record<string, string>;
+}
+
+export interface AuthCheckOptions {
+  taskId: string;
+  agent: AgentName;
+  runnerImage: string;
+  env?: Record<string, string>;
+  executables?: Partial<Record<AgentName, string>>;
+  volumeMounts?: RunnerVolumeMount[];
+  dockerNetwork?: string;
+  containerName?: string;
+  workspaceHostPath?: string;
+  workspaceContainerPath?: string;
+  abortSignal?: AbortSignal;
+  /**
+   * Ask the provider whether it accepts the login instead of only reading the
+   * local credential file (see `buildLiveAuthCheckCommand`). For the console's
+   * credential verify; ignored for agents without a provider-side check.
+   */
+  live?: boolean;
+}
+
+export interface RunnerEvents {
+  onStdout: (line: string) => void;
+  onStderr: (line: string) => void;
+}
 
 /**
  * Which sandbox backend executes agent work. `docker` (the compose deployment:
