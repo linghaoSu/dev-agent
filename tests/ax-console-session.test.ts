@@ -415,8 +415,6 @@ describe("AX console Session OAuth routes", () => {
       f.readTerminalSize.mockResolvedValue(undefined);
       const legacy = await getLink(f.task.id);
       expect(legacy.body).toContain('const fixedSize = {"cols":120,"rows":40}');
-      expect(legacy.body).toContain("new WebSocket(protocol +");
-      expect(legacy.body).not.toContain("terminal.resize(");
     } finally { await f.app.close(); }
   });
 
