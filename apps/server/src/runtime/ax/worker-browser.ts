@@ -34,14 +34,13 @@ export async function startWorkerAxBrowser(input: {
     return {
       env: relay.env,
       async complete(publish) {
-        try {
-          await relay.close();
-        } finally {
-          await browser.close();
+        const [relayExit, publisherExit] = await Promise.allSettled([relay.close(), browser.close()]);
+        if (publisherExit.status === "rejected") throw publisherExit.reason;
+        const cancelled = (await store.getTask(taskId))?.status === "CANCELLED";
+        if (publish || cancelled) {
+          await importAxBrowserPublisherArtifacts({ store, db: ax.db, guest: ax.guest, config, lease, publisher });
         }
-        if (publish) {
-          await importAxBrowserPublisherArtifacts({ store, db: ax.db, guest: ax.guest, config, lease, publisher, signal });
-        }
+        if (!cancelled && relayExit.status === "rejected") throw relayExit.reason;
       },
     };
   } catch (error) {

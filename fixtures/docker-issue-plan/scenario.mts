@@ -43,7 +43,7 @@ const useAx = process.argv.includes("--ax");
 const playwright = process.argv.includes("--playwright");
 const cancelPlaywright = process.argv.includes("--cancel-playwright");
 const independent = process.argv.includes("--independent-publisher");
-assert(!independent || (useAx && playwright && !cancelPlaywright));
+assert(!independent || (useAx && playwright));
 if (cancelPlaywright) assert(playwright, "Cancellation requires Playwright");
 if (useAx && playwright) assert.equal(process.env.FIXTURE_AX_PLAYWRIGHT, "1");
 const dockerPreview = playwright && !useAx;
@@ -245,6 +245,10 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert.equal(browserPreviewStatus, "ready");
         assert.equal(browserPreviewUrl, `/web/tasks/${taskId}/playwright-preview`);
         assert.equal((await app.inject({ url: browserPreviewUrl, headers: viewerHeaders })).statusCode, 200);
+        if (independent) {
+          previewPublisher = axBrowserPublisherRef(task);
+          assert(previewPublisher && previewPublisher.name !== execution.task.name);
+        }
         if (status === "CANCELLED") {
           step = "cancel-running-browser";
           const processId = task.runnerExecution.processId;
@@ -284,8 +288,7 @@ async function command(note: string, id: number, status: TaskStatus) {
           cancelledExecution = { execution, processId };
         } else {
           if (independent) {
-            previewPublisher = axBrowserPublisherRef(task);
-            assert(previewPublisher && previewPublisher.name !== execution.task.name && task.workspacePath);
+            assert(task.workspacePath);
             await ax.backend.worker.guest.writeFile(execution.task, join(task.workspacePath, ".fixture-preview-observed"), "observed");
           } else {
             await ax.backend.worker.guest.writeFile(execution.task, execution.directory + "/browser-artifacts/.fixture-preview-observed", "observed");
@@ -361,11 +364,26 @@ async function command(note: string, id: number, status: TaskStatus) {
       assert.equal(stopped.state, "PROCESS_STATE_EXITED");
       const receipt = await readAxExecutionReceipt(guest, execution);
       assert(receipt && receipt.exitCode === stopped.exitCode);
-      await assert.rejects(async () => {
-        for await (const _ of guest.readFile(execution.task, execution.directory + "/browser-artifacts/.live-frame.jpg")) {
-          assert.fail("The cancelled browser still has a live frame");
-        }
-      }, isAxReadFileNotFoundError);
+      if (independent) {
+        assert(previewPublisher);
+        assert.equal(await ax.backend.worker.client.getTask(previewPublisher), undefined);
+        const detail = await app.inject({ url: `/api/tasks/${taskId}`, headers: { ...viewerHeaders, cookie: ownerCookie } });
+        assert.equal(detail.statusCode, 200);
+        const opened = detail.json().browserArtifacts.operations.find((operation: { action?: string }) => operation.action === "open");
+        assert(opened?.screenshotUrl && opened?.videoUrl);
+        const denied = await app.inject({ url: opened.videoUrl, headers: viewerHeaders });
+        assert.equal(denied.statusCode, 404);
+        const playback = await app.inject({ url: opened.videoUrl,
+          headers: { ...viewerHeaders, cookie: ownerCookie, range: "bytes=0-3" } });
+        assert.equal(playback.statusCode, 206);
+        assert.equal(playback.rawPayload.toString("hex"), "1a45dfa3");
+      } else {
+        await assert.rejects(async () => {
+          for await (const _ of guest.readFile(execution.task, execution.directory + "/browser-artifacts/.live-frame.jpg")) {
+            assert.fail("The cancelled browser still has a live frame");
+          }
+        }, isAxReadFileNotFoundError);
+      }
       assert.equal((await app.inject({ url: frameUrl, headers: viewerHeaders })).statusCode, 404);
       assert.equal(await ax.backend.worker.db.axCredentialReservation.count({ where: { taskId } }), 0);
       assert.deepEqual(git.drafts, []);
@@ -554,7 +572,8 @@ try {
       await releaseProvenActors(actorTasks);
       step = "start-browser-for-cancellation";
       await command("/plan approve", 103, "CANCELLED");
-      console.log("AX task browser fixture cancelled after a signed-in preview and verified the sealed browser exit");
+      console.log(independent ? "AX Issue Worker retired the cancelled publisher and retained protected playback" :
+        "AX task browser fixture cancelled after a signed-in preview and verified the sealed browser exit");
     } else {
       step = "approve-before-live-cancellation";
       const cancelled = await command("/plan approve", 103, "CANCELLED");

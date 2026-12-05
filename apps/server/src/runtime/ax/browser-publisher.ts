@@ -28,7 +28,7 @@ function publisherName(lease: PlaywrightPreviewLease): string {
   return "ci-agent-browser-" + createHash("sha256").update(identity).digest("hex").slice(0, 40);
 }
 
-function publisherBinding(task: Task): BrowserPublisherBinding | undefined {
+function publisherBinding(task: Pick<Task, "id" | "payload">): BrowserPublisherBinding | undefined {
   const value = (task.payload as Partial<Record<typeof bindingKey, BrowserPublisherBinding>> | undefined)?.[bindingKey];
   if (!value || value.taskId !== task.id || !Number.isSafeInteger(value.generation) ||
       typeof value.runOwner !== "string" || !value.runOwner || typeof value.image !== "string" || !pinnedImage.test(value.image) ||
@@ -198,6 +198,13 @@ function readyBinding(task: Task | undefined) {
 
 export function axBrowserPublisherRef(task: Task): AxTaskRef | undefined {
   return readyBinding(task)?.ref;
+}
+
+export function axBrowserPublisherRefForRun(
+  task: Pick<Task, "id" | "payload">, lease: PlaywrightPreviewLease,
+): AxTaskRef | undefined {
+  const binding = publisherBinding(task);
+  if (binding?.ready === true && sameRun(lease, binding)) return binding.ref;
 }
 
 export function createBoundAxBrowserPreviewFrames(

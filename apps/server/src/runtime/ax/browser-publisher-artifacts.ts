@@ -6,6 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { isAxReadFileNotFoundError } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
+import type { Task } from "@ci-agent/shared";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { browserArtifactSessionIds, readBrowserArtifacts } from "../../browser-artifacts.ts";
 import type { AppConfig } from "../../config.ts";
@@ -13,7 +14,7 @@ import type { PlaywrightPreviewLease } from "../../ports/playwright-preview.ts";
 import { databaseClock } from "../../prisma-store.ts";
 import { browserTaskArtifactDir } from "../../runner-options.ts";
 import type { TaskStore } from "../../store.ts";
-import { axBrowserPublisherRef } from "./browser-publisher.ts";
+import { axBrowserPublisherRefForRun } from "./browser-publisher.ts";
 
 const remoteRoot = "/workspace/browser-artifacts";
 const maxIndexBytes = 1024 * 1024;
@@ -30,9 +31,10 @@ export async function importAxBrowserPublisherArtifacts(input: {
 }): Promise<void> {
   const { store, db, guest, config, lease, publisher, signal } = input;
   const task = await store.getTask(lease.taskId);
-  const bound = task && axBrowserPublisherRef(task);
+  const bound = task && axBrowserPublisherRefForRun(task, lease);
   const root = config.browserArtifactRoot;
-  if (!task || !root || (task.generation ?? 1) !== lease.generation || task.runOwner !== lease.runOwner ||
+  if (!task || !root || (task.generation ?? 1) !== lease.generation ||
+      !(task.status === "CANCELLED" || (task.status === "RUNNING" && task.runOwner === lease.runOwner)) ||
       !bound || bound.name !== publisher.name || bound.atespace !== publisher.atespace) return;
   const target = browserTaskArtifactDir(task, config)!;
   await mkdir(path.dirname(target), { recursive: true });
@@ -54,11 +56,14 @@ export async function importAxBrowserPublisherArtifacts(input: {
       await tx.$queryRaw(Prisma.sql`SELECT id FROM "Task" WHERE id = ${task.id} FOR UPDATE`);
       const row = await tx.task.findUnique({
         where: { id: task.id },
-        select: { status: true, runOwner: true, runClaimUntil: true, generation: true },
+        select: { status: true, runOwner: true, runClaimUntil: true, generation: true, payloadJson: true },
       });
       signal?.throwIfAborted();
-      if (!row || row.status !== "RUNNING" || row.runOwner !== lease.runOwner || (row.generation ?? 1) !== lease.generation ||
-          !row.runClaimUntil || row.runClaimUntil <= await databaseClock(tx)) {
+      const currentPublisher = row && axBrowserPublisherRefForRun({ id: task.id, payload: row.payloadJson as Task["payload"] }, lease);
+      const eligible = row?.status === "CANCELLED" || (row?.status === "RUNNING" &&
+        row.runOwner === lease.runOwner && row.runClaimUntil && row.runClaimUntil > await databaseClock(tx));
+      if (!row || (row.generation ?? 1) !== lease.generation || !eligible ||
+          !currentPublisher || currentPublisher.name !== publisher.name || currentPublisher.atespace !== publisher.atespace) {
         throw new Error("AX browser artifacts lost their task claim before publication");
       }
       await rename(stage, target);
