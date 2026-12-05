@@ -9,7 +9,7 @@ import type { IssueRef, MergeRequestRef, ProjectRef } from "@ci-agent/shared";
 import type { AxCommitsSource, AxProjectSource } from "./ax-workspace-commits.ts";
 import type { AxInstallInputsOperation } from "./ax-agent-inputs.ts";
 import type { GitIdentity } from "../../../actor-identity.ts";
-import type { CommitAndPushIssueBranchInput, CommitAndPushIssueBranchResult, WorkspaceProviderConfig } from "../../../workspace.ts";
+import type { CommitAndPushIssueBranchInput, CommitAndPushIssueBranchResult, PublishVerifiedRebaseInput, WorkspaceProviderConfig } from "../../../workspace.ts";
 import type { WorkspaceChangeSummary } from "../../../workspace-changes.ts";
 import type { TaskControlAxMrWriteScope } from "../../../task-control.ts";
 
@@ -31,7 +31,9 @@ export type AxWorkspaceOperation =
   | { kind: "identity"; workspacePath: string; identity?: GitIdentity }
   | { kind: "attribution"; workspacePath: string; range: string }
   | { kind: "controlledMrPostflight"; workspacePath: string; scope: TaskControlAxMrWriteScope }
+  | { kind: "rebaseCandidateProof"; workspacePath: string; sourceBranch: string; sourceSha: string; targetSha: string }
   | { kind: "commitIssue"; input: CommitAndPushIssueBranchInput }
+  | { kind: "publishVerifiedRebase"; input: PublishVerifiedRebaseInput }
   | { kind: "discardIssue"; workspacePath: string }
   // Phase 2 2.3-5b: an agent's input files, staged then installed (ax-agent-inputs.ts).
   | AxInstallInputsOperation;
@@ -44,6 +46,8 @@ export interface AxWorkspaceOperationInput {
 export type AxWorkspaceOperationResult =
   | { kind: "changes"; value: WorkspaceChangeSummary }
   | { kind: "commitIssue"; value: CommitAndPushIssueBranchResult }
+  | { kind: "publishVerifiedRebase"; value: { headSha: string; alreadyPublished: boolean } }
+  | { kind: "rebaseCandidateProof"; value: { sourceBranch: string; sourceSha: string; targetSha: string; candidateSha: string; candidateTree: string } }
   | { kind: "controlledMrPostflight"; value: { baseSha: string; finalHeadSha: string; sourceProjectId: number; sourceBranch: string; attributionHash: string } }
   | { kind: "identity" | "attribution" | "discardIssue" | "installInputs"; value: null };
 

@@ -4553,6 +4553,7 @@ describe("webhook async preparation", () => {
         source_branch: "feature",
         target_branch: "main",
       })),
+      getBranchHeadSha: vi.fn(async () => "a".repeat(40)),
       createMergeRequestNote: vi.fn(async () => ({ id: 999 })),
     };
     const statusReporter = { reportQueued: vi.fn(async () => "ci-rebase-note") };
@@ -4566,6 +4567,7 @@ describe("webhook async preparation", () => {
     });
     const payload = reviewNotePayload("/ci-rebase --no-inherit-context");
     payload.object_attributes = { ...payload.object_attributes, id: 789 };
+    payload.merge_request = { ...payload.merge_request!, source: { id: 456, path_with_namespace: "fork/project" } };
 
     const response = await app.inject({
       method: "POST",
@@ -4577,15 +4579,19 @@ describe("webhook async preparation", () => {
     const body = response.json<{ status: string; taskId: string }>();
     expect(body).toMatchObject({ status: "queued" });
     expect(queue.enqueue).toHaveBeenCalledWith(body.taskId);
+    expect(gitlabClient.getBranchHeadSha).toHaveBeenCalledWith(123, "main");
     await expect(store.getTask(body.taskId)).resolves.toMatchObject({
       trigger: "CI_REBASE",
       command: { kind: "ci-rebase", inheritContext: false },
       headSha: "sha-from-payload",
+      mergeRequest: { sourceProject: { id: 456 }, targetProject: { id: 123 } },
       payload: expect.objectContaining({
         ciRebase: expect.objectContaining({
           sourceBranch: "feature",
           targetBranch: "main",
           targetRemoteRef: "refs/remotes/origin/main",
+          targetProjectId: 123,
+          targetHeadSha: "a".repeat(40),
           actorUsername: "alice",
           noteId: "789",
           inheritContext: false,

@@ -111,6 +111,11 @@ export async function readAxWorkspaceOperationResult(
         typeof entry.raw === "string" && typeof entry.status === "string" && typeof entry.path === "string");
   } else if (kind === "commitIssue") {
     valid &&= value && sha(value.headSha) && typeof value.branchName === "string" && /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(value.branchName);
+  } else if (kind === "publishVerifiedRebase") {
+    valid &&= value && sha(value.headSha) && typeof value.alreadyPublished === "boolean";
+  } else if (kind === "rebaseCandidateProof") {
+    valid &&= value && sha(value.sourceSha) && sha(value.targetSha) && sha(value.candidateSha) && sha(value.candidateTree)
+      && typeof value.sourceBranch === "string" && value.sourceBranch.length > 0 && value.sourceBranch.length <= 256;
   } else if (kind === "controlledMrPostflight") {
     valid &&= value && sha(value.baseSha) && sha(value.finalHeadSha) && Number.isSafeInteger(value.sourceProjectId) && value.sourceProjectId > 0
       && typeof value.sourceBranch === "string" && value.sourceBranch.length > 0 && value.sourceBranch.length <= 256

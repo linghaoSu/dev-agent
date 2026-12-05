@@ -132,6 +132,7 @@ import { extractLatestIssuePlanWorkspaceChanges, formatIssuePlanWorkspaceChanges
 import { workspaceContainerPathForTask } from "./workspace-container-path.ts";
 import type { WorkspaceProvider } from "./workspace.ts";
 import { withWorkspaceGitLog } from "./workspace-git-retry.ts";
+import { AX_REBASE_PUBLICATION_KEY, frozenAxRebase, readAxRebasePublication, type RebaseProjects } from "./runtime/ax/workspace/ax-rebase-publication.ts";
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
 import { workspaceAcquiredLog, workspaceBusyRetryDelayMs, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
@@ -1338,7 +1339,8 @@ export class Worker {
         // For write tasks the agent pushes/creates MRs itself inside the container;
         // override the injected GITLAB_TOKEN + git identity with the actor's own
         // OAuth token so GitLab attributes the work to them.
-        const containerActorAuth = taskWritesToRepo(executionTask)
+        const axRebaseCandidate = Boolean(admitted.ax && executionTask.trigger === "CI_REBASE");
+        const containerActorAuth = taskWritesToRepo(executionTask) && !axRebaseCandidate
           ? await this.resolveFinalActorWriteAuthForTask(executionTask)
           : ({ ok: false, reason: "no_actor" } as ActorWriteAuth);
         if (admitted.ax && isIssueImplementationTask(executionTask) && !containerActorAuth.ok) {
@@ -1860,6 +1862,7 @@ export class Worker {
               integrationParamPrefixes: this.config.integrationParamPrefixes ?? [],
               ...(playwrightBrowser ? { playwrightBrowser: true } : {}),
               ...(axAskEvidencePrompt !== undefined ? { axAskEvidencePrompt } : {}),
+              ...(axRebaseCandidate ? { axRebaseCandidate: true } : {}),
               // Capability modules' prompts (1.3 H7a): the agent task handlers registered for the trigger.
               modulePrompts: this.modulePrompts(),
               unavailableRoleSkill: this.unavailableRoleSkills.get(taskForRun.id),
@@ -2011,7 +2014,7 @@ export class Worker {
               const { ControlledMrProofError } = await import("./task-controlled-writer.ts");
               // Old saved launches remain frozen, including a missing scope.
               const writeScope = savedLaunch ? savedLaunch.writeScope
-                : executionTask.mergeRequest && taskWritesToRepo(executionTask)
+                : executionTask.mergeRequest && taskWritesToRepo(executionTask) && !axRebaseCandidate
                   ? await this.freezeControlledMrWriterScope(executionTask) : undefined;
               return runTaskAxControlledAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
                 taskRef: (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(executionTask), taskId: executionTask.id, runOwner,
@@ -2408,7 +2411,7 @@ export class Worker {
    * 非 0 退出（取提示后抛错）、AX 写者核对、对比 / 变更须知 / 画像收集 / 审查视图的完成分派、issue、完成写回、SUPERSEDED / CANCELLED 分支、回写 GitLab。
    * 原来的 `return` 是提前结束完成段，含义不变；抛错由 processTaskOwned 的 catch（failRun）接住，与原来相同。
    */
-  private async completeRun(state: TaskRunState, admitted: AdmittedTask, run: PreparedRun, exitCode: number, runnerAbortController: AbortController): Promise<void> {
+  private async completeRun(state: TaskRunState, admitted: AdmittedTask, run: Pick<PreparedRun, "runnableTask" | "moduleState">, exitCode: number, runnerAbortController: AbortController): Promise<void> {
     const { task, runOwner } = admitted;
     const { runnerOutputTail, runnerPartialLine, pushRunnerTailLine } = state;
     const { runnableTask } = run;
@@ -2443,7 +2446,9 @@ export class Worker {
     }
     // AX MR writers: check the commits the agent made in the sandbox carry the
     // expected attribution before the task completes (no server-side token).
-    if (admitted.ax && runnableTask.mergeRequest && taskWritesToRepo(runnableTask)) {
+    if (admitted.ax && runnableTask.trigger === "CI_REBASE") {
+      await this.publishAxRebase(runnableTask, runOwner, state, runnerAbortController.signal);
+    } else if (admitted.ax && runnableTask.mergeRequest && taskWritesToRepo(runnableTask)) {
       const ax = admitted.ax;
       const { operateTaskAxWorkspace } = await import("./ax-task-workspace.ts");
       const latest = await this.ensureTaskRunnableForCompletion(runnableTask, runOwner);
@@ -2981,6 +2986,12 @@ export class Worker {
         await this.runPrivateReviewQuestion(runningTask, runOwner, admitted.ax!, this.preparation.privateQuestions!, runnerAbortController.signal);
         return;
       }
+      if (admitted.ax && runningTask.trigger === "CI_REBASE" && readAxRebasePublication(runningTask)) {
+        state.stopRunnerCancellationWatch = this.startRunnerCancellationWatcher(
+          runningTask.id, runOwner, runnerAbortController, () => undefined, admitted.ax, true);
+        await this.completeRun(state, admitted, { runnableTask: runningTask }, 0, runnerAbortController);
+        return;
+      }
       const run = await this.prepareRun(state, admitted, runnerAbortController);
       if (!run) return;
       const exitCode = await this.executeRun(state, admitted, run, runnerAbortController);
@@ -3312,6 +3323,7 @@ export class Worker {
     try {
       const details = await getMergeRequest.call(this.preparation.gitlabClient, task.project.id, task.mergeRequest.iid);
       const pushedHead = details.diff_refs?.head_sha ?? details.sha;
+      if (task.trigger === "CI_REBASE" && this.axFor(task) && pushedHead !== task.reportableHeadSha) return;
       const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
       if (
         !pushedHead ||
@@ -4787,7 +4799,7 @@ export class Worker {
 
   private async ensureIssuePolicyHooks(task: Task): Promise<void> {
     // AX: the Issue workspace lives in the sandbox; its hooks run there
-    // (operateIssueAxWorkspace), not through the local workspace provider.
+    // (operateAxWriteWorkspace), not through the local workspace provider.
     if (this.axFor(task) && isIssueContextTask(task) && task.workspacePath && task.headSha) {
       if (isIssueImplementationTask(task) && !this.preparation.userAuth) {
         throw new IssuePolicyError("AX issue implementation requires actor write credentials");
@@ -5098,7 +5110,7 @@ export class Worker {
       // actor's GitLab username fails when their account has 2FA enabled.
       ...(actorAuth.ok ? { auth: { token: actorAuth.token, username: "oauth2" } } : {}),
     };
-    const remote = ax ? await this.operateIssueAxWorkspace(task, runOwner,
+    const remote = ax ? await this.operateAxWriteWorkspace(task, runOwner,
       { kind: "commitIssue", input: commitInput }, signal) : undefined;
     const commit = remote?.kind === "commitIssue" ? remote.value : await provider!.commitAndPushIssueBranch!(commitInput);
     if (ax) {
@@ -5219,7 +5231,7 @@ export class Worker {
       return;
     }
     try {
-      const result = this.axFor(task) ? await this.operateIssueAxWorkspace(task, runOwner,
+      const result = this.axFor(task) ? await this.operateAxWriteWorkspace(task, runOwner,
         { kind: "changes", workspacePath: task.workspacePath, preparedHeadSha: task.headSha }, signal) : undefined;
       const changes = result?.kind === "changes" ? result.value : await provider!.getWorkspaceChanges!(task.workspacePath, task.headSha);
       if (!hasWorkspaceChanges(changes)) {
@@ -5253,7 +5265,7 @@ export class Worker {
     const ax = this.axFor(task);
     if (ax) {
       if (!runOwner) throw new Error("AX Issue workspace discard requires its Task claim");
-      await this.operateIssueAxWorkspace(task, runOwner, { kind: "discardIssue", workspacePath: task.workspacePath }, signal);
+      await this.operateAxWriteWorkspace(task, runOwner, { kind: "discardIssue", workspacePath: task.workspacePath }, signal);
       if (releaseWriter) await (await import("./ax-task-agent.ts")).finishTaskAxWorkspaceWriter({ store: this.store, db: ax.db, taskId: task.id, runOwner });
       return;
     }
@@ -5329,18 +5341,19 @@ export class Worker {
     return [...logs, ...metadata];
   }
 
-  /** AX only: runs an Issue workspace operation inside the task's sandbox, redacting the execution's own tokens. */
-  private async operateIssueAxWorkspace(task: Task, runOwner: string, operation: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceOperation, signal?: AbortSignal) {
+  /** Run an AX workspace write operation with the task's credentials redacted. */
+  private async operateAxWriteWorkspace(task: Task, runOwner: string, operation: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceOperation, signal?: AbortSignal) {
     const ax = this.axFor(task)!;
     const current = await this.store.getTask(task.id) ?? task;
     const { readAxMrAgentResult } = await import("./ax-credential-reservation.ts");
     const native = readAxMrAgentResult(((current.payload as { axNativeResult?: unknown } | undefined)?.axNativeResult ?? null) as Parameters<typeof readAxMrAgentResult>[0]);
     const tokens = native ? await (await import("./runtime/ax/credentials/ax-credential-refresh.ts")).readAxExecutionCredentialTokens(ax.guest, native.execution, task.agent) : [];
     const redactor = this.persistRedactorFor([...tokens,
-      ...(operation.kind === "commitIssue" && operation.input.auth ? [operation.input.auth.token] : [])]);
+      ...((operation.kind === "commitIssue" || operation.kind === "publishVerifiedRebase") && operation.input.auth
+        ? [operation.input.auth.token] : [])]);
     const result = await (await import("./ax-task-workspace.ts")).operateTaskAxWorkspace({ store: this.store, db: ax.db, guest: ax.guest,
       taskRef: (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(task), config: { ...ax.workspaceConfig, gitlabToken: "" },
-      taskId: task.id, runOwner, stage: `issue-${operation.kind}`, timeoutMs: ax.timeoutMs,
+      taskId: task.id, runOwner, stage: `${task.trigger === "CI_REBASE" ? "rebase" : "issue"}-${operation.kind}`, timeoutMs: ax.timeoutMs,
       redactor, signal }, operation);
     return redactDeep(result, redactor);
   }
@@ -6460,6 +6473,81 @@ export class Worker {
     }, { isolationLevel: "Serializable" });
   }
 
+  private async readAxRebaseSource(task: Task, scope: RebaseProjects, token: string) {
+    const { iid } = task.mergeRequest!;
+    const gitlab = new GitLabClient({ baseUrl: this.config.gitlabUrl, token, authType: "bearer" });
+    const mr = await gitlab.getMergeRequest(scope.targetProject.id, iid);
+    if (mr.state !== "opened" || mr.iid !== iid || mr.source_project_id !== scope.sourceProject.id ||
+        mr.target_project_id !== scope.targetProject.id || mr.source_branch !== scope.sourceBranch ||
+        mr.target_branch !== scope.targetBranch) {
+      throw new AxDeterministicRefusalError("The AX rebase merge request or its branches changed");
+    }
+    const branch = await gitlab.getRepositoryBranch(scope.sourceProject.id, scope.sourceBranch);
+    if (branch.name !== scope.sourceBranch || branch.can_push !== true || !branch.commit?.id) {
+      throw new AxDeterministicRefusalError("The actor cannot write to the original AX rebase source branch");
+    }
+    return branch.commit.id;
+  }
+
+  private async publishAxRebase(task: Task, runOwner: string, runState: TaskRunState, signal: AbortSignal): Promise<void> {
+    const current = await this.ensureTaskRunnableForCompletion(task, runOwner);
+    const scope = frozenAxRebase(current);
+    const { workspacePath, generation } = current;
+    if (!scope || !workspacePath || generation === undefined ||
+        (await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest!.iid))?.status !== "OPEN") {
+      throw new AxDeterministicRefusalError("AX rebase requires the original open merge request and both frozen revisions");
+    }
+    const auth = await this.resolveFinalActorWriteAuthForTask(current);
+    if (!auth.ok) throw new AxDeterministicRefusalError("AX rebase requires the original actor's GitLab authorization");
+    runState.actorTokensForRedaction.push(auth.token);
+    runState.rebuildPersistRedactor();
+    let intent = readAxRebasePublication(current);
+    const sourceBefore = await this.readAxRebaseSource(current, scope, auth.token);
+    if (sourceBefore !== scope.sourceSha && sourceBefore !== intent?.candidateSha) {
+      throw new AxDeterministicRefusalError("The AX rebase source branch changed before publication");
+    }
+    const save = async (value: NonNullable<typeof intent>) => {
+      signal.throwIfAborted();
+      if (!await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner,
+        key: AX_REBASE_PUBLICATION_KEY, value })) throw new Error("AX rebase publication lost its task claim");
+    };
+    if (!intent) {
+      const controlled = current.payload as { runnerControlledBackend?: unknown;
+        runnerControlledStop?: import("./task-controlled-retention.ts").TaskControlledStopAttestation } | undefined;
+      if (controlled?.runnerControlledBackend) {
+        const stop = controlled.runnerControlledStop;
+        const control = await this.axFor(current)?.controlled?.store.get(task.id);
+        const { assertTaskControlTaskSnapshot, taskControlHash } = await import("./task-control.ts");
+        const { createTaskControlledStopAttestation } = await import("./task-controlled-retention.ts");
+        if (!stop || !control || control.launch.writeScope ||
+            taskControlHash(stop) !== taskControlHash(createTaskControlledStopAttestation(task.id, control, stop.record))) {
+          throw new AxDeterministicRefusalError("The controlled AX rebase has no completed local candidate run");
+        }
+        assertTaskControlTaskSnapshot(current, control, stop.record.plan.execution);
+      }
+      const proof = await this.operateAxWriteWorkspace(current, runOwner, { kind: "rebaseCandidateProof", workspacePath,
+        sourceBranch: scope.sourceBranch, sourceSha: scope.sourceSha, targetSha: scope.targetSha }, signal);
+      if (proof.kind !== "rebaseCandidateProof" || proof.value.sourceBranch !== scope.sourceBranch ||
+          proof.value.sourceSha !== scope.sourceSha || proof.value.targetSha !== scope.targetSha) {
+        throw new AxDeterministicRefusalError("AX rebase proof does not match the original revisions");
+      }
+      intent = { ...scope, generation, workspacePath, candidateSha: proof.value.candidateSha, candidateTree: proof.value.candidateTree };
+      await save(intent);
+    }
+    if (!intent.published) {
+      const { generation: _generation, published: _published, ...candidate } = intent;
+      const result = await this.operateAxWriteWorkspace(current, runOwner, { kind: "publishVerifiedRebase",
+        input: { ...candidate, auth: { username: "oauth2", token: auth.token } } }, signal);
+      if (result.kind !== "publishVerifiedRebase" || result.value.headSha !== intent.candidateSha) {
+        throw new AxDeterministicRefusalError("AX rebase publication did not confirm the recorded candidate");
+      }
+    }
+    if (await this.readAxRebaseSource(current, scope, auth.token) !== intent.candidateSha) {
+      throw new AxDeterministicRefusalError("The AX rebase candidate is not the current GitLab source revision");
+    }
+    if (!intent.published) await save({ ...intent, published: true });
+  }
+
   private async finalizeStandaloneMergeRequestFixTask(
     task: Task,
     input: {
@@ -6502,6 +6590,12 @@ export class Worker {
     // AX controlled writer: report against the generation and final HEAD its
     // postflight proved, after re-checking them against GitLab.
     const current = this.axFor(task) ? await this.store.getTask(task.id) : undefined;
+    if (current && current.trigger === "CI_REBASE" && input.status === "COMPLETED") {
+      const publication = readAxRebasePublication(current);
+      if (!publication?.published) throw new Error("AX rebase cannot complete before GitLab confirms its candidate");
+      patch.reportableGeneration = publication.generation;
+      patch.reportableHeadSha = publication.candidateSha;
+    }
     const controlled = current && await this.controlledMrWriterState(current);
     if (controlled && input.status === "COMPLETED") {
       const postflight = (await import("./task-controlled-writer.ts")).readControlledMrPostflight(current!, controlled);
@@ -7964,6 +8058,26 @@ export class Worker {
       return undefined;
     }
     const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
+    if (task.status === "COMPLETED" && task.trigger === "CI_REBASE" && this.axFor(task)) {
+      const publication = readAxRebasePublication(task);
+      if (!publication?.published || task.reportableHeadSha !== publication.candidateSha ||
+          task.reportableGeneration !== publication.generation || lifecycle?.status !== "OPEN" ||
+          lifecycle.generation !== publication.generation) {
+        return "AX rebase publication no longer matches the open merge request";
+      }
+      const resolver = this.preparation.userAuth;
+      const auth = resolver && await resolveActorWriteAuth(task, resolver, resolver.hasWriteScope, this.config.gitlabUrl);
+      if (!auth?.ok) return "AX rebase actor authorization is unavailable";
+      try {
+        if (await this.readAxRebaseSource(task, publication, auth.token) !== publication.candidateSha) {
+          return "AX rebase source advanced before reporting";
+        }
+      } catch (error) {
+        if (classifyGitLabReportError(error).retryable) throw error;
+        return "AX rebase source is no longer available";
+      }
+      return undefined;
+    }
     // AX only (controlledMrWriterState is undefined without an AX Worker).
     // Only a completed controlled writer reports against its postflight proof.
     // A failed one may never have reached postflight (timeout, proof or OAuth

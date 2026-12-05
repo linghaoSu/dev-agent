@@ -132,6 +132,38 @@ describe("AX Issue push identity without the actor token (D-72 MR-7, R9d)", () =
     }
   });
 
+  it("resumes the authorized rebase publication through the same execution after token rotation", async () => {
+    const { context } = harness("rebase-publishVerifiedRebase");
+    const targetSha = "b".repeat(40);
+    const candidateSha = "c".repeat(40);
+    const targetProject = { id: 2, pathWithNamespace: "group/target" };
+    const sourceBranch = "topic";
+    const targetBranch = "main";
+    const publication = { workspacePath: WORKSPACE, sourceProject: PROJECT, targetProject, sourceBranch, targetBranch,
+      sourceSha: HEAD, targetSha, candidateSha, candidateTree: "d".repeat(40), generation: 1 };
+    const task = { ...await context.store.getTask(), trigger: "CI_REBASE", project: targetProject, issue: undefined, generation: 1,
+      mergeRequest: { iid: 1, sourceProject: PROJECT, targetProject, sourceBranch, targetBranch },
+      payload: { ciRebase: { targetHeadSha: targetSha, targetProjectId: targetProject.id }, axRebasePublication: publication } } as Task;
+    context.store.getTask.mockResolvedValue(task);
+    const operation = (token: string, sha = candidateSha): AxWorkspaceOperation => ({
+      kind: "publishVerifiedRebase",
+      input: { workspacePath: WORKSPACE, sourceProject: PROJECT, targetProject, sourceBranch, targetBranch,
+        sourceSha: HEAD, targetSha, candidateSha: sha, candidateTree: publication.candidateTree, auth: { token, username: "oauth2" } },
+    });
+    await expect(operateTaskAxWorkspace(context, operation("first", "e".repeat(40))))
+      .rejects.toThrow("requires the frozen Task publication intent");
+    expect(remote.prepareOperation).not.toHaveBeenCalled();
+    remote.readResult.mockResolvedValue({ kind: "publishVerifiedRebase", value: { headSha: candidateSha, alreadyPublished: false } });
+    await operateTaskAxWorkspace(context, operation("first"));
+    const execution = await remote.prepareOperation.mock.results[0]!.value as AxExecution;
+    context.store.getTask.mockResolvedValue({ ...task, runnerExecution: {
+      backend: "ax", revision: 3, phase: "exited", exitCode: 0, offsets: { stdout: 0, stderr: 0 }, execution,
+    } });
+    await operateTaskAxWorkspace(context, operation("rotated"));
+    expect(remote.prepareOperation).toHaveBeenCalledOnce();
+    expect(remote.run.mock.calls[1]![0].execution).toEqual(execution);
+  });
+
   it("returns every other stage's input itself, so its execution id is unchanged", () => {
     const others: Array<Parameters<typeof workspaceIdentityInput>[0]> = [
       { config: CONFIG, operation: commit(undefined) },

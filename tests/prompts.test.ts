@@ -406,6 +406,13 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("Scope limit: only perform the rebase");
     expect(prompt).toContain("Do not make unrelated feature, refactor, formatting, or cleanup changes");
     expect(prompt).toContain("Target remote ref: refs/remotes/origin/main");
+    const task = createCiRebaseTask();
+    const payload = task.payload as { ciRebase: Record<string, string> };
+    const targetHeadSha = "a".repeat(40);
+    const pinned = buildPrompt({ ...task, payload: { ...payload, ciRebase: { ...payload.ciRebase, targetHeadSha } } },
+      [], createMergeRequestSnapshot());
+    expect(pinned).toContain(`Frozen target commit: ${targetHeadSha}. Use this exact commit as the rebase upstream.`);
+
     expect(prompt).toContain("- Actor: @alice");
     expect(prompt).toContain("start with `已完成 rebase:`");
   });
