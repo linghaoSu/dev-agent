@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { MAX_AX_HISTORY_ROLLOUT_BYTES, saveAxHistoryArchive, loadAxHistoryArchive, axHistoryArchiveKey, type AxHistoryArchiveBinding } from "../apps/server/src/ax-session-history-archive.ts";
+import { MAX_AX_HISTORY_ROLLOUT_BYTES, saveAxHistoryArchive, loadAxHistoryArchive, axHistoryArchiveKey, type AxHistoryArchiveBinding } from "../apps/server/src/runtime/ax/session/history-archive.ts";
 import { readFile, mkdtemp, writeFile, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";

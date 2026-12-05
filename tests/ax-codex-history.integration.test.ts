@@ -8,8 +8,8 @@ import { StringDecoder } from "node:string_decoder";
 import { describe, expect, it, vi } from "vitest";
 import type { Task } from "../packages/shared/src/types.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
-import { sealAxHistoryArchive, openAxHistoryArchive } from "../apps/server/src/ax-session-history-archive.ts";
-import { prepareAxSessionHistory } from "../apps/server/src/ax-session-history.ts";
+import { sealAxHistoryArchive, openAxHistoryArchive } from "../apps/server/src/runtime/ax/session/history-archive.ts";
+import { prepareAxSessionHistory } from "../apps/server/src/runtime/ax/session/history.ts";
 
 // Opt-in, cached image only, no network or credentials. Compose/default tests
 // never start a container for this proof.

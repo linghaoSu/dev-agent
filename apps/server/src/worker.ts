@@ -157,6 +157,11 @@ type WorkerWorkspaceProvider =
     "commitAndPushIssueBranch" | "configureLocalGitIdentity" | "getWorkspaceChanges" | "fetchMergeRequestCommits"
   >>;
 
+function canUseRetainedDockerReviewTranscript(task: Task): boolean {
+  return task.status === "COMPLETED" && task.trigger === "SLASH_REVIEW" && task.agent === "codex" &&
+    Boolean(task.mergeRequest) && !task.privateReviewQuestion && !task.runnerExecution && savedRunnerRoute(task) !== "ax";
+}
+
 /** H4: the key of one run in Worker.agentSettledRuns. */
 function agentRunKey(taskId: string, runOwner: string): string {
   return `${taskId}\u0000${runOwner}`;
@@ -3705,7 +3710,7 @@ export class Worker {
         log(`AX session of stage ${stage} not carried: no completed result`);
         return;
       }
-      const { readAxExecutionSessionHistory } = await import("./ax-session-history.ts");
+      const { readAxExecutionSessionHistory } = await import("./runtime/ax/session/history.ts");
       const history = await readAxExecutionSessionHistory({ guest: ax.guest, task, execution: result.execution, exitCode: result.exitCode,
         sourceWorkspace: task.workspacePath, workspace: task.workspacePath, credentialId: providerResolvedFromTask(task)?.credentialId, currentSecrets });
       if (history.status !== "resumed") {
@@ -4520,6 +4525,7 @@ export class Worker {
       reportAttempts: task.reportAttempts ?? 0,
       nextReportAt: task.nextReportAt,
       patch,
+      ...(canUseRetainedDockerReviewTranscript(task) ? { cleanupRetainedDockerReviewTranscript: true } : {}),
     });
   }
 
@@ -5177,12 +5183,18 @@ export class Worker {
   /**
    * Human turns stay visible in task history, but only the final original AUTO
    * turn of a controlled task supplies a report or approval-plan artifact.
-   * Every other task (all Docker tasks) returns its stored logs unchanged.
+   * A recovered Docker review uses the complete report transcript from its receipt.
    */
   private async agentReportLogs(task: Task): Promise<AgentLog[]> {
     const payload = task.payload as Record<string, unknown> | undefined;
     const checkpoint = task.runnerExecution as (NonNullable<Task["runnerExecution"]> & { controlledRuntime?: unknown }) | undefined;
-    if (!checkpoint?.controlledRuntime && !payload?.runnerControlledStop && !payload?.runnerControlledBackend) return this.store.getLogs(task.id);
+    if (!checkpoint?.controlledRuntime && !payload?.runnerControlledStop && !payload?.runnerControlledBackend) {
+      if (canUseRetainedDockerReviewTranscript(task)) {
+        const recovered = await this.store.getRetainedDockerReviewReportLogs?.(task);
+        if (recovered) return recovered;
+      }
+      return this.store.getLogs(task.id);
+    }
     const current = await this.store.getTask(task.id) ?? task;
     const currentPayload = current.payload as Record<string, unknown> | undefined;
     const currentCheckpoint = current.runnerExecution as (NonNullable<Task["runnerExecution"]> & { controlledRuntime?: unknown }) | undefined;

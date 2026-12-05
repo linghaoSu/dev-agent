@@ -20,7 +20,6 @@ import { codexBridgeBindingHash } from "../packages/runner/src/codex-controlled-
 import { withAxNodeGypCache } from "../packages/runner/src/ax/node-gyp-cache.ts";
 import { syntheticBirth, syntheticIsolationPolicy, syntheticIsolationRecord } from "./helpers/controlled-runtime-fixture.ts";
 import { syntheticBootstrapFailureRecord } from "./helpers/controlled-bootstrap-failure.ts";
-import { codexControlledTransportEnvironment } from "../docker/codex-controlled-environment.mjs";
 
 describe("AX confirmed native credential refresh proposal", () => {
   let root: string;
@@ -69,26 +68,19 @@ describe("AX confirmed native credential refresh proposal", () => {
 
   // Synthetic sealed runtime records validate attribution and file selection.
   // They never stand in for an actual native stop, process census or model run.
-  async function controlledFixture(capsule = false, finalized: boolean | "bootstrap-failure" = true, taskEnv: Record<string, string> = {}) {
+  async function controlledFixture(capsule = false, finalized: boolean | "bootstrap-failure" = true,
+    taskEnv: Record<string, string> = {}, socksProxyUrl?: string) {
     const f = await fixture(), prepared = prepareControlledRuntime({ backend: "ax", route: { name: "credential", atespace: "ci-agent" },
       binding: { taskId: f.input.taskId, userId: 1, credentialId: "selected", provider: "default", model: "synthetic", modelProvider: "synthetic", cwd: "/repository" },
       executionRoot: "/workspace/.ci-agent-runtime", executionId: "controlled-credential-1", executable: "/native/codex", executableHash: hash("synthetic-native"),
       sandbox: "read-only", pins: { bridgeModuleHash: hash("bridge"), censusModuleHash: hash("census"), executeModuleHash: hash("execute"), environmentModuleHash: hash("environment") },
-      isolationPolicy: syntheticIsolationPolicy("ax", hash("synthetic-isolation")), privateFiles: [{ path: "home/.codex/auth.json", content: f.original }] });
+      isolationPolicy: syntheticIsolationPolicy("ax", hash("synthetic-isolation")), privateFiles: [{ path: "home/.codex/auth.json", content: f.original }],
+      ...(capsule ? { environment: { GITLAB_TOKEN: "sealed-synthetic-actor-token",
+        GITLAB_FE_PR_TOKEN: "sealed-synthetic-bot-token", ...taskEnv } } : {}),
+      ...(socksProxyUrl ? { socksProxyUrl } : {}),
+    });
     let plan = structuredClone(prepared.plan);
     const request = JSON.parse(prepared.upload.request);
-    if (capsule) {
-      const sealedEnvironment = { version: 1 as const, bindingHash: codexBridgeBindingHash(plan.bridgeLaunch.binding), env: {
-        HOME: plan.bridgeLaunch.binding.home, CODEX_HOME: `${plan.bridgeLaunch.binding.home}/.codex`, CI_AGENT_RUNNER_AGENT: "codex",
-        GITLAB_TOKEN: "sealed-synthetic-actor-token", GITLAB_FE_PR_TOKEN: "sealed-synthetic-bot-token", ...taskEnv,
-      } };
-      const environment = Buffer.from(JSON.stringify(sealedEnvironment));
-      Object.assign(plan.bridgeLaunch, { environment: { sha256: createHash("sha256").update(environment).digest("hex") } });
-      request.files.find((file: { path: string }) => file.path === "bridge/launch.json").content = Buffer.from(JSON.stringify(plan.bridgeLaunch)).toString("base64");
-      request.files.push({ path: "bridge/task-env.json", content: environment.toString("base64") });
-      const transport = codexControlledTransportEnvironment(sealedEnvironment, { bindingHash: sealedEnvironment.bindingHash, home: plan.bridgeLaunch.binding.home });
-      request.env = transport && { ...transport };
-    }
     let record: ControlledRuntimeRecord;
     const makeRecord = (plan: ControlledRuntimePlan) => {
       if (finalized === "bootstrap-failure") return syntheticBootstrapFailureRecord({ version: 1, plan, phase: "running",
@@ -116,7 +108,8 @@ describe("AX confirmed native credential refresh proposal", () => {
       plan = { ...plan, execution: { ...plan.execution, requestHash }, launch: { ...plan.launch, initialRequestHash: requestHash } };
       record = makeRecord(plan); f.remote.set(plan.execution.requestPath, raw);
     }
-    reseal();
+    record = makeRecord(plan);
+    f.remote.set(plan.execution.requestPath, Buffer.from(prepared.upload.request));
     const remoteFile = `${plan.launch.home}/.codex/auth.json`;
     f.remote.set(remoteFile, f.refreshed);
     if (finalized === "bootstrap-failure") await f.input.store.updateTask(f.input.taskId, {
@@ -385,24 +378,44 @@ describe("AX confirmed native credential refresh proposal", () => {
   });
 
   const socksPointer = "/workspace/.ci-agent-runtime/.ci-agent/executions/controlled-credential-1/private/network/socks-proxy-url";
-  it("accepts only the sealed fixed proxy transport projection without reading that secret file", async () => {
-    const f = await controlledFixture(true, true, { CI_AGENT_AX_SOCKS_PROXY_FILE: socksPointer, NO_PROXY: "localhost,gitlab.test", GITLAB_HOST: "gitlab.test" });
-    f.request.files.push({ path: "network/socks-proxy-url", content: Buffer.from("socks5://synthetic-proxy.test:1080").toString("base64") }); f.reseal();
+  const socksEnvironment = { CI_AGENT_AX_SOCKS_PROXY_FILE: socksPointer, NO_PROXY: "localhost,gitlab.test", GITLAB_HOST: "gitlab.test" };
+  const socksProxyUrl = "socks5://synthetic-proxy.test:1080";
+  it("reads tokens from the unmodified production SOCKS request before turn registration", async () => {
+    const f = await controlledFixture(true, false, socksEnvironment, socksProxyUrl);
+    expect(f.request.env).toEqual({ NO_PROXY: "localhost,gitlab.test", GITLAB_HOST: "gitlab.test" });
+    expect(f.request.socksProxySha256).toBe(createHash("sha256").update(socksProxyUrl).digest("hex"));
+    expect(f.remote.get(f.requestPath)?.toString("utf8")).not.toContain(socksProxyUrl);
+    expect(f.request.files.some((file: { path: string }) => file.path === "network/socks-proxy-url")).toBe(false);
+    expect(await readAxExecutionCredentialTokens(f.input.guest, f.execution, "codex", f.record)).toEqual(expect.arrayContaining([
+      "sealed-synthetic-actor-token", "sealed-synthetic-bot-token",
+    ]));
+    expect(f.read.mock.calls.map(call => call[1])).toEqual([f.requestPath, f.remoteFile]);
+  });
+
+  it("accepts the original SOCKS projection for credential refresh after shutdown", async () => {
+    const f = await controlledFixture(true, true, socksEnvironment, socksProxyUrl);
     expect(await readAxCredentialRefresh(f.input)).toMatchObject({ status: "refreshed" });
     expect(f.read.mock.calls.map(call => call[1])).toEqual([f.requestPath, f.remoteFile]);
   });
 
-  it.each(["absent", "pointer", "bypass", "host", "secret", "ordinary-proxy"] as const)("rejects controlled proxy transport %s mismatch before current auth reads", async kind => {
-    const f = await controlledFixture(true, true, { CI_AGENT_AX_SOCKS_PROXY_FILE: socksPointer, NO_PROXY: "localhost,gitlab.test", GITLAB_HOST: "gitlab.test" });
-    if (kind === "absent") delete f.request.env;
-    if (kind === "pointer") f.request.env.CI_AGENT_AX_SOCKS_PROXY_FILE = "/foreign/proxy";
-    if (kind === "bypass") f.request.env.NO_PROXY = "foreign.test";
-    if (kind === "host") f.request.env.GITLAB_HOST = "foreign.test";
-    if (kind === "secret") f.request.env.GITLAB_TOKEN = "unbound-synthetic-token";
-    if (kind === "ordinary-proxy") f.request.env.HTTP_PROXY = "http://127.0.0.1:1000";
-    f.reseal(); await expect(readAxCredentialRefresh(f.input)).rejects.toThrow("invalid_controlled_task_environment");
-    expect(f.read.mock.calls.map(call => call[1])).toEqual([f.requestPath]);
-  });
+  it.each(["absent", "pointer", "bypass", "host", "secret", "ordinary-proxy", "duplicate-auth"] as const)(
+    "rejects controlled proxy transport %s mismatch before current auth reads", async kind => {
+      const f = await controlledFixture(true, true, socksEnvironment, socksProxyUrl);
+      if (kind === "absent") delete f.request.env;
+      if (kind === "pointer") f.request.env.CI_AGENT_AX_SOCKS_PROXY_FILE = socksPointer;
+      if (kind === "bypass") f.request.env.NO_PROXY = "foreign.test";
+      if (kind === "host") f.request.env.GITLAB_HOST = "foreign.test";
+      if (kind === "secret") f.request.env.GITLAB_TOKEN = "unbound-synthetic-token";
+      if (kind === "ordinary-proxy") f.request.env.HTTP_PROXY = "http://127.0.0.1:1000";
+      if (kind === "duplicate-auth") f.request.files.push(structuredClone(
+        f.request.files.find((file: { path: string }) => file.path === "home/.codex/auth.json"),
+      ));
+      f.reseal();
+      await expect(readAxCredentialRefresh(f.input)).rejects.toThrow(kind === "duplicate-auth"
+        ? "Invalid AX controlled credential private files" : "invalid_controlled_task_environment");
+      expect(f.read.mock.calls.map(call => call[1])).toEqual([f.requestPath]);
+    },
+  );
 
   it.each([false, true])("rejects unbound ordinary env even without a sealed proxy (capsule=%s)", async capsule => {
     const f = await controlledFixture(capsule); f.request.env = { GITLAB_TOKEN: "unbound-synthetic-token" }; f.reseal();

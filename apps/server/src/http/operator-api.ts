@@ -246,6 +246,9 @@ export function browserArtifactContentType(filePath: string): string {
   if (filePath.endsWith(".mp4")) {
     return "video/mp4";
   }
+  if (filePath.endsWith(".webm")) {
+    return "video/webm";
+  }
   return "application/octet-stream";
 }
 
