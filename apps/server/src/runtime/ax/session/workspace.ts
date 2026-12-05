@@ -8,9 +8,9 @@ import { runAxExecution } from "../../../ax-execution.ts";
 import { initializeAxWorkspaceExecution, planAxSessionWorkspace, readAxPreparedWorkspace, type AxWorkspaceInput } from "../../../ax-workspace.ts";
 import { axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, checkpointAxSessionRuntime,
   assertAxSessionSandbox, lockOwnedAxSessionRuntime, ownedAxSessionRuntime, readAxSessionCheckpoint,
-  renewAxSessionRuntime, resolveAxSessionSandboxImage, setAxSessionWorkspace } from "../../../ax-session-runtime.ts";
+  renewAxSessionRuntime, resolveAxSessionSandboxImage, setAxSessionWorkspace } from "./runtime.ts";
 import type { TaskQueueStore } from "../../../store.ts";
-import type { AxStagedSourceHistory } from "../../../ax-session-types.ts";
+import type { AxStagedSourceHistory } from "./types.ts";
 
 export type AxSessionWorkspacePhase = "native_ensure" | "native_ready" | "guest_init" |
   "workspace_upload" | "workspace_run" | "workspace_receipt";

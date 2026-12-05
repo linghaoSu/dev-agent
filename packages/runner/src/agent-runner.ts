@@ -54,6 +54,8 @@ export type BatchExecutionOptions = Omit<ExecutePromptOptions, "codexResumeSessi
 export interface RetainedContainerExecution {
   containerName: string;
   bindEngineExec?: boolean;
+  /** Original owner's redactor for the complete private receipt. */
+  receiptRedactor?: { redact(text: string): string };
   beforeRetainedDispatch?: (identity: {
     containerId: string;
     imageId: string;

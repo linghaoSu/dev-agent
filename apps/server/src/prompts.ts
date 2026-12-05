@@ -123,6 +123,7 @@ export interface PromptBlockText {
 
 /** Deployment-level inputs that shape prompt text but are not task facts. */
 export interface PromptOptions {
+  playwrightBrowser?: boolean;
   axAskPublishedReviewFile?: string;
   /** Trusted path to a question's pinned MR diff in the AX execution. */
   axAskContextFile?: string;
@@ -492,11 +493,11 @@ function buildPromptInternal(
   // loaded package skill counts — the agent may invoke an extra skill, or a
   // slot skill it was told not to own the methodology with — so the tool and
   // artifact contract must be there whenever a skill could need it.
-  const browserInPlay = skills.some((skill) => skill.source === "package");
+  const browserInPlay = options.playwrightBrowser || skills.some((skill) => skill.source === "package");
   const browserEnvironmentBlock = browserInPlay
     ? trackOptional("browser-environment", renderBrowserEnvironment(runnerEnv))
     : undefined;
-  const browserToolBlock = browserInPlay ? track("browser-tool-contract", browserToolContract()) : undefined;
+  const browserToolBlock = browserInPlay ? track("browser-tool-contract", browserToolContract(options.playwrightBrowser)) : undefined;
   const integrationEnvironmentBlock = trackOptional("integration-environment", renderIntegrationEnvironment(runnerEnv, prefixes));
   const artifactWorkspaceBlock = trackOptional("artifact-workspace", renderArtifactWorkspace(runnerEnv));
   const runtimeWarningBlock = runtimeWarnings.length > 0

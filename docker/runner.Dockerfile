@@ -17,7 +17,7 @@ RUN go vet ./... \
   && go build -trimpath -mod=vendor -o /out/ci-agent-goindex . \
   && /out/ci-agent-goindex version
 
-FROM ${DOCKERHUB_MIRROR}library/node:26-bookworm-slim
+FROM ${DOCKERHUB_MIRROR}library/node:26-bookworm-slim AS runner-base
 
 # Each ARG is declared right before the first step that uses it. An ARG's value
 # is part of the cache key of every RUN after its declaration, so declaring the
@@ -52,6 +52,28 @@ RUN set -eux; \
   npm install --global --ignore-scripts corepack@0.36.0; \
   corepack enable; \
   corepack prepare pnpm@10.33.4 --activate
+
+# The browser session uses this private installation and full headless Chromium.
+# Keep the shared dependency layer independent of the session helper's source.
+FROM runner-base AS playwright-dependencies
+COPY docker/playwright-runtime/package.json docker/playwright-runtime/package-lock.json /opt/ci-agent/playwright/
+RUN set -eu; \
+  cache="$(mktemp -d)"; \
+  trap 'rm -rf "$cache"' EXIT; \
+  npm ci --prefix /opt/ci-agent/playwright --omit=dev --ignore-scripts --no-audit --no-fund --cache "$cache"; \
+  PLAYWRIGHT_BROWSERS_PATH=/opt/ci-agent/playwright/browsers \
+    node /opt/ci-agent/playwright/node_modules/playwright-core/cli.js install --with-deps --no-shell --no-progress chromium; \
+  rm -rf /var/lib/apt/lists/*
+LABEL io.dev-agent.playwright.version="1.65.2" \
+  io.dev-agent.playwright.chromium.version="159.0.8154.6"
+
+FROM playwright-dependencies AS playwright-runtime
+COPY docker/playwright-browser-session.mjs docker/playwright-task-supervisor.mjs docker/playwright-docker-owner.mjs /opt/ci-agent/
+COPY --chmod=0755 docker/ci-agent-playwright.mjs /usr/local/bin/ci-agent-playwright
+RUN --network=none --mount=type=bind,source=docker/playwright-runtime/smoke.mjs,target=/tmp/playwright-smoke.mjs \
+  node /tmp/playwright-smoke.mjs
+
+FROM playwright-dependencies AS runner
 
 # Review view hover types (docs/design/review-view-design.md §18.8): the
 # extractor prefers the repository's own `typescript`, the way an IDE uses the
@@ -183,6 +205,8 @@ COPY docker/third-party/codex.LICENSE docker/third-party/opencode.LICENSE docker
 COPY docker/runner-entrypoint.sh /usr/local/bin/ci-agent-runner-entrypoint
 COPY docker/private-evidence-responses.mjs /opt/ci-agent/private-evidence-responses.mjs
 LABEL io.dev-agent.private-question.responses="1"
+COPY --from=playwright-runtime /opt/ci-agent/playwright-browser-session.mjs /opt/ci-agent/playwright-task-supervisor.mjs /opt/ci-agent/playwright-docker-owner.mjs /opt/ci-agent/
+COPY --from=playwright-runtime /usr/local/bin/ci-agent-playwright /usr/local/bin/ci-agent-playwright
 COPY docker/ci-agent-selenium.mjs /usr/local/bin/ci-agent-selenium
 COPY docker/selenium-mp4.mjs /usr/local/bin/selenium-mp4.mjs
 COPY docker/ci-agent-hover-ts.mjs /usr/local/lib/ci-agent/ci-agent-hover-ts.mjs

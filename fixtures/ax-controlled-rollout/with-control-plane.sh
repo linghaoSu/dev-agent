@@ -39,7 +39,13 @@ kubectl_kind -n "$namespace" create secret generic fixture-substrate-auth \
   --from-file=token="$tmp/substrate.token" --from-file=ca.pem="$tmp/substrate.pem"
 
 fixture_source=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-mkdir "$tmp/image"
+mkdir -p "$tmp/image/issue-fixture"
+if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
+  [[ "$AX_ISSUE_PLAN_HOST" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]
+  node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
+  [[ "$AX_ISSUE_PLAN_HOST" == "$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")" ]]
+  node scripts/e2e-bundle-fake-codex.mjs "$tmp/image/issue-fixture/fake-codex"
+fi
 openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj "/CN=Disposable Codex fixture CA" \
   -keyout "$tmp/ca.key" -out "$tmp/image/fixture-ca.crt" 2>/dev/null
 openssl req -new -newkey rsa:2048 -noenc -subj "/CN=api.openai.com" \
@@ -91,6 +97,9 @@ docker run --pull=never --rm --network none --read-only --cap-drop ALL \
 socks_wire=false
 wire_receipt_port=8080
 egress='{"hostnames":["native-wire.ax-controlled-rollout.svc.cluster.local"]}'
+if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
+  egress="$(jq -nc --arg cidr "$AX_ISSUE_PLAN_HOST/32" '{cidrs:[$cidr]}')"
+fi
 if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
   kubectl_kind -n "$namespace" create configmap synthetic-git-code --from-file=git-fixture.mjs="$fixture_source/git-fixture.mjs"
   cat <<YAML | kubectl_kind -n "$namespace" create -f -
@@ -242,6 +251,9 @@ spec:
             # Workspace readiness uses the Actor HTTP router in the isolated Kind topology.
             - name: ATENET_ROUTER_ADDR
               value: atenet-router.ate-system.svc:80
+            # Keep disposable Actor snapshots in the bucket provisioned by Kind.
+            - name: AX_SNAPSHOTS_BUCKET
+              value: gs://ate-snapshots/ax-controlled-rollout/
           args:
             - --redis-addr=redis:6379
             - --substrate-endpoint=api.ate-system.svc:443

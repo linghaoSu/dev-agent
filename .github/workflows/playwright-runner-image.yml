@@ -1,0 +1,39 @@
+name: Verify Playwright runner image
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/playwright-runner-image.yml'
+      - 'docker/runner.Dockerfile'
+      - 'docker/playwright-browser-session.mjs'
+      - 'docker/playwright-task-supervisor.mjs'
+      - 'docker/ci-agent-playwright.mjs'
+      - 'docker/playwright-runtime/**'
+      - '.dockerignore'
+
+permissions:
+  contents: read
+
+jobs:
+  playwright-runtime:
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: ubuntu-24.04
+            platform: linux/amd64
+          - host: ubuntu-24.04-arm
+            platform: linux/arm64
+    env:
+      DOCKER_BUILDKIT: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build the shared runner browser assets and verify capture offline
+        env:
+          PLAYWRIGHT_PLATFORM: ${{ matrix.platform }}
+        run: docker build --platform "$PLAYWRIGHT_PLATFORM" --target playwright-runtime -f docker/runner.Dockerfile -t dev-agent-playwright:fixture .
