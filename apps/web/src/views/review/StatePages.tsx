@@ -393,7 +393,7 @@ export function ExpiredPage() {
 export function LoginPage() {
   const returnTo = encodeURIComponent(`${window.location.pathname}${window.location.search}`);
   return (
-    <section className="rv-state-page">
+    <section className="rv-state-page rv-login-page">
       <div className="rv-eyebrow">审查视图</div>
       <div className="rv-state-glyph">
         <Icon name="lock" />
