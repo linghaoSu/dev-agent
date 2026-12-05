@@ -5414,8 +5414,16 @@ export class Worker {
     const ax = this.axFor(task)!;
     const current = await this.store.getTask(task.id) ?? task;
     const { readAxMrAgentResult } = await import("./ax-credential-reservation.ts");
-    const native = readAxMrAgentResult(((current.payload as { axNativeResult?: unknown } | undefined)?.axNativeResult ?? null) as Parameters<typeof readAxMrAgentResult>[0]);
-    const tokens = native ? await (await import("./runtime/ax/credentials/ax-credential-refresh.ts")).readAxExecutionCredentialTokens(ax.guest, native.execution, task.agent) : [];
+    const payload = current.payload as {
+      axNativeResult?: Parameters<typeof readAxMrAgentResult>[0];
+      runnerControlledStop?: import("./task-controlled-retention.ts").TaskControlledStopAttestation;
+    } | undefined;
+    const native = readAxMrAgentResult(payload?.axNativeResult ?? null);
+    // Rebase proof replaces the live checkpoint before publication. The stop
+    // attestation keeps the original execution binding for both operations.
+    const stopped = task.trigger === "CI_REBASE" ? payload?.runnerControlledStop?.record : undefined;
+    const tokens = native ? await (await import("./runtime/ax/credentials/ax-credential-refresh.ts"))
+      .readAxExecutionCredentialTokens(ax.guest, native.execution, task.agent, stopped) : [];
     const redactor = this.persistRedactorFor([...tokens,
       ...((operation.kind === "commitIssue" || operation.kind === "publishVerifiedRebase") && operation.input.auth
         ? [operation.input.auth.token] : [])]);

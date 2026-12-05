@@ -663,6 +663,7 @@ async function verifyRebase() {
         stopBinding: /exact confirmed normal stop|original stopped checkpoint|stop attestation changed/,
         stopClaim: /stop persistence.*(?:Task claim|control state)/,
         credential: /controlled.*(?:synchronization|reservation|credential).*unconfirmed|controlled native reservation changed/,
+        credentialLayout: /AX controlled credential request (?:requires its trusted checkpoint|differs from its runtime)/,
         quiescence: /quiescence|quiet fence/,
       };
       writeSync(1, `ax-rebase controlled stop ${JSON.stringify({
