@@ -77,7 +77,8 @@ it.each(["complete", "interrupted", "wrong execution", "changed exit"] as const)
       }
       expect(engine.runAttachedOutput).toHaveBeenCalledTimes(1);
       expect(events.onStdout).toHaveBeenNthCalledWith(1, String(stdout.subarray(0, 1)));
-      expect(events.onStderr).toHaveBeenCalledExactlyOnceWith(String(stderr));
+      expect(events.onStderr).toHaveBeenCalledTimes(1);
+      expect(events.onStderr).toHaveBeenCalledWith(String(stderr));
       expect(binding).toBeDefined();
       const recovered = await receipts.read(binding!, async () => {});
       expect(recovered).toEqual(scenario === "complete" ? { stdout, stderr, exitCode: 23 } : undefined);
