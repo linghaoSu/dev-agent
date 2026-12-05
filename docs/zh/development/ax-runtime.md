@@ -5,7 +5,7 @@ AX 在远端准备工作区并执行 Agent 进程。服务端选择后端，通�
 ## 接入点
 
 - `packages/runner/src/ax/` 包含协议定义、客户端、执行适配和交互传输。
-- `apps/server/src/runtime/ax/execution/checkpoint.ts` 协调任务执行。任务工作区操作负责准备和回执。沙箱命令、固定提交校验、请求类型、Agent 输入暂存与工作区写者归属位于 `apps/server/src/runtime/ax/workspace/`。
+- `apps/server/src/runtime/ax/execution/` 管理执行检查点，并为每次运行打包私有技能文件、固定制品和提问上下文。沙箱命令、固定提交校验、请求类型、Agent 输入暂存与工作区写者归属位于 `apps/server/src/runtime/ax/workspace/`。
 - `apps/server/src/ax-credential-reservation.ts` 参与管理凭证占用。用户会话和任务各自管理生命周期与清理。
 
 ## 工作区与执行标识

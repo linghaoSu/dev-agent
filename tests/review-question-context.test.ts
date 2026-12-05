@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { GitLabResponseTooLargeError, type GitLabMergeRequestDetails, type GitLabMergeRequestDiffVersion } from "../packages/gitlab/src/client.ts";
 import type { Task } from "../packages/shared/src/types.ts";
 import { loadReviewQuestionContext } from "../apps/server/src/review-question-context.ts";
-import { prepareAxTaskFiles } from "../apps/server/src/ax-task-files.ts";
+import { prepareAxTaskFiles } from "../apps/server/src/runtime/ax/execution/task-files.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { buildPrompt } from "../apps/server/src/prompts.ts";
 import { createPrivateQuestionEvidenceReader } from "../apps/server/src/modules/review-view/question-evidence.ts";
