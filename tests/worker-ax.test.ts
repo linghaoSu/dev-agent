@@ -1676,7 +1676,7 @@ describe("Worker optional AX path", () => {
     },
   );
 
-  it("preserves a temporary GitLab authorization error for AX retry and still refuses a deleted note", async () => {
+  it("retries GitLab outages and refuses an AX question after membership is downgraded or the note is deleted", async () => {
     const f = await fixture("SESSION_ASK");
     const actor = { id: 31, username: "fixture", email: "fixture@example.com", scopes: ["read_api"],
       accessToken: "synthetic-oauth", accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() };
@@ -1693,12 +1693,17 @@ describe("Worker optional AX path", () => {
     vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockResolvedValue({ id: 44, iid: 1, project_id: 1, state: "opened", sha: task.headSha });
     vi.spyOn(GitLabClient.prototype, "getMergeRequestNote")
       .mockRejectedValueOnce(new GitLabRequestError(503, "temporary GitLab read error"))
-      .mockResolvedValueOnce({ id: 32, author: { id: actor.id }, body: "/ask Ask about the old session", system: false, internal: false })
-      .mockRejectedValueOnce(new GitLabRequestError(404, "note deleted"));
+      .mockRejectedValueOnce(new GitLabRequestError(404, "note deleted"))
+      .mockResolvedValue({ id: 32, author: { id: actor.id }, body: "/ask Ask about the old session", system: false, internal: false });
+    const membership = vi.spyOn(GitLabClient.prototype, "getProjectAccessLevel").mockResolvedValue(20);
     const boundary = worker as unknown as { axPublicMrQuestionAuthorized(input: Task): Promise<boolean> };
     await expect(boundary.axPublicMrQuestionAuthorized(task)).rejects.toMatchObject({ statusCode: 503 });
-    await expect(boundary.axPublicMrQuestionAuthorized(task)).resolves.toBe(true);
     await expect(boundary.axPublicMrQuestionAuthorized(task)).resolves.toBe(false);
+    await expect(boundary.axPublicMrQuestionAuthorized(task)).resolves.toBe(true);
+    membership.mockResolvedValueOnce(10);
+    await expect(boundary.axPublicMrQuestionAuthorized(task)).resolves.toBe(false);
+    membership.mockRejectedValueOnce(new GitLabRequestError(503, "temporary GitLab membership error"));
+    await expect(boundary.axPublicMrQuestionAuthorized(task)).rejects.toMatchObject({ statusCode: 503 });
   });
 
   it("reports an AX question failure after GitLab explicitly rejected the queued note", async () => {

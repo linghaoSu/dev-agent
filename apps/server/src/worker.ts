@@ -143,6 +143,7 @@ import { secretIntegrationValues } from "./integration-params.ts";
 import { isDueReportSend, isReportFailureStatus, isReportSuccessStatus, isReportableStatus } from "./worker-support/report-status.ts";
 import { actorOAuthExpiredComment, actorOAuthPromptComment, actorOAuthTimeoutComment, actorOAuthUnavailableComment } from "./worker-support/actor-oauth.ts";
 import { GitLabUserAuthUnavailableError, hasReadScope } from "./http/gitlab-user-auth.ts";
+import { REPORTER_ACCESS } from "./http/route-access.ts";
 import { AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, axPublicMrQuestionEvidenceHash, axPublicMrQuestionFromTask, matchesAxPublicMrQuestionCommand } from "./ax-public-mr-question.ts";
 import type { AxPublishedReviewEvidence } from "./ax-mr-ask-published-review.ts";
 // Type-only: the controlled modules are imported dynamically on the AX path, so
@@ -3589,10 +3590,12 @@ export class Worker {
         getMergeRequest: gitlab.getMergeRequest.bind(gitlab),
         getMergeRequestDiscussion: gitlab.getMergeRequestDiscussion.bind(gitlab),
       },
-    }).catch(async () => {
+    }).catch(error => {
       signal.throwIfAborted();
-      await this.store.addLog(task.id, "system", "已发布的评审意见暂不可读取，本次问答不携带评审历史").catch(() => undefined);
-      return undefined;
+      if (classifyGitLabReportError(error).retryable) {
+        throw new AxPublicQuestionAuthorizationUnavailable("GitLab 暂时无法读取已发布的评审意见", { cause: error });
+      }
+      throw error;
     });
   }
 
@@ -6144,13 +6147,14 @@ export class Worker {
     const readSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
     readSignal.throwIfAborted();
     const client = new GitLabClient({ baseUrl: this.config.gitlabUrl, token: user.accessToken, authType: "bearer" });
-    const [live, note] = await Promise.all([
+    const [live, note, access] = await Promise.all([
       client.getMergeRequest(task.project.id, iid, readSignal),
       client.getMergeRequestNote(task.project.id, iid, pin.noteId, { signal: readSignal, maxBytes: 64 * 1024 }),
+      client.getProjectAccessLevel(task.project.id, user.id, readSignal),
     ]).catch(error => {
       signal?.throwIfAborted();
       if (error instanceof GitLabRequestError && [401, 403, 404].includes(error.statusCode)) {
-        return [undefined, undefined] as const;
+        return [undefined, undefined, 0] as const;
       }
       if (deadline.aborted || classifyGitLabReportError(error).retryable) {
         throw new AxPublicQuestionAuthorizationUnavailable("GitLab temporarily unavailable while authorizing the AX question", { cause: error });
@@ -6158,7 +6162,7 @@ export class Worker {
       throw error;
     });
     readSignal.throwIfAborted();
-    return live?.state === "opened" && live.iid === iid && live.project_id === task.project.id &&
+    return access >= REPORTER_ACCESS && live?.state === "opened" && live.iid === iid && live.project_id === task.project.id &&
       live.sha === task.headSha && String(note?.id) === String(pin.noteId) && note?.author?.id === pin.gitlabUserId &&
       matchesAxPublicMrQuestionCommand(note.body, task.command) &&
       note.system === false && note.internal !== true && note.confidential !== true &&
