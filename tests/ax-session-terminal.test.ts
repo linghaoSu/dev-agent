@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { AxGuestClient, AxProcess } from "../packages/runner/src/ax/guest.ts";
-import type { AxSessionCheckpoint } from "../apps/server/src/ax-session-runtime.ts";
+import type { AxSessionCheckpoint } from "../apps/server/src/runtime/ax/session/runtime.ts";
 import { createAxSessionTerminal, recoverAxSessionTerminalResize } from "../apps/server/src/runtime/ax/session/terminal.ts";
 import { assertAxSessionTerminalState, assertAxSessionTerminalTransition, type AxSessionTerminalState } from "../apps/server/src/runtime/ax/session/terminal-state.ts";
 

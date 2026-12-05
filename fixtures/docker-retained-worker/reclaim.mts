@@ -1,20 +1,28 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { loadConfig } from "../../apps/server/src/config.ts";
+import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
+import type { CredentialAttributionWithMethod } from "../../apps/server/src/credential-gate.ts";
+import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { createLocalDockerControlledDriver } from "../../apps/server/src/task-control-runtime.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
-import { reconcileProcessTasks } from "../../apps/server/src/reconciliation.ts";
+import { reconcileProcessTasks, reconcileRetainedDockerReportRetries } from "../../apps/server/src/reconciliation.ts";
+import type { GitLabReporter } from "../../apps/server/src/reporter.ts";
+import { prepareDockerRetainedExecAssembly } from "../../apps/server/src/runtime/docker/retained-exec-assembly.ts";
+import { retainedExecCommandHash } from "../../apps/server/src/runtime/docker/retained-exec-receipt.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
+import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
+import type { AgentLog } from "../../packages/shared/src/types.ts";
 import { enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 import { startIssueGitLab } from "../docker-issue-plan/gitlab.mts";
@@ -25,7 +33,99 @@ const baseImage = process.env.FIXTURE_RUNNER_IMAGE;
 assert(databaseUrl && new URL(databaseUrl).hostname === "127.0.0.1");
 assert(baseImage && /^ghcr\.io\/linghaosu\/dev-agent-runner@sha256:[a-f0-9]{64}$/.test(baseImage));
 const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
-const store = new PrismaTaskStore(db as unknown as PrismaTaskStoreClient);
+const storeClient = db as unknown as PrismaTaskStoreClient;
+const store = new PrismaTaskStore(storeClient);
+const copilotCredential = { id: "retained-receipt-copilot", method: "copilot" as const, label: "fixture Copilot",
+  ownerGitlabUserId: 1, ownerUsername: "fixture" };
+
+async function runReceiptWorker(config: ReturnType<typeof loadConfig>, workspaceProvider: WorkspaceProvider, gitlabClient: GitLabClient,
+  root: string, taskId: string, mode: string) {
+  const paired = await prepareDockerRetainedExecAssembly({ workspaceRoot: config.workspaceRoot, db: storeClient });
+  if (!paired) {
+    const workspace = await lstat(config.workspaceRoot);
+    const socket = await lstat("/var/run/docker.sock");
+    const context = docker("context", "show");
+    const endpoint = "unix:///var/run/docker.sock";
+    const info = ["info", "--format", "{{.ID}}"];
+    const diagnostics = {
+      privateWorkspace: (workspace.mode & 0o022) === 0 && workspace.uid === process.getuid?.(),
+      canonicalWorkspace: await realpath(config.workspaceRoot) === config.workspaceRoot,
+      localSocket: socket.isSocket(),
+      defaultContext: context === "default",
+      defaultEndpoint: docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}", context) === endpoint,
+      sameEngine: docker(...info) === docker("--host", endpoint, ...info),
+    };
+    throw new Error(`Fixture requires the local Engine and private v2 receipt spool: ${JSON.stringify(diagnostics)}`);
+  }
+  const original = mode === "receipt-owner";
+  const closed = mode === "receipt-closed";
+  if (original) {
+    const execute = paired.runner.executePromptInContainer.bind(paired.runner);
+    paired.runner.executePromptInContainer = async (...args) => {
+      assert.equal(await execute(...args), 0);
+      // Pause the original Worker between exact receipt publication and its ordinary finalization.
+      const disconnected = once(process, "disconnect");
+      process.channel?.ref();
+      assert(process.send);
+      process.send("receipt-sealed");
+      await disconnected;
+      throw new Error("Fixture parent disconnected before stopping the original Worker");
+    };
+  } else {
+    paired.runner.executePromptInContainer = async () => { throw new Error("Recovery must not start another retained Exec"); };
+    paired.runner.executePrompt = async () => { throw new Error("Recovery must not start a new container"); };
+  }
+  const reporter = { async reportSuccess(_task: unknown, logs: AgentLog[]) {
+    await appendFile(join(root, "recovered-report.jsonl"), `${JSON.stringify(logs)}\n`, { mode: 0o600 });
+  } } as unknown as GitLabReporter;
+  const queue = createTaskQueue(undefined);
+  const enqueueReportRetry = queue.enqueueReportRetry.bind(queue);
+  let reportEnqueueAttempts = 0;
+  if (!original) queue.enqueueReportRetry = async (id, delayMs, options) => {
+    if (id === taskId && delayMs === 0) {
+      assert.equal((await store.getTask(id))?.reportStatus, "PENDING");
+      assert.equal(await db.dockerRetainedReviewTranscript.count({ where: { taskId: id } }), 1);
+      if (++reportEnqueueAttempts === 1) throw new Error("Synthetic loss of first post-commit report enqueue");
+      assert.deepEqual(options, { recover: true });
+    }
+    await enqueueReportRetry(id, delayMs, options);
+  };
+  const worker = createWorkerForQueue({
+    config, store, runner: new DockerAgentRunner(), reporter, workspaceProvider, gitlabClient, queue, retainedDockerReceipts: paired,
+    resolveCredentialAttribution: async (): Promise<CredentialAttributionWithMethod> => ({ credentialId: copilotCredential.id,
+      method: copilotCredential.method, label: copilotCredential.label, source: "system", ownerUsername: copilotCredential.ownerUsername }),
+    credentialDelivery: createCopilotCredentialDelivery({ tokens: createProxyTaskTokenService(store), config }),
+  });
+  const reported = Promise.withResolvers<void>();
+  queue.start({
+    async processTask(id) {
+      await worker.processTask(id);
+      if (original || id !== taskId) return;
+      if (closed) {
+        assert.equal((await store.getTask(id))?.status, "CANCELLED");
+        reported.resolve();
+        return;
+      }
+      assert.equal(reportEnqueueAttempts, 1);
+      await reconcileRetainedDockerReportRetries(db, queue);
+    },
+    async processReportRetry(id, now) {
+      await worker.processReportRetry(id, now);
+      if (id === taskId && (await store.getTask(id))?.reportStatus === "REPORTED") reported.resolve();
+    },
+  });
+  try {
+    if (original) await queue.enqueue(taskId);
+    else await reconcileProcessTasks({ store: { listRecoverableProcessTasks: async now =>
+      (await store.listRecoverableProcessTasks(now)).filter(task => task.id === taskId) }, queue });
+    await reported.promise;
+    assert.equal(reportEnqueueAttempts, closed ? 0 : 2);
+    await worker.processTask(taskId);
+    await worker.processReportRetry(taskId, new Date());
+  } finally {
+    await queue.close();
+  }
+}
 
 async function runWorker(root: string, origin: string, image: string, taskId: string, mode: string) {
   const credentialsRoot = join(root, "credentials");
@@ -39,6 +139,9 @@ async function runWorker(root: string, origin: string, image: string, taskId: st
   const gitlabClient = new GitLabClient({ baseUrl: origin, token: config.gitlabToken });
   const workspaceProvider = new WorkspaceProvider({ gitlabUrl: origin, gitlabToken: config.gitlabToken,
     gitlabUsername: config.botUsername, defaultBranch: "main", workspaceRoot: config.workspaceRoot });
+  if (mode === "receipt-owner" || mode === "receipt-recover" || mode === "receipt-closed") {
+    return runReceiptWorker(config, workspaceProvider, gitlabClient, root, taskId, mode);
+  }
   const engine = createLocalDockerControlledDriver("/var/run/docker.sock");
   const router = new DockerAgentRunner(undefined, {
     ...engine,
@@ -89,9 +192,9 @@ async function observe<T>(label: string, read: () => Promise<T | undefined>): Pr
 
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
 
-async function scenario(complete: boolean) {
-  const iid = complete ? 2 : 1;
-  const root = await mkdtemp(join(tmpdir(), "retained-worker-"));
+async function scenario(complete: boolean, receipt?: "recover" | "closed") {
+  const iid = receipt === "closed" ? 4 : receipt === "recover" ? 3 : complete ? 2 : 1;
+  const root = await realpath(await mkdtemp(join(tmpdir(), "retained-worker-")));
   const gitRoot = join(root, "git");
   await mkdir(gitRoot);
   await mkdir(join(root, "credentials", enforceCredentialId("codex")), { recursive: true });
@@ -99,6 +202,7 @@ async function scenario(complete: boolean) {
   const image = "dev-agent-retained-worker:fixture";
   const children = new Set<ReturnType<typeof spawn>>();
   try {
+    if (receipt) await mkdir(join(root, "workspaces"), { mode: 0o700 });
     execFileSync("docker", ["build", "--network", "none", "-t", image, "-f", "-", "fixtures/docker-retained-worker"], {
       input: `FROM ${baseImage}\nCOPY codex.mjs /opt/retained-fixture/codex.mjs\n`, timeout: 90_000, stdio: ["pipe", "inherit", "inherit"],
     });
@@ -110,13 +214,15 @@ async function scenario(complete: boolean) {
     });
     const start = (mode: string) => {
       const child = spawn(process.execPath, ["--import", "tsx", process.argv[1]!, root, git.origin, image, task.id, mode],
-        { stdio: ["ignore", "inherit", "inherit"] });
+        { stdio: mode === "receipt-owner" ? ["ignore", "inherit", "inherit", "ipc"] : ["ignore", "inherit", "inherit"] });
       children.add(child);
       const exit = once(child, "exit").finally(() => children.delete(child));
       return { child, exit };
     };
-    const first = start("enqueue");
+    const first = start(receipt ? "receipt-owner" : "enqueue");
     const original = await observe("first retained launch", async () => {
+      assert(first.child.exitCode === null && first.child.signalCode === null,
+        `First Worker exited before binding the retained execution (${first.child.exitCode ?? first.child.signalCode})`);
       const current = await store.getTask(task.id);
       const authFailure = /^(codex (?:auth check|preflight) failed with exit code [0-9]+)$/.exec(current?.errorMessage ?? "")?.[1];
       if (current && !["PENDING", "RUNNING"].includes(current.status)) {
@@ -136,6 +242,89 @@ async function scenario(complete: boolean) {
       return { owner: current.runOwner, workspace: current.workspacePath, id: docker("inspect", "--format", "{{.Id}}", current.containerId), lines };
     });
     assert.match(original.lines, /^[1-9][0-9]* [a-f0-9]{40}$/);
+    if (receipt) {
+      const [binding] = await db.$queryRaw<Array<{ execId: string; commandHash: string }>>`SELECT
+        "dockerRetainedExecutionJson"->>'execId' AS "execId",
+        "dockerRetainedExecutionJson"->>'commandHash' AS "commandHash"
+        FROM "Task" WHERE id = ${task.id} AND "runOwner" = ${original.owner}`;
+      assert(binding && /^[a-f0-9]{64}$/.test(binding.execId));
+      const engine = createLocalDockerControlledDriver("/var/run/docker.sock");
+      const started = await engine.inspectExec(binding.execId);
+      assert.equal(started.ID, binding.execId);
+      assert.equal(started.ContainerID, original.id);
+      assert.equal(started.Running, true);
+      assert.equal(retainedExecCommandHash([started.ProcessConfig.entrypoint, ...started.ProcessConfig.arguments]), binding.commandHash);
+      const sealed = once(first.child, "message", { signal: AbortSignal.timeout(35_000) });
+      docker("exec", original.id, "touch", "/tmp/retained-worker-release");
+      const [message] = await sealed;
+      assert.equal(message, "receipt-sealed");
+      const stopped = await engine.inspectExec(binding.execId);
+      assert.equal(stopped.ID, started.ID);
+      assert.equal(stopped.ContainerID, started.ContainerID);
+      assert.equal(stopped.Running, false);
+      assert.equal(stopped.ExitCode, 0);
+      const spoolFile = join(root, "workspaces", ".docker-retained-exec-v2", `${binding.execId}.json`);
+      const proof = JSON.parse(await readFile(spoolFile, "utf8"));
+      assert.equal(proof.version, 2);
+      assert.equal(proof.binding.execId, binding.execId);
+      assert.equal(proof.binding.commandHash, binding.commandHash);
+      assert.equal(proof.binding.originalOwner, original.owner);
+      assert.equal(proof.binding.headSha, git.head);
+      assert.match(Buffer.from(proof.stdout.encoded, "base64").toString("utf8"), /Runtime token: \[REDACTED\]/u);
+      assert.equal((await store.getTask(task.id))?.status, "RUNNING");
+
+      const liveLogs = async () => (await store.getLogs(task.id)).filter(log => log.stream === "stdout" || log.stream === "stderr");
+      const originalLogs = await observe("original live stdout and stderr persisted", async () => {
+        const logs = await liveLogs();
+        const stdout = logs.filter(log => log.stream === "stdout").map(log => log.message).join("");
+        const stderr = logs.filter(log => log.stream === "stderr").map(log => log.message).join("");
+        if (stdout.includes("Synthetic retained review complete.") && stdout.trimEnd().endsWith("}}") &&
+            stderr.includes("retained fixture reached synthetic command")) return logs;
+      });
+      first.child.kill("SIGKILL");
+      assert.deepEqual(await first.exit, [null, "SIGKILL"]);
+      assert.equal((await db.task.updateMany({ where: { id: task.id, runOwner: original.owner, status: "RUNNING" },
+        data: { runClaimUntil: new Date(0) } })).count, 1);
+      if (receipt === "closed") {
+        const current = await store.getTask(task.id);
+        assert(current?.project.id === 1 && current.mergeRequest?.iid === iid && current.status === "RUNNING");
+        assert.equal((await store.closeMergeRequestLifecycle(current.project.id, iid))?.status, "CLOSED");
+      }
+      const replacement = start(receipt === "closed" ? "receipt-closed" : "receipt-recover");
+      await observe("recovered receipt report", async () => replacement.child.exitCode ?? undefined);
+      assert.deepEqual(await replacement.exit, [0, null]);
+      const finalized = await store.getTask(task.id);
+      if (receipt === "closed") {
+        assert.equal(finalized?.status, "CANCELLED");
+        assert.equal(await db.dockerRetainedReviewTranscript.count({ where: { taskId: task.id } }), 0);
+        await assert.rejects(readFile(spoolFile), { code: "ENOENT" });
+        await assert.rejects(readFile(join(root, "recovered-report.jsonl")), { code: "ENOENT" });
+        assert.equal(docker("exec", original.id, "cat", "/tmp/retained-worker-starts"), original.lines);
+        console.log("Retired the sealed receipt of a reclaimed Docker review whose merge request closed");
+        return;
+      }
+      assert(finalized?.status === "COMPLETED");
+      assert.equal(finalized.reportStatus, "REPORTED");
+      const reports = (await readFile(join(root, "recovered-report.jsonl"), "utf8")).trim().split("\n");
+      assert.equal(reports.length, 1);
+      const reportLogs = JSON.parse(reports[0]!) as AgentLog[];
+      assert.deepEqual(reportLogs.map(log => [log.stream, log.message]), [
+        ["stdout", Buffer.from(proof.stdout.encoded, "base64").toString("utf8")],
+        ["stderr", Buffer.from(proof.stderr.encoded, "base64").toString("utf8")],
+      ]);
+      assert.deepEqual(await liveLogs(), originalLogs);
+      const [consumed] = await db.$queryRaw<Array<{ applied: boolean }>>`SELECT
+        "dockerRetainedExecutionJson"->>'execId' = ${binding.execId}
+        AND "dockerRetainedExecutionJson"->>'runOwner' = ${original.owner}
+        AND "dockerRetainedExecutionJson" ? 'consumed' AS applied
+        FROM "Task" WHERE id = ${task.id}`;
+      assert(consumed?.applied);
+      assert.equal(await db.dockerRetainedReviewTranscript.count({ where: { taskId: task.id } }), 0);
+      await assert.rejects(readFile(spoolFile), { code: "ENOENT" });
+      assert.equal(docker("exec", original.id, "cat", "/tmp/retained-worker-starts"), original.lines);
+      console.log("Opt-in Worker reclaimed one sealed Engine Exec, reconciled one redacted report, and released both receipts");
+      return;
+    }
     if (complete) {
       docker("exec", original.id, "touch", "/tmp/retained-worker-release");
       await observe("ordinary review completion", async () => first.child.exitCode ?? undefined);
@@ -194,9 +383,7 @@ async function scenario(complete: boolean) {
     assert.equal(originalExec.ID, stored.execId);
     assert.equal(originalExec.ContainerID, original.id);
     assert.equal(originalExec.Running, true);
-    assert.equal(await import("../../apps/server/src/runtime/docker/retained-exec-receipt.ts").then(
-      ({ retainedExecCommandHash }) => retainedExecCommandHash([originalExec.ProcessConfig.entrypoint, ...originalExec.ProcessConfig.arguments]),
-    ), stored.commandHash);
+    assert.equal(retainedExecCommandHash([originalExec.ProcessConfig.entrypoint, ...originalExec.ProcessConfig.arguments]), stored.commandHash);
     console.log(JSON.stringify({ ordinaryRetainedWorker: true, liveOwnerRefused: true, firstWorkerKilled: true,
       originalAlive, staleOwnerSettleRefused: true, starts: 1, checkoutPreserved: true, originalIntentPreserved: true, exactEngineExec: true,
       outcome: "retained-unconfirmed" }));
@@ -218,6 +405,9 @@ try {
   else {
     await scenario(true);
     await scenario(false);
+    await store.createCredential(copilotCredential);
+    await scenario(false, "recover");
+    await scenario(false, "closed");
   }
 } finally {
   await db.$disconnect();

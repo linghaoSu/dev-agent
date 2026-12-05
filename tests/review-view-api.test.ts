@@ -863,14 +863,14 @@ describe("§20.8 POST /api/review-views/:id/opened", () => {
   });
 });
 
-describe("phase 2 2.3-7: why a view on AX did not resume its review's session", () => {
-  async function viewWithTask(payload: Record<string, unknown>) {
+describe("why a review view did not resume its original review session", () => {
+  async function viewWithTask(payload: Record<string, unknown>, failedReason = "AX history unavailable: source_history_not_exported") {
     const env = await setup();
     const task = await env.store.createTask({ trigger: "MR_REVIEW_VIEW", project: { id: 7, pathWithNamespace: "group/app" },
       mergeRequest: { iid: 3, title: "Retry", sourceBranch: "fix", targetBranch: "main", webUrl: "https://gitlab.example/mr/3" },
       agent: "codex", headSha: HEAD, generation: 1, dedupeSuffix: "view-resume",
       payload: { runnerContextReuse: { inheritContext: true, target: "mr_review",
-        nativeResume: { attempted: true, succeeded: false, failedReason: "AX history unavailable: source_history_not_exported", fallbackUsed: true } }, ...payload } });
+        nativeResume: { attempted: true, succeeded: false, failedReason, fallbackUsed: true } }, ...payload } });
     await ready(env.store, env.view);
     await env.store.updateReviewView(env.view.id, { viewTaskId: task.id, generationTrigger: "immediate" });
     const read = await app!.inject({ method: "GET", url: `/api/review-views/${env.view.id}`, headers: { "x-user": "api" } });
@@ -882,9 +882,9 @@ describe("phase 2 2.3-7: why a view on AX did not resume its review's session", 
     expect(info?.notResumed).toEqual({ reason: "评审沙箱里没有可用的会话历史（AX 运行环境特有，source_history_not_exported）" });
   });
 
-  it("tells nothing for the same record on a Docker deployment's view task (unchanged)", async () => {
-    const info = await viewWithTask({});
-    expect(info?.notResumed).toBeUndefined();
+  it("tells the page when a Docker view ran without matching history", async () => {
+    const info = await viewWithTask({ runnerRoute: "docker" }, "No matching Codex exec session found for previous context in /work");
+    expect(info?.notResumed).toEqual({ reason: "找不到可续接的评审会话历史" });
   });
 });
 

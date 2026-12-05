@@ -254,16 +254,16 @@ export interface RetainedDockerEngine {
     output: (stream: "stdout" | "stderr", data: Buffer) => void): Promise<void>;
 }
 
-export type ObserveBoundRetainedExec = (identity: Readonly<{
+export type ObserveBoundRetainedExec = ((identity: Readonly<{
   taskId: string;
   containerId: string;
   imageId: string;
   execId: string;
   commandHash: string;
-}>) => {
+}>, redactor?: RetainedContainerExecution["receiptRedactor"]) => {
   observe(source: "stdout" | "stderr", data: Buffer): void;
   complete(exitCode: number): Promise<void>;
-};
+} | undefined) & { requiresOriginalRedactor?: boolean };
 
 export class RetainedDockerExecUnconfirmedError extends Error {
   constructor() {
@@ -592,7 +592,8 @@ export class DockerAgentRunner implements AgentRunner {
         throw new Error("Retained Docker launch identity could not be recorded");
       }
       const identity = { containerId: inspected.containerId, imageId: inspected.imageId };
-      if (options.bindEngineExec && this.retainedEngine) {
+      if (options.bindEngineExec && this.retainedEngine &&
+          (!this.observeBoundRetainedExec?.requiresOriginalRedactor || options.receiptRedactor)) {
         return this.executeBoundRetainedExec(this.retainedEngine, options, events, identity, command);
       }
       if (!await options.beforeRetainedDispatch(identity)) throw new Error("Retained Docker launch identity could not be recorded");
@@ -772,31 +773,39 @@ export class DockerAgentRunner implements AgentRunner {
     }
     options.abortSignal?.throwIfAborted();
     const env = dockerEnvEntries(options.env, undefined).map(([name, value]) => `${name}=${value}`);
-    const execId = await engine.createAttachedExec(containerId, command, env);
-    const commandHash = (argv: string[]) => createHash("sha256").update(JSON.stringify(argv)).digest("hex");
-    const hash = commandHash(command);
-    const inspect = async () => {
-      const actual = await engine.inspectExec(execId);
-      if (actual.ID !== execId || actual.ContainerID !== containerId ||
-          commandHash([actual.ProcessConfig.entrypoint, ...actual.ProcessConfig.arguments]) !== hash) {
-        throw new RetainedDockerExecUnconfirmedError();
-      }
-      return actual;
-    };
-    if ((await inspect()).Running || !await options.beforeRetainedDispatch?.({ ...identity, engine: { execId, commandHash: hash } })) {
-      throw new Error("Retained Docker Exec could not be bound before dispatch");
-    }
-    const stream = new AbortController();
-    let dispatched = false;
-    const unregister = this.registerExecution(options.taskId, { cancel: () => {
-      if (stream.signal.aborted) return;
-      stream.abort();
-      if (dispatched) terminateContainerTask(containerId, executionNameOf(options));
-    } }, options.abortSignal);
+    let unregister: (() => void) | undefined;
+    let uncertainExecution = true;
     try {
+      // A lost create response does not prove absence. From this point through
+      // receipt publication, leave the original retained execution unconfirmed.
+      const execId = await engine.createAttachedExec(containerId, command, env);
+      const commandHash = (argv: string[]) => createHash("sha256").update(JSON.stringify(argv)).digest("hex");
+      const hash = commandHash(command);
+      const inspect = async () => {
+        const actual = await engine.inspectExec(execId);
+        if (actual.ID !== execId || actual.ContainerID !== containerId ||
+            commandHash([actual.ProcessConfig.entrypoint, ...actual.ProcessConfig.arguments]) !== hash) {
+          throw new RetainedDockerExecUnconfirmedError();
+        }
+        return actual;
+      };
+      if ((await inspect()).Running) throw new RetainedDockerExecUnconfirmedError();
+      // An exact non-running Exec has no output to recover before Start.
+      uncertainExecution = false;
+      if (!await options.beforeRetainedDispatch?.({ ...identity, engine: { execId, commandHash: hash } })) {
+        throw new Error("Retained Docker execution dispatch was not authorized");
+      }
+      const stream = new AbortController();
+      unregister = this.registerExecution(options.taskId, { cancel: () => {
+        if (stream.signal.aborted) return;
+        stream.abort();
+        if (uncertainExecution) terminateContainerTask(containerId, executionNameOf(options));
+      } }, options.abortSignal);
       stream.signal.throwIfAborted();
-      const observer = this.observeBoundRetainedExec?.({ ...identity, taskId: options.taskId, execId, commandHash: hash });
-      dispatched = true;
+      const observer = this.observeBoundRetainedExec?.(
+        { ...identity, taskId: options.taskId, execId, commandHash: hash }, options.receiptRedactor,
+      );
+      uncertainExecution = true;
       await engine.runAttachedOutput(execId, { stdin: options.prompt, signal: stream.signal }, (source, data) => {
         observer?.observe(source, data);
         if (source === "stdout") events.onStdout(String(data));
@@ -811,10 +820,10 @@ export class DockerAgentRunner implements AgentRunner {
         await observer.complete(result.ExitCode);
       }
       return result.ExitCode;
-    } catch {
-      if (dispatched) throw new RetainedDockerExecUnconfirmedError();
-      throw new Error("Retained Docker Exec was cancelled before dispatch");
-    } finally { unregister(); }
+    } catch (error) {
+      if (!uncertainExecution) throw error;
+      throw new RetainedDockerExecUnconfirmedError();
+    } finally { unregister?.(); }
   }
 
   private registerExecution(taskId: string, handle: RunnerExecutionHandle, abortSignal?: AbortSignal): () => void {

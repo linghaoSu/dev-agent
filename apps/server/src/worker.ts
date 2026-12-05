@@ -326,8 +326,13 @@ type PrivateQuestionRuntime = PrivateReviewQuestionTask & {
   readEvidence(task: Task, runOwner: string, signal: AbortSignal): Promise<string | undefined>;
 };
 
+type RetainedDockerReceiptAssembly = NonNullable<Awaited<ReturnType<
+  typeof import("./runtime/docker/retained-exec-assembly.ts").prepareDockerRetainedExecAssembly
+>>>;
+
 export interface WorkerPreparationDependencies {
   privateQuestions?: PrivateQuestionRuntime;
+  retainedDockerReceipts?: Pick<RetainedDockerReceiptAssembly, "recover" | "releaseTerminal">;
   /** Explicit deployment or fixture admission for the disposable Docker Issue pilot. */
   dockerPlaywrightBrowser?: (task: Task) => BatchExecutionOptions["playwrightBrowser"];
   /** Explicit admission for the ordinary native AX Issue pilot. */
@@ -399,6 +404,7 @@ export interface WorkerPreparationDependencies {
 
 export interface CreateWorkerForQueueInput {
   privateQuestions?: PrivateQuestionRuntime;
+  retainedDockerReceipts?: RetainedDockerReceiptAssembly;
   store: TaskStore;
   config: AppConfig;
   runner: AgentRunner;
@@ -494,6 +500,7 @@ export function createWorkerPreparationDependencies({
 
 export function createWorkerForQueue({
   privateQuestions,
+  retainedDockerReceipts,
   store,
   config,
   runner,
@@ -518,34 +525,31 @@ export function createWorkerForQueue({
   moduleLifecycleHooks,
   taskHandlers,
 }: CreateWorkerForQueueInput): Worker {
-  return new Worker(
-    store,
-    config,
-    runner,
-    reporter,
-    createWorkerPreparationDependencies({
-      privateQuestions,
-      workspaceProvider,
-      ax,
-      axRollout,
-      skillResolver,
-      contextProvider,
-      gitlabClient,
-      queue,
-      plannotatorProxy,
-      userAuth,
-      artifacts,
-      resolveCredentialAttribution,
-      credentialScopeGate,
-      credentialDelivery,
-      credentialDeliveries,
-      codexGatewayHistory,
-      reviewContext,
-      reviewLifecycle,
-      moduleLifecycleHooks,
-      taskHandlers,
-    }),
-  );
+  const receipts = config.runnerBackend === "docker" && reporter ? retainedDockerReceipts : undefined;
+  const preparation = createWorkerPreparationDependencies({
+    privateQuestions,
+    workspaceProvider,
+    ax,
+    axRollout,
+    skillResolver,
+    contextProvider,
+    gitlabClient,
+    queue,
+    plannotatorProxy,
+    userAuth,
+    artifacts,
+    resolveCredentialAttribution,
+    credentialScopeGate,
+    credentialDelivery,
+    credentialDeliveries,
+    codexGatewayHistory,
+    reviewContext,
+    reviewLifecycle,
+    moduleLifecycleHooks,
+    taskHandlers,
+  });
+  if (receipts) preparation.retainedDockerReceipts = receipts;
+  return new Worker(store, config, receipts?.runner ?? runner, reporter, preparation);
 }
 
 /** D-72 MR-3: the retention count after this one; reset when the execution's checkpoint revision moved since the last. */
@@ -1026,9 +1030,16 @@ export class Worker {
     const retainedExecutionUnconfirmed = retainedDocker && runningTask.workerPhase === "EXECUTING";
     if (!privateQuestion && !runnerAbortController.signal.aborted && task.status === "RUNNING" &&
         await this.classifyRecoveredMergeRequestTask(runningTask, retainedExecutionUnconfirmed)) {
+      if (retainedExecutionUnconfirmed) {
+        // A replacement claim has a different owner from the sealed Exec.
+        await this.preparation.retainedDockerReceipts?.releaseTerminal(taskId).catch(() => undefined);
+      }
       return undefined;
     }
     if (retainedExecutionUnconfirmed) {
+      if (!runnerAbortController.signal.aborted && await this.recoverRetainedDockerReview(runningTask, runOwner, runnerAbortController.signal)) {
+        return undefined;
+      }
       const reason = "A previous retained Docker execution is unconfirmed. Its workspace was preserved without restarting it.";
       if (task.errorMessage !== reason &&
           await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { errorMessage: reason })) {
@@ -2026,9 +2037,18 @@ export class Worker {
           const launchTask = executionTask;
           const { id, containerId: containerName, workspacePath, headSha } = launchTask;
           if (!containerName) return this.runner.executePrompt(options, events);
+          const coldReview = launchTask.trigger === "SLASH_REVIEW" && launchTask.agent === "codex" &&
+            !admitted.agentHandler?.runAgent && !runnerContextPreparation.codexResumeSessionId && !options.continuation;
+          // The initial receipt route only admits an issued Copilot token that
+          // stays fixed in this Exec's environment. Its native credentials stay server-side.
+          const issuedToken = state.issuedProxyToken?.token;
+          const receiptRedactor = coldReview && !launchTask.privateReviewQuestion && !containerActorAuth.ok &&
+            providerLaunch.resolved.provider === "copilot" && injection.method === "copilot" &&
+            !injection.hostDir && !injection.serverDir && !state.proxyTokenFileHost &&
+            issuedToken && options.env?.OPENAI_API_KEY === issuedToken ? state.persistRedactor : undefined;
           return this.runner.executePromptInContainer({ ...options, containerName,
-            bindEngineExec: launchTask.trigger === "SLASH_REVIEW" && launchTask.agent === "codex" &&
-              !admitted.agentHandler?.runAgent && !runnerContextPreparation.codexResumeSessionId && !options.continuation,
+            bindEngineExec: coldReview,
+            ...(receiptRedactor ? { receiptRedactor } : {}),
             beforeRetainedDispatch: async ({ containerId, imageId, engine }) => {
               const current = await this.ensureTaskRunnableForRunner(launchTask, runOwner);
               return Boolean(workspacePath && headSha && current.containerId === containerName &&
@@ -2940,6 +2960,9 @@ export class Worker {
         await this.failRun(state, admitted, error, runnerAbortController);
       }
     } finally {
+      if (!admitted.ax && task.trigger === "SLASH_REVIEW" && task.agent === "codex") {
+        await this.preparation.retainedDockerReceipts?.releaseTerminal(taskId, runOwner).catch(() => undefined);
+      }
       // finalizeRun returns true where the original finally body returned early; returning here keeps that early
       // return discarding an exception still pending from the try or the catch, as it did inside the finally.
       if (await this.finalizeRun(state, admitted, taskId, stopClaimHeartbeat)) return;
@@ -7360,6 +7383,26 @@ export class Worker {
     }
   }
 
+  private async recoverRetainedDockerReview(task: Task, runOwner: string, signal: AbortSignal): Promise<boolean> {
+    const recovered = await this.preparation.retainedDockerReceipts?.recover(task.id, runOwner, signal).catch(() => undefined);
+    if (!recovered || typeof recovered !== "object") return false;
+    const { finalized } = recovered;
+    await this.preparation.credentialDelivery?.revoke({ taskId: task.id }).catch(() => undefined);
+    if (finalized.task.status === "SUPERSEDED") {
+      await this.enqueueFollowUpTask(task.id, finalized.followUpTaskId);
+      await this.scheduleTerminalStatusNoteUpdate(task.id, "SUPERSEDED", "Superseded by newer merge request head");
+    } else if (isReportableStatus(finalized.task.status) && finalized.shouldReport) {
+      try {
+        await this.preparation.enqueueReportRetry?.(task.id, 0);
+      } catch {
+        // The transaction already left a durable PENDING report for reconciliation.
+        await this.store.addLog(task.id, "system", "Retained Docker review report enqueue failed").catch(() => undefined);
+      }
+    }
+    await this.cleanupTerminalBrowserResources(task.id).catch(() => undefined);
+    return true;
+  }
+
   /**
    * D-72 MR-1 (R10c): a recovered AX task this claim just cancelled, superseded or (MR-2) failed runs no finalizeRun, so its AX terminal
    * cleanup happens here, as finalizeRun's does: the remote agent is stopped and its reservations (MR writer, native
@@ -7397,7 +7440,10 @@ export class Worker {
   }
 
   private async classifyRecoveredMergeRequestTask(task: Task, retainedExecutionUnconfirmed: boolean): Promise<boolean> {
-    if (!task.mergeRequest || !isAutomaticMergeRequestReviewTask(task)) {
+    // Receipt consumption also requires the slash review's original open lifecycle.
+    const retainedReceiptReview = retainedExecutionUnconfirmed && Boolean(this.preparation.retainedDockerReceipts) &&
+      task.trigger === "SLASH_REVIEW" && task.agent === "codex" && providerResolvedFromTask(task)?.actual === "copilot";
+    if (!task.mergeRequest || (!isAutomaticMergeRequestReviewTask(task) && !retainedReceiptReview)) {
       return false;
     }
     const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
