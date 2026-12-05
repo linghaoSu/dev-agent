@@ -431,19 +431,29 @@ export async function verifyPrivateQuestionApplication(input: {
         });
         // The restarted BullMQ consumer first waits for the dead worker's stable-job lock to expire.
         const deadline = new AbortController();
-        await Promise.all([recover(interruptedTaskId), Promise.race([
-          replacement.promise,
-          delay(90_000, undefined, { ref: false, signal: deadline.signal }).then(async () => {
-            const jobState = await inspectReplacementJob(redis, queueOptions.name, interruptedTaskId);
-            const current = await tasks.getTask(interruptedTaskId);
-            console.error("docker-private-replacement-timeout", JSON.stringify({
-              jobState, reachedReplacement, status: current?.status, workerPhase: current?.workerPhase,
-              originalOwnerRetained: current?.runOwner === execution.runOwner, stoppedAfterExit: stopBeforeSettlement,
-            }));
-            throw new Error(reachedReplacement ? "Replacement Worker did not finish the interrupted task" :
-              "Interrupted task did not reach the replacement queue consumer");
-          }),
-        ])]).finally(() => deadline.abort());
+        const timeout = new Error("Interrupted task recovery reached its 90-second deadline");
+        try {
+          await Promise.all([recover(interruptedTaskId), Promise.race([
+            replacement.promise,
+            delay(90_000, undefined, { ref: false, signal: deadline.signal }).then(() => { throw timeout; }),
+          ])]);
+        } catch (error) {
+          if (error !== timeout) throw error;
+          const [jobState, current] = await Promise.all([
+            inspectReplacementJob(redis, queueOptions.name, interruptedTaskId),
+            Promise.race([
+              tasks.getTask(interruptedTaskId).catch(() => undefined),
+              delay(2_000, undefined, { ref: false }),
+            ]),
+          ]);
+          console.error("docker-private-replacement-timeout", JSON.stringify({
+            jobState, reachedReplacement, status: current?.status, workerPhase: current?.workerPhase,
+            originalOwnerRetained: current?.runOwner === execution.runOwner, stoppedAfterExit: stopBeforeSettlement,
+          }));
+          throw timeout;
+        } finally {
+          deadline.abort();
+        }
         const expected = stopBeforeSettlement ? "COMPLETED" : "FAILED";
         assert.equal((await tasks.getTask(interruptedTaskId))?.status, expected);
         const recovered = (await read(owner)).questions.find((item: { id: string }) => item.id === interruptedQuestionId);
