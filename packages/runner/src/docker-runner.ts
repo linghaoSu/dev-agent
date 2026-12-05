@@ -15,7 +15,18 @@ import { createSecretRedactor, inertSecretRedactor, type SecretRedactor } from "
 import type { AgentName } from "@ci-agent/shared";
 import { agentProbeCommand } from "./auth.ts";
 import { buildRunnerCommand } from "./commands.ts";
-import type { AgentRunner, BatchExecutionContinuation, RetainedContainerExecution } from "./agent-runner.ts";
+import type {
+  AgentRunner,
+  AuthCheckOptions,
+  BatchExecutionContinuation,
+  InteractiveLoginOptions,
+  InteractiveSessionOptions,
+  RetainedContainerExecution,
+  RunnerEvents,
+  RunnerVolumeMount,
+} from "./agent-runner.ts";
+
+export type { AuthCheckOptions, InteractiveLoginOptions, InteractiveSessionOptions, RunnerEvents } from "./agent-runner.ts";
 
 const RUNNER_AGENT_ENV = "CI_AGENT_RUNNER_AGENT";
 const INTERACTIVE_CLEANUP_ATTEMPTS = 3;
@@ -27,11 +38,7 @@ export class InteractiveExecutableUnavailableError extends Error {
   }
 }
 
-export interface DockerVolumeMount {
-  source: string;
-  destination: string;
-  readOnly?: boolean;
-}
+export type DockerVolumeMount = RunnerVolumeMount;
 
 export interface DockerPlaywrightPolicy {
   origins: string[];
@@ -85,72 +92,6 @@ interface RunnerExecutionHandle {
 
 const RUNNER_CANCEL_GRACE_MS = 2_000;
 const PLAYWRIGHT_DOCKER_STOP_SECONDS = 50;
-
-export interface InteractiveSessionOptions {
-  taskId: string;
-  agent: AgentName;
-  projectPath: string;
-  sourceBranch?: string;
-  runnerImage: string;
-  env?: Record<string, string>;
-  secretEnv?: Record<string, string>;
-  executables?: Partial<Record<AgentName, string>>;
-  volumeMounts?: DockerVolumeMount[];
-  dockerNetwork?: string;
-  containerName?: string;
-  workspaceHostPath?: string;
-  workspaceContainerPath?: string;
-  /** Per-launch `-c` overrides for codex; see RunnerCommandOptions. */
-  codexConfigOverrides?: string[];
-  /** Extra CLI flags for claude/opencode (see RunnerCommandOptions.extraArgs). */
-  extraArgs?: string[];
-}
-
-/**
- * A credential interactive-login container (#82 P2-9). Deliberately NOT an
- * `InteractiveSessionOptions`: there is no task, no project, no workspace and
- * no GitLab token — the container exists only to run one CLI's own login flow
- * against one mounted credential directory. The command is passed in whole
- * because which subcommand logs an agent in is a server-side decision the
- * runner must not guess.
- */
-export interface InteractiveLoginOptions {
-  /** Container name; also the `--name` and the handle the caller stops it by. */
-  containerName: string;
-  agent: AgentName;
-  runnerImage: string;
-  /** Complete login argv, executable included. */
-  command: string[];
-  env?: Record<string, string>;
-  volumeMounts?: DockerVolumeMount[];
-  dockerNetwork?: string;
-  labels: Record<string, string>;
-}
-
-export interface AuthCheckOptions {
-  taskId: string;
-  agent: AgentName;
-  runnerImage: string;
-  env?: Record<string, string>;
-  executables?: Partial<Record<AgentName, string>>;
-  volumeMounts?: DockerVolumeMount[];
-  dockerNetwork?: string;
-  containerName?: string;
-  workspaceHostPath?: string;
-  workspaceContainerPath?: string;
-  abortSignal?: AbortSignal;
-  /**
-   * Ask the provider whether it accepts the login instead of only reading the
-   * local credential file (see `buildLiveAuthCheckCommand`). For the console's
-   * credential verify; ignored for agents without a provider-side check.
-   */
-  live?: boolean;
-}
-
-export interface RunnerEvents {
-  onStdout: (line: string) => void;
-  onStderr: (line: string) => void;
-}
 
 export interface PersistentContainerOptions {
   containerName: string;
