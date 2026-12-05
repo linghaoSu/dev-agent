@@ -61,7 +61,8 @@ export interface GitLabWebhookRouteDeps {
   sessions: NonNullable<ServerAppDependencies["sessions"]>;
   autoFixDecider: NonNullable<ServerAppDependencies["autoFixDecider"]>;
   launchGate: NonNullable<ServerAppDependencies["launchGate"]>;
-  userAuth: Parameters<typeof handleAxMrSessionCommand>[0]["userAuth"];
+  userAuth: Parameters<typeof handleAxMrSessionCommand>[0]["userAuth"]
+    & Pick<NonNullable<ServerAppDependencies["userAuth"]>, "projectAccessLevel">;
   gitlabUserClientFactory: Parameters<typeof handleAxMrSessionCommand>[0]["gitlabUserClientFactory"];
   /** Cancel options every cancel path carries, so a cancelled task's proxy tokens are revoked. */
   revokeProxyTaskTokens: CancelTaskOptions;
