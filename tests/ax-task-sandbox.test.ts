@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { ensureTaskAxSandbox } from "../apps/server/src/ax-task-sandbox.ts";
+import { ensureTaskAxSandbox } from "../apps/server/src/runtime/ax/task/sandbox.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
-import { AxDeterministicRefusalError } from "../apps/server/src/ax-refusal.ts";
+import { AxDeterministicRefusalError } from "../apps/server/src/runtime/ax/task/refusal.ts";
 import { createHash } from "node:crypto";
 import type { AxTask, AxTaskRef } from "../packages/runner/src/ax/client.ts";
 

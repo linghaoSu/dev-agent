@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import { PrismaTaskStore, taskFromRow } from "../apps/server/src/prisma-store.ts";
-import { retireTaskAxSandbox } from "../apps/server/src/ax-retention.ts";
+import { retireTaskAxSandbox } from "../apps/server/src/runtime/ax/task/retention.ts";
 import { axMergeRequestWriterKey, axNativeCredentialKey, releaseAxUnstartedCredentialReservation } from "../apps/server/src/ax-credential-reservation.ts";
 import { assertTaskControlledBootstrapFailureStop, assertTaskControlledRetired, assertTaskControlledStop, createTaskControlledRetirementAttestation,
   createTaskControlledStopAttestation, createTaskControlledBootstrapFailureStopAttestation, isTaskControlledPrelaunch } from "../apps/server/src/task-controlled-retention.ts";

@@ -11,7 +11,7 @@
  * (tests/ax-task-session-history.test.ts, tests/ax-source-sandbox-read.test.ts keep it so).
  *
  * Reclaimed. Retention deletes a finished task's sandbox and then removes `runnerSandbox` and `runnerExecution` from the
- * task (ax-retention.ts deleteClaimedSandbox); the completed agent result (`axNativeResult`, written by every AX agent
+ * task (runtime/ax/task/retention.ts deleteClaimedSandbox); the completed agent result (`axNativeResult`, written by every AX agent
  * stage, ax-credential-reservation.ts) stays. So a source with an AX agent result and no `runnerSandbox` is reclaimed.
  * Nothing here holds off retention while reading: a read that fails is judged again on the task read afresh. Reclaimed
  * by then, it is `source_sandbox_reclaimed`; not reclaimed, the error is thrown (never quietly a cold start).

@@ -5,7 +5,7 @@ import { validateAxTaskRef, validateAxWorkerOptIn, type AxClient, type AxTask, t
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import type { AxSubstrateReader } from "@ci-agent/runner/src/ax/substrate-read.ts";
 import type { AxControlledAgentInput } from "./ax-task-controlled-agent.ts";
-import { ensureTaskAxSandbox, taskAxSandboxRef } from "./ax-task-sandbox.ts";
+import { ensureTaskAxSandbox, taskAxSandboxRef } from "./runtime/ax/task/sandbox.ts";
 import { taskControlHash } from "./task-control.ts";
 import { databaseClock } from "./prisma-store.ts";
 import type { TaskQueueStore } from "./store.ts";
