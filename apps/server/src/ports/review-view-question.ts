@@ -1,5 +1,5 @@
 import type { GitLabDiscussionPosition } from "@ci-agent/gitlab";
-import type { AxExecutionIdentity, MergeRequestRef, ProjectRef, ReviewViewCommentAnchor } from "@ci-agent/shared";
+import type { MergeRequestRef, ProjectRef, ReviewViewCommentAnchor } from "@ci-agent/shared";
 
 export interface ReviewViewAskSelection {
   viewId: string;
@@ -40,7 +40,11 @@ export type DispatchDockerPrivateQuestion = (task: {
   watchClaim?: () => () => Promise<void>;
 }) => Promise<"completed" | "failed" | "retained" | undefined>;
 
-export type PrivateQuestionExecution = Pick<AxExecutionIdentity, "executionId" | "requestHash" | "task">;
+export type PrivateQuestionExecution = {
+  executionId: string;
+  requestHash: string;
+  task: { atespace: string; name: string };
+};
 
 export interface PrivateReviewQuestionTask {
   load(taskId: string, runOwner: string): Promise<{
