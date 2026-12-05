@@ -55,8 +55,7 @@ const git = (args, cwd = workspace, env = gitEnv) => execFileSync("/usr/bin/git"
       git(["archive", "--format=tar", "--output=" + archive, sha], gitDir, objectEnv);
       execFileSync("/usr/bin/tar", ["-xf", archive, "-C", tree], { timeout: 15_000, stdio: "ignore" });
       unlinkSync(archive);
-      const built = buildBundledCodeIndex({ dir: tree, out, fallbackTypescript: compiler, requireLocalPackages: true, expectedSources });
-      if (!built.ok || built.localPackagesVerified !== true) throw new Error("index build failed");
+      buildBundledCodeIndex({ dir: tree, out, fallbackTypescript: compiler, expectedSources });
       const index = lstatSync(out);
       if (!index.isFile() || index.size <= 0 || index.size > remaining) throw new Error("index size exceeds output limit");
       const bytes = readFileSync(out);

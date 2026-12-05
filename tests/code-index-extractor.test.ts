@@ -53,13 +53,13 @@ it("rejects an archived index when a local package cannot be resolved", async ()
       "packages/api/index.ts": "export function callApi() {}",
       "src/use.ts": 'import { callApi } from "api"; callApi();',
     }, []);
-    const options = { dir, out: path.join(dir, "index.json.gz"), fallbackTypescript: repoRoot, requireLocalPackages: true,
+    const options = { dir, out: path.join(dir, "index.json.gz"), fallbackTypescript: repoRoot,
       expectedSources: ["packages/api/index.ts", "src/use.ts"] };
     expect(() => buildBundledCodeIndex(options)).toThrow("Archived module resolution unavailable");
     await writeFile(path.join(dir, "tsconfig.json"), JSON.stringify({
       ...JSON.parse(tsconfig), compilerOptions: { ...JSON.parse(tsconfig).compilerOptions, paths: { api: ["./packages/api/index.ts"] } },
     }));
-    expect(buildBundledCodeIndex(options)).toMatchObject({ ok: true, localPackagesVerified: true });
+    expect(buildBundledCodeIndex(options)).toMatchObject({ ok: true });
   } finally {
     await rm(dir, { force: true, recursive: true });
   }
@@ -122,7 +122,7 @@ it.each<{ files: Record<string, string>; error: string }>([
     await writeTree(dir, files, []);
     const out = path.join(dir, "index.json.gz");
     const expectedSources = Object.keys(files).filter(file => /\.(?:ts|cjs|vue)$/.test(file) && !file.endsWith(".d.ts"));
-    expect(() => buildBundledCodeIndex({ dir, out, fallbackTypescript: repoRoot, requireLocalPackages: true, expectedSources })).toThrow(error);
+    expect(() => buildBundledCodeIndex({ dir, out, fallbackTypescript: repoRoot, expectedSources })).toThrow(error);
     await expect(readFile(out)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
     await rm(dir, { force: true, recursive: true });

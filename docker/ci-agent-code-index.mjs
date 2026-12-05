@@ -257,11 +257,11 @@ function resolveModule(ts, spec, containingFile, options, sys) {
 
 /** One per checkout; `index()` builds cold, or incrementally from a previous index. */
 export class Indexer {
-  constructor(repo, { fallbackTypescript, bundledOnly = false, requireLocalPackages = false } = {}) {
+  constructor(repo, { fallbackTypescript, bundledOnly = false, expectedSources } = {}) {
     this.repo = realpathSync(repo);
     this.fallbackTypescript = fallbackTypescript;
     this.bundledOnly = bundledOnly;
-    this.requireLocalPackages = requireLocalPackages;
+    this.expectedSources = expectedSources;
   }
 
   /**
@@ -273,7 +273,7 @@ export class Indexer {
     const scanned = scanCheckout(this.repo);
     const paths = scanned.sources;
     // The archive builder has no repository-installed Volar.
-    if (this.requireLocalPackages && paths.some(file => file.endsWith(".vue"))) {
+    if (this.expectedSources && paths.some(file => file.endsWith(".vue"))) {
       throw new Error("Vue caller analysis unavailable");
     }
     // tsconfig paths, package exports, lockfiles, declaration files: when any changed, nothing cached is trusted.
@@ -329,12 +329,11 @@ export class Indexer {
           if (!byProject.has(project)) byProject.set(project, []);
           byProject.get(project).push(path);
         }
-        if (this.requireLocalPackages) {
+        if (this.expectedSources) {
           // Validate each config visited during project discovery, including
           // a solution config or inherited config above the selected project.
           for (const config of projects.side.parsed.values()) {
-            const read = projects.ts.readConfigFile(config.configPath, projects.side.sys.readFile);
-            if (read.error || config.errors.some(error => error.category === projects.ts.DiagnosticCategory.Error)) {
+            if (config.errors.some(error => error.category === projects.ts.DiagnosticCategory.Error)) {
               throw new Error("TypeScript configuration unavailable");
             }
           }
@@ -345,13 +344,13 @@ export class Indexer {
           const options = program.getCompilerOptions();
           // The archived graph cannot prove uses of implicit global declaration
           // packages. An ordinary dependency-installed index can still be reused.
-          if (this.requireLocalPackages && options.types?.length) {
+          if (this.expectedSources && options.types?.length) {
             throw new Error("Archived type-reference caller analysis unavailable");
           }
           const checker = program.getTypeChecker();
           for (const path of group) {
             const abs = join(this.repo, path);
-            if (this.requireLocalPackages) {
+            if (this.expectedSources) {
               const source = program.getSourceFile(abs);
               if (source && program.getSyntacticDiagnostics(source).length) {
                 throw new Error("Archived TypeScript caller has syntax errors");
@@ -1379,8 +1378,8 @@ export function vueSyntacticRefs(ts, text, isExternal) {
 }
 
 /** Fixed project snapshots use only the bundled compiler and their own tree. */
-export function buildBundledCodeIndex({ dir, out, fallbackTypescript, requireLocalPackages, expectedSources }) {
-  return buildCodeIndex({ dir, out, fallbackTypescript, requireLocalPackages, expectedSources }, true);
+export function buildBundledCodeIndex({ dir, out, fallbackTypescript, expectedSources }) {
+  return buildCodeIndex({ dir, out, fallbackTypescript, expectedSources }, true);
 }
 
 export function buildCodeIndex(request, bundledOnly = false) {
@@ -1393,12 +1392,12 @@ export function buildCodeIndex(request, bundledOnly = false) {
     }
   }
   const indexer = new Indexer(request.dir, { fallbackTypescript: request.fallbackTypescript, bundledOnly,
-    requireLocalPackages: bundledOnly && request.requireLocalPackages === true });
+    expectedSources: bundledOnly ? request.expectedSources : undefined });
   const { index, stats } = indexer.index(previous);
-  if (indexer.requireLocalPackages) {
-    const { expectedSources } = request;
+  if (indexer.expectedSources) {
+    const { expectedSources } = indexer;
     const files = Object.values(index.files);
-    const incomplete = !expectedSources || files.length !== expectedSources.length ||
+    const incomplete = files.length !== expectedSources.length ||
       expectedSources.some(file => !Object.hasOwn(index.files, file));
     if (incomplete || files.some(file => file.note)) {
       throw new Error("Archived source coverage unavailable");
@@ -1411,7 +1410,6 @@ export function buildCodeIndex(request, bundledOnly = false) {
   const projects = indexer.projects;
   return {
     ok: true,
-    ...(indexer.requireLocalPackages ? { localPackagesVerified: true } : {}),
     stats: { ...stats, symbols: countOf(index, "symbols"), edges: countOf(index, "edges"), bytes: bytes.length, cached: Boolean(previous) },
     ...(projects ? { typescript: { version: projects.ts.version, from: projects.side.tsFrom } } : {}),
     ...(projects?.vue ? { vue: { version: projects.vue.version } } : {}),
