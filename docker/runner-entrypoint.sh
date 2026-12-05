@@ -1,11 +1,11 @@
 #!/bin/sh
 set -e
 
-# buildInteractiveRunnerCommand starts script(1) after this entrypoint. The
-# setup commands here run outside that PTY and share the terminal's stdin.
+# Interactive commands allocate their PTY after this entrypoint. Keep setup
+# outside the PTY from reading its input or writing to its screen.
 webtty_startup=0
 case "${1:-}:${2:-}:${3:-}" in
-  sh:-lc:script\ -q\ /dev/null\ -c\ *) webtty_startup=1 ;;
+  sh:-lc:script\ -q\ /dev/null\ -c\ *|sh:-lc:\#\ ci-agent\ native\ terminal*) webtty_startup=1 ;;
 esac
 
 run_tool_setup() {

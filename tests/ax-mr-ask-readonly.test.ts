@@ -1,7 +1,8 @@
 import { expect, it, vi } from "vitest";
 
-import { readAxExecutionCredentialTokens } from "../apps/server/src/ax-credential-refresh.ts";
-import { axMrAskEvidencePrompt, createAxMrAskWorkspace } from "../apps/server/src/ax-mr-ask-readonly.ts";
+import { readAxExecutionCredentialTokens } from "../apps/server/src/runtime/ax/credentials/ax-credential-refresh.ts";
+import { createAxMrAskWorkspace } from "../apps/server/src/ax-mr-ask-readonly.ts";
+import { buildReviewQuestionPrompt } from "../apps/server/src/review-question-prompt.ts";
 import { buildCodexEvidenceCommand } from "../packages/runner/src/commands.ts";
 import { prepareAxCodexEvidenceExecution } from "../packages/runner/src/ax/execution.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
@@ -29,7 +30,7 @@ it("initializes only an empty task workspace, without Git credentials or a check
 
 it("uploads only native authentication and sealed stdin evidence, with a cleared process environment", async () => {
   const writeFile = vi.fn<AxGuestClient["writeFile"]>().mockResolvedValue(undefined);
-  const prompt = axMrAskEvidencePrompt("What moved?", '{"oldPath":"old","newPath":"new"}', '{"notes":["published"]}');
+  const prompt = buildReviewQuestionPrompt("What moved?", '{"oldPath":"old","newPath":"new"}', '{"notes":["published"]}');
   const authContent = JSON.stringify({ tokens: { access_token: "synthetic-native-credential" } });
   const execution = await prepareAxCodexEvidenceExecution({ writeFile } as unknown as AxGuestClient, task, {
     executionId: "specific-question", executionRoot: "/workspace/.ci-agent-runtime",

@@ -4,13 +4,14 @@ import { once } from "node:events";
 import { createServer, request as openRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
-import { loadAxMrAskContext } from "../../apps/server/src/ax-mr-ask-context.ts";
-import { axMrAskEvidencePrompt } from "../../apps/server/src/ax-mr-ask-readonly.ts";
+import { loadReviewQuestionContext } from "../../apps/server/src/review-question-context.ts";
+import { buildReviewQuestionPrompt } from "../../apps/server/src/review-question-prompt.ts";
 import { createDockerQuestionResponsesRelay } from "../../apps/server/src/modules/review-view/docker-question-relay.ts";
 import { createDockerQuestionResponsesGrants } from "../../apps/server/src/modules/review-view/docker-question-responses.ts";
 import type { DockerPrivateEvidenceIdentity } from "../../packages/runner/src/docker-private-evidence.ts";
 import type { ReviewViewAskSelection } from "../../apps/server/src/ports/review-view-question.ts";
 import { verifyStatelessQuestions } from "./stateless.ts";
+import { verifySocketQuestion } from "./socket-proof.ts";
 import type { prepareDockerPrivateQuestions } from "./questions.ts";
 
 export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<typeof prepareDockerPrivateQuestions>>, imageId: string) {
@@ -47,9 +48,9 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
   async function promptFor(taskId: string, question = "Synthetic private question", selection = scope.selection as ReviewViewAskSelection) {
     const task = await access.getTask(taskId);
     assert(task);
-    const evidence = await loadAxMrAskContext({ gitlab, task, selection, selectionOnly: true,
+    const evidence = await loadReviewQuestionContext({ gitlab, task, selection, selectionOnly: true,
       stillCurrent: async () => true });
-    return axMrAskEvidencePrompt(question, evidence);
+    return buildReviewQuestionPrompt(question, evidence);
   }
   async function identityFor(taskId: string, containerId: string): Promise<DockerPrivateEvidenceIdentity> {
     return { backend: "docker", taskId, attemptId: "grant", imageId, containerId,
@@ -280,6 +281,11 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     provider.closeAllConnections();
     provider.close();
   }
+  const socketScope = await database.create();
+  await verifySocketQuestion({
+    scope: socketScope, prompt: await promptFor(socketScope.taskId), imageId, grants: primary, database,
+  });
+  // Stateless admission ends by replacing the review view to verify stale selections are refused.
   await verifyStatelessQuestions({
     promptFor, imageId, grants: primary, database,
     providerAccess: {

@@ -67,6 +67,8 @@ Scrolling ordinary history in the web terminal moves only the local view. Inside
 
 While task detail follows the cursor in a fixed-size terminal, it keeps more recent output in view above the cursor after an answer completes. Scrolling back through history preserves your reading position.
 
+The task detail terminal requests size synchronization for signed-in Docker sessions. Images that include the Runner PTY helper confirm the new size before input resumes. Older images keep a fixed-size terminal, and the standalone terminal link also uses a fixed size.
+
 ## Console sessions on AX deployments
 
 Available when GitLab OAuth is enabled and the deployment sets `RUNNER_BACKEND=ax` or an AX rollout list (`RUNNER_AX_PROJECTS`); on any other deployment both endpoints below always return 503 with reason `oauth_ax_required`. Under the rollout only a task that ran on AX can get such a session; a task that ran on Docker returns 409 `task_not_resumable`.
@@ -75,7 +77,7 @@ On AX a Session runs in a remote sandbox and continues from the task's confirmed
 
 On the task's Terminal tab in the console, a finished task with a confirmed AX execution shows an "open session" button. Once open, the terminal connects with your current GitLab login, with no token to paste; the button becomes "close session", and a closed session can be reopened. Close is disabled when the session belongs to another user. When remote cleanup after a close is not yet confirmed, the page says so and offers to retry the close or refresh the session state; after an uncertain result the page never replays an action by itself, so refresh the state before acting again.
 
-When the AX console terminal supports size synchronization, it shows "syncing terminal size" after connecting and enables input after the remote side confirms. When no resize is awaiting confirmation, a fixed-size connection uses the last confirmed remote size, or 120 columns by 40 rows if none is saved. When you sign in with GitLab in a browser and the first probe verifies that the native process has no controlling terminal, the server rechecks session ownership and the input state, then continues directly at a fixed size. Reconnecting does not replay a resize whose result is still uncertain.
+When the console terminal supports size synchronization, it shows "syncing terminal size" after connecting and enables input after the remote side confirms. When no resize is awaiting confirmation, a fixed-size connection uses the last confirmed remote size, or 120 columns by 40 rows if none is saved. On AX, when you sign in with GitLab in a browser and the first probe verifies that the native process has no controlling terminal, the server rechecks session ownership and the input state, then continues directly at a fixed size. Reconnecting does not replay a resize whose result is still uncertain.
 
 If the AX console terminal fails before it is ready and offers **Reconnect at a fixed size**, use it to reconnect to the current session with the same GitLab login. The terminal uses the last confirmed remote size, or 120 columns by 40 rows if the session has no confirmed size. Input is enabled once the server confirms readiness. If another connection changes the remote size, the fixed-size connection asks you to reconnect.
 

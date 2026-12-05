@@ -33,6 +33,7 @@ import { buildPublicPlanSourceUrl, generateArtifactAccessToken, getPlanArtifactP
 import { buildPromptWithComposition, promptOptionsFromResolved, type PromptBlockText, type PromptOptions } from "./prompts.ts";
 import { classifyGitLabReportError, nextReportDelayMs, taskConsoleUrl, type GitLabReporter, type ReviewReportOutcome } from "./reporter.ts";
 import { reviewResultOfLogs } from "./review-result.ts";
+import { buildReviewQuestionPrompt } from "./review-question-prompt.ts";
 import { decideIncrementalReview, incrementalReviewMarkerOf, incrementalReviewStatement, previousCompletedReview, REVIEW_INCREMENTAL_PAYLOAD_KEY } from "./review-incremental.ts";
 import {
   applyReviewAutoResolve,
@@ -120,7 +121,7 @@ import { claimQueuedStatusNoteCreation, drainAxStatusNoteWork, ensurePublicQuest
 import type { AgentCredentialRecord, CredentialMethod, TaskStore, UpdateTaskPatch } from "./store.ts";
 import { isAxTerminalCleanupStatus, PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
 import { AX_WORKER_CAPACITY_WAIT_KEY, AxDeterministicRefusalError, AxWorkerCapacityWaitError, axDeterministicRefusalMessage, axRefusal,
-  readAxWorkerCapacityWait } from "./ax-refusal.ts";
+  readAxWorkerCapacityWait } from "./runtime/ax/task/refusal.ts";
 import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";
 import { headMovedDispatcher } from "./module-request-hooks.ts";
 import type { ModuleLifecycleHooks } from "./ports/module-hooks.ts";
@@ -1799,7 +1800,6 @@ export class Worker {
           if (!pin || provenance.credentialId !== pin.credentialId) {
             throw new AxDeterministicRefusalError("AX 公开问答缺少原始评论或凭证绑定");
           }
-          const { axMrAskEvidencePrompt } = await import("./ax-mr-ask-readonly.ts");
           const published = await this.prepareAxAskPublishedReview(executionTask, runnerAbortController.signal, pin.reviewTaskId);
           const recorded = axPublicMrQuestionEvidenceHash(executionTask);
           if (!published || (recorded && recorded !== published.fingerprint)) {
@@ -1815,7 +1815,7 @@ export class Worker {
           }
           const context = await this.loadAxAskContext(executionTask, runOwner, runnerAbortController.signal);
           if (executionTask.command?.kind !== "ask") throw new AxDeterministicRefusalError("AX 公开问答的原始命令已变更");
-          axAskEvidencePrompt = axMrAskEvidencePrompt(executionTask.command.message, context, published.text);
+          axAskEvidencePrompt = buildReviewQuestionPrompt(executionTask.command.message, context, published.text);
         }
         type AxStageFiles = Awaited<ReturnType<typeof import("./ax-task-files.ts").prepareAxTaskFiles>>;
         const axFilesFor = async (stage: string): Promise<AxStageFiles> => (await import("./ax-task-files.ts")).prepareAxTaskFiles({
@@ -1952,15 +1952,24 @@ export class Worker {
         // auth.json before the injected provider can make its first request.
         // AX has no local auth probe container; the sandbox launch checks its own credential.
         if (!ax && providerLaunch.resolved.provider !== "custom") {
+          // A disposable Codex OAuth status check only reads the login. Leave setup that
+          // writes into CODEX_HOME to the actual agent run.
+          const readOnlyCodexStatus = runnerOptions.agent === "codex" && injection.method === "oauth"
+            && !runnerOptions.containerName && Boolean(injection.hostDir);
           await this.checkRunnerAuth(
             executionTask,
             {
               taskId: runnerOptions.taskId,
               agent: runnerOptions.agent,
               runnerImage: runnerOptions.runnerImage,
-              env: runnerOptions.env,
+              env: readOnlyCodexStatus
+                ? { ...runnerOptions.env, RTK_INIT_ENABLED: "0", CODEGRAPH_INSTALL_ENABLED: "0" }
+                : runnerOptions.env,
               executables: runnerOptions.executables,
-              volumeMounts: runnerOptions.volumeMounts,
+              volumeMounts: readOnlyCodexStatus
+                ? runnerOptions.volumeMounts?.map((mount) => mount.destination === runnerOptions.env?.CODEX_HOME
+                  ? { ...mount, readOnly: true } : mount)
+                : runnerOptions.volumeMounts,
               dockerNetwork: runnerOptions.dockerNetwork,
               containerName: runnerOptions.containerName,
               workspaceHostPath: runnerOptions.workspaceHostPath,
@@ -2025,7 +2034,7 @@ export class Worker {
                 : executionTask.mergeRequest && taskWritesToRepo(executionTask)
                   ? await this.freezeControlledMrWriterScope(executionTask) : undefined;
               return runTaskAxControlledAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
-                taskRef: (await import("./ax-task-sandbox.ts")).taskAxSandboxRef(executionTask), taskId: executionTask.id, runOwner,
+                taskRef: (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(executionTask), taskId: executionTask.id, runOwner,
                 stage: "initial", options, injection, privateFiles: axFiles?.privateFiles, timeoutMs: ax.timeoutMs, redactor: state.persistRedactor,
                 controlStore: ax.controlled.store, runtime: { ...runtime, model, modelProvider: savedLaunch?.modelProvider ?? "openai" },
                 onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); },
@@ -2045,7 +2054,7 @@ export class Worker {
             const { isAxProviderRoute, runTaskAxNativeAgent, runTaskAxProviderAgent, taskAxAgentExecutionId } = await import("./ax-task-agent.ts");
             // phase2 2.8 N4: a credential row's Copilot or custom gateway route runs on the provider path (no native
             // reservation, no native credential file); the recorded route decides, so a recovered attempt keeps its path.
-            const agentTaskRef = (await import("./ax-task-sandbox.ts")).taskAxSandboxRef(executionTask);
+            const agentTaskRef = (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(executionTask);
             const nativeProvider = !isAxProviderRoute(providerResolvedFromTask(executionTask));
             const nativePolicy = nativeProvider && useAxBrowserPublisher ? options.playwrightBrowser : undefined;
             const resumingNativeAgent = executionTask.runnerExecution?.execution.executionId ===
@@ -2509,7 +2518,7 @@ export class Worker {
       const controlled = await this.controlledMrWriterState(latest);
       if (controlled) (await import("./task-controlled-writer.ts")).controlledMrStop(latest, controlled);
       const result = await operateTaskAxWorkspace({ store: this.store, db: ax.db, guest: ax.guest,
-        taskRef: (await import("./ax-task-sandbox.ts")).taskAxSandboxRef(runnableTask),
+        taskRef: (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(runnableTask),
         config: { ...ax.workspaceConfig, gitlabToken: "" }, taskId: task.id, runOwner,
         stage: controlled ? "controlled-fix-postflight" : "fix-attribution", timeoutMs: ax.timeoutMs, redactor: state.persistRedactor, signal: runnerAbortController.signal },
         controlled ? { kind: "controlledMrPostflight", workspacePath: runnableTask.workspacePath!, scope: controlled.launch.writeScope! }
@@ -3126,10 +3135,10 @@ export class Worker {
       getCredential: id => this.store.getCredential(id) });
     if (!injection || injection.method !== "oauth") throw new Error("Private question native credential is unavailable");
 
-    const { ensureTaskAxSandbox } = await import("./ax-task-sandbox.ts");
+    const { ensureTaskAxSandbox } = await import("./runtime/ax/task/sandbox.ts");
     const taskRef = await ensureTaskAxSandbox({ store: this.store, client: ax.client, taskId: task.id, runOwner,
       atespace: ax.atespace, image: ax.image, workerOptIn: ax.workerOptIn, resources: ax.resources, timeoutMs: ax.timeoutMs, signal });
-    const { createAxMrAskWorkspace, axMrAskEvidencePrompt } = await import("./ax-mr-ask-readonly.ts");
+    const { createAxMrAskWorkspace } = await import("./ax-mr-ask-readonly.ts");
     let workspacePath = task.workspacePath;
     if (!workspacePath) {
       workspacePath = await createAxMrAskWorkspace({ taskId: task.id, taskRef, guest: ax.guest, signal });
@@ -3149,7 +3158,8 @@ export class Worker {
         stillCurrent: async () => (await questions.load(task.id, runOwner))?.questionId === binding.questionId,
       },
       options: { taskId: task.id, agent: "codex", workspaceContainerPath: workspacePath, projectPath: task.project.pathWithNamespace,
-        prompt: axMrAskEvidencePrompt(binding.question, currentEvidence), runnerImage: ax.image, env: {}, abortSignal: signal },
+        prompt: buildReviewQuestionPrompt(binding.question, currentEvidence), runnerImage: ax.image, env: {},
+        executables: runnerExecutables(this.config), abortSignal: signal },
       timeoutMs: ax.timeoutMs, injection, redactor: this.persistRedactorFor([ax.workspaceConfig.gitlabToken]) });
     const completed = (await this.store.getTask(task.id))?.runnerExecution;
     if (!completed || completed.execution.executionId !== stageId || completed.phase !== "exited") {
@@ -3788,7 +3798,7 @@ export class Worker {
     // The run's credential as tryPrepareNativeResume resolves it (resolveCodexHistoryDir): providerResolved is stamped later.
     const credentialId = (await Promise.resolve().then(() => this.preparation.resolveCredentialAttribution?.(task)).catch(() => undefined))?.credentialId
       ?? providerResolvedFromTask(task)?.credentialId;
-    const { AxSourceSandboxBusyError, AxSourceSandboxUnavailableError, readAxSourceSessionHistory } = await import("./ax-source-sandbox-read.ts");
+    const { AxSourceSandboxBusyError, AxSourceSandboxUnavailableError, readAxSourceSessionHistory } = await import("./runtime/ax/session/ax-source-sandbox-read.ts");
     let history: Awaited<ReturnType<typeof readAxSourceSessionHistory>>;
     try {
       history = await readAxSourceSessionHistory({ db: ax.db, client: ax.client, guest: ax.guest, store: this.store,
@@ -5392,11 +5402,11 @@ export class Worker {
     const current = await this.store.getTask(task.id) ?? task;
     const { readAxMrAgentResult } = await import("./ax-credential-reservation.ts");
     const native = readAxMrAgentResult(((current.payload as { axNativeResult?: unknown } | undefined)?.axNativeResult ?? null) as Parameters<typeof readAxMrAgentResult>[0]);
-    const tokens = native ? await (await import("./ax-credential-refresh.ts")).readAxExecutionCredentialTokens(ax.guest, native.execution, task.agent) : [];
+    const tokens = native ? await (await import("./runtime/ax/credentials/ax-credential-refresh.ts")).readAxExecutionCredentialTokens(ax.guest, native.execution, task.agent) : [];
     const redactor = this.persistRedactorFor([...tokens,
       ...(operation.kind === "commitIssue" && operation.input.auth ? [operation.input.auth.token] : [])]);
     const result = await (await import("./ax-task-workspace.ts")).operateTaskAxWorkspace({ store: this.store, db: ax.db, guest: ax.guest,
-      taskRef: (await import("./ax-task-sandbox.ts")).taskAxSandboxRef(task), config: { ...ax.workspaceConfig, gitlabToken: "" },
+      taskRef: (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(task), config: { ...ax.workspaceConfig, gitlabToken: "" },
       taskId: task.id, runOwner, stage: `issue-${operation.kind}`, timeoutMs: ax.timeoutMs,
       redactor, signal }, operation);
     return redactDeep(result, redactor);
@@ -5707,7 +5717,7 @@ export class Worker {
     }
     const taskRef = controlledSandbox
       ? await ax.controlled!.ensure({ taskId: task.id, runOwner, signal })
-      : await (await import("./ax-task-sandbox.ts")).ensureTaskAxSandbox({ store: this.store, client: ax.client, taskId: task.id, runOwner,
+      : await (await import("./runtime/ax/task/sandbox.ts")).ensureTaskAxSandbox({ store: this.store, client: ax.client, taskId: task.id, runOwner,
           atespace: ax.atespace, image: ax.image, workerOptIn: ax.workerOptIn, resources: ax.resources, timeoutMs: ax.timeoutMs, signal });
     task = (await this.store.getTask(task.id))!;
     if (publicQuestion) {
@@ -6199,7 +6209,7 @@ export class Worker {
       if (payload?.axNativeResult !== undefined) throw refuse();
       return undefined;
     }
-    const ref = (await import("./ax-task-sandbox.ts")).taskAxSandboxRef(task);
+    const ref = (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(task);
     if (task.agent !== "codex" || task.command?.kind !== "ask" || task.containerId || !task.workspacePath ||
         (checkpoint && checkpoint.execution.executionId !== executionId && checkpoint.phase !== "exited") ||
         payload?.runnerControlledBackend !== undefined || saved.executionId !== executionId ||
@@ -6213,8 +6223,8 @@ export class Worker {
     if (!task.mergeRequest || !client?.getMergeRequest || !client.listMergeRequestDiffVersions || !client.getMergeRequestDiffVersion) {
       throw new AxDeterministicRefusalError("AX /ask 缺少固定的 MR 差异读取入口");
     }
-    const { loadAxMrAskContext } = await import("./ax-mr-ask-context.ts");
-    return loadAxMrAskContext({
+    const { loadReviewQuestionContext } = await import("./review-question-context.ts");
+    return loadReviewQuestionContext({
       task, signal,
       gitlab: {
         getMergeRequest: client.getMergeRequest.bind(client),
@@ -6422,7 +6432,7 @@ export class Worker {
     writer.controlledMrStop(latest, controlled);
     const { operateTaskAxWorkspace } = await import("./ax-task-workspace.ts");
     const result = await operateTaskAxWorkspace({ store: this.store, db: ax.db, guest: ax.guest,
-      taskRef: (await import("./ax-task-sandbox.ts")).taskAxSandboxRef(task),
+      taskRef: (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(task),
       config: { ...ax.workspaceConfig, gitlabToken: "" }, taskId: task.id, runOwner,
       stage: "controlled-fix-postflight", timeoutMs: ax.timeoutMs, redactor, signal },
       { kind: "controlledMrPostflight", workspacePath: task.workspacePath!, scope: controlled.launch.writeScope! });
@@ -6690,7 +6700,7 @@ export class Worker {
     const source = axCommitsWorkspaceSource(task, requiredShas);
     const host = await this.prepareSnapshotTask(task, runOwner, { requiredShas: async () => requiredShas, record: false });
     try {
-      const taskRef = await (await import("./ax-task-sandbox.ts")).ensureTaskAxSandbox({ store: this.store, client: ax.client, taskId: task.id, runOwner,
+      const taskRef = await (await import("./runtime/ax/task/sandbox.ts")).ensureTaskAxSandbox({ store: this.store, client: ax.client, taskId: task.id, runOwner,
         atespace: ax.atespace, image: ax.image, workerOptIn: ax.workerOptIn, resources: ax.resources, timeoutMs: ax.timeoutMs, signal });
       const context = { store: this.store, guest: ax.guest, taskRef, config: ax.workspaceConfig, taskId: task.id, runOwner, db: ax.db,
         timeoutMs: ax.timeoutMs, redactor: this.persistRedactorFor([ax.workspaceConfig.gitlabToken]), signal };
@@ -6702,7 +6712,7 @@ export class Worker {
         // token; a native credential's tokens are swept again by the terminal cleanup.
         const left = claimed.runnerExecution.execution;
         const tokens = left.executionId.startsWith("agent-")
-          ? await (await import("./ax-credential-refresh.ts")).readAxExecutionCredentialTokens(ax.guest, left, task.agent).catch(() => [] as string[]) : [];
+          ? await (await import("./runtime/ax/credentials/ax-credential-refresh.ts")).readAxExecutionCredentialTokens(ax.guest, left, task.agent).catch(() => [] as string[]) : [];
         const redactor = left.executionId.startsWith("agent-")
           ? composeRedactors(context.redactor, createTaskRedactor({ secrets: tokens }), (await import("./proxy-task-token.ts")).createProxyTaskTokenRedactor())
           : context.redactor;
@@ -6718,7 +6728,7 @@ export class Worker {
         stage: "prepare", expectedHeadSha: task.headSha, source });
       const prepared = await this.store.getTask(task.id);
       if (!prepared?.workspacePath) throw new Error("AX snapshot workspace was not recorded");
-      const { axAgentInputWriter } = await import("./ax-agent-input-writer.ts");
+      const { axAgentInputWriter } = await import("./runtime/ax/workspace/ax-agent-input-writer.ts");
       // Never the MR's container, even when a recovered row still names one (as prepareSnapshotTask).
       return { task: { ...prepared, containerId: undefined }, snapshot: host.snapshot, agentInputs: axAgentInputWriter(context, preparation, runOwner, beforeExecution) };
     } catch (error) {
@@ -6786,7 +6796,7 @@ export class Worker {
       const withAxEvidence = ax && found && codeImpactProvider ? async <T,>(
         read: (guest: WorkerAxRuntime["guest"], task: import("@ci-agent/runner/src/ax/client.ts").AxTaskRef) => Promise<T>,
       ) => {
-        const { taskAxSandboxRef } = await import("./ax-task-sandbox.ts");
+        const { taskAxSandboxRef } = await import("./runtime/ax/task/sandbox.ts");
         const { readClaimedAxWorkspaceTask } = await import("./ax-task-workspace.ts");
         const taskRef = taskAxSandboxRef(task);
         const claimed = async () => {

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { ensureTaskAxSandbox } from "../../apps/server/src/ax-task-sandbox.ts";
+import { ensureTaskAxSandbox } from "../../apps/server/src/runtime/ax/task/sandbox.ts";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { axControlClientOptions, axGuestClientOptions } from "../../apps/server/src/runtime/ax/client-options.ts";

@@ -10,7 +10,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Task } from "../packages/shared/src/types.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
-import { prepareAxTaskSessionHistory } from "../apps/server/src/ax-task-session-history.ts";
+import { prepareAxTaskSessionHistory } from "../apps/server/src/runtime/ax/session/ax-task-session-history.ts";
 
 const hash = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
 const HEAD = "b".repeat(40);
@@ -58,7 +58,7 @@ function fixture() {
   } } as unknown as AxGuestClient;
   const input = { store, guest, task: view, sourceTaskId: source.id, credentialId: "credential-a" as string | undefined,
     workspace: VIEW_WORKSPACE, currentSecrets: [] as string[] };
-  /** Retention's end state (ax-retention.ts deleteClaimedSandbox): runnerSandbox and runnerExecution gone, the agent result kept. */
+  /** Retention's end state (runtime/ax/task/retention.ts deleteClaimedSandbox): runnerSandbox and runnerExecution gone, the agent result kept. */
   const reclaim = () => {
     const { runnerSandbox: _sandbox, ...payload } = source.payload as Record<string, unknown>;
     current = { ...structuredClone(source), payload, runnerExecution: undefined };
@@ -190,7 +190,7 @@ describe("prepareAxTaskSessionHistory's only caller is the source sandbox reader
   it("is referenced in apps/server/src by its own file and ax-source-sandbox-read.ts only", () => {
     const root = new URL("../apps/server/src/", import.meta.url).pathname;
     const files = (readdirSync(root, { recursive: true }) as string[]).filter((file) => file.endsWith(".ts"));
-    const callers = files.filter((file) => file !== "ax-task-session-history.ts" && readFileSync(path.join(root, file), "utf8").includes("prepareAxTaskSessionHistory"));
-    expect(callers).toEqual(["ax-source-sandbox-read.ts"]);
+    const callers = files.filter((file) => file !== path.join("runtime", "ax", "session", "ax-task-session-history.ts") && readFileSync(path.join(root, file), "utf8").includes("prepareAxTaskSessionHistory"));
+    expect(callers).toEqual([path.join("runtime", "ax", "session", "ax-source-sandbox-read.ts")]);
   });
 });

@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { validateAxTaskRef, validateAxWorkerOptIn, type AxClient, type AxTask, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { Task } from "@ci-agent/shared";
-import type { TaskQueueStore } from "./store.ts";
-import { AxWorkerCapacityWaitError, axRefusal, readAxWorkerCapacityWait } from "./ax-refusal.ts";
+import type { TaskQueueStore } from "../../../store.ts";
+import { AxWorkerCapacityWaitError, axRefusal, readAxWorkerCapacityWait } from "./refusal.ts";
 
 type SandboxBinding = { version: 1; backend: "ax"; name: string; atespace: string; image: string; workerOptIn?: string; command?: string[]; resources?: AxTask["spec"]["resources"] };
 const sandboxName = (taskId: string) => `ci-agent-${createHash("sha256").update(taskId).digest("hex").slice(0, 40)}`;

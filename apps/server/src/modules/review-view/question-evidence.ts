@@ -1,6 +1,6 @@
 import type { Task } from "@ci-agent/shared";
 
-import { loadAxMrAskContext, type GitLabAskReader } from "../../ax-mr-ask-context.ts";
+import { loadReviewQuestionContext, type GitLabAskReader } from "../../review-question-context.ts";
 import { hasReadScope, type AuthenticatedGitLabUser, type GitLabUserAuth } from "../../http/gitlab-user-auth.ts";
 import { REPORTER_ACCESS } from "../../http/route-access.ts";
 import type { GitLabAccessPort } from "../../ports/gitlab-access.ts";
@@ -44,7 +44,7 @@ export async function readAuthorizedPrivateQuestionEvidence(deps: PrivateQuestio
   const level = await deps.projectAccess(user, input.task.project.id);
   if (level === "unavailable") throw new Error("Private question GitLab project access is unavailable");
   if (level < REPORTER_ACCESS) return;
-  return loadAxMrAskContext({
+  return loadReviewQuestionContext({
     task: input.task, gitlab: deps.gitlabForUser(user), selection: input.selection,
     selectionOnly: true, signal: input.signal, stillCurrent: input.stillCurrent,
   });

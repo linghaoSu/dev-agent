@@ -2,7 +2,7 @@ import path from "node:path";
 import type { PreparedWorkspace } from "./workspace.ts";
 import { assertFixedRevisionProject, isCommitSha } from "./fixed-revision-workspace.ts";
 import { assertAxCommitsSource, assertAxProjectSource } from "./runtime/ax/workspace/ax-workspace-commits.ts";
-import { assertAxInstallInputs } from "./ax-agent-inputs.ts";
+import { assertAxInstallInputs } from "./runtime/ax/workspace/ax-agent-inputs.ts";
 import type { AxWorkspaceInput, AxWorkspaceOperation, AxWorkspaceOperationInput, AxWorkspaceOperationResult } from "./runtime/ax/workspace/ax-workspace-types.ts";
 import { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";

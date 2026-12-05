@@ -70,8 +70,8 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
       browserStep = "preview";
       const deadline = AbortSignal.timeout(20_000);
       while (!await access(observed).then(() => true, () => false)) await delay(100, undefined, { signal: deadline });
-      if (external) {
-        await rm(observed);
+      if (external || artifactRoot?.startsWith("/workspace/.ci-agent-runtime/")) {
+        if (external) await rm(observed);
         await cli(["end"]);
         const reopened = JSON.parse((await cli(["open", fixtureUrl])).stdout);
         assert.equal(reopened.status, 200);

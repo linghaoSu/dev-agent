@@ -2,14 +2,14 @@ import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";
 import type { Task } from "@ci-agent/shared";
-import { axClosedSourceCleanupFilter, claimAxSandboxIdleSuspend, claimAxSandboxRetirement, releaseAxSandboxIdleSuspend } from "./ax-credential-reservation.ts";
-import { taskAxSandboxRef } from "./ax-task-sandbox.ts";
-import { databaseClock, taskFromRow, TERMINAL_TASK_STATUSES } from "./prisma-store.ts";
-import { hasRecoverableReportState, hasTerminalStatusNoteRecoveryState } from "./store.ts";
+import { axClosedSourceCleanupFilter, claimAxSandboxIdleSuspend, claimAxSandboxRetirement, releaseAxSandboxIdleSuspend } from "../../../ax-credential-reservation.ts";
+import { taskAxSandboxRef } from "./sandbox.ts";
+import { databaseClock, taskFromRow, TERMINAL_TASK_STATUSES } from "../../../prisma-store.ts";
+import { hasRecoverableReportState, hasTerminalStatusNoteRecoveryState } from "../../../store.ts";
 import { createTaskControlledRetirementAttestation, isTaskControlledPrelaunch, isTaskNeverControlledForRetirement, requiresTaskControlledRetirement,
-  type TaskControlledRetentionRow } from "./task-controlled-retention.ts";
-import { AX_CONTROLLED_BACKEND_STOP_FIELD, assertAxControlledBackendStop } from "./ax-controlled-backend-stop.ts";
-export { createTaskControlledStopAttestation, type TaskControlledStopAttestation } from "./task-controlled-retention.ts";
+  type TaskControlledRetentionRow } from "../../../task-controlled-retention.ts";
+import { AX_CONTROLLED_BACKEND_STOP_FIELD, assertAxControlledBackendStop } from "../../../ax-controlled-backend-stop.ts";
+export { createTaskControlledStopAttestation, type TaskControlledStopAttestation } from "../../../task-controlled-retention.ts";
 
 type RetirementClient = Pick<AxClient, "deleteTask" | "getTask"> & Partial<Pick<AxClient, "retireStoppedTask">>;
 type SuspendClient = Pick<AxClient, "getTask" | "suspendTask">;

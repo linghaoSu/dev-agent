@@ -6,7 +6,7 @@ import { sameAxExecution } from "./runtime/ax/execution/checkpoint.ts";
 import { AX_TERMINAL_CLEANUP_STATUSES, assertRunnerExecutionCheckpoint, hasRecoverableReportState, hasTerminalStatusNoteRecoveryState,
   isAxTerminalCleanupStatus, type AxTerminalCleanupStatus } from "./store.ts";
 import { databaseClock, taskFromRow, TERMINAL_TASK_STATUSES } from "./prisma-store.ts";
-import { taskAxSandboxRef } from "./ax-task-sandbox.ts";
+import { taskAxSandboxRef } from "./runtime/ax/task/sandbox.ts";
 import { AX_SESSION_EXECUTION_PREFIX, axSessionExecutionId, axSessionStoppedForCleanup, lockOwnedAxSessionRuntime, readAxSessionCheckpoint } from "./runtime/ax/session/runtime.ts";
 import { assertControlledMrWriterRelease, type ControlledMrWriterReleaseGuard } from "./task-controlled-writer.ts";
 import { taskControlHash, type TaskControlState } from "./task-control.ts";
@@ -276,7 +276,7 @@ async function lockIdleAxSandboxTask(tx: Prisma.TransactionClient, taskId: strin
   // before any execution, so nothing ran in it and it holds no reservation. Its sandbox is suspended and retired like any
   // other, except a controlled task's (its own retirement proof needs a checkpoint). A ResumeTask the binding run sent
   // before it was stopped can still finish on AX after a suspend: idle suspend reads such a sandbox again on every sweep
-  // until AX_TIMEOUT_MS after the task ended (ax-retention.ts). Retirement acts only at the terminal TTL.
+  // until AX_TIMEOUT_MS after the task ended (runtime/ax/task/retention.ts). Retirement acts only at the terminal TTL.
   if (!checkpoint) {
     if (hasTaskControlledRetentionState(task.payload)) return undefined;
     const controls = await tx.$queryRaw<TaskControlledRetentionRow[]>(Prisma.sql`SELECT * FROM "TaskControl" WHERE "taskId" = ${taskId} FOR UPDATE`);

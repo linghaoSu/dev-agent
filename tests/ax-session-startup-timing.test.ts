@@ -7,7 +7,7 @@ import type { TaskStore } from "../apps/server/src/store.ts";
 import { AxOAuthSessions, measureAxSessionStartupPhase, type AxSessionStartupTiming } from "../apps/server/src/ax-oauth-session.ts";
 import * as workspace from "../apps/server/src/runtime/ax/session/workspace.ts";
 import * as runtime from "../apps/server/src/runtime/ax/session/runtime.ts";
-import * as credentialFiles from "../apps/server/src/ax-credential-files.ts";
+import * as credentialFiles from "../apps/server/src/runtime/ax/credentials/ax-credential-files.ts";
 import * as sessionExecution from "../apps/server/src/runtime/ax/session/execution.ts";
 import * as axExecution from "../packages/runner/src/ax/execution.ts";
 

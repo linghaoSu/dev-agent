@@ -11,7 +11,7 @@
  * (tests/ax-task-session-history.test.ts, tests/ax-source-sandbox-read.test.ts keep it so).
  *
  * Reclaimed. Retention deletes a finished task's sandbox and then removes `runnerSandbox` and `runnerExecution` from the
- * task (ax-retention.ts deleteClaimedSandbox); the completed agent result (`axNativeResult`, written by every AX agent
+ * task (runtime/ax/task/retention.ts deleteClaimedSandbox); the completed agent result (`axNativeResult`, written by every AX agent
  * stage, ax-credential-reservation.ts) stays. So a source with an AX agent result and no `runnerSandbox` is reclaimed.
  * Nothing here holds off retention while reading: a read that fails is judged again on the task read afresh. Reclaimed
  * by then, it is `source_sandbox_reclaimed`; not reclaimed, the error is thrown (never quietly a cold start).
@@ -25,12 +25,12 @@ import { isDeepStrictEqual } from "node:util";
 import type { Task } from "@ci-agent/shared";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import type { Prisma } from "@prisma/client";
-import { readAxExecutionSessionHistory, type AxSessionHistory } from "./runtime/ax/session/history.ts";
-import { readAxMrAgentResult } from "./ax-workspace-writer.ts";
-import { sameAxExecution } from "./runtime/ax/execution/checkpoint.ts";
-import { providerResolvedFromTask } from "./provider-config.ts";
-import type { TaskStore } from "./store.ts";
-import { TERMINAL_TASK_STATUSES } from "./prisma-store.ts";
+import { readAxExecutionSessionHistory, type AxSessionHistory } from "./history.ts";
+import { readAxMrAgentResult } from "../../../ax-workspace-writer.ts";
+import { sameAxExecution } from "../execution/checkpoint.ts";
+import { providerResolvedFromTask } from "../../../provider-config.ts";
+import type { TaskStore } from "../../../store.ts";
+import { TERMINAL_TASK_STATUSES } from "../../../prisma-store.ts";
 
 /** Why a business task gets no history; the read's own reasons (`source_history_*`) pass through as they are. */
 export type AxTaskSessionFreshReason =

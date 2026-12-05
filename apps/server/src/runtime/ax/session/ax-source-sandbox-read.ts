@@ -36,15 +36,15 @@
  */
 import { isDeepStrictEqual } from "node:util";
 import type { Task } from "@ci-agent/shared";
-import { axSessionHistorySourceBinding } from "./runtime/ax/session/history.ts";
-import { setAxSessionSourceCleanup } from "./runtime/ax/session/runtime.ts";
+import { axSessionHistorySourceBinding } from "./history.ts";
+import { setAxSessionSourceCleanup } from "./runtime.ts";
 import type { PrismaClient } from "@prisma/client";
 import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { AX_SOURCE_READ_HEARTBEAT_MS, AX_SOURCE_READ_LEASE_MS, axSourceSandboxSuspendable, claimAxSourceSandboxRead, releaseAxSourceSandboxRead,
-  renewAxSourceSandboxRead, type AxSourceSandboxReadLease } from "./ax-credential-reservation.ts";
+  renewAxSourceSandboxRead, type AxSourceSandboxReadLease } from "../../../ax-credential-reservation.ts";
 import { prepareAxTaskSessionHistory, type AxTaskSessionHistory } from "./ax-task-session-history.ts";
-import { taskAxSandboxRef } from "./ax-task-sandbox.ts";
+import { taskAxSandboxRef } from "../task/sandbox.ts";
 
 /** AX uploads the whole workspace snapshot inside SuspendTask (ax-backend.ts IDLE_SUSPEND_TIMEOUT_MS). */
 const SUSPEND_TIMEOUT_MS = 5 * 60_000;

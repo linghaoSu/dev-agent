@@ -4,7 +4,7 @@
 // Mocked modules (paths checked against the Worker's own imports, as tests/worker-ax-snapshot.test.ts):
 // - ../apps/server/src/ax-task-workspace.ts ("./ax-task-workspace.ts"): the sandbox workspace preparation;
 // - ../apps/server/src/workspace-snapshot.ts ("./workspace-snapshot.ts"): the host snapshot;
-// - ../apps/server/src/ax-source-sandbox-read.ts ("./ax-source-sandbox-read.ts", dynamic import): readAxSourceSessionHistory,
+// - ../apps/server/src/runtime/ax/session/ax-source-sandbox-read.ts ("./runtime/ax/session/ax-source-sandbox-read.ts", dynamic import): readAxSourceSessionHistory,
 //   whose own lease / resume / read is tests/ax-source-sandbox-read.test.ts;
 // - ../apps/server/src/ax-task-agent.ts ("./ax-task-agent.ts"): runTaskAxNativeAgent only (axRoundStage and the rest are real).
 // The Worker's preparation, context reuse, runResumable and the AX dispatch run for real. A test handler stands for the
@@ -27,7 +27,7 @@ const remote = vi.hoisted(() => ({ prepare: vi.fn(), operate: vi.fn(), snapshot:
 vi.mock("../apps/server/src/ax-task-workspace.ts", async (original) => ({ ...await original<object>(),
   prepareTaskAxWorkspace: remote.prepare, operateTaskAxWorkspace: remote.operate }));
 vi.mock("../apps/server/src/workspace-snapshot.ts", async (original) => ({ ...await original<object>(), prepareReviewViewSnapshot: remote.snapshot }));
-vi.mock("../apps/server/src/ax-source-sandbox-read.ts", async (original) => ({ ...await original<object>(), readAxSourceSessionHistory: remote.read }));
+vi.mock("../apps/server/src/runtime/ax/session/ax-source-sandbox-read.ts", async (original) => ({ ...await original<object>(), readAxSourceSessionHistory: remote.read }));
 vi.mock("../apps/server/src/ax-task-agent.ts", async (original) => ({ ...await original<object>(), runTaskAxNativeAgent: remote.run }));
 // 2.3-6b-4: the history each AX round's execution exported, read back after the round (its own parsing is tested in
 // tests/ax-session-history.test.ts and tests/ax-task-session-history.test.ts).
@@ -156,10 +156,10 @@ describe("a review view on AX resumes its review's session (2.3-6b-3)", () => {
   });
 
   it.each([
-    ["busy", async () => { const { AxSourceSandboxBusyError } = await import("../apps/server/src/ax-source-sandbox-read.ts");
+    ["busy", async () => { const { AxSourceSandboxBusyError } = await import("../apps/server/src/runtime/ax/session/ax-source-sandbox-read.ts");
       return new AxSourceSandboxBusyError("another claim holds the source task"); },
       "评审沙箱暂时被占用，审查视图没能续接评审会话，请稍后在页面上重新生成", "AX source sandbox is busy: another claim holds the source task"],
-    ["unavailable", async () => { const { AxSourceSandboxUnavailableError } = await import("../apps/server/src/ax-source-sandbox-read.ts");
+    ["unavailable", async () => { const { AxSourceSandboxUnavailableError } = await import("../apps/server/src/runtime/ax/session/ax-source-sandbox-read.ts");
       return new AxSourceSandboxUnavailableError("sandbox is Failed"); },
       "评审沙箱已不可用，本次无法续接评审会话，请在页面上重新生成（将不带续接）", "AX source sandbox is unavailable: sandbox is Failed"],
     ["any other read failure", async () => new Error("AX task session history source is invalid or its identity changed"),

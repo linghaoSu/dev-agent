@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { prepareAxCredentialFiles, readAxSocksProxyUrl } from "../apps/server/src/ax-credential-files.ts";
+import { prepareAxCredentialFiles, readAxSocksProxyUrl } from "../apps/server/src/runtime/ax/credentials/ax-credential-files.ts";
 import { AX_SOCKS_PROXY_INPUT, planAxExecution } from "../packages/runner/src/ax/execution.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { credentialFilesFor } from "../apps/server/src/credential-storage.ts";

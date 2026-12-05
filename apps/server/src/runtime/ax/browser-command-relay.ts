@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
-import { taskAxSandboxRef } from "../../ax-task-sandbox.ts";
+import { taskAxSandboxRef } from "./task/sandbox.ts";
 import { activePlaywrightPreviewLease, type PlaywrightPreviewLease } from "../../ports/playwright-preview.ts";
 import type { TaskStore } from "../../store.ts";
 import { axBrowserPublisherRefForRun } from "./browser-publisher.ts";
