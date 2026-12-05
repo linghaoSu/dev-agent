@@ -60,6 +60,8 @@ on:
       - 'packages/runner/src/terminal-resize.ts'
       - 'packages/runner/src/ax/interactive.ts'
       - 'apps/server/src/session.ts'
+      - 'apps/server/src/runtime/ax/session/**'
+      - 'docker/ax-session-pty.mjs'
       - 'apps/server/src/session-terminal-replay.ts'
       - 'apps/server/src/credential-*.ts'
       - 'apps/server/src/ax-credential-refresh.ts'
@@ -120,6 +122,10 @@ on:
         description: Verify an ordinary Issue implementation with the built-in AX browser
         type: boolean
         default: false
+      native-webtty:
+        description: Verify the authenticated native AX WebTTY lifecycle
+        type: boolean
+        default: false
       public-mr-question:
         description: Verify the ordinary AX public MR question and redelivery
         type: boolean
@@ -154,6 +160,7 @@ jobs:
         id: select
         env:
           RUN_AX_ISSUE_PLAYWRIGHT: ${{ inputs.issue-playwright }}
+          RUN_NATIVE_WEBTTY: ${{ inputs.native-webtty }}
           RUN_AX_ISSUE_PLAN: ${{ inputs.issue-plan }}
           RUN_AX_PUBLIC_ASK: ${{ inputs.public-mr-question }}
           RUN_CONTROLLED_PREFLIGHT: ${{ inputs.controlled-rollout-preflight }}
@@ -209,6 +216,9 @@ jobs:
             pull_request)
               controlled=$(path_changed "${controlled_inputs[@]}")
               issue=$(path_changed fixtures/docker-issue-plan)
+              native=$(path_changed fixtures/ax-controlled-rollout/webtty-session.mts docker/ax-session-pty.mjs \
+                apps/server/src/session.ts apps/server/src/session-terminal-replay.ts apps/server/src/runtime/ax/session \
+                packages/runner/src/terminal-resize.ts)
               playwright=$(path_changed fixtures/docker-issue-plan apps/server/src/ax-browser-artifact.ts \
                 apps/server/src/worker.ts apps/server/src/ax-task-agent.ts apps/server/src/ax-execution.ts \
                 packages/runner/src/ax/execution.ts packages/runner/src/docker-runner.ts \
@@ -217,19 +227,25 @@ jobs:
               public_ask=$(path_changed "${public_ask_inputs[@]}")
               ;;
             workflow_dispatch)
+              if [[ "$RUN_NATIVE_WEBTTY" == true ]]; then
+                printf '%s\n' 'fixtures={"include":[{"name":"isolated-native-webtty","scenario":"webtty","artifact":"ax-native-webtty-evidence"}]}' >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
               controlled=$RUN_CONTROLLED_PREFLIGHT
               issue=$RUN_AX_ISSUE_PLAN
               playwright=$RUN_AX_ISSUE_PLAYWRIGHT
+              native=false
               public_ask=$RUN_AX_PUBLIC_ASK
               ;;
             *) exit 1 ;;
           esac
           ordinary=data
           if [[ "$controlled" == true ]]; then ordinary=controlled; fi
-          fixtures=$(jq -cn --arg ordinary "$ordinary" --argjson issue "$issue" --argjson playwright "$playwright" --argjson public_ask "$public_ask" '
+          fixtures=$(jq -cn --arg ordinary "$ordinary" --argjson issue "$issue" --argjson playwright "$playwright" --argjson native "$native" --argjson public_ask "$public_ask" '
             [{name: "isolated-data-cache", scenario: $ordinary, artifact: "ax-data-cache-evidence"}]
             | if $issue then . + [{name: "isolated-issue-plan", scenario: "issue", artifact: "ax-issue-plan-evidence"}] else . end
             | if $playwright then . + [{name: "isolated-issue-playwright", scenario: "issue-playwright", artifact: "ax-issue-playwright-evidence"}] else . end
+            | if $native then . + [{name: "isolated-native-webtty", scenario: "webtty", artifact: "ax-native-webtty-evidence"}] else . end
             | if $public_ask then . + [{name: "isolated-public-ask", scenario: "public-ask", artifact: "ax-public-ask-evidence"}] else . end
             | {include: .}
           ')
@@ -379,6 +395,13 @@ jobs:
               FIXTURE_CONTROLLED_WORKER_TURN=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-controlled-rollout/preflight.mts |
                 tee "$receipt/controlled-rollout-preflight.log"
               grep -q '^Controlled Worker turn completed ' "$receipt/controlled-rollout-preflight.log"
+              ;;
+            webtty)
+              FIXTURE_NATIVE_WEBTTY=1 FIXTURE_CONTROLLED_WORKER_TURN=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-controlled-rollout/preflight.mts |
+                tee "$receipt/native-webtty.log"
+              grep -Fx 'WebTTY fixture: original reply restored from the archive in a distinct native process' "$receipt/native-webtty.log"
+              grep -Fx 'WebTTY fixture: close during workspace preparation removed the exact sandbox and allowed a fresh Session' "$receipt/native-webtty.log"
+              grep -Fx 'WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified' "$receipt/native-webtty.log"
               ;;
             issue|issue-playwright)
               node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
