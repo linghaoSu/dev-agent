@@ -277,7 +277,10 @@ jobs:
             [{name: "isolated-data-cache", scenario: $ordinary, artifact: "ax-data-cache-evidence"}]
             | if $issue then . + [{name: "isolated-issue-plan", scenario: "issue", artifact: "ax-issue-plan-evidence"}] else . end
             | if $playwright then . + [{name: "isolated-issue-playwright", scenario: "issue-playwright", artifact: "ax-issue-playwright-evidence"}] else . end
-            | if $incremental then . + [{name: "isolated-incremental-review", scenario: "incremental-review", artifact: "ax-incremental-review-evidence"}] else . end
+            | if $incremental then . + [
+                {name: "isolated-incremental-indexed", scenario: "incremental-review", reviewCase: "indexed", artifact: "ax-incremental-indexed"},
+                {name: "isolated-incremental-missing-head", scenario: "incremental-review", reviewCase: "missing-head", artifact: "ax-incremental-missing-head"}
+              ] else . end
             | if $native then . + [{name: "isolated-native-webtty", scenario: "webtty", artifact: "ax-native-webtty-evidence"}] else . end
             | if $public_ask then . + [{name: "isolated-public-ask", scenario: "public-ask", artifact: "ax-public-ask-evidence"}] else . end
             | {include: .}
@@ -368,6 +371,7 @@ jobs:
       - name: Verify the selected AX fixtures
         env:
           AX_VERIFICATION_SCENARIO: ${{ matrix.scenario }}
+          AX_INCREMENTAL_CASE: ${{ matrix.reviewCase }}
         working-directory: substrate
         run: |
           set -o pipefail
@@ -453,13 +457,9 @@ jobs:
                 [[ "$AX_ROLLOUT_NATIVE_BASE" =~ ^localhost:5001/ax-incremental-review-native@sha256:[a-f0-9]{64}$ ]]
                 printf '%s\n' "$AX_ROLLOUT_NATIVE_BASE" > "$receipt/incremental-review-runner-image"
                 FIXTURE_AX_INCREMENTAL_REVIEW=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh \
-                  bash -e -c 'for scenario in indexed missing-head; do
-                    pnpm exec tsx fixtures/incremental-review-parity/ax.mts "$scenario"
-                  done' |
+                  pnpm exec tsx fixtures/incremental-review-parity/ax.mts "$AX_INCREMENTAL_CASE" |
                   tee "$receipt/incremental-review.log"
-                for scenario in indexed missing-head; do
-                  grep -qx "AX incremental review verified $scenario, exact revisions, caller scope and GitLab writeback" "$receipt/incremental-review.log"
-                done
+                grep -qx "AX incremental review verified $AX_INCREMENTAL_CASE, exact revisions, caller scope and GitLab writeback" "$receipt/incremental-review.log"
                 exit 0
               fi
               if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright ]]; then
