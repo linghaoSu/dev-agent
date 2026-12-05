@@ -449,17 +449,38 @@ try {
         const taskDir = join(browserRoot, task.id);
         const receipt = await readBrowserArtifacts(taskDir);
         assert(receipt.available);
-        const open = receipt.operations.find(operation => operation.action === (ax ? "screenshot" : "open"));
-        assert(open?.screenshotPath);
-        assert.equal((await readFile(join(taskDir, open.screenshotPath))).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
-        if (!ax) {
-          assert(open.videoPath?.endsWith("/videos/session.webm"));
-          assert(receipt.operations.some(operation => operation.action === "end" && operation.status === "ok"));
-          assert.equal((await readFile(join(taskDir, open.videoPath))).subarray(0, 4).toString("hex"), "1a45dfa3");
+        if (ax) {
+          const capture = receipt.operations.find(operation => operation.action === "screenshot");
+          assert(capture?.screenshotPath);
+          assert.equal((await readFile(join(taskDir, capture.screenshotPath))).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+          continue;
+        }
+        const opens = receipt.operations.filter(operation => operation.action === "open");
+        assert.equal(opens.length, 2);
+        assert.equal(new Set(opens.map(operation => operation.sessionId)).size, 2);
+        const detail = await app.inject({ url: `/api/tasks/${task.id}`, headers: { cookie: ownerCookie } });
+        assert.equal(detail.statusCode, 200);
+        const recorded = detail.json().browserArtifacts.operations as Array<{ sessionId: string; action: string; videoUrl?: string }>;
+        for (const open of opens) {
+          assert(open.screenshotPath && open.videoPath?.endsWith("/videos/session.webm"));
+          assert(receipt.operations.some(operation => operation.sessionId === open.sessionId && operation.action === "end" && operation.status === "ok"));
+          assert(receipt.operations.some(operation => operation.sessionId === open.sessionId && operation.action === "fill" && Number.isFinite(operation.videoTimeMs)));
+          assert.equal((await readFile(join(taskDir, open.screenshotPath))).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+          execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-xerror", "-i", join(taskDir, open.videoPath),
+            "-map", "0:v:0", "-f", "null", "-"], { timeout: 30_000, stdio: ["ignore", "ignore", "pipe"] });
+          const url = recorded.find(operation => operation.sessionId === open.sessionId && operation.action === "open")?.videoUrl;
+          assert(url);
+          assert.equal((await app.inject({ url })).statusCode, 401);
+          assert.equal((await app.inject({ url, headers: { cookie: viewerCookie } })).statusCode, 404);
+          const playback = await app.inject({ url, headers: { cookie: ownerCookie, range: "bytes=0-3" } });
+          assert.equal(playback.statusCode, 206);
+          assert.equal(playback.headers["content-type"], "video/webm");
+          assert.match(String(playback.headers["content-range"]), /^bytes 0-3\/[1-9][0-9]+$/);
+          assert.equal(playback.rawPayload.toString("hex"), "1a45dfa3");
         }
       }
       console.log(ax ? "AX task browser fixture published a PNG after the sealed Guest browser close" :
-        "Docker task browser fixture finalized two task-owned recordings before removing their containers");
+        "Docker browser fixture published two playable recording sessions per task and verified authorized playback");
     }
     if (ax) {
       step = "release-actors";
