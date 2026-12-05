@@ -247,13 +247,14 @@ async function run() {
     finalizingContainer = docker("run", "--detach", "--network", "none", "--mount", `type=bind,source=${workspace},target=${cwd}`,
       "--entrypoint", "/usr/bin/sleep", image!, "infinity");
     docker("exec", finalizingContainer, "/usr/bin/touch", "/tmp/release");
-    const { task: finishing } = await store.reserveMergeRequestReviewTask({
+    const { task: reservation } = await store.reserveMergeRequestReviewTask({
       trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" },
       project: { id: 171, pathWithNamespace: "synthetic/project" },
       mergeRequest: { iid: 2, title: "Finalize fixture", sourceBranch: "fixture", targetBranch: "main" },
       payload: {}, containerId: finalizingContainer, headSha: "b".repeat(40), workspacePath: workspace,
     });
-    assert(finishing.generation);
+    const finishing = await store.getTask(reservation.id);
+    assert(finishing?.generation);
     await worker(finalizedSpool, finishing.id, finalizingContainer);
     const { originalOwner: finishingOriginalOwner, ...finishingExec } = await bindingFor(finishing.id);
     assert.equal(await db.$executeRaw`UPDATE "Task" SET "runClaimUntil" = TIMESTAMP '1970-01-01'
