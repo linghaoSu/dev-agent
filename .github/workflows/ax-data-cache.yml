@@ -246,7 +246,9 @@ jobs:
               rebase=$(path_changed fixtures/docker-issue-plan/rebase-agent.mjs fixtures/docker-issue-plan/scenario.mts \
                 fixtures/docker-issue-plan/gitlab.mts apps/server/src/runtime/ax/workspace apps/server/src/ax-task-workspace.ts \
                 apps/server/src/workspace.ts apps/server/src/worker.ts apps/server/src/runner-options.ts apps/server/src/prompts.ts \
-                apps/server/src/http/merge-request-auto-fix.ts apps/server/src/trigger-backend-support.ts)
+                apps/server/src/http/merge-request-auto-fix.ts apps/server/src/trigger-backend-support.ts apps/server/src/reporter.ts \
+                apps/server/src/ax-task-controlled-agent.ts fixtures/ax-controlled-rollout/native-wire.mjs \
+                fixtures/ax-controlled-rollout/with-control-plane.sh)
               native=$(path_changed fixtures/ax-controlled-rollout/webtty-session.mts docker/ax-session-pty.mjs \
                 apps/server/src/session.ts apps/server/src/session-terminal-replay.ts apps/server/src/runtime/ax/session \
                 packages/runner/src/terminal-resize.ts)
@@ -286,7 +288,10 @@ jobs:
           fixtures=$(jq -cn --arg ordinary "$ordinary" --argjson issue "$issue" --argjson rebase "$rebase" --argjson playwright "$playwright" --argjson incremental "$incremental" --argjson native "$native" --argjson public_ask "$public_ask" '
             [{name: "isolated-data-cache", scenario: $ordinary, artifact: "ax-data-cache-evidence"}]
             | if $issue then . + [{name: "isolated-issue-plan", scenario: "issue", artifact: "ax-issue-plan-evidence"}] else . end
-            | if $rebase then . + [{name: "isolated-ax-rebase", scenario: "rebase", artifact: "ax-rebase-evidence"}] else . end
+            | if $rebase then . + [
+                {name: "isolated-ax-rebase", scenario: "rebase", artifact: "ax-rebase-evidence"},
+                {name: "isolated-controlled-ax-rebase", scenario: "controlled-rebase", artifact: "controlled-ax-rebase-evidence"}
+              ] else . end
             | if $playwright then . + [{name: "isolated-issue-playwright", scenario: "issue-playwright", artifact: "ax-issue-playwright-evidence"}] else . end
             | if $incremental then . + [
                 {name: "isolated-incremental-indexed", scenario: "incremental-review", reviewCase: "indexed", artifact: "ax-incremental-indexed"},
@@ -451,13 +456,13 @@ jobs:
               grep -Fx 'WebTTY fixture: close during workspace preparation removed the exact sandbox and allowed a fresh Session' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified' "$receipt/native-webtty.log"
               ;;
-            issue|issue-playwright|incremental-review|rebase)
+            issue|issue-playwright|incremental-review|rebase|controlled-rebase)
               node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
               AX_ISSUE_PLAN_HOST="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")"
               test -n "$AX_ISSUE_PLAN_HOST"
               export AX_ISSUE_PLAN_HOST
               scenario_args=(--ax)
-              if [[ "$AX_VERIFICATION_SCENARIO" == rebase ]]; then
+              if [[ "$AX_VERIFICATION_SCENARIO" == rebase || "$AX_VERIFICATION_SCENARIO" == controlled-rebase ]]; then
                 runner=dev-agent-rebase-runner:fixture
                 ax_runner=localhost:5001/ax-rebase-native:fixture
                 docker build --platform linux/amd64 --target runner -f docker/runner.Dockerfile -t "$runner" .
@@ -466,8 +471,14 @@ jobs:
                 docker push "$ax_runner"
                 AX_ROLLOUT_NATIVE_BASE=$(docker image inspect --format '{{index .RepoDigests 0}}' "$ax_runner")
                 [[ "$AX_ROLLOUT_NATIVE_BASE" =~ ^localhost:5001/ax-rebase-native@sha256:[a-f0-9]{64}$ ]]
-                FIXTURE_AX_REBASE=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh \
-                  pnpm exec tsx fixtures/docker-issue-plan/scenario.mts --ax --rebase | tee "$receipt/ax-rebase.log"
+                if [[ "$AX_VERIFICATION_SCENARIO" == controlled-rebase ]]; then
+                  FIXTURE_AX_CONTROLLED_REBASE=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh \
+                    pnpm exec tsx fixtures/docker-issue-plan/scenario.mts --ax --controlled-rebase | tee "$receipt/ax-rebase.log"
+                  grep -qx 'Controlled AX rebase verified the normal stop before publication' "$receipt/ax-rebase.log"
+                else
+                  FIXTURE_AX_REBASE=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh \
+                    pnpm exec tsx fixtures/docker-issue-plan/scenario.mts --ax --rebase | tee "$receipt/ax-rebase.log"
+                fi
                 grep -qx 'AX rebase verified the webhook, the actor-authorized Git push and the published source revision' "$receipt/ax-rebase.log"
                 exit 0
               fi

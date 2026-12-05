@@ -2014,7 +2014,7 @@ export class Worker {
               const { ControlledMrProofError } = await import("./task-controlled-writer.ts");
               // Old saved launches remain frozen, including a missing scope.
               const writeScope = savedLaunch ? savedLaunch.writeScope
-                : executionTask.mergeRequest && taskWritesToRepo(executionTask)
+                : executionTask.mergeRequest && taskWritesToRepo(executionTask) && !axRebaseCandidate
                   ? await this.freezeControlledMrWriterScope(executionTask) : undefined;
               return runTaskAxControlledAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
                 taskRef: (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(executionTask), taskId: executionTask.id, runOwner,
@@ -6512,6 +6512,19 @@ export class Worker {
         key: AX_REBASE_PUBLICATION_KEY, value })) throw new Error("AX rebase publication lost its task claim");
     };
     if (!intent) {
+      const controlled = current.payload as { runnerControlledBackend?: unknown;
+        runnerControlledStop?: import("./task-controlled-retention.ts").TaskControlledStopAttestation } | undefined;
+      if (controlled?.runnerControlledBackend) {
+        const stop = controlled.runnerControlledStop;
+        const control = await this.axFor(current)?.controlled?.store.get(task.id);
+        const { assertTaskControlTaskSnapshot, taskControlHash } = await import("./task-control.ts");
+        const { createTaskControlledStopAttestation } = await import("./task-controlled-retention.ts");
+        if (!stop || !control || control.launch.writeScope ||
+            taskControlHash(stop) !== taskControlHash(createTaskControlledStopAttestation(task.id, control, stop.record))) {
+          throw new AxDeterministicRefusalError("The controlled AX rebase has no completed local candidate run");
+        }
+        assertTaskControlTaskSnapshot(current, control, stop.record.plan.execution);
+      }
       const proof = await this.operateAxWriteWorkspace(current, runOwner, { kind: "rebaseCandidateProof", workspacePath,
         sourceBranch: scope.sourceBranch, sourceSha: scope.sourceSha, targetSha: scope.targetSha }, signal);
       if (proof.kind !== "rebaseCandidateProof" || proof.value.sourceBranch !== scope.sourceBranch ||

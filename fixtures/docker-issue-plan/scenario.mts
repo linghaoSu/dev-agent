@@ -13,6 +13,7 @@ import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { taskAxSandboxRef } from "../../apps/server/src/runtime/ax/task/sandbox.ts";
 import { claimAxSandboxIdleSuspend, readAxMrAgentResult, releaseAxSandboxIdleSuspend } from "../../apps/server/src/ax-credential-reservation.ts";
 import { readAxWorkerCapacityWait } from "../../apps/server/src/runtime/ax/task/refusal.ts";
+import { writeCredentialMaterial } from "../../apps/server/src/credential-storage.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
 import { runnerContextReuseFromPayload } from "../../apps/server/src/context-reuse.ts";
 import { planHash } from "../../apps/server/src/plan-artifacts.ts";
@@ -37,7 +38,8 @@ import { startIssueGitLab } from "./gitlab.mts";
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const useAx = process.argv.includes("--ax");
 const playwright = process.argv.includes("--playwright");
-const rebase = process.argv.includes("--rebase");
+const controlledRebase = process.argv.includes("--controlled-rebase");
+const rebase = process.argv.includes("--rebase") || controlledRebase;
 if (rebase) assert(useAx && !playwright);
 if (useAx && playwright) assert.equal(process.env.FIXTURE_AX_PLAYWRIGHT, "1");
 const axHost = useAx ? process.env.AX_ISSUE_PLAN_HOST : undefined;
@@ -54,7 +56,8 @@ await mkdir(repoRoot);
 if (playwright) await mkdir(browserRoot);
 const codexAuth = join(credentialRoot, enforceCredentialId("codex"));
 await mkdir(codexAuth, { recursive: true, mode: 0o700 });
-if (axHost) await writeFile(join(codexAuth, "auth.json"), "{}", { mode: 0o600 });
+if (controlledRebase) await writeCredentialMaterial(codexAuth, "codex", "apiKey", "fixture-native-api-key");
+else if (axHost) await writeFile(join(codexAuth, "auth.json"), "{}", { mode: 0o600 });
 const git = await startIssueGitLab(repoRoot, rebase, 1, axHost, rebase);
 const config = loadConfig({
   ...(axHost ? process.env : {}),
@@ -62,12 +65,13 @@ const config = loadConfig({
   GITLAB_URL: git.origin, GITLAB_FE_PR_TOKEN: "synthetic-gitlab-token", GITLAB_FE_PR_TOKEN_NAME: "fixture-bot",
   GITLAB_WEBHOOK_SECRET: "synthetic-issue-webhook",
   PUBLIC_BASE_URL: "https://dev-agent.example", DEFAULT_AGENT: "codex", RUNNER_BACKEND: axHost ? "ax" : "docker",
-  RUNNER_AX_PROJECTS: "", TASK_CONTROL_ENABLED: "false",
+  RUNNER_AX_PROJECTS: "", TASK_CONTROL_ENABLED: controlledRebase ? "true" : "false",
   RUNNER_IMAGE: image, RUNNER_DOCKER_NETWORK: "none", CODEGRAPH_INIT_ENABLED: "0",
   BROWSER_ARTIFACT_ROOT: playwright ? browserRoot : "",
   ...(playwright ? { CODEGRAPH_INSTALL_ENABLED: "0" } : {}),
   WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: credentialRoot, CREDENTIALS_ROOT_HOST: credentialRoot,
-  CODEX_EXECUTABLE: rebase ? "/opt/fixture/rebase-agent" : playwright ? "/opt/fixture/playwright-agent" : "/opt/fixture/fake-codex",
+  ...(!controlledRebase ? { CODEX_EXECUTABLE: rebase ? "/opt/fixture/rebase-agent" :
+    playwright ? "/opt/fixture/playwright-agent" : "/opt/fixture/fake-codex" } : {}),
   PLANNOTATOR_EXECUTABLE: "/bin/false", PLANNOTATOR_ARTIFACT_DIR: join(root, "artifacts"),
 });
 assert.equal(config.runnerDockerNetwork, "none");
@@ -81,7 +85,8 @@ async function connectAx() {
   const store = new PrismaTaskStore(db as unknown as PrismaTaskStoreClient);
   const credentialDelivery = createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store) });
   const backend = await loadAxBackend(config, store, { credentialDelivery });
-  assert(backend?.runner && backend.worker && !backend.worker.controlled, "Ordinary AX backend assembly was not ready");
+  assert(backend?.runner && backend.worker, "AX backend assembly was not ready");
+  assert.equal(Boolean(backend.worker.controlled), controlledRebase);
   // Substrate provenance is a fixture read. Keep the normal Issue Worker out of controlled mode.
   const substrate = new AxSubstrateReadClient({ address, caFile, tokenFile, authority });
   return { store, backend, substrate, close: async () => {
@@ -92,6 +97,12 @@ async function connectAx() {
 }
 const ax = axHost ? await connectAx() : undefined;
 const store = ax?.store ?? new InMemoryStore();
+if (controlledRebase) {
+  const credentialId = enforceCredentialId("codex");
+  await store.createCredential({ id: credentialId, agent: "codex", method: "apikey", storageDir: credentialId,
+    label: "Synthetic native key", ownerGitlabUserId: 1, ownerUsername: "fixture" });
+  await store.createCredentialBinding({ credentialId, runnerAgent: "codex", targetKind: "system", boundByUserId: 1 });
+}
 const queue = createTaskQueue(undefined);
 const runner = ax?.backend.runner ?? new DockerAgentRunner();
 const user = { id: 1, username: "fixture", accessToken: "synthetic-oauth", email: "fixture@example.com",
@@ -298,8 +309,14 @@ async function verifyRebase() {
       assert.equal(git.show("feature", "target-only.txt"), "target-only change");
       assert.equal(git.show("feature", "seed.txt"), "synthetic review change");
       assert.equal(git.authorizedPushes, 1);
-      assert(git.notes.some(note => note.body.includes(task.id)));
+      assert(git.notes.some(note => note.body.includes(task.id) && note.body.includes(task.reportableHeadSha!)));
       assert.equal(await ax.backend.worker.db.axCredentialReservation.count({ where: { taskId: task.id } }), 0);
+      if (controlledRebase) {
+        const control = await ax.backend.worker.controlled?.store.get(task.id);
+        assert(control?.completion && !control.launch.writeScope);
+        assert((task.payload as { runnerControlledStop?: unknown }).runnerControlledStop);
+        console.log("Controlled AX rebase verified the normal stop before publication");
+      }
       console.log("AX rebase verified the webhook, the actor-authorized Git push and the published source revision");
       return;
     }

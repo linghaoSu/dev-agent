@@ -129,10 +129,15 @@ docker run --pull=never --rm --network none --read-only --cap-drop ALL \
 
 
 socks_wire=false
+rebase_wire=false
 wire_receipt_port=8080
 egress='{"hostnames":["native-wire.ax-controlled-rollout.svc.cluster.local"]}'
 if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
   egress="$(jq -nc --arg cidr "$AX_ISSUE_PLAN_HOST/32" '{cidrs:[$cidr]}')"
+  if [[ "${FIXTURE_AX_CONTROLLED_REBASE:-}" == 1 ]]; then
+    rebase_wire=true
+    egress="$(jq -nc --arg cidr "$AX_ISSUE_PLAN_HOST/32" '{hostnames:["native-wire.ax-controlled-rollout.svc.cluster.local"],cidrs:[$cidr]}')"
+  fi
 fi
 if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
   kubectl_kind -n "$namespace" create configmap synthetic-git-code --from-file=git-fixture.mjs="$fixture_source/git-fixture.mjs"
@@ -224,7 +229,7 @@ spec:
         - name: native-wire
           image: $AX_RUNNER_IMAGE
           command: ["node", "--input-type=module", "-e"]
-          args: ['const { startNativeWire } = await import("/opt/fixture/native-wire.mjs"); await startNativeWire("0.0.0.0", { socks: $socks_wire });']
+          args: ['const { startNativeWire } = await import("/opt/fixture/native-wire.mjs"); await startNativeWire("0.0.0.0", { socks: $socks_wire, rebase: $rebase_wire });']
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
           readinessProbe: {httpGet: {path: /receipt, port: $wire_receipt_port}}
           volumeMounts:
