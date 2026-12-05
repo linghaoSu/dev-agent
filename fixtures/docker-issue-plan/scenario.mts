@@ -578,6 +578,8 @@ async function verifyRebase() {
       object_kind: "note", event_type: "note", user: { id: user.id, username: user.username },
       project, merge_request: { id: 1, iid: 1, project_id: 1, state: "opened",
         source_project_id: git.sourceProjectId, target_project_id: 1, source_branch: "feature", target_branch: "main",
+        source: { id: git.sourceProjectId, path_with_namespace: git.sourceProjectPath, default_branch: "main" },
+        target: project,
         last_commit: { id: git.head } },
       object_attributes: { id: 101, note: "/ci-rebase --no-inherit-context", action: "create", noteable_type: "MergeRequest" },
     } });
@@ -585,6 +587,10 @@ async function verifyRebase() {
   const queued = response.json<{ status: string; taskId?: string }>();
   assert.equal(queued.status, "queued", response.body);
   assert(queued.taskId);
+  step = "rebase-source-project";
+  const queuedTask = await store.getTask(queued.taskId);
+  assert.equal(queuedTask?.mergeRequest?.sourceProject?.id, git.sourceProjectId);
+  assert.equal(queuedTask?.mergeRequest?.sourceProject?.pathWithNamespace, git.sourceProjectPath);
   step = "rebase-writeback";
   const budget = AbortSignal.timeout(240_000);
   let lastState: string | undefined;
@@ -644,6 +650,7 @@ async function verifyRebase() {
       ) ?? [])[0];
       if (worktree) writeSync(1, `${worktree}\n`);
       const reasons = {
+        changedProjectOrBranch: "The AX rebase merge request or its branches changed",
         wrongBranch: "AX rebase candidate is on the wrong source branch",
         missingCommit: "AX rebase proof did not resolve a frozen commit",
         targetAbsent: "AX rebase candidate does not contain the frozen target",

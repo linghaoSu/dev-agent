@@ -13,6 +13,7 @@ export async function startIssueGitLab(root: string, includeMergeRequest = false
   const bare = join(root, route);
   const sourceBare = join(root, sourceRoute);
   const sourceProjectId = forkRebase ? 2 : 1;
+  const sourceProjectPath = forkRebase ? "synthetic/fork" : "synthetic/project";
   const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", cwd: root }).trim();
   git("init", "-b", "main");
   await writeFile(join(root, "seed.txt"), "synthetic repository\n");
@@ -53,8 +54,8 @@ export async function startIssueGitLab(root: string, includeMergeRequest = false
       const url = new URL(request.url!, origin);
       const project = { id: 1, name: "project", path_with_namespace: "synthetic/project",
         default_branch: "main", web_url: `${origin}/synthetic/project`, http_url_to_repo: origin + route };
-      const sourceProject = { ...project, id: sourceProjectId, name: "fork", path_with_namespace: "synthetic/fork",
-        web_url: `${origin}/synthetic/fork`, http_url_to_repo: origin + sourceRoute };
+      const sourceProject = { ...project, id: sourceProjectId, name: "fork", path_with_namespace: sourceProjectPath,
+        web_url: `${origin}/${sourceProjectPath}`, http_url_to_repo: origin + sourceRoute };
       const issue = { id: 7, iid: 7, project_id: 1, title: "E2E issue retry scenario",
         description: "Synthetic Issue", state: "opened", web_url: `${project.web_url}/-/issues/7` };
       if (request.method === "GET") {
@@ -143,7 +144,8 @@ export async function startIssueGitLab(root: string, includeMergeRequest = false
   const address = server.address();
   assert(address && typeof address === "object");
   origin = `http://${bindHost}:${address.port}`;
-  return { origin, head, targetHead, sourceProjectId, revision, targetRevision, get authorizedPushes() { return authorizedPushes; },
+  return { origin, head, targetHead, sourceProjectId, sourceProjectPath,
+    revision, targetRevision, get authorizedPushes() { return authorizedPushes; },
     drafts, notes, show: (branch: string, file: string) => git("--git-dir", branch === "feature" ? sourceBare : bare, "show", `${branch}:${file}`),
     close: () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) };
 }
