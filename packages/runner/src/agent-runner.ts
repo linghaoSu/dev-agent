@@ -1,6 +1,5 @@
 import type { EventEmitter } from "node:events";
 import type { AgentName } from "@ci-agent/shared";
-import type { ExecutePromptOptions, PersistentContainerOptions } from "./docker-runner.ts";
 
 export interface RunnerVolumeMount {
   source: string;
@@ -81,13 +80,12 @@ export interface RunnerEvents {
  */
 export type RunnerBackend = "docker" | "ax" | "sandbox";
 
-/**
- * The surface the server depends on to run agents in a sandbox. Extracted from
- * `DockerAgentRunner` verbatim so the server can be wired against a backend
- * other than the local Docker daemon; the names still read "container"
- * because that is what every caller means today. Method contracts are those of
- * `DockerAgentRunner` — see it for the per-method semantics.
- */
+export class InteractiveExecutableUnavailableError extends Error {
+  constructor() {
+    super("The runner cannot find the selected agent executable. Configure a runner image or a working executable for this agent.");
+  }
+}
+
 export type TerminalResizePreparation = boolean | "verified-no-tty";
 
 /** Interactive IO contract shared by local and remote process transports. */
@@ -114,8 +112,95 @@ export interface InteractiveProcessHandle extends EventEmitter {
 
 export type BatchExecutionContinuation = { kind: "resume" | "fork"; id: string };
 
-/** Batch requests use a continuation intent. Concrete adapters may also accept their legacy option. */
-export type BatchExecutionOptions = Omit<ExecutePromptOptions, "codexResumeSessionId" | "codexForkSessionId">;
+export interface RunnerPlaywrightPolicy {
+  origins: string[];
+  proxyUrl: string;
+  chromiumSandbox: boolean;
+  recordVideo?: boolean;
+  preview?: true;
+  /** Reach the deployment proxy through an isolated, task-owned Docker relay. */
+  dockerRelay?: true;
+}
+
+export interface BatchExecutionOptions {
+  taskId: string;
+  agent: AgentName;
+  prompt: string;
+  projectPath: string;
+  sourceBranch?: string;
+  runnerImage: string;
+  env?: Record<string, string>;
+  executables?: Partial<Record<AgentName, string>>;
+  volumeMounts?: RunnerVolumeMount[];
+  dockerNetwork?: string;
+  containerName?: string;
+  workspaceHostPath?: string;
+  workspaceContainerPath?: string;
+  abortSignal?: AbortSignal;
+  playwrightBrowser?: RunnerPlaywrightPolicy;
+  continuation?: BatchExecutionContinuation;
+  /** Per-launch `-c` overrides for codex; see RunnerCommandOptions. */
+  codexConfigOverrides?: string[];
+  /** Extra CLI flags for claude/opencode (see RunnerCommandOptions.extraArgs). */
+  extraArgs?: string[];
+  /**
+   * Names this one execution when a task runs several agent processes at
+   * once (review view group rounds): the ephemeral container's name and the
+   * in-container pid file are keyed by it instead of `taskId`, so the
+   * processes do not collide. `cancelTask(taskId)` still stops all of them.
+   */
+  executionId?: string;
+}
+
+export interface PersistentContainerOptions {
+  containerName: string;
+  agent?: AgentName;
+  runnerImage: string;
+  workspaceHostPath: string;
+  workspaceContainerPath?: string;
+  env?: Record<string, string>;
+  volumeMounts?: RunnerVolumeMount[];
+  /**
+   * Destinations this deployment manages dynamically (e.g. the legacy-skill-pack dir,
+   * mounted only when its probe succeeded). A retained container carrying a
+   * mount at one of these destinations that `volumeMounts` no longer expects
+   * is a mismatch — reusing it would keep a stale (possibly wedged) bind
+   * alive for the rest of the MR lifecycle, defeating the probe's
+   * fail-closed decision. Other extra mounts stay tolerated, as before.
+   */
+  managedMountDestinations?: string[];
+  /**
+   * Destinations this caller cannot form an expectation about, so they take no
+   * part in the reuse decision — neither as expected mounts nor in the managed
+   * exact-set (including the set the container recorded at creation).
+   *
+   * Startup reconciliation is the case this exists for: it knows only
+   * `DEFAULT_AGENT`, not which agent or credential the container was actually
+   * created for. Comparing that axis would recreate every in-flight retained
+   * container on each restart, and the replacement would be built from the
+   * caller's own weaker expectation — the exact outcome the axis is supposed
+   * to prevent. Leaving it uncompared hands the decision to the next task,
+   * which does know.
+   */
+  ignoredMountDestinations?: string[];
+  /**
+   * What to do with an existing container that runs a different runner image
+   * than `runnerImage` (tag differs, or the tag now resolves to another image
+   * ID). `recreate` (default) removes and recreates it now; `defer` leaves it
+   * exactly as it is — not started, not removed — and reports the reason via
+   * `onStaleImageDeferred`.
+   *
+   * Startup reconciliation is the caller of `defer`: the image tag is the
+   * commit SHA, so every deploy makes every retained container stale, and
+   * recreating them all serially before `listen` kept HTTP down for 20+ min on
+   * a slow disk. The next task of that MR calls with the default policy and
+   * recreates the container then, over the same workspace bind mount.
+   */
+  staleImagePolicy?: "recreate" | "defer";
+  onStaleImageDeferred?: (reason: string) => void;
+  dockerNetwork?: string;
+  labels?: Record<string, string>;
+}
 
 export interface RetainedContainerExecution {
   containerName: string;
@@ -129,6 +214,13 @@ export interface RetainedContainerExecution {
   }) => Promise<boolean>;
 }
 
+/**
+ * The surface the server depends on to run agents in a sandbox. Extracted from
+ * `DockerAgentRunner` verbatim so the server can be wired against a backend
+ * other than the local Docker daemon; the names still read "container"
+ * because that is what every caller means today. Method contracts are those of
+ * `DockerAgentRunner` — see it for the per-method semantics.
+ */
 export interface AgentRunner {
   /** Launch facts of a retained sandbox; undefined when it does not exist. */
   containerLaunch(containerName: string): Promise<{

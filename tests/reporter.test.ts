@@ -105,6 +105,57 @@ describe("GitLabReporter", () => {
     expect(other).not.toHaveBeenCalled();
   });
 
+  it.each(["persisted", "different author", "ambiguous", "rate limited"] as const)(
+    "recovers an AX question's original queued note only from one matching bot note (%s)", async mode => {
+      const mrNotes = "/api/v4/projects/1/merge_requests/7/notes";
+      const recent = mrNotes + "?per_page=20&sort=desc&order_by=created_at";
+      let persisted = "";
+      let creates = 0;
+      let reads = 0;
+      const server = createServer(async (request, response) => {
+        if (request.method === "POST" && request.url === mrNotes) {
+          creates += 1;
+          if (mode === "rate limited") return response.writeHead(429).end("retry later");
+          let body = "";
+          for await (const chunk of request) body += String(chunk);
+          persisted = (JSON.parse(body).body as string).trimEnd();
+          return response.destroy();
+        }
+        if (request.method === "GET" && request.url === "/api/v4/user") {
+          return response.writeHead(200).end(JSON.stringify({ id: 22, username: "fixture-bot" }));
+        }
+        if (request.method !== "GET" || request.url !== recent) return response.writeHead(404).end();
+        reads += 1;
+        const note = { id: 1234, project_id: 1, noteable_iid: 7, noteable_type: "MergeRequest",
+          system: false, internal: false, author: { id: mode === "different author" ? 42 : 22 }, body: persisted };
+        return response.writeHead(200).end(JSON.stringify(mode === "ambiguous" ? [note, { ...note, id: 1235 }] : [note]));
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      try {
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("Cannot bind synthetic GitLab HTTP server");
+        const client = new GitLabClient({ baseUrl: `http://127.0.0.1:${address.port}`, token: "synthetic", requestTimeoutMs: 2_000 });
+        const reporter = new GitLabReporter(client, "https://bot.example/tasks");
+        const task = baseTask({
+          status: "PENDING", trigger: "SESSION_ASK", command: { kind: "ask", message: "Explain the change" },
+          triggerActor: { gitlabUserId: 42, username: "fixture" },
+          payload: { runnerRoute: "ax", axPublicMrQuestion: {
+            gitlabUserId: 42, noteId: 21, reviewTaskId: "original-review", credentialId: "fixture-credential",
+          } },
+        });
+        const result = reporter.reportQueued(task);
+        if (mode === "persisted") await expect(result).resolves.toBe("1234");
+        else await expect(result).rejects.toThrow(mode === "rate limited" ? /429/u : /fetch failed/u);
+        expect(creates).toBe(1);
+        expect(reads).toBe(mode === "rate limited" ? 0 : 1);
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+      }
+    },
+  );
+
   it("creates an initial queued status note and returns its GitLab id", async () => {
     const calls: Array<{ projectId: number | string; mergeRequestIid: number; body: string }> = [];
     const reporter = new GitLabReporter(
@@ -1820,6 +1871,7 @@ describe("GitLabReporter", () => {
         createMergeRequestNote: async (request) => {
           notes.push(request);
         },
+        createMergeRequestDiscussion: async () => { throw new Error("unexpected finding"); },
         createIssueNote: async () => {
           throw new Error("unexpected issue note");
         },
@@ -1827,8 +1879,8 @@ describe("GitLabReporter", () => {
       "https://bot.example/tasks/task-1",
     );
 
-    await reporter.reportSuccess(
-      baseTask({ headSha: "head-sha", lastReviewedSha: "head-sha" }),
+    const outcome = await reporter.reportSuccess(
+      baseTask({ headSha: "a".repeat(40) }),
       [
         agentLog(
           "stdout",
@@ -1844,7 +1896,9 @@ describe("GitLabReporter", () => {
       ],
     );
 
+    expect(outcome?.findingDiscussions).toEqual([]);
     const body = notes[0]?.body ?? "";
+    expect(body.split("\n")[1]).toBe(`<!-- ci-agent:review-result=empty task=task-1 head=${"a".repeat(40)} -->`);
     expect(body).toContain("#### 变更摘要\n本 MR 只调整文档说明，没有需要发起 discussion 的问题。");
     expect(body).toContain("#### 审查结果\n无明显问题，审查通过。");
     expect(body).not.toContain("审查完成，未返回结构化审查评论。");

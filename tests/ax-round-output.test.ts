@@ -1,7 +1,7 @@
-// !662 review: the bounded collection of an AX round's output for its parser (apps/server/src/ax-round-output.ts).
+// !662 review: the bounded collection of an AX round's output for its parser (apps/server/src/runtime/ax/execution/round-output.ts).
 import { describe, expect, it } from "vitest";
 
-import { AX_ROUND_OUTPUT_MAX_BYTES, AxRoundOutput } from "../apps/server/src/ax-round-output.ts";
+import { AX_ROUND_OUTPUT_MAX_BYTES, AxRoundOutput } from "../apps/server/src/runtime/ax/execution/round-output.ts";
 
 const ANSWER = `${JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "final answer" } })}\n`;
 
