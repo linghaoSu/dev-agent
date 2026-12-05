@@ -7,14 +7,21 @@ export const AX_REBASE_PUBLICATION_KEY = "axRebasePublication";
 export type RebaseProjects = Pick<PublishVerifiedRebaseInput, "sourceProject" | "targetProject" | "sourceBranch" | "targetBranch" | "sourceSha" | "targetSha">;
 export type AxRebasePublication = Omit<PublishVerifiedRebaseInput, "auth"> & { generation: number; published?: true };
 
+export function frozenRebaseTarget(payload: unknown): { targetProjectId: number; targetHeadSha: string } | undefined {
+  const rebase = record(record(payload)?.ciRebase);
+  const targetProjectId = rebase?.targetProjectId;
+  const targetHeadSha = rebase?.targetHeadSha;
+  if (typeof targetProjectId !== "number" || typeof targetHeadSha !== "string" || !sha.test(targetHeadSha)) return undefined;
+  return { targetProjectId, targetHeadSha };
+}
+
 export function frozenAxRebase(task: Task): RebaseProjects | undefined {
   if (task.trigger !== "CI_REBASE" || !task.mergeRequest || !task.headSha || !sha.test(task.headSha)) return undefined;
-  const payload = record(record(task.payload)?.ciRebase);
-  const targetSha = payload?.targetHeadSha;
-  if (typeof targetSha !== "string" || !sha.test(targetSha) || payload?.targetProjectId !== task.project.id) return undefined;
+  const target = frozenRebaseTarget(task.payload);
+  if (!target || target.targetProjectId !== task.project.id) return undefined;
   const { sourceBranch, targetBranch, sourceProject = task.project, targetProject = task.project } = task.mergeRequest;
   if (targetProject.id !== task.project.id) return undefined;
-  return { sourceProject, targetProject, sourceBranch, targetBranch, sourceSha: task.headSha, targetSha };
+  return { sourceProject, targetProject, sourceBranch, targetBranch, sourceSha: task.headSha, targetSha: target.targetHeadSha };
 }
 
 export function readAxRebasePublication(task: Task): AxRebasePublication | undefined {

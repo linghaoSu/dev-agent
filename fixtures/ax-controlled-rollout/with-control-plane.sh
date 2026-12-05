@@ -53,6 +53,9 @@ if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
     node scripts/e2e-bundle-fake-codex.mjs "$tmp/image/issue-fixture/fake-codex"
   fi
 fi
+if [[ "${FIXTURE_AX_REBASE:-}" == 1 ]]; then
+  install -m 0755 fixtures/docker-issue-plan/rebase-agent.mjs "$tmp/image/issue-fixture/rebase-agent"
+fi
 if [[ "${FIXTURE_AX_PLAYWRIGHT:-}" == 1 ]]; then
   test -n "${AX_ISSUE_PLAN_HOST:-}"
   install -m 0755 fixtures/docker-issue-plan/playwright-agent.mjs "$tmp/image/issue-fixture/playwright-agent"

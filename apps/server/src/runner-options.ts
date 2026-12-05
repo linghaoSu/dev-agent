@@ -31,7 +31,7 @@ export function runnerEnvForTask(
     return { ...axProxyEnv(config, true), ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection) };
   }
   if (onAx && task.trigger === "CI_REBASE") {
-    return { ...axProxyEnv(config, true), ...gitIdentityEnv(config), ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection) };
+    return { ...axProxyEnv(config, true), ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection) };
   }
   return {
     ...(task.issue && !task.mergeRequest

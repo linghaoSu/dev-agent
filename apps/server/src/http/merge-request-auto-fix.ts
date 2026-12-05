@@ -733,6 +733,11 @@ export async function queueCiRebaseFromSlashCommand(input: TaskCreationDeps & {
   const rebaseAgent = agentFromCommand(input.command) ?? input.config.defaultAgent;
   const rebaseExplicit = explicitFromCommand(input.command);
   const rebaseActor = await resolveGitLabActor(input.payload.user, input.config.gitlabUrl, input.gitlabClient);
+  // The MR is resolved in its target project. A fork is only the push source.
+  const targetProjectId = project.id;
+  const targetHead = await input.gitlabClient?.getBranchHeadSha?.(targetProjectId, mergeRequest.targetBranch).catch(() => undefined);
+  const targetHeadSha = targetHead && /^[a-f0-9]{40}$/.test(targetHead) ? targetHead : undefined;
+  const rebaseTarget = targetHeadSha ? { targetProjectId, targetHeadSha } : undefined;
   const rebasePreflight = await preflightLaunch(input.launchGate, {
     project,
     mergeRequest,
@@ -741,6 +746,7 @@ export async function queueCiRebaseFromSlashCommand(input: TaskCreationDeps & {
     explicit: rebaseExplicit,
     ...(rebaseActor ? { triggerActor: rebaseActor } : {}),
     headSha,
+    payload: { ciRebase: rebaseTarget, runnerContextReuse: contextReuse },
   });
   if (!rebasePreflight.admit) {
     await writeMergeRequestPlanCommandNote(
@@ -754,10 +760,6 @@ export async function queueCiRebaseFromSlashCommand(input: TaskCreationDeps & {
   // The agent the gate resolved a credential for (preference obey under
   // enforce); the rebase task must run that same agent.
   const rebaseLaunchAgent = rebasePreflight.payload.providerPreResolved?.agent ?? rebaseAgent;
-  // The MR is resolved in its target project. A fork is only the push source.
-  const targetProjectId = project.id;
-  const targetHead = await input.gitlabClient?.getBranchHeadSha?.(targetProjectId, mergeRequest.targetBranch).catch(() => undefined);
-  const targetHeadSha = targetHead && /^[a-f0-9]{40}$/.test(targetHead) ? targetHead : undefined;
   const reservation = await input.store.tryCreateTask({
     trigger: "CI_REBASE",
     project,
@@ -770,7 +772,7 @@ export async function queueCiRebaseFromSlashCommand(input: TaskCreationDeps & {
         sourceBranch: mergeRequest.sourceBranch,
         targetBranch: mergeRequest.targetBranch,
         targetRemoteRef: `refs/remotes/origin/${mergeRequest.targetBranch}`,
-        ...(targetHeadSha ? { targetProjectId, targetHeadSha } : {}),
+        ...rebaseTarget,
         actorUsername: input.payload.user?.username,
         noteId,
         previousTaskId: contextReuse.previous?.taskId,

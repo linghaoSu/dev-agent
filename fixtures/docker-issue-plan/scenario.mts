@@ -37,6 +37,8 @@ import { startIssueGitLab } from "./gitlab.mts";
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const useAx = process.argv.includes("--ax");
 const playwright = process.argv.includes("--playwright");
+const rebase = process.argv.includes("--rebase");
+if (rebase) assert(useAx && !playwright);
 if (useAx && playwright) assert.equal(process.env.FIXTURE_AX_PLAYWRIGHT, "1");
 const axHost = useAx ? process.env.AX_ISSUE_PLAN_HOST : undefined;
 if (useAx) assert(axHost, "The disposable AX Issue run requires the verified Kind node gateway");
@@ -53,7 +55,7 @@ if (playwright) await mkdir(browserRoot);
 const codexAuth = join(credentialRoot, enforceCredentialId("codex"));
 await mkdir(codexAuth, { recursive: true, mode: 0o700 });
 if (axHost) await writeFile(join(codexAuth, "auth.json"), "{}", { mode: 0o600 });
-const git = await startIssueGitLab(repoRoot, false, 1, axHost);
+const git = await startIssueGitLab(repoRoot, rebase, 1, axHost, rebase);
 const config = loadConfig({
   ...(axHost ? process.env : {}),
   ...(axHost ? { GITLAB_OAUTH_CLIENT_ID: "fixture-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-oauth-client-secret" } : {}),
@@ -65,7 +67,7 @@ const config = loadConfig({
   BROWSER_ARTIFACT_ROOT: playwright ? browserRoot : "",
   ...(playwright ? { CODEGRAPH_INSTALL_ENABLED: "0" } : {}),
   WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: credentialRoot, CREDENTIALS_ROOT_HOST: credentialRoot,
-  CODEX_EXECUTABLE: playwright ? "/opt/fixture/playwright-agent" : "/opt/fixture/fake-codex",
+  CODEX_EXECUTABLE: rebase ? "/opt/fixture/rebase-agent" : playwright ? "/opt/fixture/playwright-agent" : "/opt/fixture/fake-codex",
   PLANNOTATOR_EXECUTABLE: "/bin/false", PLANNOTATOR_ARTIFACT_DIR: join(root, "artifacts"),
 });
 assert.equal(config.runnerDockerNetwork, "none");
@@ -265,7 +267,48 @@ async function releaseProvenActors(targets: typeof actorTasks) {
   console.log(`ax-issue-plan actor_release=verified count=${targets.length}`);
 }
 
-try {
+async function verifyRebase() {
+  assert(ax);
+  step = "rebase-webhook";
+  const project = { id: 1, path_with_namespace: "synthetic/project", default_branch: "main" };
+  const response = await app.inject({ method: "POST", url: "/gitlab/webhook",
+    headers: { "x-gitlab-token": "synthetic-issue-webhook" }, payload: {
+      object_kind: "note", event_type: "note", user: { id: user.id, username: user.username },
+      project, merge_request: { id: 1, iid: 1, project_id: 1, state: "opened",
+        source_project_id: 1, target_project_id: 1, source_branch: "feature", target_branch: "main",
+        last_commit: { id: git.head } },
+      object_attributes: { id: 101, note: "/ci-rebase --no-inherit-context", action: "create", noteable_type: "MergeRequest" },
+    } });
+  assert.equal(response.statusCode, 200);
+  const queued = response.json<{ status: string; taskId?: string }>();
+  assert.equal(queued.status, "queued", response.body);
+  assert(queued.taskId);
+  step = "rebase-writeback";
+  const budget = AbortSignal.timeout(240_000);
+  for (;;) {
+    const task = await store.getTask(queued.taskId);
+    assert(task);
+    if (task.status === "COMPLETED" && task.reportStatus === "REPORTED") {
+      assert.equal(savedRunnerRoute(task), "ax");
+      assert.equal(task.trigger, "CI_REBASE");
+      assert.equal(task.headSha, git.head);
+      assert.equal(task.reportableHeadSha, git.revision("feature"));
+      assert.notEqual(task.reportableHeadSha, git.head);
+      assert.equal(git.revision("main"), git.targetHead);
+      assert.equal(git.show("feature", "target-only.txt"), "target-only change");
+      assert.equal(git.show("feature", "seed.txt"), "synthetic review change");
+      assert.equal(git.authorizedPushes, 1);
+      assert(git.notes.some(note => note.body.includes(task.id)));
+      assert.equal(await ax.backend.worker.db.axCredentialReservation.count({ where: { taskId: task.id } }), 0);
+      console.log("AX rebase verified the webhook, the actor-authorized Git push and the published source revision");
+      return;
+    }
+    assert(["PENDING", "RUNNING", "COMPLETED"].includes(task.status), task.errorMessage ?? task.status);
+    await sleep(250, undefined, { signal: budget });
+  }
+}
+
+async function verifyIssuePlan() {
   const initial = await command("/plan revise Draft an implementation plan.", 101, "COMPLETED");
   const initialArtifact = await store.getIssuePlanArtifactForTask(initial.id);
   assert(initialArtifact);
@@ -411,6 +454,11 @@ try {
     await releaseProvenActors(actorTasks.slice(3));
   }
   console.log(`${ax ? "AX" : "Docker"} Issue fixture completed image=${image} base=${git.head} drafts=1`);
+}
+
+try {
+  if (rebase) await verifyRebase();
+  else await verifyIssuePlan();
 } catch (error) {
   failedScenario = true;
   const category = error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name) ? "deadline" : failure;

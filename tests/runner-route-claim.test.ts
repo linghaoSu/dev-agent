@@ -217,7 +217,7 @@ describe("2.9 R2b: the route is decided when an agent task is claimed", () => {
 });
 
 describe("2.0 E4 for a kernel task type (2.9 R2b)", () => {
-  it("fails a listed project's /ci-rebase, which AX rejects, through the ordinary failure path with the table's explanation", async () => {
+  it("fails a listed project's /ci-rebase without a frozen target through the ordinary failure path", async () => {
     const store = new InMemoryStore();
     const appConfig = config(["123"]);
     const task = await store.createTask({ trigger: "CI_REBASE", project: PROJECT, agent: "codex", payload: {} });
