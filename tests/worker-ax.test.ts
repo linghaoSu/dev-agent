@@ -10,7 +10,7 @@ import { createEnforceWorker } from "./helpers/enforce-worker.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { GitLabClient, GitLabRequestError } from "../packages/gitlab/src/client.ts";
 import { AxAgentExecutionPendingError, taskAxAgentExecutionId } from "../apps/server/src/ax-task-agent.ts";
-import { runAxExecution } from "../apps/server/src/ax-execution.ts";
+import { runAxExecution } from "../apps/server/src/runtime/ax/execution/checkpoint.ts";
 import { prepareControlledRuntime, type ControlledRuntimeRecord } from "../apps/server/src/task-control-runtime.ts";
 import { PrismaTaskControlStore, registerTaskControlInitialTurn, claimTaskControlInitialTurn, reduceTaskControl, reduceTaskControlUsage,
   taskControlHash, type TaskControlState } from "../apps/server/src/task-control.ts";
