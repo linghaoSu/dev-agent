@@ -130,7 +130,7 @@ export async function readBrowserArtifacts(
   }
 
   const operations: BrowserArtifactOperation[] = [];
-  for (const sessionId of sessionIds(manifest)) {
+  for (const sessionId of browserArtifactSessionIds(manifest)) {
     operations.push(...await readTimeline(resolvedTaskDir, sessionId, MAX_OPERATIONS - operations.length));
     if (operations.length >= MAX_OPERATIONS) {
       break;
@@ -176,7 +176,7 @@ function allowedArtifactPaths(artifacts: BrowserArtifactsPreview): Set<string> {
   ].filter((value): value is string => Boolean(value))));
 }
 
-function sessionIds(manifest: unknown): string[] {
+export function browserArtifactSessionIds(manifest: unknown): string[] {
   if (!isRecord(manifest)) {
     return [];
   }

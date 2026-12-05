@@ -118,6 +118,9 @@ export interface RunnerPlaywrightPolicy {
   proxyUrl: string;
   chromiumSandbox: boolean;
   recordVideo?: boolean;
+  preview?: true;
+  /** Reach the deployment proxy through an isolated, task-owned Docker relay. */
+  dockerRelay?: true;
 }
 
 export interface BatchExecutionOptions {

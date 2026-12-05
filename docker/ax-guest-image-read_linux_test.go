@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -60,6 +61,19 @@ func TestCiAgentImageReadPath(t *testing.T) {
 	} {
 		if ciAgentImageReadPath(filename) {
 			t.Errorf("expected path %q to be denied", filename)
+		}
+	}
+}
+
+func TestCiAgentPreviewFramePath(t *testing.T) {
+	directory := "/workspace/.ci-agent-runtime/.ci-agent/executions/agent-" + strings.Repeat("a", 64) + "/browser-artifacts/"
+	if !ciAgentPreviewFramePath(directory + ".live-frame.jpg") {
+		t.Fatal("the fixed preview path must be allowed")
+	}
+	for _, filename := range []string{directory + "frame.jpg", directory + "../browser-artifacts/.live-frame.jpg",
+		directory + ".live-frame.jpg.bak", directory + ".live-frame.pending", strings.Replace(directory+".live-frame.jpg", "agent-", "tool-", 1)} {
+		if ciAgentPreviewFramePath(filename) {
+			t.Fatalf("unexpected preview path %q", filename)
 		}
 	}
 }

@@ -371,7 +371,8 @@ async function deleteExpiredBrowserVideos({
 async function listBrowserTaskArtifactDirectories(root: string): Promise<BrowserTaskArtifactDirectory[]> {
   const rootEntries = await readDirectories(root);
   const taskDirectories = rootEntries
-    .filter((entry) => entry.name !== ".videos" && entry.name !== "mr")
+    // The live publishers own their staging directories and clean up each run.
+    .filter((entry) => ![".videos", ".playwright-egress", ".playwright-preview", "mr"].includes(entry.name))
     .map((entry) => ({
       taskId: entry.name,
       directory: path.join(root, entry.name),
