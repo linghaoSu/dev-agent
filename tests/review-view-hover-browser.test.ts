@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { expect, it } from "vitest";
-import type { DiffFile } from "@ci-agent/shared";
+import type { DiffFile } from "../packages/shared/src/review-view.ts";
 
 import { devReviewView } from "../apps/web/src/views/review/dev-fixture.ts";
 import { hoverLanguage } from "../apps/web/src/views/review/hover.ts";
