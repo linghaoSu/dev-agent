@@ -34,7 +34,12 @@ export async function startAxBrowserCommandRelay(input: {
   const follow = new AbortController();
   const activeSignal = signal ? AbortSignal.any([signal, follow.signal]) : follow.signal;
   const resume = recovery && randomBytes(16).toString("hex");
-  const socket = Promise.withResolvers<string>();
+  let resolveSocket!: (path: string) => void;
+  let rejectSocket!: (error: unknown) => void;
+  const readySocket = new Promise<string>((resolve, reject) => {
+    resolveSocket = resolve;
+    rejectSocket = reject;
+  });
   let pending = Buffer.alloc(0);
   let started = false;
   const following = guest.followProcess(agent, processId, {
@@ -52,7 +57,7 @@ export async function startAxBrowserCommandRelay(input: {
           if (resume) {
             if (message.resume !== resume) continue;
             started = true;
-            socket.resolve("");
+            resolveSocket("");
             if (message.command) await dispatch(message.command);
             continue;
           }
@@ -61,7 +66,7 @@ export async function startAxBrowserCommandRelay(input: {
             throw new Error("AX browser relay returned an invalid socket");
           }
           started = true;
-          socket.resolve(socketPath);
+          resolveSocket(socketPath);
           continue;
         }
         if (message.sequence !== undefined) await dispatch(message);
@@ -69,11 +74,11 @@ export async function startAxBrowserCommandRelay(input: {
       if (pending.length > maxCommandBytes) throw new Error("AX browser command exceeded its size limit");
     },
   });
-  void following.then(() => socket.reject(new Error("AX browser relay exited before readiness")), socket.reject);
+  void following.then(() => rejectSocket(new Error("AX browser relay exited before readiness")), rejectSocket);
   try {
     if (resume) await guest.writeProcessInput(agent, processId, JSON.stringify({ resume }) + "\n", { signal });
     const socketPath = await Promise.race([
-      socket.promise,
+      readySocket,
       delay(30_000, undefined, { ref: false, signal }).then(() => {
         throw new Error("AX browser command relay did not become ready");
       }),
