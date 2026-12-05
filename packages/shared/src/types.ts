@@ -112,6 +112,8 @@ export interface AxExecutionIdentity {
   requestHash: string;
   requestPath: string;
   directory: string;
+  /** The sealed command owns a Playwright browser and needs its shutdown budget. */
+  playwright?: true;
 }
 
 export interface RunnerExecutionCheckpoint {

@@ -16,7 +16,7 @@ import { PrismaTaskControlStore } from "./task-control.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
 import { ensureTaskAxControlledBackend, prepareTaskAxControlledRuntime } from "./task-controlled-backend.ts";
 import { cleanupTaskAxNativeAgent } from "./ax-task-agent.ts";
-import { runAxExecution } from "./ax-execution.ts";
+import { runAxExecution, stopOwnedAxExecution } from "./ax-execution.ts";
 import type { AxControlledBackendStopAdapter } from "./ax-controlled-backend-stop.ts";
 import type { ControlledRuntimeRecord } from "./task-control-types.ts";
 import { axControlClientOptions, axGuestClientOptions } from "./ax-client-options.ts";
@@ -118,7 +118,7 @@ export async function createAxBackend(
             state?.backend !== "ax" || state.revision !== expectedRevision ||
             state.phase === "exited" || state.phase === "prepared") return false;
         if (!state.processId) throw new Error("AX start is unconfirmed; cancellation retains its reservation for reconciliation");
-        await axGuest.stopProcess(state.execution.task, state.processId);
+        await stopOwnedAxExecution(axGuest, state.execution, state.processId);
         return true;
       },
       recoverSavedExecution: ({ taskId, runOwner, redactor, signal }) =>
@@ -173,7 +173,7 @@ export async function createAxBackend(
           return;
         }
         if (!state.processId) return unsupported("cancel without a saved process identity");
-        await worker.guest.stopProcess(state.execution.task, state.processId);
+        await stopOwnedAxExecution(worker.guest, state.execution, state.processId);
         // Receipt/credential synchronization remains under the Worker's cleanup claim.
       },
     };

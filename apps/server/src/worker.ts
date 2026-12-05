@@ -330,6 +330,8 @@ export interface WorkerPreparationDependencies {
   privateQuestions?: PrivateQuestionRuntime;
   /** Explicit deployment or fixture admission for the disposable Docker Issue pilot. */
   dockerPlaywrightBrowser?: (task: Task) => BatchExecutionOptions["playwrightBrowser"];
+  /** Explicit admission for the ordinary native AX Issue pilot. */
+  axPlaywrightBrowser?: (task: Task) => BatchExecutionOptions["playwrightBrowser"];
   workspaceProvider?: WorkerWorkspaceProvider;
   /**
    * Present only with RUNNER_BACKEND=ax: the main backend is AX, and every agent task runs there. Without it (and without
@@ -1744,8 +1746,14 @@ export class Worker {
         }
         // AX: skills and capability files travel as private execution files of the sandbox.
         const ax = admitted.ax;
-        const playwrightBrowser = !ax && !executionTask.containerId && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION"
-          ? this.preparation.dockerPlaywrightBrowser?.(executionTask) : undefined;
+        let playwrightBrowser: BatchExecutionOptions["playwrightBrowser"];
+        if (!executionTask.containerId && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
+          if (!ax) {
+            playwrightBrowser = this.preparation.dockerPlaywrightBrowser?.(executionTask);
+          } else if (!ax.controlled && !this.config.taskControl && providerLaunch.resolved.provider === "default") {
+            playwrightBrowser = this.preparation.axPlaywrightBrowser?.(executionTask);
+          }
+        }
         // Phase 2 2.3-1: the private files live under one execution's home, so each AX stage (a round of a handler
         // that drives its own rounds) gets its own copy; the task's single run stays the "initial" stage.
         const resumeAxAsk = axAskRecovery !== undefined;

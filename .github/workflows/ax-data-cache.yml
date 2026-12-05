@@ -2,7 +2,7 @@ name: Verify isolated AX lifecycle
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, codex/phase2-playwright-docker-owner]
     paths:
       - '.github/workflows/ax-data-cache.yml'
       - 'fixtures/ax-cache/**'
@@ -66,6 +66,10 @@ on:
       - 'scripts/github-build-image.sh'
       - 'docker/postgres.Dockerfile'
       - 'docker/ax-runner.Dockerfile'
+      - 'docker/runner.Dockerfile'
+      - 'docker/playwright-*.mjs'
+      - 'docker/ci-agent-playwright.mjs'
+      - 'docker/playwright-runtime/**'
       - 'docker/ax-guest-image-read*'
       - 'docker/ax-execute.mjs'
       - 'docker/ax-socks-proxy.mjs'
@@ -93,6 +97,10 @@ on:
       - 'pnpm-workspace.yaml'
   workflow_dispatch:
     inputs:
+      issue-playwright:
+        description: Verify an ordinary Issue implementation with the built-in AX browser
+        type: boolean
+        default: false
       issue-plan:
         description: Verify the ordinary Issue plan, revision and approval retry on AX
         type: boolean
@@ -118,6 +126,7 @@ jobs:
       - name: Select the scoped AX fixtures
         id: select
         env:
+          RUN_AX_ISSUE_PLAYWRIGHT: ${{ inputs.issue-playwright }}
           RUN_AX_ISSUE_PLAN: ${{ inputs.issue-plan }}
           RUN_CONTROLLED_PREFLIGHT: ${{ inputs.controlled-rollout-preflight }}
         run: |
@@ -161,18 +170,23 @@ jobs:
             pull_request)
               controlled=$(path_changed "${controlled_inputs[@]}")
               issue=$(path_changed fixtures/docker-issue-plan)
+              playwright=$(path_changed fixtures/docker-issue-plan apps/server/src/ax-browser-artifact.ts \
+                docker/ax-execute.mjs docker/ax-runner.Dockerfile docker/runner.Dockerfile \
+                ':(glob)docker/playwright-*.mjs' docker/ci-agent-playwright.mjs docker/playwright-runtime)
               ;;
             workflow_dispatch)
               controlled=$RUN_CONTROLLED_PREFLIGHT
               issue=$RUN_AX_ISSUE_PLAN
+              playwright=$RUN_AX_ISSUE_PLAYWRIGHT
               ;;
             *) exit 1 ;;
           esac
           ordinary=data
           if [[ "$controlled" == true ]]; then ordinary=controlled; fi
-          fixtures=$(jq -cn --arg ordinary "$ordinary" --argjson issue "$issue" '
+          fixtures=$(jq -cn --arg ordinary "$ordinary" --argjson issue "$issue" --argjson playwright "$playwright" '
             [{name: "isolated-data-cache", scenario: $ordinary, artifact: "ax-data-cache-evidence"}]
             | if $issue then . + [{name: "isolated-issue-plan", scenario: "issue", artifact: "ax-issue-plan-evidence"}] else . end
+            | if $playwright then . + [{name: "isolated-issue-playwright", scenario: "issue-playwright", artifact: "ax-issue-playwright-evidence"}] else . end
             | {include: .}
           ')
           printf 'fixtures=%s\n' "$fixtures" >> "$GITHUB_OUTPUT"
@@ -223,7 +237,7 @@ jobs:
           node-version: '26'
       - run: pnpm install --frozen-lockfile
       - name: Verify the host snapshot and Docker runtime lifecycle
-        if: matrix.scenario != 'issue'
+        if: matrix.scenario != 'issue' && matrix.scenario != 'issue-playwright'
         run: |
           fixture="$RUNNER_TEMP/fixed-revision"
           docker_image=fixed-revision-docker:fixture
@@ -288,7 +302,7 @@ jobs:
           done
           [[ "$port" =~ ^[0-9]+$ ]]
           export FIXTURE_GUEST_ROUTER="127.0.0.1:$port"
-          if [[ "$AX_VERIFICATION_SCENARIO" != issue ]]; then
+          if [[ "$AX_VERIFICATION_SCENARIO" != issue && "$AX_VERIFICATION_SCENARIO" != issue-playwright ]]; then
             hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^(TestPrivateDataTagReuse|TestFixedRevisionWorkspace|TestFixedRevisionGuestRouter)$' -count=1 2>&1 | tee "$receipt/test.log"
             LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$receipt/test.log" > "$receipt/test-plain.log"
             grep -E '^--- PASS: TestPrivateDataTagReuse( |$)' "$receipt/test-plain.log"
@@ -317,14 +331,31 @@ jobs:
                 tee "$receipt/controlled-rollout-preflight.log"
               grep -q '^Controlled Worker turn completed ' "$receipt/controlled-rollout-preflight.log"
               ;;
-            issue)
+            issue|issue-playwright)
               node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
               AX_ISSUE_PLAN_HOST="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")"
               test -n "$AX_ISSUE_PLAN_HOST"
               export AX_ISSUE_PLAN_HOST
-              bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/docker-issue-plan/scenario.mts --ax |
+              scenario_args=(--ax)
+              if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright ]]; then
+                runner=dev-agent-playwright-runner:fixture
+                ax_runner=localhost:5001/ax-playwright-native:fixture
+                docker build --platform linux/amd64 --target runner -f docker/runner.Dockerfile -t "$runner" .
+                docker build --platform linux/amd64 --build-arg "AX_AGENT_IMAGE=$runner" \
+                  --label "org.opencontainers.image.revision=$GITHUB_SHA" -f docker/ax-runner.Dockerfile -t "$ax_runner" .
+                docker push "$ax_runner"
+                AX_ROLLOUT_NATIVE_BASE=$(docker image inspect --format '{{index .RepoDigests 0}}' "$ax_runner")
+                [[ "$AX_ROLLOUT_NATIVE_BASE" =~ ^localhost:5001/ax-playwright-native@sha256:[a-f0-9]{64}$ ]]
+                printf '%s\n' "$AX_ROLLOUT_NATIVE_BASE" > "$receipt/playwright-runner-image"
+                export FIXTURE_AX_PLAYWRIGHT=1
+                scenario_args+=(--playwright)
+              fi
+              bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/docker-issue-plan/scenario.mts "${scenario_args[@]}" |
                 tee "$receipt/issue-plan.log"
               grep -q '^AX Issue fixture completed .* drafts=1$' "$receipt/issue-plan.log"
+              if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright ]]; then
+                grep -q '^AX task browser fixture published a PNG after the sealed Guest browser close$' "$receipt/issue-plan.log"
+              fi
               ;;
             *) exit 1 ;;
           esac

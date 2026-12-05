@@ -27,7 +27,7 @@ import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 import { AxSubstrateReadClient } from "../../packages/runner/src/ax/substrate-read.ts";
-import type { TaskStatus } from "../../packages/shared/src/types.ts";
+import type { Task, TaskStatus } from "../../packages/shared/src/types.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
@@ -36,7 +36,7 @@ import { startIssueGitLab } from "./gitlab.mts";
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const useAx = process.argv.includes("--ax");
 const playwright = process.argv.includes("--playwright");
-assert(!(useAx && playwright), "The Playwright pilot uses the ordinary disposable Docker route");
+if (useAx && playwright) assert.equal(process.env.FIXTURE_AX_PLAYWRIGHT, "1");
 const axHost = useAx ? process.env.AX_ISSUE_PLAN_HOST : undefined;
 if (useAx) assert(axHost, "The disposable AX Issue run requires the verified Kind node gateway");
 const image = axHost ? process.env.AX_RUNNER_IMAGE : process.env.ISSUE_PLAN_FIXTURE_IMAGE;
@@ -107,10 +107,10 @@ const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies(
 const worker = await createEnforceWorker(store, config, runner, reporter, {
   enqueueTask, enqueueReportRetry,
   workspaceProvider, gitlabClient: client, ...(ax ? { ax: ax.backend.worker } : {}),
-  ...(playwright ? { dockerPlaywrightBrowser: (task) => {
+  ...(playwright ? { [useAx ? "axPlaywrightBrowser" : "dockerPlaywrightBrowser"]: (task: Task) => {
     assert.equal(task.project.id, 1);
     assert.equal(task.issue?.iid, 7);
-    // The disposable fixture runs as root and has no external network.
+    // The disposable Docker or gVisor sandbox uses its own loopback fixture.
     return { origins: ["http://issue-browser.invalid"], proxyUrl: "http://127.0.0.1:17891", chromiumSandbox: false };
   } } : {}),
   ...(userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
@@ -310,20 +310,33 @@ try {
   if (playwright) {
     step = "verify-task-browser-artifacts";
     for (const task of [failed, retry]) {
+      step = "verify-task-browser-action";
+      assert((await store.getLogs(task.id)).some(log => log.message.includes("Task browser fixture used the scoped proxy")));
+      if (ax) {
+        step = "verify-native-browser-exit";
+        const saved = (task.payload as { axNativeResult?: unknown }).axNativeResult;
+        const agent = readAxMrAgentResult((saved ?? null) as Parameters<typeof readAxMrAgentResult>[0]);
+        // A later repo/commit stage owns the latest generic Guest checkpoint.
+        assert.equal(agent?.execution.playwright, true);
+        assert.equal(agent?.exitCode === 0, task === retry);
+        if (task === failed) continue;
+      }
+      step = "verify-published-browser-artifacts";
       const taskDir = join(browserRoot, task.id);
-      assert((await store.getLogs(task.id)).some(log => log.message.includes("Docker task browser fixture used the scoped proxy")));
-      // The disposable Docker runner writes owner-only receipts as container root.
-      execFileSync("sudo", ["chown", "-R", fixtureUid, taskDir]);
+      if (!ax) execFileSync("sudo", ["chown", "-R", fixtureUid, taskDir]);
       const receipt = await readBrowserArtifacts(taskDir);
       assert(receipt.available);
-      const open = receipt.operations.find(operation => operation.action === "open");
-      assert(open?.screenshotPath && open.videoPath);
-      assert(open.videoPath.endsWith("/videos/session.webm"));
-      assert(receipt.operations.some(operation => operation.action === "end" && operation.status === "ok"));
+      const open = receipt.operations.find(operation => operation.action === (ax ? "screenshot" : "open"));
+      assert(open?.screenshotPath);
       assert.equal((await readFile(join(taskDir, open.screenshotPath))).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
-      assert.equal((await readFile(join(taskDir, open.videoPath))).subarray(0, 4).toString("hex"), "1a45dfa3");
+      if (!ax) {
+        assert(open.videoPath?.endsWith("/videos/session.webm"));
+        assert(receipt.operations.some(operation => operation.action === "end" && operation.status === "ok"));
+        assert.equal((await readFile(join(taskDir, open.videoPath))).subarray(0, 4).toString("hex"), "1a45dfa3");
+      }
     }
-    console.log("Docker task browser fixture finalized two task-owned recordings before removing their containers");
+    console.log(ax ? "AX task browser fixture published a PNG after the sealed Guest browser close" :
+      "Docker task browser fixture finalized two task-owned recordings before removing their containers");
   }
   if (ax) {
     step = "release-actors";
@@ -351,7 +364,7 @@ try {
   try {
     const alwaysClose = [() => worker.shutdown(5_000), () => queue.close(), () => app.close(),
       () => git.close(), () => ax?.close(), () => {
-        if (playwright) execFileSync("sudo", ["chown", "-R", fixtureUid, browserRoot]);
+        if (playwright && !ax) execFileSync("sudo", ["chown", "-R", fixtureUid, browserRoot]);
         return rm(root, { recursive: true, force: true });
       }];
     for (const close of alwaysClose) {

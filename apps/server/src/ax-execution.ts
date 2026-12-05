@@ -1,5 +1,5 @@
 import { codexForkFrame, codexStartedThreadId, tokenUsagePhaseLog, type RunnerExecutionCheckpoint, type SecretRedactor } from "@ci-agent/shared";
-import { type AxExecution, isAxGrpcNotFoundError, startAxExecution, followAxExecution, recoverAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
+import { type AxExecution, isAxGrpcNotFoundError, startAxExecution, followAxExecution, recoverAxExecution, readAxExecutionReceipt } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { isAxTerminalCleanupStatus, type AxTerminalCleanupStatus, type CheckpointRunnerExecutionInput, type TaskQueueStore } from "./store.ts";
 
@@ -81,7 +81,7 @@ export async function runAxExecution(input: {
   let processMissing = false;
   if (input.cleanupStatus && state!.processId) {
     try {
-      stoppedExitCode = (await input.guest.stopProcess(state!.execution.task, state!.processId)).exitCode;
+      stoppedExitCode = (await stopOwnedAxExecution(input.guest, state!.execution, state!.processId)).exitCode;
     } catch (error) {
       if (!input.cleanupMissingProcess || !isAxGrpcNotFoundError(error)) throw error;
       processMissing = true;
@@ -147,7 +147,7 @@ export async function runAxExecution(input: {
         if (input.cleanupStatus && input.onCleanupExit) redactor = await input.onCleanupExit();
       } };
     let result = await recoverAxExecution(input.guest, state!.execution, options);
-    if (!result && processMissing) {
+    if (!result && processMissing && !state!.execution.playwright) {
       await finish(AX_STOPPED_WITHOUT_RECEIPT_EXIT_CODE, [{ stream: "system",
         message: "AX terminal cleanup: the workspace stage's process no longer exists and left no exit receipt; recorded as stopped without a receipt" }]);
       return AX_STOPPED_WITHOUT_RECEIPT_EXIT_CODE;
@@ -180,6 +180,15 @@ export async function runAxExecution(input: {
 export const AX_STOPPED_WITHOUT_RECEIPT_EXIT_CODE = 137;
 
 export function sameAxExecution(before: AxExecution, after: AxExecution): boolean {
-  return (["executionId", "requestHash", "requestPath", "directory"] as const).every((key) => before[key] === after[key]) &&
+  return (["executionId", "requestHash", "requestPath", "directory", "playwright"] as const).every((key) => before[key] === after[key]) &&
     before.task.name === after.task.name && before.task.atespace === after.task.atespace;
+}
+
+/** The saved Guest process has a longer grace only when its sealed command owns a browser. */
+export async function stopOwnedAxExecution(guest: AxGuestClient, execution: AxExecution, processId: string) {
+  if (!execution.playwright) return guest.stopProcess(execution.task, processId);
+  const stopped = await guest.stopProcess(execution.task, processId, 50_000);
+  const receipt = await readAxExecutionReceipt(guest, execution);
+  if (!receipt || receipt.exitCode !== stopped.exitCode) throw new Error("AX browser owner stop remains unconfirmed");
+  return stopped;
 }
