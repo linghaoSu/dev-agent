@@ -1,0 +1,8 @@
+{
+  "name": "dev-agent-playwright-runtime",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "playwright-core": "1.65.2"
+  }
+}

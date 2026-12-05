@@ -495,10 +495,12 @@ describe("task log API presentation", () => {
       operationId: "op_custom",
       timestamp: "2026-07-07T00:00:01.000Z",
       screenshotPath: "screenshots/custom.png",
+      videoPath: "videos/session.webm",
     })}\n${JSON.stringify({ operationId: "bad", screenshotPath: "../../secret.png" })}\n`);
     await writeFile(path.join(sessionDir, "screenshots", "op_1_abcd.png"), "png");
     await writeFile(path.join(sessionDir, "screenshots", "custom.png"), "custom");
     await writeFile(path.join(sessionDir, "videos", "session.mp4"), "mp4");
+    await writeFile(path.join(sessionDir, "videos", "session.webm"), "webm");
     await writeFile(path.join(root, task.id, "notes.txt"), "private");
     await writeFile(path.join(root, "host-secret.png"), "host-secret");
     await symlink(path.join(root, "host-secret.png"), path.join(sessionDir, "screenshots", "linked.png"));
@@ -546,8 +548,19 @@ describe("task log API presentation", () => {
         headers: { range: "bytes=1-2" },
       });
       expect(video.statusCode).toBe(206);
+      expect(video.headers["content-type"]).toBe("video/mp4");
       expect(video.headers["content-range"]).toBe("bytes 1-2/3");
       expect(video.payload).toBe("p4");
+
+      const webm = await app.inject({
+        method: "GET",
+        url: body.browserArtifacts.operations.find((operation) => operation.operationId === "op_custom")?.videoUrl ?? "",
+        headers: { range: "bytes=1-2" },
+      });
+      expect(webm.statusCode).toBe(206);
+      expect(webm.headers["content-type"]).toBe("video/webm");
+      expect(webm.headers["content-range"]).toBe("bytes 1-2/4");
+      expect(webm.payload).toBe("eb");
 
       const escaped = await app.inject({
         method: "GET",
