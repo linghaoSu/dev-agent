@@ -117,6 +117,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
     deniedExpectedModel: 0, deniedKnownTelemetry: 0, deniedAlternateModel: 0, deniedOtherHostname: 0,
     tls: 0, tlsErrors: 0, tlsHttp1OrDefault: 0, requests: 0, postResponses: 0,
     postModelMatch: 0, postResponseCreateType: 0, webttyRequests: 0, unauthorized: 0,
+    rebaseToolCalls: 0, rebaseToolResults: 0,
     upgrades: 0, upgradeResponses: 0, upgradeAuthenticated: 0,
     upgradeWebSocket13: 0, upgradeUnexpectedBytes: 0, upgrade426Flushed: 0,
     upgradeCleanClose: 0, upgradeUncleanClose: 0,
@@ -154,8 +155,13 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
       if (rebase && Array.isArray(parsed?.input)) {
         const returned = parsed.input.some(item => item?.type === "function_call_output" && item.call_id === rebaseCallId);
         const target = requestText.match(/Frozen target commit: ([a-f0-9]{40})/)?.[1];
-        if (returned) replyText = "rebase 候选已准备: 本地变基已执行。";
-        else if (target && requestText.includes("The Worker publishes the verified source branch")) replyStream = rebaseToolStream(target);
+        if (returned) {
+          wire.rebaseToolResults++;
+          replyText = "rebase 候选已准备: 本地变基已执行。";
+        } else if (target && requestText.includes("The Worker publishes the verified source branch")) {
+          wire.rebaseToolCalls++;
+          replyStream = rebaseToolStream(target);
+        }
       }
       if (parsed?.model === model) wire.postModelMatch++;
       if (parsed?.type === "response.create") wire.postResponseCreateType++;

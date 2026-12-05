@@ -9,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { browserArtifactsWithUrls, readBrowserArtifacts } from "../../apps/server/src/browser-artifacts.ts";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
+import { readAxRebasePublication } from "../../apps/server/src/runtime/ax/workspace/ax-rebase-publication.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { taskAxSandboxRef } from "../../apps/server/src/runtime/ax/task/sandbox.ts";
 import { claimAxSandboxIdleSuspend, readAxMrAgentResult, releaseAxSandboxIdleSuspend } from "../../apps/server/src/ax-credential-reservation.ts";
@@ -300,8 +301,13 @@ async function verifyRebase() {
   for (;;) {
     const task = await store.getTask(queued.taskId);
     assert(task);
+    const execution = task.runnerExecution;
+    const publication = readAxRebasePublication(task);
     const state = JSON.stringify({
       status: task.status, workerPhase: task.workerPhase, executionPhase: task.runnerExecution?.phase,
+      executionRole: execution?.execution.executionId.split("-", 1)[0],
+      exitCode: execution?.exitCode,
+      publication: publication?.published ? "published" : publication ? "candidate-recorded" : "none",
       reportStatus: task.reportStatus, authenticatedPushes: git.authorizedPushes,
       sourceChanged: git.revision("feature") !== git.head, noteCount: git.notes.length,
     });
@@ -334,7 +340,25 @@ async function verifyRebase() {
       console.log("AX rebase verified the webhook, the actor-authorized Git push and the published source revision");
       return;
     }
-    assert(["PENDING", "RUNNING", "COMPLETED"].includes(task.status), task.errorMessage ?? task.status);
+    if (!["PENDING", "RUNNING", "COMPLETED"].includes(task.status)) {
+      const logs = await store.getLogs(task.id);
+      const marker = (text: string) => logs.some(log => log.message.includes(text));
+      const reasons = {
+        wrongBranch: "AX rebase candidate is on the wrong source branch",
+        missingCommit: "AX rebase proof did not resolve a frozen commit",
+        targetAbsent: "AX rebase candidate does not contain the frozen target",
+        dirtyWorkspace: "AX rebase workspace changed during verification",
+        remoteMoved: "AX rebase remote source or target changed before publication",
+        remoteRef: "AX rebase remote ref did not resolve exactly",
+        failedPublication: "AX rebase publication did not confirm the recorded candidate",
+        workspaceGit: "Controlled MR postflight Git evidence is unavailable",
+      };
+      writeSync(1, `ax-rebase terminal ${JSON.stringify({
+        preparedCandidate: marker("rebase 候选已准备"),
+        reason: Object.entries(reasons).find(([, text]) => marker(text))?.[0] ?? "unclassified",
+      })}\n`);
+      assert.fail("AX rebase reached an unexpected terminal task status");
+    }
     await sleep(250, undefined, { signal: budget });
   }
 }
@@ -494,6 +518,17 @@ try {
   failedScenario = true;
   const category = error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name) ? "deadline" : failure;
   writeSync(1, `issue-plan-fixture failure step=${step} category=${category}\n`);
+  const wireAddress = process.env.FIXTURE_NATIVE_RECEIPT_ADDRESS;
+  if (controlledRebase && wireAddress && /^127[.]0[.]0[.]1:[0-9]+$/.test(wireAddress)) {
+    const wire = await fetch(`http://${wireAddress}/diagnostics`, { signal: AbortSignal.timeout(2_000) })
+      .then(response => response.json()).catch(() => undefined) as Record<string, unknown> | undefined;
+    if (wire) {
+      const fields = ["connect", "denied", "tls", "postResponses", "unauthorized", "rebaseToolCalls", "rebaseToolResults"];
+      writeSync(1, `ax-rebase native-wire ${JSON.stringify(Object.fromEntries(
+        fields.map(key => [key, Number.isSafeInteger(wire[key]) ? wire[key] : null]),
+      ))}\n`);
+    }
+  }
   if (releaseStage) {
     const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
     const grpcCode = typeof code === "number" && Number.isInteger(code) && code >= 1 && code <= 16 ? code : null;
