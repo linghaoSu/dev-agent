@@ -83,7 +83,7 @@ export async function hostTaskBrowser(input: {
   let grantRevoked = false;
   let leased = false;
   let closed = false;
-  let holdScreenshot: (() => Promise<void>) | undefined;
+  let holdScreenshot: ((session: string, response: unknown) => Promise<void>) | undefined;
   const diagnostic = { attempts: 0, create: 0, commands: 0, checkpointReady: false, rejected: 0, errors: 0, cdpUpgrades: 0, cdpAuthentications: 0, cdpResolved: 0 };
   const broker = createAxSeleniumBroker(input.bindings, {
     async acquire(request) {
@@ -107,7 +107,7 @@ export async function hostTaskBrowser(input: {
           displayPort = (relay.server.address() as AddressInfo).port;
         },
         async observeScreenshot(session, response) {
-          await holdScreenshot?.();
+          if (holdScreenshot) return holdScreenshot(session, response);
           playback!.observe(session, response);
         },
         async stopPreview() { await relay?.stop(); },
@@ -225,7 +225,19 @@ export async function hostTaskBrowser(input: {
       let finishScreenshot!: () => void;
       const observed = new Promise<void>(resolve => { screenshotObserved = resolve; });
       const hold = new Promise<void>(resolve => { finishScreenshot = resolve; });
-      holdScreenshot = () => { screenshotObserved(); return hold; };
+      const elementProof = playback?.screenshot;
+      assert.equal(elementProof?.session, sessionId);
+      holdScreenshot = (observedSession, response) => {
+        assert.equal(observedSession, sessionId);
+        const value = (response as { value?: unknown })?.value;
+        assert(typeof value === "string" && value.length <= 12 * 1024 * 1024);
+        const png = Buffer.from(value, "base64");
+        assert(png.length >= 24 && png.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")));
+        assert.equal(png.toString("ascii", 12, 16), "IHDR");
+        assert(png.readUInt32BE(16) > 96 && png.readUInt32BE(20) > 64, "Expected a viewport screenshot");
+        screenshotObserved();
+        return hold;
+      };
       const screenshot = broker.forward(issued, "GET", "/session/" + sessionId + "/screenshot");
       void screenshot.catch(() => undefined);
       try {
@@ -236,6 +248,7 @@ export async function hostTaskBrowser(input: {
         assert.equal(injected, 0);
         finishScreenshot();
         assert.equal((await screenshot).status, 200);
+        assert.equal(playback?.screenshot, elementProof);
         await closing;
         assert.equal(injected, 1);
         const live = await fetchGrid(session + "/url", { signal: AbortSignal.timeout(5_000) });
