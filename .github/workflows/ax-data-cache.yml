@@ -14,6 +14,7 @@ on:
       - 'apps/server/src/review-question-context.ts'
       - 'apps/server/src/review-question-prompt.ts'
       - 'apps/server/src/ax-task-agent.ts'
+      - 'apps/server/src/ax-credential-reservation.ts'
       - 'apps/server/src/http/ax-public-mr-question.ts'
       - 'apps/server/src/http/ax-mr-session.ts'
       - 'apps/server/src/http/gitlab-webhook.ts'
@@ -226,7 +227,7 @@ jobs:
           public_ask_inputs=(
             .github/workflows/ax-data-cache.yml fixtures/ax-public-mr-question fixtures/ax-controlled-rollout
             apps/server/src/ax-public-mr-question.ts apps/server/src/ax-mr-ask-published-review.ts
-            apps/server/src/ax-mr-ask-readonly.ts apps/server/src/ax-task-agent.ts
+            apps/server/src/ax-mr-ask-readonly.ts apps/server/src/ax-task-agent.ts apps/server/src/ax-credential-reservation.ts
             apps/server/src/review-question-context.ts apps/server/src/review-question-prompt.ts
             packages/runner/src/commands.ts packages/runner/src/ax/execution.ts
             apps/server/src/http/ax-public-mr-question.ts apps/server/src/http/ax-mr-session.ts
@@ -527,10 +528,12 @@ jobs:
             public-ask)
               AX_PUBLIC_MR_ASK_FIXTURE=true bash fixtures/ax-controlled-rollout/with-control-plane.sh bash -ec '
                 AX_FIXTURE_LOSE_QUEUED_NOTE_RESPONSE=true pnpm exec tsx fixtures/ax-public-mr-question/scenario.mts
+                pnpm exec tsx fixtures/ax-public-mr-question/scenario.mts --no-findings
                 pnpm exec tsx fixtures/ax-public-mr-question/private-selection.mts
               ' | tee "$receipt/public-mr-question.log"
               grep -qx 'ax-public-mr-ask queued_note_readback=verified answer_writes=1' "$receipt/public-mr-question.log"
-              grep -q '^ax-public-mr-ask route=ax .*separate_view_owner=verified note_replay=once credential_released=verified$' "$receipt/public-mr-question.log"
+              grep -q '^ax-public-mr-ask route=ax .*mode=findings .*separate_view_owner=verified note_replay=once credential_released=verified$' "$receipt/public-mr-question.log"
+              grep -q '^ax-public-mr-ask route=ax .*mode=zero-findings .*separate_view_owner=verified note_replay=once credential_released=verified$' "$receipt/public-mr-question.log"
               grep -qx 'ax-private-review-selection old_side=verified stale_head=rejected owner_only=verified request_replay=once credential_released=verified' "$receipt/public-mr-question.log"
               ;;
             *) exit 1 ;;
