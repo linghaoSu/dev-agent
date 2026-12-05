@@ -35,7 +35,7 @@ export function isMatchingManualReviewRerunTask(task: Task, agent: AgentName, ge
  */
 export async function stopPreemptedMergeRequestReview(
   taskId: string,
-  deps: Pick<TaskCreationDeps, "store" | "queue" | "statusReporter"> & { runner?: AgentRunner },
+  deps: Pick<TaskCreationDeps, "store" | "queue" | "statusReporter"> & { runner?: Pick<AgentRunner, "cancelTask"> },
   options: StatusNoteWritebackOptions = {},
 ): Promise<void> {
   const reason = PREEMPTED_BY_NEWER_HEAD_MESSAGE;
@@ -64,7 +64,7 @@ type HeadMovedHook = (mergeRequest: { projectId: number; mergeRequestIid: number
  * so a late redelivery of an older head interrupts nothing.
  */
 async function interruptWorkOnOldHead(
-  deps: Pick<TaskCreationDeps, "store" | "queue" | "statusReporter"> & { runner: AgentRunner; onHeadMoved: HeadMovedHook },
+  deps: Pick<TaskCreationDeps, "store" | "queue" | "statusReporter"> & { runner: Pick<AgentRunner, "cancelTask">; onHeadMoved: HeadMovedHook },
   projectId: number,
   mergeRequestIid: number,
   headSha: string,
@@ -235,7 +235,7 @@ export async function liveBotReviewAssignment(
  */
 export async function interruptWorkOnMergeRequestPush(
   deps: Pick<TaskCreationDeps, "store" | "queue" | "statusReporter"> & {
-    runner: AgentRunner;
+    runner: Pick<AgentRunner, "cancelTask">;
     gitlabClient: ServerAppDependencies["gitlabClient"];
   },
   payload: GitLabWebhookPayload,
@@ -292,7 +292,7 @@ export async function interruptWorkOnMergeRequestPush(
 export async function queueAssignedMergeRequestReview(input: TaskCreationDeps & {
   payload: GitLabWebhookPayload;
   details?: GitLabMergeRequestDetails;
-  runner: AgentRunner;
+  runner: Pick<AgentRunner, "cancelTask">;
   gitlabClient: ServerAppDependencies["gitlabClient"];
   /** Capability-module work when this delivery moves the MR head (ports/module-hooks.ts onHeadMoved, 1.3 H8). */
   onHeadMoved: HeadMovedHook;

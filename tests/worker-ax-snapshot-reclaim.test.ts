@@ -4,7 +4,7 @@
 // prepareTaskAxWorkspace runs for real. Mocked modules (paths checked against the importing files):
 // - ../apps/server/src/ax-workspace.ts ("./ax-workspace.ts" in ax-task-workspace.ts): the upload of a preparation and
 //   the reading of its receipt, as tests/ax-task-workspace-preparation.test.ts replaces them;
-// - ../apps/server/src/ax-execution.ts ("./ax-execution.ts" in ax-task-workspace.ts and ax-backend.ts): runAxExecution, which
+// - ../apps/server/src/runtime/ax/execution/checkpoint.ts: runAxExecution, which
 //   here checkpoints the execution it is given (a preparation) or the task's saved one (following it) to its exit on
 //   the real in-memory store;
 // - ../apps/server/src/workspace-snapshot.ts ("./workspace-snapshot.ts"): the host snapshot;
@@ -32,7 +32,7 @@ import { createEnforceWorker, defaultTaskHandlers } from "./helpers/enforce-work
 const lower = vi.hoisted(() => ({ upload: vi.fn(), receipt: vi.fn(), run: vi.fn(), snapshot: vi.fn(), agent: vi.fn(), provider: vi.fn(), tokens: vi.fn() }));
 vi.mock("../apps/server/src/ax-workspace.ts", async (original) => ({ ...await original<object>(),
   prepareAxWorkspaceExecution: lower.upload, readAxPreparedWorkspace: lower.receipt }));
-vi.mock("../apps/server/src/ax-execution.ts", async (original) => ({ ...await original<object>(), runAxExecution: lower.run }));
+vi.mock("../apps/server/src/runtime/ax/execution/checkpoint.ts", async (original) => ({ ...await original<object>(), runAxExecution: lower.run }));
 vi.mock("../apps/server/src/workspace-snapshot.ts", async (original) => ({ ...await original<object>(), prepareReviewViewSnapshot: lower.snapshot }));
 vi.mock("../apps/server/src/ax-task-agent.ts", async (original) => ({ ...await original<object>(), runTaskAxNativeAgent: lower.agent, runTaskAxProviderAgent: lower.provider }));
 // The followed round's credential tokens ("./runtime/ax/credentials/ax-credential-refresh.ts" in worker.ts), read from its sandbox in production.

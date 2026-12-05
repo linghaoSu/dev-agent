@@ -172,7 +172,7 @@ async function check() {
   const tipWorkspace = JSON.parse(readFileSync(preparedTip.receipt, "utf8")).workspacePath;
   assert.equal(readFileSync(`${tipWorkspace}/node_modules/typescript/index.js`, "utf8"), "process.exit(97);\n");
   const tipIndex = buildTypeScriptIndex(tip, tipWorkspace);
-  assert(tipIndex.files["imports.ts"].externalRefs.some(ref => ref.spec === "@fixture/widgets" && ref.name === "Button"));
+  assert(tipIndex.files["imports.ts"].edges.some(edge => edge.kind === "call" && edge.to === "widgets.ts#button"));
   const tsIndex = { pinnedHead: head, matchedDocker: true, repoCompilerIgnored: true };
   const mixed = ({ goindex = "/fixture/ci-agent-goindex", extractor = "/fixture/ci-agent-code-index.mjs" } = {}) => {
     const scratch = mkdtempSync(`${root}/mixed-symbols-`);
@@ -225,9 +225,27 @@ async function check() {
   assert.equal(forcePush.status, 0, forcePush.stderr);
   assert.deepEqual(JSON.parse(forcePush.stdout), { fromHeadSha: tip, toHeadSha: head, baseSha: input.baseSha, ancestor: false });
   const reviewGit = { from: head, to: tip, base: input.baseSha, matchesHost: true, wrongHeadRejected: true, nonAncestor: true };
+  const generated = JSON.parse(execFileSync(process.execPath, [
+    "--input-type=commonjs", "-e", input.reviewIndexCommand, "ax-review-index", latestReview,
+    tip, JSON.stringify([tip, head]), "/fixture/ci-agent-code-index.mjs", "/fixture",
+  ], { encoding: "utf8", timeout: 60_000 }));
+  assert.equal(generated.head, tip);
+  assert.deepEqual(generated.indexes.map(index => index.sha), [tip, head]);
+  const [currentIndex, previousIndex] = generated.indexes.map(index => {
+    const bytes = Buffer.from(index.gzip, "base64");
+    return JSON.parse(gunzipSync(bytes).toString("utf8"));
+  });
+  assert(previousIndex.files["ignored.ts"]);
+  assert(currentIndex.files["ignored.ts"]);
+  assert(!input.dockerTypeScriptIndex.files["ignored.ts"]);
+  const { "ignored.ts": _exportIgnored, ...previousExportedFiles } = previousIndex.files;
+  assert.deepEqual({ ...previousIndex, files: previousExportedFiles }, input.dockerTypeScriptIndex);
+  assert.notEqual(currentIndex.files["current.ts"].hash, previousIndex.files["current.ts"].hash);
+  assert(currentIndex.files["imports.ts"].edges.some(edge => edge.kind === "call" && edge.to === "widgets.ts#button"));
+  const reviewIndexes = { current: tip, previous: head, previousMatchesDocker: true, currentIndexesMovedTree: true };
   const rebase = checkRebaseLease(root, { head, base: input.baseSha });
   const { proof, stop } = await lifecycle.launchAxLifecycle(root, result.workspacePath, head);
-  return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, wrongProjectRejected: true, ...hover, projectInput, goSymbols, tsIndex, mixedSymbols, reviewGit, rebase } };
+  return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, wrongProjectRejected: true, ...hover, projectInput, goSymbols, tsIndex, mixedSymbols, reviewGit, reviewIndexes, rebase } };
 }
 
 createServer(async (request, response) => {

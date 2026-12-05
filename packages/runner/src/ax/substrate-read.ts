@@ -13,10 +13,25 @@ export interface SubstrateActor {
   status: { state: number; currentActorTemplateUid: string; workerAssignment?: { workerPodUid: string; worker: AxTaskRef } };
 }
 export interface SubstrateWorker { metadata: SubstrateMetadata; workerPodUid: string; }
+export interface SubstrateVolumeMount {
+  name: string;
+  mountPath: string;
+  /** True only when the observed template explicitly declares read-only. */
+  readOnly?: boolean;
+}
+export interface SubstrateVolume {
+  name: string;
+  durableDir?: object | null;
+  externalVolumeTemplate?: object | null;
+  systemInfo?: object | null;
+  image?: object | null;
+}
 export interface SubstrateActorTemplate {
   metadata: SubstrateMetadata;
   workerSelector?: { matchLabels: Record<string, string> };
-  containers: Array<{ name: string; image: string; command: string[]; args: string[]; volumeMounts: Array<{ name: string; mountPath: string; readOnly?: boolean }> }>;
+  containers: Array<{ name: string; image: string; command: string[]; args: string[]; volumeMounts: SubstrateVolumeMount[] }>;
+  /** Decodable template sources; their presence does not certify a running mount. */
+  volumes?: SubstrateVolume[];
   sandboxConfig: { sandboxClass: number; configName: string };
 }
 export interface AxSubstrateReader {

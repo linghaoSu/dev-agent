@@ -20,7 +20,7 @@ import { acquireAxCredentialReservation, axNativeCredentialKey, AxCredentialBusy
 import { acquireAxWorkspaceWriter, axAgentStageWriterClaim, findAxWorkspaceWriterRow, isAxReadOnlySnapshotTask, readAxMrAgentResult, releaseAxWorkspaceWriter } from "./ax-workspace-writer.ts";
 import { AxAgentExecutionPendingError, AxMrWriterBusyError, taskAxAgentExecutionId } from "./ax-task-agent.ts";
 import { databaseClock, taskFromRow } from "./prisma-store.ts";
-import { sameAxExecution } from "./ax-execution.ts";
+import { sameAxExecution } from "./runtime/ax/execution/checkpoint.ts";
 import { AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
 import { taskControlHash, createTaskControlWriterHeadProof, failedFinalTurn, assertTaskControlTaskSnapshot, type PrismaTaskControlStore, type TaskControlState, type TaskControlAxMrWriteScope } from "./task-control.ts";
 import { taskWritesToRepo } from "./worker-support/issue-plan.ts";

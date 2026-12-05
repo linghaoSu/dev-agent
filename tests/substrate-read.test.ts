@@ -30,6 +30,8 @@ describe("Substrate backend provenance transport", () => {
             { name: "workspace", mountPath: "/workspace" },
             { name: "reference", mountPath: "/mnt/reference", readOnly: true },
           ] }],
+          volumes: [{ name: "workspace", durableDir: {} }, { name: "reference", durableDir: {} },
+            { name: "separate-image", image: {} }],
           workerSelector: { matchLabels: { "ate.dev/worker-opt-in": "strict-business-1" } },
           sandboxConfig: { sandboxClass: 1, configName: "gvisor-default" } });
       },
@@ -55,6 +57,11 @@ describe("Substrate backend provenance transport", () => {
       expect(template?.containers[0]?.volumeMounts).toEqual([
         { name: "workspace", mountPath: "/workspace", readOnly: false },
         { name: "reference", mountPath: "/mnt/reference", readOnly: true },
+      ]);
+      expect(template?.volumes).toMatchObject([
+        { name: "workspace", durableDir: {}, image: null },
+        { name: "reference", durableDir: {}, image: null },
+        { name: "separate-image", durableDir: null, image: {} },
       ]);
       expect(template?.sandboxConfig).toEqual({ sandboxClass: 1, configName: "gvisor-default" });
       expect(template?.workerSelector).toEqual({ matchLabels: { "ate.dev/worker-opt-in": "strict-business-1" } });

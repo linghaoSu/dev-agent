@@ -18,34 +18,28 @@ import { buildRunnerCommand } from "./commands.ts";
 import type {
   AgentRunner,
   AuthCheckOptions,
-  BatchExecutionContinuation,
+  BatchExecutionOptions,
   InteractiveLoginOptions,
   InteractiveSessionOptions,
+  PersistentContainerOptions,
   RetainedContainerExecution,
   RunnerEvents,
+  RunnerPlaywrightPolicy,
   RunnerVolumeMount,
 } from "./agent-runner.ts";
 
-export type { AuthCheckOptions, InteractiveLoginOptions, InteractiveSessionOptions, RunnerEvents } from "./agent-runner.ts";
+import { InteractiveExecutableUnavailableError } from "./agent-runner.ts";
+
+export { InteractiveExecutableUnavailableError } from "./agent-runner.ts";
+export type { AuthCheckOptions, InteractiveLoginOptions, InteractiveSessionOptions, PersistentContainerOptions, RunnerEvents } from "./agent-runner.ts";
 
 const RUNNER_AGENT_ENV = "CI_AGENT_RUNNER_AGENT";
 const INTERACTIVE_CLEANUP_ATTEMPTS = 3;
 const INTERACTIVE_STARTUP_TIMEOUT_MS = 120_000;
 
-export class InteractiveExecutableUnavailableError extends Error {
-  constructor() {
-    super("The runner cannot find the selected agent executable. Configure a runner image or a working executable for this agent.");
-  }
-}
-
 export type DockerVolumeMount = RunnerVolumeMount;
 
-export interface PlaywrightTaskBrowserPolicy {
-  origins: string[];
-  proxyUrl: string;
-  chromiumSandbox: boolean;
-  recordVideo?: boolean;
-}
+export type PlaywrightTaskBrowserPolicy = RunnerPlaywrightPolicy;
 
 export function playwrightTaskOwnerArgs(input: PlaywrightTaskBrowserPolicy & {
   taskId: string;
@@ -55,38 +49,11 @@ export function playwrightTaskOwnerArgs(input: PlaywrightTaskBrowserPolicy & {
   return ["/usr/local/bin/node", "/opt/ci-agent/playwright-task-owner.mjs", JSON.stringify(input), "--"];
 }
 
-export interface ExecutePromptOptions {
-  taskId: string;
-  agent: AgentName;
-  prompt: string;
-  projectPath: string;
-  sourceBranch?: string;
-  runnerImage: string;
-  env?: Record<string, string>;
-  executables?: Partial<Record<AgentName, string>>;
-  volumeMounts?: DockerVolumeMount[];
-  dockerNetwork?: string;
-  containerName?: string;
-  workspaceHostPath?: string;
-  workspaceContainerPath?: string;
-  abortSignal?: AbortSignal;
-  playwrightBrowser?: PlaywrightTaskBrowserPolicy;
-  continuation?: BatchExecutionContinuation;
+export interface ExecutePromptOptions extends BatchExecutionOptions {
   /** @deprecated Use the batch continuation intent. Docker still accepts this field at its launch edge. */
   codexResumeSessionId?: string;
   /** @deprecated Use the batch continuation intent. Docker still accepts this field at its launch edge. */
   codexForkSessionId?: string;
-  /** Per-launch `-c` overrides for codex; see RunnerCommandOptions. */
-  codexConfigOverrides?: string[];
-  /** Extra CLI flags for claude/opencode (see RunnerCommandOptions.extraArgs). */
-  extraArgs?: string[];
-  /**
-   * Names this one execution when a task runs several agent processes at
-   * once (review view group rounds): the ephemeral container's name and the
-   * in-container pid file are keyed by it instead of `taskId`, so the
-   * processes do not collide. `cancelTask(taskId)` still stops all of them.
-   */
-  executionId?: string;
 }
 
 /** The name an execution's container / pid file is keyed by. */
@@ -100,56 +67,6 @@ interface RunnerExecutionHandle {
 
 const RUNNER_CANCEL_GRACE_MS = 2_000;
 const PLAYWRIGHT_DOCKER_STOP_SECONDS = 50;
-
-export interface PersistentContainerOptions {
-  containerName: string;
-  agent?: AgentName;
-  runnerImage: string;
-  workspaceHostPath: string;
-  workspaceContainerPath?: string;
-  env?: Record<string, string>;
-  volumeMounts?: DockerVolumeMount[];
-  /**
-   * Destinations this deployment manages dynamically (e.g. the legacy-skill-pack dir,
-   * mounted only when its probe succeeded). A retained container carrying a
-   * mount at one of these destinations that `volumeMounts` no longer expects
-   * is a mismatch — reusing it would keep a stale (possibly wedged) bind
-   * alive for the rest of the MR lifecycle, defeating the probe's
-   * fail-closed decision. Other extra mounts stay tolerated, as before.
-   */
-  managedMountDestinations?: string[];
-  /**
-   * Destinations this caller cannot form an expectation about, so they take no
-   * part in the reuse decision — neither as expected mounts nor in the managed
-   * exact-set (including the set the container recorded at creation).
-   *
-   * Startup reconciliation is the case this exists for: it knows only
-   * `DEFAULT_AGENT`, not which agent or credential the container was actually
-   * created for. Comparing that axis would recreate every in-flight retained
-   * container on each restart, and the replacement would be built from the
-   * caller's own weaker expectation — the exact outcome the axis is supposed
-   * to prevent. Leaving it uncompared hands the decision to the next task,
-   * which does know.
-   */
-  ignoredMountDestinations?: string[];
-  /**
-   * What to do with an existing container that runs a different runner image
-   * than `runnerImage` (tag differs, or the tag now resolves to another image
-   * ID). `recreate` (default) removes and recreates it now; `defer` leaves it
-   * exactly as it is — not started, not removed — and reports the reason via
-   * `onStaleImageDeferred`.
-   *
-   * Startup reconciliation is the caller of `defer`: the image tag is the
-   * commit SHA, so every deploy makes every retained container stale, and
-   * recreating them all serially before `listen` kept HTTP down for 20+ min on
-   * a slow disk. The next task of that MR calls with the default policy and
-   * recreates the container then, over the same workspace bind mount.
-   */
-  staleImagePolicy?: "recreate" | "defer";
-  onStaleImageDeferred?: (reason: string) => void;
-  dockerNetwork?: string;
-  labels?: Record<string, string>;
-}
 
 export interface DockerExecOptions {
   containerName: string;
