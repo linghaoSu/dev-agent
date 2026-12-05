@@ -100,6 +100,24 @@ export async function verifyHostedWebtty(input: {
   let expectedExit: { processId: string; task: { name: string; atespace: string } } | undefined;
   let exitedBeforeDelete = false;
   const deleteTask = backend.worker.client.deleteTask.bind(backend.worker.client);
+  const suspendTask = backend.worker.client.suspendTask.bind(backend.worker.client);
+  let sourceRoute: { name: string; atespace: string } | undefined;
+  const sourceSuspend: Array<{ outcome: string; phase?: string; exact?: boolean; grpcCode?: number }> = [];
+  const controlPhases = ["Pending", "Provisioning", "Resuming", "Running", "Suspending", "Suspended", "Failed", "Terminating"] as const;
+  backend.worker.client.suspendTask = async (...args: Parameters<typeof suspendTask>) => {
+    if (!sourceRoute || !isDeepStrictEqual(args[0], sourceRoute) || sourceSuspend.length >= 3) return suspendTask(...args);
+    try {
+      const after = await suspendTask(...args);
+      sourceSuspend.push({ outcome: "returned", phase: pickPhase(after.status?.phase, controlPhases),
+        exact: after.metadata?.name === sourceRoute.name && after.metadata?.atespace === sourceRoute.atespace });
+      return after;
+    } catch (error) {
+      const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+      sourceSuspend.push({ outcome: "threw", grpcCode: typeof code === "number" && Number.isInteger(code) &&
+        code >= 0 && code <= 16 ? code : undefined });
+      throw error;
+    }
+  };
   backend.worker.client.deleteTask = async (...args: Parameters<typeof deleteTask>) => {
     const bound = expectedExit;
     if (bound && isDeepStrictEqual(args[0], bound.task)) {
@@ -162,6 +180,7 @@ export async function verifyHostedWebtty(input: {
         !task.runOwner && !task.runClaimUntil && input.workerFinished() ? task : undefined;
     });
     assertAxBusinessTaskSessionAllowed(source);
+    sourceRoute = source.runnerExecution?.execution.task;
     const note = await get(`${input.hostGitLab}/fixture/review-note`);
     assert.equal(note.status, 200);
     assert.deepEqual(await note.json(), { count: 1, taskLink: taskId, completed: true });
@@ -273,11 +292,23 @@ export async function verifyHostedWebtty(input: {
           where: { taskId, stream: "system", OR: [
             { message: { startsWith: "AX Session startup timings " } },
             { message: { startsWith: "AX Session terminal preparation failed " } },
+            { message: { startsWith: "AX source sandbox " } },
           ] },
           orderBy: { sequence: "desc" }, take: 8,
         });
         const projected = evidence.flatMap(record => {
           if (record.message.length > 8192) return [];
+          const prefix = `AX source sandbox of task ${taskId} `;
+          if (record.message.startsWith(prefix)) {
+            const message = record.message.slice(prefix.length);
+            const category = message.startsWith("left running:") ? "lease-or-use-unconfirmed"
+              : message.startsWith("not suspended again now:") ? "source-phase-not-suspendable"
+              : message.startsWith("was not suspended again:") ? "suspend-unconfirmed" : undefined;
+            return category ? [{ kind: "source-cleanup", category }] : [];
+          }
+          if (record.message.startsWith(`AX source sandbox read of task ${taskId}: its lease had already lapsed`)) {
+            return [{ kind: "source-cleanup", category: "source-lease-release-rejected" }];
+          }
           const begin = record.message.indexOf("{");
           if (begin < 0) return [];
           try {
@@ -293,11 +324,18 @@ export async function verifyHostedWebtty(input: {
               grpcCode: Number.isInteger(data.grpcCode) && data.grpcCode >= 0 && data.grpcCode <= 16 ? data.grpcCode : undefined }];
           } catch { return []; }
         });
+        const sourceAfter = await store.getTask(taskId);
+        const confirmedSuspend = sourceSuspend.some(event => event.outcome === "returned" && event.phase === "Suspended" && event.exact);
         console.log("WebTTY fixture failure projection", JSON.stringify({
           socketCloseCodes: sockets.map(socket => socket.closeCode() ?? "not-closed"),
           phase: checkpoint?.phase ?? "none",
           sourceReadPending: checkpoint?.sourceReadPending === true,
           sourceCleanupPending: Boolean(checkpoint?.sourceCleanupHash),
+          exactSourceSuspend: sourceSuspend,
+          cleanupLedger: !checkpoint ? "absent" : checkpoint.sourceCleanupHash ?
+            (confirmedSuspend ? "retained-after-confirmed-suspend" : "retained") : "cleared",
+          sourceReadLeaseStillHeld: sourceAfter?.runOwner?.startsWith("ax-history-read-") === true,
+          sourceReservations: await db.axCredentialReservation.count({ where: { taskId } }),
           processBound: Boolean(checkpoint?.processId),
           nativePidBound: Boolean(checkpoint?.terminalPty?.binding.native.pid),
           geometryConfirmed: checkpoint?.terminalPty?.resize?.phase === "confirmed",
@@ -310,6 +348,7 @@ export async function verifyHostedWebtty(input: {
     throw error;
   } finally {
     backend.worker.client.deleteTask = deleteTask;
+    backend.worker.client.suspendTask = suspendTask;
     for (const socket of sockets) socket.terminate();
     try {
       if (opened && (await store.getSession(taskId))?.status === "OPEN") await sessions.close(taskId);
