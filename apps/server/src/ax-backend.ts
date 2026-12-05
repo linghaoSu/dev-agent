@@ -10,7 +10,7 @@ import { PrismaTaskStore, TERMINAL_TASK_STATUSES } from "./prisma-store.ts";
 import type { TaskStore } from "./store.ts";
 import type { WorkerPreparationDependencies } from "./worker.ts";
 import { suspendIdleAxTaskSandboxes, sweepAxSandboxRetirement } from "./ax-retention.ts";
-import { AX_NATIVE_CREDENTIAL_AGENTS, AxOpencodeLogin } from "./ax-opencode-login.ts";
+import { AX_NATIVE_CREDENTIAL_AGENTS, AxOpencodeLogin } from "./runtime/ax/native-credentials.ts";
 import { AxOAuthSessions } from "./ax-oauth-session.ts";
 import { PrismaTaskControlStore } from "./task-control.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";

@@ -6,7 +6,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../apps/server/src/config.ts";
-import { AX_NATIVE_CREDENTIAL_AGENTS, AxOpencodeLogin } from "../apps/server/src/ax-opencode-login.ts";
+import { AX_NATIVE_CREDENTIAL_AGENTS, AxOpencodeLogin } from "../apps/server/src/runtime/ax/native-credentials.ts";
 import { axNativeCredentialKey } from "../apps/server/src/ax-credential-reservation.ts";
 import { credentialFingerprintForDir, credentialFingerprintForFiles } from "../apps/server/src/credential-storage.ts";
 import { liveAuthProbeResult, runCredentialAuthProbe } from "../apps/server/src/credential-verify.ts";
