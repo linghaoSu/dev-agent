@@ -1,0 +1,19 @@
+#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
+
+if (process.argv.includes("--version")) {
+  console.log("codex-cli 0.174.0");
+  process.exit(0);
+}
+assert(process.argv.includes("--ephemeral") && process.argv.includes("read-only"));
+assert.equal(process.env.GITLAB_TOKEN, undefined);
+assert.equal(process.env.GL_TOKEN, undefined);
+assert.deepEqual(readdirSync(process.cwd()), []);
+let input = "";
+for await (const chunk of process.stdin) input += chunk;
+assert(input.includes("published-finding-marker"));
+assert(input.includes("current-diff-marker"));
+assert(!input.includes("private-only-marker"));
+assert(!input.includes("other-reviewer-marker"));
+console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Answer from published-finding-marker and current-diff-marker." } }));
