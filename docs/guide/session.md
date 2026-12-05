@@ -59,7 +59,7 @@ The CLI sends the token in the WebSocket handshake's `Authorization: Bearer` hea
 
 On the console Terminal tab, the toolbar first shows that the connection is opening. Once connected, it shows that session verification and terminal preparation are still in progress. If preparation takes longer, keep waiting or try reconnecting to the same session. The terminal accepts input once ready and discards keys pressed during preparation. Older Docker servers fall back to the direct stream and accept input once connected.
 
-The standalone terminal page linked from an MR reply displays a connection message when its WebSocket opens. Wait until a terminal prompt appears before typing. If a console session ends or access is revoked, refresh the task to check its status and reopen the session if needed.
+The standalone terminal page linked from an MR reply shows preparation after the WebSocket connects and enables input once the session is ready. If startup fails, check the task's run log and session status. If a console session ends or access is revoked, refresh the task to check its status and reopen the session if needed.
 
 When Docker starts a new terminal container, RTK and CodeGraph initialize without requiring keyboard input. The terminal still displays warnings when a tool fails and errors when startup is blocked.
 

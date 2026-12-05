@@ -384,20 +384,52 @@ describe("operator/API auth boundary", () => {
       expect(ok.body).toContain("new TerminalCtor");
       expect(ok.body).not.toContain("<pre id=\"terminal\">");
 
-      const handlers = new Map<string, (event: { code: number; reason: string }) => void>();
+      const handlers = new Map<string, (event: { code?: number; reason?: string; data?: string }) => void>();
       const write = vi.fn();
-      const terminal = { open() {}, focus() {}, writeln() {}, onData() {}, onCursorMove() {}, onKey() {}, write };
+      const send = vi.fn();
+      const onData = vi.fn<(handler: (text: string) => void) => void>();
+      const resize = vi.fn();
+      const terminal = { options: { disableStdin: false }, open() {}, focus() {}, writeln() {},
+        onData, onCursorMove() {}, onKey() {}, resize, write };
       const status = { textContent: "" };
       const element = { clientWidth: 800, clientHeight: 600, addEventListener() {} };
       const pageScript = ok.body.match(/<script>([\s\S]*?)<\/script>/)?.[1];
       expect(pageScript).toBeDefined();
-      runInNewContext(pageScript!, {
+      const startPage = () => runInNewContext(pageScript!, {
         document: { getElementById: (id: string) => id === "terminal" ? element : status },
         location: { protocol: "https:", host: "ci-agent.example" },
         window: { Terminal: function () { return terminal; } },
         ResizeObserver: class { observe() {} },
-        WebSocket: function () { return { addEventListener: (event: string, handler: (input: { code: number; reason: string }) => void) => handlers.set(event, handler) }; },
+        WebSocket: class {
+          static readonly OPEN = 1;
+          readonly readyState = 1;
+          constructor(_url: string, protocol: string) { expect(protocol).toBe("ci-agent-terminal.v2"); }
+          readonly send = send;
+          addEventListener(event: string, handler: (input: { code?: number; reason?: string; data?: string }) => void) {
+            handlers.set(event, handler);
+          }
+        },
       });
+      startPage();
+      handlers.get("open")!({});
+      handlers.get("close")!({ code: 1011, reason: "Session attach failed" });
+      expect(write).toHaveBeenLastCalledWith("\r\n终端未能启动。请在任务详情的运行过程查看启动日志和会话状态。\r\n");
+
+      startPage();
+      handlers.get("open")!({});
+      const [type] = onData.mock.lastCall!;
+      expect(status.textContent).toBe("preparing");
+      expect(terminal.options.disableStdin).toBe(true);
+      type("queued before readiness");
+      expect(send).not.toHaveBeenCalled();
+      handlers.get("message")!({ data: JSON.stringify({ type: "ready", size: { cols: 80, rows: 24 } }) });
+      expect(status.textContent).toBe("ready");
+      expect(terminal.options.disableStdin).toBe(false);
+      expect(resize).toHaveBeenCalledWith(80, 24);
+      handlers.get("message")!({ data: JSON.stringify({ type: "data", data: "agent output" }) });
+      expect(write).toHaveBeenLastCalledWith("agent output", expect.any(Function));
+      type("after readiness");
+      expect(send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ type: "input", data: "after readiness" }));
       handlers.get("close")!({ code: 4409, reason: "custom_gateway_token_issue_failed" });
       expect(write).toHaveBeenLastCalledWith("\r\n自定义网关的代理令牌签发失败。请稍后开启新会话，或在 MR 中重新执行 /session open。\r\n");
       handlers.get("close")!({ code: 4409, reason: "unrelated" });
