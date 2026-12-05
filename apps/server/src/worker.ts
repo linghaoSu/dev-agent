@@ -335,6 +335,7 @@ type RetainedDockerReceiptAssembly = NonNullable<Awaited<ReturnType<
 >>>;
 
 export interface WorkerPreparationDependencies {
+  ownDockerDisposableCredential?: ReturnType<typeof import("./runtime/docker/credential-reservation.ts").createDockerDisposableCredentialOwner>;
   privateQuestions?: PrivateQuestionRuntime;
   retainedDockerReceipts?: Pick<RetainedDockerReceiptAssembly, "recover" | "releaseTerminal">;
   /** Explicit deployment or fixture admission for the disposable Docker Issue pilot. */
@@ -407,6 +408,7 @@ export interface WorkerPreparationDependencies {
 }
 
 export interface CreateWorkerForQueueInput {
+  ownDockerDisposableCredential?: WorkerPreparationDependencies["ownDockerDisposableCredential"];
   privateQuestions?: PrivateQuestionRuntime;
   retainedDockerReceipts?: RetainedDockerReceiptAssembly;
   store: TaskStore;
@@ -503,6 +505,7 @@ export function createWorkerPreparationDependencies({
 }
 
 export function createWorkerForQueue({
+  ownDockerDisposableCredential,
   privateQuestions,
   retainedDockerReceipts,
   store,
@@ -553,6 +556,7 @@ export function createWorkerForQueue({
     taskHandlers,
   });
   if (receipts) preparation.retainedDockerReceipts = receipts;
+  preparation.ownDockerDisposableCredential = ownDockerDisposableCredential;
   return new Worker(store, config, receipts?.runner ?? runner, reporter, preparation);
 }
 
@@ -2068,7 +2072,17 @@ export class Worker {
           };
           const launchTask = executionTask;
           const { id, containerId: containerName, workspacePath, headSha } = launchTask;
-          if (!containerName) return this.runner.executePrompt(options, events);
+          if (!containerName) {
+            const ownCredential = this.preparation.ownDockerDisposableCredential;
+            if (ownCredential && options.agent === "codex" && injection.method === "oauth" && injection.hostDir) {
+              return this.runner.executePrompt({ ...options,
+                reserveDisposableCredential: (attemptId, engineId) => ownCredential({
+                  credentialId: injection.credentialId, taskId: id, runOwner, attemptId, engineId,
+                }),
+              }, events);
+            }
+            return this.runner.executePrompt(options, events);
+          }
           const coldReview = launchTask.trigger === "SLASH_REVIEW" && launchTask.agent === "codex" &&
             !admitted.agentHandler?.runAgent && !runnerContextPreparation.codexResumeSessionId && !options.continuation;
           // The initial receipt route only admits an issued Copilot token that

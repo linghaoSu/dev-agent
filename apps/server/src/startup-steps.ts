@@ -39,6 +39,7 @@ export interface ReconcileStepDeps<S extends ReconcileStepStore = ReconcileStepS
   /** The main backend is AX: its Sessions are durable and may belong to another live replica (the 30s AX reconciliation closes them). */
   axPrimary: boolean;
   containersPendingDockerRecovery?: () => Promise<ReadonlySet<string>>;
+  reapDockerCredentialReservations?: () => Promise<void>;
   /** AX is loaded (main backend, or the 2.9 rollout projects under docker): settle terminal Tasks' AX credential reservations. */
   hasAxBackend: boolean;
   worker: { reconcileAxTerminalCredentials(): Promise<unknown> };
@@ -73,6 +74,9 @@ export function buildReconcileSteps<S extends ReconcileStepStore>(deps: Reconcil
     // 2.9: no AX loaded at all (docker main backend, empty RUNNER_AX_PROJECTS: the list was emptied, or the main backend went back from ax). Tasks that already started on AX wait forever and
     // their sandboxes are never reclaimed; say so loudly, before they are requeued. Only a warning: no task changes.
     ...(!axPrimary && !hasAxBackend ? [["warnOrphanedAxTasks", () => warnOrphanedAxTasks(store, app.log)] as [string, () => Promise<unknown>]] : []),
+    ...(deps.reapDockerCredentialReservations ? [["reconcileDockerCredentialReservations", async () => {
+      await deps.reapDockerCredentialReservations?.().catch(error => app.log.warn(error, "Docker credential reservation cleanup failed"));
+    }] as [string, () => Promise<unknown>]] : []),
     ["reconcileProcessTasks", () => reconcileProcessTasks({ store, queue })],
     // AX only: settle terminal Tasks' credential reservations left by the previous process.
     ...(hasAxBackend ? [["reconcileAxTerminalCredentials", () => worker.reconcileAxTerminalCredentials()] as [string, () => Promise<unknown>]] : []),

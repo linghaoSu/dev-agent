@@ -148,6 +148,18 @@ export interface BatchExecutionOptions {
    * processes do not collide. `cancelTask(taskId)` still stops all of them.
    */
   executionId?: string;
+  reserveDisposableCredential?: (attemptId: string, engineId: string) => Promise<DisposableCredentialReservation>;
+}
+
+export interface DisposableDockerIdentity {
+  containerId: string;
+  imageId: string;
+}
+
+export interface DisposableCredentialReservation {
+  bind(container: DisposableDockerIdentity): Promise<boolean>;
+  releaseUnbound(): Promise<boolean>;
+  retire(container: DisposableDockerIdentity, removeAndConfirm: (engineId: string, containerId: string) => Promise<boolean>): Promise<boolean>;
 }
 
 export interface PersistentContainerOptions {

@@ -20,6 +20,7 @@ import type {
   AgentRunner,
   AuthCheckOptions,
   BatchExecutionOptions,
+  DisposableDockerIdentity,
   InteractiveLoginOptions,
   InteractiveSessionOptions,
   PersistentContainerOptions,
@@ -316,11 +317,49 @@ export class DockerAgentRunner implements AgentRunner {
 
   async executePrompt(options: ExecutePromptOptions, events: RunnerEvents): Promise<number> {
     const ownedBrowser = options.playwrightBrowser !== undefined;
-    if (ownedBrowser) options.abortSignal?.throwIfAborted();
+    const reserve = options.reserveDisposableCredential;
+    if (ownedBrowser || reserve) options.abortSignal?.throwIfAborted();
     // An exact, single-use container name keeps delayed cancellation away from retries.
-    const launchOptions = ownedBrowser ? { ...options, executionId: "playwright-" + randomBytes(16).toString("hex") } : options;
+    const launchOptions = ownedBrowser || reserve ? { ...options,
+      executionId: (ownedBrowser ? "playwright-" : "credential-") + randomBytes(16).toString("hex") } : options;
     const name = executionNameOf(launchOptions);
-    const child = spawnDocker(this.buildDockerArgs(launchOptions, "nonInteractive"), "pipe");
+    const invocation = this.buildDockerArgs(launchOptions, "nonInteractive", undefined, Boolean(reserve));
+    if (!reserve) return this.followDisposablePrompt(spawnDocker(invocation, "pipe"), options, events, name);
+
+    const engineId = await disposableDockerEngineId();
+    const reservation = await reserve(name, engineId);
+    let containerId: string | undefined;
+    let bound: DisposableDockerIdentity | undefined;
+    try {
+      const created = (await dockerCommand(invocation)).trim();
+      if (!/^[a-f0-9]{64}$/.test(created)) throw new Error("Docker did not return the disposable container ID");
+      containerId = created;
+      const imageId = (await dockerCommand(["container", "inspect", "--format", "{{.Image}}", containerId])).trim();
+      if (!/^sha256:[a-f0-9]{64}$/.test(imageId)) throw new Error("Docker did not return the disposable image ID");
+      options.abortSignal?.throwIfAborted();
+      const identity = { imageId, containerId };
+      if (!await reservation.bind(identity)) throw new Error("Disposable Docker credential ownership changed before start");
+      bound = identity;
+      options.abortSignal?.throwIfAborted();
+      return await this.followDisposablePrompt(
+        spawnDocker({ args: ["start", "--attach", "--interactive", containerId] }, "pipe"),
+        options, events, containerId,
+      );
+    } finally {
+      if (bound) {
+        if (!await reservation.retire(bound, removeDisposableDockerCredentialContainer)) {
+          throw new Error("Disposable Docker credential retirement is unconfirmed");
+        }
+      } else {
+        if (containerId) await removeDisposableDockerCredentialContainer(engineId, containerId);
+        await reservation.releaseUnbound();
+      }
+    }
+  }
+
+  private followDisposablePrompt(child: ChildProcessWithoutNullStreams, options: ExecutePromptOptions,
+    events: RunnerEvents, name: string): Promise<number> {
+    const ownedBrowser = options.playwrightBrowser !== undefined;
     let closed = false;
     let cancelled = false;
     const unregister = this.registerExecution(
@@ -562,6 +601,7 @@ export class DockerAgentRunner implements AgentRunner {
     options: ExecutePromptOptions | InteractiveSessionOptions,
     mode: "nonInteractive" | "interactive",
     startupMarker?: string,
+    createOnly = false,
   ): DockerInvocation {
     const workspace = resolveWorkspaceContainerPath(options);
     const command = buildRunnerCommand(mode === "nonInteractive" ? {
@@ -588,8 +628,7 @@ export class DockerAgentRunner implements AgentRunner {
         }) } : { taskId: executionNameOf(options) }),
       });
     const args = [
-      "run",
-      "--rm",
+      ...(createOnly ? ["create"] : ["run", "--rm"]),
       "-i",
       "--name",
       mode === "nonInteractive" ? executionNameOf(options) : options.taskId,
@@ -1796,6 +1835,22 @@ function envMapFromDockerInspection(values: string[]): Record<string, string> {
     env[value.slice(0, separator)] = value.slice(separator + 1);
   }
   return env;
+}
+
+async function disposableDockerEngineId(): Promise<string> {
+  const id = (await dockerCommand(["info", "--format", "{{.ID}}"])).trim();
+  if (!id) throw new Error("Docker Engine identity is unavailable");
+  return id;
+}
+
+export async function removeDisposableDockerCredentialContainer(engineId: string, containerId: string): Promise<boolean> {
+  if (await disposableDockerEngineId() !== engineId) return false;
+  const query = ["ps", "-a", "-q", "--no-trunc", "--filter", `id=${containerId}`];
+  if ((await dockerCommand(query)).trim().split("\n").includes(containerId)) {
+    // Another cleanup may have won after the successful Engine query.
+    await dockerCommand(["container", "rm", "--force", containerId]).catch(() => undefined);
+  }
+  return !(await dockerCommand(query)).trim().split("\n").includes(containerId);
 }
 
 function dockerCommand(command: string[] | DockerInvocation): Promise<string> {

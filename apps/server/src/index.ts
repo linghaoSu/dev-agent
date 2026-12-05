@@ -44,6 +44,7 @@ import { prepareDockerRetainedExecAssembly } from "./runtime/docker/retained-exe
 import { startServer } from "./startup.ts";
 import { createLanedTaskQueue, createTaskQueue } from "./task-queue.ts";
 import { createWorkerForQueue } from "./worker.ts";
+import { createDockerDisposableCredentialOwner, reconcileDockerCredentialReservations } from "./runtime/docker/credential-reservation.ts";
 import { WorkspaceProvider } from "./workspace.ts";
 import { GitLabUserAuth, hasWriteScope } from "./http/gitlab-user-auth.ts";
 import { createModulePorts } from "./module-ports.ts";
@@ -425,6 +426,7 @@ const privateReviewQuestions = await modulePrivateReviewQuestions({
   gitlab: modulePorts.gitlab,
 });
 const worker = createWorkerForQueue({
+  ownDockerDisposableCredential: createDockerDisposableCredentialOwner(prisma),
   ...(privateReviewQuestions.worker ? { privateQuestions: privateReviewQuestions.worker } : {}),
   retainedDockerReceipts,
   store,
@@ -689,11 +691,13 @@ if (loadedAxBackend) {
   process.on("SIGINT", shutdown);
 }
 
+const reapDockerCredentials = config.runnerBackend === "docker" ? () => reconcileDockerCredentialReservations(prisma) : undefined;
 let reconcileStep = "";
 const reconcileSteps = buildReconcileSteps({
   store, runner, config, workspaceProvider, queue, app,
   axPrimary: Boolean(axBackend), hasAxBackend: Boolean(loadedAxBackend), worker,
   containersPendingDockerRecovery: retainedDockerReceipts?.containersPendingRecovery,
+  reapDockerCredentialReservations: reapDockerCredentials,
   interruptProfileBackfills: interruptModuleBackfills,
 });
 
@@ -842,5 +846,6 @@ stopProcessReclaim = axDrain ? undefined : startProcessTaskReclaim({
   queue,
   retainedDockerReports: { db: prisma, queue },
   reapDockerReceipts: retainedDockerReceipts?.reapTerminalReceipts,
+  reapDockerCredentialReservations: reapDockerCredentials,
   onError: (error) => app.log.error(error, "Task recovery sweep failed"),
 });
