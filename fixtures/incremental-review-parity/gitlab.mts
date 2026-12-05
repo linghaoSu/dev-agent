@@ -114,7 +114,7 @@ export async function startIncrementalGitLab(input: {
         const form = new URLSearchParams(body);
         if (form.get("code") !== reviewConsoleCode) return send(reply, 400);
         return send(reply, 200, { access_token: consoleToken, refresh_token: "synthetic-review-console-refresh",
-          token_type: "Bearer", scope: "api", expires_in: 3600, created_at: Math.floor(Date.now() / 1000) });
+          token_type: "Bearer", scope: "api write_repository", expires_in: 3600, created_at: Math.floor(Date.now() / 1000) });
       }
       if (request.method === "GET") {
         if (route === "/api/v4/user") return send(reply, 200,

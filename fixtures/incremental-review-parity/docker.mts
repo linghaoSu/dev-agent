@@ -9,7 +9,6 @@ import { dockerContainerRunner } from "../../apps/server/src/container-exec/dock
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { HOVER_FALLBACK_TYPESCRIPT_DIR } from "../../apps/server/src/runner-image-paths.ts";
 import { createLocalDockerControlledDriver } from "../../apps/server/src/task-control-runtime.ts";
-import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 import { enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
 import { driveIncrementalReview } from "./drive.mts";
@@ -48,20 +47,16 @@ try {
     REDIS_URL: redisUrl, WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: credentials,
     CREDENTIALS_ROOT_HOST: credentials, CODEX_EXECUTABLE: "/opt/incremental-fixture/codex.mjs",
     RUNNER_BACKEND: "docker", RUNNER_IMAGE: image, DEFAULT_AGENT: "codex", RUNNER_DOCKER_NETWORK: "none",
-    CODEGRAPH_INIT_ENABLED: "0", BROWSER_ARTIFACT_ROOT: "", REVIEW_VIEW_ENABLED: "0",
+    CODEGRAPH_INIT_ENABLED: "0", BROWSER_ARTIFACT_ROOT: "", REVIEW_VIEW_ENABLED: "1",
     REVIEW_VIEW_HOVER_ROOT: join(root, "review-view"), REVIEW_VIEW_HOVER_ENABLED: "1", REVIEW_VIEW_CODE_INDEX_ENABLED: "1",
     REVIEW_VIEW_CODE_INDEX_TIMEOUT_MS: "30000", REVIEW_INCREMENTAL_ENABLED: "1",
-  });
-  const workspaceProvider = new WorkspaceProvider({
-    gitlabUrl: gitlab.origin, gitlabToken: config.gitlabToken, gitlabUsername: config.botUsername,
-    defaultBranch: config.defaultBranch, workspaceRoot: config.workspaceRoot,
   });
   const hover = reviewViewHoverConfig(config);
   assert(hover && config.runnerDockerNetwork === "none");
   let verifiedContainer: string | undefined;
   const verified = await driveIncrementalReview({
     config, store, gitlabFixture: gitlab, history, scenario, signal: AbortSignal.timeout(150_000),
-    runtime: { kind: "docker", runner, workspaceProvider },
+    runtime: { kind: "docker", runner },
     index: {
       async checkout(head) {
         assert(head === history.h1 || head === history.h2);

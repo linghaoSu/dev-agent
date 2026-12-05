@@ -53,7 +53,7 @@ try {
     REDIS_URL: "", RUNNER_BACKEND: "ax", RUNNER_AX_PROJECTS: "", RUNNER_IMAGE: image,
     DEFAULT_AGENT: "codex", CODEX_EXECUTABLE: "/opt/fixture/incremental-codex", TASK_CONTROL_ENABLED: "false",
     WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: credentials, CREDENTIALS_ROOT_HOST: credentials,
-    CODEGRAPH_INIT_ENABLED: "0", CODEGRAPH_INSTALL_ENABLED: "0", BROWSER_ARTIFACT_ROOT: "", REVIEW_VIEW_ENABLED: "0",
+    CODEGRAPH_INIT_ENABLED: "0", CODEGRAPH_INSTALL_ENABLED: "0", BROWSER_ARTIFACT_ROOT: "", REVIEW_VIEW_ENABLED: "1",
     REVIEW_VIEW_HOVER_ROOT: join(root, "review-view"), REVIEW_VIEW_HOVER_ENABLED: "1", REVIEW_VIEW_CODE_INDEX_ENABLED: "1",
     REVIEW_VIEW_CODE_INDEX_TIMEOUT_MS: "30000", REVIEW_INCREMENTAL_ENABLED: "1",
   });
@@ -114,6 +114,12 @@ try {
       assert.equal(expected.narrowed, scenario === "indexed");
       assert.equal(expected.affectedPath, history.caller);
       await observe(task, { updated: true, from: expected.narrowed ? history.h1 : null, directCaller: expected.narrowed });
+      if (scenario === "missing-head") {
+        // Model a lost AX source while the original review remains available in the console.
+        const ref = taskAxSandboxRef(task);
+        await ax.client.deleteTask(ref, signal);
+        while (await ax.client.getTask(ref, signal)) await delay(250, undefined, { signal });
+      }
     },
   });
   console.log(`AX incremental review verified ${scenario}, exact revisions, caller scope and GitLab writeback`);

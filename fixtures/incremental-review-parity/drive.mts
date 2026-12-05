@@ -12,6 +12,7 @@ import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import type { TaskStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { createWorkerPreparationDependencies, type WorkerPreparationDependencies } from "../../apps/server/src/worker.ts";
+import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 import type { startIncrementalGitLab } from "./gitlab.mts";
@@ -22,7 +23,7 @@ type ReviewUpdate = Parameters<typeof verifyIncrementalDriverUpdate>[0];
 type IndexInputs = Parameters<typeof prepareIncrementalIndexInputs>[0];
 type PreparedRuntime = { runner: AgentRunner } & (
   { kind: "ax"; ax: NonNullable<WorkerPreparationDependencies["ax"]> } |
-  { kind: "docker"; workspaceProvider: NonNullable<WorkerPreparationDependencies["workspaceProvider"]> }
+  { kind: "docker" }
 );
 
 interface IncrementalFixtureInput {
@@ -51,6 +52,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
   const { client: gitlab, project, driver, reviewer, firstReviewNote, pushAndExposeHead } = gitlabFixture;
   assert.equal(config.runnerBackend, runtime.kind);
   assert.equal(config.reviewIncremental?.enabled, true);
+  await store.updateProjectSettings(project.id, { reviewViewMode: "on", reviewViewTiming: "on_open" });
   const queue = createTaskQueue(config.redisUrl);
   const reporter = new GitLabReporter(gitlab, config.publicBaseUrl);
   const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies({ queue });
@@ -59,9 +61,13 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
   const reviewContext = moduleReviewContext({ store, config, gitlab: () => gitlab, log: () => {} }, ports);
   const contextProvider = new GitLabContextProvider(gitlab, { botUsername: config.botUsername,
     integrationParamPrefixes: config.integrationParamPrefixes ?? [] });
+  const workspaceProvider = new WorkspaceProvider({
+    gitlabUrl: config.gitlabUrl, gitlabToken: config.gitlabToken, gitlabUsername: config.botUsername,
+    defaultBranch: config.defaultBranch, workspaceRoot: config.workspaceRoot,
+  });
   const worker = await createEnforceWorker(store, config, runtime.runner, reporter, {
-    contextProvider, gitlabClient: gitlab, enqueueTask, enqueueReportRetry, reviewContext,
-    ...(runtime.kind === "ax" ? { ax: runtime.ax } : { workspaceProvider: runtime.workspaceProvider }),
+    contextProvider, gitlabClient: gitlab, enqueueTask, enqueueReportRetry, reviewContext, workspaceProvider,
+    ...(runtime.kind === "ax" ? { ax: runtime.ax } : {}),
   });
   const app = await createEnforceServerApp({ config: consoleConfig, store, runner: runtime.runner, queue, gitlabClient: gitlab, userAuth,
     statusReporter: reporter, modulePorts: ports });
@@ -135,8 +141,8 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
         assert.deepEqual(indexes, { ok: false, missing: "head" });
       }
     }
-    await verifyConsoleReviewComparison({ app, store, gitlabFixture, from: previousReview, to: reviewed,
-      implementation: input.history.implementation });
+    await verifyConsoleReviewComparison({ app, store, gitlabFixture, from: previousReview, to: reviewed, signal, publicBaseUrl: config.publicBaseUrl,
+      implementation: input.history.implementation, sourceUnavailable: runtime.kind === "ax" && input.scenario === "missing-head" });
     const closed = await submitWebhook(await gitlabFixture.closeMergeRequest());
     assert.equal(closed.statusCode, 200);
     assert.equal((closed.json() as { status?: string }).status, "lifecycle_closed");
