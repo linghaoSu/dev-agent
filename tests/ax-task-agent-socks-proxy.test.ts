@@ -5,7 +5,7 @@
 // Mocked modules (as in tests/ax-task-agent-fork.test.ts, checked against ax-task-agent.ts's imports):
 // - ../apps/server/src/ax-credential-reservation.ts: the reservation, its unstarted release and the execution binding
 //   (their transactions run against PostgreSQL in ax-credential-reservation.integration.test.ts);
-// - ../apps/server/src/ax-credential-files.ts: the native credential files and the proxy URL they carry;
+// - ../apps/server/src/runtime/ax/credentials/ax-credential-files.ts: the native credential files and the proxy URL they carry;
 // - ../packages/runner/src/ax/execution.ts ("@ci-agent/runner/src/ax/execution.ts" in ax-task-agent.ts):
 //   prepareAxAgentExecution records its input, then refuses, so the stage stops before any run.
 // runTaskAxNativeAgent itself runs for real up to that call.
@@ -20,7 +20,7 @@ import { createTaskRedactor } from "../packages/shared/src/secret-redaction.ts";
 const h = vi.hoisted(() => ({ acquire: vi.fn(), unstarted: vi.fn(), bind: vi.fn(), credentialFiles: vi.fn(), prepare: vi.fn() }));
 vi.mock("../apps/server/src/ax-credential-reservation.ts", async (original) => ({ ...await original<object>(),
   acquireAxCredentialReservation: h.acquire, releaseAxUnstartedCredentialReservation: h.unstarted, bindAxCredentialExecution: h.bind }));
-vi.mock("../apps/server/src/ax-credential-files.ts", async (original) => ({ ...await original<object>(), prepareAxCredentialFiles: h.credentialFiles }));
+vi.mock("../apps/server/src/runtime/ax/credentials/ax-credential-files.ts", async (original) => ({ ...await original<object>(), prepareAxCredentialFiles: h.credentialFiles }));
 vi.mock("../packages/runner/src/ax/execution.ts", async (original) => ({ ...await original<object>(), prepareAxAgentExecution: h.prepare }));
 
 const WORKSPACE = `${AX_WORKSPACE_ROOT}/repositories/1-merge-request-3`;

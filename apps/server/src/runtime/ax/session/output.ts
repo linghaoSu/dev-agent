@@ -3,7 +3,7 @@ import { createTaskRedactor } from "@ci-agent/shared";
 import type { AxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { credentialFilesFor, CURSOR_API_KEY_FILE } from "../../../credential-storage.ts";
-import { axCredentialPrivatePath } from "../../../ax-credential-files.ts";
+import { axCredentialPrivatePath } from "../credentials/ax-credential-files.ts";
 
 type Source = "stdout" | "stderr";
 export interface AxSessionOutput {
