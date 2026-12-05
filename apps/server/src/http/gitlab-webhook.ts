@@ -241,7 +241,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       // survive task cancellation; left open they keep the generation-less MR
       // lease into a reopened lifecycle (a previous review review).
       await sessions.closeMergeRequestSessions?.(project.id, mergeRequest.iid, lifecycle.generation);
-      await stopMergeRequestContainer(project.id, mergeRequest.iid, lifecycle.containerId, lifecycle.generation, runner);
+      await stopMergeRequestContainer(project.id, mergeRequest.iid, lifecycle.containerId, lifecycle.generation, runner, config.runnerBackend);
       await onLifecycleClosed(lifecycle, fastify.log);
       // project-profile-design §2.5.8: a merge whose API changes are used downstream gets a notice draft (best effort;
       // the profile module's onMerged since P2-6, same arguments, same warning when it fails).
@@ -441,7 +441,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         }
         await cancelActiveMergeRequestTasks(project.id, mergeRequest.iid, lifecycle.generation, store, queue, statusReporter, runner, config, { ...REQUEST_PATH_WRITEBACK, ...REVOKE_PROXY_TASK_TOKENS });
         await sessions.closeMergeRequestSessions?.(project.id, mergeRequest.iid, lifecycle.generation);
-        await stopMergeRequestContainer(project.id, mergeRequest.iid, lifecycle.containerId, lifecycle.generation, runner);
+        await stopMergeRequestContainer(project.id, mergeRequest.iid, lifecycle.containerId, lifecycle.generation, runner, config.runnerBackend);
         await onLifecycleClosed(lifecycle, fastify.log);
         await store.createAuditEvent({
           actor: await resolveGitLabActor(payload.user, config.gitlabUrl, gitlabClient),
