@@ -13,7 +13,7 @@ const selectedMaxBytes = 16 * 1024;
 const isSha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const isId = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 
-export async function loadAxMrAskContext(input: {
+export async function loadReviewQuestionContext(input: {
   task: Task;
   gitlab: GitLabAskReader;
   stillCurrent: () => Promise<boolean>;
