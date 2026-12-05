@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import { AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
@@ -12,7 +11,6 @@ const SHA = /^[a-f0-9]{40}$/u;
 
 export const AX_REVIEW_INDEX_COMMAND = String.raw`
 const { execFileSync } = require("node:child_process");
-const { createHash } = require("node:crypto");
 const { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { tmpdir } = require("node:os");
@@ -64,7 +62,7 @@ const git = (args, cwd = workspace, env = gitEnv) => execFileSync("/usr/bin/git"
       if (!index.isFile() || index.size <= 0 || index.size > remaining) throw new Error("index size exceeds output limit");
       const bytes = readFileSync(out);
       remaining -= bytes.length;
-      indexes.push({ sha, digest: createHash("sha256").update(bytes).digest("hex"), gzip: bytes.toString("base64") });
+      indexes.push({ sha, gzip: bytes.toString("base64") });
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
@@ -112,12 +110,11 @@ export async function buildAxReviewCodeIndexes(input: {
   const indexes = new Map<string, Buffer>();
   for (const [position, sha] of shas.entries()) {
     const item = receipt.indexes[position];
-    if (item?.sha !== sha || typeof item.gzip !== "string" || typeof item.digest !== "string") {
+    if (item?.sha !== sha || typeof item.gzip !== "string") {
       throw new Error("AX code index receipt differs from the requested commit");
     }
     const bytes = Buffer.from(item.gzip, "base64");
-    if (!bytes.length || bytes.length > remaining || bytes.toString("base64") !== item.gzip ||
-        createHash("sha256").update(bytes).digest("hex") !== item.digest) throw new Error("AX code index transfer is invalid");
+    if (!bytes.length || bytes.length > remaining) throw new Error("AX code index transfer is invalid");
     remaining -= bytes.length;
     indexes.set(sha, bytes);
   }

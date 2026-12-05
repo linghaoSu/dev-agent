@@ -200,7 +200,7 @@ describe("§19.6.2 incremental re-review", () => {
     const retainedIndexes = new CodeIndexStore({ root: path.join(cwd, "worker-indexes") });
     const indexes = ([[head, index], [reviewed, previousIndex]] as const).map(([sha, value]) => {
       const compressed = gzipSync(JSON.stringify(value.data));
-      return { sha, digest: createHash("sha256").update(compressed).digest("hex"), gzip: compressed.toString("base64") };
+      return { sha, gzip: compressed.toString("base64") };
     });
     const startProcess = vi.fn<AxGuestClient["startProcess"]>().mockImplementation(async (_actor, request) =>
       request.command.includes("ax-review-index") ? indexTerminal : terminal);

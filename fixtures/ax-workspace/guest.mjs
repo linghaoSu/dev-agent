@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { gunzipSync } from "node:zlib";
 import { existsSync, readFileSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -203,7 +202,6 @@ async function check() {
   assert.deepEqual(generated.indexes.map(index => index.sha), [tip, head]);
   const [currentIndex, previousIndex] = generated.indexes.map(index => {
     const bytes = Buffer.from(index.gzip, "base64");
-    assert.equal(createHash("sha256").update(bytes).digest("hex"), index.digest);
     return JSON.parse(gunzipSync(bytes).toString("utf8"));
   });
   assert(previousIndex.files["ignored.ts"]);
