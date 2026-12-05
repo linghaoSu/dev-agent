@@ -65,18 +65,22 @@ await mkdir(codexAuth, { recursive: true, mode: 0o700 });
 if (axHost) await writeFile(join(codexAuth, "auth.json"), "{}", { mode: 0o600 });
 const git = await startIssueGitLab(repoRoot, false, 1, axHost);
 const fixtureBrowserOrigin = "http://issue-browser.invalid";
+const fixtureBrowserHost = new URL(fixtureBrowserOrigin).host;
 let browserRequests = 0;
 let refusedBrowserRequests = 0;
 let lastBrowserRefusal: "origin-form" | "other-origin" | "request-credentials" | undefined;
 const browserProxy = dockerPreview || independent ? createServer((request, response) => {
-  if (!request.url?.startsWith(fixtureBrowserOrigin + "/") || request.headers.authorization || request.headers.cookie) {
+  const base = request.headers.host === fixtureBrowserHost ? fixtureBrowserOrigin : undefined;
+  const url = request.url ? URL.parse(request.url, base) : null;
+  if (url?.origin !== fixtureBrowserOrigin || url.username || url.password ||
+      request.headers.authorization || request.headers.cookie) {
     refusedBrowserRequests++;
     lastBrowserRefusal = request.headers.authorization || request.headers.cookie ? "request-credentials" :
       request.url?.startsWith("/") ? "origin-form" : "other-origin";
     response.writeHead(403).end();
     return;
   }
-  if (request.url !== fixtureBrowserOrigin + "/fixture") {
+  if (url.href !== fixtureBrowserOrigin + "/fixture") {
     response.writeHead(204).end();
     return;
   }
