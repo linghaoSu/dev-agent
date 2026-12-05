@@ -287,6 +287,27 @@ describe("runner image release gate", () => {
     expect(entrypoint).toContain("return 0");
   });
 
+  it("installs OpenCode CodeGraph only in the staged AX configuration home", async () => {
+    const fixture = await createEntrypointFixture();
+    const installer = path.join(fixture.homeDir, "ax-native-codegraph-install");
+    await writeFile(installer, await readFile(runnerEntrypointPath));
+    const graph = path.join(fixture.fakeBin, "codegraph");
+    const invocation = path.join(fixture.homeDir, "graph-invocation");
+    await writeFile(graph, '#!/bin/sh\nprintf "%s\\n" "$*" "$XDG_CONFIG_HOME" > "$HOME/graph-invocation"\n', { mode: 0o755 });
+    const configHome = path.join(fixture.homeDir, ".config");
+    const env = { ...process.env, HOME: fixture.homeDir, CODEX_HOME: "", CI_AGENT_RUNNER_AGENT: "opencode",
+      CODEGRAPH_INSTALL_ENABLED: "1", PATH: `${fixture.fakeBin}:${process.env.PATH ?? ""}` };
+
+    await execFileAsync("/bin/sh", [installer], { env: { ...env, XDG_CONFIG_HOME: configHome,
+      CODEGRAPH_INSTALL_ENABLED: "0" } });
+    await execFileAsync("/bin/sh", [installer], { env: { ...env, XDG_CONFIG_HOME: path.join(fixture.homeDir, "other") } });
+    await expect(access(invocation)).rejects.toMatchObject({ code: "ENOENT" });
+    await execFileAsync("/bin/sh", [installer], { env: { ...env, XDG_CONFIG_HOME: configHome } });
+    await expect(readFile(invocation, "utf8")).resolves.toEqual(
+      `install --target=opencode --location=global --yes\n${configHome}\n`,
+    );
+  });
+
   it.each([true, false])("keeps setup input and installer chatter out of the Docker terminal (tools succeed: %s)", async (succeeds) => {
     const fixture = await createEntrypointFixture();
     for (const name of ["rtk", "codegraph"]) {

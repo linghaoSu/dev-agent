@@ -248,7 +248,7 @@ export async function runTaskAxNativeAgent(input: {
           codexAuth: credentials.privateFiles[0], proxyEnv: axProxyEnv(input.config, true), socksProxyUrl: credentials.socksProxyUrl,
         }, signal);
       } else execution = await prepareAxAgentExecution(input.guest, input.taskRef, {
-        installNativeCodeGraph: task.agent === "codex",
+        installNativeCodeGraph: true,
         agent: task.agent, workspace: task.workspacePath!, executionRoot: AX_WORKSPACE_ROOT, executionId,
         projectPath: task.project.pathWithNamespace, sourceBranch: input.options.sourceBranch, prompt: input.options.prompt,
         executable: input.options.executables?.[task.agent], ...(continuation ? { continuation } : {}),
