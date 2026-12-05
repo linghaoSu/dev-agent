@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
@@ -23,6 +24,10 @@ import type { DockerAgentRunner } from "../../packages/runner/src/docker-runner.
 type Backend = NonNullable<Awaited<ReturnType<typeof loadAxBackend>>>;
 type WireFrame = { type: string; data?: string; resize?: boolean; cols?: number; rows?: number; sequence?: number };
 const protocol = "ci-agent-terminal.v2";
+const { Terminal } = createRequire(import.meta.url)("@xterm/headless") as typeof import("@xterm/headless");
+const trustPrompt = "Trust this folder?";
+const trustOption = "Trust and continue";
+const composer = "Ask Codex to do anything";
 const startupPhases = [
   "credential_resolution", "workspace", "native_ensure", "native_ready", "guest_init",
   "workspace_upload", "workspace_run", "workspace_receipt", "credential_preparation",
@@ -81,16 +86,29 @@ function openSocket(origin: string, pathname: string, cookies: string) {
   let closeCode: number | undefined;
   let text = "";
   let frames = 0;
+  const terminal = new Terminal({ cols: 80, rows: 24, scrollback: 100, allowProposedApi: true });
+  let finalScreen: string | undefined;
+  const visibleScreen = () => {
+    if (finalScreen !== undefined) return finalScreen;
+    const buffer = terminal.buffer.active;
+    return Array.from({ length: terminal.rows }, (_, row) =>
+      buffer.getLine(buffer.viewportY + row)?.translateToString(true) ?? "").join("\n");
+  };
   let invalid = false;
   const control: WireFrame[] = [];
   socket.on("error", () => { invalid = true; });
-  socket.on("close", code => { closeCode = code; });
+  socket.on("close", code => {
+    closeCode = code;
+    finalScreen = visibleScreen();
+    terminal.dispose();
+  });
   socket.on("message", frame => {
     try {
       const packet = JSON.parse(frame.toString()) as WireFrame;
       if (packet.type === "data" && typeof packet.data === "string") {
         frames = Math.min(frames + 1, 10_000);
         text = (text + packet.data).slice(-64 * 1024);
+        terminal.write(packet.data);
       }
       else if (control.length < 16) control.push(packet);
       else invalid = true;
@@ -98,6 +116,8 @@ function openSocket(origin: string, pathname: string, cookies: string) {
   });
   return {
     send(packet: object) { socket.send(JSON.stringify(packet)); },
+    resize(cols: number, rows: number) { terminal.resize(cols, rows); },
+    hasVisibleText(marker: string) { return visibleScreen().includes(marker); },
     close() { socket.close(1000); },
     terminate() { socket.terminate(); },
     closeCode: () => closeCode,
@@ -109,8 +129,9 @@ function openSocket(origin: string, pathname: string, cookies: string) {
       return text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").includes(marker);
     },
     screenHints() {
-      const screen = text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
-      return { frames, trust: /trust (the|this) (folder|workspace)|trust the contents/i.test(screen),
+      const screen = visibleScreen();
+      return { frames, trust: screen.includes(trustPrompt), option: screen.includes(trustOption),
+        composer: screen.includes(composer),
         login: /sign in (with|to)|use an api key/i.test(screen),
         noHistory: /no saved session|could not (find|resume)|no sessions found/i.test(screen),
         requestEcho: screen.includes("WEBTTY_FIXTURE_REQUEST") };
@@ -286,6 +307,7 @@ export async function verifyHostedWebtty(input: {
         return connection.control("ready");
       }, 85_000);
       assert.equal(ready.resize, true, "Fixed/unsupported terminal mode cannot prove native PTY resize");
+      connection.resize(cols, rows);
       connection.send({ type: "resize", sequence: 1, cols, rows });
       assert.deepEqual(await until("PTY resize ACK", () => connection.control("resized")),
         { type: "resized", sequence: 1, cols, rows });
@@ -319,18 +341,14 @@ export async function verifyHostedWebtty(input: {
         return state === "confirmed" || undefined;
       });
     }
-    const composer = "Ask Codex to do anything";
-    const startup = await until("synthetic workspace trust prompt or Codex composer", () => {
-      if (next.hasReply(composer)) return "composer";
-      if (next.hasReply("Trust this folder?") && next.hasReply("Trust and continue")) return "trust";
-    });
-    if (startup === "trust") {
-      // This fixture creates and controls its entire repository. Make the same
-      // explicit trust choice as the user, then wait for Codex to render its editor.
-      await writeTerminal("1", "Guest confirmed the trust option selection");
-      await writeTerminal("\r", "Guest confirmed the explicit trust choice");
-      await until("native Codex composer after trust", () => next.hasReply(composer) || undefined, 45_000);
-    }
+    // This fixture creates a fresh, untrusted synthetic repository. Read the
+    // rendered screen: reconnect replays terminal output containing old prompts.
+    await until("visible synthetic workspace trust prompt", () =>
+      next.hasVisibleText(trustPrompt) && next.hasVisibleText(trustOption) || undefined, 45_000);
+    await writeTerminal("1", "Guest confirmed the trust option selection");
+    await writeTerminal("\r", "Guest confirmed the explicit trust choice");
+    await until("visible Codex composer after trust", () =>
+      !next.hasVisibleText(trustPrompt) && next.hasVisibleText(composer) || undefined, 45_000);
     await writeTerminal(prompt, "Guest confirmed the complete WebTTY input");
     await writeTerminal("\r", "Guest confirmed the WebTTY prompt submission");
     await until("native model received the submitted WebTTY input", async () => {
