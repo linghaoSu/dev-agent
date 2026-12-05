@@ -59,7 +59,7 @@ jobs:
           FROM node:26-bookworm-slim
           ARG CODEX_VERSION
           RUN npm install -g "@openai/codex@$CODEX_VERSION" && test "$(codex --version)" = "codex-cli $CODEX_VERSION"
-          COPY fixtures/docker-private-evidence/provider.mjs tests/helpers/codex-responses-fixture.mjs /fixture/
+          COPY fixtures/docker-private-evidence/provider.mjs fixtures/docker-private-evidence/socket-guest.mjs tests/helpers/codex-responses-fixture.mjs /fixture/
           COPY docker/private-evidence-responses.mjs /opt/ci-agent/private-evidence-responses.mjs
           LABEL io.dev-agent.private-question.responses="1"
           DOCKERFILE

@@ -36,6 +36,8 @@ on:
       - 'apps/server/src/modules/index.ts'
       - 'apps/server/src/modules/review-view/code-impact.ts'
       - 'apps/server/src/ports/review-context.ts'
+      - 'apps/server/src/ax-browser-artifact.ts'
+      - 'apps/server/src/runtime/ax/playwright-timeline.ts'
       - 'apps/server/src/config.ts'
       - 'apps/server/src/startup-steps.ts'
       - 'apps/server/src/ax-backend.ts'
@@ -88,6 +90,8 @@ on:
       - 'packages/runner/src/ax/guest*'
       - 'packages/runner/src/ax/grpc.ts'
       - 'apps/server/src/runtime/ax/execution/**'
+      - 'apps/server/src/runtime/ax/session/ax-source-sandbox-read.ts'
+      - 'apps/server/src/runtime/ax/session/ax-task-session-history.ts'
       - 'apps/server/src/prisma-store.ts'
       - 'apps/server/src/store.ts'
       - 'apps/server/prisma/schema.prisma'
@@ -236,7 +240,8 @@ jobs:
                 apps/server/src/session.ts apps/server/src/session-terminal-replay.ts apps/server/src/runtime/ax/session \
                 packages/runner/src/terminal-resize.ts)
               playwright=$(path_changed fixtures/docker-issue-plan apps/server/src/ax-browser-artifact.ts \
-                apps/server/src/worker.ts apps/server/src/ax-task-agent.ts apps/server/src/ax-execution.ts \
+                apps/server/src/runtime/ax/playwright-timeline.ts \
+                apps/server/src/worker.ts apps/server/src/ax-task-agent.ts apps/server/src/runtime/ax/execution \
                 packages/runner/src/ax/execution.ts packages/runner/src/docker-runner.ts \
                 docker/ax-execute.mjs docker/ax-browser-screenshot.mjs docker/ax-runner.Dockerfile docker/runner.Dockerfile \
                 ':(glob)docker/playwright-*.mjs' docker/ci-agent-playwright.mjs docker/playwright-runtime)
@@ -472,16 +477,30 @@ jobs:
                 tee "$receipt/issue-plan.log"
               grep -q '^AX Issue fixture completed .* drafts=1$' "$receipt/issue-plan.log"
               if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright ]]; then
-                grep -q '^AX task browser fixture published a PNG and playable WebM after the sealed Guest browser close$' "$receipt/issue-plan.log"
+                grep -q '^AX task browser fixture published both operation timelines after the sealed Guest browser close$' "$receipt/issue-plan.log"
               fi
               ;;
             public-ask)
-              AX_PUBLIC_MR_ASK_FIXTURE=true bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-public-mr-question/scenario.mts |
+              AX_PUBLIC_MR_ASK_FIXTURE=true AX_FIXTURE_LOSE_QUEUED_NOTE_RESPONSE=true bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-public-mr-question/scenario.mts |
                 tee "$receipt/public-mr-question.log"
+              grep -qx 'ax-public-mr-ask queued_note_readback=verified answer_writes=1' "$receipt/public-mr-question.log"
               grep -q '^ax-public-mr-ask route=ax .*separate_view_owner=verified note_replay=once credential_released=verified$' "$receipt/public-mr-question.log"
               ;;
             *) exit 1 ;;
           esac
+      - name: Record the failed AX cluster bootstrap
+        if: failure() && steps.cluster.outcome == 'failure'
+        working-directory: substrate
+        run: |
+          receipt="$RUNNER_TEMP/ax-cache-receipt"
+          # Report status fields only. Kubectl JSON also contains workload configuration.
+          kubectl --context "$KUBECTL_CONTEXT" --request-timeout=10s -n ate-demo-counter get pods -o json |
+            jq '[.items[].status | {phase, reason, containers: [
+              .containerStatuses[]? | {ready, restartCount, waiting: .state.waiting.reason,
+                terminated: (.state.terminated // .lastState.terminated | {reason, exitCode})}
+            ]}]' > "$receipt/bootstrap-counter-pods.json" || true
+          timeout 30s go run ./cmd/kubectl-ate --context="$KUBECTL_CONTEXT" get actors -a ate-golden -o json |
+            jq '[.actors[] | .status.state]' > "$receipt/bootstrap-golden-actors.json" || true
       - name: Delete the disposable Kind cluster
         if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
         working-directory: substrate

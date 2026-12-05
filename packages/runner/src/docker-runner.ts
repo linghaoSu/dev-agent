@@ -15,6 +15,7 @@ import { createSecretRedactor, inertSecretRedactor, type SecretRedactor } from "
 import type { AgentName } from "@ci-agent/shared";
 import { agentProbeCommand } from "./auth.ts";
 import { buildRunnerCommand } from "./commands.ts";
+import { DockerInteractivePty } from "./docker-interactive-pty.ts";
 import type {
   AgentRunner,
   AuthCheckOptions,
@@ -36,6 +37,7 @@ export type { AuthCheckOptions, InteractiveLoginOptions, InteractiveSessionOptio
 const RUNNER_AGENT_ENV = "CI_AGENT_RUNNER_AGENT";
 const INTERACTIVE_CLEANUP_ATTEMPTS = 3;
 const INTERACTIVE_STARTUP_TIMEOUT_MS = 120_000;
+export const DOCKER_NATIVE_TERMINAL_IMAGE_LABEL = "io.dev-agent.terminal-pty";
 
 export type DockerVolumeMount = RunnerVolumeMount;
 
@@ -372,7 +374,8 @@ export class DockerAgentRunner implements AgentRunner {
   startInteractive(options: InteractiveSessionOptions): InteractiveProcess {
     const workspace = resolveWorkspaceContainerPath(options);
     const startupMarker = "CI_AGENT_EXEC_" + randomBytes(16).toString("hex");
-    const command = buildInteractiveRunnerCommand(
+    const terminalCommand = options.nativeTerminal ? buildDockerInteractiveRunnerCommand : buildInteractiveRunnerCommand;
+    const command = terminalCommand(
       buildRunnerCommand({
         agent: options.agent,
         mode: "interactive",
@@ -441,7 +444,12 @@ export class DockerAgentRunner implements AgentRunner {
     const command = buildGitLabAuthPreflightRunnerCommand(buildRunnerCommand({
       ...options, mode: "nonInteractive", workspace, supportsYolo: true,
       executable: options.executables?.[options.agent],
-    }), { consumePromptStdin: true, workspace, taskId: executionNameOf(options) });
+    }), {
+      consumePromptStdin: true,
+      workspace,
+      taskId: executionNameOf(options),
+      waitForCodeGraph: options.agent === "codex",
+    });
     let container = options.containerName;
     if (options.beforeRetainedDispatch) {
       const inspected = await this.containerLaunch(container);
@@ -573,11 +581,14 @@ export class DockerAgentRunner implements AgentRunner {
         || !options.volumeMounts?.some(mount => mount.destination === browserDir && mount.source === browserDir && mount.readOnly === false))) {
       throw new Error("The Playwright pilot requires a disposable network-disabled Docker task and task artifact mount");
     }
+    const terminalCommand = "nativeTerminal" in options && options.nativeTerminal
+      ? buildDockerInteractiveRunnerCommand : buildInteractiveRunnerCommand;
     const wrappedCommand = mode === "interactive"
-      ? buildInteractiveRunnerCommand(command, workspace, startupMarker)
+      ? terminalCommand(command, workspace, startupMarker)
       : buildGitLabAuthPreflightRunnerCommand(command, {
         consumePromptStdin: true,
         workspace,
+        waitForCodeGraph: options.agent === "codex",
         ...(browser && browserDir ? { foregroundOwner: playwrightTaskOwnerArgs({
           ...browser, taskId: options.taskId, artifactRoot: browserDir,
         }) } : { taskId: executionNameOf(options) }),
@@ -905,6 +916,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
      */
     codegraph?: boolean;
     axNativeCodeGraph?: boolean;
+    waitForCodeGraph?: boolean;
     foregroundOwner?: readonly string[];
     startupMarker?: string;
   },
@@ -917,12 +929,21 @@ export function buildGitLabAuthPreflightRunnerCommand(
   const promptRedirect = options.consumePromptStdin && !options.foregroundOwner ? ' < "$prompt_file"' : "";
   const ownerArgs = options.foregroundOwner ?? [];
   const commandInvocation = shellQuoteArgs([...ownerArgs, ...command]) + promptRedirect;
-  const useCodeGraphStartup = options.axNativeCodeGraph && !command.some(argument =>
+  const useCodeGraphStartup = (options.axNativeCodeGraph || options.waitForCodeGraph) && !command.some(argument =>
     /^\s*(?:mcp_servers(?:\.|\s*=)|mcp_optional_startup_grace_ms\s*=)/.test(argument));
   const codegraphInvocation = useCodeGraphStartup ? shellQuoteArgs([
     ...ownerArgs, command[0]!, "-c", "mcp_optional_startup_grace_ms=0", "-c", "mcp_servers.codegraph.startup_timeout_sec=5",
     ...command.slice(1),
   ]) + promptRedirect : undefined;
+  const launchCommand = [
+    ...(codegraphInvocation ? [
+      "if [ -r /opt/ci-agent/ax-native-codegraph-config.mjs ] &&",
+      `  [ "$(timeout -k 1 5 node /opt/ci-agent/ax-native-codegraph-config.mjs ${shellQuote(command[0]!)})" = codegraph-only ]; then`,
+      `  exec ${codegraphInvocation}`,
+      "fi",
+    ] : []),
+    `exec ${commandInvocation}`,
+  ];
   const preflightScript = [
     gitLabAuthPreflightScript(),
     ...(options.codegraph === false ? [] : codeGraphPreflightScript(options.workspace)),
@@ -961,17 +982,11 @@ export function buildGitLabAuthPreflightRunnerCommand(
     ...(cleanupTargets.length > 0 ? [`trap 'rm -f ${cleanupTargets.join(" ")}' EXIT`] : []),
     ...(options.consumePromptStdin ? ['cat > "$prompt_file"'] : []),
     ...(taskPidFile
-      ? taskScopedRunnerScript(commandInvocation, cleanupTargets, preflightScript)
+      ? taskScopedRunnerScript(launchCommand, cleanupTargets, preflightScript)
       : [
           ...preflightScript,
           ...(options.foregroundOwner ? ['exec < "$prompt_file"', 'rm -f "$prompt_file"'] : []),
-          ...(codegraphInvocation ? [
-            "if [ -r /opt/ci-agent/ax-native-codegraph-config.mjs ] &&",
-            `  [ "$(timeout -k 1 5 node /opt/ci-agent/ax-native-codegraph-config.mjs ${shellQuote(command[0]!)})" = codegraph-only ]; then`,
-            `  exec ${codegraphInvocation}`,
-            "fi",
-          ] : []),
-          `exec ${commandInvocation}`,
+          ...launchCommand,
         ]),
   ].join("\n");
 
@@ -979,7 +994,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
 }
 
 function taskScopedRunnerScript(
-  commandInvocation: string,
+  launchCommand: string[],
   cleanupTargets: string[],
   preflightScript: string[],
 ): string[] {
@@ -1005,7 +1020,7 @@ function taskScopedRunnerScript(
     "trap 'forward_task_signal INT' INT",
     "run_task() {",
     ...preflightScript,
-    `exec ${commandInvocation}`,
+    ...launchCommand,
     "}",
     "run_task &",
     'runner_pid="$!"',
@@ -1159,6 +1174,11 @@ function removeInteractiveContainerOnce(taskId: string): Promise<void> {
 }
 
 export function buildInteractiveRunnerCommand(command: string[], workspace?: string, startupMarker?: string): string[] {
+  const script = buildInteractiveTerminalScript(command, workspace, startupMarker);
+  return ["sh", "-lc", `script -q /dev/null -c ${shellQuoteArgs([script])}`];
+}
+
+function buildInteractiveTerminalScript(command: string[], workspace?: string, startupMarker?: string): string {
   const [, , preflightScript] = buildGitLabAuthPreflightRunnerCommand(command, {
     consumePromptStdin: false,
     ...(workspace ? { workspace } : {}),
@@ -1167,7 +1187,17 @@ export function buildInteractiveRunnerCommand(command: string[], workspace?: str
   if (!preflightScript) {
     throw new Error("Failed to build interactive session runner command");
   }
-  return ["sh", "-lc", `script -q /dev/null -c ${shellQuoteArgs([interactiveTerminalScript(preflightScript)])}`];
+  return interactiveTerminalScript(preflightScript);
+}
+
+function buildDockerInteractiveRunnerCommand(command: string[], workspace?: string, marker?: string): string[] {
+  if (!marker) throw new Error("Docker terminal startup marker is required");
+  const script = buildInteractiveTerminalScript(command, workspace, marker);
+  return ["sh", "-lc", [
+    "# ci-agent native terminal",
+    `echo ${shellQuote(marker + "_pty")}`,
+    `exec /usr/bin/python3 /opt/ci-agent/docker-session-pty.py ${shellQuoteArgs(["sh", "-lc", script])}`,
+  ].join("\n")];
 }
 
 function interactiveTerminalScript(commandScript: string): string {
@@ -1863,6 +1893,7 @@ export class InteractiveProcess extends EventEmitter {
   private finish: (code?: number | null) => void = () => undefined;
   private readonly startup: Promise<"found" | "missing" | "unconfirmed">;
   private settleStartup: (state: "found" | "missing" | "unconfirmed") => void = () => undefined;
+  private terminal?: DockerInteractivePty;
 
   constructor(
     private readonly child: ChildProcessWithoutNullStreams,
@@ -1883,6 +1914,10 @@ export class InteractiveProcess extends EventEmitter {
         const line = pending.slice(0, newline + 1);
         pending = pending.slice(newline + 1);
         const marker = line.trimEnd();
+        if (marker === startupMarker + "_pty") {
+          this.terminal = new DockerInteractivePty(child.stdin);
+          continue;
+        }
         if (marker === startupMarker + "_found" || marker === startupMarker + "_missing") {
           this.settleStartup(marker.endsWith("_found") ? "found" : "missing");
           startupMarker = undefined;
@@ -1897,13 +1932,17 @@ export class InteractiveProcess extends EventEmitter {
         pending = "";
       }
     });
-    child.stderr.on("data", (chunk) => this.emit("data", String(chunk)));
+    child.stderr.on("data", (chunk) => {
+      if (this.terminal) this.terminal.readControl(chunk, text => this.emit("data", text));
+      else this.emit("data", String(chunk));
+    });
     this.closed = new Promise((resolve) => {
       let finished = false;
       const finish = (code?: number | null) => {
         if (finished) return;
         finished = true;
         this.settleStartup("unconfirmed");
+        this.terminal?.close();
         void (async () => {
           try {
             await cleanup?.();
@@ -1948,14 +1987,26 @@ export class InteractiveProcess extends EventEmitter {
     }
   }
 
+  async prepareTerminalResize(signal?: AbortSignal): Promise<boolean> {
+    await this.waitForExecutable(signal);
+    return this.terminal !== undefined;
+  }
+
+  resize(cols: number, rows: number, authorize?: () => Promise<void>): Promise<{ cols: number; rows: number }> {
+    if (!this.terminal) throw new Error("Docker terminal resize is unavailable");
+    return this.terminal.resize(cols, rows, authorize);
+  }
+
   write(input: string | Buffer): void {
-    this.child.stdin.write(input);
+    if (this.terminal) this.terminal.write(input);
+    else this.child.stdin.write(input);
   }
 
   terminate(): Promise<void> {
     if (!this.terminateRequested) {
       this.terminateRequested = true;
-      this.child.kill("SIGTERM");
+      if (this.terminal) this.child.stdin.end();
+      else this.child.kill("SIGTERM");
       const killTimer = setTimeout(() => {
         if (this.childClosed) return;
         this.child.kill("SIGKILL");
