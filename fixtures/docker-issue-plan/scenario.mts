@@ -67,9 +67,12 @@ const git = await startIssueGitLab(repoRoot, false, 1, axHost);
 const fixtureBrowserOrigin = "http://issue-browser.invalid";
 let browserRequests = 0;
 let refusedBrowserRequests = 0;
+let lastBrowserRefusal: "origin-form" | "other-origin" | "request-credentials" | undefined;
 const browserProxy = dockerPreview || independent ? createServer((request, response) => {
   if (!request.url?.startsWith(fixtureBrowserOrigin + "/") || request.headers.authorization || request.headers.cookie) {
     refusedBrowserRequests++;
+    lastBrowserRefusal = request.headers.authorization || request.headers.cookie ? "request-credentials" :
+      request.url?.startsWith("/") ? "origin-form" : "other-origin";
     response.writeHead(403).end();
     return;
   }
@@ -239,6 +242,11 @@ async function command(note: string, id: number, status: TaskStatus) {
       const { execution } = task.runnerExecution;
       const response = await app.inject({ url: frameUrl, headers: viewerHeaders });
       if (response.statusCode === 200) {
+        if (status === "CANCELLED" && !(await store.getLogs(taskId)).some(log =>
+          log.message.includes("Task browser fixture confirmed the page operation before preview"))) {
+          await sleep(250);
+          continue;
+        }
         assert.equal(response.headers["content-type"], "image/jpeg");
         assert.equal(response.rawPayload.subarray(0, 2).toString("hex"), "ffd8");
         assert.equal((await app.inject({ url: frameUrl })).statusCode, 401);
@@ -494,6 +502,8 @@ async function logBrowserOutcome(task: Task, previewSeen: boolean): Promise<void
   console.error("playwright-preview outcome " + JSON.stringify({
     backend: ax ? "ax" : "docker", status: task.status, workerPhase: task.workerPhase,
     previewSeen, failedPhase, runnerExit, browserStep, browserRequests, refusedBrowserRequests,
+    lastBrowserRefusal,
+    pageOperationConfirmed: hasLog("Task browser fixture confirmed the page operation before preview"),
     browserWorkflowFinished: hasLog("Task browser fixture used the scoped proxy"),
     plannedFirstFailure: hasLog("issue retry fixture stopped before writeback"),
     cleanRetryWorkspace: hasLog("issue retry observed a clean workspace"),

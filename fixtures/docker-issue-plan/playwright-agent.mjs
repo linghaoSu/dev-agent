@@ -61,6 +61,7 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
     browserStep = "read";
     assert.equal((await cli(["text", "#value"])).stdout.trim(), "from the same task");
     assert(isolated || externalOwner || relayMounted || requests > 0);
+    console.error("Task browser fixture confirmed the page operation before preview");
     const artifactRoot = process.env.BROWSER_TASK_ARTIFACT_DIR;
     const marker = ".fixture-preview-observed";
     const external = isolated || externalOwner;
