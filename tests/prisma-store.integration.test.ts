@@ -119,7 +119,11 @@ describePrisma("AX browser session binding", () => {
     expect(await second.reserve(retry)).toBe(true);
     const response = { gridSessionId: "grid-session", displayId: "local-display" };
     expect(await first.confirm({ ...attempt, requestId: "different" }, response)).toBe(false);
+    expect(await second.permitsCommand(retry, response)).toBe(false);
     expect(await first.confirm(retry, response)).toBe(true);
+    expect(await second.permitsCommand(retry, response)).toBe(true);
+    expect(await second.permitsCommand(attempt, response)).toBe(false);
+    expect(await second.permitsCommand(retry, { ...response, displayId: "foreign" })).toBe(false);
     expect(await first.retireRejected(retry, "not-dispatched")).toBe(false);
     const otherAttempt = { ...attempt, taskId: otherTask.id };
     expect(await second.reserve(otherAttempt)).toBe(true);
@@ -132,6 +136,7 @@ describePrisma("AX browser session binding", () => {
     expect(await second.matchesLiveDisplay((await tasks.getTask(otherTask.id))!, response)).toBe(false);
     await db.$executeRawUnsafe('UPDATE "Task" SET "runOwner" = $2 WHERE id = $1', task.id, "replacement-owner");
     expect(await second.previewStatus(running)).toBeUndefined();
+    expect(await second.permitsCommand(retry, response)).toBe(false);
     expect(await second.matchesLiveDisplay(running, response)).toBe(false);
     expect(await second.previewStatus((await tasks.getTask(task.id))!)).toBeUndefined();
     expect(await first.markClosed(retry, { ...response, displayId: "foreign" })).toBe(false);
@@ -147,7 +152,10 @@ describePrisma("AX browser session binding", () => {
     expect(await first.markClosed(retry, response)).toBe(false);
     expect(await first.markClosed(retry, newResponse)).toBe(false);
     expect(await second.previewStatus((await tasks.getTask(task.id))!)).toBe("ready");
+    expect(await second.permitsCommand(newAttempt, newResponse)).toBe(true);
+    expect(await second.permitsCommand(retry, newResponse)).toBe(false);
     expect(await second.markClosed(newAttempt, newResponse)).toBe(true);
+    expect(await second.permitsCommand(newAttempt, newResponse)).toBe(false);
     expect(await second.previewStatus((await tasks.getTask(task.id))!)).toBeUndefined();
 
     await db.$executeRawUnsafe(`UPDATE "AxBrowserSessionBinding" SET "closedAt" = NOW() - INTERVAL '2 days' WHERE "closedAt" IS NOT NULL`);
