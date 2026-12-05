@@ -78,7 +78,8 @@ function checkRebaseLease(root, { head, base }) {
     const publication = spawnSync(process.execPath, ["/fixture/workspace.mjs", "operate", root, receipt], {
       input: JSON.stringify({ config: { ...input.config, gitlabUrl: root }, operation: { kind: "publishVerifiedRebase", input: {
         sourceProject: project, targetProject: project, workspacePath: repository, sourceBranch: "topic", targetBranch: "main",
-        sourceSha: source, targetSha: target, candidateSha: candidate, candidateTree, ...facts,
+        sourceSha: source, targetSha: target, candidateSha: candidate, candidateTree,
+        auth: { token: "synthetic-fixture-token", username: "oauth2" }, ...facts,
       } } }), encoding: "utf8", timeout: 10_000,
     });
     return { publication, receipt };

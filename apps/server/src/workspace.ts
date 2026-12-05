@@ -72,7 +72,7 @@ export interface PublishVerifiedRebaseInput {
   targetSha: string;
   candidateSha: string;
   candidateTree: string;
-  auth?: { token: string; username: string };
+  auth: { token: string; username: string };
 }
 
 export interface CommitAndPushIssueBranchResult {
@@ -426,7 +426,8 @@ export class WorkspaceProvider {
     if (![sourceSha, targetSha, candidateSha, candidateTree].every(sha => /^[a-f0-9]{40}$/.test(sha))) {
       throw new Error("AX rebase publication requires frozen Git objects");
     }
-    const auth = { ...(input.auth ?? this.gitAuth()), hardenPreparation: true, isolateConfig: true };
+    if (!input.auth?.token || !input.auth.username) throw new Error("AX rebase publication requires the authorized actor credential");
+    const auth = { ...input.auth, hardenPreparation: true, isolateConfig: true };
     const sourceRef = `refs/heads/${sourceBranch}`;
     const targetRef = `refs/heads/${targetBranch}`;
     await runGit(["check-ref-format", sourceRef], workspacePath, auth);
