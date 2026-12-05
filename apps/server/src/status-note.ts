@@ -1,5 +1,7 @@
 import type { Task } from "@ci-agent/shared";
+import { axPublicMrQuestionFromTask } from "./ax-public-mr-question.ts";
 import { classifyGitLabReportError, nextReportDelayMs, type GitLabReporter } from "./reporter.ts";
+import { isAxMergeRequestAsk } from "./runner-route.ts";
 import type { TaskStore, UpdateTaskPatch } from "./store.ts";
 
 const STATUS_NOTE_WRITEBACK_TIMEOUT_MS = 45_000;
@@ -654,6 +656,9 @@ async function enqueueTerminalStatusNoteRetry(
 
 function shouldCreateQueuedStatusNote(task: Task): boolean {
   if (task.privateReviewQuestion) return false;
+  if (task.trigger === "SESSION_ASK") {
+    return isAxMergeRequestAsk(task) && Boolean(axPublicMrQuestionFromTask(task));
+  }
   return task.trigger === "MR_ASSIGNED_REVIEW" ||
     task.trigger === "MR_UPDATED_REVIEW" ||
     task.trigger === "MR_AUTO_FIX" ||

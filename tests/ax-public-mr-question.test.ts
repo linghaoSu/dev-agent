@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { queueAxPublicMrQuestion } from "../apps/server/src/http/ax-public-mr-question.ts";
 import { matchesAxPublicMrQuestionCommand } from "../apps/server/src/ax-public-mr-question.ts";
+import { GitLabReporter } from "../apps/server/src/reporter.ts";
+import { claimQueuedStatusNoteCreation, drainAxStatusNoteWork, enableAxStatusNoteDrain } from "../apps/server/src/status-note.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 
 type Request = Parameters<typeof queueAxPublicMrQuestion>[0];
@@ -46,6 +48,51 @@ async function fixture() {
 }
 
 describe("AX public MR question admission", () => {
+  it("reserves one original status note and reuses it for the answer across webhook replays", async () => {
+    const f = await fixture();
+    const { store } = f.request;
+    enableAxStatusNoteDrain(store);
+    const createMergeRequestNote = vi.fn(async () => ({ id: 101 }));
+    const updateMergeRequestNote = vi.fn(async () => {});
+    const reporter = new GitLabReporter({ createMergeRequestNote, updateMergeRequestNote, createIssueNote: async () => {} }, "https://agent.example.com");
+    const request = { ...f.request, statusReporter: reporter };
+    const queued = await queueAxPublicMrQuestion(request);
+    expect(queued.status).toBe("queued");
+    const taskId = String(queued.taskId);
+    expect(await queueAxPublicMrQuestion(request)).toEqual(queued);
+    await drainAxStatusNoteWork(store, taskId);
+    expect((await store.getTask(taskId))?.statusNoteId).toBe("101");
+    expect(createMergeRequestNote).toHaveBeenCalledTimes(1);
+    const task = await store.updateTask(taskId, { status: "COMPLETED" });
+    await reporter.reportSuccess(task, [JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "A synthetic answer" } })]);
+    expect(await queueAxPublicMrQuestion(request)).toEqual(queued);
+    expect(createMergeRequestNote).toHaveBeenCalledTimes(1);
+    expect(f.enqueue).toHaveBeenCalledTimes(1);
+    expect(updateMergeRequestNote).toHaveBeenCalledTimes(1);
+    expect(updateMergeRequestNote).toHaveBeenCalledWith(expect.objectContaining({
+      projectId: 42, mergeRequestIid: 8, noteId: "101", body: expect.stringContaining("A synthetic answer"),
+    }));
+  });
+
+  it.each(["legacy", "private", "docker"])("keeps %s questions outside queued status-note creation", async kind => {
+    const f = await fixture();
+    const { store } = f.request;
+    const queued = await queueAxPublicMrQuestion(f.request);
+    const taskId = String(queued.taskId);
+    const task = await store.getTask(taskId);
+    expect(task).toBeDefined();
+    if (kind === "private") {
+      // The queued note helper must refuse even when every other public pin is present.
+      vi.spyOn(store, "getTask").mockResolvedValue({ ...task!, privateReviewQuestion: true });
+    } else {
+      const payload = { ...(task!.payload as Record<string, unknown>) };
+      if (kind === "legacy") delete payload.axPublicMrQuestion;
+      else payload.runnerRoute = "docker";
+      await store.updateTask(taskId, { payload });
+    }
+    expect(await claimQueuedStatusNoteCreation(taskId, store, { reportQueued: vi.fn() })).toBeUndefined();
+  });
+
   it("pins verified author, public source, exact revision and credential and enqueues the same note only once", async () => {
     const f = await fixture();
     const first = await queueAxPublicMrQuestion(f.request);
