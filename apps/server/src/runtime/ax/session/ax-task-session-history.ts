@@ -25,12 +25,12 @@ import { isDeepStrictEqual } from "node:util";
 import type { Task } from "@ci-agent/shared";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import type { Prisma } from "@prisma/client";
-import { readAxExecutionSessionHistory, type AxSessionHistory } from "./runtime/ax/session/history.ts";
-import { readAxMrAgentResult } from "./runtime/ax/workspace/ax-workspace-writer.ts";
-import { sameAxExecution } from "./runtime/ax/execution/checkpoint.ts";
-import { providerResolvedFromTask } from "./provider-config.ts";
-import type { TaskStore } from "./store.ts";
-import { TERMINAL_TASK_STATUSES } from "./prisma-store.ts";
+import { readAxExecutionSessionHistory, type AxSessionHistory } from "./history.ts";
+import { readAxMrAgentResult } from "../workspace/ax-workspace-writer.ts";
+import { sameAxExecution } from "../execution/checkpoint.ts";
+import { providerResolvedFromTask } from "../../../provider-config.ts";
+import type { TaskStore } from "../../../store.ts";
+import { TERMINAL_TASK_STATUSES } from "../../../prisma-store.ts";
 
 /** Why a business task gets no history; the read's own reasons (`source_history_*`) pass through as they are. */
 export type AxTaskSessionFreshReason =
