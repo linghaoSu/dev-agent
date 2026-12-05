@@ -11,7 +11,7 @@ import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { axControlClientOptions, axGuestClientOptions } from "../../apps/server/src/runtime/ax/client-options.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { startAxBrowserCommandRelay } from "../../apps/server/src/runtime/ax/browser-command-relay.ts";
-import { importAxBrowserPublisherArtifacts } from "../../apps/server/src/runtime/ax/browser-publisher-artifacts.ts";
+import { recoverWorkerAxBrowser } from "../../apps/server/src/runtime/ax/worker-browser.ts";
 import { axBrowserPublisherFramePath as framePath, createBoundAxBrowserPreviewFrames, ensureAxBrowserPublisher,
   retireAxBrowserPublisher, startAxBrowserPublisher } from "../../apps/server/src/runtime/ax/browser-publisher.ts";
 import type { TaskQueueAdapter } from "../../apps/server/src/task-queue.ts";
@@ -138,8 +138,15 @@ try {
   assert.notDeepEqual(frame.rawPayload, inventedAgentBytes);
   assert.equal((await app.inject({ url: `/api/tasks/${task.id}`, headers: { cookie } })).statusCode, 404);
   await relay.close();
-  await started.close();
-  await importAxBrowserPublisherArtifacts({ store, db, guest, config, lease, publisher });
+  const completionOwner = randomUUID();
+  await store.updateTask(task.id, { runOwner: completionOwner });
+  assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 404);
+  const recovery = { store: reopened(), ax: { guest, db }, config, taskId: task.id, runOwner: completionOwner };
+  await recoverWorkerAxBrowser({ ...recovery, runOwner: lease.runOwner });
+  assert.equal((await app.inject({ url: `/api/tasks/${task.id}`, headers: { cookie: memberCookie } }))
+    .json().browserArtifacts.available, false);
+  await recoverWorkerAxBrowser(recovery);
+  await recoverWorkerAxBrowser(recovery);
   const memberHeaders = { cookie: memberCookie };
   const taskUrl = `/api/tasks/${task.id}`;
   const artifactDetail = await app.inject({ url: taskUrl, headers: memberHeaders });
@@ -153,8 +160,6 @@ try {
   const range = await app.inject({ url: open.videoUrl, headers: { ...memberHeaders, range: "bytes=0-3" } });
   assert.equal(range.statusCode, 206);
   assert.equal(range.rawPayload.toString("hex"), "1a45dfa3");
-  assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 204);
-  await store.updateTask(task.id, { runOwner: randomUUID() });
   assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 404);
   await store.updateTask(task.id, { status: "COMPLETED" });
   await retireAxBrowserPublisher(reopened(), client, task.id);

@@ -5,7 +5,7 @@ import { activePlaywrightPreviewLease } from "../../ports/playwright-preview.ts"
 import type { TaskStore } from "../../store.ts";
 import type { WorkerAxRuntime } from "../../worker.ts";
 import { startAxBrowserCommandRelay } from "./browser-command-relay.ts";
-import { ensureAxBrowserPublisher, startAxBrowserPublisher } from "./browser-publisher.ts";
+import { ensureAxBrowserPublisher, finishAxBrowserPublisherProcess, recoverableAxBrowserPublisher, startAxBrowserPublisher } from "./browser-publisher.ts";
 import { importAxBrowserPublisherArtifacts } from "./browser-publisher-artifacts.ts";
 
 export async function startWorkerAxBrowser(input: {
@@ -47,4 +47,22 @@ export async function startWorkerAxBrowser(input: {
     await browser.close().catch(() => undefined);
     throw error;
   }
+}
+
+/** Finish the already-started publisher after the new worker settles the recorded agent execution. */
+export async function recoverWorkerAxBrowser(input: {
+  store: TaskStore;
+  ax: Pick<WorkerAxRuntime, "guest" | "db">;
+  config: AppConfig;
+  taskId: string;
+  runOwner: string;
+}): Promise<void> {
+  const { store, ax, config, taskId, runOwner } = input;
+  const task = await store.getTask(taskId);
+  if (!task) return;
+  const publisher = recoverableAxBrowserPublisher(task);
+  if (!publisher || activePlaywrightPreviewLease(task)?.runOwner !== runOwner) return;
+  await finishAxBrowserPublisherProcess(ax.guest, publisher.ref, publisher.processId);
+  await importAxBrowserPublisherArtifacts({ store, db: ax.db, guest: ax.guest, config,
+    lease: publisher.lease, publisher: publisher.ref, completionOwner: runOwner });
 }

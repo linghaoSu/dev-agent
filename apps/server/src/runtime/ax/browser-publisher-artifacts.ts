@@ -1,5 +1,5 @@
 import { createWriteStream } from "node:fs";
-import { mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -18,6 +18,7 @@ import { axBrowserPublisherRefForRun } from "./browser-publisher.ts";
 
 const remoteRoot = "/workspace/browser-artifacts";
 const maxIndexBytes = 1024 * 1024;
+const importReceipt = ".ax-publisher";
 
 /** Import finalized Playwright files only from the publisher bound to the claiming run. */
 export async function importAxBrowserPublisherArtifacts(input: {
@@ -27,16 +28,24 @@ export async function importAxBrowserPublisherArtifacts(input: {
   config: Pick<AppConfig, "browserArtifactRoot">;
   lease: PlaywrightPreviewLease;
   publisher: AxTaskRef;
+  completionOwner?: string;
   signal?: AbortSignal;
 }): Promise<void> {
-  const { store, db, guest, config, lease, publisher, signal } = input;
+  const { store, db, guest, config, lease, publisher, completionOwner = lease.runOwner, signal } = input;
   const task = await store.getTask(lease.taskId);
   const bound = task && axBrowserPublisherRefForRun(task, lease);
   const root = config.browserArtifactRoot;
   if (!task || !root || (task.generation ?? 1) !== lease.generation ||
-      !(task.status === "CANCELLED" || (task.status === "RUNNING" && task.runOwner === lease.runOwner)) ||
+      !(task.status === "CANCELLED" || (task.status === "RUNNING" && task.runOwner === completionOwner)) ||
       !bound || bound.name !== publisher.name || bound.atespace !== publisher.atespace) return;
   const target = browserTaskArtifactDir(task, config)!;
+  const receipt = publisher.name + "\n";
+  const publishedByThisPublisher = async () =>
+    (await readFile(path.join(target, importReceipt), "utf8").catch(error => {
+      if (error.code === "ENOENT") return;
+      throw error;
+    })) === receipt;
+  if (await publishedByThisPublisher()) return;
   await mkdir(path.dirname(target), { recursive: true });
   const stage = await mkdtemp(path.join(root, ".ax-playwright-"));
   try {
@@ -51,6 +60,7 @@ export async function importAxBrowserPublisherArtifacts(input: {
       if (operation.videoPath) files.add(operation.videoPath);
     }
     for (const file of files) await copyArtifact(file);
+    await writeFile(path.join(stage, importReceipt), receipt, { mode: 0o600 });
 
     await db.$transaction(async tx => {
       await tx.$queryRaw(Prisma.sql`SELECT id FROM "Task" WHERE id = ${task.id} FOR UPDATE`);
@@ -61,12 +71,12 @@ export async function importAxBrowserPublisherArtifacts(input: {
       signal?.throwIfAborted();
       const currentPublisher = row && axBrowserPublisherRefForRun({ id: task.id, payload: row.payloadJson as Task["payload"] }, lease);
       const eligible = row?.status === "CANCELLED" || (row?.status === "RUNNING" &&
-        row.runOwner === lease.runOwner && row.runClaimUntil && row.runClaimUntil > await databaseClock(tx));
+        row.runOwner === completionOwner && row.runClaimUntil && row.runClaimUntil > await databaseClock(tx));
       if (!row || (row.generation ?? 1) !== lease.generation || !eligible ||
           !currentPublisher || currentPublisher.name !== publisher.name || currentPublisher.atespace !== publisher.atespace) {
         throw new Error("AX browser artifacts lost their task claim before publication");
       }
-      await rename(stage, target);
+      if (!await publishedByThisPublisher()) await rename(stage, target);
     });
   } finally {
     await rm(stage, { recursive: true, force: true });

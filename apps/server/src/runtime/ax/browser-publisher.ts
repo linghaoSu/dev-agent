@@ -19,6 +19,7 @@ interface BrowserPublisherBinding extends PlaywrightPreviewLease {
   ref: AxTaskRef;
   image: string;
   ready?: true;
+  processId?: string;
 }
 
 type PublisherStore = Pick<TaskStore, "getTask" | "setTaskPayloadKeyIfStatus">;
@@ -95,7 +96,7 @@ export async function ensureAxBrowserPublisher(input: {
 /** Start the packaged browser process only in the publisher Actor bound to this run. */
 export async function startAxBrowserPublisher(input: {
   store: PublisherStore;
-  guest: Pick<AxGuestClient, "startProcess" | "followProcess" | "writeProcessInput" | "stopProcess">;
+  guest: Pick<AxGuestClient, "startProcess" | "getProcess" | "followProcess" | "writeProcessInput" | "stopProcess">;
   lease: PlaywrightPreviewLease;
   ref: AxTaskRef;
   policy: PlaywrightTaskBrowserPolicy;
@@ -118,20 +119,45 @@ export async function startAxBrowserPublisher(input: {
   try {
     const env = await readPublisherCommandEnvironment(guest, ref, processId, lease.taskId, signal);
     if (!await store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner: lease.runOwner,
-      key: bindingKey, value: { ...saved, ready: true } satisfies BrowserPublisherBinding })) {
+      key: bindingKey, value: { ...saved, ready: true, processId } satisfies BrowserPublisherBinding })) {
       throw new Error("AX browser publisher lost its claim before recording readiness");
     }
     return {
       env,
-      async close() {
-        await guest.writeProcessInput(ref, processId, "", { close: true });
-        const { process } = await guest.followProcess(ref, processId, { timeoutMs: 35_000 });
-        if (process.exitCode !== 0) throw new Error("AX browser publisher did not finish recording cleanup");
-      },
+      close: () => finishAxBrowserPublisherProcess(guest, ref, processId),
     };
   } catch (error) {
     await guest.stopProcess(ref, processId, 35_000).catch(() => undefined);
     throw error;
+  }
+}
+
+export async function finishAxBrowserPublisherProcess(
+  guest: Pick<AxGuestClient, "getProcess" | "followProcess" | "writeProcessInput">, ref: AxTaskRef, processId: string,
+): Promise<void> {
+  let process = await guest.getProcess(ref, processId);
+  if (process.state !== "PROCESS_STATE_EXITED") {
+    try {
+      await guest.writeProcessInput(ref, processId, "", { close: true });
+    } catch (error) {
+      process = await guest.getProcess(ref, processId);
+      if (process.state !== "PROCESS_STATE_EXITED") throw error;
+    }
+    if (process.state !== "PROCESS_STATE_EXITED") {
+      ({ process } = await guest.followProcess(ref, processId, { timeoutMs: 35_000 }));
+    }
+  }
+  if (process.processId !== processId || process.exitCode !== 0) {
+    throw new Error("AX browser publisher did not finish recording cleanup");
+  }
+}
+
+export function recoverableAxBrowserPublisher(task: Task) {
+  const binding = publisherBinding(task);
+  if (savedRunnerRoute(task) === "ax" && binding?.ready && typeof binding.processId === "string" &&
+      binding.generation === (task.generation ?? 1)) {
+    return { lease: { taskId: task.id, generation: binding.generation, runOwner: binding.runOwner },
+      ref: binding.ref, processId: binding.processId };
   }
 }
 

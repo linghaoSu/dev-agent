@@ -15,6 +15,7 @@ on:
       - 'codex/publish-ax-playwright-recordings'
       - 'codex/attach-ax-publisher-to-worker'
       - 'codex/unify-playwright-deployment-policy'
+      - 'codex/retain-ax-browser-recordings-on-cancellation'
     paths:
       - '.github/workflows/ax-data-cache.yml'
       - 'fixtures/ax-cache/**'

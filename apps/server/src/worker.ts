@@ -2078,7 +2078,13 @@ export class Worker {
               await browser?.complete(false).catch(() => undefined);
               throw error;
             }
-            await browser?.complete(!options.abortSignal?.aborted);
+            if (browser) {
+              await browser.complete(!options.abortSignal?.aborted);
+            } else if (nativeProvider && executionTask.runnerExecution && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
+              await (await import("./runtime/ax/worker-browser.ts")).recoverWorkerAxBrowser({
+                store: this.store, ax, config: this.config, taskId: executionTask.id, runOwner,
+              });
+            }
             if (capturedOutput && captured) {
               // One by one: a spread of many short chunks would exceed the engine's argument limit (!662 review).
               for (const entry of capturedOutput.entries()) captured.push(entry);
