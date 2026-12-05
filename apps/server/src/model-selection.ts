@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
+import type { AgentModelPreference } from "@ci-agent/runner";
 import type { AgentName } from "@ci-agent/shared";
 
 import { isAgentName } from "./default-agent.ts";
@@ -30,11 +31,7 @@ const MODELS_FILE = "models.json";
  * model: files written by older builds hold a bare string, and rewriting them
  * on read would turn a GET into a disk write.
  */
-export interface AgentModelChoice {
-  model?: string;
-  /** Reasoning-effort knob, per-CLI vocabulary — see `AGENT_EFFORT_OPTIONS`. */
-  effort?: string;
-}
+export type AgentModelChoice = AgentModelPreference;
 
 export type ModelSelection = Partial<Record<AgentName, AgentModelChoice>>;
 
@@ -200,28 +197,4 @@ export async function replaceModelSelection(
     await writeJsonFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`);
     return next;
   });
-}
-
-/**
- * What a launch must carry to make `agent` use this choice. Returns nothing
- * when neither field is set so the CLI defaults apply untouched.
- *
- * `effort` is emitted even for a copilot-routed launch (the caller passes only
- * the effort then): it is a local CLI knob, not part of the upstream catalog id.
- */
-export function modelInjection(agent: AgentName, choice: AgentModelChoice | undefined): {
-  args: string[];
-  codexConfigOverrides: string[];
-} {
-  const args: string[] = [];
-  const codexConfigOverrides: string[] = [];
-  if (!choice) return { args, codexConfigOverrides };
-  if (agent === "codex") {
-    if (choice.model) codexConfigOverrides.push(`model=${choice.model}`);
-    if (choice.effort) codexConfigOverrides.push(`model_reasoning_effort=${choice.effort}`);
-    return { args, codexConfigOverrides };
-  }
-  if (choice.model) args.push("--model", choice.model);
-  if (choice.effort && agent !== "cursor") args.push(agent === "opencode" ? "--variant" : "--effort", choice.effort);
-  return { args, codexConfigOverrides };
 }
