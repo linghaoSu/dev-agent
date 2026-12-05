@@ -264,7 +264,8 @@ async function scenario(complete: boolean, receipt?: "recover" | "closed") {
       assert.equal(stopped.Running, false);
       assert.equal(stopped.ExitCode, 0);
       const spoolFile = join(root, "workspaces", ".docker-retained-exec-v2", `${binding.execId}.json`);
-      const proof = JSON.parse(await readFile(spoolFile, "utf8"));
+      const sealedBytes = await readFile(spoolFile);
+      const proof = JSON.parse(sealedBytes.toString("utf8"));
       assert.equal(proof.version, 2);
       assert.equal(proof.binding.execId, binding.execId);
       assert.equal(proof.binding.commandHash, binding.commandHash);
@@ -272,6 +273,10 @@ async function scenario(complete: boolean, receipt?: "recover" | "closed") {
       assert.equal(proof.binding.headSha, git.head);
       assert.match(Buffer.from(proof.stdout.encoded, "base64").toString("utf8"), /Runtime token: \[REDACTED\]/u);
       assert.equal((await store.getTask(task.id))?.status, "RUNNING");
+      const assembly = await prepareDockerRetainedExecAssembly({ workspaceRoot: join(root, "workspaces"), db: storeClient });
+      assert(assembly);
+      await assembly.reapTerminalReceipts();
+      assert.deepEqual(await readFile(spoolFile), sealedBytes);
 
       const liveLogs = async () => (await store.getLogs(task.id)).filter(log => log.stream === "stdout" || log.stream === "stderr");
       const originalLogs = await observe("original live stdout and stderr persisted", async () => {
@@ -322,6 +327,12 @@ async function scenario(complete: boolean, receipt?: "recover" | "closed") {
       assert.equal(await db.dockerRetainedReviewTranscript.count({ where: { taskId: task.id } }), 0);
       await assert.rejects(readFile(spoolFile), { code: "ENOENT" });
       assert.equal(docker("exec", original.id, "cat", "/tmp/retained-worker-starts"), original.lines);
+      // Recreate the file that would have survived a crash just after the
+      // durable terminal update. It is no longer needed to report or recover.
+      await writeFile(spoolFile, sealedBytes, { flag: "wx", mode: 0o600 });
+      await assembly.reapTerminalReceipts();
+      await assert.rejects(readFile(spoolFile), { code: "ENOENT" });
+      console.log("Reaped a sealed receipt left behind after durable task completion");
       console.log("Opt-in Worker reclaimed one sealed Engine Exec, reconciled one redacted report, and released both receipts");
       return;
     }

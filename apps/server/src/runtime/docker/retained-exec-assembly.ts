@@ -114,17 +114,29 @@ export async function prepareDockerRetainedExecAssembly(input: {
     return bound && receiptBinding(bound.intent);
   });
 
+  async function readTerminalBinding(taskId: string, originalOwner?: string): Promise<RetainedExecBinding | undefined> {
+    const [row] = await db.$queryRaw<Array<{ intent: RetainedIntent }>>`
+      SELECT "dockerRetainedExecutionJson" AS intent FROM "Task" WHERE id = ${taskId}
+        AND status IN ('COMPLETED', 'COMPLETED_WITH_POLICY_VIOLATION', 'FAILED', 'FAILED_POLICY',
+          'CANCELLED', 'SUPERSEDED', 'BLOCKED_AUTH', 'BLOCKED_CREDENTIAL_SCOPE')
+        AND trigger = 'SLASH_REVIEW' AND agent = 'codex'
+        AND "dockerRetainedExecutionJson"->>'taskId' = ${taskId}
+        AND (${originalOwner ?? null}::text IS NULL OR "dockerRetainedExecutionJson"->>'runOwner' = ${originalOwner ?? null}::text)
+        AND "dockerRetainedExecutionJson" ? 'execId'`;
+    if (row?.intent.taskId === taskId) return receiptBinding(row.intent);
+  }
+
   return {
     runner: new DockerAgentRunner(undefined, engine, observe),
     async releaseTerminal(taskId: string, originalOwner?: string): Promise<void> {
-      const [row] = await db.$queryRaw<Array<{ intent: RetainedIntent }>>`
-        SELECT "dockerRetainedExecutionJson" AS intent FROM "Task" WHERE id = ${taskId}
-          AND status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'SUPERSEDED', 'BLOCKED_AUTH', 'BLOCKED_CREDENTIAL_SCOPE')
-          AND trigger = 'SLASH_REVIEW' AND agent = 'codex'
-          AND "dockerRetainedExecutionJson"->>'taskId' = ${taskId}
-          AND (${originalOwner ?? null}::text IS NULL OR "dockerRetainedExecutionJson"->>'runOwner' = ${originalOwner ?? null}::text)
-          AND "dockerRetainedExecutionJson" ? 'execId'`;
-      if (row?.intent.taskId === taskId) await receipts.remove(receiptBinding(row.intent));
+      const binding = await readTerminalBinding(taskId, originalOwner);
+      if (binding) await receipts.remove(binding);
+    },
+    async reapTerminalReceipts(): Promise<void> {
+      for await (const sealed of receipts.sealedBindings()) {
+        const binding = await readTerminalBinding(sealed.taskId, sealed.originalOwner);
+        if (binding && isDeepStrictEqual(sealed, binding)) await receipts.remove(binding);
+      }
     },
     async recover(taskId: string, runOwner: string, signal: AbortSignal) {
       signal.throwIfAborted();

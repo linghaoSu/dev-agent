@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { link, open, realpath, stat, unlink } from "node:fs/promises";
+import { link, open, opendir, realpath, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ObserveBoundRetainedExec } from "@ci-agent/runner";
@@ -74,10 +74,36 @@ export function createRetainedExecReceipts(root: string, engine: RetainedExecEng
         !/^sha256:[0-9a-f]{64}$/.test(binding.imageId) || !/^[0-9a-f]{40}$/.test(binding.headSha) ||
         !binding.taskId || !binding.originalOwner || !path.isAbsolute(binding.workspacePath) ||
         root === binding.workspacePath || root.startsWith(`${binding.workspacePath}/`)) throw new Error("Invalid retained exec binding");
+    await assertPrivateSpool();
+    return path.join(root, `${binding.execId}.json`);
+  }
+
+  async function assertPrivateSpool() {
     const storage = await stat(root);
     if (await realpath(root) !== root || !storage.isDirectory() || storage.uid !== process.getuid?.() ||
         (storage.mode & 0o777) !== 0o700) throw new Error("Retained exec spool is not private");
-    return path.join(root, `${binding.execId}.json`);
+  }
+
+  async function readStoredResult(filename: string): Promise<StoredResult | undefined> {
+    const file = await open(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (!file) return undefined;
+    try {
+      const entry = await file.stat();
+      if (!entry.isFile() || entry.uid !== process.getuid?.() || (entry.mode & 0o777) !== 0o600 ||
+          entry.size <= 0 || entry.size > encodedLimit) throw new Error("Retained exec receipt is unsafe or exceeded its read budget");
+      const bytes = Buffer.alloc(entry.size + 1);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+        if (!bytesRead) break;
+        offset += bytesRead;
+      }
+      if (offset !== entry.size) throw new Error("Retained exec receipt changed while reading");
+      return JSON.parse(bytes.subarray(0, offset).toString("utf8")) as StoredResult;
+    } finally { await file.close(); }
   }
 
   async function inspectExit(binding: RetainedExecBinding): Promise<number | undefined> {
@@ -138,26 +164,8 @@ export function createRetainedExecReceipts(root: string, engine: RetainedExecEng
     async read(binding: RetainedExecBinding, assertHeld: () => Promise<void>): Promise<ExecResult | undefined> {
       await assertHeld();
       const filename = await receiptFile(binding);
-      const file = await open(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return undefined;
-        throw error;
-      });
-      if (!file) return undefined;
-      let stored: StoredResult;
-      try {
-        const entry = await file.stat();
-        if (!entry.isFile() || entry.uid !== process.getuid?.() || (entry.mode & 0o777) !== 0o600 ||
-            entry.size <= 0 || entry.size > encodedLimit) throw new Error("Retained exec receipt is unsafe or exceeded its read budget");
-        const bytes = Buffer.alloc(entry.size + 1);
-        let offset = 0;
-        while (offset < bytes.length) {
-          const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
-          if (!bytesRead) break;
-          offset += bytesRead;
-        }
-        if (offset !== entry.size) throw new Error("Retained exec receipt changed while reading");
-        stored = JSON.parse(bytes.subarray(0, offset).toString("utf8")) as StoredResult;
-      } finally { await file.close(); }
+      const stored = await readStoredResult(filename);
+      if (!stored) return undefined;
       if (stored?.version !== version || !isDeepStrictEqual(stored.binding, binding)) throw new Error("Retained exec receipt binding changed");
       const decode = (stream: EncodedStream) => {
         if (typeof stream?.encoded !== "string" || typeof stream.sha256 !== "string") throw new Error("Invalid retained exec output");
@@ -171,6 +179,15 @@ export function createRetainedExecReceipts(root: string, engine: RetainedExecEng
       if (exitCode === undefined || stored.exitCode !== exitCode) throw new Error("Retained exec exit proof changed");
       await assertHeld();
       return { stdout, stderr, exitCode };
+    },
+    async *sealedBindings(): AsyncGenerator<RetainedExecBinding> {
+      await assertPrivateSpool();
+      for await (const entry of await opendir(root)) {
+        if (!entry.isFile() || !/^[0-9a-f]{64}\.json$/.test(entry.name)) continue;
+        const stored = await readStoredResult(path.join(root, entry.name)).catch(() => undefined);
+        if (stored?.version === version && typeof stored.binding?.taskId === "string" &&
+            entry.name === `${stored.binding.execId}.json`) yield stored.binding;
+      }
     },
     async remove(binding: RetainedExecBinding): Promise<void> {
       await unlink(await receiptFile(binding)).catch((error: NodeJS.ErrnoException) => {
