@@ -8,7 +8,7 @@ import { acquireAxCredentialReservation, axNativeCredentialKey, bindAxCredential
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
 import { suspendIdleAxTaskSandboxes } from "../apps/server/src/ax-retention.ts";
-import { axSessionExecutionId } from "../apps/server/src/ax-session-runtime.ts";
+import { axSessionExecutionId } from "../apps/server/src/runtime/ax/session/runtime.ts";
 import { cleanupTaskAxNativeAgent, runTaskAxNativeAgent, taskAxAgentExecutionId } from "../apps/server/src/ax-task-agent.ts";
 import { createTaskRedactor } from "../packages/shared/src/secret-redaction.ts";
 import { PrismaTaskControlStore, taskControlHash } from "../apps/server/src/task-control.ts";

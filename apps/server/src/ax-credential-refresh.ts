@@ -19,7 +19,7 @@ import { sameAxExecution } from "./ax-execution.ts";
 import { writeSecretFile } from "./file-write-queue.ts";
 import { credentialServerDir } from "./credential-dirs.ts";
 import { clearCredentialVerification } from "./credential-verify.ts";
-import { axSessionStoppedForCleanup, ownedAxSessionRuntime, readAxSessionCheckpoint } from "./ax-session-runtime.ts";
+import { axSessionStoppedForCleanup, ownedAxSessionRuntime, readAxSessionCheckpoint } from "./runtime/ax/session/runtime.ts";
 import { assertControlledBootstrapFailure, assertControlledRuntimeTransition, type ControlledRuntimeRecord } from "./task-control-runtime.ts";
 import { codexBridgeBindingHash } from "../../../packages/runner/src/codex-controlled-bridge.ts";
 import { validateCodexControlledEnvironment } from "../../../docker/codex-controlled-environment.mjs";

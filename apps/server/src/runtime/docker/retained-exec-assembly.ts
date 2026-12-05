@@ -1,0 +1,153 @@
+import { execFile } from "node:child_process";
+import { lstat, mkdir, realpath } from "node:fs/promises";
+import path from "node:path";
+import { isDeepStrictEqual, promisify } from "node:util";
+import { DockerAgentRunner, type ObserveBoundRetainedExec } from "@ci-agent/runner";
+import { localPrivateDockerEngineId, permitsDefaultLocalDockerEndpoint } from "@ci-agent/runner/src/docker-private-evidence.ts";
+import { inertSecretRedactor } from "@ci-agent/shared";
+import { databaseClock, type PrismaTaskStoreClient } from "../../prisma-store.ts";
+import type { DockerRetainedExecutionIntent } from "../../store.ts";
+import { createLocalDockerControlledDriver } from "../../task-control-runtime.ts";
+import { consumeRetainedExecReceipt } from "./retained-exec-consumption.ts";
+import { createRetainedExecReceipts, observeRetainedExecReceipt, type RetainedExecBinding } from "./retained-exec-receipt.ts";
+
+const socket = "/var/run/docker.sock";
+const spoolName = ".docker-retained-exec-v2";
+const readDockerCli = promisify(execFile);
+type RetainedIntent = DockerRetainedExecutionIntent & { execId: string; commandHash: string };
+
+function receiptBinding({ taskId, runOwner: originalOwner, containerId, imageId, execId, commandHash, workspacePath, headSha }: RetainedIntent): RetainedExecBinding {
+  return { taskId, originalOwner, containerId, imageId, execId, commandHash, workspacePath, headSha };
+}
+
+function full(value: unknown, pattern: RegExp): value is string {
+  return typeof value === "string" && pattern.test(value);
+}
+
+async function prepareSpool(workspaceRoot: string) {
+  const uid = process.getuid?.();
+  if (uid === undefined || !path.isAbsolute(workspaceRoot) || path.resolve(workspaceRoot) !== workspaceRoot) {
+    throw new Error("Retained Docker receipt root is unavailable");
+  }
+  const parent = await lstat(workspaceRoot);
+  if (!parent.isDirectory() || parent.uid !== uid || (parent.mode & 0o022) !== 0 || await realpath(workspaceRoot) !== workspaceRoot) {
+    throw new Error("Retained Docker receipt parent is unsafe");
+  }
+  // Production Compose already persists the workspace root. Runner mounts
+  // are per checkout. This reserved sibling is never passed to the container.
+  const spool = path.join(workspaceRoot, spoolName);
+  await mkdir(spool, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "EEXIST") throw error;
+  });
+  const entry = await lstat(spool);
+  if (!entry.isDirectory() || entry.uid !== uid || (entry.mode & 0o777) !== 0o700 || await realpath(spool) !== spool) {
+    throw new Error("Retained Docker receipt spool is unsafe");
+  }
+  return spool;
+}
+
+async function localEngineMatchesCli(): Promise<boolean> {
+  const endpoint = `unix://${socket}`;
+  try {
+    if (!permitsDefaultLocalDockerEndpoint() || !(await lstat(socket)).isSocket()) return false;
+    const read = async (args: string[]) => {
+      const invoke = async () => (await readDockerCli("docker", args, { timeout: 3_000, maxBuffer: 64 * 1024 })).stdout.trim();
+      return invoke().catch(() => invoke());
+    };
+    const context = await read(["context", "show"]);
+    if (context !== "default" || await read(["context", "inspect", "--format", "{{.Endpoints.docker.Host}}", context]) !== endpoint) return false;
+    // Do not load the hosted Engine with two simultaneous info requests.
+    const cliId = await read(["info", "--format", "{{.ID}}"]);
+    const socketId = await localPrivateDockerEngineId();
+    return full(cliId, /^[a-zA-Z0-9:_-]{16,128}$/) && cliId === socketId;
+  } catch {
+    return false;
+  }
+}
+
+/** Paired observer and reader for startup assembly with transactional
+ * consumption. The caller must enable both paths together. */
+export async function prepareDockerRetainedExecAssembly(input: {
+  workspaceRoot: string;
+  db: Pick<PrismaTaskStoreClient, "$queryRaw" | "$transaction">;
+}) {
+  const { workspaceRoot, db } = input;
+  if (!await localEngineMatchesCli()) return undefined;
+  const spool = await prepareSpool(workspaceRoot).catch(() => undefined);
+  if (!spool) return undefined;
+  const engine = createLocalDockerControlledDriver(socket);
+  const receipts = createRetainedExecReceipts(spool, engine, undefined, 2);
+
+  // The original owner is stored inside the intent. A different current
+  // owner may inspect it only after reclaiming the exact execution phase.
+  async function readIntent(taskId: string, owner: string | undefined) {
+    const [row] = await db.$queryRaw<Array<{
+      intent: unknown; containerName: string; workspacePath: string; headSha: string; generation: number;
+    }>>`
+      SELECT "dockerRetainedExecutionJson" AS intent, "containerId" AS "containerName",
+        "workspacePath", "headSha", COALESCE(generation, 1) AS generation
+      FROM "Task" WHERE id = ${taskId} AND status = 'RUNNING' AND "workerPhase" = 'EXECUTING'
+        AND trigger = 'SLASH_REVIEW' AND agent = 'codex' AND "mergeRequestIid" IS NOT NULL AND NOT "privateReviewQuestion"
+        AND "payloadJson"#>>'{providerResolved,actual}' = 'copilot'
+        AND ("payloadJson"->>'runnerRoute' = 'docker' OR NOT ("payloadJson" ? 'runnerRoute'))
+        AND ("payloadJson"#>>'{runnerSandbox,backend}') IS DISTINCT FROM 'ax'
+        AND NOT ("payloadJson" ? 'runnerControlledBackend' OR "payloadJson" ? 'runnerControlledStop')
+        AND "runOwner" IS NOT NULL AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+        AND "runnerExecutionJson" IS NULL AND jsonb_typeof("dockerRetainedExecutionJson") = 'object'
+        AND NOT ("dockerRetainedExecutionJson" ? 'consumed')
+        AND "runOwner" = COALESCE(${owner ?? null}::text, "dockerRetainedExecutionJson"->>'runOwner')`;
+    if (!row?.intent || typeof row.intent !== "object") return;
+    const intent = row.intent as Partial<RetainedIntent>;
+    if (intent.taskId !== taskId || typeof intent.runOwner !== "string" || !intent.runOwner ||
+        !intent.containerName || intent.containerName !== row.containerName ||
+        !full(intent.containerId, /^[a-f0-9]{64}$/) || !full(intent.imageId, /^sha256:[a-f0-9]{64}$/) ||
+        !full(intent.execId, /^[a-f0-9]{64}$/) || !full(intent.commandHash, /^[a-f0-9]{64}$/) ||
+        !full(intent.headSha, /^[a-f0-9]{40}$/) || intent.headSha !== row.headSha ||
+        typeof intent.workspacePath !== "string" || intent.workspacePath !== row.workspacePath ||
+        path.resolve(intent.workspacePath) !== intent.workspacePath || path.dirname(intent.workspacePath) !== workspaceRoot ||
+        intent.workspacePath === spool) return;
+    return { intent: intent as RetainedIntent, generation: row.generation };
+  }
+
+  const observe: ObserveBoundRetainedExec = observeRetainedExecReceipt(receipts, async identity => {
+    const bound = await readIntent(identity.taskId, undefined);
+    return bound && receiptBinding(bound.intent);
+  });
+
+  return {
+    runner: new DockerAgentRunner(undefined, engine, observe),
+    async releaseTerminal(taskId: string, originalOwner?: string): Promise<void> {
+      const [row] = await db.$queryRaw<Array<{ intent: RetainedIntent }>>`
+        SELECT "dockerRetainedExecutionJson" AS intent FROM "Task" WHERE id = ${taskId}
+          AND status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'SUPERSEDED', 'BLOCKED_AUTH', 'BLOCKED_CREDENTIAL_SCOPE')
+          AND trigger = 'SLASH_REVIEW' AND agent = 'codex'
+          AND "dockerRetainedExecutionJson"->>'taskId' = ${taskId}
+          AND (${originalOwner ?? null}::text IS NULL OR "dockerRetainedExecutionJson"->>'runOwner' = ${originalOwner ?? null}::text)
+          AND "dockerRetainedExecutionJson" ? 'execId'`;
+      if (row?.intent.taskId === taskId) await receipts.remove(receiptBinding(row.intent));
+    },
+    async recover(taskId: string, runOwner: string, signal: AbortSignal) {
+      signal.throwIfAborted();
+      const bound = await readIntent(taskId, runOwner);
+      if (!bound) return "fenced" as const;
+      const { intent, generation } = bound;
+      const completedAt = (await databaseClock(db)).toISOString();
+      const result = await consumeRetainedExecReceipt({
+        db, receipts, intent, runOwner, apply: async () => {},
+        // This reader accepts only a version-two receipt sealed by the original owner.
+        redactor: inertSecretRedactor,
+        finalizeReview: { status: "FROM_EXIT", generation, completedAt },
+        assertHeld: async () => {
+          signal.throwIfAborted();
+          if (!isDeepStrictEqual(await readIntent(taskId, runOwner), bound)) {
+            throw new Error("Retained Docker execution claim or binding changed");
+          }
+        },
+      });
+      if (typeof result === "object") {
+        await receipts.remove(receiptBinding(intent)).catch(() => undefined);
+      }
+      return result;
+    },
+  };
+}

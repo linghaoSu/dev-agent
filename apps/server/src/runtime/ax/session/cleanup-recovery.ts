@@ -11,7 +11,7 @@ import { AX_SESSION_RECOVERY_PREDECESSOR_V2_SCRIPT, AX_SESSION_RECOVERY_PREDECES
 import { AX_SESSION_CLEANUP_FAILURE_STAGES, MAX_AX_SESSION_CLEANUP_ATTEMPTS,
   checkpointAxSessionRuntime, ownedClosedAxSessionRuntime, readAxSessionCheckpoint, type AxSessionCheckpoint, type AxSessionCleanupAttempt,
   type AxSessionCleanupRecovery, assertAxSessionSandbox,
-} from "../../../ax-session-runtime.ts";
+} from "./runtime.ts";
 
 const digest = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const commandHash = (command: string[]) => digest(JSON.stringify(command));

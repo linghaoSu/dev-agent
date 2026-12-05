@@ -46,15 +46,16 @@ interface ReceiptConsumption {
 }
 
 type FinalizeReview = Omit<FinalizeMergeRequestReviewTaskInput, "taskId" | "runOwner"> & { generation: number };
+type FinalizeFromExit = Pick<FinalizeReview, "generation" | "completedAt"> & { status: "FROM_EXIT" };
 type FinalizedReceipt = { status: "applied"; finalized: FinalizeMergeRequestReviewTaskResult };
 type ReceiptResult = "pending" | "fenced" | "applied";
 
 /** The callback only writes database state. On rollback, neither the receipt
  * consumption nor finalization is visible. External reporting starts after commit. */
-export function consumeRetainedExecReceipt(input: ReceiptConsumption & { finalizeReview: FinalizeReview }):
+export function consumeRetainedExecReceipt(input: ReceiptConsumption & { finalizeReview: FinalizeReview | FinalizeFromExit }):
   Promise<"pending" | "fenced" | FinalizedReceipt>;
 export function consumeRetainedExecReceipt(input: ReceiptConsumption & { finalizeReview?: never }): Promise<ReceiptResult>;
-export async function consumeRetainedExecReceipt(input: ReceiptConsumption & { finalizeReview?: FinalizeReview }):
+export async function consumeRetainedExecReceipt(input: ReceiptConsumption & { finalizeReview?: FinalizeReview | FinalizeFromExit }):
   Promise<ReceiptResult | FinalizedReceipt> {
   const { db, intent, runOwner } = input;
   const proof = await input.receipts.read({
@@ -62,7 +63,12 @@ export async function consumeRetainedExecReceipt(input: ReceiptConsumption & { f
     execId: intent.execId, commandHash: intent.commandHash, workspacePath: intent.workspacePath, headSha: intent.headSha,
   }, input.assertHeld);
   if (!proof) return "pending";
-  const finalizeReview = input.finalizeReview;
+  const request = input.finalizeReview;
+  const finalizeReview: FinalizeReview | undefined = request?.status === "FROM_EXIT"
+    ? { generation: request.generation, completedAt: request.completedAt,
+      ...(proof.exitCode === 0 ? { status: "COMPLETED" } :
+        { status: "FAILED", errorMessage: `Agent exited with code ${proof.exitCode}` }) }
+    : request;
   if (finalizeReview && (!Number.isSafeInteger(finalizeReview.generation) || finalizeReview.generation < 1 ||
       (proof.exitCode !== 0 && finalizeReview.status === "COMPLETED"))) return "fenced";
 

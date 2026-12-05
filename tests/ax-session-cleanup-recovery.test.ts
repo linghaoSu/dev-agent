@@ -7,7 +7,7 @@ import { buildAxSessionRecoveryCommand } from "../apps/server/src/runtime/ax/ses
 import { AX_SESSION_RECOVERY_PREDECESSOR_SCRIPT, AX_SESSION_RECOVERY_PREDECESSOR_SCRIPT_SHA256 } from "../apps/server/src/runtime/ax/session/recovery-predecessor.ts";
 import { AX_SESSION_RECOVERY_PREDECESSOR_V2_SCRIPT, AX_SESSION_RECOVERY_PREDECESSOR_V2_SCRIPT_SHA256 } from "../apps/server/src/runtime/ax/session/recovery-predecessor-v2.ts";
 import { axSessionExecutionId, axSessionSandboxName, checkpointAxSessionRuntime, readAxSessionCheckpoint,
-  type AxSessionCheckpoint, type AxSessionCleanupAttempt, type AxSessionCleanupFailedAttempt } from "../apps/server/src/ax-session-runtime.ts";
+  type AxSessionCheckpoint, type AxSessionCleanupAttempt, type AxSessionCleanupFailedAttempt } from "../apps/server/src/runtime/ax/session/runtime.ts";
 
 type PrismaClient = Parameters<typeof checkpointAxSessionRuntime>[0];
 type JsonValue = Parameters<typeof readAxSessionCheckpoint>[0];
