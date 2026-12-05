@@ -46,6 +46,8 @@ on:
       - 'packages/runner/src/terminal-resize.ts'
       - 'packages/runner/src/ax/interactive.ts'
       - 'apps/server/src/session.ts'
+      - 'apps/server/src/runtime/ax/session/**'
+      - 'docker/ax-session-pty.mjs'
       - 'apps/server/src/session-terminal-replay.ts'
       - 'apps/server/src/credential-*.ts'
       - 'apps/server/src/ax-credential-refresh.ts'
@@ -184,7 +186,9 @@ jobs:
             pull_request)
               controlled=$(path_changed "${controlled_inputs[@]}")
               issue=$(path_changed fixtures/docker-issue-plan)
-              native=$(path_changed fixtures/ax-controlled-rollout/webtty-session.mts docker/ax-session-pty.mjs)
+              native=$(path_changed fixtures/ax-controlled-rollout/webtty-session.mts docker/ax-session-pty.mjs \
+                apps/server/src/session.ts apps/server/src/session-terminal-replay.ts apps/server/src/runtime/ax/session \
+                packages/runner/src/terminal-resize.ts)
               playwright=$(path_changed fixtures/docker-issue-plan apps/server/src/ax-browser-artifact.ts \
                 apps/server/src/worker.ts apps/server/src/ax-task-agent.ts apps/server/src/ax-execution.ts \
                 packages/runner/src/ax/execution.ts packages/runner/src/docker-runner.ts \
