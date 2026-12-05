@@ -2,7 +2,7 @@ import { mergeRequestFromPayload, projectFromPayload, type WebhookDecisionConfig
 import type { GitLabWebhookPayload, SlashCommand } from "@ci-agent/shared";
 
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
-import type { AxPublicMrQuestion } from "../ax-public-mr-question.ts";
+import { axPublicMrQuestionDedupeSuffix, type AxPublicMrQuestion } from "../ax-public-mr-question.ts";
 import { providerResolvedFromTask } from "../provider-config.ts";
 import { savedRunnerRoute } from "../runner-route.ts";
 import { buildProviderRequest, preflightLaunch } from "../task-launch-request.ts";
@@ -94,7 +94,7 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
     return refuse("credential_scope_changed", "当前项目无法使用此前评审时本人绑定的 Codex OAuth。请检查凭证绑定后重新发送 /ask。");
   }
   const { task, created } = await store.tryCreateTask({ project, mergeRequest, headSha, generation, agent: "codex", trigger: "SESSION_ASK",
-    command, triggerActor, dedupeSuffix: "public-ask-note-" + noteId,
+    command, triggerActor, dedupeSuffix: axPublicMrQuestionDedupeSuffix(noteId),
     payload: { ...route, ...buildProviderRequest(explicit), ...preflight.payload },
   });
   if (created) await enqueueWithQueuedStatusNote(task.id, input.queue, store, input.statusReporter);

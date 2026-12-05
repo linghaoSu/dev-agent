@@ -7,6 +7,10 @@ export interface AxPublicMrQuestion {
   credentialId: string;
 }
 
+export function axPublicMrQuestionDedupeSuffix(noteId: number): string {
+  return `public-ask-note-${noteId}`;
+}
+
 export function axPublicMrQuestionFromTask(task: Pick<Task, "trigger" | "agent" | "command" | "triggerActor" | "payload" | "privateReviewQuestion">): AxPublicMrQuestion | undefined {
   if (task.privateReviewQuestion || task.trigger !== "SESSION_ASK" || task.agent !== "codex" || task.command?.kind !== "ask") return;
   const pin = (task.payload as { axPublicMrQuestion?: Partial<AxPublicMrQuestion> } | undefined)?.axPublicMrQuestion;

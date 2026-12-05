@@ -109,6 +109,7 @@ import {
   headMovedPast,
   PREEMPTED_BY_NEWER_HEAD_MESSAGE,
   preemptsAutomaticReviewOnHeadChange,
+  isAxPublicMrQuestionNoteInput,
   isExclusiveMergeRequestWriteInput,
   isNoPlanTask,
   isNoPlanTaskInput,
@@ -5533,8 +5534,13 @@ export class PrismaTaskStore implements TaskStore {
       });
       return { task: taskFromRow(row), created: true };
     }
-    if (isNoPlanTaskInput(input) && input.rerunReason !== "manual_task_rerun") {
-      const replay = await tx.task.findFirst({ where: { dedupeKey } });
+    const publicQuestion = isAxPublicMrQuestionNoteInput(input);
+    if (publicQuestion || (isNoPlanTaskInput(input) && input.rerunReason !== "manual_task_rerun")) {
+      const replay = await tx.task.findFirst({
+        where: { dedupeKey },
+        // Existing installations may already have duplicate questions. Reuse the first one.
+        orderBy: publicQuestion ? [{ createdAt: "asc" }, { id: "asc" }] : undefined,
+      });
       if (replay) {
         return { task: taskFromRow(replay), created: false };
       }

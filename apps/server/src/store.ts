@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { axPublicMrQuestionDedupeSuffix, axPublicMrQuestionFromTask } from "./ax-public-mr-question.ts";
 import { isAxMergeRequestAsk } from "./runner-route.ts";
 
 import type {
@@ -2793,7 +2794,7 @@ export class InMemoryStore implements TaskStore {
       this.tasks.set(record.id, record);
       return { task: record, created: true };
     }
-    if (isNoPlanTaskInput(input) && input.rerunReason !== "manual_task_rerun") {
+    if (isAxPublicMrQuestionNoteInput(input) || (isNoPlanTaskInput(input) && input.rerunReason !== "manual_task_rerun")) {
       const replay = Array.from(this.tasks.values()).find((task) => task.dedupeKey === dedupeKey);
       if (replay) {
         return { task: replay, created: false };
@@ -6542,6 +6543,13 @@ export function isNoPlanTask(task: Pick<Task, "trigger" | "command">): boolean {
   return triggerTraits(task.trigger).noPlanCapable &&
     (task.command?.kind === "fix" || task.command?.kind === "batch") &&
     task.command.noPlan === true;
+}
+
+/** A delivery can only reserve its original, public AX question for this pinned note. */
+export function isAxPublicMrQuestionNoteInput(input: CreateTaskInput): boolean {
+  if (!isAxMergeRequestAsk(input)) return false;
+  const question = axPublicMrQuestionFromTask(input);
+  return question !== undefined && input.dedupeSuffix === axPublicMrQuestionDedupeSuffix(question.noteId);
 }
 
 export function isNoPlanTaskInput(input: CreateTaskInput): boolean {
