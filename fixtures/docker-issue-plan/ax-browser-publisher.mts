@@ -6,7 +6,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { axControlClientOptions, axGuestClientOptions } from "../../apps/server/src/runtime/ax/client-options.ts";
-import { InMemoryStore } from "../../apps/server/src/store.ts";
+import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { axBrowserPublisherFramePath as framePath, createBoundAxBrowserPreviewFrames, ensureAxBrowserPublisher,
+  retireAxBrowserPublisher } from "../../apps/server/src/runtime/ax/browser-publisher.ts";
 import type { TaskQueueAdapter } from "../../apps/server/src/task-queue.ts";
 import type { AgentRunner } from "../../packages/runner/src/agent-runner.ts";
 import { AxClient, type AxTaskRef } from "../../packages/runner/src/ax/client.ts";
@@ -25,8 +27,6 @@ const client = new AxClient(axControlClientOptions(config.ax));
 const guest = new AxGuestClient(axGuestClientOptions(config.ax));
 const suffix = randomUUID();
 const agent = { atespace, name: "preview-agent-" + suffix };
-const publisher = { atespace, name: "preview-browser-" + suffix };
-const framePath = "/workspace/frame.jpg";
 const inventedAgentBytes = Buffer.from("synthetic agent workspace marker");
 
 async function start(ref: AxTaskRef) {
@@ -55,9 +55,14 @@ async function retire(ref: AxTaskRef) {
   while (await client.getTask(ref, signal)) await delay(250, undefined, { signal });
 }
 
-const store = new InMemoryStore();
+assert(config.databaseUrl);
+const { PrismaClient } = await import("../../apps/server/node_modules/@prisma/client/index.js");
+const db = new PrismaClient({ datasources: { db: { url: config.databaseUrl } } });
+const reopened = () => new PrismaTaskStore(db as unknown as PrismaTaskStoreClient);
+const store = reopened();
 const task = await store.createTask({ trigger: "MR_ASSIGNED_REVIEW", project: { id: 123, pathWithNamespace: "synthetic/project" },
-  mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" }, agent: "codex", payload: {} });
+  mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" }, agent: "codex", payload: { runnerRoute: "ax" } });
+const lease = { taskId: task.id, generation: 3, runOwner: suffix };
 await store.updateTask(task.id, { status: "RUNNING", generation: 3, runOwner: suffix, runClaimUntil: new Date(Date.now() + 300_000).toISOString() });
 const userAuth = new GitLabUserAuth(config, store);
 const cookie = "ci_agent_session=publisher-fixture";
@@ -67,18 +72,14 @@ userAuth.authenticate = async request => request.headers.cookie === cookie
 userAuth.hasProjectAccess = async () => false;
 
 const app = await createEnforceServerApp({ config, store, userAuth, runner: {} as AgentRunner, queue: {} as TaskQueueAdapter,
-  playwrightPreviewFrames: {
-    async latestFrame(lease, signal) {
-      if (lease.taskId !== task.id || lease.generation !== 3 || lease.runOwner !== suffix) return;
-      const jpeg = await frameFrom(publisher, signal);
-      if (jpeg) return { ...lease, jpeg };
-    },
-  },
+  playwrightPreviewFrames: createBoundAxBrowserPreviewFrames(store, client, guest),
 });
 try {
   const agentActor = await start(agent);
-  const browserActor = await start(publisher);
-  assert.notEqual(agentActor, browserActor);
+  const publisherInput = { client, lease, atespace, image, timeoutMs: 75_000 };
+  const publisher = await ensureAxBrowserPublisher({ ...publisherInput, store });
+  assert.notEqual(agentActor, publisher.name);
+  assert.deepEqual(await ensureAxBrowserPublisher({ ...publisherInput, store: reopened() }), publisher);
   await guest.writeFile(agent, framePath, inventedAgentBytes);
   const script = "/workspace/ax-browser-publisher.mjs";
   await guest.writeFile(publisher, script, await readFile(new URL("./ax-browser-publisher.mjs", import.meta.url)));
@@ -174,16 +175,21 @@ try {
   assert.equal((await relayExit).process.exitCode, 0);
   await guest.writeProcessInput(publisher, process.processId, "", { close: true });
   assert.equal((await guest.followProcess(publisher, process.processId, { timeoutMs: 30_000 })).process.exitCode, 0);
-  await retire(publisher);
-  assert.equal((await client.getTask(agent))?.status?.actor, agentActor);
+  await store.updateTask(task.id, { runOwner: randomUUID() });
+  assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 204);
   await store.updateTask(task.id, { status: "COMPLETED" });
+  await retireAxBrowserPublisher(reopened(), client, task.id);
+  assert.equal(await client.getTask(publisher), undefined);
+  assert.equal((await client.getTask(agent))?.status?.actor, agentActor);
   assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 404);
-  console.log("AX publisher fixture verified agent commands, separate Actors, signed-in frame reads, and isolated teardown");
+  console.log("AX publisher fixture verified persisted ownership, agent commands, independent frames, and isolated teardown");
 } finally {
   try {
-    await Promise.all([retire(publisher), retire(agent), app.close()]);
+    if ((await store.getTask(task.id))?.status === "RUNNING") await store.updateTask(task.id, { status: "FAILED" });
+    await Promise.all([retireAxBrowserPublisher(store, client, task.id), retire(agent), app.close()]);
   } finally {
     client.close();
     guest.close();
+    await db.$disconnect();
   }
 }
