@@ -128,6 +128,7 @@ export interface PromptOptions {
   /** Trusted path to a question's pinned MR diff in the AX execution. */
   axAskContextFile?: string;
   axAskEvidencePrompt?: string;
+  axRebaseCandidate?: boolean;
   /**
    * Capability modules' prompts by trigger (the agent task handlers' `prompt`, consolidation-plan-2026-11「1.3 的 MR 拆分」H7a).
    * Required for a module trigger whose prompt moved into its module: without it buildPrompt throws rather than falling
@@ -511,11 +512,13 @@ function buildPromptInternal(
     "You run inside an isolated runner container with full permissions.",
     "For Codex, Claude Code, opencode, and similar runtimes, use available subagents by default when they help with investigation, review, or implementation; no extra maintainer authorization is required to spawn those internal helper agents.",
     task.trigger === "CI_REBASE"
-      ? CI_REBASE_PUSH_PERMISSION
+      ? options.axRebaseCandidate
+        ? "Prepare the rebase locally. The Worker publishes the verified source branch. Do not push or make GitLab API requests."
+        : CI_REBASE_PUSH_PERMISSION
       : isFixWritingTask(task)
         ? FIX_WRITING_PUSH_PERMISSION
         : READ_ONLY_PUSH_BOUNDARY,
-    ...(triggerTraits(task.trigger).writesToRepo ? [
+    ...(triggerTraits(task.trigger).writesToRepo && !options.axRebaseCandidate ? [
       "For GitLab REST API requests, use the existing `GITLAB_TOKEN` environment variable in the `Authorization: Bearer $GITLAB_TOKEN` header; Bearer supports both OAuth access tokens and personal access tokens. Do not use bot token aliases, HTTP Basic authentication, or `PRIVATE-TOKEN` guesses for API requests, and do not extract API credentials with `git credential fill`; Git transport authentication is already configured separately. Never print token values, dump credential files, or include authentication headers in logs or the final answer.",
     ] : []),
     // #60 T3.0: `header` is element 0 of every trigger's prompt array, so the
@@ -732,15 +735,21 @@ function buildPromptInternal(
       languageBlock,
       runnerContextBlock,
       statement(
-        "Task: Rebase the current MR source branch onto the target remote ref shown above, resolve rebase conflicts if any, run focused verification, commit conflict resolutions, and push the MR source branch.",
+        options.axRebaseCandidate
+          ? "Task: Rebase the current MR source branch locally onto the frozen target commit, resolve conflicts if any, run focused verification, and leave the clean rebased branch checked out for publication."
+          : "Task: Rebase the current MR source branch onto the target remote ref shown above, resolve rebase conflicts if any, run focused verification, commit conflict resolutions, and push the MR source branch.",
         "Scope limit: only perform the rebase, conflict resolution required by that rebase, and verification needed to prove the rebased branch is usable. Do not make unrelated feature, refactor, formatting, or cleanup changes.",
         "Use the existing MR source branch checkout; do not create a new branch or open a new MR.",
-        "Refusal contract: report `无法安全 rebase:` only for conflicts you cannot resolve without guessing intent, or a `--force-with-lease` rejection. Do not report `已完成 rebase:` unless you actually rebased and pushed.",
+        options.axRebaseCandidate
+          ? "Report any unresolved conflicts without guessing intent."
+          : "Refusal contract: report `无法安全 rebase:` only for conflicts you cannot resolve without guessing intent, or a `--force-with-lease` rejection. Do not report `已完成 rebase:` unless you actually rebased and pushed.",
       ),
       track("ci-rebase-trigger-context", renderCiRebaseTriggerContext(task)),
       mergeRequestContext(),
       commitRules(),
-      resultContract(CI_REBASE_RESULT_CONTRACT),
+      resultContract(options.axRebaseCandidate
+        ? "Start the final response with `rebase 候选已准备:` when the local rebase succeeded, or `无法安全 rebase:` when it did not. Describe the result in Chinese."
+        : CI_REBASE_RESULT_CONTRACT),
       contractPrecedence,
     ].join("\n\n"));
   }

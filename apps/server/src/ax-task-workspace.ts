@@ -3,6 +3,7 @@ import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { Task } from "@ci-agent/shared";
 import type { GitIdentity } from "./actor-identity.ts";
 import type { TaskQueueStore } from "./store.ts";
+import { assertAxRebaseOperation } from "./runtime/ax/workspace/ax-rebase-publication.ts";
 import { runAxExecution } from "./runtime/ax/execution/checkpoint.ts";
 import { databaseClock } from "./prisma-store.ts";
 import { acquireAxCredentialReservation, bindAxCredentialExecution } from "./ax-credential-reservation.ts";
@@ -57,7 +58,9 @@ export async function prepareTaskAxWorkspace(context: AxTaskWorkspaceContext & {
 
 export async function operateTaskAxWorkspace(context: AxTaskWorkspaceContext, operation: AxWorkspaceOperation) {
   const task = await readClaimedAxWorkspaceTask(context);
-  const workspace = operation.kind === "commitIssue" ? operation.input.workspacePath : operation.workspacePath;
+  const workspace = operation.kind === "commitIssue" || operation.kind === "publishVerifiedRebase"
+    ? operation.input.workspacePath : operation.workspacePath;
+  if (operation.kind === "rebaseCandidateProof" || operation.kind === "publishVerifiedRebase") assertAxRebaseOperation(task, operation);
   if (!task.workspacePath || workspace !== task.workspacePath || !workspace.startsWith(`${AX_WORKSPACE_ROOT}/repositories/`)) {
     throw new Error("AX workspace operation differs from the task workspace");
   }
@@ -123,7 +126,7 @@ export async function readClaimedAxWorkspaceTask(context: Omit<AxTaskWorkspaceCo
 }
 
 /**
- * The input an AX workspace execution's identity is derived from. Only the Issue push (`commitIssue`) differs from the
+ * The input an AX workspace execution's identity is derived from. An actor-authorized push differs from the
  * uploaded input: its actor OAuth token is left out, because a refresh rotates it between a crash and the reclaim, and the
  * reclaimed push must still match its sealed execution (replaying its result) instead of failing with "stage input
  * changed" (docs/design/ax-reclaim-d72.md: fix plan MR-7, state table R9d; debt-list D-74). Everything that decides
@@ -132,7 +135,8 @@ export async function readClaimedAxWorkspaceTask(context: Omit<AxTaskWorkspaceCo
  * stage hashes its input unchanged.
  */
 export function workspaceIdentityInput(input: AxWorkspaceInput | AxWorkspaceOperationInput): unknown {
-  if (!("operation" in input) || input.operation.kind !== "commitIssue" || !input.operation.input.auth) return input;
+  if (!("operation" in input) || (input.operation.kind !== "commitIssue" && input.operation.kind !== "publishVerifiedRebase") ||
+      !input.operation.input.auth) return input;
   const { token: _token, ...auth } = input.operation.input.auth;
   return { ...input, operation: { ...input.operation, input: { ...input.operation.input, auth } } };
 }
@@ -150,7 +154,7 @@ async function workspaceExecution(context: AxTaskWorkspaceContext, task: Task,
   const platform = "operation" in input && input.operation.kind === "installInputs" ? input.operation.platform : undefined;
   const prefix = platform ? axPlatformInputExecutionPrefix(task.id, platform.trigger)
     : `${AX_WORKSPACE_EXECUTION_PREFIX}${hash(`${task.id}\0${context.stage}\0${command}`).slice(0, 24)}-`;
-  // The Issue push excludes its rotating token. The platform stage binds the prior preparation and staged byte digest.
+  // Actor-authorized pushes exclude the rotating token. The platform stage binds the prior preparation and staged byte digest.
   const executionId = platform ? axPlatformInputExecutionId(task.id, platform.trigger, platform.preparation, platform.inputSha256)
     : `${prefix}${hash(canonical(workspaceIdentityInput(input)))}`;
   const previous = task.runnerExecution;
