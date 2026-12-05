@@ -6138,7 +6138,8 @@ export class Worker {
       runOwner,
     });
     if (finalized.task) {
-      if (runOwner && task.trigger === "SLASH_REVIEW" && task.agent === "codex" && !this.axFor(task)) {
+      const terminal = isReportableStatus(finalized.task.status) || finalized.task.status === "SUPERSEDED" || finalized.task.status === "CANCELLED";
+      if (terminal && runOwner && task.trigger === "SLASH_REVIEW" && task.agent === "codex" && !this.axFor(task)) {
         await this.preparation.retainedDockerReceipts?.releaseTerminal(finalized.task.id, runOwner).catch(() => undefined);
       }
       await this.cleanupTerminalBrowserResources(finalized.task.id);

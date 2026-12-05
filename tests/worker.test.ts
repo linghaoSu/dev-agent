@@ -148,7 +148,8 @@ describe("Worker", () => {
     await finalizer.finalizeMergeRequestTask(running, completion, "stale-owner");
     expect(releaseTerminal).not.toHaveBeenCalled();
     await finalizer.finalizeMergeRequestTask(running, completion, runOwner);
-    expect(releaseTerminal).toHaveBeenCalledExactlyOnceWith(task.id, runOwner);
+    expect(releaseTerminal).toHaveBeenCalledOnce();
+    expect(releaseTerminal).toHaveBeenCalledWith(task.id, runOwner);
   });
 
   it("requeues an initial log serialization conflict before preparing or launching, then completes once", async () => {
