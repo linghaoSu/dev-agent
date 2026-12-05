@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isGitLabNotFoundError, type GitLabClient, type GitLabMergeRequestDiscussion, type GitLabMergeRequestNote } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
+import { axPublicMrQuestionFromTask, isReportedAxPublicAnswer } from "./ax-public-mr-question.ts";
+import { PUBLIC_ANSWER_EVIDENCE_MAX_BYTES } from "./review-question-prompt.ts";
 import { providerResolvedFromTask } from "./provider-config.ts";
 import { zeroFindingsStatusMarker } from "./reporter.ts";
 import { outputFilterResultOf } from "./review-task-payload.ts";
@@ -39,6 +41,7 @@ export function isVerifiedEmptyReviewNote(note: GitLabMergeRequestNote | undefin
 export interface AxPublishedReviewEvidence {
   text: string;
   fingerprint: string;
+  previousAnswer?: string;
 }
 
 export function isReportedCodexReview(task: Task | undefined, scope: {
@@ -89,6 +92,27 @@ export async function loadAxMrAskPublishedReview(input: {
       mr.state !== "opened" || mr.sha !== headSha) return;
 
   const noteScope = { projectId, iid, mrId: mr.id, botId: bot.id };
+  const question = axPublicMrQuestionFromTask(task);
+  let previousAnswer: string | undefined;
+  let previousAnswerHash: string | undefined;
+  if (question?.previousAnswerTaskId) {
+    const previous = await store.getTask(question.previousAnswerTaskId);
+    if (!isReportedAxPublicAnswer(previous, scope, question) || !gitlab.getMergeRequestNote) return;
+    const note = await gitlab.getMergeRequestNote(projectId, iid, previous.statusNoteId, {
+      signal, maxBytes: 512 * 1024,
+    }).catch(error => {
+      if (isGitLabNotFoundError(error)) return undefined;
+      throw error;
+    });
+    if (!isPublishedNote(note, previous.statusNoteId, noteScope) || !note.body.trim()) return;
+    previousAnswer = JSON.stringify({
+      question: input.redact(previous.command.message), answer: input.redact(note.body), noteId: previous.statusNoteId,
+    });
+    if (Buffer.byteLength(previousAnswer) > PUBLIC_ANSWER_EVIDENCE_MAX_BYTES) return;
+    previousAnswerHash = createHash("sha256").update(JSON.stringify({
+      taskId: previous.id, noteId: previous.statusNoteId, question: previous.command.message, answer: note.body,
+    })).digest("hex");
+  }
 
   let verifiedEmptyNote = false;
   if (emptyNoteId && gitlab.getMergeRequestNote) {
@@ -138,10 +162,12 @@ export async function loadAxMrAskPublishedReview(input: {
       (currentMr.target_project_id ?? currentMr.project_id) !== projectId || currentMr.iid !== iid) return;
   return {
     text: notes.length ? JSON.stringify({ projectId, iid, generation, headSha, reportTaskId, notes }) + "\n" : "",
+    previousAnswer,
     fingerprint: createHash("sha256").update(JSON.stringify({
       projectId, iid, generation, headSha, reviewTaskId: reportTaskId, viewId: view?.id,
       source: sourceIdentity(source), filteredIndexes, contents,
       ...(verifiedEmptyNote ? { emptyNoteId } : {}),
+      ...(previousAnswerHash ? { previousAnswerHash } : {}),
     })).digest("hex"),
   };
 

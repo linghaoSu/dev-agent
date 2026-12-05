@@ -3,7 +3,7 @@ import type { GitLabWebhookPayload, SlashCommand } from "@ci-agent/shared";
 
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import { emptyPublishedReviewNoteId, isReportedCodexReview, isVerifiedEmptyReviewNote } from "../ax-mr-ask-published-review.ts";
-import { axPublicMrQuestionDedupeSuffix, type AxPublicMrQuestion } from "../ax-public-mr-question.ts";
+import { axPublicMrQuestionDedupeSuffix, isReportedAxPublicAnswer, type AxPublicMrQuestion } from "../ax-public-mr-question.ts";
 import { providerResolvedFromTask } from "../provider-config.ts";
 import { REVIEW_QUESTION_MAX_LENGTH } from "../review-question-prompt.ts";
 import { savedRunnerRoute } from "../runner-route.ts";
@@ -120,6 +120,8 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
     return refuse("ax_session_active", "请先在控制台关闭当前 AX 终端，再重新发送 /ask。此命令只读取公开评审，不会读取终端会话。");
   }
   const pin: AxPublicMrQuestion = { reviewTaskId: review.taskId, noteId, gitlabUserId: userId, credentialId: review.credentialId };
+  const previous = tasks.find(task => isReportedAxPublicAnswer(task, scope, pin));
+  if (previous) pin.previousAnswerTaskId = previous.id;
   const triggerActor = actorIdentityFromOAuth(user, input.config.gitlabUrl);
   const explicit = { credentialId: review.credentialId };
   const route = { runnerRoute: "ax", axPublicMrQuestion: pin };

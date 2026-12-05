@@ -44,13 +44,15 @@ const otherReviewer = { id: 43, username: "fixture-other-reviewer", email: "revi
 const path = `/api/v4/projects/${project.id}/merge_requests/${mr.iid}`;
 const asked = { id: 291, body: noFindings ? "/ask what does the diff-only-marker change?" : "/ask what did the review find?", author: { id: owner.id, username: owner.username },
   created_at: new Date().toISOString(), system: false, internal: false, confidential: false };
+const followup = { ...asked, id: 292, body: "/ask followup-reference-question" };
+const expectedFollowup = "Previous reference: first-public-answer-731.";
 const version = { id: 37, merge_request_id: mr.id, created_at: new Date(Date.now() - 60_000).toISOString(),
   head_commit_sha: headSha, base_commit_sha: baseSha, start_commit_sha: startSha, state: "collected" };
 const published = { id: 29, body: "published-finding-marker", author: { id: 99 }, system: false, internal: false, confidential: false,
   project_id: project.id, noteable_id: mr.id, noteable_iid: mr.iid, noteable_type: "MergeRequest" };
 const notes: Array<{ id: number; body: string }> = [];
 const expectedAnswer = noFindings ? "Answer from current-diff-marker alone."
-  : "Answer from published-finding-marker and current-diff-marker.";
+  : "Answer from published-finding-marker and current-diff-marker. Reference: first-public-answer-731.";
 const answerWrites: number[] = [];
 const noteWrites: Array<{ method: "POST" | "PUT"; status: number }> = [];
 let otherDiscussionReads = 0;
@@ -81,7 +83,7 @@ gitlab.get(path + "/discussions/other-reviewer", async () => {
 });
 gitlab.get(path + "/notes/:id", async (request, reply) => {
   const { id } = request.params as { id: string };
-  const result = id === String(asked.id) ? asked : notes.find(note => String(note.id) === id);
+  const result = [asked, followup, ...notes].find(note => String(note.id) === id);
   return result ? { ...published, ...result } : reply.code(404).send();
 });
 gitlab.get(path + "/notes", async request => {
@@ -107,7 +109,7 @@ gitlab.put(path + "/notes/:id", async (request, reply) => {
   const note = notes.find(note => String(note.id) === update.id);
   if (!note) return reply.code(404).send();
   note.body = (request.body as { body: string }).body;
-  if (note.body.includes(expectedAnswer)) answerWrites.push(note.id);
+  if (note.body.includes(expectedAnswer) || note.body.includes(expectedFollowup)) answerWrites.push(note.id);
   return note;
 });
 const origin = await gitlab.listen({ host: "127.0.0.1", port: 0 });
@@ -235,11 +237,11 @@ async function reportPreparationEvidence(task: Task) {
 }
 
 try {
-  const submit = () => app.inject({ method: "POST", url: "/gitlab/webhook", payload: {
+  const submit = (note = asked) => app.inject({ method: "POST", url: "/gitlab/webhook", payload: {
     object_kind: "note", event_type: "note", user: { id: owner.id, username: owner.username },
     project: { id: project.id, path_with_namespace: project.pathWithNamespace, default_branch: "main" },
     merge_request: { ...mr, last_commit: { id: headSha } },
-    object_attributes: { id: asked.id, note: asked.body, action: "create", noteable_type: "MergeRequest" },
+    object_attributes: { id: note.id, note: note.body, action: "create", noteable_type: "MergeRequest" },
   } });
   const response = await submit();
   assert.equal(response.statusCode, 200);
@@ -319,6 +321,33 @@ try {
       assert.deepEqual(answerWrites, [statusNoteId]);
       assert.deepEqual(notes, [...priorNotes, { id: statusNoteId, body: expectedAnswer }]);
       console.log(`ax-public-mr-ask route=ax actor=${actor.metadata.uid} mode=${noFindings ? "zero-findings" : "findings"} exact_published_review=verified separate_view_owner=verified note_replay=once credential_released=verified`);
+      if (!noFindings) {
+        step = "public-follow-up";
+        followup.created_at = new Date().toISOString();
+        const response = await submit(followup);
+        assert.equal(response.statusCode, 200);
+        const next = response.json<{ status: string; taskId: string }>();
+        assert.equal(next.status, "queued");
+        assert(next.taskId && next.taskId !== result.taskId);
+        const followupBudget = AbortSignal.timeout(180_000);
+        let nextTask: Task | undefined;
+        while (nextTask?.status !== "COMPLETED" || nextTask.reportStatus !== "REPORTED") {
+          followupBudget.throwIfAborted();
+          nextTask = await store.getTask(next.taskId);
+          assert(nextTask && ["PENDING", "RUNNING", "COMPLETED"].includes(nextTask.status) && nextTask.reportStatus !== "FAILED_FINAL");
+          if (nextTask.status !== "COMPLETED" || nextTask.reportStatus !== "REPORTED") {
+            await delay(250, undefined, { signal: followupBudget });
+          }
+        }
+        assert.equal(axPublicMrQuestionFromTask(nextTask)?.previousAnswerTaskId, task.id);
+        assert.equal((await submit(followup)).json<{ taskId: string }>().taskId, nextTask.id);
+        await drainAxStatusNoteWork(store, nextTask.id);
+        assert.equal(deliveredTaskCount, 2);
+        assert.deepEqual(answerWrites, [statusNoteId, Number(nextTask.statusNoteId)]);
+        assert.equal(notes.find(note => note.id === Number(nextTask.statusNoteId))?.body, expectedFollowup);
+        assert.equal(await db.axCredentialReservation.count({ where: { taskId: nextTask.id } }), 0);
+        console.log("ax-public-mr-ask prior_public_answer=verified follow_up_replay=once credential_released=verified");
+      }
       break;
     }
     await delay(250, undefined, { signal: budget });
