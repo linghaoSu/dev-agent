@@ -296,22 +296,36 @@ async function verifyRebase() {
   assert(queued.taskId);
   step = "rebase-writeback";
   const budget = AbortSignal.timeout(240_000);
+  let lastState: string | undefined;
   for (;;) {
     const task = await store.getTask(queued.taskId);
     assert(task);
+    const state = JSON.stringify({
+      status: task.status, workerPhase: task.workerPhase, executionPhase: task.runnerExecution?.phase,
+      reportStatus: task.reportStatus, authenticatedPushes: git.authorizedPushes,
+      sourceChanged: git.revision("feature") !== git.head, noteCount: git.notes.length,
+    });
+    if (state !== lastState) {
+      writeSync(1, `ax-rebase progress ${state}\n`);
+      lastState = state;
+    }
     if (task.status === "COMPLETED" && task.reportStatus === "REPORTED") {
+      step = "rebase-completed-task";
       assert.equal(savedRunnerRoute(task), "ax");
       assert.equal(task.trigger, "CI_REBASE");
       assert.equal(task.headSha, git.head);
       assert.equal(task.reportableHeadSha, git.revision("feature"));
       assert.notEqual(task.reportableHeadSha, git.head);
+      step = "rebase-published-content";
       assert.equal(git.revision("main"), git.targetHead);
       assert.equal(git.show("feature", "target-only.txt"), "target-only change");
       assert.equal(git.show("feature", "seed.txt"), "synthetic review change");
       assert.equal(git.authorizedPushes, 1);
+      step = "rebase-report-and-release";
       assert(git.notes.some(note => note.body.includes(task.id) && note.body.includes(task.reportableHeadSha!)));
       assert.equal(await ax.backend.worker.db.axCredentialReservation.count({ where: { taskId: task.id } }), 0);
       if (controlledRebase) {
+        step = "rebase-controlled-completion";
         const control = await ax.backend.worker.controlled?.store.get(task.id);
         assert(control?.completion && !control.launch.writeScope);
         assert((task.payload as { runnerControlledStop?: unknown }).runnerControlledStop);
