@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -98,9 +98,64 @@ try {
   });
   assert(observed, "The browser publisher exited before handing out the command endpoint");
   const { url, env } = JSON.parse(stdout.split("\n", 1)[0]!);
-  const command = await guest.startProcess(publisher, { command: ["/usr/local/bin/ci-agent-playwright", "open", url],
-    cwd: "/workspace", env, timeoutMs: 40_000 });
-  assert.equal((await guest.followProcess(publisher, command.processId, { timeoutMs: 40_000 })).process.exitCode, 0);
+  const bridgePath = "/workspace/ax-browser-command-bridge.mjs";
+  const bridgeSource = await readFile(new URL("./ax-browser-command-bridge.mjs", import.meta.url));
+  await guest.writeFile(agent, bridgePath, bridgeSource);
+  await guest.writeFile(publisher, bridgePath, bridgeSource);
+  const agentEnv = { CI_AGENT_PLAYWRIGHT_TASK: "synthetic-ax-preview-agent",
+    CI_AGENT_PLAYWRIGHT_TOKEN: randomBytes(32).toString("hex") };
+  assert.notEqual(agentEnv.CI_AGENT_PLAYWRIGHT_TOKEN, env.CI_AGENT_PLAYWRIGHT_TOKEN);
+  const relay = await guest.startProcess(agent, {
+    command: ["/usr/local/bin/node", bridgePath, "agent"], cwd: "/workspace", env: agentEnv, stdin: true, timeoutMs: 120_000,
+  });
+  const relayReady = Promise.withResolvers<string>();
+  let pending = Buffer.alloc(0);
+  let readyLine = true;
+  const relayExit = guest.followProcess(agent, relay.processId, {
+    timeoutMs: 120_000,
+    async onOutput(source, bytes) {
+      if (source !== "stdout") return;
+      pending = Buffer.concat([pending, bytes]);
+      let newline: number;
+      while ((newline = pending.indexOf(10)) !== -1) {
+        const line = pending.subarray(0, newline).toString("utf8");
+        pending = pending.subarray(newline + 1);
+        if (Buffer.byteLength(line) > 40_960) throw new Error("Browser command relay exceeded the fixture frame limit");
+        if (readyLine) {
+          readyLine = false;
+          relayReady.resolve(JSON.parse(line).socketPath);
+          continue;
+        }
+        const owner = await store.getTask(task.id);
+        if (owner?.status !== "RUNNING" || owner.runOwner !== suffix || owner.generation !== 3) {
+          throw new Error("Browser command lost its owning run");
+        }
+        const command = await guest.startProcess(publisher, {
+          command: ["/usr/local/bin/node", bridgePath, "publisher"],
+          cwd: "/workspace", env, stdin: true, timeoutMs: 80_000,
+        });
+        await guest.writeProcessInput(publisher, command.processId, line, { close: true });
+        const output: Buffer[] = [];
+        const result = await guest.followProcess(publisher, command.processId, {
+          timeoutMs: 80_000, onOutput(stream, data) {
+            if (stream === "stdout") output.push(data);
+          },
+        });
+        assert.equal(result.process.exitCode, 0);
+        const response = JSON.parse(Buffer.concat(output).toString("utf8"));
+        await guest.writeProcessInput(agent, relay.processId, JSON.stringify(response) + "\n");
+      }
+      if (pending.length > 40_960) throw new Error("Browser command relay exceeded the fixture frame limit");
+    },
+  });
+  void relayExit.catch(relayReady.reject);
+  const socketPath = await Promise.race([
+    relayReady.promise,
+    delay(30_000, undefined, { ref: false }).then(() => { throw new Error("The agent browser command relay did not start"); }),
+  ]);
+  const command = await guest.startProcess(agent, { command: ["/usr/local/bin/ci-agent-playwright", "open", url],
+    cwd: "/workspace", env: { ...agentEnv, CI_AGENT_PLAYWRIGHT_SOCKET: socketPath }, timeoutMs: 90_000 });
+  assert.equal((await guest.followProcess(agent, command.processId, { timeoutMs: 90_000 })).process.exitCode, 0);
   assert.deepEqual(await frameFrom(agent, AbortSignal.timeout(5_000)), inventedAgentBytes);
 
   const frameUrl = `/api/tasks/${task.id}/playwright-preview.jpg`;
@@ -115,13 +170,15 @@ try {
   assert.equal(frame.headers["content-type"], "image/jpeg");
   assert.notDeepEqual(frame.rawPayload, inventedAgentBytes);
   assert.equal((await app.inject({ url: `/api/tasks/${task.id}`, headers: { cookie } })).statusCode, 404);
+  await guest.writeProcessInput(agent, relay.processId, "", { close: true });
+  assert.equal((await relayExit).process.exitCode, 0);
   await guest.writeProcessInput(publisher, process.processId, "", { close: true });
   assert.equal((await guest.followProcess(publisher, process.processId, { timeoutMs: 30_000 })).process.exitCode, 0);
   await retire(publisher);
   assert.equal((await client.getTask(agent))?.status?.actor, agentActor);
   await store.updateTask(task.id, { status: "COMPLETED" });
   assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 404);
-  console.log("AX publisher fixture verified separate Actors, signed-in frame reads, and isolated teardown");
+  console.log("AX publisher fixture verified agent commands, separate Actors, signed-in frame reads, and isolated teardown");
 } finally {
   try {
     await Promise.all([retire(publisher), retire(agent), app.close()]);

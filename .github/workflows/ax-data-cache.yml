@@ -380,7 +380,7 @@ jobs:
               if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright-publisher ]]; then
                 bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/docker-issue-plan/ax-browser-publisher.mts |
                   tee "$receipt/browser-publisher.log"
-                grep -qx 'AX publisher fixture verified separate Actors, signed-in frame reads, and isolated teardown' "$receipt/browser-publisher.log"
+                grep -qx 'AX publisher fixture verified agent commands, separate Actors, signed-in frame reads, and isolated teardown' "$receipt/browser-publisher.log"
                 exit 0
               fi
               if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright-cancel ]]; then
