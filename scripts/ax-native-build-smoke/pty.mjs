@@ -47,7 +47,9 @@ async function waitForNative(fixture, readyPath) {
 async function checkDetachedNative() {
   const readyPath = '/workspace/detached.ready';
   const launchPath = `${cwd}/detach.mjs`;
-  fs.writeFileSync(launchPath, `import { spawn } from 'node:child_process';spawn(${JSON.stringify(nativePath)}, ${JSON.stringify([nativeScript, readyPath])}, { detached: true, stdio: 'inherit' });`, { mode: 0o600 });
+  // Detaching creates a new session, but inherited descriptors can still hold
+  // the original PTY slave. This case requires both the session and stdio to be detached.
+  fs.writeFileSync(launchPath, `import { spawn } from 'node:child_process';spawn(${JSON.stringify(nativePath)}, ${JSON.stringify([nativeScript, readyPath])}, { detached: true, stdio: 'ignore' });`, { mode: 0o600 });
   const detachedRequest = `${path.dirname(requestPath)}/detached.json`;
   const detachedDirectory = `${directory}-detached`;
   const payload = JSON.stringify({ ...request, executionId: 'synthetic-pty-detached',
