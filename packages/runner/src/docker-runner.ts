@@ -20,7 +20,6 @@ import type {
   AgentRunner,
   AuthCheckOptions,
   BatchExecutionOptions,
-  DisposableDockerIdentity,
   InteractiveLoginOptions,
   InteractiveSessionOptions,
   PersistentContainerOptions,
