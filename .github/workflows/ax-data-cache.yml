@@ -2,7 +2,7 @@ name: Verify isolated AX lifecycle
 
 on:
   pull_request:
-    branches: [main, codex/phase2-playwright-docker-owner]
+    branches: [main, codex/phase2-playwright-docker-owner, codex/ax-public-mr-question-no-findings]
     paths:
       - '.github/workflows/ax-data-cache.yml'
       - 'fixtures/ax-cache/**'
@@ -12,6 +12,7 @@ on:
       - 'apps/server/src/ax-mr-ask-published-review.ts'
       - 'apps/server/src/ax-mr-ask-readonly.ts'
       - 'apps/server/src/ax-task-agent.ts'
+      - 'apps/server/src/ax-credential-reservation.ts'
       - 'apps/server/src/http/ax-public-mr-question.ts'
       - 'apps/server/src/http/ax-mr-session.ts'
       - 'apps/server/src/http/gitlab-webhook.ts'
@@ -181,7 +182,7 @@ jobs:
           public_ask_inputs=(
             .github/workflows/ax-data-cache.yml fixtures/ax-public-mr-question fixtures/ax-controlled-rollout
             apps/server/src/ax-public-mr-question.ts apps/server/src/ax-mr-ask-published-review.ts
-            apps/server/src/ax-mr-ask-readonly.ts apps/server/src/ax-task-agent.ts
+            apps/server/src/ax-mr-ask-readonly.ts apps/server/src/ax-task-agent.ts apps/server/src/ax-credential-reservation.ts
             packages/runner/src/commands.ts packages/runner/src/ax/execution.ts
             apps/server/src/http/ax-public-mr-question.ts apps/server/src/http/ax-mr-session.ts
             apps/server/src/http/gitlab-webhook.ts apps/server/src/reporter.ts apps/server/src/status-note.ts
@@ -395,9 +396,12 @@ jobs:
               fi
               ;;
             public-ask)
-              AX_PUBLIC_MR_ASK_FIXTURE=true bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-public-mr-question/scenario.mts |
-                tee "$receipt/public-mr-question.log"
-              grep -q '^ax-public-mr-ask route=ax .*separate_view_owner=verified note_replay=once credential_released=verified$' "$receipt/public-mr-question.log"
+              AX_PUBLIC_MR_ASK_FIXTURE=true bash fixtures/ax-controlled-rollout/with-control-plane.sh bash -ec '
+                pnpm exec tsx fixtures/ax-public-mr-question/scenario.mts
+                pnpm exec tsx fixtures/ax-public-mr-question/scenario.mts --no-findings
+              ' | tee "$receipt/public-mr-question.log"
+              grep -q '^ax-public-mr-ask route=ax .*mode=findings .*separate_view_owner=verified note_replay=once credential_released=verified$' "$receipt/public-mr-question.log"
+              grep -q '^ax-public-mr-ask route=ax .*mode=zero-findings .*separate_view_owner=verified note_replay=once credential_released=verified$' "$receipt/public-mr-question.log"
               ;;
             *) exit 1 ;;
           esac
