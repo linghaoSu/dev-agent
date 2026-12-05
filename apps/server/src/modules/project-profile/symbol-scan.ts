@@ -10,8 +10,7 @@ import path from "node:path";
 
 import { reviewViewHoverConfig, type AppConfig } from "../../config.ts";
 import type { ModulePorts } from "../../ports/capability-module.ts";
-import { GOINDEX_PATH, HOVER_FALLBACK_TYPESCRIPT_DIR } from "../../runner-image-paths.ts";
-import { CODE_INDEX_EXTRACTOR_PATH } from "../../services/code-index/code-index-run.ts";
+import { CODE_INDEX_EXTRACTOR_PATH, GOINDEX_PATH, HOVER_FALLBACK_TYPESCRIPT_DIR } from "../../runner-image-paths.ts";
 import { CodeIndexService } from "../../services/code-index/service.ts";
 import type { DependencyScanGitLab } from "./dependency-scan.ts";
 import type { SymbolScanDeps } from "./dependency-symbols.ts";

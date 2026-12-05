@@ -111,6 +111,12 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 			InterruptedAfterPush  bool
 			RecoveredFromReadback bool
 		}
+		ReviewIndexes struct {
+			Current                 string
+			Previous                string
+			PreviousMatchesDocker   bool
+			CurrentIndexesMovedTree bool
+		}
 		ReviewGit struct {
 			From              string
 			To                string
@@ -150,7 +156,9 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 		!guest.TSIndex.MatchedDocker || !guest.TSIndex.RepoCompilerIgnored || guest.MixedSymbols.PinnedHead != host.Head ||
 		!guest.MixedSymbols.MatchedDocker || !guest.MixedSymbols.IndependentFailure ||
 		guest.ReviewGit.From != host.Head || guest.ReviewGit.To != host.Tip || guest.ReviewGit.Base != host.Base ||
-		!guest.ReviewGit.MatchesHost || !guest.ReviewGit.WrongHeadRejected || !guest.ReviewGit.NonAncestor {
+		!guest.ReviewGit.MatchesHost || !guest.ReviewGit.WrongHeadRejected || !guest.ReviewGit.NonAncestor ||
+		guest.ReviewIndexes.Current != host.Tip || guest.ReviewIndexes.Previous != host.Head ||
+		!guest.ReviewIndexes.PreviousMatchesDocker || !guest.ReviewIndexes.CurrentIndexesMovedTree {
 		t.Fatalf("Guest did not match the host pinned revision and advanced branch: %v", err)
 	}
 	t.Log("Fixed revision: Docker and AX rejected the same mismatched merge request project")
@@ -161,6 +169,8 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 	t.Logf("AX mixed symbols image=%s pinned-head=%s matched-Docker=true independent-failure=true", image, guest.MixedSymbols.PinnedHead)
 	t.Logf("AX review Git image=%s from=%s to=%s base=%s matches-host=true wrong-head-rejected=true non-ancestor=true",
 		image, guest.ReviewGit.From, guest.ReviewGit.To, guest.ReviewGit.Base)
+	t.Logf("AX review indexes image=%s current=%s previous=%s previous-matches-Docker=true current-indexes-moved-tree=true",
+		image, guest.ReviewIndexes.Current, guest.ReviewIndexes.Previous)
 	rebase := guest.Rebase
 	if rebase.Source != host.Head || rebase.Stale != host.Base || rebase.Target == rebase.Source ||
 		rebase.Candidate == rebase.Source || rebase.Candidate == rebase.Target ||
