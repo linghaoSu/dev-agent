@@ -17,7 +17,7 @@ import (
 )
 
 type codegraphReceipt struct {
-	Preserved bool `json:"preserved"`
+	Preserved   bool `json:"preserved"`
 	Mode        string
 	SHA         string
 	Requests    int
@@ -106,13 +106,31 @@ func TestAXNativeCodeGraph(t *testing.T) {
 			t.Fatal("CodeGraph changed an existing optional startup setting or another configured MCP")
 		}
 	}
+	openCodeResponse, err := router.PostJSON(ctx, ref, "/opencode", []byte("{}"))
+	if err != nil {
+		t.Fatalf("OpenCode Guest call: %v", err)
+	}
+	openCodeBody, err := io.ReadAll(io.LimitReader(openCodeResponse.Body, 4096))
+	openCodeResponse.Body.Close()
+	if err != nil || openCodeResponse.StatusCode != 200 {
+		t.Fatalf("OpenCode Guest HTTP %d: %s", openCodeResponse.StatusCode, openCodeBody)
+	}
+	var openCodeReceipts []codegraphReceipt
+	if err := json.Unmarshal(openCodeBody, &openCodeReceipts); err != nil || len(openCodeReceipts) != 1 {
+		t.Fatalf("invalid OpenCode receipt: %v", err)
+	}
+	openCode := openCodeReceipts[0]
+	if openCode.Mode != "opencode" || openCode.SHA != on.SHA || !openCode.Advertised ||
+		!openCode.Called || !openCode.SourceProof || openCode.Requests != 2 || openCode.ExitCode != 0 {
+		t.Fatalf("OpenCode proof did not bind the same source revision and tool: %+v", openCode)
+	}
 	if _, err := api.DeleteActor(ctx, &ateapipb.DeleteActorRequest{Actor: ref.ToObjectRef(), AnyState: true}); err != nil {
 		t.Fatalf("delete CodeGraph Actor: %v", err)
 	}
 	if _, err := api.GetActor(ctx, &ateapipb.GetActorRequest{Actor: ref.ToObjectRef()}); status.Code(err) != codes.NotFound {
 		t.Fatalf("Actor removal unconfirmed: %v", err)
 	}
-	t.Logf("ax-native-codegraph sha=%s actor=%s worker_pod=%s tool=codegraph_explore discovery=%t source=verified disabled=absent configured_grace=preserved other_mcp=preserved actor=removed",
+	t.Logf("ax-native-codegraph sha=%s actor=%s worker_pod=%s tool=codegraph_explore opencode=verified discovery=%t source=verified disabled=absent configured_grace=preserved other_mcp=preserved actor=removed",
 		on.SHA, actor.GetMetadata().GetUid(), placement.GetWorkerPodUid(), on.Discovered)
 }
 
