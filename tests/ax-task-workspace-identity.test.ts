@@ -7,7 +7,7 @@ import type { AxExecution } from "../packages/runner/src/ax/execution.ts";
 import { createTaskRedactor, type Task } from "../packages/shared/src/index.ts";
 import type { AxWorkspaceOperation } from "../apps/server/src/runtime/ax/workspace/ax-workspace-types.ts";
 import { operateTaskAxWorkspace, workspaceIdentityInput } from "../apps/server/src/ax-task-workspace.ts";
-import { AxDeterministicRefusalError } from "../apps/server/src/ax-refusal.ts";
+import { AxDeterministicRefusalError } from "../apps/server/src/runtime/ax/task/refusal.ts";
 
 /**
  * docs/design/ax-reclaim-d72.md fix plan MR-7 (state table R9d; debt-list D-74): the Issue push's actor OAuth token

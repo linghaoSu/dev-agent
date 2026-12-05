@@ -11,7 +11,7 @@ import { acquireAxWorkspaceWriter, axWorkspaceWriterClaim, readAxMrAgentResult, 
 import { axPlatformInputExecutionId, axPlatformInputExecutionPrefix, axPlatformInputWorkspacePath,
   axPlatformPreparationMatches, type AxPlatformInputTrigger } from "./runtime/ax/workspace/ax-agent-inputs.ts";
 import { AxAgentExecutionPendingError } from "./ax-task-agent.ts";
-import { axRefusal } from "./ax-refusal.ts";
+import { axRefusal } from "./runtime/ax/task/refusal.ts";
 import { fixedRevisionWorkspacePath } from "./workspace.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT, prepareAxWorkspaceExecution, prepareAxWorkspaceOperation,
   readAxPreparedWorkspace, readAxWorkspaceOperationResult,

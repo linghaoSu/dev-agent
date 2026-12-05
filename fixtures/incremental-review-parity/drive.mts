@@ -12,16 +12,18 @@ import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import type { TaskStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { createWorkerPreparationDependencies, type WorkerPreparationDependencies } from "../../apps/server/src/worker.ts";
+import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 import type { startIncrementalGitLab } from "./gitlab.mts";
+import { generateConsoleReviewView, signInReviewConsole, verifyConsoleReviewComparison } from "./review-view.mts";
 import { assertReviewCanFinish, prepareIncrementalIndexInputs, verifyIncrementalDriverUpdate } from "./scenario.mts";
 
 type ReviewUpdate = Parameters<typeof verifyIncrementalDriverUpdate>[0];
 type IndexInputs = Parameters<typeof prepareIncrementalIndexInputs>[0];
 type PreparedRuntime = { runner: AgentRunner } & (
   { kind: "ax"; ax: NonNullable<WorkerPreparationDependencies["ax"]> } |
-  { kind: "docker"; workspaceProvider: NonNullable<WorkerPreparationDependencies["workspaceProvider"]> }
+  { kind: "docker" }
 );
 
 interface IncrementalFixtureInput {
@@ -43,23 +45,33 @@ interface IncrementalFixtureInput {
 export async function driveIncrementalReview(input: IncrementalFixtureInput) {
   assert(process.env.GITHUB_ACTIONS === "true");
   const { config, store, runtime, gitlabFixture, signal } = input;
+  const consoleConfig = { ...config,
+    gitlabOAuthClientId: "fixture-review-console-client", gitlabOAuthClientSecret: "synthetic-review-console-secret",
+    gitlabUserTokenEncryptionKey: Buffer.alloc(32, 7).toString("base64"),
+  };
   const { client: gitlab, project, driver, reviewer, firstReviewNote, pushAndExposeHead } = gitlabFixture;
   assert.equal(config.runnerBackend, runtime.kind);
   assert.equal(config.reviewIncremental?.enabled, true);
+  await store.updateProjectSettings(project.id, { reviewViewMode: "on", reviewViewTiming: "on_open" });
   const queue = createTaskQueue(config.redisUrl);
   const reporter = new GitLabReporter(gitlab, config.publicBaseUrl);
   const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies({ queue });
-  const userAuth = new GitLabUserAuth(config, store);
+  const userAuth = new GitLabUserAuth(consoleConfig, store);
   const ports = createModulePorts({ config, store, userAuth, gitlabBot: gitlab, enqueue: id => queue.enqueue(id), log: () => {} });
   const reviewContext = moduleReviewContext({ store, config, gitlab: () => gitlab, log: () => {} }, ports);
   const contextProvider = new GitLabContextProvider(gitlab, { botUsername: config.botUsername,
     integrationParamPrefixes: config.integrationParamPrefixes ?? [] });
-  const worker = await createEnforceWorker(store, config, runtime.runner, reporter, {
-    contextProvider, gitlabClient: gitlab, enqueueTask, enqueueReportRetry, reviewContext,
-    ...(runtime.kind === "ax" ? { ax: runtime.ax } : { workspaceProvider: runtime.workspaceProvider }),
+  const workspaceProvider = new WorkspaceProvider({
+    gitlabUrl: config.gitlabUrl, gitlabToken: config.gitlabToken, gitlabUsername: config.botUsername,
+    defaultBranch: config.defaultBranch, workspaceRoot: config.workspaceRoot,
   });
-  const app = await createEnforceServerApp({ config, store, runner: runtime.runner, queue, gitlabClient: gitlab, userAuth,
+  const worker = await createEnforceWorker(store, config, runtime.runner, reporter, {
+    contextProvider, gitlabClient: gitlab, enqueueTask, enqueueReportRetry, reviewContext, workspaceProvider,
+    ...(runtime.kind === "ax" ? { ax: runtime.ax } : {}),
+  });
+  const app = await createEnforceServerApp({ config: consoleConfig, store, runner: runtime.runner, queue, gitlabClient: gitlab, userAuth,
     statusReporter: reporter, modulePorts: ports });
+  app.log.level = "silent";
   const submitWebhook: ReviewUpdate["submitWebhook"] = payload => app.inject({ method: "POST", url: "/gitlab/webhook",
     headers: {
       "content-type": "application/json",
@@ -73,6 +85,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     assert.equal(initial.statusCode, 200);
     const { status, taskId } = initial.json() as { status?: string; taskId?: string };
     assert(status === "queued" && taskId);
+    console.log(`Review fixture queued the first ${runtime.kind} review for ${input.scenario}`);
     let previousReview: Task;
     for (;;) {
       signal.throwIfAborted();
@@ -90,7 +103,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     assert(firstContext && "mergeRequest" in firstContext);
     assert.equal(firstContext.mergeRequest.headSha, input.history.h1);
     await gitlabFixture.assertReportedTask(previousReview);
-    await input.assertFirstRun?.(previousReview);
+    console.log("Review fixture observed first pinned review writeback");
     if (input.index) {
       await prepareIncrementalIndexInputs({
         scenario: input.scenario, projectId: project.id, config, storage: ports.storage,
@@ -103,6 +116,11 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
       assert.deepEqual(await indexes.snapshot(project.id, input.history.h2, input.history.h1), { ok: false, missing: "head" });
       assert.deepEqual(await indexes.snapshot(project.id, input.history.h1, input.history.h2), { ok: false, missing: "head" });
     }
+    const headers = await signInReviewConsole(app, gitlabFixture.origin, config.publicBaseUrl);
+    const fromId = await generateConsoleReviewView({ app, store, headers, task: previousReview, signal,
+      expectResume: false, trigger: "open" });
+    console.log("Signed-in console generated the historical baseline before the driver push");
+    await input.assertFirstRun?.(previousReview);
     const reviewed = await verifyIncrementalDriverUpdate({
       ...input, project, driver, reviewer, pushAndExposeHead, previousReview, tasks: store, submitWebhook,
       async assertObservedRun(task, expected) {
@@ -129,6 +147,10 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
         assert.deepEqual(indexes, { ok: false, missing: "head" });
       }
     }
+    const toId = await generateConsoleReviewView({ app, store, headers, task: reviewed, signal,
+      expectResume: input.scenario === "indexed", trigger: "immediate" });
+    await verifyConsoleReviewComparison({ app, headers, from: previousReview, to: reviewed, fromId, toId,
+      implementation: input.history.implementation });
     const closed = await submitWebhook(await gitlabFixture.closeMergeRequest());
     assert.equal(closed.statusCode, 200);
     assert.equal((closed.json() as { status?: string }).status, "lifecycle_closed");
