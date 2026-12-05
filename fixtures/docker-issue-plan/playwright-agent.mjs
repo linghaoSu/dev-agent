@@ -65,7 +65,15 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
     if (observed) {
       const deadline = AbortSignal.timeout(20_000);
       while (!await access(observed).then(() => true, () => false)) await delay(100, undefined, { signal: deadline });
-      if (external) await rm(observed);
+      if (external) {
+        await rm(observed);
+        await cli(["end"]);
+        const reopened = JSON.parse((await cli(["open", fixtureUrl])).stdout);
+        assert.equal(reopened.status, 200);
+        assert(reopened.screenshotPath && reopened.screenshotPath !== opened.screenshotPath);
+        await cli(["fill", "#field", "second browser session"]);
+        assert.equal((await cli(["text", "#value"])).stdout.trim(), "second browser session");
+      }
     }
     // The foreground task owner closes the browser when the agent exits.
     console.error("Task browser fixture used the scoped proxy and preserved state across commands");

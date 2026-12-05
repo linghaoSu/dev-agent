@@ -40,6 +40,8 @@ jobs:
         with:
           node-version: '26'
       - run: pnpm install --frozen-lockfile
+      - name: Install the recording playback verifier
+        run: command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
       - name: Build the disposable fixture with the ordinary entrypoint
         shell: bash
         run: |

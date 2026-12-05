@@ -342,10 +342,8 @@ jobs:
           cp "$fixture/host.json" "$RUNNER_TEMP/ax-cache-receipt/fixed-revision-host.json"
           printf 'FIXED_REVISION_IMAGE=%s\nFIXED_REVISION_HOST_RECEIPT=%s\n' "$digest" "$fixture/host.json" >> "$GITHUB_ENV"
       - name: Install the recording playback verifier
-        if: matrix.scenario == 'issue-playwright'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
+        if: matrix.scenario == 'issue-playwright' || matrix.scenario == 'issue-playwright-worker-publisher'
+        run: command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
       - name: Verify the selected AX fixtures
         env:
           AX_VERIFICATION_SCENARIO: ${{ matrix.scenario }}

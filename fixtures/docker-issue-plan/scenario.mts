@@ -633,16 +633,13 @@ try {
         if (!ax) execFileSync("sudo", ["chown", "-R", fixtureUid, taskDir]);
         const receipt = await readBrowserArtifacts(taskDir);
         assert(receipt.available);
-        step = "verify-browser-screenshot-" + browserStage;
-        const open = receipt.operations.find(operation => operation.action === (ax && !independent ? "screenshot" : "open"));
-        assert(open?.screenshotPath);
-        assert.equal((await readFile(join(taskDir, open.screenshotPath))).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
-        step = "verify-browser-video-path-" + browserStage;
-        assert(open.videoPath?.endsWith("/videos/session.webm"));
-        const video = join(taskDir, open.videoPath);
-        step = "verify-browser-video-bytes-" + browserStage;
-        assert.equal((await readFile(video)).subarray(0, 4).toString("hex"), "1a45dfa3");
         if (ax && !independent) {
+          const open = receipt.operations.find(operation => operation.action === "screenshot");
+          assert(open?.screenshotPath);
+          const png = await readFile(join(taskDir, open.screenshotPath));
+          assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+          assert(open.videoPath?.endsWith("/videos/session.webm"));
+          const video = join(taskDir, open.videoPath);
           execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-xerror", "-i", video, "-map", "0:v:0", "-f", "null", "-"],
             { timeout: 30_000, stdio: ["ignore", "ignore", "pipe"] });
           const headers = { cookie: ownerCookie };
@@ -685,14 +682,38 @@ try {
             },
           });
           assert.equal(process.exitCode, 0);
-          const png = await readFile(join(taskDir, open.screenshotPath));
           const result = Buffer.concat(chunks);
           assert.equal(result.readUInt32BE(0), png.length);
           assert.equal(result.readUInt32BE(4), 0);
           assert.deepEqual(result.subarray(8), png);
         } else {
-          step = "verify-browser-recording-closed-" + browserStage;
-          assert(receipt.operations.some(operation => operation.action === "end" && operation.status === "ok"));
+          step = "verify-two-browser-recordings-" + browserStage;
+          const opens = receipt.operations.filter(operation => operation.action === "open");
+          assert.equal(opens.length, 2);
+          assert.equal(new Set(opens.map(operation => operation.sessionId)).size, 2);
+          const headers = { cookie: ownerCookie };
+          const detail = await app.inject({ url: `/api/tasks/${task.id}`, headers });
+          assert.equal(detail.statusCode, 200);
+          const published = detail.json().browserArtifacts.operations as Array<{ action: string; sessionId: string; videoUrl?: string }>;
+          for (const open of opens) {
+            assert(open.screenshotPath && open.videoPath?.endsWith("/videos/session.webm"));
+            const timeline = receipt.operations.filter(operation => operation.sessionId === open.sessionId);
+            assert(timeline.some(operation => operation.action === "end" && operation.status === "ok"));
+            assert(timeline.some(operation => operation.action === "fill" && Number.isFinite(operation.videoTimeMs)));
+            const png = await readFile(join(taskDir, open.screenshotPath));
+            assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+            execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-xerror", "-i", join(taskDir, open.videoPath),
+              "-map", "0:v:0", "-f", "null", "-"], { timeout: 30_000, stdio: ["ignore", "ignore", "pipe"] });
+            const url = published.find(operation => operation.sessionId === open.sessionId && operation.action === "open")?.videoUrl;
+            assert(url);
+            assert.equal((await app.inject({ url })).statusCode, 401);
+            assert.equal((await app.inject({ url, headers: { cookie: viewerCookie } })).statusCode, 404);
+            const playback = await app.inject({ url, headers: { ...headers, range: "bytes=0-3" } });
+            assert.equal(playback.statusCode, 206);
+            assert.equal(playback.headers["content-type"], "video/webm");
+            assert.match(String(playback.headers["content-range"]), /^bytes 0-3\/[1-9][0-9]+$/);
+            assert.equal(playback.rawPayload.toString("hex"), "1a45dfa3");
+          }
         }
       }
       console.log(independent ? "AX Issue Worker served preview and retained both recordings after publisher retirement" :
