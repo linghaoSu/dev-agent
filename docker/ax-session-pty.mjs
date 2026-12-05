@@ -176,13 +176,16 @@ export function bindSessionPty(scope, pins) {
   if (!native || !scriptSeen || native.cwd !== scope.cwd) fail("pty_native_binding_missing");
   const binding = { version: 1, scope, bootId: readBounded("/proc/sys/kernel/random/boot_id", 128).toString().trim(),
     chain: chain.map(item => item.pid === native.pid ? native : item), native };
-  if (native.ttyNr === "0") {
-    // The identified native process is stable and has no controlling TTY.
-    // Only this verified observation permits a fixed-size attachment.
+  try {
+    // The process can have all three stdio handles on the same slave without
+    // a controlling terminal in proc stat. Resizing uses that held slave FD.
+    binding.tty = tty(native.pid);
+  } catch (error) {
+    if (native.ttyNr !== "0" || !(error instanceof PtyPreparationError) ||
+        error.message !== "pty_native_stdio_not_slave_tty") throw error;
     assertChain(binding, pins);
     return { unavailable: "no-controlling-tty" };
   }
-  binding.tty = tty(native.pid);
   assertBinding(binding, pins);
   return binding;
 }
