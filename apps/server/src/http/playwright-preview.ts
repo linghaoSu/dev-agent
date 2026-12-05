@@ -1,9 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { Task } from "@ci-agent/shared";
 import type { AppConfig } from "../config.ts";
-import type { PlaywrightPreviewFrame, PlaywrightPreviewFrameSource, PlaywrightPreviewLease } from "../ports/playwright-preview.ts";
+import { activePlaywrightPreviewLease, type PlaywrightPreviewFrame, type PlaywrightPreviewFrameSource, type PlaywrightPreviewLease } from "../ports/playwright-preview.ts";
 import type { TaskStore } from "../store.ts";
 import { oauthUserFromRequest } from "./gitlab-user-auth.ts";
 import { publicBaseOrigin } from "./operator-auth.ts";
@@ -49,7 +48,7 @@ export function registerPlaywrightPreviewRoutes(
       reply.code(404).send();
       return;
     }
-    const lease = activeLease(await store.getTask(taskId), taskId);
+    const lease = activePlaywrightPreviewLease(await store.getTask(taskId));
     if (!lease) reply.code(404).send();
     return lease;
   }
@@ -68,7 +67,7 @@ export function registerPlaywrightPreviewRoutes(
     if (!sameLease(lease, frame) || !isBoundedJpeg(frame.jpeg)) return reply.code(404).send();
 
     const jpeg = Buffer.from(frame.jpeg);
-    const current = activeLease(await store.getTask(lease.taskId), lease.taskId);
+    const current = activePlaywrightPreviewLease(await store.getTask(lease.taskId));
     if (!current) return reply.code(404).send();
     if (!sameLease(lease, current)) return reply.code(204).send();
     return reply.type("image/jpeg").send(jpeg);
@@ -92,13 +91,6 @@ async function setPreviewHeaders(_request: FastifyRequest, reply: FastifyReply):
   reply.header("cross-origin-resource-policy", "same-origin");
   reply.header("referrer-policy", "no-referrer");
   reply.header("x-content-type-options", "nosniff");
-}
-
-function activeLease(task: Task | undefined, taskId: string): PlaywrightPreviewLease | undefined {
-  if (!task || task.id !== taskId || task.status !== "RUNNING" || task.privateReviewQuestion || !task.runOwner) return;
-  const until = Date.parse(task.runClaimUntil ?? "");
-  if (!Number.isFinite(until) || until <= Date.now()) return;
-  return Object.freeze({ taskId: task.id, generation: task.generation ?? 1, runOwner: task.runOwner });
 }
 
 function sameLease(expected: PlaywrightPreviewLease, actual: PlaywrightPreviewLease): boolean {

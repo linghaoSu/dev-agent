@@ -129,14 +129,14 @@ const worker = await createEnforceWorker(store, config, runner, reporter, {
   ...(userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
 });
 let deliveredTaskId: string | undefined;
-let finishedTaskId: string | undefined;
+const finishedTasks = new Set<string>();
 queue.start({ async processTask(taskId) {
   deliveredTaskId = taskId;
   await worker.processTask(taskId);
-  finishedTaskId = taskId;
+  finishedTasks.add(taskId);
 }, processReportRetry: (taskId, now) => worker.processReportRetry(taskId, now) });
 const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client, userAuth, statusReporter: reporter,
-  ...(ax && playwright ? { playwrightPreviewFrames: createAxPlaywrightPreviewFrames(store, ax.backend.worker.guest) } : {}),
+  ...(ax && playwright ? { axPlaywrightPreview: createAxPlaywrightPreviewFrames(store, ax.backend.worker.guest) } : {}),
 });
 const containers = () => execFileSync("docker", ["ps", "-aq", "--filter", `ancestor=${image}`], { encoding: "utf8" }).trim();
 const actorTasks: Array<{ taskId: string; ref: ReturnType<typeof taskAxSandboxRef>; actorUid: string }> = [];
@@ -144,6 +144,7 @@ assert.equal(containers(), "");
 let step = "initial-plan";
 let failure = "assertion";
 let failedScenario = false;
+let releaseTarget: { taskId: string; position: number } | undefined;
 let releaseStage: "idle_claim" | "actor_identity" | "task_status" | "suspend" | "claim_release" | "placement_readback" | undefined;
 
 async function command(note: string, id: number, status: TaskStatus) {
@@ -191,6 +192,12 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert.equal(response.rawPayload.subarray(0, 2).toString("hex"), "ffd8");
         assert.equal((await app.inject({ url: frameUrl })).statusCode, 401);
         assert.equal((await app.inject({ url: `/api/tasks/${taskId}`, headers: viewerHeaders })).statusCode, 404);
+        const detail = await app.inject({ url: `/api/tasks/${taskId}`, headers: { ...viewerHeaders, cookie: ownerCookie } });
+        assert.equal(detail.statusCode, 200);
+        const { browserPreviewStatus, browserPreviewUrl } = detail.json<{ browserPreviewStatus: string; browserPreviewUrl: string }>();
+        assert.equal(browserPreviewStatus, "ready");
+        assert.equal(browserPreviewUrl, `/web/tasks/${taskId}/playwright-preview`);
+        assert.equal((await app.inject({ url: browserPreviewUrl, headers: viewerHeaders })).statusCode, 200);
         if (status === "CANCELLED") {
           step = "cancel-running-browser";
           const processId = task.runnerExecution.processId;
@@ -239,7 +246,7 @@ async function command(note: string, id: number, status: TaskStatus) {
     if (task.status === "CANCELLED" && status === "CANCELLED") {
       assert(ax && previewSeen && cancelledExecution);
       step = "verify-cancelled-browser-cleanup";
-      if (finishedTaskId !== taskId) {
+      if (!finishedTasks.has(taskId)) {
         await sleep(250);
         continue;
       }
@@ -312,6 +319,7 @@ async function releaseProvenActors(targets: typeof actorTasks) {
   while (pending.length) {
     budget.throwIfAborted();
     const target = pending[0]!;
+    releaseTarget = { taskId: target.taskId, position: targets.length - pending.length + 1 };
     // Use the production idle-suspend fence, scoped to a completed fixture
     // Task. The fixture supplies a current cutoff instead of an idle delay.
     releaseStage = "idle_claim";
@@ -361,6 +369,7 @@ async function releaseProvenActors(targets: typeof actorTasks) {
     await sleep(1_000, undefined, { signal: budget });
   }
   releaseStage = undefined;
+  releaseTarget = undefined;
   console.log(`ax-issue-plan actor_release=verified count=${targets.length}`);
 }
 
@@ -461,7 +470,15 @@ try {
   if (releaseStage) {
     const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
     const grpcCode = typeof code === "number" && Number.isInteger(code) && code >= 1 && code <= 16 ? code : null;
-    writeSync(1, "ax-issue-plan release_failure " + JSON.stringify({ releaseStage, grpcCode }) + "\n");
+    const task = releaseTarget && await store.getTask(releaseTarget.taskId).catch(() => undefined);
+    const owner = task?.runOwner;
+    const claim = owner?.startsWith("ax-cleanup-") ? "terminal_cleanup"
+      : owner?.startsWith("ax-sandbox-suspend-") ? "idle_suspend" : owner ? "other" : "none";
+    writeSync(1, "ax-issue-plan release_failure " + JSON.stringify({
+      releaseStage, grpcCode, position: releaseTarget?.position, claim,
+      claimRemainingMs: task?.runClaimUntil ? Math.max(0, Date.parse(task.runClaimUntil) - Date.now()) : 0,
+      reportStatus: task?.reportStatus, deliveryFinished: releaseTarget && finishedTasks.has(releaseTarget.taskId),
+    }) + "\n");
   }
   process.exitCode = 1;
 } finally {

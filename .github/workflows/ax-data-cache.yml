@@ -2,7 +2,10 @@ name: Verify isolated AX lifecycle
 
 on:
   pull_request:
-    branches: [main, codex/phase2-playwright-docker-owner, codex/phase2-playwright-ax-owner]
+    branches:
+      - main
+      - 'codex/phase2-playwright-*-owner'
+      - 'codex/ax-playwright-*'
     paths:
       - '.github/workflows/ax-data-cache.yml'
       - 'fixtures/ax-cache/**'
@@ -19,6 +22,11 @@ on:
       - 'apps/server/src/ax-backend.ts'
       - 'apps/server/src/runtime/ax/client-options.ts'
       - 'apps/server/src/ax-playwright-preview.ts'
+      - 'apps/server/src/app.ts'
+      - 'apps/server/src/http/task-detail.ts'
+      - 'apps/server/src/index.ts'
+      - 'apps/server/src/http/playwright-preview.ts'
+      - 'apps/server/src/ports/playwright-preview.ts'
       - 'apps/server/src/task-controlled-backend.ts'
       - 'apps/server/src/worker.ts'
       - 'apps/server/src/task-queue.ts'
@@ -181,7 +189,10 @@ jobs:
               controlled=$(path_changed "${controlled_inputs[@]}")
               issue=$(path_changed fixtures/docker-issue-plan)
               playwright=$(path_changed fixtures/docker-issue-plan apps/server/src/ax-browser-artifact.ts \
-                apps/server/src/ax-playwright-preview.ts apps/server/src/worker.ts apps/server/src/ax-task-agent.ts apps/server/src/ax-execution.ts \
+                apps/server/src/ax-playwright-preview.ts apps/server/src/http/playwright-preview.ts \
+                apps/server/src/app.ts apps/server/src/http/task-detail.ts apps/server/src/index.ts \
+                apps/server/src/ports/playwright-preview.ts \
+                apps/server/src/worker.ts apps/server/src/ax-task-agent.ts apps/server/src/ax-execution.ts \
                 packages/runner/src/ax/execution.ts packages/runner/src/docker-runner.ts \
                 docker/ax-execute.mjs docker/ax-runner.Dockerfile docker/runner.Dockerfile \
                 ':(glob)docker/playwright-*.mjs' docker/ci-agent-playwright.mjs docker/playwright-runtime)

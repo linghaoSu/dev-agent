@@ -3,7 +3,7 @@ import { axExecutionDirectory, isAxReadFileNotFoundError } from "@ci-agent/runne
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { sameAxExecution } from "./ax-execution.ts";
 import { AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
-import type { PlaywrightPreviewFrameSource, PlaywrightPreviewLease } from "./ports/playwright-preview.ts";
+import { activePlaywrightPreviewLease, type PlaywrightPreviewFrameSource, type PlaywrightPreviewLease } from "./ports/playwright-preview.ts";
 import { savedRunnerRoute } from "./runner-route.ts";
 import type { TaskStore } from "./store.ts";
 
@@ -22,8 +22,12 @@ function browserExecution(task: Task | undefined, lease: Readonly<PlaywrightPrev
 export function createAxPlaywrightPreviewFrames(
   store: Pick<TaskStore, "getTask">,
   guest: Pick<AxGuestClient, "readFile">,
-): PlaywrightPreviewFrameSource {
+): PlaywrightPreviewFrameSource & { previewUrl(task: Task): string | undefined } {
   return {
+    previewUrl(task) {
+      const lease = activePlaywrightPreviewLease(task);
+      if (lease && browserExecution(task, lease)) return `/web/tasks/${encodeURIComponent(task.id)}/playwright-preview`;
+    },
     async latestFrame(lease, signal) {
       const execution = browserExecution(await store.getTask(lease.taskId), lease);
       if (!execution) return;
