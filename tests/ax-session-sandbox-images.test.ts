@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AppConfig } from "../apps/server/src/config.ts";
-import { assertAxSessionSandbox, type AxSessionCheckpoint } from "../apps/server/src/ax-session-runtime.ts";
+import { assertAxSessionSandbox, type AxSessionCheckpoint } from "../apps/server/src/runtime/ax/session/runtime.ts";
 import { axSessionSandboxImages } from "../apps/server/src/ax-oauth-session.ts";
 import type { AxTask } from "../packages/runner/src/ax/client.ts";
 

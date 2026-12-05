@@ -7,7 +7,7 @@ import { AX_TERMINAL_CLEANUP_STATUSES, assertRunnerExecutionCheckpoint, hasRecov
   isAxTerminalCleanupStatus, type AxTerminalCleanupStatus } from "./store.ts";
 import { databaseClock, taskFromRow, TERMINAL_TASK_STATUSES } from "./prisma-store.ts";
 import { taskAxSandboxRef } from "./ax-task-sandbox.ts";
-import { AX_SESSION_EXECUTION_PREFIX, axSessionExecutionId, axSessionStoppedForCleanup, lockOwnedAxSessionRuntime, readAxSessionCheckpoint } from "./ax-session-runtime.ts";
+import { AX_SESSION_EXECUTION_PREFIX, axSessionExecutionId, axSessionStoppedForCleanup, lockOwnedAxSessionRuntime, readAxSessionCheckpoint } from "./runtime/ax/session/runtime.ts";
 import { assertControlledMrWriterRelease, type ControlledMrWriterReleaseGuard } from "./task-controlled-writer.ts";
 import { taskControlHash, type TaskControlState } from "./task-control.ts";
 import { hasTaskControlledRetentionState, isTaskControlledPrelaunch, assertTaskControlledBootstrapFailureStop, type TaskControlledRetentionRow } from "./task-controlled-retention.ts";
