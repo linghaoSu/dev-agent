@@ -2,7 +2,7 @@ name: Verify isolated AX lifecycle
 
 on:
   pull_request:
-    branches: [main, codex/phase2-playwright-docker-owner, codex/phase2-playwright-ax-owner]
+    branches: [main, codex/phase2-playwright-docker-owner, codex/phase2-playwright-ax-owner, codex/read-only-docker-codex-status]
     paths:
       - '.github/workflows/ax-data-cache.yml'
       - 'fixtures/ax-cache/**'
@@ -411,6 +411,7 @@ jobs:
               test -n "$AX_ISSUE_PLAN_HOST"
               export AX_ISSUE_PLAN_HOST
               scenario_args=(--ax)
+              if [[ "$AX_VERIFICATION_SCENARIO" == issue ]]; then scenario_args+=(--ax-credential-exclusion); fi
               if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright ]]; then
                 runner=dev-agent-playwright-runner:fixture
                 ax_runner=localhost:5001/ax-playwright-native:fixture
@@ -427,6 +428,9 @@ jobs:
               bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/docker-issue-plan/scenario.mts "${scenario_args[@]}" |
                 tee "$receipt/issue-plan.log"
               grep -q '^AX Issue fixture completed .* drafts=1$' "$receipt/issue-plan.log"
+              if [[ "$AX_VERIFICATION_SCENARIO" == issue ]]; then
+                grep -qx 'Ordinary AX Issue deferred for the Docker credential and resumed after release' "$receipt/issue-plan.log"
+              fi
               if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright ]]; then
                 grep -q '^AX task browser fixture published a PNG and playable WebM after the sealed Guest browser close$' "$receipt/issue-plan.log"
               fi

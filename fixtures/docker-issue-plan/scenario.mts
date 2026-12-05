@@ -38,6 +38,8 @@ import { startIssueGitLab } from "./gitlab.mts";
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const useAx = process.argv.includes("--ax");
 const playwright = process.argv.includes("--playwright");
+const axCredentialExclusion = process.argv.includes("--ax-credential-exclusion");
+assert(!axCredentialExclusion || useAx);
 if (useAx && playwright) assert.equal(process.env.FIXTURE_AX_PLAYWRIGHT, "1");
 const axHost = useAx ? process.env.AX_ISSUE_PLAN_HOST : undefined;
 if (useAx) assert(axHost, "The disposable AX Issue run requires the verified Kind node gateway");
@@ -141,6 +143,43 @@ const worker = await createEnforceWorker(store, config, runner, reporter, {
   } } : {}),
   ...(userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
 });
+async function holdDockerCredentialForAx() {
+  assert(ax && image);
+  const db = ax.backend.worker.db;
+  const task = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex",
+    project: { id: 1003, pathWithNamespace: "synthetic/docker-preparing" }, payload: { runnerRoute: "docker" } });
+  const runOwner = `credential-fixture-${task.id}`;
+  const now = await databaseClock(db);
+  const claim = await store.claimProcessTask({ taskId: task.id, runOwner, now: now.toISOString(),
+    claimUntil: new Date(now.getTime() + 120_000).toISOString(), workerPhase: "EXECUTING" });
+  assert.equal(claim?.runOwner, runOwner);
+  const owner = createDockerDisposableCredentialOwner(db);
+  const docker = new DockerAgentRunner();
+  let reachedBind!: () => void;
+  const ready = new Promise<void>(resolve => { reachedBind = resolve; });
+  const controller = new AbortController();
+  const launch = docker.executePrompt({
+    taskId: task.id, agent: "codex", runnerImage: image, projectPath: task.project.pathWithNamespace,
+    prompt: "credential exclusion fixture never starts this container", dockerNetwork: "none",
+    abortSignal: controller.signal,
+    reserveDisposableCredential: async (attemptId, engineId) => {
+      const reservation = await owner({ taskId: task.id, runOwner, attemptId, engineId, credentialId: enforceCredentialId("codex") });
+      return { ...reservation, async bind() {
+        reachedBind();
+        await sleep(120_000, undefined, { signal: controller.signal });
+        throw new Error("Docker credential fixture exceeded its wait for the AX task");
+      } };
+    },
+  }, { onStdout: () => {}, onStderr: () => {} });
+  await Promise.race([ready, launch.then(() => { throw new Error("Docker fixture exited before holding the credential"); })]);
+  return async () => {
+    controller.abort();
+    await assert.rejects(launch, { name: "AbortError" });
+    assert.equal(await db.axCredentialReservation.count({ where: { key: credentialKey, taskId: task.id } }), 0);
+  };
+}
+
+let releaseDockerHolder: (() => Promise<void>) | undefined;
 let deliveredTaskId: string | undefined;
 queue.start({ processTask(taskId) {
   deliveredTaskId = taskId;
@@ -173,6 +212,15 @@ async function command(note: string, id: number, status: TaskStatus) {
     const task = await store.getTask(taskId);
     assert(task);
     if (ax) {
+      if (releaseDockerHolder && (await store.getLogs(task.id)).some(log =>
+        log.message === `AX execution retained for recovery: ${new AxCredentialBusyError().message}`)) {
+        assert.equal(task.status, "RUNNING");
+        assert(!task.runnerExecution?.execution.executionId.startsWith("agent-"));
+        const release = releaseDockerHolder;
+        releaseDockerHolder = undefined;
+        await release();
+        console.log("Ordinary AX Issue deferred for the Docker credential and resumed after release");
+      }
       if (step === "retry-approval" && !firstRetryWait && task.status === "RUNNING" && !task.runOwner) {
         firstRetryWait = true;
         const retention = (task.payload as { axRecoveryRetention?: unknown } | undefined)?.axRecoveryRetention;
@@ -301,7 +349,9 @@ try {
     }
   }
   step = "initial-plan";
+  if (axCredentialExclusion) releaseDockerHolder = await holdDockerCredentialForAx();
   const initial = await command("/plan revise Draft an implementation plan.", 101, "COMPLETED");
+  assert.equal(releaseDockerHolder, undefined);
   const initialArtifact = await store.getIssuePlanArtifactForTask(initial.id);
   assert(initialArtifact);
   const artifactOnlyLine = `Task: ${initial.id}`;
@@ -454,7 +504,7 @@ try {
     process.exit(1);
   }, 15_000);
   try {
-    const alwaysClose = [() => worker.shutdown(5_000), () => queue.close(), () => app.close(),
+    const alwaysClose = [() => releaseDockerHolder?.(), () => worker.shutdown(5_000), () => queue.close(), () => app.close(),
       () => git.close(), () => ax?.close(), () => dockerDatabase?.$disconnect(), () => {
         if (playwright && !ax) execFileSync("sudo", ["chown", "-R", fixtureUid, browserRoot]);
         return rm(root, { recursive: true, force: true });
