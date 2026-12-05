@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { Task } from "@ci-agent/shared";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
+import { computeDiffSnapshot } from "../../apps/server/src/modules/review-view/diff.ts";
 import { gitHttp } from "../docker-issue-plan/gitlab.mts";
 import { seedIncrementalReviewHistory } from "./scenario.mts";
 
@@ -19,6 +20,8 @@ const reviewer = { id: 22, username: "fixture-bot" };
 const pushHeader = "X-Incremental-Fixture-Driver";
 const driverProof = "synthetic-driver";
 const botToken = "synthetic-review-bot";
+const consoleToken = "synthetic-review-console-access";
+export const reviewConsoleCode = "synthetic-review-console-code";
 
 function send(reply: ServerResponse, status: number, payload?: unknown) {
   reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(payload));
@@ -105,8 +108,17 @@ export async function startIncrementalGitLab(input: {
       }
       const noteMatch = route.startsWith(mrPath + "/notes/") && /^\d+$/.test(route.slice((mrPath + "/notes/").length))
         ? Number(route.slice((mrPath + "/notes/").length)) : undefined;
+      if (request.method === "POST" && route === "/oauth/token") {
+        let body = "";
+        for await (const chunk of request) body += String(chunk);
+        const form = new URLSearchParams(body);
+        if (form.get("code") !== reviewConsoleCode) return send(reply, 400);
+        return send(reply, 200, { access_token: consoleToken, refresh_token: "synthetic-review-console-refresh",
+          token_type: "Bearer", scope: "api", expires_in: 3600, created_at: Math.floor(Date.now() / 1000) });
+      }
       if (request.method === "GET") {
-        if (route === "/api/v4/user") return send(reply, 200, reviewer);
+        if (route === "/api/v4/user") return send(reply, 200,
+          request.headers.authorization === `Bearer ${consoleToken}` ? driver : reviewer);
         if (route === `/api/v4/users/${driver.id}`) return send(reply, 200, { ...driver, state: "active" });
         if (route === `${api}/members/all/${driver.id}`) return send(reply, 200, { ...driver, access_level: 40 });
         if (route === api) return send(reply, 200, { ...project, web_url: origin + "/" + slug, http_url_to_repo: origin + repoRoute });
@@ -162,6 +174,7 @@ export async function startIncrementalGitLab(input: {
   const client = new GitLabClient({ baseUrl: origin, token: botToken });
   return {
     origin, client, project, driver, reviewer, botToken,
+    snapshotAt: (headSha: string) => computeDiffSnapshot({ cwd: bare, headSha, baseSha: history.base, startSha: history.base }),
     firstReviewNote: { object_kind: "note", event_type: "note", project, user: driver, merge_request: await mr(),
       object_attributes: { ...sourceNote, action: "create", note: sourceNote.body, noteable_type: "MergeRequest",
         noteable_id: mrId, noteable_iid: iid, created_at: new Date().toISOString() } },

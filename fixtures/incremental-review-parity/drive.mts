@@ -15,6 +15,7 @@ import { createWorkerPreparationDependencies, type WorkerPreparationDependencies
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 import type { startIncrementalGitLab } from "./gitlab.mts";
+import { verifyConsoleReviewComparison } from "./review-view.mts";
 import { assertReviewCanFinish, prepareIncrementalIndexInputs, verifyIncrementalDriverUpdate } from "./scenario.mts";
 
 type ReviewUpdate = Parameters<typeof verifyIncrementalDriverUpdate>[0];
@@ -43,13 +44,17 @@ interface IncrementalFixtureInput {
 export async function driveIncrementalReview(input: IncrementalFixtureInput) {
   assert(process.env.GITHUB_ACTIONS === "true");
   const { config, store, runtime, gitlabFixture, signal } = input;
+  const consoleConfig = { ...config,
+    gitlabOAuthClientId: "fixture-review-console-client", gitlabOAuthClientSecret: "synthetic-review-console-secret",
+    gitlabUserTokenEncryptionKey: Buffer.alloc(32, 7).toString("base64"),
+  };
   const { client: gitlab, project, driver, reviewer, firstReviewNote, pushAndExposeHead } = gitlabFixture;
   assert.equal(config.runnerBackend, runtime.kind);
   assert.equal(config.reviewIncremental?.enabled, true);
   const queue = createTaskQueue(config.redisUrl);
   const reporter = new GitLabReporter(gitlab, config.publicBaseUrl);
   const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies({ queue });
-  const userAuth = new GitLabUserAuth(config, store);
+  const userAuth = new GitLabUserAuth(consoleConfig, store);
   const ports = createModulePorts({ config, store, userAuth, gitlabBot: gitlab, enqueue: id => queue.enqueue(id), log: () => {} });
   const reviewContext = moduleReviewContext({ store, config, gitlab: () => gitlab, log: () => {} }, ports);
   const contextProvider = new GitLabContextProvider(gitlab, { botUsername: config.botUsername,
@@ -58,8 +63,9 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     contextProvider, gitlabClient: gitlab, enqueueTask, enqueueReportRetry, reviewContext,
     ...(runtime.kind === "ax" ? { ax: runtime.ax } : { workspaceProvider: runtime.workspaceProvider }),
   });
-  const app = await createEnforceServerApp({ config, store, runner: runtime.runner, queue, gitlabClient: gitlab, userAuth,
+  const app = await createEnforceServerApp({ config: consoleConfig, store, runner: runtime.runner, queue, gitlabClient: gitlab, userAuth,
     statusReporter: reporter, modulePorts: ports });
+  app.log.level = "silent";
   const submitWebhook: ReviewUpdate["submitWebhook"] = payload => app.inject({ method: "POST", url: "/gitlab/webhook",
     headers: {
       "content-type": "application/json",
@@ -129,6 +135,8 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
         assert.deepEqual(indexes, { ok: false, missing: "head" });
       }
     }
+    await verifyConsoleReviewComparison({ app, store, gitlabFixture, from: previousReview, to: reviewed,
+      implementation: input.history.implementation });
     const closed = await submitWebhook(await gitlabFixture.closeMergeRequest());
     assert.equal(closed.statusCode, 200);
     assert.equal((closed.json() as { status?: string }).status, "lifecycle_closed");
