@@ -37,6 +37,7 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
       '<input id="field" oninput="document.querySelector(&quot;#value&quot;).textContent=this.value"><output id="value"></output>',
     );
   });
+  let browserStep = "proxy";
   try {
     const externalOwner = process.env.CI_AGENT_PLAYWRIGHT_SOCKET?.startsWith("/tmp/ax-browser-");
     const relayMounted = await lstat(egressSocket).then(stat => stat.isSocket(), () => false);
@@ -51,10 +52,13 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
     } else if (!externalOwner) {
       await once(proxy.listen(17891, "127.0.0.1"), "listening");
     }
+    browserStep = "open";
     const opened = JSON.parse((await cli(["open", fixtureUrl])).stdout);
     assert.equal(opened.status, 200);
     assert(opened.screenshotPath);
+    browserStep = "fill";
     await cli(["fill", "#field", "from the same task"]);
+    browserStep = "read";
     assert.equal((await cli(["text", "#value"])).stdout.trim(), "from the same task");
     assert(isolated || externalOwner || relayMounted || requests > 0);
     const artifactRoot = process.env.BROWSER_TASK_ARTIFACT_DIR;
@@ -63,12 +67,16 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
     const observed = external ? marker : artifactRoot?.startsWith("/workspace/.ci-agent-runtime/")
       ? join(artifactRoot, marker) : undefined;
     if (observed) {
+      browserStep = "preview";
       const deadline = AbortSignal.timeout(20_000);
       while (!await access(observed).then(() => true, () => false)) await delay(100, undefined, { signal: deadline });
       if (external) await rm(observed);
     }
     // The foreground task owner closes the browser when the agent exits.
     console.error("Task browser fixture used the scoped proxy and preserved state across commands");
+  } catch (error) {
+    console.error(`Task browser fixture failed step=${browserStep}`);
+    throw error;
   } finally {
     if (proxy.listening) {
       proxy.closeAllConnections();
