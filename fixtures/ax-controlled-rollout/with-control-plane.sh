@@ -136,7 +136,6 @@ if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
   egress="$(jq -nc --arg cidr "$AX_ISSUE_PLAN_HOST/32" '{cidrs:[$cidr]}')"
   if [[ "${FIXTURE_AX_CONTROLLED_REBASE:-}" == 1 ]]; then
     rebase_wire=true
-    egress="$(jq -nc --arg cidr "$AX_ISSUE_PLAN_HOST/32" '{hostnames:["native-wire.ax-controlled-rollout.svc.cluster.local"],cidrs:[$cidr]}')"
   fi
 fi
 if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
@@ -191,7 +190,7 @@ spec:
   selector: {app: native-wire}
   ports: [{port: 8080}]
 YAML
-if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
+if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 || "$rebase_wire" == true ]]; then
   socks_wire=true
   wire_receipt_port=8081
   # The Guest connects to this disposable SOCKS Service. Its response is
@@ -211,7 +210,11 @@ if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
     process.stdout.write(spec.clusterIP);
   ')
   export FIXTURE_PROXY_SERVICE_CIDR="$fixture_proxy_service_ip/32"
-  printf -v egress '{"hostnames":["git-fixture.ax-controlled-rollout.svc.cluster.local"],"cidrs":["%s"]}' "$FIXTURE_PROXY_SERVICE_CIDR"
+  if [[ "$rebase_wire" == true ]]; then
+    egress="$(jq -nc --arg git "$AX_ISSUE_PLAN_HOST/32" --arg proxy "$FIXTURE_PROXY_SERVICE_CIDR" '{cidrs:[$git,$proxy]}')"
+  else
+    printf -v egress '{"hostnames":["git-fixture.ax-controlled-rollout.svc.cluster.local"],"cidrs":["%s"]}' "$FIXTURE_PROXY_SERVICE_CIDR"
+  fi
 fi
 cat <<YAML | kubectl_kind -n "$namespace" create -f -
 apiVersion: apps/v1
@@ -381,6 +384,11 @@ if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 || -n "${AX_ISSUE_PLAN_HOST:-}"
   cp "$fixture_source/check-egress.go" "$GITHUB_WORKSPACE/substrate/controlled-rollout-check-egress.go"
   (cd "$GITHUB_WORKSPACE/substrate" && timeout --kill-after=5s 90s go build -o "$tmp/check-egress" controlled-rollout-check-egress.go)
   timeout --kill-after=5s 30s "$tmp/check-egress" --initialize
+fi
+if [[ "$rebase_wire" == true ]]; then
+  unset AX_HTTP_PROXY
+  (umask 077; printf '%s\n' 'socks5h://native-wire.ax-controlled-rollout.svc.cluster.local:8080' > "$tmp/synthetic-socks")
+  export AX_SOCKS_PROXY_FILE="$tmp/synthetic-socks"
 fi
 "$@"
 if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then

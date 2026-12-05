@@ -343,6 +343,10 @@ async function verifyRebase() {
     if (!["PENDING", "RUNNING", "COMPLETED"].includes(task.status)) {
       const logs = await store.getLogs(task.id);
       const marker = (text: string) => logs.some(log => log.message.includes(text));
+      const worktree = logs.flatMap(log => log.message.match(
+        /fixture rebase worktree before=\d+,\d+,[01]{7} after=\d+,\d+,[01]{7}/,
+      ) ?? [])[0];
+      if (worktree) writeSync(1, `${worktree}\n`);
       const reasons = {
         wrongBranch: "AX rebase candidate is on the wrong source branch",
         missingCommit: "AX rebase proof did not resolve a frozen commit",
