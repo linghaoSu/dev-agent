@@ -20,3 +20,9 @@ export function buildCursorCommand(mode: RunnerMode, workspace: string, executab
     "stream-json",
   ];
 }
+
+export function buildCursorAuthCheckCommand(executable = "agent"): string[] {
+  // `status` exits 0 for "Not logged in" and ignores CURSOR_API_KEY. The
+  // model catalog validates login and API keys without making a model request.
+  return [executable, "--disable-auto-update", "models"];
+}
