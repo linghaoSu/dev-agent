@@ -65,7 +65,7 @@ export type ReportStatus =
   | "FAILED_FINAL"
   | "SUPPRESSED";
 
-export type StatusNoteState = "CREATING" | "CREATED" | "FAILED";
+export type StatusNoteState = "CREATING" | "CREATED" | "FAILED" | "RETRYABLE";
 
 export type WorkerPhase = "PREPARING" | "EXECUTING" | "REPORTING";
 

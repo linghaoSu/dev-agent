@@ -43,7 +43,7 @@ function fixture() {
   };
   return {
     task, botUsername: "ci-bot", redact: (value: string) => value,
-    store: { getLatestReviewView: vi.fn(async () => view), getReviewView: vi.fn(async () => view), getTask: vi.fn(async () => report) },
+    store: { getLatestReviewView: vi.fn(async () => view), getTask: vi.fn(async () => report) },
     gitlab: {
       getCurrentUser: vi.fn(async (_signal?: AbortSignal) => ({ id: 1126, username: "ci-bot" })),
       getMergeRequest: vi.fn(async () => mr),
@@ -55,7 +55,7 @@ function fixture() {
 describe("public AX MR ask review context", () => {
   it("transfers only the exact published note, never filtered findings, private history or unrelated replies", async () => {
     const f = fixture();
-    const publishedReview = await loadAxMrAskPublishedReview(f);
+    const publishedReview = (await loadAxMrAskPublishedReview(f))?.text;
     expect(JSON.parse(publishedReview!)).toEqual({
       projectId: 1001, iid: 743, generation: 2, headSha, reportTaskId: "review", notes: [{ noteId: "30", body: "published finding" }],
     });
@@ -75,8 +75,18 @@ describe("public AX MR ask review context", () => {
     expect(await loadAxMrAskPublishedReview(f)).toBeUndefined();
     f.gitlab.getMergeRequestDiscussion.mockRejectedValueOnce(new Error("GitLab request failed 404"));
     expect(await loadAxMrAskPublishedReview(f)).toBeUndefined();
-    f.store.getReviewView.mockResolvedValueOnce({ ...view, reviewTaskId: "replacement-review" });
+    f.store.getLatestReviewView.mockResolvedValueOnce(view).mockResolvedValueOnce({ ...view, reviewTaskId: "replacement-review" });
     expect(await loadAxMrAskPublishedReview(f)).toBeUndefined();
+  });
+
+  it("binds exact published content even when redaction would produce the same prompt", async () => {
+    const f = { ...fixture(), redact: () => "redacted" };
+    const original = await loadAxMrAskPublishedReview(f);
+    expect(original?.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+    f.gitlab.getMergeRequestDiscussion.mockResolvedValueOnce({ id: "published", notes: [{ ...visible, body: "edited content" }] });
+    const edited = await loadAxMrAskPublishedReview(f);
+    expect(edited?.text).toBe(original?.text);
+    expect(edited?.fingerprint).not.toBe(original?.fingerprint);
   });
 
   it("propagates cancellation while the GitLab bot identity body is pending", async () => {

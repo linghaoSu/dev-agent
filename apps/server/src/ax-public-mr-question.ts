@@ -1,5 +1,7 @@
 import { parseSlashCommand, type Task } from "@ci-agent/shared";
 
+export const AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY = "axPublicMrQuestionEvidenceHash";
+
 export interface AxPublicMrQuestion {
   reviewTaskId: string;
   noteId: number;
@@ -19,6 +21,11 @@ export function axPublicMrQuestionFromTask(task: Pick<Task, "trigger" | "agent" 
       typeof pin.gitlabUserId !== "number" || !Number.isSafeInteger(pin.gitlabUserId) || pin.gitlabUserId <= 0 ||
       typeof pin.reviewTaskId !== "string" || !pin.reviewTaskId || typeof pin.credentialId !== "string" || !pin.credentialId) return;
   return { reviewTaskId: pin.reviewTaskId, noteId: pin.noteId, gitlabUserId: pin.gitlabUserId, credentialId: pin.credentialId };
+}
+
+export function axPublicMrQuestionEvidenceHash(task: Pick<Task, "payload">): string | undefined {
+  const value = (task.payload as Record<string, unknown> | undefined)?.[AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY];
+  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value) ? value : undefined;
 }
 
 export function matchesAxPublicMrQuestionCommand(body: string | undefined, expected: Task["command"]): boolean {

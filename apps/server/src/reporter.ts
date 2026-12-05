@@ -365,6 +365,7 @@ export class GitLabReporter {
         lines: [errorMessage],
         taskUrl,
       }),
+      { createIfMissing: !axPublicMrQuestionFromTask(task) },
     );
     await this.writeReviewFollowupReply(task, linesToLogs([errorMessage]), taskUrl, "failure", errorMessage);
   }

@@ -1678,13 +1678,21 @@ export class PrismaTaskStore implements TaskStore {
     return updated === 1;
   }
 
-  async claimStatusNoteCreation(id: string): Promise<Task | undefined> {
+  async claimStatusNoteCreation(id: string, reportClaim?: import("./store.ts").StatusNoteReportClaim): Promise<Task | undefined> {
     const result = await this.prisma.task.updateMany({
       where: {
         id,
-        status: { in: ["PENDING", "RUNNING"] },
         statusNoteId: null,
-        statusNoteState: null,
+        ...(reportClaim ? {
+          status: { in: ["COMPLETED", "COMPLETED_WITH_POLICY_VIOLATION"] },
+          reportStatus: "SENDING",
+          reportAttempts: reportClaim.reportAttempts,
+          nextReportAt: new Date(reportClaim.nextReportAt),
+          OR: [{ statusNoteState: null }, { statusNoteState: "RETRYABLE" }],
+        } : {
+          status: { in: ["PENDING", "RUNNING"] },
+          statusNoteState: null,
+        }),
       },
       data: taskPatchData({ statusNoteState: "CREATING" }),
     });
@@ -6804,7 +6812,7 @@ function reportStatusFromRow(value: string | null | undefined): ReportStatus | u
 }
 
 function statusNoteStateFromRow(value: string | null | undefined): Task["statusNoteState"] {
-  if (value === "CREATING" || value === "CREATED" || value === "FAILED") {
+  if (value === "CREATING" || value === "CREATED" || value === "FAILED" || value === "RETRYABLE") {
     return value;
   }
   return undefined;

@@ -1676,13 +1676,13 @@ describe("Worker optional AX path", () => {
     },
   );
 
-  it("prepares pinned question material when a first-stage AX workspace has no sealed execution", async () => {
+  it.each(["unchanged", "edited", "deleted"])("checks %s published evidence before writing the AX answer", async evidence => {
     const f = await fixture("SESSION_ASK");
     const head = f.task.headSha!;
     const base = "b".repeat(40);
     const start = "c".repeat(40);
     const workspacePath = "/workspace/.ci-agent-runtime/repositories/mr-1";
-    await f.store.updateTask(f.task.id, { generation: 1,
+    await f.store.updateTask(f.task.id, { generation: 1, statusNoteId: "fixture-note", statusNoteState: "CREATED",
       triggerActor: { gitlabUserId: 31, username: "fixture", email: "fixture@example.com" },
       payload: { ...(f.task.payload as Record<string, unknown>), axPublicMrQuestion: {
         gitlabUserId: 31, noteId: 32, reviewTaskId: "fixture-published-review", credentialId: enforceCredentialId("codex"),
@@ -1707,10 +1707,14 @@ describe("Worker optional AX path", () => {
     // Keep this fixture focused on the exact diff and the evidence-only runner.
     const workspace = worker as unknown as {
       prepareAxTask(task: Task): Promise<Task>;
-      prepareAxAskPublishedReview(): Promise<string>;
+      prepareAxAskPublishedReview(): Promise<{ text: string; fingerprint: string } | undefined>;
       axPublicMrQuestionAuthorized(): Promise<boolean>;
     };
-    vi.spyOn(workspace, "prepareAxAskPublishedReview").mockResolvedValue("fixture-published-text");
+    const published = { text: "fixture-published-text", fingerprint: "a".repeat(64) };
+    const recheck = evidence === "deleted" ? undefined : evidence === "edited"
+      ? { ...published, fingerprint: "b".repeat(64) } : published;
+    const loadReview = vi.spyOn(workspace, "prepareAxAskPublishedReview")
+      .mockResolvedValueOnce(published).mockResolvedValue(recheck);
     vi.spyOn(workspace, "axPublicMrQuestionAuthorized").mockResolvedValue(true);
     vi.spyOn(workspace, "prepareAxTask").mockImplementation(task => {
       const payload = task.payload && typeof task.payload === "object" && !Array.isArray(task.payload) ? task.payload : {};
@@ -1735,7 +1739,16 @@ describe("Worker optional AX path", () => {
     expect(getDiff).toHaveBeenCalledWith(1, 1, 9, expect.any(AbortSignal));
     expect(gitlabClient.getMergeRequest).toHaveBeenCalledTimes(2);
     expect(remote.run).toHaveBeenCalledOnce();
-    expect((await f.store.getTask(f.task.id))?.status, JSON.stringify(await f.store.getLogs(f.task.id))).toBe("COMPLETED");
+    expect(loadReview).toHaveBeenCalledTimes(2);
+    const finished = await f.store.getTask(f.task.id);
+    expect(finished?.status, JSON.stringify(await f.store.getLogs(f.task.id))).toBe("COMPLETED");
+    if (evidence === "unchanged") {
+      expect(f.reporter.reportSuccess).toHaveBeenCalledOnce();
+      expect(finished?.reportStatus).toBe("REPORTED");
+    } else {
+      expect(f.reporter.reportSuccess).not.toHaveBeenCalled();
+      expect(finished?.reportStatus).toBe("FAILED_FINAL");
+    }
   });
 
   it("still rejects a native resume reference before creating any AX sandbox", async () => {

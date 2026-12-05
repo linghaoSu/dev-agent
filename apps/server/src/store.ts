@@ -1762,6 +1762,11 @@ export type MergeRequestLifecycleInput =
     credentialId?: string | null;
   };
 
+export interface StatusNoteReportClaim {
+  reportAttempts: number;
+  nextReportAt: string;
+}
+
 /**
  * Writes a single payload key under a status CAS, re-reading the row inside the
  * same transaction. A worker-side read-modify-write of the whole payload would
@@ -2553,7 +2558,7 @@ export interface TaskQueueStore {
   ): Promise<Task | undefined>;
   setTaskPayloadKeyIfStatus(input: SetTaskPayloadKeyIfStatusInput): Promise<Task | undefined>;
   checkpointRunnerExecution(input: CheckpointRunnerExecutionInput): Promise<Task | undefined>;
-  claimStatusNoteCreation(id: string): Promise<Task | undefined>;
+  claimStatusNoteCreation(id: string, reportClaim?: StatusNoteReportClaim): Promise<Task | undefined>;
   claimProcessTask(input: ClaimProcessTaskInput): Promise<Task | undefined>;
   listRecoverableProcessTasks(now: string): Promise<Task[]>;
   /** Every PENDING or RUNNING task, oldest first, whatever its claim (read-only; the startup warning about AX tasks left without AX reads it). */
@@ -3381,9 +3386,16 @@ export class InMemoryStore implements TaskStore {
     return next;
   }
 
-  async claimStatusNoteCreation(id: string): Promise<Task | undefined> {
+  async claimStatusNoteCreation(id: string, reportClaim?: StatusNoteReportClaim): Promise<Task | undefined> {
     const task = this.tasks.get(id);
-    if (!task || !isActiveTask(task) || task.statusNoteId || task.statusNoteState) {
+    if (!task || task.statusNoteId) return;
+    const eligible = reportClaim
+      ? (task.status === "COMPLETED" || task.status === "COMPLETED_WITH_POLICY_VIOLATION") &&
+        task.reportStatus === "SENDING" && (task.reportAttempts ?? 0) === reportClaim.reportAttempts &&
+        task.nextReportAt === reportClaim.nextReportAt &&
+        (task.statusNoteState === undefined || task.statusNoteState === "RETRYABLE")
+      : isActiveTask(task) && task.statusNoteState === undefined;
+    if (!eligible) {
       return undefined;
     }
     const next = { ...task, statusNoteState: "CREATING" as const };

@@ -160,6 +160,17 @@ export function defineTaskStoreContract({
         const different = await store.tryCreateTask(input(102));
         expect(different.created).toBe(true);
         expect(different.task.id).not.toBe(firstId);
+
+        const reportClaim = { reportAttempts: 1, nextReportAt: new Date(Date.now() + 60_000).toISOString() };
+        await store.updateTask(different.task.id, {
+          status: "COMPLETED", reportStatus: "SENDING", statusNoteState: "RETRYABLE", ...reportClaim,
+        });
+        await expect(store.claimStatusNoteCreation(different.task.id, { ...reportClaim, reportAttempts: 0 })).resolves.toBeUndefined();
+        const noteClaims = await Promise.all([
+          store.claimStatusNoteCreation(different.task.id, reportClaim),
+          store.claimStatusNoteCreation(different.task.id, reportClaim),
+        ]);
+        expect(noteClaims.filter(Boolean)).toEqual([expect.objectContaining({ statusNoteState: "CREATING" })]);
       });
     });
 

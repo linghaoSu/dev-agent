@@ -93,10 +93,14 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
       preflight.payload.providerPreResolved.method !== "oauth") {
     return refuse("credential_scope_changed", "当前项目无法使用此前评审时本人绑定的 Codex OAuth。请检查凭证绑定后重新发送 /ask。");
   }
-  const { task, created } = await store.tryCreateTask({ project, mergeRequest, headSha, generation, agent: "codex", trigger: "SESSION_ASK",
+  const { task } = await store.tryCreateTask({ project, mergeRequest, headSha, generation, agent: "codex", trigger: "SESSION_ASK",
     command, triggerActor, dedupeSuffix: axPublicMrQuestionDedupeSuffix(noteId),
     payload: { ...route, ...buildProviderRequest(explicit), ...preflight.payload },
   });
-  if (created) await enqueueWithQueuedStatusNote(task.id, input.queue, store, input.statusReporter);
+  // Both queue adapters deduplicate by task ID. A pending row can survive a failed
+  // enqueue, so redelivery resubmits it without updating a note already in use.
+  if (task.status === "PENDING") {
+    await enqueueWithQueuedStatusNote(task.id, input.queue, store, input.statusReporter, { updateExistingQueuedNote: false });
+  }
   return { status: "queued", taskId: task.id };
 }
