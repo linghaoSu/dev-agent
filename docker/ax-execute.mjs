@@ -21,6 +21,8 @@ async function execute(requestPath, executionDirectory, expectedHash) {
       !Array.isArray(request.command) || !request.command.length || !request.command[0] ||
       request.command.some((arg) => typeof arg !== "string" || arg.includes("\0")) ||
       typeof request.cwd !== "string" || !path.isAbsolute(request.cwd) || request.cwd.includes("\0") ||
+      (request.playwright !== undefined && (request.playwright !== true || !expectedHash ||
+        !/^agent-[a-f0-9]{64}$/.test(request.executionId) || request.stdinMode !== undefined || request.stdinFile === undefined)) ||
       (request.stdinMode !== undefined && request.stdinMode !== "interactive") ||
       (request.stdinMode === "interactive" && request.stdinFile !== undefined) ||
       (request.stdinFile !== undefined && (typeof request.stdinFile !== "string" ||
@@ -106,7 +108,7 @@ async function execute(requestPath, executionDirectory, expectedHash) {
       throw error;
     }
     if (result.version !== 1 || result.requestHash !== requestHash || result.executionId !== request.executionId ||
-        !Number.isInteger(result.exitCode) || result.exitCode < 0 || result.exitCode > 255) {
+        !Number.isInteger(result.exitCode) || result.exitCode < 0 || result.exitCode > 255 || result.playwrightClosed !== request.playwright) {
       throw new Error("Invalid AX execution result");
     }
     return result.exitCode;
@@ -157,8 +159,14 @@ async function execute(requestPath, executionDirectory, expectedHash) {
     childEnv.NO_PROXY = childEnv.no_proxy = request.env?.NO_PROXY ?? `localhost,127.0.0.1,${request.env?.GITLAB_HOST ?? ""}`;
   }
   const child = spawn(request.command[0], request.command.slice(1), {
-    cwd: request.cwd, env: childEnv, stdio: ["pipe", "pipe", "pipe"],
+    cwd: request.cwd, env: childEnv, stdio: ["pipe", "pipe", "pipe", ...(request.playwright ? ["pipe"] : [])],
   });
+  const closedMessage = "playwright-closed";
+  let browserClose = "";
+  child.stdio[3]?.on("data", chunk => {
+    if (browserClose.length <= closedMessage.length) browserClose += chunk.subarray(0, closedMessage.length + 1);
+  });
+  child.stdio[3]?.on("error", () => { browserClose = "unconfirmed"; });
   let interrupted;
   const terminate = (signal) => { interrupted = signal; child.kill(signal); };
   const onTerm = () => terminate("SIGTERM");
@@ -183,6 +191,9 @@ async function execute(requestPath, executionDirectory, expectedHash) {
       }),
       logsFinished,
     ]);
+    // The agent only inherits standard IO. The foreground owner sends this
+    // acknowledgement over a separate descriptor after its browser is closed.
+    if (request.playwright && browserClose !== closedMessage) throw new Error("AX browser owner did not confirm cleanup");
     const signal = interrupted ?? exit.signal;
     const exitCode = signal ? 128 + constants.signals[signal] : exit.code;
     if (!Number.isInteger(exitCode) || exitCode < 0 || exitCode > 255) throw new Error("AX command exited without a valid status");
@@ -192,7 +203,8 @@ async function execute(requestPath, executionDirectory, expectedHash) {
     // persistence failures leave completion unconfirmed and prohibit replay.
     await snapshotAxSessionHistory(directory, request, identity);
     const temporary = `${resultPath}.tmp`;
-    await writeFile(temporary, JSON.stringify({ ...identity, exitCode, signal }), { flag: "wx", mode: 0o600 });
+    await writeFile(temporary, JSON.stringify({ ...identity, exitCode, signal,
+      ...(request.playwright ? { playwrightClosed: true } : {}) }), { flag: "wx", mode: 0o600 });
     await rename(temporary, resultPath);
     return exitCode;
   } finally {

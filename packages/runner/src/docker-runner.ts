@@ -33,11 +33,19 @@ export interface DockerVolumeMount {
   readOnly?: boolean;
 }
 
-export interface DockerPlaywrightPolicy {
+export interface PlaywrightTaskBrowserPolicy {
   origins: string[];
   proxyUrl: string;
   chromiumSandbox: boolean;
   recordVideo?: boolean;
+}
+
+export function playwrightTaskOwnerArgs(input: PlaywrightTaskBrowserPolicy & {
+  taskId: string;
+  artifactRoot: string;
+  createArtifactRoot?: true;
+}): string[] {
+  return ["/usr/local/bin/node", "/opt/ci-agent/playwright-task-owner.mjs", JSON.stringify(input), "--"];
 }
 
 export interface ExecutePromptOptions {
@@ -55,7 +63,7 @@ export interface ExecutePromptOptions {
   workspaceHostPath?: string;
   workspaceContainerPath?: string;
   abortSignal?: AbortSignal;
-  playwrightBrowser?: DockerPlaywrightPolicy;
+  playwrightBrowser?: PlaywrightTaskBrowserPolicy;
   continuation?: BatchExecutionContinuation;
   /** @deprecated Use the batch continuation intent. Docker still accepts this field at its launch edge. */
   codexResumeSessionId?: string;
@@ -707,16 +715,14 @@ export class DockerAgentRunner implements AgentRunner {
         || !options.volumeMounts?.some(mount => mount.destination === browserDir && mount.source === browserDir && mount.readOnly === false))) {
       throw new Error("The Playwright pilot requires a disposable network-disabled Docker task and task artifact mount");
     }
-    const agentCommand = browser ? [
-      "/usr/local/bin/node", "/opt/ci-agent/playwright-docker-owner.mjs",
-      JSON.stringify({ ...browser, taskId: options.taskId, artifactRoot: browserDir }), "--", ...command,
-    ] : command;
     const wrappedCommand = mode === "interactive"
       ? buildInteractiveRunnerCommand(command, workspace, startupMarker)
-      : buildGitLabAuthPreflightRunnerCommand(agentCommand, {
+      : buildGitLabAuthPreflightRunnerCommand(command, {
         consumePromptStdin: true,
         workspace,
-        ...(browser ? { foregroundOwner: true } : { taskId: executionNameOf(options) }),
+        ...(browser && browserDir ? { foregroundOwner: playwrightTaskOwnerArgs({
+          ...browser, taskId: options.taskId, artifactRoot: browserDir,
+        }) } : { taskId: executionNameOf(options) }),
       });
     const args = [
       "run",
@@ -1041,7 +1047,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
      */
     codegraph?: boolean;
     axNativeCodeGraph?: boolean;
-    foregroundOwner?: boolean;
+    foregroundOwner?: readonly string[];
     startupMarker?: string;
   },
 ): string[] {
@@ -1051,11 +1057,12 @@ export function buildGitLabAuthPreflightRunnerCommand(
     taskPidFile ? '"$task_pid_file"' : undefined,
   ].filter((target): target is string => Boolean(target));
   const promptRedirect = options.consumePromptStdin && !options.foregroundOwner ? ' < "$prompt_file"' : "";
-  const commandInvocation = shellQuoteArgs(command) + promptRedirect;
+  const ownerArgs = options.foregroundOwner ?? [];
+  const commandInvocation = shellQuoteArgs([...ownerArgs, ...command]) + promptRedirect;
   const useCodeGraphStartup = options.axNativeCodeGraph && !command.some(argument =>
     /^\s*(?:mcp_servers(?:\.|\s*=)|mcp_optional_startup_grace_ms\s*=)/.test(argument));
   const codegraphInvocation = useCodeGraphStartup ? shellQuoteArgs([
-    command[0]!, "-c", "mcp_optional_startup_grace_ms=0", "-c", "mcp_servers.codegraph.startup_timeout_sec=5",
+    ...ownerArgs, command[0]!, "-c", "mcp_optional_startup_grace_ms=0", "-c", "mcp_servers.codegraph.startup_timeout_sec=5",
     ...command.slice(1),
   ]) + promptRedirect : undefined;
   const preflightScript = [
@@ -1099,13 +1106,13 @@ export function buildGitLabAuthPreflightRunnerCommand(
       ? taskScopedRunnerScript(commandInvocation, cleanupTargets, preflightScript)
       : [
           ...preflightScript,
+          ...(options.foregroundOwner ? ['exec < "$prompt_file"', 'rm -f "$prompt_file"'] : []),
           ...(codegraphInvocation ? [
             "if [ -r /opt/ci-agent/ax-native-codegraph-config.mjs ] &&",
             `  [ "$(timeout -k 1 5 node /opt/ci-agent/ax-native-codegraph-config.mjs ${shellQuote(command[0]!)})" = codegraph-only ]; then`,
             `  exec ${codegraphInvocation}`,
             "fi",
           ] : []),
-          ...(options.foregroundOwner ? ['exec < "$prompt_file"', 'rm -f "$prompt_file"'] : []),
           `exec ${commandInvocation}`,
         ]),
   ].join("\n");

@@ -1831,7 +1831,7 @@ export function assertRunnerExecutionCheckpoint(previous: RunnerExecutionCheckpo
   const identity = next.execution;
   if (next.backend !== "ax" || !Number.isSafeInteger(next.revision) || next.revision < 0 ||
       next.revision !== (previous?.revision ?? -1) + 1 ||
-      !identity || !/^[a-zA-Z0-9_-]{1,128}$/.test(identity.executionId) || !/^[a-f0-9]{64}$/.test(identity.requestHash) ||
+      !identity || (identity.playwright !== undefined && identity.playwright !== true) || !/^[a-zA-Z0-9_-]{1,128}$/.test(identity.executionId) || !/^[a-f0-9]{64}$/.test(identity.requestHash) ||
       !identity.task || [identity.task.name, identity.task.atespace].some((value) => typeof value !== "string" || value.length > 63 || !/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(value)) ||
       [identity.requestPath, identity.directory].some((value) => typeof value !== "string" || !value.startsWith("/") || value.includes("\0")) ||
       !next.offsets || [next.offsets.stdout, next.offsets.stderr].some((value) => !Number.isSafeInteger(value) || value < 0) ||
@@ -1855,7 +1855,7 @@ export function assertRunnerExecutionCheckpoint(previous: RunnerExecutionCheckpo
     prepared: ["prepared", "starting"], starting: ["running", "unconfirmed", "exited"],
     running: ["running", "unconfirmed", "exited"], unconfirmed: ["unconfirmed", "running", "exited"], exited: ["exited"],
   };
-  const sameIdentity = (["executionId", "requestHash", "requestPath", "directory"] as const).every((key) => previous.execution[key] === identity[key]) &&
+  const sameIdentity = (["executionId", "requestHash", "requestPath", "directory", "playwright"] as const).every((key) => previous.execution[key] === identity[key]) &&
     previous.execution.task.name === identity.task.name && previous.execution.task.atespace === identity.task.atespace;
   if (!transitions[previous.phase]?.includes(next.phase) || !sameIdentity ||
       (previous.processId !== undefined && previous.processId !== next.processId) ||

@@ -154,6 +154,9 @@ export async function runTaskAxNativeAgent(input: {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.stage) || input.options.taskId !== task.id || input.options.agent !== task.agent ||
       !task.workspacePath?.startsWith(`${AX_WORKSPACE_ROOT}/repositories/`) || input.options.workspaceContainerPath !== task.workspacePath ||
       input.options.projectPath !== task.project.pathWithNamespace) throw new Error("AX agent differs from the prepared task workspace");
+  if (input.options.playwrightBrowser && (task.trigger !== "ISSUE_PLAN_APPROVED_IMPLEMENTATION" || input.stage !== "initial" || input.evidenceOnly)) {
+    throw new AxDeterministicRefusalError("The AX Playwright pilot requires an ordinary Issue implementation");
+  }
   const executionId = taskAxAgentExecutionId(task.id, input.stage);
   const previous = task.runnerExecution;
   if (previous && (previous.execution.task.name !== input.taskRef.name || previous.execution.task.atespace !== input.taskRef.atespace)) {
@@ -251,6 +254,7 @@ export async function runTaskAxNativeAgent(input: {
         executable: input.options.executables?.[task.agent], ...(continuation ? { continuation } : {}),
         codexConfigOverrides: input.options.codexConfigOverrides, extraArgs: input.options.extraArgs,
         env: { ...input.options.env, ...credentials.env }, privateFiles: [...credentials.privateFiles, ...input.privateFiles ?? []],
+        ...(input.options.playwrightBrowser ? { playwrightBrowser: { ...input.options.playwrightBrowser, taskId: task.id } } : {}),
         // The configured upstream SOCKS proxy (AX_SOCKS_PROXY_FILE) as its own hash-bound input: docker/ax-execute.mjs
         // starts the loopback CONNECT adapter and sets HTTP(S)_PROXY / ALL_PROXY for the agent only when it is present.
         ...(credentials.socksProxyUrl !== undefined ? { socksProxyUrl: credentials.socksProxyUrl } : {}),

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 describe("AX durable execution command", () => {
   const executable = fileURLToPath(new URL("../docker/ax-execute.mjs", import.meta.url));
+  const browserOwner = fileURLToPath(new URL("../docker/playwright-task-owner.mjs", import.meta.url));
   let directory: string;
   let requestPath: string;
   const children = new Set<ReturnType<typeof spawn>>();
@@ -34,8 +35,9 @@ describe("AX durable execution command", () => {
     return data;
   }
 
-  function start(executionDirectory?: string) {
-    const child = spawn(process.execPath, [executable, requestPath, ...(executionDirectory ? [executionDirectory] : [])], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  function start(executionDirectory?: string, requestHash?: string) {
+    const args = [executable, requestPath, ...(executionDirectory ? [executionDirectory] : []), ...(requestHash ? [requestHash] : [])];
+    const child = spawn(process.execPath, args, { detached: true, stdio: ["ignore", "pipe", "pipe"] });
     children.add(child);
     let stdout = "";
     let stderr = "";
@@ -60,6 +62,23 @@ describe("AX durable execution command", () => {
       version: 1, executionId: "task-1-attempt-1", exitCode: 7,
     });
     expect((await stat(path.join(directory, "result.json"))).mode & 0o777).toBe(0o600);
+  });
+
+  it("records a failed browser setup before the agent launches", async () => {
+    const data = await request("", "prompt.txt");
+    const serialized = JSON.stringify({ ...data, executionId: `agent-${"a".repeat(64)}`, playwright: true,
+      command: [process.execPath, browserOwner, JSON.stringify({ taskId: "browser-fixture", artifactRoot: directory,
+        origins: ["https://fixture.invalid"], proxyUrl: "http://127.0.0.1:1234", createArtifactRoot: true }),
+      "--", process.execPath, "-e", 'require("node:fs").writeFileSync("effects", "agent started")'],
+    });
+    await writeFile(requestPath, serialized);
+    await writeFile(path.join(directory, "prompt.txt"), "私有 prompt");
+    const hash = createHash("sha256").update(serialized).digest("hex");
+    expect(await start(directory, hash).done).toMatchObject({ code: 1 });
+    expect(JSON.parse(await readFile(path.join(directory, "result.json"), "utf8"))).toMatchObject({
+      exitCode: 1, requestHash: hash, playwrightClosed: true,
+    });
+    await expect(stat(path.join(directory, "effects"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("reuses a completed result without repeating command side effects or truncating logs", async () => {

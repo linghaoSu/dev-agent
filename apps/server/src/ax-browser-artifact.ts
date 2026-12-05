@@ -28,7 +28,7 @@ export async function importAxBrowserScreenshot(input: {
   const { config, execution, guest, runOwner, signal, store, task } = input;
   const root = config.browserArtifactRoot;
   const target = browserTaskArtifactDir(task, config);
-  if (!root || !target || !config.seleniumRemoteUrl || !/^agent-[a-f0-9]{64}$/.test(execution.executionId) ||
+  if (!root || !target || (!execution.playwright && !config.seleniumRemoteUrl) || !/^agent-[a-f0-9]{64}$/.test(execution.executionId) ||
       execution.directory !== axExecutionDirectory(AX_WORKSPACE_ROOT, execution.executionId)) return;
 
   function stillOwned(current: Pick<Task, "status" | "runOwner" | "runClaimUntil" | "runnerExecution"> | undefined, now: number): boolean {

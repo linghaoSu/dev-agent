@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { writeSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import { constants } from "node:os";
 import { startPlaywrightTaskSupervisor } from "./playwright-task-supervisor.mjs";
 
@@ -9,6 +11,7 @@ let receivedSignal;
 let killTimer;
 let supervisor;
 let exitCode = 1;
+let awaitingGuestReceipt = false;
 
 function terminate(signal) {
   if (receivedSignal) return;
@@ -26,7 +29,8 @@ for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, termina
 try {
   const [serialized, separator, executable, ...args] = process.argv.slice(2);
   if (separator !== "--" || !executable) throw new Error("Missing agent command");
-  const { taskId, artifactRoot, origins, proxyUrl, chromiumSandbox, recordVideo } = JSON.parse(serialized);
+  const { taskId, artifactRoot, origins, proxyUrl, chromiumSandbox, recordVideo, createArtifactRoot } = JSON.parse(serialized);
+  awaitingGuestReceipt = createArtifactRoot === true;
   const proxy = new URL(proxyUrl);
   if (!["http:", "https:"].includes(proxy.protocol) || proxy.href !== proxy.origin + "/"
       || !Array.isArray(origins) || origins.length === 0 || origins.length > 32) {
@@ -39,6 +43,13 @@ try {
     }
     return url.origin;
   }));
+  if (awaitingGuestReceipt) {
+    // AX has no Docker bind mount. Only a fresh sealed attempt makes this directory.
+    if (!/^\/workspace\/\.ci-agent-runtime\/\.ci-agent\/executions\/agent-[a-f0-9]{64}\/browser-artifacts$/.test(artifactRoot)) {
+      throw new Error("Invalid Guest browser artifact directory");
+    }
+    await mkdir(artifactRoot, { mode: 0o700 });
+  }
   // The enclosing task network and its allowlisting proxy enforce the
   // destination policy even for requests that bypass Playwright interception.
   supervisor = await startPlaywrightTaskSupervisor(undefined, {
@@ -62,6 +73,9 @@ try {
   clearTimeout(killTimer);
   try {
     await supervisor?.close();
+    // Setup can fail before the agent starts. No browser can be opened until
+    // the new supervisor has handed its command capability to the agent.
+    if (awaitingGuestReceipt) writeSync(3, "playwright-closed");
   } catch {
     console.error("ci-agent: task browser cleanup did not finish");
     if (exitCode === 0) exitCode = 1;

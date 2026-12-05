@@ -28,8 +28,8 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
     await cli(["fill", "#field", "from the same task"]);
     assert.equal((await cli(["text", "#value"])).stdout.trim(), "from the same task");
     assert(requests > 0);
-    // The Docker owner, rather than the fixture agent, closes the browser.
-    console.error("Docker task browser fixture used the scoped proxy and preserved state across commands");
+    // The foreground task owner closes the browser when the agent exits.
+    console.error("Task browser fixture used the scoped proxy and preserved state across commands");
   } finally {
     proxy.closeAllConnections();
     await new Promise(resolve => proxy.close(resolve));
