@@ -105,12 +105,10 @@ export async function loadAxMrAskPublishedReview(input: {
       throw error;
     });
     if (!isPublishedNote(note, previous.statusNoteId, noteScope) || !note.body.trim()) return;
-    previousAnswer = JSON.stringify({
-      question: input.redact(previous.command.message), answer: input.redact(note.body), noteId: previous.statusNoteId,
-    });
+    previousAnswer = JSON.stringify({ answer: input.redact(note.body), noteId: previous.statusNoteId });
     if (Buffer.byteLength(previousAnswer) > PUBLIC_ANSWER_EVIDENCE_MAX_BYTES) return;
     previousAnswerHash = createHash("sha256").update(JSON.stringify({
-      taskId: previous.id, noteId: previous.statusNoteId, question: previous.command.message, answer: note.body,
+      taskId: previous.id, noteId: previous.statusNoteId, answer: note.body,
     })).digest("hex");
   }
 

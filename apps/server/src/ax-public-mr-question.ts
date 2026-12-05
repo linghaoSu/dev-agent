@@ -45,12 +45,12 @@ export function matchesAxPublicMrQuestionCommand(body: string | undefined, expec
 /** The earlier turn must have been published for the same owner and pinned review. */
 export function isReportedAxPublicAnswer(task: Task | undefined, scope: {
   projectId: number; iid: number; generation: number; headSha: string;
-}, current: AxPublicMrQuestion): task is Task & { statusNoteId: string; command: Extract<Task["command"], { kind: "ask" }> } {
+}, current: AxPublicMrQuestion): task is Task & { statusNoteId: string } {
   if (!task || task.project.id !== scope.projectId || task.mergeRequest?.iid !== scope.iid ||
       task.generation !== scope.generation || task.headSha !== scope.headSha ||
       task.reportableGeneration !== scope.generation || task.reportableHeadSha !== scope.headSha ||
       task.status !== "COMPLETED" || task.reportStatus !== "REPORTED" || !task.statusNoteId ||
-      !/^[1-9][0-9]*$/.test(task.statusNoteId) || task.command?.kind !== "ask") return false;
+      !/^[1-9][0-9]*$/.test(task.statusNoteId)) return false;
   const previous = axPublicMrQuestionFromTask(task);
   return previous !== undefined && previous.noteId < current.noteId && previous.reviewTaskId === current.reviewTaskId &&
     previous.gitlabUserId === current.gitlabUserId && previous.credentialId === current.credentialId;

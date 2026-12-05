@@ -27,7 +27,7 @@ assert(!input.includes("other-reviewer-marker"));
 let answer = noFindings ? "Answer from current-diff-marker alone."
   : "Answer from published-finding-marker and current-diff-marker. Reference: first-public-answer-731.";
 if (input.includes("followup-reference-question")) {
-  const previous = /^Previous published question and answer: (.+)$/m.exec(input);
+  const previous = /^Previous published answer: (.+)$/m.exec(input);
   assert(previous, "The follow-up did not receive the earlier published turn");
   const { answer: previousAnswer } = JSON.parse(previous[1]);
   assert(!input.split("\n").find(line => line.startsWith("Question:"))?.includes("first-public-answer-731"));

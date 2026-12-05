@@ -11,6 +11,6 @@ export function buildReviewQuestionPrompt(question: string, diff: string, publis
     "Question: " + JSON.stringify(question),
     "Pinned GitLab diff: " + diff.trim(),
     ...(publishedReview ? ["Published review notes: " + publishedReview.trim()] : []),
-    ...(previousAnswer ? ["Previous published question and answer: " + previousAnswer] : []),
+    ...(previousAnswer ? ["Previous published answer: " + previousAnswer] : []),
   ].join("\n\n");
 }
