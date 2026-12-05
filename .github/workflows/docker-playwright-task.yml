@@ -23,6 +23,7 @@ on:
       - 'fixtures/docker-issue-plan/**'
       - 'tests/e2e/fixtures/fake-agent/**'
       - 'scripts/e2e-bundle-fake-codex.mjs'
+  workflow_dispatch:
 
 permissions:
   contents: read
