@@ -4,6 +4,9 @@ on:
     paths:
       - .github/workflows/docker-native-pty.yml
       - docker/docker-session-pty.py
+      - docker/runner-entrypoint.sh
+      - docker/runner.Dockerfile
+      - packages/runner/src/docker-*.ts
       - fixtures/docker-native-pty/**
   workflow_dispatch:
 
@@ -20,6 +23,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '26'
@@ -27,3 +31,18 @@ jobs:
         run: docker pull --platform linux/amd64 "$FIXTURE_RUNNER_IMAGE"
       - name: Verify fresh and retained native sessions
         run: node fixtures/docker-native-pty/verify.mjs
+      - name: Verify the production Docker launch and close paths
+        run: |
+          pnpm install --frozen-lockfile
+          docker build --network none --build-arg "BASE=$FIXTURE_RUNNER_IMAGE" -t native-pty-integrated:fixture -f - . <<'DOCKERFILE'
+          ARG BASE
+          FROM ${BASE}
+          COPY --chmod=0755 docker/runner-entrypoint.sh /usr/local/bin/ci-agent-runner-entrypoint
+          COPY docker/docker-session-pty.py /opt/ci-agent/docker-session-pty.py
+          COPY --chmod=0755 fixtures/docker-native-pty/native-process.py /fixture-native
+          LABEL io.dev-agent.terminal-pty="1"
+          DOCKERFILE
+          export INTEGRATED_RUNNER_IMAGE=$(docker image inspect --format '{{.Id}}' native-pty-integrated:fixture)
+          pnpm exec tsx fixtures/docker-native-pty/verify-runner.mts
+          pnpm --filter @ci-agent/server prisma:generate
+          pnpm exec tsx fixtures/docker-native-pty/verify-session.mts
