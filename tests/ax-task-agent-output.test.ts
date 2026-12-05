@@ -3,8 +3,8 @@
 //
 // Mocked modules (paths as in tests/ax-task-agent-fork.test.ts, checked against ax-task-agent.ts's imports):
 // - ../apps/server/src/ax-credential-reservation.ts: the reservation, its binding to the execution and its release;
-// - ../apps/server/src/ax-credential-files.ts: the native credential files;
-// - ../apps/server/src/ax-credential-refresh.ts: the execution's credential tokens (read from its sandbox in production) and
+// - ../apps/server/src/runtime/ax/credentials/ax-credential-files.ts: the native credential files;
+// - ../apps/server/src/runtime/ax/credentials/ax-credential-refresh.ts: the execution's credential tokens (read from its sandbox in production) and
 //   the refreshed credential's writeback;
 // - ../packages/runner/src/ax/execution.ts ("@ci-agent/runner/src/ax/execution.ts"): prepareAxAgentExecution;
 // - ../apps/server/src/ax-execution.ts ("./ax-execution.ts"): runAxExecution records its input, then refuses.
@@ -23,8 +23,8 @@ const h = vi.hoisted(() => ({ acquire: vi.fn(), unstarted: vi.fn(), bind: vi.fn(
 vi.mock("../apps/server/src/ax-credential-reservation.ts", async (original) => ({ ...await original<object>(),
   acquireAxCredentialReservation: h.acquire, releaseAxUnstartedCredentialReservation: h.unstarted, bindAxCredentialExecution: h.bind,
   releaseAxCredentialReservation: h.release }));
-vi.mock("../apps/server/src/ax-credential-files.ts", async (original) => ({ ...await original<object>(), prepareAxCredentialFiles: h.credentialFiles }));
-vi.mock("../apps/server/src/ax-credential-refresh.ts", async (original) => ({ ...await original<object>(),
+vi.mock("../apps/server/src/runtime/ax/credentials/ax-credential-files.ts", async (original) => ({ ...await original<object>(), prepareAxCredentialFiles: h.credentialFiles }));
+vi.mock("../apps/server/src/runtime/ax/credentials/ax-credential-refresh.ts", async (original) => ({ ...await original<object>(),
   readAxExecutionCredentialTokens: h.tokens, persistAxCredentialRefresh: h.refresh }));
 vi.mock("../packages/runner/src/ax/execution.ts", async (original) => ({ ...await original<object>(), prepareAxAgentExecution: h.prepare, prepareAxCodexEvidenceExecution: h.prepareEvidence }));
 vi.mock("../apps/server/src/ax-execution.ts", async (original) => ({ ...await original<object>(), runAxExecution: h.run }));

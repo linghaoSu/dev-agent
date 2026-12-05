@@ -22,7 +22,7 @@ vi.mock("../apps/server/src/ax-credential-reservation.ts", async (original) => (
   releaseAxCredentialReservation: h.releaseNative, writeAxReservedCredential: h.writeNative }));
 vi.mock("../apps/server/src/ax-workspace-writer.ts", async (original) => ({ ...await original<object>(), releaseAxWorkspaceWriter: h.releaseWriter }));
 vi.mock("../apps/server/src/ax-execution.ts", async (original) => ({ ...await original<object>(), runAxExecution: h.run }));
-vi.mock("../apps/server/src/ax-credential-refresh.ts", async (original) => ({ ...await original<object>(),
+vi.mock("../apps/server/src/runtime/ax/credentials/ax-credential-refresh.ts", async (original) => ({ ...await original<object>(),
   readAxExecutionCredentialTokens: h.tokens, persistAxCredentialRefresh: h.refresh, readAxCredentialRefresh: h.readRefresh }));
 vi.mock("../apps/server/src/credential-injection.ts", async (original) => ({ ...await original<object>(), resolveCredentialInjection: h.injection }));
 

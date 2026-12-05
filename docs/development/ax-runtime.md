@@ -8,6 +8,8 @@ AX runs remote workspaces and agent processes. The server selects a backend, dis
 - `apps/server/src/ax-execution.ts` coordinates task execution. Task workspace operations and the agent-input writer manage preparation, staging, and receipts. The bundled workspace command, pinned commit validation and request types live under `apps/server/src/runtime/ax/workspace/`.
 - `apps/server/src/ax-credential-reservation.ts` participates in credential ownership. Session lifecycle and cleanup are separate from a task's runtime.
 
+The native credential file preparation and refresh code lives under `apps/server/src/runtime/ax/credentials/`.
+
 ## Workspace and execution identity
 
 Distinguish a retained development workspace, a read-only snapshot used for review, and a task's scratch directory. Each has its own write and cleanup rules. For a workspace pinned to a commit, verify the selected repository and the checked-out revision before using it as agent input. Resolve staged inputs against the current preparation and owner.

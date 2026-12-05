@@ -36,7 +36,7 @@ vi.mock("../apps/server/src/ax-workspace-writer.ts", async (original) => ({ ...a
   acquireAxWorkspaceWriter: h.acquireWriter, releaseAxWorkspaceWriter: h.releaseWriter, findAxWorkspaceWriterRow: h.findWriter,
   // The saved result's own shape is checked against PostgreSQL in ax-credential-reservation.integration.test.ts.
   readAxMrAgentResult: h.readResult }));
-vi.mock("../apps/server/src/ax-credential-files.ts", async (original) => ({ ...await original<object>(), prepareAxCredentialFiles: h.credentialFiles }));
+vi.mock("../apps/server/src/runtime/ax/credentials/ax-credential-files.ts", async (original) => ({ ...await original<object>(), prepareAxCredentialFiles: h.credentialFiles }));
 // ax-task-agent.ts imports "@ci-agent/runner/src/ax/execution.ts"; the mock names the same file by its path (as tests/ax-backend-adapter.test.ts does).
 vi.mock("../packages/runner/src/ax/execution.ts", async (original) => ({ ...await original<object>(), prepareAxAgentExecution: h.prepare, recoverAxExecution: h.recover }));
 vi.mock("../apps/server/src/ax-execution.ts", async (original) => ({ ...await original<object>(), runAxExecution: h.run }));
