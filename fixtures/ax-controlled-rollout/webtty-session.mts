@@ -80,6 +80,7 @@ function openSocket(origin: string, pathname: string, cookies: string) {
   const socket = new WebSocket(url, protocol, { headers: { Cookie: cookies, Origin: origin }, maxPayload: 64 * 1024 });
   let closeCode: number | undefined;
   let text = "";
+  let frames = 0;
   let invalid = false;
   const control: WireFrame[] = [];
   socket.on("error", () => { invalid = true; });
@@ -87,7 +88,10 @@ function openSocket(origin: string, pathname: string, cookies: string) {
   socket.on("message", frame => {
     try {
       const packet = JSON.parse(frame.toString()) as WireFrame;
-      if (packet.type === "data" && typeof packet.data === "string") text = (text + packet.data).slice(-64 * 1024);
+      if (packet.type === "data" && typeof packet.data === "string") {
+        frames = Math.min(frames + 1, 10_000);
+        text = (text + packet.data).slice(-64 * 1024);
+      }
       else if (control.length < 16) control.push(packet);
       else invalid = true;
     } catch { invalid = true; }
@@ -103,6 +107,13 @@ function openSocket(origin: string, pathname: string, cookies: string) {
     },
     hasReply(marker: string) {
       return text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").includes(marker);
+    },
+    screenHints() {
+      const screen = text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
+      return { frames, trust: /trust (the|this) (folder|workspace)|trust the contents/i.test(screen),
+        login: /sign in (with|to)|use an api key/i.test(screen),
+        noHistory: /no saved session|could not (find|resume)|no sessions found/i.test(screen),
+        requestEcho: screen.includes("WEBTTY_FIXTURE_REQUEST") };
     },
   };
 }
@@ -130,6 +141,23 @@ export async function verifyHostedWebtty(input: {
   let opened: { id: string; createdAt: Date } | undefined;
   let expectedExit: { processId: string; task: { name: string; atespace: string } } | undefined;
   let exitedBeforeDelete = false;
+  let terminalInput: { processId: string; task: { name: string; atespace: string } } | undefined;
+  const inputWrites: Array<{ bytes: number; state: "sent" | "confirmed" | "failed" }> = [];
+  const writeProcessInput = backend.worker.guest.writeProcessInput.bind(backend.worker.guest);
+  backend.worker.guest.writeProcessInput = async (...args: Parameters<typeof writeProcessInput>) => {
+    if (inputWrites.length >= 4 || args[1] !== terminalInput?.processId || !isDeepStrictEqual(args[0], terminalInput.task)) {
+      return writeProcessInput(...args);
+    }
+    const write = { bytes: Buffer.byteLength(args[2]), state: "sent" as "sent" | "confirmed" | "failed" };
+    inputWrites.push(write);
+    try {
+      await writeProcessInput(...args);
+      write.state = "confirmed";
+    } catch (error) {
+      write.state = "failed";
+      throw error;
+    }
+  };
   const deleteTask = backend.worker.client.deleteTask.bind(backend.worker.client);
   const suspendTask = backend.worker.client.suspendTask.bind(backend.worker.client);
   let sourceRoute: { name: string; atespace: string } | undefined;
@@ -281,8 +309,9 @@ export async function verifyHostedWebtty(input: {
     assert.equal((await store.getSession(taskId))?.id, row.id);
     assert(!next.hasReply("WEBTTY_FIXTURE_RESPONSE"));
     const prompt = "WEBTTY_FIXTURE_REQUEST";
+    terminalInput = { processId: after.processId, task: after.execution.task };
     next.send({ type: "input", data: prompt });
-    await until("native editor echoed the WebTTY input", () => next.hasReply(prompt) || undefined, 25_000);
+    await until("Guest confirmed the complete WebTTY input", () => inputWrites[0]?.state === "confirmed" || undefined, 25_000);
     next.send({ type: "input", data: "\r" });
     await until("native model received the submitted WebTTY input", async () => {
       const response = await get(`${input.fixtureWire}/diagnostics`);
@@ -381,6 +410,8 @@ export async function verifyHostedWebtty(input: {
         const confirmedSuspend = sourceSuspend.some(event => event.outcome === "returned" && event.phase === "Suspended" && event.exact);
         console.log("WebTTY fixture failure projection", JSON.stringify({
           socketCloseCodes: sockets.map(socket => socket.closeCode() ?? "not-closed"),
+          screenHints: sockets.map(socket => socket.screenHints()),
+          inputWrites,
           phase: checkpoint?.phase ?? "none",
           sourceReadPending: checkpoint?.sourceReadPending === true,
           sourceCleanupPending: Boolean(checkpoint?.sourceCleanupHash),
@@ -401,6 +432,7 @@ export async function verifyHostedWebtty(input: {
     throw error;
   } finally {
     backend.worker.client.deleteTask = deleteTask;
+    backend.worker.guest.writeProcessInput = writeProcessInput;
     backend.worker.client.suspendTask = suspendTask;
     for (const socket of sockets) socket.terminate();
     try {
