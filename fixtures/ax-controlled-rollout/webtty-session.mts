@@ -28,6 +28,10 @@ const { Terminal } = createRequire(import.meta.url)("@xterm/headless") as typeof
 const trustPrompt = "Trust this folder?";
 const trustOption = "Trust and continue";
 const composer = "Ask Codex to do anything";
+// Codex 0.174.0 treats Enter as pasted text for 120 ms after a raw paste burst.
+const pasteEnterWindowMs = 125;
+const wireCounters = ["connect", "tls", "tlsErrors", "postResponses", "unauthorized", "webttyRequests",
+  "deniedExpectedModel", "deniedAlternateModel", "deniedOtherHostname"] as const;
 const startupPhases = [
   "credential_resolution", "workspace", "native_ensure", "native_ready", "guest_init",
   "workspace_upload", "workspace_run", "workspace_receipt", "credential_preparation",
@@ -161,6 +165,18 @@ export async function verifyHostedWebtty(input: {
   const sockets: ReturnType<typeof openSocket>[] = [];
   let opened: { id: string; createdAt: Date } | undefined;
   let expectedExit: { processId: string; task: { name: string; atespace: string } } | undefined;
+  let wireBeforeInput: Partial<Record<(typeof wireCounters)[number], number>> | undefined;
+  async function inspectModelWire() {
+    const response = await fetch(`${input.fixtureWire}/diagnostics`, { signal: AbortSignal.timeout(3_000) });
+    assert.equal(response.status, 200);
+    const data = await response.json() as Record<string, unknown>;
+    const result: Partial<Record<(typeof wireCounters)[number], number>> = {};
+    for (const key of wireCounters) {
+      const value = data[key];
+      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) result[key] = value;
+    }
+    return result;
+  }
   let exitedBeforeDelete = false;
   let terminalInput: { processId: string; task: { name: string; atespace: string } } | undefined;
   const inputWrites: Array<{ bytes: number; state: "sent" | "confirmed" | "failed" }> = [];
@@ -349,14 +365,15 @@ export async function verifyHostedWebtty(input: {
     await writeTerminal("\r", "Guest confirmed the explicit trust choice");
     await until("visible Codex composer after trust", () =>
       !next.hasVisibleText(trustPrompt) && next.hasVisibleText(composer) || undefined, 45_000);
+    wireBeforeInput = await inspectModelWire();
     await writeTerminal(prompt, "Guest confirmed the complete WebTTY input");
+    await until("Codex rendered the complete draft", () => next.hasVisibleText(prompt) || undefined);
+    await sleep(pasteEnterWindowMs);
     await writeTerminal("\r", "Guest confirmed the WebTTY prompt submission");
     await until("native model received the submitted WebTTY input", async () => {
-      const response = await get(`${input.fixtureWire}/diagnostics`);
-      assert.equal(response.status, 200);
-      const { webttyRequests } = await response.json() as { webttyRequests?: number };
-      assert(typeof webttyRequests === "number");
-      return webttyRequests > 0 || undefined;
+      const { webttyRequests } = await inspectModelWire();
+      assert(typeof webttyRequests === "number" && typeof wireBeforeInput?.webttyRequests === "number");
+      return webttyRequests > wireBeforeInput.webttyRequests || undefined;
     }, 45_000);
     assert(await until("native synthetic answer", () => next.hasReply("WEBTTY_FIXTURE_RESPONSE") || undefined, 25_000));
     expectedExit = { task: after.execution.task, processId: after.processId };
@@ -446,10 +463,16 @@ export async function verifyHostedWebtty(input: {
         });
         const sourceAfter = await store.getTask(taskId);
         const confirmedSuspend = sourceSuspend.some(event => event.outcome === "returned" && event.phase === "Suspended" && event.exact);
+        const wireAfterInput = await inspectModelWire().catch(() => undefined);
+        const wireDelta = Object.fromEntries(wireCounters.flatMap(key => {
+          const before = wireBeforeInput?.[key], after = wireAfterInput?.[key];
+          return before !== undefined && after !== undefined && after >= before ? [[key, after - before]] : [];
+        }));
         console.log("WebTTY fixture failure projection", JSON.stringify({
           socketCloseCodes: sockets.map(socket => socket.closeCode() ?? "not-closed"),
           screenHints: sockets.map(socket => socket.screenHints()),
           inputWrites,
+          wireDelta,
           phase: checkpoint?.phase ?? "none",
           sourceReadPending: checkpoint?.sourceReadPending === true,
           sourceCleanupPending: Boolean(checkpoint?.sourceCleanupHash),
