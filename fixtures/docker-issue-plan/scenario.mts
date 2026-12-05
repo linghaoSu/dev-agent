@@ -69,7 +69,8 @@ const config = loadConfig({
   BROWSER_ARTIFACT_ROOT: playwright ? browserRoot : "",
   ...(playwright ? { CODEGRAPH_INSTALL_ENABLED: "0" } : {}),
   WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: credentialRoot, CREDENTIALS_ROOT_HOST: credentialRoot,
-  CODEX_EXECUTABLE: playwright ? "/opt/fixture/playwright-agent" : "/opt/fixture/fake-codex",
+  CODEX_EXECUTABLE: axCredentialExclusion ? "/opt/fixture/ax-credential-agent" :
+    playwright ? "/opt/fixture/playwright-agent" : "/opt/fixture/fake-codex",
   PLANNOTATOR_EXECUTABLE: "/bin/false", PLANNOTATOR_ARTIFACT_DIR: join(root, "artifacts"),
 });
 assert.equal(config.runnerDockerNetwork, "none");
@@ -144,12 +145,11 @@ const worker = await createEnforceWorker(store, config, runner, reporter, {
   } } : {}),
   ...(userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
 });
-async function holdDockerCredentialForAx() {
+async function startDockerCredentialPeer(issueIid: number) {
   assert(ax);
   const image = process.env.DOCKER_CREDENTIAL_FIXTURE_IMAGE;
   assert(image && /^sha256:[a-f0-9]{64}$/.test(image));
-  const issueIid = 8;
-  const dockerRepo = join(root, "docker-fixture-git");
+  const dockerRepo = join(root, `docker-fixture-git-${issueIid}`);
   await mkdir(dockerRepo);
   const dockerGit = await startIssueGitLab(dockerRepo, false, 1, "127.0.0.1", issueIid);
   const dockerConfig = { ...config, runnerBackend: "docker" as const,
@@ -183,7 +183,7 @@ async function holdDockerCredentialForAx() {
       payload: {
         object_kind: "note", event_type: "note", user: { id: 1, username: "fixture" },
         project: { id: 1, path_with_namespace: "synthetic/project", default_branch: "main" },
-        object_attributes: { id: 801, note: "/plan revise Hold the shared credential.", action: "create", noteable_type: "Issue" },
+        object_attributes: { id: issueIid * 100 + 1, note: "/plan revise Hold the shared credential.", action: "create", noteable_type: "Issue" },
         issue: { iid: issueIid, title: "Docker credential holder", description: "Synthetic Issue", state: "opened" },
       },
     });
@@ -191,10 +191,23 @@ async function holdDockerCredentialForAx() {
     const queued = result.json<{ status: string; taskId?: string }>();
     assert.equal(queued.status, "queued");
     assert(queued.taskId);
-    const heldTaskId = taskId = queued.taskId;
+    taskId = queued.taskId;
+    return { taskId, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
 
+async function holdDockerCredentialForAx(issueIid: number) {
+  assert(ax);
+  const db = ax.backend.worker.db;
+  const marker = join(codexAuth, "fixture-running");
+  await rm(marker, { force: true });
+  const { taskId: heldTaskId, close } = await startDockerCredentialPeer(issueIid);
+  try {
     const deadline = AbortSignal.timeout(30_000);
-    while ((await readFile(join(codexAuth, "fixture-running"), "utf8").catch(() => "")) !== "running\n") {
+    while ((await readFile(marker, "utf8").catch(() => "")) !== "running\n") {
       const pending = await store.getTask(heldTaskId);
       assert(pending && ["PENDING", "RUNNING"].includes(pending.status),
         `Docker credential holder stopped before launch: ${pending?.status}`);
@@ -229,6 +242,7 @@ async function holdDockerCredentialForAx() {
 }
 
 let releaseDockerHolder: (() => Promise<void>) | undefined;
+let observedAxHoldingCredential = false;
 let deliveredTaskId: string | undefined;
 queue.start({ processTask(taskId) {
   deliveredTaskId = taskId;
@@ -269,6 +283,35 @@ async function command(note: string, id: number, status: TaskStatus) {
         releaseDockerHolder = undefined;
         await release();
         console.log("Ordinary AX Issue waited for retirement of the Docker Worker credential container");
+      }
+      if (axCredentialExclusion && step === "initial-plan" && !observedAxHoldingCredential &&
+          !releaseDockerHolder && (await store.getLogs(task.id)).some(log => log.message === "AX Issue credential holder is running")) {
+        assert(task.status === "RUNNING" && task.workspacePath && task.runnerExecution?.processId);
+        const execution = task.runnerExecution;
+        const lease = await ax.backend.worker.db.axCredentialReservation.findUnique({ where: { key: credentialKey } });
+        assert.equal(lease?.taskId, task.id);
+        const peer = await startDockerCredentialPeer(9);
+        try {
+          const deadline = AbortSignal.timeout(30_000);
+          for (;;) {
+            const contender = await store.getTask(peer.taskId);
+            assert(contender);
+            if (contender.status === "FAILED") {
+              assert.equal(savedRunnerRoute(contender), "docker");
+              assert.match(contender.errorMessage ?? "", /native Codex credential is already in use/);
+              break;
+            }
+            assert(["PENDING", "RUNNING"].includes(contender.status), "Docker credential contender reached an unexpected status");
+            await sleep(100, undefined, { signal: deadline });
+          }
+          assert.equal((await ax.backend.worker.guest.getProcess(execution.execution.task, execution.processId!)).state, "PROCESS_STATE_RUNNING");
+          assert.equal((await ax.backend.worker.db.axCredentialReservation.findUnique({ where: { key: credentialKey } }))?.taskId, task.id);
+          await ax.backend.worker.guest.writeFile(execution.execution.task,
+            join(task.workspacePath, ".fixture-credential-continue"), "continue");
+          observedAxHoldingCredential = true;
+        } finally {
+          await peer.close();
+        }
       }
       if (step === "retry-approval" && !firstRetryWait && task.status === "RUNNING" && !task.runOwner) {
         firstRetryWait = true;
@@ -464,9 +507,17 @@ try {
     }
   }
   step = "initial-plan";
-  if (axCredentialExclusion) releaseDockerHolder = await holdDockerCredentialForAx();
-  const initial = await command("/plan revise Draft an implementation plan.", 101, "COMPLETED");
+  if (axCredentialExclusion) releaseDockerHolder = await holdDockerCredentialForAx(8);
+  const initial = await command(axCredentialExclusion
+    ? "/plan revise Draft an implementation plan. WAIT_FOR_AX_CREDENTIAL_PEER"
+    : "/plan revise Draft an implementation plan.", 101, "COMPLETED");
   assert.equal(releaseDockerHolder, undefined);
+  if (axCredentialExclusion) {
+    assert(observedAxHoldingCredential);
+    const releaseDockerSuccessor = await holdDockerCredentialForAx(10);
+    await releaseDockerSuccessor();
+    console.log("Ordinary Docker Issue waited for release of the AX Worker credential");
+  }
   const initialArtifact = await store.getIssuePlanArtifactForTask(initial.id);
   assert(initialArtifact);
   const artifactOnlyLine = `Task: ${initial.id}`;

@@ -455,6 +455,7 @@ jobs:
           DOCKERFILE
                 DOCKER_CREDENTIAL_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-credential-worker:fixture)
                 export DOCKER_CREDENTIAL_FIXTURE_IMAGE
+                export FIXTURE_AX_CREDENTIAL_EXCLUSION=1
               fi
               if [[ "$AX_VERIFICATION_SCENARIO" == incremental-review ]]; then
                 runner=dev-agent-incremental-review-runner:fixture
@@ -490,6 +491,7 @@ jobs:
               grep -q '^AX Issue fixture completed .* drafts=1$' "$receipt/issue-plan.log"
               if [[ "$AX_VERIFICATION_SCENARIO" == issue ]]; then
                 grep -qx 'Ordinary AX Issue waited for retirement of the Docker Worker credential container' "$receipt/issue-plan.log"
+                grep -qx 'Ordinary Docker Issue waited for release of the AX Worker credential' "$receipt/issue-plan.log"
               fi
               if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright ]]; then
                 grep -q '^AX task browser fixture published both operation timelines after the sealed Guest browser close$' "$receipt/issue-plan.log"
