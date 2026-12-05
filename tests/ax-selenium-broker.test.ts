@@ -246,7 +246,8 @@ describe("isolated AX Selenium broker", () => {
     expect(next.status).toBe(200);
     expect(await next.json()).toMatchObject({ value: { sessionId: nextId } });
     expect(grid.mock.calls.filter(([, options]) => options?.method === "DELETE")).toHaveLength(3);
-    expect(lease.release).toHaveBeenCalledExactlyOnceWith({ nodeId: lease.nodeId, displayId: lease.displayId });
+    expect(lease.release).toHaveBeenCalledTimes(1);
+    expect(lease.release).toHaveBeenCalledWith({ nodeId: lease.nodeId, displayId: lease.displayId });
   });
 
   it("does not expose a session closed during the final permission read", async () => {
