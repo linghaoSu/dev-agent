@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { DockerPrivateEvidenceIdentity } from "@ci-agent/runner/src/docker-private-evidence.ts";
 import type { Task } from "@ci-agent/shared";
 
-import { axMrAskEvidencePrompt } from "../../ax-mr-ask-readonly.ts";
+import { buildReviewQuestionPrompt } from "../../review-question-prompt.ts";
 import { readAuthorizedPrivateQuestionEvidence, type PrivateQuestionEvidenceAccess } from "./question-evidence.ts";
 import type { DockerQuestionScope, postgresDockerPrivateQuestionGrants } from "./question-task-postgres.ts";
 
@@ -33,7 +33,7 @@ export function createDockerQuestionResponsesGrants(deps: PrivateQuestionEvidenc
         await deps.grants.load(scope, identity, fingerprint)
       )?.question === binding.question,
     });
-    return evidence !== undefined && digest(axMrAskEvidencePrompt(binding.question, evidence)) === identity.inputSha256;
+    return evidence !== undefined && digest(buildReviewQuestionPrompt(binding.question, evidence)) === identity.inputSha256;
   }
 
   return {
