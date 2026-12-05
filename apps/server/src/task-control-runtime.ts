@@ -30,9 +30,18 @@ export const CONTROLLED_BOOTSTRAP_RECEIPT_MS = 60_000;
 // exclusive started/private-directory creation order. Unknown images retain.
 export const CONTROLLED_BOOTSTRAP_FAILURE_PINS = {
   bridgeModuleHash: "99f531563ad7c05b08f17cccd7e1846ffa60ab80063a3cfa2fe692d9a504667e",
-  executeModuleHash: "dbd50a1e1e6e95a6a7907c5078b690c3380ceaf6d1ef5efdd20a6f3f8f7a19ef",
+  executeModuleHash: "12c75e4441991ce60fa1553ecb8806126abb4924c4ebffefd05d5aef13f9c5b9",
   environmentModuleHash: "fca526237d929fbe3ba0502cefe0e94331327b227d06496c009c2d1e778872e4",
 } as const;
+// A retained execution continues to verify against the exact audited runner
+// it started with. Browser ownership is a separate ordinary execution mode.
+function hasAuditedBootstrapPins(pins: ControlledRuntimePins): boolean {
+  const previousExecutor = "dbd50a1e1e6e95a6a7907c5078b690c3380ceaf6d1ef5efdd20a6f3f8f7a19ef";
+  return pins.bridgeModuleHash === CONTROLLED_BOOTSTRAP_FAILURE_PINS.bridgeModuleHash &&
+    pins.environmentModuleHash === CONTROLLED_BOOTSTRAP_FAILURE_PINS.environmentModuleHash &&
+    (pins.executeModuleHash === CONTROLLED_BOOTSTRAP_FAILURE_PINS.executeModuleHash || pins.executeModuleHash === previousExecutor);
+}
+
 const BOOTSTRAP_ABSENCE = ["launch-intent.json", "events.ndjson", "control.sock"] as const;
 const digest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const hashBytes = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
@@ -242,7 +251,7 @@ export interface ControlledRuntimeTransport {
   readBootstrapFailure?(plan: ControlledRuntimePlan, processId: string): Promise<Omit<ControlledRuntimeBootstrapFailure, "census"> | undefined>;
   bridge(plan: ControlledRuntimePlan): CodexBridgeTransport;
   censusPair(plan: ControlledRuntimePlan): Promise<ControlledHelperReceipt>;
-  writerHeadProbe?(plan: ControlledRuntimePlan, input: import("./ax-workspace-types.ts").AxWorkspaceOperationInput): Promise<ControlledHelperReceipt>;
+  writerHeadProbe?(plan: ControlledRuntimePlan, input: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceOperationInput): Promise<ControlledHelperReceipt>;
   assertWriterHeadPins?(plan: ControlledRuntimePlan): Promise<void>;
 }
 
@@ -321,7 +330,7 @@ export function createAxControlledTransport(guest: AxGuestClient, input: {
     },
     async readBootstrapFailure(plan, processId) {
       await input.assertPrepared(plan);
-      if (Object.entries(CONTROLLED_BOOTSTRAP_FAILURE_PINS).some(([key, value]) => plan.pins[key as keyof typeof CONTROLLED_BOOTSTRAP_FAILURE_PINS] !== value)) return undefined;
+      if (!hasAuditedBootstrapPins(plan.pins)) return undefined;
       const actual = await guest.getProcess(plan.execution.task, processId);
       assertProcess(actual, processId, ownerCommand(plan));
       if (actual.state !== "PROCESS_STATE_EXITED" || actual.exitCode !== 1) return undefined;
@@ -351,6 +360,7 @@ export function createAxControlledTransport(guest: AxGuestClient, input: {
       const daemon = ["node", BRIDGE, "daemon", "--root", plan.root];
       if (request.version !== 1 || request.executionId !== plan.execution.executionId || request.cwd !== plan.launch.cwd
         || request.stdinMode !== undefined || request.stdinFile !== undefined || request.stdinSha256 !== undefined
+        || request.playwright !== undefined
         || !same(request.command, withAxNodeGypCache(daemon, plan.launch.home, path.posix.join(plan.launch.home, ".cache")))
         || !Array.isArray(request.files)) fail("bootstrap_failure_request_changed");
       const launchFile = request.files.filter((file: any) => file.path === "bridge/launch.json");
@@ -580,7 +590,7 @@ function parseCensus(plan: ControlledRuntimePlan, receipt: ControlledHelperRecei
 
 function assertBootstrapFailureArtifacts(plan: ControlledRuntimePlan, processId: string, proof: Omit<ControlledRuntimeBootstrapFailure, "census">) {
   const owner = proof.owner, identity = { version: 1, executionId: plan.execution.executionId, requestHash: plan.execution.requestHash };
-  if (plan.launch.backend !== "ax" || Object.entries(CONTROLLED_BOOTSTRAP_FAILURE_PINS).some(([key, value]) => plan.pins[key as keyof typeof CONTROLLED_BOOTSTRAP_FAILURE_PINS] !== value)
+  if (plan.launch.backend !== "ax" || !hasAuditedBootstrapPins(plan.pins)
     || !proof || proof.version !== 1 || !Number.isSafeInteger(proof.ownerPid) || proof.ownerPid < 2 || !["unsafe_directory", "unsafe_private_home"].includes(proof.reason)
     || !owner || !exactKeys(owner, ["processId", "executionId", "requestHash", "exitCode", "resultHash", "offsets"])
     || owner.processId !== processId || owner.executionId !== plan.execution.executionId || owner.requestHash !== plan.execution.requestHash || owner.exitCode !== 1
@@ -944,7 +954,7 @@ export class ControlledTaskRuntimeFactory {
 
   /** Fixed readonly image helper, bracketed by frozen native status/censuses.
    * No business checkpoint, reservation binding or native turn is replaced. */
-  probeWriterHead(config: import("./ax-workspace-types.ts").AxWorkspaceOperationInput["config"]): Promise<import("./ax-workspace-types.ts").ControlledMrLocalProof> {
+  probeWriterHead(config: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceOperationInput["config"]): Promise<import("./runtime/ax/workspace/ax-workspace-types.ts").ControlledMrLocalProof> {
     return this.serial(async () => {
       const snapshot = await this.checked(), scope = this.plan.launch.writeScope;
       if (!scope || !this.plan.pins.gitProof || !snapshot.record.frozen || !snapshot.record.isolationRoles || !this.transport.writerHeadProbe || !this.transport.assertWriterHeadPins) fail("fenced_writer_required");

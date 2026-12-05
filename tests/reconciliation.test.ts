@@ -1197,9 +1197,11 @@ describe("process claim reclaim sweep", () => {
       const enqueue = vi.fn(async () => undefined);
       const listRecoverableProcessTasks = vi.fn(async () => [{ id: "stuck-task" } as Task]);
 
+      const reapDockerReceipts = vi.fn(async () => undefined);
       const stop = startProcessTaskReclaim({
         store: { listRecoverableProcessTasks },
         queue: { enqueue },
+        reapDockerReceipts,
       });
 
       // The bug in one line: before this sweep existed, nothing ran after boot.
@@ -1208,10 +1210,12 @@ describe("process claim reclaim sweep", () => {
 
       await vi.advanceTimersByTimeAsync(PROCESS_RECLAIM_INTERVAL_MS);
       expect(enqueue).toHaveBeenCalledTimes(2);
+      expect(reapDockerReceipts).toHaveBeenCalledTimes(2);
 
       stop();
       await vi.advanceTimersByTimeAsync(PROCESS_RECLAIM_INTERVAL_MS * 3);
       expect(enqueue).toHaveBeenCalledTimes(2);
+      expect(reapDockerReceipts).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }

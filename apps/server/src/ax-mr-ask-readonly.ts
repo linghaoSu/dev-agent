@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
+import { AX_MR_QUESTION_MAX_LENGTH } from "./ax-public-mr-question.ts";
 import { AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
 
 const INITIALIZE = `
@@ -26,14 +27,14 @@ export async function createAxMrAskWorkspace(input: {
   }, signal);
   const exit = await guest.followProcess(taskRef, setup.processId, { timeoutMs: 10_000, signal });
   signal?.throwIfAborted();
-  if (exit.process.processId !== setup.processId || exit.process.state !== "PROCESS_STATE_EXITED" || exit.process.exitCode !== 0) {
+  if (exit.process.exitCode !== 0) {
     throw new Error("AX question workspace was not initialized");
   }
   return workspace;
 }
 
 export function axMrAskEvidencePrompt(question: string, diff: string, publishedReview?: string): string {
-  if (!question.trim() || question.length > 4_000 || Buffer.byteLength(diff) > 260 * 1024 ||
+  if (!question.trim() || question.length > AX_MR_QUESTION_MAX_LENGTH || Buffer.byteLength(diff) > 260 * 1024 ||
       Buffer.byteLength(publishedReview ?? "") > 68 * 1024) throw new Error("AX question evidence exceeds its input budget");
   return [
     "Answer the question about the pinned merge request.",

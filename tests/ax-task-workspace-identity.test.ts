@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 import type { AxExecution } from "../packages/runner/src/ax/execution.ts";
 import { createTaskRedactor, type Task } from "../packages/shared/src/index.ts";
-import type { AxWorkspaceOperation } from "../apps/server/src/ax-workspace-types.ts";
+import type { AxWorkspaceOperation } from "../apps/server/src/runtime/ax/workspace/ax-workspace-types.ts";
 import { operateTaskAxWorkspace, workspaceIdentityInput } from "../apps/server/src/ax-task-workspace.ts";
 import { AxDeterministicRefusalError } from "../apps/server/src/ax-refusal.ts";
 
@@ -22,7 +22,7 @@ vi.mock("../apps/server/src/ax-workspace.ts", async (original) => ({
   prepareAxWorkspaceExecution: remote.prepareExecution,
   readAxWorkspaceOperationResult: remote.readResult,
 }));
-vi.mock("../apps/server/src/ax-execution.ts", () => ({ runAxExecution: remote.run }));
+vi.mock("../apps/server/src/runtime/ax/execution/checkpoint.ts", () => ({ runAxExecution: remote.run }));
 
 
 const WORKSPACE = "/workspace/.ci-agent-runtime/repositories/1-issue-1";

@@ -23,7 +23,7 @@ import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 import { credentialsApp } from "./helpers/credentials-api.ts";
 import { InteractiveLoginManager, type InteractiveLoginDeps } from "../apps/server/src/interactive-login.ts";
 import type { AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
-import { AxOpencodeLogin } from "../apps/server/src/ax-opencode-login.ts";
+import { AxOpencodeLogin } from "../apps/server/src/runtime/ax/native-credentials.ts";
 import type { RunnerExecutionCheckpoint } from "../packages/shared/src/types.ts";
 import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase, truncateAllTables } from "./helpers/test-database.ts";
 

@@ -14,6 +14,7 @@ import {
 import { MANUAL_REVIEW_RERUN_REASON } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
 import type { AppConfig } from "../config.ts";
+import { axPublicMrQuestionFromTask } from "../ax-public-mr-question.ts";
 import type { PlanRevisionContext, RunnerContextReuse } from "../context-reuse.ts";
 import type { StatusReporter } from "../status-note.ts";
 import { isNoPlanTask, type ContextClearMarker, type CreateTaskInput, type IssuePlanArtifact, type MergeRequestPlanArtifact, type TaskStore } from "../store.ts";
@@ -236,6 +237,9 @@ export async function rerunTask(input: {
   const { sourceTask, config, store, queue, gitlabClient, statusReporter } = input;
   if (!isTerminalTaskStatus(sourceTask.status)) {
     return { statusCode: 409, body: { error: "Task is still active" } };
+  }
+  if (axPublicMrQuestionFromTask(sourceTask)) {
+    return { statusCode: 400, body: { error: "请在当前 MR 重新发送 /ask" } };
   }
   if (!(input.moduleRerunnable(sourceTask.trigger) ?? isRerunnableTaskTrigger(sourceTask.trigger))) {
     return { statusCode: 400, body: { error: "Task trigger cannot be rerun" } };

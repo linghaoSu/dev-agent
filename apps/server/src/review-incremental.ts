@@ -104,14 +104,13 @@ export function parseChangedRanges(diffText: string): {
 }
 
 /**
- * Files whose change the code index has to see for the users of it to be
- * found: code it analyzes, and what decides module resolution (tsconfig,
- * package manifests, lockfiles, declaration files, bundler config).
+ * Changes to these inputs may affect callers outside the diff: indexed code,
+ * JSON modules, and files that determine how imports resolve.
  */
 export function needsCodeIndex(path: string): boolean {
   const name = path.split("/").pop() ?? path;
-  return /\.(?:[cm]?[jt]sx?|vue|go)$/u.test(name)
-    || /^(?:[jt]sconfig.*\.json|package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|go\.mod|go\.sum)$/u.test(name)
+  return /\.(?:[cm]?[jt]sx?|vue|go|json)$/u.test(name)
+    || /^(?:pnpm-lock\.yaml|yarn\.lock|go\.mod|go\.sum)$/u.test(name)
     || /^(?:vite|vitest|webpack|rollup)\.config\./u.test(name);
 }
 
@@ -130,6 +129,7 @@ export interface DecideIncrementalReviewInput {
   codeImpact?: CodeImpactSnapshotResult;
   git?: (args: string[]) => Promise<string>;
   readGitEvidence?: () => Promise<IncrementalReviewGitEvidence>;
+  readCodeImpact?: () => Promise<CodeImpactSnapshotResult | undefined>;
 }
 
 export async function decideIncrementalReview(input: DecideIncrementalReviewInput): Promise<IncrementalReviewDecision> {
@@ -139,10 +139,9 @@ export async function decideIncrementalReview(input: DecideIncrementalReviewInpu
   if (!task.headSha) return { kind: "full", reason: "任务没有 head" };
   if (!previous) return { kind: "full", reason: "没有上一次完成的审查" };
   if (previous.streak >= config.fullEvery) return { kind: "full", reason: `已连续 ${previous.streak} 次增量，这次全量` };
-  const impact = input.codeImpact;
-  if (!impact || !impact.ok) {
-    return { kind: "full", reason: `${impact?.missing === "previous" ? "上次审查的提交" : "当前 head "}没有代码索引，无法可靠找出受影响的调用方` };
-  }
+  const missingIndex = (impact: CodeImpactSnapshotResult | undefined): IncrementalReviewDecision =>
+    ({ kind: "full", reason: `${impact?.ok === false && impact.missing === "previous" ? "上次审查的提交" : "当前 head "}没有代码索引，无法可靠找出受影响的调用方` });
+  if (!input.readCodeImpact && !input.codeImpact?.ok) return missingIndex(input.codeImpact);
   const readLocalGit = async (): Promise<IncrementalReviewGitEvidence> => {
     const git = input.git ?? (async (args: string[]) => (await execFileAsync("git", ["-c", "core.quotePath=false", ...args], { cwd: input.cwd, maxBuffer: 256 * 1024 * 1024, timeout: 60_000 })).stdout);
     const head = task.headSha!;
@@ -170,6 +169,8 @@ export async function decideIncrementalReview(input: DecideIncrementalReviewInpu
   if (ratio > config.maxChangedRatio) {
     return { kind: "full", reason: `改动占 MR 的 ${Math.round(ratio * 100)}%，超过 ${Math.round(config.maxChangedRatio * 100)}%` };
   }
+  const impact = input.readCodeImpact ? await input.readCodeImpact() : input.codeImpact;
+  if (!impact?.ok) return missingIndex(impact);
   // A changed file the index does not cover (config deciding module resolution, a file it could not
   // analyze, another language): its users cannot be found, so review it all (!254 review).
   for (const [path, entry] of range.files) {

@@ -6,7 +6,7 @@ import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts"
 
 import { axSandboxFailedToAllocateWorker, confirmAxResumeCapacityRejection } from "../ax-task-sandbox.ts";
 import { AX_WORKSPACE_ROOT, initializeAxWorkspaceExecution } from "../ax-workspace.ts";
-import { assertAxCommitsSource, assertAxProjectSource, type AxCommitsSource, type AxProjectSource } from "../ax-workspace-commits.ts";
+import { assertAxCommitsSource, assertAxProjectSource, type AxCommitsSource, type AxProjectSource } from "../runtime/ax/workspace/ax-workspace-commits.ts";
 import type { AppConfig } from "../config.ts";
 import { scopedAxProjectAllowed } from "../launch-runner-support.ts";
 import { ScopedAxToolBusyError, type ScopedAxToolRun, type ScopedAxToolResult } from "../ports/container-exec.ts";
@@ -265,9 +265,6 @@ async function runInOwnedSandbox(
       chunks.push(chunk);
     }
     async function requireToolExit(terminal: AxProcess, cause?: unknown) {
-      if (terminal.processId !== processId || terminal.state !== "PROCESS_STATE_EXITED") {
-        throw new Error("AX tool terminal metadata does not match the launched process", { cause });
-      }
       const read = () => runtime.invocation.recover(use, guest);
       const receipt = await read().catch(error => {
         if (!retryableGuestRead(error)) throw error;

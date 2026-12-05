@@ -40,11 +40,18 @@ kubectl_kind -n "$namespace" create secret generic fixture-substrate-auth \
 
 fixture_source=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 mkdir -p "$tmp/image/issue-fixture"
+if [[ "${AX_PUBLIC_MR_ASK_FIXTURE:-}" == true ]]; then
+  install -m 0755 "$fixture_source/../ax-public-mr-question/fake-codex.mjs" "$tmp/image/issue-fixture/public-ask-codex"
+fi
 if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
   [[ "$AX_ISSUE_PLAN_HOST" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]
   node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
   [[ "$AX_ISSUE_PLAN_HOST" == "$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")" ]]
   node scripts/e2e-bundle-fake-codex.mjs "$tmp/image/issue-fixture/fake-codex"
+fi
+if [[ "${FIXTURE_AX_PLAYWRIGHT:-}" == 1 ]]; then
+  test -n "${AX_ISSUE_PLAN_HOST:-}"
+  install -m 0755 fixtures/docker-issue-plan/playwright-agent.mjs "$tmp/image/issue-fixture/playwright-agent"
 fi
 openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj "/CN=Disposable Codex fixture CA" \
   -keyout "$tmp/ca.key" -out "$tmp/image/fixture-ca.crt" 2>/dev/null
@@ -63,6 +70,10 @@ docker push "$runner_tag"
 AX_RUNNER_IMAGE=$(docker image inspect --format '{{index .RepoDigests 0}}' "$runner_tag")
 [[ "$AX_RUNNER_IMAGE" =~ ^localhost:5001/ax-controlled-rollout-native@sha256:[a-f0-9]{64}$ ]]
 export AX_RUNNER_IMAGE
+if [[ "${FIXTURE_AX_PLAYWRIGHT:-}" == 1 ]]; then
+  docker run --pull=never --rm --network none --entrypoint sh "$AX_RUNNER_IMAGE" -ec \
+    'test -x /usr/local/bin/ci-agent-playwright && test -r /opt/ci-agent/playwright-task-owner.mjs'
+fi
 native_hash() {
   docker run --pull=never --rm --network none --entrypoint node "$1" -e '
     const fs=require("node:fs"), crypto=require("node:crypto");
@@ -332,16 +343,18 @@ export AX_ATESPACE=ax-controlled-rollout AX_HTTP_PROXY=http://native-wire.ax-con
 export GITLAB_USER_TOKEN_ENCRYPTION_KEY="$(openssl rand -base64 32)"
 export AX_GUEST_UNAUTHENTICATED=isolated-network AX_INSECURE=true
 export RUNNER_BACKEND=docker RUNNER_AX_PROJECTS=123 TASK_CONTROL_ENABLED=true TASK_CONTROL_CODEX_MODEL=gpt-5.4
+if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 || -n "${AX_ISSUE_PLAN_HOST:-}" || "${AX_PUBLIC_MR_ASK_FIXTURE:-}" == true || "${FIXTURE_AX_PLAYWRIGHT:-}" == 1 ]]; then
+  echo "Worker fixture: compiling and initializing the disposable Atespace"
+  cp "$fixture_source/check-egress.go" "$GITHUB_WORKSPACE/substrate/controlled-rollout-check-egress.go"
+  (cd "$GITHUB_WORKSPACE/substrate" && timeout --kill-after=5s 90s go build -o "$tmp/check-egress" controlled-rollout-check-egress.go)
+  timeout --kill-after=5s 30s "$tmp/check-egress" --initialize
+fi
 "$@"
 if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
   echo "Worker fixture: starting GitLab and Redis forwards"
   forward "$namespace" service/git-fixture 8080 FIXTURE_GITLAB_ADDRESS
   forward "$namespace" service/redis 6379 FIXTURE_REDIS_ADDRESS
-  echo "Worker fixture: compiling and initializing the disposable Atespace"
   export GITLAB_URL=http://git-fixture.ax-controlled-rollout.svc.cluster.local:8080
-  cp "$fixture_source/check-egress.go" "$GITHUB_WORKSPACE/substrate/controlled-rollout-check-egress.go"
-  (cd "$GITHUB_WORKSPACE/substrate" && timeout --kill-after=5s 90s go build -o "$tmp/check-egress" controlled-rollout-check-egress.go)
-  timeout --kill-after=5s 30s "$tmp/check-egress" --initialize
   unset AX_HTTP_PROXY
   (umask 077; printf '%s\n' 'socks5h://native-wire.ax-controlled-rollout.svc.cluster.local:8080' > "$tmp/synthetic-socks")
   export AX_SOCKS_PROXY_FILE="$tmp/synthetic-socks"

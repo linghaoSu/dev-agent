@@ -1,4 +1,5 @@
 import { isAxMergeRequestAsk, savedRunnerRoute } from "./runner-route.ts";
+import { axPublicMrQuestionFromTask } from "./ax-public-mr-question.ts";
 
 import { GitLabRequestError } from "@ci-agent/gitlab";
 import type {
@@ -66,6 +67,8 @@ export interface GitLabNoteClient {
   createIssueNote(request: CreateIssueNoteRequest): Promise<GitLabNote | void>;
   updateMergeRequestNote?(request: UpdateNoteRequest): Promise<void>;
   getMergeRequestNote?: GitLabClient["getMergeRequestNote"];
+  listRecentMergeRequestNotes?: GitLabClient["listRecentMergeRequestNotes"];
+  getCurrentUser?: GitLabClient["getCurrentUser"];
   updateIssueNote?(request: UpdateIssueNoteRequest): Promise<void>;
   createMergeRequestDiscussion?(request: CreateMergeRequestDiscussionRequest): Promise<GitLabCreatedDiscussion | undefined | void>;
   createMergeRequestDiscussionNote?(request: CreateMergeRequestDiscussionNoteRequest): Promise<GitLabNote | void>;
@@ -173,16 +176,52 @@ export class GitLabReporter {
   ) {}
 
   async reportQueued(task: Task): Promise<string | undefined> {
-    return this.writeTaskNote(
+    const body = formatGitLabTaskNote({
       task,
-      formatGitLabTaskNote({
-        task,
-        status: task.status,
-        title: "CI Agent 任务已排队",
-        lines: ["任务已接收，正在等待 runner 执行。"],
-        taskUrl: this.taskUrl(task.id),
-      }),
-    );
+      status: task.status,
+      title: "CI Agent 任务已排队",
+      lines: ["任务已接收，正在等待 runner 执行。"],
+      taskUrl: this.taskUrl(task.id),
+    });
+    const recoverable = task.mergeRequest && !task.statusNoteId && !sourceDiscussionId(task.payload) &&
+      isAxMergeRequestAsk(task) && axPublicMrQuestionFromTask(task);
+    try {
+      const noteId = await this.writeTaskNote(task, body);
+      return noteId ?? (recoverable ? await this.findCreatedQuestionNote(task, body) : undefined);
+    } catch (error) {
+      const outcome = classifyGitLabReportError(error);
+      if (recoverable && outcome.retryable && outcome.statusCode !== 429) {
+        const noteId = await this.findCreatedQuestionNote(task, body);
+        if (noteId) return noteId;
+      }
+      throw error;
+    }
+  }
+
+  private async findCreatedQuestionNote(task: Task, body: string): Promise<string | undefined> {
+    const iid = task.mergeRequest?.iid;
+    if (!iid || !this.client.getCurrentUser || !this.client.listRecentMergeRequestNotes) return;
+    const projectId = task.project.id;
+    const signal = AbortSignal.timeout(2_500);
+    try {
+      const [bot, notes] = await Promise.all([
+        this.client.getCurrentUser(signal),
+        this.client.listRecentMergeRequestNotes(projectId, iid, signal),
+      ]);
+      if (!bot.id) return;
+      // Compare the complete rendered body, which includes the original task URL.
+      const expected = body.replaceAll("\r", "").trimEnd();
+      const matching = notes.filter(note => note.author?.id === bot.id && note.project_id === projectId &&
+        note.noteable_iid === iid && note.noteable_type === "MergeRequest" && note.system === false &&
+        note.internal !== true && note.confidential !== true &&
+        (note.internal === false || note.confidential === false) && note.body === expected);
+      if (matching.length !== 1) return;
+      const id = String(matching[0]?.id);
+      return /^[1-9][0-9]*$/.test(id) ? id : undefined;
+    } catch {
+      // Until the original write is confirmed, status-note creation remains failed.
+      return undefined;
+    }
   }
 
   /**
@@ -236,7 +275,10 @@ export class GitLabReporter {
     if (isAxMergeRequestAsk(task)) {
       const answer = finalAssistantMessage(parseAgentTranscript(logs))?.trim();
       if (!answer) throw new Error("AX question completed without a final answer");
-      await this.writeTaskNote(task, renderAxAskAnswer(answer));
+      const publicQuestion = axPublicMrQuestionFromTask(task);
+      const written = await this.writeTaskNote(task, renderAxAskAnswer(answer), publicQuestion
+        ? { createIfMissing: false, confirmLostUpdateAck: true } : undefined);
+      if (publicQuestion && !written) throw new Error("AX question status note was not confirmed");
       return undefined;
     }
     const taskUrl = this.taskUrl(task.id);
@@ -244,6 +286,9 @@ export class GitLabReporter {
     if (await this.writeAutoFixDiscussionReply(task, logs, taskUrl, "success")) {
       return undefined;
     }
+    const extraction = reviewOutcomeFromTranscript(parseAgentTranscript(logs), task);
+    const noFindings = triggerTraits(task.trigger).mrContext === "review" &&
+      extraction.comments.length === 0 && extraction.funnel.parsedBlocks > 0 && !extraction.parseFailure;
     await this.writeTaskNote(
       task,
       formatGitLabTaskNote({
@@ -259,13 +304,14 @@ export class GitLabReporter {
         ...(options.reviewViewDeferred ? { reviewViewDeferred: true } : {}),
         ...(options.hiddenFindingIndexes?.length ? { hiddenFindingIndexes: options.hiddenFindingIndexes } : {}),
         ...(options.footerLines?.length ? { footerLines: [...options.footerLines] } : {}),
+        zeroFindings: noFindings && status === "COMPLETED",
       }),
       { confirmLostUpdateAck: task.trigger === "SLASH_REVIEW" && savedRunnerRoute(task) !== "ax" },
     );
     if (await this.writeReviewFollowupReply(task, logs, taskUrl, "success")) {
       return undefined;
     }
-    return this.writeReviewDiscussions(task, parseAgentTranscript(logs), taskUrl, new Set(options.hiddenFindingIndexes ?? []));
+    return this.writeReviewDiscussions(task, extraction, taskUrl, new Set(options.hiddenFindingIndexes ?? []), noFindings);
   }
 
   /**
@@ -361,6 +407,7 @@ export class GitLabReporter {
         lines: [errorMessage],
         taskUrl,
       }),
+      { createIfMissing: !axPublicMrQuestionFromTask(task) },
     );
     await this.writeReviewFollowupReply(task, linesToLogs([errorMessage]), taskUrl, "failure", errorMessage);
   }
@@ -485,19 +532,22 @@ export class GitLabReporter {
 
   private async writeReviewDiscussions(
     task: Task,
-    transcript: AgentTranscriptItem[],
+    { comments, funnel, parseFailure }: ReviewExtraction,
     taskUrl: string,
-    filtered: ReadonlySet<number> = new Set(),
+    filtered: ReadonlySet<number>,
+    noFindings: boolean,
   ): Promise<ReviewReportOutcome | undefined> {
     if (!task.mergeRequest || !this.client.createMergeRequestDiscussion) {
       return undefined;
     }
-    const { comments, funnel, parseFailure } = reviewOutcomeFromTranscript(transcript, task);
     // The failure record is observability only: it is produced *before* the
     // early return below and returned on every path, so a message that both
     // failed schema validation and yielded zero comments still leaves a trace.
     const outcome = reportOutcomeOf({ comments, funnel, parseFailure }, task);
     if (comments.length === 0) {
+      if (noFindings) {
+        return { ...outcome, findingDiscussions: [] };
+      }
       return outcome;
     }
 
@@ -1280,6 +1330,11 @@ function effortNoteLine(
 /** §20.5: after the link of a view generated on its first open. */
 export const REVIEW_VIEW_DEFERRED_NOTE_HINT = "（首次打开时生成，约需几分钟）";
 
+/** Machine-readable acknowledgement placed before agent content in the public note. */
+export function zeroFindingsStatusMarker(task: Pick<Task, "id" | "headSha">): string {
+  return `<!-- ci-agent:review-result=empty task=${encodeURIComponent(task.id)} head=${task.headSha} -->`;
+}
+
 export function formatGitLabTaskNote(input: {
   task: Task;
   status: string;
@@ -1296,6 +1351,7 @@ export function formatGitLabTaskNote(input: {
   footerLines?: string[];
   /** Review findings (by index) the digest must not list: the ones the output filter held back. */
   hiddenFindingIndexes?: readonly number[];
+  zeroFindings?: boolean;
 }): string {
   const target = input.task.mergeRequest
     ? `MR !${input.task.mergeRequest.iid}`
@@ -1327,6 +1383,7 @@ export function formatGitLabTaskNote(input: {
   const digest = buildGitLabDigest(transcript, new Set(input.hiddenFindingIndexes ?? []));
   const body = [
     `<!-- ci-agent:comment-kind=status trigger=${input.task.trigger} -->`,
+    ...(input.zeroFindings && input.task.headSha ? [zeroFindingsStatusMarker(input.task)] : []),
     "",
     `### ${localizedTaskTitle(input.title)}`,
     "",

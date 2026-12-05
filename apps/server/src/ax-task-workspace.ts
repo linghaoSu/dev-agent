@@ -3,12 +3,12 @@ import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { Task } from "@ci-agent/shared";
 import type { GitIdentity } from "./actor-identity.ts";
 import type { TaskQueueStore } from "./store.ts";
-import { runAxExecution } from "./ax-execution.ts";
+import { runAxExecution } from "./runtime/ax/execution/checkpoint.ts";
 import { databaseClock } from "./prisma-store.ts";
 import { acquireAxCredentialReservation, bindAxCredentialExecution } from "./ax-credential-reservation.ts";
 import { acquireAxWorkspaceWriter, axWorkspaceWriterClaim, readAxMrAgentResult, releaseAxWorkspaceWriter } from "./ax-workspace-writer.ts";
 import { axPlatformInputExecutionId, axPlatformInputExecutionPrefix, axPlatformInputWorkspacePath,
-  axPlatformPreparationMatches, type AxPlatformInputTrigger } from "./ax-agent-inputs.ts";
+  axPlatformPreparationMatches, type AxPlatformInputTrigger } from "./runtime/ax/workspace/ax-agent-inputs.ts";
 import { AxAgentExecutionPendingError } from "./ax-task-agent.ts";
 import { axRefusal } from "./ax-refusal.ts";
 import { fixedRevisionWorkspacePath } from "./workspace.ts";

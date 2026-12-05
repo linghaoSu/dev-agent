@@ -43,6 +43,7 @@ function commandOf(argv) {
       if (argv.length === 1 || (argv.length === 2 && first)) return { name, first };
       break;
     case "open":
+    case "focus":
     case "text":
     case "press":
       if (first && argv.length === 2) return { name, first };
@@ -186,6 +187,7 @@ export async function startPlaywrightTaskSupervisor(chromium, {
       case "title": return session.title();
       case "shot": return session.screenshot(command);
       case "pages": return session.listPages();
+      case "focus": return session.focus(first);
     }
   }
 

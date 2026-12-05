@@ -12,6 +12,7 @@ import {
   type MergeRequestLifecycle,
   type TaskStore,
 } from "../../apps/server/src/store.ts";
+import { axPublicMrQuestionDedupeSuffix } from "../../apps/server/src/ax-public-mr-question.ts";
 import { mergeProviderResolvedPayload, providerResolvedFromTask } from "../../apps/server/src/provider-config.ts";
 import { REDACT_STORED_TEXT_LOG_PAGE } from "../../apps/server/src/prisma-store.ts";
 import {
@@ -131,6 +132,45 @@ export function defineTaskStoreContract({
         await startedAt(createReviewInput({ headSha: "sha-other", dedupeSuffix: "other", mergeRequest: { iid: 99, sourceBranch: "other", targetBranch: "main" } }), 9_000);
 
         expect((await store.getLatestStartedMergeRequestTask(123, 45))?.id).toBe(fix.id);
+      });
+    });
+
+    it.each(["COMPLETED", "FAILED"] as const)("replays a reported AX note and claims a %s replacement after 429", async status => {
+      await withStore(createStore, async (store) => {
+        const input = (noteId: number): CreateTaskInput => createReviewInput({
+          trigger: "SESSION_ASK",
+          command: { kind: "ask", message: "Which finding applies?" },
+          triggerActor: { gitlabUserId: 17, username: "fixture-reviewer", email: "fixture-reviewer@example.invalid" },
+          dedupeSuffix: axPublicMrQuestionDedupeSuffix(noteId),
+          headSha: "a".repeat(40),
+          generation: 1,
+          containerId: undefined,
+          workspacePath: undefined,
+          payload: { runnerRoute: "ax", axPublicMrQuestion: { reviewTaskId: "source", credentialId: "oauth", gitlabUserId: 17, noteId } },
+        });
+        const firstReservations = await Promise.all([store.tryCreateTask(input(101)), store.tryCreateTask(input(101))]);
+        const created = firstReservations.filter(reservation => reservation.created);
+        expect(created).toHaveLength(1);
+        const firstId = created[0]!.task.id;
+        expect(firstReservations.map(reservation => reservation.task.id)).toEqual([firstId, firstId]);
+        await store.updateTask(firstId, { status: "COMPLETED", reportStatus: "REPORTED", statusNoteId: "77" });
+
+        const replay = await store.tryCreateTask(input(101));
+        expect(replay).toMatchObject({ created: false, task: { id: firstId, reportStatus: "REPORTED", statusNoteId: "77" } });
+        const different = await store.tryCreateTask(input(102));
+        expect(different.created).toBe(true);
+        expect(different.task.id).not.toBe(firstId);
+
+        const reportClaim = { reportAttempts: 1, nextReportAt: new Date(Date.now() + 60_000).toISOString() };
+        await store.updateTask(different.task.id, {
+          status, reportStatus: "SENDING", statusNoteState: "RETRYABLE", ...reportClaim,
+        });
+        await expect(store.claimStatusNoteCreation(different.task.id, { ...reportClaim, reportAttempts: 0 })).resolves.toBeUndefined();
+        const noteClaims = await Promise.all([
+          store.claimStatusNoteCreation(different.task.id, reportClaim),
+          store.claimStatusNoteCreation(different.task.id, reportClaim),
+        ]);
+        expect(noteClaims.filter(Boolean)).toEqual([expect.objectContaining({ statusNoteState: "CREATING" })]);
       });
     });
 

@@ -88,7 +88,8 @@ const upstream = createServer(async (request, reply) => {
       return responded(callTool(available, parsed.model));
     }
     const output = parsed.input?.find(item => item.type === "function_call_output" && item.call_id === "call_graph");
-    assert(output && JSON.stringify(output).includes(marker), "The actual CodeGraph response did not contain the fixed source");
+    const evidence = JSON.stringify(output ?? {});
+    assert(evidence.includes("proof.ts") && evidence.includes(marker), "CodeGraph did not return the pinned source file and its symbol");
     receipt.sourceProof = true;
     return responded(responseStream("Read the fixed graph symbol.", parsed.model));
   } catch (error) {
@@ -168,12 +169,7 @@ async function testLaunch(launch) {
     const result = await exec("node", [
       "/opt/ci-agent/ax-execute.mjs", execution.requestPath, execution.directory, execution.requestHash,
     ], { cwd: workspace, timeout: 75_000, maxBuffer: 1024 * 1024 });
-    const items = result.stdout.split("\n").flatMap(line => {
-      try { const item = JSON.parse(line); return item.type === "item.completed" ? [item.item] : []; }
-      catch { return []; }
-    });
-    receipt.called = items.some(item => item.type === "mcp_tool_call" &&
-      item.server === "codegraph" && item.tool === "codegraph_explore" && item.status === "completed");
+    receipt.called = observedCodeGraphCall(result.stdout);
     const exit = JSON.parse(await readFile(path.join(execution.directory, "result.json"), "utf8"));
     assert.equal(exit.requestHash, execution.requestHash);
     assert.equal(exit.exitCode, 0);
@@ -214,16 +210,77 @@ async function testLaunch(launch) {
   }
 }
 
-let started = false;
-createServer(async (request, response) => {
-  if (request.method === "GET" && request.url === "/readyz") return response.writeHead(200).end();
-  if (request.method !== "POST" || request.url !== "/codegraph" || started) return response.writeHead(404).end();
-  started = true;
+function observedCodeGraphCall(stdout) {
+  return stdout.split("\n").some(line => {
+    try {
+      const event = JSON.parse(line);
+      const item = event.item;
+      return event.type === "item.completed" && item?.type === "mcp_tool_call" &&
+        item.server === "codegraph" && item.tool === "codegraph_explore" && item.status === "completed";
+    } catch { return false; }
+  });
+}
+
+async function testDockerLaunch(launch) {
+  const { mode, workspace, dockerCommand, prompt } = launch;
+  const { git, sha } = await checkout(workspace);
+  const receipt = { mode, sha, requests: 0, advertised: false, sourceProof: false };
+  wire.set(mode, receipt);
+  const home = path.join("/tmp", `docker-codegraph-${mode}`);
+  const codexHome = path.join(home, ".codex");
+  const promptFile = path.join(home, "prompt.txt");
+  await mkdir(codexHome, { recursive: true, mode: 0o700 });
+  await writeFile(path.join(codexHome, "auth.json"), JSON.stringify({ OPENAI_API_KEY: key }), { mode: 0o600 });
+  await writeFile(promptFile, prompt, { mode: 0o600 });
   try {
-    const results = [];
-    for (const launch of launches) results.push(await testLaunch(launch));
-    response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(results));
+    const { stdout } = await exec("/bin/sh", ["-c", 'exec "$@" < "$CODEGRAPH_FIXTURE_PROMPT_FILE"', "fixture",
+      "/opt/ci-agent/runner-entrypoint.sh", ...dockerCommand], {
+      cwd: workspace, timeout: 75_000, maxBuffer: 1024 * 1024,
+      env: { ...process.env, HOME: home, CODEX_HOME: codexHome, CODEGRAPH_FIXTURE_PROMPT_FILE: promptFile,
+        CI_AGENT_RUNNER_AGENT: "codex", RTK_INIT_ENABLED: "0", CODEGRAPH_INIT_ENABLED: "1",
+        CODEGRAPH_INSTALL_ENABLED: mode === "enabled" ? "1" : "0", CODEGRAPH_TELEMETRY: "0" },
+    });
+    assert.equal((await git("rev-parse", "HEAD")).stdout.trim(), sha);
+    assert.equal(receipt.advertised, mode === "enabled");
+    assert.equal(observedCodeGraphCall(stdout), mode === "enabled");
+    assert.equal(receipt.sourceProof, mode === "enabled");
+    assert.equal(receipt.requests, (mode === "enabled" ? 2 : 1) + Number(Boolean(receipt.discovered)));
+    return sha;
   } catch (error) {
-    response.writeHead(502).end(error.message);
+    const config = await readFile(path.join(codexHome, "config.toml"), "utf8").catch(() => "");
+    const configured = /^\[mcp_servers\.codegraph\]$/m.test(config);
+    const setup = String(error.stderr ?? "");
+    const install = setup.includes("codegraph install failed") ? "failed"
+      : setup.includes("codegraph is not installed") ? "missing-executable" : "no-install-error";
+    const stdio = await probeCodeGraphMcp(workspace, home);
+    throw new Error(`Docker ${mode}: configured=${configured}; install=${install}; stdio=${stdio}; ${receipt.failure ?? error.message}`);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
   }
-}).listen(80, "0.0.0.0");
+}
+
+if (process.argv[2] === "--docker") {
+  try {
+    const [enabled, disabled] = launches;
+    const sha = await testDockerLaunch(enabled);
+    assert.equal(await testDockerLaunch(disabled), sha);
+    process.stdout.write(`${sha}\n`);
+  } finally {
+    upstream.close();
+  }
+} else {
+  let started = false;
+  createServer(async (request, response) => {
+    if (request.method === "GET" && request.url === "/readyz") return response.writeHead(200).end();
+    if (request.method !== "POST" || request.url !== "/codegraph" || started) return response.writeHead(404).end();
+    started = true;
+    try {
+      const results = [];
+      for (const launch of launches) results.push(await testLaunch(launch));
+      response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(results));
+    } catch (error) {
+      response.writeHead(502).end(error.message);
+    }
+  }).listen(80, "0.0.0.0");
+}

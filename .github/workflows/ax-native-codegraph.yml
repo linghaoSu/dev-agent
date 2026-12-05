@@ -15,6 +15,7 @@ on:
       - "packages/runner/src/ax/execution.ts"
       - "packages/runner/src/docker-runner.ts"
       - "packages/runner/src/commands.ts"
+      - "packages/runner/src/agents/**"
   workflow_dispatch:
 
 permissions:
@@ -76,6 +77,7 @@ jobs:
             && npm install -g "@openai/codex@$CODEX_VERSION" "@colbymchenry/codegraph@$CODEGRAPH_VERSION" \
             && test "$(codex --version)" = "codex-cli $CODEX_VERSION" && codegraph version
           COPY docker/runner-entrypoint.sh /opt/ci-agent/ax-native-codegraph-install
+          COPY --chmod=0755 docker/runner-entrypoint.sh /opt/ci-agent/runner-entrypoint.sh
           COPY docker/ax-native-codegraph-config.mjs /opt/ci-agent/ax-native-codegraph-config.mjs
           COPY docker/ax-execute.mjs docker/ax-socks-proxy.mjs docker/ax-session-history.mjs /opt/ci-agent/
           COPY fixtures/ax-native-codegraph/guest.mjs fixtures/ax-native-codegraph/launches.json tests/helpers/codex-responses-fixture.mjs /fixture/
@@ -85,6 +87,15 @@ jobs:
           immutable="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")"
           [[ "$immutable" =~ ^localhost:5001/ax-codegraph@sha256:[a-f0-9]{64}$ ]]
           printf "AX_CODEGRAPH_FIXTURE_IMAGE=%s\n" "$immutable" >> "$GITHUB_ENV"
+      - name: Verify the same tool from the Docker runner entrypoint
+        run: |
+          set -euo pipefail
+          container="codegraph-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          sha="$(docker run --rm --name "$container" --network none "$AX_CODEGRAPH_FIXTURE_IMAGE" --docker)"
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+          [[ -z "$(docker ps -aq --filter "name=^/$container$")" ]]
+          printf 'DOCKER_CODEGRAPH_FIXTURE_SHA=%s\n' "$sha" >> "$GITHUB_ENV"
+          printf 'Docker verified CodeGraph at %s and removed the fixture container\n' "$sha"
       - name: Verify a real Codex MCP tool call and Actor removal
         working-directory: substrate
         run: |

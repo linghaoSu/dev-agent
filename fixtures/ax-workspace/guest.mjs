@@ -63,21 +63,48 @@ function checkRebaseLease(root, { head, base }) {
   assert.equal(readTarget(), target);
   assert.deepEqual(readUpdates(), []);
 
-  const accepted = push(source);
-  assert.equal(accepted.status, 0, accepted.stderr);
-  assert.equal(readSource(), candidate);
-  assert.equal(readTarget(), target);
-  const expectedUpdates = [`${source} ${candidate} ${sourceRef}`];
-  assert.deepEqual(readUpdates(), expectedUpdates);
+  // Persist the exact intent before publishing. Drop the publisher after the
+  // remote accepted the update and before the fixture records an outcome.
+  const intentFile = `${root}/rebase-intent.json`;
+  const resultFile = `${root}/rebase-result.json`;
+  const candidateTree = git(repository, "rev-parse", `${candidate}^{tree}`);
+  const intent = { sourceRef, targetRef, source, target, candidate, candidateTree };
+  writeFileSync(intentFile, JSON.stringify(intent), { mode: 0o600, flag: "wx", flush: true });
+  const interrupt = spawnSync(process.execPath, ["-e", `
+    const { execFileSync } = require("node:child_process");
+    const { readFileSync } = require("node:fs");
+    const [file] = process.argv.slice(1);
+    const { sourceRef, source, candidate } = JSON.parse(readFileSync(file, "utf8"));
+    execFileSync("git", ["push", "--quiet", "--force-with-lease=" + sourceRef + ":" + source,
+      "recipient", candidate + ":" + sourceRef], { timeout: 5_000 });
+    process.kill(process.pid, "SIGKILL");
+  `, intentFile], { cwd: repository, encoding: "utf8", timeout: 10_000 });
+  assert.equal(interrupt.signal, "SIGKILL", interrupt.stderr);
+  assert.equal(existsSync(resultFile), false);
 
-  const retried = push(source);
-  assert.equal(retried.status, 0, retried.stderr);
-  assert.match(retried.stdout, /up to date/i);
-  assert.equal(readSource(), candidate);
-  assert.equal(readTarget(), target);
-  const updateCount = readUpdates().length;
-  assert.deepEqual(readUpdates(), expectedUpdates);
-  return { source, target, candidate, stale, updateCount, staleRejected: true, retryNoop: true };
+  // A fresh reader can settle an accepted intent from the remote identities,
+  // without needing the original publisher or issuing another push.
+  const recover = () => {
+    const planned = JSON.parse(readFileSync(intentFile, "utf8"));
+    const refs = new Map(git(root, "ls-remote", "--refs", recipient, planned.sourceRef, planned.targetRef)
+      .split("\n").map(row => {
+        const [sha, ref] = row.split("\t");
+        return [ref, sha];
+      }));
+    assert.equal(refs.get(planned.sourceRef), planned.candidate);
+    assert.equal(refs.get(planned.targetRef), planned.target);
+    assert.equal(git(recipient, "rev-parse", `${planned.candidate}^{tree}`), planned.candidateTree);
+    if (!existsSync(resultFile)) {
+      writeFileSync(resultFile, JSON.stringify(planned), { mode: 0o600, flag: "wx", flush: true });
+    }
+    return JSON.parse(readFileSync(resultFile, "utf8"));
+  };
+  assert.deepEqual(recover(), intent);
+  assert.deepEqual(recover(), intent);
+  const updatesAfterRecovery = readUpdates();
+  assert.deepEqual(updatesAfterRecovery, [`${source} ${candidate} ${sourceRef}`]);
+  return { source, target, candidate, candidateTree, stale, updateCount: updatesAfterRecovery.length,
+    staleRejected: true, retryNoop: true, interruptedAfterPush: true, recoveredFromReadback: true };
 }
 
 async function check() {
@@ -92,6 +119,10 @@ async function check() {
   const bad = run("wrong-owner", { ...input, source: { ...input.source, ownerId: "../outside" } });
   assert.equal(bad.operation.status, 1);
   assert.match(bad.operation.stderr, /Invalid AX commits workspace source/);
+  const mismatched = run("mismatched-target", { ...input, project: input.mismatchedProject });
+  assert.equal(mismatched.operation.status, 1);
+  assert.match(mismatched.operation.stderr, /merge request target project does not match task project/);
+  assert.equal(existsSync(mismatched.receipt), false);
   const { operation, receipt } = run("valid", input);
   assert.equal(operation.status, 0, operation.stderr);
   const result = JSON.parse(readFileSync(receipt, "utf8"));
@@ -141,7 +172,7 @@ async function check() {
   const tipWorkspace = JSON.parse(readFileSync(preparedTip.receipt, "utf8")).workspacePath;
   assert.equal(readFileSync(`${tipWorkspace}/node_modules/typescript/index.js`, "utf8"), "process.exit(97);\n");
   const tipIndex = buildTypeScriptIndex(tip, tipWorkspace);
-  assert(tipIndex.files["imports.ts"].externalRefs.some(ref => ref.spec === "@fixture/widgets" && ref.name === "Button"));
+  assert(tipIndex.files["imports.ts"].edges.some(edge => edge.kind === "call" && edge.to === "widgets.ts#button"));
   const tsIndex = { pinnedHead: head, matchedDocker: true, repoCompilerIgnored: true };
   const mixed = ({ goindex = "/fixture/ci-agent-goindex", extractor = "/fixture/ci-agent-code-index.mjs" } = {}) => {
     const scratch = mkdtempSync(`${root}/mixed-symbols-`);
@@ -194,9 +225,27 @@ async function check() {
   assert.equal(forcePush.status, 0, forcePush.stderr);
   assert.deepEqual(JSON.parse(forcePush.stdout), { fromHeadSha: tip, toHeadSha: head, baseSha: input.baseSha, ancestor: false });
   const reviewGit = { from: head, to: tip, base: input.baseSha, matchesHost: true, wrongHeadRejected: true, nonAncestor: true };
+  const generated = JSON.parse(execFileSync(process.execPath, [
+    "--input-type=commonjs", "-e", input.reviewIndexCommand, "ax-review-index", latestReview,
+    tip, JSON.stringify([tip, head]), "/fixture/ci-agent-code-index.mjs", "/fixture",
+  ], { encoding: "utf8", timeout: 60_000 }));
+  assert.equal(generated.head, tip);
+  assert.deepEqual(generated.indexes.map(index => index.sha), [tip, head]);
+  const [currentIndex, previousIndex] = generated.indexes.map(index => {
+    const bytes = Buffer.from(index.gzip, "base64");
+    return JSON.parse(gunzipSync(bytes).toString("utf8"));
+  });
+  assert(previousIndex.files["ignored.ts"]);
+  assert(currentIndex.files["ignored.ts"]);
+  assert(!input.dockerTypeScriptIndex.files["ignored.ts"]);
+  const { "ignored.ts": _exportIgnored, ...previousExportedFiles } = previousIndex.files;
+  assert.deepEqual({ ...previousIndex, files: previousExportedFiles }, input.dockerTypeScriptIndex);
+  assert.notEqual(currentIndex.files["current.ts"].hash, previousIndex.files["current.ts"].hash);
+  assert(currentIndex.files["imports.ts"].edges.some(edge => edge.kind === "call" && edge.to === "widgets.ts#button"));
+  const reviewIndexes = { current: tip, previous: head, previousMatchesDocker: true, currentIndexesMovedTree: true };
   const rebase = checkRebaseLease(root, { head, base: input.baseSha });
   const { proof, stop } = await lifecycle.launchAxLifecycle(root, result.workspacePath, head);
-  return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, ...hover, projectInput, goSymbols, tsIndex, mixedSymbols, reviewGit, rebase } };
+  return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, wrongProjectRejected: true, ...hover, projectInput, goSymbols, tsIndex, mixedSymbols, reviewGit, reviewIndexes, rebase } };
 }
 
 createServer(async (request, response) => {

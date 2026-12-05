@@ -627,9 +627,9 @@ describe("creation-site source guards", () => {
   it("keeps enqueueWithQueuedStatusNote free of gate parameters", () => {
     // The gate used to live at the enqueue point; every blocker it produced
     // came from running after the side effects had been committed. Keeping
-    // this signature bare is what stops it being put back.
+    // this signature limited to queue timing and note updates prevents that.
     expect(HELPERS_SOURCE).toMatch(
-      /export async function enqueueWithQueuedStatusNote\([\s\S]{0,400}?options: \{ delayMs\?: number \} = \{\},?\s*\)/,
+      /export async function enqueueWithQueuedStatusNote\([\s\S]{0,400}?options: \{ delayMs\?: number; updateExistingQueuedNote\?: boolean \} = \{\},?\s*\)/,
     );
   });
 

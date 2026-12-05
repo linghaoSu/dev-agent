@@ -5,7 +5,7 @@ import type { AxExecutionIdentity } from "@ci-agent/shared";
 import { validateAxTaskRef, type AxTaskRef } from "./client.ts";
 import { AxGuestClient, type AxOutputOffsets } from "./guest.ts";
 import { buildCodexEvidenceCommand, buildRunnerCommand, type RunnerCommandOptions } from "../commands.ts";
-import { buildGitLabAuthPreflightRunnerCommand, buildInteractiveRunnerCommand } from "../docker-runner.ts";
+import { buildGitLabAuthPreflightRunnerCommand, buildInteractiveRunnerCommand, playwrightTaskOwnerArgs, type PlaywrightTaskBrowserPolicy } from "../docker-runner.ts";
 import { withAxNodeGypCache } from "./node-gyp-cache.ts";
 export { axNodeGypCacheInitialization, withAxNodeGypCache } from "./node-gyp-cache.ts";
 
@@ -17,6 +17,7 @@ export interface AxPrivateFile { path: string; content: Buffer | string; executa
 export interface AxExecutionInput {
   executionId: string; workspace: string; command: string[]; cwd: string; prompt?: string;
   env?: Record<string, string>; privateFiles?: AxPrivateFile[]; stdinMode?: "interactive";
+  playwright?: true;
   /**
    * Upstream SOCKS proxy URL (may carry credentials). It travels as its own
    * input file next to request.json, named by `socksProxyFile` and bound by
@@ -38,6 +39,8 @@ export interface AxExecutionUpload {
 
 /** Name of the proxy input file inside the upload directory (see AxExecutionInput.socksProxyUrl). */
 export const AX_SOCKS_PROXY_INPUT = "socks-proxy-url";
+export const AX_INTERACTIVE_HANDOFF = "terminal-handoff";
+const AX_INTERACTIVE_HANDOFF_PENDING = AX_INTERACTIVE_HANDOFF + ".pending";
 
 export function axExecutionDirectory(workspace: string, executionId: string): string {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(executionId) || !validAbsolutePath(workspace)) throw new Error("Invalid AX execution identity or workspace");
@@ -55,6 +58,7 @@ export async function prepareAxAgentExecution(
   input: Omit<RunnerCommandOptions, "mode" | "supportsYolo"> & {
     executionId: string; executionRoot: string; projectPath: string; sourceBranch?: string; prompt: string;
     installNativeCodeGraph?: boolean;
+    playwrightBrowser?: PlaywrightTaskBrowserPolicy & { taskId: string };
     env?: Record<string, string>; privateFiles?: AxPrivateFile[]; socksProxyUrl?: string;
   },
   signal?: AbortSignal,
@@ -62,16 +66,26 @@ export async function prepareAxAgentExecution(
   const directory = axExecutionDirectory(input.executionRoot, input.executionId);
   const repository = path.posix.resolve(input.workspace);
   if (directory === repository || directory.startsWith(`${repository}/`)) throw new Error("AX private execution state must be outside the repository");
+  const browser = input.playwrightBrowser;
+  if (browser && (browser.proxyUrl !== "http://127.0.0.1:17891" ||
+      input.executionRoot !== "/workspace/.ci-agent-runtime" || !/^agent-[a-f0-9]{64}$/.test(input.executionId))) {
+    throw new Error("AX browser pilot requires an ordinary sealed Guest agent and its isolated proxy");
+  }
+  const browserArtifactRoot = path.posix.join(directory, "browser-artifacts");
   const command = withAxNodeGypCache(buildGitLabAuthPreflightRunnerCommand(buildRunnerCommand({ ...input, mode: "nonInteractive", supportsYolo: true }), {
     consumePromptStdin: true, workspace: input.workspace,
     axNativeCodeGraph: input.agent === "codex" && input.installNativeCodeGraph === true,
+    ...(browser ? { foregroundOwner: playwrightTaskOwnerArgs({
+      ...browser, artifactRoot: browserArtifactRoot, createArtifactRoot: true,
+    }) } : {}),
   }), path.posix.join(directory, "private"));
   return prepareAxExecution(guest, task, {
     ...input, workspace: input.executionRoot, command, cwd: input.workspace, privateFiles: input.privateFiles ?? [],
+    ...(browser ? { playwright: true } : {}),
     env: { GITLAB_PROJECT: input.projectPath,
       ...(input.sourceBranch ? { GITLAB_PROJECT_BRANCH: input.sourceBranch } : {}),
       ...input.env,
-      ...axBrowserArtifactEnvironment(input.env, directory),
+      ...(browser ? { BROWSER_TASK_ARTIFACT_DIR: browserArtifactRoot } : axBrowserArtifactEnvironment(input.env, directory)),
       HOME: path.posix.join(directory, "private"), CI_AGENT_RUNNER_AGENT: input.agent },
   }, signal);
 }
@@ -154,6 +168,7 @@ export function planAxExecution(task: AxTaskRef, input: AxExecutionInput): AxExe
   const upload = path.posix.join(directory, "inputs", randomUUID());
   const request = JSON.stringify({
     version: 1, executionId: input.executionId, command: input.command, cwd: input.cwd,
+    ...(input.playwright ? { playwright: true } : {}),
     stdinMode: input.stdinMode,
     stdinFile: input.prompt === undefined ? undefined : "prompt.txt",
     stdinSha256: input.prompt === undefined ? undefined : sha256(input.prompt),
@@ -163,7 +178,8 @@ export function planAxExecution(task: AxTaskRef, input: AxExecutionInput): AxExe
     files,
   });
   const requestPath = path.posix.join(upload, "request.json");
-  return { execution: { task: { ...task }, executionId: input.executionId, requestHash: sha256(request), requestPath, directory },
+  return { execution: { task: { ...task }, executionId: input.executionId, requestHash: sha256(request), requestPath, directory,
+    ...(input.playwright ? { playwright: true } : {}) },
     request, ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
     ...(input.socksProxyUrl !== undefined ? { socksProxy: input.socksProxyUrl } : {}) };
 }
@@ -194,6 +210,7 @@ export async function prepareAxInteractiveExecution(
   input: Omit<RunnerCommandOptions, "mode" | "supportsYolo"> & {
     executionId: string; executionRoot: string; projectPath: string; sourceBranch?: string;
     env?: Record<string, string>; privateFiles?: AxPrivateFile[]; socksProxyUrl?: string;
+    terminalHandoff?: string;
   },
   signal?: AbortSignal,
 ): Promise<AxExecution> {
@@ -212,10 +229,23 @@ export function planAxInteractiveExecution(task: AxTaskRef, input: Parameters<ty
   // process and keep writing the private history after StopProcess returns.
   // Keep the app-server in the TUI process; the Compose command is unchanged.
   if (input.agent === "codex") nativeCommand.splice(1, 0, "--no-daemon");
-  const command = withAxNodeGypCache(buildInteractiveRunnerCommand(nativeCommand, input.workspace), path.posix.join(directory, "private"));
+  const privateHome = path.posix.join(directory, "private");
+  const privateFiles = [...(input.privateFiles ?? [])];
+  let launchCommand = nativeCommand;
+  if (input.terminalHandoff !== undefined) {
+    if (input.agent !== "codex" || !/^[a-f0-9]{32}$/.test(input.terminalHandoff)) throw new Error("Invalid AX Session terminal handoff");
+    privateFiles.push({ path: AX_INTERACTIVE_HANDOFF_PENDING, content: input.terminalHandoff });
+    // The ordinary interactive wrapper runs its preflight before exec'ing
+    // this command. Move the exact sealed marker atomically, then replace this
+    // shell with the normal launcher. An unavailable hint does not stop Codex.
+    const publishAndExec = ['/usr/bin/mv -T -- "$1" "$2" 2>/dev/null || :', "shift 2", 'exec "$@"'].join("\n");
+    launchCommand = ["/bin/sh", "-c", publishAndExec, "ax-terminal-handoff",
+      path.posix.join(privateHome, AX_INTERACTIVE_HANDOFF_PENDING), path.posix.join(privateHome, AX_INTERACTIVE_HANDOFF), ...nativeCommand];
+  }
+  const command = withAxNodeGypCache(buildInteractiveRunnerCommand(launchCommand, input.workspace), privateHome);
   return planAxExecution(task, {
     executionId: input.executionId, workspace: input.executionRoot, cwd: input.workspace, command,
-    stdinMode: "interactive", privateFiles: input.privateFiles ?? [],
+    stdinMode: "interactive", privateFiles,
     ...(input.socksProxyUrl !== undefined ? { socksProxyUrl: input.socksProxyUrl } : {}),
     env: { GITLAB_PROJECT: input.projectPath,
       ...(input.sourceBranch ? { GITLAB_PROJECT_BRANCH: input.sourceBranch } : {}),
@@ -315,7 +345,8 @@ export async function readAxExecutionReceipt(
   const result = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   if (result?.version !== 1 || result.executionId !== execution.executionId || result.requestHash !== execution.requestHash ||
       !Number.isInteger(result.exitCode) || result.exitCode < 0 || result.exitCode > 255 ||
-      (result.outputLimitExceeded !== undefined && result.outputLimitExceeded !== true)) {
+      (result.outputLimitExceeded !== undefined && result.outputLimitExceeded !== true) ||
+      result.playwrightClosed !== execution.playwright) {
     throw new Error("Invalid AX execution result identity or exit code");
   }
   return { exitCode: result.exitCode, ...(result.outputLimitExceeded ? { outputLimitExceeded: true } : {}) };
@@ -339,7 +370,8 @@ function validPrivatePath(value: string): boolean {
 export function validateAxExecution(execution: AxExecution): void {
   validateAxTaskRef(execution.task);
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(execution.executionId) || !/^[a-f0-9]{64}$/.test(execution.requestHash) ||
-      !validAbsolutePath(execution.requestPath) || !validAbsolutePath(execution.directory)) {
+      !validAbsolutePath(execution.requestPath) || !validAbsolutePath(execution.directory) ||
+      (execution.playwright !== undefined && execution.playwright !== true)) {
     throw new Error("Invalid AX execution descriptor");
   }
 }

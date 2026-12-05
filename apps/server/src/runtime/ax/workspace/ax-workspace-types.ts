@@ -8,10 +8,10 @@
 import type { IssueRef, MergeRequestRef, ProjectRef } from "@ci-agent/shared";
 import type { AxCommitsSource, AxProjectSource } from "./ax-workspace-commits.ts";
 import type { AxInstallInputsOperation } from "./ax-agent-inputs.ts";
-import type { GitIdentity } from "./actor-identity.ts";
-import type { CommitAndPushIssueBranchInput, CommitAndPushIssueBranchResult, WorkspaceProviderConfig } from "./workspace.ts";
-import type { WorkspaceChangeSummary } from "./workspace-changes.ts";
-import type { TaskControlAxMrWriteScope } from "./task-control.ts";
+import type { GitIdentity } from "../../../actor-identity.ts";
+import type { CommitAndPushIssueBranchInput, CommitAndPushIssueBranchResult, WorkspaceProviderConfig } from "../../../workspace.ts";
+import type { WorkspaceChangeSummary } from "../../../workspace-changes.ts";
+import type { TaskControlAxMrWriteScope } from "../../../task-control.ts";
 
 
 export interface AxWorkspaceInput {

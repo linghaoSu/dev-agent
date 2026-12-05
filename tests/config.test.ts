@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 
 import { DEFAULT_REVIEW_VIEW_CONFIG, DEFAULT_SKILL_STORE_ROOT, deprecatedReviewViewEnv, isReviewViewEnabledForProject, ISSUE_PLAN_TRIGGER_LABELS, ISSUE_PLANNED_IMPLEMENTATION_LABELS, loadConfig } from "../apps/server/src/config.ts";
 import { createAgentRunner } from "../apps/server/src/runner-backend.ts";
-import { axControlClientOptions, axGuestAuthWarning, axGuestClientOptions } from "../apps/server/src/ax-client-options.ts";
+import { axControlClientOptions, axGuestAuthWarning, axGuestClientOptions } from "../apps/server/src/runtime/ax/client-options.ts";
 import { DEFAULT_CREDENTIALS_ROOT } from "../apps/server/src/credential-dirs.ts";
 import { patternRedactionEnabled } from "../apps/server/src/credential-redaction.ts";
 

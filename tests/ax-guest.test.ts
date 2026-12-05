@@ -11,7 +11,7 @@ import { AxGuestClient, loadAxGuestServiceDefinition, type AxProcess } from "../
 import { planAxExecution, uploadAxExecution, prepareAxExecution, prepareAxAgentExecution, prepareAxInteractiveExecution, startAxInteractiveExecution, startAxExecution, followAxExecution, recoverAxExecution, withAxNodeGypCache } from "../packages/runner/src/ax/execution.ts";
 import { buildInteractiveRunnerCommand } from "../packages/runner/src/docker-runner.ts";
 import { buildRunnerCommand } from "../packages/runner/src/commands.ts";
-import { runAxExecution } from "../apps/server/src/ax-execution.ts";
+import { runAxExecution } from "../apps/server/src/runtime/ax/execution/checkpoint.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 
@@ -19,6 +19,7 @@ describe("AX guest process contract", () => {
   let server: grpc.Server;
   let client: AxGuestClient;
   let omitExit: boolean;
+  let exitOverride: Partial<AxProcess>;
   let loseStartReply: boolean;
   let failSignal: boolean;
   let fileRoot: string;
@@ -60,6 +61,7 @@ describe("AX guest process contract", () => {
     signals.mockReset();
     routes.length = 0;
     omitExit = false;
+    exitOverride = {};
     loseStartReply = false;
     failSignal = false;
     killPrecondition = undefined;
@@ -135,7 +137,7 @@ describe("AX guest process contract", () => {
             for (let offset = 0; offset < stdout.length; offset += frameSize) call.write({ stdout: stdout.subarray(offset, offset + frameSize) });
           }
           if (stderr.length) call.write({ stderr });
-          if (!omitExit) call.write({ exit: record.process });
+          if (!omitExit) call.write({ exit: { ...record.process, ...exitOverride } });
           call.end();
         };
         if (record.process.state === "PROCESS_STATE_EXITED") deliver();
@@ -569,6 +571,16 @@ describe("AX guest process contract", () => {
     const current = await start('process.stdout.write("partial");');
     await expect(client.followProcess(task, current.processId, { timeoutMs: 5_000 }))
       .rejects.toThrow("execution is unconfirmed");
+  });
+
+  it.each([
+    { processId: "another-process" },
+    { state: "PROCESS_STATE_RUNNING" },
+  ] satisfies Array<Partial<AxProcess>>)("rejects a mismatched process exit receipt (%o)", async override => {
+    exitOverride = override;
+    const current = await start("process.exitCode = 0;");
+    await expect(client.followProcess(task, current.processId, { timeoutMs: 5_000 }))
+      .rejects.toThrow("invalid process exit receipt");
   });
 
   it("confirms termination and escalates a command that ignores SIGTERM", async () => {

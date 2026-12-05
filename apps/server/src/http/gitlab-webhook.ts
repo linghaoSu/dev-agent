@@ -26,6 +26,7 @@ import { DEVELOPER_ACCESS } from "./route-access.ts";
 import { gitLabRetryErrorCategory } from "../gitlab-retry.ts";
 import { explainClosedCommand, isClosedCommandAnswer } from "./closed-lifecycle-reply.ts";
 import { createUnsignedAxMrSessionAdmission, handleAxMrSessionCommand } from "./ax-mr-session.ts";
+import { queueAxPublicMrQuestion } from "./ax-public-mr-question.ts";
 import { launchRouteConfig } from "../launch-runner-support.ts";
 import { decideRunnerRoute, savedRunnerRoute } from "../runner-route.ts";
 
@@ -60,7 +61,8 @@ export interface GitLabWebhookRouteDeps {
   sessions: NonNullable<ServerAppDependencies["sessions"]>;
   autoFixDecider: NonNullable<ServerAppDependencies["autoFixDecider"]>;
   launchGate: NonNullable<ServerAppDependencies["launchGate"]>;
-  userAuth: Parameters<typeof handleAxMrSessionCommand>[0]["userAuth"];
+  userAuth: Parameters<typeof handleAxMrSessionCommand>[0]["userAuth"]
+    & Pick<NonNullable<ServerAppDependencies["userAuth"]>, "projectAccessLevel">;
   gitlabUserClientFactory: Parameters<typeof handleAxMrSessionCommand>[0]["gitlabUserClientFactory"];
   /** Cancel options every cancel path carries, so a cancelled task's proxy tokens are revoked. */
   revokeProxyTaskTokens: CancelTaskOptions;
@@ -241,7 +243,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       // survive task cancellation; left open they keep the generation-less MR
       // lease into a reopened lifecycle (a previous review review).
       await sessions.closeMergeRequestSessions?.(project.id, mergeRequest.iid, lifecycle.generation);
-      await stopMergeRequestContainer(project.id, mergeRequest.iid, lifecycle.containerId, lifecycle.generation, runner);
+      await stopMergeRequestContainer(project.id, mergeRequest.iid, lifecycle.containerId, lifecycle.generation, runner, config.runnerBackend);
       await onLifecycleClosed(lifecycle, fastify.log);
       // project-profile-design §2.5.8: a merge whose API changes are used downstream gets a notice draft (best effort;
       // the profile module's onMerged since P2-6, same arguments, same warning when it fails).
@@ -441,7 +443,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         }
         await cancelActiveMergeRequestTasks(project.id, mergeRequest.iid, lifecycle.generation, store, queue, statusReporter, runner, config, { ...REQUEST_PATH_WRITEBACK, ...REVOKE_PROXY_TASK_TOKENS });
         await sessions.closeMergeRequestSessions?.(project.id, mergeRequest.iid, lifecycle.generation);
-        await stopMergeRequestContainer(project.id, mergeRequest.iid, lifecycle.containerId, lifecycle.generation, runner);
+        await stopMergeRequestContainer(project.id, mergeRequest.iid, lifecycle.containerId, lifecycle.generation, runner, config.runnerBackend);
         await onLifecycleClosed(lifecycle, fastify.log);
         await store.createAuditEvent({
           actor: await resolveGitLabActor(payload.user, config.gitlabUrl, gitlabClient),
@@ -548,6 +550,20 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       let askAgent: AgentName | undefined;
       let askAgentFromSession = false;
       if (command.kind === "ask") {
+        const route = decideRunnerRoute({ trigger: "SESSION_ASK", project: projectFromPayload(payload), payload: {} },
+          launchRouteConfig(config), { forTrigger: () => undefined }).route;
+        if (route === "ax") {
+          const release = webhookAuthenticated ? undefined : tryAdmitUnsignedAxMrSession();
+          if (!webhookAuthenticated && !release) return commandReply.send({ status: "ask_skipped", reason: "session_note_rate_limited" });
+          try {
+            return commandReply.send(await queueAxPublicMrQuestion({
+              payload, command, webhookAuthenticated, webhookDecisionConfig, config, store, gitlabClient, userAuth, gitlabUserClientFactory,
+              launchGate, queue, statusReporter,
+            }));
+          } finally {
+            release?.();
+          }
+        }
         const resolved = await resolveAskAgent({
           payload,
           store,

@@ -103,7 +103,7 @@ export async function cancelActiveMergeRequestTasks(
   store: TaskStore,
   queue: TaskQueueAdapter,
   statusReporter: ServerAppDependencies["statusReporter"],
-  runner: AgentRunner,
+  runner: Pick<AgentRunner, "cancelTask">,
   config: AppConfig,
   options: CancelTaskOptions = {},
 ): Promise<void> {
@@ -129,7 +129,7 @@ export async function enqueueWithQueuedStatusNote(
   queue: TaskQueueAdapter,
   store: TaskStore,
   statusReporter: ServerAppDependencies["statusReporter"],
-  options: { delayMs?: number } = {},
+  options: { delayMs?: number; updateExistingQueuedNote?: boolean } = {},
 ): Promise<void> {
   const claimedStatusNoteTask = await claimQueuedStatusNoteCreation(taskId, store, statusReporter);
   try {
@@ -144,7 +144,7 @@ export async function enqueueWithQueuedStatusNote(
     }
     throw error;
   }
-  if (!claimedStatusNoteTask) {
+  if (!claimedStatusNoteTask && options.updateExistingQueuedNote !== false) {
     const task = await store.getTask(taskId);
     if (task?.statusNoteId) {
       try {
@@ -164,7 +164,7 @@ export async function cancelTaskIfActive(
   errorMessage?: string,
   queue?: TaskQueueAdapter,
   statusReporter?: ServerAppDependencies["statusReporter"],
-  runner?: AgentRunner,
+  runner?: Pick<AgentRunner, "cancelTask">,
   config?: AppConfig,
   options: CancelTaskOptions = {},
 ): Promise<boolean> {
@@ -224,7 +224,7 @@ export async function cancelMergeRequestReviewTask(
   store: TaskStore,
   queue: TaskQueueAdapter,
   statusReporter: ServerAppDependencies["statusReporter"],
-  runner: AgentRunner,
+  runner: Pick<AgentRunner, "cancelTask">,
   config: AppConfig,
   options: CancelTaskOptions & { errorMessage?: string } = {},
 ): Promise<boolean> {
@@ -287,8 +287,12 @@ export async function stopMergeRequestContainer(
   mergeRequestIid: number,
   recordedContainerId: string | undefined,
   generation: number,
-  runner: AgentRunner,
+  runner: Pick<AgentRunner, "stopPersistentContainer">,
+  backend: AppConfig["runnerBackend"],
 ): Promise<void> {
+  // Only a Docker-backed deployment owns persistent MR containers. Docker
+  // deployments with AX rollout still retire any retained Docker container.
+  if (backend === "ax") return;
   const baseName = buildContainerName("mr", projectId, mergeRequestIid);
   const fallbackContainerId = generation > 1 ? `${baseName}-g${generation}` : baseName;
   await runner.stopPersistentContainer(recordedContainerId || fallbackContainerId);

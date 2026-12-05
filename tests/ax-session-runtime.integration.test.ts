@@ -16,6 +16,7 @@ import { acquireAxCredentialReservation, axNativeCredentialKey, axMergeRequestWr
   releaseAxCredentialReservation, releaseAxUnstartedCredentialReservation, releaseAxWorkspaceWriter, writeAxReservedCredential } from "../apps/server/src/ax-credential-reservation.ts";
 import { reconcileExitedAxSession, startOrRecoverAxSession } from "../apps/server/src/runtime/ax/session/execution.ts";
 import { createAxSessionOutput } from "../apps/server/src/runtime/ax/session/output.ts";
+import { InteractiveExecutableUnavailableError } from "../packages/runner/src/docker-runner.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 import { recoverAxExecution } from "../packages/runner/src/ax/execution.ts";
 import type { AxInteractiveProcess } from "../packages/runner/src/ax/interactive.ts";
@@ -1155,10 +1156,22 @@ integration("AX Session durable ownership", () => {
       }
       return workspaceStart();
     });
+    let executableProbeExit = 0;
+    const startGuest = vi.mocked(h.input.guest.startProcess).getMockImplementation()!;
+    vi.mocked(h.input.guest.startProcess).mockImplementation((...args) =>
+      args[1].command[3] === "ci-agent-check-executable"
+        ? Promise.resolve({ processId: "executable-probe", state: "PROCESS_STATE_RUNNING", exitCode: 0 })
+        : startGuest(...args));
     const followWorkspace = vi.mocked(h.input.guest.followProcess).getMockImplementation()!;
     Object.assign(h.input.guest, {
-      followProcess: vi.fn<AxGuestClient["followProcess"]>((...args) => args[1] === "user-agent-process"
-        ? new Promise(() => {}) : followWorkspace(...args)),
+      followProcess: vi.fn<AxGuestClient["followProcess"]>((...args) => {
+        if (args[1] === "user-agent-process") return new Promise(() => {});
+        if (args[1] === "executable-probe") return Promise.resolve({
+          process: { processId: args[1], state: "PROCESS_STATE_EXITED", exitCode: executableProbeExit },
+          offsets: { stdout: 0, stderr: 0 },
+        });
+        return followWorkspace(...args);
+      }),
       getProcess: vi.fn(async (_ref, processId) => {
         expect(processId).toBe("user-agent-process");
         const execution = (await h.saved()).execution;
@@ -1194,7 +1207,8 @@ integration("AX Session durable ownership", () => {
       : { credentialId: "user-provider", agent, method: actualProvider === "copilot" ? "copilot" as const : "openai_chat" as const };
     const resolveLaunch = vi.fn(async () => ({ env: { GITLAB_TOKEN: user.accessToken }, nativeMethod: "oauth" as const, actualProvider, injection, command: {} }));
     const input = { task: h.f.task, sessionId: h.f.session.id, user, signal: new AbortController().signal, resolveLaunch };
-    return { ...h, workspaceInput: h.input, guest: h.input.guest, home, credentialHome, updated, service, input, client, resolveLaunch, config };
+    return { ...h, workspaceInput: h.input, guest: h.input.guest, home, credentialHome, updated, service, input, client, resolveLaunch, config,
+      markExecutableMissing: () => { executableProbeExit = 1; } };
   }
 
   async function nativeArchiveHarness(mr = false) {
@@ -2200,6 +2214,28 @@ integration("AX Session durable ownership", () => {
     expect(await h.service.reconcile()).toEqual({ cleaned: 1, retained: 0 });
     expect(h.startProcess).toHaveBeenCalledTimes(2);
     expect(await first.axSessionRuntime.count()).toBe(0);
+  });
+
+  it("reports a missing AX Claude executable before launch and reclaims the prepared sandbox", async () => {
+    const h = await oauthHarness("copilot", true, "claude");
+    h.markExecutableMissing();
+    const selectedPath = "/opt/claude/bin:/usr/bin:/bin";
+    const launch = await h.resolveLaunch();
+    await expect(h.service.start({ ...h.input, resolveLaunch: async () => ({
+      ...launch, env: { ...launch.env, PATH: selectedPath },
+    }) })).rejects.toThrow(InteractiveExecutableUnavailableError);
+    const probe = vi.mocked(h.guest.startProcess).mock.calls.find(([, request]) => request.command[3] === "ci-agent-check-executable");
+    expect(probe?.[1].command.slice(0, 2)).toEqual(["sh", "-lc"]);
+    expect(probe?.[1].command[4]).toBe("claude");
+    expect(probe?.[1].env).toEqual({
+      HOME: `/workspace/.ci-agent/executions/${axSessionExecutionId(h.f.session.id, 7, "agent")}/private`,
+      PATH: selectedPath,
+    });
+    expect(h.startProcess).toHaveBeenCalledTimes(1);
+    expect(h.client.deleteTask).toHaveBeenCalledOnce();
+    expect((await h.f.store.getSession(h.f.task.id))?.status).toBe("CLOSED");
+    expect(await first.axSessionRuntime.count()).toBe(0);
+    expect(await first.axCredentialReservation.count()).toBe(0);
   });
 
   it.each(["wrong exit identity", "deletion reply lost"] as const)(

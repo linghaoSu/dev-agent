@@ -36,12 +36,14 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 			Exited      int
 			Removed     bool
 		}
+
+		WrongProjectRejected bool
 	}
 	raw, err := os.ReadFile(os.Getenv("FIXED_REVISION_HOST_RECEIPT"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = json.Unmarshal(raw, &host); err != nil || !host.Released ||
+	if err = json.Unmarshal(raw, &host); err != nil || !host.Released || !host.WrongProjectRejected ||
 		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(host.Head) ||
 		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(host.Base) || host.Head == host.Tip || host.Base == host.Head ||
 		host.Docker.Head != host.Head || host.Docker.Pid <= 0 || host.Docker.Content != "original\n" ||
@@ -91,19 +93,29 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 		Base                 string
 		Tip                  string
 		InvalidOwnerRejected bool
+		WrongProjectRejected bool
 		HeadPath             string
 		BasePath             string
 		Unavailable          bool
 		Pid                  int
 		Content              string
 		Rebase               struct {
-			Source        string
-			Target        string
-			Candidate     string
-			Stale         string
-			UpdateCount   int
-			StaleRejected bool
-			RetryNoop     bool
+			Source                string
+			Target                string
+			Candidate             string
+			Stale                 string
+			UpdateCount           int
+			StaleRejected         bool
+			RetryNoop             bool
+			CandidateTree         string
+			InterruptedAfterPush  bool
+			RecoveredFromReadback bool
+		}
+		ReviewIndexes struct {
+			Current                 string
+			Previous                string
+			PreviousMatchesDocker   bool
+			CurrentIndexesMovedTree bool
 		}
 		ReviewGit struct {
 			From              string
@@ -134,7 +146,7 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 			CrossScopeRejected bool
 		}
 	}
-	if err := json.Unmarshal([]byte(body), &guest); err != nil || !guest.InvalidOwnerRejected ||
+	if err := json.Unmarshal([]byte(body), &guest); err != nil || !guest.InvalidOwnerRejected || !guest.WrongProjectRejected ||
 		guest.Head != host.Head || guest.Base != host.Base || guest.Tip != host.Tip ||
 		guest.HeadPath != "current.ts" || guest.BasePath != "previous.ts" || !guest.Unavailable ||
 		guest.Pid <= 0 || guest.Content != host.Docker.Content ||
@@ -144,9 +156,12 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 		!guest.TSIndex.MatchedDocker || !guest.TSIndex.RepoCompilerIgnored || guest.MixedSymbols.PinnedHead != host.Head ||
 		!guest.MixedSymbols.MatchedDocker || !guest.MixedSymbols.IndependentFailure ||
 		guest.ReviewGit.From != host.Head || guest.ReviewGit.To != host.Tip || guest.ReviewGit.Base != host.Base ||
-		!guest.ReviewGit.MatchesHost || !guest.ReviewGit.WrongHeadRejected || !guest.ReviewGit.NonAncestor {
+		!guest.ReviewGit.MatchesHost || !guest.ReviewGit.WrongHeadRejected || !guest.ReviewGit.NonAncestor ||
+		guest.ReviewIndexes.Current != host.Tip || guest.ReviewIndexes.Previous != host.Head ||
+		!guest.ReviewIndexes.PreviousMatchesDocker || !guest.ReviewIndexes.CurrentIndexesMovedTree {
 		t.Fatalf("Guest did not match the host pinned revision and advanced branch: %v", err)
 	}
+	t.Log("Fixed revision: Docker and AX rejected the same mismatched merge request project")
 	t.Logf("AX project inputs image=%s pinned-head=%s recovered-installs=%d cross-scope-rejected=true",
 		image, guest.ProjectInput.PinnedHead, guest.ProjectInput.RecoveredInstalls)
 	t.Logf("AX Go symbols image=%s pinned-head=%s matched-Docker=true export-ignored=true", image, guest.GoSymbols.PinnedHead)
@@ -154,16 +169,20 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 	t.Logf("AX mixed symbols image=%s pinned-head=%s matched-Docker=true independent-failure=true", image, guest.MixedSymbols.PinnedHead)
 	t.Logf("AX review Git image=%s from=%s to=%s base=%s matches-host=true wrong-head-rejected=true non-ancestor=true",
 		image, guest.ReviewGit.From, guest.ReviewGit.To, guest.ReviewGit.Base)
+	t.Logf("AX review indexes image=%s current=%s previous=%s previous-matches-Docker=true current-indexes-moved-tree=true",
+		image, guest.ReviewIndexes.Current, guest.ReviewIndexes.Previous)
 	rebase := guest.Rebase
 	if rebase.Source != host.Head || rebase.Stale != host.Base || rebase.Target == rebase.Source ||
 		rebase.Candidate == rebase.Source || rebase.Candidate == rebase.Target ||
 		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(rebase.Target) ||
 		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(rebase.Candidate) ||
-		rebase.UpdateCount != 1 || !rebase.StaleRejected || !rebase.RetryNoop {
+		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(rebase.CandidateTree) ||
+		rebase.UpdateCount != 1 || !rebase.StaleRejected || !rebase.RetryNoop ||
+		!rebase.InterruptedAfterPush || !rebase.RecoveredFromReadback {
 		t.Fatalf("Invalid isolated rebase receipt: %+v", rebase)
 	}
-	t.Logf("AX rebase image=%s source=%s target=%s candidate=%s stale=%s source-updates=%d stale-rejected=%t retry-noop=%t",
-		image, rebase.Source, rebase.Target, rebase.Candidate, rebase.Stale, rebase.UpdateCount, rebase.StaleRejected, rebase.RetryNoop)
+	t.Logf("AX rebase image=%s source=%s target=%s candidate=%s stale=%s source-updates=%d stale-rejected=%t retry-noop=%t interrupted-after-push=%t recovered-from-readback=%t",
+		image, rebase.Source, rebase.Target, rebase.Candidate, rebase.Stale, rebase.UpdateCount, rebase.StaleRejected, rebase.RetryNoop, rebase.InterruptedAfterPush, rebase.RecoveredFromReadback)
 	cancelled, err := callActorPath(t, actor, "POST", "/stop-fixed-revision")
 	if err != nil {
 		t.Fatal(err)

@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { Task } from "../packages/shared/src/index.ts";
-import { AX_COMMITS_MAX, assertAxCommitsSource, axCommitsWorkspaceSource } from "../apps/server/src/ax-workspace-commits.ts";
+import { AX_COMMITS_MAX, assertAxCommitsSource, axCommitsWorkspaceSource } from "../apps/server/src/runtime/ax/workspace/ax-workspace-commits.ts";
 import { prepareAxWorkspaceExecution } from "../apps/server/src/ax-workspace.ts";
 
 const head = "a".repeat(40), base = "b".repeat(40), start = "c".repeat(40);

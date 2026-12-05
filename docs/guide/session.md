@@ -10,7 +10,7 @@ Commenting `/session open` on an MR gets you a terminal connected to the agent c
 
 Comment `/session open` on a Merge Request. With GitLab OAuth enabled, the bot creates a protected WebTTY link. It does not start the process immediately or publish a shareable CLI token in the comment. An open-mode Docker deployment without OAuth starts the process during `/session open` and posts token-bearing WebTTY and CLI details. Anyone with the token can attach until the session expires or closes, so keep those details private.
 
-With Docker, the runner checks the selected executable inside the actual container. If it is missing, configure the corresponding [agent add-on](../operations/agent-addons.md) or an executable available in that image, then open a new session. When OAuth delays startup until first connection, the GitLab comment supplies a link to start the session and WebTTY reports the missing executable.
+Docker checks the selected executable inside the actual container. AX checks for the selected Claude Code executable inside the session sandbox before starting it. If it is missing, configure the corresponding [agent add-on](../operations/agent-addons.md) or an executable available in that image, then open a new session. When OAuth delays startup until first connection, the GitLab comment supplies a link to start the session and WebTTY reports the missing executable.
 
 On AX, sign in to the console with the same GitLab account you use to comment and hold Developer access or higher on the project. `/session open` posts a terminal link without a token in the MR comments for the latest resumable task at the current commit. Connecting requires signing in to GitLab as the session owner. If the deployment configures a webhook secret, the signed-in owner can retrieve the terminal link with `/session url`. The owner can close the session in the console while they have Developer access or higher.
 
@@ -59,7 +59,7 @@ The CLI sends the token in the WebSocket handshake's `Authorization: Bearer` hea
 
 On the console Terminal tab, the toolbar first shows that the connection is opening. Once connected, it shows that session verification and terminal preparation are still in progress. If preparation takes longer, keep waiting or try reconnecting to the same session. The terminal accepts input once ready and discards keys pressed during preparation. Older Docker servers fall back to the direct stream and accept input once connected.
 
-The standalone terminal page linked from an MR reply displays a connection message when its WebSocket opens. Wait until a terminal prompt appears before typing. If a console session ends or access is revoked, refresh the task to check its status and reopen the session if needed.
+The standalone terminal page linked from an MR reply shows preparation after the WebSocket connects and enables input once the session is ready. If startup fails, check the task's run log and session status. If a console session ends or access is revoked, refresh the task to check its status and reopen the session if needed.
 
 When Docker starts a new terminal container, RTK and CodeGraph initialize without requiring keyboard input. The terminal still displays warnings when a tool fails and errors when startup is blocked.
 

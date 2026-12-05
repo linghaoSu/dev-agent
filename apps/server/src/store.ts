@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { axPublicMrQuestionDedupeSuffix, axPublicMrQuestionFromTask } from "./ax-public-mr-question.ts";
 import { isAxMergeRequestAsk } from "./runner-route.ts";
+import { isReportFailureStatus } from "./worker-support/report-status.ts";
 
 import type {
   AgentLog,
@@ -1744,6 +1746,7 @@ export type UpdateTaskPatch = Partial<
     | "feSkillsProbe"
     | "reviewExtractionFunnel"
     | "reviewParseFailure"
+    | "publishedReviewDiscussions"
   >
   >;
 
@@ -1760,6 +1763,11 @@ export type MergeRequestLifecycleInput =
      */
     credentialId?: string | null;
   };
+
+export interface StatusNoteReportClaim {
+  reportAttempts: number;
+  nextReportAt: string;
+}
 
 /**
  * Writes a single payload key under a status CAS, re-reading the row inside the
@@ -1823,7 +1831,7 @@ export function assertRunnerExecutionCheckpoint(previous: RunnerExecutionCheckpo
   const identity = next.execution;
   if (next.backend !== "ax" || !Number.isSafeInteger(next.revision) || next.revision < 0 ||
       next.revision !== (previous?.revision ?? -1) + 1 ||
-      !identity || !/^[a-zA-Z0-9_-]{1,128}$/.test(identity.executionId) || !/^[a-f0-9]{64}$/.test(identity.requestHash) ||
+      !identity || (identity.playwright !== undefined && identity.playwright !== true) || !/^[a-zA-Z0-9_-]{1,128}$/.test(identity.executionId) || !/^[a-f0-9]{64}$/.test(identity.requestHash) ||
       !identity.task || [identity.task.name, identity.task.atespace].some((value) => typeof value !== "string" || value.length > 63 || !/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(value)) ||
       [identity.requestPath, identity.directory].some((value) => typeof value !== "string" || !value.startsWith("/") || value.includes("\0")) ||
       !next.offsets || [next.offsets.stdout, next.offsets.stderr].some((value) => !Number.isSafeInteger(value) || value < 0) ||
@@ -1847,7 +1855,7 @@ export function assertRunnerExecutionCheckpoint(previous: RunnerExecutionCheckpo
     prepared: ["prepared", "starting"], starting: ["running", "unconfirmed", "exited"],
     running: ["running", "unconfirmed", "exited"], unconfirmed: ["unconfirmed", "running", "exited"], exited: ["exited"],
   };
-  const sameIdentity = (["executionId", "requestHash", "requestPath", "directory"] as const).every((key) => previous.execution[key] === identity[key]) &&
+  const sameIdentity = (["executionId", "requestHash", "requestPath", "directory", "playwright"] as const).every((key) => previous.execution[key] === identity[key]) &&
     previous.execution.task.name === identity.task.name && previous.execution.task.atespace === identity.task.atespace;
   if (!transitions[previous.phase]?.includes(next.phase) || !sameIdentity ||
       (previous.processId !== undefined && previous.processId !== next.processId) ||
@@ -2554,7 +2562,7 @@ export interface TaskQueueStore {
   ): Promise<Task | undefined>;
   setTaskPayloadKeyIfStatus(input: SetTaskPayloadKeyIfStatusInput): Promise<Task | undefined>;
   checkpointRunnerExecution(input: CheckpointRunnerExecutionInput): Promise<Task | undefined>;
-  claimStatusNoteCreation(id: string): Promise<Task | undefined>;
+  claimStatusNoteCreation(id: string, reportClaim?: StatusNoteReportClaim): Promise<Task | undefined>;
   claimProcessTask(input: ClaimProcessTaskInput): Promise<Task | undefined>;
   listRecoverableProcessTasks(now: string): Promise<Task[]>;
   /** Every PENDING or RUNNING task, oldest first, whatever its claim (read-only; the startup warning about AX tasks left without AX reads it). */
@@ -2795,7 +2803,7 @@ export class InMemoryStore implements TaskStore {
       this.tasks.set(record.id, record);
       return { task: record, created: true };
     }
-    if (isNoPlanTaskInput(input) && input.rerunReason !== "manual_task_rerun") {
+    if (isAxPublicMrQuestionNoteInput(input) || (isNoPlanTaskInput(input) && input.rerunReason !== "manual_task_rerun")) {
       const replay = Array.from(this.tasks.values()).find((task) => task.dedupeKey === dedupeKey);
       if (replay) {
         return { task: replay, created: false };
@@ -3382,9 +3390,17 @@ export class InMemoryStore implements TaskStore {
     return next;
   }
 
-  async claimStatusNoteCreation(id: string): Promise<Task | undefined> {
+  async claimStatusNoteCreation(id: string, reportClaim?: StatusNoteReportClaim): Promise<Task | undefined> {
     const task = this.tasks.get(id);
-    if (!task || !isActiveTask(task) || task.statusNoteId || task.statusNoteState) {
+    if (!task || task.statusNoteId) return;
+    const successful = task.status === "COMPLETED" || task.status === "COMPLETED_WITH_POLICY_VIOLATION";
+    const eligible = reportClaim
+      ? (successful || (isReportFailureStatus(task.status) && task.statusNoteState === "RETRYABLE")) &&
+        task.reportStatus === "SENDING" && (task.reportAttempts ?? 0) === reportClaim.reportAttempts &&
+        task.nextReportAt === reportClaim.nextReportAt &&
+        (task.statusNoteState === undefined || task.statusNoteState === "RETRYABLE")
+      : isActiveTask(task) && task.statusNoteState === undefined;
+    if (!eligible) {
       return undefined;
     }
     const next = { ...task, statusNoteState: "CREATING" as const };
@@ -6544,6 +6560,13 @@ export function isNoPlanTask(task: Pick<Task, "trigger" | "command">): boolean {
   return triggerTraits(task.trigger).noPlanCapable &&
     (task.command?.kind === "fix" || task.command?.kind === "batch") &&
     task.command.noPlan === true;
+}
+
+/** A delivery can only reserve its original, public AX question for this pinned note. */
+export function isAxPublicMrQuestionNoteInput(input: CreateTaskInput): boolean {
+  if (!isAxMergeRequestAsk(input)) return false;
+  const question = axPublicMrQuestionFromTask(input);
+  return question !== undefined && input.dedupeSuffix === axPublicMrQuestionDedupeSuffix(question.noteId);
 }
 
 export function isNoPlanTaskInput(input: CreateTaskInput): boolean {

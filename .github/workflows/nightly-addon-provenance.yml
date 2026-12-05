@@ -12,11 +12,19 @@ on:
       - scripts/verify-nightly-claude-addon.sh
       - scripts/github-test-nightly-addon-provenance.sh
 
+  workflow_dispatch:
+    inputs:
+      nightly-tag:
+        description: Published Nightly tag to verify on Docker and AX
+        required: true
+        type: string
+
 permissions:
   contents: read
 
 jobs:
   synthetic-provenance:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
@@ -24,3 +32,22 @@ jobs:
         with:
           persist-credentials: false
       - run: bash scripts/github-test-nightly-addon-provenance.sh
+
+  claude-build-smoke:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [docker, ax]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and check the actual Claude executable offline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_TAG: ${{ inputs.nightly-tag }}
+          ADDON_BACKEND: ${{ matrix.backend }}
+        run: bash scripts/build-nightly-claude-addon.sh --verify-only "$NIGHTLY_TAG" "$ADDON_BACKEND"

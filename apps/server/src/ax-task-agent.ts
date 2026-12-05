@@ -29,9 +29,9 @@ import {
   acquireAxWorkspaceWriter, axAgentStageWriterClaim, axWorkspaceWriterClaim, axWorkspaceWriterFlag, axWorkspaceWriterKey,
   findAxWorkspaceWriterRow, readAxMrAgentResult, releaseAxWorkspaceWriter,
 } from "./ax-workspace-writer.ts";
-import { runAxExecution, sameAxExecution } from "./ax-execution.ts";
+import { runAxExecution, sameAxExecution } from "./runtime/ax/execution/checkpoint.ts";
 import { importAxBrowserScreenshot } from "./ax-browser-artifact.ts";
-import { AxRoundOutput } from "./ax-round-output.ts";
+import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
 import { createProxyTaskTokenRedactor, createProxyTaskTokenService } from "./proxy-task-token.ts";
 import { stopAxCancelledPristineBootstrap, type AxControlledBackendStopAdapter } from "./ax-controlled-backend-stop.ts";
@@ -132,7 +132,7 @@ export async function runTaskAxNativeAgent(input: {
   privateQuestion?: Pick<PrivateReviewQuestionTask, "stage"> & { stillCurrent(): Promise<boolean> };
   timeoutMs: number; redactor: SecretRedactor; onFinalizing?: () => void; tokenPhase?: string;
   /**
-   * The agent's output as persisted (ax-execution.ts onPersistedOutput), for a caller that parses the round: handed on
+   * The agent's output as persisted (runtime/ax/execution/checkpoint.ts onPersistedOutput), for a caller that parses the round: handed on
    * once the execution exited and the log was swept, redacted with the credential tokens it ended with.
    */
   onOutput?: (stream: "stdout" | "stderr", chunk: string) => void;
@@ -154,6 +154,9 @@ export async function runTaskAxNativeAgent(input: {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.stage) || input.options.taskId !== task.id || input.options.agent !== task.agent ||
       !task.workspacePath?.startsWith(`${AX_WORKSPACE_ROOT}/repositories/`) || input.options.workspaceContainerPath !== task.workspacePath ||
       input.options.projectPath !== task.project.pathWithNamespace) throw new Error("AX agent differs from the prepared task workspace");
+  if (input.options.playwrightBrowser && (task.trigger !== "ISSUE_PLAN_APPROVED_IMPLEMENTATION" || input.stage !== "initial" || input.evidenceOnly)) {
+    throw new AxDeterministicRefusalError("The AX Playwright pilot requires an ordinary Issue implementation");
+  }
   const executionId = taskAxAgentExecutionId(task.id, input.stage);
   const previous = task.runnerExecution;
   if (previous && (previous.execution.task.name !== input.taskRef.name || previous.execution.task.atespace !== input.taskRef.atespace)) {
@@ -163,8 +166,8 @@ export async function runTaskAxNativeAgent(input: {
     runOwner: input.runOwner, attemptId: executionId };
   // The native agent stage holds only the MR workspace writer (an Issue workspace is the Task's own); a read-only
   // snapshot task (review view, comparison) holds none (phase 2 2.3-2).
-  // Private questions read pinned evidence in their own empty task workspace.
-  const writerClaim = input.privateQuestion ? undefined : axAgentStageWriterClaim(task, claim);
+  // Evidence-only questions have their own empty workspace.
+  const writerClaim = input.evidenceOnly ? undefined : axAgentStageWriterClaim(task, claim);
   const writerRow = writerClaim ? await acquireAxWorkspaceWriter(input.db, writerClaim) : undefined;
   if (writerClaim && !writerRow) throw new AxAgentExecutionPendingError(new AxMrWriterBusyError());
   const writer = writerClaim && writerRow ? { ...writerClaim, token: writerRow.token } : undefined;
@@ -251,6 +254,7 @@ export async function runTaskAxNativeAgent(input: {
         executable: input.options.executables?.[task.agent], ...(continuation ? { continuation } : {}),
         codexConfigOverrides: input.options.codexConfigOverrides, extraArgs: input.options.extraArgs,
         env: { ...input.options.env, ...credentials.env }, privateFiles: [...credentials.privateFiles, ...input.privateFiles ?? []],
+        ...(input.options.playwrightBrowser ? { playwrightBrowser: { ...input.options.playwrightBrowser, taskId: task.id } } : {}),
         // The configured upstream SOCKS proxy (AX_SOCKS_PROXY_FILE) as its own hash-bound input: docker/ax-execute.mjs
         // starts the loopback CONNECT adapter and sets HTTP(S)_PROXY / ALL_PROXY for the agent only when it is present.
         ...(credentials.socksProxyUrl !== undefined ? { socksProxyUrl: credentials.socksProxyUrl } : {}),
@@ -274,7 +278,7 @@ export async function runTaskAxNativeAgent(input: {
     const redactor = composeRedactors(input.redactor, createTaskRedactor({ secrets: await readAxExecutionCredentialTokens(input.guest, execution, task.agent) }));
     // Held until the sweep below: a token the agent refreshed during the run is known only at its end, and the caller
     // parses this output into content of its own (the review view's rounds), which the log sweep never reaches (!662 review).
-    // Bounded per stream, as the Worker collects it (ax-round-output.ts); the log keeps all of it.
+    // Bounded per stream, as the Worker collects it (runtime/ax/execution/round-output.ts); the log keeps all of it.
     const held = input.onOutput ? new AxRoundOutput() : undefined;
     const exitCode = await runAxExecution({ store: input.store, guest: input.guest, taskId: task.id, runOwner: input.runOwner,
       execution, timeoutMs: input.timeoutMs, redactor, signal,

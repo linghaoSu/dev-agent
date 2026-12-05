@@ -5,7 +5,7 @@ import { createCredentialResolverCache, resolveCredential } from "./credential-r
 import { createTaskLaunchGate } from "./task-launch-request.ts";
 import { createLaunchRunnerSupport, launchRouteConfig } from "./launch-runner-support.ts";
 import { createRunnerMergeRequestAutoFixDecider } from "./auto-fix-decider.ts";
-import { axGuestAuthWarning } from "./ax-client-options.ts";
+import { axGuestAuthWarning } from "./runtime/ax/client-options.ts";
 import { DEFAULT_RETENTION_CONFIG, deprecatedReviewViewEnv, effectiveReviewViewTtlDays, gitlabUserAuthConfigured, loadConfig } from "./config.ts";
 import { reapClosedAxBrowserSessions } from "./ax-browser-session-binding.ts";
 import { assertCredentialScopeConfig } from "./credential-injection.ts";
@@ -40,6 +40,7 @@ import { drainAxStatusNoteWork, enableAxStatusNoteDrain, stopAxStatusNoteRetries
 import { createTaskPersistence } from "./store-factory.ts";
 import { createModelUpstream } from "./outbound-http.ts";
 import { createAgentRunner } from "./runner-backend.ts";
+import { prepareDockerRetainedExecAssembly } from "./runtime/docker/retained-exec-assembly.ts";
 import { startServer } from "./startup.ts";
 import { createLanedTaskQueue, createTaskQueue } from "./task-queue.ts";
 import { createWorkerForQueue } from "./worker.ts";
@@ -119,7 +120,13 @@ const credentialDeliveries = createCredentialDeliveryRegistry([
 // adapter and runs on it only the Sessions of tasks routed to AX (2.9 R5).
 const loadedAxBackend = await loadAxBackend(config, store, { credentialDelivery });
 const axBackend = config.runnerBackend === "ax" ? loadedAxBackend : undefined;
-const runner = axBackend?.runner ?? createAgentRunner(config.runnerBackend);
+const retainedDockerReceipts = config.runnerBackend === "docker"
+  ? await prepareDockerRetainedExecAssembly({ workspaceRoot: config.workspaceRoot, db: prisma })
+  : undefined;
+const runner = axBackend?.runner ?? retainedDockerReceipts?.runner ?? createAgentRunner(config.runnerBackend);
+if (config.runnerBackend === "docker" && !retainedDockerReceipts) {
+  console.warn("Docker review receipt recovery is unavailable: check the local Docker Engine and private workspace root");
+}
 const plannotatorProxy = new LocalPlannotatorProxy();
 const gitlabClient = new GitLabClient({ baseUrl: config.gitlabUrl, token: config.gitlabToken });
 const reporter = new GitLabReporter(gitlabClient, config.publicBaseUrl);
@@ -419,6 +426,7 @@ const privateReviewQuestions = await modulePrivateReviewQuestions({
 });
 const worker = createWorkerForQueue({
   ...(privateReviewQuestions.worker ? { privateQuestions: privateReviewQuestions.worker } : {}),
+  retainedDockerReceipts,
   store,
   config,
   runner,
@@ -682,7 +690,12 @@ if (loadedAxBackend) {
 }
 
 let reconcileStep = "";
-const reconcileSteps = buildReconcileSteps({ store, runner, config, workspaceProvider, queue, app, axPrimary: Boolean(axBackend), hasAxBackend: Boolean(loadedAxBackend), worker, interruptProfileBackfills: interruptModuleBackfills });
+const reconcileSteps = buildReconcileSteps({
+  store, runner, config, workspaceProvider, queue, app,
+  axPrimary: Boolean(axBackend), hasAxBackend: Boolean(loadedAxBackend), worker,
+  containersPendingDockerRecovery: retainedDockerReceipts?.containersPendingRecovery,
+  interruptProfileBackfills: interruptModuleBackfills,
+});
 
 await startServer({
   reconcile: async () => {
@@ -828,5 +841,6 @@ stopProcessReclaim = axDrain ? undefined : startProcessTaskReclaim({
   store,
   queue,
   retainedDockerReports: { db: prisma, queue },
+  reapDockerReceipts: retainedDockerReceipts?.reapTerminalReceipts,
   onError: (error) => app.log.error(error, "Task recovery sweep failed"),
 });

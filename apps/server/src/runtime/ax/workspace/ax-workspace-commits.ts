@@ -11,7 +11,7 @@
  * fetched is only logged, and the read that needs it reports its own error.
  */
 import type { ProjectRef, Task } from "@ci-agent/shared";
-import { fixedRevisionRequest, matchesFixedRevision, type FixedRevisionWorkspace } from "./fixed-revision-workspace.ts";
+import { fixedRevisionRequest, matchesFixedRevision, type FixedRevisionWorkspace } from "../../../fixed-revision-workspace.ts";
 
 export const AX_COMMITS_MAX = 16;
 

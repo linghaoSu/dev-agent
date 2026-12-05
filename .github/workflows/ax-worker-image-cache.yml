@@ -8,6 +8,7 @@ on:
       - 'fixtures/ax-image-cache/Dockerfile'
       - 'fixtures/ax-image-cache/*.go'
       - 'scripts/verify-nightly-ax-release.sh'
+      - 'scripts/read-ax-worker-cache-evidence.sh'
       - 'scripts/github-release-manifest.sh'
   workflow_dispatch:
     inputs:
@@ -127,21 +128,8 @@ jobs:
       - name: Record cache event counts
         if: always() && env.AX_CACHE_FIXTURE_IMAGE != ''
         run: |
-          digest=${AX_CACHE_FIXTURE_IMAGE#*@}
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          kubectl --context "$KUBECTL_CONTEXT" -n ate-system get pods -l app=atelet -o name |
-            while read -r pod; do
-              kubectl --context "$KUBECTL_CONTEXT" -n ate-system logs "$pod" -c atelet --limit-bytes=8388608 |
-                awk -v digest="$digest" -v pod="$pod" '
-                  index($0,digest) {
-                    misses += /Image cache miss/
-                    pulled += /Image pulled into layer cache/
-                    hits += /Image cache hit/
-                    timeouts += /context deadline exceeded/
-                  }
-                  END {printf "%s miss=%d pull=%d hit=%d deadline=%d\n", pod,misses,pulled,hits,timeouts}
-                '
-            done > "$RUNNER_TEMP/cache-receipt/cache-events"
+          bash scripts/read-ax-worker-cache-evidence.sh "$KUBECTL_CONTEXT" "${AX_CACHE_FIXTURE_IMAGE#*@}" \
+            > "$RUNNER_TEMP/cache-receipt/cache-events"
       - name: Cold pull and exercise the published AX Runner
         if: env.AX_NIGHTLY_RUNNER != ''
         working-directory: substrate
@@ -159,6 +147,8 @@ jobs:
           digest=${AX_NIGHTLY_RUNNER#*@}
           kubectl --context "$KUBECTL_CONTEXT" -n ate-system logs -l app=atelet -c atelet --limit-bytes=8388608 |
             awk -v digest="$digest" 'index($0,digest) {print}' > "$RUNNER_TEMP/cache-receipt/nightly-pull.log"
+          bash scripts/read-ax-worker-cache-evidence.sh "$KUBECTL_CONTEXT" "$digest" \
+            > "$RUNNER_TEMP/cache-receipt/nightly-cache-events"
       - name: Upload bounded evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

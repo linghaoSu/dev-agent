@@ -157,7 +157,7 @@ async function readMaintenanceAttempt(guest: AxGuestClient, checkpoint: AxSessio
   const output = { stdout: [] as Buffer[], stderr: [] as Buffer[] }; let bytes = 0, frames = 0;
   const streamed = await guest.followProcess(execution.task, processId, { timeoutMs: 10_000, offsets: { stdout: 0, stderr: 0 },
     onOutput(source, data) { bytes += data.length; frames++; if (bytes > 4096 || frames > 64) unconfirmed(); output[source].push(data); } });
-  if (streamed.process.processId !== processId || streamed.process.state !== "PROCESS_STATE_EXITED" || streamed.process.exitCode !== 75) unconfirmed();
+  if (streamed.process.exitCode !== 75) unconfirmed();
   const stderr = Buffer.concat(output.stderr);
   const stage = AX_SESSION_CLEANUP_FAILURE_STAGES.find(value => stderr.equals(Buffer.from(`AX Session recovery export is unconfirmed; stage=${value}\n`)));
   if (Buffer.concat(output.stdout).length !== 0 || !stage) unconfirmed();

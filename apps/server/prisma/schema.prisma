@@ -110,6 +110,7 @@ model Task {
   promptCompositionJson Json?
   reviewExtractionFunnelJson Json?
   reviewParseFailureJson Json?
+  publishedReviewDiscussionsJson Json?
   feSkillsProbeJson Json?
   runnerExecutionJson Json?
   dockerRetainedExecutionJson Json?

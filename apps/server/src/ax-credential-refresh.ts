@@ -15,7 +15,7 @@ import { credentialFilesFor, readCredentialTokenFields, credentialFingerprintFor
 import { credentialContainerDir, credentialDirEnvKey } from "./runner-options.ts";
 import { providerResolvedFromTask } from "./provider-config.ts";
 import { AxCredentialWritebackRefusedError, axNativeCredentialKey, writeAxReservedCredential } from "./ax-credential-reservation.ts";
-import { sameAxExecution } from "./ax-execution.ts";
+import { sameAxExecution } from "./runtime/ax/execution/checkpoint.ts";
 import { writeSecretFile } from "./file-write-queue.ts";
 import { credentialServerDir } from "./credential-dirs.ts";
 import { clearCredentialVerification } from "./credential-verify.ts";
@@ -295,6 +295,13 @@ async function claimed(input: RefreshInput) {
 
 function controlledRecord(checkpoint: NonNullable<Awaited<ReturnType<TaskQueueStore["getTask"]>>>["runnerExecution"]): ControlledRuntimeRecord | undefined {
   return (checkpoint as typeof checkpoint & { controlledRuntime?: ControlledRuntimeRecord })?.controlledRuntime;
+}
+
+/** Verify the controlled launch format without returning any environment or credentials. */
+export function validateSealedAxControlledRequest(raw: Buffer, execution: AxExecution, controlled: ControlledRuntimeRecord): void {
+  if (digest(raw) !== execution.requestHash) throw new Error("AX controlled request hash differs from its checkpoint");
+  const request = parseRecord(raw);
+  credentialLayout(request, execution, "codex", controlled);
 }
 
 /** Only the trusted runtime checkpoint can select this second, fixed layout.

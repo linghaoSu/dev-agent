@@ -1,5 +1,5 @@
-import type { AxClientOptions } from "../../../packages/runner/src/ax/client.ts";
-import type { AppConfig } from "./config.ts";
+import type { AxClientOptions } from "@ci-agent/runner/src/ax/client.ts";
+import type { AppConfig } from "../../config.ts";
 
 type AxConfig = NonNullable<AppConfig["ax"]>;
 

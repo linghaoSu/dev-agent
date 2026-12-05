@@ -1129,8 +1129,12 @@ describe("AX bootstrap direct read boundary", () => {
     const transport = createAxControlledTransport(guest, { assertPrepared: async () => undefined, ownerTimeoutMs: 1000 });
     return { plan, guest, transport, record };
   }
-  it("does not start an execution-exit client or treat an existing empty socket as missing", async () => {
+  it.each([
+    CONTROLLED_BOOTSTRAP_FAILURE_PINS.executeModuleHash,
+    "dbd50a1e1e6e95a6a7907c5078b690c3380ceaf6d1ef5efdd20a6f3f8f7a19ef",
+  ])("checks exact launch evidence for audited executor %s", async executeModuleHash => {
     const f = directFixture();
+    f.plan.pins.executeModuleHash = executeModuleHash;
     vi.mocked(f.guest.readFile).mockImplementation(async function* (_ref, filename) {
       if (filename.endsWith("control.sock")) { yield Buffer.alloc(0); return; }
       throw Object.assign(Error("not found"), { code: 5 });

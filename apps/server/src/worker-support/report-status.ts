@@ -1,5 +1,7 @@
 import type { Task } from "@ci-agent/shared";
 
+export const REPORT_FAILURE_STATUSES: readonly Task["status"][] = ["FAILED", "FAILED_POLICY", "BLOCKED_AUTH", "BLOCKED_CREDENTIAL_SCOPE"];
+
 export function isDueReportSend(task: Task, now: Date): boolean {
   if ((task.reportAttempts ?? 0) >= 3) {
     return false;
@@ -22,8 +24,7 @@ export function isReportSuccessStatus(status: Task["status"]): boolean {
 }
 
 export function isReportFailureStatus(status: Task["status"]): boolean {
-  return status === "FAILED" || status === "FAILED_POLICY" || status === "BLOCKED_AUTH" ||
-    status === "BLOCKED_CREDENTIAL_SCOPE";
+  return REPORT_FAILURE_STATUSES.includes(status);
 }
 
 export function isReportableStatus(status: Task["status"]): boolean {

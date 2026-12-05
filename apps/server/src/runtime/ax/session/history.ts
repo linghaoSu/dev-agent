@@ -8,7 +8,10 @@ import type { AxSessionHistory } from "./types.ts";
 import type { TaskStore } from "../../../store.ts";
 import { providerResolvedFromTask } from "../../../provider-config.ts";
 import { readAxMrAgentResult } from "../../../ax-credential-reservation.ts";
-import { sameAxExecution } from "../../../ax-execution.ts";
+import { sameAxExecution } from "../execution/checkpoint.ts";
+import { validateSealedAxControlledRequest } from "../../../ax-credential-refresh.ts";
+import { assertControlledRuntimeTransition } from "../../../task-control-runtime.ts";
+import type { ControlledRuntimeRecord } from "../../../task-control-types.ts";
 import type { PrismaClient } from "@prisma/client";
 import { ownedAxSessionRuntime, readAxSessionCheckpoint } from "./runtime.ts";
 
@@ -99,6 +102,43 @@ export async function prepareAxSessionHistory(input: {
     if (nativeProvider.actual !== provider.actual || nativeProvider.credentialId !== provider.credentialId ||
         nativeProvider.nativeMethod !== provider.nativeMethod || nativeProvider.gateway !== provider.gateway) return fresh("source_credential_or_provider_differs");
     execution = native.execution; exitCode = native.exitCode;
+  }
+  const controlled = (checkpoint as typeof checkpoint & { controlledRuntime?: ControlledRuntimeRecord }).controlledRuntime;
+  if (controlled !== undefined) {
+    const exit = controlled?.shutdown?.receipt?.owner;
+    if (controlled?.phase !== "exited" || controlled.shutdown?.state !== "CONFIRMED" || !exit) invalid();
+    try {
+      assertControlledRuntimeTransition(controlled, controlled);
+      const { plan } = controlled;
+      const launch = plan.launch;
+      if (!sameAxExecution(checkpoint.execution, execution) || !sameAxExecution(plan.execution, execution) ||
+          exit.processId !== checkpoint.processId || exit.exitCode !== exitCode ||
+          launch.backend !== "ax" || launch.writeScope !== undefined ||
+          launch.taskId !== source.id || launch.userId !== input.gitlabUserId ||
+          !isDeepStrictEqual(launch.route, execution.task) || launch.cwd !== source.workspacePath ||
+          launch.provider !== provider.actual || launch.provider !== input.provider || launch.credentialId !== input.credentialId) invalid();
+    } catch { invalid(); }
+    const verifySource = async (signal?: AbortSignal) => {
+      try {
+        const result = await read(input.guest, execution, path.posix.join(execution.directory, "result.json"), 16 * 1024, signal);
+        if (hash(result) !== exit.resultHash) invalid();
+        const receipt = JSON.parse(result.toString("utf8"));
+        if (receipt?.version !== 1 || receipt.executionId !== execution.executionId || receipt.requestHash !== execution.requestHash ||
+            receipt.exitCode !== exitCode || receipt.outputLimitExceeded !== undefined) invalid();
+        const raw = await read(input.guest, execution, execution.requestPath, 16 * 1024 * 1024, signal);
+        validateSealedAxControlledRequest(raw, execution, controlled);
+      } catch {
+        signal?.throwIfAborted();
+        invalid();
+      }
+      // Controlled bridge requests deliberately omit CI_AGENT_RUNNER_AGENT.
+      // The Guest history exporter therefore never produces their rollout manifest.
+      return fresh("source_controlled_history_not_exported");
+    };
+    const history = input.readSource ? await input.readSource(source, verifySource) : await verifySource(input.signal);
+    input.signal?.throwIfAborted();
+    await assertAxSessionHistorySource(input.store, source);
+    return history;
   }
   const readSource = (signal?: AbortSignal) => readAxExecutionSessionHistory({ ...input, signal, task: source, execution,
     exitCode, sourceWorkspace: source.workspacePath! });

@@ -172,11 +172,12 @@ describe("AX Session startup close fence", () => {
     const upload = vi.spyOn(axExecution, "uploadAxExecution").mockResolvedValue();
     const native = vi.spyOn(sessionExecution, "startOrRecoverAxSession");
     const readFile = vi.fn(() => { throw new Error("sealed request must not be read after close"); });
+    const startProcess = vi.fn();
     const service = new AxOAuthSessions({
       // These startups revoke no proxy token (1.6 C3: the delivery only revokes on cleanup).
       delivery: { revoke: vi.fn(async () => 0) },
       db: { axSessionRuntime: { findUnique: vi.fn(async () => null) } } as unknown as AxSessionDatabase,
-      client: {} as AxClient, guest: { readFile } as unknown as AxGuestClient,
+      client: {} as AxClient, guest: { readFile, startProcess } as unknown as AxGuestClient,
       config: { gitlabUrl: "https://gitlab.example", ax: { atespace: "fixture", image: "fixture-image", timeoutMs: 1000 } } as AppConfig,
       store: { addLog: vi.fn(async () => {}) } as unknown as TaskStore,
     });
@@ -189,5 +190,6 @@ describe("AX Session startup close fence", () => {
     expect(renew).toHaveBeenCalledTimes(1);
     expect(checkpoint).not.toHaveBeenCalled(); expect(upload).not.toHaveBeenCalled();
     expect(readFile).not.toHaveBeenCalled(); expect(native).not.toHaveBeenCalled();
+    expect(startProcess).not.toHaveBeenCalled();
   });
 });

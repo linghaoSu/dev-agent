@@ -1,10 +1,10 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { isDeepStrictEqual } from "node:util";
 import type { PrismaClient } from "@prisma/client";
-import type { InteractiveProcessHandle } from "@ci-agent/runner";
+import { InteractiveExecutableUnavailableError, type InteractiveProcessHandle } from "@ci-agent/runner";
 import { createSecretRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
-import type { RunnerCommandOptions } from "@ci-agent/runner/src/commands.ts";
+import { buildRunnerCommand, type RunnerCommandOptions } from "@ci-agent/runner/src/commands.ts";
 import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
 import { axExecutionDirectory, planAxInteractiveExecution, uploadAxExecution, type AxExecution, type AxPrivateFile, recoverAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
@@ -73,6 +73,7 @@ interface Metadata {
   injection?: CredentialInjection;
   archive?: Omit<AxHistoryArchiveBinding, "execution">;
   history?: { status: "fresh" | "resumed"; reason?: string; sessionId?: string };
+  terminalHandoff?: string;
 }
 const META = "CI_AGENT_AX_SESSION_METADATA";
 
@@ -212,6 +213,7 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
         ...(input.task.agent === "codex" ? { beforeEnsure: (runOwner, signal, sourceCleanupHash) => measure("history", () => readBeforeEnsure(runOwner, signal, sourceCleanupHash)) } : {}) }));
       runOwner = workspace.runOwner;
       onOwned(runOwner);
+      const privateHome = `${axExecutionDirectory("/workspace", agentId)}/private`;
       metadata = { sessionId: input.sessionId, gitlabUserId: input.user.id, agent: input.task.agent, nativeMethod: launch.nativeMethod, actualProvider: launch.actualProvider ?? "default",
         ...(launch.proxyTokenHash ? { proxyTokenHash: launch.proxyTokenHash } : {}),
         ...(launch.injection ? { injection: launch.injection } : {}) };
@@ -235,7 +237,6 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
       }, 20_000);
       heartbeat.unref();
       try {
-        const privateHome = `${axExecutionDirectory("/workspace", agentId)}/private`;
         // The upstream SOCKS URL (it may carry credentials) is never an env
         // pointer or private file: it travels as its own hash-bound execution
         // input, which ax-execute deletes before the agent starts.
@@ -246,6 +247,21 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
           : { env: {}, privateFiles: [], socksProxyUrl: await readAxSocksProxyUrl(config) });
         startupSignal.throwIfAborted();
         await ownedAxSessionRuntime(db, claim, true);
+        if (input.task.agent === "claude") {
+          const [executable] = buildRunnerCommand({ ...launch.command, agent: "claude",
+            workspace: workspace.workspacePath, mode: "interactive", supportsYolo: true });
+          const timeoutMs = 5_000;
+          // The interactive bridge runs a login shell with this private HOME.
+          const probe = await guest.startProcess(workspace.taskRef, {
+            command: ["sh", "-lc", 'if resolved=$(command -v "$1") && [ -x "$resolved" ]; then exit 0; fi; exit 1', "ci-agent-check-executable", executable!],
+            cwd: workspace.workspacePath, timeoutMs,
+            env: { HOME: privateHome, ...(launch.env.PATH !== undefined ? { PATH: launch.env.PATH } : {}) },
+          }, startupSignal);
+          const { process } = await guest.followProcess(workspace.taskRef, probe.processId, { timeoutMs, signal: startupSignal });
+          startupSignal.throwIfAborted();
+          if (process.exitCode === 1) throw new InteractiveExecutableUnavailableError();
+          if (process.exitCode !== 0) throw new Error("AX could not confirm the Claude Code executable");
+        }
         const env = { ...launch.env };
         for (const key of ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR", "CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) delete env[key];
         Object.assign(env, { XDG_CONFIG_HOME: `${privateHome}/.config`, XDG_DATA_HOME: `${privateHome}/.local/share` }, auth.env);
@@ -276,10 +292,12 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
         metadata.history = history.status === "resumed" ? { status: "resumed", sessionId: history.sessionId } : { status: "fresh", reason: history.reason };
         startupSignal.throwIfAborted();
         await ownedAxSessionRuntime(db, claim, true);
+        if (metadata.agent === "codex") metadata.terminalHandoff = randomBytes(16).toString("hex");
         const upload = planAxInteractiveExecution(workspace.taskRef, {
           ...launch.command, agent: input.task.agent, workspace: workspace.workspacePath, executionRoot: "/workspace",
           ...(input.task.agent === "codex" ? { codexInteractiveFresh: history.status === "fresh",
             ...(history.status === "resumed" ? { codexResumeSessionId: history.sessionId } : {}) } : {}),
+          ...(metadata.terminalHandoff ? { terminalHandoff: metadata.terminalHandoff } : {}),
           executionId: agentId, projectPath: input.task.project.pathWithNamespace,
           sourceBranch: input.task.mergeRequest?.sourceBranch,
           env: { ...env, [META]: JSON.stringify(metadata) }, privateFiles: [...auth.privateFiles, ...history.files],
@@ -319,6 +337,7 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
       output,
       ...(metadata.agent === "codex" ? { terminalResize: {
         cwd: sealed.cwd,
+        ...(sealed.metadata.terminalHandoff ? { handoff: sealed.metadata.terminalHandoff } : {}),
         assertSandbox: async () => {
           const owned = await ownedAxSessionRuntime(db, claim);
           assertAxSessionSandbox(await client.getTask(execution.task), readAxSessionCheckpoint(owned.checkpointJson),
@@ -687,6 +706,10 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
     }
     if (metadata.actualProvider !== undefined && !["default", "copilot", "custom"].includes(metadata.actualProvider)) {
       throw new Error("AX Session sealed provider is invalid");
+    }
+    if (metadata.terminalHandoff !== undefined && (metadata.agent !== "codex" ||
+        typeof metadata.terminalHandoff !== "string" || !/^[a-f0-9]{32}$/.test(metadata.terminalHandoff))) {
+      throw new Error("AX Session sealed terminal handoff is invalid");
     }
     if (metadata.proxyTokenHash !== undefined && !/^[a-f0-9]{64}$/.test(metadata.proxyTokenHash)) {
       throw new Error("AX Session sealed proxy token identity is invalid");

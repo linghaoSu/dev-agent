@@ -15,63 +15,45 @@ import { createSecretRedactor, inertSecretRedactor, type SecretRedactor } from "
 import type { AgentName } from "@ci-agent/shared";
 import { agentProbeCommand } from "./auth.ts";
 import { buildRunnerCommand } from "./commands.ts";
-import type { AgentRunner, BatchExecutionContinuation, RetainedContainerExecution } from "./agent-runner.ts";
+import type {
+  AgentRunner,
+  AuthCheckOptions,
+  BatchExecutionOptions,
+  InteractiveLoginOptions,
+  InteractiveSessionOptions,
+  PersistentContainerOptions,
+  RetainedContainerExecution,
+  RunnerEvents,
+  RunnerPlaywrightPolicy,
+  RunnerVolumeMount,
+} from "./agent-runner.ts";
+
+import { InteractiveExecutableUnavailableError } from "./agent-runner.ts";
+
+export { InteractiveExecutableUnavailableError } from "./agent-runner.ts";
+export type { AuthCheckOptions, InteractiveLoginOptions, InteractiveSessionOptions, PersistentContainerOptions, RunnerEvents } from "./agent-runner.ts";
 
 const RUNNER_AGENT_ENV = "CI_AGENT_RUNNER_AGENT";
 const INTERACTIVE_CLEANUP_ATTEMPTS = 3;
 const INTERACTIVE_STARTUP_TIMEOUT_MS = 120_000;
 
-export class InteractiveExecutableUnavailableError extends Error {
-  constructor() {
-    super("The runner cannot find the selected agent executable. Configure a runner image or a working executable for this agent.");
-  }
-}
+export type DockerVolumeMount = RunnerVolumeMount;
 
-export interface DockerVolumeMount {
-  source: string;
-  destination: string;
-  readOnly?: boolean;
-}
+export type PlaywrightTaskBrowserPolicy = RunnerPlaywrightPolicy;
 
-export interface DockerPlaywrightPolicy {
-  origins: string[];
-  proxyUrl: string;
-  chromiumSandbox: boolean;
-  recordVideo?: boolean;
-}
-
-export interface ExecutePromptOptions {
+export function playwrightTaskOwnerArgs(input: PlaywrightTaskBrowserPolicy & {
   taskId: string;
-  agent: AgentName;
-  prompt: string;
-  projectPath: string;
-  sourceBranch?: string;
-  runnerImage: string;
-  env?: Record<string, string>;
-  executables?: Partial<Record<AgentName, string>>;
-  volumeMounts?: DockerVolumeMount[];
-  dockerNetwork?: string;
-  containerName?: string;
-  workspaceHostPath?: string;
-  workspaceContainerPath?: string;
-  abortSignal?: AbortSignal;
-  playwrightBrowser?: DockerPlaywrightPolicy;
-  continuation?: BatchExecutionContinuation;
+  artifactRoot: string;
+  createArtifactRoot?: true;
+}): string[] {
+  return ["/usr/local/bin/node", "/opt/ci-agent/playwright-task-owner.mjs", JSON.stringify(input), "--"];
+}
+
+export interface ExecutePromptOptions extends BatchExecutionOptions {
   /** @deprecated Use the batch continuation intent. Docker still accepts this field at its launch edge. */
   codexResumeSessionId?: string;
   /** @deprecated Use the batch continuation intent. Docker still accepts this field at its launch edge. */
   codexForkSessionId?: string;
-  /** Per-launch `-c` overrides for codex; see RunnerCommandOptions. */
-  codexConfigOverrides?: string[];
-  /** Extra CLI flags for claude/opencode (see RunnerCommandOptions.extraArgs). */
-  extraArgs?: string[];
-  /**
-   * Names this one execution when a task runs several agent processes at
-   * once (review view group rounds): the ephemeral container's name and the
-   * in-container pid file are keyed by it instead of `taskId`, so the
-   * processes do not collide. `cancelTask(taskId)` still stops all of them.
-   */
-  executionId?: string;
 }
 
 /** The name an execution's container / pid file is keyed by. */
@@ -85,122 +67,6 @@ interface RunnerExecutionHandle {
 
 const RUNNER_CANCEL_GRACE_MS = 2_000;
 const PLAYWRIGHT_DOCKER_STOP_SECONDS = 50;
-
-export interface InteractiveSessionOptions {
-  taskId: string;
-  agent: AgentName;
-  projectPath: string;
-  sourceBranch?: string;
-  runnerImage: string;
-  env?: Record<string, string>;
-  secretEnv?: Record<string, string>;
-  executables?: Partial<Record<AgentName, string>>;
-  volumeMounts?: DockerVolumeMount[];
-  dockerNetwork?: string;
-  containerName?: string;
-  workspaceHostPath?: string;
-  workspaceContainerPath?: string;
-  /** Per-launch `-c` overrides for codex; see RunnerCommandOptions. */
-  codexConfigOverrides?: string[];
-  /** Extra CLI flags for claude/opencode (see RunnerCommandOptions.extraArgs). */
-  extraArgs?: string[];
-}
-
-/**
- * A credential interactive-login container (#82 P2-9). Deliberately NOT an
- * `InteractiveSessionOptions`: there is no task, no project, no workspace and
- * no GitLab token — the container exists only to run one CLI's own login flow
- * against one mounted credential directory. The command is passed in whole
- * because which subcommand logs an agent in is a server-side decision the
- * runner must not guess.
- */
-export interface InteractiveLoginOptions {
-  /** Container name; also the `--name` and the handle the caller stops it by. */
-  containerName: string;
-  agent: AgentName;
-  runnerImage: string;
-  /** Complete login argv, executable included. */
-  command: string[];
-  env?: Record<string, string>;
-  volumeMounts?: DockerVolumeMount[];
-  dockerNetwork?: string;
-  labels: Record<string, string>;
-}
-
-export interface AuthCheckOptions {
-  taskId: string;
-  agent: AgentName;
-  runnerImage: string;
-  env?: Record<string, string>;
-  executables?: Partial<Record<AgentName, string>>;
-  volumeMounts?: DockerVolumeMount[];
-  dockerNetwork?: string;
-  containerName?: string;
-  workspaceHostPath?: string;
-  workspaceContainerPath?: string;
-  abortSignal?: AbortSignal;
-  /**
-   * Ask the provider whether it accepts the login instead of only reading the
-   * local credential file (see `buildLiveAuthCheckCommand`). For the console's
-   * credential verify; ignored for agents without a provider-side check.
-   */
-  live?: boolean;
-}
-
-export interface RunnerEvents {
-  onStdout: (line: string) => void;
-  onStderr: (line: string) => void;
-}
-
-export interface PersistentContainerOptions {
-  containerName: string;
-  agent?: AgentName;
-  runnerImage: string;
-  workspaceHostPath: string;
-  workspaceContainerPath?: string;
-  env?: Record<string, string>;
-  volumeMounts?: DockerVolumeMount[];
-  /**
-   * Destinations this deployment manages dynamically (e.g. the legacy-skill-pack dir,
-   * mounted only when its probe succeeded). A retained container carrying a
-   * mount at one of these destinations that `volumeMounts` no longer expects
-   * is a mismatch — reusing it would keep a stale (possibly wedged) bind
-   * alive for the rest of the MR lifecycle, defeating the probe's
-   * fail-closed decision. Other extra mounts stay tolerated, as before.
-   */
-  managedMountDestinations?: string[];
-  /**
-   * Destinations this caller cannot form an expectation about, so they take no
-   * part in the reuse decision — neither as expected mounts nor in the managed
-   * exact-set (including the set the container recorded at creation).
-   *
-   * Startup reconciliation is the case this exists for: it knows only
-   * `DEFAULT_AGENT`, not which agent or credential the container was actually
-   * created for. Comparing that axis would recreate every in-flight retained
-   * container on each restart, and the replacement would be built from the
-   * caller's own weaker expectation — the exact outcome the axis is supposed
-   * to prevent. Leaving it uncompared hands the decision to the next task,
-   * which does know.
-   */
-  ignoredMountDestinations?: string[];
-  /**
-   * What to do with an existing container that runs a different runner image
-   * than `runnerImage` (tag differs, or the tag now resolves to another image
-   * ID). `recreate` (default) removes and recreates it now; `defer` leaves it
-   * exactly as it is — not started, not removed — and reports the reason via
-   * `onStaleImageDeferred`.
-   *
-   * Startup reconciliation is the caller of `defer`: the image tag is the
-   * commit SHA, so every deploy makes every retained container stale, and
-   * recreating them all serially before `listen` kept HTTP down for 20+ min on
-   * a slow disk. The next task of that MR calls with the default policy and
-   * recreates the container then, over the same workspace bind mount.
-   */
-  staleImagePolicy?: "recreate" | "defer";
-  onStaleImageDeferred?: (reason: string) => void;
-  dockerNetwork?: string;
-  labels?: Record<string, string>;
-}
 
 export interface DockerExecOptions {
   containerName: string;
@@ -707,16 +573,14 @@ export class DockerAgentRunner implements AgentRunner {
         || !options.volumeMounts?.some(mount => mount.destination === browserDir && mount.source === browserDir && mount.readOnly === false))) {
       throw new Error("The Playwright pilot requires a disposable network-disabled Docker task and task artifact mount");
     }
-    const agentCommand = browser ? [
-      "/usr/local/bin/node", "/opt/ci-agent/playwright-docker-owner.mjs",
-      JSON.stringify({ ...browser, taskId: options.taskId, artifactRoot: browserDir }), "--", ...command,
-    ] : command;
     const wrappedCommand = mode === "interactive"
       ? buildInteractiveRunnerCommand(command, workspace, startupMarker)
-      : buildGitLabAuthPreflightRunnerCommand(agentCommand, {
+      : buildGitLabAuthPreflightRunnerCommand(command, {
         consumePromptStdin: true,
         workspace,
-        ...(browser ? { foregroundOwner: true } : { taskId: executionNameOf(options) }),
+        ...(browser && browserDir ? { foregroundOwner: playwrightTaskOwnerArgs({
+          ...browser, taskId: options.taskId, artifactRoot: browserDir,
+        }) } : { taskId: executionNameOf(options) }),
       });
     const args = [
       "run",
@@ -1041,7 +905,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
      */
     codegraph?: boolean;
     axNativeCodeGraph?: boolean;
-    foregroundOwner?: boolean;
+    foregroundOwner?: readonly string[];
     startupMarker?: string;
   },
 ): string[] {
@@ -1051,11 +915,12 @@ export function buildGitLabAuthPreflightRunnerCommand(
     taskPidFile ? '"$task_pid_file"' : undefined,
   ].filter((target): target is string => Boolean(target));
   const promptRedirect = options.consumePromptStdin && !options.foregroundOwner ? ' < "$prompt_file"' : "";
-  const commandInvocation = shellQuoteArgs(command) + promptRedirect;
+  const ownerArgs = options.foregroundOwner ?? [];
+  const commandInvocation = shellQuoteArgs([...ownerArgs, ...command]) + promptRedirect;
   const useCodeGraphStartup = options.axNativeCodeGraph && !command.some(argument =>
     /^\s*(?:mcp_servers(?:\.|\s*=)|mcp_optional_startup_grace_ms\s*=)/.test(argument));
   const codegraphInvocation = useCodeGraphStartup ? shellQuoteArgs([
-    command[0]!, "-c", "mcp_optional_startup_grace_ms=0", "-c", "mcp_servers.codegraph.startup_timeout_sec=5",
+    ...ownerArgs, command[0]!, "-c", "mcp_optional_startup_grace_ms=0", "-c", "mcp_servers.codegraph.startup_timeout_sec=5",
     ...command.slice(1),
   ]) + promptRedirect : undefined;
   const preflightScript = [
@@ -1099,13 +964,13 @@ export function buildGitLabAuthPreflightRunnerCommand(
       ? taskScopedRunnerScript(commandInvocation, cleanupTargets, preflightScript)
       : [
           ...preflightScript,
+          ...(options.foregroundOwner ? ['exec < "$prompt_file"', 'rm -f "$prompt_file"'] : []),
           ...(codegraphInvocation ? [
             "if [ -r /opt/ci-agent/ax-native-codegraph-config.mjs ] &&",
             `  [ "$(timeout -k 1 5 node /opt/ci-agent/ax-native-codegraph-config.mjs ${shellQuote(command[0]!)})" = codegraph-only ]; then`,
             `  exec ${codegraphInvocation}`,
             "fi",
           ] : []),
-          ...(options.foregroundOwner ? ['exec < "$prompt_file"', 'rm -f "$prompt_file"'] : []),
           `exec ${commandInvocation}`,
         ]),
   ].join("\n");

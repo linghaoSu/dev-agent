@@ -80,6 +80,15 @@ it("classifies complete tested trees and runs both scopes when evidence is uncer
     writeFileSync(file("scripts", "verify-published-docs.py"), "# Site-only fixture\n");
     const verifier = commit("change only the documentation verifier");
     expect(classify("push", { before: mixed, after: verifier }, verifier)).toBe("product=false\ndocs=true\n");
+
+    writeFileSync(file("AGENTS.md"), "# Contributor instructions\n");
+    const guidance = commit("change only agent guidance");
+    expect(classify("push", { before: verifier, after: guidance }, guidance)).toBe("product=false\ndocs=false\n");
+    expect(publicationStatus(verifier)).toBe("current=true\n");
+
+    writeFileSync(file("other.ts"), "export const active = true;\n");
+    const productAndGuidance = commit("combine product changes with agent guidance");
+    expect(classify("push", { before: verifier, after: productAndGuidance }, productAndGuidance)).toBe("product=true\ndocs=false\n");
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

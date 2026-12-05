@@ -7,8 +7,9 @@ import path from "node:path";
 
 import { verifyDockerLifecycle } from "./docker-lifecycle.mts";
 
+import { AX_REVIEW_INDEX_COMMAND } from "../../apps/server/src/ax-review-code-index.ts";
 import { AX_INCREMENTAL_REVIEW_GIT } from "../../apps/server/src/ax-review-incremental.ts";
-import { axCommitsWorkspaceSource } from "../../apps/server/src/ax-workspace-commits.ts";
+import { axCommitsWorkspaceSource } from "../../apps/server/src/runtime/ax/workspace/ax-workspace-commits.ts";
 import { gitArchive } from "../../apps/server/src/git-archive.ts";
 import { SCAN_AX_GO_REFS, SCAN_AX_MIXED_SYMBOLS, SCAN_AX_TYPESCRIPT_INDEX } from "../../apps/server/src/modules/project-profile/symbol-scan.ts";
 import { prepareReviewViewSnapshot } from "../../apps/server/src/workspace-snapshot.ts";
@@ -44,7 +45,8 @@ var _ = sdk.${name}
 `;
 await writeFile(path.join(seed, ".gitattributes"), "ignored.go export-ignore\nignored.ts export-ignore\n");
 await writeFile(path.join(seed, "ignored.ts"), "export const Ignored = 1;\n");
-await writeFile(path.join(seed, "imports.ts"), 'import { Button } from "@fixture/widgets";\nexport const Used = Button;\n');
+await writeFile(path.join(seed, "widgets.ts"), "export function button() { return 1; }\n");
+await writeFile(path.join(seed, "imports.ts"), 'import { button } from "./widgets";\nexport function useButton() { return button(); }\n');
 await writeFile(path.join(seed, "current.go"), goSource("PinnedExport"));
 await writeFile(path.join(seed, "ignored.go"), goSource("IgnoredExport"));
 git("add", ".");
@@ -63,6 +65,7 @@ const snapshotInput = { workspaceRoot: path.join(directory, "host"), task, headS
   requiredShas: [base, head, base], sourceWorkspace: seed };
 const mismatched = { ...task, project: { ...project, pathWithNamespace: "synthetic/other" } };
 await assert.rejects(prepareReviewViewSnapshot({ ...snapshotInput, task: mismatched }), /merge request target project does not match task project/);
+await assert.rejects(access(snapshotInput.workspaceRoot), { code: "ENOENT" });
 assert.throws(() => axCommitsWorkspaceSource({ ...mismatched, headSha: head }, snapshotInput.requiredShas),
   /merge request target project does not match task project/);
 const source = axCommitsWorkspaceSource({ ...task, headSha: head }, snapshotInput.requiredShas);
@@ -95,7 +98,7 @@ try {
     "-v", `${goWork}:/scan:ro`, "-v", `${tsOutput}:/output`, "-v", `${path.join(directory, "image")}:/fixture-tools:ro`,
     "--entrypoint", "node", runnerImage, "/fixture-tools/ci-agent-code-index.mjs", "/output/request.json"]);
   dockerTypeScriptIndex = JSON.parse(gunzipSync(await readFile(path.join(tsOutput, "index.json.gz"))).toString("utf8"));
-  assert(dockerTypeScriptIndex.files["imports.ts"].externalRefs.some(ref => ref.spec === "@fixture/widgets" && ref.name === "Button"));
+  assert(dockerTypeScriptIndex.files["imports.ts"].edges.some(edge => edge.kind === "call" && edge.to === "widgets.ts#button"));
   assert.equal(dockerTypeScriptIndex.files["ignored.ts"], undefined);
 } finally {
   await host.release();
@@ -108,13 +111,13 @@ git("init", "--bare", "-q", "-b", "main", other);
 git("--git-dir", other, "fetch", "--quiet", "--depth=1", seed, `${base}:refs/heads/main`);
 await writeFile(path.join(directory, "image", "input.json"), JSON.stringify({
   config: { gitlabUrl: "/fixture/repo", gitlabToken: "", defaultBranch: "main" },
-  project, expectedHeadSha: head, baseSha: base,
-  reviewGitCommand: AX_INCREMENTAL_REVIEW_GIT, source, goCommand: SCAN_AX_GO_REFS, dockerGoRefs,
+  project, mismatchedProject: mismatched.project, expectedHeadSha: head, baseSha: base,
+  reviewGitCommand: AX_INCREMENTAL_REVIEW_GIT, reviewIndexCommand: AX_REVIEW_INDEX_COMMAND, source, goCommand: SCAN_AX_GO_REFS, dockerGoRefs,
   expectedReviewDiffs: [head, base].map(from => git("-c", "core.quotePath=false", "diff", "-U0", "--no-color",
     "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", from, tip, "--")),
   tsCommand: SCAN_AX_TYPESCRIPT_INDEX, mixedCommand: SCAN_AX_MIXED_SYMBOLS, dockerTypeScriptIndex,
 }));
-await writeFile(path.join(directory, "host.json"), JSON.stringify({ head, base, tip, released: true, docker }) + "\n");
+await writeFile(path.join(directory, "host.json"), JSON.stringify({ head, base, tip, released: true, wrongProjectRejected: true, docker }) + "\n");
 const require = createRequire(import.meta.url);
 const { build } = createRequire(require.resolve("tsx"))("esbuild");
 await build({ entryPoints: ["fixtures/ax-workspace/hover.mts"], outfile: path.join(directory, "image", "hover.mjs"),

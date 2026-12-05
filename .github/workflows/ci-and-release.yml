@@ -22,10 +22,11 @@ defaults:
   run:
     shell: bash
 
-# A retry of one release must not race the original attempt.
+# A new PR revision replaces its previous validation. Release and nightly
+# runs retain separate groups so a retry cannot race the original attempt.
 concurrency:
-  group: ci-and-release-${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish-nightly == true && github.ref == 'refs/heads/main')) && 'nightly' || github.event.release.id || github.run_id }}
-  cancel-in-progress: false
+  group: ci-and-release-${{ (github.event_name == 'pull_request' && github.ref) || (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish-nightly == true && github.ref == 'refs/heads/main')) && 'nightly' || github.event.release.id || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   change-scope:

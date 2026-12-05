@@ -11,7 +11,7 @@ import {
   acquireAxCredentialReservation, axNativeCredentialKey, bindAxCredentialExecution,
   releaseAxCredentialReservation, writeAxReservedCredential,
 } from "../../apps/server/src/ax-credential-reservation.ts";
-import { runAxExecution } from "../../apps/server/src/ax-execution.ts";
+import { runAxExecution } from "../../apps/server/src/runtime/ax/execution/checkpoint.ts";
 import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { planAxExecution, uploadAxExecution } from "../../packages/runner/src/ax/execution.ts";
 import { AxGuestClient } from "../../packages/runner/src/ax/guest.ts";
