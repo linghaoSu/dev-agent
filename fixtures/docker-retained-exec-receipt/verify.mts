@@ -148,7 +148,7 @@ async function run() {
   await mkdir(spool, { mode: 0o700 });
   const directory = await stat(spool);
   assert(directory.uid === process.getuid?.() && (directory.mode & 0o777) === 0o700);
-  let containerId: string | undefined, first: ReturnType<typeof spawn> | undefined;
+  let containerId: string | undefined, finalizingContainer: string | undefined, first: ReturnType<typeof spawn> | undefined;
   try {
     await db.$executeRaw`CREATE TABLE "FixtureRetainedExec" ("taskId" text PRIMARY KEY, "execId" text UNIQUE NOT NULL,
       "containerId" text NOT NULL, "imageId" text NOT NULL, claim text NOT NULL, dispatched boolean NOT NULL DEFAULT false,
@@ -242,6 +242,49 @@ async function run() {
     assert.equal((await stat(receipt)).mode & 0o777, 0o600);
     await writeFile(receipt, Buffer.alloc(32 * 1024));
     await assert.rejects(readResult(spool, binding, "next-replacement"), /exceeded its read budget/u);
+    const finalizedSpool = join(root, "finalize-private");
+    await mkdir(finalizedSpool, { mode: 0o700 });
+    finalizingContainer = docker("run", "--detach", "--network", "none", "--mount", `type=bind,source=${workspace},target=${cwd}`,
+      "--entrypoint", "/usr/bin/sleep", image!, "infinity");
+    docker("exec", finalizingContainer, "/usr/bin/touch", "/tmp/release");
+    const { task: finishing } = await store.reserveMergeRequestReviewTask({
+      trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" },
+      project: { id: 171, pathWithNamespace: "synthetic/project" },
+      mergeRequest: { iid: 2, title: "Finalize fixture", sourceBranch: "fixture", targetBranch: "main" },
+      payload: {}, containerId: finalizingContainer, headSha: "b".repeat(40), workspacePath: workspace,
+    });
+    await worker(finalizedSpool, finishing.id, finalizingContainer);
+    const { originalOwner: finishingOriginalOwner, ...finishingExec } = await bindingFor(finishing.id);
+    assert.equal(await db.$executeRaw`UPDATE "Task" SET "runClaimUntil" = TIMESTAMP '1970-01-01'
+      WHERE id = ${finishing.id} AND "runOwner" = ${finishingOriginalOwner}`, 1);
+    assert(await claim(finishing.id, "finalizing-replacement"));
+    const finish = {
+      ...consumption,
+      intent: { ...finishingExec, containerName: finalizingContainer, runOwner: finishingOriginalOwner },
+      receipts: createRetainedExecReceipts(finalizedSpool, engine, limit),
+      runOwner: "finalizing-replacement",
+      finalizeReview: { status: "FAILED" as const, completedAt: (await databaseClock(db)).toISOString() },
+    };
+    assert.equal(await consumeRetainedExecReceipt({ ...finish, runOwner: finishingOriginalOwner, apply: refuse }), "fenced");
+    await assert.rejects(consumeRetainedExecReceipt({ ...finish, async apply(tx, output) {
+      await tx.agentLog.create({ data: { taskId: finishing.id, stream: "system", message: output.receiptDigest } });
+      throw new Error("synthetic outbox preparation failure");
+    } }), /synthetic outbox preparation failure/u);
+    assert.equal((await store.getTask(finishing.id))?.status, "RUNNING");
+    assert.equal((await store.getLogs(finishing.id)).length, 0);
+    const finalized = await consumeRetainedExecReceipt({ ...finish, async apply(tx, output, outcome) {
+      assert.equal(output.exitCode, 23);
+      assert.equal(outcome?.shouldReport, true);
+      await tx.agentLog.create({ data: { taskId: finishing.id, stream: "system", message: output.receiptDigest } });
+    } });
+    assert.deepEqual(finalized, { status: "applied", finalized: {
+      task: { id: finishing.id, status: "FAILED", headSha: "b".repeat(40) }, shouldReport: true,
+    } });
+    const [finalizedState] = await db.$queryRaw<Array<{ status: string; reportStatus: string; consumed: boolean }>>`
+      SELECT status, "reportStatus", "dockerRetainedExecutionJson" ? 'consumed' AS consumed FROM "Task" WHERE id = ${finishing.id}`;
+    assert.deepEqual(finalizedState, { status: "FAILED", reportStatus: "PENDING", consumed: true });
+    assert.equal((await store.getLogs(finishing.id)).length, 1);
+    assert.equal(await consumeRetainedExecReceipt({ ...finish, apply: refuse }), "fenced");
     const verbose = await engine.createExec(containerId,
       ["/usr/local/bin/node", "-e", "process.stdout.write(Buffer.alloc(8192)); process.stderr.write('done');"], cwd, false, true);
     const live = { stdout: 0, stderr: 0 };
@@ -256,6 +299,7 @@ async function run() {
       first.kill("SIGKILL");
       await closed;
     }
+    if (finalizingContainer) docker("rm", "--force", finalizingContainer);
     if (containerId) docker("rm", "--force", containerId);
     await rm(root, { recursive: true, force: true });
   }
