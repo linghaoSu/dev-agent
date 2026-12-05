@@ -32,7 +32,7 @@ import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 import { AxSubstrateReadClient } from "../../packages/runner/src/ax/substrate-read.ts";
 import type { Task, TaskStatus } from "../../packages/shared/src/types.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
-import { enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
+import { enforceCredentialId, enforceWorkerDeps } from "../../tests/helpers/enforce-fixture.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 import { startIssueGitLab } from "./gitlab.mts";
 
@@ -160,6 +160,7 @@ async function startDockerCredentialPeer(issueIid: number) {
   const db = ax.backend.worker.db;
   const dockerWorker = await createEnforceWorker(store, dockerConfig, dockerRunner, undefined, {
     ...createWorkerPreparationDependencies({ queue: dockerQueue }),
+    ...enforceWorkerDeps(store, dockerConfig),
     gitlabClient: dockerClient,
     workspaceProvider: new WorkspaceProvider({
       gitlabUrl: dockerGit.origin, gitlabToken: dockerConfig.gitlabToken, gitlabUsername: dockerConfig.botUsername,
