@@ -1701,7 +1701,7 @@ describe("Worker optional AX path", () => {
     await expect(boundary.axPublicMrQuestionAuthorized(task)).resolves.toBe(false);
   });
 
-  it.each(["unchanged", "edited", "deleted", "withdrawn"])("checks %s evidence and authorization before writing the AX answer", async evidence => {
+  it.each(["unchanged", "edited", "deleted", "withdrawn", "withdrawn-retry"])("checks %s evidence and authorization before writing the AX answer", async evidence => {
     const f = await fixture("SESSION_ASK");
     const head = f.task.headSha!;
     const base = "b".repeat(40);
@@ -1727,8 +1727,12 @@ describe("Worker optional AX path", () => {
       listMergeRequestDiffVersions: vi.fn(async () => [version]),
       getMergeRequestDiffVersion: getDiff,
     };
-    const worker = await createEnforceWorker(f.store, f.config, f.docker as unknown as AgentRunner, f.reporter as unknown as GitLabReporter,
-      { ...f.preparation, gitlabClient });
+    const notePut = vi.fn(async (task: Task, _options: unknown) => task.statusNoteId);
+    if (evidence === "withdrawn-retry") notePut.mockRejectedValueOnce(new GitLabRequestError(503, "fixture note unavailable"));
+    const reporter = Object.assign(f.reporter, { reportSuppressedStatus: notePut });
+    const enqueueReportRetry = vi.fn(async () => {});
+    const worker = await createEnforceWorker(f.store, f.config, f.docker as unknown as AgentRunner, reporter as unknown as GitLabReporter,
+      { ...f.preparation, gitlabClient, enqueueReportRetry });
     // Keep this fixture focused on the exact diff and the evidence-only runner.
     const workspace = worker as unknown as {
       prepareAxTask(task: Task): Promise<Task>;
@@ -1741,7 +1745,7 @@ describe("Worker optional AX path", () => {
     const loadReview = vi.spyOn(workspace, "prepareAxAskPublishedReview")
       .mockResolvedValueOnce(published).mockResolvedValue(recheck);
     vi.spyOn(workspace, "axPublicMrQuestionAuthorized").mockImplementation(async () =>
-      evidence !== "withdrawn" || loadReview.mock.calls.length < 2);
+      !evidence.startsWith("withdrawn") || loadReview.mock.calls.length < 2);
     vi.spyOn(workspace, "prepareAxTask").mockImplementation(task => {
       const payload = task.payload && typeof task.payload === "object" && !Array.isArray(task.payload) ? task.payload : {};
       return f.store.updateTask(task.id, { workspacePath, payload: { ...payload, runnerSandbox: {
@@ -1773,7 +1777,20 @@ describe("Worker optional AX path", () => {
       expect(finished?.reportStatus).toBe("REPORTED");
     } else {
       expect(f.reporter.reportSuccess).not.toHaveBeenCalled();
-      expect(finished?.reportStatus).toBe("FAILED_FINAL");
+      expect(notePut).toHaveBeenCalledWith(expect.objectContaining({ statusNoteId: "fixture-note" }),
+        expect.objectContaining({ lines: ["公开问答未发布，原提问、评审内容或访问授权已变更。"] }));
+      if (evidence === "withdrawn-retry") {
+        expect(finished?.reportStatus).toBe("RETRY_SCHEDULED");
+        expect(enqueueReportRetry).toHaveBeenCalledWith(f.task.id, expect.any(Number));
+        await worker.processReportRetry(f.task.id, new Date(finished!.nextReportAt!));
+        expect(notePut).toHaveBeenCalledTimes(2);
+        expect(f.reporter.reportSuccess).not.toHaveBeenCalled();
+        expect(loadReview).toHaveBeenCalledTimes(2);
+        expect((await f.store.getTask(f.task.id))?.reportStatus).toBe("SUPPRESSED");
+      } else {
+        expect(notePut).toHaveBeenCalledOnce();
+        expect(finished?.reportStatus).toBe("SUPPRESSED");
+      }
     }
   });
 

@@ -4292,6 +4292,16 @@ export class Worker {
   ): Promise<void> {
     const lastReportError = options.lastReportError ?? messageFromError(error);
     const reportAttempts = options.countAttempt ? options.existingAttempts + 1 : options.existingAttempts;
+    if (error instanceof AxDeterministicRefusalError && !options.lastReportError &&
+        isReportSuccessStatus(task.status) && axPublicMrQuestionFromTask(task) &&
+        (await this.store.getTask(task.id))?.statusNoteId) {
+      const reason = "公开问答未发布，原提问、评审内容或访问授权已变更。";
+      // Persist the note-only outcome under the original claim. A retry must
+      // never publish the withheld answer if the authorization later changes.
+      const noteOnly = await this.updateReportClaim(task, { lastReportError: terminalStatusNotePendingMessage(reason) });
+      if (noteOnly) await this.processTerminalStatusNoteRetry(noteOnly, options.baseTime, options.existingAttempts, reason);
+      return;
+    }
     const classification = classifyGitLabReportError(error);
     const delayMs = classification.retryable ? nextReportDelayMs(reportAttempts) : undefined;
     if (!classification.retryable || delayMs === undefined) {
