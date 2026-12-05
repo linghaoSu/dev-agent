@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAxMergeRequestAsk } from "./runner-route.ts";
+import { readRetainedReviewTranscript } from "./runtime/docker/retained-review-transcript.ts";
 import {
   Prisma,
   type AgentCredential as PrismaAgentCredentialModel,
@@ -1684,7 +1685,7 @@ export class PrismaTaskStore implements TaskStore {
   }
 
   async updateTaskIfReportState(input: UpdateTaskIfReportStateInput): Promise<Task | undefined> {
-    const result = await this.prisma.task.updateMany({
+    const update = {
       where: {
         id: input.id,
         reportStatus: input.reportStatus,
@@ -1692,11 +1693,26 @@ export class PrismaTaskStore implements TaskStore {
         ...reportAttemptsMatchWhere(input.reportAttempts),
       },
       data: taskPatchData(input.patch),
-    });
-    if (result.count === 0) {
-      return undefined;
-    }
-    return this.getTask(input.id);
+    };
+    const { reportStatus } = input.patch;
+    const settles = input.cleanupRetainedDockerReviewTranscript &&
+      (reportStatus === "REPORTED" || reportStatus === "SUPPRESSED" || reportStatus === "FAILED_FINAL");
+    const result = await this.prisma.task.updateMany(settles ? {
+      ...update, where: { ...update.where, dockerRetainedReviewTranscript: { is: null } },
+    } : update);
+    if (result.count) return this.getTask(input.id);
+    if (!settles) return undefined;
+
+    // Only settle a present transcript in the same transaction as its report claim.
+    const withTranscript = { ...update.where, dockerRetainedReviewTranscript: { isNot: null } };
+    if (!await this.prisma.task.findFirst({ where: withTranscript, select: { id: true } })) return undefined;
+    const settled = await this.withSerializableRetry(() => this.prisma.$transaction(async tx => {
+      const result = await tx.task.updateMany({ ...update, where: withTranscript });
+      if (!result.count) return false;
+      await tx.$queryRaw`DELETE FROM "DockerRetainedReviewTranscript" WHERE "taskId" = ${input.id} RETURNING "taskId"`;
+      return true;
+    }, { isolationLevel: "Serializable" }));
+    return settled ? this.getTask(input.id) : undefined;
   }
 
   async appendPendingMergeRequestAutoFixSource(
@@ -1992,6 +2008,10 @@ export class PrismaTaskStore implements TaskStore {
       orderBy: [{ sequence: "asc" }, { timestamp: "asc" }],
     });
     return rows.map(logFromRow);
+  }
+
+  getRetainedDockerReviewReportLogs(task: Pick<Task, "id" | "generation" | "headSha">): Promise<AgentLog[] | undefined> {
+    return readRetainedReviewTranscript(this.prisma, task);
   }
 
   async getLogPage(taskId: string, input: GetLogPageInput = {}): Promise<TaskLogPage> {

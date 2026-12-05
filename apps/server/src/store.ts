@@ -1863,6 +1863,7 @@ export interface UpdateTaskIfReportStateInput {
   reportAttempts: number;
   nextReportAt?: string;
   patch: UpdateTaskPatch;
+  cleanupRetainedDockerReviewTranscript?: boolean;
 }
 
 export interface AppendPendingMergeRequestAutoFixSourceInput {
@@ -2447,6 +2448,7 @@ export interface MergeRequestLifecycleStore {
 export interface TaskLogStore {
   addLog(taskId: string, stream: AgentLog["stream"], message: string): Promise<AgentLog>;
   getLogs(taskId: string): Promise<AgentLog[]>;
+  getRetainedDockerReviewReportLogs?(task: Pick<Task, "id" | "generation" | "headSha">): Promise<AgentLog[] | undefined>;
   /** Task-scoped insertion order; global sequence gaps do not prove retention loss. */
   getLogPage(taskId: string, input?: GetLogPageInput): Promise<TaskLogPage>;
   /** `filter.projectId` drops events without a project id (ingested before the column existed). */
