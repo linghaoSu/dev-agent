@@ -13,7 +13,7 @@ const SHA = /^[a-f0-9]{40}$/u;
 export const AX_REVIEW_INDEX_COMMAND = String.raw`
 const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
-const { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } = require("node:fs");
+const { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { tmpdir } = require("node:os");
 const { pathToFileURL } = require("node:url");
@@ -30,13 +30,6 @@ const gitEnv = { PATH: "/usr/bin:/bin", HOME: "/nonexistent", GIT_CONFIG_NOSYSTE
 const git = (args, cwd = workspace, env = gitEnv) => execFileSync("/usr/bin/git",
   ["--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "credential.helper=", ...args],
   { cwd, encoding: "utf8", timeout: 15_000, env, stdio: ["ignore", "pipe", "pipe"] });
-function assertNoSymlinks(directory) {
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    const leaf = join(directory, entry.name);
-    if (entry.isSymbolicLink()) throw new Error("index checkout has a tracked symlink");
-    if (entry.isDirectory()) assertNoSymlinks(leaf);
-  }
-}
 (async () => {
   if (git(["rev-parse", "--verify", "HEAD^{commit}"]).trim() !== head) throw new Error("stale head");
   const { buildBundledCodeIndex } = await import(pathToFileURL(extractor).href);
@@ -56,14 +49,15 @@ function assertNoSymlinks(directory) {
       writeFileSync(join(gitDir, "info", "attributes"), "* -export-ignore -export-subst\n");
       const objectEnv = { ...gitEnv, GIT_OBJECT_DIRECTORY: join(workspace, ".git", "objects") };
       const entries = git(["ls-tree", "-r", "-z", "--format=%(objectmode)%x09%(path)", sha], gitDir, objectEnv).split("\0");
-      if (entries.some(entry => entry.startsWith("160000\t"))) throw new Error("index checkout has a submodule");
+      if (entries.some(entry => /^(?:120000|160000)\t/.test(entry))) {
+        throw new Error("index checkout has a tracked symlink or submodule");
+      }
       const expectedSources = entries.map(entry => entry.slice(entry.indexOf("\t") + 1)).filter(file =>
         /\.(?:ts|tsx|mts|cts|vue|js|jsx|mjs|cjs)$/.test(file) && !file.endsWith(".d.ts") &&
         !file.split("/").includes("node_modules"));
       git(["archive", "--format=tar", "--output=" + archive, sha], gitDir, objectEnv);
       execFileSync("/usr/bin/tar", ["-xf", archive, "-C", tree], { timeout: 15_000, stdio: "ignore" });
       unlinkSync(archive);
-      assertNoSymlinks(tree);
       const built = buildBundledCodeIndex({ dir: tree, out, fallbackTypescript: compiler, requireLocalPackages: true, expectedSources });
       if (!built.ok || built.localPackagesVerified !== true) throw new Error("index build failed");
       const index = lstatSync(out);

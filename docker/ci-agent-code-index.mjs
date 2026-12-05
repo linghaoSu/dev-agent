@@ -76,7 +76,7 @@ const CONFIG_FILE = /^(?:[tj]sconfig(?:\.[\w-]+)*\.json|package\.json|pnpm-lock\
  * a plain walk that skips `node_modules`, dot directories and declaration
  * files; and the configuration files that decide module resolution.
  */
-export function scanCheckout(repo, requireLocalPackages = false) {
+export function scanCheckout(repo) {
   const sources = [];
   const configs = [];
   const walk = (dir, rel) => {
@@ -91,9 +91,6 @@ export function scanCheckout(repo, requireLocalPackages = false) {
       const path = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) walk(join(dir, entry.name), path);
       else if (!entry.isFile()) continue;
-      else if (requireLocalPackages && /\.(?:js|jsx|mjs|cjs)$/u.test(entry.name)) {
-        throw new Error("JavaScript caller analysis unavailable");
-      }
       else if (SOURCE.test(entry.name) && !entry.name.endsWith(".d.ts")) sources.push(path);
       else if (CONFIG_FILE.test(entry.name) || entry.name.endsWith(".d.ts")) configs.push(path);
     }
@@ -273,7 +270,7 @@ export class Indexer {
    */
   index(cache) {
     const t0 = performance.now();
-    const scanned = scanCheckout(this.repo, this.requireLocalPackages);
+    const scanned = scanCheckout(this.repo);
     const paths = scanned.sources;
     // The archive builder has no repository-installed Volar.
     if (this.requireLocalPackages && paths.some(file => file.endsWith(".vue"))) {
@@ -1401,8 +1398,8 @@ export function buildCodeIndex(request, bundledOnly = false) {
   if (indexer.requireLocalPackages) {
     const { expectedSources } = request;
     const files = Object.values(index.files);
-    const incomplete = expectedSources && (files.length !== expectedSources.length ||
-      expectedSources.some(file => !Object.hasOwn(index.files, file)));
+    const incomplete = !expectedSources || files.length !== expectedSources.length ||
+      expectedSources.some(file => !Object.hasOwn(index.files, file));
     if (incomplete || files.some(file => file.note)) {
       throw new Error("Archived source coverage unavailable");
     }
