@@ -1,4 +1,11 @@
-import type { RunnerMode } from "../commands.ts";
+import type { AgentModelPreference, RunnerMode } from "../commands.ts";
+
+export function opencodeModelArgs({ model, effort }: AgentModelPreference): string[] {
+  const args: string[] = [];
+  if (model) args.push("--model", model);
+  if (effort) args.push("--variant", effort);
+  return args;
+}
 
 export function buildOpencodeCommand(mode: RunnerMode, workspace: string, executable = "opencode", extraArgs: string[] = []): string[] {
   if (mode === "interactive") {

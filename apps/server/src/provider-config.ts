@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { modelInjection } from "@ci-agent/runner";
 
 import { ProviderAuthError, isProviderConfigurableAgent, type ProviderConfigurableAgent, type ProviderName } from "./provider-auth.ts";
 import {
@@ -10,7 +11,6 @@ import {
   type ProxyTokenDelivery,
 } from "./proxy-token-file.ts";
 import { serializeFileWrites, writeJsonFileAtomic } from "./file-write-queue.ts";
-import { modelInjection } from "./model-selection.ts";
 import { preferenceWarnLogger, resolveModelSelection, systemRowPreferred, type SystemPreferenceSource } from "./run-preference.ts";
 import {
   groupPathFromProjectPath,

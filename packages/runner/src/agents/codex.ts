@@ -1,5 +1,12 @@
 import type { BatchExecutionContinuation } from "../agent-runner.ts";
-import type { RunnerCommandOptions } from "../commands.ts";
+import type { AgentModelPreference, RunnerCommandOptions } from "../commands.ts";
+
+export function codexModelOverrides({ model, effort }: AgentModelPreference): string[] {
+  const overrides: string[] = [];
+  if (model) overrides.push(`model=${model}`);
+  if (effort) overrides.push(`model_reasoning_effort=${effort}`);
+  return overrides;
+}
 
 /** A noninteractive evidence-only question, fed on stdin with no file or shell tool. */
 export function buildCodexEvidenceCommand(input: { executable?: string; workspace: string; config?: string[] }): string[] {
