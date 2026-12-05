@@ -605,17 +605,22 @@ try {
           assert.equal(agent?.exitCode === 0, task === retry);
           if (task === failed && !independent) continue;
         }
-        step = "verify-published-browser-artifacts";
+        const browserStage = task === failed ? "first" : "retry";
+        step = "verify-browser-manifest-" + browserStage;
         const taskDir = join(browserRoot, task.id);
         if (!ax) execFileSync("sudo", ["chown", "-R", fixtureUid, taskDir]);
         const receipt = await readBrowserArtifacts(taskDir);
         assert(receipt.available);
+        step = "verify-browser-screenshot-" + browserStage;
         const open = receipt.operations.find(operation => operation.action === (ax && !independent ? "screenshot" : "open"));
         assert(open?.screenshotPath);
         assert.equal((await readFile(join(taskDir, open.screenshotPath))).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
         if (!ax || independent) {
+          step = "verify-browser-video-path-" + browserStage;
           assert(open.videoPath?.endsWith("/videos/session.webm"));
+          step = "verify-browser-recording-closed-" + browserStage;
           assert(receipt.operations.some(operation => operation.action === "end" && operation.status === "ok"));
+          step = "verify-browser-video-bytes-" + browserStage;
           assert.equal((await readFile(join(taskDir, open.videoPath))).subarray(0, 4).toString("hex"), "1a45dfa3");
         }
       }
