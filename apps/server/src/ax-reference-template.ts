@@ -1,7 +1,7 @@
 import type { ProjectRef } from "@ci-agent/shared";
 import { validateAxTaskRef, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxSubstrateReader, SubstrateVolume, SubstrateVolumeMount } from "@ci-agent/runner/src/ax/substrate-read.ts";
-import { assertAxProjectSource } from "./ax-workspace-commits.ts";
+import { assertAxProjectSource } from "./runtime/ax/workspace/ax-workspace-commits.ts";
 
 export interface AxReferenceClaim {
   taskId: string;
