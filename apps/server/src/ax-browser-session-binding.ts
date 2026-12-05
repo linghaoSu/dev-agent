@@ -75,10 +75,15 @@ export function postgresAxBrowserSessions(db: Pick<PrismaClient, "$transaction" 
     /** A reserve acknowledgement can be lost after commit. Only inspect this
      * request's original display, and keep any live Grid response protected. */
     async readReservation(input: PendingBrowserSession, lease: { displayId: string }) {
-      return db.axBrowserSessionBinding.findFirst({
-        where: { taskId: input.taskId, generation: input.generation, runOwner: input.runOwner,
-          executionHash: executionHash(input.execution), requestId: input.requestId, displayId: lease.displayId },
-        select: { gridSessionId: true, closedAt: true },
+      return db.$transaction(async tx => {
+        // Serialize with reserve if the caller lost its acknowledgement while
+        // the original transaction was still finishing.
+        await tx.$queryRaw(Prisma.sql`SELECT id FROM "Task" WHERE id = ${input.taskId} FOR UPDATE`);
+        return tx.axBrowserSessionBinding.findFirst({
+          where: { taskId: input.taskId, generation: input.generation, runOwner: input.runOwner,
+            executionHash: executionHash(input.execution), requestId: input.requestId, displayId: lease.displayId },
+          select: { gridSessionId: true, closedAt: true },
+        });
       });
     },
     /** Called only with the exact successful Grid response and broker-owned display. */
