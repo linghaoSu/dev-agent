@@ -182,14 +182,13 @@ export function registerReviewViewRoutes(fastify: FastifyInstance, deps: ReviewV
         },
       };
     }
-    if (view.status !== "GENERATING" && !view.generationTrigger) return {};
+    const notResumed = reviewViewNotResumed(viewTask);
+    if (view.status !== "GENERATING" && !view.generationTrigger && !notResumed) return {};
     const actor = viewTask?.triggerActor;
     const info: ReviewViewGenerationInfo = {
       ...(view.generationTrigger ? { trigger: view.generationTrigger } : {}),
       ...(actor?.username ? { triggeredBy: { username: actor.username, ...(actor.name ? { name: actor.name } : {}) } } : {}),
     };
-    // Phase 2 2.3-7: on AX, why this generation started cold instead of resuming the review's session.
-    const notResumed = reviewViewNotResumed(viewTask);
     if (notResumed) info.notResumed = notResumed;
     if (view.status === "GENERATING") {
       if (viewTask?.startedAt) info.startedAt = viewTask.startedAt;

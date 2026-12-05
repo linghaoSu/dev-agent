@@ -41,6 +41,8 @@ Common status meanings:
 
 ## Review view
 
+When a review view starts without the original review session, it shows the reason. The view still uses the original findings and diff for that revision.
+
 After the bot writes its review back to GitLab it runs one more task, `MR_REVIEW_VIEW`, which turns the MR's changes into a review page organized by semantic units: each unit says what that group of changes does, whether it is right, and whether a person has to decide. Every claim cites evidence the server has verified one by one; anything it could not verify is marked as unverified.
 
 - **Entry point**: the review's status note has a "审查视图" (review view) link on the line right after the task record link, shaped like `https://<host>/reviews/<id>`. The link does not change with the view's state; generating, failed, superseded by a newer commit, and MR closed are all shown on the page.
