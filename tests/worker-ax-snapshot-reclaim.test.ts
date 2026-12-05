@@ -35,8 +35,8 @@ vi.mock("../apps/server/src/ax-workspace.ts", async (original) => ({ ...await or
 vi.mock("../apps/server/src/runtime/ax/execution/checkpoint.ts", async (original) => ({ ...await original<object>(), runAxExecution: lower.run }));
 vi.mock("../apps/server/src/workspace-snapshot.ts", async (original) => ({ ...await original<object>(), prepareReviewViewSnapshot: lower.snapshot }));
 vi.mock("../apps/server/src/ax-task-agent.ts", async (original) => ({ ...await original<object>(), runTaskAxNativeAgent: lower.agent, runTaskAxProviderAgent: lower.provider }));
-// The followed round's credential tokens ("./ax-credential-refresh.ts" in worker.ts), read from its sandbox in production.
-vi.mock("../apps/server/src/ax-credential-refresh.ts", async (original) => ({ ...await original<object>(), readAxExecutionCredentialTokens: lower.tokens }));
+// The followed round's credential tokens ("./runtime/ax/credentials/ax-credential-refresh.ts" in worker.ts), read from its sandbox in production.
+vi.mock("../apps/server/src/runtime/ax/credentials/ax-credential-refresh.ts", async (original) => ({ ...await original<object>(), readAxExecutionCredentialTokens: lower.tokens }));
 
 const HEAD = "a".repeat(40);
 const IMAGE = "ci-agent-ax-runner:local";

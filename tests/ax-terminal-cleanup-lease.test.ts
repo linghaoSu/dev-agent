@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AX_TERMINAL_CLEANUP_LEASE_MS, axNativeCredentialKey, claimAxSandboxIdleSuspend, claimAxSandboxRetirement, claimAxTerminalCleanup,
   renewAxTerminalCleanup } from "../apps/server/src/ax-credential-reservation.ts";
 import { cleanupTaskAxNativeAgent } from "../apps/server/src/ax-task-agent.ts";
-import { prepareAxCredentialFiles } from "../apps/server/src/ax-credential-files.ts";
+import { prepareAxCredentialFiles } from "../apps/server/src/runtime/ax/credentials/ax-credential-files.ts";
 import { taskFromRow } from "../apps/server/src/prisma-store.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { inertSecretRedactor } from "../packages/shared/src/secret-redaction.ts";
