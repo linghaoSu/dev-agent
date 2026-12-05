@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
+import {
+  acquireAxManualCredentialReservation, axNativeCredentialKey, AxCredentialBusyError, releaseAxManualCredentialReservation,
+} from "../../apps/server/src/ax-credential-reservation.ts";
+import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import {
+  createDockerDisposableCredentialOwner, reconcileDockerCredentialReservations,
+} from "../../apps/server/src/runtime/docker/credential-reservation.ts";
+import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
+
+const url = process.env.DATABASE_URL;
+const image = process.env.ISSUE_PLAN_FIXTURE_IMAGE;
+assert(process.env.GITHUB_ACTIONS === "true" && url && new URL(url).hostname === "127.0.0.1");
+assert(image && /^sha256:[a-f0-9]{64}$/.test(image));
+const db = new PrismaClient({ datasources: { db: { url } } });
+const store = new PrismaTaskStore(db as unknown as PrismaTaskStoreClient);
+const runner = new DockerAgentRunner();
+const ownCredential = createDockerDisposableCredentialOwner(db);
+const work = await mkdtemp(join(tmpdir(), "docker-credential-recovery-"));
+const credentialHome = await mkdtemp(join(tmpdir(), "docker-credential-recovery-oauth-"));
+const task = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex",
+  project: { id: 1002, pathWithNamespace: "synthetic/credential-recovery" }, payload: { runnerRoute: "docker" } });
+const credentialId = `disposable-fixture-${task.id}`;
+const key = axNativeCredentialKey("codex", credentialId);
+const runOwner = `credential-fixture-${task.id}`;
+const now = await databaseClock(db);
+const claimed = await store.claimProcessTask({ taskId: task.id, runOwner, now: now.toISOString(),
+  claimUntil: new Date(now.getTime() + 120_000).toISOString(), workerPhase: "EXECUTING" });
+assert.equal(claimed?.runOwner, runOwner);
+
+const writer = runner.executePrompt({
+  taskId: task.id, agent: "codex", projectPath: task.project.pathWithNamespace, runnerImage: image, prompt: "hold fixture ownership",
+  workspaceHostPath: work, workspaceContainerPath: "/work-credential-fixture", dockerNetwork: "none",
+  executables: { codex: "/opt/fixture/hold-credential" },
+  volumeMounts: [{ source: credentialHome, destination: "/run/fixture-codex-home", readOnly: false }],
+  env: { CODEGRAPH_INIT_ENABLED: "0", CI_AGENT_FIXTURE_CREDENTIAL_MARKER: "/run/fixture-codex-home/running" },
+  reserveDisposableCredential: (attemptId, engineId) => ownCredential({ credentialId, taskId: task.id, runOwner, attemptId, engineId }),
+}, { onStdout: () => {}, onStderr: () => {} }).then(exitCode => exitCode, () => -1);
+
+try {
+  const deadline = AbortSignal.timeout(30_000);
+  while ((await readFile(join(credentialHome, "running"), "utf8").catch(() => "")) !== "running\n") {
+    await delay(100, undefined, { signal: deadline });
+  }
+  const saved = await db.axCredentialReservation.findUnique({ where: { key } });
+  const bound = saved?.executionJson;
+  assert(bound && typeof bound === "object" && !Array.isArray(bound) && typeof bound.containerId === "string");
+  const { containerId } = bound;
+  assert.equal(execFileSync("docker", ["inspect", "--format", "{{.State.Running}}", containerId], { encoding: "utf8" }).trim(), "true");
+  assert.equal(await db.$executeRaw`
+    UPDATE "Task" SET "runClaimUntil" = clock_timestamp() - interval '1 second'
+    WHERE id = ${task.id} AND "runOwner" = ${runOwner}
+  `, 1);
+  await assert.rejects(acquireAxManualCredentialReservation(db, key), AxCredentialBusyError);
+  await reconcileDockerCredentialReservations(db);
+  assert.equal(execFileSync("docker", ["ps", "-aq", "--no-trunc", "--filter", `id=${containerId}`], { encoding: "utf8" }).trim(), "");
+  assert.notEqual(await writer, 0);
+  const successor = await acquireAxManualCredentialReservation(db, key);
+  await releaseAxManualCredentialReservation(db, successor);
+  console.log("Docker credential stayed occupied after claim expiry until the running container was removed");
+} finally {
+  await runner.cancelTask(task.id).catch(() => undefined);
+  await writer;
+  await Promise.all([rm(work, { recursive: true, force: true }), rm(credentialHome, { recursive: true, force: true })]);
+  await db.$disconnect();
+}

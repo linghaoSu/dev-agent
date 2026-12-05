@@ -52,9 +52,11 @@ jobs:
           set -euo pipefail
           mkdir "$RUNNER_TEMP/issue-plan-fixture"
           node scripts/e2e-bundle-fake-codex.mjs "$RUNNER_TEMP/issue-plan-fixture/fake-codex"
+          install -m 0755 fixtures/docker-issue-plan/hold-credential.mjs "$RUNNER_TEMP/issue-plan-fixture/hold-credential"
           docker build --network none -t docker-issue-plan:fixture -f - "$RUNNER_TEMP/issue-plan-fixture" <<'DOCKERFILE'
           FROM node:26-bookworm-slim
           COPY fake-codex /opt/fixture/fake-codex
+          COPY hold-credential /opt/fixture/hold-credential
           DOCKERFILE
           echo "ISSUE_PLAN_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-issue-plan:fixture)" >> "$GITHUB_ENV"
       - name: Exercise normal issue webhook, runner, and Draft writeback

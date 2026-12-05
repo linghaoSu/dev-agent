@@ -7,3 +7,4 @@ if (process.env.DATABASE_URL) {
   execFileSync("pnpm", ["--filter", "@ci-agent/server", "exec", "prisma", "migrate", "deploy"], { stdio: "inherit", timeout: 90_000 });
 }
 await import("./scenario.mts");
+if (process.env.DATABASE_URL && !process.exitCode) await import("./credential-recovery.mts");
