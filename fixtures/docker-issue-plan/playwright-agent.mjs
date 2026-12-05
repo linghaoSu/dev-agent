@@ -2,13 +2,28 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { access, rm } from "node:fs/promises";
+import { access, lstat, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 import { promisify } from "node:util";
 
 const fixtureUrl = "http://issue-browser.invalid/fixture";
+const egressSocket = "/run/ci-agent-playwright-egress.sock";
+
+async function requireEgressDenial() {
+  const status = await new Promise((resolve, reject) => {
+    const denied = request({ socketPath: egressSocket, path: "http://not-listed.invalid/", timeout: 5_000 }, reply => {
+      reply.resume();
+      resolve(reply.statusCode);
+    });
+    denied.on("timeout", () => denied.destroy(new Error("Browser egress denial did not respond")));
+    denied.on("error", reject);
+    denied.end();
+  });
+  assert.equal(status, 403);
+}
+
 
 if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
   let requests = 0;
@@ -24,22 +39,33 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
   });
   try {
     const externalOwner = process.env.CI_AGENT_PLAYWRIGHT_SOCKET?.startsWith("/tmp/ax-browser-");
-    if (!externalOwner) await once(proxy.listen(17891, "127.0.0.1"), "listening");
+    const relayMounted = await lstat(egressSocket).then(stat => stat.isSocket(), () => false);
+    const isolated = process.env.CI_AGENT_PLAYWRIGHT_ISOLATED === "1";
     const cli = (args) => promisify(execFile)("ci-agent-playwright", args, { timeout: 30_000 });
+    if (isolated) {
+      assert.equal(relayMounted, false);
+      await assert.rejects(access("/run/ci-agent-playwright-preview"), { code: "ENOENT" });
+      await assert.rejects(cli(["open", "http://not-listed.invalid/"]));
+    } else if (relayMounted) {
+      await requireEgressDenial();
+    } else if (!externalOwner) {
+      await once(proxy.listen(17891, "127.0.0.1"), "listening");
+    }
     const opened = JSON.parse((await cli(["open", fixtureUrl])).stdout);
     assert.equal(opened.status, 200);
     assert(opened.screenshotPath);
     await cli(["fill", "#field", "from the same task"]);
     assert.equal((await cli(["text", "#value"])).stdout.trim(), "from the same task");
-    assert(externalOwner || requests > 0);
+    assert(isolated || externalOwner || relayMounted || requests > 0);
     const artifactRoot = process.env.BROWSER_TASK_ARTIFACT_DIR;
     const marker = ".fixture-preview-observed";
-    const observed = externalOwner ? marker : artifactRoot?.startsWith("/workspace/.ci-agent-runtime/")
+    const external = isolated || externalOwner;
+    const observed = external ? marker : artifactRoot?.startsWith("/workspace/.ci-agent-runtime/")
       ? join(artifactRoot, marker) : undefined;
     if (observed) {
       const deadline = AbortSignal.timeout(20_000);
       while (!await access(observed).then(() => true, () => false)) await delay(100, undefined, { signal: deadline });
-      if (externalOwner) await rm(observed);
+      if (external) await rm(observed);
     }
     // The foreground task owner closes the browser when the agent exits.
     console.error("Task browser fixture used the scoped proxy and preserved state across commands");

@@ -112,6 +112,7 @@
 | `PLANNOTATOR_EXECUTABLE` | plan |
 | `PLANNOTATOR_MODE` | plan |
 | `PLANNOTATOR_SHARE` | plan |
+| `PLAYWRIGHT_BROWSER_POLICY` | kernel.runner |
 | `PNPM_STORE_DIR` | kernel.runner |
 | `PNPM_STORE_HOST` | kernel.runner |
 | `PORT` | kernel.server |

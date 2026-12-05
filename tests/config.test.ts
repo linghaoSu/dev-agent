@@ -8,6 +8,29 @@ import { DEFAULT_CREDENTIALS_ROOT } from "../apps/server/src/credential-dirs.ts"
 import { patternRedactionEnabled } from "../apps/server/src/credential-redaction.ts";
 
 describe("server config", () => {
+  it("validates the deployment proxy and keeps Playwright origins scoped to numeric projects", () => {
+    expect(loadConfig({}).playwrightBrowser).toBeUndefined();
+    const load = (proxyUrl: string, projectOrigins: Record<string, string[]>, network = "none") => loadConfig({
+      PLAYWRIGHT_BROWSER_POLICY: JSON.stringify({ proxyUrl, projectOrigins }),
+      RUNNER_DOCKER_NETWORK: network,
+    }).playwrightBrowser;
+    expect(() => load("http://proxy.example", { 123: ["https://preview.example"] }, "bridge"))
+      .toThrow("RUNNER_DOCKER_NETWORK=none");
+    expect(load("http://proxy.example:3128", {
+      123: ["https://preview.example/", "https://preview.example"],
+      456: ["https://other.example"],
+    })).toEqual({
+      proxyUrl: "http://proxy.example:3128",
+      projectOrigins: { 123: ["https://preview.example"], 456: ["https://other.example"] },
+    });
+    expect(() => load("http://user:secret@proxy.example", { 123: ["https://preview.example"] }))
+      .toThrow(/^PLAYWRIGHT_BROWSER_POLICY requires/);
+    expect(() => load("http://proxy.example", { "*": ["https://preview.example"] }))
+      .toThrow(/^PLAYWRIGHT_BROWSER_POLICY requires/);
+    expect(() => load("http://proxy.example", { 123: ["https://preview.example/path"] }))
+      .toThrow(/^PLAYWRIGHT_BROWSER_POLICY requires/);
+  });
+
   it("keeps mandatory bot co-author by default and accepts only an explicit forbid policy", () => {
     expect(loadConfig({}).agentGitCoAuthorPolicy).toBe("required");
     expect(loadConfig({ CI_AGENT_GIT_COAUTHOR_POLICY: "forbid" }).agentGitCoAuthorPolicy).toBe("forbid");

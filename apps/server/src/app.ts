@@ -60,6 +60,7 @@ import { createModuleConsole } from "./http/module-console.ts";
 import { registerHealthRoute } from "./http/health.ts";
 import { registerTaskDetailRoutes } from "./http/task-detail.ts";
 import { isPlaywrightPreviewPath, registerPlaywrightPreviewRoutes } from "./http/playwright-preview.ts";
+import { createDockerPlaywrightPreviewFrames, usesDockerPlaywright } from "./docker-playwright-preview.ts";
 import type { PlaywrightPreviewFrameSource } from "./ports/playwright-preview.ts";
 import { savedRunnerRoute } from "./runner-route.ts";
 import { registerTaskActionRoutes } from "./http/task-actions.ts";
@@ -342,9 +343,14 @@ export async function createServerApp({
     });
   }
   const axPlaywrightPreview = userAuth.enabled ? suppliedAxPlaywrightPreview : undefined;
-  const hasPlaywrightPreview = Boolean(suppliedPlaywrightPreviewFrames || axPlaywrightPreview);
+  const dockerPlaywrightFrames = suppliedPlaywrightPreviewFrames ??
+    (userAuth.enabled && config.playwrightBrowser ? createDockerPlaywrightPreviewFrames(config) : undefined);
+  const hasPlaywrightPreview = Boolean(dockerPlaywrightFrames || axPlaywrightPreview);
   const framesForTask = (task: Task) => {
-    if (savedRunnerRoute(task) !== "ax") return suppliedPlaywrightPreviewFrames;
+    if (savedRunnerRoute(task) !== "ax") {
+      return suppliedPlaywrightPreviewFrames ??
+        (usesDockerPlaywright(config, task) ? dockerPlaywrightFrames : undefined);
+    }
     if (axPlaywrightPreview?.previewUrl(task)) return axPlaywrightPreview;
   };
   const { hasProjectAccess, isSystemManager, taskForUser, filterByProjectAccess } = createRouteAccess({ userAuth, store, config });
@@ -452,7 +458,7 @@ export async function createServerApp({
 
   registerApprovalRoutes(fastify, { config, store, plannotatorProxy, hasProjectAccess, filterByProjectAccess, taskApiOptions });
 
-  registerTaskDetailRoutes(fastify, { config, store, sessions, axBrowserSessions, axPlaywrightPreviewUrl: axPlaywrightPreview?.previewUrl, codexGatewayHistory, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered });
+  registerTaskDetailRoutes(fastify, { config, store, sessions, axBrowserSessions, axPlaywrightPreviewUrl: axPlaywrightPreview?.previewUrl, playwrightPreviewEnabled: Boolean(dockerPlaywrightFrames), codexGatewayHistory, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered });
   if (hasPlaywrightPreview) {
     registerPlaywrightPreviewRoutes(fastify, { config, store, framesForTask });
   }

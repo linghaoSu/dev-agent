@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { writeSync } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -44,8 +44,9 @@ const playwright = process.argv.includes("--playwright");
 const cancelPlaywright = process.argv.includes("--cancel-playwright");
 const independent = process.argv.includes("--independent-publisher");
 assert(!independent || (useAx && playwright && !cancelPlaywright));
-if (cancelPlaywright) assert(useAx && playwright, "Cancellation requires the AX Playwright fixture");
+if (cancelPlaywright) assert(playwright, "Cancellation requires Playwright");
 if (useAx && playwright) assert.equal(process.env.FIXTURE_AX_PLAYWRIGHT, "1");
+const dockerPreview = playwright && !useAx;
 const axHost = useAx ? process.env.AX_ISSUE_PLAN_HOST : undefined;
 if (useAx) assert(axHost, "The disposable AX Issue run requires the verified Kind node gateway");
 const image = axHost ? process.env.AX_RUNNER_IMAGE : process.env.ISSUE_PLAN_FIXTURE_IMAGE;
@@ -62,6 +63,34 @@ const codexAuth = join(credentialRoot, enforceCredentialId("codex"));
 await mkdir(codexAuth, { recursive: true, mode: 0o700 });
 if (axHost) await writeFile(join(codexAuth, "auth.json"), "{}", { mode: 0o600 });
 const git = await startIssueGitLab(repoRoot, false, 1, axHost);
+const fixtureBrowserOrigin = "http://issue-browser.invalid";
+let browserRequests = 0;
+let refusedBrowserRequests = 0;
+const browserProxy = dockerPreview || independent ? createServer((request, response) => {
+  if (!request.url?.startsWith(fixtureBrowserOrigin + "/") || request.headers.authorization || request.headers.cookie) {
+    refusedBrowserRequests++;
+    response.writeHead(403).end();
+    return;
+  }
+  if (request.url !== fixtureBrowserOrigin + "/fixture") {
+    response.writeHead(204).end();
+    return;
+  }
+  browserRequests++;
+  response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
+    '<input id="field" oninput="document.querySelector(&quot;#value&quot;).textContent=this.value"><output id="value"></output>',
+  );
+}) : undefined;
+let browserProxyUrl: string | undefined;
+if (browserProxy) {
+  const browserHost = independent ? axHost : "127.0.0.1";
+  assert(browserHost);
+  await once(browserProxy.listen(0, browserHost), "listening");
+  const address = browserProxy.address();
+  assert(address && typeof address !== "string");
+  browserProxyUrl = `http://${browserHost}:${address.port}`;
+}
+
 const config = loadConfig({
   ...(axHost ? process.env : {}),
   ...(axHost ? { GITLAB_OAUTH_CLIENT_ID: "fixture-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-oauth-client-secret" } : {}),
@@ -71,7 +100,13 @@ const config = loadConfig({
   RUNNER_AX_PROJECTS: "", TASK_CONTROL_ENABLED: "false",
   RUNNER_IMAGE: image, RUNNER_DOCKER_NETWORK: "none", CODEGRAPH_INIT_ENABLED: "0",
   BROWSER_ARTIFACT_ROOT: playwright ? browserRoot : "",
-  ...(playwright ? { CODEGRAPH_INSTALL_ENABLED: "0" } : {}),
+  PLAYWRIGHT_BROWSER_POLICY: browserProxyUrl
+    ? JSON.stringify({ proxyUrl: browserProxyUrl, projectOrigins: { 1: [fixtureBrowserOrigin] } }) : "",
+  ...(playwright ? {
+    CODEGRAPH_INSTALL_ENABLED: "0",
+    GITLAB_OAUTH_CLIENT_ID: "fixture-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-oauth-client-secret",
+    GITLAB_USER_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
+  } : {}),
   WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: credentialRoot, CREDENTIALS_ROOT_HOST: credentialRoot,
   CODEX_EXECUTABLE: playwright ? "/opt/fixture/playwright-agent" : "/opt/fixture/fake-codex",
   PLANNOTATOR_EXECUTABLE: "/bin/false", PLANNOTATOR_ARTIFACT_DIR: join(root, "artifacts"),
@@ -96,23 +131,6 @@ async function connectAx() {
     await db.$disconnect();
   } };
 }
-const proxy = independent ? createServer((request, reply) => {
-  if (request.url !== "http://issue-browser.invalid/fixture" || request.headers.authorization || request.headers.cookie) {
-    reply.writeHead(403).end();
-    return;
-  }
-  reply.setHeader("Content-Type", "text/html");
-  reply.end('<input id="field" oninput="document.querySelector(&quot;#value&quot;).textContent=this.value"><output id="value"></output>');
-}) : undefined;
-let proxyUrl = "http://127.0.0.1:17891";
-if (proxy) {
-  const listening = once(proxy, "listening");
-  proxy.listen(0, axHost);
-  await listening;
-  const address = proxy.address();
-  assert(address && typeof address !== "string");
-  proxyUrl = `http://${axHost}:${address.port}`;
-}
 const ax = axHost ? await connectAx() : undefined;
 const store = ax?.store ?? new InMemoryStore();
 const queue = createTaskQueue(undefined);
@@ -122,7 +140,7 @@ const user = { id: 1, username: "fixture", accessToken: "synthetic-oauth", email
 const ownerCookie = "ci_agent_session=synthetic-ax-task-owner";
 const viewerCookie = "ci_agent_session=synthetic-ax-preview-viewer";
 const viewer = { ...user, id: 2, username: "preview-viewer", scopes: ["read_api"] };
-const userAuth = ax ? new GitLabUserAuth(config, store) : undefined;
+const userAuth = ax || playwright ? new GitLabUserAuth(config, store) : undefined;
 if (userAuth) {
   if (playwright) {
     userAuth.authenticate = async request => {
@@ -142,20 +160,22 @@ const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies(
 const worker = await createEnforceWorker(store, config, runner, reporter, {
   enqueueTask, enqueueReportRetry,
   workspaceProvider, gitlabClient: client, ...(ax ? { ax: ax.backend.worker } : {}),
-  ...(playwright ? { [independent ? "axPublisherBrowser" : useAx ? "axPlaywrightBrowser" : "dockerPlaywrightBrowser"]: (task: Task) => {
+  ...(useAx && playwright && !independent ? { axPlaywrightBrowser: (task: Task) => {
     assert.equal(task.project.id, 1);
     assert.equal(task.issue?.iid, 7);
-    // The disposable Docker or gVisor sandbox uses its own loopback fixture.
-    return { origins: ["http://issue-browser.invalid"], proxyUrl, chromiumSandbox: false, ...(independent ? { recordVideo: true } : {}), ...(useAx ? { preview: true as const } : {}) };
+    return { origins: [fixtureBrowserOrigin], proxyUrl: "http://127.0.0.1:17891", chromiumSandbox: false, preview: true as const };
   } } : {}),
-  ...(userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
+  ...(ax && userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
 });
 let deliveredTaskId: string | undefined;
 const finishedTasks = new Set<string>();
 queue.start({ async processTask(taskId) {
   deliveredTaskId = taskId;
-  await worker.processTask(taskId);
-  finishedTasks.add(taskId);
+  try {
+    await worker.processTask(taskId);
+  } finally {
+    finishedTasks.add(taskId);
+  }
 }, processReportRetry: (taskId, now) => worker.processReportRetry(taskId, now) });
 const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client, userAuth, statusReporter: reporter,
   ...(ax && playwright ? { axPlaywrightPreview: independent
@@ -188,6 +208,8 @@ async function command(note: string, id: number, status: TaskStatus) {
   let previewSeen = false;
   let previewPublisher: ReturnType<typeof axBrowserPublisherRef>;
   let cancelledExecution: { execution: NonNullable<Task["runnerExecution"]>["execution"]; processId: string } | undefined;
+  let lastFrameStatus: number | undefined;
+  const expectPreview = dockerPreview && note === "/plan approve";
   const frameUrl = `/api/tasks/${taskId}/playwright-preview.jpg`;
   const viewerHeaders = { cookie: viewerCookie, origin: config.publicBaseUrl, "sec-fetch-site": "same-origin" };
   for (let attempt = 0; attempt < (ax ? 720 : 240); attempt++) {
@@ -274,8 +296,60 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert.equal(response.statusCode, 204);
       }
     }
-    if (task.status === "CANCELLED" && status === "CANCELLED") {
-      assert(ax && previewSeen && cancelledExecution);
+    if (expectPreview && !previewSeen && task.status === "RUNNING" && task.runOwner) {
+      const response = await app.inject({ url: frameUrl, headers: viewerHeaders });
+      if (response.statusCode !== lastFrameStatus) {
+        lastFrameStatus = response.statusCode;
+        console.log(`docker-preview stage=${step} frame_status=${lastFrameStatus}`);
+      }
+      if (response.statusCode === 200) {
+        assert.equal(response.headers["content-type"], "image/jpeg");
+        assert.equal(response.rawPayload.subarray(0, 2).toString("hex"), "ffd8");
+        const ownerDetail = await app.inject({ url: `/api/tasks/${taskId}`, headers: { ...viewerHeaders, cookie: ownerCookie } });
+        assert.equal(ownerDetail.statusCode, 200);
+        assert.deepEqual({
+          url: ownerDetail.json().browserPreviewUrl, status: ownerDetail.json().browserPreviewStatus,
+        }, { url: `/web/tasks/${taskId}/playwright-preview`, status: "ready" });
+        const anonymous = (await app.inject({ url: frameUrl })).statusCode;
+        const detail = (await app.inject({ url: `/api/tasks/${taskId}`, headers: viewerHeaders })).statusCode;
+        console.log(`docker-preview stage=${step} anonymous_status=${anonymous} nonmember_detail_status=${detail}`);
+        assert.equal(anonymous, 401);
+        assert.equal(detail, 404);
+        previewSeen = true;
+        const activeContainers = containers().split(/\s+/);
+        assert.equal(activeContainers.length, 2);
+        const inspected = JSON.parse(execFileSync("docker", ["inspect", ...activeContainers], { encoding: "utf8" })) as Array<{
+          Config: { Labels: Record<string, string> };
+          HostConfig: { NetworkMode: string };
+          Mounts: Array<{ Destination: string; RW: boolean }>;
+        }>;
+        const publisher = inspected.find(container => container.Config.Labels["io.dev-agent.playwright.publisher"] === taskId);
+        const agent = inspected.find(container => container.Config.Labels["io.dev-agent.playwright.task"] === taskId);
+        assert(publisher && agent);
+        assert.equal(publisher.HostConfig.NetworkMode, "none");
+        assert.equal(agent.HostConfig.NetworkMode, "none");
+        assert(publisher.Mounts.some(mount => mount.Destination === "/run/ci-agent-playwright-preview" && mount.RW));
+        assert(!agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-playwright-preview" ||
+          mount.Destination === "/run/ci-agent-playwright-egress.sock"));
+        assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-playwright-command" && !mount.RW));
+        if (status === "CANCELLED") {
+          step = "cancel-active-browser-task";
+          const url = `/api/tasks/${taskId}/cancel`;
+          const denied = await app.inject({ method: "POST", url, headers: viewerHeaders });
+          assert.equal(denied.statusCode, 403);
+          const cancelled = await app.inject({ method: "POST", url, headers: { ...viewerHeaders, cookie: ownerCookie } });
+          assert.equal(cancelled.statusCode, 200);
+          assert.equal(cancelled.json().cancelled, true);
+        } else {
+          assert(task.workspacePath);
+          await writeFile(join(task.workspacePath, ".fixture-preview-observed"), "observed");
+        }
+      } else {
+        assert.equal(response.statusCode, 204);
+      }
+    }
+    if (ax && task.status === "CANCELLED" && status === "CANCELLED") {
+      assert(previewSeen && cancelledExecution);
       step = "verify-cancelled-browser-cleanup";
       if (!finishedTasks.has(taskId)) {
         await sleep(250);
@@ -298,6 +372,10 @@ async function command(note: string, id: number, status: TaskStatus) {
       return task;
     }
     if (task.status === status) {
+      if (status === "CANCELLED" && !finishedTasks.has(taskId)) {
+        await sleep(250);
+        continue;
+      }
       assert.equal(task.headSha, git.head);
       assert(task.workspacePath);
       if (ax && playwright && note === "/plan approve") {
@@ -311,6 +389,26 @@ async function command(note: string, id: number, status: TaskStatus) {
         }
         assert(previewSeen);
         assert.equal((await app.inject({ url: frameUrl, headers: viewerHeaders })).statusCode, 404);
+      }
+      if (expectPreview) {
+        if (!previewSeen) {
+          const logs = await store.getLogs(taskId);
+          const browserEntered = logs.some(log => log.message.includes("Task browser fixture used the scoped proxy"));
+          const reasons = {
+            staging: /browser egress staging|(?:ENOENT|EACCES).*?(?:realpath|mkdtemp)/i,
+            bind: /invalid mount config|bind source path does not exist/i,
+            owner: /could not start the task browser owner/,
+          };
+          const category = Object.entries(reasons).find(([, pattern]) => logs.some(log => pattern.test(log.message)))?.[0] ?? "unknown";
+          console.error(`docker-preview stage=${step} task_status=${task.status} browser_entered=${browserEntered} egress=${category}`);
+        }
+        assert(previewSeen);
+        assert.equal((await app.inject({ url: frameUrl, headers: viewerHeaders })).statusCode, 404);
+        assert.deepEqual(await readdir(join(browserRoot, ".playwright-preview")), []);
+        assert(browserRequests > 0);
+        assert.equal(refusedBrowserRequests, 0, "The Docker socket must reject an off-policy origin before reaching the upstream");
+        assert.deepEqual(await readdir(join(browserRoot, ".playwright-egress")), [],
+          "Task cleanup must remove the egress socket and its directory");
       }
       if (ax) {
         const checkpoint = task.runnerExecution;
@@ -340,6 +438,23 @@ async function command(note: string, id: number, status: TaskStatus) {
       return task;
     }
     if (task.status !== "RUNNING" && task.status !== "PENDING") {
+      if (expectPreview) {
+        const logs = await store.getLogs(taskId);
+        const hasLog = (marker: string) => logs.some(log => log.message.includes(marker));
+        const reason = task.errorMessage ?? "";
+        const runnerExit = /^Runner exited with code (\d{1,3})(?::|$)/.exec(reason)?.[1];
+        const failedPhase = reason.includes("Browser publisher") ? "publisher" :
+          runnerExit !== undefined ? "agent_exit" :
+          reason.includes("approved plan artifact") ? "approval" :
+          reason.includes("GitLab API") ? "gitlab" : "unclassified";
+        console.error("docker-preview unexpected_terminal " + JSON.stringify({
+          status: task.status, workerPhase: task.workerPhase, previewSeen, failedPhase, runnerExit,
+          browserWorkflowFinished: hasLog("Task browser fixture used the scoped proxy"),
+          cleanRetryWorkspace: hasLog("issue retry observed a clean workspace"),
+          publisherCleanupFailed: hasLog("task browser cleanup did not finish"),
+          draftCount: git.drafts.length,
+        }));
+      }
       failure = "unexpected_terminal";
       throw new Error("Issue fixture reached an unexpected terminal status");
     }
@@ -434,11 +549,19 @@ try {
   assert(!(await store.getLogs(second.id)).some(log => log.stream === "stdout" && log.message.includes(marker)));
 
   if (cancelPlaywright) {
-    step = "release-before-cancellation";
-    await releaseProvenActors(actorTasks);
-    step = "start-browser-for-cancellation";
-    await command("/plan approve", 103, "CANCELLED");
-    console.log("AX task browser fixture cancelled after a signed-in preview and verified the sealed browser exit");
+    if (ax) {
+      step = "release-before-cancellation";
+      await releaseProvenActors(actorTasks);
+      step = "start-browser-for-cancellation";
+      await command("/plan approve", 103, "CANCELLED");
+      console.log("AX task browser fixture cancelled after a signed-in preview and verified the sealed browser exit");
+    } else {
+      step = "approve-before-live-cancellation";
+      const cancelled = await command("/plan approve", 103, "CANCELLED");
+      assert.equal(cancelled.runOwner, undefined);
+      assert.deepEqual(git.drafts, []);
+      console.log("Cancelled an ordinary Docker Issue task with an active browser and removed its container, workspace and preview");
+    }
   } else {
     if (independent) {
       step = "release-before-publisher";
@@ -535,9 +658,9 @@ try {
   try {
     const alwaysClose = [() => worker.shutdown(5_000), () => queue.close(), () => app.close(),
       () => git.close(), () => ax?.close(), () => {
-        if (!proxy) return;
-        proxy.closeAllConnections();
-        return new Promise<void>(resolve => proxy.close(() => resolve()));
+        if (!browserProxy) return;
+        browserProxy.closeAllConnections();
+        return new Promise<void>(resolve => browserProxy.close(() => resolve()));
       }, () => {
         if (playwright && !ax) execFileSync("sudo", ["chown", "-R", fixtureUid, browserRoot]);
         return rm(root, { recursive: true, force: true });

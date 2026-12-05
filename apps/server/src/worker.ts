@@ -6,7 +6,8 @@ import { GitLabClient, GitLabRequestError, type CreateDraftMergeRequestRequest, 
 import { RetainedDockerExecUnconfirmedError, type AgentRunner, type BatchExecutionOptions } from "@ci-agent/runner";
 import { codexForkFrame, codexStartedThreadId, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
-import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
+import { dockerPlaywrightPreviewMount, prepareDockerPlaywrightPreview } from "./docker-playwright-preview.ts";
+import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
 import type { TaskExecutionCancellation } from "./ports/task-execution-cancellation.ts";
@@ -340,7 +341,6 @@ export interface WorkerPreparationDependencies {
   dockerPlaywrightBrowser?: (task: Task) => BatchExecutionOptions["playwrightBrowser"];
   /** Explicit admission for the ordinary native AX Issue pilot. */
   axPlaywrightBrowser?: (task: Task) => BatchExecutionOptions["playwrightBrowser"];
-  axPublisherBrowser?: (task: Task) => BatchExecutionOptions["playwrightBrowser"];
   workspaceProvider?: WorkerWorkspaceProvider;
   /**
    * Present only with RUNNER_BACKEND=ax: the main backend is AX, and every agent task runs there. Without it (and without
@@ -1764,15 +1764,25 @@ export class Worker {
         }
         // AX: skills and capability files travel as private execution files of the sandbox.
         const ax = admitted.ax;
+        const browserPolicy = this.config.playwrightBrowser;
+        const allowedOrigins = browserPolicy?.projectOrigins[String(executionTask.project.id)];
         let playwrightBrowser: BatchExecutionOptions["playwrightBrowser"];
         let useAxBrowserPublisher = false;
         if (!executionTask.containerId && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
           if (!ax) {
-            playwrightBrowser = this.preparation.dockerPlaywrightBrowser?.(executionTask);
+            playwrightBrowser = this.preparation.dockerPlaywrightBrowser?.(executionTask) ??
+              (browserPolicy && allowedOrigins && this.config.browserArtifactRoot ? {
+                origins: allowedOrigins, proxyUrl: browserPolicy.proxyUrl, dockerRelay: true as const,
+                chromiumSandbox: false,
+                ...(gitlabUserAuthConfigured(this.config) ? { preview: true as const } : {}),
+              } : undefined);
           } else if (!ax.controlled && !this.config.taskControl && providerLaunch.resolved.provider === "default") {
-            const publisherPolicy = this.preparation.axPublisherBrowser?.(executionTask);
-            useAxBrowserPublisher = publisherPolicy !== undefined;
-            playwrightBrowser = publisherPolicy ?? this.preparation.axPlaywrightBrowser?.(executionTask);
+            const legacyPolicy = this.preparation.axPlaywrightBrowser?.(executionTask);
+            const publisherPolicy = browserPolicy && allowedOrigins && this.config.browserArtifactRoot ? {
+              origins: allowedOrigins, proxyUrl: browserPolicy.proxyUrl, chromiumSandbox: false, preview: true as const,
+            } : undefined;
+            useAxBrowserPublisher = !legacyPolicy && publisherPolicy !== undefined;
+            playwrightBrowser = legacyPolicy ?? publisherPolicy;
           }
         }
         // Phase 2 2.3-1: the private files live under one execution's home, so each AX stage (a round of a handler
@@ -1923,6 +1933,12 @@ export class Worker {
           };
         };
         let runnerOptions = buildRunnerOptions(executionTask, runnerContextPreparation.codexResumeSessionId);
+        const browserDirectory = runnerOptions.env?.BROWSER_TASK_ARTIFACT_DIR;
+        if (playwrightBrowser?.dockerRelay && browserDirectory) {
+          // Docker's authorization probe also mounts this directory.
+          // Establish the service as its owner before Docker can create it.
+          await mkdir(browserDirectory, { recursive: true, mode: 0o700 });
+        }
         if (!resumeAxAsk) await this.persistPromptComposition(
           executionTask.id,
           lastPromptComposition,
@@ -2083,7 +2099,24 @@ export class Worker {
           };
           const launchTask = executionTask;
           const { id, containerId: containerName, workspacePath, headSha } = launchTask;
-          if (!containerName) return this.runner.executePrompt(options, events);
+          if (!containerName) {
+            if (!options.playwrightBrowser?.preview || !this.config.browserArtifactRoot) {
+              return this.runner.executePrompt(options, events);
+            }
+            const preview = await prepareDockerPlaywrightPreview(this.config.browserArtifactRoot, {
+              taskId: id, generation: launchTask.generation ?? 1, runOwner,
+            });
+            try {
+              return await this.runner.executePrompt({
+                ...options,
+                volumeMounts: [...(options.volumeMounts ?? []), {
+                  source: preview.dir, destination: dockerPlaywrightPreviewMount, readOnly: false,
+                }],
+              }, events);
+            } finally {
+              await preview.close().catch(() => undefined);
+            }
+          }
           const coldReview = launchTask.trigger === "SLASH_REVIEW" && launchTask.agent === "codex" &&
             !admitted.agentHandler?.runAgent && !runnerContextPreparation.codexResumeSessionId && !options.continuation;
           // The initial receipt route only admits an issued Copilot token that
