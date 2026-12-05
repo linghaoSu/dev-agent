@@ -8,7 +8,7 @@ import type { AxSessionHistory } from "./types.ts";
 import type { TaskStore } from "../../../store.ts";
 import { providerResolvedFromTask } from "../../../provider-config.ts";
 import { readAxMrAgentResult } from "../../../ax-credential-reservation.ts";
-import { sameAxExecution } from "../../../ax-execution.ts";
+import { sameAxExecution } from "../execution/checkpoint.ts";
 import { validateSealedAxControlledRequest } from "../../../ax-credential-refresh.ts";
 import { assertControlledRuntimeTransition } from "../../../task-control-runtime.ts";
 import type { ControlledRuntimeRecord } from "../../../task-control-types.ts";

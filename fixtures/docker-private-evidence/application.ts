@@ -461,15 +461,17 @@ export async function verifyPrivateQuestionApplication(input: {
             throw error;
           }
         });
-        // Allow two BullMQ stalled checks after the dead consumer's lock
-        // expires. Once delivered, check the recovery independently: the
-        // Engine identity and serial remove/absence checks have their own budgets.
-        const deliveryTimeout = new Error("Interrupted task was not delivered to the replacement Worker within 90 seconds");
+        // The old consumer's lock can take one 30s interval to expire, and
+        // BullMQ can need two more stalled checks to redeliver. Hosted runs
+        // observed delivery just after 90s, so allow runner scheduling slack.
+        // Once delivered, keep the independent Engine recovery budget.
+        const deliveryBudgetMs = 105_000;
+        const deliveryTimeout = new Error("Interrupted task was not delivered to the replacement Worker within 105 seconds");
         const recoveryTimeout = new Error("Replacement Worker did not settle the interrupted private question within 75 seconds of delivery");
         try {
           await Promise.all([
             recover(interruptedTaskId),
-            awaitRecoveryStage(delivered.promise, 90_000, deliveryTimeout)
+            awaitRecoveryStage(delivered.promise, deliveryBudgetMs, deliveryTimeout)
               .then(() => awaitRecoveryStage(replacement.promise, 75_000, recoveryTimeout)),
           ]);
         } catch (error) {

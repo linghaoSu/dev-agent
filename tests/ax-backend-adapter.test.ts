@@ -35,7 +35,7 @@ vi.mock("../packages/runner/src/ax/client.ts", async original => ({ ...await ori
 vi.mock("../packages/runner/src/ax/guest.ts", async original => ({ ...await original<object>(),
   AxGuestClient: class { stopProcess = h.guestStopProcess; close = h.close; },
 }));
-vi.mock("../apps/server/src/ax-execution.ts", async original => ({ ...await original<object>(),
+vi.mock("../apps/server/src/runtime/ax/execution/checkpoint.ts", async original => ({ ...await original<object>(),
   runAxExecution: h.runAxExecution,
 }));
 vi.mock("../packages/runner/src/ax/substrate-read.ts", async original => ({ ...await original<object>(),

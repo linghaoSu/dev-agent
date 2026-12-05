@@ -28,7 +28,7 @@ vi.mock("../apps/server/src/ax-credential-reservation.ts", async original => ({ 
   releaseAxUnstartedCredentialReservation: h.unstarted, releaseAxWorkspaceWriter: h.releaseWriter, restoreAxNativeAgentResult: h.restore, writeAxReservedCredential: h.write }));
 vi.mock("../apps/server/src/ax-credential-files.ts", async original => ({ ...await original<object>(), prepareAxCredentialFiles: h.credentials }));
 vi.mock("../apps/server/src/ax-credential-refresh.ts", () => ({ readAxExecutionCredentialTokens: h.tokens, persistAxCredentialRefresh: h.refresh, readAxCredentialRefresh: h.readRefresh }));
-vi.mock("../apps/server/src/ax-execution.ts", async original => ({ ...await original<object>(), runAxExecution: h.nativeExecution }));
+vi.mock("../apps/server/src/runtime/ax/execution/checkpoint.ts", async original => ({ ...await original<object>(), runAxExecution: h.nativeExecution }));
 vi.mock("../apps/server/src/task-control-worker.ts", async original => {
   const actual = await original<any>(); h.actualWorker = actual.runControlledTaskWorker;
   return { ...actual, runControlledTaskWorker: h.worker };

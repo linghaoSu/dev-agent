@@ -70,7 +70,8 @@ export type CodeImpactSnapshotResult =
   | { ok: false; missing: "head" | "previous" };
 
 export interface CodeImpactProvider {
-  snapshot(projectId: number, headSha: string, previousHeadSha: string): Promise<CodeImpactSnapshotResult>;
+  snapshot(projectId: number, headSha: string, previousHeadSha: string,
+    buildMissing?: (shas: readonly string[]) => Promise<ReadonlyMap<string, Buffer>>): Promise<CodeImpactSnapshotResult>;
 }
 
 /** 本 MR 改动的、被下游使用的一处接口变化（画像的接口变更检测结果）。字段原样取自变更集，内核不解释。 */
