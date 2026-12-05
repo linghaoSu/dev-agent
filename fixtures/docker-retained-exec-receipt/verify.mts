@@ -254,7 +254,7 @@ async function run() {
       payload: {}, containerId: finalizingContainer, headSha: "b".repeat(40), workspacePath: workspace,
     });
     const finishing = await store.getTask(reservation.id);
-    assert(finishing?.generation);
+    assert(finishing?.generation === 1);
     await worker(finalizedSpool, finishing.id, finalizingContainer);
     const { originalOwner: finishingOriginalOwner, ...finishingExec } = await bindingFor(finishing.id);
     assert.equal(await db.$executeRaw`UPDATE "Task" SET "runClaimUntil" = TIMESTAMP '1970-01-01'
@@ -298,6 +298,14 @@ async function run() {
     } }), /synthetic outbox preparation failure/u);
     assert.equal((await store.getTask(finishing.id))?.status, "RUNNING");
     assert.equal((await store.getLogs(finishing.id)).length, 0);
+    // A legacy task row without a generation belongs to generation one.
+    await db.task.update({ where: { id: finishing.id }, data: { generation: null } });
+    await db.mergeRequestLifecycle.update({ where: lifecycleWhere, data: { generation: 2 } });
+    assert.equal(await consumeRetainedExecReceipt({ ...finish, apply: refuse }), "fenced");
+    assert.equal(await consumeRetainedExecReceipt({
+      ...finish, finalizeReview: { ...finish.finalizeReview, generation: 2 }, apply: refuse,
+    }), "fenced");
+    await db.mergeRequestLifecycle.update({ where: lifecycleWhere, data: { generation: 1 } });
     const finalized = await consumeRetainedExecReceipt({ ...finish, async apply(tx, output, outcome) {
       assert.equal(output.exitCode, 23);
       assert.equal(outcome?.shouldReport, true);
@@ -309,6 +317,7 @@ async function run() {
     const [finalizedState] = await db.$queryRaw<Array<{ status: string; reportStatus: string; consumed: boolean }>>`
       SELECT status, "reportStatus", "dockerRetainedExecutionJson" ? 'consumed' AS consumed FROM "Task" WHERE id = ${finishing.id}`;
     assert.deepEqual(finalizedState, { status: "FAILED", reportStatus: "PENDING", consumed: true });
+    assert.equal((await store.getTask(finishing.id))?.reportableGeneration, 1);
     assert.equal((await store.getLogs(finishing.id)).length, 1);
     assert.equal(await consumeRetainedExecReceipt({ ...finish, apply: refuse }), "fenced");
     const verbose = await engine.createExec(containerId,

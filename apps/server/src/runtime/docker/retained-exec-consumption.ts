@@ -77,10 +77,11 @@ export async function consumeRetainedExecReceipt(input: ReceiptConsumption & { f
     if (finalizeReview) {
       // Lock the bound Task before its lifecycle, as finalization writes them.
       // A missing or replaced lifecycle must never be recreated by recovery.
+      // Legacy task rows belong to generation one.
       const [eligible] = await tx.$queryRaw<Array<{ id: string }>>`
         WITH original_task AS MATERIALIZED (
-          SELECT id, "projectId", "mergeRequestIid", generation FROM "Task"
-          WHERE id = ${intent.taskId} AND generation = ${finalizeReview.generation}
+          SELECT id, "projectId", "mergeRequestIid", COALESCE(generation, 1) AS generation FROM "Task"
+          WHERE id = ${intent.taskId} AND COALESCE(generation, 1) = ${finalizeReview.generation}
             AND trigger = 'SLASH_REVIEW' AND agent = 'codex' AND "mergeRequestIid" IS NOT NULL
             AND NOT "privateReviewQuestion" AND jsonb_typeof("payloadJson") = 'object'
             AND ("payloadJson"->>'runnerRoute' = 'docker' OR NOT ("payloadJson" ? 'runnerRoute'))
