@@ -8,8 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { createAxPlaywrightPreviewFrames } from "../../apps/server/src/ax-playwright-preview.ts";
-import { browserArtifactsWithUrls, readBrowserArtifacts } from "../../apps/server/src/browser-artifacts.ts";
+import { readBrowserArtifacts } from "../../apps/server/src/browser-artifacts.ts";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
@@ -27,11 +26,10 @@ import { loadAxBackend } from "../../apps/server/src/startup-steps.ts";
 import { hasRecoverableReportState, hasTerminalStatusNoteRecoveryState, InMemoryStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { createWorkerPreparationDependencies } from "../../apps/server/src/worker.ts";
-import { stageAxPlaywrightTimeline } from "../../apps/server/src/runtime/ax/playwright-timeline.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
-import { isAxReadFileNotFoundError, readAxExecutionReceipt } from "../../packages/runner/src/ax/execution.ts";
+import { readAxExecutionReceipt } from "../../packages/runner/src/ax/execution.ts";
 import { AxSubstrateReadClient } from "../../packages/runner/src/ax/substrate-read.ts";
 import type { Task, TaskStatus } from "../../packages/shared/src/types.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
@@ -43,8 +41,7 @@ assert.equal(process.env.GITHUB_ACTIONS, "true");
 const useAx = process.argv.includes("--ax");
 const playwright = process.argv.includes("--playwright");
 const cancelPlaywright = process.argv.includes("--cancel-playwright");
-const independent = process.argv.includes("--independent-publisher");
-assert(!independent || (useAx && playwright));
+const axBrowser = useAx && playwright;
 if (cancelPlaywright) assert(playwright, "Cancellation requires Playwright");
 if (useAx && playwright) assert.equal(process.env.FIXTURE_AX_PLAYWRIGHT, "1");
 const dockerPreview = playwright && !useAx;
@@ -69,7 +66,7 @@ const fixtureBrowserHost = new URL(fixtureBrowserOrigin).host;
 let browserRequests = 0;
 let refusedBrowserRequests = 0;
 let lastBrowserRefusal: "origin-form" | "other-origin" | "request-credentials" | undefined;
-const browserProxy = dockerPreview || independent ? createServer((request, response) => {
+const browserProxy = dockerPreview || axBrowser ? createServer((request, response) => {
   const base = request.headers.host === fixtureBrowserHost ? fixtureBrowserOrigin : undefined;
   const url = request.url ? URL.parse(request.url, base) : null;
   if (url?.origin !== fixtureBrowserOrigin || url.username || url.password ||
@@ -91,7 +88,7 @@ const browserProxy = dockerPreview || independent ? createServer((request, respo
 }) : undefined;
 let browserProxyUrl: string | undefined;
 if (browserProxy) {
-  const browserHost = independent ? axHost : "127.0.0.1";
+  const browserHost = axBrowser ? axHost : "127.0.0.1";
   assert(browserHost);
   await once(browserProxy.listen(0, browserHost), "listening");
   const address = browserProxy.address();
@@ -168,11 +165,6 @@ const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies(
 const worker = await createEnforceWorker(store, config, runner, reporter, {
   enqueueTask, enqueueReportRetry,
   workspaceProvider, gitlabClient: client, ...(ax ? { ax: ax.backend.worker } : {}),
-  ...(useAx && playwright && !independent ? { axPlaywrightBrowser: (task: Task) => {
-    assert.equal(task.project.id, 1);
-    assert.equal(task.issue?.iid, 7);
-    return { origins: [fixtureBrowserOrigin], proxyUrl: "http://127.0.0.1:17891", chromiumSandbox: false, preview: true as const };
-  } } : {}),
   ...(ax && userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
 });
 let deliveredTaskId: string | undefined;
@@ -186,9 +178,7 @@ queue.start({ async processTask(taskId) {
   }
 }, processReportRetry: (taskId, now) => worker.processReportRetry(taskId, now) });
 const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client, userAuth, statusReporter: reporter,
-  ...(ax && playwright ? { axPlaywrightPreview: independent
-    ? createBoundAxBrowserPreviewFrames(store, ax.backend.worker.client, ax.backend.worker.guest)
-    : createAxPlaywrightPreviewFrames(store, ax.backend.worker.guest) } : {}),
+  ...(ax && axBrowser ? { axPlaywrightPreview: createBoundAxBrowserPreviewFrames(store, ax.backend.worker.client, ax.backend.worker.guest) } : {}),
 });
 const containers = () => execFileSync("docker", ["ps", "-aq", "--filter", `ancestor=${image}`], { encoding: "utf8" }).trim();
 const actorTasks: Array<{ taskId: string; ref: ReturnType<typeof taskAxSandboxRef>; actorUid: string }> = [];
@@ -240,9 +230,9 @@ async function command(note: string, id: number, status: TaskStatus) {
         previousProgress = progress;
       }
     }
-    const boundPublisher = independent && expectAxPreview ? axBrowserPublisherRef(task) : undefined;
+    const boundPublisher = axBrowser && expectAxPreview ? axBrowserPublisherRef(task) : undefined;
     if (ax && expectAxPreview && !previewSeen && task.status === "RUNNING" && task.runnerExecution?.phase === "running" &&
-        (independent ? boundPublisher !== undefined : task.runnerExecution.execution.playwright)) {
+        boundPublisher !== undefined) {
       const { execution } = task.runnerExecution;
       const response = await app.inject({ url: frameUrl, headers: viewerHeaders });
       if (response.statusCode === 200) {
@@ -261,10 +251,8 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert.equal(browserPreviewStatus, "ready");
         assert.equal(browserPreviewUrl, `/web/tasks/${taskId}/playwright-preview`);
         assert.equal((await app.inject({ url: browserPreviewUrl, headers: viewerHeaders })).statusCode, 200);
-        if (independent) {
-          previewPublisher = boundPublisher;
-          assert(previewPublisher && previewPublisher.name !== execution.task.name);
-        }
+        previewPublisher = boundPublisher;
+        assert(previewPublisher.name !== execution.task.name);
         if (status === "CANCELLED") {
           step = "cancel-running-browser";
           const processId = task.runnerExecution.processId;
@@ -303,12 +291,8 @@ async function command(note: string, id: number, status: TaskStatus) {
           assert.equal(cancel.json<{ cancelled: boolean }>().cancelled, true);
           cancelledExecution = { execution, processId };
         } else {
-          if (independent) {
-            assert(task.workspacePath);
-            await ax.backend.worker.guest.writeFile(execution.task, join(task.workspacePath, ".fixture-preview-observed"), "observed");
-          } else {
-            await ax.backend.worker.guest.writeFile(execution.task, execution.directory + "/browser-artifacts/.fixture-preview-observed", "observed");
-          }
+          assert(task.workspacePath);
+          await ax.backend.worker.guest.writeFile(execution.task, join(task.workspacePath, ".fixture-preview-observed"), "observed");
         }
         previewSeen = true;
       } else {
@@ -381,32 +365,24 @@ async function command(note: string, id: number, status: TaskStatus) {
       assert.equal(stopped.state, "PROCESS_STATE_EXITED");
       const receipt = await readAxExecutionReceipt(guest, execution);
       assert(receipt && receipt.exitCode === stopped.exitCode);
-      if (independent) {
-        step = "verify-cancelled-publisher-retirement";
-        assert(previewPublisher);
-        assert.equal(await ax.backend.worker.client.getTask(previewPublisher), undefined);
-        step = "verify-cancelled-publisher-artifacts";
-        const detail = await app.inject({ url: `/api/tasks/${taskId}`, headers: { ...viewerHeaders, cookie: ownerCookie } });
-        assert.equal(detail.statusCode, 200);
-        const opened = detail.json().browserArtifacts.operations.find((operation: { action?: string }) => operation.action === "open");
-        if (!opened?.screenshotUrl || !opened.videoUrl) {
-          await logBrowserOutcome(task, previewSeen);
-        }
-        assert(opened?.screenshotUrl && opened?.videoUrl);
-        step = "verify-cancelled-recording-playback";
-        const denied = await app.inject({ url: opened.videoUrl, headers: viewerHeaders });
-        assert.equal(denied.statusCode, 404);
-        const playback = await app.inject({ url: opened.videoUrl,
-          headers: { ...viewerHeaders, cookie: ownerCookie, range: "bytes=0-3" } });
-        assert.equal(playback.statusCode, 206);
-        assert.equal(playback.rawPayload.toString("hex"), "1a45dfa3");
-      } else {
-        await assert.rejects(async () => {
-          for await (const _ of guest.readFile(execution.task, execution.directory + "/browser-artifacts/.live-frame.jpg")) {
-            assert.fail("The cancelled browser still has a live frame");
-          }
-        }, isAxReadFileNotFoundError);
+      step = "verify-cancelled-publisher-retirement";
+      assert(previewPublisher);
+      assert.equal(await ax.backend.worker.client.getTask(previewPublisher), undefined);
+      step = "verify-cancelled-publisher-artifacts";
+      const detail = await app.inject({ url: `/api/tasks/${taskId}`, headers: { ...viewerHeaders, cookie: ownerCookie } });
+      assert.equal(detail.statusCode, 200);
+      const opened = detail.json().browserArtifacts.operations.find((operation: { action?: string }) => operation.action === "open");
+      if (!opened?.screenshotUrl || !opened.videoUrl) {
+        await logBrowserOutcome(task, previewSeen);
       }
+      assert(opened?.screenshotUrl && opened?.videoUrl);
+      step = "verify-cancelled-recording-playback";
+      const denied = await app.inject({ url: opened.videoUrl, headers: viewerHeaders });
+      assert.equal(denied.statusCode, 404);
+      const playback = await app.inject({ url: opened.videoUrl,
+        headers: { ...viewerHeaders, cookie: ownerCookie, range: "bytes=0-3" } });
+      assert.equal(playback.statusCode, 206);
+      assert.equal(playback.rawPayload.toString("hex"), "1a45dfa3");
       step = "verify-cancelled-browser-visibility";
       assert.equal((await app.inject({ url: frameUrl, headers: viewerHeaders })).statusCode, 404);
       assert.equal(await ax.backend.worker.db.axCredentialReservation.count({ where: { taskId } }), 0);
@@ -421,15 +397,13 @@ async function command(note: string, id: number, status: TaskStatus) {
       assert.equal(task.headSha, git.head);
       assert(task.workspacePath);
       if (ax && expectAxPreview) {
-        if (independent && !finishedTasks.has(taskId)) {
+        if (!finishedTasks.has(taskId)) {
           await sleep(250);
           continue;
         }
-        if (independent) {
-          if (!previewSeen) await logBrowserOutcome(task, previewSeen);
-          assert(previewPublisher);
-          assert.equal(await ax.backend.worker.client.getTask(previewPublisher), undefined);
-        }
+        if (!previewSeen) await logBrowserOutcome(task, previewSeen);
+        assert(previewPublisher);
+        assert.equal(await ax.backend.worker.client.getTask(previewPublisher), undefined);
         assert(previewSeen);
         assert.equal((await app.inject({ url: frameUrl, headers: viewerHeaders })).statusCode, 404);
       }
@@ -607,8 +581,7 @@ try {
       await releaseProvenActors(actorTasks);
       step = "start-browser-for-cancellation";
       await command("/plan approve", 103, "CANCELLED");
-      console.log(independent ? "AX Issue Worker retired the cancelled publisher and retained protected playback" :
-        "AX task browser fixture cancelled after a signed-in preview and verified the sealed browser exit");
+      console.log("AX Issue Worker retired the cancelled publisher and retained protected playback");
     } else {
       step = "approve-before-live-cancellation";
       const cancelled = await command("/plan approve", 103, "CANCELLED");
@@ -617,7 +590,7 @@ try {
       console.log("Cancelled an ordinary Docker Issue task with an active browser and removed its container, workspace and preview");
     }
   } else {
-    if (independent) {
+    if (axBrowser) {
       step = "release-before-publisher";
       await releaseProvenActors(actorTasks);
     }
@@ -628,7 +601,7 @@ try {
     if (ax) {
       step = "release-before-retry";
       assert.equal(actorTasks.length, 3);
-      await releaseProvenActors(independent ? actorTasks.slice(2) : actorTasks);
+      await releaseProvenActors(axBrowser ? actorTasks.slice(2) : actorTasks);
     }
     step = "retry-approval";
     const retry = await command("/plan approve", 104, "COMPLETED");
@@ -655,9 +628,8 @@ try {
           const saved = (task.payload as { axNativeResult?: unknown }).axNativeResult;
           const agent = readAxMrAgentResult((saved ?? null) as Parameters<typeof readAxMrAgentResult>[0]);
           // A later repo/commit stage owns the latest generic Guest checkpoint.
-          assert.equal(agent?.execution.playwright === true, !independent);
+          assert.notEqual(agent?.execution.playwright, true);
           assert.equal(agent?.exitCode === 0, task === retry);
-          if (task === failed && !independent) continue;
         }
         const browserStage = task === failed ? "first" : "retry";
         step = "verify-browser-manifest-" + browserStage;
@@ -665,104 +637,36 @@ try {
         if (!ax) execFileSync("sudo", ["chown", "-R", fixtureUid, taskDir]);
         const receipt = await readBrowserArtifacts(taskDir);
         assert(receipt.available);
-        if (ax && !independent) {
-          const opens = receipt.operations.filter(operation => operation.action === "open");
-          assert.equal(opens.length, 2);
-          assert.equal(new Set(opens.map(operation => operation.sessionId)).size, 2);
-          const [firstOpen] = opens;
-          assert(firstOpen);
-          for (const open of opens) {
-            assert(open.screenshotPath && open.videoPath);
-            assert.equal((await readFile(join(taskDir, open.screenshotPath))).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
-            assert.equal((await readFile(join(taskDir, open.videoPath))).subarray(0, 4).toString("hex"), "1a45dfa3");
-            assert(receipt.operations.some(operation => operation.sessionId === open.sessionId && operation.action === "end"));
-            execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-xerror", "-i", join(taskDir, open.videoPath),
-              "-map", "0:v:0", "-f", "null", "-"], { timeout: 30_000, stdio: ["ignore", "ignore", "pipe"] });
-          }
-          assert(receipt.operations.some(operation => operation.action === "fill" && Number.isFinite(operation.videoTimeMs)));
-
-          const headers = { cookie: ownerCookie };
-          const detail = await app.inject({ url: `/api/tasks/${task.id}`, headers });
-          assert.equal(detail.statusCode, 200);
-          const url = detail.json().browserArtifacts.operations.find((operation: { videoUrl?: string }) => operation.videoUrl)?.videoUrl;
-          assert.equal(typeof url, "string");
+        step = "verify-two-browser-recordings-" + browserStage;
+        const opens = receipt.operations.filter(operation => operation.action === "open");
+        assert.equal(opens.length, 2);
+        assert.equal(new Set(opens.map(operation => operation.sessionId)).size, 2);
+        const headers = { cookie: ownerCookie };
+        const detail = await app.inject({ url: `/api/tasks/${task.id}`, headers });
+        assert.equal(detail.statusCode, 200);
+        const published = detail.json().browserArtifacts.operations as Array<{ action: string; sessionId: string; videoUrl?: string }>;
+        for (const open of opens) {
+          assert(open.screenshotPath && open.videoPath?.endsWith("/videos/session.webm"));
+          const timeline = receipt.operations.filter(operation => operation.sessionId === open.sessionId);
+          assert(timeline.some(operation => operation.action === "end" && operation.status === "ok"));
+          assert(timeline.some(operation => operation.action === "fill" && Number.isFinite(operation.videoTimeMs)));
+          const png = await readFile(join(taskDir, open.screenshotPath));
+          assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+          execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-xerror", "-i", join(taskDir, open.videoPath),
+            "-map", "0:v:0", "-f", "null", "-"], { timeout: 30_000, stdio: ["ignore", "ignore", "pipe"] });
+          const url = published.find(operation => operation.sessionId === open.sessionId && operation.action === "open")?.videoUrl;
+          assert(url);
           assert.equal((await app.inject({ url })).statusCode, 401);
-          const partial = await app.inject({ url, headers: { ...headers, range: "bytes=0-3" } });
-          assert.equal(partial.statusCode, 206);
-          assert.equal(partial.headers["content-type"], "video/webm");
-          assert.match(String(partial.headers["content-range"]), /^bytes 0-3\/[1-9][0-9]+$/);
-          assert.equal(partial.rawPayload.toString("hex"), "1a45dfa3");
-          step = "verify-oversized-recording-keeps-screenshot";
-          const saved = (task.payload as { axNativeResult?: Parameters<typeof readAxMrAgentResult>[0] }).axNativeResult;
-          const agent = readAxMrAgentResult(saved ?? null);
-          assert(agent && ax.backend.worker);
-          const guest = ax.backend.worker.guest;
-          const execution = agent.execution;
-          const sessionRoot = execution.directory + "/browser-artifacts/sessions";
-          const oversizedVideoCapture = `
-            const { truncateSync } = require("node:fs");
-            const { join } = require("node:path");
-            const { execFileSync } = require("node:child_process");
-            const [root, id, session] = process.argv.slice(1);
-            truncateSync(join(root, session, "videos", "session.webm"), 32 * 1024 * 1024 + 1);
-            execFileSync("/usr/local/bin/node", ["/opt/ci-agent/ax-browser-screenshot.mjs", id, "playwright-v2"], { stdio: "inherit" });
-          `;
-          const capture = await guest.startProcess(execution.task, {
-            command: ["/usr/local/bin/node", "-e", oversizedVideoCapture, sessionRoot, execution.executionId, firstOpen.sessionId],
-            cwd: "/workspace", timeoutMs: 10_000,
-          });
-          const chunks: Buffer[] = [];
-          const { process } = await guest.followProcess(execution.task, capture.processId, {
-            timeoutMs: 10_000,
-            onOutput(stream, chunk) {
-              assert.equal(stream, "stdout");
-              chunks.push(chunk);
-            },
-          });
-          assert.equal(process.exitCode, 0);
-          const staged = await mkdtemp(join(root, "oversized-recording-"));
-          const capturePath = join(staged, "receipt");
-          await writeFile(capturePath, Buffer.concat(chunks));
-          assert(await stageAxPlaywrightTimeline(capturePath, staged));
-          const updated = await browserArtifactsWithUrls(staged, await readBrowserArtifacts(staged), path => path);
-          assert(updated.available);
-          const affected = updated.operations.find(operation => operation.sessionId === firstOpen.sessionId && operation.action === "open");
-          assert.equal(affected?.screenshotUrl, firstOpen.screenshotPath);
-          assert.equal(affected?.videoUrl, undefined);
-          assert(updated.operations.some(operation => operation.sessionId !== firstOpen.sessionId && operation.videoUrl));
-        } else {
-          step = "verify-two-browser-recordings-" + browserStage;
-          const opens = receipt.operations.filter(operation => operation.action === "open");
-          assert.equal(opens.length, 2);
-          assert.equal(new Set(opens.map(operation => operation.sessionId)).size, 2);
-          const headers = { cookie: ownerCookie };
-          const detail = await app.inject({ url: `/api/tasks/${task.id}`, headers });
-          assert.equal(detail.statusCode, 200);
-          const published = detail.json().browserArtifacts.operations as Array<{ action: string; sessionId: string; videoUrl?: string }>;
-          for (const open of opens) {
-            assert(open.screenshotPath && open.videoPath?.endsWith("/videos/session.webm"));
-            const timeline = receipt.operations.filter(operation => operation.sessionId === open.sessionId);
-            assert(timeline.some(operation => operation.action === "end" && operation.status === "ok"));
-            assert(timeline.some(operation => operation.action === "fill" && Number.isFinite(operation.videoTimeMs)));
-            const png = await readFile(join(taskDir, open.screenshotPath));
-            assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
-            execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-xerror", "-i", join(taskDir, open.videoPath),
-              "-map", "0:v:0", "-f", "null", "-"], { timeout: 30_000, stdio: ["ignore", "ignore", "pipe"] });
-            const url = published.find(operation => operation.sessionId === open.sessionId && operation.action === "open")?.videoUrl;
-            assert(url);
-            assert.equal((await app.inject({ url })).statusCode, 401);
-            assert.equal((await app.inject({ url, headers: { cookie: viewerCookie } })).statusCode, 404);
-            const playback = await app.inject({ url, headers: { ...headers, range: "bytes=0-3" } });
-            assert.equal(playback.statusCode, 206);
-            assert.equal(playback.headers["content-type"], "video/webm");
-            assert.match(String(playback.headers["content-range"]), /^bytes 0-3\/[1-9][0-9]+$/);
-            assert.equal(playback.rawPayload.toString("hex"), "1a45dfa3");
-          }
+          assert.equal((await app.inject({ url, headers: { cookie: viewerCookie } })).statusCode, 404);
+          const playback = await app.inject({ url, headers: { ...headers, range: "bytes=0-3" } });
+          assert.equal(playback.statusCode, 206);
+          assert.equal(playback.headers["content-type"], "video/webm");
+          assert.match(String(playback.headers["content-range"]), /^bytes 0-3\/[1-9][0-9]+$/);
+          assert.equal(playback.rawPayload.toString("hex"), "1a45dfa3");
         }
       }
-      console.log(independent ? "AX Issue Worker served preview and retained both recordings after publisher retirement" :
-        ax ? "AX task browser fixture published both operation timelines after the sealed Guest browser close" :
-          "Docker task browser fixture finalized two task-owned recordings before removing their containers");
+      console.log(axBrowser ? "AX Issue Worker served preview and retained both recordings after publisher retirement" :
+        "Docker task browser fixture finalized two task-owned recordings before removing their containers");
     }
     if (ax) {
       step = "release-actors";

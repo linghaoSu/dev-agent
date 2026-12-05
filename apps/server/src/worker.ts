@@ -340,8 +340,6 @@ export interface WorkerPreparationDependencies {
   retainedDockerReceipts?: Pick<RetainedDockerReceiptAssembly, "recover" | "releaseTerminal">;
   /** Explicit deployment or fixture admission for the disposable Docker Issue pilot. */
   dockerPlaywrightBrowser?: (task: Task) => BatchExecutionOptions["playwrightBrowser"];
-  /** Explicit admission for the ordinary native AX Issue pilot. */
-  axPlaywrightBrowser?: (task: Task) => BatchExecutionOptions["playwrightBrowser"];
   workspaceProvider?: WorkerWorkspaceProvider;
   /**
    * Present only with RUNNER_BACKEND=ax: the main backend is AX, and every agent task runs there. Without it (and without
@@ -1768,7 +1766,6 @@ export class Worker {
         const browserPolicy = this.config.playwrightBrowser;
         const allowedOrigins = browserPolicy?.projectOrigins[String(executionTask.project.id)];
         let playwrightBrowser: BatchExecutionOptions["playwrightBrowser"];
-        let useAxBrowserPublisher = false;
         if (!executionTask.containerId && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
           if (!ax) {
             playwrightBrowser = this.preparation.dockerPlaywrightBrowser?.(executionTask) ??
@@ -1778,12 +1775,9 @@ export class Worker {
                 ...(gitlabUserAuthConfigured(this.config) ? { preview: true as const } : {}),
               } : undefined);
           } else if (!ax.controlled && !this.config.taskControl && providerLaunch.resolved.provider === "default") {
-            const legacyPolicy = this.preparation.axPlaywrightBrowser?.(executionTask);
-            const publisherPolicy = browserPolicy && allowedOrigins && this.config.browserArtifactRoot ? {
+            playwrightBrowser = browserPolicy && allowedOrigins && this.config.browserArtifactRoot ? {
               origins: allowedOrigins, proxyUrl: browserPolicy.proxyUrl, chromiumSandbox: false, preview: true as const,
             } : undefined;
-            useAxBrowserPublisher = !legacyPolicy && publisherPolicy !== undefined;
-            playwrightBrowser = legacyPolicy ?? publisherPolicy;
           }
         }
         // Phase 2 2.3-1: the private files live under one execution's home, so each AX stage (a round of a handler
@@ -2056,7 +2050,7 @@ export class Worker {
             // reservation, no native credential file); the recorded route decides, so a recovered attempt keeps its path.
             const agentTaskRef = (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(executionTask);
             const nativeProvider = !isAxProviderRoute(providerResolvedFromTask(executionTask));
-            const nativePolicy = nativeProvider && useAxBrowserPublisher ? options.playwrightBrowser : undefined;
+            const nativePolicy = nativeProvider ? options.playwrightBrowser : undefined;
             const resumingNativeAgent = executionTask.runnerExecution?.execution.executionId ===
               taskAxAgentExecutionId(executionTask.id, axStage?.stage ?? "initial");
             const browserInput = { store: this.store, ax, config: this.config, taskId: executionTask.id, runOwner,
