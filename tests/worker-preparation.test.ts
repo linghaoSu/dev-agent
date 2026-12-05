@@ -1533,6 +1533,14 @@ describe("worker-owned task preparation", () => {
         | undefined;
       expect(runOptions?.continuation).toBeUndefined();
       const logText = (await store.getLogs(task.id)).map((log) => log.message).join("\n");
+      const credentialMount = { source: path.join(credentialsRoot, "cred-b"), destination: codexHome };
+      expect(runner.checkAuth).toHaveBeenCalledWith(expect.objectContaining({
+        env: expect.objectContaining({ RTK_INIT_ENABLED: "0", CODEGRAPH_INSTALL_ENABLED: "0" }),
+        volumeMounts: expect.arrayContaining([{ ...credentialMount, readOnly: true }]),
+      }), expect.anything());
+      expect(runner.executePrompt).toHaveBeenCalledWith(expect.objectContaining({
+        volumeMounts: expect.arrayContaining([{ ...credentialMount, readOnly: false }]),
+      }), expect.anything());
       expect(logText).toContain("Previous context was produced with a different credential");
     } finally {
       await rm(credentialsRoot, { recursive: true, force: true });
