@@ -100,13 +100,16 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 		Pid                  int
 		Content              string
 		Rebase               struct {
-			Source        string
-			Target        string
-			Candidate     string
-			Stale         string
-			UpdateCount   int
-			StaleRejected bool
-			RetryNoop     bool
+			Source                string
+			Target                string
+			Candidate             string
+			Stale                 string
+			UpdateCount           int
+			StaleRejected         bool
+			RetryNoop             bool
+			CandidateTree         string
+			InterruptedAfterPush  bool
+			RecoveredFromReadback bool
 		}
 		ReviewGit struct {
 			From              string
@@ -163,11 +166,13 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 		rebase.Candidate == rebase.Source || rebase.Candidate == rebase.Target ||
 		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(rebase.Target) ||
 		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(rebase.Candidate) ||
-		rebase.UpdateCount != 1 || !rebase.StaleRejected || !rebase.RetryNoop {
+		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(rebase.CandidateTree) ||
+		rebase.UpdateCount != 1 || !rebase.StaleRejected || !rebase.RetryNoop ||
+		!rebase.InterruptedAfterPush || !rebase.RecoveredFromReadback {
 		t.Fatalf("Invalid isolated rebase receipt: %+v", rebase)
 	}
-	t.Logf("AX rebase image=%s source=%s target=%s candidate=%s stale=%s source-updates=%d stale-rejected=%t retry-noop=%t",
-		image, rebase.Source, rebase.Target, rebase.Candidate, rebase.Stale, rebase.UpdateCount, rebase.StaleRejected, rebase.RetryNoop)
+	t.Logf("AX rebase image=%s source=%s target=%s candidate=%s stale=%s source-updates=%d stale-rejected=%t retry-noop=%t interrupted-after-push=%t recovered-from-readback=%t",
+		image, rebase.Source, rebase.Target, rebase.Candidate, rebase.Stale, rebase.UpdateCount, rebase.StaleRejected, rebase.RetryNoop, rebase.InterruptedAfterPush, rebase.RecoveredFromReadback)
 	cancelled, err := callActorPath(t, actor, "POST", "/stop-fixed-revision")
 	if err != nil {
 		t.Fatal(err)
