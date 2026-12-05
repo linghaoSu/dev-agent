@@ -247,7 +247,13 @@ async function testDockerLaunch(launch) {
     assert.equal(receipt.requests, (mode === "enabled" ? 2 : 1) + Number(Boolean(receipt.discovered)));
     return sha;
   } catch (error) {
-    throw new Error(`Docker ${mode}: ${receipt.failure ?? error.message}`);
+    const config = await readFile(path.join(codexHome, "config.toml"), "utf8").catch(() => "");
+    const configured = /^\[mcp_servers\.codegraph\]$/m.test(config);
+    const setup = String(error.stderr ?? "");
+    const install = setup.includes("codegraph install failed") ? "failed"
+      : setup.includes("codegraph is not installed") ? "missing-executable" : "no-install-error";
+    const stdio = await probeCodeGraphMcp(workspace, home);
+    throw new Error(`Docker ${mode}: configured=${configured}; install=${install}; stdio=${stdio}; ${receipt.failure ?? error.message}`);
   } finally {
     await rm(home, { recursive: true, force: true });
     await rm(workspace, { recursive: true, force: true });

@@ -1,6 +1,9 @@
 import type { AgentName } from "@ci-agent/shared";
 import type { BatchExecutionContinuation } from "./agent-runner.ts";
+import { buildClaudeCommand } from "./agents/claude.ts";
 import { buildCodexCommand } from "./agents/codex.ts";
+import { buildCursorCommand } from "./agents/cursor.ts";
+import { buildOpencodeCommand } from "./agents/opencode.ts";
 
 export { buildCodexEvidenceCommand, type CodexPrivateEvidenceModel } from "./agents/codex.ts";
 
@@ -64,82 +67,4 @@ export function buildRunnerCommand(options: RunnerCommandOptions): string[] {
     return buildOpencodeCommand(options.mode, options.workspace, options.executable, options.extraArgs ?? []);
   }
   return buildCursorCommand(options.mode, options.workspace, options.executable, options.extraArgs ?? []);
-}
-
-function buildClaudeCommand(mode: RunnerMode, executable = "claude", extraArgs: string[] = []): string[] {
-  const base = [
-    executable,
-    "--permission-mode",
-    "bypassPermissions",
-    "--dangerously-skip-permissions",
-    ...extraArgs,
-  ];
-
-  // Claude Code has no workspace flag; it works in cwd, which the runner
-  // wrapper (buildGitLabAuthPreflightRunnerCommand) sets to `workspace` for
-  // both modes. `--worktree <path>` is NOT that: it creates a new git worktree
-  // branched from the default branch, which would move an interactive fix
-  // session off the MR source branch.
-  if (mode === "interactive") {
-    return base;
-  }
-
-  // Claude Code rejects `-p --output-format stream-json` without --verbose.
-  return [...base, "-p", "--verbose", "--output-format", "stream-json"];
-}
-
-function buildOpencodeCommand(mode: RunnerMode, workspace: string, executable = "opencode", extraArgs: string[] = []): string[] {
-  if (mode === "interactive") {
-    // The TUI entrypoint accepts --model but not --variant (only `opencode run`
-    // does; the TUI prints usage and exits 1). The reasoning tier is therefore
-    // a non-interactive-only knob; a WebTTY session keeps the model pin.
-    return [executable, workspace, "--dangerously-skip-permissions", ...withoutFlag(extraArgs, "--variant")];
-  }
-
-  return [
-    executable,
-    "run",
-    "--dangerously-skip-permissions",
-    ...extraArgs,
-    "--format",
-    "json",
-    // `--format json` frames never name the model; the INFO log line
-    // `message=stream providerID=… modelID=…` on stderr is the only place
-    // opencode reports which model actually served a step.
-    "--print-logs",
-    "--log-level",
-    "INFO",
-    "--dir",
-    workspace,
-  ];
-}
-
-function buildCursorCommand(mode: RunnerMode, workspace: string, executable = "agent", extraArgs: string[] = []): string[] {
-  const base = [executable, "--disable-auto-update", "--workspace", workspace, ...extraArgs];
-  if (mode === "interactive") {
-    return base;
-  }
-  return [
-    ...base,
-    "--print",
-    "--force",
-    "--trust",
-    "--sandbox",
-    "disabled",
-    "--output-format",
-    "stream-json",
-  ];
-}
-
-/** Drops `flag` and the value that follows it from a `[--flag, value, …]` list. */
-function withoutFlag(args: string[], flag: string): string[] {
-  const result: string[] = [];
-  for (let i = 0; i < args.length; i += 1) {
-    if (args[i] === flag) {
-      i += 1;
-      continue;
-    }
-    result.push(args[i]!);
-  }
-  return result;
 }

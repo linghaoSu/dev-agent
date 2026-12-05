@@ -1,7 +1,7 @@
 import { codexForkFrame, codexStartedThreadId, tokenUsagePhaseLog, type RunnerExecutionCheckpoint, type SecretRedactor } from "@ci-agent/shared";
 import { type AxExecution, isAxGrpcNotFoundError, startAxExecution, followAxExecution, recoverAxExecution, readAxExecutionReceipt } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
-import { isAxTerminalCleanupStatus, type AxTerminalCleanupStatus, type CheckpointRunnerExecutionInput, type TaskQueueStore } from "./store.ts";
+import { isAxTerminalCleanupStatus, type AxTerminalCleanupStatus, type CheckpointRunnerExecutionInput, type TaskQueueStore } from "../../../store.ts";
 
 /** Called under the existing Task worker claim. An abort detaches observation;
  * explicit task cancellation must stop the saved remote process separately. */
