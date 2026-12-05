@@ -2,7 +2,7 @@ name: Verify isolated AX lifecycle
 
 on:
   pull_request:
-    branches: [main, codex/phase2-playwright-docker-owner, codex/ax-review-index-on-demand]
+    branches: [main, codex/phase2-playwright-docker-owner, codex/ax-review-index-on-demand, codex/review-view-resume-parity]
     paths:
       - '.github/workflows/ax-data-cache.yml'
       - 'fixtures/ax-cache/**'
