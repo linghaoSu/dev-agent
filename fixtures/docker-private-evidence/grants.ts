@@ -281,6 +281,11 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
     provider.closeAllConnections();
     provider.close();
   }
+  const socketScope = await database.create();
+  await verifySocketQuestion({
+    scope: socketScope, prompt: await promptFor(socketScope.taskId), imageId, grants: primary, database,
+  });
+  // Stateless admission ends by replacing the review view to verify stale selections are refused.
   await verifyStatelessQuestions({
     promptFor, imageId, grants: primary, database,
     providerAccess: {
@@ -290,10 +295,6 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
         return id === original.id || id === original.id + 1 ? { ...original, id } : undefined;
       } },
     },
-  });
-  const socketScope = await database.create();
-  await verifySocketQuestion({
-    scope: socketScope, prompt: await promptFor(socketScope.taskId), imageId, grants: primary, database,
   });
   console.log("docker-private-responses fixed_owner_and_diff=verified two_connections=one_grant revoked=denied expired=denied settlement=verified relay=exact reauthorized_after_upload=verified opaque_continuation=denied upload_slot=verified upstream_cancelled=verified slow_auth_revoke=verified encoded_prompt=verified");
 }
