@@ -147,7 +147,6 @@ try {
   assert.equal(focusedFrame.subarray(0, 2).toString("hex"), "ffd8");
   assert.notDeepEqual(focusedFrame, initialFrame);
   await cli(["focus", initialPage.id]);
-  await cli(["click", "#go"]);
   await waitForPageFrame(initialPage.id);
 
   const timeline = (await readFile(path.join(sessionsDir, status.sessionId, "timeline.jsonl"), "utf8")).trimEnd().split("\n");
@@ -167,6 +166,15 @@ try {
   await cli(["open", fixtureUrl]);
   const replacement = JSON.parse((await cli(["status"])).stdout);
   assert(replacement.active && replacement.sessionId !== reopened.sessionId);
+  await cli(["click", "#popup"]);
+  const pages = JSON.parse((await cli(["pages"])).stdout);
+  const focused = pages.find(page => page.url === popupUrl);
+  assert(focused);
+  await cli(["focus", focused.id]);
+  const original = launchedBrowser.contexts()[0].pages().find(page => page.url() === fixtureUrl);
+  assert(original);
+  await original.close();
+  assert.equal(JSON.parse((await cli(["title"])).stdout).title, "Focused pop-up");
   owner.abort();
   const stopped = await supervisor.close();
   assert.equal(stopped.videoPath, "sessions/" + replacement.sessionId + "/videos/session.webm");

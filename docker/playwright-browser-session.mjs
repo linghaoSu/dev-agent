@@ -84,6 +84,7 @@ export async function openPlaywrightBrowserSession(chromium, {
   let page;
   let recordingPage;
   let frame;
+  let recordingFrame;
   let frameTimer;
   let frameRead;
   const pageIds = new WeakMap();
@@ -127,7 +128,7 @@ export async function openPlaywrightBrowserSession(chromium, {
   function selectPage(target) {
     if (target === page) return;
     page = target;
-    frame = undefined;
+    frame = target === recordingPage ? recordingFrame : undefined;
     scheduleFocusedFrame();
   }
 
@@ -163,14 +164,14 @@ export async function openPlaywrightBrowserSession(chromium, {
     await frameRead;
     const endTimeMs = Math.round(performance.now() - startedAt);
     let finalizedVideo;
-    if (recordVideo || captureFrames) {
+    if ((recordVideo || captureFrames) && !recordingPage.isClosed()) {
+      await attempt(() => timedClose(recordingPage.screencast.stop(), "Browser screencast did not stop"));
+    }
+    if (videoPath) {
       await attempt(async () => {
-        await timedClose(recordingPage.screencast.stop(), "Browser screencast did not stop");
-        if (videoPath) {
-          if ((await stat(stagedVideo)).size === 0) throw new Error("Browser recording is empty");
-          await rename(stagedVideo, path.join(artifactRoot, videoPath));
-          finalizedVideo = videoPath;
-        }
+        if ((await stat(stagedVideo)).size === 0) throw new Error("Browser recording is empty");
+        await rename(stagedVideo, path.join(artifactRoot, videoPath));
+        finalizedVideo = videoPath;
       });
     }
     await attempt(() => appendOperation({
@@ -288,7 +289,11 @@ export async function openPlaywrightBrowserSession(chromium, {
     if (recordVideo || captureFrames) {
       await withTimeout(page.screencast.start({
         ...(recordVideo ? { path: stagedVideo } : {}),
-        ...(captureFrames ? { onFrame: next => rememberFrame(recordingPage, next.data) } : {}),
+        ...(captureFrames ? { onFrame: ({ data }) => {
+          if (closing || data.length > MAX_FRAME_BYTES) return;
+          recordingFrame = { data, pageId: pageId(recordingPage) };
+          rememberFrame(recordingPage, data);
+        } } : {}),
         size: { width: 960, height: 540 },
       }), START_TIMEOUT_MS, "Browser screencast did not start");
     }
