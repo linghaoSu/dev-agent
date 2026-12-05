@@ -1,17 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { TerminalResizePreparation } from "@ci-agent/runner/src/agent-runner.ts";
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
-import { isAxReadFileNotFoundError, planAxExecution, uploadAxExecution, startAxExecution, followAxExecution, recoverAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
+import { AX_INTERACTIVE_HANDOFF, isAxReadFileNotFoundError, planAxExecution, uploadAxExecution, startAxExecution, followAxExecution, recoverAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxSessionCheckpoint } from "../../../ax-session-runtime.ts";
 import { assertAxSessionTerminalState, type AxSessionPtyBinding, type AxSessionTerminalState } from "./terminal-state.ts";
 
 const MANIFEST = "/opt/ci-agent/codex-controlled-image-pins.json", MODULE = "/opt/ci-agent/ax-session-pty.mjs";
 const NODE = "/usr/local/bin/node";
 const NODE_ATTESTATION_TIMEOUT_MS = 60_000;
+const TERMINAL_HANDOFF_TIMEOUT_MS = 30_000;
 const digest = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
 type Pins = { moduleHash: string; sttyHash: string; nodeHash: string; nativeHash: string; nativePath: string };
-type PreparationStage = "ownership" | "pending-readback" | "manifest" | "image-pins" | "wrapper" | "probe-launch" | "probe-result" | "binding";
+type PreparationStage = "ownership" | "pending-readback" | "manifest" | "image-pins" | "wrapper" | "native-handoff" | "probe-launch" | "probe-result" | "binding";
 const ptyProcessKinds = ["shell", "script", "node", "native", "other"] as const;
 type PtyProcessKind = typeof ptyProcessKinds[number];
 type PtyChainStep = { parent: PtyProcessKind; counts: Record<PtyProcessKind, number> };
@@ -53,6 +55,7 @@ export async function recoverAxSessionTerminalResize(guest: AxGuestClient, termi
 /** Scope is supplied by the Session coordinator, never by a terminal frame. */
 export function createAxSessionTerminal(input: {
   guest: AxGuestClient; cwd: string;
+  handoff?: string;
   checkpoint: () => AxSessionCheckpoint;
   save: (terminal: AxSessionTerminalState) => Promise<void>;
   assertOpen: () => Promise<void>;
@@ -73,9 +76,9 @@ export function createAxSessionTerminal(input: {
       throw new Error("AX Session terminal wrapper identity is unconfirmed");
     return p;
   };
-  const read = async (filename: string, limit: number, signal: AbortSignal) => {
+  const read = async (filename: string, limit: number, signal: AbortSignal, task = state().execution.task) => {
     const chunks: Buffer[] = []; let size = 0;
-    for await (const b of input.guest.readFile(state().execution.task, filename, signal)) {
+    for await (const b of input.guest.readFile(task, filename, signal)) {
       size += b.length; if (size > limit) throw new Error("AX Session terminal image evidence is too large"); chunks.push(b);
     }
     return Buffer.concat(chunks);
@@ -123,6 +126,28 @@ export function createAxSessionTerminal(input: {
     const previous = cp.terminalPty, operation = previous ? "inspect" : "bind";
     if (previous && (previous.image !== image || previous.manifestHash !== manifestHash || !isDeepStrictEqual(previous.binding.scope, scope)))
       throw new Error("AX Session terminal birth or image changed; refusing rebinding");
+    if (!previous && input.handoff !== undefined) {
+      diagnostic.stage = "native-handoff";
+      const expected = Buffer.from(input.handoff);
+      const marker = `${cp.execution.directory}/private/${AX_INTERACTIVE_HANDOFF}`;
+      const waiting = AbortSignal.any([signal, AbortSignal.timeout(TERMINAL_HANDOFF_TIMEOUT_MS)]);
+      // This file comes from the sealed request and only schedules the probe.
+      // The live wrapper and the image-pinned Guest proof still bind identity.
+      for (;;) {
+        waiting.throwIfAborted();
+        let observed: Buffer;
+        try { observed = await read(marker, expected.length, waiting, cp.execution.task); }
+        catch (error) {
+          if (!isAxReadFileNotFoundError(error)) throw error;
+          await delay(200, undefined, { signal: waiting });
+          continue;
+        }
+        if (!observed.equals(expected)) throw new Error("AX Session terminal handoff is unconfirmed");
+        break;
+      }
+      await guard();
+      if (!isDeepStrictEqual(before, await wrapper())) throw new Error("AX Session terminal wrapper changed before binding");
+    }
     signal.throwIfAborted();
     diagnostic.stage = "probe-launch";
     const probe = await input.guest.startProcess(cp.execution.task, {

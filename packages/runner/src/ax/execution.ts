@@ -38,6 +38,8 @@ export interface AxExecutionUpload {
 
 /** Name of the proxy input file inside the upload directory (see AxExecutionInput.socksProxyUrl). */
 export const AX_SOCKS_PROXY_INPUT = "socks-proxy-url";
+export const AX_INTERACTIVE_HANDOFF = "terminal-handoff";
+const AX_INTERACTIVE_HANDOFF_PENDING = AX_INTERACTIVE_HANDOFF + ".pending";
 
 export function axExecutionDirectory(workspace: string, executionId: string): string {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(executionId) || !validAbsolutePath(workspace)) throw new Error("Invalid AX execution identity or workspace");
@@ -194,6 +196,7 @@ export async function prepareAxInteractiveExecution(
   input: Omit<RunnerCommandOptions, "mode" | "supportsYolo"> & {
     executionId: string; executionRoot: string; projectPath: string; sourceBranch?: string;
     env?: Record<string, string>; privateFiles?: AxPrivateFile[]; socksProxyUrl?: string;
+    terminalHandoff?: string;
   },
   signal?: AbortSignal,
 ): Promise<AxExecution> {
@@ -212,10 +215,23 @@ export function planAxInteractiveExecution(task: AxTaskRef, input: Parameters<ty
   // process and keep writing the private history after StopProcess returns.
   // Keep the app-server in the TUI process; the Compose command is unchanged.
   if (input.agent === "codex") nativeCommand.splice(1, 0, "--no-daemon");
-  const command = withAxNodeGypCache(buildInteractiveRunnerCommand(nativeCommand, input.workspace), path.posix.join(directory, "private"));
+  const privateHome = path.posix.join(directory, "private");
+  const privateFiles = [...(input.privateFiles ?? [])];
+  let launchCommand = nativeCommand;
+  if (input.terminalHandoff !== undefined) {
+    if (input.agent !== "codex" || !/^[a-f0-9]{32}$/.test(input.terminalHandoff)) throw new Error("Invalid AX Session terminal handoff");
+    privateFiles.push({ path: AX_INTERACTIVE_HANDOFF_PENDING, content: input.terminalHandoff });
+    // The ordinary interactive wrapper runs its preflight before exec'ing
+    // this command. Move the exact sealed marker atomically, then replace this
+    // shell with the normal launcher. An unavailable hint does not stop Codex.
+    const publishAndExec = ['/usr/bin/mv -T -- "$1" "$2" 2>/dev/null || :', "shift 2", 'exec "$@"'].join("\n");
+    launchCommand = ["/bin/sh", "-c", publishAndExec, "ax-terminal-handoff",
+      path.posix.join(privateHome, AX_INTERACTIVE_HANDOFF_PENDING), path.posix.join(privateHome, AX_INTERACTIVE_HANDOFF), ...nativeCommand];
+  }
+  const command = withAxNodeGypCache(buildInteractiveRunnerCommand(launchCommand, input.workspace), privateHome);
   return planAxExecution(task, {
     executionId: input.executionId, workspace: input.executionRoot, cwd: input.workspace, command,
-    stdinMode: "interactive", privateFiles: input.privateFiles ?? [],
+    stdinMode: "interactive", privateFiles,
     ...(input.socksProxyUrl !== undefined ? { socksProxyUrl: input.socksProxyUrl } : {}),
     env: { GITLAB_PROJECT: input.projectPath,
       ...(input.sourceBranch ? { GITLAB_PROJECT_BRANCH: input.sourceBranch } : {}),
