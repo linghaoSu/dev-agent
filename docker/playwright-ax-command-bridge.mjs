@@ -40,7 +40,8 @@ async function agentRelay() {
     active = socket;
     socket.setTimeout(145_000, () => socket.destroy());
     try {
-      const request = JSON.parse(await readBytes(socket, maximumRequest));
+      // Read the client's FIN without closing the writable half used for the reply.
+      const request = JSON.parse(await readBytes(socket.iterator({ destroyOnReturn: false }), maximumRequest));
       if (request?.taskId !== taskId || request?.token !== token || !isCommand(request?.argv)) {
         return socket.end(JSON.stringify(invalid));
       }
