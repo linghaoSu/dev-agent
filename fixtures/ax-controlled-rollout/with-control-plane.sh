@@ -50,9 +50,20 @@ openssl x509 -req -days 1 -in "$tmp/leaf.csr" -CA "$tmp/image/fixture-ca.crt" -C
 kubectl_kind -n "$namespace" create secret generic native-wire-tls --from-file=leaf.key="$tmp/leaf.key" --from-file=leaf.pem="$tmp/leaf.pem"
 kubectl_kind -n "$namespace" create configmap native-wire-code --from-file=native-wire.mjs="$fixture_source/native-wire.mjs"
 
+if [[ "${FIXTURE_SELENIUM_WORKER:-}" == 1 ]]; then
+  cp "$fixture_source/../ax-selenium-worker/codex.mjs" "$tmp/image/fixture-selenium-codex"
+  cp "$fixture_source/../../docker/ci-agent-selenium.mjs" "$tmp/image/selenium-cdp-cli"
+  cp "$fixture_source/../../docker/selenium-mp4.mjs" "$tmp/image/selenium-mp4.mjs"
+  [[ "${FIXTURE_BROWSER_GRID:-}" =~ ^http://([0-9]+[.]){3}[0-9]+:4444/wd/hub$ ]]
+  printf "%s\n" "$FIXTURE_BROWSER_GRID" > "$tmp/image/fixture-grid-direct"
+fi
 runner_tag=localhost:5001/ax-controlled-rollout-native:fixture
 docker build --network none --platform linux/amd64 --build-arg "AX_BASE=$AX_ROLLOUT_NATIVE_BASE" \
   --label "org.opencontainers.image.revision=$GITHUB_SHA" -f "$fixture_source/Dockerfile" -t "$runner_tag" "$tmp/image"
+if [[ "${FIXTURE_SELENIUM_WORKER:-}" == 1 ]]; then
+  docker build --network none --platform linux/amd64 --build-arg "AX_BASE=$runner_tag" \
+    -f "$fixture_source/../ax-selenium-worker/Dockerfile" -t "$runner_tag" "$tmp/image"
+fi
 docker push "$runner_tag"
 AX_RUNNER_IMAGE=$(docker image inspect --format '{{index .RepoDigests 0}}' "$runner_tag")
 [[ "$AX_RUNNER_IMAGE" =~ ^localhost:5001/ax-controlled-rollout-native@sha256:[a-f0-9]{64}$ ]]
@@ -119,6 +130,7 @@ spec:
         - name: git-fixture
           image: $AX_RUNNER_IMAGE
           command: ["node", "/opt/fixture/git-fixture.mjs"]
+          env: [{name: FIXTURE_SELENIUM_WORKER, value: "${FIXTURE_SELENIUM_WORKER:-0}"}]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
           readinessProbe: {httpGet: {path: /receipt, port: $wire_receipt_port}}
           volumeMounts:
@@ -141,7 +153,10 @@ spec:
   selector: {app: native-wire}
   ports: [{port: 8080}]
 YAML
-if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
+if [[ "${FIXTURE_SELENIUM_WORKER:-}" == 1 ]]; then
+  [[ "${FIXTURE_BROWSER_HOST:-}" =~ ^([0-9]+[.]){3}[0-9]+$ ]]
+  printf -v egress '{"hostnames":["git-fixture.ax-controlled-rollout.svc.cluster.local"],"cidrs":["%s/32"]}' "$FIXTURE_BROWSER_HOST"
+elif [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
   socks_wire=true
   wire_receipt_port=8081
   # The Guest connects to this disposable SOCKS Service. Its response is
@@ -330,6 +345,10 @@ if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
   cp "$fixture_source/check-egress.go" "$GITHUB_WORKSPACE/substrate/controlled-rollout-check-egress.go"
   (cd "$GITHUB_WORKSPACE/substrate" && timeout --kill-after=5s 90s go build -o "$tmp/check-egress" controlled-rollout-check-egress.go)
   timeout --kill-after=5s 30s "$tmp/check-egress" --initialize
+  if [[ "${FIXTURE_SELENIUM_WORKER:-}" == 1 ]]; then
+    TASK_CONTROL_ENABLED=false timeout --kill-after=5s 10m pnpm exec tsx "$fixture_source/../ax-selenium-worker/worker.mts"
+    exit
+  fi
   unset AX_HTTP_PROXY
   (umask 077; printf '%s\n' 'socks5h://native-wire.ax-controlled-rollout.svc.cluster.local:8080' > "$tmp/synthetic-socks")
   export AX_SOCKS_PROXY_FILE="$tmp/synthetic-socks"
