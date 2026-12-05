@@ -23,7 +23,7 @@ import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const artifactRoot = await mkdtemp(join(tmpdir(), "ax-publisher-artifacts-"));
-const config = loadConfig({ ...process.env, TASK_CONTROL_ENABLED: "false", RUNNER_BACKEND: "ax",
+const config = loadConfig({ ...process.env, TASK_CONTROL_ENABLED: "false", RUNNER_BACKEND: "ax", RUNNER_AX_PROJECTS: "",
   GITLAB_OAUTH_CLIENT_ID: "preview-fixture", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-preview-fixture",
   PUBLIC_BASE_URL: "https://preview-fixture.example", BROWSER_ARTIFACT_ROOT: artifactRoot,
 });
