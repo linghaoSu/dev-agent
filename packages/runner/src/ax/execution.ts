@@ -5,7 +5,8 @@ import type { AxExecutionIdentity } from "@ci-agent/shared";
 import { validateAxTaskRef, type AxTaskRef } from "./client.ts";
 import { AxGuestClient, type AxOutputOffsets } from "./guest.ts";
 import { buildCodexEvidenceCommand, buildRunnerCommand, type RunnerCommandOptions } from "../commands.ts";
-import { buildGitLabAuthPreflightRunnerCommand, buildInteractiveRunnerCommand, playwrightTaskOwnerArgs, type PlaywrightTaskBrowserPolicy } from "../docker-runner.ts";
+import { buildGitLabAuthPreflightRunnerCommand, buildInteractiveRunnerCommand, playwrightTaskOwnerArgs } from "../launch-command.ts";
+import type { RunnerPlaywrightPolicy } from "../agent-runner.ts";
 import { withAxNodeGypCache } from "./node-gyp-cache.ts";
 export { axNodeGypCacheInitialization, withAxNodeGypCache } from "./node-gyp-cache.ts";
 
@@ -58,7 +59,7 @@ export async function prepareAxAgentExecution(
   input: Omit<RunnerCommandOptions, "mode" | "supportsYolo"> & {
     executionId: string; executionRoot: string; projectPath: string; sourceBranch?: string; prompt: string;
     installNativeCodeGraph?: boolean;
-    playwrightBrowser?: PlaywrightTaskBrowserPolicy & { taskId: string };
+    playwrightBrowser?: RunnerPlaywrightPolicy & { taskId: string };
     env?: Record<string, string>; privateFiles?: AxPrivateFile[]; socksProxyUrl?: string;
   },
   signal?: AbortSignal,

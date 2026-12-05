@@ -13,6 +13,7 @@ on:
       - "docker/ax-execute.mjs"
       - "apps/server/src/ax-task-agent.ts"
       - "packages/runner/src/ax/execution.ts"
+      - "packages/runner/src/launch-command.ts"
       - "packages/runner/src/docker-runner.ts"
       - "packages/runner/src/commands.ts"
       - "packages/runner/src/agents/**"

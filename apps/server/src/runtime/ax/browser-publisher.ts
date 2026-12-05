@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { validateAxTaskRef, type AxClient, type AxTask, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import { isAxReadFileNotFoundError } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
-import type { PlaywrightTaskBrowserPolicy } from "@ci-agent/runner/src/docker-runner.ts";
+import type { RunnerPlaywrightPolicy } from "@ci-agent/runner";
 import type { Task } from "@ci-agent/shared";
 import { activePlaywrightPreviewLease, type PlaywrightPreviewFrameSource, type PlaywrightPreviewLease } from "../../ports/playwright-preview.ts";
 import { savedRunnerRoute } from "../../runner-route.ts";
@@ -102,7 +102,7 @@ export async function startAxBrowserPublisher(input: {
   guest: Pick<AxGuestClient, "startProcess" | "getProcess" | "followProcess" | "writeProcessInput" | "stopProcess">;
   lease: PlaywrightPreviewLease;
   ref: AxTaskRef;
-  policy: PlaywrightTaskBrowserPolicy;
+  policy: RunnerPlaywrightPolicy;
   timeoutMs: number;
   signal?: AbortSignal;
 }): Promise<{ env: Record<string, string>; close(): Promise<void> }> {

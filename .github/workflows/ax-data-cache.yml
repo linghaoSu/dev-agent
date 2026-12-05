@@ -80,6 +80,7 @@ on:
       - 'apps/server/src/modules/project-profile/*symbol*.ts'
       - 'docker/ci-agent-goindex/**'
       - 'docker/ci-agent-code-index.mjs'
+      - 'packages/runner/src/launch-command.ts'
       - 'packages/runner/src/docker-runner.ts'
       - 'packages/runner/src/commands.ts'
       - 'packages/runner/src/agents/**'
@@ -219,7 +220,7 @@ jobs:
             apps/server/src/worker.ts apps/server/src/task-queue.ts ':(glob)apps/server/src/task-control*.ts'
             apps/server/src/ax-task-controlled-agent.ts apps/server/src/gitlab-context.ts tests/helpers/enforce-worker.ts
             apps/server/src/credential-resolver.ts apps/server/src/credential-storage.ts apps/server/src/workspace.ts
-            packages/gitlab/src/client.ts packages/runner/src/docker-runner.ts
+            packages/gitlab/src/client.ts packages/runner/src/docker-runner.ts packages/runner/src/launch-command.ts
             ':(glob)packages/runner/src/ax/substrate-read*'
             scripts/github-build-image.sh docker/postgres.Dockerfile
             apps/server/prisma/schema.prisma apps/server/prisma/migrations/migration_lock.toml
@@ -264,7 +265,7 @@ jobs:
                 fixtures/ax-controlled-rollout/with-control-plane.sh)
               native=$(path_changed fixtures/ax-controlled-rollout/webtty-session.mts docker/ax-session-pty.mjs \
                 apps/server/src/session.ts apps/server/src/session-terminal-replay.ts apps/server/src/runtime/ax/session \
-                packages/runner/src/terminal-resize.ts)
+                packages/runner/src/terminal-resize.ts packages/runner/src/launch-command.ts)
               playwright=$(path_changed fixtures/docker-issue-plan apps/server/src/runtime/ax/browser-artifact.ts \
                 apps/server/src/http/playwright-preview.ts \
                 apps/server/src/app.ts apps/server/src/http/task-detail.ts apps/server/src/index.ts \
@@ -273,7 +274,7 @@ jobs:
                 apps/server/src/runtime/ax/worker-browser.ts \
                 apps/server/src/runtime/ax/playwright-timeline.ts \
                 apps/server/src/worker.ts apps/server/src/ax-task-agent.ts apps/server/src/runtime/ax/execution \
-                packages/runner/src/ax/execution.ts packages/runner/src/docker-runner.ts \
+                packages/runner/src/ax/execution.ts packages/runner/src/docker-runner.ts packages/runner/src/launch-command.ts \
                 docker/ax-execute.mjs docker/ax-browser-screenshot.mjs docker/ax-runner.Dockerfile docker/runner.Dockerfile \
                 ':(glob)docker/playwright-*.mjs' docker/ci-agent-playwright.mjs docker/playwright-runtime)
               incremental=$(path_changed fixtures/incremental-review-parity apps/server/src/ax-review-code-index.ts \

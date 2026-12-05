@@ -31,6 +31,7 @@ on:
       - 'packages/gitlab/src/**'
       - 'packages/runner/src/commands.ts'
       - 'packages/runner/src/agents/**'
+      - 'packages/runner/src/launch-command.ts'
       - 'packages/runner/src/docker-runner.ts'
       - 'pnpm-lock.yaml'
   workflow_dispatch:

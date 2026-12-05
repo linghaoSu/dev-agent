@@ -1,5 +1,5 @@
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
-import type { PlaywrightTaskBrowserPolicy } from "@ci-agent/runner/src/docker-runner.ts";
+import type { RunnerPlaywrightPolicy } from "@ci-agent/runner";
 import type { AppConfig } from "../../config.ts";
 import { activePlaywrightPreviewLease, type PlaywrightPreviewLease } from "../../ports/playwright-preview.ts";
 import type { TaskStore } from "../../store.ts";
@@ -22,7 +22,7 @@ interface WorkerBrowserInput {
 
 export async function startWorkerAxBrowser(input: WorkerBrowserInput & {
   ax: WorkerAxRuntime;
-  policy: PlaywrightTaskBrowserPolicy;
+  policy: RunnerPlaywrightPolicy;
 }) {
   const { store, ax, taskId, runOwner, agent, policy, signal } = input;
   const lease = activePlaywrightPreviewLease(await store.getTask(taskId));

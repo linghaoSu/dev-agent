@@ -34,7 +34,7 @@ import { randomUUID } from "node:crypto";
 import { copyFile, lstat, mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-/** Written by the runner preflight after a CodeGraph step exits 0 (docker-runner.ts codeGraphPreflightScript). */
+/** Written by the runner preflight after a CodeGraph step exits 0 (runner launch-command.ts). */
 export const CODEGRAPH_READY_MARKER = "ci-agent-ready";
 /**
  * Written by the server after it seeded a workspace. A seeded index is
