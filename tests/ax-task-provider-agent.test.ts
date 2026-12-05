@@ -32,7 +32,7 @@ vi.mock("../apps/server/src/ax-credential-reservation.ts", async (original) => (
   releaseAxUnstartedCredentialReservation: h.unstarted, restoreAxNativeAgentResult: h.restore, recordAxProviderAgentResult: h.record,
   // Their real transactions run against PostgreSQL in ax-credential-reservation.integration.test.ts.
   restoreAxProviderAgentResult: h.restoreProvider }));
-vi.mock("../apps/server/src/ax-workspace-writer.ts", async (original) => ({ ...await original<object>(),
+vi.mock("../apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts", async (original) => ({ ...await original<object>(),
   acquireAxWorkspaceWriter: h.acquireWriter, releaseAxWorkspaceWriter: h.releaseWriter, findAxWorkspaceWriterRow: h.findWriter,
   // The saved result's own shape is checked against PostgreSQL in ax-credential-reservation.integration.test.ts.
   readAxMrAgentResult: h.readResult }));
