@@ -13,7 +13,7 @@ import type { CredentialAttributionWithMethod } from "../../apps/server/src/cred
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { createLocalDockerControlledDriver } from "../../apps/server/src/task-control-runtime.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
-import { reconcileProcessTasks, reconcileReportRetries } from "../../apps/server/src/reconciliation.ts";
+import { reconcileProcessTasks, reconcileRetainedDockerReportRetries } from "../../apps/server/src/reconciliation.ts";
 import type { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { prepareDockerRetainedExecAssembly } from "../../apps/server/src/runtime/docker/retained-exec-assembly.ts";
 import { retainedExecCommandHash } from "../../apps/server/src/runtime/docker/retained-exec-receipt.ts";
@@ -81,13 +81,14 @@ async function runReceiptWorker(config: ReturnType<typeof loadConfig>, workspace
   const queue = createTaskQueue(undefined);
   const enqueueReportRetry = queue.enqueueReportRetry.bind(queue);
   let reportEnqueueAttempts = 0;
-  if (!original) queue.enqueueReportRetry = async (id, delayMs) => {
+  if (!original) queue.enqueueReportRetry = async (id, delayMs, options) => {
     if (id === taskId && delayMs === 0) {
       assert.equal((await store.getTask(id))?.reportStatus, "PENDING");
       assert.equal(await db.dockerRetainedReviewTranscript.count({ where: { taskId: id } }), 1);
       if (++reportEnqueueAttempts === 1) throw new Error("Synthetic loss of first post-commit report enqueue");
+      assert.deepEqual(options, { recover: true });
     }
-    await enqueueReportRetry(id, delayMs);
+    await enqueueReportRetry(id, delayMs, options);
   };
   const worker = createWorkerForQueue({
     config, store, runner: new DockerAgentRunner(), reporter, workspaceProvider, gitlabClient, queue, retainedDockerReceipts: paired,
@@ -106,10 +107,7 @@ async function runReceiptWorker(config: ReturnType<typeof loadConfig>, workspace
         return;
       }
       assert.equal(reportEnqueueAttempts, 1);
-      await reconcileReportRetries({
-        store: { listRecoverableReportTasks: async () => (await store.listRecoverableReportTasks()).filter(task => task.id === id),
-          updateTask: store.updateTask.bind(store) }, queue,
-      });
+      await reconcileRetainedDockerReportRetries(db, queue);
     },
     async processReportRetry(id, now) {
       await worker.processReportRetry(id, now);
