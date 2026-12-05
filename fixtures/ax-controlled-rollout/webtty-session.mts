@@ -369,28 +369,32 @@ export async function verifyHostedWebtty(input: {
     assert(!next.hasReply("WEBTTY_FIXTURE_RESPONSE"));
     const prompt = "WEBTTY_FIXTURE_REQUEST";
     terminalInput = { processId: after.processId, task: after.execution.task };
-    async function writeTerminal(data: string, label: string) {
+    async function writeTerminal(connection: ReturnType<typeof attach>, data: string, label: string) {
       const index = inputWrites.length;
-      next.send({ type: "input", data });
+      connection.send({ type: "input", data });
       await until(label, () => {
         const state = inputWrites[index]?.state;
         assert.notEqual(state, "failed", "Guest rejected the WebTTY input");
         return state === "confirmed" || undefined;
       });
     }
-    // This fixture creates a fresh, untrusted synthetic repository. Read the
-    // rendered screen: reconnect replays terminal output containing old prompts.
+    async function trustSyntheticWorkspace(connection: ReturnType<typeof attach>) {
+      await writeTerminal(connection, "1", "Guest confirmed the trust option selection");
+      await writeTerminal(connection, "\r", "Guest confirmed the explicit trust choice");
+    }
+    const showsTrust = (connection: ReturnType<typeof attach>) =>
+      connection.hasVisibleText(trustPrompt) && connection.hasVisibleText(trustOption);
+    // Reconnect replays terminal output containing old prompts, so read the rendered screen.
     await until("visible synthetic workspace trust prompt", () =>
-      next.hasVisibleText(trustPrompt) && next.hasVisibleText(trustOption) || undefined, 45_000);
-    await writeTerminal("1", "Guest confirmed the trust option selection");
-    await writeTerminal("\r", "Guest confirmed the explicit trust choice");
+      showsTrust(next) || undefined, 45_000);
+    await trustSyntheticWorkspace(next);
     await until("visible Codex composer after trust", () =>
       !next.hasVisibleText(trustPrompt) && next.hasVisibleText(composer) || undefined, 45_000);
     wireBeforeInput = await inspectModelWire();
-    await writeTerminal(prompt, "Guest confirmed the complete WebTTY input");
+    await writeTerminal(next, prompt, "Guest confirmed the complete WebTTY input");
     await until("Codex rendered the complete draft", () => next.hasVisibleText(prompt) || undefined);
     await sleep(pasteEnterWindowMs);
-    await writeTerminal("\r", "Guest confirmed the WebTTY prompt submission");
+    await writeTerminal(next, "\r", "Guest confirmed the WebTTY prompt submission");
     await until("native model received the submitted WebTTY input", async () => {
       const { webttyRequests } = await inspectModelWire();
       assert(typeof webttyRequests === "number" && typeof wireBeforeInput?.webttyRequests === "number");
@@ -434,6 +438,12 @@ export async function verifyHostedWebtty(input: {
     const expiring = attach(owner);
     const expiryProcess = await resize(expiring, 100, 33);
     assert.notEqual(expiryProcess.execution.executionId, after.execution.executionId);
+    terminalInput = { processId: expiryProcess.processId, task: expiryProcess.execution.task };
+    const resumedScreen = await until("resumed Codex screen", () => {
+      if (showsTrust(expiring)) return "trust";
+      if (expiring.hasVisibleText(composer) || expiring.hasReply("WEBTTY_FIXTURE_RESPONSE")) return "ready";
+    });
+    if (resumedScreen === "trust") await trustSyntheticWorkspace(expiring);
     await until("previous reply restored in the new native process", () => expiring.hasReply("WEBTTY_FIXTURE_RESPONSE") || undefined);
     console.log("WebTTY fixture: original reply restored from the archive in a distinct native process");
     exitedBeforeDelete = false;
