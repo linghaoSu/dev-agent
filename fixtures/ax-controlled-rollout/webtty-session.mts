@@ -178,6 +178,26 @@ export async function verifyHostedWebtty(input: {
     return result;
   }
   let exitedBeforeDelete = false;
+  let cleanupState: { nativeExited: boolean; sessionClosed: boolean; sandboxAbsent: boolean; runtimeReleased: boolean; reservations: number } | undefined;
+  const stopReceipts: Array<{ state: "pending" | "exited" | "other" | "failed"; elapsedMs?: number }> = [];
+  const stopProcess = backend.worker.guest.stopProcess.bind(backend.worker.guest);
+  backend.worker.guest.stopProcess = async (...args: Parameters<typeof stopProcess>) => {
+    const bound = expectedExit;
+    if (!bound || !isDeepStrictEqual(args[0], bound.task) || args[1] !== bound.processId) return stopProcess(...args);
+    const receipt: (typeof stopReceipts)[number] = { state: "pending" };
+    stopReceipts.push(receipt);
+    const startedAt = performance.now();
+    try {
+      const result = await stopProcess(...args);
+      receipt.state = result.processId === bound.processId && result.state === "PROCESS_STATE_EXITED" ? "exited" : "other";
+      return result;
+    } catch (error) {
+      receipt.state = "failed";
+      throw error;
+    } finally {
+      receipt.elapsedMs = Math.round(performance.now() - startedAt);
+    }
+  };
   let terminalInput: { processId: string; task: { name: string; atespace: string } } | undefined;
   const inputWrites: Array<{ bytes: number; state: "sent" | "confirmed" | "failed" }> = [];
   const writeProcessInput = backend.worker.guest.writeProcessInput.bind(backend.worker.guest);
@@ -378,15 +398,20 @@ export async function verifyHostedWebtty(input: {
     assert(await until("native synthetic answer", () => next.hasReply("WEBTTY_FIXTURE_RESPONSE") || undefined, 25_000));
     expectedExit = { task: after.execution.task, processId: after.processId };
     assert.equal((await post("close", { sessionId: row.id })).status, 200);
-    async function requireCleanup(sessionId: string) {
+    async function requireCleanup(sessionId: string, budgetMs?: number) {
       await until("native exit, sandbox deletion and release", async () => {
-        const current = await store.getSession(taskId);
         const bound = expectedExit!;
-        return exitedBeforeDelete && current?.status === "CLOSED" && current.id === sessionId &&
-          !(await backend.worker.client.getTask(bound.task, AbortSignal.timeout(3_000))) &&
-          await db.axSessionRuntime.count({ where: { sessionId } }) === 0 &&
-          await db.axCredentialReservation.count({ where: { taskId } }) === 0 || undefined;
-      });
+        const [current, sandboxAbsent, runtimeCount, reservations] = await Promise.all([
+          store.getSession(taskId),
+          backend.worker.client.getTask(bound.task, AbortSignal.timeout(3_000)).then(task => !task),
+          db.axSessionRuntime.count({ where: { sessionId } }),
+          db.axCredentialReservation.count({ where: { taskId } }),
+        ]);
+        cleanupState = { nativeExited: exitedBeforeDelete, sessionClosed: current?.status === "CLOSED" && current.id === sessionId,
+          sandboxAbsent, runtimeReleased: runtimeCount === 0, reservations };
+        return cleanupState.nativeExited && cleanupState.sessionClosed && cleanupState.sandboxAbsent &&
+          cleanupState.runtimeReleased && reservations === 0 || undefined;
+      }, budgetMs);
     }
     await requireCleanup(row.id);
     console.log("WebTTY fixture: authenticated task, pinned native PTY changed twice, same process on reconnect, native response and close verified");
@@ -404,6 +429,8 @@ export async function verifyHostedWebtty(input: {
     const expiryProcess = await resize(expiring, 100, 33);
     assert.notEqual(expiryProcess.execution.executionId, after.execution.executionId);
     exitedBeforeDelete = false;
+    cleanupState = undefined;
+    stopReceipts.length = 0;
     expectedExit = { task: expiryProcess.execution.task, processId: expiryProcess.processId };
     await until("production expiry audit", async () => {
       const events = await db.auditEvent.findMany({ where: { taskId, action: "session_close", source: "system", result: "expired" } });
@@ -412,7 +439,9 @@ export async function verifyHostedWebtty(input: {
         return detail?.sessionId === row.id && ["timer", "ax_heartbeat"].includes(detail.via);
       }) || undefined;
     }, 120_000);
-    await requireCleanup(row.id);
+    // The expiry audit records the closed row before Guest termination starts.
+    // Native TERM and KILL can each wait 30 seconds, then archive and delete.
+    await requireCleanup(row.id, 90_000);
     const reconnect = attach(owner);
     assert.equal(await until("expired Session refuses reconnect", reconnect.closeCode), 4404);
     console.log("WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified");
@@ -473,6 +502,8 @@ export async function verifyHostedWebtty(input: {
           screenHints: sockets.map(socket => socket.screenHints()),
           inputWrites,
           wireDelta,
+          stopReceipts,
+          cleanupState,
           phase: checkpoint?.phase ?? "none",
           sourceReadPending: checkpoint?.sourceReadPending === true,
           sourceCleanupPending: Boolean(checkpoint?.sourceCleanupHash),
@@ -493,6 +524,7 @@ export async function verifyHostedWebtty(input: {
     throw error;
   } finally {
     backend.worker.client.deleteTask = deleteTask;
+    backend.worker.guest.stopProcess = stopProcess;
     backend.worker.guest.writeProcessInput = writeProcessInput;
     backend.worker.client.suspendTask = suspendTask;
     for (const socket of sockets) socket.terminate();
