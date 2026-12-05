@@ -211,7 +211,8 @@ jobs:
             | if $issue then . + [{name: "isolated-issue-plan", scenario: "issue", artifact: "ax-issue-plan-evidence"}] else . end
             | if $playwright then . + [
                 {name: "isolated-issue-playwright", scenario: "issue-playwright", artifact: "ax-issue-playwright-evidence"},
-                {name: "isolated-issue-playwright-cancel", scenario: "issue-playwright-cancel", artifact: "ax-issue-playwright-cancel-evidence"}
+                {name: "isolated-issue-playwright-cancel", scenario: "issue-playwright-cancel", artifact: "ax-issue-playwright-cancel-evidence"},
+                {name: "isolated-ax-browser-publisher", scenario: "issue-playwright-publisher", artifact: "ax-browser-publisher-evidence"}
               ] else . end
             | {include: .}
           ')
@@ -357,7 +358,7 @@ jobs:
                 tee "$receipt/controlled-rollout-preflight.log"
               grep -q '^Controlled Worker turn completed ' "$receipt/controlled-rollout-preflight.log"
               ;;
-            issue|issue-playwright|issue-playwright-cancel)
+            issue|issue-playwright|issue-playwright-cancel|issue-playwright-publisher)
               node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
               AX_ISSUE_PLAN_HOST="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")"
               test -n "$AX_ISSUE_PLAN_HOST"
@@ -375,6 +376,12 @@ jobs:
                 printf '%s\n' "$AX_ROLLOUT_NATIVE_BASE" > "$receipt/playwright-runner-image"
                 export FIXTURE_AX_PLAYWRIGHT=1
                 scenario_args+=(--playwright)
+              fi
+              if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright-publisher ]]; then
+                bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/docker-issue-plan/ax-browser-publisher.mts |
+                  tee "$receipt/browser-publisher.log"
+                grep -qx 'AX publisher fixture verified separate Actors, signed-in frame reads, and isolated teardown' "$receipt/browser-publisher.log"
+                exit 0
               fi
               if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright-cancel ]]; then
                 scenario_args+=(--cancel-playwright)
