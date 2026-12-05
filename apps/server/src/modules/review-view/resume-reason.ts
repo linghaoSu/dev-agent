@@ -1,9 +1,4 @@
-/**
- * Phase 2 2.3-7: the Chinese explanation the review view page shows when a view on AX did not resume its review's Codex
- * session (docs/design/review-view-ax-continuation.md §4, Q1 = C: say why, the AX-only reasons apart). It reads the
- * view task's `runnerContextReuse.nativeResume`, which worker.ts writes (prepareAxSnapshotResume, runResumable). Only a
- * task that ran on AX gets one: a Docker deployment's view page is unchanged (whether Docker shows it too is open).
- */
+/** Explain why review-view generation fell back from the original review session. */
 import type { Task } from "@ci-agent/shared";
 import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
 import { savedRunnerRoute } from "../../runner-route.ts";
@@ -28,16 +23,23 @@ export function reviewViewResumeReasonText(failedReason: string): string {
   return `未识别的原因：${failedReason}`;
 }
 
-/** The view task's not-resumed explanation, only on AX and only when its resume fell back to a cold start. */
+/** A Docker history error can contain a path or a session identifier. */
+function dockerResumeReasonText(reason: string): string {
+  if (reason === "Previous context was produced with a different credential") return SOURCE_REASONS.source_credential_differs;
+  if (reason === "Native resume requires a merge request head SHA match") return SOURCE_REASONS.source_head_differs_or_unknown;
+  if (reason === "No previous context is available" || reason === "No credential history directory for this run" ||
+      reason.startsWith("No matching Codex exec session found")) return "找不到可续接的评审会话历史";
+  return "无法续接评审会话，已改为从头生成，详情见任务日志";
+}
+
 export function reviewViewNotResumed(viewTask: Pick<Task, "agent" | "payload" | "runnerExecution"> | undefined): { reason: string } | undefined {
-  // On AX: a saved route or sandbox (savedRunnerRoute), or a completed AX result, which retention keeps after it
-  // removes the sandbox and the execution record.
-  if (!viewTask || (savedRunnerRoute(viewTask) !== "ax" && (viewTask.payload as { axNativeResult?: unknown } | undefined)?.axNativeResult === undefined)) return undefined;
+  if (!viewTask) return undefined;
   const reuse = runnerContextReuseFromPayload(viewTask.payload);
-  // A view meant to resume (it inherits its review's context) whose agent is not Codex: worker.ts never tries (as Docker's
-  // tryPrepareNativeResume), so nothing is recorded; said here (design §4: agent_has_no_history_adapter, cold start with a reason).
-  if (reuse?.inheritContext && viewTask.agent !== "codex") return { reason: `视图使用的是 ${viewTask.agent}，只有 Codex 能续接评审会话` };
-  const nativeResume = reuse?.nativeResume;
-  if (!nativeResume?.attempted || !nativeResume.fallbackUsed || !nativeResume.failedReason) return undefined;
-  return { reason: reviewViewResumeReasonText(nativeResume.failedReason) };
+  if (!reuse?.inheritContext) return undefined;
+  if (viewTask.agent !== "codex") return { reason: `视图使用的是 ${viewTask.agent}，只有 Codex 能续接评审会话` };
+  const nativeResume = reuse.nativeResume;
+  if (!nativeResume?.attempted || nativeResume.succeeded || !nativeResume.fallbackUsed || !nativeResume.failedReason) return undefined;
+  const ax = savedRunnerRoute(viewTask) === "ax" ||
+    (viewTask.payload as { axNativeResult?: unknown } | undefined)?.axNativeResult !== undefined;
+  return { reason: (ax ? reviewViewResumeReasonText : dockerResumeReasonText)(nativeResume.failedReason) };
 }
