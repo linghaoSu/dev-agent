@@ -2,7 +2,7 @@ name: Verify isolated AX lifecycle
 
 on:
   pull_request:
-    branches: [main, codex/phase2-playwright-docker-owner]
+    branches: [main, codex/phase2-playwright-docker-owner, codex/phase2-playwright-ax-owner]
     paths:
       - '.github/workflows/ax-data-cache.yml'
       - 'fixtures/ax-cache/**'
@@ -76,6 +76,7 @@ on:
       - 'docker/playwright-runtime/**'
       - 'docker/ax-guest-image-read*'
       - 'docker/ax-execute.mjs'
+      - 'docker/ax-browser-screenshot.mjs'
       - 'docker/ax-socks-proxy.mjs'
       - 'docker/codex-controlled-environment.mjs'
       - 'docker/ax-session-history.mjs'
@@ -182,7 +183,7 @@ jobs:
               playwright=$(path_changed fixtures/docker-issue-plan apps/server/src/ax-browser-artifact.ts \
                 apps/server/src/worker.ts apps/server/src/ax-task-agent.ts apps/server/src/ax-execution.ts \
                 packages/runner/src/ax/execution.ts packages/runner/src/docker-runner.ts \
-                docker/ax-execute.mjs docker/ax-runner.Dockerfile docker/runner.Dockerfile \
+                docker/ax-execute.mjs docker/ax-browser-screenshot.mjs docker/ax-runner.Dockerfile docker/runner.Dockerfile \
                 ':(glob)docker/playwright-*.mjs' docker/ci-agent-playwright.mjs docker/playwright-runtime)
               ;;
             workflow_dispatch)
@@ -278,6 +279,11 @@ jobs:
           [[ "$digest" =~ ^localhost:5001/fixed-revision@sha256:[0-9a-f]{64}$ ]]
           cp "$fixture/host.json" "$RUNNER_TEMP/ax-cache-receipt/fixed-revision-host.json"
           printf 'FIXED_REVISION_IMAGE=%s\nFIXED_REVISION_HOST_RECEIPT=%s\n' "$digest" "$fixture/host.json" >> "$GITHUB_ENV"
+      - name: Install the recording playback verifier
+        if: matrix.scenario == 'issue-playwright'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
       - name: Verify the selected AX fixtures
         env:
           AX_VERIFICATION_SCENARIO: ${{ matrix.scenario }}
@@ -365,7 +371,7 @@ jobs:
                 tee "$receipt/issue-plan.log"
               grep -q '^AX Issue fixture completed .* drafts=1$' "$receipt/issue-plan.log"
               if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright ]]; then
-                grep -q '^AX task browser fixture published a PNG after the sealed Guest browser close$' "$receipt/issue-plan.log"
+                grep -q '^AX task browser fixture published a PNG and playable WebM after the sealed Guest browser close$' "$receipt/issue-plan.log"
               fi
               ;;
             *) exit 1 ;;
