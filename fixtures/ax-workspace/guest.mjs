@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { gunzipSync } from "node:zlib";
-import { existsSync, readFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import lifecycle from "./ax-lifecycle.cjs";
 import { checkPinnedHover } from "./hover.mjs";
@@ -12,7 +12,8 @@ let stopped;
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
 function checkRebaseLease(root, { head, base }) {
-  const repository = `${root}/rebase-writer`;
+  mkdirSync(`${root}/repositories`, { recursive: true, mode: 0o700 });
+  const repository = `${root}/repositories/rebase-writer`;
   const recipient = `${root}/rebase-recipient.git`;
   const sourceRef = "refs/heads/topic";
   const targetRef = "refs/heads/main";
@@ -53,6 +54,23 @@ function checkRebaseLease(root, { head, base }) {
   assert.notEqual(candidate, source);
   assert.equal(git(repository, "rev-parse", "HEAD^"), target);
   assert.equal(git(repository, "diff", "--binary", target, candidate), git(repository, "diff", "--binary", base, source));
+  const proveCandidate = (name, facts) => {
+    const receipt = `${root}/state/.ci-agent/executions/${name}/workspace.json`;
+    const proof = spawnSync(process.execPath, ["/fixture/workspace.mjs", "operate", root, receipt], {
+      input: JSON.stringify({ config: input.config, operation: { kind: "rebaseCandidateProof", workspacePath: repository,
+        sourceBranch: "topic", sourceSha: source, targetSha: target, ...facts } }),
+      encoding: "utf8", timeout: 10_000,
+    });
+    return { proof, receipt };
+  };
+  const wrongTarget = proveCandidate("rebase-wrong-target", { targetSha: source });
+  assert.equal(wrongTarget.proof.status, 1);
+  assert.match(wrongTarget.proof.stderr, /does not contain the frozen target/);
+  const verified = proveCandidate("rebase-candidate", {});
+  assert.equal(verified.proof.status, 0, verified.proof.stderr);
+  const candidateTree = git(repository, "rev-parse", `${candidate}^{tree}`);
+  assert.deepEqual(JSON.parse(readFileSync(verified.receipt, "utf8")), { version: 1, kind: "rebaseCandidateProof",
+    value: { sourceBranch: "topic", sourceSha: source, targetSha: target, candidateSha: candidate, candidateTree } });
   const push = expected => spawnSync("git", ["push", "--porcelain", `--force-with-lease=${sourceRef}:${expected}`,
     "recipient", `HEAD:${sourceRef}`], { cwd: repository, encoding: "utf8", timeout: 10_000, env: { ...process.env, LC_ALL: "C" } });
 
@@ -67,7 +85,6 @@ function checkRebaseLease(root, { head, base }) {
   // remote accepted the update and before the fixture records an outcome.
   const intentFile = `${root}/rebase-intent.json`;
   const resultFile = `${root}/rebase-result.json`;
-  const candidateTree = git(repository, "rev-parse", `${candidate}^{tree}`);
   const intent = { sourceRef, targetRef, source, target, candidate, candidateTree };
   writeFileSync(intentFile, JSON.stringify(intent), { mode: 0o600, flag: "wx", flush: true });
   const interrupt = spawnSync(process.execPath, ["-e", `

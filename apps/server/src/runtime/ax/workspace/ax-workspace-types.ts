@@ -31,6 +31,7 @@ export type AxWorkspaceOperation =
   | { kind: "identity"; workspacePath: string; identity?: GitIdentity }
   | { kind: "attribution"; workspacePath: string; range: string }
   | { kind: "controlledMrPostflight"; workspacePath: string; scope: TaskControlAxMrWriteScope }
+  | { kind: "rebaseCandidateProof"; workspacePath: string; sourceBranch: string; sourceSha: string; targetSha: string }
   | { kind: "commitIssue"; input: CommitAndPushIssueBranchInput }
   | { kind: "discardIssue"; workspacePath: string }
   // Phase 2 2.3-5b: an agent's input files, staged then installed (ax-agent-inputs.ts).
@@ -44,6 +45,7 @@ export interface AxWorkspaceOperationInput {
 export type AxWorkspaceOperationResult =
   | { kind: "changes"; value: WorkspaceChangeSummary }
   | { kind: "commitIssue"; value: CommitAndPushIssueBranchResult }
+  | { kind: "rebaseCandidateProof"; value: { sourceBranch: string; sourceSha: string; targetSha: string; candidateSha: string; candidateTree: string } }
   | { kind: "controlledMrPostflight"; value: { baseSha: string; finalHeadSha: string; sourceProjectId: number; sourceBranch: string; attributionHash: string } }
   | { kind: "identity" | "attribution" | "discardIssue" | "installInputs"; value: null };
 

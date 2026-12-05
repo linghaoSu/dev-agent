@@ -250,7 +250,7 @@ async function installInputs(operation: AxInstallInputsOperation): Promise<void>
 async function operate(root: string, receipt?: string): Promise<void> {
   const input = await readInput(root, receipt) as AxWorkspaceOperationInput;
   if (!input?.config || !input.operation ||
-      !["changes", "identity", "attribution", "controlledMrPostflight", "commitIssue", "discardIssue", "installInputs"].includes(input.operation.kind)) {
+      !["changes", "identity", "attribution", "controlledMrPostflight", "rebaseCandidateProof", "commitIssue", "discardIssue", "installInputs"].includes(input.operation.kind)) {
     throw new Error("Invalid AX workspace operation");
   }
   // Phase 2 2.3-5b: checked again here, before anything is read or written.
@@ -329,6 +329,28 @@ async function operate(root: string, receipt?: string): Promise<void> {
         || await readPostflightGit(workspace, ["symbolic-ref", "--quiet", "HEAD"]) !== branch) throw new Error("Controlled MR workspace changed during postflight");
       result = { kind: operation.kind, value: { baseSha: scope.headSha, finalHeadSha: head, sourceProjectId: scope.sourceProjectId, sourceBranch: scope.sourceBranch,
         attributionHash: createHash("sha256").update(JSON.stringify({ range, commits, policy, botEmail, trailer })).digest("hex") } };
+      break;
+    }
+    case "rebaseCandidateProof": {
+      const { sourceBranch, sourceSha, targetSha } = operation;
+      const sha = /^[a-f0-9]{40}$/;
+      if (typeof sourceBranch !== "string" || !sourceBranch || sourceBranch.length > 256 ||
+          !sha.test(sourceSha) || !sha.test(targetSha)) throw new Error("AX rebase proof requires a frozen source and target");
+      const git = (args: string[]) => readPostflightGit(workspace, args);
+      const branch = await git(["symbolic-ref", "--quiet", "HEAD"]);
+      if (branch !== `refs/heads/${sourceBranch}`) throw new Error("AX rebase candidate is on the wrong source branch");
+      for (const commit of [sourceSha, targetSha]) {
+        if (await git(["rev-parse", "--verify", `${commit}^{commit}`]) !== commit) {
+          throw new Error("AX rebase proof did not resolve a frozen commit");
+        }
+      }
+      const candidateSha = await git(["rev-parse", "--verify", "HEAD^{commit}"]);
+      try { await git(["merge-base", "--is-ancestor", targetSha, candidateSha]); }
+      catch { throw new Error("AX rebase candidate does not contain the frozen target"); }
+      const candidateTree = await git(["rev-parse", "--verify", `${candidateSha}^{tree}`]);
+      if (await git(["status", "--porcelain"]) || await git(["rev-parse", "--verify", "HEAD^{commit}"]) !== candidateSha ||
+          await git(["symbolic-ref", "--quiet", "HEAD"]) !== branch) throw new Error("AX rebase workspace changed during verification");
+      result = { kind: operation.kind, value: { sourceBranch, sourceSha, targetSha, candidateSha, candidateTree } };
       break;
     }
     case "commitIssue":
