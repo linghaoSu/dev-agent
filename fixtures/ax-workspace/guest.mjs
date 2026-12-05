@@ -33,6 +33,7 @@ function checkRebaseLease(root, { head, base }) {
   git(repository, "commit", "--quiet", "-m", "Advance target with an unrelated change");
   const target = git(repository, "rev-parse", "HEAD");
   git(repository, "remote", "add", "recipient", recipient);
+  git(repository, "remote", "set-url", "origin", recipient);
   git(repository, "push", "--quiet", "recipient", `${base}:${sourceRef}`, `${target}:${targetRef}`);
   const stale = readSource();
   assert.equal(stale, base);
@@ -71,6 +72,21 @@ function checkRebaseLease(root, { head, base }) {
   const candidateTree = git(repository, "rev-parse", `${candidate}^{tree}`);
   assert.deepEqual(JSON.parse(readFileSync(verified.receipt, "utf8")), { version: 1, kind: "rebaseCandidateProof",
     value: { sourceBranch: "topic", sourceSha: source, targetSha: target, candidateSha: candidate, candidateTree } });
+  const publishCandidate = (name, facts = {}) => {
+    const receipt = `${root}/state/.ci-agent/executions/${name}/workspace.json`;
+    const project = { id: 101, pathWithNamespace: "rebase-recipient" };
+    const publication = spawnSync(process.execPath, ["/fixture/workspace.mjs", "operate", root, receipt], {
+      input: JSON.stringify({ config: { ...input.config, gitlabUrl: root }, operation: { kind: "publishVerifiedRebase", input: {
+        sourceProject: project, targetProject: project, workspacePath: repository, sourceBranch: "topic", targetBranch: "main",
+        sourceSha: source, targetSha: target, candidateSha: candidate, candidateTree, ...facts,
+      } } }), encoding: "utf8", timeout: 10_000,
+    });
+    return { publication, receipt };
+  };
+  const stalePublication = publishCandidate("rebase-publish-stale", { sourceSha: stale });
+  assert.equal(stalePublication.publication.status, 1);
+  assert.match(stalePublication.publication.stderr, /remote source or target changed/);
+  assert.deepEqual(readUpdates(), []);
   const push = expected => spawnSync("git", ["push", "--porcelain", `--force-with-lease=${sourceRef}:${expected}`,
     "recipient", `HEAD:${sourceRef}`], { cwd: repository, encoding: "utf8", timeout: 10_000, env: { ...process.env, LC_ALL: "C" } });
 
@@ -120,6 +136,23 @@ function checkRebaseLease(root, { head, base }) {
   assert.deepEqual(recover(), intent);
   const updatesAfterRecovery = readUpdates();
   assert.deepEqual(updatesAfterRecovery, [`${source} ${candidate} ${sourceRef}`]);
+  const recovered = publishCandidate("rebase-publish-recovered");
+  assert.equal(recovered.publication.status, 0, recovered.publication.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(recovered.receipt, "utf8")).value, { headSha: candidate, alreadyPublished: true });
+  assert.deepEqual(readUpdates(), updatesAfterRecovery);
+
+  // Restore the isolated bare repo locally to exercise the production write path separately.
+  git(recipient, "update-ref", sourceRef, source, candidate);
+  git(repository, "config", "push.followTags", "true");
+  git(repository, "tag", "-a", "fixture-do-not-publish", "-m", "Remain local", candidate);
+  const published = publishCandidate("rebase-publish-first");
+  assert.equal(published.publication.status, 0, published.publication.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(published.receipt, "utf8")).value, { headSha: candidate, alreadyPublished: false });
+  assert.equal(readSource(), candidate);
+  assert.equal(readTarget(), target);
+  assert.deepEqual(readUpdates(), [...updatesAfterRecovery, ...updatesAfterRecovery]);
+  assert.equal(git(recipient, "tag", "--list"), "");
+
   return { source, target, candidate, candidateTree, stale, updateCount: updatesAfterRecovery.length,
     staleRejected: true, retryNoop: true, interruptedAfterPush: true, recoveredFromReadback: true };
 }

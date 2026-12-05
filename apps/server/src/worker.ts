@@ -5337,7 +5337,8 @@ export class Worker {
     const native = readAxMrAgentResult(((current.payload as { axNativeResult?: unknown } | undefined)?.axNativeResult ?? null) as Parameters<typeof readAxMrAgentResult>[0]);
     const tokens = native ? await (await import("./runtime/ax/credentials/ax-credential-refresh.ts")).readAxExecutionCredentialTokens(ax.guest, native.execution, task.agent) : [];
     const redactor = this.persistRedactorFor([...tokens,
-      ...(operation.kind === "commitIssue" && operation.input.auth ? [operation.input.auth.token] : [])]);
+      ...((operation.kind === "commitIssue" || operation.kind === "publishVerifiedRebase") && operation.input.auth
+        ? [operation.input.auth.token] : [])]);
     const result = await (await import("./ax-task-workspace.ts")).operateTaskAxWorkspace({ store: this.store, db: ax.db, guest: ax.guest,
       taskRef: (await import("./ax-task-sandbox.ts")).taskAxSandboxRef(task), config: { ...ax.workspaceConfig, gitlabToken: "" },
       taskId: task.id, runOwner, stage: `issue-${operation.kind}`, timeoutMs: ax.timeoutMs,

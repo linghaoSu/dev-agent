@@ -250,14 +250,15 @@ async function installInputs(operation: AxInstallInputsOperation): Promise<void>
 async function operate(root: string, receipt?: string): Promise<void> {
   const input = await readInput(root, receipt) as AxWorkspaceOperationInput;
   if (!input?.config || !input.operation ||
-      !["changes", "identity", "attribution", "controlledMrPostflight", "rebaseCandidateProof", "commitIssue", "discardIssue", "installInputs"].includes(input.operation.kind)) {
+      !["changes", "identity", "attribution", "controlledMrPostflight", "rebaseCandidateProof", "publishVerifiedRebase", "commitIssue", "discardIssue", "installInputs"].includes(input.operation.kind)) {
     throw new Error("Invalid AX workspace operation");
   }
   // Phase 2 2.3-5b: checked again here, before anything is read or written.
   if (input.operation.kind === "installInputs") assertAxInstallInputs(input.operation, root);
   const operation = input.operation;
   if (!receipt && operation.kind !== "controlledMrPostflight") throw new Error("Controlled probe only supports a fixed readonly Git proof");
-  const workspace = operation.kind === "commitIssue" ? operation.input.workspacePath : operation.workspacePath;
+  const workspace = operation.kind === "commitIssue" || operation.kind === "publishVerifiedRebase"
+    ? operation.input.workspacePath : operation.workspacePath;
   const prefix = `${root}/repositories/`;
   if (typeof workspace !== "string" || !workspace.startsWith(prefix) ||
       !/^[A-Za-z0-9_.-]+$/.test(workspace.slice(prefix.length)) || [".", ".."].includes(workspace.slice(prefix.length))) {
@@ -353,6 +354,9 @@ async function operate(root: string, receipt?: string): Promise<void> {
       result = { kind: operation.kind, value: { sourceBranch, sourceSha, targetSha, candidateSha, candidateTree } };
       break;
     }
+    case "publishVerifiedRebase":
+      result = { kind: operation.kind, value: await provider.publishVerifiedRebase(operation.input) };
+      break;
     case "commitIssue":
       // An agent can edit local Git config. Recheck effective targets before
       // passing push credentials; a remote alias alone does not prove identity.

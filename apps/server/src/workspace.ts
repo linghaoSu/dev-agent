@@ -62,6 +62,19 @@ export interface CommitAndPushIssueBranchInput {
   auth?: { token: string; username: string };
 }
 
+export interface PublishVerifiedRebaseInput {
+  workspacePath: string;
+  sourceProject: ProjectRef;
+  targetProject: ProjectRef;
+  sourceBranch: string;
+  targetBranch: string;
+  sourceSha: string;
+  targetSha: string;
+  candidateSha: string;
+  candidateTree: string;
+  auth?: { token: string; username: string };
+}
+
 export interface CommitAndPushIssueBranchResult {
   branchName: string;
   headSha: string;
@@ -404,6 +417,50 @@ export class WorkspaceProvider {
       throw new Error("refusing to discard issue workspace outside workspace root");
     }
     await rm(target, { recursive: true, force: true });
+  }
+
+  /** Publish only a recorded rebase candidate to the frozen source ref. */
+  async publishVerifiedRebase(input: PublishVerifiedRebaseInput): Promise<{ headSha: string; alreadyPublished: boolean }> {
+    const { workspacePath, sourceProject, targetProject, sourceBranch, targetBranch,
+      sourceSha, targetSha, candidateSha, candidateTree } = input;
+    if (![sourceSha, targetSha, candidateSha, candidateTree].every(sha => /^[a-f0-9]{40}$/.test(sha))) {
+      throw new Error("AX rebase publication requires frozen Git objects");
+    }
+    const auth = { ...(input.auth ?? this.gitAuth()), hardenPreparation: true, isolateConfig: true };
+    const sourceRef = `refs/heads/${sourceBranch}`;
+    const targetRef = `refs/heads/${targetBranch}`;
+    await runGit(["check-ref-format", sourceRef], workspacePath, auth);
+    await runGit(["check-ref-format", targetRef], workspacePath, auth);
+    const pushRemote = isSameProject(sourceProject, targetProject) ? "origin" : "source";
+    await assertRemoteTargets(workspacePath, auth, pushRemote, repoUrl(this.config.gitlabUrl, sourceProject.pathWithNamespace));
+    if (pushRemote !== "origin") {
+      await assertRemoteTargets(workspacePath, auth, "origin", repoUrl(this.config.gitlabUrl, targetProject.pathWithNamespace));
+    }
+    const readHead = async (remote: string, ref: string) => {
+      const output = (await runGit(["ls-remote", "--exit-code", "--refs", remote, ref], workspacePath, auth)).trim();
+      const [sha, foundRef] = output.split("\t");
+      if (!sha || !/^[a-f0-9]{40}$/.test(sha) || foundRef !== ref) throw new Error("AX rebase remote ref did not resolve exactly");
+      return sha;
+    };
+    if ((await runGit(["rev-parse", "--verify", `${candidateSha}^{tree}`], workspacePath, auth)).trim() !== candidateTree) {
+      throw new Error("AX rebase candidate tree differs from its recorded proof");
+    }
+    await runGit(["merge-base", "--is-ancestor", targetSha, candidateSha], workspacePath, auth);
+    const currentSource = await readHead(pushRemote, sourceRef);
+    if (currentSource === candidateSha) return { headSha: candidateSha, alreadyPublished: true };
+    if (currentSource !== sourceSha || await readHead("origin", targetRef) !== targetSha) {
+      throw new Error("AX rebase remote source or target changed before publication");
+    }
+    try {
+      await runGit(["push", "--no-follow-tags", "--recurse-submodules=no", `--force-with-lease=${sourceRef}:${sourceSha}`,
+        pushRemote, `${candidateSha}:${sourceRef}`], workspacePath, auth);
+    } catch (error) {
+      // An interrupted client can lose the response after Git accepted the update.
+      if (await readHead(pushRemote, sourceRef).catch(() => undefined) !== candidateSha) throw error;
+      return { headSha: candidateSha, alreadyPublished: true };
+    }
+    if (await readHead(pushRemote, sourceRef) !== candidateSha) throw new Error("AX rebase publication readback changed");
+    return { headSha: candidateSha, alreadyPublished: false };
   }
 
   async commitAndPushIssueBranch(input: CommitAndPushIssueBranchInput): Promise<CommitAndPushIssueBranchResult> {
