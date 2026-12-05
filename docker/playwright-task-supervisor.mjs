@@ -132,7 +132,9 @@ export async function startPlaywrightTaskSupervisor(chromium, {
 
   async function dispatch(command) {
     const { name, first, second, shot } = command;
-    if (name === "status") return { active: Boolean(session?.listPages().some(page => page.active)), sessionId: session?.sessionId };
+    if (name === "status") {
+      return session?.isActive() ? { active: true, sessionId: session.sessionId } : { active: false };
+    }
     if (name === "end") {
       const ending = session;
       session = undefined;
@@ -145,6 +147,11 @@ export async function startPlaywrightTaskSupervisor(chromium, {
         error.code = "entry_origin_denied";
         throw error;
       }
+    }
+    if (session && !session.isActive()) {
+      const disconnected = session;
+      session = undefined;
+      await disconnected.close().catch(() => undefined);
     }
     if (!session) {
       const browserType = chromium ?? await loadPackagedPlaywrightChromium();
@@ -260,7 +267,7 @@ export async function startPlaywrightTaskSupervisor(chromium, {
   }
   return {
     env: { CI_AGENT_PLAYWRIGHT_TASK: taskId, CI_AGENT_PLAYWRIGHT_SOCKET: socketPath, CI_AGENT_PLAYWRIGHT_TOKEN: token },
-    latestFrame: () => closing ? undefined : session?.latestFrame(),
+    latestFrame: () => !closing && session?.isActive() ? session.latestFrame() : undefined,
     close,
   };
 }

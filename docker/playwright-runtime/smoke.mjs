@@ -78,7 +78,13 @@ try {
   const owner = new AbortController();
   const manifestPath = path.join(artifactRoot, "manifest.json");
   await writeFile(manifestPath, JSON.stringify({ sessions: ["legacy"], fixture: "preserved" }));
-  supervisor = await startPlaywrightTaskSupervisor(undefined, {
+  let launchedBrowser;
+  supervisor = await startPlaywrightTaskSupervisor({
+    async launch(options) {
+      launchedBrowser = await chromium.launch(options);
+      return launchedBrowser;
+    },
+  }, {
     taskId: "task-smoke", artifactRoot, signal: owner.signal, permittedOrigins: [origin], chromiumSandbox: false,
     proxy: { server: "http://127.0.0.1:" + server.address().port },
     configureContext: context => context.route("**/*", route =>
@@ -121,8 +127,13 @@ try {
   await assert.rejects(cli(["end"]), /Browser command failed/);
   assert.deepEqual(JSON.parse((await cli(["status"])).stdout), { active: false });
   await cli(["open", fixtureUrl]);
+  const reopened = JSON.parse((await cli(["status"])).stdout);
+  assert(reopened.active && reopened.sessionId !== status.sessionId);
+  await launchedBrowser.close();
+  assert.deepEqual(JSON.parse((await cli(["status"])).stdout), { active: false });
+  await cli(["open", fixtureUrl]);
   const replacement = JSON.parse((await cli(["status"])).stdout);
-  assert(replacement.active && replacement.sessionId !== status.sessionId);
+  assert(replacement.active && replacement.sessionId !== reopened.sessionId);
   owner.abort();
   const stopped = await supervisor.close();
   assert.equal(stopped.videoPath, "sessions/" + replacement.sessionId + "/videos/session.webm");

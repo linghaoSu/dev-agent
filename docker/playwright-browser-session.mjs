@@ -204,7 +204,14 @@ export async function openPlaywrightBrowserSession(chromium, {
     if (png.length > MAX_SCREENSHOT_BYTES) throw new Error("Screenshot exceeds the task capture limit");
     const screenshotPath = sessionRelative + "/screenshots/" + operationId + ".png";
     if (closeTimedOut) throw new Error("Browser session closed before capturing the screenshot");
-    await writeFile(path.join(artifactRoot, screenshotPath), png, { flag: "wx", mode: 0o600 });
+    const destination = path.join(artifactRoot, screenshotPath);
+    const staged = destination + ".pending";
+    try {
+      await writeFile(staged, png, { flag: "wx", mode: 0o600 });
+      await rename(staged, destination);
+    } finally {
+      await rm(staged, { force: true });
+    }
     return { screenshotPath };
   }
 
@@ -261,6 +268,7 @@ export async function openPlaywrightBrowserSession(chromium, {
   return {
     sessionId,
     browserVersion: browser.version(),
+    isActive: () => !closing && browser.isConnected() && !page.isClosed(),
     navigate: (url, { shot = false } = {}) => run(shot ? "open" : "navigate", async () => {
       const response = await page.goto(webUrl(url).href, { waitUntil: "domcontentloaded" });
       return { status: response?.status() };
