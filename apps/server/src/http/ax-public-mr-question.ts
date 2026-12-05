@@ -54,8 +54,11 @@ export async function queueAxPublicMrQuestion(input: Pick<GitLabWebhookRouteDeps
     return refuse("controlled_ax_question_unsupported", "此项目使用受控 AX 执行，暂不支持 MR /ask。请在终端中提问。");
   }
   const user = await userAuth.authenticateUserId(userId);
-  if (!user || user.id !== userId || !hasReadScope(user) || Date.parse(user.accessTokenExpiresAt) <= Date.now() ||
-      !(await userAuth.hasProjectAccess(user, projectId, REPORTER_ACCESS))) {
+  const access = user && user.id === userId && hasReadScope(user) && Date.parse(user.accessTokenExpiresAt) > Date.now()
+    ? await userAuth.projectAccessLevel(user, projectId)
+    : 0;
+  if (access === "unavailable") throw new GitLabRequestError(503, "GitLab project membership temporarily unavailable");
+  if (!user || access < REPORTER_ACCESS) {
     return refuse("gitlab_login_required", "请先在控制台用发表评论的 GitLab 账号登录，并确认有权读取此 MR，然后重新发送 /ask。");
   }
   if (command.agent && command.agent !== "codex") return refuse("agent_unsupported", "AX 的 MR /ask 目前需要本人绑定的 Codex OAuth。");

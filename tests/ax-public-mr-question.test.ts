@@ -41,7 +41,8 @@ async function fixture() {
       object_attributes: { id: 292, note: note.body } },
     store, queue: { enqueue },
     userAuth: { authenticateUserId: async () => ({ id: 9, username: "sample", scopes: ["read_api"], accessToken: "synthetic",
-      accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() }), hasProjectAccess: async () => true },
+      accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() }),
+      projectAccessLevel: vi.fn(async (): Promise<number | "unavailable"> => 20) },
     gitlabClient: { getMergeRequestNote, createMergeRequestNote },
     gitlabUserClientFactory: () => ({ getMergeRequest: async () => ({ id: 80, iid: 8, state: "opened", project_id: 42, sha: headSha }) }),
     launchGate: { preflight },
@@ -50,6 +51,18 @@ async function fixture() {
 }
 
 describe("AX public MR question admission", () => {
+  it("allows webhook redelivery after a temporary membership read failure", async () => {
+    const f = await fixture();
+    const readAccess = vi.mocked(f.request.userAuth.projectAccessLevel);
+    readAccess.mockResolvedValueOnce("unavailable").mockResolvedValueOnce(0);
+    await expect(queueAxPublicMrQuestion(f.request)).rejects.toMatchObject({ statusCode: 503 });
+    expect(f.createMergeRequestNote).not.toHaveBeenCalled();
+    await expect(queueAxPublicMrQuestion(f.request)).resolves.toMatchObject({ reason: "gitlab_login_required" });
+    expect(f.enqueue).not.toHaveBeenCalled();
+    await expect(queueAxPublicMrQuestion(f.request)).resolves.toMatchObject({ status: "queued" });
+    expect(f.enqueue).toHaveBeenCalledOnce();
+  });
+
   it("reserves one original status note and reuses it for the answer across webhook replays", async () => {
     const f = await fixture();
     const { store } = f.request;
