@@ -1,5 +1,5 @@
 // Phase 2 2.3-5b: the AX agent input writer on the server side, the shared checks, and the guard that it has no
-// production caller until 2.3-5c. `operateTaskAxWorkspace` is replaced (vi.mock of ../apps/server/src/ax-task-workspace.ts,
+// production caller until 2.3-5c. `operateTaskAxWorkspace` is replaced (vi.mock of ../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts,
 // the module the writer imports as "./ax-task-workspace.ts"); the Guest and store are stand-ins whose calls are recorded.
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
@@ -14,7 +14,7 @@ import { planAxExecution } from "../packages/runner/src/ax/execution.ts";
 import { createSecretRedactor, type Task } from "../packages/shared/src/index.ts";
 
 const operate = vi.hoisted(() => vi.fn(async () => ({ kind: "installInputs", value: null })));
-vi.mock("../apps/server/src/ax-task-workspace.ts", async (original) => ({ ...await original<object>(), operateTaskAxWorkspace: operate }));
+vi.mock("../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts", async (original) => ({ ...await original<object>(), operateTaskAxWorkspace: operate }));
 
 const { axAgentInputWriter, axPlatformAgentInputWriter } = await import("../apps/server/src/runtime/ax/workspace/ax-agent-input-writer.ts");
 const { AX_INPUT_MAX_TOTAL_BYTES, assertAxInputSize, assertAxInstallInputs, axPlatformInputExecutionId, axPlatformInputWorkspacePath } = await import("../apps/server/src/runtime/ax/workspace/ax-agent-inputs.ts");

@@ -6,7 +6,7 @@
 // round parsers saw none of it, so the plan fell back to directory groups and every group failed.
 //
 // Mocked modules (paths checked against the importing files):
-// - ../apps/server/src/ax-task-workspace.ts ("./ax-task-workspace.ts" in worker.ts and ax-agent-input-writer.ts): the
+// - ../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts (loaded by worker.ts and ax-agent-input-writer.ts): the
 //   sandbox workspace preparation, and the input installation, which copies the staged inputs into a local mirror of the
 //   sandbox's workspace so the stand-in agent reads the manifests the handler wrote;
 // - ../apps/server/src/workspace-snapshot.ts ("./workspace-snapshot.ts"): the host snapshot is the fixture's git repository;
@@ -38,7 +38,7 @@ import { createEnforceWorker, defaultTaskHandlers } from "./helpers/enforce-work
 
 const lower = vi.hoisted(() => ({ prepare: vi.fn(), operate: vi.fn(), snapshot: vi.fn(), read: vi.fn(), history: vi.fn(), agent: vi.fn(),
   start: vi.fn(), recover: vi.fn(), follow: vi.fn() }));
-vi.mock("../apps/server/src/ax-task-workspace.ts", async (original) => ({ ...await original<object>(),
+vi.mock("../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts", async (original) => ({ ...await original<object>(),
   prepareTaskAxWorkspace: lower.prepare, operateTaskAxWorkspace: lower.operate }));
 vi.mock("../apps/server/src/workspace-snapshot.ts", async (original) => ({ ...await original<object>(), prepareReviewViewSnapshot: lower.snapshot }));
 vi.mock("../apps/server/src/runtime/ax/session/ax-source-sandbox-read.ts", async (original) => ({ ...await original<object>(), readAxSourceSessionHistory: lower.read }));

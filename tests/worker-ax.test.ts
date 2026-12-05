@@ -35,7 +35,7 @@ import { GIT_CREDENTIAL_PATH, GIT_CREDENTIAL_URL_ENV, taskGitCredentialEnv } fro
 import { savedRunnerRoute } from "../apps/server/src/runner-route.ts";
 
 const remote = vi.hoisted(() => ({ prepare: vi.fn(), run: vi.fn(), providerRun: vi.fn(), controlledRun: vi.fn(), finish: vi.fn(), operate: vi.fn() }));
-vi.mock("../apps/server/src/ax-task-workspace.ts", () => ({ prepareTaskAxWorkspace: remote.prepare, operateTaskAxWorkspace: remote.operate }));
+vi.mock("../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts", () => ({ prepareTaskAxWorkspace: remote.prepare, operateTaskAxWorkspace: remote.operate }));
 vi.mock("../apps/server/src/ax-task-agent.ts", async (original) => ({ ...await original<object>(), runTaskAxNativeAgent: remote.run,
   runTaskAxProviderAgent: remote.providerRun, finishTaskAxWorkspaceWriter: remote.finish }));
 vi.mock("../apps/server/src/ax-task-controlled-agent.ts", () => ({ runTaskAxControlledAgent: remote.controlledRun }));

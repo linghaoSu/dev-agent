@@ -2,7 +2,7 @@
 // cold under its own execution when the resume fails (runResumable).
 //
 // Mocked modules (paths checked against the Worker's own imports, as tests/worker-ax-snapshot.test.ts):
-// - ../apps/server/src/ax-task-workspace.ts ("./ax-task-workspace.ts"): the sandbox workspace preparation;
+// - ../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts ("./runtime/ax/workspace/ax-task-workspace.ts"): the sandbox workspace preparation;
 // - ../apps/server/src/workspace-snapshot.ts ("./workspace-snapshot.ts"): the host snapshot;
 // - ../apps/server/src/runtime/ax/session/ax-source-sandbox-read.ts ("./runtime/ax/session/ax-source-sandbox-read.ts", dynamic import): readAxSourceSessionHistory,
 //   whose own lease / resume / read is tests/ax-source-sandbox-read.test.ts;
@@ -24,7 +24,7 @@ import type { AgentRunner } from "../packages/runner/src/agent-runner.ts";
 import { createEnforceWorker, defaultTaskHandlers } from "./helpers/enforce-worker.ts";
 
 const remote = vi.hoisted(() => ({ prepare: vi.fn(), operate: vi.fn(), snapshot: vi.fn(), read: vi.fn(), run: vi.fn(), history: vi.fn() }));
-vi.mock("../apps/server/src/ax-task-workspace.ts", async (original) => ({ ...await original<object>(),
+vi.mock("../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts", async (original) => ({ ...await original<object>(),
   prepareTaskAxWorkspace: remote.prepare, operateTaskAxWorkspace: remote.operate }));
 vi.mock("../apps/server/src/workspace-snapshot.ts", async (original) => ({ ...await original<object>(), prepareReviewViewSnapshot: remote.snapshot }));
 vi.mock("../apps/server/src/runtime/ax/session/ax-source-sandbox-read.ts", async (original) => ({ ...await original<object>(), readAxSourceSessionHistory: remote.read }));

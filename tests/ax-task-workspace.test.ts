@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
-import { prepareTaskAxWorkspace, operateTaskAxWorkspace } from "../apps/server/src/ax-task-workspace.ts";
+import { prepareTaskAxWorkspace, operateTaskAxWorkspace } from "../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts";
 
 describe("Task-bound AX workspace guards", () => {
   it("rejects expired and foreign owners before any Guest effects", async () => {
