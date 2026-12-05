@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { DockerPrivateEvidenceFailedError, localPrivateDockerEngineId, removePrivateDockerQuestionAttempt, runDockerPrivateEvidence } from "@ci-agent/runner/src/docker-private-evidence.ts";
 
-import { axMrAskEvidencePrompt } from "../../ax-mr-ask-readonly.ts";
+import { buildReviewQuestionPrompt } from "../../review-question-prompt.ts";
 import type { DispatchDockerPrivateQuestion } from "../../ports/review-view-question.ts";
 import type { TaskStore } from "../../store.ts";
 import { dispatchDockerPrivateQuestion } from "./docker-question-dispatch.ts";
@@ -86,7 +86,7 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
               image: deps.imageId, dockerHost: "unix:///var/run/docker.sock", stateless: { socketPath, model: admission.model },
               authorizeResponses: relay.authorizeResponses,
             }, {
-              taskId: scope.taskId, attemptId, prompt: axMrAskEvidencePrompt(question, evidence),
+              taskId: scope.taskId, attemptId, prompt: buildReviewQuestionPrompt(question, evidence),
               timeoutMs: 45_000, signal, claimContainer: identity => deps.receipts.claim(scope, identity),
             });
             if (await deps.receipts.stage(scope, result.receipt, result.answer) &&

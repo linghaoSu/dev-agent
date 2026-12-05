@@ -17,7 +17,7 @@ import { codexApiKeyGatewayOverrides } from "../apps/server/src/provider-config.
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
 import { buildCodexEvidenceCommand } from "../packages/runner/src/commands.ts";
 import { responseStream as syntheticResponseStream } from "./helpers/codex-responses-fixture.mjs";
-import { axMrAskEvidencePrompt } from "../apps/server/src/ax-mr-ask-readonly.ts";
+import { buildReviewQuestionPrompt } from "../apps/server/src/review-question-prompt.ts";
 
 const codex = process.env.CODEX_GATEWAY_TEST_CLI;
 const codexVersion = /^ARG CODEX_CLI_VERSION=(\d+\.\d+\.\d+)$/m.exec(
@@ -166,7 +166,7 @@ describe.skipIf(!codex)("Codex gateway history compatibility", () => {
       }
       const url = await app.listen({ host: "127.0.0.1", port: 0 });
       const [, ...args] = buildCodexEvidenceCommand({ workspace });
-      const prompt = axMrAskEvidencePrompt("What changed?", JSON.stringify({ files: [evidenceMarker] }));
+      const prompt = buildReviewQuestionPrompt("What changed?", JSON.stringify({ files: [evidenceMarker] }));
       const apiBase = mode === "oauth" ? `${url}/backend-api/codex` : `${url}/native/v1`;
       const invoke = (command: string[]) => runCodex(["-c", "cli_auth_credentials_store=file",
         "-c", `openai_base_url=${apiBase}`, "-c", `chatgpt_base_url=${url}/backend-api`,
