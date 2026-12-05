@@ -333,6 +333,8 @@ type RetainedDockerReceiptAssembly = NonNullable<Awaited<ReturnType<
 export interface WorkerPreparationDependencies {
   privateQuestions?: PrivateQuestionRuntime;
   retainedDockerReceipts?: Pick<RetainedDockerReceiptAssembly, "recover" | "releaseTerminal">;
+  /** Explicit deployment or fixture admission for the disposable Docker Issue pilot. */
+  dockerPlaywrightBrowser?: (task: Task) => BatchExecutionOptions["playwrightBrowser"];
   workspaceProvider?: WorkerWorkspaceProvider;
   /**
    * Present only with RUNNER_BACKEND=ax: the main backend is AX, and every agent task runs there. Without it (and without
@@ -1753,6 +1755,8 @@ export class Worker {
         }
         // AX: skills and capability files travel as private execution files of the sandbox.
         const ax = admitted.ax;
+        const playwrightBrowser = !ax && !executionTask.containerId && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION"
+          ? this.preparation.dockerPlaywrightBrowser?.(executionTask) : undefined;
         // Phase 2 2.3-1: the private files live under one execution's home, so each AX stage (a round of a handler
         // that drives its own rounds) gets its own copy; the task's single run stays the "initial" stage.
         const resumeAxAsk = axAskRecovery !== undefined;
@@ -1803,6 +1807,12 @@ export class Worker {
             ...stageFiles?.env,
           };
           for (const key of proxyTokenEnvKeysToDrop) delete env[key];
+          if (playwrightBrowser) {
+            delete env.SELENIUM_REMOTE_URL;
+            delete env.SELENIUM_PREVIEW_URL;
+            delete env.SELENIUM_VIDEO_DIR;
+            delete env.SELENIUM_OPEN_WAIT_MS;
+          }
           Object.assign(env, proxyTokenEnv);
           if (admitted.ax && taskForRun.trigger === "SESSION_ASK" &&
               ["GITLAB_TOKEN", "GITLAB_FE_PR_TOKEN", "GLAB_TOKEN", GIT_CREDENTIAL_GRANT_ENV].some(key => key in env)) {
@@ -1817,6 +1827,7 @@ export class Worker {
             artifactPromptWarnings,
             {
               integrationParamPrefixes: this.config.integrationParamPrefixes ?? [],
+              ...(playwrightBrowser ? { playwrightBrowser: true } : {}),
               ...(axAskEvidencePrompt !== undefined ? { axAskEvidencePrompt } : {}),
               // Capability modules' prompts (1.3 H7a): the agent task handlers registered for the trigger.
               modulePrompts: this.modulePrompts(),
@@ -1863,6 +1874,10 @@ export class Worker {
             executables: runnerExecutables(this.config),
             volumeMounts,
             dockerNetwork: this.config.runnerDockerNetwork,
+            ...(playwrightBrowser ? { playwrightBrowser: {
+              ...playwrightBrowser,
+              recordVideo: playwrightBrowser.recordVideo ?? this.config.browserRecordingEnabled,
+            } } : {}),
             containerName: taskForRun.containerId,
             workspaceHostPath: taskForRun.workspacePath,
             workspaceContainerPath: ax ? taskForRun.workspacePath : workspaceContainerPathForTask(taskForRun),

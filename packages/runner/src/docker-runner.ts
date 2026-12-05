@@ -33,6 +33,13 @@ export interface DockerVolumeMount {
   readOnly?: boolean;
 }
 
+export interface DockerPlaywrightPolicy {
+  origins: string[];
+  proxyUrl: string;
+  chromiumSandbox: boolean;
+  recordVideo?: boolean;
+}
+
 export interface ExecutePromptOptions {
   taskId: string;
   agent: AgentName;
@@ -48,6 +55,7 @@ export interface ExecutePromptOptions {
   workspaceHostPath?: string;
   workspaceContainerPath?: string;
   abortSignal?: AbortSignal;
+  playwrightBrowser?: DockerPlaywrightPolicy;
   continuation?: BatchExecutionContinuation;
   /** @deprecated Use the batch continuation intent. Docker still accepts this field at its launch edge. */
   codexResumeSessionId?: string;
@@ -76,6 +84,7 @@ interface RunnerExecutionHandle {
 }
 
 const RUNNER_CANCEL_GRACE_MS = 2_000;
+const PLAYWRIGHT_DOCKER_STOP_SECONDS = 50;
 
 export interface InteractiveSessionOptions {
   taskId: string;
@@ -438,7 +447,12 @@ export class DockerAgentRunner implements AgentRunner {
   }
 
   async executePrompt(options: ExecutePromptOptions, events: RunnerEvents): Promise<number> {
-    const child = spawnDocker(this.buildDockerArgs(options, "nonInteractive"), "pipe");
+    const ownedBrowser = options.playwrightBrowser !== undefined;
+    if (ownedBrowser) options.abortSignal?.throwIfAborted();
+    // An exact, single-use container name keeps delayed cancellation away from retries.
+    const launchOptions = ownedBrowser ? { ...options, executionId: "playwright-" + randomBytes(16).toString("hex") } : options;
+    const name = executionNameOf(launchOptions);
+    const child = spawnDocker(this.buildDockerArgs(launchOptions, "nonInteractive"), "pipe");
     let closed = false;
     let cancelled = false;
     const unregister = this.registerExecution(
@@ -449,8 +463,24 @@ export class DockerAgentRunner implements AgentRunner {
             return;
           }
           cancelled = true;
-          terminateChildProcess(child, () => closed);
-          removeEphemeralContainer(executionNameOf(options));
+          if (ownedBrowser) {
+            const stop = () => {
+              if (!closed) terminateChildProcess(child, () => closed);
+              removeEphemeralContainer(name);
+            };
+            const watchdog = setTimeout(stop, (PLAYWRIGHT_DOCKER_STOP_SECONDS + 2) * 1000);
+            watchdog.unref();
+            child.once("close", () => clearTimeout(watchdog));
+            void stopPlaywrightContainer(name, () => closed).then(stopped => {
+              if (!stopped) {
+                clearTimeout(watchdog);
+                stop();
+              }
+            });
+          } else {
+            terminateChildProcess(child, () => closed);
+            removeEphemeralContainer(name);
+          }
         },
       },
       options.abortSignal,
@@ -540,6 +570,7 @@ export class DockerAgentRunner implements AgentRunner {
     options: ExecutePromptOptions & RetainedContainerExecution,
     events: RunnerEvents,
   ): Promise<number> {
+    if (options.playwrightBrowser) throw new Error("The Playwright browser requires a disposable Docker task");
     const workspace = resolveWorkspaceContainerPath(options);
     const command = buildGitLabAuthPreflightRunnerCommand(buildRunnerCommand({
       ...options, mode: "nonInteractive", workspace, supportsYolo: true,
@@ -670,12 +701,22 @@ export class DockerAgentRunner implements AgentRunner {
       agent: options.agent, mode, workspace, supportsYolo: true, executable: options.executables?.[options.agent],
       codexConfigOverrides: options.codexConfigOverrides, extraArgs: options.extraArgs,
     });
+    const browser = mode === "nonInteractive" && "playwrightBrowser" in options ? options.playwrightBrowser : undefined;
+    const browserDir = options.env?.BROWSER_TASK_ARTIFACT_DIR;
+    if (browser && (options.containerName || options.dockerNetwork !== "none" || !browserDir
+        || !options.volumeMounts?.some(mount => mount.destination === browserDir && mount.source === browserDir && mount.readOnly === false))) {
+      throw new Error("The Playwright pilot requires a disposable network-disabled Docker task and task artifact mount");
+    }
+    const agentCommand = browser ? [
+      "/usr/local/bin/node", "/opt/ci-agent/playwright-docker-owner.mjs",
+      JSON.stringify({ ...browser, taskId: options.taskId, artifactRoot: browserDir }), "--", ...command,
+    ] : command;
     const wrappedCommand = mode === "interactive"
       ? buildInteractiveRunnerCommand(command, workspace, startupMarker)
-      : buildGitLabAuthPreflightRunnerCommand(command, {
-        consumePromptStdin: mode === "nonInteractive",
+      : buildGitLabAuthPreflightRunnerCommand(agentCommand, {
+        consumePromptStdin: true,
         workspace,
-        taskId: mode === "nonInteractive" ? executionNameOf(options) : undefined,
+        ...(browser ? { foregroundOwner: true } : { taskId: executionNameOf(options) }),
       });
     const args = [
       "run",
@@ -684,6 +725,7 @@ export class DockerAgentRunner implements AgentRunner {
       "--name",
       mode === "nonInteractive" ? executionNameOf(options) : options.taskId,
     ];
+    if (browser) args.push("--label", "io.dev-agent.playwright.task=" + options.taskId);
     // nonInteractive keeps previous behavior (stdin stream attached, no host TTY required)
     // interactive uses script -qec inside container to provide a pseudo-terminal.
 
@@ -999,6 +1041,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
      */
     codegraph?: boolean;
     axNativeCodeGraph?: boolean;
+    foregroundOwner?: boolean;
     startupMarker?: string;
   },
 ): string[] {
@@ -1007,7 +1050,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
     options.consumePromptStdin ? '"$prompt_file"' : undefined,
     taskPidFile ? '"$task_pid_file"' : undefined,
   ].filter((target): target is string => Boolean(target));
-  const promptRedirect = options.consumePromptStdin ? ' < "$prompt_file"' : "";
+  const promptRedirect = options.consumePromptStdin && !options.foregroundOwner ? ' < "$prompt_file"' : "";
   const commandInvocation = shellQuoteArgs(command) + promptRedirect;
   const useCodeGraphStartup = options.axNativeCodeGraph && !command.some(argument =>
     /^\s*(?:mcp_servers(?:\.|\s*=)|mcp_optional_startup_grace_ms\s*=)/.test(argument));
@@ -1062,6 +1105,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
             `  exec ${codegraphInvocation}`,
             "fi",
           ] : []),
+          ...(options.foregroundOwner ? ['exec < "$prompt_file"', 'rm -f "$prompt_file"'] : []),
           `exec ${commandInvocation}`,
         ]),
   ].join("\n");
@@ -1109,6 +1153,19 @@ function taskScopedRunnerScript(
     cleanupCommand,
     'exit "$exit_code"',
   ];
+}
+
+async function stopPlaywrightContainer(name: string, closed: () => boolean): Promise<boolean> {
+  const args = ["stop", "--time", String(PLAYWRIGHT_DOCKER_STOP_SECONDS), name];
+  const deadline = Date.now() + 5_000;
+  // The run CLI can already exist while its Docker container is still being
+  // created. Retry an unsuccessful stop without interrupting a graceful stop.
+  do {
+    if (await dockerCommandSucceeds(args).catch(() => false)) return true;
+    if (closed()) return false;
+    await new Promise<void>(resolve => setTimeout(resolve, 250).unref());
+  } while (Date.now() < deadline && !closed());
+  return false;
 }
 
 function removeEphemeralContainer(taskId: string): void {
