@@ -184,7 +184,10 @@ try {
   } })).process.exitCode, 0);
   assert.equal(Buffer.concat(countOutput).toString("utf8").trim(), "1");
   assert.equal((await app.inject({ url: frameUrl, headers: { cookie } })).statusCode, 200);
-  await resumed.complete(true);
+  await started.close();
+  assert.notEqual((await guest.getProcess(agent, relay.processId)).state, "PROCESS_STATE_EXITED");
+  await recoverWorkerAxBrowser(recovery);
+  assert.equal((await guest.getProcess(agent, relay.processId)).state, "PROCESS_STATE_EXITED");
   await recoverWorkerAxBrowser(recovery);
   const memberHeaders = { cookie: memberCookie };
   const taskUrl = `/api/tasks/${task.id}`;

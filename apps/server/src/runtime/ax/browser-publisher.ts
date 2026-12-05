@@ -138,6 +138,14 @@ export async function startAxBrowserPublisher(input: {
 export async function finishAxBrowserPublisherProcess(
   guest: Pick<AxGuestClient, "getProcess" | "followProcess" | "writeProcessInput">, ref: AxTaskRef, processId: string,
 ): Promise<void> {
+  if ((await closeAxBrowserProcess(guest, ref, processId)).exitCode !== 0) {
+    throw new Error("AX browser publisher did not finish recording cleanup");
+  }
+}
+
+export async function closeAxBrowserProcess(
+  guest: Pick<AxGuestClient, "getProcess" | "followProcess" | "writeProcessInput">, ref: AxTaskRef, processId: string,
+) {
   let process = await guest.getProcess(ref, processId);
   if (process.state !== "PROCESS_STATE_EXITED") {
     try {
@@ -150,9 +158,10 @@ export async function finishAxBrowserPublisherProcess(
       ({ process } = await guest.followProcess(ref, processId, { timeoutMs: 35_000 }));
     }
   }
-  if (process.processId !== processId || process.exitCode !== 0) {
-    throw new Error("AX browser publisher did not finish recording cleanup");
+  if (process.processId !== processId || process.state !== "PROCESS_STATE_EXITED") {
+    throw new Error("AX browser process did not confirm shutdown");
   }
+  return process;
 }
 
 export function recoverableAxBrowserPublisher(task: Task) {

@@ -4,8 +4,9 @@ import type { AppConfig } from "../../config.ts";
 import { activePlaywrightPreviewLease, type PlaywrightPreviewLease } from "../../ports/playwright-preview.ts";
 import type { TaskStore } from "../../store.ts";
 import type { WorkerAxRuntime } from "../../worker.ts";
+import { taskAxSandboxRef } from "./task/sandbox.ts";
 import { startAxBrowserCommandRelay } from "./browser-command-relay.ts";
-import { ensureAxBrowserPublisher, exposeResumedAxBrowserPublisher, finishAxBrowserPublisherProcess, recordAxBrowserRelay,
+import { closeAxBrowserProcess, ensureAxBrowserPublisher, exposeResumedAxBrowserPublisher, finishAxBrowserPublisherProcess, recordAxBrowserRelay,
   recoverableAxBrowserPublisher, resumeAxBrowserPublisher, startAxBrowserPublisher } from "./browser-publisher.ts";
 import { importAxBrowserPublisherArtifacts } from "./browser-publisher-artifacts.ts";
 
@@ -105,7 +106,10 @@ export async function recoverWorkerAxBrowser(input: Omit<WorkerBrowserInput, "ag
   if (!task) return;
   const publisher = recoverableAxBrowserPublisher(task);
   if (!publisher || activePlaywrightPreviewLease(task)?.runOwner !== runOwner) return;
-  await finishAxBrowserPublisherProcess(ax.guest, publisher.ref, publisher.processId);
+  await Promise.all([
+    finishAxBrowserPublisherProcess(ax.guest, publisher.ref, publisher.processId),
+    publisher.relayProcessId && closeAxBrowserProcess(ax.guest, taskAxSandboxRef(task), publisher.relayProcessId),
+  ]);
   await importAxBrowserPublisherArtifacts({ store, db: ax.db, guest: ax.guest, config,
     lease: publisher.lease, publisher: publisher.ref, completionOwner: runOwner });
 }
