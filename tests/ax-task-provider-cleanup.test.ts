@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { cleanupTaskAxNativeAgent } from "../apps/server/src/ax-task-agent.ts";
-import { axMergeRequestWriterKey } from "../apps/server/src/ax-workspace-writer.ts";
+import { axMergeRequestWriterKey } from "../apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
@@ -20,7 +20,7 @@ const h = vi.hoisted(() => ({
 vi.mock("../apps/server/src/ax-credential-reservation.ts", async (original) => ({ ...await original<object>(),
   claimAxTerminalCleanup: h.claim, renewAxTerminalCleanup: h.renew, releaseAxUnstartedCredentialReservation: h.unstarted,
   releaseAxCredentialReservation: h.releaseNative, writeAxReservedCredential: h.writeNative }));
-vi.mock("../apps/server/src/ax-workspace-writer.ts", async (original) => ({ ...await original<object>(), releaseAxWorkspaceWriter: h.releaseWriter }));
+vi.mock("../apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts", async (original) => ({ ...await original<object>(), releaseAxWorkspaceWriter: h.releaseWriter }));
 vi.mock("../apps/server/src/runtime/ax/execution/checkpoint.ts", async (original) => ({ ...await original<object>(), runAxExecution: h.run }));
 vi.mock("../apps/server/src/runtime/ax/credentials/ax-credential-refresh.ts", async (original) => ({ ...await original<object>(),
   readAxExecutionCredentialTokens: h.tokens, persistAxCredentialRefresh: h.refresh, readAxCredentialRefresh: h.readRefresh }));

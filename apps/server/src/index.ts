@@ -472,7 +472,12 @@ if (userAuth.enabled) {
     }
   });
 }
+const axPlaywrightPreview = loadedAxBackend
+  ? (await import("./runtime/ax/browser-publisher.ts")).createBoundAxBrowserPreviewFrames(
+    store, loadedAxBackend.worker.client, loadedAxBackend.worker.guest)
+  : undefined;
 const app = await createServerApp({
+  axPlaywrightPreview,
   ...(privateReviewQuestions.privateTasks ? { privateReviewQuestions: {
     questions: privateReviewQuestions.questions,
     privateTasks: privateReviewQuestions.privateTasks,

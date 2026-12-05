@@ -27,7 +27,7 @@ import { databaseClock } from "./prisma-store.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey,
   bindAxCredentialExecution, releaseAxCredentialReservation,
   writeAxReservedCredential, releaseAxUnstartedCredentialReservation, AxCredentialBusyError } from "./ax-credential-reservation.ts";
-import { acquireAxWorkspaceWriter, axMergeRequestWriterClaim, axMergeRequestWriterKey, releaseAxWorkspaceWriter } from "./ax-workspace-writer.ts";
+import { acquireAxWorkspaceWriter, axMergeRequestWriterClaim, axMergeRequestWriterKey, releaseAxWorkspaceWriter } from "./runtime/ax/workspace/ax-workspace-writer.ts";
 import { persistAxCredentialRefresh, readAxExecutionCredentialTokens } from "./runtime/ax/credentials/ax-credential-refresh.ts";
 import { assertAxSessionHistorySource, axHistorySecrets, axSessionHistorySourceBinding, prepareAxSessionHistory,
   readAxExecutionSessionHistory, readClosedAxSessionHistory, type AxSessionHistory } from "./runtime/ax/session/history.ts";

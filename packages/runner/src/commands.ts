@@ -1,13 +1,32 @@
 import type { AgentName } from "@ci-agent/shared";
 import type { BatchExecutionContinuation } from "./agent-runner.ts";
-import { buildClaudeCommand } from "./agents/claude.ts";
-import { buildCodexCommand } from "./agents/codex.ts";
-import { buildCursorCommand } from "./agents/cursor.ts";
-import { buildOpencodeCommand } from "./agents/opencode.ts";
+import { buildClaudeCommand, claudeModelArgs } from "./agents/claude.ts";
+import { buildCodexCommand, codexModelOverrides } from "./agents/codex.ts";
+import { buildCursorCommand, cursorModelArgs } from "./agents/cursor.ts";
+import { buildOpencodeCommand, opencodeModelArgs } from "./agents/opencode.ts";
 
 export { buildCodexEvidenceCommand } from "./agents/codex.ts";
 
 export type RunnerMode = "nonInteractive" | "interactive";
+
+export interface AgentModelPreference {
+  model?: string;
+  effort?: string;
+}
+
+/** Project the selected preference into the concrete agent's launch arguments. */
+export function modelInjection(agent: AgentName, choice: AgentModelPreference | undefined): {
+  args: string[];
+  codexConfigOverrides: string[];
+} {
+  if (!choice) return { args: [], codexConfigOverrides: [] };
+  switch (agent) {
+    case "codex": return { args: [], codexConfigOverrides: codexModelOverrides(choice) };
+    case "claude": return { args: claudeModelArgs(choice), codexConfigOverrides: [] };
+    case "opencode": return { args: opencodeModelArgs(choice), codexConfigOverrides: [] };
+    case "cursor": return { args: cursorModelArgs(choice), codexConfigOverrides: [] };
+  }
+}
 
 export interface RunnerCommandOptions {
   agent: AgentName;

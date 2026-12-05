@@ -2,7 +2,7 @@ name: Verify isolated AX lifecycle
 
 on:
   pull_request:
-    branches: [main, codex/phase2-playwright-docker-owner, codex/phase2-playwright-ax-owner, codex/ax-review-index-on-demand]
+    branches: [main, codex/ax-review-index-on-demand]
     paths:
       - '.github/workflows/ax-data-cache.yml'
       - 'fixtures/ax-cache/**'
@@ -43,6 +43,15 @@ on:
       - 'apps/server/src/startup-steps.ts'
       - 'apps/server/src/ax-backend.ts'
       - 'apps/server/src/runtime/ax/client-options.ts'
+      - 'apps/server/src/runtime/ax/browser-publisher.ts'
+      - 'apps/server/src/runtime/ax/browser-command-relay.ts'
+      - 'apps/server/src/runtime/ax/browser-publisher-artifacts.ts'
+      - 'apps/server/src/runtime/ax/worker-browser.ts'
+      - 'apps/server/src/app.ts'
+      - 'apps/server/src/http/task-detail.ts'
+      - 'apps/server/src/index.ts'
+      - 'apps/server/src/http/playwright-preview.ts'
+      - 'apps/server/src/ports/playwright-preview.ts'
       - 'apps/server/src/runtime/ax/agent-runner.ts'
       - 'apps/server/src/runtime/ax/task/**'
       - 'apps/server/src/task-controlled-backend.ts'
@@ -197,6 +206,7 @@ jobs:
             ':(glob)fixtures/ax-controlled-rollout/*.sh'
             apps/server/src/config.ts apps/server/src/startup-steps.ts apps/server/src/ax-backend.ts
             apps/server/src/runtime/ax/agent-runner.ts
+            apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts
             ':(glob)apps/server/src/runtime/ax/task/**'
             apps/server/src/credential-delivery.ts apps/server/src/prisma-store.ts apps/server/src/proxy-task-token.ts
             apps/server/src/task-controlled-backend.ts apps/server/src/runner-route.ts
@@ -218,6 +228,7 @@ jobs:
             .github/workflows/ax-data-cache.yml fixtures/ax-public-mr-question fixtures/ax-controlled-rollout
             apps/server/src/ax-public-mr-question.ts apps/server/src/ax-mr-ask-published-review.ts
             apps/server/src/ax-mr-ask-readonly.ts apps/server/src/ax-task-agent.ts apps/server/src/ax-credential-reservation.ts
+            apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts
             apps/server/src/review-question-context.ts apps/server/src/review-question-prompt.ts
             packages/runner/src/commands.ts packages/runner/src/ax/execution.ts
             apps/server/src/http/ax-public-mr-question.ts apps/server/src/http/ax-mr-session.ts
@@ -243,6 +254,11 @@ jobs:
                 apps/server/src/session.ts apps/server/src/session-terminal-replay.ts apps/server/src/runtime/ax/session \
                 packages/runner/src/terminal-resize.ts)
               playwright=$(path_changed fixtures/docker-issue-plan apps/server/src/ax-browser-artifact.ts \
+                apps/server/src/http/playwright-preview.ts \
+                apps/server/src/app.ts apps/server/src/http/task-detail.ts apps/server/src/index.ts \
+                apps/server/src/ports/playwright-preview.ts apps/server/src/runtime/ax/browser-publisher.ts \
+                apps/server/src/runtime/ax/browser-command-relay.ts apps/server/src/runtime/ax/browser-publisher-artifacts.ts \
+                apps/server/src/runtime/ax/worker-browser.ts \
                 apps/server/src/runtime/ax/playwright-timeline.ts \
                 apps/server/src/worker.ts apps/server/src/ax-task-agent.ts apps/server/src/runtime/ax/execution \
                 packages/runner/src/ax/execution.ts packages/runner/src/docker-runner.ts \
@@ -277,7 +293,11 @@ jobs:
           fixtures=$(jq -cn --arg ordinary "$ordinary" --argjson issue "$issue" --argjson playwright "$playwright" --argjson incremental "$incremental" --argjson native "$native" --argjson public_ask "$public_ask" '
             [{name: "isolated-data-cache", scenario: $ordinary, artifact: "ax-data-cache-evidence"}]
             | if $issue then . + [{name: "isolated-issue-plan", scenario: "issue", artifact: "ax-issue-plan-evidence"}] else . end
-            | if $playwright then . + [{name: "isolated-issue-playwright", scenario: "issue-playwright", artifact: "ax-issue-playwright-evidence"}] else . end
+            | if $playwright then . + [
+                {name: "isolated-ax-browser-publisher", scenario: "issue-playwright-publisher", artifact: "ax-browser-publisher-evidence"},
+                {name: "isolated-ax-worker-browser-publisher", scenario: "issue-playwright-worker-publisher", artifact: "ax-worker-browser-publisher-evidence"},
+                {name: "isolated-ax-worker-browser-cancel", scenario: "issue-playwright-worker-cancel", artifact: "ax-worker-browser-cancel-evidence"}
+              ] else . end
             | if $incremental then . + [
                 {name: "isolated-incremental-indexed", scenario: "incremental-review", reviewCase: "indexed", artifact: "ax-incremental-indexed"},
                 {name: "isolated-incremental-missing-head", scenario: "incremental-review", reviewCase: "missing-head", artifact: "ax-incremental-missing-head"}
@@ -365,10 +385,8 @@ jobs:
           cp "$fixture/host.json" "$RUNNER_TEMP/ax-cache-receipt/fixed-revision-host.json"
           printf 'FIXED_REVISION_IMAGE=%s\nFIXED_REVISION_HOST_RECEIPT=%s\n' "$digest" "$fixture/host.json" >> "$GITHUB_ENV"
       - name: Install the recording playback verifier
-        if: matrix.scenario == 'issue-playwright'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
+        if: matrix.scenario == 'issue-playwright-worker-publisher'
+        run: command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
       - name: Verify the selected AX fixtures
         env:
           AX_VERIFICATION_SCENARIO: ${{ matrix.scenario }}
@@ -441,7 +459,7 @@ jobs:
               grep -Fx 'WebTTY fixture: close during workspace preparation removed the exact sandbox and allowed a fresh Session' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified' "$receipt/native-webtty.log"
               ;;
-            issue|issue-playwright|incremental-review)
+            issue|incremental-review|issue-playwright-publisher|issue-playwright-worker-publisher|issue-playwright-worker-cancel)
               node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
               AX_ISSUE_PLAN_HOST="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")"
               test -n "$AX_ISSUE_PLAN_HOST"
@@ -473,7 +491,7 @@ jobs:
                 grep -qx "AX incremental review verified $AX_INCREMENTAL_CASE, exact revisions, caller scope and GitLab writeback" "$receipt/incremental-review.log"
                 exit 0
               fi
-              if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright ]]; then
+              if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright* ]]; then
                 runner=dev-agent-playwright-runner:fixture
                 ax_runner=localhost:5001/ax-playwright-native:fixture
                 docker build --platform linux/amd64 --target runner -f docker/runner.Dockerfile -t "$runner" .
@@ -486,15 +504,28 @@ jobs:
                 export FIXTURE_AX_PLAYWRIGHT=1
                 scenario_args+=(--playwright)
               fi
+              if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright-publisher ]]; then
+                bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/docker-issue-plan/ax-browser-publisher.mts |
+                  tee "$receipt/browser-publisher.log"
+                grep -qx 'AX publisher fixture verified persisted ownership, agent commands, independent frames, and isolated teardown' "$receipt/browser-publisher.log"
+                exit 0
+              fi
+              if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright-worker-cancel ]]; then
+                scenario_args+=(--cancel-playwright)
+              fi
               bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/docker-issue-plan/scenario.mts "${scenario_args[@]}" |
                 tee "$receipt/issue-plan.log"
-              grep -q '^AX Issue fixture completed .* drafts=1$' "$receipt/issue-plan.log"
+              if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright-worker-cancel ]]; then
+                grep -qx 'AX Issue Worker retired the cancelled publisher and retained protected playback' "$receipt/issue-plan.log"
+              else
+                grep -q '^AX Issue fixture completed .* drafts=1$' "$receipt/issue-plan.log"
+                if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright-worker-publisher ]]; then
+                  grep -qx 'AX Issue Worker served preview and retained both recordings after publisher retirement' "$receipt/issue-plan.log"
+                fi
+              fi
               if [[ "$AX_VERIFICATION_SCENARIO" == issue ]]; then
                 grep -qx 'Ordinary AX Issue waited for retirement of the Docker Worker credential container' "$receipt/issue-plan.log"
                 grep -qx 'Ordinary Docker Issue waited for release of the AX Worker credential' "$receipt/issue-plan.log"
-              fi
-              if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright ]]; then
-                grep -q '^AX task browser fixture published both operation timelines after the sealed Guest browser close$' "$receipt/issue-plan.log"
               fi
               ;;
             public-ask)

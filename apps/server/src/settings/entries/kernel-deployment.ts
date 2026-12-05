@@ -69,7 +69,8 @@ export const kernelDeploymentSettings: SettingDefinition[] = [
   // Runner, browser and integrations
   d({ key: "runner.image", owner: "kernel.runner", env: "RUNNER_IMAGE", default: value("ci-agent-runner:latest"), effect: "Docker 后端的 runner 容器镜像；AX 后端用 AX 的镜像设置。" }),
   d({ key: "runner.dockerNetwork", owner: "kernel.runner", env: "RUNNER_DOCKER_NETWORK", default: UNSET, effect: "runner 容器加入的 Docker 网络（用于访问 Selenium）。", k8s: "podSpec" }),
-  d({ key: "runner.seleniumRemoteUrl", owner: "kernel.runner", env: "SELENIUM_REMOTE_URL", default: UNSET, effect: "Selenium WebDriver 地址；未设置时 agent 没有浏览器。" }),
+  d({ key: "runner.playwrightBrowserPolicy", owner: "kernel.runner", env: "PLAYWRIGHT_BROWSER_POLICY", default: UNSET, effect: "内置 Playwright 的部署代理与项目允许访问的 HTTP 来源（JSON）。" }),
+  d({ key: "runner.seleniumRemoteUrl", owner: "kernel.runner", env: "SELENIUM_REMOTE_URL", default: UNSET, effect: "现有 Selenium 任务的 WebDriver 地址。" }),
   d({ key: "runner.seleniumPreviewUrl", owner: "kernel.runner", env: "SELENIUM_PREVIEW_URL", default: UNSET, effect: "noVNC 浏览器预览地址。" }),
   d({ key: "runner.seleniumOpenWaitMs", owner: "kernel.runner", env: "SELENIUM_OPEN_WAIT_MS", default: value(500), effect: "页面就绪后的额外等待（毫秒）。" }),
   d({ key: "runner.seleniumVideoDir", owner: "kernel.runner", env: "SELENIUM_VIDEO_DIR", default: UNSET, effect: "浏览器录像的暂存目录。", k8s: "podSpec" }),

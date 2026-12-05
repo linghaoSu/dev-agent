@@ -3,10 +3,11 @@ import type { ProfileInjectionRecord } from "@ci-agent/shared";
 import path from "node:path";
 import { hostAgentInputWriter } from "./agent-input-writer.ts";
 import { GitLabClient, GitLabRequestError, type CreateDraftMergeRequestRequest, type GitLabCreatedMergeRequest } from "@ci-agent/gitlab";
-import { RetainedDockerExecUnconfirmedError, type AgentRunner, type BatchExecutionOptions } from "@ci-agent/runner";
+import { RetainedDockerExecUnconfirmedError, type AgentRunner, type BatchExecutionOptions, type ExecutePromptOptions } from "@ci-agent/runner";
 import { codexForkFrame, codexStartedThreadId, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
-import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
+import { dockerPlaywrightPreviewMount, prepareDockerPlaywrightPreview } from "./docker-playwright-preview.ts";
+import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
 import type { TaskExecutionCancellation } from "./ports/task-execution-cancellation.ts";
@@ -310,7 +311,7 @@ export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionReco
   db: Parameters<typeof import("./ax-credential-reservation.ts").acquireAxCredentialReservation>[0];
   // getTask / suspendTask: a review view reads its review's history in the review's sandbox, resuming and suspending it
   // again (phase 2 2.3-6b-3, ax-source-sandbox-read.ts). The AX backend hands its whole client (ax-backend.ts).
-  client: Pick<import("@ci-agent/runner/src/ax/client.ts").AxClient, "ensureTask" | "resumeTask" | "waitForReady" | "getTask" | "suspendTask">;
+  client: Pick<import("@ci-agent/runner/src/ax/client.ts").AxClient, "ensureTask" | "resumeTask" | "waitForReady" | "getTask" | "suspendTask" | "deleteTask">;
   atespace: string;
   image: string;
   workerOptIn?: string;
@@ -340,8 +341,6 @@ export interface WorkerPreparationDependencies {
   retainedDockerReceipts?: Pick<RetainedDockerReceiptAssembly, "recover" | "releaseTerminal">;
   /** Explicit deployment or fixture admission for the disposable Docker Issue pilot. */
   dockerPlaywrightBrowser?: (task: Task) => BatchExecutionOptions["playwrightBrowser"];
-  /** Explicit admission for the ordinary native AX Issue pilot. */
-  axPlaywrightBrowser?: (task: Task) => BatchExecutionOptions["playwrightBrowser"];
   workspaceProvider?: WorkerWorkspaceProvider;
   /**
    * Present only with RUNNER_BACKEND=ax: the main backend is AX, and every agent task runs there. Without it (and without
@@ -1769,12 +1768,21 @@ export class Worker {
         }
         // AX: skills and capability files travel as private execution files of the sandbox.
         const ax = admitted.ax;
+        const browserPolicy = this.config.playwrightBrowser;
+        const allowedOrigins = browserPolicy?.projectOrigins[String(executionTask.project.id)];
         let playwrightBrowser: BatchExecutionOptions["playwrightBrowser"];
         if (!executionTask.containerId && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
           if (!ax) {
-            playwrightBrowser = this.preparation.dockerPlaywrightBrowser?.(executionTask);
+            playwrightBrowser = this.preparation.dockerPlaywrightBrowser?.(executionTask) ??
+              (browserPolicy && allowedOrigins && this.config.browserArtifactRoot ? {
+                origins: allowedOrigins, proxyUrl: browserPolicy.proxyUrl, dockerRelay: true as const,
+                chromiumSandbox: false,
+                ...(gitlabUserAuthConfigured(this.config) ? { preview: true as const } : {}),
+              } : undefined);
           } else if (!ax.controlled && !this.config.taskControl && providerLaunch.resolved.provider === "default") {
-            playwrightBrowser = this.preparation.axPlaywrightBrowser?.(executionTask);
+            playwrightBrowser = browserPolicy && allowedOrigins && this.config.browserArtifactRoot ? {
+              origins: allowedOrigins, proxyUrl: browserPolicy.proxyUrl, chromiumSandbox: false, preview: true as const,
+            } : undefined;
           }
         }
         // Phase 2 2.3-1: the private files live under one execution's home, so each AX stage (a round of a handler
@@ -1924,6 +1932,12 @@ export class Worker {
           };
         };
         let runnerOptions = buildRunnerOptions(executionTask, runnerContextPreparation.codexResumeSessionId);
+        const browserDirectory = runnerOptions.env?.BROWSER_TASK_ARTIFACT_DIR;
+        if (playwrightBrowser?.dockerRelay && browserDirectory) {
+          // Docker's authorization probe also mounts this directory.
+          // Establish the service as its owner before Docker can create it.
+          await mkdir(browserDirectory, { recursive: true, mode: 0o700 });
+        }
         if (!resumeAxAsk) await this.persistPromptComposition(
           executionTask.id,
           lastPromptComposition,
@@ -2036,23 +2050,55 @@ export class Worker {
                 },
                 assertRunnable: async () => { await this.ensureTaskRunnableForRunner(executionTask, runOwner); await this.assertCredentialResolutionStillUsable(executionTask, routableCredential); } });
             }
-            const { isAxProviderRoute, runTaskAxNativeAgent, runTaskAxProviderAgent } = await import("./ax-task-agent.ts");
+            const { isAxProviderRoute, runTaskAxNativeAgent, runTaskAxProviderAgent, taskAxAgentExecutionId } = await import("./ax-task-agent.ts");
             // phase2 2.8 N4: a credential row's Copilot or custom gateway route runs on the provider path (no native
             // reservation, no native credential file); the recorded route decides, so a recovered attempt keeps its path.
-            const axRun = isAxProviderRoute(providerResolvedFromTask(executionTask))
-              ? await runTaskAxProviderAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
-                taskRef: (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(executionTask), taskId: executionTask.id, runOwner, stage: axStage?.stage ?? "initial", options, tokenPhase: axStage?.tokenPhase,
-                onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); }, ...(roundOutput ? { onOutput: roundOutput } : {}),
-                privateFiles: (axStage?.files ?? axFiles)?.privateFiles, ...(axAskRecovery ? { resumeExecution: axAskRecovery } : {}),
-                timeoutMs: ax.timeoutMs, redactor: state.persistRedactor,
-                // A custom gateway's real upstream key (providerLaunch.redactSecrets): it must not reach the sandbox.
-                withheldSecrets: providerLaunch.redactSecrets ?? [] })
-              : await runTaskAxNativeAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
-                taskRef: (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(executionTask), taskId: executionTask.id, runOwner, stage: axStage?.stage ?? "initial", options, tokenPhase: axStage?.tokenPhase,
-                onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); }, ...(roundOutput ? { onOutput: roundOutput } : {}),
-                injection, privateFiles: (axStage?.files ?? axFiles)?.privateFiles, ...(axAskRecovery ? { resumeExecution: axAskRecovery } : {}),
-                ...(freshAxAsk ? { evidenceOnly: true } : {}),
-                timeoutMs: ax.timeoutMs, redactor: state.persistRedactor });
+            const agentTaskRef = (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(executionTask);
+            const nativeProvider = !isAxProviderRoute(providerResolvedFromTask(executionTask));
+            const nativePolicy = nativeProvider ? options.playwrightBrowser : undefined;
+            const resumingNativeAgent = executionTask.runnerExecution?.execution.executionId ===
+              taskAxAgentExecutionId(executionTask.id, axStage?.stage ?? "initial");
+            const browserInput = { store: this.store, ax, config: this.config, taskId: executionTask.id, runOwner,
+              agent: agentTaskRef, signal: options.abortSignal };
+            const browser = nativeProvider && resumingNativeAgent && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION"
+              ? await (await import("./runtime/ax/worker-browser.ts")).resumeWorkerAxBrowser(browserInput)
+              : nativePolicy
+                ? await (await import("./runtime/ax/worker-browser.ts")).startWorkerAxBrowser({ ...browserInput, policy: nativePolicy })
+                : undefined;
+            const browserToken = browser?.env.CI_AGENT_PLAYWRIGHT_TOKEN;
+            const nativeOptions = nativePolicy
+              ? { ...options, playwrightBrowser: undefined, env: { ...options.env, ...browser?.env } }
+              : options;
+            let axRun: number;
+            try {
+              axRun = !nativeProvider
+                ? await runTaskAxProviderAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
+                  taskRef: agentTaskRef, taskId: executionTask.id, runOwner, stage: axStage?.stage ?? "initial", options, tokenPhase: axStage?.tokenPhase,
+                  onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); }, ...(roundOutput ? { onOutput: roundOutput } : {}),
+                  privateFiles: (axStage?.files ?? axFiles)?.privateFiles, ...(axAskRecovery ? { resumeExecution: axAskRecovery } : {}),
+                  timeoutMs: ax.timeoutMs, redactor: state.persistRedactor,
+                  // A custom gateway's real upstream key (providerLaunch.redactSecrets): it must not reach the sandbox.
+                  withheldSecrets: providerLaunch.redactSecrets ?? [] })
+                : await runTaskAxNativeAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
+                  taskRef: agentTaskRef, taskId: executionTask.id, runOwner, stage: axStage?.stage ?? "initial", options: nativeOptions, tokenPhase: axStage?.tokenPhase,
+                  onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); }, ...(roundOutput ? { onOutput: roundOutput } : {}),
+                  injection, privateFiles: (axStage?.files ?? axFiles)?.privateFiles, ...(axAskRecovery ? { resumeExecution: axAskRecovery } : {}),
+                  ...(freshAxAsk ? { evidenceOnly: true } : {}),
+                  timeoutMs: ax.timeoutMs, redactor: browserToken ? composeRedactors(state.persistRedactor,
+                    createTaskRedactor({ secrets: [browserToken], patterns: false })) : state.persistRedactor });
+            } catch (error) {
+              await browser?.complete(false).catch((cleanupError) => {
+                sink("system", `AX browser recording finalization failed: ${state.persistRedactor.redact(messageFromError(cleanupError))}`);
+              });
+              throw error;
+            }
+            if (browser) {
+              await browser.complete(!options.abortSignal?.aborted);
+            } else if (nativeProvider && executionTask.runnerExecution && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
+              await (await import("./runtime/ax/worker-browser.ts")).recoverWorkerAxBrowser({
+                store: this.store, ax, config: this.config, taskId: executionTask.id, runOwner,
+              });
+            }
             if (capturedOutput && captured) {
               // One by one: a spread of many short chunks would exceed the engine's argument limit (!662 review).
               for (const entry of capturedOutput.entries()) captured.push(entry);
@@ -2075,14 +2121,29 @@ export class Worker {
           const { id, containerId: containerName, workspacePath, headSha } = launchTask;
           if (!containerName) {
             const ownCredential = this.preparation.ownDockerDisposableCredential;
-            if (ownCredential && options.agent === "codex" && injection.method === "oauth" && injection.hostDir) {
-              return this.runner.executePrompt({ ...options,
+            const launchOptions: ExecutePromptOptions = ownCredential && options.agent === "codex" &&
+              injection.method === "oauth" && injection.hostDir ? {
+                ...options,
                 reserveDisposableCredential: (attemptId, engineId) => ownCredential({
                   credentialId: injection.credentialId, taskId: id, runOwner, attemptId, engineId,
                 }),
-              }, events);
+              } : options;
+            if (!launchOptions.playwrightBrowser?.preview || !this.config.browserArtifactRoot) {
+              return this.runner.executePrompt(launchOptions, events);
             }
-            return this.runner.executePrompt(options, events);
+            const preview = await prepareDockerPlaywrightPreview(this.config.browserArtifactRoot, {
+              taskId: id, generation: launchTask.generation ?? 1, runOwner,
+            });
+            try {
+              return await this.runner.executePrompt({
+                ...launchOptions,
+                volumeMounts: [...(launchOptions.volumeMounts ?? []), {
+                  source: preview.dir, destination: dockerPlaywrightPreviewMount, readOnly: false,
+                }],
+              }, events);
+            } finally {
+              await preview.close().catch(() => undefined);
+            }
           }
           const coldReview = launchTask.trigger === "SLASH_REVIEW" && launchTask.agent === "codex" &&
             !admitted.agentHandler?.runAgent && !runnerContextPreparation.codexResumeSessionId && !options.continuation;
@@ -7806,6 +7867,10 @@ export class Worker {
         return;
       }
       await cleanupTerminalBrowserResources(task, this.config);
+      const ax = this.axFor(task);
+      if (ax && (task.payload as { axBrowserPublisher?: unknown } | undefined)?.axBrowserPublisher) {
+        await (await import("./runtime/ax/browser-publisher.ts")).retireAxBrowserPublisher(this.store, ax.client, taskId);
+      }
     } catch (error) {
       await this.store.addLog(
         taskId,

@@ -41,7 +41,7 @@ import { AX_INPUT_STAGING_DIRECTORY, AX_PLATFORM_INPUT_DIRECTORY, assertAxInputS
   axPlatformInputFile, axPlatformInputWorkspacePath, axPlatformPreparationMatches, type AxInstallInputsOperation, type AxPlatformInputTrigger } from "./ax-agent-inputs.ts";
 import { operateTaskAxWorkspace, readClaimedAxWorkspaceTask, recoverAxPlatformInputInstall, type AxTaskWorkspaceContext } from "../../../ax-task-workspace.ts";
 import { AX_WORKSPACE_ROOT } from "../../../ax-workspace.ts";
-import { isAxReadOnlySnapshotTask } from "../../../ax-workspace-writer.ts";
+import { isAxReadOnlySnapshotTask } from "./ax-workspace-writer.ts";
 
 /**
  * `beforeExecution` (!658 review ③): called before each installation's first remote step (the Guest write, then the

@@ -3,9 +3,16 @@ package filesystem
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 )
+
+var ciAgentFramePattern = regexp.MustCompile(`^/workspace/\.ci-agent-runtime/\.ci-agent/executions/agent-[0-9a-f]{64}/browser-artifacts/\.live-frame\.jpg$`)
+
+func ciAgentPreviewFramePath(filename string) bool {
+	return ciAgentFramePattern.MatchString(filename)
+}
 
 func ciAgentImageReadPath(filename string) bool {
 	if !filepath.IsAbs(filename) || filepath.Clean(filename) != filename {
@@ -75,6 +82,13 @@ func openCiAgentImageReadFile(filename string) (*os.File, error) {
 	if !info.Mode().IsRegular() {
 		_ = file.Close()
 		return nil, &os.PathError{Op: "open", Path: filename, Err: syscall.EINVAL}
+	}
+	if ciAgentPreviewFramePath(filename) {
+		inode, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || inode.Nlink != 1 || info.Size() > 2*1024*1024 {
+			_ = file.Close()
+			return nil, &os.PathError{Op: "open", Path: filename, Err: syscall.EINVAL}
+		}
 	}
 	return file, nil
 }

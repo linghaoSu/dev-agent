@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Task } from "@ci-agent/shared";
 import type { AppConfig } from "../config.ts";
-import type { PlaywrightPreviewFrame, PlaywrightPreviewFrameSource, PlaywrightPreviewLease } from "../ports/playwright-preview.ts";
+import { activePlaywrightPreviewLease, type PlaywrightPreviewFrame, type PlaywrightPreviewFrameSource, type PlaywrightPreviewLease } from "../ports/playwright-preview.ts";
 import type { TaskStore } from "../store.ts";
 import { oauthUserFromRequest } from "./gitlab-user-auth.ts";
 import { publicBaseOrigin } from "./operator-auth.ts";
@@ -25,12 +25,16 @@ export function isPlaywrightPreviewPath(url: string): boolean {
 
 export function registerPlaywrightPreviewRoutes(
   app: FastifyInstance,
-  { config, store, frames }: { config: AppConfig; store: Pick<TaskStore, "getTask">; frames: PlaywrightPreviewFrameSource },
+  { config, store, framesForTask }: {
+    config: AppConfig;
+    store: Pick<TaskStore, "getTask">;
+    framesForTask(task: Task): PlaywrightPreviewFrameSource | undefined;
+  },
 ): void {
   const origin = publicBaseOrigin(config);
   const options = { exposeHeadRoute: false, onRequest: setPreviewHeaders };
 
-  async function currentLease(request: FastifyRequest<PreviewRoute>, reply: FastifyReply, document = false): Promise<PlaywrightPreviewLease | undefined> {
+  async function currentPreview(request: FastifyRequest<PreviewRoute>, reply: FastifyReply, document = false) {
     // The global guard supplies the OAuth identity. A console with OAuth disabled
     // still requires a GitLab identity for these routes.
     if (!oauthUserFromRequest(request)) {
@@ -49,14 +53,17 @@ export function registerPlaywrightPreviewRoutes(
       reply.code(404).send();
       return;
     }
-    const lease = activeLease(await store.getTask(taskId), taskId);
-    if (!lease) reply.code(404).send();
-    return lease;
+    const task = await store.getTask(taskId);
+    const lease = activePlaywrightPreviewLease(task);
+    const frames = task && lease ? framesForTask(task) : undefined;
+    if (lease && frames) return { lease, frames };
+    reply.code(404).send();
   }
 
   app.get<PreviewRoute>(FRAME_ROUTE, options, async (request, reply) => {
-    const lease = await currentLease(request, reply);
-    if (!lease) return reply;
+    const preview = await currentPreview(request, reply);
+    if (!preview) return reply;
+    const { lease, frames } = preview;
 
     let frame: PlaywrightPreviewFrame | undefined;
     try {
@@ -68,15 +75,16 @@ export function registerPlaywrightPreviewRoutes(
     if (!sameLease(lease, frame) || !isBoundedJpeg(frame.jpeg)) return reply.code(404).send();
 
     const jpeg = Buffer.from(frame.jpeg);
-    const current = activeLease(await store.getTask(lease.taskId), lease.taskId);
+    const current = activePlaywrightPreviewLease(await store.getTask(lease.taskId));
     if (!current) return reply.code(404).send();
     if (!sameLease(lease, current)) return reply.code(204).send();
     return reply.type("image/jpeg").send(jpeg);
   });
 
   app.get<PreviewRoute>(VIEW_ROUTE, options, async (request, reply) => {
-    const lease = await currentLease(request, reply, true);
-    if (!lease) return reply;
+    const preview = await currentPreview(request, reply, true);
+    if (!preview) return reply;
+    const { lease } = preview;
 
     const nonce = randomBytes(16).toString("base64url");
     reply.header(
@@ -92,13 +100,6 @@ async function setPreviewHeaders(_request: FastifyRequest, reply: FastifyReply):
   reply.header("cross-origin-resource-policy", "same-origin");
   reply.header("referrer-policy", "no-referrer");
   reply.header("x-content-type-options", "nosniff");
-}
-
-function activeLease(task: Task | undefined, taskId: string): PlaywrightPreviewLease | undefined {
-  if (!task || task.id !== taskId || task.status !== "RUNNING" || task.privateReviewQuestion || !task.runOwner) return;
-  const until = Date.parse(task.runClaimUntil ?? "");
-  if (!Number.isFinite(until) || until <= Date.now()) return;
-  return Object.freeze({ taskId: task.id, generation: task.generation ?? 1, runOwner: task.runOwner });
 }
 
 function sameLease(expected: PlaywrightPreviewLease, actual: PlaywrightPreviewLease): boolean {

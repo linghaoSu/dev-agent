@@ -1,6 +1,10 @@
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { loadConfig } from "../apps/server/src/config.ts";
+import { prepareDockerPlaywrightPreview } from "../apps/server/src/docker-playwright-preview.ts";
 import { GitLabUserAuth } from "../apps/server/src/http/gitlab-user-auth.ts";
 import type { PlaywrightPreviewFrameSource } from "../apps/server/src/ports/playwright-preview.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
@@ -191,4 +195,18 @@ describe("task-bound read-only Playwright preview", () => {
       taskId: task.id, generation: 1, runOwner: "current-worker",
     }, expect.any(AbortSignal));
   });
+});
+
+
+it("prepares a private Docker preview mount on a fresh deployment", async () => {
+  const workspace = await mkdtemp(path.join(tmpdir(), "playwright-preview-"));
+  try {
+    const root = path.join(workspace, "browser-artifacts");
+    const preview = await prepareDockerPlaywrightPreview(root, { taskId: "first-task", generation: 1, runOwner: "worker" });
+    expect((await stat(preview.dir)).mode & 0o777).toBe(0o700);
+    await preview.close();
+    await expect(stat(preview.dir)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
 });

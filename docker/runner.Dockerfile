@@ -68,7 +68,7 @@ LABEL io.dev-agent.playwright.version="1.65.2" \
   io.dev-agent.playwright.chromium.version="159.0.8154.6"
 
 FROM playwright-dependencies AS playwright-runtime
-COPY docker/playwright-browser-session.mjs docker/playwright-task-supervisor.mjs docker/playwright-task-owner.mjs /opt/ci-agent/
+COPY docker/playwright-browser-session.mjs docker/playwright-task-supervisor.mjs docker/playwright-task-owner.mjs docker/playwright-ax-command-bridge.mjs /opt/ci-agent/
 COPY --chmod=0755 docker/ci-agent-playwright.mjs /usr/local/bin/ci-agent-playwright
 RUN --network=none --mount=type=bind,source=docker/playwright-runtime/smoke.mjs,target=/tmp/playwright-smoke.mjs \
   node /tmp/playwright-smoke.mjs
@@ -208,7 +208,7 @@ COPY docker/docker-session-pty.py /opt/ci-agent/docker-session-pty.py
 LABEL io.dev-agent.terminal-pty="1"
 COPY docker/private-evidence-responses.mjs /opt/ci-agent/private-evidence-responses.mjs
 LABEL io.dev-agent.private-question.responses="1"
-COPY --from=playwright-runtime /opt/ci-agent/playwright-browser-session.mjs /opt/ci-agent/playwright-task-supervisor.mjs /opt/ci-agent/playwright-task-owner.mjs /opt/ci-agent/
+COPY --from=playwright-runtime /opt/ci-agent/playwright-browser-session.mjs /opt/ci-agent/playwright-task-supervisor.mjs /opt/ci-agent/playwright-task-owner.mjs /opt/ci-agent/playwright-ax-command-bridge.mjs /opt/ci-agent/
 COPY --from=playwright-runtime /usr/local/bin/ci-agent-playwright /usr/local/bin/ci-agent-playwright
 COPY docker/ci-agent-selenium.mjs /usr/local/bin/ci-agent-selenium
 COPY docker/selenium-mp4.mjs /usr/local/bin/selenium-mp4.mjs

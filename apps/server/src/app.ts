@@ -60,7 +60,9 @@ import { createModuleConsole } from "./http/module-console.ts";
 import { registerHealthRoute } from "./http/health.ts";
 import { registerTaskDetailRoutes } from "./http/task-detail.ts";
 import { isPlaywrightPreviewPath, registerPlaywrightPreviewRoutes } from "./http/playwright-preview.ts";
+import { createDockerPlaywrightPreviewFrames, usesDockerPlaywright } from "./docker-playwright-preview.ts";
 import type { PlaywrightPreviewFrameSource } from "./ports/playwright-preview.ts";
+import { savedRunnerRoute } from "./runner-route.ts";
 import { registerTaskActionRoutes } from "./http/task-actions.ts";
 import { registerTaskSessionRoutes } from "./http/task-session.ts";
 import { registerCliRoutes } from "./http/cli-routes.ts";
@@ -98,6 +100,8 @@ export interface ServerAppDependencies {
   axBrowserSessions?: Pick<ReturnType<typeof import("./ax-browser-session-binding.ts").postgresAxBrowserSessions>, "previewStatus">;
   /** Trusted read-only publisher port. Omit until the backend supplies task-bound frames. */
   playwrightPreviewFrames?: PlaywrightPreviewFrameSource;
+  /** An independent AX browser publisher. The Agent's Guest is not a publisher. */
+  axPlaywrightPreview?: PlaywrightPreviewFrameSource & { previewUrl(task: Task): string | undefined };
   hoverDiffPostgres?: Parameters<typeof moduleTaskConsoleHooks>[0]["hoverDiffPostgres"];
   /**
    * consolidation-plan-2026-11 2.9 R4a: the AX credential lock for console credential writes whenever AX is loaded, the
@@ -249,7 +253,8 @@ export async function createServerApp({
   axCredentialDb,
   dockerCredentialProbeOwner,
   axBrowserSessions,
-  playwrightPreviewFrames,
+  playwrightPreviewFrames: suppliedPlaywrightPreviewFrames,
+  axPlaywrightPreview: suppliedAxPlaywrightPreview,
   hoverDiffPostgres,
   axCredentialLockDb,
   axConfirmLoginStopped,
@@ -339,6 +344,17 @@ export async function createServerApp({
       return Boolean(user && await userAuth.hasProjectAccess(user, projectId, DEVELOPER_ACCESS));
     });
   }
+  const axPlaywrightPreview = userAuth.enabled ? suppliedAxPlaywrightPreview : undefined;
+  const dockerPlaywrightFrames = suppliedPlaywrightPreviewFrames ??
+    (userAuth.enabled && config.playwrightBrowser ? createDockerPlaywrightPreviewFrames(config) : undefined);
+  const hasPlaywrightPreview = Boolean(dockerPlaywrightFrames || axPlaywrightPreview);
+  const framesForTask = (task: Task) => {
+    if (savedRunnerRoute(task) !== "ax") {
+      return suppliedPlaywrightPreviewFrames ??
+        (usesDockerPlaywright(config, task) ? dockerPlaywrightFrames : undefined);
+    }
+    if (axPlaywrightPreview?.previewUrl(task)) return axPlaywrightPreview;
+  };
   const { hasProjectAccess, isSystemManager, taskForUser, filterByProjectAccess } = createRouteAccess({ userAuth, store, config });
   const taskProfileFiltered = async (request: FastifyRequest, task: Task): Promise<{ profileFiltered?: ReviewViewProfileFiltered }> => {
     const findings = outputFilterResultOf(task.payload)?.filteredFindings ?? [];
@@ -350,7 +366,7 @@ export async function createServerApp({
   const { cliAction, requireCliPairing, requireCliControlPairing } = createCliPairing(fastify, { config, store, userAuth, cliControl });
   await fastify.register(cors, {
     delegator: (request, callback) => callback(null, {
-      origin: !playwrightPreviewFrames || !isPlaywrightPreviewPath(request.url),
+      origin: !hasPlaywrightPreview || !isPlaywrightPreviewPath(request.url),
     }),
   });
   // Confirm only subprotocols the server speaks, in the client's order. ws's
@@ -444,9 +460,9 @@ export async function createServerApp({
 
   registerApprovalRoutes(fastify, { config, store, plannotatorProxy, hasProjectAccess, filterByProjectAccess, taskApiOptions });
 
-  registerTaskDetailRoutes(fastify, { config, store, sessions, axBrowserSessions, codexGatewayHistory, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered });
-  if (playwrightPreviewFrames) {
-    registerPlaywrightPreviewRoutes(fastify, { config, store, frames: playwrightPreviewFrames });
+  registerTaskDetailRoutes(fastify, { config, store, sessions, axBrowserSessions, axPlaywrightPreviewUrl: axPlaywrightPreview?.previewUrl, playwrightPreviewEnabled: Boolean(dockerPlaywrightFrames), codexGatewayHistory, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered });
+  if (hasPlaywrightPreview) {
+    registerPlaywrightPreviewRoutes(fastify, { config, store, framesForTask });
   }
 
   registerCliRoutes(fastify, {
