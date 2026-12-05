@@ -20,7 +20,7 @@ import { writeMergeRequestPlanCommandNote, resolveMergeRequestPlanTarget } from 
 
 export async function queueMergeRequestAutoFixFromComment(input: TaskCreationDeps & {
   payload: GitLabWebhookPayload;
-  runner: AgentRunner;
+  runner: Pick<AgentRunner, "cancelTask">;
   gitlabClient: ServerAppDependencies["gitlabClient"];
   autoFixDecider: MergeRequestAutoFixDecider;
 }): Promise<Record<string, unknown>> {
@@ -106,7 +106,7 @@ export async function queueMergeRequestAutoFixFromComment(input: TaskCreationDep
 
 export async function queueMergeRequestPipelineAutoFix(input: TaskCreationDeps & {
   payload: GitLabWebhookPayload;
-  runner: AgentRunner;
+  runner: Pick<AgentRunner, "cancelTask">;
   gitlabClient: ServerAppDependencies["gitlabClient"];
 }): Promise<Record<string, unknown>> {
   if (
@@ -188,7 +188,7 @@ export async function replaceAndQueueMergeRequestAutoFix(input: TaskCreationDeps
   project: ProjectRef;
   mergeRequest: NonNullable<CreateTaskInput["mergeRequest"]>;
   headSha: string;
-  runner: AgentRunner;
+  runner: Pick<AgentRunner, "cancelTask">;
   gitlabClient: NonNullable<ServerAppDependencies["gitlabClient"]>;
   decision?: MergeRequestAutoFixDecision;
   pipeline?: {

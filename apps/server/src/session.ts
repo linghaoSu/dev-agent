@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { InteractiveExecutableUnavailableError, terminalResizeCapability, type AgentRunner, type DockerVolumeMount, type InteractiveProcessHandle } from "@ci-agent/runner";
+import { InteractiveExecutableUnavailableError, terminalResizeCapability, type AgentRunner, type InteractiveProcessHandle, type RunnerVolumeMount } from "@ci-agent/runner";
 import { createSecretRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
 import {
   parseArtifactWorkspaceCapabilities,
@@ -60,6 +60,9 @@ import type { AxOAuthSessionAdapter } from "./ax-oauth-session.ts";
 import { savedRunnerRoute } from "./runner-route.ts";
 import { getAgentAuthStatuses } from "./agent-auth.ts";
 import { SessionTerminalReplay } from "./session-terminal-replay.ts";
+
+export type InteractiveSessionRunner = Pick<AgentRunner, "startInteractive"> &
+  Partial<Pick<AgentRunner, "containerLaunch" | "imageId" | "imageLabels">>;
 
 export type SessionTerminalProtocol = "ci-agent-terminal.v1" | "ci-agent-terminal.v2";
 
@@ -267,7 +270,7 @@ export class SessionManager {
   constructor(
     private readonly store: TaskStore,
     private readonly config: AppConfig,
-    private readonly runner: AgentRunner,
+    private readonly runner: InteractiveSessionRunner,
     private readonly workspaceProvider?: SessionWorkspaceProvider,
     /** Absent (production, until stage 2) means sessions record no attribution. */
     private readonly resolveCredentialAttribution?: CredentialAttributionResolver,
@@ -766,7 +769,7 @@ export class SessionManager {
     task: Task,
     proxyToken: SessionProxyToken,
     launch: { provider: ResolvedLaunchProvider["provider"]; proxyTokenEnvKey?: string },
-  ): Promise<{ env: Record<string, string>; dropEnvKeys: string[]; volumeMounts: DockerVolumeMount[] }> {
+  ): Promise<{ env: Record<string, string>; dropEnvKeys: string[]; volumeMounts: RunnerVolumeMount[] }> {
     // A token was only issued through the credential delivery, so an issued token implies one.
     const delivery = this.credentialDelivery;
     if (!proxyToken.issued || !delivery) return { env: {}, dropEnvKeys: [], volumeMounts: [] };

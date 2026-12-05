@@ -6,7 +6,7 @@ import { gunzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import ts from "typescript";
 // @ts-expect-error -- plain ESM script shipped into the runner image (docker/), no type declarations
-import { buildCodeIndex, vueSyntacticRefs } from "../docker/ci-agent-code-index.mjs";
+import { buildBundledCodeIndex, buildCodeIndex, vueSyntacticRefs } from "../docker/ci-agent-code-index.mjs";
 import { CodeIndex, type CodeIndexData } from "../apps/server/src/services/code-index/code-index.ts";
 
 /**
@@ -42,6 +42,100 @@ async function build(dir: string, out: string, previous?: string): Promise<{ sum
   const data = JSON.parse(gunzipSync(await readFile(out)).toString("utf8")) as CodeIndexData;
   return { summary, index: new CodeIndex(data, "head"), data };
 }
+
+it("rejects an archived index when a local package cannot be resolved", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "code-index-local-package-"));
+  try {
+    await writeTree(dir, {
+      "tsconfig.json": tsconfig,
+      "package.json": JSON.stringify({ dependencies: { api: "workspace:@fixture/api@*" } }),
+      "packages/api/package.json": JSON.stringify({ name: "@fixture/api", exports: "./index.ts" }),
+      "packages/api/index.ts": "export function callApi() {}",
+      "src/use.ts": 'import { callApi } from "api"; callApi();',
+    }, []);
+    const options = { dir, out: path.join(dir, "index.json.gz"), fallbackTypescript: repoRoot,
+      expectedSources: ["packages/api/index.ts", "src/use.ts"] };
+    expect(() => buildBundledCodeIndex(options)).toThrow("Archived module resolution unavailable");
+    await writeFile(path.join(dir, "tsconfig.json"), JSON.stringify({
+      ...JSON.parse(tsconfig), compilerOptions: { ...JSON.parse(tsconfig).compilerOptions, paths: { api: ["./packages/api/index.ts"] } },
+    }));
+    expect(buildBundledCodeIndex(options)).toMatchObject({ ok: true });
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
+});
+
+it.each<{ files: Record<string, string>; error: string }>([
+  ...[true, false].map(configured => ({
+    files: {
+      "tsconfig.json": JSON.stringify({ ...JSON.parse(tsconfig),
+        compilerOptions: { ...JSON.parse(tsconfig).compilerOptions, ...(configured ? { types: ["fixture-globals"] } : {}) } }),
+      "packages/globals/package.json": JSON.stringify({ name: "@types/fixture-globals", types: "./index.d.ts" }),
+      "packages/globals/index.d.ts": "declare function fixtureGlobal(): number;",
+      "src/use.ts": (configured ? "" : '/// <reference types="fixture-globals" />\n') + "export const value = fixtureGlobal();",
+    },
+    error: "Archived type-reference caller analysis unavailable",
+  })),
+  {
+    files: {
+      "tsconfig.json": tsconfig,
+      "src/api.ts": "export function callApi() {}",
+      "src/use.ts": 'import { callApi } from "./api"; callApi(;',
+    },
+    error: "Archived TypeScript caller has syntax errors",
+  },
+  {
+    files: {
+      "tsconfig.json": tsconfig,
+      "src/api.ts": "export function callApi() {}",
+      "src/use.ts": "export async function load(moduleName: string) { return import(moduleName); }",
+    },
+    error: "Archived dynamic module target unavailable",
+  },
+  {
+    files: {
+      "tsconfig.json": tsconfig,
+      "src/api.ts": "export function callApi() {}",
+      "src/use.cjs": 'const { callApi } = require("./api"); callApi();',
+    },
+    error: "Archived source coverage unavailable",
+  },
+  {
+    files: {
+      "tsconfig.json": JSON.stringify({ extends: "@fixture/tsconfig" }),
+      "src/api.ts": "export function callApi() {}",
+      "src/use.ts": 'import { callApi } from "app/api"; callApi();',
+    },
+    error: "TypeScript configuration unavailable",
+  },
+  {
+    files: {
+      "tsconfig.json": tsconfig,
+      "src/api.ts": "export function callApi() {}",
+      "src/Caller.vue": '<script setup lang="ts">import { callApi } from "./api"; callApi();</script>',
+    },
+    error: "Vue caller analysis unavailable",
+  },
+  {
+    files: {
+      "src/tsconfig.json": JSON.stringify({ compilerOptions: { types: [] }, include: ["*.ts"] }),
+      "src/api.ts": "export function callApi() {}",
+      "scripts/use.ts": 'import { callApi } from "../src/api"; callApi();',
+    },
+    error: "Archived source coverage unavailable",
+  },
+])("rejects an archived graph when $error", async ({ files, error }) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "code-index-incomplete-"));
+  try {
+    await writeTree(dir, files, []);
+    const out = path.join(dir, "index.json.gz");
+    const expectedSources = Object.keys(files).filter(file => /\.(?:ts|cjs|vue)$/.test(file) && !file.endsWith(".d.ts"));
+    expect(() => buildBundledCodeIndex({ dir, out, fallbackTypescript: repoRoot, expectedSources })).toThrow(error);
+    await expect(readFile(out)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
+});
 
 const tsFiles: Record<string, string> = {
   "tsconfig.json": tsconfig,

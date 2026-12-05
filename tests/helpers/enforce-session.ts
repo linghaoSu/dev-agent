@@ -9,9 +9,8 @@ import type { CredentialAttributionResolver } from "../../apps/server/src/creden
 import type { CredentialScopeGateRunner } from "../../apps/server/src/credential-gate.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
 import type { ProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
-import { SessionManager, type SessionWorkspaceProvider } from "../../apps/server/src/session.ts";
+import { type InteractiveSessionRunner, SessionManager, type SessionWorkspaceProvider } from "../../apps/server/src/session.ts";
 import type { TaskStore } from "../../apps/server/src/store.ts";
-import type { AgentRunner } from "../../packages/runner/src/index.ts";
 import {
   ENFORCE_ALL_AGENTS,
   ENFORCE_CREDENTIALS_ROOT,
@@ -52,7 +51,7 @@ function seedOnce(store: TaskStore): Promise<unknown> {
 export function createEnforceSessionManager(
   store: TaskStore,
   config: AppConfig,
-  runner: AgentRunner,
+  runner: InteractiveSessionRunner,
   workspaceProvider?: SessionWorkspaceProvider,
   resolveCredentialAttribution?: CredentialAttributionResolver,
   credentialScopeGate?: CredentialScopeGateRunner,
