@@ -119,7 +119,7 @@ import { claimQueuedStatusNoteCreation, drainAxStatusNoteWork, ensurePublicQuest
 import type { AgentCredentialRecord, CredentialMethod, TaskStore, UpdateTaskPatch } from "./store.ts";
 import { isAxTerminalCleanupStatus, PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
 import { AX_WORKER_CAPACITY_WAIT_KEY, AxDeterministicRefusalError, AxWorkerCapacityWaitError, axDeterministicRefusalMessage, axRefusal,
-  readAxWorkerCapacityWait } from "./ax-refusal.ts";
+  readAxWorkerCapacityWait } from "./runtime/ax/task/refusal.ts";
 import { AxRoundOutput } from "./ax-round-output.ts";
 import { headMovedDispatcher } from "./module-request-hooks.ts";
 import type { ModuleLifecycleHooks } from "./ports/module-hooks.ts";
