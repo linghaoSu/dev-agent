@@ -174,7 +174,7 @@ jobs:
               controlled=$(path_changed "${controlled_inputs[@]}")
               issue=$(path_changed fixtures/docker-issue-plan)
               playwright=$(path_changed fixtures/docker-issue-plan apps/server/src/ax-browser-artifact.ts \
-                apps/server/src/worker.ts apps/server/src/ax-task-agent.ts apps/server/src/ax-execution.ts \
+                apps/server/src/ax-playwright-preview.ts apps/server/src/worker.ts apps/server/src/ax-task-agent.ts apps/server/src/ax-execution.ts \
                 packages/runner/src/ax/execution.ts packages/runner/src/docker-runner.ts \
                 docker/ax-execute.mjs docker/ax-runner.Dockerfile docker/runner.Dockerfile \
                 ':(glob)docker/playwright-*.mjs' docker/ci-agent-playwright.mjs docker/playwright-runtime)
