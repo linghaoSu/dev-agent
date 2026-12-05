@@ -6138,6 +6138,9 @@ export class Worker {
       runOwner,
     });
     if (finalized.task) {
+      if (runOwner && task.trigger === "SLASH_REVIEW" && task.agent === "codex" && !this.axFor(task)) {
+        await this.preparation.retainedDockerReceipts?.releaseTerminal(finalized.task.id, runOwner).catch(() => undefined);
+      }
       await this.cleanupTerminalBrowserResources(finalized.task.id);
     }
     return finalized;
