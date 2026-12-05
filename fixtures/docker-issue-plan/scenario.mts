@@ -363,7 +363,32 @@ async function verifyRebase() {
       })}\n`);
       assert.fail("AX rebase reached an unexpected terminal task status");
     }
-    await sleep(250, undefined, { signal: budget });
+    if (controlledRebase && budget.aborted) {
+      const control = await ax.backend.worker.controlled?.store.get(task.id);
+      const checkpoint = execution as typeof execution & {
+        controlledRuntime?: import("../../apps/server/src/task-control-types.ts").ControlledRuntimeRecord;
+      };
+      const logs = await store.getLogs(task.id);
+      const recovery = logs.filter(log => log.message.startsWith("AX execution retained for recovery:")).at(-1)?.message;
+      const categories = {
+        stopBinding: /exact confirmed normal stop|original stopped checkpoint|stop attestation changed/,
+        stopClaim: /stop persistence.*(?:Task claim|control state)/,
+        credential: /controlled.*(?:synchronization|reservation|credential).*unconfirmed|controlled native reservation changed/,
+        quiescence: /quiescence|quiet fence/,
+      };
+      writeSync(1, `ax-rebase controlled stop ${JSON.stringify({
+        turn: control?.activeTurn?.status, quiescent: Boolean(control?.activeTurn?.quiescence),
+        completed: Boolean(control?.completion), shutdown: checkpoint?.controlledRuntime?.shutdown?.state,
+        stopAttested: Boolean((task.payload as { runnerControlledStop?: unknown } | undefined)?.runnerControlledStop),
+        recovery: recovery ? Object.entries(categories).find(([, pattern]) => pattern.test(recovery))?.[0] ?? "other" : "none",
+      })}\n`);
+      budget.throwIfAborted();
+    }
+    try {
+      await sleep(250, undefined, { signal: budget });
+    } catch (error) {
+      if (!controlledRebase || !budget.aborted) throw error;
+    }
   }
 }
 
