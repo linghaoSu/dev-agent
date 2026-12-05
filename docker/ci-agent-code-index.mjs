@@ -379,13 +379,19 @@ export class Indexer {
           const program = programOf(project);
           if (tProgram === tList) tProgram = performance.now();
           const options = program.getCompilerOptions();
+          const localAliases = this.requireLocalPackages ? Object.keys(options.paths ?? {}) : [];
           if (this.requireLocalPackages) assertLocalTypeReferences(options.types ?? []);
           const checker = program.getTypeChecker();
           for (const path of group) {
             const abs = join(this.repo, path);
             const source = program.getSourceFile(abs)?.text ?? texts.get(path);
             if (this.requireLocalPackages && checkedImports(source).some(({ fileName }) => {
-              if (!needsLocalResolution(fileName)) return false;
+              const mayResolveLocally = fileName.startsWith(".") || needsLocalResolution(fileName) || localAliases.some(pattern => {
+                const star = pattern.indexOf("*");
+                return star < 0 ? fileName === pattern
+                  : fileName.startsWith(pattern.slice(0, star)) && fileName.endsWith(pattern.slice(star + 1));
+              });
+              if (!mayResolveLocally) return false;
               const resolved = resolveModule(projects.ts, fileName, abs, options, projects.side.sys);
               return !resolved || !this.rel(resolved);
             })) throw new Error("local package resolution unavailable");
@@ -1401,8 +1407,8 @@ export function vueSyntacticRefs(ts, text, isExternal) {
 }
 
 /** Fixed project snapshots use only the bundled compiler and their own tree. */
-export function buildBundledCodeIndex({ dir, out, fallbackTypescript, requireLocalPackages }) {
-  return buildCodeIndex({ dir, out, fallbackTypescript, requireLocalPackages }, true);
+export function buildBundledCodeIndex({ dir, out, fallbackTypescript, requireLocalPackages, expectedSources }) {
+  return buildCodeIndex({ dir, out, fallbackTypescript, requireLocalPackages, expectedSources }, true);
 }
 
 export function buildCodeIndex(request, bundledOnly = false) {
@@ -1417,6 +1423,15 @@ export function buildCodeIndex(request, bundledOnly = false) {
   const indexer = new Indexer(request.dir, { fallbackTypescript: request.fallbackTypescript, bundledOnly,
     requireLocalPackages: bundledOnly && request.requireLocalPackages === true });
   const { index, stats } = indexer.index(previous);
+  if (indexer.requireLocalPackages) {
+    const { expectedSources } = request;
+    const files = Object.values(index.files);
+    const incomplete = expectedSources && (files.length !== expectedSources.length ||
+      expectedSources.some(file => !Object.hasOwn(index.files, file)));
+    if (incomplete || files.some(file => file.note)) {
+      throw new Error("Archived source coverage unavailable");
+    }
+  }
   // Paths stay repo-relative; the checkout's own location is not part of the index.
   delete index.repo;
   const bytes = Buffer.from(JSON.stringify(index), "utf8");

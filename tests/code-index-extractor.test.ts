@@ -53,7 +53,8 @@ it("rejects an archived index when a local package cannot be resolved", async ()
       "packages/api/index.ts": "export function callApi() {}",
       "src/use.ts": 'import { callApi } from "api"; callApi();',
     }, []);
-    const options = { dir, out: path.join(dir, "index.json.gz"), fallbackTypescript: repoRoot, requireLocalPackages: true };
+    const options = { dir, out: path.join(dir, "index.json.gz"), fallbackTypescript: repoRoot, requireLocalPackages: true,
+      expectedSources: ["packages/api/index.ts", "src/use.ts"] };
     expect(() => buildBundledCodeIndex(options)).toThrow("local package resolution unavailable");
     await writeFile(path.join(dir, "tsconfig.json"), JSON.stringify({
       ...JSON.parse(tsconfig), compilerOptions: { ...JSON.parse(tsconfig).compilerOptions, paths: { api: ["./packages/api/index.ts"] } },
@@ -119,12 +120,40 @@ it.each<{ files: Record<string, string>; error: string }>([
     },
     error: "Vue caller analysis unavailable",
   },
+  {
+    files: {
+      "tsconfig.json": tsconfig,
+      "src/api.ts": "export function callApi() {}",
+      ".storybook/preview.ts": 'import { callApi } from "../src/api"; callApi();',
+    },
+    error: "Archived source coverage unavailable",
+  },
+  {
+    files: {
+      "src/tsconfig.json": JSON.stringify({ compilerOptions: { types: [] }, include: ["*.ts"] }),
+      "src/api.ts": "export function callApi() {}",
+      "scripts/use.ts": 'import { callApi } from "../src/api"; callApi();',
+    },
+    error: "Archived source coverage unavailable",
+  },
+  {
+    files: {
+      "tsconfig.json": JSON.stringify({ ...JSON.parse(tsconfig), compilerOptions: {
+        ...JSON.parse(tsconfig).compilerOptions, paths: { "api/*": ["./node_modules/@fixture/api/*"] },
+      } }),
+      "packages/api/package.json": JSON.stringify({ name: "@fixture/api" }),
+      "packages/api/calculate.ts": "export function callApi() {}",
+      "src/use.ts": 'import { callApi } from "api/calculate"; callApi();',
+    },
+    error: "local package resolution unavailable",
+  },
 ])("rejects an archived graph when $error", async ({ files, error }) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "code-index-incomplete-"));
   try {
     await writeTree(dir, files, []);
     const out = path.join(dir, "index.json.gz");
-    expect(() => buildBundledCodeIndex({ dir, out, fallbackTypescript: repoRoot, requireLocalPackages: true })).toThrow(error);
+    const expectedSources = Object.keys(files).filter(file => /\.(?:ts|cjs|vue)$/.test(file) && !file.endsWith(".d.ts"));
+    expect(() => buildBundledCodeIndex({ dir, out, fallbackTypescript: repoRoot, requireLocalPackages: true, expectedSources })).toThrow(error);
     await expect(readFile(out)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
     await rm(dir, { force: true, recursive: true });

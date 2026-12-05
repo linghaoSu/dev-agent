@@ -55,13 +55,16 @@ function assertNoSymlinks(directory) {
       mkdirSync(join(gitDir, "info"), { recursive: true, mode: 0o700 });
       writeFileSync(join(gitDir, "info", "attributes"), "* -export-ignore -export-subst\n");
       const objectEnv = { ...gitEnv, GIT_OBJECT_DIRECTORY: join(workspace, ".git", "objects") };
-      const modes = git(["ls-tree", "-r", "-z", "--format=%(objectmode)", sha], gitDir, objectEnv);
-      if (modes.split("\0").includes("160000")) throw new Error("index checkout has a submodule");
+      const entries = git(["ls-tree", "-r", "-z", "--format=%(objectmode)%x09%(path)", sha], gitDir, objectEnv).split("\0");
+      if (entries.some(entry => entry.startsWith("160000\t"))) throw new Error("index checkout has a submodule");
+      const expectedSources = entries.map(entry => entry.slice(entry.indexOf("\t") + 1)).filter(file =>
+        /\.(?:ts|tsx|mts|cts|vue|js|jsx|mjs|cjs)$/.test(file) && !file.endsWith(".d.ts") &&
+        !file.split("/").includes("node_modules"));
       git(["archive", "--format=tar", "--output=" + archive, sha], gitDir, objectEnv);
       execFileSync("/usr/bin/tar", ["-xf", archive, "-C", tree], { timeout: 15_000, stdio: "ignore" });
       unlinkSync(archive);
       assertNoSymlinks(tree);
-      const built = buildBundledCodeIndex({ dir: tree, out, fallbackTypescript: compiler, requireLocalPackages: true });
+      const built = buildBundledCodeIndex({ dir: tree, out, fallbackTypescript: compiler, requireLocalPackages: true, expectedSources });
       if (!built.ok || built.localPackagesVerified !== true) throw new Error("index build failed");
       const index = lstatSync(out);
       if (!index.isFile() || index.size <= 0 || index.size > remaining) throw new Error("index size exceeds output limit");
