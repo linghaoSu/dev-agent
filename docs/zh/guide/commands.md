@@ -79,6 +79,8 @@ AX 项目的 MR 交互会话要求评论者登录控制台。详见 [AX 部署�
 
 ### `/review`
 
+增量重审遇到索引未覆盖的 JSON 改动时会改用全量审查，以便检查读取该文件的调用方。
+
 ```text
 /review
 /review --scope full

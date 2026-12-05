@@ -283,9 +283,11 @@ describe("§19.6.2 incremental re-review", () => {
     // A tsconfig change: not in the index.
     const config = commitFiles({ "tsconfig.json": "{\"compilerOptions\":{\"paths\":{}}}\n" });
     expect(await reasonOf(config, moved)).toBe("改动的 tsconfig.json 不在代码索引里，找不出它的使用方");
+    const data = commitFiles({ "settings.json": '{"retries":3}\n' });
+    expect(await reasonOf(data, config)).toBe("改动的 settings.json 不在代码索引里，找不出它的使用方");
     // A Markdown change needs no index.
     const doc = commitFiles({ "big.md": lots.replace("line 5\n", "line five\n") });
-    expect(await reasonOf(doc, config)).toBe("incremental");
+    expect(await reasonOf(doc, data)).toBe("incremental");
   });
 
   it("finds users through type edges, and on each side through its own index: insertions on the head, deletions on the previous head (!254 review)", () => {
