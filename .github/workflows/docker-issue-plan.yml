@@ -37,8 +37,6 @@ jobs:
         options: >-
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-interval 5s --health-timeout 3s --health-retries 12
-    env:
-      DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,4 +58,6 @@ jobs:
           DOCKERFILE
           echo "ISSUE_PLAN_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-issue-plan:fixture)" >> "$GITHUB_ENV"
       - name: Exercise normal issue webhook, runner, and Draft writeback
+        env:
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts
