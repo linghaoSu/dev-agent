@@ -44,7 +44,7 @@ interface ReceiptConsumption {
   apply(tx: PrismaTaskStoreTransactionClient, result: RecoveredOutput, finalized?: FinalizeMergeRequestReviewTaskResult): Promise<void>;
 }
 
-type FinalizeReview = Omit<FinalizeMergeRequestReviewTaskInput, "taskId" | "runOwner">;
+type FinalizeReview = Omit<FinalizeMergeRequestReviewTaskInput, "taskId" | "runOwner"> & { generation: number };
 type FinalizedReceipt = { status: "applied"; finalized: FinalizeMergeRequestReviewTaskResult };
 type ReceiptResult = "pending" | "fenced" | "applied";
 
@@ -61,6 +61,9 @@ export async function consumeRetainedExecReceipt(input: ReceiptConsumption & { f
     execId: intent.execId, commandHash: intent.commandHash, workspacePath: intent.workspacePath, headSha: intent.headSha,
   }, input.assertHeld);
   if (!proof) return "pending";
+  const finalizeReview = input.finalizeReview;
+  if (finalizeReview && (!Number.isSafeInteger(finalizeReview.generation) || finalizeReview.generation < 1 ||
+      (proof.exitCode !== 0 && finalizeReview.status === "COMPLETED"))) return "fenced";
 
   const digest = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
   const receiptDigest = digest(JSON.stringify([intent.execId, proof.exitCode, digest(proof.stdout), digest(proof.stderr)]));
@@ -71,6 +74,26 @@ export async function consumeRetainedExecReceipt(input: ReceiptConsumption & { f
   const expected = JSON.stringify(intent);
   const mark = JSON.stringify({ receiptDigest, exitCode: proof.exitCode });
   return withTransactionRetry(() => db.$transaction<"applied" | "fenced" | FinalizedReceipt>(async tx => {
+    if (finalizeReview) {
+      // Lock the bound Task before its lifecycle, as finalization writes them.
+      // A missing or replaced lifecycle must never be recreated by recovery.
+      const [eligible] = await tx.$queryRaw<Array<{ id: string }>>`
+        WITH original_task AS MATERIALIZED (
+          SELECT id, "projectId", "mergeRequestIid", generation FROM "Task"
+          WHERE id = ${intent.taskId} AND generation = ${finalizeReview.generation}
+            AND trigger = 'SLASH_REVIEW' AND agent = 'codex' AND "mergeRequestIid" IS NOT NULL
+            AND NOT "privateReviewQuestion" AND jsonb_typeof("payloadJson") = 'object'
+            AND ("payloadJson"->>'runnerRoute' = 'docker' OR NOT ("payloadJson" ? 'runnerRoute'))
+            AND ("payloadJson"#>>'{runnerSandbox,backend}') IS DISTINCT FROM 'ax'
+            AND NOT ("payloadJson" ? 'runnerControlledBackend')
+          FOR UPDATE
+        )
+        SELECT task.id FROM original_task AS task JOIN "MergeRequestLifecycle" AS lifecycle
+          ON lifecycle."projectId" = task."projectId" AND lifecycle."mergeRequestIid" = task."mergeRequestIid"
+        WHERE lifecycle.status = 'OPEN' AND lifecycle.generation = task.generation
+        FOR UPDATE OF lifecycle`;
+      if (!eligible) return "fenced";
+    }
     const [claim] = await tx.$queryRaw<Array<{ deadline: Date }>>`UPDATE "Task"
       SET "dockerRetainedExecutionJson" = "dockerRetainedExecutionJson" || jsonb_build_object('consumed', ${mark}::jsonb)
       WHERE id = ${intent.taskId} AND status = 'RUNNING' AND "workerPhase" = 'EXECUTING'
@@ -80,8 +103,9 @@ export async function consumeRetainedExecReceipt(input: ReceiptConsumption & { f
         AND NOT ("dockerRetainedExecutionJson" ? 'consumed')
       RETURNING "runClaimUntil" AS deadline`;
     if (!claim) return "fenced";
-    const finalized = input.finalizeReview && await finalizeMergeRequestReviewInTransaction(tx, {
-      ...input.finalizeReview, taskId: intent.taskId, runOwner,
+    const finalized = finalizeReview && await finalizeMergeRequestReviewInTransaction(tx, {
+      taskId: intent.taskId, runOwner, status: finalizeReview.status,
+      completedAt: finalizeReview.completedAt, errorMessage: finalizeReview.errorMessage,
     });
     await input.apply(tx, output, finalized);
     const [clock] = await tx.$queryRaw<Array<{ active: boolean }>>`SELECT ${claim.deadline}::timestamp > (clock_timestamp() AT TIME ZONE 'UTC') AS active`;

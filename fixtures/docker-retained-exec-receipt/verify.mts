@@ -253,6 +253,7 @@ async function run() {
       mergeRequest: { iid: 2, title: "Finalize fixture", sourceBranch: "fixture", targetBranch: "main" },
       payload: {}, containerId: finalizingContainer, headSha: "b".repeat(40), workspacePath: workspace,
     });
+    assert(finishing.generation);
     await worker(finalizedSpool, finishing.id, finalizingContainer);
     const { originalOwner: finishingOriginalOwner, ...finishingExec } = await bindingFor(finishing.id);
     assert.equal(await db.$executeRaw`UPDATE "Task" SET "runClaimUntil" = TIMESTAMP '1970-01-01'
@@ -263,9 +264,33 @@ async function run() {
       intent: { ...finishingExec, containerName: finalizingContainer, runOwner: finishingOriginalOwner },
       receipts: createRetainedExecReceipts(finalizedSpool, engine, limit),
       runOwner: "finalizing-replacement",
-      finalizeReview: { status: "FAILED" as const, completedAt: (await databaseClock(db)).toISOString() },
+      finalizeReview: { status: "FAILED" as const, generation: finishing.generation, completedAt: (await databaseClock(db)).toISOString() },
     };
     assert.equal(await consumeRetainedExecReceipt({ ...finish, runOwner: finishingOriginalOwner, apply: refuse }), "fenced");
+    const lifecycleWhere = { projectId_mergeRequestIid: { projectId: 171, mergeRequestIid: 2 } };
+    const lifecycle = await db.mergeRequestLifecycle.findUnique({ where: lifecycleWhere });
+    assert(lifecycle && lifecycle.generation === finishing.generation);
+    await db.mergeRequestLifecycle.update({ where: lifecycleWhere, data: { generation: lifecycle.generation + 1 } });
+    assert.equal(await consumeRetainedExecReceipt({ ...finish, apply: refuse }), "fenced");
+    await db.mergeRequestLifecycle.update({ where: lifecycleWhere, data: { generation: lifecycle.generation, status: "CLOSED" } });
+    assert.equal(await consumeRetainedExecReceipt({ ...finish, apply: refuse }), "fenced");
+    await db.mergeRequestLifecycle.delete({ where: lifecycleWhere });
+    assert.equal(await consumeRetainedExecReceipt({ ...finish, apply: refuse }), "fenced");
+    assert.equal(await db.mergeRequestLifecycle.findUnique({ where: lifecycleWhere }), null);
+    await db.mergeRequestLifecycle.create({ data: lifecycle });
+    assert.equal(await consumeRetainedExecReceipt({
+      ...finish, finalizeReview: { ...finish.finalizeReview, generation: finishing.generation + 1 }, apply: refuse,
+    }), "fenced");
+    for (const payload of [{ runnerRoute: "ax" }, { runnerRoute: "unknown" }, { runnerSandbox: { backend: "ax" } }]) {
+      await db.task.update({ where: { id: finishing.id }, data: { payloadJson: payload } });
+      assert.equal(await consumeRetainedExecReceipt({ ...finish, apply: refuse }), "fenced");
+    }
+    await db.task.update({ where: { id: finishing.id }, data: { payloadJson: { runnerRoute: "docker" }, privateReviewQuestion: true } });
+    assert.equal(await consumeRetainedExecReceipt({ ...finish, apply: refuse }), "fenced");
+    await db.task.update({ where: { id: finishing.id }, data: { privateReviewQuestion: false } });
+    assert.equal(await consumeRetainedExecReceipt({
+      ...finish, finalizeReview: { ...finish.finalizeReview, status: "COMPLETED" }, apply: refuse,
+    }), "fenced");
     await assert.rejects(consumeRetainedExecReceipt({ ...finish, async apply(tx, output) {
       await tx.agentLog.create({ data: { taskId: finishing.id, stream: "system", message: output.receiptDigest } });
       throw new Error("synthetic outbox preparation failure");
