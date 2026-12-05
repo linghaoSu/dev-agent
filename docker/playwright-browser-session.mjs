@@ -7,6 +7,7 @@ const START_TIMEOUT_MS = 30_000;
 const ACTION_TIMEOUT_MS = 15_000;
 const CLOSE_TIMEOUT_MS = 10_000;
 const VIEWPORT = { width: 1280, height: 720 };
+const FOCUSED_FRAME_INTERVAL_MS = 500;
 const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 const MAX_SCREENSHOT_BYTES = 16 * 1024 * 1024;
 export const MAX_PLAYWRIGHT_TASK_COMMANDS = 500;
@@ -81,7 +82,10 @@ export async function openPlaywrightBrowserSession(chromium, {
   let browser;
   let context;
   let page;
+  let recordingPage;
   let frame;
+  let frameTimer;
+  let frameRead;
   const pageIds = new WeakMap();
   let active;
   let closing;
@@ -93,6 +97,40 @@ export async function openPlaywrightBrowserSession(chromium, {
   const timedClose = (promise, message) => withTimeout(promise, CLOSE_TIMEOUT_MS, message);
   const abort = () => { void close().catch(() => {}); };
 
+  function pageId(target) {
+    let id = pageIds.get(target);
+    if (!id) {
+      id = randomUUID();
+      pageIds.set(target, id);
+    }
+    return id;
+  }
+
+  function rememberFrame(target, data) {
+    if (!closing && target === page && !target.isClosed() && data.length <= MAX_FRAME_BYTES) {
+      frame = { data, pageId: pageId(target) };
+    }
+  }
+
+  function scheduleFocusedFrame() {
+    clearTimeout(frameTimer);
+    if (closing || !captureFrames || frameRead || !page || page === recordingPage || page.isClosed()) return;
+    const target = page;
+    frameTimer = setTimeout(() => {
+      frameRead = target.screenshot({ type: "jpeg", quality: 65, timeout: 2_000 })
+        .then(data => rememberFrame(target, data), () => {})
+        .finally(() => { frameRead = undefined; scheduleFocusedFrame(); });
+    }, FOCUSED_FRAME_INTERVAL_MS);
+    frameTimer.unref();
+  }
+
+  function selectPage(target) {
+    if (target === page) return;
+    page = target;
+    frame = undefined;
+    scheduleFocusedFrame();
+  }
+
   function close() {
     closing ??= finish();
     return closing;
@@ -100,6 +138,8 @@ export async function openPlaywrightBrowserSession(chromium, {
 
   async function finish() {
     signal?.removeEventListener("abort", abort);
+    clearTimeout(frameTimer);
+    frame = undefined;
     const errors = [];
     const attempt = async (operation) => {
       try {
@@ -120,11 +160,12 @@ export async function openPlaywrightBrowserSession(chromium, {
       });
     }
     frame = undefined;
+    await frameRead;
     const endTimeMs = Math.round(performance.now() - startedAt);
     let finalizedVideo;
     if (recordVideo || captureFrames) {
       await attempt(async () => {
-        await timedClose(page.screencast.stop(), "Browser screencast did not stop");
+        await timedClose(recordingPage.screencast.stop(), "Browser screencast did not stop");
         if (videoPath) {
           if ((await stat(stagedVideo)).size === 0) throw new Error("Browser recording is empty");
           await rename(stagedVideo, path.join(artifactRoot, videoPath));
@@ -145,7 +186,7 @@ export async function openPlaywrightBrowserSession(chromium, {
   }
 
   function run(action, operation, screenshot) {
-    if (closing || signal?.aborted || !browser.isConnected() || page.isClosed()) {
+    if (closing || signal?.aborted || !browser.isConnected() || !page || page.isClosed()) {
       return Promise.reject(new Error("Browser session is closed"));
     }
     if (active) return Promise.reject(new Error("Browser session already has an operation in progress"));
@@ -186,12 +227,12 @@ export async function openPlaywrightBrowserSession(chromium, {
 
   async function appendOperation(operation, videoTimeMs = Math.round(performance.now() - startedAt)) {
     if (closeTimedOut) return;
-    const url = visiblePageUrl(page);
+    const url = page && visiblePageUrl(page);
     const row = {
       ...operation,
       timestamp: new Date().toISOString(),
       videoTimeMs,
-      ...(videoPath ? { videoPath } : {}),
+      ...(videoPath && page === recordingPage ? { videoPath } : {}),
     };
     const withUrl = url ? JSON.stringify({ ...row, url }) : undefined;
     const line = withUrl && Buffer.byteLength(withUrl) < MAX_TIMELINE_ROW_BYTES ? withUrl : JSON.stringify(row);
@@ -233,16 +274,21 @@ export async function openPlaywrightBrowserSession(chromium, {
       await withTimeout(Promise.resolve(configureContext(context)), START_TIMEOUT_MS, "Browser context policy did not start");
     }
     signal?.throwIfAborted();
-    page = await withTimeout(context.newPage(), START_TIMEOUT_MS, "Browser page did not start");
+    context.on("page", candidate => {
+      candidate.setDefaultTimeout(ACTION_TIMEOUT_MS);
+      candidate.once("close", () => {
+        if (!closing && candidate === page) {
+          selectPage(context.pages().find(other => other !== candidate && !other.isClosed()));
+        }
+      });
+    });
+    recordingPage = page = await withTimeout(context.newPage(), START_TIMEOUT_MS, "Browser page did not start");
     signal?.throwIfAborted();
-    page.setDefaultTimeout(ACTION_TIMEOUT_MS);
     startedAt = performance.now();
     if (recordVideo || captureFrames) {
       await withTimeout(page.screencast.start({
         ...(recordVideo ? { path: stagedVideo } : {}),
-        ...(captureFrames ? { onFrame: (next) => {
-          if (!closing && next.data.length <= MAX_FRAME_BYTES) frame = next;
-        } } : {}),
+        ...(captureFrames ? { onFrame: next => rememberFrame(recordingPage, next.data) } : {}),
         size: { width: 960, height: 540 },
       }), START_TIMEOUT_MS, "Browser screencast did not start");
     }
@@ -268,7 +314,7 @@ export async function openPlaywrightBrowserSession(chromium, {
   return {
     sessionId,
     browserVersion: browser.version(),
-    isActive: () => !closing && browser.isConnected() && !page.isClosed(),
+    isActive: () => !closing && browser.isConnected() && Boolean(page && !page.isClosed()),
     navigate: (url, { shot = false } = {}) => run(shot ? "open" : "navigate", async () => {
       const response = await page.goto(webUrl(url).href, { waitUntil: "domcontentloaded" });
       return { status: response?.status() };
@@ -280,15 +326,16 @@ export async function openPlaywrightBrowserSession(chromium, {
     title: () => run("title", async () => ({ title: (await page.title()).slice(0, 1024) })),
     url: () => run("url", async () => ({ url: page.url().slice(0, 4096) })),
     screenshot: (options) => run(options?.label ? "shot " + options.label.slice(0, 200) : "screenshot", operationId => capture(operationId, options)),
-    // Include pop-ups in observations. Actions and recording stay on the initial
-    // page until the supervisor can explicitly hand off focus and video capture.
-    listPages: () => closing ? [] : context.pages().slice(0, 20).map((candidate) => {
-      let id = pageIds.get(candidate);
-      if (!id) {
-        id = randomUUID();
-        pageIds.set(candidate, id);
-      }
-      return { id, active: candidate === page, url: visiblePageUrl(candidate) };
+    listPages: () => closing ? [] : context.pages().slice(0, 20).map(candidate => ({
+      id: pageId(candidate), active: candidate === page, url: visiblePageUrl(candidate),
+    })),
+    focus: (id) => run("focus", async () => {
+      const target = context.pages().slice(0, 20).find(candidate => pageIds.get(candidate) === id);
+      if (!target || target.isClosed()) throw new Error("Browser page is no longer available");
+      await withTimeout(target.bringToFront(), ACTION_TIMEOUT_MS, "Browser page could not be focused");
+      if (target.isClosed()) throw new Error("Browser page closed during focus");
+      selectPage(target);
+      return { pageId: id };
     }),
     latestFrame: () => frame && { ...frame, data: Buffer.from(frame.data) },
     close,
