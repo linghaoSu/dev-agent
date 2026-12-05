@@ -105,6 +105,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ax-data-cache-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   select-fixtures:
     runs-on: ubuntu-24.04
