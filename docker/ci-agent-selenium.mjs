@@ -2,9 +2,10 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { waitForStableVideo } from "./selenium-mp4.mjs";
 
 const remote = process.env.SELENIUM_REMOTE_URL ?? "http://selenium:4444/wd/hub";
 const command = process.argv[2] ?? "status";
@@ -397,8 +398,12 @@ async function endSession() {
     await wd("DELETE", `/session/${session.seleniumSessionId}`).catch((error) => {
       console.warn(error instanceof Error ? error.message : String(error));
     });
-    const entry = timelineEntry(session, { action: "end" });
-    const videoPath = await moveVideo(session);
+    const recording = session.recording ?? recordingEnabled();
+    const videoPath = await moveVideo(session, artifactRoot(), recording);
+    // Leave the marker for terminal cleanup if the configured recorder has
+    // not produced a finalized file within the existing CLI budget.
+    if (recording && process.env.SELENIUM_VIDEO_DIR && !videoPath) continue;
+    const entry = timelineEntry(session, { action: "end" }, recording);
     if (videoPath) {
       entry.videoPath = videoPath;
     }
@@ -479,9 +484,9 @@ async function recordResource(event, name, note) {
   }
 }
 
-export async function moveVideo(session, root = artifactRoot(), recording = recordingEnabled()) {
+export async function moveVideo(session, root = artifactRoot(), recording = session.recording ?? recordingEnabled()) {
   if (!recording) {
-    // Nothing was recorded, so skip scanAndWaitVideo entirely rather than
+    // Nothing was recorded, so skip the video scan entirely rather than
     // burning its 60s poll waiting for a file that will never appear.
     return undefined;
   }
@@ -490,9 +495,9 @@ export async function moveVideo(session, root = artifactRoot(), recording = reco
     console.warn("SELENIUM_VIDEO_DIR is not set; skipping video move");
     return undefined;
   }
-  const source = await scanAndWaitVideo(session.seleniumSessionId, 60_000);
+  const source = await waitForStableVideo(videoDir, session.seleniumSessionId, 60_000);
   if (!source) {
-    console.warn(`Selenium video did not appear in time: ${path.join(videoDir, `${session.seleniumSessionId}*.mp4`)}`);
+    console.warn(`Selenium video did not finalize in time: ${path.join(videoDir, `${session.seleniumSessionId}*.mp4`)}`);
     return undefined;
   }
   const videoPath = `sessions/${session.sessionName}/videos/session.mp4`;
@@ -716,37 +721,6 @@ function artifactPath(relativePath, rootDir = artifactRoot()) {
 
 function sessionFile() {
   return artifactPath(`sessions/${sessionName}/session.json`);
-}
-
-async function scanAndWaitVideo(sessionId, timeoutMs) {
-  const videoDir = process.env.SELENIUM_VIDEO_DIR;
-  const deadline = Date.now() + timeoutMs;
-  let lastPath;
-  let lastSize = -1;
-  while (Date.now() < deadline) {
-    try {
-      const candidates = (await Promise.all((await readdir(videoDir))
-        .filter((name) => name.startsWith(sessionId) && name.endsWith(".mp4"))
-        .map(async (name) => {
-          const filePath = path.join(videoDir, name);
-          const file = await stat(filePath);
-          return file.isFile() ? { filePath, size: file.size } : undefined;
-        })))
-        .filter(Boolean)
-        .sort((left, right) => right.size - left.size);
-      const video = candidates[0];
-      if (video?.size > 0 && video.filePath === lastPath && video.size === lastSize) {
-        return video.filePath;
-      }
-      lastPath = video?.filePath;
-      lastSize = video?.size ?? -1;
-    } catch {
-      lastPath = undefined;
-      lastSize = -1;
-    }
-    await sleep(1000);
-  }
-  return undefined;
 }
 
 // ---------------------------------------------------------------------------

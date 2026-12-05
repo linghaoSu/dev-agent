@@ -53,6 +53,7 @@ kubectl_kind -n "$namespace" create configmap native-wire-code --from-file=nativ
 if [[ "${FIXTURE_SELENIUM_WORKER:-}" == 1 ]]; then
   cp "$fixture_source/../ax-selenium-worker/codex.mjs" "$tmp/image/fixture-selenium-codex"
   cp "$fixture_source/../../docker/ci-agent-selenium.mjs" "$tmp/image/selenium-cdp-cli"
+  cp "$fixture_source/../../docker/selenium-mp4.mjs" "$tmp/image/selenium-mp4.mjs"
   [[ "${FIXTURE_BROWSER_GRID:-}" =~ ^http://([0-9]+[.]){3}[0-9]+:4444/wd/hub$ ]]
   printf "%s\n" "$FIXTURE_BROWSER_GRID" > "$tmp/image/fixture-grid-direct"
 fi

@@ -94,7 +94,12 @@ export async function hostTaskBrowser(input: {
         async observeScreenshot(session, response) { playback!.observe(session, response); },
         async stopPreview() { await relay?.stop(); },
         async finalizeRecording(session) { await playback!.finalize(session); },
-        async release() { closed = Boolean(bound); leased = false; },
+        async release(target) {
+          assert.deepEqual(target, { nodeId: input.nodeId, displayId });
+          closed = Boolean(bound);
+          leased = false;
+          return target;
+        },
       };
     },
   }, { cdpUrlForSession: sessionId => `ws://${input.bind}:${port}${basePath}/session/${sessionId}/se/cdp` });
@@ -179,6 +184,29 @@ export async function hostTaskBrowser(input: {
       void closed.catch(() => undefined);
       await once(socket, "open", { signal: AbortSignal.timeout(4_000) });
       return { closed, stop: () => socket.terminate() };
+    },
+    async rejectOneExactGridClose(sessionId: string) {
+      assert(issued && bound?.gridSessionId === sessionId);
+      const fetchGrid = globalThis.fetch;
+      const session = input.grid + "/session/" + sessionId;
+      let injected = 0;
+      globalThis.fetch = (resource, init) => {
+        if (resource === session && init?.method === "DELETE" && !injected) {
+          injected++;
+          return Promise.resolve(Response.json({ value: { error: "unavailable" } }, { status: 503 }));
+        }
+        return fetchGrid(resource, init);
+      };
+      try {
+        await assert.rejects(broker.forward(issued, "DELETE", "/session/" + sessionId), /Grid did not confirm browser close/u);
+        assert.equal(injected, 1);
+        const live = await fetchGrid(session + "/url", { signal: AbortSignal.timeout(5_000) });
+        assert.equal(live.status, 200);
+        const { value } = await live.json() as { value: string };
+        assert.equal(new URL(value).hostname, "ax-selenium-worker-page");
+      } finally {
+        globalThis.fetch = fetchGrid;
+      }
     },
     async assertOtherPageDenied(sessionId: string) {
       const base = `http://${input.bind}:${port}${basePath}/wd/hub/session/${sessionId}/window`;

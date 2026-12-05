@@ -209,10 +209,15 @@ try {
       const viewer = await watchBrowser({ api, origin, cookie, taskId: task.id, relayPort: browser.displayPort!,
         noVnc: process.env.FIXTURE_BROWSER_VNC!, directory: root });
       await browser.assertOtherPageDenied(receipt.gridSessionId);
-      const control = await browser.holdExactCdp(receipt.gridSessionId);
+      let control = await browser.holdExactCdp(receipt.gridSessionId);
       try {
         await browser.assertCdpDenied(receipt.gridSessionId, cookie);
-        if (expected === "COMPLETED") browser.openReleaseGate();
+        if (expected === "COMPLETED") {
+          await browser.rejectOneExactGridClose(receipt.gridSessionId);
+          await Promise.race([control.closed, sleep(5_000).then(() => { throw new Error("Failed exact Grid close did not revoke the old CDP socket"); })]);
+          control = await browser.holdExactCdp(receipt.gridSessionId);
+          browser.openReleaseGate();
+        }
         else {
           browser.revokeControlGrant();
           await Promise.race([control.closed, sleep(12_000).then(() => { throw new Error("Revoked Task grant did not close its live CDP connection"); })]);
@@ -248,7 +253,7 @@ try {
         assert(playback.videoTimeMs <= Number(duration.stdout.trim()) * 1_000 + 1_000);
         await promisify(execFile)("ffmpeg", ["-v", "error", "-xerror", "-i", playback.video, "-map", "0:v:0", "-f", "null", "-"], { timeout: 20_000 });
         console.log(JSON.stringify({ task: iid, terminal: expected, route: "ax", controlled: false,
-          exactSessionClosed: true, range: playback.range, playbackDecoded: true, cdpFullScreenshot: true, cdpOtherPageDenied: true, cdpWrongSessionDenied: true, cdpReaderDenied: true, cdpClosedWithSession: expected === "COMPLETED", cdpClosedAfterGrantRevocation: expected === "CANCELLED", pngSha256: playback.pngSha256 }));
+          exactSessionClosed: true, range: playback.range, playbackDecoded: true, cdpFullScreenshot: true, cdpOtherPageDenied: true, cdpWrongSessionDenied: true, cdpReaderDenied: true, cdpClosedWithSession: expected === "COMPLETED", cdpReopenedAfterFailedGridClose: expected === "COMPLETED", cdpClosedAfterGrantRevocation: expected === "CANCELLED", pngSha256: playback.pngSha256 }));
       } finally {
         control.stop();
         await viewer.stop();
