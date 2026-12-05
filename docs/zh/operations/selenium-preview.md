@@ -12,11 +12,20 @@ PLAYWRIGHT_BROWSER_POLICY='{"proxyUrl":"http://browser-proxy.example:3128","proj
 
 启用普通 AX 原生 Issue 实施时，请使用按镜像摘要固定的 AX Runner，并在 AX 出站策略中允许独立发布 Actor 访问所配置的代理。浏览器每运行一次，会在 Agent 的工位之外占用一个 AX 工位。混合部署应填写 server 与 AX 发布端都能访问的代理地址。开启任务控制的 AX 任务走独立执行路径。
 
+### 验证 Playwright 部署
+
+使用已批准的临时演练 Issue，以及项目浏览器策略允许访问的测试页面。对照 Docker 和 AX 时，两端使用相同的页面和操作，并在各自的任务详情中确认实际运行后端。
+
+1. 让运行中任务的 Agent 执行 `ci-agent-playwright open https://preview.example/check`，将示例 URL 替换为策略允许的测试地址。核对页面打开结果，执行一个能看到效果的操作，保持浏览器开启以便检查实时预览。
+2. 从任务详情打开实时预览，并将链接分享给发起人以外的一名已登录用户。确认该用户能看见页面变化，且无法向浏览器输入。再在未登录窗口打开链接及其画面地址，确认两者均无法访问预览。
+3. 让 Agent 执行 `ci-agent-playwright end` 并结束任务。在任务详情中核对截图和操作时间线，确认录像可播放。录像沿用任务详情的访问权限。
+4. 用另一条任务重复演练，待实时画面出现后取消。确认浏览器已回收、实时画面停止。有任务详情访问权限的用户仍可播放已完成的录像。
+
 ## Selenium Grid
 
 Agent 需要复现浏览器行为时，可部署 Selenium Grid。`SELENIUM_REMOTE_URL` 指向 Runner 能访问的 WebDriver 地址。接入实时预览服务时，使用 `SELENIUM_PREVIEW_URL` 配置预览地址。Runner 和浏览器查看者可能使用不同网络。
 
-## 用演练任务核对
+### 验证 Selenium Grid 部署
 
 1. 在 Runner 中运行 `ci-agent-selenium status`，确认 Grid 就绪。
 2. 用 `ci-agent-selenium start https://example.com` 打开获准的测试页面。

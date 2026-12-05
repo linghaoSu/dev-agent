@@ -12,11 +12,20 @@ Set `RUNNER_DOCKER_NETWORK=none` on a Docker deployment that enables this policy
 
 For ordinary native AX Issue implementations, use an AX runner pinned by image digest and allow the separate publisher Actor to reach the configured proxy. Each active browser uses an AX worker slot in addition to the Agent's slot. Use a deployment proxy address that the server and AX publisher can both reach in a mixed deployment. AX tasks using task control have a separate execution path.
 
+### Verify a Playwright deployment
+
+Use an approved disposable Issue implementation and a test page on an origin allowed by the project's browser policy. To compare Docker and AX, use the same page and actions on both runners and confirm the runtime shown in each task's details.
+
+1. In the running task, have the agent run `ci-agent-playwright open https://preview.example/check`. Substitute your allowed test URL. Check the navigation result, perform a visible action on the page, and leave the browser open for the live check.
+2. Open the live preview from task details. Share the link with a signed-in viewer other than the task initiator. Check that the viewer sees the changed page and has no browser input. Open the link and its frame URL in a signed-out window and verify that neither exposes the preview.
+3. Have the agent run `ci-agent-playwright end` and let the task finish. In task details, confirm that the screenshot and operation timeline match the run and that the recording plays. Recording access follows task-detail permissions.
+4. Repeat with a separate task and cancel it after the live frame appears. Confirm that the browser is reclaimed and live frames stop. Any finalized recording should remain playable by a viewer who has task-detail access.
+
 ## Selenium Grid
 
 Deploy an optional Selenium Grid when agents need to reproduce browser behavior. Use `SELENIUM_REMOTE_URL` for the WebDriver endpoint reachable from the runner. Use `SELENIUM_PREVIEW_URL` for the preview endpoint when you provide a live preview service. The runner and the viewer may be on different networks.
 
-## Verify from a test task
+### Verify a Selenium Grid deployment
 
 1. Confirm Grid readiness from the runner with `ci-agent-selenium status`.
 2. Start an authorized test page with `ci-agent-selenium start https://example.com`.
