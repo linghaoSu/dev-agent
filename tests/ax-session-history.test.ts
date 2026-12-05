@@ -58,7 +58,7 @@ function controlledFixture(rewrite?: (request: Record<string, unknown>) => void)
     backend: "ax", route: f.execution.task, executionId: "controlled-review", executionRoot: "/workspace/.ci-agent-runtime",
     binding: { taskId: f.source.id, userId: f.input.gitlabUserId, credentialId: f.input.credentialId,
       provider: "default", model: "synthetic", modelProvider: "openai", cwd: f.source.workspacePath! },
-    executable: "/opt/native/codex", executableHash: hash("native"), sandbox: "read-only",
+    executable: "/opt/native/codex", executableHash: hash("native"), sandbox: "danger-full-access",
     pins: { bridgeModuleHash: hash("bridge"), censusModuleHash: hash("census"), executeModuleHash: hash("execute"),
       environmentModuleHash: hash("environment") },
     isolationPolicy: syntheticIsolationPolicy("ax", hash("isolation")),
@@ -128,6 +128,14 @@ describe("AX Codex history handoff", () => {
     const f = controlledFixture();
     expect(await prepareAxSessionHistory(f.input)).toEqual({ status: "fresh", reason: "source_controlled_history_not_exported", files: [] });
     expect(f.reads).toEqual([`${f.execution.directory}/result.json`, f.execution.requestPath]);
+  });
+
+  it("rejects changed controlled result bytes even with the same execution identity and exit code", async () => {
+    const f = controlledFixture();
+    const path = `${f.execution.directory}/result.json`;
+    f.files.set(path, Buffer.from(JSON.stringify(JSON.parse(f.files.get(path)!.toString()), null, 2)));
+    await expect(prepareAxSessionHistory(f.input)).rejects.toThrow("identity changed");
+    expect(f.reads).toEqual([path]);
   });
 
   it("rejects a controlled request whose bytes changed", async () => {

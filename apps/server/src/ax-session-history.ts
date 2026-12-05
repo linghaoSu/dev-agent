@@ -3,7 +3,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createTaskRedactor, type Task } from "@ci-agent/shared";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
-import { readAxExecutionReceipt, recoverAxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
+import { recoverAxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxSessionHistory } from "./ax-session-types.ts";
 import type { TaskStore } from "./store.ts";
 import { providerResolvedFromTask } from "./provider-config.ts";
@@ -105,24 +105,32 @@ export async function prepareAxSessionHistory(input: {
   }
   const controlled = (checkpoint as typeof checkpoint & { controlledRuntime?: ControlledRuntimeRecord }).controlledRuntime;
   if (controlled !== undefined) {
+    const exit = controlled?.shutdown?.receipt?.owner;
+    if (controlled?.phase !== "exited" || controlled.shutdown?.state !== "CONFIRMED" || !exit) invalid();
     try {
       assertControlledRuntimeTransition(controlled, controlled);
-      const { plan, shutdown } = controlled;
+      const { plan } = controlled;
       const launch = plan.launch;
-      const exit = shutdown?.receipt?.owner;
-      if (controlled.phase !== "exited" || shutdown?.state !== "CONFIRMED" || !exit ||
-          !sameAxExecution(checkpoint.execution, execution) || !sameAxExecution(plan.execution, execution) ||
+      if (!sameAxExecution(checkpoint.execution, execution) || !sameAxExecution(plan.execution, execution) ||
           exit.processId !== checkpoint.processId || exit.exitCode !== exitCode ||
-          launch.backend !== "ax" || launch.writeScope !== undefined || plan.bridgeLaunch.sandbox !== "read-only" ||
+          launch.backend !== "ax" || launch.writeScope !== undefined ||
           launch.taskId !== source.id || launch.userId !== input.gitlabUserId ||
           !isDeepStrictEqual(launch.route, execution.task) || launch.cwd !== source.workspacePath ||
           launch.provider !== provider.actual || launch.provider !== input.provider || launch.credentialId !== input.credentialId) invalid();
     } catch { invalid(); }
     const verifySource = async (signal?: AbortSignal) => {
-      const receipt = await readAxExecutionReceipt(input.guest, execution, signal);
-      if (!receipt || receipt.exitCode !== exitCode || receipt.outputLimitExceeded) invalid();
-      const raw = await read(input.guest, execution, execution.requestPath, 16 * 1024 * 1024, signal);
-      try { validateSealedAxControlledRequest(raw, execution, controlled); } catch { invalid(); }
+      try {
+        const result = await read(input.guest, execution, path.posix.join(execution.directory, "result.json"), 16 * 1024, signal);
+        if (hash(result) !== exit.resultHash) invalid();
+        const receipt = JSON.parse(result.toString("utf8"));
+        if (receipt?.version !== 1 || receipt.executionId !== execution.executionId || receipt.requestHash !== execution.requestHash ||
+            receipt.exitCode !== exitCode || receipt.outputLimitExceeded !== undefined) invalid();
+        const raw = await read(input.guest, execution, execution.requestPath, 16 * 1024 * 1024, signal);
+        validateSealedAxControlledRequest(raw, execution, controlled);
+      } catch {
+        signal?.throwIfAborted();
+        invalid();
+      }
       // Controlled bridge requests deliberately omit CI_AGENT_RUNNER_AGENT.
       // The Guest history exporter therefore never produces their rollout manifest.
       return fresh("source_controlled_history_not_exported");
