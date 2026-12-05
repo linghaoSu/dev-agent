@@ -13,6 +13,9 @@ permissions:
 jobs:
   native-pty:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
     timeout-minutes: 5
     env:
       FIXTURE_RUNNER_IMAGE: ghcr.io/linghaosu/dev-agent-runner@sha256:6e97d40c77eb98bb42ee6de032f66592ea54b14cb9cc568e0dbe1c54cd6d814b
@@ -23,7 +26,13 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '26'
-      - name: Verify fresh and retained native sessions
+      - name: Pull the pinned Runner image
+        env:
+          GHCR_TOKEN: ${{ github.token }}
         run: |
+          export DOCKER_CONFIG=$(mktemp -d)
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker pull --platform linux/amd64 "$FIXTURE_RUNNER_IMAGE"
-          node fixtures/docker-native-pty/verify.mjs
+      - name: Verify fresh and retained native sessions
+        run: node fixtures/docker-native-pty/verify.mjs
