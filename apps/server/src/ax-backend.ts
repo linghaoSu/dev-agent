@@ -1,5 +1,4 @@
 import { PrismaClient } from "@prisma/client";
-import type { AgentRunner } from "@ci-agent/runner";
 import { AxClient, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { startAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
@@ -15,17 +14,15 @@ import { AxOAuthSessions } from "./ax-oauth-session.ts";
 import { PrismaTaskControlStore } from "./task-control.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
 import { ensureTaskAxControlledBackend, prepareTaskAxControlledRuntime } from "./task-controlled-backend.ts";
-import { cleanupTaskAxNativeAgent } from "./ax-task-agent.ts";
 import { runAxExecution, stopOwnedAxExecution } from "./runtime/ax/execution/checkpoint.ts";
 import type { AxControlledBackendStopAdapter } from "./ax-controlled-backend-stop.ts";
-import type { ControlledRuntimeRecord } from "./task-control-types.ts";
 import { axControlClientOptions, axGuestClientOptions } from "./runtime/ax/client-options.ts";
 import { AxToolSandboxInvocation } from "./container-exec/ax-tool-sandbox-invocation.ts";
 import { sweepAxToolSandboxRetirement } from "./container-exec/ax-tool-sandbox-retirement.ts";
 import { AxToolSandboxStore } from "./container-exec/ax-tool-sandbox-store.ts";
 import { prepareAxWorkspaceExecution, readAxPreparedWorkspace } from "./ax-workspace.ts";
 import { createScopedAxToolRunner } from "./container-exec/ax-tool.ts";
-import { inertSecretRedactor } from "@ci-agent/shared";
+import { createAxRunner } from "./runtime/ax/agent-runner.ts";
 
 /** Imported only for RUNNER_BACKEND=ax. No Docker runner is constructed. */
 // Finished Tasks are suspended a minute after completion, newest first, at
@@ -131,52 +128,9 @@ export async function createAxBackend(
         gitUserName: config.agentGitUserName, gitUserEmail: config.agentGitUserEmail,
         gitCoAuthorPolicy: config.agentGitCoAuthorPolicy },
     };
-    const unsupported = (operation: string): never => { throw new Error(`AX ${operation} is not wired yet; refusing Docker fallback`); };
-    // AX user Sessions run through SessionManager's AX adapter, not this runner
-    // (startInteractive stays refused). Native auth probes and interactive
-    // logins run in their own sandboxes; the server confirms each stopped
-    // (confirmProbeStopped / confirmLoginStopped) before releasing the
-    // credential reservation.
     const login = new AxOpencodeLogin({ db, client, guest, config, store });
     const sessions = new AxOAuthSessions({ db, client, guest, config, store, delivery: options.credentialDelivery });
-    const runner: AgentRunner = {
-      imageId: async () => undefined,
-      imageLabels: async () => undefined,
-      containerLaunch: async () => unsupported("container inspection"),
-      listRunningContainerMountSources: async () => unsupported("local workspace retention"),
-      checkAuth: (options, events) => login.probe(options, events, "auth"),
-      listModels: (options, events) => login.probe(options, events, "models"),
-      executePrompt: async () => unsupported("unclaimed execution"),
-      executePromptInContainer: async () => unsupported("container execution"),
-      startInteractive: () => unsupported("interactive session"),
-      startInteractiveLogin: options => login.start(options),
-      removeContainersByLabel: async () => unsupported("container label cleanup"),
-      ensurePersistentContainer: async () => unsupported("persistent Docker container"),
-      stopPersistentContainer: async () => unsupported("persistent Docker container stop"),
-      cancelTask: async (taskId) => {
-        const task = await store.getTask(taskId);
-        if (!task) return;
-        const state = task.runnerExecution;
-        if (!state || state.backend !== "ax") {
-          if (task.containerId) unsupported("cancel of a Docker task");
-          return; // No AX execution was recorded; launch requires its checkpoint.
-        }
-        if (state.phase === "prepared" || state.phase === "exited") return;
-        const owned = (state as typeof state & { controlledRuntime?: ControlledRuntimeRecord }).controlledRuntime;
-        if (task.status === "CANCELLED" && owned?.phase === "running" && !owned.frozen
-          && owned.initialize.state === "PLANNED" && owned.threadStart.state === "PLANNED") {
-          // The strict adapter is enabled only after the complete protocol
-          // chain is deployed. Generic StopProcess is no whole-backend ACK.
-          if (!worker.backendStop) unsupported("cancelled bootstrap strict backend stop");
-          await cleanupTaskAxNativeAgent({ store, db, config, guest: worker.guest, taskId, timeoutMs: worker.timeoutMs,
-            redactor: inertSecretRedactor, backendStop: worker.backendStop });
-          return;
-        }
-        if (!state.processId) return unsupported("cancel without a saved process identity");
-        await stopOwnedAxExecution(worker.guest, state.execution, state.processId);
-        // Receipt/credential synchronization remains under the Worker's cleanup claim.
-      },
-    };
+    const runner = createAxRunner({ store, db, config, login, runtime: worker });
     const toolOccupancy = new AxToolSandboxStore(db);
     const toolGuest = guest;
     const toolInvocation = new AxToolSandboxInvocation(db);
