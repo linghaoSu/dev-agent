@@ -27,9 +27,15 @@ assert.match(execFileSync(executable, ["--version"], { encoding: "utf8", timeout
 
 const artifactRoot = await mkdtemp(path.join(tmpdir(), "playwright-image-smoke-"));
 const fixtureUrl = "http://runner-image.invalid/fixture";
+const popupUrl = "http://runner-image.invalid/popup";
 const longFixtureUrl = fixtureUrl + "/" + "x".repeat(3000);
 let fixtureRequests = 0;
 const server = createServer((request, response) => {
+  if (request.url === popupUrl) {
+    response.setHeader("content-type", "text/html; charset=utf-8");
+    response.end('<!doctype html><title>Focused pop-up</title><body style="background:orange">Pop-up evidence<button id="close" onclick="window.close()">Close</button></body>');
+    return;
+  }
   if (request.url !== fixtureUrl && request.url !== longFixtureUrl) {
     response.writeHead(404).end();
     return;
@@ -38,6 +44,7 @@ const server = createServer((request, response) => {
   response.setHeader("content-type", "text/html; charset=utf-8");
   response.end(`<!doctype html><title>Runner image browser</title>
     <input id="name" oninput="document.querySelector('#seen').textContent=this.value">
+    <a id="popup" href="/popup" target="_blank">Open pop-up</a>
     <output id="seen"></output><button id="go" onclick="document.body.style.background='lightblue'">Go</button>`);
 });
 let session;
@@ -85,7 +92,7 @@ try {
       return launchedBrowser;
     },
   }, {
-    taskId: "task-smoke", artifactRoot, signal: owner.signal, permittedOrigins: [origin], chromiumSandbox: false,
+    taskId: "task-smoke", artifactRoot, signal: owner.signal, permittedOrigins: [origin], chromiumSandbox: false, captureFrames: true,
     proxy: { server: "http://127.0.0.1:" + server.address().port },
     configureContext: context => context.route("**/*", route =>
       new URL(route.request().url()).origin === origin ? route.continue() : route.abort()),
@@ -117,10 +124,44 @@ try {
   assert.equal(manifest.sessions[0].sessionId, status.sessionId);
   assert.equal(manifest.sessions[1], "legacy");
 
+  const [initialPage] = JSON.parse((await cli(["pages"])).stdout);
+  const waitForPageFrame = async (pageId) => {
+    const signal = AbortSignal.timeout(10_000);
+    while (true) {
+      const candidate = supervisor.latestFrame();
+      if (candidate?.pageId === pageId) return candidate.data;
+      await setTimeout(25, undefined, { signal });
+    }
+  };
+  const initialFrame = await waitForPageFrame(initialPage.id);
+  await cli(["click", "#popup"]);
+  let popup;
+  const popupDeadline = AbortSignal.timeout(10_000);
+  while (!popup) {
+    popup = JSON.parse((await cli(["pages"])).stdout).find(page => page.url === popupUrl);
+    if (!popup) await setTimeout(25, undefined, { signal: popupDeadline });
+  }
+  await cli(["focus", popup.id]);
+  assert.equal(JSON.parse((await cli(["title"])).stdout).title, "Focused pop-up");
+  const focusedFrame = await waitForPageFrame(popup.id);
+  assert.equal(focusedFrame.subarray(0, 2).toString("hex"), "ffd8");
+  assert.notDeepEqual(focusedFrame, initialFrame);
+  await cli(["focus", initialPage.id]);
+  await waitForPageFrame(initialPage.id);
+  await cli(["focus", popup.id]);
+  const closed = JSON.parse((await cli(["click", "#close", "--shot"])).stdout);
+  assert.equal(closed.screenshotPath, undefined);
+  assert.equal(closed.screenshotError, "Screenshot could not be captured");
+  assert.equal(JSON.parse((await cli(["title"])).stdout).title, "Runner image browser");
+
   const timeline = (await readFile(path.join(sessionsDir, status.sessionId, "timeline.jsonl"), "utf8")).trimEnd().split("\n");
   const openRow = timeline.map(JSON.parse).find(row => row.action === "open");
   assert.equal(openRow?.screenshotPath, opened.screenshotPath);
   assert.equal(openRow.url, undefined);
+  const closingRow = timeline.map(JSON.parse).filter(row => row.action === "click").at(-1);
+  assert.equal(closingRow?.url, popupUrl);
+  assert.equal(closingRow.videoPath, undefined);
+  assert.equal(closingRow.status, "ok");
 
   // Occupy the final video path so this task exercises a failed close.
   await mkdir(path.join(sessionsDir, status.sessionId, "videos", "session.webm"));
