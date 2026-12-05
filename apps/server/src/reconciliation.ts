@@ -1,5 +1,6 @@
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
+import type { PrismaClient } from "@prisma/client";
 
 import { CODEX_GATEWAY_HISTORY_LABEL } from "./codex-history-dir.ts";
 import type { AgentRunner } from "@ci-agent/runner";
@@ -366,6 +367,24 @@ export async function reconcileReportRetries({
   }
 }
 
+/** Requeue only recovered Docker reports whose private input still exists.
+ * Ordinary report retries keep their existing schedule and claims. */
+export async function reconcileRetainedDockerReportRetries(
+  db: Pick<PrismaClient, "$queryRaw">,
+  queue: Pick<TaskQueueAdapter, "enqueueReportRetry">,
+): Promise<void> {
+  const due = await db.$queryRaw<Array<{ id: string }>>`
+    SELECT t.id FROM "DockerRetainedReviewTranscript" r JOIN "Task" t ON t.id = r."taskId"
+    WHERE t.status = 'COMPLETED' AND t."reportAttempts" < 3
+      AND r.generation = t."reportableGeneration" AND r."headSha" = t."reportableHeadSha"
+      AND (t."reportStatus" = 'PENDING' OR
+        (t."reportStatus" IN ('RETRY_SCHEDULED', 'SENDING')
+          AND t."nextReportAt" <= (clock_timestamp() AT TIME ZONE 'UTC')))
+    ORDER BY COALESCE(t."nextReportAt", t."completedAt", t."createdAt"), t.id
+    LIMIT 100`;
+  for (const { id } of due) await queue.enqueueReportRetry(id, 0, { recover: true });
+}
+
 export async function reconcileProcessTasks({
   store,
   queue,
@@ -387,6 +406,7 @@ export async function reconcileProcessTasks({
 export const PROCESS_RECLAIM_INTERVAL_MS = 60_000;
 
 export interface StartProcessTaskReclaimInput extends ReconcileProcessTasksInput {
+  retainedDockerReports?: { db: Pick<PrismaClient, "$queryRaw">; queue: Pick<TaskQueueAdapter, "enqueueReportRetry"> };
   onError?: (error: unknown) => void;
 }
 
@@ -407,6 +427,7 @@ export interface StartProcessTaskReclaimInput extends ReconcileProcessTasksInput
 export function startProcessTaskReclaim({
   store,
   queue,
+  retainedDockerReports,
   onError,
 }: StartProcessTaskReclaimInput): () => Promise<void> {
   let stopped = false;
@@ -417,11 +438,11 @@ export function startProcessTaskReclaim({
       return pending ?? Promise.resolve();
     }
     pending = (async () => {
-      try {
-        await reconcileProcessTasks({ store, queue });
-      } catch (error: unknown) {
-        onError?.(error);
-      }
+      const results = await Promise.allSettled([
+        reconcileProcessTasks({ store, queue }),
+        retainedDockerReports && reconcileRetainedDockerReportRetries(retainedDockerReports.db, retainedDockerReports.queue),
+      ]);
+      for (const result of results) if (result.status === "rejected") onError?.(result.reason);
     })().finally(() => { pending = undefined; });
     return pending;
   };

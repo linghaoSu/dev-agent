@@ -827,5 +827,6 @@ stopCredentialOwnerSweep = axDrain ? undefined : startCredentialOwnerSweep({
 stopProcessReclaim = axDrain ? undefined : startProcessTaskReclaim({
   store,
   queue,
-  onError: (error) => app.log.error(error, "Process claim reclaim sweep failed"),
+  retainedDockerReports: { db: prisma, queue },
+  onError: (error) => app.log.error(error, "Task recovery sweep failed"),
 });
