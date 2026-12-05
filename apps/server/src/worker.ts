@@ -120,7 +120,7 @@ import type { AgentCredentialRecord, CredentialMethod, TaskStore, UpdateTaskPatc
 import { isAxTerminalCleanupStatus, PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
 import { AX_WORKER_CAPACITY_WAIT_KEY, AxDeterministicRefusalError, AxWorkerCapacityWaitError, axDeterministicRefusalMessage, axRefusal,
   readAxWorkerCapacityWait } from "./ax-refusal.ts";
-import { AxRoundOutput } from "./ax-round-output.ts";
+import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";
 import { headMovedDispatcher } from "./module-request-hooks.ts";
 import type { ModuleLifecycleHooks } from "./ports/module-hooks.ts";
 import { headChangeCategory, interruptOldHeadTasks, revokeSupersededTaskProxyTokens } from "./head-change.ts";
@@ -176,7 +176,7 @@ type DraftMergeRequestClient = {
   getCurrentUser?(signal?: AbortSignal): Promise<{ id?: number; username?: string }>;
   // 1.2 M8d-4: only the reads the worker itself makes (the lifecycle head after a push, the incremental re-review's base,
   // the profile's diffs); the review view's other reads go through its handler's deps since M8d-3.
-} & Partial<Pick<GitLabClient, "getMergeRequest" | "getMergeRequestDiscussion" | "listMergeRequestDiffs" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">>;
+} & Partial<Pick<GitLabClient, "getMergeRequest" | "getMergeRequestDiscussion" | "getMergeRequestNote" | "listMergeRequestDiffs" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">>;
 
 
 /** A custom gateway task's per-task token could not be issued (phase2 2.8 N7b); the cause is in the task log. */
@@ -1966,7 +1966,7 @@ export class Worker {
         ): Promise<number> => {
           // Only a run whose output is parsed takes it (!662 review): runMain while it captures, or a handler's round. An
           // ordinary AX run (a review, a fix) passes none, so its output is never held.
-          // Collected within bounds per stream (ax-round-output.ts), whichever AX path runs it (native or provider).
+          // Collected within bounds per stream (runtime/ax/execution/round-output.ts), whichever AX path runs it (native or provider).
           const captured = state.reviewViewRoundLogs;
           const capturedOutput = !axOutput && captured ? new AxRoundOutput() : undefined;
           const roundOutput = axOutput ?? (capturedOutput ? (stream: "stdout" | "stderr", message: string) => capturedOutput.push(stream, message) : undefined);
@@ -2275,7 +2275,7 @@ export class Worker {
             await this.persistPromptComposition(executionTask.id, lastPromptComposition, lastPromptBlockTexts, state.persistRedactor);
             const held: Array<{ stream: AgentLog["stream"]; message: string }> = [];
             // On AX the round's output is already in the log (the execution's checkpoints): kept apart, within bounds per
-            // stream (ax-round-output.ts), never persisted again.
+            // stream (runtime/ax/execution/round-output.ts), never persisted again.
             const axHeld = admitted.ax ? new AxRoundOutput() : undefined;
             let exitCode: number | undefined;
             let runError: unknown;
@@ -3630,11 +3630,13 @@ export class Worker {
     const { loadAxMrAskPublishedReview } = await import("./ax-mr-ask-published-review.ts");
     const redactor = this.persistRedactorFor([]);
     return loadAxMrAskPublishedReview({
-      task, signal, reviewTaskId, store: this.store, botUsername: this.config.botUsername, redact: value => redactor.redact(value),
+      task, signal, reviewTaskId,
+      store: this.store, botUsername: this.config.botUsername, redact: value => redactor.redact(value),
       gitlab: {
         getCurrentUser: gitlab.getCurrentUser.bind(gitlab),
         getMergeRequest: gitlab.getMergeRequest.bind(gitlab),
         getMergeRequestDiscussion: gitlab.getMergeRequestDiscussion.bind(gitlab),
+        getMergeRequestNote: gitlab.getMergeRequestNote?.bind(gitlab),
       },
     }).catch(error => {
       signal.throwIfAborted();

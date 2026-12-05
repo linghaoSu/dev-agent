@@ -2,11 +2,22 @@ name: Verify isolated AX lifecycle
 
 on:
   pull_request:
-    branches: [main, codex/phase2-playwright-docker-owner, codex/ax-review-index-on-demand]
+    branches: [main, codex/phase2-playwright-docker-owner, codex/phase2-playwright-ax-owner, codex/ax-review-index-on-demand]
     paths:
       - '.github/workflows/ax-data-cache.yml'
       - 'fixtures/ax-cache/**'
       - 'fixtures/ax-workspace/**'
+      - 'fixtures/ax-public-mr-question/**'
+      - 'apps/server/src/ax-public-mr-question.ts'
+      - 'apps/server/src/ax-mr-ask-published-review.ts'
+      - 'apps/server/src/ax-mr-ask-readonly.ts'
+      - 'apps/server/src/ax-task-agent.ts'
+      - 'apps/server/src/http/ax-public-mr-question.ts'
+      - 'apps/server/src/http/ax-mr-session.ts'
+      - 'apps/server/src/http/gitlab-webhook.ts'
+      - 'apps/server/src/reporter.ts'
+      - 'apps/server/src/status-note.ts'
+      - 'apps/server/src/store.ts'
       - 'fixtures/ax-controlled-rollout/Dockerfile'
       - 'fixtures/ax-controlled-rollout/*.go'
       - 'fixtures/ax-controlled-rollout/*.mjs'
@@ -71,7 +82,7 @@ on:
       - 'tests/helpers/enforce-fixture.ts'
       - 'packages/runner/src/ax/guest*'
       - 'packages/runner/src/ax/grpc.ts'
-      - 'apps/server/src/ax-execution.ts'
+      - 'apps/server/src/runtime/ax/execution/**'
       - 'apps/server/src/prisma-store.ts'
       - 'apps/server/src/store.ts'
       - 'apps/server/prisma/schema.prisma'
@@ -87,6 +98,7 @@ on:
       - 'docker/playwright-runtime/**'
       - 'docker/ax-guest-image-read*'
       - 'docker/ax-execute.mjs'
+      - 'docker/ax-browser-screenshot.mjs'
       - 'docker/ax-socks-proxy.mjs'
       - 'docker/codex-controlled-environment.mjs'
       - 'docker/ax-session-history.mjs'
@@ -115,6 +127,10 @@ on:
     inputs:
       issue-playwright:
         description: Verify an ordinary Issue implementation with the built-in AX browser
+        type: boolean
+        default: false
+      public-mr-question:
+        description: Verify the ordinary AX public MR question and redelivery
         type: boolean
         default: false
       issue-plan:
@@ -153,6 +169,7 @@ jobs:
           RUN_AX_ISSUE_PLAYWRIGHT: ${{ inputs.issue-playwright }}
           RUN_AX_ISSUE_PLAN: ${{ inputs.issue-plan }}
           RUN_AX_INCREMENTAL_REVIEW: ${{ inputs.incremental-review }}
+          RUN_AX_PUBLIC_ASK: ${{ inputs.public-mr-question }}
           RUN_CONTROLLED_PREFLIGHT: ${{ inputs.controlled-rollout-preflight }}
         run: |
           controlled_inputs=(
@@ -180,6 +197,15 @@ jobs:
             scripts/substrate-patches/0001-terminate-never-started-actor.patch
             scripts/substrate-patches/0004-strict-backend-stop.patch scripts/github-build-ax-image.sh
           )
+          public_ask_inputs=(
+            .github/workflows/ax-data-cache.yml fixtures/ax-public-mr-question fixtures/ax-controlled-rollout
+            apps/server/src/ax-public-mr-question.ts apps/server/src/ax-mr-ask-published-review.ts
+            apps/server/src/ax-mr-ask-readonly.ts apps/server/src/ax-task-agent.ts
+            packages/runner/src/commands.ts packages/runner/src/ax/execution.ts
+            apps/server/src/http/ax-public-mr-question.ts apps/server/src/http/ax-mr-session.ts
+            apps/server/src/http/gitlab-webhook.ts apps/server/src/reporter.ts apps/server/src/status-note.ts
+            apps/server/src/store.ts apps/server/src/prisma-store.ts apps/server/src/worker.ts packages/gitlab/src/client.ts
+          )
 
           path_changed() {
             if git diff --quiet HEAD^1 HEAD -- "$@"; then
@@ -198,7 +224,7 @@ jobs:
               playwright=$(path_changed fixtures/docker-issue-plan apps/server/src/ax-browser-artifact.ts \
                 apps/server/src/worker.ts apps/server/src/ax-task-agent.ts apps/server/src/ax-execution.ts \
                 packages/runner/src/ax/execution.ts packages/runner/src/docker-runner.ts \
-                docker/ax-execute.mjs docker/ax-runner.Dockerfile docker/runner.Dockerfile \
+                docker/ax-execute.mjs docker/ax-browser-screenshot.mjs docker/ax-runner.Dockerfile docker/runner.Dockerfile \
                 ':(glob)docker/playwright-*.mjs' docker/ci-agent-playwright.mjs docker/playwright-runtime)
               incremental=$(path_changed fixtures/incremental-review-parity apps/server/src/ax-review-code-index.ts \
                 fixtures/ax-controlled-rollout/with-control-plane.sh fixtures/ax-controlled-rollout/Dockerfile \
@@ -208,22 +234,25 @@ jobs:
                 apps/server/src/ax-task-workspace.ts apps/server/src/modules/index.ts \
                 apps/server/src/modules/review-view/code-impact.ts apps/server/src/ports/review-context.ts \
                 apps/server/src/http/gitlab-webhook.ts apps/server/src/http/merge-request-review.ts docker/ci-agent-code-index.mjs)
+              public_ask=$(path_changed "${public_ask_inputs[@]}")
               ;;
             workflow_dispatch)
               controlled=$RUN_CONTROLLED_PREFLIGHT
               issue=$RUN_AX_ISSUE_PLAN
               playwright=$RUN_AX_ISSUE_PLAYWRIGHT
               incremental=$RUN_AX_INCREMENTAL_REVIEW
+              public_ask=$RUN_AX_PUBLIC_ASK
               ;;
             *) exit 1 ;;
           esac
           ordinary=data
           if [[ "$controlled" == true ]]; then ordinary=controlled; fi
-          fixtures=$(jq -cn --arg ordinary "$ordinary" --argjson issue "$issue" --argjson playwright "$playwright" --argjson incremental "$incremental" '
+          fixtures=$(jq -cn --arg ordinary "$ordinary" --argjson issue "$issue" --argjson playwright "$playwright" --argjson incremental "$incremental" --argjson public_ask "$public_ask" '
             [{name: "isolated-data-cache", scenario: $ordinary, artifact: "ax-data-cache-evidence"}]
             | if $issue then . + [{name: "isolated-issue-plan", scenario: "issue", artifact: "ax-issue-plan-evidence"}] else . end
             | if $playwright then . + [{name: "isolated-issue-playwright", scenario: "issue-playwright", artifact: "ax-issue-playwright-evidence"}] else . end
             | if $incremental then . + [{name: "isolated-incremental-review", scenario: "incremental-review", artifact: "ax-incremental-review-evidence"}] else . end
+            | if $public_ask then . + [{name: "isolated-public-ask", scenario: "public-ask", artifact: "ax-public-ask-evidence"}] else . end
             | {include: .}
           ')
           printf 'fixtures=%s\n' "$fixtures" >> "$GITHUB_OUTPUT"
@@ -304,6 +333,11 @@ jobs:
           [[ "$digest" =~ ^localhost:5001/fixed-revision@sha256:[0-9a-f]{64}$ ]]
           cp "$fixture/host.json" "$RUNNER_TEMP/ax-cache-receipt/fixed-revision-host.json"
           printf 'FIXED_REVISION_IMAGE=%s\nFIXED_REVISION_HOST_RECEIPT=%s\n' "$digest" "$fixture/host.json" >> "$GITHUB_ENV"
+      - name: Install the recording playback verifier
+        if: matrix.scenario == 'issue-playwright'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
       - name: Verify the selected AX fixtures
         env:
           AX_VERIFICATION_SCENARIO: ${{ matrix.scenario }}
@@ -411,8 +445,13 @@ jobs:
                 tee "$receipt/issue-plan.log"
               grep -q '^AX Issue fixture completed .* drafts=1$' "$receipt/issue-plan.log"
               if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright ]]; then
-                grep -q '^AX task browser fixture published a PNG after the sealed Guest browser close$' "$receipt/issue-plan.log"
+                grep -q '^AX task browser fixture published a PNG and playable WebM after the sealed Guest browser close$' "$receipt/issue-plan.log"
               fi
+              ;;
+            public-ask)
+              AX_PUBLIC_MR_ASK_FIXTURE=true bash fixtures/ax-controlled-rollout/with-control-plane.sh pnpm exec tsx fixtures/ax-public-mr-question/scenario.mts |
+                tee "$receipt/public-mr-question.log"
+              grep -q '^ax-public-mr-ask route=ax .*separate_view_owner=verified note_replay=once credential_released=verified$' "$receipt/public-mr-question.log"
               ;;
             *) exit 1 ;;
           esac

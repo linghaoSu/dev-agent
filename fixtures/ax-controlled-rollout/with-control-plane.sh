@@ -40,6 +40,9 @@ kubectl_kind -n "$namespace" create secret generic fixture-substrate-auth \
 
 fixture_source=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 mkdir -p "$tmp/image/issue-fixture"
+if [[ "${AX_PUBLIC_MR_ASK_FIXTURE:-}" == true ]]; then
+  install -m 0755 "$fixture_source/../ax-public-mr-question/fake-codex.mjs" "$tmp/image/issue-fixture/public-ask-codex"
+fi
 if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
   [[ "$AX_ISSUE_PLAN_HOST" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]
   node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
@@ -344,7 +347,8 @@ export AX_ATESPACE=ax-controlled-rollout AX_HTTP_PROXY=http://native-wire.ax-con
 export GITLAB_USER_TOKEN_ENCRYPTION_KEY="$(openssl rand -base64 32)"
 export AX_GUEST_UNAUTHENTICATED=isolated-network AX_INSECURE=true
 export RUNNER_BACKEND=docker RUNNER_AX_PROJECTS=123 TASK_CONTROL_ENABLED=true TASK_CONTROL_CODEX_MODEL=gpt-5.4
-if [[ "${FIXTURE_AX_PLAYWRIGHT:-}" == 1 ]]; then
+if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 || -n "${AX_ISSUE_PLAN_HOST:-}" || "${AX_PUBLIC_MR_ASK_FIXTURE:-}" == true || "${FIXTURE_AX_PLAYWRIGHT:-}" == 1 ]]; then
+  echo "Worker fixture: compiling and initializing the disposable Atespace"
   cp "$fixture_source/check-egress.go" "$GITHUB_WORKSPACE/substrate/controlled-rollout-check-egress.go"
   (cd "$GITHUB_WORKSPACE/substrate" && timeout --kill-after=5s 90s go build -o "$tmp/check-egress" controlled-rollout-check-egress.go)
   timeout --kill-after=5s 30s "$tmp/check-egress" --initialize
@@ -354,11 +358,7 @@ if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
   echo "Worker fixture: starting GitLab and Redis forwards"
   forward "$namespace" service/git-fixture 8080 FIXTURE_GITLAB_ADDRESS
   forward "$namespace" service/redis 6379 FIXTURE_REDIS_ADDRESS
-  echo "Worker fixture: compiling and initializing the disposable Atespace"
   export GITLAB_URL=http://git-fixture.ax-controlled-rollout.svc.cluster.local:8080
-  cp "$fixture_source/check-egress.go" "$GITHUB_WORKSPACE/substrate/controlled-rollout-check-egress.go"
-  (cd "$GITHUB_WORKSPACE/substrate" && timeout --kill-after=5s 90s go build -o "$tmp/check-egress" controlled-rollout-check-egress.go)
-  timeout --kill-after=5s 30s "$tmp/check-egress" --initialize
   unset AX_HTTP_PROXY
   (umask 077; printf '%s\n' 'socks5h://native-wire.ax-controlled-rollout.svc.cluster.local:8080' > "$tmp/synthetic-socks")
   export AX_SOCKS_PROXY_FILE="$tmp/synthetic-socks"
