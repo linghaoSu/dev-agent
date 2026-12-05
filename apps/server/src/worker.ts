@@ -1804,7 +1804,7 @@ export class Worker {
           const published = await this.prepareAxAskPublishedReview(executionTask, runnerAbortController.signal, pin.reviewTaskId);
           const recorded = axPublicMrQuestionEvidenceHash(executionTask);
           if (!published || (recorded && recorded !== published.fingerprint)) {
-            throw new AxDeterministicRefusalError("之前的公开评审意见已变更，请在当前提交重新评审后提问");
+            throw new AxDeterministicRefusalError("无法确认此前的公开评审或答复，请重新评审当前提交后提问");
           }
           if (!recorded) {
             const pinned = await this.store.setTaskPayloadKeyIfStatus({
@@ -1816,7 +1816,7 @@ export class Worker {
           }
           const context = await this.loadAxAskContext(executionTask, runOwner, runnerAbortController.signal);
           if (executionTask.command?.kind !== "ask") throw new AxDeterministicRefusalError("AX 公开问答的原始命令已变更");
-          axAskEvidencePrompt = buildReviewQuestionPrompt(executionTask.command.message, context, published.text);
+          axAskEvidencePrompt = buildReviewQuestionPrompt(executionTask.command.message, context, published.text, published.previousAnswer);
         }
         type AxStageFiles = Awaited<ReturnType<typeof import("./runtime/ax/execution/task-files.ts").prepareAxTaskFiles>>;
         const axFilesFor = async (stage: string): Promise<AxStageFiles> => (await import("./runtime/ax/execution/task-files.ts")).prepareAxTaskFiles({
@@ -5579,13 +5579,13 @@ export class Worker {
       if (!fingerprint) throw new AxDeterministicRefusalError("AX 公开问答缺少原始评审意见绑定");
       const published = await this.prepareAxAskPublishedReview(task, signal, publicQuestion.reviewTaskId);
       if (published?.fingerprint !== fingerprint) {
-        throw new AxDeterministicRefusalError("AX 公开问答的原始评审意见已变更或删除");
+        throw new AxDeterministicRefusalError("AX 公开问答引用的评审意见或答复已变更或删除");
       }
       if (!task.statusNoteId) {
         target = await ensurePublicQuestionStatusNote(task, this.store, this.reporter, signal);
         const currentEvidence = await this.prepareAxAskPublishedReview(target, signal, publicQuestion.reviewTaskId);
         if (currentEvidence?.fingerprint !== fingerprint) {
-          throw new AxDeterministicRefusalError("AX 公开问答的原始评审意见已变更或删除");
+          throw new AxDeterministicRefusalError("AX 公开问答引用的评审意见或答复已变更或删除");
         }
       }
       if (!await this.axPublicMrQuestionAuthorized(target, signal)) {

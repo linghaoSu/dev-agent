@@ -24,4 +24,15 @@ assert(!input.includes("zero-review-summary-marker"));
 assert(input.includes("current-diff-marker"));
 assert(!input.includes("private-only-marker"));
 assert(!input.includes("other-reviewer-marker"));
-console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: noFindings ? "Answer from current-diff-marker alone." : "Answer from published-finding-marker and current-diff-marker." } }));
+let answer = noFindings ? "Answer from current-diff-marker alone."
+  : "Answer from published-finding-marker and current-diff-marker. Reference: first-public-answer-731.";
+if (input.includes("followup-reference-question")) {
+  const previous = /^Previous published answer: (.+)$/m.exec(input);
+  assert(previous, "The follow-up did not receive the earlier published turn");
+  const { answer: previousAnswer } = JSON.parse(previous[1]);
+  assert(!input.split("\n").find(line => line.startsWith("Question:"))?.includes("first-public-answer-731"));
+  const reference = /Reference: (first-public-answer-[0-9]+)\./.exec(previousAnswer);
+  assert(reference, "The prior answer reference is missing");
+  answer = `Previous reference: ${reference[1]}.`;
+}
+console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: answer } }));
