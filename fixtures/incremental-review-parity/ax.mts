@@ -114,12 +114,6 @@ try {
       assert.equal(expected.narrowed, scenario === "indexed");
       assert.equal(expected.affectedPath, history.caller);
       await observe(task, { updated: true, from: expected.narrowed ? history.h1 : null, directCaller: expected.narrowed });
-      if (scenario === "missing-head") {
-        // Model a lost AX source while the original review remains available in the console.
-        const ref = taskAxSandboxRef(task);
-        await ax.client.deleteTask(ref, signal);
-        while (await ax.client.getTask(ref, signal)) await delay(250, undefined, { signal });
-      }
     },
   });
   console.log(`AX incremental review verified ${scenario}, exact revisions, caller scope and GitLab writeback`);

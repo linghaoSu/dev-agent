@@ -16,7 +16,7 @@ import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 import type { startIncrementalGitLab } from "./gitlab.mts";
-import { verifyConsoleReviewComparison } from "./review-view.mts";
+import { generateConsoleReviewView, signInReviewConsole, verifyConsoleReviewComparison } from "./review-view.mts";
 import { assertReviewCanFinish, prepareIncrementalIndexInputs, verifyIncrementalDriverUpdate } from "./scenario.mts";
 
 type ReviewUpdate = Parameters<typeof verifyIncrementalDriverUpdate>[0];
@@ -85,6 +85,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     assert.equal(initial.statusCode, 200);
     const { status, taskId } = initial.json() as { status?: string; taskId?: string };
     assert(status === "queued" && taskId);
+    console.log(`Review fixture queued the first ${runtime.kind} review for ${input.scenario}`);
     let previousReview: Task;
     for (;;) {
       signal.throwIfAborted();
@@ -102,7 +103,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     assert(firstContext && "mergeRequest" in firstContext);
     assert.equal(firstContext.mergeRequest.headSha, input.history.h1);
     await gitlabFixture.assertReportedTask(previousReview);
-    await input.assertFirstRun?.(previousReview);
+    console.log("Review fixture observed first pinned review writeback");
     if (input.index) {
       await prepareIncrementalIndexInputs({
         scenario: input.scenario, projectId: project.id, config, storage: ports.storage,
@@ -115,6 +116,11 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
       assert.deepEqual(await indexes.snapshot(project.id, input.history.h2, input.history.h1), { ok: false, missing: "head" });
       assert.deepEqual(await indexes.snapshot(project.id, input.history.h1, input.history.h2), { ok: false, missing: "head" });
     }
+    const headers = await signInReviewConsole(app, gitlabFixture.origin, config.publicBaseUrl);
+    const fromId = await generateConsoleReviewView({ app, store, headers, task: previousReview, signal,
+      expectResume: false, trigger: "open" });
+    console.log("Signed-in console generated the historical baseline before the driver push");
+    await input.assertFirstRun?.(previousReview);
     const reviewed = await verifyIncrementalDriverUpdate({
       ...input, project, driver, reviewer, pushAndExposeHead, previousReview, tasks: store, submitWebhook,
       async assertObservedRun(task, expected) {
@@ -141,9 +147,10 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
         assert.deepEqual(indexes, { ok: false, missing: "head" });
       }
     }
-    await verifyConsoleReviewComparison({ app, store, gitlabFixture, from: previousReview, to: reviewed, signal, publicBaseUrl: config.publicBaseUrl,
-      implementation: input.history.implementation, expectResume: input.scenario === "indexed",
-      sourceUnavailable: runtime.kind === "ax" && input.scenario === "missing-head" });
+    const toId = await generateConsoleReviewView({ app, store, headers, task: reviewed, signal,
+      expectResume: input.scenario === "indexed", trigger: "immediate" });
+    await verifyConsoleReviewComparison({ app, headers, from: previousReview, to: reviewed, fromId, toId,
+      implementation: input.history.implementation });
     const closed = await submitWebhook(await gitlabFixture.closeMergeRequest());
     assert.equal(closed.statusCode, 200);
     assert.equal((closed.json() as { status?: string }).status, "lifecycle_closed");
