@@ -62,11 +62,13 @@ export async function verifyPrivateQuestionApplication(input: {
   let queue = createTaskQueue(redis, queueOptions);
   const runner = createAgentRunner("docker");
   let queued = Promise.withResolvers<string>();
+  let firstQueuedTaskId: string | undefined;
   let processed = Promise.withResolvers<void>();
   let beforeEnqueue: (() => Promise<void>) | undefined;
   const question = "A confidential fixture question";
   const ports = createModulePorts({ config, store: tasks, userAuth, log: () => {},
     enqueue: async taskId => {
+      firstQueuedTaskId ??= taskId;
       queued.resolve(taskId);
       await input.expectPrompt(taskId, question);
       await beforeEnqueue?.();
@@ -91,8 +93,31 @@ export async function verifyPrivateQuestionApplication(input: {
       },
     },
   });
-  assert(composition.privateTasks && composition.docker && composition.worker?.dispatchDocker);
-  const createWorker = () => createWorkerForQueue({ config, store: tasks, runner, queue, privateQuestions: composition.worker });
+  const privateQuestions = composition.worker;
+  assert(composition.privateTasks && composition.docker && privateQuestions?.dispatchDocker);
+  const dispatchDocker = privateQuestions.dispatchDocker;
+  let firstDispatchEntered = false;
+  let firstDispatchOutcome: "not_called" | "dispatch_pending" | "returned_undefined" | "returned_known" |
+    "threw_engine_identity" | "threw_fs" | "threw_db" | "threw_unknown" = "not_called";
+  const createWorker = () => createWorkerForQueue({
+    config, store: tasks, runner, queue,
+    privateQuestions: {
+      ...privateQuestions,
+      async dispatchDocker(request) {
+        if (request.taskId !== firstQueuedTaskId || firstDispatchEntered) return dispatchDocker(request);
+        firstDispatchEntered = true;
+        firstDispatchOutcome = "dispatch_pending";
+        try {
+          const outcome = await dispatchDocker(request);
+          firstDispatchOutcome = outcome === undefined ? "returned_undefined" : "returned_known";
+          return outcome;
+        } catch (error) {
+          firstDispatchOutcome = classifyFirstDispatchError(error);
+          throw error;
+        }
+      },
+    },
+  });
   let worker = createWorker();
   await tasks.upsertRunPreference({ scopeKind: "project", scopeRef: String(project.id) }, { perAgent: { codex: { model: "gpt-6.2-sol" } } });
   const app = await createEnforceServerAppWithoutCredentials({ config, store: tasks, runner, queue, userAuth, modulePorts: ports,
@@ -151,7 +176,7 @@ export async function verifyPrivateQuestionApplication(input: {
           Promise.resolve().then(read).catch(() => undefined),
           delay(2_000, undefined, { ref: false }),
         ]);
-        const [task, bull, containerStarted] = await Promise.all([
+        const [task, bull, containerStarted, pendingAdmission, persisted] = await Promise.all([
           result(() => tasks.getTask(taskId)),
           result(async () => {
             // Use the same BullMQ package and stable job ID as the server adapter.
@@ -177,6 +202,16 @@ export async function verifyPrivateQuestionApplication(input: {
               { timeout: 1_750 });
             return stdout.trim().split("\n").includes(execution.containerId);
           }),
+          result(async () => Boolean(await database.privateTasks.readPendingDockerAdmission(taskId))),
+          result(async () => {
+            const [diagnostic] = await database.db.$queryRaw<Array<{ recoveryMarker: boolean; futureProcessAfter: boolean }>>`
+              SELECT EXISTS (
+                SELECT 1 FROM "AgentLog" WHERE "taskId" = t.id AND stream = 'system'
+                  AND message = 'Private Docker question delivery interrupted; waiting for recovery'
+              ) AS "recoveryMarker", COALESCE(t."processAfter" > (clock_timestamp() AT TIME ZONE 'UTC'), false) AS "futureProcessAfter"
+              FROM "Task" t WHERE t.id = ${taskId}`;
+            return diagnostic;
+          }),
         ]);
         console.error("docker-private-first-answer-timeout", JSON.stringify({
           taskStatus: task?.status ?? "unknown",
@@ -184,6 +219,11 @@ export async function verifyPrivateQuestionApplication(input: {
           jobState: bull?.jobState ?? "unknown",
           workerPresent: bull?.workerPresent ?? null,
           deliveryEntered: deliveredTaskId === taskId,
+          dispatchEntered: firstDispatchEntered,
+          dispatchOutcome: firstDispatchOutcome,
+          recoveryMarker: persisted?.recoveryMarker ?? null,
+          pendingAdmission: pendingAdmission ?? null,
+          futureProcessAfter: persisted?.futureProcessAfter ?? null,
           containerStarted: containerStarted ?? null,
           responseCount: input.responseCount() - firstResponseCount,
         }));
@@ -351,4 +391,17 @@ export async function verifyPrivateQuestionApplication(input: {
     await queue.close();
     await app.close();
   }
+}
+
+function classifyFirstDispatchError(error: unknown) {
+  if (error instanceof Error) {
+    if (error.message === "Private Docker evidence failed at private Engine identity" ||
+        error.message === "Private Docker Engine identity unavailable") return "threw_engine_identity";
+    if (["stat", "lstat", "readlink", "realpath", "open", "scandir", "mkdir", "chmod", "unlink", "rmdir"].includes(
+      (error as NodeJS.ErrnoException).syscall ?? "",
+    )) return "threw_fs";
+    if (["PrismaClientKnownRequestError", "PrismaClientUnknownRequestError", "PrismaClientInitializationError",
+      "PrismaClientRustPanicError", "PrismaClientValidationError"].includes(error.name)) return "threw_db";
+  }
+  return "threw_unknown";
 }
