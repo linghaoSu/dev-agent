@@ -75,7 +75,7 @@ const CONFIG_FILE = /^(?:[tj]sconfig(?:\.[\w-]+)*\.json|package\.json|pnpm-lock\
  * a plain walk that skips `node_modules`, dot directories and declaration
  * files; and the configuration files that decide module resolution.
  */
-export function scanCheckout(repo) {
+export function scanCheckout(repo, requireLocalPackages = false) {
   const sources = [];
   const configs = [];
   const walk = (dir, rel) => {
@@ -90,6 +90,9 @@ export function scanCheckout(repo) {
       const path = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) walk(join(dir, entry.name), path);
       else if (!entry.isFile()) continue;
+      else if (requireLocalPackages && /\.(?:js|jsx|mjs|cjs)$/u.test(entry.name)) {
+        throw new Error("JavaScript caller analysis unavailable");
+      }
       else if (SOURCE.test(entry.name) && !entry.name.endsWith(".d.ts")) sources.push(path);
       else if (CONFIG_FILE.test(entry.name) || entry.name.endsWith(".d.ts")) configs.push(path);
     }
@@ -269,7 +272,7 @@ export class Indexer {
    */
   index(cache) {
     const t0 = performance.now();
-    const scanned = scanCheckout(this.repo);
+    const scanned = scanCheckout(this.repo, this.requireLocalPackages);
     const paths = scanned.sources;
     const localPackages = new Set();
     if (this.requireLocalPackages) {
@@ -285,7 +288,7 @@ export class Indexer {
             if (typeof specifier !== "string") continue;
             const versionAt = specifier.lastIndexOf("@");
             const aliasTarget = specifier.slice(4, versionAt > 4 ? versionAt : undefined);
-            if (/^(workspace|file|link):/u.test(specifier) ||
+            if (/^(workspace|file|link|portal):/u.test(specifier) ||
                 (specifier.startsWith("npm:") && localPackages.has(aliasTarget))) localPackages.add(alias);
           }
         }
@@ -318,6 +321,21 @@ export class Indexer {
       this.projects = projects;
       const needsLocalResolution = spec => this.requireLocalPackages &&
         (spec.startsWith("#") || localPackages.has(packageOfSpec(spec)));
+      function assertLocalTypeReferences(names) {
+        for (const name of names) {
+          const typesPackage = "@types/" + name.replace(/^@/, "").replace("/", "__");
+          // The index does not account for implicit uses of global declarations
+          // from an in-repository type package, even if its link resolves.
+          if (needsLocalResolution(name) || localPackages.has(typesPackage)) {
+            throw new Error("Local type-reference caller analysis unavailable");
+          }
+        }
+      }
+      function checkedImports(source) {
+        const { importedFiles, typeReferenceDirectives } = projects.ts.preProcessFile(source, true, true);
+        assertLocalTypeReferences(typeReferenceDirectives.map(({ fileName }) => fileName));
+        return importedFiles;
+      }
       const walkAll = (list) => {
         // Asked again on every pass: a pass may add files outside every tsconfig as extra roots,
         // and the language service only builds them into a new program (unchanged files are reused).
@@ -331,8 +349,7 @@ export class Indexer {
           const abs = join(this.repo, path);
           const project = projects.projectFor(abs);
           if (!project) {
-            if (this.requireLocalPackages && projects.ts.preProcessFile(texts.get(path), true, true).importedFiles
-              .some(({ fileName }) => needsLocalResolution(fileName))) throw new Error("local package resolution unavailable");
+            if (this.requireLocalPackages && checkedImports(texts.get(path)).some(({ fileName }) => needsLocalResolution(fileName))) throw new Error("local package resolution unavailable");
             files[path] = { hash: hashes.get(path), symbols: [], edges: [], routes: [], http: [], metaReads: [], resolvedInto: [], note: "no tsconfig" };
             // A Vue project with only jsconfig.json: its components' package references, syntactically.
             if (path.endsWith(".vue")) {
@@ -361,13 +378,15 @@ export class Indexer {
         for (const [project, group] of byProject) {
           const program = programOf(project);
           if (tProgram === tList) tProgram = performance.now();
+          const options = program.getCompilerOptions();
+          if (this.requireLocalPackages) assertLocalTypeReferences(options.types ?? []);
           const checker = program.getTypeChecker();
           for (const path of group) {
             const abs = join(this.repo, path);
             const source = program.getSourceFile(abs)?.text ?? texts.get(path);
-            if (this.requireLocalPackages && projects.ts.preProcessFile(source, true, true).importedFiles.some(({ fileName }) => {
+            if (this.requireLocalPackages && checkedImports(source).some(({ fileName }) => {
               if (!needsLocalResolution(fileName)) return false;
-              const resolved = resolveModule(projects.ts, fileName, abs, program.getCompilerOptions(), projects.side.sys);
+              const resolved = resolveModule(projects.ts, fileName, abs, options, projects.side.sys);
               return !resolved || !this.rel(resolved);
             })) throw new Error("local package resolution unavailable");
             files[path] = this.walkFile(projects, project, program, checker, path, texts.get(path), hashes.get(path));

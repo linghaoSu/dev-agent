@@ -77,6 +77,34 @@ it.each<{ files: Record<string, string>; error: string }>([
   },
   {
     files: {
+      "tsconfig.json": tsconfig,
+      "package.json": JSON.stringify({ dependencies: { api: "portal:./packages/api" } }),
+      "packages/api/package.json": JSON.stringify({ name: "@fixture/api", exports: "./index.ts" }),
+      "packages/api/index.ts": "export function callApi() {}",
+      "src/use.ts": 'import { callApi } from "api"; callApi();',
+    },
+    error: "local package resolution unavailable",
+  },
+  ...[true, false].map(configured => ({
+    files: {
+      "tsconfig.json": JSON.stringify({ ...JSON.parse(tsconfig),
+        compilerOptions: { ...JSON.parse(tsconfig).compilerOptions, ...(configured ? { types: ["fixture-globals"] } : {}) } }),
+      "packages/globals/package.json": JSON.stringify({ name: "@types/fixture-globals", types: "./index.d.ts" }),
+      "packages/globals/index.d.ts": "declare function fixtureGlobal(): number;",
+      "src/use.ts": (configured ? "" : '/// <reference types="fixture-globals" />\n') + "export const value = fixtureGlobal();",
+    },
+    error: "Local type-reference caller analysis unavailable",
+  })),
+  {
+    files: {
+      "tsconfig.json": tsconfig,
+      "src/api.ts": "export function callApi() {}",
+      "src/use.cjs": 'const { callApi } = require("./api"); callApi();',
+    },
+    error: "JavaScript caller analysis unavailable",
+  },
+  {
+    files: {
       "tsconfig.json": JSON.stringify({ extends: "@fixture/tsconfig" }),
       "src/api.ts": "export function callApi() {}",
       "src/use.ts": 'import { callApi } from "app/api"; callApi();',
