@@ -26,7 +26,7 @@ import type { Task } from "@ci-agent/shared";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import type { Prisma } from "@prisma/client";
 import { readAxExecutionSessionHistory, type AxSessionHistory } from "./history.ts";
-import { readAxMrAgentResult } from "../../../ax-workspace-writer.ts";
+import { readAxMrAgentResult } from "../workspace/ax-workspace-writer.ts";
 import { sameAxExecution } from "../execution/checkpoint.ts";
 import { providerResolvedFromTask } from "../../../provider-config.ts";
 import type { TaskStore } from "../../../store.ts";
