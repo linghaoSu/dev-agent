@@ -95,6 +95,7 @@ func TestAXNativeCodeGraph(t *testing.T) {
 	}
 	on, off := receipts[0], receipts[1]
 	if !regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(on.SHA) || on.SHA != off.SHA ||
+		on.SHA != os.Getenv("DOCKER_CODEGRAPH_FIXTURE_SHA") ||
 		on.Mode != "enabled" || !on.Advertised || !on.Called || !on.SourceProof || on.Requests != 2+boolCount(on.Discovered) || on.ExitCode != 0 ||
 		off.Mode != "disabled" || off.Advertised || off.Called || off.SourceProof || off.Requests != 1+boolCount(off.Discovered) || off.ExitCode != 0 {
 		t.Fatalf("CodeGraph proof did not bind both launch modes: %+v", receipts)
