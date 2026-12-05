@@ -5,7 +5,7 @@ AX runs remote workspaces and agent processes. The server selects a backend, dis
 ## Integration points
 
 - `packages/runner/src/ax/` contains the protocol definitions, client, execution bridge, and interactive transport.
-- `apps/server/src/ax-execution.ts` coordinates task execution. Task workspace operations and the agent-input writer manage preparation, staging, and receipts. The bundled workspace command, pinned commit validation and request types live under `apps/server/src/runtime/ax/workspace/`.
+- `apps/server/src/runtime/ax/execution/checkpoint.ts` coordinates task execution. Task workspace operations and the agent-input writer manage preparation, staging, and receipts. The bundled workspace command, pinned commit validation and request types live under `apps/server/src/runtime/ax/workspace/`.
 - `apps/server/src/runtime/ax/task/` prepares task sandboxes and handles idle suspension and retirement. Session sandboxes have their own lifecycle under `apps/server/src/runtime/ax/session/`.
 - `apps/server/src/ax-credential-reservation.ts` participates in credential ownership. Session lifecycle and cleanup are separate from a task's runtime.
 

@@ -18,7 +18,7 @@ const h = vi.hoisted(() => ({ claim: vi.fn(), renew: vi.fn(), run: vi.fn() }));
 // Each path is the file ax-task-agent.ts imports by the matching "./…" specifier.
 vi.mock("../apps/server/src/ax-credential-reservation.ts", async (original) => ({ ...await original<object>(),
   claimAxTerminalCleanup: h.claim, renewAxTerminalCleanup: h.renew }));
-vi.mock("../apps/server/src/ax-execution.ts", async (original) => ({ ...await original<object>(), runAxExecution: h.run }));
+vi.mock("../apps/server/src/runtime/ax/execution/checkpoint.ts", async (original) => ({ ...await original<object>(), runAxExecution: h.run }));
 
 const WORKSPACE = "ws-0123456789abcdef01234567-" + "a".repeat(64);
 const AGENT = "agent-" + "b".repeat(64);
@@ -56,7 +56,7 @@ describe("terminal cleanup of a workspace stage the task was ended during (the !
     expect(await cleanupTaskAxNativeAgent(input)).toBe("released");
 
     expect(h.run).toHaveBeenCalledOnce();
-    // A process the Guest no longer knows (gRPC NOT_FOUND) may be recorded stopped for this stage only (ax-execution.ts).
+    // A process the Guest no longer knows (gRPC NOT_FOUND) may be recorded stopped for this stage only (runtime/ax/execution/checkpoint.ts).
     expect(h.run).toHaveBeenCalledWith(expect.objectContaining({ taskId: "task-1", runOwner: "ax-cleanup-owner", cleanupStatus: "SUPERSEDED",
       cleanupMissingProcess: true }));
     expect(redactStoredTaskText).toHaveBeenCalledOnce();

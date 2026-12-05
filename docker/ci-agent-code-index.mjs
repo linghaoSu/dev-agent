@@ -30,6 +30,7 @@
  */
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { isBuiltin } from "node:module";
 import { dirname, join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -256,10 +257,11 @@ function resolveModule(ts, spec, containingFile, options, sys) {
 
 /** One per checkout; `index()` builds cold, or incrementally from a previous index. */
 export class Indexer {
-  constructor(repo, { fallbackTypescript, bundledOnly = false } = {}) {
+  constructor(repo, { fallbackTypescript, bundledOnly = false, expectedSources } = {}) {
     this.repo = realpathSync(repo);
     this.fallbackTypescript = fallbackTypescript;
     this.bundledOnly = bundledOnly;
+    this.expectedSources = expectedSources;
   }
 
   /**
@@ -270,6 +272,10 @@ export class Indexer {
     const t0 = performance.now();
     const scanned = scanCheckout(this.repo);
     const paths = scanned.sources;
+    // The archive builder has no repository-installed Volar.
+    if (this.expectedSources && paths.some(file => file.endsWith(".vue"))) {
+      throw new Error("Vue caller analysis unavailable");
+    }
     // tsconfig paths, package exports, lockfiles, declaration files: when any changed, nothing cached is trusted.
     const config = sha1(scanned.configs.map((path) => `${path}\0${sha1(readFileSync(join(this.repo, path)))}`).join("\n"));
     const texts = new Map();
@@ -323,11 +329,45 @@ export class Indexer {
           if (!byProject.has(project)) byProject.set(project, []);
           byProject.get(project).push(path);
         }
+        if (this.expectedSources) {
+          // Validate each config visited during project discovery, including
+          // a solution config or inherited config above the selected project.
+          for (const config of projects.side.parsed.values()) {
+            if (config.errors.some(error => error.category === projects.ts.DiagnosticCategory.Error)) {
+              throw new Error("TypeScript configuration unavailable");
+            }
+          }
+        }
         for (const [project, group] of byProject) {
           const program = programOf(project);
           if (tProgram === tList) tProgram = performance.now();
+          const options = program.getCompilerOptions();
+          // The archived graph cannot prove uses of implicit global declaration
+          // packages. An ordinary dependency-installed index can still be reused.
+          if (this.expectedSources && options.types?.length) {
+            throw new Error("Archived type-reference caller analysis unavailable");
+          }
           const checker = program.getTypeChecker();
-          for (const path of group) files[path] = this.walkFile(projects, project, program, checker, path, texts.get(path), hashes.get(path));
+          for (const path of group) {
+            const abs = join(this.repo, path);
+            if (this.expectedSources) {
+              const source = program.getSourceFile(abs);
+              if (source && program.getSyntacticDiagnostics(source).length) {
+                throw new Error("Archived TypeScript caller has syntax errors");
+              }
+              const { importedFiles, typeReferenceDirectives } = projects.ts.preProcessFile(source?.text ?? texts.get(path), true, true);
+              if (typeReferenceDirectives.length) throw new Error("Archived type-reference caller analysis unavailable");
+              // The archive has no dependencies installed. An unresolved specifier
+              // can point back into this repository through any package manager's
+              // alias or compiler configuration. Let the caller use full review.
+              for (const { fileName } of importedFiles) {
+                if (fileName.startsWith("node:") && isBuiltin(fileName)) continue;
+                const resolved = resolveModule(projects.ts, fileName, abs, options, projects.side.sys);
+                if (!resolved || !this.rel(resolved)) throw new Error("Archived module resolution unavailable");
+              }
+            }
+            files[path] = this.walkFile(projects, project, program, checker, path, texts.get(path), hashes.get(path));
+          }
         }
       };
       walkAll([...walk]);
@@ -687,9 +727,14 @@ export class Indexer {
           }
         }
       }
-      // Dynamic import / require of a literal path
-      if (ts.isCallExpression(node) && node.arguments.length && ts.isStringLiteralLike(node.arguments[0])
+      // Dynamic import / require can contribute an edge only if the target is known.
+      if (ts.isCallExpression(node) && node.arguments.length
         && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) {
+        if (!ts.isStringLiteralLike(node.arguments[0])) {
+          if (this.expectedSources) throw new Error("Archived dynamic module target unavailable");
+          ts.forEachChild(node, visitRefs);
+          return;
+        }
         const line = lineOf(node.getStart(sourceFile));
         const resolved = resolveModule(ts, node.arguments[0].text, abs, program.getCompilerOptions(), this.projects.side.sys);
         const targetFile = resolved ? this.rel(resolved) : undefined;
@@ -1338,8 +1383,8 @@ export function vueSyntacticRefs(ts, text, isExternal) {
 }
 
 /** Fixed project snapshots use only the bundled compiler and their own tree. */
-export function buildBundledCodeIndex({ dir, out, fallbackTypescript }) {
-  return buildCodeIndex({ dir, out, fallbackTypescript }, true);
+export function buildBundledCodeIndex({ dir, out, fallbackTypescript, expectedSources }) {
+  return buildCodeIndex({ dir, out, fallbackTypescript, expectedSources }, true);
 }
 
 export function buildCodeIndex(request, bundledOnly = false) {
@@ -1351,8 +1396,18 @@ export function buildCodeIndex(request, bundledOnly = false) {
       previous = undefined;
     }
   }
-  const indexer = new Indexer(request.dir, { fallbackTypescript: request.fallbackTypescript, bundledOnly });
+  const indexer = new Indexer(request.dir, { fallbackTypescript: request.fallbackTypescript, bundledOnly,
+    expectedSources: bundledOnly ? request.expectedSources : undefined });
   const { index, stats } = indexer.index(previous);
+  if (indexer.expectedSources) {
+    const { expectedSources } = indexer;
+    const files = Object.values(index.files);
+    const incomplete = files.length !== expectedSources.length ||
+      expectedSources.some(file => !Object.hasOwn(index.files, file));
+    if (incomplete || files.some(file => file.note)) {
+      throw new Error("Archived source coverage unavailable");
+    }
+  }
   // Paths stay repo-relative; the checkout's own location is not part of the index.
   delete index.repo;
   const bytes = Buffer.from(JSON.stringify(index), "utf8");

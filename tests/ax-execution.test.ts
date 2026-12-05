@@ -1,4 +1,4 @@
-// runAxExecution (apps/server/src/ax-execution.ts) against the same in-process
+// runAxExecution (apps/server/src/runtime/ax/execution/checkpoint.ts) against the same in-process
 // AX Guest gRPC fixture as tests/ax-guest.test.ts. Kept in its own file so the
 // server-side checkpoint coordinator lands without editing the guest suite.
 import { spawn, type ChildProcess } from "node:child_process";
@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AxGuestClient, loadAxGuestServiceDefinition, type AxProcess } from "../packages/runner/src/ax/guest.ts";
 import { prepareAxExecution, prepareAxAgentExecution, planAxInteractiveExecution } from "../packages/runner/src/ax/execution.ts";
 import { buildRunnerCommand } from "../packages/runner/src/commands.ts";
-import { runAxExecution } from "../apps/server/src/ax-execution.ts";
+import { runAxExecution } from "../apps/server/src/runtime/ax/execution/checkpoint.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 

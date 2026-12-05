@@ -5,7 +5,7 @@ import path from "node:path";
 import { status as grpcStatus } from "@grpc/grpc-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { runAxExecution } from "../apps/server/src/ax-execution.ts";
+import { runAxExecution } from "../apps/server/src/runtime/ax/execution/checkpoint.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 import { AxCredentialBusyError } from "../apps/server/src/ax-credential-reservation.ts";

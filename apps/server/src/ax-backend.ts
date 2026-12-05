@@ -16,7 +16,7 @@ import { PrismaTaskControlStore } from "./task-control.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
 import { ensureTaskAxControlledBackend, prepareTaskAxControlledRuntime } from "./task-controlled-backend.ts";
 import { cleanupTaskAxNativeAgent } from "./ax-task-agent.ts";
-import { runAxExecution, stopOwnedAxExecution } from "./ax-execution.ts";
+import { runAxExecution, stopOwnedAxExecution } from "./runtime/ax/execution/checkpoint.ts";
 import type { AxControlledBackendStopAdapter } from "./ax-controlled-backend-stop.ts";
 import type { ControlledRuntimeRecord } from "./task-control-types.ts";
 import { axControlClientOptions, axGuestClientOptions } from "./runtime/ax/client-options.ts";
