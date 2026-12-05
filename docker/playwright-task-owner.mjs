@@ -16,6 +16,7 @@ let stopPreview;
 let stopEgress;
 let exitCode = 1;
 let awaitingGuestReceipt = false;
+let service = false;
 
 async function startEgressListener() {
   const socketPath = "/run/ci-agent-playwright-egress.sock";
@@ -91,9 +92,11 @@ for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, termina
 
 try {
   const [serialized, separator, executable, ...args] = process.argv.slice(2);
-  if (separator !== "--" || !executable) throw new Error("Missing agent command");
+  service = separator === "--browser-service";
+  if (!service && (separator !== "--" || !executable)) throw new Error("Missing agent command");
   const { taskId, artifactRoot, origins, proxyUrl, chromiumSandbox, recordVideo, createArtifactRoot, preview, relay } = JSON.parse(serialized);
   awaitingGuestReceipt = createArtifactRoot === true;
+  if (preview === true && !service) throw new Error("Shared preview requires a separate browser publisher");
   const egress = relay === true ? await startEgressListener() : undefined;
   stopEgress = egress?.close;
   const proxy = new URL(egress?.url ?? proxyUrl);
@@ -123,6 +126,7 @@ try {
     : undefined;
   supervisor = await startPlaywrightTaskSupervisor(undefined, {
     taskId, artifactRoot, ownArtifact, signal: controller.signal, permittedOrigins: [...allowed],
+    ...(service ? { transportRoot: "/run/ci-agent-playwright-command" } : {}),
     chromiumSandbox, recordVideo, captureFrames: preview === true, proxy: { server: proxy.origin, bypass: "<-loopback>" },
     configureContext: async context => {
       await context.route("**/*", route => allowed.has(new URL(route.request().url()).origin)
@@ -134,13 +138,23 @@ try {
 
   if (preview === true) stopPreview = await publishPreview(supervisor.latestFrame);
   controller.signal.throwIfAborted();
-  child = spawn(executable, args, { stdio: "inherit", env: { ...process.env, ...supervisor.env } });
-  const [code, signal] = await once(child, "exit");
-  exitCode = code ?? 128 + (constants.signals[signal] ?? 0);
+  if (service) {
+    process.stdout.write(JSON.stringify(supervisor.env) + "\n");
+    const ended = once(process.stdin, "end", { signal: controller.signal });
+    process.stdin.resume();
+    await ended;
+    exitCode = 0;
+  } else {
+    child = spawn(executable, args, { stdio: "inherit", env: { ...process.env, ...supervisor.env } });
+    const [code, signal] = await once(child, "exit");
+    exitCode = code ?? 128 + (constants.signals[signal] ?? 0);
+  }
 } catch {
-  if (!receivedSignal) console.error("ci-agent: could not start the task browser owner or agent process");
+  if (service && receivedSignal) exitCode = 0;
+  else if (!receivedSignal) console.error("ci-agent: could not start the task browser owner or agent process");
 } finally {
   clearTimeout(killTimer);
+  if (service) process.stdin.pause();
   await stopPreview?.().catch(() => undefined);
   try {
     try {
@@ -155,5 +169,5 @@ try {
     console.error("ci-agent: task browser cleanup did not finish");
     if (exitCode === 0) exitCode = 1;
   }
-  process.exitCode = receivedSignal ? 128 + constants.signals[receivedSignal] : exitCode;
+  process.exitCode = receivedSignal && !service ? 128 + constants.signals[receivedSignal] : exitCode;
 }

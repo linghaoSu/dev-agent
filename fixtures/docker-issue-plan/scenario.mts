@@ -234,9 +234,24 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert.equal(anonymous, 401);
         assert.equal(detail, 404);
         previewSeen = true;
+        const activeContainers = containers().split(/\s+/);
+        assert.equal(activeContainers.length, 2);
+        const inspected = JSON.parse(execFileSync("docker", ["inspect", ...activeContainers], { encoding: "utf8" })) as Array<{
+          Config: { Labels: Record<string, string> };
+          HostConfig: { NetworkMode: string };
+          Mounts: Array<{ Destination: string; RW: boolean }>;
+        }>;
+        const publisher = inspected.find(container => container.Config.Labels["io.dev-agent.playwright.publisher"] === taskId);
+        const agent = inspected.find(container => container.Config.Labels["io.dev-agent.playwright.task"] === taskId);
+        assert(publisher && agent);
+        assert.equal(publisher.HostConfig.NetworkMode, "none");
+        assert.equal(agent.HostConfig.NetworkMode, "none");
+        assert(publisher.Mounts.some(mount => mount.Destination === "/run/ci-agent-playwright-preview" && mount.RW));
+        assert(!agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-playwright-preview" ||
+          mount.Destination === "/run/ci-agent-playwright-egress.sock"));
+        assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-playwright-command" && !mount.RW));
         if (status === "CANCELLED") {
           step = "cancel-active-browser-task";
-          assert.match(containers(), /^[a-f0-9]{12,64}$/);
           const url = `/api/tasks/${taskId}/cancel`;
           const denied = await app.inject({ method: "POST", url, headers: viewerHeaders });
           assert.equal(denied.statusCode, 403);
@@ -244,11 +259,8 @@ async function command(note: string, id: number, status: TaskStatus) {
           assert.equal(cancelled.statusCode, 200);
           assert.equal(cancelled.json().cancelled, true);
         } else {
-          const previewRoot = join(browserRoot, ".playwright-preview");
-          const mounts = await readdir(previewRoot);
-          assert.equal(mounts.length, 1);
-          assert.match(mounts[0]!, /^[a-f0-9]{64}$/);
-          await writeFile(join(previewRoot, mounts[0]!, "fixture-preview-observed"), "observed");
+          assert(task.workspacePath);
+          await writeFile(join(task.workspacePath, ".fixture-preview-observed"), "observed");
         }
       } else {
         assert.equal(response.statusCode, 204);

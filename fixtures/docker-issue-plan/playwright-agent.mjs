@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { access, lstat } from "node:fs/promises";
+import { access, lstat, rm } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer, request } from "node:http";
 import { promisify } from "node:util";
@@ -38,20 +38,28 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
   });
   try {
     const relayMounted = await lstat(egressSocket).then(stat => stat.isSocket(), () => false);
-    if (relayMounted) await requireEgressDenial();
-    else await once(proxy.listen(17891, "127.0.0.1"), "listening");
+    const isolated = process.env.CI_AGENT_PLAYWRIGHT_ISOLATED === "1";
     const cli = (args) => promisify(execFile)("ci-agent-playwright", args, { timeout: 30_000 });
+    if (isolated) {
+      assert.equal(relayMounted, false);
+      await assert.rejects(access("/run/ci-agent-playwright-preview"), { code: "ENOENT" });
+      await assert.rejects(cli(["open", "http://not-listed.invalid/"]));
+    } else if (relayMounted) {
+      await requireEgressDenial();
+    } else {
+      await once(proxy.listen(17891, "127.0.0.1"), "listening");
+    }
     const opened = JSON.parse((await cli(["open", fixtureUrl])).stdout);
     assert.equal(opened.status, 200);
     assert(opened.screenshotPath);
     await cli(["fill", "#field", "from the same task"]);
     assert.equal((await cli(["text", "#value"])).stdout.trim(), "from the same task");
-    assert(relayMounted || requests > 0);
-    const previewDir = "/run/ci-agent-playwright-preview";
-    if (await access(previewDir).then(() => true, () => false)) {
-      const observed = previewDir + "/fixture-preview-observed";
+    assert(isolated || relayMounted || requests > 0);
+    if (isolated) {
+      const observed = ".fixture-preview-observed";
       const deadline = AbortSignal.timeout(20_000);
       while (!await access(observed).then(() => true, () => false)) await delay(100, undefined, { signal: deadline });
+      await rm(observed);
     }
     // The foreground task owner closes the browser when the agent exits.
     console.error("Task browser fixture used the scoped proxy and preserved state across commands");

@@ -1,4 +1,4 @@
-import { addAbortListener, EventEmitter } from "node:events";
+import { addAbortListener, EventEmitter, once } from "node:events";
 import {
   spawn,
   type ChildProcess,
@@ -7,8 +7,10 @@ import {
 } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { realpath, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 
 import { createSecretRedactor, inertSecretRedactor, type SecretRedactor } from "@ci-agent/shared";
@@ -106,6 +108,8 @@ interface RunnerExecutionHandle {
 
 const RUNNER_CANCEL_GRACE_MS = 2_000;
 const PLAYWRIGHT_DOCKER_STOP_SECONDS = 50;
+const PLAYWRIGHT_PREVIEW_MOUNT = "/run/ci-agent-playwright-preview";
+const PLAYWRIGHT_COMMAND_MOUNT = "/run/ci-agent-playwright-command";
 
 export interface PersistentContainerOptions {
   containerName: string;
@@ -403,7 +407,10 @@ export class DockerAgentRunner implements AgentRunner {
 
   async executePrompt(options: ExecutePromptOptions, events: RunnerEvents): Promise<number> {
     const browser = options.playwrightBrowser;
-    if (!browser?.dockerRelay) return this.executeDisposablePrompt(options, events);
+    if (!browser?.dockerRelay) {
+      if (browser?.preview) throw new Error("Shared preview requires the isolated Docker browser publisher");
+      return this.executeDisposablePrompt(options, events);
+    }
     options.abortSignal?.throwIfAborted();
     const root = options.env?.BROWSER_TASK_ARTIFACT_DIR;
     if (!root || options.containerName || options.dockerNetwork !== "none") {
@@ -411,19 +418,122 @@ export class DockerAgentRunner implements AgentRunner {
     }
     const relay = await startDockerPlaywrightEgress(root, browser);
     try {
-      return await this.executeDisposablePrompt(options, events, relay.socketPath);
+      if (!browser.preview) return await this.executeDisposablePrompt(options, events, relay.socketPath);
+      return await this.executeWithBrowserPublisher(options, events, browser, root, relay.socketPath);
     } finally {
       await relay.close();
     }
   }
 
-  private async executeDisposablePrompt(options: ExecutePromptOptions, events: RunnerEvents, egressSocket?: string): Promise<number> {
+  private async executeWithBrowserPublisher(
+    options: ExecutePromptOptions,
+    events: RunnerEvents,
+    browser: PlaywrightTaskBrowserPolicy,
+    artifactRoot: string,
+    egressSocket: string,
+  ): Promise<number> {
+    const mounts = options.volumeMounts ?? [];
+    const preview = mounts.find(mount => mount.destination === PLAYWRIGHT_PREVIEW_MOUNT && mount.readOnly === false);
+    if (!preview || !mounts.some(mount => mount.source === artifactRoot && mount.destination === artifactRoot && mount.readOnly === false)) {
+      throw new Error("The browser publisher requires separate task frame and artifact mounts");
+    }
+    const previewRoot = await realpath(preview.source);
+    const agentMounts = mounts.filter(mount => mount.destination !== PLAYWRIGHT_PREVIEW_MOUNT);
+    const agentSources = [
+      ...agentMounts.map(mount => mount.source),
+      ...(options.workspaceHostPath ? [options.workspaceHostPath] : []),
+    ];
+    for (const source of agentSources) {
+      const resolved = await realpath(source).catch(() => path.resolve(source));
+      const relative = path.relative(resolved, previewRoot);
+      if (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative)) {
+        throw new Error("An agent mount overlaps the browser frame source");
+      }
+    }
+
+    // Only the browser container receives the frame mount and proxy socket.
+    // The agent can connect through the read-only command directory and can read artifacts.
+    const commands = await mkdtemp(path.join(previewRoot, "commands-"));
+    const name = "playwright-browser-" + randomBytes(16).toString("hex");
+    try {
+      const args = ["run", "--rm", "-i", "--name", name, "--network", "none",
+        "--label", "io.dev-agent.playwright.publisher=" + options.taskId,
+        "-v", formatVolumeMount({ source: previewRoot, destination: PLAYWRIGHT_PREVIEW_MOUNT, readOnly: false }),
+        "-v", formatVolumeMount({ source: commands, destination: PLAYWRIGHT_COMMAND_MOUNT, readOnly: false }),
+        "-v", formatVolumeMount({ source: artifactRoot, destination: artifactRoot, readOnly: false }),
+        "--mount", `type=bind,source=${egressSocket},target=${dockerPlaywrightEgressMount},readonly`,
+        "--entrypoint", "/usr/local/bin/node", options.runnerImage, "/opt/ci-agent/playwright-task-owner.mjs",
+        JSON.stringify({ origins: browser.origins, chromiumSandbox: browser.chromiumSandbox,
+          recordVideo: browser.recordVideo, taskId: options.taskId, artifactRoot, preview: true, relay: true }),
+        "--browser-service"];
+      const owner = spawnDocker({ args }, "pipe");
+      owner.stdin.on("error", () => {});
+      owner.stderr.on("data", chunk => events.onStderr(String(chunk)));
+      let exited = false;
+      const stopped = new Promise<number>((resolve) => {
+        owner.once("error", () => resolve(1));
+        owner.once("close", code => { exited = true; resolve(code ?? 1); });
+      });
+      try {
+        const stdout = createInterface({ input: owner.stdout });
+        let line: string;
+        try {
+          const signal = AbortSignal.any([AbortSignal.timeout(30_000), ...(options.abortSignal ? [options.abortSignal] : [])]);
+          line = await Promise.race([
+            once(stdout, "line", { signal }).then(([value]) => String(value)),
+            stopped.then(() => { throw new Error("Browser publisher stopped before opening its command socket"); }),
+          ]);
+        } finally {
+          stdout.close();
+          owner.stdout.resume();
+        }
+        const { CI_AGENT_PLAYWRIGHT_SOCKET: socket, CI_AGENT_PLAYWRIGHT_TOKEN: token } = JSON.parse(line);
+        if (typeof socket !== "string" || !/^\/run\/ci-agent-playwright-command\/ci-playwright-[A-Za-z0-9]+\/browser\.sock$/.test(socket) ||
+            typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) {
+          throw new Error("Browser publisher supplied an invalid command socket");
+        }
+        const publisherStopped = new AbortController();
+        void stopped.then(() => publisherStopped.abort(new Error("Browser publisher exited during the task")));
+        const abortSignal = options.abortSignal
+          ? AbortSignal.any([options.abortSignal, publisherStopped.signal]) : publisherStopped.signal;
+        const exitCode = await this.executeDisposablePrompt({
+          ...options, abortSignal,
+          env: { ...options.env, CI_AGENT_PLAYWRIGHT_TASK: options.taskId, CI_AGENT_PLAYWRIGHT_SOCKET: socket,
+            CI_AGENT_PLAYWRIGHT_TOKEN: token, CI_AGENT_PLAYWRIGHT_ISOLATED: "1" },
+          volumeMounts: [
+            ...agentMounts.map(mount => mount.destination === artifactRoot ? { ...mount, readOnly: true } : mount),
+            { source: commands, destination: PLAYWRIGHT_COMMAND_MOUNT, readOnly: true },
+          ],
+        }, events, undefined, true);
+        publisherStopped.signal.throwIfAborted();
+        return exitCode;
+      } finally {
+        if (!exited) {
+          owner.stdin.end();
+          await stopPlaywrightContainer(name, () => exited);
+          if (!exited) await once(owner, "close", { signal: AbortSignal.timeout(2_000) }).catch(() => undefined);
+          if (!exited) {
+            owner.kill();
+            await this.stopPersistentContainer(name);
+            throw new Error("Browser publisher did not confirm shutdown");
+          }
+        }
+        if (exited && await stopped !== 0) throw new Error("Browser publisher did not finalize its recordings");
+      }
+    } finally {
+      await rm(commands, { recursive: true, force: true });
+    }
+  }
+
+  private async executeDisposablePrompt(
+    options: ExecutePromptOptions, events: RunnerEvents, egressSocket?: string, isolatedBrowser = false,
+  ): Promise<number> {
     const ownedBrowser = options.playwrightBrowser !== undefined;
     if (ownedBrowser) options.abortSignal?.throwIfAborted();
     // An exact, single-use container name keeps delayed cancellation away from retries.
     const launchOptions = ownedBrowser ? { ...options, executionId: "playwright-" + randomBytes(16).toString("hex") } : options;
     const name = executionNameOf(launchOptions);
-    const child = spawnDocker(this.buildDockerArgs(launchOptions, "nonInteractive", undefined, egressSocket), "pipe");
+    const child = spawnDocker(this.buildDockerArgs(launchOptions, "nonInteractive", undefined, egressSocket, isolatedBrowser), "pipe");
     let closed = false;
     let cancelled = false;
     const unregister = this.registerExecution(
@@ -665,6 +775,7 @@ export class DockerAgentRunner implements AgentRunner {
     mode: "nonInteractive" | "interactive",
     startupMarker?: string,
     egressSocket?: string,
+    isolatedBrowser = false,
   ): DockerInvocation {
     const workspace = resolveWorkspaceContainerPath(options);
     const command = buildRunnerCommand(mode === "nonInteractive" ? {
@@ -676,19 +787,16 @@ export class DockerAgentRunner implements AgentRunner {
     const browser = mode === "nonInteractive" && "playwrightBrowser" in options ? options.playwrightBrowser : undefined;
     const browserDir = options.env?.BROWSER_TASK_ARTIFACT_DIR;
     if (browser && (options.containerName || options.dockerNetwork !== "none" || !browserDir
-        || !options.volumeMounts?.some(mount => mount.destination === browserDir && mount.source === browserDir && mount.readOnly === false))) {
+        || !options.volumeMounts?.some(mount => mount.destination === browserDir && mount.source === browserDir && mount.readOnly === isolatedBrowser))) {
       throw new Error("Playwright requires a disposable Docker task, scoped egress and a task artifact mount");
     }
-    if (browser?.preview && !options.volumeMounts?.some(mount =>
-      mount.destination === "/run/ci-agent-playwright-preview" && mount.readOnly === false)) {
-      throw new Error("Playwright preview requires a task-owned frame mount");
-    }
+    if (browser?.preview && !isolatedBrowser) throw new Error("Playwright preview requires an independent publisher");
     const wrappedCommand = mode === "interactive"
       ? buildInteractiveRunnerCommand(command, workspace, startupMarker)
       : buildGitLabAuthPreflightRunnerCommand(command, {
         consumePromptStdin: true,
         workspace,
-        ...(browser && browserDir ? { foregroundOwner: playwrightTaskOwnerArgs({
+        ...(browser && browserDir && !isolatedBrowser ? { foregroundOwner: playwrightTaskOwnerArgs({
           ...browser, ...(egressSocket ? { relay: true as const } : {}),
           taskId: options.taskId, artifactRoot: browserDir,
         }) } : { taskId: executionNameOf(options) }),
