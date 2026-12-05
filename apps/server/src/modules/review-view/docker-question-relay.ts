@@ -4,6 +4,7 @@ import { type IncomingMessage, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import type { CodexPrivateEvidenceModel } from "@ci-agent/runner/src/commands.ts";
 import type { DockerPrivateEvidenceIdentity } from "@ci-agent/runner/src/docker-private-evidence.ts";
 
 import type { createDockerQuestionResponsesGrants } from "./docker-question-responses.ts";
@@ -60,7 +61,7 @@ function normalizeTextInput(input: unknown) {
   return items;
 }
 
-async function readPayload(request: IncomingMessage, stateless?: { model: string; inputSha256: string }) {
+async function readPayload(request: IncomingMessage, model: CodexPrivateEvidenceModel, stateless?: { model: string; inputSha256: string }) {
   if (!/^application\/json(?:;|$)/i.test(request.headers["content-type"] ?? "")) return;
   const chunks: Buffer[] = [];
   let size = 0;
@@ -76,7 +77,7 @@ async function readPayload(request: IncomingMessage, stateless?: { model: string
         createHash("sha256").update(body.input).digest("hex") !== stateless.inputSha256) return;
     return JSON.stringify({ model: stateless.model, input: body.input, store: false });
   }
-  if (!body || typeof body !== "object" || Array.isArray(body) || body.model !== "gpt-6.2-sol" ||
+  if (!body || typeof body !== "object" || Array.isArray(body) || body.model !== model ||
       body.previous_response_id != null || body.conversation != null || body.prompt != null || body.background === true ||
       (body.tools !== undefined && (!Array.isArray(body.tools) ||
        body.tools.some((tool: { type?: unknown; name?: unknown } | null) =>
@@ -103,6 +104,7 @@ export function createDockerQuestionResponsesRelay(options: {
   upstreamAuthorization: string | ((signal: AbortSignal) => Promise<string | undefined>);
   fetchUpstream?: typeof fetch;
   stateless?: { model: string };
+  model?: CodexPrivateEvidenceModel;
 }) {
   const upstreamUrl = new URL(options.upstream);
   const upstreamAuthorization = options.upstreamAuthorization;
@@ -153,7 +155,7 @@ export function createDockerQuestionResponsesRelay(options: {
       if (!await authorized() || signal.aborted) return reject(response, 401);
       let body: string | undefined;
       try {
-        body = await readPayload(request, statelessModel === undefined ? undefined : {
+        body = await readPayload(request, options.model ?? "gpt-6.2-sol", statelessModel === undefined ? undefined : {
           model: statelessModel, inputSha256: owned.identity.inputSha256,
         });
       } catch {

@@ -11,6 +11,7 @@ import { createDockerQuestionResponsesGrants } from "../../apps/server/src/modul
 import type { DockerPrivateEvidenceIdentity } from "../../packages/runner/src/docker-private-evidence.ts";
 import type { ReviewViewAskSelection } from "../../apps/server/src/ports/review-view-question.ts";
 import { verifyStatelessQuestions } from "./stateless.ts";
+import { verifySocketQuestion } from "./socket-proof.ts";
 import type { prepareDockerPrivateQuestions } from "./questions.ts";
 
 export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<typeof prepareDockerPrivateQuestions>>, imageId: string) {
@@ -289,6 +290,10 @@ export async function verifyDockerQuestionGrants(database: Awaited<ReturnType<ty
         return id === original.id || id === original.id + 1 ? { ...original, id } : undefined;
       } },
     },
+  });
+  const socketScope = await database.create();
+  await verifySocketQuestion({
+    scope: socketScope, prompt: await promptFor(socketScope.taskId), imageId, grants: primary, database,
   });
   console.log("docker-private-responses fixed_owner_and_diff=verified two_connections=one_grant revoked=denied expired=denied settlement=verified relay=exact reauthorized_after_upload=verified opaque_continuation=denied upload_slot=verified upstream_cancelled=verified slow_auth_revoke=verified encoded_prompt=verified");
 }

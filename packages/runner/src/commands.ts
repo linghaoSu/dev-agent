@@ -2,7 +2,7 @@ import type { AgentName } from "@ci-agent/shared";
 import type { BatchExecutionContinuation } from "./agent-runner.ts";
 import { buildCodexCommand } from "./agents/codex.ts";
 
-export { buildCodexEvidenceCommand } from "./agents/codex.ts";
+export { buildCodexEvidenceCommand, type CodexPrivateEvidenceModel } from "./agents/codex.ts";
 
 export type RunnerMode = "nonInteractive" | "interactive";
 
