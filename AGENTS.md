@@ -25,5 +25,7 @@ in isolated remote CI.
 - When review repeatedly finds false positives, rare syntax, or unpromised
   compatibility in the same guard, stop adding cases. Simplify it to one
   verifiable invariant and use a supported entry point and representative
-  regression coverage to prove the change. Record the risk decision and keep
-  the existing merge gates.
+  regression coverage to prove the change. Explain redundant or out-of-scope
+  defensive requests in their review threads and resolve those discussions.
+- Merge when applicable CI passes and all actionable review feedback is
+  addressed. Bot approval is optional. Delete the source branch after merge.
