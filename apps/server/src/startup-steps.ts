@@ -38,6 +38,7 @@ export interface ReconcileStepDeps<S extends ReconcileStepStore = ReconcileStepS
   app: { log: NonNullable<LifecycleInput["logger"]> & { warn(error: unknown, message: string): void } };
   /** The main backend is AX: its Sessions are durable and may belong to another live replica (the 30s AX reconciliation closes them). */
   axPrimary: boolean;
+  containersPendingDockerRecovery?: () => Promise<ReadonlySet<string>>;
   /** AX is loaded (main backend, or the 2.9 rollout projects under docker): settle terminal Tasks' AX credential reservations. */
   hasAxBackend: boolean;
   worker: { reconcileAxTerminalCredentials(): Promise<unknown> };
@@ -62,7 +63,10 @@ export function buildReconcileSteps<S extends ReconcileStepStore>(deps: Reconcil
       onError: (error) => app.log.warn(error, "Interactive login container cleanup failed"),
     })],
     ["reconcileTokenUsage", () => reconcileTokenUsage(store)],
-    ["reconcileOpenMergeRequestLifecycles", () => reconcileOpenMergeRequestLifecycles({ store, runner, config, workspaceProvider, logger: app.log })],
+    ["reconcileOpenMergeRequestLifecycles", async () => reconcileOpenMergeRequestLifecycles({
+      store, runner, config, workspaceProvider, logger: app.log,
+      containersPendingRecovery: await deps.containersPendingDockerRecovery?.(),
+    })],
     // project-profile-design §2.2.12: before tasks are requeued, a backfill still running lost its run
     // with the old process: it becomes 「已中断」 and its batch is cancelled, until a Maintainer resumes it.
     ["interruptProfileBackfills", () => interruptProfileBackfills(store, new Date())],
