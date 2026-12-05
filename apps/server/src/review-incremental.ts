@@ -104,14 +104,13 @@ export function parseChangedRanges(diffText: string): {
 }
 
 /**
- * Files whose change the code index has to see for the users of it to be
- * found: code it analyzes, and what decides module resolution (tsconfig,
- * package manifests, lockfiles, declaration files, bundler config).
+ * Changes to these inputs may affect callers outside the diff: indexed code,
+ * JSON modules, and files that determine how imports resolve.
  */
 export function needsCodeIndex(path: string): boolean {
   const name = path.split("/").pop() ?? path;
-  return /\.(?:[cm]?[jt]sx?|vue|go)$/u.test(name)
-    || /^(?:[jt]sconfig.*\.json|package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|go\.mod|go\.sum)$/u.test(name)
+  return /\.(?:[cm]?[jt]sx?|vue|go|json)$/u.test(name)
+    || /^(?:pnpm-lock\.yaml|yarn\.lock|go\.mod|go\.sum)$/u.test(name)
     || /^(?:vite|vitest|webpack|rollup)\.config\./u.test(name);
 }
 

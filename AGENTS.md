@@ -18,6 +18,10 @@ in isolated remote CI.
   used by the repository at module boundaries. Fall back to full review when
   index coverage cannot be verified. Track low-impact cases outside the current
   acceptance criteria separately when they warrant follow-up.
+- Before requesting a new guard, check what the supported caller and existing
+  boundary already guarantee. Remove redundant guards and their tests when
+  they protect the same invariant from the same failure. Keep independent
+  checks where separate trust boundaries or failure modes require them.
 - When review repeatedly finds false positives, rare syntax, or unpromised
   compatibility in the same guard, stop adding cases. Simplify it to one
   verifiable invariant and use a supported entry point and representative

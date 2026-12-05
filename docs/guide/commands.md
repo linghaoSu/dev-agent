@@ -79,6 +79,8 @@ To clear it once and stop inheriting from then on: `/clear-context` (everything)
 
 ### `/review`
 
+An incremental re-review falls back to full review when a changed JSON file is outside the code index. This lets the review examine callers that load the JSON.
+
 ```text
 /review
 /review --scope full
