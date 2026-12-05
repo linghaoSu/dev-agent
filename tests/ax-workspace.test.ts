@@ -4,7 +4,7 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, 
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { axPlatformInputWorkspacePath } from "../apps/server/src/ax-agent-inputs.ts";
+import { axPlatformInputWorkspacePath } from "../apps/server/src/runtime/ax/workspace/ax-agent-inputs.ts";
 import type { AxWorkspaceInput, AxWorkspaceOperation } from "../apps/server/src/ax-workspace.ts";
 import { WorkspaceProvider, type WorkspaceGitTiming } from "../apps/server/src/workspace.ts";
 import type { MergeRequestRef } from "../packages/shared/src/index.ts";
