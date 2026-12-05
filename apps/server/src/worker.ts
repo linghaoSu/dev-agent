@@ -6146,8 +6146,8 @@ export class Worker {
     if (!task.mergeRequest || !client?.getMergeRequest || !client.listMergeRequestDiffVersions || !client.getMergeRequestDiffVersion) {
       throw new AxDeterministicRefusalError("AX /ask 缺少固定的 MR 差异读取入口");
     }
-    const { loadAxMrAskContext } = await import("./ax-mr-ask-context.ts");
-    return loadAxMrAskContext({
+    const { loadReviewQuestionContext } = await import("./review-question-context.ts");
+    return loadReviewQuestionContext({
       task, signal,
       gitlab: {
         getMergeRequest: client.getMergeRequest.bind(client),
