@@ -39,6 +39,7 @@ export interface ReconcileOpenMergeRequestLifecyclesInput {
     & Partial<Pick<AgentRunner, "containerLaunch">>;
   config: AppConfig;
   workspaceProvider?: Pick<WorkspaceProvider, "configureLocalGitIdentity">;
+  containersPendingRecovery?: ReadonlySet<string>;
   logger?: {
     info(msg: string): void;
     warn(obj: unknown, msg: string): void;
@@ -118,6 +119,7 @@ export async function reconcileOpenMergeRequestLifecycles({
   runner,
   config,
   workspaceProvider,
+  containersPendingRecovery,
   logger,
 }: ReconcileOpenMergeRequestLifecyclesInput): Promise<void> {
   const lifecycles = await store.listOpenMergeRequestLifecycles();
@@ -140,6 +142,9 @@ export async function reconcileOpenMergeRequestLifecycles({
     if (!lifecycle.containerId || !lifecycle.workspacePath) {
       continue;
     }
+    // A receipt still needs Docker to verify the original Exec and container.
+    // Reclaim owns decisions about this container until the task settles.
+    if (containersPendingRecovery?.has(lifecycle.containerId)) continue;
     const workspaceMissing = () => lstat(join(lifecycle.workspacePath, ".git")).then(
       entry => !entry.isDirectory(),
       (error: NodeJS.ErrnoException) => {
@@ -410,6 +415,7 @@ export const PROCESS_RECLAIM_INTERVAL_MS = 60_000;
 
 export interface StartProcessTaskReclaimInput extends ReconcileProcessTasksInput {
   retainedDockerReports?: { db: Pick<PrismaClient, "$queryRaw">; queue: Pick<TaskQueueAdapter, "enqueueReportRetry"> };
+  reapDockerReceipts?: () => Promise<void>;
   onError?: (error: unknown) => void;
 }
 
@@ -431,6 +437,7 @@ export function startProcessTaskReclaim({
   store,
   queue,
   retainedDockerReports,
+  reapDockerReceipts,
   onError,
 }: StartProcessTaskReclaimInput): () => Promise<void> {
   let stopped = false;
@@ -444,6 +451,7 @@ export function startProcessTaskReclaim({
       const results = await Promise.allSettled([
         reconcileProcessTasks({ store, queue }),
         retainedDockerReports && reconcileRetainedDockerReportRetries(retainedDockerReports.db, retainedDockerReports.queue),
+        reapDockerReceipts?.(),
       ]);
       for (const result of results) if (result.status === "rejected") onError?.(result.reason);
     })().finally(() => { pending = undefined; });

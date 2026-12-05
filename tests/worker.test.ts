@@ -127,6 +127,32 @@ function assertReportFields(task: Task): void {
 }
 
 describe("Worker", () => {
+  it("releases the original Docker review receipt after its terminal state commits", async () => {
+    const store = new InMemoryStore();
+    const { task } = await store.reserveMergeRequestReviewTask({ ...createStatusInput(), trigger: "SLASH_REVIEW",
+      command: { kind: "review", scope: "diff" }, headSha: "a".repeat(40),
+      mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" } });
+    if (!task) throw new Error("Expected a reserved Docker review task");
+    const runOwner = "fixture-review-owner";
+    const running = await store.updateTask(task.id, { status: "RUNNING", runOwner,
+      runClaimUntil: new Date(Date.now() + 60_000).toISOString() });
+    const releaseTerminal = vi.fn(async (id: string, owner?: string) => {
+      expect(owner).toBe(runOwner);
+      expect(await store.getTask(id)).toMatchObject({ status: "COMPLETED" });
+    });
+    const worker = await createEnforceWorker(store, createConfig(), {} as DockerAgentRunner, undefined, {
+      retainedDockerReceipts: { releaseTerminal, recover: async () => "fenced" },
+    });
+    const finalizer = worker as unknown as { finalizeMergeRequestTask(task: Task,
+      input: { status: "COMPLETED"; completedAt: string }, owner: string): Promise<unknown> };
+    const completion = { status: "COMPLETED", completedAt: new Date().toISOString() } as const;
+    await finalizer.finalizeMergeRequestTask(running, completion, "stale-owner");
+    expect(releaseTerminal).not.toHaveBeenCalled();
+    await finalizer.finalizeMergeRequestTask(running, completion, runOwner);
+    expect(releaseTerminal).toHaveBeenCalledOnce();
+    expect(releaseTerminal).toHaveBeenCalledWith(task.id, runOwner);
+  });
+
   it("requeues an initial log serialization conflict before preparing or launching, then completes once", async () => {
     const store = new InMemoryStore();
     const task = await store.createTask(createStatusInput());

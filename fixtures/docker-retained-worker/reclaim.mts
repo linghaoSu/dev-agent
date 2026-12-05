@@ -13,7 +13,7 @@ import type { CredentialAttributionWithMethod } from "../../apps/server/src/cred
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { createLocalDockerControlledDriver } from "../../apps/server/src/task-control-runtime.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
-import { reconcileProcessTasks, reconcileRetainedDockerReportRetries } from "../../apps/server/src/reconciliation.ts";
+import { reconcileOpenMergeRequestLifecycles, reconcileProcessTasks, reconcileRetainedDockerReportRetries } from "../../apps/server/src/reconciliation.ts";
 import type { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { prepareDockerRetainedExecAssembly } from "../../apps/server/src/runtime/docker/retained-exec-assembly.ts";
 import { retainedExecCommandHash } from "../../apps/server/src/runtime/docker/retained-exec-receipt.ts";
@@ -115,9 +115,26 @@ async function runReceiptWorker(config: ReturnType<typeof loadConfig>, workspace
     },
   });
   try {
-    if (original) await queue.enqueue(taskId);
-    else await reconcileProcessTasks({ store: { listRecoverableProcessTasks: async now =>
-      (await store.listRecoverableProcessTasks(now)).filter(task => task.id === taskId) }, queue });
+    if (original) {
+      await queue.enqueue(taskId);
+    } else {
+      if (!closed) {
+        const running = await store.getTask(taskId);
+        assert(running?.containerId && running.mergeRequest);
+        const lifecycle = await store.getMergeRequestLifecycle(running.project.id, running.mergeRequest.iid);
+        assert.equal(lifecycle?.containerId, running.containerId);
+        const scopedStore = Object.create(store) as typeof store;
+        scopedStore.listOpenMergeRequestLifecycles = async () => lifecycle ? [lifecycle] : [];
+        await reconcileOpenMergeRequestLifecycles({
+          store: scopedStore,
+          config,
+          runner: { async ensurePersistentContainer() { throw new Error("Startup must preserve the original retained container"); } },
+          containersPendingRecovery: await paired.containersPendingRecovery(),
+        });
+      }
+      await reconcileProcessTasks({ store: { listRecoverableProcessTasks: async now =>
+        (await store.listRecoverableProcessTasks(now)).filter(task => task.id === taskId) }, queue });
+    }
     await reported.promise;
     assert.equal(reportEnqueueAttempts, closed ? 0 : 2);
     await worker.processTask(taskId);
@@ -202,7 +219,6 @@ async function scenario(complete: boolean, receipt?: "recover" | "closed") {
   const image = "dev-agent-retained-worker:fixture";
   const children = new Set<ReturnType<typeof spawn>>();
   try {
-    if (receipt) await mkdir(join(root, "workspaces"), { mode: 0o700 });
     execFileSync("docker", ["build", "--network", "none", "-t", image, "-f", "-", "fixtures/docker-retained-worker"], {
       input: `FROM ${baseImage}\nCOPY codex.mjs /opt/retained-fixture/codex.mjs\n`, timeout: 90_000, stdio: ["pipe", "inherit", "inherit"],
     });
@@ -264,7 +280,8 @@ async function scenario(complete: boolean, receipt?: "recover" | "closed") {
       assert.equal(stopped.Running, false);
       assert.equal(stopped.ExitCode, 0);
       const spoolFile = join(root, "workspaces", ".docker-retained-exec-v2", `${binding.execId}.json`);
-      const proof = JSON.parse(await readFile(spoolFile, "utf8"));
+      const sealedBytes = await readFile(spoolFile);
+      const proof = JSON.parse(sealedBytes.toString("utf8"));
       assert.equal(proof.version, 2);
       assert.equal(proof.binding.execId, binding.execId);
       assert.equal(proof.binding.commandHash, binding.commandHash);
@@ -272,6 +289,10 @@ async function scenario(complete: boolean, receipt?: "recover" | "closed") {
       assert.equal(proof.binding.headSha, git.head);
       assert.match(Buffer.from(proof.stdout.encoded, "base64").toString("utf8"), /Runtime token: \[REDACTED\]/u);
       assert.equal((await store.getTask(task.id))?.status, "RUNNING");
+      const assembly = await prepareDockerRetainedExecAssembly({ workspaceRoot: join(root, "workspaces"), db: storeClient });
+      assert(assembly);
+      await assembly.reapTerminalReceipts();
+      assert.deepEqual(await readFile(spoolFile), sealedBytes);
 
       const liveLogs = async () => (await store.getLogs(task.id)).filter(log => log.stream === "stdout" || log.stream === "stderr");
       const originalLogs = await observe("original live stdout and stderr persisted", async () => {
@@ -322,6 +343,12 @@ async function scenario(complete: boolean, receipt?: "recover" | "closed") {
       assert.equal(await db.dockerRetainedReviewTranscript.count({ where: { taskId: task.id } }), 0);
       await assert.rejects(readFile(spoolFile), { code: "ENOENT" });
       assert.equal(docker("exec", original.id, "cat", "/tmp/retained-worker-starts"), original.lines);
+      // Recreate the file that would have survived a crash just after the
+      // durable terminal update. It is no longer needed to report or recover.
+      await writeFile(spoolFile, sealedBytes, { flag: "wx", mode: 0o600 });
+      await assembly.reapTerminalReceipts();
+      await assert.rejects(readFile(spoolFile), { code: "ENOENT" });
+      console.log("Reaped a sealed receipt left behind after durable task completion");
       console.log("Opt-in Worker reclaimed one sealed Engine Exec, reconciled one redacted report, and released both receipts");
       return;
     }

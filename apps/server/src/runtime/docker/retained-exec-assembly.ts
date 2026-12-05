@@ -29,6 +29,7 @@ async function prepareSpool(workspaceRoot: string) {
   if (uid === undefined || !path.isAbsolute(workspaceRoot) || path.resolve(workspaceRoot) !== workspaceRoot) {
     throw new Error("Retained Docker receipt root is unavailable");
   }
+  await mkdir(workspaceRoot, { recursive: true, mode: 0o700 });
   const parent = await lstat(workspaceRoot);
   if (!parent.isDirectory() || parent.uid !== uid || (parent.mode & 0o022) !== 0 || await realpath(workspaceRoot) !== workspaceRoot) {
     throw new Error("Retained Docker receipt parent is unsafe");
@@ -114,17 +115,42 @@ export async function prepareDockerRetainedExecAssembly(input: {
     return bound && receiptBinding(bound.intent);
   });
 
+  async function readTerminalBinding(taskId: string, originalOwner?: string): Promise<RetainedExecBinding | undefined> {
+    const [row] = await db.$queryRaw<Array<{ intent: RetainedIntent }>>`
+      SELECT "dockerRetainedExecutionJson" AS intent FROM "Task" WHERE id = ${taskId}
+        AND status IN ('COMPLETED', 'COMPLETED_WITH_POLICY_VIOLATION', 'FAILED', 'FAILED_POLICY',
+          'CANCELLED', 'SUPERSEDED', 'BLOCKED_AUTH', 'BLOCKED_CREDENTIAL_SCOPE')
+        AND trigger = 'SLASH_REVIEW' AND agent = 'codex'
+        AND "dockerRetainedExecutionJson"->>'taskId' = ${taskId}
+        AND (${originalOwner ?? null}::text IS NULL OR "dockerRetainedExecutionJson"->>'runOwner' = ${originalOwner ?? null}::text)
+        AND "dockerRetainedExecutionJson" ? 'execId'`;
+    if (row?.intent.taskId === taskId) return receiptBinding(row.intent);
+  }
+
   return {
     runner: new DockerAgentRunner(undefined, engine, observe),
+    async containersPendingRecovery(): Promise<ReadonlySet<string>> {
+      const rows = await db.$queryRaw<Array<{ containerName: string }>>`
+        SELECT DISTINCT "containerId" AS "containerName" FROM "Task"
+        WHERE status = 'RUNNING' AND "workerPhase" = 'EXECUTING'
+          AND trigger = 'SLASH_REVIEW' AND agent = 'codex' AND NOT "privateReviewQuestion"
+          AND "payloadJson"#>>'{providerResolved,actual}' = 'copilot'
+          AND "dockerRetainedExecutionJson"->>'taskId' = id
+          AND "dockerRetainedExecutionJson"->>'containerName' = "containerId"
+          AND "dockerRetainedExecutionJson"->>'headSha' = "headSha"
+          AND "dockerRetainedExecutionJson"->>'execId' ~ '^[a-f0-9]{64}$'
+          AND NOT ("dockerRetainedExecutionJson" ? 'consumed')`;
+      return new Set(rows.map(({ containerName }) => containerName));
+    },
     async releaseTerminal(taskId: string, originalOwner?: string): Promise<void> {
-      const [row] = await db.$queryRaw<Array<{ intent: RetainedIntent }>>`
-        SELECT "dockerRetainedExecutionJson" AS intent FROM "Task" WHERE id = ${taskId}
-          AND status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'SUPERSEDED', 'BLOCKED_AUTH', 'BLOCKED_CREDENTIAL_SCOPE')
-          AND trigger = 'SLASH_REVIEW' AND agent = 'codex'
-          AND "dockerRetainedExecutionJson"->>'taskId' = ${taskId}
-          AND (${originalOwner ?? null}::text IS NULL OR "dockerRetainedExecutionJson"->>'runOwner' = ${originalOwner ?? null}::text)
-          AND "dockerRetainedExecutionJson" ? 'execId'`;
-      if (row?.intent.taskId === taskId) await receipts.remove(receiptBinding(row.intent));
+      const binding = await readTerminalBinding(taskId, originalOwner);
+      if (binding) await receipts.remove(binding);
+    },
+    async reapTerminalReceipts(): Promise<void> {
+      for await (const sealed of receipts.sealedBindings()) {
+        const binding = await readTerminalBinding(sealed.taskId, sealed.originalOwner);
+        if (binding && isDeepStrictEqual(sealed, binding)) await receipts.remove(binding);
+      }
     },
     async recover(taskId: string, runOwner: string, signal: AbortSignal) {
       signal.throwIfAborted();
