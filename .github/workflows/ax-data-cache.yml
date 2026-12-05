@@ -409,6 +409,19 @@ jobs:
               ;;
             *) exit 1 ;;
           esac
+      - name: Record the failed AX cluster bootstrap
+        if: failure() && steps.cluster.outcome == 'failure'
+        working-directory: substrate
+        run: |
+          receipt="$RUNNER_TEMP/ax-cache-receipt"
+          # Report status fields only. Kubectl JSON also contains workload configuration.
+          kubectl --context "$KUBECTL_CONTEXT" --request-timeout=10s -n ate-demo-counter get pods -o json |
+            jq '[.items[].status | {phase, reason, containers: [
+              .containerStatuses[]? | {ready, restartCount, waiting: .state.waiting.reason,
+                terminated: (.state.terminated // .lastState.terminated | {reason, exitCode})}
+            ]}]' > "$receipt/bootstrap-counter-pods.json" || true
+          timeout 30s go run ./cmd/kubectl-ate --context="$KUBECTL_CONTEXT" get actors -a ate-golden -o json |
+            jq '[.actors[] | .status.state]' > "$receipt/bootstrap-golden-actors.json" || true
       - name: Delete the disposable Kind cluster
         if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
         working-directory: substrate
