@@ -321,6 +321,23 @@ async function command(note: string, id: number, status: TaskStatus) {
       return task;
     }
     if (task.status !== "RUNNING" && task.status !== "PENDING") {
+      if (expectPreview) {
+        const logs = await store.getLogs(taskId);
+        const hasLog = (marker: string) => logs.some(log => log.message.includes(marker));
+        const reason = task.errorMessage ?? "";
+        const runnerExit = /^Runner exited with code (\d{1,3})(?::|$)/.exec(reason)?.[1];
+        const failedPhase = reason.includes("Browser publisher") ? "publisher" :
+          runnerExit !== undefined ? "agent_exit" :
+          reason.includes("approved plan artifact") ? "approval" :
+          reason.includes("GitLab API") ? "gitlab" : "unclassified";
+        console.error("docker-preview unexpected_terminal " + JSON.stringify({
+          status: task.status, workerPhase: task.workerPhase, previewSeen, failedPhase, runnerExit,
+          browserWorkflowFinished: hasLog("Task browser fixture used the scoped proxy"),
+          cleanRetryWorkspace: hasLog("issue retry observed a clean workspace"),
+          publisherCleanupFailed: hasLog("task browser cleanup did not finish"),
+          draftCount: git.drafts.length,
+        }));
+      }
       failure = "unexpected_terminal";
       throw new Error("Issue fixture reached an unexpected terminal status");
     }
