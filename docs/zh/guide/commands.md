@@ -145,6 +145,8 @@ AX 项目的 MR 交互会话要求评论者登录控制台。详见 [AX 部署�
 /plan approve --no-inherit-context
 ```
 
+在已启用 Playwright 的 Docker 或普通原生 AX 项目中，Issue 实施任务运行时可从任务详情打开浏览器实时预览。预览需要 GitLab 登录，只支持查看。录像按项目原有的任务权限访问。
+
 在 **Issue** 上管理 Issue 实现计划，在 **MR** 上管理 `/fix` / `/batch` 生成的修复计划。
 
 - `status`（默认动作）：回计划哈希、审批状态、Head SHA、Plannotator 链接、归档链接、实现任务 id。审阅链接打开可选中文字并批注的 Plannotator 页面；待审批计划的批注进程退出后，打开链接会从已保存的计划恢复。归档链接用于查看状态、历史和计划原文。MR 头提交变了会告诉你旧计划已失效。

@@ -58,7 +58,7 @@ function commandOf(argv) {
   }
 }
 
-async function registerSession(artifactRoot, session) {
+async function registerSession(artifactRoot, session, ownArtifact) {
   const destination = path.join(artifactRoot, "manifest.json");
   let file;
   let manifest = { sessions: [] };
@@ -85,6 +85,7 @@ async function registerSession(artifactRoot, session) {
   const staging = destination + "." + randomUUID();
   try {
     await writeFile(staging, contents, { mode: 0o600, flag: "wx" });
+    await ownArtifact?.(staging);
     await rename(staging, destination);
   } finally {
     await rm(staging, { force: true });
@@ -106,8 +107,8 @@ function acceptsToken(candidate, token) {
  * If close cannot confirm cleanup, the owner must terminate the process boundary.
  */
 export async function startPlaywrightTaskSupervisor(chromium, {
-  taskId, artifactRoot, signal, permittedOrigins, configureContext, transportRoot = tmpdir(),
-  chromiumSandbox, proxy, recordVideo = true, captureFrames = false,
+  taskId, artifactRoot, ownArtifact, signal, permittedOrigins, configureContext, transportRoot = tmpdir(),
+  chromiumSandbox, proxy, recordVideo = true, captureFrames = false, replayCommands = false,
 }) {
   signal.throwIfAborted();
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(taskId) || !path.isAbsolute(artifactRoot)
@@ -130,6 +131,7 @@ export async function startPlaywrightTaskSupervisor(chromium, {
   let pending;
   let closing;
   let commandCount = 0;
+  let lastCommand;
 
   async function dispatch(command) {
     const { name, first, second, shot } = command;
@@ -158,11 +160,11 @@ export async function startPlaywrightTaskSupervisor(chromium, {
       const browserType = chromium ?? await loadPackagedPlaywrightChromium();
       const sessionId = randomUUID();
       session = await openPlaywrightBrowserSession(browserType, {
-        sessionId, artifactRoot, signal: controller.signal, configureContext,
+        sessionId, artifactRoot, ownArtifact, signal: controller.signal, configureContext,
         chromiumSandbox, proxy, recordVideo, captureFrames,
       });
       try {
-        await registerSession(artifactRoot, session);
+        await registerSession(artifactRoot, session, ownArtifact);
       } catch (error) {
         try {
           await session.close();
@@ -216,14 +218,30 @@ export async function startPlaywrightTaskSupervisor(chromium, {
       }
       const command = commandOf(request.argv);
       if (!command) return reply({ ok: false, error: "Unsupported browser command or arguments" });
+      const sequence = request.sequence;
+      const argv = replayCommands ? JSON.stringify(request.argv) : undefined;
+      if (replayCommands) {
+        if (!Number.isSafeInteger(sequence) || sequence < 1) {
+          return reply({ ok: false, error: "Invalid browser command sequence" });
+        }
+        if (lastCommand?.sequence === sequence && lastCommand.argv === argv) {
+          void lastCommand.result.then(reply);
+          return;
+        }
+        if (lastCommand && sequence <= lastCommand.sequence) {
+          return reply({ ok: false, error: "Browser command sequence already passed" });
+        }
+      }
       if (closing || pending) return reply({ ok: false, error: "Browser supervisor is closing or busy" });
       if (command.name !== "status" && command.name !== "end" && ++commandCount > MAX_PLAYWRIGHT_TASK_COMMANDS) {
         return reply({ ok: false, error: "Browser command limit reached" });
       }
-      pending = dispatch(command).then(
-        result => reply({ ok: true, result }),
-        error => reply({ ok: false, error: error.code === "entry_origin_denied" ? error.message : "Browser command failed" }),
-      ).finally(() => { pending = undefined; });
+      const result = dispatch(command).then(
+        result => ({ ok: true, result }),
+        error => ({ ok: false, error: error.code === "entry_origin_denied" ? error.message : "Browser command failed" }),
+      );
+      if (replayCommands) lastCommand = { sequence, argv, result };
+      pending = result.then(reply).finally(() => { pending = undefined; });
     });
   });
   server.maxConnections = 8;

@@ -546,6 +546,11 @@ describe("stored-state retention sweep", () => {
     const freshDate = new Date("2026-05-02T23:00:00.000Z");
     await utimes(expired, oldDate, oldDate);
     await utimes(fresh, freshDate, freshDate);
+    const liveStaging = [".playwright-egress", ".playwright-preview"].map(name => path.join(root, name));
+    for (const directory of liveStaging) {
+      await mkdir(directory);
+      await utimes(directory, oldDate, oldDate);
+    }
     const result: RetentionSweepResult = {
       terminalTasksDeleted: 0,
       closedLifecyclesDeleted: 0,
@@ -564,6 +569,9 @@ describe("stored-state retention sweep", () => {
 
     await expect(access(expired)).rejects.toThrow();
     await expect(access(fresh)).resolves.toBeUndefined();
+    for (const directory of liveStaging) {
+      await expect(access(directory)).resolves.toBeUndefined();
+    }
   });
 
   it("does not follow runner-created symlinks while measuring artifact age", async () => {
