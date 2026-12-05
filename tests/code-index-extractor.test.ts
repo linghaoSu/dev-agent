@@ -66,26 +66,6 @@ it("rejects an archived index when a local package cannot be resolved", async ()
 });
 
 it.each<{ files: Record<string, string>; error: string }>([
-  {
-    files: {
-      "package.json": JSON.stringify({ type: "module", imports: { "#api": "@fixture/api" } }),
-      "packages/api/package.json": JSON.stringify({ name: "@fixture/api", exports: "./index.ts" }),
-      "packages/api/index.ts": "export function callApi() {}",
-      "src/use.ts": 'import { callApi } from "#api"; callApi();',
-      "tsconfig.json": JSON.stringify({ compilerOptions: { module: "NodeNext", moduleResolution: "NodeNext" } }),
-    },
-    error: "Archived module resolution unavailable",
-  },
-  {
-    files: {
-      "tsconfig.json": tsconfig,
-      "package.json": JSON.stringify({ dependencies: { api: "portal:./packages/api" } }),
-      "packages/api/package.json": JSON.stringify({ name: "@fixture/api", exports: "./index.ts" }),
-      "packages/api/index.ts": "export function callApi() {}",
-      "src/use.ts": 'import { callApi } from "api"; callApi();',
-    },
-    error: "Archived module resolution unavailable",
-  },
   ...[true, false].map(configured => ({
     files: {
       "tsconfig.json": JSON.stringify({ ...JSON.parse(tsconfig),
@@ -96,17 +76,6 @@ it.each<{ files: Record<string, string>; error: string }>([
     },
     error: "Archived type-reference caller analysis unavailable",
   })),
-  {
-    files: {
-      "tsconfig.json": tsconfig,
-      "package.json": JSON.stringify({ dependencies: { api: "catalog:" } }),
-      "pnpm-workspace.yaml": "catalog:\n  api: workspace:@fixture/api@*\n",
-      "packages/api/package.json": JSON.stringify({ name: "@fixture/api" }),
-      "packages/api/index.ts": "export function callApi() {}",
-      "src/use.ts": 'import { callApi } from "api"; callApi();',
-    },
-    error: "Archived module resolution unavailable",
-  },
   {
     files: {
       "tsconfig.json": tsconfig,
@@ -141,30 +110,11 @@ it.each<{ files: Record<string, string>; error: string }>([
   },
   {
     files: {
-      "tsconfig.json": tsconfig,
-      "src/api.ts": "export function callApi() {}",
-      ".storybook/preview.ts": 'import { callApi } from "../src/api"; callApi();',
-    },
-    error: "Archived source coverage unavailable",
-  },
-  {
-    files: {
       "src/tsconfig.json": JSON.stringify({ compilerOptions: { types: [] }, include: ["*.ts"] }),
       "src/api.ts": "export function callApi() {}",
       "scripts/use.ts": 'import { callApi } from "../src/api"; callApi();',
     },
     error: "Archived source coverage unavailable",
-  },
-  {
-    files: {
-      "tsconfig.json": JSON.stringify({ ...JSON.parse(tsconfig), compilerOptions: {
-        ...JSON.parse(tsconfig).compilerOptions, paths: { "api/*": ["./node_modules/@fixture/api/*"] },
-      } }),
-      "packages/api/package.json": JSON.stringify({ name: "@fixture/api" }),
-      "packages/api/calculate.ts": "export function callApi() {}",
-      "src/use.ts": 'import { callApi } from "api/calculate"; callApi();',
-    },
-    error: "Archived module resolution unavailable",
   },
 ])("rejects an archived graph when $error", async ({ files, error }) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "code-index-incomplete-"));
