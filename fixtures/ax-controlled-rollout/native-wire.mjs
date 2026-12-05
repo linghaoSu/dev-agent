@@ -10,14 +10,20 @@ const syntheticKey = "fixture-native-api-key";
 const model = "gpt-5.4";
 const authority = "api.openai.com:443";
 const answer = "SYNTHETIC_CONTROLLED_RESULT";
-function stream() {
+function stream(replyText = answer) {
   const item = { id: "msg_fixture", type: "message", role: "assistant", status: "completed",
-    content: [{ type: "output_text", text: answer, annotations: [] }] };
+    content: [{ type: "output_text", text: replyText, annotations: [] }] };
   const response = { id: "resp_fixture", object: "response", status: "completed", model, output: [item],
     usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } };
   return [
     { type: "response.created", response: { ...response, output: [] } },
     { type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress", content: [] } },
+    ...(replyText === answer ? [] : [
+      { type: "response.content_part.added", item_id: item.id, output_index: 0, content_index: 0,
+        part: { type: "output_text", text: "", annotations: [] } },
+      { type: "response.output_text.delta", item_id: item.id, output_index: 0, content_index: 0, delta: replyText },
+      { type: "response.output_text.done", item_id: item.id, output_index: 0, content_index: 0, text: replyText },
+    ]),
     { type: "response.output_item.done", output_index: 0, item },
     { type: "response.completed", response },
   ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
@@ -94,7 +100,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false } = {}) 
     connect: 0, denied: 0, deniedProtocol: 0, deniedHostname: 0, deniedPort: 0,
     deniedExpectedModel: 0, deniedKnownTelemetry: 0, deniedAlternateModel: 0, deniedOtherHostname: 0,
     tls: 0, tlsErrors: 0, tlsHttp1OrDefault: 0, requests: 0, postResponses: 0,
-    postModelMatch: 0, postResponseCreateType: 0, unauthorized: 0,
+    postModelMatch: 0, postResponseCreateType: 0, webttyRequests: 0, unauthorized: 0,
     upgrades: 0, upgradeResponses: 0, upgradeAuthenticated: 0,
     upgradeWebSocket13: 0, upgradeUnexpectedBytes: 0, upgrade426Flushed: 0,
     upgradeCleanClose: 0, upgradeUncleanClose: 0,
@@ -120,13 +126,19 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false } = {}) 
     if (!bytes) return reply.writeHead(400).end();
     // The complete bounded body is inspected only for fixed comparisons.
     // The counters never contain a prompt, header, hostname or model string.
+    let replyText = answer;
     try {
-      const parsed = JSON.parse(Buffer.concat(body).toString("utf8"));
+      const requestText = Buffer.concat(body).toString("utf8");
+      const parsed = JSON.parse(requestText);
+      if (requestText.includes("WEBTTY_FIXTURE_REQUEST")) {
+        wire.webttyRequests++;
+        replyText = "WEBTTY_FIXTURE_RESPONSE";
+      }
       if (parsed?.model === model) wire.postModelMatch++;
       if (parsed?.type === "response.create") wire.postResponseCreateType++;
     } catch { /* Preserve the fixture's existing HTTP response. */ }
     responseCount++;
-    reply.writeHead(200, { "content-type": "text/event-stream" }).end(stream());
+    reply.writeHead(200, { "content-type": "text/event-stream" }).end(stream(replyText));
   });
   upstream.on("secureConnection", socket => {
     wire.tls++;
