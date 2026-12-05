@@ -17,7 +17,7 @@ import { actorIdentityFromOAuth, resolveTaskGitIdentity } from "./actor-identity
 import { prepareAxSessionWorkspace, type AxSessionWorkspacePhase } from "./runtime/ax/session/workspace.ts";
 import { axSessionExecutionId, claimAxSessionRuntime, ownedAxSessionRuntime, ownedAxSessionCleanupRuntime, ownedClosedAxSessionRuntime, readAxSessionCheckpoint, confirmedAxSessionTerminalSize, isPreparedAxSessionWorkspace,
   renewAxSessionRuntime, checkpointAxSessionRuntime, completeAxUnstartedSessionCleanup,
-  completeAxSessionCleanup, axSessionStoppedForCleanup, assertAxSessionSandbox, type AxSessionCheckpoint } from "./ax-session-runtime.ts";
+  completeAxSessionCleanup, axSessionStoppedForCleanup, assertAxSessionSandbox, type AxSessionCheckpoint } from "./runtime/ax/session/runtime.ts";
 import { recoverClosedAxSessionHistory } from "./runtime/ax/session/cleanup-recovery.ts";
 import { createAxSessionOutput } from "./runtime/ax/session/output.ts";
 import { startOrRecoverAxSession } from "./runtime/ax/session/execution.ts";
@@ -36,7 +36,7 @@ import { readAxSourceForSession, recoverAxSessionSourceWorker } from "./ax-sourc
 import { axHistoryArchiveKey, confirmedAxHistoryArchive, MAX_AX_HISTORY_ROLLOUT_BYTES, loadAxHistoryArchive, openAxHistoryArchive, saveAxHistoryArchive,
   sealAxHistoryArchive, type AxHistoryArchiveBinding } from "./runtime/ax/session/history-archive.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
-import type { AxHistoryArchiveScope, AxStagedSourceHistory } from "./ax-session-types.ts";
+import type { AxHistoryArchiveScope, AxStagedSourceHistory } from "./runtime/ax/session/types.ts";
 
 const SOURCE_HISTORY_CWD = "/workspace/.ci-agent-runtime/repositories/staged-source";
 function stagedSourceBinding(source: Task, scope: AxHistoryArchiveScope, sessionId: string) {
