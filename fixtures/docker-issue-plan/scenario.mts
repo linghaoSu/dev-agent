@@ -190,6 +190,7 @@ async function startDockerCredentialPeer(issueIid: number) {
     });
     assert.equal(result.statusCode, 200);
     const queued = result.json<{ status: string; taskId?: string }>();
+    console.log(`Docker credential peer admission=${queued.status === "queued" && queued.taskId ? "queued" : "not_queued"} issue=${issueIid}`);
     assert.equal(queued.status, "queued");
     assert(queued.taskId);
     taskId = queued.taskId;
@@ -210,10 +211,26 @@ async function holdDockerCredentialForAx(issueIid: number) {
     const deadline = AbortSignal.timeout(30_000);
     while ((await readFile(marker, "utf8").catch(() => "")) !== "running\n") {
       const pending = await store.getTask(heldTaskId);
-      assert(pending && ["PENDING", "RUNNING"].includes(pending.status),
-        `Docker credential holder stopped before launch: ${pending?.status}`);
+      if (!pending || !["PENDING", "RUNNING"].includes(pending.status)) {
+        const message = pending?.errorMessage ?? "";
+        const reasons = {
+          workspace: /git clone|workspace|repository/i,
+          credential: /credential|凭证/i,
+          runnerAuth: /auth check|preflight/i,
+          runnerExit: /Runner exited with code/i,
+          runtime: /container|Docker/i,
+        };
+        console.log("Docker credential holder stopped " + JSON.stringify({
+          status: pending?.status, route: pending ? savedRunnerRoute(pending) : undefined,
+          preparedWorkspace: Boolean(pending?.workspacePath),
+          reason: Object.entries(reasons).find(([, pattern]) => pattern.test(message))?.[0] ?? "unknown",
+          exitCode: /exit(?:ed with)? code (\d{1,3})/i.exec(message)?.[1],
+        }));
+        assert.fail("Docker credential holder stopped before launch");
+      }
       await sleep(100, undefined, { signal: deadline });
     }
+    console.log(`Docker credential holder marker confirmed issue=${issueIid}`);
     const task = await store.getTask(heldTaskId);
     assert(task?.status === "RUNNING" && savedRunnerRoute(task) === "docker" && task.runOwner);
     const row = await db.axCredentialReservation.findUnique({ where: { key: credentialKey } });
