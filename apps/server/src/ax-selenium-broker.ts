@@ -28,6 +28,7 @@ interface ActiveSession {
   readonly request: PendingBrowserSession;
   readonly receipt: GridCreateReceipt;
   readonly lease: AxSeleniumDisplayLease;
+  readonly cdp?: { endpoint: URL; closed: AbortController };
   closing?: Promise<void>;
   gridClosed?: true;
   observing?: Promise<boolean>;
@@ -53,6 +54,34 @@ function dispatch(endpoint: string, method: string, path: string, timeoutMs: num
   });
 }
 
+/** Grid can advertise a container-local hostname. Retain only a supported
+ * path for this exact session and use the trusted allocator's authority. */
+function upstreamCdp(grid: string, id: string, candidate: unknown): URL | undefined {
+  if (typeof candidate !== "string") return undefined;
+  try {
+    const offered = new URL(candidate);
+    if (!["ws:", "wss:"].includes(offered.protocol) || offered.username || offered.password || offered.search || offered.hash ||
+        ![`/session/${id}/se/cdp`, `/wd/hub/session/${id}/se/cdp`].includes(offered.pathname)) return undefined;
+    const upstream = new URL(offered.pathname, grid);
+    if (!["http:", "https:"].includes(upstream.protocol) || upstream.username || upstream.password) return undefined;
+    upstream.protocol = upstream.protocol === "https:" ? "wss:" : "ws:";
+    return upstream;
+  } catch {
+    return undefined;
+  }
+}
+
+function brokerCdpUrl(url: string, sessionId: string): string | undefined {
+  try {
+    const endpoint = new URL(url);
+    if (["ws:", "wss:"].includes(endpoint.protocol) && !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash &&
+        endpoint.pathname.endsWith(`/session/${sessionId}/se/cdp`)) return endpoint.href;
+  } catch {
+    // A deployment whose control URL is invalid must not advertise CDP.
+  }
+  return undefined;
+}
+
 async function releaseExact(lease: AxSeleniumDisplayLease): Promise<void> {
   const target = { nodeId: lease.nodeId, displayId: lease.displayId };
   const receipt = await lease.release(target);
@@ -64,7 +93,11 @@ async function releaseExact(lease: AxSeleniumDisplayLease): Promise<void> {
 /** Single service process assembly. Terminal sweeps must resolve an exact task
  * request, never a writable Guest session file. Restart-safe allocator recovery
  * is needed before switching an existing shared deployment to this broker. */
-export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxSeleniumAllocator, options?: { timeoutMs?: number }) {
+export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxSeleniumAllocator, options?: {
+  timeoutMs?: number;
+  /** Deployment's authenticated CDP listener, supplied only when mounted. */
+  cdpUrlForSession?: (sessionId: string) => string;
+}) {
   const timeoutMs = options?.timeoutMs ?? defaultTimeoutMs;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < defaultTimeoutMs || timeoutMs > 300_000) {
     throw new Error("Invalid WebDriver broker timeout");
@@ -81,6 +114,7 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
     if (entry.closing) return entry.closing;
     entry.closing = (async () => {
       const { lease, receipt } = entry;
+      entry.cdp?.closed.abort();
       await entry.observing?.catch(() => undefined);
       await lease.stopPreview();
       const closed = await dispatch(lease.gridEndpoint, "DELETE", `/session/${receipt.gridSessionId}`, timeoutMs);
@@ -91,6 +125,11 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
     })();
     try {
       await entry.closing;
+    } catch (error) {
+      // Old control sockets stay closed. If Grid still owns the session, an
+      // independently authorized new handshake can use its original binding.
+      if (entry.cdp) entry.cdp.closed = new AbortController();
+      throw error;
     } finally {
       entry.closing = undefined;
     }
@@ -125,6 +164,18 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
   }
 
   return {
+    async resolveCdp(input: PendingBrowserSession, sessionId: string) {
+      const session = active.get(key(input));
+      const cdp = session?.cdp;
+      if (!session || !cdp || !sameSession(session, sessionId) || session.closing || cdp.closed.signal.aborted ||
+          !await bindings.permitsCommand(input, session.receipt) || cdp.closed.signal.aborted) return undefined;
+      const closed = cdp.closed.signal;
+      const window = await dispatch(session.lease.gridEndpoint, "GET", `/session/${sessionId}/window`, timeoutMs);
+      const value: unknown = window.ok ? (await window.json() as { value?: unknown })?.value : undefined;
+      const pageTargetId = typeof value === "string" && /^(?:CDwindow-)?([a-f0-9]{32})$/iu.exec(value)?.[1];
+      if (!pageTargetId || closed.aborted || cdp.closed.signal !== closed) return undefined;
+      return { endpoint: cdp.endpoint.href, pageTargetId, closed };
+    },
     async forward(input: PendingBrowserSession, method: string, path: string, body?: Uint8Array<ArrayBuffer>): Promise<Response> {
       if (method === "GET" && path === "/status") {
         return Response.json({ value: { ready: true, message: "Browser broker available. Display capacity is checked on session creation." } });
@@ -160,7 +211,9 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
         const id = payload?.value?.sessionId;
         if (typeof id !== "string" || !/^[a-f0-9]{32}$/u.test(id)) return reject(502, "unknown Grid session");
         const receipt = { gridSessionId: id, displayId: lease.displayId };
-        const entry: ActiveSession = { lease, request: input, receipt };
+        const endpoint = options?.cdpUrlForSession && upstreamCdp(lease.gridEndpoint, id, payload?.value?.capabilities?.["se:cdp"]);
+        const cdp = endpoint ? { endpoint, closed: new AbortController() } : undefined;
+        const entry: ActiveSession = { lease, request: input, receipt, cdp };
         active.set(key(input), entry);
         entry.observing = (async () => {
           if (!await bindings.confirm(input, receipt) || entry.closing || !await bindings.permitsCommand(input, receipt)) return false;
@@ -170,13 +223,14 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
         if (!await entry.observing || entry.closing || entry.gridClosed || !await bindings.permitsCommand(input, receipt)) {
           return reject(409, "browser binding is not available");
         }
-        // The transport has no authenticated CDP/BiDi upgrade yet. Return
-        // browser identity only; Grid/debugger/viewer URLs stay server-side.
+        // Grid/debugger/viewer URLs stay server-side.
         const capabilities: Record<string, string> = {};
         for (const name of ["browserName", "browserVersion", "platformName"]) {
           const value = payload.value?.capabilities?.[name];
           if (typeof value === "string") capabilities[name] = value;
         }
+        const publicCdp = options?.cdpUrlForSession && cdp && brokerCdpUrl(options.cdpUrlForSession(id), id);
+        if (publicCdp) capabilities["se:cdp"] = publicCdp;
         return Response.json({ value: { sessionId: id, capabilities } }, { status: response.status });
       }
 

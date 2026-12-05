@@ -10,7 +10,7 @@ const request = {
 };
 const gridSessionId = "a".repeat(32);
 
-function fixture() {
+function fixture(options?: Parameters<typeof createAxSeleniumBroker>[2]) {
   const bindings = {
     reserve: vi.fn(async () => true), confirm: vi.fn(async () => true),
     permitsCommand: vi.fn(async () => true), markClosed: vi.fn(async () => true),
@@ -24,13 +24,14 @@ function fixture() {
   };
   const grid = vi.fn(async (_url: string, init?: RequestInit) => {
     if (init?.method === "DELETE") return Response.json({ value: null });
+    if (_url.endsWith("/window")) return Response.json({ value: `CDwindow-${"d".repeat(32)}` });
     return Response.json({ value: { sessionId: gridSessionId, capabilities: {
-      browserName: "chrome", "se:cdp": "ws://private-grid.invalid/cdp", webSocketUrl: "ws://private-grid.invalid/bidi",
+      browserName: "chrome", "se:cdp": `ws://grid-advertisement.invalid/session/${gridSessionId}/se/cdp`, webSocketUrl: "ws://private-grid.invalid/bidi",
     } } });
   });
   vi.stubGlobal("fetch", grid);
   const allocator = { acquire: vi.fn(async () => lease) };
-  return { bindings, lease, grid, allocator, broker: createAxSeleniumBroker(bindings, allocator) };
+  return { bindings, lease, grid, allocator, broker: createAxSeleniumBroker(bindings, allocator, options) };
 }
 
 describe("isolated AX Selenium broker", () => {
@@ -44,6 +45,38 @@ describe("isolated AX Selenium broker", () => {
     expect(grid).not.toHaveBeenCalled();
     const created = await broker.forward(request, "POST", "/session");
     expect(await created.json()).toEqual({ value: { sessionId: gridSessionId, capabilities: { browserName: "chrome" } } });
+  });
+
+  it("returns a broker-only CDP endpoint and permits only its exact live binding", async () => {
+    const publicCdp = `ws://broker.invalid/session/${gridSessionId}/se/cdp`;
+    const { broker, bindings } = fixture({ cdpUrlForSession: () => publicCdp });
+    const created = await broker.forward(request, "POST", "/session");
+    expect(await created.json()).toMatchObject({ value: { capabilities: { "se:cdp": publicCdp } } });
+    bindings.permitsCommand.mockResolvedValue(false);
+    expect(await broker.resolveCdp(request, gridSessionId)).toBeUndefined();
+    bindings.permitsCommand.mockResolvedValue(true);
+    expect(await broker.resolveCdp({ ...request, runOwner: "different" }, gridSessionId)).toBeUndefined();
+    expect(await broker.resolveCdp(request, "b".repeat(32))).toBeUndefined();
+    const current = await broker.resolveCdp(request, gridSessionId);
+    expect(current?.endpoint).toBe(`ws://private-grid.invalid/session/${gridSessionId}/se/cdp`);
+    await broker.forward(request, "DELETE", `/session/${gridSessionId}`);
+    expect(current?.closed.aborted).toBe(true);
+    expect(await broker.resolveCdp(request, gridSessionId)).toBeUndefined();
+  });
+
+  it("drains old control sockets and rechecks a still-live session after close fails", async () => {
+    const { broker, bindings, grid } = fixture({ cdpUrlForSession: id => `ws://broker.invalid/session/${id}/se/cdp` });
+    await broker.forward(request, "POST", "/session");
+    bindings.permitsCommand.mockResolvedValue(true);
+    const before = await broker.resolveCdp(request, gridSessionId);
+    grid.mockResolvedValueOnce(Response.json({ value: { error: "unavailable" } }, { status: 503 }));
+    await expect(broker.forward(request, "DELETE", `/session/${gridSessionId}`)).rejects.toThrow("Grid did not confirm browser close");
+    expect(before?.closed.aborted).toBe(true);
+    const reconnected = await broker.resolveCdp(request, gridSessionId);
+    expect(reconnected?.closed.aborted).toBe(false);
+    expect(reconnected?.closed).not.toBe(before?.closed);
+    bindings.permitsCommand.mockResolvedValue(false);
+    expect(await broker.resolveCdp(request, gridSessionId)).toBeUndefined();
   });
 
   it("returns legacy capacity when reservation throws before dispatch", async () => {

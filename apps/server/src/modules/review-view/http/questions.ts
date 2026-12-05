@@ -15,6 +15,7 @@ import { reviewViewQuestionService } from "../question-service.ts";
 
 interface DockerQuestionAdmission {
   preferences: PreferenceResolverStore;
+  available?(): Promise<boolean>;
   /** The same authorized choice the owner would get from the credential gate. */
   resolveOwnerCredential(scope: AskScope, route: PrivateQuestionRoute): Promise<CredentialResolution>;
   /** Supplied only once the same queue and Worker can consume this route. */
@@ -27,6 +28,7 @@ export interface ReviewViewQuestionRoutesDeps {
   questions: Pick<ReviewViewQuestionStore, "listForOwner">;
   privateTasks: Pick<ReturnType<typeof postgresPrivateQuestionTasks>, "create">;
   docker?: DockerQuestionAdmission;
+  axAvailable?: boolean;
   config: Pick<AppConfig, "runnerBackend" | "axProjects">;
   handlers: RunnerRouteHandlers;
   gitlab: Pick<GitLabAccessPort, "projectAccess"> & {
@@ -87,10 +89,13 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
       { trigger: "SESSION_ASK", project: route.project, payload: {} },
       launchRouteConfig(deps.config), deps.handlers,
     );
-    if (decision.reason === "allowlisted" || decision.reason === "primary_ax") return { backend: "ax" } as const;
+    if (decision.reason === "allowlisted" || decision.reason === "primary_ax") {
+      return deps.axAvailable === false ? undefined : { backend: "ax" } as const;
+    }
     const docker = deps.docker;
     if (decision.route !== "docker" || !docker) return;
     try {
+      if (docker.available && !await docker.available()) return;
       const chosen = await docker.resolveOwnerCredential(scope, route);
       // An unsupported choice does not authorize choosing a different account.
       if (!chosen.ok || chosen.method !== "apikey" || chosen.ownerGitlabUserId !== scope.gitlabUserId) return;

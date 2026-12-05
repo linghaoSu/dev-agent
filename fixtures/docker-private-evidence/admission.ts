@@ -4,6 +4,8 @@ import Fastify from "fastify";
 import { setOauthUser } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { registerReviewViewQuestionRoutes } from "../../apps/server/src/modules/review-view/http/questions.ts";
 import { dispatchDockerPrivateQuestion } from "../../apps/server/src/modules/review-view/docker-question-dispatch.ts";
+import type { DockerQuestionRelayFactory } from "../../apps/server/src/modules/review-view/docker-question-provider.ts";
+import type { createDockerQuestionResponsesRelay } from "../../apps/server/src/modules/review-view/docker-question-relay.ts";
 import type { DockerPrivateQuestionAdmission } from "../../apps/server/src/ports/review-view-question.ts";
 import type { DockerQuestionScope } from "../../apps/server/src/modules/review-view/question-task-postgres.ts";
 import { InMemoryStore } from "../../apps/server/src/store.ts";
@@ -11,8 +13,11 @@ import type { prepareDockerPrivateQuestions } from "./questions.ts";
 
 export async function verifyDockerQuestionAdmission(
   database: Awaited<ReturnType<typeof prepareDockerPrivateQuestions>>,
-  authorizeAdmission: (admission: Readonly<DockerPrivateQuestionAdmission>, signal?: AbortSignal) => Promise<boolean>,
-  run: (scope: DockerQuestionScope, question: string) => Promise<void>,
+  authorizeAdmission: (admission: Readonly<DockerPrivateQuestionAdmission>, signal?: AbortSignal) => Promise<DockerQuestionRelayFactory | undefined>,
+  grants: Parameters<DockerQuestionRelayFactory>[1],
+  run: (scope: DockerQuestionScope, question: string, relay: ReturnType<typeof createDockerQuestionResponsesRelay>) => Promise<void>,
+  exerciseExecution: (taskId: string, question: string, fail: boolean) => Promise<void>,
+  exerciseApplication: () => Promise<void>,
 ) {
   const question = "A confidential fixture question";
   const { selection, viewer, tasks, project, mergeRequest, questions } = database;
@@ -84,6 +89,8 @@ export async function verifyDockerQuestionAdmission(
     const other = primary + 1;
     await database.registerOwnerCredential(primary);
     await database.registerOwnerCredential(other);
+    // Start the admission request's lifetime after the independent restart scenarios.
+    await exerciseApplication();
     const racing = await Promise.all([submit(0, primary, requestId), submit(1, primary, requestId)]);
     for (const response of racing) assert.equal(response.status, 202);
     const same = await Promise.all(racing.map(response => response.json()));
@@ -112,6 +119,20 @@ export async function verifyDockerQuestionAdmission(
     const otherSnapshot = await database.privateTasks.readPendingDockerAdmission(otherTaskId);
     assert.equal(otherSnapshot?.gitlabUserId, other);
     assert.equal(otherSnapshot?.credentialId, `fixture-credential-${other}`);
+    assert(otherSnapshot);
+    assert.equal(await authorizeAdmission({ ...otherSnapshot, credentialId: expected.credentialId }), undefined);
+
+    for (const fail of [false, true]) {
+      const response = await submit(0, primary, randomUUID());
+      assert.equal(response.status, 202);
+      const accepted = await response.json();
+      await exerciseExecution(enqueued.at(-1)!, question, fail);
+      const visible = (await (await read(0, primary)).json()).questions.find((item: { id: string }) => item.id === accepted.id);
+      assert.equal(visible?.status, fail ? "FAILED" : "COMPLETED");
+      if (fail) assert.equal(visible.answer, null);
+      else assert.equal(typeof visible.answer, "string");
+      assert.equal((await (await read(1, other)).json()).questions.some((item: { id: string }) => item.id === accepted.id), false);
+    }
 
     await setModel("chosen-after-change");
     const changed = await submit(1, primary, requestId);
@@ -135,13 +156,15 @@ export async function verifyDockerQuestionAdmission(
         admissions, taskId: id, runOwner, claimUntil: new Date(Date.now() + 60_000),
         async authorize(admission, signal) {
           assert.equal(admission.credentialId, `fixture-credential-${admission.gitlabUserId}`);
-          const allowed = await authorizeAdmission(admission, signal);
+          const prepareRelay = await authorizeAdmission(admission, signal);
           await duringAuthorization();
-          if (!allowed) return;
+          if (!prepareRelay) return;
           return async scope => {
+            const relay = await prepareRelay(scope, grants, signal);
+            if (!relay) return;
             dispatches++;
             assert.equal(admission.model, "gpt-6.2-sol");
-            await run(scope, question);
+            await run(scope, question, relay);
             return true;
           };
         },
@@ -162,6 +185,16 @@ export async function verifyDockerQuestionAdmission(
     assert.equal(await dispatch(database.replicaPrivateTasks, otherTaskId, "fixture-revoked",
       () => database.revokeOwnerCredential(other)), undefined);
     assert.equal((await tasks.getTask(otherTaskId))?.status, "PENDING");
+    assert.equal(await dispatch(database.replicaPrivateTasks, otherTaskId, "fixture-revoked-again"), undefined);
+    await database.setOwnerCredentialMethod(primary, "oauth");
+    assert.equal(await dispatch(database.replicaPrivateTasks, newerTaskId, "fixture-unsupported"), undefined);
+    assert.equal((await tasks.getTask(newerTaskId))?.status, "PENDING");
+    await database.setOwnerCredentialMethod(primary, "apikey");
+    const unbound = await submit(0, primary, randomUUID());
+    assert.equal(unbound.status, 202);
+    const unboundTaskId = enqueued.at(-1)!;
+    assert.equal(await dispatch(database.replicaPrivateTasks, unboundTaskId, "fixture-unbound",
+      () => database.removeOwnerBinding(primary)), undefined);
     assert.equal(dispatches, 1);
 
     const replacedRequest = randomUUID();
@@ -176,7 +209,7 @@ export async function verifyDockerQuestionAdmission(
     assert.equal(await database.replicaPrivateTasks.readPendingDockerAdmission(newerTaskId), undefined);
     assert.equal(await database.privateTasks.readPendingDockerAdmission(otherTaskId), undefined);
     assert.equal((await submit(1, primary, requestId)).status, 409);
-    console.log("docker-private-admission owner_scoped=verified stable_duplicate=verified changed_choice=refused prior_pin=read fresh_pin=read stale_view=refused ax_unchanged=verified one_dispatch=verified revoked_no_dispatch=verified stale_no_dispatch=verified");
+    console.log("docker-private-admission owner_scoped=verified stable_duplicate=verified changed_choice=refused prior_pin=read fresh_pin=read stale_view=refused ax_unchanged=verified one_dispatch=verified revoked_no_dispatch=verified stale_no_dispatch=verified unsupported_no_dispatch=verified unbound_no_dispatch=verified");
   } finally {
     await Promise.all([first.close(), second.close()]);
   }
