@@ -4,8 +4,8 @@ on:
   pull_request:
     paths:
       - ".github/workflows/docker-private-evidence.yml"
-      - "apps/server/src/ax-mr-ask-context.ts"
-      - "apps/server/src/ax-mr-ask-readonly.ts"
+      - "apps/server/src/review-question-context.ts"
+      - "apps/server/src/review-question-prompt.ts"
       - "apps/server/src/modules/review-view/docker-question-dispatch.ts"
       - "apps/server/src/modules/review-view/docker-question-execution.ts"
       - "apps/server/src/modules/review-view/docker-question-provider.ts"

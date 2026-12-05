@@ -7,7 +7,7 @@ import { DEFAULT_AGENT_GIT_USER_EMAIL, DEFAULT_AGENT_GIT_USER_NAME } from "../..
 import { assertRemoteTargets, isReusableWorkspace, WorkspaceProvider } from "../../../workspace.ts";
 import { withWorkspaceGitLog } from "../../../workspace-git-retry.ts";
 import { assertAxCommitsSource, assertAxProjectSource } from "./ax-workspace-commits.ts";
-import { assertAxInputSize, assertAxInstallInputs, type AxInstallInputsOperation } from "../../../ax-agent-inputs.ts";
+import { assertAxInputSize, assertAxInstallInputs, type AxInstallInputsOperation } from "./ax-agent-inputs.ts";
 import { hostAgentInputWriter } from "../../../agent-input-writer.ts";
 import type { AxWorkspaceInput, AxWorkspaceOperationInput, AxWorkspaceOperationResult } from "../../../ax-workspace.ts";
 
