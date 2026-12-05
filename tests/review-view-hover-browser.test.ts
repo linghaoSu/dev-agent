@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { expect, it } from "vitest";
+import type { DiffFile } from "../packages/shared/src/review-view.ts";
 
 import { devReviewView } from "../apps/web/src/views/review/dev-fixture.ts";
 import { hoverLanguage } from "../apps/web/src/views/review/hover.ts";
@@ -49,13 +50,43 @@ try {
   refresh.click();
   await wait(() => notice()?.textContent.includes("依赖安装失败"), "failure details did not appear");
   const noFalseToast = !document.body.textContent.includes("类型信息已加载");
-  await fetch("/receipt", {method: "POST", body: JSON.stringify({absentQuiet, historical, waiting, unavailableWithoutReady, refreshAvailable, noFalseToast})});
+  await render("private-selection", 14);
+  const first = document.querySelector('button[aria-label^="选择旧代码第 12 行"]');
+  const last = document.querySelector('button[aria-label^="选择旧代码第 13 行"]');
+  if (!first || !last) throw new Error("Old-side line selectors missing");
+  const ask = () => [...document.querySelectorAll(".rv-thread-row button")].find(button => button.textContent === "询问 Agent");
+  first.click();
+  await wait(ask, "selected line did not offer a private question");
+  last.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+  await wait(() => last.closest("tr")?.nextElementSibling?.contains(ask() ?? null), "selection did not extend to the second old line");
+  ask().click();
+  const questionDialog = 'dialog[aria-label="私有提问"][open]';
+  await wait(() => document.querySelector(questionDialog + " .rv-composer-anchor"), "private question form did not open");
+  const dialog = document.querySelector(questionDialog);
+  const editor = dialog.querySelector('textarea[aria-label="问题"]');
+  const submit = dialog.querySelector('button[type="submit"]');
+  const oldPathVisible = dialog.querySelector(".rv-composer-anchor").textContent.includes("src/review-before.ts");
+  const draft = text => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(editor, text);
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  draft("Why did these two lines change?");
+  await wait(() => !submit.disabled, "private question composer did not enable");
+  submit.click();
+  await wait(() => dialog.textContent.includes("Synthetic answer for the old lines."), "private answer not displayed");
+  const answerVisible = dialog.open;
+  draft("Keep this draft");
+  await wait(() => !submit.disabled, "second private question composer did not enable");
+  submit.click();
+  await wait(() => dialog.textContent.includes("此审查版本已不可提问"), "stale notice not displayed");
+  const staleDraftRetained = editor.value === "Keep this draft" && submit.disabled;
+  await fetch("/receipt", {method: "POST", body: JSON.stringify({absentQuiet, historical, waiting, unavailableWithoutReady, refreshAvailable, noFalseToast, oldPathVisible, answerVisible, staleDraftRetained})});
 } catch (error) {
   await fetch("/receipt", {method: "POST", body: JSON.stringify({error: String(error)})});
 }
 `;
 
-it.skipIf(!chrome)("keeps absent hover quiet and reports a completed failure on the real diff toolbar", async () => {
+it.skipIf(!chrome)("renders hover states and submits the selected old-side lines on the real diff", async () => {
   const base = devReviewView("sample-hover-unavailable");
   const files = base.diff!.files.filter(file => file.newPath && hoverLanguage(file.newPath)).slice(0, 3);
   const initial = { ...base, diff: { ...base.diff!, files } };
@@ -71,7 +102,42 @@ it.skipIf(!chrome)("keeps absent hover quiet and reports a completed failure on 
   let report!: (value: unknown) => void;
   const receipt = new Promise(resolve => { report = resolve; });
   let reads = 0;
+  const renamed: DiffFile = {
+    fileId: "question-file", oldPath: "src/review-before.ts", newPath: "src/review-after.ts",
+    change: "renamed", binary: false, generated: false, additions: 1, deletions: 2, truncated: false,
+    oldLineCount: 13, newLineCount: 12,
+    hunks: [{ hunkId: "question-hunk", header: "@@ -12,2 +12 @@",
+      oldStart: 12, oldLines: 2, newStart: 12, newLines: 1,
+      lines: [{ kind: "del", oldLine: 12, text: "old first" }, { kind: "del", oldLine: 13, text: "old second" },
+        { kind: "add", newLine: 12, text: "new line" }],
+    }],
+  };
+  const selectionView = { ...withoutIndex, view: { ...base.view, id: "private-selection", mergeRequestIid: 14, status: "READY", viewTaskId: "pinned-view-task" },
+    capabilities: { ...base.capabilities, comment: false, privateQuestions: true },
+    diff: { ...withoutIndex.diff!, headSha: base.view.headSha, files: [renamed] },
+  };
+  const submitted: Array<Record<string, unknown>> = [];
   const server = createServer((req, res) => {
+    if (req.url === "/api/review-views/private-selection") {
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(selectionView));
+      return;
+    }
+    if (req.url === "/api/review-views/private-selection/questions") {
+      if (req.method === "POST") {
+        let body = "";
+        req.setEncoding("utf8").on("data", chunk => { body += chunk; }).on("end", () => {
+          submitted.push(JSON.parse(body));
+          const initial = submitted.length === 1;
+          res.writeHead(initial ? 202 : 409, { "Content-Type": "application/json" })
+            .end(JSON.stringify(initial ? { id: "private-answer" } : { error: "review_view_stale" }));
+        });
+        return;
+      }
+      const first = submitted[0];
+      const questions = first ? [{ ...first, id: "private-answer", status: "COMPLETED", answer: "Synthetic answer for the old lines." }] : [];
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ questions }));
+      return;
+    }
     const id = /^\/api\/review-views\/([^/?]+)$/.exec(req.url ?? "")?.[1];
     if (id) {
       const iid = id === "without-index" ? 11 : id === "history" ? 12 : 13;
@@ -111,7 +177,14 @@ it.skipIf(!chrome)("keeps absent hover quiet and reports a completed failure on 
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No review hover browser receipt")), 28_000); }),
     ]);
     console.log("Review hover browser receipt", observed);
-    expect(observed).toEqual({ absentQuiet: true, historical: true, waiting: true, unavailableWithoutReady: true, refreshAvailable: true, noFalseToast: true });
+    expect(observed).toEqual({ absentQuiet: true, historical: true, waiting: true, unavailableWithoutReady: true,
+      refreshAvailable: true, noFalseToast: true, oldPathVisible: true, answerVisible: true, staleDraftRetained: true });
+    expect(submitted).toHaveLength(2);
+    expect(submitted[0]).toEqual({
+      fileId: "question-file", anchor: { hunkId: "question-hunk", side: "old", line: 12, endLine: 13 },
+      headSha: selectionView.diff.headSha, baseSha: selectionView.diff.baseSha, startSha: selectionView.diff.startSha,
+      viewTaskId: "pinned-view-task", question: "Why did these two lines change?", requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    });
   } finally {
     clearTimeout(timer);
     child.kill();
