@@ -147,7 +147,7 @@ ${script}
       symlinkSync(fileURLToPath(new URL("../scripts", import.meta.url)), join(dir, "scripts"));
       files("git", `case "$1" in
   rev-parse) printf '%s\\n' "$GITHUB_SHA" ;;
-  ls-remote) ;;
+  ls-remote) if [[ "\${EXISTING_TAG:-}" ]]; then printf '%s\\trefs/tags/%s\\n' "$EXISTING_TAG" "$RELEASE_TAG"; fi ;;
   *) exit 2 ;;
 esac`);
       files("docker", `[[ "$6" != "$INVISIBLE" ]]`);
@@ -174,8 +174,16 @@ esac`);
         echo create >> "$TRACE"
         cat release.json ;;
       PATCH)
-        [[ "$4" == "repos/$GITHUB_REPOSITORY/releases/7" && "$*" == *draft=false* && "$*" == *make_latest=false* && -f stored.json ]]
-        [[ " $* " == *" tag_name=$RELEASE_TAG "* && " $* " == *" target_commitish=$GITHUB_SHA "* ]]
+        [[ "$4" == "repos/$GITHUB_REPOSITORY/releases/7" && " $* " == *" target_commitish=$GITHUB_SHA "* ]]
+        if [[ "$*" != *draft=false* ]]; then
+          [[ ! -f stored.json && "$*" == *"Daily test build from $GITHUB_SHA"* ]]
+          jq --arg sha "$GITHUB_SHA" 'select(.draft == true) | .target_commitish=$sha' release.json > updated.json
+          mv updated.json release.json
+          echo retarget >> "$TRACE"
+          cat release.json
+          exit
+        fi
+        [[ " $* " == *" tag_name=$RELEASE_TAG "* && "$*" == *make_latest=false* && -f stored.json ]]
         if [[ "\${PATCH_RESPONSE_TAG:-}" ]]; then
           jq --arg tag "$PATCH_RESPONSE_TAG" '.draft=false | .tag_name=$tag' release.json
           exit
@@ -192,8 +200,16 @@ esac`);
   *) exit 2 ;;
 esac`);
       expect(run("state", "1", "", { GITHUB_EVENT_NAME: "workflow_dispatch" }).status).not.toBe(0);
-      expect(run("state", "1").status).toBe(0);
-      expect(run("state", "2", "", { GITHUB_EVENT_NAME: "workflow_dispatch", NIGHTLY_MANUAL: "true" }).status).toBe(0);
+      const previousSha = "c".repeat(40);
+      const manual = { GITHUB_EVENT_NAME: "workflow_dispatch", NIGHTLY_MANUAL: "true" };
+      expect(run("state", "1", "", { GITHUB_SHA: previousSha }).status).toBe(0);
+      expect(run("state", "2").status).not.toBe(0);
+      expect(run("state", "2", "", { ...manual, EXISTING_TAG: previousSha }).status).not.toBe(0);
+      writeFileSync(join(dir, "stored.json"), JSON.stringify(manifest));
+      expect(run("state", "2", "", manual).status).not.toBe(0);
+      rmSync(join(dir, "stored.json"));
+      expect(run("state", "2", "", manual).status).toBe(0);
+      expect(JSON.parse(readFileSync(join(dir, "release.json"), "utf8")).target_commitish).toBe(sha);
       expect(readFileSync(output, "utf8").trim().split("\n")).toEqual(
         Array(2).fill([`tag=${tag}`, "id=7", "published=false"]).flat(),
       );
@@ -201,14 +217,14 @@ esac`);
       expect(run("publish", "2").status).not.toBe(0);
       writeFileSync(join(dir, "deployment-manifest.json"), JSON.stringify(manifest));
       expect(run("publish", "2", manifest.axRunner).status).not.toBe(0);
-      expect(readFileSync(trace, "utf8")).toBe("create\n");
+      expect(readFileSync(trace, "utf8")).toBe("create\nretarget\n");
 
       expect(run("publish", "2", "", { PATCH_RESPONSE_TAG: "untagged-fixture" }).status).not.toBe(0);
       expect(run("publish", "2").status).toBe(0);
       expect(run("publish", "3").status).toBe(0);
       expect(run("state", "3").status).toBe(0);
       expect(readFileSync(output, "utf8")).toMatch(/published=true\n$/);
-      expect(readFileSync(trace, "utf8")).toBe("create\nupload\npublish\n");
+      expect(readFileSync(trace, "utf8")).toBe("create\nretarget\nupload\npublish\n");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
