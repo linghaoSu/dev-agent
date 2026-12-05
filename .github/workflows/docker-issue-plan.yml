@@ -27,6 +27,16 @@ jobs:
   docker-issue-plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    services:
+      postgres:
+        image: ghcr.io/linghaosu/dev-agent-postgres@sha256:3138f3b65ca2ed72ecc7ba70f13a83e9afaf201aa27b4a557212153d3f7248b7
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,10 +52,14 @@ jobs:
           set -euo pipefail
           mkdir "$RUNNER_TEMP/issue-plan-fixture"
           node scripts/e2e-bundle-fake-codex.mjs "$RUNNER_TEMP/issue-plan-fixture/fake-codex"
+          install -m 0755 fixtures/docker-issue-plan/hold-credential.mjs "$RUNNER_TEMP/issue-plan-fixture/hold-credential"
           docker build --network none -t docker-issue-plan:fixture -f - "$RUNNER_TEMP/issue-plan-fixture" <<'DOCKERFILE'
           FROM node:26-bookworm-slim
           COPY fake-codex /opt/fixture/fake-codex
+          COPY hold-credential /opt/fixture/hold-credential
           DOCKERFILE
           echo "ISSUE_PLAN_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-issue-plan:fixture)" >> "$GITHUB_ENV"
       - name: Exercise normal issue webhook, runner, and Draft writeback
+        env:
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts

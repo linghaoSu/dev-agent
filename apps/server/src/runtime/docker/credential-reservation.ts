@@ -1,0 +1,209 @@
+import { Prisma, type PrismaClient } from "@prisma/client";
+import type { DisposableCredentialReservation } from "@ci-agent/runner/src/agent-runner.ts";
+import { removeDisposableDockerCredentialContainer } from "@ci-agent/runner/src/docker-runner.ts";
+import { axNativeCredentialKey } from "../../ax-credential-keys.ts";
+
+interface DockerCredentialResource {
+  credentialId: string;
+  taskId: string;
+  attemptId: string;
+  engineId: string;
+}
+
+interface DockerContainerIdentity {
+  containerId: string;
+  imageId: string;
+}
+
+type DockerCredentialClaim = DockerCredentialResource & { runOwner: string };
+type DockerSessionClaim = DockerCredentialResource & { sessionId: string; sessionCreatedAt: string };
+type DockerWriterClaim = DockerCredentialClaim | DockerSessionClaim;
+type DockerProbeClaim = DockerCredentialResource & { expiresAt: number };
+export type DockerCredentialReservation = (DockerWriterClaim | DockerProbeClaim) & { token: string };
+
+const backend = "docker";
+
+export function createDockerDisposableCredentialOwner(db: PrismaClient) {
+  return async (claim: DockerCredentialClaim): Promise<DisposableCredentialReservation> => {
+    const reservation = await reserveDockerCredential(db, claim);
+    if (!reservation) throw new Error("The native Codex credential is already in use");
+    return disposableReservation(db, reservation);
+  };
+}
+
+export function createDockerSessionCredentialOwner(db: PrismaClient) {
+  return async (claim: DockerSessionClaim): Promise<DisposableCredentialReservation> => {
+    const reservation = await reserveDockerCredential(db, claim);
+    if (!reservation) throw new Error("The native Codex credential is already in use or the session has closed");
+    return disposableReservation(db, reservation);
+  };
+}
+
+/** A live console probe may refresh OAuth even though it does not execute a Task. */
+export function createDockerCredentialProbeOwner(db: PrismaClient) {
+  return async (claim: DockerCredentialResource, timeoutMs: number): Promise<DisposableCredentialReservation> => {
+    try {
+      return await db.$transaction(async tx => {
+        const reservation = { ...claim, expiresAt: await databaseTimeMs(tx) + timeoutMs };
+        const saved = await tx.axCredentialReservation.create({ data: {
+          key: axNativeCredentialKey("codex", claim.credentialId), backend,
+          taskId: claim.taskId, attemptId: claim.attemptId, executionJson: queuedExecution(reservation),
+        }, select: { token: true } });
+        return disposableReservation(db, { ...reservation, token: saved.token });
+      });
+    } catch (error) {
+      if (!(error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")) throw error;
+      throw Object.assign(new Error("凭证正在使用或写入结果未确认，请稍后重试"), { statusCode: 409, code: "credential_in_use" });
+    }
+  };
+}
+
+function disposableReservation(db: PrismaClient, reservation: DockerCredentialReservation): DisposableCredentialReservation {
+  return {
+    bind: container => bindDockerCredentialContainer(db, reservation, container),
+    releaseUnbound: () => releaseUnboundDockerCredential(db, reservation),
+    retire: (container, removeAndConfirm) => retireDockerCredentialContainer(db, reservation, container, removeAndConfirm),
+  };
+}
+
+/** Claim the same key the AX native runner uses while the task or session owner is live. */
+export async function reserveDockerCredential(db: PrismaClient, claim: DockerWriterClaim): Promise<DockerCredentialReservation | undefined> {
+  try {
+    return await db.$transaction(async tx => {
+      if (!await lockDockerCredentialWriter(tx, claim)) return undefined;
+      const saved = await tx.axCredentialReservation.create({ data: {
+        key: axNativeCredentialKey("codex", claim.credentialId), backend,
+        taskId: claim.taskId, attemptId: claim.attemptId, executionJson: queuedExecution(claim),
+      }, select: { token: true } });
+      return { ...claim, token: saved.token };
+    });
+  } catch (error) {
+    // A competing AX or Docker Task has a different row lock and may insert first.
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return undefined;
+    throw error;
+  }
+}
+
+/** A Docker create is inert. Only a successful bind may authorize start by ID. */
+export async function bindDockerCredentialContainer(db: PrismaClient, claim: DockerCredentialReservation,
+  container: DockerContainerIdentity): Promise<boolean> {
+  return db.$transaction(async tx => {
+    const eligible = "expiresAt" in claim
+      ? await databaseTimeMs(tx) < claim.expiresAt
+      : await lockDockerCredentialWriter(tx, claim);
+    if (!eligible) return false;
+    const saved = await tx.axCredentialReservation.updateMany({
+      where: { ...reservationIdentity(claim), executionJson: { equals: queuedExecution(claim) } },
+      data: { executionJson: { ...queuedExecution(claim), ...container } },
+    });
+    return saved.count === 1;
+  });
+}
+
+export async function releaseUnboundDockerCredential(db: PrismaClient, claim: DockerCredentialReservation): Promise<boolean> {
+  // If this wins the compare, a pending docker create still cannot pass bind.
+  // If bind won first, the caller must retire the exact container before release.
+  const removed = await db.axCredentialReservation.deleteMany({
+    where: { ...reservationIdentity(claim), executionJson: { equals: queuedExecution(claim) } },
+  });
+  return removed.count === 1;
+}
+
+export async function retireDockerCredentialContainer(db: PrismaClient, claim: DockerCredentialReservation,
+  container: DockerContainerIdentity,
+  removeAndConfirm: (engineId: string, containerId: string) => Promise<boolean>): Promise<boolean> {
+  const where = { ...reservationIdentity(claim), executionJson: { equals: { ...queuedExecution(claim), ...container } } };
+  return withLockedDockerCredential(db, where.key, claim.token, async tx => {
+    if (!await tx.axCredentialReservation.findFirst({ where, select: { token: true } })) return false;
+    if (!await removeAndConfirm(claim.engineId, container.containerId)) return false;
+    return (await tx.axCredentialReservation.deleteMany({ where })).count === 1;
+  });
+}
+
+/** A bound container may still be writing after its owner expires. */
+export async function reconcileDockerCredentialReservations(db: PrismaClient): Promise<void> {
+  const abandoned = await db.$queryRaw<Array<{ key: string; token: string; executionJson: Prisma.JsonValue }>>`
+    SELECT r.key, r.token, r."executionJson"
+    FROM "AxCredentialReservation" r
+    LEFT JOIN "Task" t ON t.id = r."taskId"
+    LEFT JOIN "AgentSession" s ON s.id = r."executionJson"->>'sessionId' AND s."taskId" = r."taskId"
+    WHERE r.backend = 'docker' AND CASE
+      WHEN r."executionJson" ? 'expiresAt' THEN
+        (r."executionJson"->>'expiresAt')::bigint <= extract(epoch FROM clock_timestamp()) * 1000
+      WHEN r."executionJson" ? 'sessionId' THEN
+        s.status IS DISTINCT FROM 'OPEN' OR s."expiresAt" <= clock_timestamp()
+        OR s."createdAt" IS DISTINCT FROM ((r."executionJson"->>'sessionCreatedAt')::timestamptz AT TIME ZONE 'UTC')
+      ELSE t.status IS DISTINCT FROM 'RUNNING' OR t."runClaimUntil" IS NULL OR t."runClaimUntil" <= clock_timestamp()
+        OR t."runOwner" IS DISTINCT FROM (r."executionJson"->>'runOwner')
+    END
+  `;
+  for (const row of abandoned) {
+    const identity = row.executionJson;
+    if (!identity || typeof identity !== "object" || Array.isArray(identity) || typeof identity.engineId !== "string") {
+      throw new Error("Disposable Docker credential reservation has no Engine identity");
+    }
+    const { engineId, containerId } = identity;
+    const where = {
+      key: row.key, token: row.token, backend, executionJson: { equals: identity },
+    };
+    await withLockedDockerCredential(db, row.key, row.token, async tx => {
+      if (!await tx.axCredentialReservation.findFirst({ where, select: { token: true } })) return false;
+      if (typeof containerId === "string" &&
+        !await removeDisposableDockerCredentialContainer(engineId, containerId)) return false;
+      return (await tx.axCredentialReservation.deleteMany({ where })).count === 1;
+    });
+  }
+}
+
+/** Serialize cleanup before a retained physical container can be started under a new key owner. */
+async function withLockedDockerCredential(db: PrismaClient, key: string, token: string,
+  finish: (tx: Prisma.TransactionClient) => Promise<boolean>): Promise<boolean> {
+  return db.$transaction(async tx => {
+    const [row] = await tx.$queryRaw<Array<{ token: string }>>`
+      SELECT token FROM "AxCredentialReservation" WHERE key = ${key} AND token = ${token} FOR UPDATE
+    `;
+    return row ? finish(tx) : false;
+  }, { timeout: 60_000 });
+}
+
+function reservationIdentity(claim: DockerCredentialReservation) {
+  return { key: axNativeCredentialKey("codex", claim.credentialId), backend, taskId: claim.taskId, attemptId: claim.attemptId, token: claim.token };
+}
+
+function queuedExecution(claim: DockerWriterClaim | DockerProbeClaim): Prisma.InputJsonObject {
+  const engine = { engineId: claim.engineId };
+  if ("expiresAt" in claim) return { ...engine, expiresAt: claim.expiresAt };
+  if ("sessionId" in claim) return { ...engine, sessionId: claim.sessionId, sessionCreatedAt: claim.sessionCreatedAt };
+  return { ...engine, runOwner: claim.runOwner };
+}
+
+async function databaseTimeMs(tx: Prisma.TransactionClient): Promise<number> {
+  const [row] = await tx.$queryRaw<Array<{ time: Date }>>`SELECT clock_timestamp() AS time`;
+  return row!.time.getTime();
+}
+
+async function lockDockerCredentialWriter(tx: Prisma.TransactionClient, claim: DockerWriterClaim): Promise<boolean> {
+  if ("runOwner" in claim) return lockDockerCredentialTask(tx, claim);
+  const [session] = await tx.$queryRaw<Array<{ live: boolean }>>`
+    WITH locked AS MATERIALIZED (
+      SELECT "expiresAt" FROM "AgentSession"
+      WHERE id = ${claim.sessionId} AND "taskId" = ${claim.taskId}
+        AND "createdAt" = ${new Date(claim.sessionCreatedAt)} AND status = 'OPEN'
+      FOR UPDATE
+    )
+    SELECT "expiresAt" > clock_timestamp() AS live FROM locked
+  `;
+  return session?.live === true;
+}
+
+async function lockDockerCredentialTask(tx: Prisma.TransactionClient, claim: DockerCredentialClaim): Promise<boolean> {
+  const [task] = await tx.$queryRaw<Array<{ live: boolean }>>`
+    WITH locked AS MATERIALIZED (
+      SELECT "runClaimUntil" FROM "Task"
+      WHERE id = ${claim.taskId} AND "runOwner" = ${claim.runOwner} AND status = 'RUNNING'
+      FOR UPDATE
+    )
+    SELECT "runClaimUntil" > clock_timestamp() AS live FROM locked
+  `;
+  return task?.live === true;
+}

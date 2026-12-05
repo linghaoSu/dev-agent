@@ -3,7 +3,7 @@ import type { ProfileInjectionRecord } from "@ci-agent/shared";
 import path from "node:path";
 import { hostAgentInputWriter } from "./agent-input-writer.ts";
 import { GitLabClient, GitLabRequestError, type CreateDraftMergeRequestRequest, type GitLabCreatedMergeRequest } from "@ci-agent/gitlab";
-import { RetainedDockerExecUnconfirmedError, type AgentRunner, type BatchExecutionOptions } from "@ci-agent/runner";
+import { RetainedDockerExecUnconfirmedError, type AgentRunner, type BatchExecutionOptions, type ExecutePromptOptions } from "@ci-agent/runner";
 import { codexForkFrame, codexStartedThreadId, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
 import { dockerPlaywrightPreviewMount, prepareDockerPlaywrightPreview } from "./docker-playwright-preview.ts";
@@ -337,6 +337,7 @@ type RetainedDockerReceiptAssembly = NonNullable<Awaited<ReturnType<
 >>>;
 
 export interface WorkerPreparationDependencies {
+  ownDockerDisposableCredential?: ReturnType<typeof import("./runtime/docker/credential-reservation.ts").createDockerDisposableCredentialOwner>;
   privateQuestions?: PrivateQuestionRuntime;
   retainedDockerReceipts?: Pick<RetainedDockerReceiptAssembly, "recover" | "releaseTerminal">;
   /** Explicit deployment or fixture admission for the disposable Docker Issue pilot. */
@@ -407,6 +408,7 @@ export interface WorkerPreparationDependencies {
 }
 
 export interface CreateWorkerForQueueInput {
+  ownDockerDisposableCredential?: WorkerPreparationDependencies["ownDockerDisposableCredential"];
   privateQuestions?: PrivateQuestionRuntime;
   retainedDockerReceipts?: RetainedDockerReceiptAssembly;
   store: TaskStore;
@@ -503,6 +505,7 @@ export function createWorkerPreparationDependencies({
 }
 
 export function createWorkerForQueue({
+  ownDockerDisposableCredential,
   privateQuestions,
   retainedDockerReceipts,
   store,
@@ -553,6 +556,7 @@ export function createWorkerForQueue({
     taskHandlers,
   });
   if (receipts) preparation.retainedDockerReceipts = receipts;
+  preparation.ownDockerDisposableCredential = ownDockerDisposableCredential;
   return new Worker(store, config, receipts?.runner ?? runner, reporter, preparation);
 }
 
@@ -1234,6 +1238,7 @@ export class Worker {
         credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.resolution : undefined,
         runnerAbortController.signal,
         credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.admittedCredential : undefined,
+        (close) => { state.closeRetainedCredential = close; },
       );
     }
     if (this.axLoaded) runnerAbortController.signal.throwIfAborted();
@@ -2123,16 +2128,24 @@ export class Worker {
           const launchTask = executionTask;
           const { id, containerId: containerName, workspacePath, headSha } = launchTask;
           if (!containerName) {
-            if (!options.playwrightBrowser?.preview || !this.config.browserArtifactRoot) {
-              return this.runner.executePrompt(options, events);
+            const ownCredential = this.preparation.ownDockerDisposableCredential;
+            const launchOptions: ExecutePromptOptions = ownCredential && options.agent === "codex" &&
+              injection.method === "oauth" && injection.hostDir ? {
+                ...options,
+                reserveDisposableCredential: (attemptId, engineId) => ownCredential({
+                  credentialId: injection.credentialId, taskId: id, runOwner, attemptId, engineId,
+                }),
+              } : options;
+            if (!launchOptions.playwrightBrowser?.preview || !this.config.browserArtifactRoot) {
+              return this.runner.executePrompt(launchOptions, events);
             }
             const preview = await prepareDockerPlaywrightPreview(this.config.browserArtifactRoot, {
               taskId: id, generation: launchTask.generation ?? 1, runOwner,
             });
             try {
               return await this.runner.executePrompt({
-                ...options,
-                volumeMounts: [...(options.volumeMounts ?? []), {
+                ...launchOptions,
+                volumeMounts: [...(launchOptions.volumeMounts ?? []), {
                   source: preview.dir, destination: dockerPlaywrightPreviewMount, readOnly: false,
                 }],
               }, events);
@@ -3063,14 +3076,19 @@ export class Worker {
       const run = await this.prepareRun(state, admitted, runnerAbortController);
       if (!run) return;
       const exitCode = await this.executeRun(state, admitted, run, runnerAbortController);
+      await this.closeRetainedCredential(state);
       await this.completeRun(state, admitted, run, exitCode, runnerAbortController);
     } catch (error) {
+      await this.closeRetainedCredential(state).catch(() =>
+        this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
       if (runningTask.privateReviewQuestion) {
         await this.retainPrivateReviewQuestion(runningTask.id, runOwner, state, error);
       } else {
         await this.failRun(state, admitted, error, runnerAbortController);
       }
     } finally {
+      await this.closeRetainedCredential(state).catch(() =>
+        this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
       if (!admitted.ax && task.trigger === "SLASH_REVIEW" && task.agent === "codex") {
         await this.preparation.retainedDockerReceipts?.releaseTerminal(taskId, runOwner).catch(() => undefined);
       }
@@ -3078,6 +3096,12 @@ export class Worker {
       // return discarding an exception still pending from the try or the catch, as it did inside the finally.
       if (await this.finalizeRun(state, admitted, taskId, stopClaimHeartbeat)) return;
     }
+  }
+
+  private async closeRetainedCredential(state: TaskRunState): Promise<void> {
+    const close = state.closeRetainedCredential;
+    state.closeRetainedCredential = undefined;
+    await close?.();
   }
 
   private async retainPrivateReviewQuestion(taskId: string, runOwner: string, state: TaskRunState, error: unknown): Promise<void> {
@@ -5635,6 +5659,7 @@ export class Worker {
     credential?: CredentialAttributionWithMethod,
     signal?: AbortSignal,
     admittedCredential?: AdmittedCredential,
+    onRetainedCredential?: (close: () => Promise<void>) => void,
   ): Promise<Task> {
     if (this.axFor(task)) {
       return this.prepareAxTask(task, runOwner, credential, signal);
@@ -5644,7 +5669,7 @@ export class Worker {
       if (triggerActor) task = await this.store.updateTask(task.id, { triggerActor });
     }
     if (task.mergeRequest) {
-      return this.prepareMergeRequestTask(task, runOwner, credential, admittedCredential);
+      return this.prepareMergeRequestTask(task, runOwner, credential, admittedCredential, onRetainedCredential);
     }
     if (task.issue) {
       return this.prepareIssueTask(task, runOwner);
@@ -5790,6 +5815,7 @@ export class Worker {
     runOwner: string,
     credential?: CredentialAttributionWithMethod,
     admittedCredential?: AdmittedCredential,
+    onRetainedCredential?: (close: () => Promise<void>) => void,
   ): Promise<Task> {
     if (!task.mergeRequest) {
       return task;
@@ -5912,7 +5938,7 @@ export class Worker {
       // binding immediately before Docker can create/start a retained
       // container; an unbind or disable during preparation must fail closed.
       await this.assertCredentialResolutionStillUsable(task, credential);
-      await this.runner.ensurePersistentContainer({
+      const options = {
         containerName,
         agent: task.agent,
         runnerImage: runnerImageForAgent(this.config, task.agent),
@@ -5931,7 +5957,17 @@ export class Worker {
           ...(historyMount ? [historyMount.destination] : []),
         ],
         dockerNetwork: this.config.runnerDockerNetwork,
-      });
+      };
+      const own = this.preparation.ownDockerDisposableCredential;
+      const startOwned = this.runner.startRetainedCredentialContainer;
+      if (startOwned && own && onRetainedCredential && task.agent === "codex" &&
+          ensuredInjection.method === "oauth" && ensuredInjection.hostDir) {
+        onRetainedCredential(await startOwned.call(this.runner, options, (attemptId, engineId) => own({
+          credentialId: ensuredInjection.credentialId, taskId: task.id, runOwner, attemptId, engineId,
+        })));
+      } else {
+        await this.runner.ensurePersistentContainer(options);
+      }
       containerEnsured = true;
       if (gatewayHistory) await gatewayHistory.release({ kind: "mounted", mounts: async () => {
         const container = await this.runner.containerLaunch(containerName);

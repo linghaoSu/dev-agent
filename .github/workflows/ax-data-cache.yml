@@ -482,6 +482,16 @@ jobs:
               test -n "$AX_ISSUE_PLAN_HOST"
               export AX_ISSUE_PLAN_HOST
               scenario_args=(--ax)
+              if [[ "$AX_VERIFICATION_SCENARIO" == issue ]]; then
+                scenario_args+=(--ax-credential-exclusion)
+                docker build --network none -t docker-credential-worker:fixture -f - fixtures/docker-issue-plan <<'DOCKERFILE'
+          FROM node:26-bookworm-slim
+          COPY --chmod=0755 hold-credential.mjs /opt/fixture/hold-credential
+          DOCKERFILE
+                DOCKER_CREDENTIAL_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-credential-worker:fixture)
+                export DOCKER_CREDENTIAL_FIXTURE_IMAGE
+                export FIXTURE_AX_CREDENTIAL_EXCLUSION=1
+              fi
               if [[ "$AX_VERIFICATION_SCENARIO" == rebase || "$AX_VERIFICATION_SCENARIO" == controlled-rebase ]]; then
                 runner=dev-agent-rebase-runner:fixture
                 ax_runner=localhost:5001/ax-rebase-native:fixture
@@ -549,6 +559,10 @@ jobs:
                 if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright-worker-publisher ]]; then
                   grep -qx 'AX Issue Worker served preview and retained both recordings after publisher retirement' "$receipt/issue-plan.log"
                 fi
+              fi
+              if [[ "$AX_VERIFICATION_SCENARIO" == issue ]]; then
+                grep -qx 'Ordinary AX Issue waited for retirement of the Docker Worker credential container' "$receipt/issue-plan.log"
+                grep -qx 'Ordinary Docker Issue waited for release of the AX Worker credential' "$receipt/issue-plan.log"
               fi
               ;;
             public-ask)
