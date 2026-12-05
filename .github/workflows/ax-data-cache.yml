@@ -77,6 +77,8 @@ on:
       - 'packages/runner/src/ax/guest*'
       - 'packages/runner/src/ax/grpc.ts'
       - 'apps/server/src/runtime/ax/execution/**'
+      - 'apps/server/src/runtime/ax/session/ax-source-sandbox-read.ts'
+      - 'apps/server/src/runtime/ax/session/ax-task-session-history.ts'
       - 'apps/server/src/prisma-store.ts'
       - 'apps/server/src/store.ts'
       - 'apps/server/prisma/schema.prisma'

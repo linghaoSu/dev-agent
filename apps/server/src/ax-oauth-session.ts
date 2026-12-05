@@ -32,7 +32,7 @@ import { persistAxCredentialRefresh, readAxExecutionCredentialTokens } from "./a
 import { assertAxSessionHistorySource, axHistorySecrets, axSessionHistorySourceBinding, prepareAxSessionHistory,
   readAxExecutionSessionHistory, readClosedAxSessionHistory, type AxSessionHistory } from "./runtime/ax/session/history.ts";
 
-import { readAxSourceForSession, recoverAxSessionSourceWorker } from "./ax-source-sandbox-read.ts";
+import { readAxSourceForSession, recoverAxSessionSourceWorker } from "./runtime/ax/session/ax-source-sandbox-read.ts";
 import { axHistoryArchiveKey, confirmedAxHistoryArchive, MAX_AX_HISTORY_ROLLOUT_BYTES, loadAxHistoryArchive, openAxHistoryArchive, saveAxHistoryArchive,
   sealAxHistoryArchive, type AxHistoryArchiveBinding } from "./runtime/ax/session/history-archive.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
