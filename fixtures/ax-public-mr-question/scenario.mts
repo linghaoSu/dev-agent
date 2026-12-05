@@ -54,6 +54,9 @@ const expectedAnswer = noFindings ? "Answer from current-diff-marker alone."
 const answerWrites: number[] = [];
 const noteWrites: Array<{ method: "POST" | "PUT"; status: number }> = [];
 let otherDiscussionReads = 0;
+const loseQueuedNoteResponse = process.env.AX_FIXTURE_LOSE_QUEUED_NOTE_RESPONSE === "true";
+let queuedNoteCreates = 0;
+let queuedNoteReadbacks = 0;
 const gitlab = Fastify();
 gitlab.addHook("onResponse", async (request, reply) => {
   if (noteWrites.length >= 16) return;
@@ -81,9 +84,22 @@ gitlab.get(path + "/notes/:id", async (request, reply) => {
   const result = id === String(asked.id) ? asked : notes.find(note => String(note.id) === id);
   return result ? { ...published, ...result } : reply.code(404).send();
 });
+gitlab.get(path + "/notes", async request => {
+  const query = request.query as { per_page?: string; sort?: string };
+  if (query.per_page === "20" && query.sort === "desc") queuedNoteReadbacks += 1;
+  return notes.map(note => ({ ...note, author: { id: 99 }, project_id: project.id,
+    noteable_iid: mr.iid, noteable_id: mr.id, noteable_type: "MergeRequest",
+    system: false, confidential: false, internal: false }));
+});
 gitlab.post(path + "/notes", async (request, reply) => {
-  const note = { id: 1000 + notes.length, body: (request.body as { body: string }).body };
+  queuedNoteCreates += 1;
+  const note = { id: 1000 + notes.length, body: (request.body as { body: string }).body.trimEnd() };
   notes.push(note);
+  if (loseQueuedNoteResponse && queuedNoteCreates === 1) {
+    reply.hijack();
+    reply.raw.destroy();
+    return;
+  }
   return reply.code(201).send(note);
 });
 gitlab.put(path + "/notes/:id", async (request, reply) => {
@@ -149,6 +165,8 @@ if (noFindings) {
   await store.updateTask(source.id, { ...publication, statusNoteId: reviewStatusNoteId,
     publishedReviewDiscussions: outcome.findingDiscussions });
   noteWrites.length = 0;
+  queuedNoteCreates = 0;
+  queuedNoteReadbacks = 0;
 } else {
   await store.updateTask(source.id, { ...publication, publishedReviewDiscussions: [{ findingIndex: 0, discussionId: "published",
     noteUrl: `${origin}/synthetic/project/-/merge_requests/${mr.iid}#note_29` }] });
@@ -269,7 +287,11 @@ try {
       await drainAxStatusNoteWork(store, result.taskId);
       const statusNoteId = Number(task.statusNoteId);
       assert.deepEqual(answerWrites, [statusNoteId]);
-      assert.deepEqual(noteWrites.filter(entry => entry.method === "POST"), [{ method: "POST", status: 201 }]);
+      assert.equal(queuedNoteCreates, 1);
+      assert.equal(queuedNoteReadbacks, loseQueuedNoteResponse ? 1 : 0);
+      if (!loseQueuedNoteResponse) {
+        assert.deepEqual(noteWrites.filter(entry => entry.method === "POST"), [{ method: "POST", status: 201 }]);
+      }
       assert.deepEqual(notes, [...priorNotes, { id: statusNoteId, body: expectedAnswer }]);
       const firstWrites = noteWrites.slice();
 
@@ -291,6 +313,9 @@ try {
       assert.equal(await db.task.count({ where: { dedupeKey: task.dedupeKey } }), 1);
       assert.equal(deliveredTaskCount, 1);
       assert.deepEqual(noteWrites, firstWrites);
+      assert.equal(queuedNoteCreates, 1);
+      assert.equal(queuedNoteReadbacks, loseQueuedNoteResponse ? 1 : 0);
+      if (loseQueuedNoteResponse) console.log("ax-public-mr-ask queued_note_readback=verified answer_writes=1");
       assert.deepEqual(answerWrites, [statusNoteId]);
       assert.deepEqual(notes, [...priorNotes, { id: statusNoteId, body: expectedAnswer }]);
       console.log(`ax-public-mr-ask route=ax actor=${actor.metadata.uid} mode=${noFindings ? "zero-findings" : "findings"} exact_published_review=verified separate_view_owner=verified note_replay=once credential_released=verified`);

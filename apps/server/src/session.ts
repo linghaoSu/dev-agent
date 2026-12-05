@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { InteractiveExecutableUnavailableError, terminalResizeCapability, type AgentRunner, type InteractiveProcessHandle, type RunnerVolumeMount } from "@ci-agent/runner";
+import { DOCKER_NATIVE_TERMINAL_IMAGE_LABEL, InteractiveExecutableUnavailableError, terminalResizeCapability, type AgentRunner, type InteractiveProcessHandle, type InteractiveSessionOptions, type RunnerVolumeMount } from "@ci-agent/runner";
 import { createSecretRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
 import {
   parseArtifactWorkspaceCapabilities,
@@ -154,6 +154,7 @@ interface SessionCredentialResolution {
 /** attach 的 retained 容器复用判定结果。 */
 interface ReusableContainerDecision {
   containerName?: string;
+  nativeTerminal?: boolean;
   /**
    * 复用的是一个没有凭证标签的老容器（enforce 切换前创建）。容器里挂的是切换前的
    * 全局凭证目录，与本次解析出的凭证无关，故本次运行不能按那条凭证记账。
@@ -391,7 +392,7 @@ export class SessionManager {
   /** 每会话令牌的文件交付句柄，close 时删目录。 */
   private readonly proxyTokenCleanups = new Map<string, () => Promise<void>>();
   /** 镜像能力探测结果，键是 imageId（与 worker 同口径）。 */
-  private readonly proxyTokenFileImageSupport = new Map<string, boolean>();
+  private readonly runnerImageLabels = new Map<string, Record<string, string>>();
 
   /**
    * Runs the credential gate once per open.
@@ -626,6 +627,7 @@ export class SessionManager {
     return {
       containerName: task.containerId,
       legacyContainer: Boolean(expectedCredentialId) && !actualCredentialId,
+      nativeTerminal: actual?.labels?.[DOCKER_NATIVE_TERMINAL_IMAGE_LABEL] === "1",
     };
   }
 
@@ -738,23 +740,22 @@ export class SessionManager {
     };
   }
 
-  /** 与 worker 同口径的镜像能力探测，按 imageId 缓存。 */
   private async runnerImageSupportsTokenFile(task: Task): Promise<boolean> {
-    const reference = runnerImageForAgent(this.config, task.agent);
-    if (typeof this.runner.imageId !== "function" || typeof this.runner.imageLabels !== "function") {
-      return false;
-    }
+    const image = await this.inspectRunnerImage(runnerImageForAgent(this.config, task.agent));
+    return image?.labels[RUNNER_PROXY_TOKEN_FILE_LABEL] === "1";
+  }
+
+  private async inspectRunnerImage(reference: string): Promise<{ imageId: string; labels: Record<string, string> } | undefined> {
+    if (!this.runner.imageId || !this.runner.imageLabels) return undefined;
     try {
       const imageId = await this.runner.imageId(reference);
-      if (!imageId) return false;
-      const cached = this.proxyTokenFileImageSupport.get(imageId);
-      if (cached !== undefined) return cached;
-      const labels = await this.runner.imageLabels(reference);
-      const supported = labels?.[RUNNER_PROXY_TOKEN_FILE_LABEL] === "1";
-      this.proxyTokenFileImageSupport.set(imageId, supported);
-      return supported;
+      if (!imageId) return undefined;
+      const labels = this.runnerImageLabels.get(imageId) ?? await this.runner.imageLabels(imageId);
+      if (!labels) return undefined;
+      this.runnerImageLabels.set(imageId, labels);
+      return { imageId, labels };
     } catch {
-      return false;
+      return undefined;
     }
   }
 
@@ -1105,13 +1106,14 @@ export class SessionManager {
       Object.assign(launchEnv, proxyTokenDelivery.env);
       let process: InteractiveProcessHandle;
       try {
-        process = await this.runner.startInteractive({
+        process = await this.startDockerInteractive({
           taskId: task.id,
           agent: task.agent,
           projectPath: task.project.pathWithNamespace,
           sourceBranch: task.mergeRequest?.sourceBranch,
           runnerImage,
           containerName,
+          ...(reuse.nativeTerminal ? { nativeTerminal: true } : {}),
           workspaceHostPath: task.workspacePath,
           workspaceContainerPath: workspaceContainerPathForTask(task),
           env: launchEnv,
@@ -1445,7 +1447,7 @@ export class SessionManager {
     const closed = await this.store.closeExpiredOpenSessions(now.toISOString(), target, target ? undefined : taskId => {
       rowFailure(taskId, "expiry-audit", "Session expiry could not be recorded; background sweep will retry");
     });
-    await Promise.all(closed.map(opening => this.closeProcess(opening.taskId, opening).catch(error => {
+    await Promise.all(closed.map(opening => this.closeProcess(opening.taskId, opening, "expired").catch(error => {
       if (target) throw error;
       rowFailure(opening.taskId, "expiry-cleanup", "Expired Session runtime cleanup failed");
     })));
@@ -1970,7 +1972,7 @@ export class SessionManager {
       };
       for (const key of proxyTokenDelivery.dropEnvKeys) delete launchEnv[key];
       Object.assign(launchEnv, proxyTokenDelivery.env);
-      const process = await this.runner.startInteractive({
+      const process = await this.startDockerInteractive({
         taskId: task.id,
         agent: task.agent,
         projectPath: task.project.pathWithNamespace,
@@ -2023,6 +2025,14 @@ export class SessionManager {
       }
       throw error;
     }
+  }
+
+  private async startDockerInteractive(options: InteractiveSessionOptions): Promise<InteractiveProcessHandle> {
+    if (options.containerName) return this.runner.startInteractive(options);
+    const image = await this.inspectRunnerImage(options.runnerImage);
+    return this.runner.startInteractive(image?.labels[DOCKER_NATIVE_TERMINAL_IMAGE_LABEL] === "1"
+      ? { ...options, runnerImage: image.imageId, nativeTerminal: true }
+      : options);
   }
 
   private async confirmDockerExecutable(taskId: string, opening: SessionOpening, process: InteractiveProcessHandle, signal?: AbortSignal): Promise<void> {
@@ -2126,10 +2136,9 @@ export class SessionManager {
         if (naturalExpiry <= oauthExpiry) {
           if (Date.now() < naturalExpiry) return this.scheduleProcessExpiry(session, process, oauthExpiresAt);
           const docker = !this.axSessionTask(taskId);
-          if (docker) this.expiringDockerProcesses.add(process);
           const expiry = this.performCloseExpired(new Date(), { taskId, id, createdAt, via: "timer" });
           if (docker) {
-            await Promise.all([expiry, this.closeProcess(taskId, session)]);
+            await Promise.all([expiry, this.closeProcess(taskId, session, "expired")]);
             return;
           }
           if ((await expiry).length > 0) return;
@@ -2332,11 +2341,11 @@ export class SessionManager {
     }
   }
 
-  private async closeProcess(taskId: string, opening?: SessionOpening): Promise<void> {
+  private async closeProcess(taskId: string, opening?: SessionOpening, reason?: "expired"): Promise<void> {
     if (opening && !sameSessionOpening(this.localSessionOpenings.get(taskId), opening)) return;
     const activeClosing = this.closings.get(taskId);
     if (activeClosing) return activeClosing;
-    const closing = this.performCloseProcess(taskId, opening);
+    const closing = this.performCloseProcess(taskId, opening, reason);
     this.closings.set(taskId, closing);
     try {
       await closing;
@@ -2345,10 +2354,16 @@ export class SessionManager {
     }
   }
 
-  private async performCloseProcess(taskId: string, opening?: SessionOpening): Promise<void> {
+  private async performCloseProcess(taskId: string, opening?: SessionOpening, reason?: "expired"): Promise<void> {
     const belongsToSession = () => opening === undefined || sameSessionOpening(this.localSessionOpenings.get(taskId), opening);
     if (!belongsToSession()) return;
-    this.closeTrackedSockets(taskId);
+    const active = this.processes.get(taskId);
+    if (opening && reason === "expired" && !this.axSessionTask(taskId)) {
+      if (active && sameSessionOpening(this.processSessionOpenings.get(active), opening)) this.expiringDockerProcesses.add(active);
+      this.closeTrackedSockets(taskId, 4401, "Session token expired");
+    } else {
+      this.closeTrackedSockets(taskId);
+    }
     const start = this.starts.get(taskId);
     if (start && (!opening || sameSessionOpening(start.opening, opening))) {
       start.controller.abort();

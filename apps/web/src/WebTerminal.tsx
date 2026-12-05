@@ -45,7 +45,7 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
   const resizeSupportedRef = useRef(false);
   const fitRef = useRef<(() => void) | null>(null);
   const focusFixedPromptRef = useRef<(() => void) | undefined>(undefined);
-  const preferResize = backend === "ax" && oauth && resizeOnConnect;
+  const preferResize = oauth && (backend !== "ax" || resizeOnConnect);
   // Detail polling can pick up a later resize receipt. It must not reopen a live socket.
   const initialResize = useRef(preferResize);
   const onResizeConfirmedRef = useRef(onResizeConfirmed);

@@ -20,6 +20,7 @@ const browser = process.env.WEBTTY_TEST_CHROMIUM;
 const checkLayout = String.raw`
   import { createRoot } from "react-dom/client";
   import { TaskDetail } from "./src/components/TaskDetail.tsx";
+  import { WebTerminal } from "./src/WebTerminal.tsx";
   const fixture = document.querySelector("#fixture");
   const root = createRoot(fixture);
   const panel = () => document.querySelector(".detail-body");
@@ -324,9 +325,14 @@ const checkLayout = String.raw`
     const transcriptStartsAtTop = panel().scrollTop === 0;
     await showTab("overview");
     const ordinaryTabRestoresScroll = panel().scrollTop === 48;
+    let dockerResizeConfirmed = false;
+    root.render(<div className="terminal-body" style={{ height: "420px" }}>
+      <WebTerminal taskId="fixture" backend="docker" oauth onResizeConfirmed={() => { dockerResizeConfirmed = true; }} />
+    </div>);
+    await waitFor(() => dockerResizeConfirmed, "confirm native Docker size synchronization");
     await fetch("/result", { method: "POST", body: JSON.stringify({
       observed, detailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
-      overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll,
+      overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll, dockerResizeConfirmed,
       reconnectToolbarVisible, fixedToolbarVisible, readyBeforeReplay, replayedCursorVisibleWithoutInput, answerAndCaretVisible, manualPositionPreserved, returnedToLiveFollow, preservesLaterInput, completionPreservesDraft, pastePreservesMovedDraft, prioritizesOffscreenCaret, followsAfterSubmission, replayHistoryPreserved,
       historyBefore, historyAfter, replayLiveOffset, rowHeight,
     }) });
@@ -424,7 +430,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       const connection = ++connectionCount;
       resizeRequests.push(Boolean(request.url?.includes("terminalResize=1")));
       if (connection === 2) { socket.close(1011, "Session attach failed"); return; }
-      const resize = connection === 4 || connection === 5;
+      const resize = connection === 4 || connection === 5 || connection === 8;
       socket.on("message", data => {
         const packet = JSON.parse(data.toString());
         if (resize && packet.type === "resize") {
@@ -459,12 +465,12 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
         observed: [720, 600].map(height => ({ height, overflow: "auto", promptReachable: true, focused: true })),
         detailRefreshes: 1, fixedOnOpen: true, canConnect: true, canClose: true, historyPreserved: true, resumedAfterInput: true,
         overviewStartsAtTop: true, terminalVisibleAgain: true, overviewRestoresScroll: true,
-        anotherTaskStartsAtTop: true, transcriptStartsAtTop: true, ordinaryTabRestoresScroll: true,
+        anotherTaskStartsAtTop: true, transcriptStartsAtTop: true, ordinaryTabRestoresScroll: true, dockerResizeConfirmed: true,
         reconnectToolbarVisible: true, fixedToolbarVisible: true, readyBeforeReplay: true,
         replayedCursorVisibleWithoutInput: true, answerAndCaretVisible: true, manualPositionPreserved: true, returnedToLiveFollow: true, preservesLaterInput: true, completionPreservesDraft: true, pastePreservesMovedDraft: true, prioritizesOffscreenCaret: true, followsAfterSubmission: true, replayHistoryPreserved: true,
       });
-      expect(resizeRequests).toEqual([false, true, false, true, true, true, false]);
-      expect([...acknowledgedConnections]).toEqual([4, 5]);
+      expect(resizeRequests).toEqual([false, true, false, true, true, true, false, true]);
+      expect([...acknowledgedConnections]).toEqual([4, 5, 8]);
       expect(packets).toEqual([
         { type: "input", data: "\r" }, { type: "input", data: "\x1b[A" }, { type: "input", data: "\x1b[B" },
         { type: "input", data: "\x1b[A" }, { type: "input", data: "\r" }, { type: "input", data: "paste one\rpaste two" },
