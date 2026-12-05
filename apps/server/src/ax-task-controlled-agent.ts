@@ -160,11 +160,13 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
   } else {
     if (row.executionJson) throw new AxAgentExecutionPendingError(new Error("AX controlled reservation has no matching saved runtime intent"));
     try {
-      if (task.mergeRequest && taskWritesToRepo(task) && (!input.runtime.pins.gitProof || !input.writeScope || input.writeScope.trigger !== task.trigger
-        || input.writeScope.projectId !== task.project.id || input.writeScope.mergeRequestIid !== task.mergeRequest.iid
+      // AX rebase prepares a local candidate. The Worker publishes it after the controlled stop.
+      const mergeRequest = task.mergeRequest;
+      if (mergeRequest && task.trigger !== "CI_REBASE" && taskWritesToRepo(task) && (!input.runtime.pins.gitProof || !input.writeScope || input.writeScope.trigger !== task.trigger
+        || input.writeScope.projectId !== task.project.id || input.writeScope.mergeRequestIid !== mergeRequest.iid
         || input.writeScope.headSha !== task.headSha || input.writeScope.generation !== task.generation
-        || input.writeScope.sourceBranch !== task.mergeRequest.sourceBranch || input.writeScope.targetBranch !== task.mergeRequest.targetBranch
-        || task.mergeRequest.sourceProject && input.writeScope.sourceProjectId !== task.mergeRequest.sourceProject.id)) {
+        || input.writeScope.sourceBranch !== mergeRequest.sourceBranch || input.writeScope.targetBranch !== mergeRequest.targetBranch
+        || mergeRequest.sourceProject && input.writeScope.sourceProjectId !== mergeRequest.sourceProject.id)) {
         throw new Error("AX controlled writer requires its authenticated original MR launch facts");
       }
       const credentials = await prepareAxCredentialFiles({ config: input.config, agent: "codex", injection,

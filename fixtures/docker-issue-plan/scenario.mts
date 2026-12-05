@@ -11,10 +11,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { readBrowserArtifacts } from "../../apps/server/src/browser-artifacts.ts";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
+import { readAxRebasePublication } from "../../apps/server/src/runtime/ax/workspace/ax-rebase-publication.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { taskAxSandboxRef } from "../../apps/server/src/runtime/ax/task/sandbox.ts";
 import { claimAxSandboxIdleSuspend, readAxMrAgentResult, releaseAxSandboxIdleSuspend } from "../../apps/server/src/ax-credential-reservation.ts";
 import { readAxWorkerCapacityWait } from "../../apps/server/src/runtime/ax/task/refusal.ts";
+import { writeCredentialMaterial } from "../../apps/server/src/credential-storage.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
 import { runnerContextReuseFromPayload } from "../../apps/server/src/context-reuse.ts";
 import { planHash } from "../../apps/server/src/plan-artifacts.ts";
@@ -40,6 +42,9 @@ import { startIssueGitLab } from "./gitlab.mts";
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const useAx = process.argv.includes("--ax");
 const playwright = process.argv.includes("--playwright");
+const controlledRebase = process.argv.includes("--controlled-rebase");
+const rebase = process.argv.includes("--rebase") || controlledRebase;
+if (rebase) assert(useAx && !playwright);
 const cancelPlaywright = process.argv.includes("--cancel-playwright");
 const axBrowser = useAx && playwright;
 if (cancelPlaywright) assert(playwright, "Cancellation requires Playwright");
@@ -59,8 +64,9 @@ await mkdir(repoRoot);
 if (playwright) await mkdir(browserRoot);
 const codexAuth = join(credentialRoot, enforceCredentialId("codex"));
 await mkdir(codexAuth, { recursive: true, mode: 0o700 });
-if (axHost) await writeFile(join(codexAuth, "auth.json"), "{}", { mode: 0o600 });
-const git = await startIssueGitLab(repoRoot, false, 1, axHost);
+if (controlledRebase) await writeCredentialMaterial(codexAuth, "codex", "apiKey", "fixture-native-api-key");
+else if (axHost) await writeFile(join(codexAuth, "auth.json"), "{}", { mode: 0o600 });
+const git = await startIssueGitLab(repoRoot, rebase, 1, axHost, rebase);
 const fixtureBrowserOrigin = "http://issue-browser.invalid";
 const fixtureBrowserHost = new URL(fixtureBrowserOrigin).host;
 let browserRequests = 0;
@@ -102,7 +108,7 @@ const config = loadConfig({
   GITLAB_URL: git.origin, GITLAB_FE_PR_TOKEN: "synthetic-gitlab-token", GITLAB_FE_PR_TOKEN_NAME: "fixture-bot",
   GITLAB_WEBHOOK_SECRET: "synthetic-issue-webhook",
   PUBLIC_BASE_URL: "https://dev-agent.example", DEFAULT_AGENT: "codex", RUNNER_BACKEND: axHost ? "ax" : "docker",
-  RUNNER_AX_PROJECTS: "", TASK_CONTROL_ENABLED: "false",
+  RUNNER_AX_PROJECTS: "", TASK_CONTROL_ENABLED: controlledRebase ? "true" : "false",
   RUNNER_IMAGE: image, RUNNER_DOCKER_NETWORK: "none", CODEGRAPH_INIT_ENABLED: "0",
   BROWSER_ARTIFACT_ROOT: playwright ? browserRoot : "",
   PLAYWRIGHT_BROWSER_POLICY: browserProxyUrl
@@ -113,7 +119,8 @@ const config = loadConfig({
     GITLAB_USER_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
   } : {}),
   WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: credentialRoot, CREDENTIALS_ROOT_HOST: credentialRoot,
-  CODEX_EXECUTABLE: playwright ? "/opt/fixture/playwright-agent" : "/opt/fixture/fake-codex",
+  ...(!controlledRebase ? { CODEX_EXECUTABLE: rebase ? "/opt/fixture/rebase-agent" :
+    playwright ? "/opt/fixture/playwright-agent" : "/opt/fixture/fake-codex" } : {}),
   PLANNOTATOR_EXECUTABLE: "/bin/false", PLANNOTATOR_ARTIFACT_DIR: join(root, "artifacts"),
 });
 assert.equal(config.runnerDockerNetwork, "none");
@@ -127,7 +134,8 @@ async function connectAx() {
   const store = new PrismaTaskStore(db as unknown as PrismaTaskStoreClient);
   const credentialDelivery = createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store) });
   const backend = await loadAxBackend(config, store, { credentialDelivery });
-  assert(backend?.runner && backend.worker && !backend.worker.controlled, "Ordinary AX backend assembly was not ready");
+  assert(backend?.runner && backend.worker, "AX backend assembly was not ready");
+  assert.equal(Boolean(backend.worker.controlled), controlledRebase);
   // Substrate provenance is a fixture read. Keep the normal Issue Worker out of controlled mode.
   const substrate = new AxSubstrateReadClient({ address, caFile, tokenFile, authority });
   return { store, backend, substrate, close: async () => {
@@ -138,6 +146,12 @@ async function connectAx() {
 }
 const ax = axHost ? await connectAx() : undefined;
 const store = ax?.store ?? new InMemoryStore();
+if (controlledRebase) {
+  const credentialId = enforceCredentialId("codex");
+  await store.createCredential({ id: credentialId, agent: "codex", method: "apikey", storageDir: credentialId,
+    label: "Synthetic native key", ownerGitlabUserId: 1, ownerUsername: "fixture" });
+  await store.createCredentialBinding({ credentialId, runnerAgent: "codex", targetKind: "system", boundByUserId: 1 });
+}
 const queue = createTaskQueue(undefined);
 const runner = ax?.backend.runner ?? new DockerAgentRunner();
 const user = { id: 1, username: "fixture", accessToken: "synthetic-oauth", email: "fixture@example.com",
@@ -554,7 +568,121 @@ async function releaseProvenActors(targets: typeof actorTasks) {
   console.log(`ax-issue-plan actor_release=verified count=${targets.length}`);
 }
 
-try {
+async function verifyRebase() {
+  assert(ax);
+  step = "rebase-webhook";
+  const project = { id: 1, path_with_namespace: "synthetic/project", default_branch: "main" };
+  const response = await app.inject({ method: "POST", url: "/gitlab/webhook",
+    headers: { "x-gitlab-token": "synthetic-issue-webhook" }, payload: {
+      object_kind: "note", event_type: "note", user: { id: user.id, username: user.username },
+      project, merge_request: { id: 1, iid: 1, project_id: 1, state: "opened",
+        source_project_id: 1, target_project_id: 1, source_branch: "feature", target_branch: "main",
+        last_commit: { id: git.head } },
+      object_attributes: { id: 101, note: "/ci-rebase --no-inherit-context", action: "create", noteable_type: "MergeRequest" },
+    } });
+  assert.equal(response.statusCode, 200);
+  const queued = response.json<{ status: string; taskId?: string }>();
+  assert.equal(queued.status, "queued", response.body);
+  assert(queued.taskId);
+  step = "rebase-writeback";
+  const budget = AbortSignal.timeout(240_000);
+  let lastState: string | undefined;
+  for (;;) {
+    const task = await store.getTask(queued.taskId);
+    assert(task);
+    const execution = task.runnerExecution;
+    const publication = readAxRebasePublication(task);
+    const state = JSON.stringify({
+      status: task.status, workerPhase: task.workerPhase, executionPhase: task.runnerExecution?.phase,
+      executionRole: execution?.execution.executionId.split("-", 1)[0],
+      exitCode: execution?.exitCode,
+      publication: publication?.published ? "published" : publication ? "candidate-recorded" : "none",
+      reportStatus: task.reportStatus, authenticatedPushes: git.authorizedPushes,
+      sourceChanged: git.revision("feature") !== git.head, noteCount: git.notes.length,
+    });
+    if (state !== lastState) {
+      writeSync(1, `ax-rebase progress ${state}\n`);
+      lastState = state;
+    }
+    if (task.status === "COMPLETED" && task.reportStatus === "REPORTED") {
+      step = "rebase-completed-task";
+      assert.equal(savedRunnerRoute(task), "ax");
+      assert.equal(task.trigger, "CI_REBASE");
+      assert.equal(task.headSha, git.head);
+      assert.equal(task.reportableHeadSha, git.revision("feature"));
+      assert.notEqual(task.reportableHeadSha, git.head);
+      step = "rebase-published-content";
+      assert.equal(git.revision("main"), git.targetHead);
+      assert.equal(git.show("feature", "target-only.txt"), "target-only change");
+      assert.equal(git.show("feature", "seed.txt"), "synthetic review change");
+      assert.equal(git.authorizedPushes, 1);
+      step = "rebase-report-and-release";
+      assert(git.notes.some(note => note.body.includes(task.id) && note.body.includes(task.reportableHeadSha!)));
+      assert.equal(await ax.backend.worker.db.axCredentialReservation.count({ where: { taskId: task.id } }), 0);
+      if (controlledRebase) {
+        step = "rebase-controlled-completion";
+        const control = await ax.backend.worker.controlled?.store.get(task.id);
+        assert(control?.completion && !control.launch.writeScope);
+        assert((task.payload as { runnerControlledStop?: unknown }).runnerControlledStop);
+        console.log("Controlled AX rebase verified the normal stop before publication");
+      }
+      console.log("AX rebase verified the webhook, the actor-authorized Git push and the published source revision");
+      return;
+    }
+    if (!["PENDING", "RUNNING", "COMPLETED"].includes(task.status)) {
+      const logs = await store.getLogs(task.id);
+      const marker = (text: string) => logs.some(log => log.message.includes(text));
+      const worktree = logs.flatMap(log => log.message.match(
+        /fixture rebase worktree before=\d+,\d+,[01]{7} after=\d+,\d+,[01]{7}/,
+      ) ?? [])[0];
+      if (worktree) writeSync(1, `${worktree}\n`);
+      const reasons = {
+        wrongBranch: "AX rebase candidate is on the wrong source branch",
+        missingCommit: "AX rebase proof did not resolve a frozen commit",
+        targetAbsent: "AX rebase candidate does not contain the frozen target",
+        dirtyWorkspace: "AX rebase workspace changed during verification",
+        remoteMoved: "AX rebase remote source or target changed before publication",
+        remoteRef: "AX rebase remote ref did not resolve exactly",
+        failedPublication: "AX rebase publication did not confirm the recorded candidate",
+        workspaceGit: "Controlled MR postflight Git evidence is unavailable",
+      };
+      writeSync(1, `ax-rebase terminal ${JSON.stringify({
+        preparedCandidate: marker("rebase 候选已准备"),
+        reason: Object.entries(reasons).find(([, text]) => marker(text))?.[0] ?? "unclassified",
+      })}\n`);
+      assert.fail("AX rebase reached an unexpected terminal task status");
+    }
+    if (controlledRebase && budget.aborted) {
+      const control = await ax.backend.worker.controlled?.store.get(task.id);
+      const checkpoint = execution as typeof execution & {
+        controlledRuntime?: import("../../apps/server/src/task-control-types.ts").ControlledRuntimeRecord;
+      };
+      const logs = await store.getLogs(task.id);
+      const recovery = logs.filter(log => log.message.startsWith("AX execution retained for recovery:")).at(-1)?.message;
+      const categories = {
+        stopBinding: /exact confirmed normal stop|original stopped checkpoint|stop attestation changed/,
+        stopClaim: /stop persistence.*(?:Task claim|control state)/,
+        credential: /controlled.*(?:synchronization|reservation|credential).*unconfirmed|controlled native reservation changed/,
+        credentialLayout: /AX controlled credential request (?:requires its trusted checkpoint|differs from its runtime)/,
+        quiescence: /quiescence|quiet fence/,
+      };
+      writeSync(1, `ax-rebase controlled stop ${JSON.stringify({
+        turn: control?.activeTurn?.status, quiescent: Boolean(control?.activeTurn?.quiescence),
+        completed: Boolean(control?.completion), shutdown: checkpoint?.controlledRuntime?.shutdown?.state,
+        stopAttested: Boolean((task.payload as { runnerControlledStop?: unknown } | undefined)?.runnerControlledStop),
+        recovery: recovery ? Object.entries(categories).find(([, pattern]) => pattern.test(recovery))?.[0] ?? "other" : "none",
+      })}\n`);
+      budget.throwIfAborted();
+    }
+    try {
+      await sleep(250, undefined, { signal: budget });
+    } catch (error) {
+      if (!controlledRebase || !budget.aborted) throw error;
+    }
+  }
+}
+
+async function verifyIssuePlan() {
   const initial = await command("/plan revise Draft an implementation plan.", 101, "COMPLETED");
   const initialArtifact = await store.getIssuePlanArtifactForTask(initial.id);
   assert(initialArtifact);
@@ -675,10 +803,26 @@ try {
     }
     console.log(`${ax ? "AX" : "Docker"} Issue fixture completed image=${image} base=${git.head} drafts=1`);
   }
+}
+
+try {
+  if (rebase) await verifyRebase();
+  else await verifyIssuePlan();
 } catch (error) {
   failedScenario = true;
   const category = error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name) ? "deadline" : failure;
   writeSync(1, `issue-plan-fixture failure step=${step} category=${category}\n`);
+  const wireAddress = process.env.FIXTURE_NATIVE_RECEIPT_ADDRESS;
+  if (controlledRebase && wireAddress && /^127[.]0[.]0[.]1:[0-9]+$/.test(wireAddress)) {
+    const wire = await fetch(`http://${wireAddress}/diagnostics`, { signal: AbortSignal.timeout(2_000) })
+      .then(response => response.json()).catch(() => undefined) as Record<string, unknown> | undefined;
+    if (wire) {
+      const fields = ["connect", "denied", "tls", "postResponses", "unauthorized", "rebaseToolCalls", "rebaseToolResults"];
+      writeSync(1, `ax-rebase native-wire ${JSON.stringify(Object.fromEntries(
+        fields.map(key => [key, Number.isSafeInteger(wire[key]) ? wire[key] : null]),
+      ))}\n`);
+    }
+  }
   if (releaseStage) {
     const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
     const grpcCode = typeof code === "number" && Number.isInteger(code) && code >= 1 && code <= 16 ? code : null;

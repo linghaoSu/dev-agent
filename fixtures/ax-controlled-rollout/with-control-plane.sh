@@ -53,6 +53,9 @@ if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
     node scripts/e2e-bundle-fake-codex.mjs "$tmp/image/issue-fixture/fake-codex"
   fi
 fi
+if [[ "${FIXTURE_AX_REBASE:-}" == 1 ]]; then
+  install -m 0755 fixtures/docker-issue-plan/rebase-agent.mjs "$tmp/image/issue-fixture/rebase-agent"
+fi
 if [[ "${FIXTURE_AX_PLAYWRIGHT:-}" == 1 ]]; then
   test -n "${AX_ISSUE_PLAN_HOST:-}"
   install -m 0755 fixtures/docker-issue-plan/playwright-agent.mjs "$tmp/image/issue-fixture/playwright-agent"
@@ -126,10 +129,14 @@ docker run --pull=never --rm --network none --read-only --cap-drop ALL \
 
 
 socks_wire=false
+rebase_wire=false
 wire_receipt_port=8080
 egress='{"hostnames":["native-wire.ax-controlled-rollout.svc.cluster.local"]}'
 if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
   egress="$(jq -nc --arg cidr "$AX_ISSUE_PLAN_HOST/32" '{cidrs:[$cidr]}')"
+  if [[ "${FIXTURE_AX_CONTROLLED_REBASE:-}" == 1 ]]; then
+    rebase_wire=true
+  fi
 fi
 if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
   kubectl_kind -n "$namespace" create configmap synthetic-git-code --from-file=git-fixture.mjs="$fixture_source/git-fixture.mjs"
@@ -183,7 +190,7 @@ spec:
   selector: {app: native-wire}
   ports: [{port: 8080}]
 YAML
-if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
+if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 || "$rebase_wire" == true ]]; then
   socks_wire=true
   wire_receipt_port=8081
   # The Guest connects to this disposable SOCKS Service. Its response is
@@ -203,7 +210,11 @@ if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
     process.stdout.write(spec.clusterIP);
   ')
   export FIXTURE_PROXY_SERVICE_CIDR="$fixture_proxy_service_ip/32"
-  printf -v egress '{"hostnames":["git-fixture.ax-controlled-rollout.svc.cluster.local"],"cidrs":["%s"]}' "$FIXTURE_PROXY_SERVICE_CIDR"
+  if [[ "$rebase_wire" == true ]]; then
+    egress="$(jq -nc --arg git "$AX_ISSUE_PLAN_HOST/32" --arg proxy "$FIXTURE_PROXY_SERVICE_CIDR" '{cidrs:[$git,$proxy]}')"
+  else
+    printf -v egress '{"hostnames":["git-fixture.ax-controlled-rollout.svc.cluster.local"],"cidrs":["%s"]}' "$FIXTURE_PROXY_SERVICE_CIDR"
+  fi
 fi
 cat <<YAML | kubectl_kind -n "$namespace" create -f -
 apiVersion: apps/v1
@@ -221,7 +232,7 @@ spec:
         - name: native-wire
           image: $AX_RUNNER_IMAGE
           command: ["node", "--input-type=module", "-e"]
-          args: ['const { startNativeWire } = await import("/opt/fixture/native-wire.mjs"); await startNativeWire("0.0.0.0", { socks: $socks_wire });']
+          args: ['const { startNativeWire } = await import("/opt/fixture/native-wire.mjs"); await startNativeWire("0.0.0.0", { socks: $socks_wire, rebase: $rebase_wire });']
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
           readinessProbe: {httpGet: {path: /receipt, port: $wire_receipt_port}}
           volumeMounts:
@@ -373,6 +384,11 @@ if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 || -n "${AX_ISSUE_PLAN_HOST:-}"
   cp "$fixture_source/check-egress.go" "$GITHUB_WORKSPACE/substrate/controlled-rollout-check-egress.go"
   (cd "$GITHUB_WORKSPACE/substrate" && timeout --kill-after=5s 90s go build -o "$tmp/check-egress" controlled-rollout-check-egress.go)
   timeout --kill-after=5s 30s "$tmp/check-egress" --initialize
+fi
+if [[ "$rebase_wire" == true ]]; then
+  unset AX_HTTP_PROXY
+  (umask 077; printf '%s\n' 'socks5h://native-wire.ax-controlled-rollout.svc.cluster.local:8080' > "$tmp/synthetic-socks")
+  export AX_SOCKS_PROXY_FILE="$tmp/synthetic-socks"
 fi
 "$@"
 if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then

@@ -29,6 +29,22 @@ function stream(replyText = answer) {
   ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 }
 
+const rebaseCallId = "call_fixture_rebase";
+function rebaseToolStream(target) {
+  const item = { id: "fc_fixture_rebase", type: "function_call", name: "exec_command", call_id: rebaseCallId,
+    arguments: JSON.stringify({ cmd: `git rebase ${target}` }), status: "completed" };
+  const response = { id: "resp_fixture_rebase", object: "response", status: "completed", model, output: [item],
+    usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } };
+  return [
+    { type: "response.created", response: { ...response, output: [] } },
+    { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "", status: "in_progress" } },
+    { type: "response.function_call_arguments.delta", item_id: item.id, output_index: 0, delta: item.arguments },
+    { type: "response.function_call_arguments.done", item_id: item.id, output_index: 0, arguments: item.arguments },
+    { type: "response.output_item.done", output_index: 0, item },
+    { type: "response.completed", response },
+  ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
+}
+
 const socksHello = Buffer.from([5, 1, 0]);
 const socksHostname = Buffer.from("api.openai.com");
 const socksReply = status => Buffer.from([5, status, 0, 1, 0, 0, 0, 0, 0, 0]);
@@ -94,13 +110,14 @@ function createSocksResponder(upstream, wire, connections) {
   });
 }
 
-export async function startNativeWire(host = "0.0.0.0", { socks = false } = {}) {
+export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase = false } = {}) {
   let responseCount = 0;
   const wire = {
     connect: 0, denied: 0, deniedProtocol: 0, deniedHostname: 0, deniedPort: 0,
     deniedExpectedModel: 0, deniedKnownTelemetry: 0, deniedAlternateModel: 0, deniedOtherHostname: 0,
     tls: 0, tlsErrors: 0, tlsHttp1OrDefault: 0, requests: 0, postResponses: 0,
     postModelMatch: 0, postResponseCreateType: 0, webttyRequests: 0, unauthorized: 0,
+    rebaseToolCalls: 0, rebaseToolResults: 0,
     upgrades: 0, upgradeResponses: 0, upgradeAuthenticated: 0,
     upgradeWebSocket13: 0, upgradeUnexpectedBytes: 0, upgrade426Flushed: 0,
     upgradeCleanClose: 0, upgradeUncleanClose: 0,
@@ -127,6 +144,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false } = {}) 
     // The complete bounded body is inspected only for fixed comparisons.
     // The counters never contain a prompt, header, hostname or model string.
     let replyText = answer;
+    let replyStream;
     try {
       const requestText = Buffer.concat(body).toString("utf8");
       const parsed = JSON.parse(requestText);
@@ -134,11 +152,22 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false } = {}) 
         wire.webttyRequests++;
         replyText = "WEBTTY_FIXTURE_RESPONSE";
       }
+      if (rebase && Array.isArray(parsed?.input)) {
+        const returned = parsed.input.some(item => item?.type === "function_call_output" && item.call_id === rebaseCallId);
+        const target = requestText.match(/Frozen target commit: ([a-f0-9]{40})/)?.[1];
+        if (returned) {
+          wire.rebaseToolResults++;
+          replyText = "rebase 候选已准备: 本地变基已执行。";
+        } else if (target && requestText.includes("The Worker publishes the verified source branch")) {
+          wire.rebaseToolCalls++;
+          replyStream = rebaseToolStream(target);
+        }
+      }
       if (parsed?.model === model) wire.postModelMatch++;
       if (parsed?.type === "response.create") wire.postResponseCreateType++;
     } catch { /* Preserve the fixture's existing HTTP response. */ }
     responseCount++;
-    reply.writeHead(200, { "content-type": "text/event-stream" }).end(stream(replyText));
+    reply.writeHead(200, { "content-type": "text/event-stream" }).end(replyStream ?? stream(replyText));
   });
   upstream.on("secureConnection", socket => {
     wire.tls++;

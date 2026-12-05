@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { gunzipSync } from "node:zlib";
-import { existsSync, readFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import lifecycle from "./ax-lifecycle.cjs";
 import { checkPinnedHover } from "./hover.mjs";
@@ -12,7 +12,8 @@ let stopped;
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
 function checkRebaseLease(root, { head, base }) {
-  const repository = `${root}/rebase-writer`;
+  mkdirSync(`${root}/repositories`, { recursive: true, mode: 0o700 });
+  const repository = `${root}/repositories/rebase-writer`;
   const recipient = `${root}/rebase-recipient.git`;
   const sourceRef = "refs/heads/topic";
   const targetRef = "refs/heads/main";
@@ -32,6 +33,7 @@ function checkRebaseLease(root, { head, base }) {
   git(repository, "commit", "--quiet", "-m", "Advance target with an unrelated change");
   const target = git(repository, "rev-parse", "HEAD");
   git(repository, "remote", "add", "recipient", recipient);
+  git(repository, "remote", "set-url", "origin", recipient);
   git(repository, "push", "--quiet", "recipient", `${base}:${sourceRef}`, `${target}:${targetRef}`);
   const stale = readSource();
   assert.equal(stale, base);
@@ -53,6 +55,39 @@ function checkRebaseLease(root, { head, base }) {
   assert.notEqual(candidate, source);
   assert.equal(git(repository, "rev-parse", "HEAD^"), target);
   assert.equal(git(repository, "diff", "--binary", target, candidate), git(repository, "diff", "--binary", base, source));
+  const proveCandidate = (name, facts) => {
+    const receipt = `${root}/state/.ci-agent/executions/${name}/workspace.json`;
+    const proof = spawnSync(process.execPath, ["/fixture/workspace.mjs", "operate", root, receipt], {
+      input: JSON.stringify({ config: input.config, operation: { kind: "rebaseCandidateProof", workspacePath: repository,
+        sourceBranch: "topic", sourceSha: source, targetSha: target, ...facts } }),
+      encoding: "utf8", timeout: 10_000,
+    });
+    return { proof, receipt };
+  };
+  const wrongTarget = proveCandidate("rebase-wrong-target", { targetSha: source });
+  assert.equal(wrongTarget.proof.status, 1);
+  assert.match(wrongTarget.proof.stderr, /does not contain the frozen target/);
+  const verified = proveCandidate("rebase-candidate", {});
+  assert.equal(verified.proof.status, 0, verified.proof.stderr);
+  const candidateTree = git(repository, "rev-parse", `${candidate}^{tree}`);
+  assert.deepEqual(JSON.parse(readFileSync(verified.receipt, "utf8")), { version: 1, kind: "rebaseCandidateProof",
+    value: { sourceBranch: "topic", sourceSha: source, targetSha: target, candidateSha: candidate, candidateTree } });
+  const publishCandidate = (name, facts = {}) => {
+    const receipt = `${root}/state/.ci-agent/executions/${name}/workspace.json`;
+    const project = { id: 101, pathWithNamespace: "rebase-recipient" };
+    const publication = spawnSync(process.execPath, ["/fixture/workspace.mjs", "operate", root, receipt], {
+      input: JSON.stringify({ config: { ...input.config, gitlabUrl: root }, operation: { kind: "publishVerifiedRebase", input: {
+        sourceProject: project, targetProject: project, workspacePath: repository, sourceBranch: "topic", targetBranch: "main",
+        sourceSha: source, targetSha: target, candidateSha: candidate, candidateTree,
+        auth: { token: "synthetic-fixture-token", username: "oauth2" }, ...facts,
+      } } }), encoding: "utf8", timeout: 10_000,
+    });
+    return { publication, receipt };
+  };
+  const stalePublication = publishCandidate("rebase-publish-stale", { sourceSha: stale });
+  assert.equal(stalePublication.publication.status, 1);
+  assert.match(stalePublication.publication.stderr, /remote source or target changed/);
+  assert.deepEqual(readUpdates(), []);
   const push = expected => spawnSync("git", ["push", "--porcelain", `--force-with-lease=${sourceRef}:${expected}`,
     "recipient", `HEAD:${sourceRef}`], { cwd: repository, encoding: "utf8", timeout: 10_000, env: { ...process.env, LC_ALL: "C" } });
 
@@ -67,7 +102,6 @@ function checkRebaseLease(root, { head, base }) {
   // remote accepted the update and before the fixture records an outcome.
   const intentFile = `${root}/rebase-intent.json`;
   const resultFile = `${root}/rebase-result.json`;
-  const candidateTree = git(repository, "rev-parse", `${candidate}^{tree}`);
   const intent = { sourceRef, targetRef, source, target, candidate, candidateTree };
   writeFileSync(intentFile, JSON.stringify(intent), { mode: 0o600, flag: "wx", flush: true });
   const interrupt = spawnSync(process.execPath, ["-e", `
@@ -103,6 +137,23 @@ function checkRebaseLease(root, { head, base }) {
   assert.deepEqual(recover(), intent);
   const updatesAfterRecovery = readUpdates();
   assert.deepEqual(updatesAfterRecovery, [`${source} ${candidate} ${sourceRef}`]);
+  const recovered = publishCandidate("rebase-publish-recovered");
+  assert.equal(recovered.publication.status, 0, recovered.publication.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(recovered.receipt, "utf8")).value, { headSha: candidate, alreadyPublished: true });
+  assert.deepEqual(readUpdates(), updatesAfterRecovery);
+
+  // Restore the isolated bare repo locally to exercise the production write path separately.
+  git(recipient, "update-ref", sourceRef, source, candidate);
+  git(repository, "config", "push.followTags", "true");
+  git(repository, "tag", "-a", "fixture-do-not-publish", "-m", "Remain local", candidate);
+  const published = publishCandidate("rebase-publish-first");
+  assert.equal(published.publication.status, 0, published.publication.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(published.receipt, "utf8")).value, { headSha: candidate, alreadyPublished: false });
+  assert.equal(readSource(), candidate);
+  assert.equal(readTarget(), target);
+  assert.deepEqual(readUpdates(), [...updatesAfterRecovery, ...updatesAfterRecovery]);
+  assert.equal(git(recipient, "tag", "--list"), "");
+
   return { source, target, candidate, candidateTree, stale, updateCount: updatesAfterRecovery.length,
     staleRejected: true, retryNoop: true, interruptedAfterPush: true, recoveredFromReadback: true };
 }

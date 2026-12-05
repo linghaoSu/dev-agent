@@ -5,7 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 
-export async function startIssueGitLab(root: string, includeMergeRequest = false, mergeRequestIid = 1, bindHost = "127.0.0.1") {
+export async function startIssueGitLab(root: string, includeMergeRequest = false, mergeRequestIid = 1, bindHost = "127.0.0.1", rebase = false) {
   const route = "/synthetic/project.git";
   const bare = join(root, route);
   const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", cwd: root }).trim();
@@ -20,6 +20,12 @@ export async function startIssueGitLab(root: string, includeMergeRequest = false
     git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-am", "Change the synthetic repository");
     git("checkout", "main");
   }
+  if (rebase) {
+    await writeFile(join(root, "target-only.txt"), "target-only change\n");
+    git("add", "target-only.txt");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-m", "Advance the rebase target");
+  }
+  const targetHead = git("rev-parse", "main");
   const head = includeMergeRequest ? git("rev-parse", "feature") : base;
   git("clone", "--bare", ".", bare);
   git("--git-dir", bare, "config", "http.receivepack", "true");
@@ -27,6 +33,9 @@ export async function startIssueGitLab(root: string, includeMergeRequest = false
   const path = "/api/v4/projects/1";
   const drafts: Array<Record<string, unknown>> = [];
   const notes: Array<{ id: number; body: string }> = [];
+  const revision = (branch: string) => git("--git-dir", bare, "rev-parse", `refs/heads/${branch}`);
+  const mrPath = `${path}/merge_requests/${mergeRequestIid}`;
+  let authorizedPushes = 0;
   let origin: string;
   const server = createServer(async (request, reply) => {
     try {
@@ -47,23 +56,31 @@ export async function startIssueGitLab(root: string, includeMergeRequest = false
           ["/api/v4/user"]: { id: 2, username: "fixture-bot" },
         };
         if (includeMergeRequest) {
-          const mrPath = `${path}/merge_requests/${mergeRequestIid}`;
-          supplied[mrPath] = { iid: mergeRequestIid, title: "Synthetic retained review", state: "opened", sha: head,
+          const currentHead = rebase ? revision("feature") : head;
+          supplied[mrPath] = { id: mergeRequestIid, project_id: 1, iid: mergeRequestIid, title: "Synthetic retained review", state: "opened", sha: currentHead,
             source_branch: "feature", target_branch: "main", source_project_id: 1, target_project_id: 1,
-            diff_refs: { head_sha: head, base_sha: base, start_sha: base } };
+            diff_refs: { head_sha: currentHead, base_sha: base, start_sha: targetHead } };
           for (const resource of ["notes", "discussions", "commits", "versions", "diffs"]) supplied[`${mrPath}/${resource}`] = [];
+          if (rebase) {
+            supplied[`${mrPath}/notes`] = notes;
+            for (const branch of ["feature", "main"]) {
+              supplied[`${path}/repository/branches/${branch}`] = { name: branch, commit: { id: revision(branch) },
+                can_push: request.headers.authorization === "Bearer synthetic-oauth" };
+            }
+          }
         }
         if (Object.hasOwn(supplied, url.pathname)) return json(reply, supplied[url.pathname]);
       }
-      if (request.method === "POST" && url.pathname === `${path}/issues/7/notes`) {
+      const notePath = rebase ? `${mrPath}/notes` : `${path}/issues/7/notes`;
+      if (request.method === "POST" && url.pathname === notePath) {
         const input = await readBody(request);
         assert.equal(typeof input.body, "string");
         const note = { id: 1000 + notes.length, body: input.body as string };
         notes.push(note);
         return json(reply, note, 201);
       }
-      if (request.method === "PUT" && url.pathname.startsWith(`${path}/issues/7/notes/`)) {
-        const note = notes.find(entry => url.pathname === `${path}/issues/7/notes/${entry.id}`);
+      if (request.method === "PUT" && url.pathname.startsWith(notePath + "/")) {
+        const note = notes.find(entry => url.pathname === notePath + "/" + entry.id);
         if (!note) return reply.writeHead(404).end();
         const input = await readBody(request);
         assert.equal(typeof input.body, "string");
@@ -87,6 +104,11 @@ export async function startIssueGitLab(root: string, includeMergeRequest = false
       const service = url.searchParams.get("service");
       if (request.method === "GET" && url.pathname === `${route}/info/refs` && (service === upload || service === receive) ||
           request.method === "POST" && (url.pathname === `${route}/${upload}` || url.pathname === `${route}/${receive}`)) {
+        if (rebase && (service === receive || url.pathname.endsWith("/" + receive))) {
+          const authorization = "Basic " + Buffer.from("oauth2:synthetic-oauth").toString("base64");
+          if (request.headers.authorization !== authorization) return reply.writeHead(401, { "www-authenticate": 'Basic realm="fixture"' }).end();
+          if (request.method === "POST") authorizedPushes += 1;
+        }
         return gitHttp(request, reply, root, url);
       }
       reply.writeHead(404).end();
@@ -99,7 +121,7 @@ export async function startIssueGitLab(root: string, includeMergeRequest = false
   const address = server.address();
   assert(address && typeof address === "object");
   origin = `http://${bindHost}:${address.port}`;
-  return { origin, head, drafts, notes, show: (branch: string, file: string) => git("--git-dir", bare, "show", `${branch}:${file}`),
+  return { origin, head, targetHead, revision, get authorizedPushes() { return authorizedPushes; }, drafts, notes, show: (branch: string, file: string) => git("--git-dir", bare, "show", `${branch}:${file}`),
     close: () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) };
 }
 

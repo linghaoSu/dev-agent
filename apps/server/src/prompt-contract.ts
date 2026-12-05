@@ -499,11 +499,14 @@ export function renderAutoFixTriggerContext(task: Task): string {
 export function renderCiRebaseTriggerContext(task: Task): string {
   const payload = task.payload;
   const rebase = isRecord(payload) && isRecord(payload["ciRebase"]) ? payload["ciRebase"] : undefined;
+  const targetHeadSha = stringValue(rebase?.["targetHeadSha"]);
   return [
     "CI rebase trigger:",
     `- Source branch: ${stringValue(rebase?.["sourceBranch"]) ?? task.mergeRequest?.sourceBranch ?? "unknown"}`,
     `- Target branch: ${stringValue(rebase?.["targetBranch"]) ?? task.mergeRequest?.targetBranch ?? "unknown"}`,
     `- Target remote ref: ${stringValue(rebase?.["targetRemoteRef"]) ?? (task.mergeRequest ? `refs/remotes/origin/${task.mergeRequest.targetBranch}` : "unknown")}`,
+    targetHeadSha && /^[a-f0-9]{40}$/.test(targetHeadSha)
+      ? `- Frozen target commit: ${targetHeadSha}. Use this exact commit as the rebase upstream.` : undefined,
     stringValue(rebase?.["actorUsername"]) ? `- Actor: @${stringValue(rebase?.["actorUsername"])}` : undefined,
     stringValue(rebase?.["noteId"]) ? `- Note: ${stringValue(rebase?.["noteId"])}` : undefined,
   ].filter(Boolean).join("\n");
