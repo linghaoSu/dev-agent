@@ -6,8 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
+import { loadConfig } from "../../apps/server/src/config.ts";
 import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import type { GitLabReporter } from "../../apps/server/src/reporter.ts";
+import { createAgentRunner } from "../../apps/server/src/runner-backend.ts";
+import { Worker } from "../../apps/server/src/worker.ts";
+import { finalAssistantMessage, parseAgentTranscript } from "../../packages/shared/src/agent-transcript.ts";
 import { createSecretRedactor } from "../../packages/shared/src/secret-redaction.ts";
+import type { AgentLog } from "../../packages/shared/src/types.ts";
 import { consumeRetainedExecReceipt, createRetainedExecTextDecoder } from "../../apps/server/src/runtime/docker/retained-exec-consumption.ts";
 import { createLocalDockerControlledDriver } from "../../apps/server/src/task-control-runtime.ts";
 import { captureRetainedExecOutput, createRetainedExecReceipts, retainedExecCommandHash, type RetainedExecBinding } from "../../apps/server/src/runtime/docker/retained-exec-receipt.ts";
@@ -141,6 +147,108 @@ async function readResult(spool: string, binding: RetainedExecBinding, owner: st
   assert.deepEqual(await bindingFor(binding.taskId), binding);
   return createRetainedExecReceipts(spool, engine, limit).read(binding, assertHeld);
 }
+
+async function verifyRecoveredReport(spool: string, containerId: string, workspacePath: string,
+  mergeRequestIid: number, outcome: "REPORTED" | "SUPPRESSED" | "FAILED_FINAL") {
+  const headSha = "c".repeat(40);
+  const projectId = 171;
+  const { task: reservation } = await store.reserveMergeRequestReviewTask({
+    trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" },
+    project: { id: projectId, pathWithNamespace: "synthetic/project" },
+    mergeRequest: { iid: mergeRequestIid, title: "Report fixture", sourceBranch: "fixture", targetBranch: "main" },
+    payload: { runnerRoute: "docker" }, containerId, headSha, workspacePath,
+  });
+  const originalOwner = "report-fixture-owner";
+  const running = await claim(reservation.id, originalOwner);
+  assert(running?.generation);
+  const usage = `${JSON.stringify({ type: "turn.completed", usage: { input_tokens: 15, output_tokens: 3, total_tokens: 18 } })}\n`;
+  const answer = `${JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: `审查结果 ${secret}` } })}\n`;
+  const stderr = "diagnostic\0\n";
+  const args = ["/usr/local/bin/node", "-e", [
+    `process.stdout.write(${JSON.stringify(usage + answer.slice(0, -8))});`,
+    `process.stderr.write(${JSON.stringify(stderr)});`,
+    `process.stdout.write(${JSON.stringify(answer.slice(-8))});`,
+  ].join("\n")];
+  const imageId = (await engine.inspectContainer(containerId)).Image;
+  const execId = await engine.createExec(containerId, args, cwd, false, true);
+  const binding = { taskId: running.id, originalOwner, containerId, imageId, execId,
+    commandHash: retainedExecCommandHash(args), workspacePath, headSha };
+  const { originalOwner: runOwner, ...execution } = binding;
+  const intent = { ...execution, runOwner, containerName: containerId };
+  assert(await store.recordDockerRetainedExecution(intent));
+  const output = captureRetainedExecOutput(() => {}, limit);
+  await engine.runAttachedOutput(execId, { signal: AbortSignal.timeout(8_000) }, output.observe);
+  const result = output.result();
+  assert(result);
+  await wait("report fixture Engine exit", async () => (await engine.inspectExec(execId)).Running ? undefined : true);
+  const receipts = createRetainedExecReceipts(spool, engine, limit);
+  await receipts.publish(binding, result);
+  // The original Worker persisted one billable usage frame and partial output.
+  await store.addLog(running.id, "stdout", usage);
+  await store.addLog(running.id, "stdout", "partial live transcript\n");
+  const liveLogs = await store.getLogs(running.id);
+  const usageCount = () => db.tokenUsageEvent.count({ where: { taskId: running.id } });
+  assert.equal(await usageCount(), 1);
+  assert.equal(await db.$executeRaw`UPDATE "Task" SET "runClaimUntil" = TIMESTAMP '1970-01-01' WHERE id = ${running.id}`, 1);
+  const replacementOwner = "report-fixture-replacement";
+  assert(await claim(running.id, replacementOwner));
+  const completedAt = (await databaseClock(db)).toISOString();
+  const recovery = {
+    db: storeClient, receipts, intent, runOwner: replacementOwner, assertHeld: async () => {},
+    redactor: createSecretRedactor([secret]),
+    finalizeReview: { status: "COMPLETED" as const, generation: running.generation, completedAt },
+  };
+  await assert.rejects(consumeRetainedExecReceipt({ ...recovery, async apply() {
+    throw new Error("synthetic report preparation failure");
+  } }), /synthetic report preparation failure/u);
+  const transcriptCount = () => db.dockerRetainedReviewTranscript.count({ where: { taskId: running.id } });
+  assert.equal(await transcriptCount(), 0);
+  assert.equal(await store.getRetainedDockerReviewReportLogs(running), undefined);
+  assert.equal((await store.getTask(running.id))?.status, "RUNNING");
+  const consumed = await consumeRetainedExecReceipt({ ...recovery, async apply() {} });
+  assert(typeof consumed === "object" && consumed.finalized.shouldReport);
+  assert.equal(await store.updateTaskIfReportState({ id: running.id, reportStatus: "PENDING", reportAttempts: 1,
+    patch: { reportStatus: "FAILED_FINAL" }, cleanupRetainedDockerReviewTranscript: true }), undefined);
+  assert.equal(await transcriptCount(), 1);
+  await assert.rejects(store.getRetainedDockerReviewReportLogs({ ...running, generation: running.generation + 1 }), /transcript.*changed/u);
+  await rm(join(spool, `${execId}.json`));
+  if (outcome === "SUPPRESSED") {
+    assert.equal((await store.closeMergeRequestLifecycle(projectId, mergeRequestIid))?.status, "CLOSED");
+    assert.equal(await transcriptCount(), 1);
+  }
+
+  const delivered: AgentLog[][] = [];
+  const reporter = { async reportSuccess(_task: unknown, logs: AgentLog[]) {
+    delivered.push(logs);
+    if (outcome === "FAILED_FINAL") throw new Error("synthetic permanent GitLab error");
+    if (outcome === "REPORTED" && delivered.length === 1) throw new TypeError("synthetic GitLab retry");
+  } } as unknown as GitLabReporter;
+  const startReportWorker = () => new Worker(new PrismaTaskStore(storeClient), loadConfig({}), createAgentRunner(), reporter,
+    { enqueueReportRetry: async () => {} });
+  await startReportWorker().processReportRetry(running.id, new Date(completedAt));
+  if (outcome === "REPORTED") {
+    const retry = await store.getTask(running.id);
+    assert(retry?.reportStatus === "RETRY_SCHEDULED" && retry.nextReportAt);
+    assert.equal(await transcriptCount(), 1);
+    await startReportWorker().processReportRetry(running.id, new Date(retry.nextReportAt));
+    assert.equal(delivered.length, 2);
+    assert.deepEqual(delivered[0], delivered[1]);
+  } else {
+    assert.equal(delivered.length, outcome === "SUPPRESSED" ? 0 : 1);
+  }
+  assert.equal((await store.getTask(running.id))?.reportStatus, outcome);
+  assert.equal(await transcriptCount(), 0);
+  const logs = delivered[0];
+  if (logs) {
+    assert.deepEqual(logs.map(log => [log.stream, log.message]), [
+      ["stdout", usage + recovery.redactor.redact(answer)], ["stderr", stderr],
+    ]);
+    assert.equal(finalAssistantMessage(parseAgentTranscript(logs)), "审查结果 [REDACTED]");
+  }
+  assert.deepEqual((await store.getLogs(running.id)).filter(log => log.stream !== "system"), liveLogs);
+  assert.equal(await usageCount(), 1);
+}
+
 async function run() {
   const root = await mkdtemp(join(tmpdir(), "engine-exec-receipt-"));
   const workspace = join(root, "checkout"), spool = join(root, "private");
@@ -320,6 +428,9 @@ async function run() {
     assert.equal((await store.getTask(finishing.id))?.reportableGeneration, 1);
     assert.equal((await store.getLogs(finishing.id)).length, 1);
     assert.equal(await consumeRetainedExecReceipt({ ...finish, apply: refuse }), "fenced");
+    await verifyRecoveredReport(finalizedSpool, finalizingContainer, workspace, 3, "REPORTED");
+    await verifyRecoveredReport(finalizedSpool, finalizingContainer, workspace, 4, "SUPPRESSED");
+    await verifyRecoveredReport(finalizedSpool, finalizingContainer, workspace, 5, "FAILED_FINAL");
     const verbose = await engine.createExec(containerId,
       ["/usr/local/bin/node", "-e", "process.stdout.write(Buffer.alloc(8192)); process.stderr.write('done');"], cwd, false, true);
     const live = { stdout: 0, stderr: 0 };

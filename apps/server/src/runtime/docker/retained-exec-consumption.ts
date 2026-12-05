@@ -7,6 +7,7 @@ import type {
 } from "../../store.ts";
 import { withTransactionRetry } from "../../transaction-retry.ts";
 import type { createRetainedExecReceipts } from "./retained-exec-receipt.ts";
+import { encodeRetainedReviewTranscript } from "./retained-review-transcript.ts";
 
 type OutputStream = "stdout" | "stderr";
 
@@ -71,6 +72,8 @@ export async function consumeRetainedExecReceipt(input: ReceiptConsumption & { f
   // across any two observed Engine frames. No raw output enters the transaction.
   const output = { receiptDigest, exitCode: proof.exitCode, stdout: input.redactor.redact(proof.stdout.toString("utf8")),
     stderr: input.redactor.redact(proof.stderr.toString("utf8")) };
+  const transcript = finalizeReview?.status === "COMPLETED" ? encodeRetainedReviewTranscript(output) : undefined;
+  if (finalizeReview?.status === "COMPLETED" && !transcript) return "fenced";
   const expected = JSON.stringify(intent);
   const mark = JSON.stringify({ receiptDigest, exitCode: proof.exitCode });
   return withTransactionRetry(() => db.$transaction<"applied" | "fenced" | FinalizedReceipt>(async tx => {
@@ -108,6 +111,11 @@ export async function consumeRetainedExecReceipt(input: ReceiptConsumption & { f
       taskId: intent.taskId, runOwner, status: finalizeReview.status,
       completedAt: finalizeReview.completedAt, errorMessage: finalizeReview.errorMessage,
     });
+    if (finalized?.task.status === "COMPLETED" && finalized.shouldReport && finalizeReview && transcript) {
+      await tx.$queryRaw`INSERT INTO "DockerRetainedReviewTranscript" ("taskId", generation, "headSha", "receiptDigest", stdout, stderr)
+        VALUES (${intent.taskId}, ${finalizeReview.generation}::integer, ${intent.headSha}, ${receiptDigest}, ${transcript.stdout}, ${transcript.stderr})
+        RETURNING "taskId"`;
+    }
     await input.apply(tx, output, finalized);
     const [clock] = await tx.$queryRaw<Array<{ active: boolean }>>`SELECT ${claim.deadline}::timestamp > (clock_timestamp() AT TIME ZONE 'UTC') AS active`;
     if (!clock?.active) throw new Error("Worker lease expired before retained Docker receipt commit");

@@ -5,7 +5,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ObserveBoundRetainedExec } from "@ci-agent/runner";
 
-const totalOutputLimit = 3 * 1024 * 1024;
+export const retainedExecOutputLimit = 3 * 1024 * 1024;
 const hash = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 const isFullId = (value: string) => /^[0-9a-f]{64}$/.test(value);
 
@@ -43,9 +43,9 @@ export function retainedExecCommandHash(command: readonly string[]): string {
 /** Forward the entire live stream. An overflow invalidates only the private
  * recovery copy, leaving the caller's normal stream and exit intact. */
 export function captureRetainedExecOutput(
-  forward: (source: "stdout" | "stderr", chunk: Buffer) => void | Promise<void>, limit = totalOutputLimit,
+  forward: (source: "stdout" | "stderr", chunk: Buffer) => void | Promise<void>, limit = retainedExecOutputLimit,
 ) {
-  if (!Number.isSafeInteger(limit) || limit <= 0 || limit > totalOutputLimit) throw new Error("Invalid retained exec output budget");
+  if (!Number.isSafeInteger(limit) || limit <= 0 || limit > retainedExecOutputLimit) throw new Error("Invalid retained exec output budget");
   const chunks = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
   let bytes = 0;
   return {
@@ -64,9 +64,9 @@ export function captureRetainedExecOutput(
   };
 }
 
-export function createRetainedExecReceipts(root: string, engine: RetainedExecEngine, limit = totalOutputLimit) {
+export function createRetainedExecReceipts(root: string, engine: RetainedExecEngine, limit = retainedExecOutputLimit) {
   if (!path.isAbsolute(root) || path.resolve(root) !== root ||
-      !Number.isSafeInteger(limit) || limit <= 0 || limit > totalOutputLimit) throw new Error("Invalid retained exec spool");
+      !Number.isSafeInteger(limit) || limit <= 0 || limit > retainedExecOutputLimit) throw new Error("Invalid retained exec spool");
   const encodedLimit = Math.ceil(limit / 3) * 4 + 16_384;
 
   async function receiptFile(binding: RetainedExecBinding): Promise<string> {
