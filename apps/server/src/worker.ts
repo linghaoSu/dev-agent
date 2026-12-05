@@ -7364,7 +7364,7 @@ export class Worker {
     if (finalized.task.status === "SUPERSEDED") {
       await this.enqueueFollowUpTask(task.id, finalized.followUpTaskId);
       await this.scheduleTerminalStatusNoteUpdate(task.id, "SUPERSEDED", "Superseded by newer merge request head");
-    } else if (finalized.task.status === "COMPLETED" && finalized.shouldReport) {
+    } else if (isReportableStatus(finalized.task.status) && finalized.shouldReport) {
       try {
         await this.preparation.enqueueReportRetry?.(task.id, 0);
       } catch {

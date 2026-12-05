@@ -726,6 +726,7 @@ export class DockerAgentRunner implements AgentRunner {
     options.abortSignal?.throwIfAborted();
     const env = dockerEnvEntries(options.env, undefined).map(([name, value]) => `${name}=${value}`);
     let unregister: (() => void) | undefined;
+    let uncertainExecution = true;
     try {
       // A lost create response does not prove absence. From this point through
       // receipt publication, leave the original retained execution unconfirmed.
@@ -740,21 +741,23 @@ export class DockerAgentRunner implements AgentRunner {
         }
         return actual;
       };
-      if ((await inspect()).Running || !await options.beforeRetainedDispatch?.({ ...identity, engine: { execId, commandHash: hash } })) {
-        throw new RetainedDockerExecUnconfirmedError();
+      if ((await inspect()).Running) throw new RetainedDockerExecUnconfirmedError();
+      // An exact non-running Exec has no output to recover before Start.
+      uncertainExecution = false;
+      if (!await options.beforeRetainedDispatch?.({ ...identity, engine: { execId, commandHash: hash } })) {
+        throw new Error("Retained Docker execution dispatch was not authorized");
       }
       const stream = new AbortController();
-      let dispatched = false;
       unregister = this.registerExecution(options.taskId, { cancel: () => {
         if (stream.signal.aborted) return;
         stream.abort();
-        if (dispatched) terminateContainerTask(containerId, executionNameOf(options));
+        if (uncertainExecution) terminateContainerTask(containerId, executionNameOf(options));
       } }, options.abortSignal);
       stream.signal.throwIfAborted();
       const observer = this.observeBoundRetainedExec?.(
         { ...identity, taskId: options.taskId, execId, commandHash: hash }, options.receiptRedactor,
       );
-      dispatched = true;
+      uncertainExecution = true;
       await engine.runAttachedOutput(execId, { stdin: options.prompt, signal: stream.signal }, (source, data) => {
         observer?.observe(source, data);
         if (source === "stdout") events.onStdout(String(data));
@@ -769,7 +772,8 @@ export class DockerAgentRunner implements AgentRunner {
         await observer.complete(result.ExitCode);
       }
       return result.ExitCode;
-    } catch {
+    } catch (error) {
+      if (!uncertainExecution) throw error;
       throw new RetainedDockerExecUnconfirmedError();
     } finally { unregister?.(); }
   }

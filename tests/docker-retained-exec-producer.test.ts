@@ -8,7 +8,7 @@ import {
 } from "../apps/server/src/runtime/docker/retained-exec-receipt.ts";
 import { DockerAgentRunner, RetainedDockerExecUnconfirmedError, type RetainedDockerEngine } from "../packages/runner/src/docker-runner.ts";
 
-it.each(["complete", "original redactor", "lost create response", "binding refused", "interrupted", "wrong execution", "changed exit"] as const)(
+it.each(["complete", "original redactor", "lost create response", "binding refused", "binding failed", "interrupted", "wrong execution", "changed exit"] as const)(
   "writes only a complete, exactly inspected retained Docker receipt (%s)",
   async scenario => {
     const spool = await realpath(await mkdtemp(path.join(os.tmpdir(), "retained-exec-producer-")));
@@ -20,7 +20,8 @@ it.each(["complete", "original redactor", "lost create response", "binding refus
       const secret = "synthetic-original-task-token";
       const sealed = scenario === "original redactor";
       const complete = sealed || scenario === "complete";
-      const beforeAttach = scenario === "lost create response" || scenario === "binding refused";
+      const bindingFailed = scenario === "binding refused" || scenario === "binding failed";
+      const beforeAttach = scenario === "lost create response" || bindingFailed;
       const stdout = sealed ? Buffer.from(`查 ${secret}`) : Buffer.from([0xe6, 0x9f, 0xa5]);
       const split = sealed ? Buffer.byteLength("查 synthetic-") : 1;
       const stderr = Buffer.from("diagnostic");
@@ -76,6 +77,7 @@ it.each(["complete", "original redactor", "lost create response", "binding refus
         ...(sealed ? { receiptRedactor: createSecretRedactor([secret]) } : {}),
         async beforeRetainedDispatch(identity) {
           steps.push("bind");
+          if (scenario === "binding failed") throw new Error("The binding store is unavailable");
           if (!identity.engine || scenario === "binding refused") return false;
           binding = {
             taskId, originalOwner: "worker-one", containerId, imageId, execId: identity.engine.execId,
@@ -88,6 +90,9 @@ it.each(["complete", "original redactor", "lost create response", "binding refus
       if (complete) {
         await expect(run).resolves.toBe(23);
         expect(steps).toEqual(["inspect", "bind", "attach", "eof", "inspect", "read binding", "inspect"]);
+      } else if (bindingFailed) {
+        await expect(run).rejects.toThrow(scenario === "binding refused"
+          ? "Retained Docker execution dispatch was not authorized" : "The binding store is unavailable");
       } else {
         await expect(run).rejects.toBeInstanceOf(RetainedDockerExecUnconfirmedError);
       }

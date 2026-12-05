@@ -130,7 +130,7 @@ export async function prepareDockerRetainedExecAssembly(input: {
         db, receipts, intent, runOwner, apply: async () => {},
         // This reader accepts only a version-two receipt sealed by the original owner.
         redactor: inertSecretRedactor,
-        finalizeReview: { status: "COMPLETED", generation, completedAt },
+        finalizeReview: { status: "FROM_EXIT", generation, completedAt },
         assertHeld: async () => {
           signal.throwIfAborted();
           if (!isDeepStrictEqual(await readIntent(taskId, runOwner), bound)) {
