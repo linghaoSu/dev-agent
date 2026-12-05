@@ -225,11 +225,8 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
         }, startupSignal);
         const { process } = await guest.followProcess(workspace.taskRef, probe.processId, { timeoutMs, signal: startupSignal });
         startupSignal.throwIfAborted();
-        if (process.processId !== probe.processId || process.state !== "PROCESS_STATE_EXITED" ||
-            (process.exitCode !== 0 && process.exitCode !== 1)) {
-          throw new Error("AX could not confirm the Claude Code executable");
-        }
         if (process.exitCode === 1) throw new InteractiveExecutableUnavailableError();
+        if (process.exitCode !== 0) throw new Error("AX could not confirm the Claude Code executable");
       }
       metadata = { sessionId: input.sessionId, gitlabUserId: input.user.id, agent: input.task.agent, nativeMethod: launch.nativeMethod, actualProvider: launch.actualProvider ?? "default",
         ...(launch.proxyTokenHash ? { proxyTokenHash: launch.proxyTokenHash } : {}),
