@@ -21,3 +21,7 @@ export function buildClaudeCommand(mode: RunnerMode, executable = "claude", extr
   // Claude Code rejects `-p --output-format stream-json` without --verbose.
   return [...base, "-p", "--verbose", "--output-format", "stream-json"];
 }
+
+export function buildClaudeAuthCheckCommand(executable = "claude"): string[] {
+  return [executable, "doctor"];
+}
