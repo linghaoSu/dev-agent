@@ -17,6 +17,7 @@ export async function verifyConsoleReviewComparison(input: {
   signal: AbortSignal;
   publicBaseUrl: string;
   sourceUnavailable: boolean;
+  expectResume: boolean;
 }) {
   const { app, store, gitlabFixture } = input;
   const { from, to, signal } = input;
@@ -97,6 +98,10 @@ export async function verifyConsoleReviewComparison(input: {
   if (regeneratedTaskId) {
     assert.equal(generated.generationInfo?.trigger, "regenerate");
     console.log("Signed-in console reported the unavailable review sandbox and regenerated the pinned view cold");
+  } else if (input.expectResume) {
+    assert.equal(generated.generationInfo?.notResumed, undefined);
+    assert.equal(generated.content?.batch.summary, "Synthetic fact from the original review.");
+    console.log("Signed-in review view resumed the original fixed review conversation");
   } else {
     assert(generated.generationInfo?.notResumed?.reason, "A missing source session must be visible");
     console.log("Signed-in console generated the pinned review view and reported its cold fallback");

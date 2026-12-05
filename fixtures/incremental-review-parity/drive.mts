@@ -142,7 +142,8 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
       }
     }
     await verifyConsoleReviewComparison({ app, store, gitlabFixture, from: previousReview, to: reviewed, signal, publicBaseUrl: config.publicBaseUrl,
-      implementation: input.history.implementation, sourceUnavailable: runtime.kind === "ax" && input.scenario === "missing-head" });
+      implementation: input.history.implementation, expectResume: input.scenario === "indexed",
+      sourceUnavailable: runtime.kind === "ax" && input.scenario === "missing-head" });
     const closed = await submitWebhook(await gitlabFixture.closeMergeRequest());
     assert.equal(closed.statusCode, 200);
     assert.equal((closed.json() as { status?: string }).status, "lifecycle_closed");

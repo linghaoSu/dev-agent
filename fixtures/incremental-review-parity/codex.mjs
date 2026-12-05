@@ -1,7 +1,13 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, chownSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const reviewSessionId = "e08af742-6d0b-4d92-810e-42262086ce1a";
+const historyMarker = "Synthetic fact from the original review.";
+const sessionDir = () => join(process.env.CODEX_HOME ?? join(process.env.HOME, ".codex"), "sessions");
+const sessionFile = () => join(sessionDir(), `rollout-review-${reviewSessionId}.jsonl`);
 
 if (process.argv.includes("--version")) {
   console.log("codex-cli 0.0.0");
@@ -32,9 +38,18 @@ if (process.argv.includes("--version")) {
     const file = manifest.files[0];
     assert(file?.hunks.length);
     const hunkIds = manifest.files.flatMap(entry => entry.hunks.map(hunk => hunk.hunkId));
+    const resume = process.argv.indexOf("resume");
+    let summary = "This view organizes the original fixed review.";
+    if (resume !== -1) {
+      assert.equal(process.argv[resume + 1], reviewSessionId);
+      const records = readFileSync(sessionFile(), "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
+      assert.equal(records[0].payload.id, reviewSessionId);
+      assert.equal(records[1].payload.message, historyMarker);
+      summary = records[1].payload.message;
+    }
     const view = {
       schemaVersion: 1,
-      batch: { title: "Synthetic generated review view", summary: "This view organizes the original fixed review." },
+      batch: { title: "Synthetic generated review view", summary },
       units: [{
         unitId: "u1", title: "Updated calculation", tier: "agentic", tierReason: "Changes the return value",
         hunkIds, narrative: { facts: [{ text: "The return value changes.", evidenceId: "e1" }],
@@ -51,6 +66,19 @@ if (process.argv.includes("--version")) {
   const from = /^Incremental re-review: the previous review covered ([a-f0-9]{40})\./m.exec(prompt)?.[1] ?? null;
   const directCaller = /Read these direct callers of what changed, and report where the change breaks them:\n- src\/receipt\.ts \(/.test(prompt);
   // Guest Router can read the sandbox workspace but cannot read /tmp.
+  if (updated && from) {
+    const timestamp = new Date().toISOString();
+    mkdirSync(sessionDir(), { recursive: true, mode: 0o700 });
+    writeFileSync(sessionFile(), [
+      { timestamp, type: "session_meta", payload: { id: reviewSessionId, cwd: process.cwd(), source: "exec", originator: "codex_exec" } },
+      { timestamp, type: "event_msg", payload: { type: "agent_message", message: historyMarker } },
+    ].map(record => JSON.stringify(record)).join("\n") + "\n", { mode: 0o600 });
+    // Docker's test container runs as root, while the Worker reading this
+    // bind-mounted history runs as the GitHub runner user.
+    const { uid, gid } = statSync(sessionDir());
+    if (process.getuid() === 0 && uid !== 0) chownSync(sessionFile(), uid, gid);
+    console.log(JSON.stringify({ type: "thread.started", thread_id: reviewSessionId }));
+  }
   const receipts = process.cwd().startsWith("/workspace/.ci-agent-runtime/repositories/")
     ? "/workspace/incremental-review-receipts" : "/tmp/incremental-review-receipts";
   appendFileSync(receipts, JSON.stringify({ head, updated, from, directCaller }) + "\n");
