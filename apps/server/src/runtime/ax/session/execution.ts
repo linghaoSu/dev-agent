@@ -5,7 +5,7 @@ import { AxInteractiveProcess, type AxInteractiveGuest } from "@ci-agent/runner/
 import { recoverAxExecution, startAxInteractiveExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxSessionOutput } from "./output.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
-import { claimAxSessionRuntime, checkpointAxSessionRuntime, completeAxSessionCleanup, confirmedAxSessionTerminalSize, ownedAxSessionRuntime, readAxSessionCheckpoint, renewAxSessionRuntime, type AxSessionCheckpoint } from "../../../ax-session-runtime.ts";
+import { claimAxSessionRuntime, checkpointAxSessionRuntime, completeAxSessionCleanup, confirmedAxSessionTerminalSize, ownedAxSessionRuntime, readAxSessionCheckpoint, renewAxSessionRuntime, type AxSessionCheckpoint } from "./runtime.ts";
 import { readAxSessionTerminalModes } from "./replay.ts";
 import { createAxSessionTerminal, type PreparationDiagnostic } from "./terminal.ts";
 

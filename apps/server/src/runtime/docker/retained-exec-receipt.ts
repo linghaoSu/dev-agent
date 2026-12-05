@@ -29,7 +29,7 @@ type ExecOutput = { stdout: Buffer; stderr: Buffer };
 type ExecResult = ExecOutput & { exitCode: number };
 type EncodedStream = { encoded: string; sha256: string };
 interface StoredResult {
-  version: 1;
+  version: 1 | 2;
   binding: RetainedExecBinding;
   exitCode: number;
   stdout: EncodedStream;
@@ -64,7 +64,7 @@ export function captureRetainedExecOutput(
   };
 }
 
-export function createRetainedExecReceipts(root: string, engine: RetainedExecEngine, limit = retainedExecOutputLimit) {
+export function createRetainedExecReceipts(root: string, engine: RetainedExecEngine, limit = retainedExecOutputLimit, version: 1 | 2 = 1) {
   if (!path.isAbsolute(root) || path.resolve(root) !== root ||
       !Number.isSafeInteger(limit) || limit <= 0 || limit > retainedExecOutputLimit) throw new Error("Invalid retained exec spool");
   const encodedLimit = Math.ceil(limit / 3) * 4 + 16_384;
@@ -97,15 +97,27 @@ export function createRetainedExecReceipts(root: string, engine: RetainedExecEng
   }
 
   return {
+    version,
     /** Only the trusted observer that received complete attached Engine output may publish. */
-    async publish(binding: RetainedExecBinding, output: ExecOutput, observedExitCode?: number): Promise<void> {
+    async publish(binding: RetainedExecBinding, output: ExecOutput, observedExitCode?: number,
+      redactor?: Parameters<ObserveBoundRetainedExec>[1]): Promise<void> {
       const filename = await receiptFile(binding);
       if (output.stdout.length + output.stderr.length > limit) throw new Error("Retained exec output exceeded its budget");
       const exitCode = await inspectExit(binding);
       if (exitCode === undefined) throw new Error("Retained exec is still running");
       if (observedExitCode !== undefined && exitCode !== observedExitCode) throw new Error("Retained exec exit proof changed");
+      if (version === 2) {
+        if (!redactor) throw new Error("Retained exec receipt requires its original redactor");
+        // Only the full, inspected streams reach the redactor, and only its
+        // output reaches a file. Version one is for the private raw fixtures.
+        output = {
+          stdout: Buffer.from(redactor.redact(output.stdout.toString("utf8"))),
+          stderr: Buffer.from(redactor.redact(output.stderr.toString("utf8"))),
+        };
+        if (output.stdout.length + output.stderr.length > limit) return;
+      }
       const encode = (bytes: Buffer): EncodedStream => ({ encoded: bytes.toString("base64"), sha256: hash(bytes) });
-      const stored: StoredResult = { version: 1, binding, exitCode, stdout: encode(output.stdout), stderr: encode(output.stderr) };
+      const stored: StoredResult = { version, binding, exitCode, stdout: encode(output.stdout), stderr: encode(output.stderr) };
       const payload = JSON.stringify(stored);
       if (Buffer.byteLength(payload) > encodedLimit) throw new Error("Retained exec receipt exceeded its budget");
       const temporary = `${filename}.${randomUUID()}.partial`;
@@ -146,7 +158,7 @@ export function createRetainedExecReceipts(root: string, engine: RetainedExecEng
         if (offset !== entry.size) throw new Error("Retained exec receipt changed while reading");
         stored = JSON.parse(bytes.subarray(0, offset).toString("utf8")) as StoredResult;
       } finally { await file.close(); }
-      if (stored?.version !== 1 || !isDeepStrictEqual(stored.binding, binding)) throw new Error("Retained exec receipt binding changed");
+      if (stored?.version !== version || !isDeepStrictEqual(stored.binding, binding)) throw new Error("Retained exec receipt binding changed");
       const decode = (stream: EncodedStream) => {
         if (typeof stream?.encoded !== "string" || typeof stream.sha256 !== "string") throw new Error("Invalid retained exec output");
         const bytes = Buffer.from(stream.encoded, "base64");
@@ -160,16 +172,22 @@ export function createRetainedExecReceipts(root: string, engine: RetainedExecEng
       await assertHeld();
       return { stdout, stderr, exitCode };
     },
+    async remove(binding: RetainedExecBinding): Promise<void> {
+      await unlink(await receiptFile(binding)).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+    },
   };
 }
 
 /** Capture the already attached Engine execution. The caller supplies only a
  * persisted binding, and the runner calls complete after EOF and exact inspect. */
 export function observeRetainedExecReceipt(
-  receipts: Pick<ReturnType<typeof createRetainedExecReceipts>, "publish">,
+  receipts: Pick<ReturnType<typeof createRetainedExecReceipts>, "publish" | "version">,
   resolveBinding: (identity: Parameters<ObserveBoundRetainedExec>[0]) => Promise<RetainedExecBinding | undefined>,
 ): ObserveBoundRetainedExec {
-  return identity => {
+  const observe: ObserveBoundRetainedExec = (identity, redactor) => {
+    if (receipts.version === 2 && !redactor) return undefined;
     const capture = captureRetainedExecOutput(() => {});
     return {
       observe: capture.observe,
@@ -180,8 +198,9 @@ export function observeRetainedExecReceipt(
         if (!binding || binding.taskId !== identity.taskId || binding.containerId !== identity.containerId ||
             binding.imageId !== identity.imageId || binding.execId !== identity.execId ||
             binding.commandHash !== identity.commandHash) throw new Error("Retained exec receipt binding changed");
-        await receipts.publish(binding, output, exitCode);
+        await receipts.publish(binding, output, exitCode, redactor);
       },
     };
   };
+  return Object.assign(observe, { requiresOriginalRedactor: receipts.version === 2 });
 }

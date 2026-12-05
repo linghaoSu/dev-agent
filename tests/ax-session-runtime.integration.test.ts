@@ -8,7 +8,7 @@ import path from "node:path";
 import type { RunnerExecutionCheckpoint } from "../packages/shared/src/types.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
 import { axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, checkpointAxSessionRuntime, completeAxSessionCleanup, ownedAxSessionRuntime, readAxSessionCheckpoint, renewAxSessionRuntime, setAxSessionWorkspace,
-  type AxSessionCheckpoint, type AxSessionCleanupFailedAttempt } from "../apps/server/src/ax-session-runtime.ts";
+  type AxSessionCheckpoint, type AxSessionCleanupFailedAttempt } from "../apps/server/src/runtime/ax/session/runtime.ts";
 import { prepareAxSessionWorkspace } from "../apps/server/src/runtime/ax/session/workspace.ts";
 import { retireTaskAxSandbox } from "../apps/server/src/ax-retention.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";

@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunnerExecutionCheckpoint } from "../packages/shared/src/types.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
-import { axSessionSandboxName, claimAxSessionRuntime, ownedAxSessionRuntime, renewAxSessionRuntime } from "../apps/server/src/ax-session-runtime.ts";
+import { axSessionSandboxName, claimAxSessionRuntime, ownedAxSessionRuntime, renewAxSessionRuntime } from "../apps/server/src/runtime/ax/session/runtime.ts";
 import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase, truncateAllTables } from "./helpers/test-database.ts";
 
 /**

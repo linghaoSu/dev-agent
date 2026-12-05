@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AppConfig } from "../apps/server/src/config.ts";
 import type { CredentialDelivery } from "../apps/server/src/credential-delivery.ts";
-import { AX_SESSION_EXECUTION_PREFIX } from "../apps/server/src/ax-session-runtime.ts";
+import { AX_SESSION_EXECUTION_PREFIX } from "../apps/server/src/runtime/ax/session/runtime.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import * as workerModule from "../apps/server/src/worker.ts";
 import type { WorkerAxRuntime } from "../apps/server/src/worker.ts";
