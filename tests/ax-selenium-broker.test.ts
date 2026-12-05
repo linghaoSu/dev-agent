@@ -219,6 +219,57 @@ describe("isolated AX Selenium broker", () => {
     expect(lease.release).toHaveBeenCalledOnce();
   });
 
+  it("retries an unexposed session whose close failed twice before creating the next session", async () => {
+    const { bindings, broker, grid, lease, allocator } = fixture();
+    const fetchGrid = grid.getMockImplementation()!;
+    let failures = 0;
+    grid.mockImplementation(async (url, init) => {
+      if (init?.method === "DELETE" && failures < 2) {
+        failures++;
+        return Response.json({ value: { error: "unavailable" } }, { status: 503 });
+      }
+      return fetchGrid(url, init);
+    });
+    lease.observeCreated.mockRejectedValueOnce(new Error("recorder setup failed"));
+    await expect(broker.forward(request, "POST", "/session")).rejects.toThrow("recorder setup failed");
+    await vi.waitFor(() => expect(failures).toBe(2));
+    expect(lease.release).not.toHaveBeenCalled();
+
+    const nextId = "d".repeat(32);
+    const successor = { ...lease, displayId: "successor" };
+    allocator.acquire.mockImplementationOnce(async () => {
+      expect(bindings.markClosed).toHaveBeenCalledWith(request, { gridSessionId, displayId: lease.displayId });
+      grid.mockResolvedValueOnce(Response.json({ value: { sessionId: nextId } }));
+      return successor;
+    });
+    const next = await broker.forward({ ...request, requestId: "next-browser" }, "POST", "/session");
+    expect(next.status).toBe(200);
+    expect(await next.json()).toMatchObject({ value: { sessionId: nextId } });
+    expect(grid.mock.calls.filter(([, options]) => options?.method === "DELETE")).toHaveLength(3);
+    expect(lease.release).toHaveBeenCalledExactlyOnceWith({ nodeId: lease.nodeId, displayId: lease.displayId });
+  });
+
+  it("does not expose a session closed during the final permission read", async () => {
+    const { bindings, broker, lease } = fixture();
+    let atPermission!: () => void;
+    let finishPermission!: (allowed: boolean) => void;
+    const pendingRead = new Promise<void>(resolve => { atPermission = resolve; });
+    const permission = new Promise<boolean>(resolve => { finishPermission = resolve; });
+    bindings.permitsCommand.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
+      atPermission();
+      return permission;
+    });
+    const opened = broker.forward(request, "POST", "/session");
+    await pendingRead;
+    try {
+      await broker.retireTerminal(request.taskId, async () => true);
+      expect(lease.release).toHaveBeenCalledOnce();
+    } finally {
+      finishPermission(true);
+    }
+    expect((await opened).status).toBe(409);
+  });
+
   it("fences new commands and drains a screenshot before terminal retirement", async () => {
     const { bindings, broker, grid, lease } = fixture();
     let started!: () => void;

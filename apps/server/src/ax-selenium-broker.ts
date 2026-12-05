@@ -42,6 +42,7 @@ interface BrowserAttempt {
   };
   rejected?: "not-dispatched" | "confirmed-no-session";
   releaseAcknowledged?: true;
+  retirementRequested?: true;
   retiring?: Promise<void>;
   retrying?: Promise<void>;
 }
@@ -150,7 +151,8 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
   }
 
   function scheduleRetire(entry: BrowserAttempt): void {
-    if (entry.retrying) return;
+    if (attempts.get(key(entry.request)) !== entry || entry.retrying) return;
+    entry.retirementRequested = true;
     entry.retrying = retire(entry).catch(async () => {
       await delay(250, undefined, { ref: false });
       if (attempts.get(key(entry.request)) === entry) await retire(entry);
@@ -182,7 +184,7 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
         creating.add(owner);
         try {
           for (const entry of attempts.values()) {
-            if (ownerKey(entry.request) === owner && (entry.rejected || entry.session?.gridClosed)) await retire(entry);
+            if (ownerKey(entry.request) === owner && (entry.rejected || entry.retirementRequested)) await retire(entry);
           }
           if (attempts.has(key(input))) return reject(409, "browser request already reserved or task is not ready");
           return await create(input, body);
@@ -267,7 +269,7 @@ export function createAxSeleniumBroker(bindings: BrowserBindings, allocator: AxS
       return true;
     })();
     try {
-      if (!await session.ready || session.closing || session.gridClosed || !await bindings.permitsCommand(input, receipt)) {
+      if (!await session.ready || !await bindings.permitsCommand(input, receipt) || session.closing || session.gridClosed) {
         scheduleRetire(entry);
         return reject(409, "browser binding is not available");
       }
