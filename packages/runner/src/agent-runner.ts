@@ -8,6 +8,7 @@ export interface RunnerVolumeMount {
 }
 
 export interface InteractiveSessionOptions {
+  nativeTerminal?: boolean;
   taskId: string;
   agent: AgentName;
   projectPath: string;
