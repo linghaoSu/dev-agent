@@ -6,31 +6,31 @@ import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { axBrowserArtifactEnvironment, axExecutionDirectory, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
 import { composeRedactors, createTaskRedactor, type SecretRedactor } from "@ci-agent/shared";
-import type { AppConfig } from "./config.ts";
-import type { TaskStore } from "./store.ts";
-import { assertInjectionUnderEnforce, type CredentialInjection } from "./credential-injection.ts";
-import { credentialServerDir } from "./credential-dirs.ts";
-import { providerResolvedFromTask } from "./provider-config.ts";
-import { importAxBrowserScreenshot } from "./runtime/ax/browser-artifact.ts";
-import { prepareAxCredentialFiles } from "./runtime/ax/credentials/ax-credential-files.ts";
-import { persistAxCredentialRefresh, readAxCredentialRefresh, readAxExecutionCredentialTokens } from "./runtime/ax/credentials/ax-credential-refresh.ts";
+import type { AppConfig } from "../../../config.ts";
+import type { TaskStore } from "../../../store.ts";
+import { assertInjectionUnderEnforce, type CredentialInjection } from "../../../credential-injection.ts";
+import { credentialServerDir } from "../../../credential-dirs.ts";
+import { providerResolvedFromTask } from "../../../provider-config.ts";
+import { importAxBrowserScreenshot } from "../browser-artifact.ts";
+import { prepareAxCredentialFiles } from "../credentials/ax-credential-files.ts";
+import { persistAxCredentialRefresh, readAxCredentialRefresh, readAxExecutionCredentialTokens } from "../credentials/ax-credential-refresh.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey, AxCredentialBusyError,
   bindAxCredentialExecution, restoreAxNativeAgentResult, releaseAxCredentialReservation,
-  releaseAxUnstartedCredentialReservation, writeAxReservedCredential } from "./ax-credential-reservation.ts";
-import { acquireAxWorkspaceWriter, axAgentStageWriterClaim, findAxWorkspaceWriterRow, isAxReadOnlySnapshotTask, readAxMrAgentResult, releaseAxWorkspaceWriter } from "./runtime/ax/workspace/ax-workspace-writer.ts";
-import { AxAgentExecutionPendingError, AxMrWriterBusyError, taskAxAgentExecutionId } from "./ax-task-agent.ts";
-import { databaseClock, taskFromRow } from "./prisma-store.ts";
-import { sameAxExecution } from "./runtime/ax/execution/checkpoint.ts";
-import { AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
-import { taskControlHash, createTaskControlWriterHeadProof, failedFinalTurn, assertTaskControlTaskSnapshot, type PrismaTaskControlStore, type TaskControlState, type TaskControlAxMrWriteScope } from "./task-control.ts";
-import { taskWritesToRepo } from "./worker-support/issue-plan.ts";
+  releaseAxUnstartedCredentialReservation, writeAxReservedCredential } from "../../../ax-credential-reservation.ts";
+import { acquireAxWorkspaceWriter, axAgentStageWriterClaim, findAxWorkspaceWriterRow, isAxReadOnlySnapshotTask, readAxMrAgentResult, releaseAxWorkspaceWriter } from "../workspace/ax-workspace-writer.ts";
+import { AxAgentExecutionPendingError, AxMrWriterBusyError, taskAxAgentExecutionId } from "../../../ax-task-agent.ts";
+import { databaseClock, taskFromRow } from "../../../prisma-store.ts";
+import { sameAxExecution } from "./checkpoint.ts";
+import { AX_WORKSPACE_ROOT } from "../../../ax-workspace.ts";
+import { taskControlHash, createTaskControlWriterHeadProof, failedFinalTurn, assertTaskControlTaskSnapshot, type PrismaTaskControlStore, type TaskControlState, type TaskControlAxMrWriteScope } from "../../../task-control.ts";
+import { taskWritesToRepo } from "../../../worker-support/issue-plan.ts";
 import { createTaskControlledStopAttestation, createTaskControlledFailureStopAttestation, createTaskControlledBootstrapFailureStopAttestation, assertTaskControlledBootstrapFailureStop, assertTaskControlledBootstrapFailureState, type TaskControlledStopAttestation,
-  type TaskControlledFailureStopAttestation } from "./task-controlled-retention.ts";
-import { controlledMrFailureReleaseGuard, type ControlledMrLocalProof } from "./task-controlled-writer.ts";
+  type TaskControlledFailureStopAttestation } from "../../../task-controlled-retention.ts";
+import { controlledMrFailureReleaseGuard, type ControlledMrLocalProof } from "../../../task-controlled-writer.ts";
 import { ControlledTaskRuntimeFactory, prepareControlledRuntime, createAxControlledPersistence, createAxControlledTransport,
-  assertControlledRuntimeTransition, assertControlledBootstrapFailure, type PreparedControlledRuntime } from "./task-control-runtime.ts";
-import type { ControlledRuntimeRecord, ControlledRuntimePlan, ControlledRuntimePins, ControlledRuntimeIsolationPolicy } from "./task-control-types.ts";
-import { runControlledTaskWorker, ControlledWorkerHandoffFailedError, type ControlledTaskWorkerInput } from "./task-control-worker.ts";
+  assertControlledRuntimeTransition, assertControlledBootstrapFailure, type PreparedControlledRuntime } from "../../../task-control-runtime.ts";
+import type { ControlledRuntimeRecord, ControlledRuntimePlan, ControlledRuntimePins, ControlledRuntimeIsolationPolicy } from "../../../task-control-types.ts";
+import { runControlledTaskWorker, ControlledWorkerHandoffFailedError, type ControlledTaskWorkerInput } from "../../../task-control-worker.ts";
 
 type ControlStore = ControlledTaskWorkerInput["controlStore"] & Pick<PrismaTaskControlStore, "registerLaunch">;
 export interface AxControlledAgentInput {
