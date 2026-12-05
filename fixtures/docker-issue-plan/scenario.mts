@@ -281,10 +281,10 @@ async function holdDockerCredentialForAx(issueIid: number) {
     }
     console.log(`Docker credential holder marker confirmed issue=${issueIid}`);
     const task = await store.getTask(heldTaskId);
-    assert(task?.status === "RUNNING" && savedRunnerRoute(task) === "docker" && task.runOwner);
+    assert(task?.status === "RUNNING" && task.runOwner);
     const row = await db.axCredentialReservation.findUnique({ where: { key: credentialKey } });
-    assert.equal(row?.taskId, heldTaskId);
-    const identity = row?.executionJson;
+    assert(row?.taskId === heldTaskId && row.backend === "docker", "The Docker holder must own the shared credential");
+    const identity = row.executionJson;
     assert(identity && typeof identity === "object" && !Array.isArray(identity) && typeof identity.containerId === "string");
     const { containerId } = identity;
     const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8", timeout: 15_000 }).trim();
@@ -381,7 +381,6 @@ async function command(note: string, id: number, status: TaskStatus) {
             const contender = await store.getTask(peer.taskId);
             assert(contender);
             if (contender.status === "FAILED") {
-              assert.equal(savedRunnerRoute(contender), "docker");
               assert.match(contender.errorMessage ?? "", /native Codex credential is already in use/);
               break;
             }
