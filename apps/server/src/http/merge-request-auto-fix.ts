@@ -754,6 +754,9 @@ export async function queueCiRebaseFromSlashCommand(input: TaskCreationDeps & {
   // The agent the gate resolved a credential for (preference obey under
   // enforce); the rebase task must run that same agent.
   const rebaseLaunchAgent = rebasePreflight.payload.providerPreResolved?.agent ?? rebaseAgent;
+  const targetProjectId = mergeRequest.targetProject?.id ?? project.id;
+  const targetHead = await input.gitlabClient?.getBranchHeadSha?.(targetProjectId, mergeRequest.targetBranch).catch(() => undefined);
+  const targetHeadSha = targetHead && /^[a-f0-9]{40}$/.test(targetHead) ? targetHead : undefined;
   const reservation = await input.store.tryCreateTask({
     trigger: "CI_REBASE",
     project,
@@ -766,6 +769,7 @@ export async function queueCiRebaseFromSlashCommand(input: TaskCreationDeps & {
         sourceBranch: mergeRequest.sourceBranch,
         targetBranch: mergeRequest.targetBranch,
         targetRemoteRef: `refs/remotes/origin/${mergeRequest.targetBranch}`,
+        ...(targetHeadSha ? { targetProjectId, targetHeadSha } : {}),
         actorUsername: input.payload.user?.username,
         noteId,
         previousTaskId: contextReuse.previous?.taskId,
