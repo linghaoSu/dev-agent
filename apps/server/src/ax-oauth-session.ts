@@ -213,21 +213,6 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
       runOwner = workspace.runOwner;
       onOwned(runOwner);
       const privateHome = `${axExecutionDirectory("/workspace", agentId)}/private`;
-      if (input.task.agent === "claude") {
-        const [executable] = buildRunnerCommand({ ...launch.command, agent: "claude",
-          workspace: workspace.workspacePath, mode: "interactive", supportsYolo: true });
-        const timeoutMs = 5_000;
-        // The interactive bridge runs a login shell with this private HOME.
-        const probe = await guest.startProcess(workspace.taskRef, {
-          command: ["sh", "-lc", 'if resolved=$(command -v "$1") && [ -x "$resolved" ]; then exit 0; fi; exit 1', "ci-agent-check-executable", executable!],
-          cwd: workspace.workspacePath, timeoutMs,
-          env: { HOME: privateHome, ...(launch.env.PATH !== undefined ? { PATH: launch.env.PATH } : {}) },
-        }, startupSignal);
-        const { process } = await guest.followProcess(workspace.taskRef, probe.processId, { timeoutMs, signal: startupSignal });
-        startupSignal.throwIfAborted();
-        if (process.exitCode === 1) throw new InteractiveExecutableUnavailableError();
-        if (process.exitCode !== 0) throw new Error("AX could not confirm the Claude Code executable");
-      }
       metadata = { sessionId: input.sessionId, gitlabUserId: input.user.id, agent: input.task.agent, nativeMethod: launch.nativeMethod, actualProvider: launch.actualProvider ?? "default",
         ...(launch.proxyTokenHash ? { proxyTokenHash: launch.proxyTokenHash } : {}),
         ...(launch.injection ? { injection: launch.injection } : {}) };
@@ -261,6 +246,21 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
           : { env: {}, privateFiles: [], socksProxyUrl: await readAxSocksProxyUrl(config) });
         startupSignal.throwIfAborted();
         await ownedAxSessionRuntime(db, claim, true);
+        if (input.task.agent === "claude") {
+          const [executable] = buildRunnerCommand({ ...launch.command, agent: "claude",
+            workspace: workspace.workspacePath, mode: "interactive", supportsYolo: true });
+          const timeoutMs = 5_000;
+          // The interactive bridge runs a login shell with this private HOME.
+          const probe = await guest.startProcess(workspace.taskRef, {
+            command: ["sh", "-lc", 'if resolved=$(command -v "$1") && [ -x "$resolved" ]; then exit 0; fi; exit 1', "ci-agent-check-executable", executable!],
+            cwd: workspace.workspacePath, timeoutMs,
+            env: { HOME: privateHome, ...(launch.env.PATH !== undefined ? { PATH: launch.env.PATH } : {}) },
+          }, startupSignal);
+          const { process } = await guest.followProcess(workspace.taskRef, probe.processId, { timeoutMs, signal: startupSignal });
+          startupSignal.throwIfAborted();
+          if (process.exitCode === 1) throw new InteractiveExecutableUnavailableError();
+          if (process.exitCode !== 0) throw new Error("AX could not confirm the Claude Code executable");
+        }
         const env = { ...launch.env };
         for (const key of ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR", "CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) delete env[key];
         Object.assign(env, { XDG_CONFIG_HOME: `${privateHome}/.config`, XDG_DATA_HOME: `${privateHome}/.local/share` }, auth.env);
