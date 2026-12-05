@@ -14,6 +14,21 @@ const bearer = input.slice(0, newline);
 assert(newline > 0 && /^dq1\.[A-Za-z0-9_-]{43}$/.test(bearer), "Missing private relay bearer");
 await mkdir(process.env.CODEX_HOME, { recursive: true, mode: 0o700 });
 await writeFile(`${process.env.CODEX_HOME}/auth.json`, JSON.stringify({ OPENAI_API_KEY: bearer }), { mode: 0o600 });
+// This fixture serves a text-only synthetic provider over the task socket.
+await writeFile("/tmp/private-evidence-models.json", JSON.stringify({ models: [{
+  slug: "gpt-6.2-sol",
+  display_name: "Private evidence fixture",
+  supported_reasoning_levels: [],
+  shell_type: "disabled",
+  visibility: "list",
+  supported_in_api: true,
+  priority: 0,
+  model_messages: { instructions_template: "Answer the question using only the supplied evidence." },
+  support_verbosity: false,
+  truncation_policy: { mode: "tokens", limit: 10000 },
+  experimental_supported_tools: [],
+  tool_mode: "direct",
+}] }));
 
 function describeRequest(request) {
   let bytes = 0;
@@ -43,7 +58,7 @@ function describeRequest(request) {
       const tools = Array.isArray(body.tools) ? body.tools.slice(0, 12).map(tool =>
         classify(tool?.name ?? tool?.type, ["update_plan", "apply_patch", "tool_search", "clock", "exec", "wait",
           "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource", "request_user_input"])).join(":") : typeof body.tools;
-      process.stderr.write(`socket-fixture shape=${bytes},${body.model === "gpt-5.5"},${Boolean(body.previous_response_id)},${Boolean(body.conversation)},${Boolean(body.prompt)},${body.background === true},${tools},${types}\n`);
+      process.stderr.write(`socket-fixture shape=${bytes},${body.model === "gpt-6.2-sol"},${Boolean(body.previous_response_id)},${Boolean(body.conversation)},${Boolean(body.prompt)},${body.background === true},${tools},${types}\n`);
     } catch {
       process.stderr.write("socket-fixture shape=invalid_json\n");
     }

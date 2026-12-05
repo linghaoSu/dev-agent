@@ -54,7 +54,7 @@ export async function verifySocketQuestion(input: {
     provider.listen(0, "127.0.0.1");
     await once(provider, "listening");
     const relay = createDockerQuestionResponsesRelay({
-      scope, grants: input.grants, model: "gpt-5.5",
+      scope, grants: input.grants,
       upstream: new URL(`http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1/responses`),
       upstreamAuthorization: "Bearer synthetic-socket-upstream",
     });
@@ -64,7 +64,7 @@ export async function verifySocketQuestion(input: {
     await chmod(socketPath, 0o666);
 
     const command = buildCodexEvidenceCommand({
-      executable: "/usr/local/bin/codex", workspace: "/tmp", model: "gpt-5.5",
+      executable: "/usr/local/bin/codex", workspace: "/tmp",
     });
     containerId = await docker("create", "--interactive", "--pull", "never", "--network", "none",
       "--user", "65534:65534", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
@@ -73,7 +73,10 @@ export async function verifySocketQuestion(input: {
       "--mount", `type=bind,source=${socketPath},target=/fixture/private-responses.sock,readonly`,
       "--env", "HOME=/tmp", "--env", "CODEX_HOME=/tmp/codex-home", "--entrypoint", "node",
       imageId, "/fixture/socket-guest.mjs", command[0]!,
-      "-c", "cli_auth_credentials_store=file", "-c", "openai_base_url=http://127.0.0.1:14189/v1", ...command.slice(1));
+      "-c", "cli_auth_credentials_store=file", "-c", "openai_base_url=http://127.0.0.1:14189/v1",
+      "-c", 'model_catalog_json="/tmp/private-evidence-models.json"',
+      "-c", "tools.experimental_request_user_input.enabled=false",
+      ...command.slice(1));
     const [container] = JSON.parse(await docker("inspect", containerId));
     assert.equal(container.State.Status, "created");
     assert.equal(container.HostConfig.NetworkMode, "none");

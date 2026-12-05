@@ -1,12 +1,10 @@
 import type { BatchExecutionContinuation } from "../agent-runner.ts";
 import type { RunnerCommandOptions } from "../commands.ts";
 
-export type CodexPrivateEvidenceModel = "gpt-6.2-sol" | "gpt-5.5";
-
 /** A noninteractive evidence-only question, fed on stdin with no file or shell tool. */
-export function buildCodexEvidenceCommand(input: { executable?: string; workspace: string; config?: string[]; model?: CodexPrivateEvidenceModel }): string[] {
+export function buildCodexEvidenceCommand(input: { executable?: string; workspace: string; config?: string[] }): string[] {
   const config = input.config ?? [];
-  const model = input.model ?? "gpt-6.2-sol";
+  const model = "gpt-6.2-sol";
   if (config.some(value => /^\s*model\s*=/.test(value) &&
       value !== `model="${model}"` && value !== `model=${model}`)) {
     throw new Error("AX evidence-only questions require the verified Codex model");
@@ -14,8 +12,6 @@ export function buildCodexEvidenceCommand(input: { executable?: string; workspac
   const overrides = config.filter(value => /^model_reasoning_effort=(?:"[A-Za-z0-9_./:-]+"|[A-Za-z0-9_./:-]+)$/.test(value))
     .flatMap(value => ["-c", value]);
   return [input.executable ?? "codex", "-a", "never", "-c", `model="${model}"`, ...overrides,
-    ...(model === "gpt-5.5" ? ["--disable", "code_mode", "--disable", "code_mode_only", "--disable", "goals",
-      "--disable", "default_mode_request_user_input"] : []),
     "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "view_image",
     "--disable", "image_generation",
     "--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "skill_mcp_dependency_install",

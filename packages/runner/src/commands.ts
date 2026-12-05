@@ -5,7 +5,7 @@ import { buildCodexCommand } from "./agents/codex.ts";
 import { buildCursorCommand } from "./agents/cursor.ts";
 import { buildOpencodeCommand } from "./agents/opencode.ts";
 
-export { buildCodexEvidenceCommand, type CodexPrivateEvidenceModel } from "./agents/codex.ts";
+export { buildCodexEvidenceCommand } from "./agents/codex.ts";
 
 export type RunnerMode = "nonInteractive" | "interactive";
 
