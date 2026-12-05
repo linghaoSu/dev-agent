@@ -1,4 +1,4 @@
-import { GitLabRequestError } from "@ci-agent/gitlab";
+import { GitLabRequestError } from "../packages/gitlab/src/index.ts";
 import { describe, expect, it, vi } from "vitest";
 
 import { queueAxPublicMrQuestion } from "../apps/server/src/http/ax-public-mr-question.ts";
