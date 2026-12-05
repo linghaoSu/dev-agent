@@ -57,7 +57,8 @@ function describeRequest(request) {
       const types = Array.isArray(body.input) ? body.input.slice(0, 12).map(describe).join(",") : typeof body.input;
       const tools = Array.isArray(body.tools) ? body.tools.slice(0, 12).map(tool =>
         classify(tool?.name ?? tool?.type, ["update_plan", "apply_patch", "tool_search", "clock", "exec", "wait",
-          "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource", "request_user_input"])).join(":") : typeof body.tools;
+          "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource", "request_user_input",
+          "get_goal", "create_goal", "update_goal"])).join(":") : typeof body.tools;
       process.stderr.write(`socket-fixture shape=${bytes},${body.model === "gpt-6.2-sol"},${Boolean(body.previous_response_id)},${Boolean(body.conversation)},${Boolean(body.prompt)},${body.background === true},${tools},${types}\n`);
     } catch {
       process.stderr.write("socket-fixture shape=invalid_json\n");

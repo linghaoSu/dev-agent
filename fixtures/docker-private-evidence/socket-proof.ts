@@ -76,6 +76,7 @@ export async function verifySocketQuestion(input: {
       "-c", "cli_auth_credentials_store=file", "-c", "openai_base_url=http://127.0.0.1:14189/v1",
       "-c", 'model_catalog_json="/tmp/private-evidence-models.json"',
       "-c", "tools.experimental_request_user_input.enabled=false",
+      "--disable", "goals",
       ...command.slice(1));
     const [container] = JSON.parse(await docker("inspect", containerId));
     assert.equal(container.State.Status, "created");
