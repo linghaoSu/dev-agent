@@ -98,7 +98,6 @@ on:
       # Runtime imports of the two snapshot entry points and the bundler inputs.
       - 'apps/server/src/agent-git-identity.ts'
       - 'apps/server/src/agent-input-writer.ts'
-      - 'apps/server/src/ax-agent-inputs.ts'
       - 'apps/server/src/codegraph-seed.ts'
       - 'apps/server/src/ports/project-platform-input.ts'
       - 'apps/server/src/workspace-changes.ts'

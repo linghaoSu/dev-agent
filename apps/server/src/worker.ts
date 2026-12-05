@@ -6651,7 +6651,7 @@ export class Worker {
         stage: "prepare", expectedHeadSha: task.headSha, source });
       const prepared = await this.store.getTask(task.id);
       if (!prepared?.workspacePath) throw new Error("AX snapshot workspace was not recorded");
-      const { axAgentInputWriter } = await import("./ax-agent-input-writer.ts");
+      const { axAgentInputWriter } = await import("./runtime/ax/workspace/ax-agent-input-writer.ts");
       // Never the MR's container, even when a recovered row still names one (as prepareSnapshotTask).
       return { task: { ...prepared, containerId: undefined }, snapshot: host.snapshot, agentInputs: axAgentInputWriter(context, preparation, runOwner, beforeExecution) };
     } catch (error) {
