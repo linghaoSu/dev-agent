@@ -137,7 +137,14 @@ try {
   assert.notEqual(relay.env.CI_AGENT_PLAYWRIGHT_TOKEN, started.env.CI_AGENT_PLAYWRIGHT_TOKEN);
   const command = await guest.startProcess(agent, { command: ["/usr/local/bin/ci-agent-playwright", "open", url],
     cwd: "/workspace", env: relay.env, timeoutMs: 90_000 });
-  assert.equal((await guest.followProcess(agent, command.processId, { timeoutMs: 90_000 })).process.exitCode, 0);
+  let openError = "";
+  const { process: openProcess } = await guest.followProcess(agent, command.processId, {
+    timeoutMs: 90_000,
+    onOutput(stream, bytes) {
+      if (stream === "stderr") openError = (openError + bytes.toString("utf8")).slice(-2_048);
+    },
+  });
+  assert.equal(openProcess.exitCode, 0, `Synthetic AX browser open failed: ${openError.trim()}`);
   assert.deepEqual(await frameFrom(agent, AbortSignal.timeout(5_000)), inventedAgentBytes);
 
   assert.equal((await app.inject({ url: frameUrl })).statusCode, 401);
