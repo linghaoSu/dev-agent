@@ -6712,11 +6712,13 @@ export class Worker {
         return undefined;
       }
       // The code index service, through the review context port (consolidation-plan-2026-11 §2.3); none → review it all.
-      const codeImpact = found ? await this.preparation.reviewContext?.codeImpact?.snapshot(task.project.id, task.headSha, found.review.headSha!) : undefined;
-      const readGitEvidence = ax && found ? async () => {
+      const codeImpactProvider = this.preparation.reviewContext?.codeImpact;
+      const codeImpact = !ax && found ? await codeImpactProvider?.snapshot(task.project.id, task.headSha, found.review.headSha!) : undefined;
+      const withAxEvidence = ax && found && codeImpactProvider ? async <T,>(
+        read: (guest: WorkerAxRuntime["guest"], task: import("@ci-agent/runner/src/ax/client.ts").AxTaskRef) => Promise<T>,
+      ) => {
         const { taskAxSandboxRef } = await import("./ax-task-sandbox.ts");
         const { readClaimedAxWorkspaceTask } = await import("./ax-task-workspace.ts");
-        const { readAxIncrementalReviewGit } = await import("./ax-review-incremental.ts");
         const taskRef = taskAxSandboxRef(task);
         const claimed = async () => {
           const current = await readClaimedAxWorkspaceTask({ store: this.store, db: ax.db, guest: ax.guest, taskRef,
@@ -6732,15 +6734,23 @@ export class Worker {
           return current.runnerExecution;
         };
         const checkpoint = await claimed();
-        const evidence = await readAxIncrementalReviewGit({
-          guest: ax.guest, task: taskRef, workspace: task.workspacePath!,
-          fromHeadSha: found.review.headSha!, toHeadSha: task.headSha!, baseSha, signal,
-        });
+        const evidence = await read(ax.guest, taskRef);
         const current = await claimed();
         if (current.revision !== checkpoint.revision || current.execution.requestHash !== checkpoint.execution.requestHash ||
             current.execution.executionId !== checkpoint.execution.executionId) throw new Error("AX review preparation changed");
         return evidence;
       } : undefined;
+      const readGitEvidence = withAxEvidence && found ? () => withAxEvidence(async (guest, taskRef) =>
+        (await import("./ax-review-incremental.ts")).readAxIncrementalReviewGit({
+          guest, task: taskRef, workspace: task.workspacePath!,
+          fromHeadSha: found.review.headSha!, toHeadSha: task.headSha!, baseSha, signal,
+        })) : undefined;
+      const readCodeImpact = withAxEvidence && found && codeImpactProvider
+        ? () => codeImpactProvider.snapshot(task.project.id, task.headSha!, found.review.headSha!, shas =>
+          withAxEvidence(async (guest, taskRef) => (await import("./ax-review-code-index.ts")).buildAxReviewCodeIndexes({
+            guest, task: taskRef, workspace: task.workspacePath!, head: task.headSha!, shas, signal,
+          })))
+        : undefined;
       const decision = await decideIncrementalReview({
         config,
         task,
@@ -6751,6 +6761,7 @@ export class Worker {
           : undefined,
         ...(codeImpact ? { codeImpact } : {}),
         ...(readGitEvidence ? { readGitEvidence } : {}),
+        ...(readCodeImpact ? { readCodeImpact } : {}),
       });
       if (decision.kind === "full") {
         await log(`增量重审：全量审查（${decision.reason}）`);
