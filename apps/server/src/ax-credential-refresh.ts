@@ -297,6 +297,13 @@ function controlledRecord(checkpoint: NonNullable<Awaited<ReturnType<TaskQueueSt
   return (checkpoint as typeof checkpoint & { controlledRuntime?: ControlledRuntimeRecord })?.controlledRuntime;
 }
 
+/** Verify the controlled launch format without returning any environment or credentials. */
+export function validateSealedAxControlledRequest(raw: Buffer, execution: AxExecution, controlled: ControlledRuntimeRecord): void {
+  if (digest(raw) !== execution.requestHash) throw new Error("AX controlled request hash differs from its checkpoint");
+  const request = parseRecord(raw);
+  credentialLayout(request, execution, "codex", controlled);
+}
+
 /** Only the trusted runtime checkpoint can select this second, fixed layout.
  * Paths and environment come from the original hash-bound request; mutable
  * launch/capsule files in the Guest never establish a credential baseline. */
