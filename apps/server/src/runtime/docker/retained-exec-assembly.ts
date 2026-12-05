@@ -50,10 +50,15 @@ async function localEngineMatchesCli(): Promise<boolean> {
   const endpoint = `unix://${socket}`;
   try {
     if (!permitsDefaultLocalDockerEndpoint() || !(await lstat(socket)).isSocket()) return false;
-    const read = async (args: string[]) => (await readDockerCli("docker", args, { timeout: 3_000, maxBuffer: 64 * 1024 })).stdout.trim();
+    const read = async (args: string[]) => {
+      const invoke = async () => (await readDockerCli("docker", args, { timeout: 3_000, maxBuffer: 64 * 1024 })).stdout.trim();
+      return invoke().catch(() => invoke());
+    };
     const context = await read(["context", "show"]);
     if (context !== "default" || await read(["context", "inspect", "--format", "{{.Endpoints.docker.Host}}", context]) !== endpoint) return false;
-    const [cliId, socketId] = await Promise.all([read(["info", "--format", "{{.ID}}"]), localPrivateDockerEngineId()]);
+    // Do not load the hosted Engine with two simultaneous info requests.
+    const cliId = await read(["info", "--format", "{{.ID}}"]);
+    const socketId = await localPrivateDockerEngineId();
     return full(cliId, /^[a-zA-Z0-9:_-]{16,128}$/) && cliId === socketId;
   } catch {
     return false;
