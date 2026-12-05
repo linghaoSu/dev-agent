@@ -161,8 +161,7 @@ export function createAxSessionTerminal(input: {
       if (source === "stderr") { if (b.length) errors.push(b); }
       else chunks.push(b);
     } });
-    if (observed.process.processId !== probe.processId || observed.process.state !== "PROCESS_STATE_EXITED" ||
-        observed.process.exitCode !== 0 || errors.length) {
+    if (observed.process.exitCode !== 0 || errors.length) {
       const lines = Buffer.concat(errors).toString("utf8").split("\n");
       const [reason, receipt, tail] = lines;
       const code = /^ax_session_pty_unconfirmed (pty_[a-z0-9_]{1,50}|EACCES|EPERM|ENOENT)$/.exec(reason ?? "")?.[1];
