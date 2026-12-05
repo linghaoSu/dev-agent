@@ -15,7 +15,7 @@ import { credentialFilesFor, readCredentialTokenFields, credentialFingerprintFor
 import { credentialContainerDir, credentialDirEnvKey } from "./runner-options.ts";
 import { providerResolvedFromTask } from "./provider-config.ts";
 import { AxCredentialWritebackRefusedError, axNativeCredentialKey, writeAxReservedCredential } from "./ax-credential-reservation.ts";
-import { sameAxExecution } from "./ax-execution.ts";
+import { sameAxExecution } from "./runtime/ax/execution/checkpoint.ts";
 import { writeSecretFile } from "./file-write-queue.ts";
 import { credentialServerDir } from "./credential-dirs.ts";
 import { clearCredentialVerification } from "./credential-verify.ts";
