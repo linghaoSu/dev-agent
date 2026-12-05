@@ -6,6 +6,7 @@ import { lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createServer, get } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createRequire } from "node:module";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { createAgentRunner } from "../../apps/server/src/runner-backend.ts";
@@ -24,18 +25,41 @@ import type { prepareDockerPrivateQuestions } from "./questions.ts";
 type Composition = Parameters<typeof composePrivateReviewQuestions>[0];
 const exec = promisify(execFile);
 
+async function inspectReplacementJob(redisUrl: string, queueName: string, taskId: string): Promise<string> {
+  const endpoint = new URL(redisUrl);
+  assert.equal(endpoint.protocol, "redis:");
+  assert.equal(endpoint.hostname, "127.0.0.1");
+  const require = createRequire(new URL("../../apps/server/package.json", import.meta.url));
+  const { Queue } = require("bullmq");
+  const queue = new Queue(queueName, { connection: {
+    host: endpoint.hostname, port: Number(endpoint.port), maxRetriesPerRequest: 0, connectTimeout: 2_000,
+  } });
+  try {
+    const state = await Promise.race([
+      queue.getJobState(taskId),
+      delay(2_000, "unavailable", { ref: false }),
+    ]);
+    return typeof state === "string" && /^(active|completed|delayed|failed|prioritized|waiting|waiting-children|unknown)$/.test(state)
+      ? state : "unavailable";
+  } catch {
+    return "unavailable";
+  } finally {
+    await queue.disconnect().catch(() => undefined);
+  }
+}
+
 async function injectFirstEngineProbeFailure(root: string) {
   const shim = path.join(root, "engine-probe-shim");
   const realDocker = (await exec("which", ["docker"])).stdout.trim();
   assert([shim, realDocker].every(value => /^\/[A-Za-z0-9_./-]+$/.test(value)));
-  // Establish the same local Engine through both transports before injecting a failure.
-  const [unix, cliId] = await Promise.all([
-    checkUnixEngineIdentity(),
-    exec(realDocker, ["--host", "unix:///var/run/docker.sock", "info", "--format", "{{.ID}}"], {
-      env: { ...process.env, DOCKER_HOST: "unix:///var/run/docker.sock", DOCKER_CONTEXT: undefined },
-      timeout: 3_000, maxBuffer: 1024 * 1024,
-    }).then(({ stdout }) => stdout.trim()).catch(() => undefined),
-  ]);
+  // Check the identity before fault injection. A command timeout can occur
+  // while the hosted runner is still starting. A mismatched identity is final.
+  const probe = () => exec(realDocker, ["--host", "unix:///var/run/docker.sock", "info", "--format", "{{.ID}}"], {
+    env: { ...process.env, DOCKER_HOST: "unix:///var/run/docker.sock", DOCKER_CONTEXT: undefined },
+    timeout: 3_000, maxBuffer: 1024 * 1024,
+  }).then(({ stdout }) => stdout.trim()).catch(() => undefined);
+  const [unix, firstId] = await Promise.all([checkUnixEngineIdentity(), probe()]);
+  const cliId = firstId || await probe();
   if (unix.status !== "valid" || cliId !== unix.id) {
     throw new Error(`Docker Engine readiness failed before fault injection (Unix ${unix.status}, CLI ${cliId ? "returned an identity" : "unavailable"})`);
   }
@@ -406,13 +430,30 @@ export async function verifyPrivateQuestionApplication(input: {
           }
         });
         // The restarted BullMQ consumer first waits for the dead worker's stable-job lock to expire.
-        await Promise.all([recover(interruptedTaskId), Promise.race([
-          replacement.promise,
-          delay(90_000, undefined, { ref: false }).then(() => {
-            throw new Error(reachedReplacement ? "Replacement Worker did not finish the interrupted task" :
-              "Interrupted task did not reach the replacement queue consumer");
-          }),
-        ])]);
+        const deadline = new AbortController();
+        const timeout = new Error("Interrupted task recovery reached its 90-second deadline");
+        try {
+          await Promise.all([recover(interruptedTaskId), Promise.race([
+            replacement.promise,
+            delay(90_000, undefined, { ref: false, signal: deadline.signal }).then(() => { throw timeout; }),
+          ])]);
+        } catch (error) {
+          if (error !== timeout) throw error;
+          const [jobState, current] = await Promise.all([
+            inspectReplacementJob(redis, queueOptions.name, interruptedTaskId),
+            Promise.race([
+              tasks.getTask(interruptedTaskId).catch(() => undefined),
+              delay(2_000, undefined, { ref: false }),
+            ]),
+          ]);
+          console.error("docker-private-replacement-timeout", JSON.stringify({
+            jobState, reachedReplacement, status: current?.status, workerPhase: current?.workerPhase,
+            originalOwnerRetained: current?.runOwner === execution.runOwner, stoppedAfterExit: stopBeforeSettlement,
+          }));
+          throw timeout;
+        } finally {
+          deadline.abort();
+        }
         const expected = stopBeforeSettlement ? "COMPLETED" : "FAILED";
         assert.equal((await tasks.getTask(interruptedTaskId))?.status, expected);
         const recovered = (await read(owner)).questions.find((item: { id: string }) => item.id === interruptedQuestionId);
