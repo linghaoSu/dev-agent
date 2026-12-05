@@ -3091,7 +3091,8 @@ export class Worker {
         stillCurrent: async () => (await questions.load(task.id, runOwner))?.questionId === binding.questionId,
       },
       options: { taskId: task.id, agent: "codex", workspaceContainerPath: workspacePath, projectPath: task.project.pathWithNamespace,
-        prompt: buildReviewQuestionPrompt(binding.question, currentEvidence), runnerImage: ax.image, env: {}, abortSignal: signal },
+        prompt: buildReviewQuestionPrompt(binding.question, currentEvidence), runnerImage: ax.image, env: {},
+        executables: runnerExecutables(this.config), abortSignal: signal },
       timeoutMs: ax.timeoutMs, injection, redactor: this.persistRedactorFor([ax.workspaceConfig.gitlabToken]) });
     const completed = (await this.store.getTask(task.id))?.runnerExecution;
     if (!completed || completed.execution.executionId !== stageId || completed.phase !== "exited") {
