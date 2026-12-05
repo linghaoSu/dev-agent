@@ -30,7 +30,12 @@ export async function startAxBrowserCommandRelay(input: {
   const { processId } = await guest.startProcess(agent, {
     command: [...commandProgram, "agent"], cwd: "/workspace", env: agentEnv, stdin: true, timeoutMs,
   }, signal);
-  const socket = Promise.withResolvers<string>();
+  let resolveSocket!: (path: string) => void;
+  let rejectSocket!: (error: unknown) => void;
+  const readySocket = new Promise<string>((resolve, reject) => {
+    resolveSocket = resolve;
+    rejectSocket = reject;
+  });
   let pending = Buffer.alloc(0);
   let started = false;
   const following = guest.followProcess(agent, processId, {
@@ -49,7 +54,7 @@ export async function startAxBrowserCommandRelay(input: {
             throw new Error("AX browser relay returned an invalid socket");
           }
           started = true;
-          socket.resolve(socketPath);
+          resolveSocket(socketPath);
           continue;
         }
         await requireCurrentRun();
@@ -59,10 +64,10 @@ export async function startAxBrowserCommandRelay(input: {
       if (pending.length > maxCommandBytes) throw new Error("AX browser command exceeded its size limit");
     },
   });
-  void following.then(() => socket.reject(new Error("AX browser relay exited before readiness")), socket.reject);
+  void following.then(() => rejectSocket(new Error("AX browser relay exited before readiness")), rejectSocket);
   try {
     const socketPath = await Promise.race([
-      socket.promise,
+      readySocket,
       delay(30_000, undefined, { ref: false, signal }).then(() => {
         throw new Error("AX browser command relay did not become ready");
       }),
