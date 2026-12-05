@@ -22,7 +22,7 @@ const h = vi.hoisted(() => ({ events: [] as string[], task: undefined as any, st
   completeAfter: 1, loops: 0, unknown: false, stopPending: false, syncUnknown: false, sweepTruncated: false, stopClaimLost: false,
   claimCleanup: vi.fn(), acquire: vi.fn(), bind: vi.fn(), release: vi.fn(), releaseWriter: vi.fn(), unstarted: vi.fn(), restore: vi.fn(), write: vi.fn(), credentials: vi.fn(),
   tokens: vi.fn(), refresh: vi.fn(), readRefresh: vi.fn(), transport: vi.fn(), persistence: vi.fn(), prepare: vi.fn(), advance: vi.fn(), nativeExecution: vi.fn(), importScreenshot: vi.fn<(_: unknown) => Promise<void>>(async () => undefined) }));
-vi.mock("../apps/server/src/ax-browser-artifact.ts", () => ({ importAxBrowserScreenshot: h.importScreenshot }));
+vi.mock("../apps/server/src/runtime/ax/browser-artifact.ts", () => ({ importAxBrowserScreenshot: h.importScreenshot }));
 vi.mock("../apps/server/src/ax-credential-reservation.ts", async original => ({ ...await original<object>(),
   claimAxTerminalCleanup: h.claimCleanup, acquireAxCredentialReservation: h.acquire, bindAxCredentialExecution: h.bind, releaseAxCredentialReservation: h.release,
   releaseAxUnstartedCredentialReservation: h.unstarted, releaseAxWorkspaceWriter: h.releaseWriter, restoreAxNativeAgentResult: h.restore, writeAxReservedCredential: h.write }));

@@ -37,7 +37,7 @@ on:
       - 'apps/server/src/modules/index.ts'
       - 'apps/server/src/modules/review-view/code-impact.ts'
       - 'apps/server/src/ports/review-context.ts'
-      - 'apps/server/src/ax-browser-artifact.ts'
+      - 'apps/server/src/runtime/ax/browser-artifact.ts'
       - 'apps/server/src/runtime/ax/playwright-timeline.ts'
       - 'apps/server/src/config.ts'
       - 'apps/server/src/startup-steps.ts'
@@ -60,7 +60,7 @@ on:
       - 'apps/server/src/task-control*.ts'
       - 'apps/server/src/ax-task-controlled-agent.ts'
       - 'apps/server/src/ax-task-agent.ts'
-      - 'apps/server/src/ax-browser-artifact.ts'
+      - 'apps/server/src/runtime/ax/browser-artifact.ts'
       - 'apps/server/src/gitlab-context.ts'
       - 'apps/server/src/http/gitlab-webhook.ts'
       - 'apps/server/src/http/merge-request-review.ts'
@@ -254,7 +254,7 @@ jobs:
               native=$(path_changed fixtures/ax-controlled-rollout/webtty-session.mts docker/ax-session-pty.mjs \
                 apps/server/src/session.ts apps/server/src/session-terminal-replay.ts apps/server/src/runtime/ax/session \
                 packages/runner/src/terminal-resize.ts)
-              playwright=$(path_changed fixtures/docker-issue-plan apps/server/src/ax-browser-artifact.ts \
+              playwright=$(path_changed fixtures/docker-issue-plan apps/server/src/runtime/ax/browser-artifact.ts \
                 apps/server/src/http/playwright-preview.ts \
                 apps/server/src/app.ts apps/server/src/http/task-detail.ts apps/server/src/index.ts \
                 apps/server/src/ports/playwright-preview.ts apps/server/src/runtime/ax/browser-publisher.ts \
