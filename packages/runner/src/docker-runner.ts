@@ -38,6 +38,7 @@ export interface PlaywrightTaskBrowserPolicy {
   proxyUrl: string;
   chromiumSandbox: boolean;
   recordVideo?: boolean;
+  preview?: true;
 }
 
 export function playwrightTaskOwnerArgs(input: PlaywrightTaskBrowserPolicy & {
