@@ -1,5 +1,7 @@
 const sessionPrefix = /^\/session\/([a-f0-9]{32})(\/.*)?$/u;
-const element = "element/[a-zA-Z0-9_-]+";
+// ChromeDriver uses f.<frame>.d.<loader>.e.<backend-node> for modern element IDs.
+const chromeElementId = /f\.[a-zA-Z0-9]+\.d\.[a-zA-Z0-9]+\.e\.[0-9]+/u;
+const element = `element/(?:[a-zA-Z0-9_-]+|${chromeElementId.source})`;
 
 // The Selenium CLI's standard WebDriver commands and explicit browser window
 // selection. Vendor CDP and BiDi paths use no wildcard or fallback.
