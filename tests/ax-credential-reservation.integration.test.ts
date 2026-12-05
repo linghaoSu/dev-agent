@@ -7,7 +7,7 @@ import path from "node:path";
 import { acquireAxCredentialReservation, axNativeCredentialKey, bindAxCredentialExecution, axMergeRequestWriterKey, axIssueWorkspaceWriterKey, releaseAxWorkspaceWriter, readAxMrAgentResult, restoreAxNativeAgentResult, claimAxSandboxRetirement, claimAxTerminalCleanup, renewAxTerminalCleanup, acquireAxManualCredentialReservation, bindAxManualProbe, completeAxManualProbe, releaseAxManualCredentialReservation, releaseAxCredentialReservation, releaseAxUnstartedCredentialReservation, withAxManualCredentialWrite, writeAxReservedCredential, AxCredentialWritebackRefusedError, recordAxProviderAgentResult, restoreAxProviderAgentResult, listAxTerminalCleanupTaskIds, claimAxSandboxIdleSuspend, claimAxSourceSandboxRead, renewAxSourceSandboxRead, releaseAxSourceSandboxRead, axSourceSandboxSuspendable } from "../apps/server/src/ax-credential-reservation.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
-import { suspendIdleAxTaskSandboxes } from "../apps/server/src/ax-retention.ts";
+import { suspendIdleAxTaskSandboxes } from "../apps/server/src/runtime/ax/task/retention.ts";
 import { axSessionExecutionId } from "../apps/server/src/runtime/ax/session/runtime.ts";
 import { cleanupTaskAxNativeAgent, runTaskAxNativeAgent, taskAxAgentExecutionId } from "../apps/server/src/ax-task-agent.ts";
 import { createTaskRedactor } from "../packages/shared/src/secret-redaction.ts";

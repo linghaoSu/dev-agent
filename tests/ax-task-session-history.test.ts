@@ -58,7 +58,7 @@ function fixture() {
   } } as unknown as AxGuestClient;
   const input = { store, guest, task: view, sourceTaskId: source.id, credentialId: "credential-a" as string | undefined,
     workspace: VIEW_WORKSPACE, currentSecrets: [] as string[] };
-  /** Retention's end state (ax-retention.ts deleteClaimedSandbox): runnerSandbox and runnerExecution gone, the agent result kept. */
+  /** Retention's end state (runtime/ax/task/retention.ts deleteClaimedSandbox): runnerSandbox and runnerExecution gone, the agent result kept. */
   const reclaim = () => {
     const { runnerSandbox: _sandbox, ...payload } = source.payload as Record<string, unknown>;
     current = { ...structuredClone(source), payload, runnerExecution: undefined };

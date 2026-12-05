@@ -95,7 +95,7 @@ import { runnerContextReuseFromPayload } from "./context-reuse.ts";
 import { isAgentName } from "./default-agent.ts";
 import { assertAgentModelChoice } from "./model-selection.ts";
 import { REVIEW_TRIGGERS, TRIGGER_TRAITS, triggerTraits } from "./trigger-traits.ts";
-import { taskAxSandboxRef } from "./ax-task-sandbox.ts";
+import { taskAxSandboxRef } from "./runtime/ax/task/sandbox.ts";
 import {
   DELETED_NAME_RESERVATION_MS,
   SkillSourceConflictError,

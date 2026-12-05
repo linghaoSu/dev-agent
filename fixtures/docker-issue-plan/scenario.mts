@@ -10,7 +10,7 @@ import { readBrowserArtifacts } from "../../apps/server/src/browser-artifacts.ts
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
-import { taskAxSandboxRef } from "../../apps/server/src/ax-task-sandbox.ts";
+import { taskAxSandboxRef } from "../../apps/server/src/runtime/ax/task/sandbox.ts";
 import { claimAxSandboxIdleSuspend, readAxMrAgentResult, releaseAxSandboxIdleSuspend } from "../../apps/server/src/ax-credential-reservation.ts";
 import { readAxWorkerCapacityWait } from "../../apps/server/src/ax-refusal.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
