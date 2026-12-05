@@ -108,9 +108,8 @@ case "$action" in
     download_manifest "$assets" uploaded.json
     cmp deployment-manifest.json uploaded.json
     if [[ "$(jq -r .draft <<< "$release")" == true ]]; then
-      gh api --method PATCH "repos/$repo/releases/$RELEASE_ID" \
-        -f "tag_name=$RELEASE_TAG" -f "target_commitish=$sha" \
-        -F draft=false -F prerelease=true -f make_latest=false |
+      echo "Publishing the verified Nightly draft $RELEASE_TAG"
+      gh api --method PATCH "repos/$repo/releases/$RELEASE_ID" -F draft=false |
         jq -e --arg tag "$RELEASE_TAG" --arg sha "$sha" \
           '.tag_name == $tag and .target_commitish == $sha and .draft == false and .prerelease == true' >/dev/null
     fi
