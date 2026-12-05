@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -41,7 +41,22 @@ const copilotCredential = { id: "retained-receipt-copilot", method: "copilot" as
 async function runReceiptWorker(config: ReturnType<typeof loadConfig>, workspaceProvider: WorkspaceProvider, gitlabClient: GitLabClient,
   root: string, taskId: string, mode: string) {
   const paired = await prepareDockerRetainedExecAssembly({ workspaceRoot: config.workspaceRoot, db: storeClient });
-  assert(paired, "Fixture requires the local Engine and private v2 receipt spool");
+  if (!paired) {
+    const workspace = await lstat(config.workspaceRoot);
+    const socket = await lstat("/var/run/docker.sock");
+    const context = docker("context", "show");
+    const endpoint = "unix:///var/run/docker.sock";
+    const info = ["info", "--format", "{{.ID}}"];
+    const diagnostics = {
+      privateWorkspace: (workspace.mode & 0o022) === 0 && workspace.uid === process.getuid?.(),
+      canonicalWorkspace: await realpath(config.workspaceRoot) === config.workspaceRoot,
+      localSocket: socket.isSocket(),
+      defaultContext: context === "default",
+      defaultEndpoint: docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}", context) === endpoint,
+      sameEngine: docker(...info) === docker("--host", endpoint, ...info),
+    };
+    throw new Error(`Fixture requires the local Engine and private v2 receipt spool: ${JSON.stringify(diagnostics)}`);
+  }
   const original = mode === "receipt-owner";
   if (original) {
     const execute = paired.runner.executePromptInContainer.bind(paired.runner);
@@ -175,7 +190,7 @@ const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "
 
 async function scenario(complete: boolean, receiptRecovery = false) {
   const iid = receiptRecovery ? 3 : complete ? 2 : 1;
-  const root = await mkdtemp(join(tmpdir(), "retained-worker-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "retained-worker-")));
   const gitRoot = join(root, "git");
   await mkdir(gitRoot);
   await mkdir(join(root, "credentials", enforceCredentialId("codex")), { recursive: true });
@@ -184,7 +199,7 @@ async function scenario(complete: boolean, receiptRecovery = false) {
   const children = new Set<ReturnType<typeof spawn>>();
   try {
     if (receiptRecovery) {
-      await mkdir(join(root, "workspaces"));
+      await mkdir(join(root, "workspaces"), { mode: 0o700 });
       await store.createCredential(copilotCredential);
     }
     execFileSync("docker", ["build", "--network", "none", "-t", image, "-f", "-", "fixtures/docker-retained-worker"], {
@@ -205,6 +220,8 @@ async function scenario(complete: boolean, receiptRecovery = false) {
     };
     const first = start(receiptRecovery ? "receipt-owner" : "enqueue");
     const original = await observe("first retained launch", async () => {
+      assert(first.child.exitCode === null && first.child.signalCode === null,
+        `First Worker exited before binding the retained execution (${first.child.exitCode ?? first.child.signalCode})`);
       const current = await store.getTask(task.id);
       const authFailure = /^(codex (?:auth check|preflight) failed with exit code [0-9]+)$/.exec(current?.errorMessage ?? "")?.[1];
       if (current && !["PENDING", "RUNNING"].includes(current.status)) {
