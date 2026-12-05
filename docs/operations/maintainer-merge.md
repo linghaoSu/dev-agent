@@ -9,10 +9,12 @@ python3 scripts/merge-reviewed-pr.py 123 --merge
 ```
 
 The first command is read-only. The second checks again, then requests a squash
-merge with GitHub's expected head SHA. For that exact commit, the tool
-requires a completed Codex code-review receipt with both findings flags
-false. It also requires no unresolved review discussions and a `CLEAN` GitHub
-merge state.
+merge with GitHub's expected head SHA. Move any open PR targeting the source
+branch before deleting it. Fix actionable review findings and verify the fix. When a suggested
+guard duplicates an existing guarantee or covers a low-impact case outside
+the supported workflow, explain the decision in the discussion and resolve
+it. The tool requires resolved discussions and a `CLEAN` GitHub merge state.
+A bot approval is optional.
 
 The tool reads the checks reported for the current pull request with
 `gh pr checks`. Every context required by the active rulesets for main must
