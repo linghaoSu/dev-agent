@@ -209,7 +209,9 @@ async function command(note: string, id: number, status: TaskStatus) {
   let previewPublisher: ReturnType<typeof axBrowserPublisherRef>;
   let cancelledExecution: { execution: NonNullable<Task["runnerExecution"]>["execution"]; processId: string } | undefined;
   let lastFrameStatus: number | undefined;
-  const expectPreview = dockerPreview && note === "/plan approve";
+  const issueImplementation = note === "/plan approve";
+  const expectPreview = dockerPreview && issueImplementation;
+  const expectAxPreview = Boolean(ax && playwright && issueImplementation);
   const frameUrl = `/api/tasks/${taskId}/playwright-preview.jpg`;
   const viewerHeaders = { cookie: viewerCookie, origin: config.publicBaseUrl, "sec-fetch-site": "same-origin" };
   for (let attempt = 0; attempt < (ax ? 720 : 240); attempt++) {
@@ -230,8 +232,9 @@ async function command(note: string, id: number, status: TaskStatus) {
         previousProgress = progress;
       }
     }
-    if (ax && playwright && !previewSeen && task.status === "RUNNING" &&
-        task.runnerExecution?.phase === "running" && (independent || task.runnerExecution.execution.playwright)) {
+    const boundPublisher = independent && expectAxPreview ? axBrowserPublisherRef(task) : undefined;
+    if (ax && expectAxPreview && !previewSeen && task.status === "RUNNING" && task.runnerExecution?.phase === "running" &&
+        (independent ? boundPublisher !== undefined : task.runnerExecution.execution.playwright)) {
       const { execution } = task.runnerExecution;
       const response = await app.inject({ url: frameUrl, headers: viewerHeaders });
       if (response.statusCode === 200) {
@@ -246,7 +249,7 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert.equal(browserPreviewUrl, `/web/tasks/${taskId}/playwright-preview`);
         assert.equal((await app.inject({ url: browserPreviewUrl, headers: viewerHeaders })).statusCode, 200);
         if (independent) {
-          previewPublisher = axBrowserPublisherRef(task);
+          previewPublisher = boundPublisher;
           assert(previewPublisher && previewPublisher.name !== execution.task.name);
         }
         if (status === "CANCELLED") {
@@ -396,7 +399,7 @@ async function command(note: string, id: number, status: TaskStatus) {
       }
       assert.equal(task.headSha, git.head);
       assert(task.workspacePath);
-      if (ax && playwright && note === "/plan approve") {
+      if (ax && expectAxPreview) {
         if (independent && !finishedTasks.has(taskId)) {
           await sleep(250);
           continue;
