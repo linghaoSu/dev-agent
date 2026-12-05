@@ -36,6 +36,7 @@ on:
       - 'docker/ci-agent-code-index.mjs'
       - 'packages/runner/src/docker-runner.ts'
       - 'packages/runner/src/commands.ts'
+      - 'packages/runner/src/agents/**'
       - 'packages/runner/src/ax/execution.ts'
       - 'packages/runner/src/ax/client.ts'
       - 'packages/runner/src/agent-runner.ts'
