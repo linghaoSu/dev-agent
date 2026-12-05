@@ -26,7 +26,7 @@ export async function createAxMrAskWorkspace(input: {
   }, signal);
   const exit = await guest.followProcess(taskRef, setup.processId, { timeoutMs: 10_000, signal });
   signal?.throwIfAborted();
-  if (exit.process.processId !== setup.processId || exit.process.state !== "PROCESS_STATE_EXITED" || exit.process.exitCode !== 0) {
+  if (exit.process.exitCode !== 0) {
     throw new Error("AX question workspace was not initialized");
   }
   return workspace;

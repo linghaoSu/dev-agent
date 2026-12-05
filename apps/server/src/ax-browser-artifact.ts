@@ -55,8 +55,7 @@ export async function importAxBrowserScreenshot(input: {
       chunks.push(buffer);
     },
   });
-  if (result.process.exitCode !== 0 || result.process.state !== "PROCESS_STATE_EXITED" ||
-      result.process.processId !== process.processId || !bytes) return;
+  if (result.process.exitCode !== 0 || !bytes) return;
   const png = Buffer.concat(chunks, bytes);
   if (png.length < 45 || !png.subarray(0, 8).equals(pngSignature) ||
       png.readUInt32BE(8) !== 13 || png.toString("ascii", 12, 16) !== "IHDR" ||

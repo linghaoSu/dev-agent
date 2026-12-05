@@ -67,8 +67,7 @@ export async function readAxIncrementalReviewGit(input: {
       stdout.push(chunk);
     },
   });
-  if (completed.process.processId !== started.processId || completed.process.state !== "PROCESS_STATE_EXITED" ||
-      completed.process.exitCode !== 0 || completed.offsets.stdout !== bytes) throw new Error("AX review Git exit is unconfirmed");
+  if (completed.process.exitCode !== 0 || completed.offsets.stdout !== bytes) throw new Error("AX review Git exit is unconfirmed");
   const result = JSON.parse(Buffer.concat(stdout, bytes).toString("utf8"));
   if (result?.fromHeadSha !== fromHeadSha || result.toHeadSha !== toHeadSha || result.baseSha !== baseSha ||
       typeof result.ancestor !== "boolean") throw new Error("AX review Git receipt differs from the pinned range");
