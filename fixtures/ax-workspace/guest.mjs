@@ -142,7 +142,7 @@ async function check() {
   const tipWorkspace = JSON.parse(readFileSync(preparedTip.receipt, "utf8")).workspacePath;
   assert.equal(readFileSync(`${tipWorkspace}/node_modules/typescript/index.js`, "utf8"), "process.exit(97);\n");
   const tipIndex = buildTypeScriptIndex(tip, tipWorkspace);
-  assert(tipIndex.files["imports.ts"].externalRefs.some(ref => ref.spec === "@fixture/widgets" && ref.name === "Button"));
+  assert(tipIndex.files["imports.ts"].edges.some(edge => edge.kind === "call" && edge.to === "widgets.ts#button"));
   const tsIndex = { pinnedHead: head, matchedDocker: true, repoCompilerIgnored: true };
   const mixed = ({ goindex = "/fixture/ci-agent-goindex", extractor = "/fixture/ci-agent-code-index.mjs" } = {}) => {
     const scratch = mkdtempSync(`${root}/mixed-symbols-`);
@@ -212,7 +212,7 @@ async function check() {
   const { "ignored.ts": _exportIgnored, ...previousExportedFiles } = previousIndex.files;
   assert.deepEqual({ ...previousIndex, files: previousExportedFiles }, input.dockerTypeScriptIndex);
   assert.notEqual(currentIndex.files["current.ts"].hash, previousIndex.files["current.ts"].hash);
-  assert(currentIndex.files["imports.ts"].externalRefs.some(ref => ref.spec === "@fixture/widgets" && ref.name === "Button"));
+  assert(currentIndex.files["imports.ts"].edges.some(edge => edge.kind === "call" && edge.to === "widgets.ts#button"));
   const reviewIndexes = { current: tip, previous: head, previousMatchesDocker: true, currentIndexesMovedTree: true };
   const rebase = checkRebaseLease(root, { head, base: input.baseSha });
   const { proof, stop } = await lifecycle.launchAxLifecycle(root, result.workspacePath, head);
