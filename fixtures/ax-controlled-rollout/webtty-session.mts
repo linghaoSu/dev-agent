@@ -11,6 +11,8 @@ import { createCredentialAttributionResolver, createCredentialScopeGateRunner } 
 import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
 import type { PrismaTaskStore } from "../../apps/server/src/prisma-store.ts";
 import { SessionManager } from "../../apps/server/src/session.ts";
+import { assertAxBusinessTaskSessionAllowed } from "../../apps/server/src/store.ts";
+import { taskAxSandboxRef } from "../../apps/server/src/ax-task-sandbox.ts";
 import type { loadAxBackend } from "../../apps/server/src/startup-steps.ts";
 import { createTaskLaunchGate } from "../../apps/server/src/task-launch-request.ts";
 import type { createTaskQueue } from "../../apps/server/src/task-queue.ts";
@@ -68,7 +70,7 @@ function openSocket(origin: string, pathname: string, cookies: string) {
 export async function verifyHostedWebtty(input: {
   config: AppConfig; taskId: string; hostGitLab: string; backend: Backend; db: PrismaClient;
   store: PrismaTaskStore; queue: ReturnType<typeof createTaskQueue>; runner: DockerAgentRunner;
-  workspace: WorkspaceProvider; delivery: CredentialDelivery;
+  workspace: WorkspaceProvider; delivery: CredentialDelivery; workerFinished: () => boolean;
 }) {
   const { taskId, db, store, backend, queue, runner, delivery } = input;
   assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -134,9 +136,65 @@ export async function verifyHostedWebtty(input: {
       method: "POST", headers: { ...headers, Cookie: owner, "Content-Type": "application/json" },
       body: JSON.stringify(body), signal: AbortSignal.timeout(20_000),
     });
-    async function open() {
-      const response = await post("open", {});
-      assert.equal(response.status, 200, "Authorized AX Session open");
+    async function openFailure(response: Response) {
+      const receipt = await response.json().catch(() => undefined) as { reason?: unknown } | undefined;
+      switch (receipt?.reason) {
+        case "task_not_resumable": case "task_retiring": case "merge_request_changed":
+        case "session_busy": case "session_changed": case "session_cleanup_incomplete":
+        case "oauth_ax_required": case "gitlab_unavailable": case "session_unavailable":
+          return receipt.reason;
+        default: return "unclassified";
+      }
+    }
+    async function exerciseClaimExpiry(reason: string, status: number) {
+      const byOwner = await store.getTask(taskId);
+      assert(byOwner);
+      const cp = byOwner.runnerExecution;
+      const validExit = Number.isInteger(cp?.exitCode) && cp!.exitCode! >= 0 && cp!.exitCode! <= 255;
+      const routeMatches = (() => {
+        try { return isDeepStrictEqual(taskAxSandboxRef(byOwner), cp?.execution.task); }
+        catch { return false; }
+      })();
+      const owner = byOwner.runOwner;
+      const lease = byOwner.runClaimUntil;
+      console.log("WebTTY fixture source admission", {
+        status, reason, taskStatus: byOwner.status, runnerPhase: cp?.phase ?? "none",
+        ordinaryReview: byOwner.trigger === "SLASH_REVIEW", axExecution: cp?.backend === "ax",
+        validExit, validHead: /^[a-f0-9]{40}$/.test(byOwner.headSha ?? ""),
+        routeMatches, noContainer: !byOwner.containerId,
+        repositoryWorkspace: /^\/workspace\/\.ci-agent-runtime\/repositories\/[A-Za-z0-9_.-]+$/.test(byOwner.workspacePath ?? ""),
+        retiring: owner?.startsWith("ax-retirement-") === true,
+        activeClaim: Boolean(owner && Date.parse(lease ?? "") > Date.now()),
+      });
+      assert.equal(status, 409);
+      assert.equal(reason, "task_not_resumable");
+      assert(byOwner.status === "COMPLETED" && byOwner.trigger === "SLASH_REVIEW" && cp?.phase === "exited");
+      assert(owner && lease && Date.parse(lease) > Date.now());
+      assertAxBusinessTaskSessionAllowed({ ...byOwner, runClaimUntil: new Date(0).toISOString() });
+      await until("source Worker returned after finalization", () => input.workerFinished() || undefined);
+      assert.equal(await db.$executeRaw`UPDATE "Task"
+        SET "runClaimUntil" = clock_timestamp() - interval '1 second'
+        WHERE id = ${taskId} AND status = 'COMPLETED' AND "runOwner" = ${owner}
+          AND "runClaimUntil" = ${new Date(lease)} AND "runClaimUntil" > clock_timestamp()
+          AND "headSha" = ${byOwner.headSha}
+          AND "runnerExecutionJson"->>'phase' = 'exited'
+          AND "runnerExecutionJson"->>'revision' = ${String(cp.revision)}
+          AND "runnerExecutionJson"#>>'{execution,executionId}' = ${cp.execution.executionId}
+          AND "runnerExecutionJson"#>>'{execution,requestHash}' = ${cp.execution.requestHash}`, 1);
+      const expired = await store.getTask(taskId);
+      assert(expired && expired.runOwner === owner && isDeepStrictEqual(expired.runnerExecution, cp));
+      assertAxBusinessTaskSessionAllowed(expired);
+      console.log("WebTTY fixture: the original review was refused while its claim was live; only its isolated lease time was advanced");
+    }
+    async function open(verifySourceGate = false) {
+      let response = await post("open", {});
+      if (verifySourceGate && response.status !== 200) {
+        await exerciseClaimExpiry(await openFailure(response), response.status);
+        response = await post("open", {});
+      }
+      if (response.status !== 200) {
+        throw new Error(`Authorized AX Session open returned ${response.status} (${await openFailure(response)})`);
+      }
       const session = (await response.json()).session;
       assert.equal(session.status, "OPEN");
       const row = await db.agentSession.findUniqueOrThrow({ where: { id: session.id } });
@@ -145,7 +203,7 @@ export async function verifyHostedWebtty(input: {
       opened = row;
       return row;
     }
-    let row = await open();
+    let row = await open(true);
     const attach = (cookie: string) => {
       const connection = openSocket(origin, `${endpoint}/session`, cookie);
       sockets.push(connection);

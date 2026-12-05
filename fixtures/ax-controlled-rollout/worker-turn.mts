@@ -231,7 +231,11 @@ try {
     taskHandlers: defaultTaskHandlers(store, config, { gitlabClient: client }),
     ...workerCredentialHooks({ store, gitlab: client, cache: createCredentialResolverCache(), config }),
   });
-  queue.start(taskId => worker.processTask(taskId));
+  const finished = new Set<string>();
+  queue.start(async id => {
+    await worker.processTask(id);
+    if (process.env.FIXTURE_NATIVE_WEBTTY === "1") finished.add(id);
+  });
 
   const project = { id: 123, pathWithNamespace: "synthetic/project", defaultBranch: "main" };
   const mergeRequest = { iid: 1, title: "Synthetic controlled rollout", sourceBranch: "fixture-change", targetBranch: "main" };
@@ -612,9 +616,11 @@ try {
   assert.deepEqual(await fetch(`${fixtureWire}/receipt`).then(response => response.json()), { responseCount: 1 });
 
   if (process.env.FIXTURE_NATIVE_WEBTTY === "1") {
+    stage = "native WebTTY lifecycle";
     const { verifyHostedWebtty } = await import("./webtty-session.mts");
     await verifyHostedWebtty({ config, taskId: task.id, hostGitLab, backend, db: prisma, store,
-      queue, runner: docker, workspace: workspaceProvider, delivery: credentialDelivery });
+      queue, runner: docker, workspace: workspaceProvider, delivery: credentialDelivery,
+      workerFinished: () => finished.has(task.id) });
   }
 
   console.log(`Controlled Worker turn completed head=${fixture.head} image=${creation.image} backend=ax requests=1 reservations=0 policy=verified; unbound refused before route claim, eligible unlisted route=docker, no controlled launch`);
