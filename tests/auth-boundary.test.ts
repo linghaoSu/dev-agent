@@ -429,7 +429,7 @@ describe("operator/API auth boundary", () => {
       handlers.get("message")!({ data: JSON.stringify({ type: "data", data: "agent output" }) });
       expect(write).toHaveBeenLastCalledWith("agent output", expect.any(Function));
       type("after readiness");
-      expect(send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ type: "input", data: "after readiness" }));
+      expect(send.mock.calls).toEqual([[JSON.stringify({ type: "input", data: "after readiness" })]]);
       handlers.get("close")!({ code: 4409, reason: "custom_gateway_token_issue_failed" });
       expect(write).toHaveBeenLastCalledWith("\r\n自定义网关的代理令牌签发失败。请稍后开启新会话，或在 MR 中重新执行 /session open。\r\n");
       handlers.get("close")!({ code: 4409, reason: "unrelated" });
