@@ -131,14 +131,14 @@ export async function createAxBackend(
       readReceipt: (ref, identity) => axClient.readBackendStopReceipt(ref, identity),
     } : undefined);
     const prepareProjectInputs: NonNullable<WorkerPreparationDependencies["ax"]>["prepareProjectInputs"] =
-      resolveProjectReference && reader ? async ({ task, runOwner, signal, beforeExecution }) => {
+      resolveProjectReference && reader ? async ({ task, runOwner, signal, redactor, beforeExecution }) => {
         if (task.trigger !== "PROFILE_HARVEST" && task.trigger !== "PROFILE_CHANGE_NOTICE") {
           throw new Error("AX project inputs require a project platform task");
         }
         const preparedReference = await resolveProjectReference(task, signal);
         if (!preparedReference) throw new Error("AX 项目任务没有可用的可信工作区");
         return preparePinnedAxProjectInputs({ store, db, client: axClient, guest: axGuest, substrate: reader,
-          taskId: task.id, runOwner, trigger: task.trigger, signal, preparedReference, beforeExecution,
+          taskId: task.id, runOwner, trigger: task.trigger, signal, redactor, preparedReference, beforeExecution,
           timeoutMs: worker.timeoutMs, config: worker.workspaceConfig });
       } : undefined;
     const worker: NonNullable<WorkerPreparationDependencies["ax"]> = {

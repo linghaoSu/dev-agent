@@ -328,6 +328,7 @@ export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionReco
     task: Task;
     runOwner: string;
     signal: AbortSignal;
+    redactor: SecretRedactor;
     beforeExecution: () => void;
   }): Promise<PreparedProjectPlatformInputs>;
   workspaceConfig: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceInput["config"];
@@ -1250,6 +1251,7 @@ export class Worker {
       if (!admitted.ax.prepareProjectInputs) throw new Error("AX 项目任务没有可用的可信工作区");
       projectInputs = await admitted.ax.prepareProjectInputs({
         task: runningTask, runOwner, signal: runnerAbortController.signal,
+        redactor: state.persistRedactor,
         beforeExecution: () => { if (!state.axAgentPhaseOver) this.enterAxExecution(runnerAbortController); },
       });
       preparedTask = await this.ensureTaskRunnableForRunner(runningTask, runOwner);
