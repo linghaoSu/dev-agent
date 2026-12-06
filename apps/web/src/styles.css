@@ -3532,6 +3532,17 @@ a.actor-badge:hover .actor-name {
   overscroll-behavior: contain;
 }
 
+/* In the task detail, fit the native PTY to the frame allocated by the panel.
+   The previous PTY size must not become the minimum height of that panel. */
+.terminal-body .terminal-frame-resizable {
+  contain: size;
+}
+
+.terminal-body:has(.terminal-frame-resizable),
+.terminal-tab:has(.terminal-frame-resizable) {
+  flex-basis: 0;
+}
+
 .terminal-frame .xterm-viewport { overscroll-behavior: contain; scroll-behavior: auto; }
 
 .terminal-frame .xterm,

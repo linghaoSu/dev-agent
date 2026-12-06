@@ -186,7 +186,7 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
         </span>
       </div>
       <div
-        className={fixed ? "terminal-frame terminal-frame-fixed" : "terminal-frame"}
+        className={fixed ? "terminal-frame terminal-frame-fixed" : resizeSupported ? "terminal-frame terminal-frame-resizable" : "terminal-frame"}
         ref={mountRef}
         tabIndex={fixed ? 0 : undefined}
         role={fixed ? "region" : undefined}
