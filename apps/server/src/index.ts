@@ -7,7 +7,7 @@ import { createLaunchRunnerSupport, launchRouteConfig } from "./launch-runner-su
 import { createRunnerMergeRequestAutoFixDecider } from "./auto-fix-decider.ts";
 import { axGuestAuthWarning } from "./runtime/ax/client-options.ts";
 import { DEFAULT_RETENTION_CONFIG, deprecatedReviewViewEnv, effectiveReviewViewTtlDays, gitlabUserAuthConfigured, loadConfig } from "./config.ts";
-import { reapClosedAxBrowserSessions } from "./ax-browser-session-binding.ts";
+import { reapClosedAxBrowserSessions } from "./runtime/ax/browser-session-binding.ts";
 import { assertCredentialScopeConfig } from "./credential-injection.ts";
 import {
   createCredentialAttributionResolver,

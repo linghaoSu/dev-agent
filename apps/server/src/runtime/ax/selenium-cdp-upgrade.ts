@@ -2,7 +2,7 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 // @ts-expect-error ws is installed without declarations in this repository.
 import WebSocket, { WebSocketServer } from "ws";
-import type { PendingBrowserSession } from "./ax-browser-session-binding.ts";
+import type { PendingBrowserSession } from "./browser-session-binding.ts";
 
 const handshakeMs = 5_000;
 const maxCommandPayload = 4 * 1024 * 1024;

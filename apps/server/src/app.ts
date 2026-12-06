@@ -97,7 +97,7 @@ export interface ServerAppDependencies {
   /** AX assembly only. Omitted by Docker; native writers then keep their existing path. */
   axCredentialDb?: PrismaClient;
   /** Provided only when the trusted Grid broker and task-scoped relay are assembled. */
-  axBrowserSessions?: Pick<ReturnType<typeof import("./ax-browser-session-binding.ts").postgresAxBrowserSessions>, "previewStatus">;
+  axBrowserSessions?: { previewStatus(task: Task): Promise<"pending" | "ready" | undefined> };
   /** Trusted read-only publisher port. Omit until the backend supplies task-bound frames. */
   playwrightPreviewFrames?: PlaywrightPreviewFrameSource;
   /** An independent AX browser publisher. The Agent's Guest is not a publisher. */
