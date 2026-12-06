@@ -13,6 +13,8 @@ import { AX_NATIVE_CREDENTIAL_AGENTS, AxOpencodeLogin } from "./native-credentia
 import { AxOAuthSessions } from "./session/oauth.ts";
 import { PrismaTaskControlStore } from "../../task-control.ts";
 import { parseEncryptionKey } from "../../token-cipher.ts";
+import { runTaskAxControlledAgent } from "./execution/ax-task-controlled-agent.ts";
+import { taskAxSandboxRef } from "./task/sandbox.ts";
 import { ensureTaskAxControlledBackend, prepareTaskAxControlledRuntime } from "./task/task-controlled-backend.ts";
 import { canStopUnconfirmedAxExecution, runAxExecution, stopOwnedAxExecution, stopUnconfirmedAxExecution } from "./execution/checkpoint.ts";
 import { cleanupTaskAxNativeAgent } from "./execution/ax-task-agent.ts";
@@ -80,7 +82,12 @@ export async function createAxBackend(
       controlled = { store: controlStore,
         ensure: input => ensureTaskAxControlledBackend({ ...scope, ...input, atespace: config.ax!.atespace,
           resources: config.ax!.resources, timeoutMs: config.ax!.timeoutMs }),
-        prepare: (task, runOwner) => prepareTaskAxControlledRuntime({ ...scope, taskId: task.id, runOwner }) };
+        prepare: (task, runOwner) => prepareTaskAxControlledRuntime({ ...scope, taskId: task.id, runOwner }),
+        run: (task, input) => runTaskAxControlledAgent({
+          ...input, store, db, config, guest: scope.guest, controlStore,
+          taskRef: taskAxSandboxRef(task), taskId: task.id, stage: "initial", timeoutMs: config.ax!.timeoutMs,
+        }),
+      };
     }
     const axClient = client, axGuest = guest, reader = substrate;
     const backendStop: AxControlledBackendStopAdapter | undefined = options.backendStop ?? (controlled && reader && config.ax.backendStopEnabled ? {

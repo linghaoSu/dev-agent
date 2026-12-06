@@ -1,14 +1,14 @@
 import path from "node:path";
 import { Prisma } from "@prisma/client";
-import type { BatchExecutionOptions } from "@ci-agent/runner";
 import { requestedBatchResumeId } from "@ci-agent/runner/src/commands.ts";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
-import { axBrowserArtifactEnvironment, axExecutionDirectory, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
-import { composeRedactors, createTaskRedactor, type SecretRedactor } from "@ci-agent/shared";
+import { axBrowserArtifactEnvironment, axExecutionDirectory, type AxExecution } from "@ci-agent/runner/src/ax/execution.ts";
+import { composeRedactors, createTaskRedactor } from "@ci-agent/shared";
 import type { AppConfig } from "../../../config.ts";
 import type { TaskStore } from "../../../store.ts";
-import { assertInjectionUnderEnforce, type CredentialInjection } from "../../../credential-injection.ts";
+import type { ControlledTaskStart, ControlledTaskStore } from "../../../ports/controlled-task-execution.ts";
+import { assertInjectionUnderEnforce } from "../../../credential-injection.ts";
 import { credentialServerDir } from "../../../credential-dirs.ts";
 import { providerResolvedFromTask } from "../../../provider-config.ts";
 import { importAxBrowserScreenshot } from "../browser-artifact.ts";
@@ -22,31 +22,20 @@ import { AxAgentExecutionPendingError, AxMrWriterBusyError, taskAxAgentExecution
 import { databaseClock, taskFromRow } from "../../../prisma-store.ts";
 import { sameAxExecution } from "./checkpoint.ts";
 import { AX_WORKSPACE_ROOT } from "../workspace/ax-workspace.ts";
-import { taskControlHash, createTaskControlWriterHeadProof, failedFinalTurn, assertTaskControlTaskSnapshot, type PrismaTaskControlStore, type TaskControlState, type TaskControlAxMrWriteScope } from "../../../task-control.ts";
+import { taskControlHash, createTaskControlWriterHeadProof, failedFinalTurn, assertTaskControlTaskSnapshot, type TaskControlState } from "../../../task-control.ts";
 import { taskWritesToRepo } from "../../../worker-support/issue-plan.ts";
 import { createTaskControlledStopAttestation, createTaskControlledFailureStopAttestation, createTaskControlledBootstrapFailureStopAttestation, assertTaskControlledBootstrapFailureStop, assertTaskControlledBootstrapFailureState, type TaskControlledStopAttestation,
   type TaskControlledFailureStopAttestation } from "../../../task-controlled-retention.ts";
-import { controlledMrFailureReleaseGuard, type ControlledMrLocalProof } from "../../../task-controlled-writer.ts";
+import { controlledMrFailureReleaseGuard } from "../../../task-controlled-writer.ts";
 import { ControlledTaskRuntimeFactory, prepareControlledRuntime, createAxControlledPersistence, createAxControlledTransport,
   assertControlledRuntimeTransition, assertControlledBootstrapFailure, type PreparedControlledRuntime } from "../../../task-control-runtime.ts";
-import type { ControlledRuntimeRecord, ControlledRuntimePlan, ControlledRuntimePins, ControlledRuntimeIsolationPolicy } from "../../../task-control-types.ts";
+import type { ControlledRuntimeRecord, ControlledRuntimePlan } from "../../../task-control-types.ts";
 import { runControlledTaskWorker, ControlledWorkerHandoffFailedError, type ControlledTaskWorkerInput } from "../../../task-control-worker.ts";
 
-type ControlStore = ControlledTaskWorkerInput["controlStore"] & Pick<PrismaTaskControlStore, "registerLaunch">;
-export interface AxControlledAgentInput {
+export interface AxControlledAgentInput extends ControlledTaskStart {
   store: TaskStore; db: Parameters<typeof acquireAxCredentialReservation>[0]; config: AppConfig;
-  guest: AxGuestClient; taskRef: AxTaskRef; taskId: string; runOwner: string; stage: string;
-  options: BatchExecutionOptions & { codexResumeSessionId?: string }; injection?: CredentialInjection; privateFiles?: AxPrivateFile[];
-  timeoutMs: number; redactor: SecretRedactor; controlStore: ControlStore;
-  /** Immutable backend creation/image evidence, never a later census or CLI input. */
-  runtime: { pins: ControlledRuntimePins; isolationPolicy: ControlledRuntimeIsolationPolicy;
-    executable: string; executableHash: string; model: string; modelProvider: string;
-    assertPrepared(plan: ControlledRuntimePlan): Promise<void> };
-  assertRunnable?: () => Promise<void>;
-  /** The Worker stops shutdown aborts once durable completion is being finalized. */
-  onFinalizing?: () => void;
-  writeScope?: TaskControlAxMrWriteScope;
-  verifyWriterHeadChange?: (state: TaskControlState, local: ControlledMrLocalProof) => Promise<void>;
+  guest: AxGuestClient; taskRef: AxTaskRef; taskId: string; stage: string;
+  timeoutMs: number; controlStore: ControlledTaskStore;
 }
 
 /** The original Task retains its claim, credential and MR writer. This adapter
