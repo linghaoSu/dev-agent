@@ -1023,14 +1023,27 @@ async function verifyIssuePlan() {
   const second = await command("/plan revise Include a rollback step.", 102, "COMPLETED");
   loseRevisedPlanStart = false;
   if (ax && recoveryWorker) {
+    step = "verify-revised-plan-claim-handoff";
     assert(lostPlanStart && originalPlanDetached);
     assert.equal(lostPlanStart.taskId, second.id);
     assert.equal(recoveryDeliveries, 1);
-    assert.deepEqual(second.runnerExecution?.execution, lostPlanStart.execution);
+
+    // Applying the plan can checkpoint a later workspace operation. The native
+    // result is the durable receipt for the Agent execution we interrupted.
+    step = "verify-revised-plan-agent-result";
+    const payload = second.payload as { axNativeResult?: Parameters<typeof readAxMrAgentResult>[0] } | undefined;
+    const result = readAxMrAgentResult(payload?.axNativeResult ?? null);
+    assert(result);
+    assert.deepEqual(result.execution, lostPlanStart.execution);
+    assert.equal(result.exitCode, 0);
+
+    step = "verify-revised-plan-original-exit";
     const { execution, processId } = lostPlanStart;
     const original = await ax.backend.worker.guest.getProcess(execution.task, processId);
     assert.equal(original.state, "PROCESS_STATE_EXITED");
     assert.equal(original.exitCode, 0);
+
+    step = "verify-single-revised-plan-artifact";
     assert.equal(await ax.backend.worker.db.issuePlanArtifact.count({ where: { taskId: second.id } }), 1);
     console.log("Ordinary AX Issue Worker recovered the original Guest Start and persisted one plan");
   }
