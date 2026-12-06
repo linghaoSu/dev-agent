@@ -126,6 +126,7 @@ import { isAxTerminalCleanupStatus, PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeR
 import { AX_WORKER_CAPACITY_WAIT_KEY, AxDeterministicRefusalError, AxWorkerCapacityWaitError, axDeterministicRefusalMessage, axRefusal,
   readAxWorkerCapacityWait } from "./runtime/ax/task/refusal.ts";
 import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";
+import { isTaskExecutionOccupancyWait, TaskExecutionPendingError } from "./runtime/task-execution-pending.ts";
 import { headMovedDispatcher } from "./module-request-hooks.ts";
 import type { ModuleLifecycleHooks } from "./ports/module-hooks.ts";
 import { headChangeCategory, interruptOldHeadTasks, revokeSupersededTaskProxyTokens } from "./head-change.ts";
@@ -2749,13 +2750,14 @@ export class Worker {
       ? await admitted.ax.db.axCredentialReservation.findFirst({ where: { taskId: task.id }, select: { key: true } }).then(Boolean).catch(() => true)
       : false;
     if (!axFailure && admitted.ax && (heldAxReservation || error instanceof AxPublicQuestionAuthorizationUnavailable ||
+        error instanceof TaskExecutionPendingError ||
         (error instanceof Error && "code" in error && error.code === "ax_agent_execution_pending") ||
         (currentTask.runnerExecution && currentTask.runnerExecution.phase !== "exited") ||
         (!currentTask.runnerExecution && (currentTask.payload as { runnerSandbox?: unknown } | undefined)?.runnerSandbox))) {
       // D-72 MR-3: counted, and reset whenever the execution moved on (its checkpoint revision advanced) since the last
       // retention. A shutdown detach (above) and a claim another worker took over (returned above) are not counted, nor is
       // a wait for a credential or MR writer another execution holds (this one has not started; the holder is bounded).
-      if ((await import("./runtime/ax/execution/ax-task-agent.ts")).isAxOccupancyWait(error)) {
+      if (isTaskExecutionOccupancyWait(error)) {
         state.axRecovery = { shutdown: false, message: `AX execution retained for recovery: ${message}` };
         return;
       }
@@ -3054,7 +3056,7 @@ export class Worker {
     const current = await this.store.getTask(taskId);
     if (!current || current.status !== "RUNNING" || current.runOwner !== runOwner) return;
     const message = "Private AX question retained for recovery";
-    if (this.axShuttingDown || (await import("./runtime/ax/execution/ax-task-agent.ts")).isAxOccupancyWait(error)) {
+    if (this.axShuttingDown || isTaskExecutionOccupancyWait(error)) {
       state.axRecovery = { shutdown: this.axShuttingDown, message };
       return;
     }
