@@ -3,7 +3,7 @@ import type { RunnerPlaywrightPolicy } from "@ci-agent/runner";
 import type { AppConfig } from "../../config.ts";
 import { activePlaywrightPreviewLease, type PlaywrightPreviewLease } from "../../ports/playwright-preview.ts";
 import type { TaskStore } from "../../store.ts";
-import type { WorkerAxRuntime } from "../../worker.ts";
+import type { WorkerAxRuntime } from "./worker-runtime.ts";
 import { taskAxSandboxRef } from "./task/sandbox.ts";
 import { startAxBrowserCommandRelay } from "./browser-command-relay.ts";
 import { closeAxBrowserProcess, ensureAxBrowserPublisher, exposeResumedAxBrowserPublisher, finishAxBrowserPublisherProcess, recordAxBrowserRelay,

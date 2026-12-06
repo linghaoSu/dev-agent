@@ -8,16 +8,12 @@ import { codexForkFrameForOutput, composeRedactors, finalAssistantMessage, token
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
 import { usesDockerPlaywright } from "./docker-playwright-preview.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
-import type { PreparedTaskFiles, TaskExecutionFilePreparation } from "./ports/task-execution-files.ts";
+import type { PreparedTaskFiles } from "./ports/task-execution-files.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
-import type { TaskExecutionCleanup } from "./ports/task-execution-cleanup.ts";
-import type { ControlledTaskExecution } from "./ports/controlled-task-execution.ts";
-import type { TaskExecutionCancellation } from "./ports/task-execution-cancellation.ts";
-import type { TaskExecutionStart } from "./ports/task-execution-start.ts";
-import type { AxTaskExecutionStartInput } from "./runtime/ax/execution/worker-task-start.ts";
+import type { WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
 import { createDockerTaskStart } from "./runtime/docker/task-start.ts";
-import type { RetainedReviewExecutionRecovery, SavedTaskExecutionRecovery } from "./ports/task-execution-recovery.ts";
+import type { RetainedReviewExecutionRecovery } from "./ports/task-execution-recovery.ts";
 import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
 import type { ReviewLifecycleHooks } from "./ports/review-lifecycle.ts";
 import {
@@ -310,33 +306,7 @@ export interface WorkerActorWriteAuth extends ActorWriteAuthResolver {
   storedAccessToken?(gitlabUserId: number): Promise<string | undefined>;
 }
 
-/**
- * AX runtime handed to the Worker by `createAxBackend` (RUNNER_BACKEND=ax only).
- * Type-only imports: nothing here loads an AX module into a Docker deployment.
- */
-export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionRecovery & TaskExecutionCleanup & TaskExecutionStart<AxTaskExecutionStartInput> & {
-  guest: import("@ci-agent/runner/src/ax/guest.ts").AxGuestClient;
-  db: Parameters<typeof import("./runtime/ax/credentials/ax-credential-reservation.ts").acquireAxCredentialReservation>[0];
-  // getTask / suspendTask: a review view reads its review's history in the review's sandbox, resuming and suspending it
-  // again (phase 2 2.3-6b-3, ax-source-sandbox-read.ts). The AX backend hands its whole client (ax-backend.ts).
-  client: Pick<import("@ci-agent/runner/src/ax/client.ts").AxClient, "ensureTask" | "resumeTask" | "waitForReady" | "getTask" | "suspendTask" | "deleteTask">;
-  atespace: string;
-  image: string;
-  workerOptIn?: string;
-  resources?: import("@ci-agent/runner/src/ax/client.ts").AxTask["spec"]["resources"];
-  prepareTaskFiles: TaskExecutionFilePreparation["prepareTaskFiles"];
-  prepareProjectInputs?(input: {
-    task: Task;
-    runOwner: string;
-    signal: AbortSignal;
-    redactor: SecretRedactor;
-    beforeExecution: () => void;
-  }): Promise<PreparedProjectPlatformInputs>;
-  workspaceConfig: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceInput["config"];
-  timeoutMs: number;
-  backendStop?: import("./runtime/ax/task/ax-controlled-backend-stop.ts").AxControlledBackendStopAdapter;
-  controlled?: ControlledTaskExecution;
-};
+export type { WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
 
 type PrivateQuestionRuntime = PrivateReviewQuestionTask & {
   dispatchDocker?: DispatchDockerPrivateQuestion;
