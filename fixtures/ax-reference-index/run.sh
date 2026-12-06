@@ -75,3 +75,14 @@ grep -F 'real AX preparer Guest seeded the reference over the authenticated tunn
 grep -F 'trusted fixture reached the distinct preparer route' "$out/gvisor.txt"
 grep -F 'locked Vue caller parity runner=' "$out/gvisor.txt"
 grep -F 'synthetic reference actor released' "$out/gvisor.txt"
+
+# The port-forward connects from the router Pod's loopback. A client in the
+# Kind node network namespace reaches the same listener from a different peer.
+router_address=$(kubectl --context "$KUBECTL_CONTEXT" -n ate-system get pods -l app=reference-preparer-router -o json |
+  jq -er '.items | select(length == 1) | .[0].status.podIP')
+docker run --rm --network "container:${KIND_CLUSTER_NAME}-control-plane" \
+  --mount "type=bind,source=$AX_PREPARER_TLS_DIR/ca.pem,target=/run/reference-client/ca.pem,readonly" \
+  --mount "type=bind,source=$AX_PREPARER_TLS_DIR/accepted.pem,target=/run/reference-client/accepted.pem,readonly" \
+  --mount "type=bind,source=$AX_PREPARER_TLS_DIR/accepted.key,target=/run/reference-client/accepted.key,readonly" \
+  --entrypoint /usr/local/bin/node "$registry:fixture" /opt/reference-index/preparer-source-probe.mjs "$router_address" |
+  tee -a "$out/gvisor.txt"
