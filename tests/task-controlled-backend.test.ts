@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { InMemoryStore } from "../apps/server/src/store.ts";
-import { ensureTaskAxControlledBackend, prepareTaskAxControlledRuntime, hasTaskAxControlledBackend } from "../apps/server/src/task-controlled-backend.ts";
+import { ensureTaskAxControlledBackend, prepareTaskAxControlledRuntime, hasTaskAxControlledBackend } from "../apps/server/src/runtime/ax/task/task-controlled-backend.ts";
 import type { AxTask, AxTaskRef } from "../packages/runner/src/ax/client.ts";
 import type { SubstrateActor, SubstrateActorTemplate } from "../packages/runner/src/ax/substrate-read.ts";
 import { prepareControlledRuntime, ControlledTaskRuntimeFactory, assertControlledRuntimeTransition, type ControlledRuntimePlan,
