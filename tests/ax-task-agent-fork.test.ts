@@ -10,7 +10,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { runTaskAxNativeAgent } from "../apps/server/src/ax-task-agent.ts";
-import { AX_WORKSPACE_ROOT } from "../apps/server/src/ax-workspace.ts";
+import { AX_WORKSPACE_ROOT } from "../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
 import { credentialServerDir } from "../apps/server/src/credential-dirs.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { createTaskRedactor } from "../packages/shared/src/secret-redaction.ts";

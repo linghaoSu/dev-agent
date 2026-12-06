@@ -5,7 +5,7 @@ import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { databaseClock } from "../../prisma-store.ts";
 import type { RunnerExecutionCheckpoint, Task } from "@ci-agent/shared";
-import { AX_WORKSPACE_ROOT } from "../../ax-workspace.ts";
+import { AX_WORKSPACE_ROOT } from "./workspace/ax-workspace.ts";
 import { sameAxExecution } from "./execution/checkpoint.ts";
 import { browserTaskArtifactDir } from "../../runner-options.ts";
 import type { AppConfig } from "../../config.ts";

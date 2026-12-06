@@ -8,7 +8,7 @@ import ts from "typescript";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { assertAxLaunchWithholdsSecrets, runTaskAxProviderAgent, taskAxAgentExecutionId } from "../apps/server/src/ax-task-agent.ts";
-import { AX_WORKSPACE_ROOT } from "../apps/server/src/ax-workspace.ts";
+import { AX_WORKSPACE_ROOT } from "../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
 import { registerCodexApiKeyGateway } from "../apps/server/src/http/gateway-proxy.ts";

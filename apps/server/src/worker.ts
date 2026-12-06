@@ -6903,7 +6903,7 @@ export class Worker {
       const current = await this.ensureTaskStillRunning(task.id, "AX review scope lost its task claim", runOwner);
       const checkpoint = current.runnerExecution;
       const payload = { ...current.payload as Record<string, unknown> };
-      const { AX_WORKSPACE_EXECUTION_PREFIX } = await import("./ax-workspace.ts");
+      const { AX_WORKSPACE_EXECUTION_PREFIX } = await import("./runtime/ax/workspace/ax-workspace.ts");
       // A prior claim may have picked a scope before Start. Its sealed request,
       // if one exists, must keep the recorded scope when the new owner observes it.
       if (checkpoint?.phase !== "exited" || !checkpoint.execution.executionId.startsWith(AX_WORKSPACE_EXECUTION_PREFIX) ||

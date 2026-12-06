@@ -17,7 +17,7 @@
  */
 import type { Task, TriggerType } from "@ci-agent/shared";
 
-import { AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
+import { AX_WORKSPACE_ROOT } from "./runtime/ax/workspace/ax-workspace.ts";
 import { runnerContextReuseFromPayload } from "./context-reuse.ts";
 
 export type RunnerRoute = "docker" | "ax";

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { AX_WORKSPACE_ROOT } from "../apps/server/src/ax-workspace.ts";
+import { AX_WORKSPACE_ROOT } from "../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import type { AgentTaskHandler, BackendSupport } from "../apps/server/src/ports/task-handler.ts";
 import { RUNNER_ROUTE_PAYLOAD_KEY } from "../apps/server/src/runner-route.ts";

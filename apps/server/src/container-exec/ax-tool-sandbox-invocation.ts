@@ -3,7 +3,7 @@ import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import { axExecutionDirectory, planAxExecution, readAxExecutionReceipt, validateAxExecution, type AxExecution, type AxExecutionUpload } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
 
-import { AX_WORKSPACE_ROOT } from "../ax-workspace.ts";
+import { AX_WORKSPACE_ROOT } from "../runtime/ax/workspace/ax-workspace.ts";
 import { AX_TOOL_MAX_FILES, AX_TOOL_OUTPUT_READ_TIMEOUT_MS, AX_TOOL_REQUEST_MAX_BYTES, retryableGuestRead, toolBridgeCommand } from "./ax-tool-bridge.ts";
 import type { AxToolSandboxScope, AxToolSandboxUse } from "./ax-tool-sandbox-store.ts";
 

@@ -16,7 +16,7 @@ import { AxDeterministicRefusalError } from "../apps/server/src/runtime/ax/task/
  * where and what is pushed stays in the identity, and every other stage's identity is unchanged.
  */
 const remote = vi.hoisted(() => ({ prepareOperation: vi.fn(), prepareExecution: vi.fn(), readResult: vi.fn(), run: vi.fn() }));
-vi.mock("../apps/server/src/ax-workspace.ts", async (original) => ({
+vi.mock("../apps/server/src/runtime/ax/workspace/ax-workspace.ts", async (original) => ({
   ...await original<object>(),
   prepareAxWorkspaceOperation: remote.prepareOperation,
   prepareAxWorkspaceExecution: remote.prepareExecution,

@@ -18,7 +18,7 @@ import { credentialContainerDir } from "../../runner-options.ts";
 import { credentialFilesFor, credentialFingerprintForFiles } from "../../credential-storage.ts";
 import { writeSecretFile } from "../../file-write-queue.ts";
 import { clearCredentialVerification } from "../../credential-verify.ts";
-import { AX_WORKSPACE_ROOT, initializeAxWorkspaceExecution } from "../../ax-workspace.ts";
+import { AX_WORKSPACE_ROOT, initializeAxWorkspaceExecution } from "./workspace/ax-workspace.ts";
 
 type Binding = { kind: "native-login" | "native-probe"; resourceName: string };
 export const AX_NATIVE_CREDENTIAL_AGENTS = ["opencode", "codex"] as const;

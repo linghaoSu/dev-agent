@@ -32,7 +32,7 @@ import {
 import { runAxExecution, sameAxExecution } from "./runtime/ax/execution/checkpoint.ts";
 import { importAxBrowserScreenshot } from "./runtime/ax/browser-artifact.ts";
 import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";
-import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
+import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT } from "./runtime/ax/workspace/ax-workspace.ts";
 import { createProxyTaskTokenRedactor, createProxyTaskTokenService } from "./proxy-task-token.ts";
 import { stopAxCancelledPristineBootstrap, type AxControlledBackendStopAdapter } from "./ax-controlled-backend-stop.ts";
 

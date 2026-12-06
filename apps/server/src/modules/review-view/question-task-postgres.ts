@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { DockerPrivateEvidenceFailureReceipt, DockerPrivateEvidenceIdentity, DockerPrivateEvidenceResult } from "@ci-agent/runner/src/docker-private-evidence.ts";
 
-import { AX_WORKSPACE_EXECUTION_PREFIX } from "../../ax-workspace.ts";
+import { AX_WORKSPACE_EXECUTION_PREFIX } from "../../runtime/ax/workspace/ax-workspace.ts";
 import type { DockerPrivateQuestionAdmission, DockerPrivateQuestionLaunch, PrivateQuestionExecution, PrivateQuestionRoute, PrivateReviewQuestionTask, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import {
   currentReviewQuestionView, pinnedReviewQuestion, postgresReviewViewQuestions,

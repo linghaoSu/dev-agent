@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { axRoundStage, ownAxNativeResult, runTaskAxNativeAgent, taskAxAgentExecutionId } from "../apps/server/src/ax-task-agent.ts";
-import { AX_WORKSPACE_ROOT } from "../apps/server/src/ax-workspace.ts";
+import { AX_WORKSPACE_ROOT } from "../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
 import { AxDeterministicRefusalError } from "../apps/server/src/runtime/ax/task/refusal.ts";
 import { reviewViewRoundAttempt } from "../apps/server/src/modules/review-view/rounds.ts";
 
