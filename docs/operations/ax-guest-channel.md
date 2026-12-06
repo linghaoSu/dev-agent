@@ -37,11 +37,14 @@ Keep the exact image digest and the test task's outcome in the deployment record
 ## Project reference preparation
 
 After verifying the read-only reference mount and the authenticated preparer
-route in the target runtime, mount the operator-managed binding read-only at
-`/run/dev-agent/ax-project-reference.json` on the server. Use the template UID
-reported by Substrate, the same immutable image configured for AX, and the
-expected repository lockfile path. The preparer router uses TLS CONNECT and
-must reject clients without the approved service identity.
+route in the target runtime, place `ax-project-reference.json` and the preparer
+client certificate files under `/opt/fe-agent/secrets/ax` on a stock Compose host.
+The server sees the directory read-only at `/run/secrets/ax`. An existing custom
+mount at `/run/dev-agent/ax-project-reference.json` takes precedence. Use the
+template UID reported by Substrate, the same immutable image configured for AX,
+and the expected repository lockfile path.
+For a server outside the worker cluster, verify the configured private address
+and TLS authority from the server container before mounting the binding.
 
 ```json
 {
@@ -50,9 +53,9 @@ must reject clients without the approved service identity.
   "router": {
     "address": "preparer.example.org:8444",
     "authority": "preparer.example.org",
-    "caFile": "/run/certs/ca.pem",
-    "certFile": "/run/certs/client.pem",
-    "keyFile": "/run/certs/client.key"
+    "caFile": "/run/secrets/ax/project-reference/ca.pem",
+    "certFile": "/run/secrets/ax/project-reference/client.pem",
+    "keyFile": "/run/secrets/ax/project-reference/client.key"
   }
 }
 ```
