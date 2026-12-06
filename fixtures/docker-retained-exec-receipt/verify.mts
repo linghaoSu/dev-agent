@@ -279,13 +279,13 @@ async function run() {
     assert.equal(Number(observer), capture.pid);
     first = start("worker", spool, task.id, containerId);
     const firstExit = once(first, "exit");
+    await wait("live output before caller exits", () => readFile(join(spool, "live-output"), "utf8").catch(() => undefined));
     const binding = await bindingFor(task.id);
     const running = await wait("original exec running", async () => {
       const process = await inspect(binding);
       return process.Running && process.Pid > 0 ? process : undefined;
     });
     assert.equal(await claim(task.id, "replacement"), undefined);
-    await wait("live output before caller exits", () => readFile(join(spool, "live-output"), "utf8").catch(() => undefined));
     first.kill("SIGKILL");
     assert.deepEqual(await firstExit, [null, "SIGKILL"]);
     process.kill(Number(observer), 0);
