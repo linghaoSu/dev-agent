@@ -1047,10 +1047,15 @@ export class Worker {
       return undefined;
     }
     if (retainedExecutionUnconfirmed) {
-      if (!runnerAbortController.signal.aborted && await this.recoverRetainedDockerReview(runningTask, runOwner, runnerAbortController.signal)) {
-        return undefined;
-      }
-      const reason = "A previous retained Docker execution is unconfirmed. Its workspace was preserved without restarting it.";
+      const recovery = await this.recoverRetainedDockerReview(runningTask, runOwner, runnerAbortController.signal);
+      if (recovery === "applied") return undefined;
+      const detail = {
+        pending: "Waiting for the original execution receipt. ",
+        fenced: "The saved execution could not be verified for this task and claim. ",
+        unavailable: "Retained Docker recovery is unavailable on this worker. ",
+        unconfirmed: "",
+      }[recovery];
+      const reason = `A previous retained Docker execution is unconfirmed. ${detail}Its workspace was preserved without restarting it.`;
       if (task.errorMessage !== reason &&
           await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { errorMessage: reason })) {
         await this.store.addLog(task.id, "system", reason);
@@ -7785,9 +7790,14 @@ export class Worker {
     }
   }
 
-  private async recoverRetainedDockerReview(task: Task, runOwner: string, signal: AbortSignal): Promise<boolean> {
-    const recovered = await this.preparation.retainedDockerReceipts?.recover(task.id, runOwner, signal).catch(() => undefined);
-    if (!recovered || typeof recovered !== "object") return false;
+  private async recoverRetainedDockerReview(
+    task: Task, runOwner: string, signal: AbortSignal,
+  ): Promise<"applied" | "pending" | "fenced" | "unavailable" | "unconfirmed"> {
+    if (signal.aborted) return "unconfirmed";
+    const receipts = this.preparation.retainedDockerReceipts;
+    if (!receipts) return "unavailable";
+    const recovered = await receipts.recover(task.id, runOwner, signal).catch(() => "unconfirmed" as const);
+    if (typeof recovered !== "object") return recovered;
     const { finalized } = recovered;
     await this.preparation.credentialDelivery?.revoke({ taskId: task.id }).catch(() => undefined);
     if (finalized.task.status === "SUPERSEDED") {
@@ -7802,7 +7812,7 @@ export class Worker {
       }
     }
     await this.cleanupTerminalBrowserResources(task.id).catch(() => undefined);
-    return true;
+    return "applied";
   }
 
   /**

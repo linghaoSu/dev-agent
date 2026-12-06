@@ -474,7 +474,9 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
     await observe("completed recovery observation", async () => second.child.exitCode ?? undefined);
     assert.deepEqual(await second.exit, [0, null]);
     const retained = await store.getTask(task.id);
-    assert(retained?.errorMessage?.startsWith("A previous retained Docker execution is unconfirmed"));
+    assert(retained);
+    assert.equal(retained.errorMessage,
+      "A previous retained Docker execution is unconfirmed. Retained Docker recovery is unavailable on this worker. Its workspace was preserved without restarting it.");
     assert.equal(retained.status, "RUNNING");
     assert.equal(retained.workerPhase, "EXECUTING");
     assert.equal(retained.headSha, git.head);
