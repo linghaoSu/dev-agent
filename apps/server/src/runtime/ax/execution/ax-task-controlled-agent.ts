@@ -33,6 +33,8 @@ import type { ControlledRuntimeRecord, ControlledRuntimePlan } from "../../../ta
 import { runControlledTaskWorker, ControlledWorkerHandoffFailedError, type ControlledTaskWorkerInput } from "../../../task-control-worker.ts";
 
 export interface AxControlledAgentInput extends ControlledTaskStart {
+  /** The adapter still refuses legacy Codex resume inputs before launch. */
+  options: ControlledTaskStart["options"] & { codexResumeSessionId?: string };
   store: TaskStore; db: Parameters<typeof acquireAxCredentialReservation>[0]; config: AppConfig;
   guest: AxGuestClient; taskRef: AxTaskRef; taskId: string; stage: string;
   timeoutMs: number; controlStore: ControlledTaskStore;

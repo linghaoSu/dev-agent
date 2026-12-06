@@ -10,7 +10,7 @@ export type ControlledTaskStore = ControlledTaskWorkerInput["controlStore"] & Pi
 
 export interface ControlledTaskStart {
   runOwner: string;
-  options: BatchExecutionOptions & { codexResumeSessionId?: string };
+  options: BatchExecutionOptions;
   injection?: CredentialInjection;
   privateFiles?: Array<{ path: string; content: Buffer | string; executable?: boolean }>;
   redactor: SecretRedactor;
