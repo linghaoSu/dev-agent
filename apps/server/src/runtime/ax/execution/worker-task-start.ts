@@ -1,6 +1,7 @@
-import { composeRedactors, createTaskRedactor } from "@ci-agent/shared";
+import { composeRedactors, createTaskRedactor, type AxExecutionIdentity, type SecretRedactor } from "@ci-agent/shared";
 import type { AppConfig } from "../../../config.ts";
-import type { AxTaskExecutionStartInput } from "../../../ports/task-execution-start.ts";
+import type { CredentialInjection } from "../../../credential-injection.ts";
+import type { TaskExecutionStartInput } from "../../../ports/task-execution-start.ts";
 import { providerResolvedFromTask } from "../../../provider-config.ts";
 import type { TaskStore } from "../../../store.ts";
 import { messageFromError } from "../../../worker-support/misc.ts";
@@ -8,6 +9,20 @@ import type { WorkerAxRuntime } from "../../../worker.ts";
 import { taskAxSandboxRef } from "../task/sandbox.ts";
 import { recoverWorkerAxBrowser, resumeWorkerAxBrowser, startWorkerAxBrowser } from "../worker-browser.ts";
 import { isAxProviderRoute, runTaskAxNativeAgent, runTaskAxProviderAgent, taskAxAgentExecutionId } from "./ax-task-agent.ts";
+
+export interface AxTaskExecutionStartInput extends TaskExecutionStartInput {
+  stage: string;
+  injection?: CredentialInjection;
+  privateFiles?: Array<{ path: string; content: Buffer | string; executable?: boolean }>;
+  resumeExecution?: AxExecutionIdentity;
+  evidenceOnly?: true;
+  tokenPhase?: string;
+  withheldSecrets: readonly string[];
+  redactor: SecretRedactor;
+  onFinalizing?: () => void;
+  onOutput?: (stream: "stdout" | "stderr", chunk: string) => void;
+  onBrowserCleanupError: (message: string) => void;
+}
 
 /** Start or follow the ordinary task's saved provider route and its browser, if any. */
 export async function startAxWorkerTask(
