@@ -23,7 +23,7 @@ import { axSessionStoppedForCleanup, ownedAxSessionRuntime, readAxSessionCheckpo
 import { assertControlledBootstrapFailure, assertControlledRuntimeTransition, type ControlledRuntimeRecord } from "../../../task-control-runtime.ts";
 import { codexBridgeBindingHash } from "../../../../../../packages/runner/src/codex-controlled-bridge.ts";
 import { validateCodexControlledEnvironment } from "../../../../../../docker/codex-controlled-environment.mjs";
-import { validateControlledRequestEnvironment } from "../../../ax-controlled-request-environment.ts";
+import { validateControlledRequestEnvironment } from "../../controlled-request-environment.ts";
 
 type RefreshInput = {
   cleanupStatus?: AxTerminalCleanupStatus;
