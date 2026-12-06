@@ -2,7 +2,8 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { lstat } from "node:fs/promises";
-import { createTaskRedactor, finalAssistantMessage, parseAgentTranscript } from "@ci-agent/shared";
+import { createTaskRedactor } from "@ci-agent/shared";
+import { codexEvidenceAnswer } from "./agents/codex.ts";
 import { buildCodexEvidenceCommand } from "./commands.ts";
 
 const workspace = "/tmp/evidence";
@@ -261,7 +262,7 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     const status = await runDocker(["container", "inspect", "--format", "{{.Id}} {{.State.Status}} {{.State.ExitCode}}", id],
       { stage: "exit inspection", signal });
     if (status !== `${id} exited 0`) throw new Error("Private Docker evidence lacks a successful exit");
-    const output = runtime.stateless ? stdout : finalAssistantMessage(parseAgentTranscript(stdout.split("\n").map(message => ({ stream: "stdout" as const, timestamp: "", message }))));
+    const output = runtime.stateless ? stdout : codexEvidenceAnswer(stdout);
     const safe = output && createTaskRedactor({ secrets: [grant.bearer] }).redact(output).trim();
     if (!safe || safe.length > 24_000) throw new Error("Private Docker evidence has no bounded answer");
     answer = safe;

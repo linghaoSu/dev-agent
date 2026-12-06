@@ -4,12 +4,13 @@ import { createHash, randomBytes } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { databaseClock, taskFromRow } from "../../../prisma-store.ts";
 import path from "node:path";
+import { codexEvidenceAnswer } from "@ci-agent/runner/src/agents/codex.ts";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { prepareAxAgentExecution, prepareAxCodexEvidenceExecution, prepareAxExecution, readAxExecutionReceipt, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
 import type { ExecutePromptOptions } from "@ci-agent/runner";
 import { requestedBatchForkId, requestedBatchResumeId, selectBatchContinuation } from "@ci-agent/runner/src/commands.ts";
-import { composeRedactors, createShapeRedactor, createTaskRedactor, finalAssistantMessage, parseAgentTranscript, type SecretRedactor, type Task } from "@ci-agent/shared";
+import { composeRedactors, createShapeRedactor, createTaskRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { isAxTerminalCleanupStatus, type TaskQueueStore, type TaskStore } from "../../../store.ts";
 import type { AppConfig } from "../../../config.ts";
 import type { PrivateQuestionExecution, PrivateReviewQuestionTask } from "../../../ports/review-view-question.ts";
@@ -106,9 +107,7 @@ async function readSealedPrivateAnswer(guest: AxGuestClient, execution: AxExecut
     if (bytes !== expectedBytes) throw new Error("Private answer output is incomplete");
     const text = Buffer.concat(chunks).toString("utf8");
     if (plainText) return text.trim() ? redactor.redact(text.trim()) : undefined;
-    const logs = text.split("\n")
-      .map(message => ({ stream: "stdout" as const, timestamp: "", message }));
-    const answer = finalAssistantMessage(parseAgentTranscript(logs))?.trim();
+    const answer = codexEvidenceAnswer(text)?.trim();
     return answer ? redactor.redact(answer) : undefined;
   } catch {
     signal?.throwIfAborted();

@@ -1,3 +1,4 @@
+import { finalAssistantMessage, parseAgentTranscript } from "@ci-agent/shared";
 import type { BatchExecutionContinuation } from "../agent-runner.ts";
 import type { AgentModelPreference, RunnerCommandOptions } from "../commands.ts";
 
@@ -6,6 +7,11 @@ export function codexModelOverrides({ model, effort }: AgentModelPreference): st
   if (model) overrides.push(`model=${model}`);
   if (effort) overrides.push(`model_reasoning_effort=${effort}`);
   return overrides;
+}
+
+export function codexEvidenceAnswer(stdout: string): string | undefined {
+  const logs = stdout.split("\n").map(message => ({ stream: "stdout" as const, timestamp: "", message }));
+  return finalAssistantMessage(parseAgentTranscript(logs));
 }
 
 /** A noninteractive evidence-only question, fed on stdin with no file or shell tool. */
