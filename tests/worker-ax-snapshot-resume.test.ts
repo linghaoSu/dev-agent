@@ -76,7 +76,7 @@ async function fixture(options: { handler?: AgentTaskHandler; agent?: "codex" | 
   const task = await store.createTask({ trigger: "MR_REVIEW_VIEW", agent: options.agent ?? "codex", project, mergeRequest, headSha: HEAD,
     generation: 1, payload, dedupeSuffix: "view" });
   const sandboxes = new Map<string, AxTask>();
-  const ax = { guest: { stopProcess: vi.fn(), writeFile: vi.fn(async () => undefined) }, db: { $queryRaw: async () => [{ now: new Date() }] },
+  const ax = { finishWorkspaceWriter: vi.fn(async () => undefined), guest: { stopProcess: vi.fn(), writeFile: vi.fn(async () => undefined) }, db: { $queryRaw: async () => [{ now: new Date() }] },
     atespace: "ci-agent", image: "ci-agent-ax-runner:local", timeoutMs: 1000,
     client: { ensureTask: vi.fn(async (sandbox: AxTask) => {
       if (!sandboxes.has(sandbox.metadata.name)) sandboxes.set(sandbox.metadata.name, { ...sandbox, status: { phase: "Suspended" } });

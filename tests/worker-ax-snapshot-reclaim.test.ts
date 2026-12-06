@@ -99,7 +99,7 @@ async function reclaimed(saved: { checkpoint?: { executionId: string; phase: Run
   const guest = { stopProcess: vi.fn(), writeFile: vi.fn(async () => undefined) };
   const recoverSavedExecution = vi.fn<SavedTaskExecutionRecovery["recoverSavedExecution"]>(input =>
     lower.run({ ...input, store, guest, timeoutMs: 1000 }));
-  const ax = { guest, recoverSavedExecution, db: { $queryRaw: async () => [{ now: new Date() }] },
+  const ax = { finishWorkspaceWriter: vi.fn(async () => undefined), guest, recoverSavedExecution, db: { $queryRaw: async () => [{ now: new Date() }] },
     atespace: "ci-agent", image: IMAGE, timeoutMs: 1000,
     client: { ensureTask: vi.fn(async (sandbox: AxTask) => {
       if (!sandboxes.has(sandbox.metadata.name)) sandboxes.set(sandbox.metadata.name, { ...sandbox, status: { phase: "Suspended" } });

@@ -183,7 +183,7 @@ async function setup(options: { withComparison?: boolean; afterRun?: (kind: "pla
   const writeFile = vi.fn(async (_ref: unknown, file: string, content: string | Buffer, _signal?: AbortSignal) => {
     staged.set(file, String(content));
   });
-  const ax = { guest: { stopProcess: vi.fn(), writeFile },
+  const ax = { finishWorkspaceWriter: vi.fn(async () => undefined), guest: { stopProcess: vi.fn(), writeFile },
     db: { $queryRaw: async () => [{ now: new Date() }] }, atespace: "ci-agent", image: "ci-agent-ax-runner:local", timeoutMs: 5_000,
     client: { ensureTask: vi.fn(async (sandbox: AxTask) => {
       if (!sandboxes.has(sandbox.metadata.name)) sandboxes.set(sandbox.metadata.name, { ...sandbox, status: { phase: "Suspended" } });

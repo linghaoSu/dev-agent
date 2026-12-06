@@ -42,7 +42,7 @@ const remote = vi.hoisted(() => ({ prepare: vi.fn(), operate: vi.fn(), run: vi.f
 // Each path is the file worker.ts imports by the matching "./…" specifier.
 vi.mock("../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts", () => ({ prepareTaskAxWorkspace: remote.prepare, operateTaskAxWorkspace: remote.operate }));
 vi.mock("../apps/server/src/runtime/ax/execution/ax-task-agent.ts", async (original) => ({ ...await original<object>(),
-  runTaskAxNativeAgent: remote.run, runTaskAxProviderAgent: remote.providerRun, finishTaskAxWorkspaceWriter: remote.finish }));
+  runTaskAxNativeAgent: remote.run, runTaskAxProviderAgent: remote.providerRun }));
 vi.mock("../apps/server/src/provider-config.ts", async (original) => {
   const actual = await original<typeof import("../apps/server/src/provider-config.ts")>();
   return { ...actual, providerLaunchForResolved: vi.fn(actual.providerLaunchForResolved) };
@@ -64,7 +64,7 @@ afterEach(async () => {
 
 function axRuntime(config: AppConfig): WorkerAxRuntime {
   const sandboxes = new Map<string, AxTask>();
-  return { cleanupTerminalExecution: remote.cleanup, guest: { stopProcess: vi.fn(async () => ({ state: "PROCESS_STATE_EXITED", exitCode: 0 })) },
+  return { finishWorkspaceWriter: remote.finish, cleanupTerminalExecution: remote.cleanup, guest: { stopProcess: vi.fn(async () => ({ state: "PROCESS_STATE_EXITED", exitCode: 0 })) },
     db: { $queryRaw: async () => [{ now: new Date() }] }, atespace: "ci-agent", image: "ci-agent-ax-runner:local",
     client: { ensureTask: vi.fn(async (task: AxTask) => {
       if (!sandboxes.has(task.metadata.name)) sandboxes.set(task.metadata.name, { ...task, status: { phase: "Suspended" } });

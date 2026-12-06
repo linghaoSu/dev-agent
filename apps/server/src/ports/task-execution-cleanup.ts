@@ -1,6 +1,9 @@
 import type { SecretRedactor } from "@ci-agent/shared";
+import type { ControlledMrWriterReleaseGuard } from "../task-controlled-writer.ts";
 
 export interface TaskExecutionCleanup {
+  /** Release the writer for this task attempt using its recorded postflight proof when required. */
+  finishWorkspaceWriter(input: { taskId: string; runOwner: string; controlledMr?: ControlledMrWriterReleaseGuard }): Promise<void>;
   listTerminalCleanupTasks(): Promise<string[]>;
   /** Settle the saved terminal execution under the backend's cleanup claim. */
   cleanupTerminalExecution(input: { taskId: string; redactor: SecretRedactor }): Promise<"not-claimed" | "no-reservation" | "released">;

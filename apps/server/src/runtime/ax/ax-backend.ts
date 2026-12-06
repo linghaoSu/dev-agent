@@ -15,7 +15,7 @@ import { PrismaTaskControlStore } from "../../task-control.ts";
 import { parseEncryptionKey } from "../../token-cipher.ts";
 import { ensureTaskAxControlledBackend, prepareTaskAxControlledRuntime } from "./task/task-controlled-backend.ts";
 import { canStopUnconfirmedAxExecution, runAxExecution, stopOwnedAxExecution, stopUnconfirmedAxExecution } from "./execution/checkpoint.ts";
-import { cleanupTaskAxNativeAgent } from "./execution/ax-task-agent.ts";
+import { cleanupTaskAxNativeAgent, finishTaskAxWorkspaceWriter } from "./execution/ax-task-agent.ts";
 import { listAxTerminalCleanupTaskIds } from "./credentials/ax-credential-reservation.ts";
 import type { AxControlledBackendStopAdapter } from "./task/ax-controlled-backend-stop.ts";
 import { axControlClientOptions, axGuestClientOptions } from "./client-options.ts";
@@ -125,6 +125,7 @@ export async function createAxBackend(
           return { status: "unconfirmed", cause };
         }
       },
+      finishWorkspaceWriter: (input) => finishTaskAxWorkspaceWriter({ ...input, store, db }),
       listTerminalCleanupTasks: () => listAxTerminalCleanupTaskIds(db),
       cleanupTerminalExecution: ({ taskId, redactor }) =>
         cleanupTaskAxNativeAgent({ store, db, config, guest: axGuest, taskId, timeoutMs: worker.timeoutMs, redactor, backendStop: worker.backendStop }),
