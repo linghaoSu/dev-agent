@@ -10,3 +10,9 @@ export interface ProjectPlatformInputWriter {
   path: string;
   writeInput(input: object): Promise<void>;
 }
+
+/** Workspace prepared and owned by the task runtime. */
+export interface PreparedProjectPlatformInputs {
+  workspacePath: string;
+  writer: ProjectPlatformInputWriter;
+}

@@ -12,6 +12,7 @@ import path from "node:path";
 import type { AgentName, ChangeNoticeItem, ChangeNoticeRecord, Task } from "@ci-agent/shared";
 
 import { hostProjectPlatformInputWriter } from "../../agent-input-writer.ts";
+import type { PreparedProjectPlatformInputs, ProjectPlatformInputWriter } from "../../ports/project-platform-input.ts";
 import { extractBalancedJsonObjects, extractFencedJsonBlocks } from "../../json-extraction.ts";
 import { CHANGE_NOTICE_INPUT_FILE } from "../../ports/project-platform-input.ts";
 import { dockerProjectPlatformInputPath } from "../../workspace-container-path.ts";
@@ -164,9 +165,10 @@ export interface ChangeNoticeRunDeps {
 }
 
 /** Writes the input file; no agent when the MR's change set has nothing used downstream any more. */
-export async function prepareChangeNoticeRun(deps: ChangeNoticeRunDeps, task: Task): Promise<PreparedChangeNotice> {
+export async function prepareChangeNoticeRun(deps: ChangeNoticeRunDeps, task: Task, projectInputs?: PreparedProjectPlatformInputs): Promise<PreparedChangeNotice> {
   const payload = changeNoticeTaskPayload(task.payload);
   if (!payload) throw new Error("任务缺少变更须知参数");
+  if (projectInputs) return prepareInDir(deps, task, payload, projectInputs.workspacePath, projectInputs.writer);
   const dir = changeNoticeDir(deps.workspaceRoot, task.id);
   await mkdir(dir, { recursive: true });
   try {
@@ -178,7 +180,8 @@ export async function prepareChangeNoticeRun(deps: ChangeNoticeRunDeps, task: Ta
   }
 }
 
-async function prepareInDir(deps: ChangeNoticeRunDeps, task: Task, payload: ChangeNoticeTaskPayload, dir: string): Promise<PreparedChangeNotice> {
+async function prepareInDir(deps: ChangeNoticeRunDeps, task: Task, payload: ChangeNoticeTaskPayload, dir: string,
+  writer?: ProjectPlatformInputWriter): Promise<PreparedChangeNotice> {
   const none: PreparedChangeNotice = { dir, needsAgent: false, impact: { projects: 0, references: 0 } };
   const mr = await deps.gitlab.getMergeRequest(task.project.id, payload.mergeRequestIid);
   // Only a merged MR's changes reach downstream.
@@ -219,7 +222,7 @@ async function prepareInDir(deps: ChangeNoticeRunDeps, task: Task, payload: Chan
       ...(item.generatedNames ? { generatedNames: item.generatedNames } : {}),
     })),
   };
-  const writer = hostProjectPlatformInputWriter(dir, CHANGE_NOTICE_INPUT_FILE);
+  writer ??= hostProjectPlatformInputWriter(dir, CHANGE_NOTICE_INPUT_FILE);
   await writer.writeInput(input);
   return { dir, needsAgent: true, input, inputPath: writer.path, changeSetId: set.id, impact: { projects: totals.projects, references: totals.references } };
 }

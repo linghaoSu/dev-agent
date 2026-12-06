@@ -16,6 +16,7 @@ import path from "node:path";
 import type { ProfileHarvestResult, Task } from "@ci-agent/shared";
 
 import { hostProjectPlatformInputWriter } from "../../agent-input-writer.ts";
+import type { PreparedProjectPlatformInputs } from "../../ports/project-platform-input.ts";
 import type { AppConfig } from "../../config.ts";
 import { profileBackfillLimits } from "../../config.ts";
 import { backfillBatchList, finishProfileBackfillBatch, profileHarvestFloor, withGitLabRetry } from "./backfill.ts";
@@ -47,7 +48,7 @@ export interface ProfileHarvestTaskDeps {
 }
 
 export interface PreparedProfileHarvest {
-  /** The scratch directory, bind-mounted at `/work`. */
+  /** The task runtime's scratch directory. */
   dir: string;
   inputPath: string;
   collection: ProfileHarvestCollection;
@@ -66,6 +67,7 @@ export async function prepareProfileHarvestRun(
   deps: ProfileHarvestTaskDeps,
   task: Pick<Task, "id" | "project" | "payload">,
   now: Date,
+  projectInputs?: PreparedProjectPlatformInputs,
 ): Promise<PreparedProfileHarvest> {
   const [state, rules, backfill] = await Promise.all([
     deps.store.getProfileHarvestState(task.project.id),
@@ -107,9 +109,9 @@ export async function prepareProfileHarvestRun(
     needsAgent ? "交给 agent 提炼" : "无需提炼，不启动 agent",
   ].join("；"));
   for (const note of collection.notes) await deps.log?.(`画像收集：${note}`);
-  const dir = profileHarvestDir(deps.config.workspaceRoot, task.id);
-  await mkdir(dir, { recursive: true });
-  const writer = hostProjectPlatformInputWriter(dir, PROFILE_HARVEST_INPUT_FILE);
+  const dir = projectInputs?.workspacePath ?? profileHarvestDir(deps.config.workspaceRoot, task.id);
+  if (!projectInputs) await mkdir(dir, { recursive: true });
+  const writer = projectInputs?.writer ?? hostProjectPlatformInputWriter(dir, PROFILE_HARVEST_INPUT_FILE);
   await writer.writeInput(collection.input);
   return { dir, inputPath: writer.path, collection, needsAgent, backfill: batch !== undefined };
 }

@@ -1,7 +1,7 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { ChangeNoticeRecord, ExportChangeSetRecord, Task } from "../packages/shared/src/index.ts";
 import {
@@ -96,6 +96,24 @@ describe("change notice drafts (§2.5.8)", () => {
       await expect(completeChangeNoticeRun({ store }, task, prepared, "no json here")).rejects.toThrow("变更须知 JSON");
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("writes into the runtime's prepared workspace through its writer", async () => {
+    const store = await storeWithChangeSet();
+    const host = await mkdtemp(path.join(os.tmpdir(), "notice-host-"));
+    try {
+      const task = await store.createTask({ trigger: "PROFILE_CHANGE_NOTICE", agent: "codex", project,
+        payload: { changeNotice: { mergeRequestIid: 512, manual: false } } });
+      const workspacePath = "/runtime/prepared/project";
+      const writer = { path: `${workspacePath}/inputs/${CHANGE_NOTICE_INPUT_FILE}`, writeInput: vi.fn(async () => {}) };
+      const prepared = await prepareChangeNoticeRun({ store, gitlab: { getMergeRequest: async () => ({ state: "merged" }) }, workspaceRoot: host },
+        task, { workspacePath, writer });
+      expect(prepared).toMatchObject({ dir: workspacePath, inputPath: writer.path, needsAgent: true });
+      expect(writer.writeInput).toHaveBeenCalledWith(prepared.input);
+      expect(await readdir(host)).toEqual([]);
+    } finally {
+      await rm(host, { recursive: true, force: true });
     }
   });
 
