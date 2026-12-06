@@ -6,7 +6,7 @@ import { GitLabClient, GitLabRequestError, type CreateDraftMergeRequestRequest, 
 import { RetainedDockerExecUnconfirmedError, type AgentRunner, type BatchExecutionOptions, type ExecutePromptOptions } from "@ci-agent/runner";
 import { codexForkFrameForOutput, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
-import { dockerPlaywrightPreviewMount, prepareDockerPlaywrightPreview, usesDockerPlaywright } from "./docker-playwright-preview.ts";
+import { usesDockerPlaywright } from "./docker-playwright-preview.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
 import type { PreparedTaskFiles, TaskExecutionFilePreparation } from "./ports/task-execution-files.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
@@ -14,7 +14,8 @@ import type { ModulePorts } from "./ports/capability-module.ts";
 import type { TaskExecutionCleanup } from "./ports/task-execution-cleanup.ts";
 import type { ControlledTaskExecution } from "./ports/controlled-task-execution.ts";
 import type { TaskExecutionCancellation } from "./ports/task-execution-cancellation.ts";
-import type { TaskExecutionStart } from "./ports/task-execution-start.ts";
+import type { AxTaskExecutionStartInput, TaskExecutionStart } from "./ports/task-execution-start.ts";
+import { createDockerTaskStart } from "./runtime/docker/task-start.ts";
 import type { RetainedReviewExecutionRecovery, SavedTaskExecutionRecovery } from "./ports/task-execution-recovery.ts";
 import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
 import type { ReviewLifecycleHooks } from "./ports/review-lifecycle.ts";
@@ -311,7 +312,7 @@ export interface WorkerActorWriteAuth extends ActorWriteAuthResolver {
  * AX runtime handed to the Worker by `createAxBackend` (RUNNER_BACKEND=ax only).
  * Type-only imports: nothing here loads an AX module into a Docker deployment.
  */
-export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionRecovery & TaskExecutionCleanup & TaskExecutionStart & {
+export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionRecovery & TaskExecutionCleanup & TaskExecutionStart<AxTaskExecutionStartInput> & {
   guest: import("@ci-agent/runner/src/ax/guest.ts").AxGuestClient;
   db: Parameters<typeof import("./runtime/ax/credentials/ax-credential-reservation.ts").acquireAxCredentialReservation>[0];
   // getTask / suspendTask: a review view reads its review's history in the review's sandbox, resuming and suspending it
@@ -663,10 +664,12 @@ export class Worker {
     private readonly preparation: WorkerPreparationDependencies = {},
   ) {
     this.workspaceWaits = new WorkspaceWaits(workspaceBusyConfig(config));
+    this.dockerTaskStart = createDockerTaskStart(runner, config);
   }
 
   /** Tasks waiting for a busy lease: backoff, log summaries, one status note per holder. */
   private readonly workspaceWaits: WorkspaceWaits;
+  private readonly dockerTaskStart: ReturnType<typeof createDockerTaskStart>;
   /**
    * Stops the runner of a task executing in THIS process at once, instead of
    * at the cancellation watcher's next poll. Used when a stale review view is
@@ -2090,29 +2093,11 @@ export class Worker {
           const { id, containerId: containerName, workspacePath, headSha } = launchTask;
           if (!containerName) {
             const ownCredential = this.preparation.ownDockerDisposableCredential;
-            const launchOptions: ExecutePromptOptions = ownCredential && options.agent === "codex" &&
-              injection.method === "oauth" && injection.hostDir ? {
-                ...options,
-                reserveDisposableCredential: (attemptId, engineId) => ownCredential({
-                  credentialId: injection.credentialId, taskId: id, runOwner, attemptId, engineId,
-                }),
-              } : options;
-            if (!launchOptions.playwrightBrowser?.preview || !this.config.browserArtifactRoot) {
-              return this.runner.executePrompt(launchOptions, events);
-            }
-            const preview = await prepareDockerPlaywrightPreview(this.config.browserArtifactRoot, {
-              taskId: id, generation: launchTask.generation ?? 1, runOwner,
-            });
-            try {
-              return await this.runner.executePrompt({
-                ...launchOptions,
-                volumeMounts: [...(launchOptions.volumeMounts ?? []), {
-                  source: preview.dir, destination: dockerPlaywrightPreviewMount, readOnly: false,
-                }],
-              }, events);
-            } finally {
-              await preview.close().catch(() => undefined);
-            }
+            const reserveCredential: ExecutePromptOptions["reserveDisposableCredential"] =
+              ownCredential && options.agent === "codex" && injection.method === "oauth" && injection.hostDir
+                ? (attemptId, engineId) => ownCredential({ credentialId: injection.credentialId, taskId: id, runOwner, attemptId, engineId })
+                : undefined;
+            return this.dockerTaskStart.startTask({ task: launchTask, runOwner, options, events, reserveCredential });
           }
           const coldReview = launchTask.trigger === "SLASH_REVIEW" && launchTask.agent === "codex" &&
             !admitted.agentHandler?.runAgent && !runnerContextPreparation.codexResumeSessionId && !options.continuation;
@@ -2123,8 +2108,8 @@ export class Worker {
             providerLaunch.resolved.provider === "copilot" && injection.method === "copilot" &&
             !injection.hostDir && !injection.serverDir && !state.proxyTokenFileHost &&
             issuedToken && options.env?.OPENAI_API_KEY === issuedToken ? state.persistRedactor : undefined;
-          return this.runner.executePromptInContainer({ ...options, containerName,
-            bindEngineExec: coldReview,
+          return this.dockerTaskStart.startTask({ task: launchTask, runOwner, options, events, retained: {
+            containerName, bindEngineExec: coldReview,
             ...(receiptRedactor ? {
               receiptRedactor,
               receiptRedaction: {
@@ -2139,7 +2124,8 @@ export class Worker {
                 current.workspacePath === workspacePath && current.headSha === headSha &&
                 await this.store.recordDockerRetainedExecution({ taskId: id, runOwner, containerName,
                   containerId, imageId, workspacePath, headSha, ...engine }));
-            } }, events);
+            },
+          } });
         };
 
         /**
