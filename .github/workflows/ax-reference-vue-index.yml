@@ -14,6 +14,10 @@ on:
       - 'apps/server/src/agent-input-writer.ts'
       - 'apps/server/src/fixed-revision-workspace.ts'
       - 'apps/server/src/ports/project-platform-input.ts'
+      - 'packages/runner/src/ax/preparer-guest.ts'
+      - 'packages/runner/src/ax/guest*'
+      - 'packages/runner/src/ax/grpc.ts'
+      - 'packages/runner/src/ax/client.ts'
       - 'scripts/build-substrate-images.sh'
       - 'scripts/verify-substrate-reference-oci.sh'
       - 'scripts/verify-substrate-reference-runtime.sh'
@@ -62,4 +66,8 @@ jobs:
             ${{ runner.temp }}/reference-index/docker.json
             ${{ runner.temp }}/reference-index/fixture-image
             ${{ runner.temp }}/reference-index/gvisor.txt
+            ${{ runner.temp }}/reference-index/preparer-router-image
+            ${{ runner.temp }}/reference-index/preparer-router-events.json
+            ${{ runner.temp }}/reference-index/preparer-router-failure.log
+            ${{ runner.temp }}/reference-index/router-build/substrate-build/atenet.oci.json
           if-no-files-found: ignore

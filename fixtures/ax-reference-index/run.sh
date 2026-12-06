@@ -14,7 +14,12 @@ node scripts/bundle-ax-workspace.mjs "$out/image/ax-workspace.mjs"
 
 readonly registry=localhost:5001/reference-vue-index
 readonly runner=ghcr.io/linghaosu/dev-agent-runner@sha256:6e97d40c77eb98bb42ee6de032f66992ea54b14cb9cc568e0dbe1c54cd6d814b
-docker build --platform linux/amd64 --build-arg "RUNNER_IMAGE=$runner" -t "$registry:fixture" "$out/image"
+# Worker cache preflight 47656158254 launched this exact published Guest image.
+readonly ax_guest=ghcr.io/linghaosu/dev-agent-ax-runner@sha256:c61c0cbcd83405e643f52162866174d0b0d1d2ee79c3405034715e127add3e63
+docker build --platform linux/amd64 --build-arg "RUNNER_IMAGE=$runner" --build-arg "AX_GUEST_IMAGE=$ax_guest" \
+  -t "$registry:fixture" "$out/image"
+docker run --rm --network none --entrypoint /usr/local/bin/node "$registry:fixture" \
+  /opt/reference-index/preparer-startup.mjs
 docker run --rm --network none --read-only \
   --mount "type=bind,source=$out/image,target=/mnt/ate-reference,readonly" \
   --tmpfs /mnt/ate-reference-output:rw \
@@ -37,18 +42,36 @@ grep -F 'fixed reference identity differs' "$out/wrong.log"
 SUBSTRATE_BUILD_MODE=verify-read-only-volume-oci bash scripts/build-substrate-images.sh
 bash scripts/verify-substrate-reference-runtime.sh
 
+mkdir "$out/router-build"
+cp -R scripts "$out/router-build/scripts"
+SUBSTRATE_BUILD_MODE=verify-atenet-ingress-oci bash "$out/router-build/scripts/build-substrate-images.sh"
+source "$fixture/preparer-ingress.sh"
+preparer_forward_pid=""
+trap 'result=$?
+  if [[ "$result" -ne 0 && -n "$preparer_forward_pid" ]]; then
+    kubectl --context "$KUBECTL_CONTEXT" -n ate-system --request-timeout=10s logs deployment/reference-preparer-router --all-containers --tail=80 \
+      > "$out/preparer-router-failure.log" 2>&1 || true
+  fi
+  if [[ -n "$preparer_forward_pid" ]]; then kill "$preparer_forward_pid" 2>/dev/null || true; fi
+  if [[ -n "${AX_PREPARER_TLS_DIR:-}" ]]; then rm -rf -- "$AX_PREPARER_TLS_DIR"; fi' EXIT
+start_preparer_ingress "$out" "$out/router-build/substrate-build"
+
 docker push "$registry:fixture"
 digest="$(skopeo inspect --tls-verify=false --raw "docker://$registry:fixture" | sha256sum | cut -d' ' -f1)"
 [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
 printf '%s@sha256:%s\n' "$registry" "$digest" > "$out/fixture-image"
 readonly source="$project/.substrate-source"
 python3 "$fixture/extend-probe.py" "$source" "$registry@sha256:$digest"
+cp "$fixture/preparer-tls.go" "$source/internal/e2e/suites/combinedvolumes/preparer_tls_test.go"
 export AX_REFERENCE_INDEX_EXPECTED
 AX_REFERENCE_INDEX_EXPECTED="$(cat "$out/docker.json")"
 cd "$source"
 hack/run-readonly-reference-kind.sh 2>&1 | tee "$out/gvisor.log"
 LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$out/gvisor.log" > "$out/gvisor.txt"
 grep -E '^--- PASS: TestDurableReferenceReadOnly( |$)' "$out/gvisor.txt"
+grep -F 'preparer ingress proved allowed identity and rejected missing or wrong identity' "$out/gvisor.txt"
+grep -F 'preparer Guest readiness verified through the authenticated route' "$out/gvisor.txt"
+grep -F 'real AX preparer Guest seeded the reference over the authenticated tunnel' "$out/gvisor.txt"
 grep -F 'trusted fixture reached the distinct preparer route' "$out/gvisor.txt"
 grep -F 'locked Vue caller parity runner=' "$out/gvisor.txt"
 grep -F 'synthetic reference actor released' "$out/gvisor.txt"

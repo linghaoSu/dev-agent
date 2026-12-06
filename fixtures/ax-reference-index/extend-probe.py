@@ -44,9 +44,6 @@ replace_once(
 			resp["vueIndex"] = string(receipt)
 		}''',
 )
-replace_once(probe, '\t"bufio"\n', '\t"bufio"\n\t"context"\n')
-replace_once(probe, '\t"log"\n', '\t"log"\n\t"net"\n')
-replace_once(probe, '\t"strings"\n', '\t"strings"\n\t"sync"\n')
 replace_once(
     probe,
     '''	if len(os.Args) == 2 && os.Args[1] == "prepare-reference" {
@@ -56,45 +53,53 @@ replace_once(
 		return
 	}''',
     '''	if len(os.Args) == 2 && os.Args[1] == "prepare-reference" {
-		listener, err := net.Listen("tcp", ":18081")
+		task, err := os.ReadFile("/opt/reference-index/preparer-task.json")
 		if err != nil {
-			log.Fatalf("listening on the synthetic preparer port: %v", err)
+			log.Fatalf("reading the reference Guest fixture task: %v", err)
 		}
-		done := make(chan struct{})
-		var seed sync.Once
-		server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-			if request.Method != http.MethodPost || request.URL.Path != "/prepare-reference" {
-				http.NotFound(w, request)
-				return
-			}
-			seed.Do(func() {
-				if out, err := exec.Command("/usr/local/bin/node", "/opt/reference-index/index.mjs", "prepare").CombinedOutput(); err != nil {
-					log.Fatalf("preparing locked fixture: %v %s", err, out)
-				}
-				if err := os.WriteFile(filepath.Join(referenceDir, "seed.txt"), []byte(referencePayload), 0o644); err != nil {
-					log.Fatalf("preparing read-only reference fixture: %v", err)
-				}
-				close(done)
-			})
-			w.WriteHeader(http.StatusNoContent)
-		})}
-		go func() {
-			if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
-				log.Fatalf("serving the synthetic preparer: %v", err)
-			}
-		}()
-		<-done
-		ctx, cancel := context.WithTimeout(context.Background(), 10 * time.Second)
-		defer cancel()
-		if err := server.Shutdown(ctx); err != nil {
-			log.Fatalf("closing the synthetic preparer: %v", err)
+		guest := exec.Command("/opt/reference-index/ax-task-runner", "--port", "18081")
+		guest.Dir = "/workspace"
+		guest.Env = append(os.Environ(), "AX_WORKSPACES_YAML=", "AX_TASK_YAML="+string(task))
+		guest.Stdout, guest.Stderr = os.Stdout, os.Stderr
+		if err := guest.Start(); err != nil {
+			log.Fatalf("starting the reference Guest: %v", err)
 		}
-		return
+		done := make(chan error, 1)
+		go func() { done <- guest.Wait() }()
+		poll := time.NewTicker(100 * time.Millisecond)
+		defer poll.Stop()
+		for {
+			select {
+			case err := <-done:
+				log.Fatalf("reference Guest exited before stop: %v", err)
+			case <-poll.C:
+				if _, err := os.Stat("/workspace/reference-preparer.stop"); err == nil {
+					if err := guest.Process.Signal(syscall.SIGTERM); err != nil {
+						log.Fatalf("stopping the reference Guest: %v", err)
+					}
+					if err := <-done; err != nil {
+						log.Fatalf("reference Guest did not stop gracefully: %v", err)
+					}
+					return
+				}
+			}
+		}
 	}''',
 )
-replace_once(test, '\t"context"\n', '\t"bufio"\n\t"context"\n')
 replace_once(test, '\t"net"\n', '\t"net"\n\t"net/http"\n')
 replace_once(test, '\twaitForStoppedPreparer(ctx, t, clients, tmpl, running, ns.Name)\n', "")
+replace_once(
+    test,
+    '\t\t\t\tName: "prepare", Image: probe.GetImage(), Command: probe.GetCommand(), Args: []string{"prepare-reference"},\n',
+    '\t\t\t\tName: "prepare", Image: probe.GetImage(), Command: probe.GetCommand(), Args: []string{"prepare-reference"},\n'
+    '\t\t\t\tReadyz: &ateapipb.ContainerReadyz{HttpGet: &ateapipb.HTTPGetAction{Path: "/readyz", Port: 18081}, TimeoutSeconds: 30},\n',
+)
+replace_once(
+    test,
+    '\tref := resources.ActorRef{Atespace: atespace, Name: "ref-" + ns.Name}\n',
+    '\tallowReferencePreparerRouter(ctx, t, clients, ns.Name, probeName)\n'
+    '\tref := resources.ActorRef{Atespace: atespace, Name: "ref-" + ns.Name}\n',
+)
 replace_once(
     test,
     '\tdefer router.Close()\n',
@@ -107,43 +112,10 @@ replace_once(
 	if defaultResponse.StatusCode != http.StatusNotFound {
 		t.Fatalf("reader route accepted the preparer request: HTTP %d", defaultResponse.StatusCode)
 	}
-	prepareThroughReferenceTunnel(ctx, t, router, ref)
+	runReferenceGuestPreparation(ctx, t, ref)
 	waitForStoppedPreparer(ctx, t, clients, tmpl, running, ns.Name)
 ''',
 )
-with test.open("a") as output:
-    output.write('''
-
-func prepareThroughReferenceTunnel(ctx context.Context, t *testing.T, router *e2e.RouterClient, ref resources.ActorRef) {
-	t.Helper()
-	conn, err := router.Connect(ctx, ref, 18081)
-	if err != nil {
-		t.Fatal("could not connect to the distinct preparer port:", err)
-	}
-	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+ref.Name+"/prepare-reference", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("ate-target-actor", ref.String())
-	request.Close = true
-	if err := request.Write(conn); err != nil {
-		t.Fatal("could not send the synthetic preparation request:", err)
-	}
-	response, err := http.ReadResponse(bufio.NewReader(conn), request)
-	if err != nil {
-		t.Fatal("could not confirm the synthetic preparation request:", err)
-	}
-	response.Body.Close()
-	if response.StatusCode != http.StatusNoContent {
-		t.Fatalf("preparer route did not seal the reference: HTTP %d", response.StatusCode)
-	}
-	t.Log("trusted fixture reached the distinct preparer route")
-}
-''')
 replace_once(
     test,
     '\tif got := probeJSON(ctx, t, router, ref, "/reference-check"); got["proof"] != "read-only-reference-writable-output" {',

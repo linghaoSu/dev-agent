@@ -99,6 +99,37 @@ if [[ "$build_mode" == verify-read-only-volume || "$build_mode" == verify-read-o
   exit 0
 fi
 
+if [[ "$build_mode" == atenet-follow || "$build_mode" == verify-atenet-ingress-oci ]]; then
+  patch_files=(
+    "${project_dir}/scripts/substrate-patches/0002-guest-output-stream-timeout.patch"
+    "${project_dir}/scripts/substrate-patches/0003-disable-actor-tls-session-resumption.patch"
+    "${project_dir}/scripts/substrate-patches/0007-ingress-client-mtls.patch"
+  )
+  for patch_file in "${patch_files[@]}"; do
+    git apply --check "$patch_file"
+    git apply "$patch_file"
+  done
+  GOPROXY="${AX_GOPROXY:-https://proxy.golang.org}" CGO_ENABLED=0 \
+    go test -json -count=1 ./cmd/atenet/internal/router/... > "$output_dir/tests.jsonl" || {
+    tail -n 75 "$output_dir/tests.jsonl"
+    exit 1
+  }
+  printf 'SUBSTRATE_REVISION=%s\nSOURCE_ARCHIVE_SHA256=%s\nSUBSTRATE_BUILD_MODE=%s\n' \
+    "$substrate_revision" "$source_checksum" "$build_mode" > "$output_dir/build.env"
+  sha256sum "${patch_files[@]}" > "$output_dir/patch.sha256"
+fi
+
+if [[ "$build_mode" == verify-atenet-ingress-oci ]]; then
+  grep -q '"Action":"pass".*"Test":"TestIngressClientAuth_RequiresClientCertificateOnEveryIngressListener"' "$output_dir/tests.jsonl"
+  grep -q '"Action":"pass".*"Test":"TestIngressClientAuth_DisabledKeepsUpstreamListeners"' "$output_dir/tests.jsonl"
+  KO_DOCKER_REPO=example.invalid/substrate-verification CGO_ENABLED=0 \
+    ./hack/run-tool.sh ko build --base-import-paths --platform=linux/amd64 --push=false \
+      --oci-layout-path "$output_dir/oci/atenet" \
+      --ldflags="-X=github.com/agent-substrate/substrate/internal/version.Version=$substrate_version" ./cmd/atenet
+  bash "$project_dir/scripts/verify-substrate-reference-oci.sh" "$source_dir/.ko.yaml" "$output_dir" "$substrate_version" atenet
+  exit 0
+fi
+
 readonly registry="${DEV_REGISTRY_SERVER_ADDRESS:?}"
 readonly registry_user="${REGISTRY_USER_NAME:-${IMAGE_REGISTRY_USER:-${CI_REGISTRY_USER:-}}}"
 readonly registry_password="${REGISTRY_PASSWORD:-${IMAGE_REGISTRY_PASSWORD:-${CI_REGISTRY_PASSWORD:-}}}"
@@ -182,27 +213,12 @@ if [ "${SUBSTRATE_BUILD_MODE:-full}" = "atelet-cleanup" ]; then
 fi
 
 if [ "${SUBSTRATE_BUILD_MODE:-full}" = "atenet-follow" ]; then
-  patch_files=(
-    "${project_dir}/scripts/substrate-patches/0002-guest-output-stream-timeout.patch"
-    "${project_dir}/scripts/substrate-patches/0003-disable-actor-tls-session-resumption.patch"
-    # Opt-in ingress client mTLS (--ingress-client-ca-file); its Go tests run
-    # in the router package test below. Unset, the router behaves as upstream.
-    "${project_dir}/scripts/substrate-patches/0007-ingress-client-mtls.patch"
-  )
-  for patch_file in "${patch_files[@]}"; do
-    git apply --check "$patch_file"
-    git apply "$patch_file"
-  done
-  CGO_ENABLED=0 go test ./cmd/atenet/internal/router/... -count=1
   printf '%s' "$registry_password" | ./hack/run-tool.sh ko login "$registry" \
     --username "$registry_user" --password-stdin
   ./hack/run-tool.sh ko build --base-import-paths --platform=linux/amd64 \
     --tags="$substrate_version-follow-${CI_COMMIT_SHORT_SHA:?}" \
     --ldflags="-X=github.com/agent-substrate/substrate/internal/version.Version=$substrate_version" \
     ./cmd/atenet > "$output_dir/images.txt"
-  printf 'SUBSTRATE_REVISION=%s\nSOURCE_ARCHIVE_SHA256=%s\nSUBSTRATE_BUILD_MODE=atenet-follow\n' \
-    "$substrate_revision" "$source_checksum" > "$output_dir/build.env"
-  sha256sum "${patch_files[@]}" > "$output_dir/patch.sha256"
   exit 0
 fi
 

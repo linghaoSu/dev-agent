@@ -1,0 +1,6 @@
+{
+  "apiVersion": "ax.io/v1alpha1",
+  "kind": "Task",
+  "metadata": { "atespace": "fixture", "name": "preparer" },
+  "spec": { "debug": true }
+}
