@@ -162,7 +162,7 @@ try {
     const workspacePath = await mkdtemp(join(root, "workspace-"));
     const task = await store.createTask({
       trigger: "SESSION_OPEN", project: { id: 123, pathWithNamespace: "synthetic/project" },
-      agent: "claude", payload: {}, workspacePath,
+      agent: "claude", payload: {}, workspacePath, dedupeSuffix: expires ? "expiry" : "reconnect",
     });
     tasks.push(task.id);
     if (expires) store.deadline = { taskId: task.id, expiresAt: new Date(Date.now() + 15_000).toISOString() };
@@ -205,6 +205,22 @@ try {
     assert.equal(hasContainer(task.id), false);
     console.log("Signed-in Docker WebTTY confirmed owner-only reconnect, same native PID and exact kernel sizes");
   }
+
+  config.claudeExecutable = "/fixture-claude-not-installed";
+  const missingTask = await store.createTask({
+    trigger: "SESSION_OPEN", project: { id: 123, pathWithNamespace: "synthetic/project" },
+    agent: "claude", payload: {}, dedupeSuffix: "missing-executable", workspacePath: await mkdtemp(join(root, "workspace-")),
+  });
+  tasks.push(missingTask.id);
+  await sessions.open(missingTask);
+  const missing = attach(address, missingTask.id, owner);
+  const [code, reason] = await missing.closed;
+  assert.equal(code, 4410);
+  assert.equal(String(reason), "agent_executable_unavailable");
+  assert.equal(missing.control("ready"), undefined);
+  await until("missing executable session and container cleanup", async () =>
+    (await store.getSession(missingTask.id))?.status === "CLOSED" && !hasContainer(missingTask.id) ? true : undefined);
+  console.log("Signed-in Docker WebTTY reported the missing Claude executable and cleaned the container");
 } catch (error) {
   console.error("Docker WebTTY fixture failed", error);
   throw error;
