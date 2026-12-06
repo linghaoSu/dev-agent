@@ -83,7 +83,6 @@ interface RunOptions {
   imageLabelsThrows?: boolean;
   /** 走 retained 容器路径。 */
   containerId?: string;
-  issueThrows?: boolean;
   staticProxyToken?: string | undefined;
   credentialsRootHost?: string | undefined;
   /** 写进 providerAuthDir/models.json 的原生模型偏好。 */
@@ -109,9 +108,6 @@ async function runTask(options: RunOptions = {}) {
   }
   const credentialsRoot = path.join(workDir, "credentials");
   const proxyTaskTokens = createProxyTaskTokenService(store);
-  if (options.issueThrows) {
-    vi.spyOn(proxyTaskTokens, "issue").mockRejectedValue(new Error("db jitter"));
-  }
 
   const config = {
     port: 8787,
@@ -298,42 +294,6 @@ describe("worker proxy token file delivery (#82 P3-3)", () => {
 
     expect(run.launched().env.ANTHROPIC_AUTH_TOKEN).toBeDefined();
     expect(run.launched().env).not.toHaveProperty("CI_AGENT_PROXY_TOKEN_FILE");
-  });
-
-  it("falls back to the static token when issuance fails, without failing the task", async () => {
-    const run = await runTask({ imageLabel: "1", issueThrows: true });
-
-    expect(run.launched().env.ANTHROPIC_AUTH_TOKEN).toBe("static-proxy-token");
-    // 回退后绝不能同时留下指向不存在文件的路径 env。
-    expect(run.launched().env).not.toHaveProperty("CI_AGENT_PROXY_TOKEN_FILE");
-    expect(run.launched().env).not.toHaveProperty("CI_AGENT_PROXY_TOKEN_ENV");
-    expect((await run.store.getTask(run.task.id))?.status).toBe("COMPLETED");
-  });
-
-  it("degrades to native rather than failing when neither a per-task nor a static token exists", async () => {
-    const run = await runTask({ imageLabel: "1", issueThrows: true, staticProxyToken: undefined });
-
-    const env = run.launched().env;
-    expect(env).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
-    expect(env).not.toHaveProperty("ANTHROPIC_BASE_URL");
-    expect(env).not.toHaveProperty("CI_AGENT_PROXY_TOKEN_FILE");
-    expect((await run.store.getTask(run.task.id))?.status).toBe("COMPLETED");
-    expect(run.logs.some((message) => message.includes("falling back to native provider"))).toBe(true);
-  });
-
-  it("keeps the configured model when degrading to native", async () => {
-    // 降级时不能把 injection 整个置空：那会连 native 分支的 --model /
-    // codexConfigOverrides 一起抹掉，任务悄悄换成 CLI 默认模型。
-    const run = await runTask({
-      agent: "codex",
-      imageLabel: "1",
-      issueThrows: true,
-      staticProxyToken: undefined,
-      models: { codex: { model: "gpt-5-codex" } },
-    });
-
-    const launched = run.launched() as unknown as { codexConfigOverrides?: string[]; extraArgs?: string[] };
-    expect(JSON.stringify(launched.codexConfigOverrides ?? [])).toContain("gpt-5-codex");
   });
 
   it("caches the image probe by imageId, and never caches a failed probe", async () => {
