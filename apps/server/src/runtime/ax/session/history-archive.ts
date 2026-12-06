@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { createTaskRedactor, type Task, type AxExecutionIdentity } from "@ci-agent/shared";
-import { isCodexSessionRolloutPath, parseCodexSessionRollout } from "@ci-agent/runner/src/agents/codex-session-format.ts";
+import { isCodexSessionRolloutPath, parseCodexSessionRollout, rebindCodexSessionRollout } from "@ci-agent/runner/src/agents/codex-session-format.ts";
 import { encrypt, decrypt } from "../../../token-cipher.ts";
 import type { AxHistoryArchiveBinding, AxHistoryArchiveScope as Scope, AxSessionHistory, AxStagedSourceHistory } from "./types.ts";
 import { axSessionStoppedForCleanup, lockOwnedAxSessionRuntime, readAxSessionCheckpoint } from "./runtime.ts";
@@ -101,16 +101,13 @@ export function openAxHistoryArchive(binding: AxHistoryArchiveBinding, saved: {
     if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, clean(item, depth + 1)]));
     return value;
   };
-  const rewritten = records.map(record => clean(record));
-  const meta = rewritten[0]!;
-  meta.payload.id = envelope.sessionId; meta.payload.cwd = input.workspace;
-  delete meta.payload.ci_agent;
-  meta.payload.ciAgent = { taskId: binding.taskId, projectId: binding.projectId, mergeRequestIid: binding.mergeRequestIid,
-    issueIid: binding.issueIid, headSha: binding.headSha, generation: binding.generation, credentialId: binding.credentialId,
-    gitlabUserId: binding.gitlabUserId, agentSessionId: input.sessionId, sessionId: envelope.sessionId };
-  for (const record of rewritten) if (record.type === "turn_context" && record.payload?.cwd === binding.workspace) record.payload.cwd = input.workspace;
-  return { status: "resumed", sessionId: envelope.sessionId, files: [{ path: envelope.file.path,
-    content: Buffer.from(rewritten.map(record => JSON.stringify(record)).join("\n") + "\n") }] };
+  const rewritten = rebindCodexSessionRollout(records.map(record => clean(record)), {
+    sourceWorkspace: binding.workspace, workspace: input.workspace,
+    binding: { taskId: binding.taskId, projectId: binding.projectId, mergeRequestIid: binding.mergeRequestIid,
+      issueIid: binding.issueIid, headSha: binding.headSha, generation: binding.generation, credentialId: binding.credentialId,
+      gitlabUserId: binding.gitlabUserId, agentSessionId: input.sessionId, sessionId: envelope.sessionId },
+  });
+  return { status: "resumed", sessionId: envelope.sessionId, files: [{ path: envelope.file.path, content: rewritten }] };
 }
 
 function matchesTask(binding: AxHistoryArchiveBinding, task: { id: string; agent: string; projectId: number; mergeRequestIid: number | null;

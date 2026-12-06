@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createTaskRedactor, type Task } from "@ci-agent/shared";
-import { isCodexSessionRolloutPath, parseCodexSessionRollout } from "@ci-agent/runner/src/agents/codex-session-format.ts";
+import { isCodexSessionRolloutPath, parseCodexSessionRollout, rebindCodexSessionRollout } from "@ci-agent/runner/src/agents/codex-session-format.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { recoverAxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxSessionHistory } from "./types.ts";
@@ -258,15 +258,13 @@ async function readValidatedHistory(input: HistoryReadInput, manifestHash?: stri
     const timestamp = Date.parse(meta.timestamp);
     if (!Number.isFinite(timestamp)) invalid();
     const redactedRecords = records.map(record => redactHistoryValue(record, redactor.redact));
-    const promoted = redactedRecords[0]!;
-    promoted.payload.id = file.sessionId;
-    promoted.payload.cwd = input.workspace; promoted.payload.source = "cli"; promoted.payload.originator = "codex-tui";
-    delete promoted.payload.ci_agent;
-    promoted.payload.ciAgent = { taskId: source.id, projectId: source.project.id, mergeRequestIid: source.mergeRequest?.iid,
-      issueIid: source.issue?.iid, headSha: source.headSha, generation: source.generation,
-      credentialId: input.credentialId, gitlabUserId: input.gitlabUserId, agentSessionId: input.sessionId, sessionId: file.sessionId };
-    for (const record of redactedRecords) if (record.type === "turn_context" && record.payload?.cwd === request.cwd) record.payload.cwd = input.workspace;
-    candidates.push({ file: { path: file.path, content: Buffer.from(redactedRecords.map(record => JSON.stringify(record)).join("\n") + "\n") }, sessionId: file.sessionId, timestamp });
+    const promoted = rebindCodexSessionRollout(redactedRecords, {
+      sourceWorkspace: request.cwd, workspace: input.workspace, promoteToInteractive: true,
+      binding: { taskId: source.id, projectId: source.project.id, mergeRequestIid: source.mergeRequest?.iid,
+        issueIid: source.issue?.iid, headSha: source.headSha, generation: source.generation,
+        credentialId: input.credentialId, gitlabUserId: input.gitlabUserId, agentSessionId: input.sessionId, sessionId: file.sessionId },
+    });
+    candidates.push({ file: { path: file.path, content: promoted }, sessionId: file.sessionId, timestamp });
   }
   candidates.sort((left, right) => right.timestamp - left.timestamp || left.file.path.localeCompare(right.file.path));
   const selected = candidates[0];
