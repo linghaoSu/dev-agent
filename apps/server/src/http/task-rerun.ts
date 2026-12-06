@@ -14,7 +14,7 @@ import {
 import { MANUAL_REVIEW_RERUN_REASON } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
 import type { AppConfig } from "../config.ts";
-import { axPublicMrQuestionFromTask } from "../ports/public-review-question.ts";
+import { axPublicMrQuestionFromTask } from "../review-question/public-task.ts";
 import type { PlanRevisionContext, RunnerContextReuse } from "../context-reuse.ts";
 import type { StatusReporter } from "../status-note.ts";
 import { isNoPlanTask, type ContextClearMarker, type CreateTaskInput, type IssuePlanArtifact, type MergeRequestPlanArtifact, type TaskStore } from "../store.ts";
