@@ -903,6 +903,10 @@ describe("SessionManager runtime ownership", () => {
         payload: { originator: string };
       };
       expect(promoted.payload.originator).toBe("codex-tui");
+      const promotionLogs = (await store.getLogs(task.id))
+        .map((log) => log.message)
+        .filter((message) => message.startsWith("Promoted Codex exec session"));
+      expect(promotionLogs).toEqual(["Promoted Codex exec session for interactive resume"]);
       const untouched = JSON.parse((await readFile(globalRollout, "utf8")).split("\n")[0]!) as {
         payload: { originator: string };
       };
