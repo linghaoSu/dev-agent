@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/ax-native-wire.yml'
       - 'fixtures/ax-controlled-rollout/probe/*.mjs'
+      - 'fixtures/ax-controlled-rollout/native-wire.mjs'
   workflow_dispatch:
 
 permissions:
@@ -48,4 +49,5 @@ jobs:
             --mount "type=bind,source=$tmp/leaf.pem,target=/run/fixture/leaf.pem,readonly" \
             --mount "type=bind,source=$tmp/leaf.key,target=/run/fixture/leaf.key,readonly" \
             --mount "type=bind,source=$GITHUB_WORKSPACE/fixtures/ax-controlled-rollout,target=/opt/fixture,readonly" \
+            --env FIXTURE_SELECTED_TURN=1 \
             --entrypoint node native-wire:fixture /opt/fixture/probe/app-server.mjs

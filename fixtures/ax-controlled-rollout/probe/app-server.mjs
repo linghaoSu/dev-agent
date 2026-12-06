@@ -9,6 +9,7 @@ import { networkInterfaces } from "node:os";
 import { createInterface } from "node:readline";
 import { connect as tlsConnect } from "node:tls";
 import { startNativeWire } from "../native-wire.mjs";
+import { probeSelectedTurn } from "./selected-turn.mjs";
 
 assert(Object.values(networkInterfaces()).flat().every(address => address.internal));
 const apiHost = "api.openai.com";
@@ -57,7 +58,7 @@ async function positiveCheck() {
   console.log("Positive CONNECT/TLS check verified the fixture CA and reached the HTTPS handler");
 }
 
-async function appServer(label, base, viaProxy) {
+async function appServer(label, base, viaProxy, selectedTurn = false) {
   const home = await mkdtemp("/tmp/ax-native-app-server-");
   const codexHome = `${home}/.codex`;
   const wireBefore = await diagnostic();
@@ -81,44 +82,49 @@ async function appServer(label, base, viaProxy) {
     if (!viaProxy) args.push("-c", 'model_providers.fixture.name="Fixture"',
       "-c", `model_providers.fixture.base_url="${base}"`, "-c", 'model_providers.fixture.wire_api="responses"',
       "-c", 'model_providers.fixture.env_key="CODEX_API_KEY"');
-    child = spawn(pin.path, args, { env, cwd: home, stdio: ["pipe", "pipe", "ignore"], signal: AbortSignal.timeout(35_000) });
+    child = spawn(pin.path, args, { env, cwd: home, stdio: ["pipe", "pipe", "ignore"], signal: AbortSignal.timeout(selectedTurn ? 90_000 : 35_000) });
     child.on("error", () => {});
     child.stdin.on("error", () => {});
-    send(child, { id: 1, method: "initialize", params: { clientInfo: { name: "fixture", version: "1" },
-      capabilities: { experimentalApi: false, explicitGatewayOauth: true } } });
-    let threadId;
-    let turnId;
-    let completed;
-    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    for await (const line of lines) {
-      let frame;
-      try { frame = JSON.parse(line); } catch { continue; }
-      if (frame.id && frame.error) { observed.rpcError = true; break; }
-      if (frame.id === 1 && frame.result) {
-        observed.initialize = true;
-        send(child, { method: "initialized", params: {} });
-        send(child, { id: 2, method: "thread/start", params: { cwd: home, model: "gpt-5.4", modelProvider: provider,
-          approvalPolicy: "never", sandbox: "read-only", ephemeral: true } });
-      } else if (frame.id === 2 && frame.result?.thread?.id) {
-        threadId = frame.result.thread.id;
-        observed.thread = true;
-        send(child, { id: 3, method: "turn/start", params: { threadId,
-          input: [{ type: "text", text: "Return a synthetic response", text_elements: [] }] } });
-      } else if (frame.id === 3 && frame.result?.turn?.id) {
-        turnId = frame.result.turn.id;
-        observed.turn = true;
-      } else if (frame.params?.threadId === threadId &&
-          (frame.method === "item/agentMessage/delta" || frame.method === "item/completed")) {
-        observed.marker ||= JSON.stringify(frame.params).includes("SYNTHETIC_CONTROLLED_RESULT");
-      } else if (frame.method === "turn/completed" && frame.params?.threadId === threadId && frame.params?.turn?.id) {
-        completed = frame.params.turn;
+    if (selectedTurn) {
+      await probeSelectedTurn(child, { cwd: home, model: "gpt-5.4", modelProvider: provider,
+        approvalPolicy: "never", sandbox: "read-only" });
+    } else {
+      send(child, { id: 1, method: "initialize", params: { clientInfo: { name: "fixture", version: "1" },
+        capabilities: { experimentalApi: false, explicitGatewayOauth: true } } });
+      let threadId;
+      let turnId;
+      let completed;
+      const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+      for await (const line of lines) {
+        let frame;
+        try { frame = JSON.parse(line); } catch { continue; }
+        if (frame.id && frame.error) { observed.rpcError = true; break; }
+        if (frame.id === 1 && frame.result) {
+          observed.initialize = true;
+          send(child, { method: "initialized", params: {} });
+          send(child, { id: 2, method: "thread/start", params: { cwd: home, model: "gpt-5.4", modelProvider: provider,
+            approvalPolicy: "never", sandbox: "read-only", ephemeral: true } });
+        } else if (frame.id === 2 && frame.result?.thread?.id) {
+          threadId = frame.result.thread.id;
+          observed.thread = true;
+          send(child, { id: 3, method: "turn/start", params: { threadId,
+            input: [{ type: "text", text: "Return a synthetic response", text_elements: [] }] } });
+        } else if (frame.id === 3 && frame.result?.turn?.id) {
+          turnId = frame.result.turn.id;
+          observed.turn = true;
+        } else if (frame.params?.threadId === threadId &&
+            (frame.method === "item/agentMessage/delta" || frame.method === "item/completed")) {
+          observed.marker ||= JSON.stringify(frame.params).includes("SYNTHETIC_CONTROLLED_RESULT");
+        } else if (frame.method === "turn/completed" && frame.params?.threadId === threadId && frame.params?.turn?.id) {
+          completed = frame.params.turn;
+        }
+        if (completed && turnId === completed.id) {
+          observed.completed = completed.status === "completed";
+          break;
+        }
       }
-      if (completed && turnId === completed.id) {
-        observed.completed = completed.status === "completed";
-        break;
-      }
+      lines.close();
     }
-    lines.close();
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
       child.kill();
@@ -128,6 +134,14 @@ async function appServer(label, base, viaProxy) {
   }
   const wire = Object.fromEntries(Object.entries(await diagnostic()).map(([key, value]) => [key, value - wireBefore[key]]));
   const responses = (await receipt()).responseCount - responsesBefore;
+  if (selectedTurn) {
+    console.log(`${label}: ${JSON.stringify({ wire, responses })}`);
+    assert.equal(responses, 5, "Each synthetic turn should send one model request");
+    assert.equal(wire.selectedTurnRequests, 1, "The isolated continuation should send one request");
+    assert.equal(wire.selectedTurnMatches, 1, "The model request must carry only the selected turn");
+    assert.equal(wire.selectedTurnParentContinuations, 1, "The original thread should still carry its private turns");
+    return;
+  }
   console.log(`${label}: ${JSON.stringify({ observed, wire, responses })}`);
   return { success: observed.completed && observed.marker && responses === 1, wire };
 }
@@ -153,6 +167,9 @@ try {
     await appServer("explicit-loopback-provider-control", `https://127.0.0.1:${relay.address().port}/v1`, false);
   }
   assert(primary.success, "The native HTTP proxy turn did not complete");
+  if (process.env.FIXTURE_SELECTED_TURN === "1") {
+    await appServer("selected-turn", `https://${apiHost}/v1`, true, true);
+  }
 } finally {
   relay?.close();
   stop();
