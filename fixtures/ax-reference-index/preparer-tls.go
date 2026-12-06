@@ -16,8 +16,38 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-substrate/substrate/internal/e2e"
 	"github.com/agent-substrate/substrate/internal/resources"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 )
+
+func allowReferencePreparerRouter(ctx context.Context, t *testing.T, clients *e2e.Clients, namespace, workerPool string) {
+	t.Helper()
+	// The WorkerPool policy admits only the default router. Permit the
+	// dedicated router on this fixture's worker TLS port independently.
+	protocol := corev1.ProtocolTCP
+	port := intstr.FromInt(443)
+	_, err := clients.K8s.NetworkingV1().NetworkPolicies(namespace).Create(ctx, &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "reference-preparer-router"},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"ate.dev/worker-pool": workerPool}},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+			Ingress: []networkingv1.NetworkPolicyIngressRule{{
+				From: []networkingv1.NetworkPolicyPeer{{
+					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "ate-system"}},
+					PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app": "reference-preparer-router"}},
+				}},
+				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &protocol, Port: &port}},
+			}},
+		},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal("install fixture-only preparer ingress policy:", err)
+	}
+}
 
 func runReferenceGuestPreparation(ctx context.Context, t *testing.T, ref resources.ActorRef) {
 	t.Helper()

@@ -86,6 +86,12 @@ replace_once(test, '\t"net"\n', '\t"net"\n\t"net/http"\n')
 replace_once(test, '\twaitForStoppedPreparer(ctx, t, clients, tmpl, running, ns.Name)\n', "")
 replace_once(
     test,
+    '\tref := resources.ActorRef{Atespace: atespace, Name: "ref-" + ns.Name}\n',
+    '\tallowReferencePreparerRouter(ctx, t, clients, ns.Name, probeName)\n'
+    '\tref := resources.ActorRef{Atespace: atespace, Name: "ref-" + ns.Name}\n',
+)
+replace_once(
+    test,
     '\tdefer router.Close()\n',
     '''	defer router.Close()
 	defaultResponse, err := router.PostJSON(ctx, ref, "/prepare-reference", nil)
