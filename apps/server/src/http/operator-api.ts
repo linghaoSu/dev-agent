@@ -1,5 +1,5 @@
 import { buildPlanArchiveUrl, isPlanAnnotationPending } from "./plan-archive.ts";
-import { AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY } from "../ax-public-mr-question.ts";
+import { AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY } from "../ports/public-review-question.ts";
 import { taskAuthSource } from "../auth-sources.ts";
 import { planReviewUrl } from "../plan-artifacts.ts";
 import type { AppConfig } from "../config.ts";

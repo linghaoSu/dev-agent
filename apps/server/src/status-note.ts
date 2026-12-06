@@ -1,6 +1,6 @@
 import { GitLabRequestError } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
-import { axPublicMrQuestionFromTask } from "./ax-public-mr-question.ts";
+import { axPublicMrQuestionFromTask } from "./ports/public-review-question.ts";
 import { classifyGitLabReportError, nextReportDelayMs, type GitLabReporter } from "./reporter.ts";
 import { isAxMergeRequestAsk } from "./runner-route.ts";
 import type { TaskStore, UpdateTaskPatch } from "./store.ts";

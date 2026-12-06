@@ -12,7 +12,7 @@ import {
   type MergeRequestLifecycle,
   type TaskStore,
 } from "../../apps/server/src/store.ts";
-import { axPublicMrQuestionDedupeSuffix } from "../../apps/server/src/ax-public-mr-question.ts";
+import { axPublicMrQuestionDedupeSuffix } from "../../apps/server/src/ports/public-review-question.ts";
 import { mergeProviderResolvedPayload, providerResolvedFromTask } from "../../apps/server/src/provider-config.ts";
 import { REDACT_STORED_TEXT_LOG_PAGE } from "../../apps/server/src/prisma-store.ts";
 import {

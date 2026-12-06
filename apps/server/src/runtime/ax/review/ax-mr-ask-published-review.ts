@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isGitLabNotFoundError, type GitLabClient, type GitLabMergeRequestDiscussion, type GitLabMergeRequestNote } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
-import { axPublicMrQuestionFromTask, isReportedAxPublicAnswer } from "../../../ax-public-mr-question.ts";
+import { axPublicMrQuestionFromTask, isReportedAxPublicAnswer } from "../../../ports/public-review-question.ts";
 import { PUBLIC_ANSWER_EVIDENCE_MAX_BYTES } from "../../../review-question-prompt.ts";
 import { providerResolvedFromTask } from "../../../provider-config.ts";
 import { zeroFindingsStatusMarker } from "../../../reporter.ts";

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { axPublicMrQuestionDedupeSuffix, axPublicMrQuestionFromTask } from "./ax-public-mr-question.ts";
+import { axPublicMrQuestionDedupeSuffix, axPublicMrQuestionFromTask } from "./ports/public-review-question.ts";
 import { isAxMergeRequestAsk } from "./runner-route.ts";
 import { isReportFailureStatus } from "./worker-support/report-status.ts";
 

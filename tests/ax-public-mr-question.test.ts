@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { queueAxPublicMrQuestion } from "../apps/server/src/http/ax-public-mr-question.ts";
 import { rerunTask } from "../apps/server/src/http/task-rerun.ts";
-import { matchesAxPublicMrQuestionCommand } from "../apps/server/src/ax-public-mr-question.ts";
+import { matchesAxPublicMrQuestionCommand } from "../apps/server/src/ports/public-review-question.ts";
 import { GitLabReporter } from "../apps/server/src/reporter.ts";
 import { claimQueuedStatusNoteCreation, drainAxStatusNoteWork, enableAxStatusNoteDrain, ensurePublicQuestionStatusNote } from "../apps/server/src/status-note.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
