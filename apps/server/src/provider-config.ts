@@ -297,6 +297,10 @@ export interface ProviderConfigInput {
  * behaviour; launch paths pass one so a revoked token degrades instead of
  * producing a runner that 503s.
  */
+export function legacyCopilotProxyToken(config: Pick<AppConfig, "providerProxyLegacyToken" | "providerProxyToken">): string | undefined {
+  return config.providerProxyLegacyToken === false ? undefined : config.providerProxyToken;
+}
+
 export function providerConfigInput(
   config: AppConfig,
   checkCopilotBearer?: () => Promise<CopilotBearerCheck>,
@@ -310,7 +314,7 @@ export function providerConfigInput(
     // static token either — `resolveProviderForLaunch` then degrades to the
     // native route with `proxy_token_unavailable` instead of producing runners
     // that 401 on every inference call.
-    proxyToken: config.providerProxyLegacyToken === false ? undefined : config.providerProxyToken,
+    proxyToken: legacyCopilotProxyToken(config),
     ...(checkCopilotBearer ? { checkCopilotBearer } : {}),
     ...(copilotCatalogIds ? { copilotCatalogIds } : {}),
     ...(systemPreference ? { systemPreference } : {}),
