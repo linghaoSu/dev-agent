@@ -6,8 +6,8 @@ import { createHash } from "node:crypto";
 import { DEFAULT_AGENT_GIT_USER_EMAIL, DEFAULT_AGENT_GIT_USER_NAME } from "../../../agent-git-identity.ts";
 import { assertRemoteTargets, isReusableWorkspace, WorkspaceProvider } from "../../../workspace.ts";
 import { withWorkspaceGitLog } from "../../../workspace-git-retry.ts";
-import { assertAxCommitsSource, assertAxProjectSource } from "./ax-workspace-commits.ts";
-import { assertAxInputSize, assertAxInstallInputs, type AxInstallInputsOperation } from "./ax-agent-inputs.ts";
+import { assertAxCommitsSource, assertAxProjectSource, type AxProjectSource } from "./ax-workspace-commits.ts";
+import { assertAxInputSize, assertAxInstallInputs, axPlatformInputWorkspacePath, type AxInstallInputsOperation } from "./ax-agent-inputs.ts";
 import { hostAgentInputWriter } from "../../../agent-input-writer.ts";
 import type { AxWorkspaceInput, AxWorkspaceOperationInput, AxWorkspaceOperationResult } from "./ax-workspace.ts";
 
@@ -179,6 +179,33 @@ async function readInput(root: string, receipt?: string): Promise<unknown> {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
+async function prepareProjectReference(root: string, source: AxProjectSource, headSha: string) {
+  const reference = source.reference!;
+  const { mountPath, lockPath, lockSha256 } = reference;
+  if (!/^\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/.test(mountPath) || path.resolve(mountPath) !== mountPath ||
+      !/^(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/.test(lockPath) || path.normalize(lockPath) !== lockPath ||
+      lockPath.split("/").some(part => part === "." || part === "..") || !/^[a-f0-9]{64}$/.test(lockSha256)) {
+    throw new Error("Invalid AX project reference");
+  }
+  const mounts = (await readFile("/proc/self/mountinfo", "utf8")).split("\n").map(line => line.split(" "));
+  const matches = mounts.filter(fields => fields[4] === mountPath);
+  if (matches.length !== 1 || !matches[0]![5]?.split(",").includes("ro") || await realpath(mountPath) !== mountPath) {
+    throw new Error("AX project reference mount is not read-only");
+  }
+  const head = await readPostflightGit(mountPath, ["rev-parse", "--verify", "HEAD^{commit}"])
+    .catch(() => { throw new Error("AX project reference Git head is unavailable"); });
+  if (head !== headSha) throw new Error("AX project reference commit differs from the queued commit");
+  const lock = path.join(mountPath, lockPath);
+  if (await realpath(lock) !== lock || !(await lstat(lock)).isFile() ||
+      createHash("sha256").update(await readFile(lock)).digest("hex") !== lockSha256) {
+    throw new Error("AX project reference lockfile differs from its prepared digest");
+  }
+  const workspacePath = axPlatformInputWorkspacePath(root, source.ownerId);
+  await mkdir(workspacePath, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
+  await assertPrivateDirectory(workspacePath);
+  return { workspacePath, headSha };
+}
+
 async function prepare(root: string, receipt: string): Promise<void> {
   const input = await readInput(root, receipt) as AxWorkspaceInput;
   if (!input?.config || !input.project ||
@@ -194,7 +221,9 @@ async function prepare(root: string, receipt: string): Promise<void> {
     switch (source.kind) {
       case "mergeRequest": return provider.prepareMergeRequest(input.project, source.mergeRequest, source.generation, input.identity);
       case "commits": return provider.prepareMergeRequestCommits(input.project, source.mergeRequest, source.ownerId, source.shas);
-      case "project": return provider.prepareProjectCommit(input.project, source, input.expectedHeadSha!);
+      case "project": return source.reference
+        ? prepareProjectReference(root, source, input.expectedHeadSha!)
+        : provider.prepareProjectCommit(input.project, source, input.expectedHeadSha!);
       case "issue": return provider.prepareIssue(input.project, source.issue, source.ownerId, input.identity);
     }
   });

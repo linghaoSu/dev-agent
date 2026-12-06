@@ -8,7 +8,7 @@ import { runAxExecution } from "../execution/checkpoint.ts";
 import { databaseClock } from "../../../prisma-store.ts";
 import { acquireAxCredentialReservation, bindAxCredentialExecution } from "../credentials/ax-credential-reservation.ts";
 import { acquireAxWorkspaceWriter, axWorkspaceWriterClaim, readAxMrAgentResult, releaseAxWorkspaceWriter } from "./ax-workspace-writer.ts";
-import { axPlatformInputExecutionId, axPlatformInputExecutionPrefix, axPlatformInputWorkspacePath,
+import { axPlatformInputExecutionId, axPlatformInputExecutionPrefix, axPlatformInputFile, axPlatformInputWorkspacePath,
   axPlatformPreparationMatches, type AxPlatformInputTrigger } from "./ax-agent-inputs.ts";
 import { AxAgentExecutionPendingError } from "../execution/ax-task-agent.ts";
 import { axRefusal } from "../task/refusal.ts";
@@ -28,15 +28,20 @@ export interface AxTaskWorkspaceContext extends Omit<Parameters<typeof runAxExec
 }
 
 export async function prepareTaskAxWorkspace(context: AxTaskWorkspaceContext & { expectedHeadSha?: string; identity?: GitIdentity;
-  /** Phase 2 2.3-5c: a read-only snapshot task's "commits" source (ax-workspace-commits.ts); otherwise the task's MR or Issue. */
-  source?: Extract<AxWorkspaceInput["source"], { kind: "commits" }> }) {
+  /** A fixed MR snapshot or an admitted project reference. Defaults to the task's MR or issue. */
+  source?: Extract<AxWorkspaceInput["source"], { kind: "commits" | "project" }> }) {
   const task = await readClaimedAxWorkspaceTask(context);
   if (task.headSha && task.headSha !== context.expectedHeadSha) throw new Error("AX preparation SHA differs from the task snapshot");
   const source: AxWorkspaceInput["source"] = context.source ?? (task.mergeRequest
     ? { kind: "mergeRequest", mergeRequest: task.mergeRequest, generation: task.generation }
     : task.issue ? { kind: "issue", issue: task.issue, ownerId: task.id }
     : (() => { throw new Error("AX workspace requires a task MR or issue"); })());
-  const input: AxWorkspaceInput = { config: context.config, project: task.project, source,
+  if (source.kind === "project" && (!axPlatformInputFile(task.trigger) || task.mergeRequest || task.issue ||
+      source.ownerId !== task.id || !task.headSha || !source.reference)) {
+    throw new Error("AX project reference differs from the claimed task");
+  }
+  const config = source.kind === "project" ? { gitlabUrl: "", gitlabToken: "", defaultBranch: "" } : context.config;
+  const input: AxWorkspaceInput = { config, project: task.project, source,
     expectedHeadSha: context.expectedHeadSha, identity: context.identity };
   const execution = await workspaceExecution(context, task, input, "prepare");
   const workspace = await readAxPreparedWorkspace(context.guest, execution, context.expectedHeadSha, context.signal);
@@ -44,7 +49,14 @@ export async function prepareTaskAxWorkspace(context: AxTaskWorkspaceContext & {
       workspace.workspacePath !== fixedRevisionWorkspacePath(`${AX_WORKSPACE_ROOT}/repositories`, task.project.id, task.id)) {
     throw axRefusal("AX 审查快照目录与当前任务不符", "AX workspace receipt differs from the task-owned snapshot");
   }
+  if (source.kind === "project" && workspace.workspacePath !== axPlatformInputWorkspacePath(AX_WORKSPACE_ROOT, task.id)) {
+    throw new Error("AX project reference did not prepare the task's private input directory");
+  }
   const latest = await readClaimedAxWorkspaceTask(context);
+  if (source.kind === "project" && (latest.headSha !== task.headSha || latest.project.id !== task.project.id ||
+      latest.project.pathWithNamespace !== task.project.pathWithNamespace)) {
+    throw new Error("AX project reference changed during preparation");
+  }
   const state = latest.runnerExecution;
   if (!state || state.execution.executionId !== execution.executionId) throw new Error("AX workspace checkpoint changed before metadata commit");
   const saved = await context.store.checkpointRunnerExecution({
