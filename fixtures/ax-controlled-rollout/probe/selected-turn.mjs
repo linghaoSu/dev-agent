@@ -8,7 +8,7 @@ const followup = "FIXTURE_PUBLIC_FOLLOWUP";
 const continued = "FIXTURE_PARENT_STILL_WRITABLE";
 const reply = "SYNTHETIC_CONTROLLED_RESULT";
 
-export async function probeSelectedTurn(child, params) {
+function client(child) {
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const frames = lines[Symbol.asyncIterator]();
   let nextId = 0;
@@ -48,16 +48,28 @@ export async function probeSelectedTurn(child, params) {
     return started;
   }
 
-  try {
-    await request("initialize", { clientInfo: { name: "fixture", version: "1" },
+  async function initialize(name) {
+    await request("initialize", { clientInfo: { name, version: "1" },
       capabilities: { experimentalApi: false, explicitGatewayOauth: true } });
     send("initialized", {});
-    const { thread: parent } = await request("thread/start", params);
-    await turn(parent.id, earlier);
-    const approvedId = await turn(parent.id, approved);
-    await turn(parent.id, later);
+  }
 
-    const { thread } = await request("thread/read", { threadId: parent.id, includeTurns: true });
+  return { initialize, request, turn, close: () => lines.close() };
+}
+
+export async function probeSelectedTurn(openClient, params) {
+  const interactive = client(openClient());
+  let followUp;
+  try {
+    await interactive.initialize("fixture-terminal");
+    const { thread: parent } = await interactive.request("thread/start", params);
+    await interactive.turn(parent.id, earlier);
+    const approvedId = await interactive.turn(parent.id, approved);
+    await interactive.turn(parent.id, later);
+
+    followUp = client(openClient());
+    await followUp.initialize("fixture-follow-up");
+    const { thread } = await followUp.request("thread/read", { threadId: parent.id, includeTurns: true });
     assert.equal(thread.id, parent.id);
     const selected = thread.turns.find(item => item.id === approvedId);
     assert.equal(selected?.status, "completed");
@@ -68,11 +80,12 @@ export async function probeSelectedTurn(child, params) {
     const answer = answerItems.at(-1)?.text;
     assert(text === approved && answer === reply, "The selected turn did not contain the expected text and answer");
 
-    const { thread: isolated } = await request("thread/start", { ...params, ephemeral: true });
+    const { thread: isolated } = await followUp.request("thread/start", { ...params, ephemeral: true });
     assert.notEqual(isolated.id, parent.id);
-    await turn(isolated.id, JSON.stringify({ question: followup, approvedTurn: { text, answer } }));
-    await turn(parent.id, continued);
+    await followUp.turn(isolated.id, JSON.stringify({ question: followup, approvedTurn: { text, answer } }));
+    await interactive.turn(parent.id, continued);
   } finally {
-    lines.close();
+    followUp?.close();
+    interactive.close();
   }
 }

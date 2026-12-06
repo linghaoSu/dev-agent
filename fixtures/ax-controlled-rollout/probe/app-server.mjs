@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { createServer } from "node:net";
 import { networkInterfaces } from "node:os";
 import { createInterface } from "node:readline";
 import { connect as tlsConnect } from "node:tls";
+import { setTimeout as sleep } from "node:timers/promises";
 import { startNativeWire } from "../native-wire.mjs";
 import { probeSelectedTurn } from "./selected-turn.mjs";
 
@@ -65,6 +66,7 @@ async function appServer(label, base, viaProxy, selectedTurn = false) {
   const responsesBefore = (await receipt()).responseCount;
   const observed = { initialize: false, thread: false, turn: false, completed: false, rpcError: false, marker: false };
   let child;
+  const clients = [];
   try {
     await mkdir(codexHome, { mode: 0o700 });
     await writeFile(`${codexHome}/auth.json`, JSON.stringify({ OPENAI_API_KEY: syntheticKey }), { mode: 0o600 });
@@ -76,7 +78,9 @@ async function appServer(label, base, viaProxy, selectedTurn = false) {
     const version = execFileSync(pin.path, ["--version"], { env, cwd: home, timeout: 5_000 }).toString().trim();
     assert(/^codex-cli [0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.]+)?$/.test(version));
     console.log(`${label}: ${version}`);
-    const args = ["app-server", "--stdio", "--disable", "multi_agent", "--disable", "plugins",
+    const socketPath = `${home}/native.sock`;
+    const transport = selectedTurn ? ["--listen", `unix://${socketPath}`] : ["--stdio"];
+    const args = ["app-server", ...transport, "--disable", "multi_agent", "--disable", "plugins",
       "--disable", "remote_plugin", "--disable", "apps", "-c", "cli_auth_credentials_store=file", "-c", "check_for_update_on_startup=false"];
     const provider = viaProxy ? "openai" : "fixture";
     if (!viaProxy) args.push("-c", 'model_providers.fixture.name="Fixture"',
@@ -86,8 +90,29 @@ async function appServer(label, base, viaProxy, selectedTurn = false) {
     child.on("error", () => {});
     child.stdin.on("error", () => {});
     if (selectedTurn) {
-      await probeSelectedTurn(child, { cwd: home, model: "gpt-5.4", modelProvider: provider,
-        approvalPolicy: "never", sandbox: "read-only" });
+      const deadline = performance.now() + 8_000;
+      let listening = false;
+      do {
+        listening = await stat(socketPath).then(info => info.isSocket(), error => {
+          if (error.code === "ENOENT") return false;
+          throw error;
+        });
+        if (listening) break;
+        assert(child.exitCode === null, "Native app-server exited before opening its socket");
+        await sleep(100);
+      } while (performance.now() < deadline);
+      assert(listening, "Native app-server did not open its Unix socket");
+      await probeSelectedTurn(() => {
+        // Neither client receives provider credentials. The one native server
+        // owns auth and the transport for both independent connections.
+        const client = spawn(pin.path, ["app-server", "proxy", "--sock", socketPath],
+          { cwd: home, env: { PATH: env.PATH }, stdio: ["pipe", "pipe", "ignore"] });
+        client.on("error", () => {});
+        client.stdin.on("error", () => {});
+        clients.push(client);
+        return client;
+      }, { cwd: home, model: "gpt-5.4", modelProvider: provider, approvalPolicy: "never", sandbox: "read-only" });
+      assert.equal(clients.length, 2);
     } else {
       send(child, { id: 1, method: "initialize", params: { clientInfo: { name: "fixture", version: "1" },
         capabilities: { experimentalApi: false, explicitGatewayOauth: true } } });
@@ -126,10 +151,11 @@ async function appServer(label, base, viaProxy, selectedTurn = false) {
       lines.close();
     }
   } finally {
-    if (child && child.exitCode === null && child.signalCode === null) {
-      child.kill();
-      await once(child, "close").catch(() => {});
-    }
+    await Promise.all([...clients, child].filter(process => process && process.exitCode === null && process.signalCode === null)
+      .map(async process => {
+        process.kill();
+        await once(process, "close").catch(() => {});
+      }));
     await rm(home, { recursive: true, force: true });
   }
   const wire = Object.fromEntries(Object.entries(await diagnostic()).map(([key, value]) => [key, value - wireBefore[key]]));
