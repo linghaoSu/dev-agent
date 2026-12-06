@@ -18,3 +18,27 @@ export function parseCodexSessionRollout(content: Buffer): Array<Record<string, 
     return undefined;
   }
 }
+
+/** Rewrite a validated, freshly redacted rollout for its destination session. */
+export function rebindCodexSessionRollout(records: Array<Record<string, any>>, options: {
+  sourceWorkspace: string;
+  workspace: string;
+  binding: { sessionId: string; [name: string]: unknown };
+  promoteToInteractive?: boolean;
+}): Buffer {
+  const meta = records[0]!.payload;
+  meta.id = options.binding.sessionId;
+  meta.cwd = options.workspace;
+  if (options.promoteToInteractive) {
+    meta.source = "cli";
+    meta.originator = "codex-tui";
+  }
+  delete meta.ci_agent;
+  meta.ciAgent = options.binding;
+  for (const record of records) {
+    if (record.type === "turn_context" && record.payload?.cwd === options.sourceWorkspace) {
+      record.payload.cwd = options.workspace;
+    }
+  }
+  return Buffer.from(records.map(record => JSON.stringify(record)).join("\n") + "\n");
+}
