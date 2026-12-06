@@ -412,7 +412,7 @@ export async function verifyHostedWebtty(input: {
       assert.equal((await close.json()).reason, "cleanup_pending");
       const pending = await store.getSession(taskId);
       assert.equal(pending?.id, row.id);
-      assert.equal(pending.status, "CLOSED");
+      assert.equal(pending?.status, "CLOSED");
     } else {
       assert.equal(close.status, 200);
     }
