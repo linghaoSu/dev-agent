@@ -44,6 +44,7 @@ type ProfileHarvestHandlerStore = Pick<TaskQueueStore, "getTask" | "updateTaskIf
 export interface ProfileHarvestTaskDeps {
   store: ProfileHarvestHandlerStore;
   config: AppConfig;
+  axProjectReferences?: boolean;
   /** The GitLab reads of a harvest (was the worker's preparation.harvestGitLab); absent fails such a task. Read at call time. */
   gitlab: () => ProfileHarvestGitLab | undefined;
   /** project-profile-design §2.2.8: the output-side filter (was the worker's preparation.profileOutputFilter). Read at call time. */
@@ -111,8 +112,7 @@ export function profileHarvestTaskHandler(deps: ProfileHarvestTaskDeps): AgentTa
   return {
     kind: "agent",
     triggers: ["PROFILE_HARVEST"],
-    // Keep AX closed until project reference isolation is verified in the target runtime.
-    backendSupport: (backend) => backend === "ax"
+    backendSupport: (backend) => backend === "ax" && !deps.axProjectReferences
       ? { status: "rejected", reason: "AX 运行环境暂不支持自动收集项目画像（尚未确认目标运行环境的项目只读工作区能力）。已有的画像规则照常生效，也可以在项目画像页手动维护。" }
       : { status: "supported" },
     workspace: "platform",

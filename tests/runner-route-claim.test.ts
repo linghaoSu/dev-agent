@@ -382,4 +382,14 @@ describe("2.9 R2b through the production factory", () => {
     expect(routeOf(after)).toBe("ax");
     expect(runner.executePrompt).not.toHaveBeenCalled();
   });
+
+  it("admits both AX project tasks when the deployment provides project reference preparation", () => {
+    const registry = createTaskHandlerRegistry(moduleTaskHandlers({
+      store: new InMemoryStore(), config: config(["123"]), axProjectReferences: true,
+      prepareDefaultBranchCheckout: async () => { throw new Error("unused"); }, log: () => undefined,
+      gitlabClient: () => undefined, enqueueTask: () => undefined, tasks: () => undefined, harvestGitLab: () => undefined,
+    }));
+    expect(backendSupport("PROFILE_HARVEST", "ax", {}, registry)).toEqual({ status: "supported" });
+    expect(backendSupport("PROFILE_CHANGE_NOTICE", "ax", {}, registry)).toEqual({ status: "supported" });
+  });
 });

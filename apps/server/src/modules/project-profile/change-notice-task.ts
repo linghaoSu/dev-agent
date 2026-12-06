@@ -23,6 +23,7 @@ import {
 export interface ChangeNoticeTaskDeps {
   store: Pick<TaskQueueStore, "getTask" | "updateTaskIfStatusAndRunOwner"> & Pick<TaskLogStore, "addLog"> & ChangeNoticeRunDeps["store"];
   config: Pick<AppConfig, "workspaceRoot">;
+  axProjectReferences?: boolean;
 }
 
 export function changeNoticeTaskHandler(deps: ChangeNoticeTaskDeps): AgentTaskHandler<PreparedChangeNotice> {
@@ -40,8 +41,7 @@ export function changeNoticeTaskHandler(deps: ChangeNoticeTaskDeps): AgentTaskHa
   return {
     kind: "agent",
     triggers: ["PROFILE_CHANGE_NOTICE"],
-    // Keep AX closed until project reference isolation is verified in the target runtime.
-    backendSupport: (backend) => backend === "ax"
+    backendSupport: (backend) => backend === "ax" && !deps.axProjectReferences
       ? { status: "rejected", reason: "AX 运行环境暂不支持为下游起草接口变更须知（尚未确认目标运行环境的项目只读工作区能力）。如有下游受影响，请在合并说明里手动告知。" }
       : { status: "supported" },
     workspace: "platform",
