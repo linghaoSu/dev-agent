@@ -2357,10 +2357,10 @@ export class SessionManager {
         cwd: workspaceContainerPathForTask(task),
       });
       if (result.status === "promoted") {
-        this.recordLog(task.id, "system", `Promoted Codex exec session for interactive resume: ${result.filePath}`);
+        this.recordLog(task.id, "system", "Promoted Codex exec session for interactive resume");
       }
-    } catch (error) {
-      this.recordLog(task.id, "system", `Codex exec session promotion failed: ${error instanceof Error ? error.message : String(error)}`);
+    } catch {
+      this.recordLog(task.id, "system", "Codex exec session promotion failed");
     }
   }
 

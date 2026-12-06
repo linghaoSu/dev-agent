@@ -3950,22 +3950,21 @@ export class Worker {
       previous: previousCredentialId,
       current: currentCredentialId,
     });
-    if (invalidReason) {
-      await this.store.addLog(task.id, "system", `${NATIVE_RESUME_FALLBACK_PREFIX}: ${invalidReason}`);
+    const fallback = async (failedReason: string): Promise<NativeResumePreparation> => {
+      await this.store.addLog(task.id, "system", `${NATIVE_RESUME_FALLBACK_PREFIX}: ${failedReason}`);
       return {
         status: {
           attempted: true,
           succeeded: false,
-          failedReason: invalidReason,
+          failedReason,
           fallbackUsed: true,
         },
       };
-    }
+    };
+    if (invalidReason) return fallback(invalidReason);
 
     if (!codexHome && !codexApiKey) {
-      const failedReason = "No credential history directory for this run";
-      await this.store.addLog(task.id, "system", `${NATIVE_RESUME_FALLBACK_PREFIX}: ${failedReason}`);
-      return { status: { attempted: true, succeeded: false, failedReason, fallbackUsed: true } };
+      return fallback("No credential history directory for this run");
     }
 
     let gatewayHistory: GatewayHistoryUse | undefined;
@@ -3977,11 +3976,11 @@ export class Worker {
         const route = source && providerResolvedFromTask(source);
         if (source?.agent !== "codex" || source.project.id !== task.project.id ||
             route?.gateway !== "codex-apikey" || route.credentialId !== currentCredentialId) {
-          throw new Error("Previous native Codex history cannot be safely transferred to the gateway; falling back to text context");
+          return fallback("Previous native Codex history cannot be safely transferred to the gateway; falling back to text context");
         }
         const pin = currentCredentialId
           ? await this.preparation.codexGatewayHistory?.prepare(currentCredentialId, { taskId: task.id }) : undefined;
-        if (!pin || !currentCredentialId) throw new Error("Gateway history is unavailable for this task");
+        if (!pin || !currentCredentialId) return fallback("Gateway history is unavailable for this task");
         gatewayHistory = { credentialId: currentCredentialId, pin };
         historyDir = pin.home;
       }
@@ -4001,28 +4000,10 @@ export class Worker {
         };
       }
       await gatewayHistory?.pin.release({ kind: "stopped" }).catch(() => undefined);
-      const failedReason = result.reason;
-      await this.store.addLog(task.id, "system", `${NATIVE_RESUME_FALLBACK_PREFIX}: ${failedReason}`);
-      return {
-        status: {
-          attempted: true,
-          succeeded: false,
-          failedReason,
-          fallbackUsed: true,
-        },
-      };
-    } catch (error) {
+      return fallback(result.reason);
+    } catch {
       await gatewayHistory?.pin.release({ kind: "stopped" }).catch(() => undefined);
-      const failedReason = messageFromError(error);
-      await this.store.addLog(task.id, "system", `${NATIVE_RESUME_FALLBACK_PREFIX}: ${failedReason}`);
-      return {
-        status: {
-          attempted: true,
-          succeeded: false,
-          failedReason,
-          fallbackUsed: true,
-        },
-      };
+      return fallback("Unable to read the previous Codex session history");
     }
   }
 
@@ -4055,12 +4036,12 @@ export class Worker {
         binding: codexSessionBindingForCurrentTask(task, target, this.currentCredentialIdForBinding(task)),
       });
       if (result.status === "updated") {
-        await addLog(`Native Codex resume session rebound: ${result.sessionId ?? result.filePath}`);
+        await addLog("Native Codex resume session rebound");
       } else {
         await addLog(`Native Codex resume session rebind skipped: ${result.reason}`);
       }
-    } catch (error) {
-      await addLog(`Native Codex resume session rebind failed: ${messageFromError(error)}`);
+    } catch {
+      await addLog("Native Codex resume session rebind failed");
     }
   }
 
@@ -4804,13 +4785,13 @@ export class Worker {
           : undefined,
       });
       if (result.status === "promoted") {
-        recordRunnerLog("system", `Promoted Codex exec session for interactive resume: ${result.filePath}`);
+        recordRunnerLog("system", "Promoted Codex exec session for interactive resume");
         this.emitCodexModel(result.model, recordRunnerLog);
         return { ...(result.sessionId ? { sessionId: result.sessionId } : {}), filePath: result.filePath };
       }
       recordRunnerLog("system", `Codex exec session promotion skipped: ${result.reason}`);
-    } catch (error) {
-      recordRunnerLog("system", `Codex exec session promotion failed: ${messageFromError(error)}`);
+    } catch {
+      recordRunnerLog("system", "Codex exec session promotion failed");
     }
     return undefined;
   }
@@ -4835,8 +4816,8 @@ export class Worker {
     }
     try {
       this.emitCodexModel(codexRolloutModel(await readFile(sessionFilePath, "utf8")), recordRunnerLog);
-    } catch (error) {
-      recordRunnerLog("system", `Codex rollout model unavailable: ${messageFromError(error)}`);
+    } catch {
+      recordRunnerLog("system", "Codex rollout model unavailable");
     }
   }
 
