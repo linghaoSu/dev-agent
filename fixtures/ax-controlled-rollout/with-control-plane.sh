@@ -339,11 +339,14 @@ wait_for_fixture ax-control
 # Keep forwards and credentials alive only while the caller runs.
 forward() {
   local ns=$1 service=$2 port=$3 label=$4 selected
-  kubectl_kind -n "$ns" port-forward "$service" --address 127.0.0.1 ":$port" > "$tmp/$label.log" 2>&1 &
+  local log="$tmp/$label.log"
+  # The parent can read the log before the background command is scheduled.
+  : > "$log"
+  kubectl_kind -n "$ns" port-forward "$service" --address 127.0.0.1 ":$port" >> "$log" 2>&1 &
   local pid=$!
   forwarders+=("$pid")
   for attempt in {1..30}; do
-    selected=$(sed -nE 's/^Forwarding from 127[.]0[.]0[.]1:([0-9]+) -> [0-9]+$/\1/p' "$tmp/$label.log")
+    selected=$(sed -nE 's/^Forwarding from 127[.]0[.]0[.]1:([0-9]+) -> [0-9]+$/\1/p' "$log")
     if [[ "$selected" =~ ^[0-9]+$ ]]; then
       printf -v "$label" "127.0.0.1:%s" "$selected"
       export "$label"
