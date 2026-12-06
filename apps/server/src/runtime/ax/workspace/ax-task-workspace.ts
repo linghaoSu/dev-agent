@@ -10,7 +10,7 @@ import { acquireAxCredentialReservation, bindAxCredentialExecution } from "../..
 import { acquireAxWorkspaceWriter, axWorkspaceWriterClaim, readAxMrAgentResult, releaseAxWorkspaceWriter } from "./ax-workspace-writer.ts";
 import { axPlatformInputExecutionId, axPlatformInputExecutionPrefix, axPlatformInputWorkspacePath,
   axPlatformPreparationMatches, type AxPlatformInputTrigger } from "./ax-agent-inputs.ts";
-import { AxAgentExecutionPendingError } from "../../../ax-task-agent.ts";
+import { AxAgentExecutionPendingError } from "../execution/ax-task-agent.ts";
 import { axRefusal } from "../task/refusal.ts";
 import { fixedRevisionWorkspacePath } from "../../../workspace.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT, prepareAxWorkspaceExecution, prepareAxWorkspaceOperation,

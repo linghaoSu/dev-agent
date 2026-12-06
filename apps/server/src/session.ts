@@ -2123,7 +2123,7 @@ export class SessionManager {
             if (!proxy.issued || !tokenKey || provider.injection.env[tokenKey] !== proxy.issued.token) {
               throw new Error("AX Session launch for a custom gateway must carry its per-session proxy token");
             }
-            (await import("./ax-task-agent.ts")).assertAxLaunchWithholdsSecrets({ env: provider.injection.env,
+            (await import("./runtime/ax/execution/ax-task-agent.ts")).assertAxLaunchWithholdsSecrets({ env: provider.injection.env,
               codexConfigOverrides: provider.injection.codexConfigOverrides, extraArgs: provider.injection.extraArgs }, provider.redactSecrets ?? []);
           }
           if (credential.injection) await this.assertInjectionBeforeLaunch(launchTask, credential.injection, provider.resolved.provider);

@@ -1,8 +1,8 @@
-import { assertControlledBootstrapFailure, type ControlledRuntimeRecord } from "./task-control-runtime.ts";
-import { assertTaskControlledBootstrapFailureStop, type TaskControlledRetentionRow } from "./task-controlled-retention.ts";
+import { assertControlledBootstrapFailure, type ControlledRuntimeRecord } from "../../../task-control-runtime.ts";
+import { assertTaskControlledBootstrapFailureStop, type TaskControlledRetentionRow } from "../../../task-controlled-retention.ts";
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
-import { databaseClock, taskFromRow } from "./prisma-store.ts";
+import { databaseClock, taskFromRow } from "../../../prisma-store.ts";
 import path from "node:path";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
@@ -10,31 +10,31 @@ import { prepareAxAgentExecution, prepareAxCodexEvidenceExecution, readAxExecuti
 import type { ExecutePromptOptions } from "@ci-agent/runner";
 import { requestedBatchForkId, requestedBatchResumeId, selectBatchContinuation } from "@ci-agent/runner/src/commands.ts";
 import { composeRedactors, createTaskRedactor, finalAssistantMessage, parseAgentTranscript, type SecretRedactor, type Task } from "@ci-agent/shared";
-import { isAxTerminalCleanupStatus, type TaskQueueStore, type TaskStore } from "./store.ts";
-import type { AppConfig } from "./config.ts";
-import type { PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
-import { assertInjectionUnderEnforce, MissingCredentialInjectionError, resolveCredentialInjection, type CredentialInjection } from "./credential-injection.ts";
-import { AxDeterministicRefusalError, axRefusal } from "./runtime/ax/task/refusal.ts";
-import { credentialServerDir } from "./credential-dirs.ts";
-import { codexApiKeyGatewayOverrides, providerResolvedFromTask, type ProviderResolvedRecord } from "./provider-config.ts";
-import { prepareAxCredentialFiles } from "./runtime/ax/credentials/ax-credential-files.ts";
-import { axProxyEnv } from "./runner-options.ts";
-import { persistAxCredentialRefresh, readAxCredentialRefresh, readAxExecutionCredentialTokens } from "./runtime/ax/credentials/ax-credential-refresh.ts";
+import { isAxTerminalCleanupStatus, type TaskQueueStore, type TaskStore } from "../../../store.ts";
+import type { AppConfig } from "../../../config.ts";
+import type { PrivateReviewQuestionTask } from "../../../ports/review-view-question.ts";
+import { assertInjectionUnderEnforce, MissingCredentialInjectionError, resolveCredentialInjection, type CredentialInjection } from "../../../credential-injection.ts";
+import { AxDeterministicRefusalError, axRefusal } from "../task/refusal.ts";
+import { credentialServerDir } from "../../../credential-dirs.ts";
+import { codexApiKeyGatewayOverrides, providerResolvedFromTask, type ProviderResolvedRecord } from "../../../provider-config.ts";
+import { prepareAxCredentialFiles } from "../credentials/ax-credential-files.ts";
+import { axProxyEnv } from "../../../runner-options.ts";
+import { persistAxCredentialRefresh, readAxCredentialRefresh, readAxExecutionCredentialTokens } from "../credentials/ax-credential-refresh.ts";
 import { acquireAxCredentialReservation, AxCredentialBusyError, axNativeCredentialKey,
   restoreAxNativeAgentResult, claimAxTerminalCleanup, bindAxCredentialExecution, releaseAxCredentialReservation, releaseAxUnstartedCredentialReservation, writeAxReservedCredential,
   AxCredentialWritebackRefusedError, type AxCredentialWritebackRefusal,
   recordAxProviderAgentResult, restoreAxProviderAgentResult, boundExecution,
-  renewAxTerminalCleanup, AX_TERMINAL_CLEANUP_HEARTBEAT_MS } from "./ax-credential-reservation.ts";
+  renewAxTerminalCleanup, AX_TERMINAL_CLEANUP_HEARTBEAT_MS } from "../../../ax-credential-reservation.ts";
 import {
   acquireAxWorkspaceWriter, axAgentStageWriterClaim, axWorkspaceWriterClaim, axWorkspaceWriterFlag, axWorkspaceWriterKey,
   findAxWorkspaceWriterRow, readAxMrAgentResult, releaseAxWorkspaceWriter,
-} from "./runtime/ax/workspace/ax-workspace-writer.ts";
-import { runAxExecution, sameAxExecution } from "./runtime/ax/execution/checkpoint.ts";
-import { importAxBrowserScreenshot } from "./runtime/ax/browser-artifact.ts";
-import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";
-import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT } from "./runtime/ax/workspace/ax-workspace.ts";
-import { createProxyTaskTokenRedactor, createProxyTaskTokenService } from "./proxy-task-token.ts";
-import { stopAxCancelledPristineBootstrap, type AxControlledBackendStopAdapter } from "./runtime/ax/task/ax-controlled-backend-stop.ts";
+} from "../workspace/ax-workspace-writer.ts";
+import { runAxExecution, sameAxExecution } from "./checkpoint.ts";
+import { importAxBrowserScreenshot } from "../browser-artifact.ts";
+import { AxRoundOutput } from "./round-output.ts";
+import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT } from "../workspace/ax-workspace.ts";
+import { createProxyTaskTokenRedactor, createProxyTaskTokenService } from "../../../proxy-task-token.ts";
+import { stopAxCancelledPristineBootstrap, type AxControlledBackendStopAdapter } from "../task/ax-controlled-backend-stop.ts";
 
 export class AxAgentExecutionPendingError extends Error {
   readonly code = "ax_agent_execution_pending";

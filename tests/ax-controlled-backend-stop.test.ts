@@ -15,7 +15,7 @@ import { taskFromRow } from "../apps/server/src/prisma-store.ts";
 import { credentialFingerprintForFiles } from "../apps/server/src/credential-storage.ts";
 import { AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC } from "../apps/server/src/credential-system-fallback.ts";
 import { syntheticIsolationPolicy } from "./helpers/controlled-runtime-fixture.ts";
-import { cleanupTaskAxNativeAgent, taskAxAgentExecutionId } from "../apps/server/src/ax-task-agent.ts";
+import { cleanupTaskAxNativeAgent, taskAxAgentExecutionId } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
 import { inertSecretRedactor } from "../packages/shared/src/secret-redaction.ts";
 
 // Same values the AX task agent uses (ax-workspace.ts / ax-task-agent.ts).

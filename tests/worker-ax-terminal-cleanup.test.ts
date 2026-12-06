@@ -19,8 +19,8 @@ import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
  * reservation integration tests). The claim, the classification and the worker's cleanup call run for real.
  */
 const h = vi.hoisted(() => ({ cleanup: vi.fn() }));
-// worker.ts imports "./ax-task-agent.ts"; the mock names the same file by its path.
-vi.mock("../apps/server/src/ax-task-agent.ts", async (original) => ({ ...await original<object>(), cleanupTaskAxNativeAgent: h.cleanup }));
+// worker.ts imports "./runtime/ax/execution/ax-task-agent.ts"; the mock names the same file by its path.
+vi.mock("../apps/server/src/runtime/ax/execution/ax-task-agent.ts", async (original) => ({ ...await original<object>(), cleanupTaskAxNativeAgent: h.cleanup }));
 
 afterEach(() => {
   h.cleanup.mockReset();

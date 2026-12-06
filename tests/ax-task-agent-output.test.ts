@@ -11,7 +11,7 @@
 // runTaskAxNativeAgent itself runs for real up to runAxExecution.
 import { describe, expect, it, vi } from "vitest";
 
-import { runTaskAxNativeAgent } from "../apps/server/src/ax-task-agent.ts";
+import { runTaskAxNativeAgent } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
 import { AX_ROUND_OUTPUT_MAX_BYTES } from "../apps/server/src/runtime/ax/execution/round-output.ts";
 import { AX_WORKSPACE_ROOT } from "../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
 import { credentialServerDir } from "../apps/server/src/credential-dirs.ts";

@@ -9,7 +9,7 @@ import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
 import { suspendIdleAxTaskSandboxes } from "../apps/server/src/runtime/ax/task/retention.ts";
 import { axSessionExecutionId } from "../apps/server/src/runtime/ax/session/runtime.ts";
-import { cleanupTaskAxNativeAgent, runTaskAxNativeAgent, taskAxAgentExecutionId } from "../apps/server/src/ax-task-agent.ts";
+import { cleanupTaskAxNativeAgent, runTaskAxNativeAgent, taskAxAgentExecutionId } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
 import { createTaskRedactor } from "../packages/shared/src/secret-redaction.ts";
 import { PrismaTaskControlStore, taskControlHash } from "../apps/server/src/task-control.ts";
 import { createAxControlledPersistence, prepareControlledRuntime, CONTROLLED_BOOTSTRAP_FAILURE_PINS } from "../apps/server/src/task-control-runtime.ts";

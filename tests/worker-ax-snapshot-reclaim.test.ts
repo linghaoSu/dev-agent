@@ -8,7 +8,7 @@
 //   here checkpoints the execution it is given (a preparation) or the task's saved one (following it) to its exit on
 //   the real in-memory store;
 // - ../apps/server/src/workspace-snapshot.ts ("./workspace-snapshot.ts"): the host snapshot;
-// - ../apps/server/src/ax-task-agent.ts ("./ax-task-agent.ts"): the two agent dispatch entry points.
+// - ../apps/server/src/runtime/ax/execution/ax-task-agent.ts ("./runtime/ax/execution/ax-task-agent.ts"): the two agent dispatch entry points.
 // The Worker's claim of a RUNNING task, ensureTaskAxSandbox, prepareAxSnapshotTask and failRun run for real. A test
 // handler stands for the review view's (both declare AX supported since 2.3-8) so the cases need no review view rows.
 import { createHash } from "node:crypto";
@@ -34,7 +34,7 @@ vi.mock("../apps/server/src/runtime/ax/workspace/ax-workspace.ts", async (origin
   prepareAxWorkspaceExecution: lower.upload, readAxPreparedWorkspace: lower.receipt }));
 vi.mock("../apps/server/src/runtime/ax/execution/checkpoint.ts", async (original) => ({ ...await original<object>(), runAxExecution: lower.run }));
 vi.mock("../apps/server/src/workspace-snapshot.ts", async (original) => ({ ...await original<object>(), prepareReviewViewSnapshot: lower.snapshot }));
-vi.mock("../apps/server/src/ax-task-agent.ts", async (original) => ({ ...await original<object>(), runTaskAxNativeAgent: lower.agent, runTaskAxProviderAgent: lower.provider }));
+vi.mock("../apps/server/src/runtime/ax/execution/ax-task-agent.ts", async (original) => ({ ...await original<object>(), runTaskAxNativeAgent: lower.agent, runTaskAxProviderAgent: lower.provider }));
 // The followed round's credential tokens ("./runtime/ax/credentials/ax-credential-refresh.ts" in worker.ts), read from its sandbox in production.
 vi.mock("../apps/server/src/runtime/ax/credentials/ax-credential-refresh.ts", async (original) => ({ ...await original<object>(), readAxExecutionCredentialTokens: lower.tokens }));
 

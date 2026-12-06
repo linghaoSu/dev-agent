@@ -13,7 +13,6 @@ on:
       - 'apps/server/src/runtime/ax/review/ax-mr-ask-readonly.ts'
       - 'apps/server/src/review-question-context.ts'
       - 'apps/server/src/review-question-prompt.ts'
-      - 'apps/server/src/ax-task-agent.ts'
       - 'apps/server/src/ax-credential-reservation.ts'
       - 'apps/server/src/runtime/native-credential-key.ts'
       - 'apps/server/src/runtime/docker/credential-reservation.ts'
@@ -64,7 +63,6 @@ on:
       - 'apps/server/src/worker.ts'
       - 'apps/server/src/task-queue.ts'
       - 'apps/server/src/task-control*.ts'
-      - 'apps/server/src/ax-task-agent.ts'
       - 'apps/server/src/runtime/ax/browser-artifact.ts'
       - 'apps/server/src/gitlab-context.ts'
       - 'apps/server/src/http/gitlab-webhook.ts'
@@ -233,7 +231,7 @@ jobs:
           public_ask_inputs=(
             .github/workflows/ax-data-cache.yml fixtures/ax-public-mr-question fixtures/ax-controlled-rollout
             apps/server/src/ax-public-mr-question.ts apps/server/src/runtime/ax/review/ax-mr-ask-published-review.ts
-            apps/server/src/runtime/ax/review/ax-mr-ask-readonly.ts apps/server/src/ax-task-agent.ts apps/server/src/ax-credential-reservation.ts
+            apps/server/src/runtime/ax/review/ax-mr-ask-readonly.ts apps/server/src/runtime/ax/execution/ax-task-agent.ts apps/server/src/ax-credential-reservation.ts
             apps/server/src/runtime/ax/execution/task-files.ts
             apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts apps/server/src/runtime/ax/workspace/writer-keys.ts
             apps/server/src/review-question-context.ts apps/server/src/review-question-prompt.ts
@@ -274,7 +272,7 @@ jobs:
                 apps/server/src/runtime/ax/browser-command-relay.ts apps/server/src/runtime/ax/browser-publisher-artifacts.ts \
                 apps/server/src/runtime/ax/worker-browser.ts \
                 apps/server/src/runtime/ax/playwright-timeline.ts \
-                apps/server/src/worker.ts apps/server/src/ax-task-agent.ts apps/server/src/runtime/ax/execution \
+                apps/server/src/worker.ts apps/server/src/runtime/ax/execution \
                 packages/runner/src/ax/execution.ts packages/runner/src/docker-runner.ts packages/runner/src/launch-command.ts \
                 docker/ax-execute.mjs docker/ax-browser-screenshot.mjs docker/ax-runner.Dockerfile docker/runner.Dockerfile \
                 ':(glob)docker/playwright-*.mjs' docker/ci-agent-playwright.mjs docker/playwright-runtime)

@@ -9,7 +9,7 @@ import type { WorkerPreparationDependencies } from "../apps/server/src/worker.ts
 import { createEnforceWorker } from "./helpers/enforce-worker.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { GitLabClient, GitLabRequestError } from "../packages/gitlab/src/client.ts";
-import { AxAgentExecutionPendingError, taskAxAgentExecutionId } from "../apps/server/src/ax-task-agent.ts";
+import { AxAgentExecutionPendingError, taskAxAgentExecutionId } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
 import { runAxExecution } from "../apps/server/src/runtime/ax/execution/checkpoint.ts";
 import { prepareControlledRuntime, type ControlledRuntimeRecord } from "../apps/server/src/task-control-runtime.ts";
 import { PrismaTaskControlStore, registerTaskControlInitialTurn, claimTaskControlInitialTurn, reduceTaskControl, reduceTaskControlUsage,
@@ -37,7 +37,7 @@ import { savedRunnerRoute } from "../apps/server/src/runner-route.ts";
 
 const remote = vi.hoisted(() => ({ prepare: vi.fn(), run: vi.fn(), providerRun: vi.fn(), controlledRun: vi.fn(), finish: vi.fn(), operate: vi.fn() }));
 vi.mock("../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts", () => ({ prepareTaskAxWorkspace: remote.prepare, operateTaskAxWorkspace: remote.operate }));
-vi.mock("../apps/server/src/ax-task-agent.ts", async (original) => ({ ...await original<object>(), runTaskAxNativeAgent: remote.run,
+vi.mock("../apps/server/src/runtime/ax/execution/ax-task-agent.ts", async (original) => ({ ...await original<object>(), runTaskAxNativeAgent: remote.run,
   runTaskAxProviderAgent: remote.providerRun, finishTaskAxWorkspaceWriter: remote.finish }));
 vi.mock("../apps/server/src/runtime/ax/execution/ax-task-controlled-agent.ts", () => ({ runTaskAxControlledAgent: remote.controlledRun }));
 let root: string;
@@ -239,7 +239,7 @@ async function slowRunningNoteFixture() {
   return { ...f, reporter, notePut, noteEntered, releaseNote };
 }
 
-async function saveNoteNativeExecution(input: Parameters<typeof import("../apps/server/src/ax-task-agent.ts").runTaskAxNativeAgent>[0]) {
+async function saveNoteNativeExecution(input: Parameters<typeof import("../apps/server/src/runtime/ax/execution/ax-task-agent.ts").runTaskAxNativeAgent>[0]) {
   const execution = planAxExecution(input.taskRef, { executionId: "status-note-original-native", workspace: "/workspace/state",
     cwd: input.options.workspaceContainerPath!, command: ["/native/codex"], prompt: "synthetic original native" }).execution;
   let state: NonNullable<Task["runnerExecution"]> = { backend: "ax", revision: -1, phase: "prepared", execution, offsets: { stdout: 0, stderr: 0 } };
@@ -1668,7 +1668,7 @@ describe("Worker optional AX path", () => {
         ...f.preparation, gitlabClient: { createDraftMergeRequest: vi.fn(), getMergeRequest: unavailable, listMergeRequestDiffVersions: unavailable,
           getMergeRequestDiffVersion: unavailable },
       });
-      remote.run.mockImplementationOnce(async (input: Parameters<typeof import("../apps/server/src/ax-task-agent.ts").runTaskAxNativeAgent>[0]) => {
+      remote.run.mockImplementationOnce(async (input: Parameters<typeof import("../apps/server/src/runtime/ax/execution/ax-task-agent.ts").runTaskAxNativeAgent>[0]) => {
         expect(input.resumeExecution).toEqual(execution);
         expect(input.taskRef).toEqual(taskRef);
         expect(input.privateFiles).toBeUndefined();
@@ -1819,7 +1819,7 @@ describe("Worker optional AX path", () => {
         atespace: f.ax.atespace, image: f.ax.image,
       } } });
     });
-    remote.run.mockImplementationOnce(async (input: Parameters<typeof import("../apps/server/src/ax-task-agent.ts").runTaskAxNativeAgent>[0]) => {
+    remote.run.mockImplementationOnce(async (input: Parameters<typeof import("../apps/server/src/runtime/ax/execution/ax-task-agent.ts").runTaskAxNativeAgent>[0]) => {
       expect(input.resumeExecution).toBeUndefined();
       expect(input.options.env).not.toHaveProperty("GITLAB_TOKEN");
       expect(input.privateFiles).toBeUndefined();

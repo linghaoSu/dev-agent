@@ -12,7 +12,7 @@
 // - ../apps/server/src/workspace-snapshot.ts ("./workspace-snapshot.ts"): the host snapshot is the fixture's git repository;
 // - ../apps/server/src/runtime/ax/session/ax-source-sandbox-read.ts (dynamic import in worker.ts): the review ran on Docker, so no history;
 // - ../apps/server/src/runtime/ax/session/history.ts ("./runtime/ax/session/history.ts"): each round's exported session, carried on;
-// - ../apps/server/src/ax-task-agent.ts ("./ax-task-agent.ts"): runTaskAxNativeAgent only, standing for its credential
+// - ../apps/server/src/runtime/ax/execution/ax-task-agent.ts ("./runtime/ax/execution/ax-task-agent.ts"): runTaskAxNativeAgent only, standing for its credential
 //   steps; it runs the REAL runAxExecution with the callback the Worker gives it, as the real one does
 //   (tests/ax-task-agent-output.test.ts);
 // - ../packages/runner/src/ax/execution.ts ("@ci-agent/runner/src/ax/execution.ts" in runtime/ax/execution/checkpoint.ts): the process start
@@ -43,7 +43,7 @@ vi.mock("../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts", async (o
 vi.mock("../apps/server/src/workspace-snapshot.ts", async (original) => ({ ...await original<object>(), prepareReviewViewSnapshot: lower.snapshot }));
 vi.mock("../apps/server/src/runtime/ax/session/ax-source-sandbox-read.ts", async (original) => ({ ...await original<object>(), readAxSourceSessionHistory: lower.read }));
 vi.mock("../apps/server/src/runtime/ax/session/history.ts", async (original) => ({ ...await original<object>(), readAxExecutionSessionHistory: lower.history }));
-vi.mock("../apps/server/src/ax-task-agent.ts", async (original) => ({ ...await original<object>(), runTaskAxNativeAgent: lower.agent }));
+vi.mock("../apps/server/src/runtime/ax/execution/ax-task-agent.ts", async (original) => ({ ...await original<object>(), runTaskAxNativeAgent: lower.agent }));
 vi.mock("../packages/runner/src/ax/execution.ts", async (original) => ({ ...await original<object>(),
   startAxExecution: lower.start, recoverAxExecution: lower.recover, followAxExecution: lower.follow }));
 
@@ -239,7 +239,7 @@ async function setup(options: { withComparison?: boolean; afterRun?: (kind: "pla
     ));
     return { exitCode: 0, offsets: { stdout: 0, stderr: 0 } };
   });
-  const { taskAxAgentExecutionId } = await import("../apps/server/src/ax-task-agent.ts");
+  const { taskAxAgentExecutionId } = await import("../apps/server/src/runtime/ax/execution/ax-task-agent.ts");
   lower.agent.mockImplementation(async (input: { store: InMemoryStore; guest: never; taskRef: { name: string; atespace: string }; taskId: string;
     runOwner: string; stage: string; timeoutMs: number; redactor: never; options: { prompt: string; abortSignal?: AbortSignal; continuation?: { kind: "resume" | "fork"; id: string } };
     tokenPhase?: string; onFinalizing?: () => void; onOutput?: (stream: "stdout" | "stderr", chunk: string) => void }) => {
