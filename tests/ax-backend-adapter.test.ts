@@ -4,6 +4,7 @@ import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
 import { inertSecretRedactor, type Task } from "../packages/shared/src/index.ts";
 import { createAxBackend } from "../apps/server/src/runtime/ax/ax-backend.ts";
 import type { CredentialDelivery } from "../apps/server/src/credential-delivery.ts";
+import { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 
 const h = vi.hoisted(() => ({
   count: vi.fn(), query: vi.fn(), disconnect: vi.fn(), prismaConstruct: vi.fn(),
@@ -138,20 +139,37 @@ describe("Worker's saved process cancellation adapter", () => {
   });
 });
 
-it("recovers through the configured Guest and task store using the saved checkpoint", async () => {
+it.each([undefined, "project-reference-preparer"] as const)("recovers the saved checkpoint through Guest role %s", async (guestRole) => {
   const store = new PrismaTaskStore({} as never);
-  const result = await createAxBackend(config(false), store, { credentialDelivery });
-  backends.push(result);
-  h.runAxExecution.mockResolvedValue(17);
   const input = {
     taskId: "saved-task", runOwner: "replacement-worker", redactor: inertSecretRedactor,
     signal: new AbortController().signal,
   };
+  const execution = {
+    task: ref, executionId: "saved-execution", requestHash: "a".repeat(64),
+    requestPath: "/workspace/request.json", directory: "/workspace/execution",
+    ...(guestRole ? { guestRole } : {}),
+  };
+  vi.spyOn(store, "getTask").mockResolvedValue({ id: input.taskId, runnerExecution: {
+    backend: "ax", phase: "running", revision: 4, execution, offsets: { stdout: 0, stderr: 0 },
+  } } as Task);
+  const preparer = new AxGuestClient({ address: "synthetic-preparer.invalid", insecure: true });
+  const preparerRoute = vi.fn();
+  const result = await createAxBackend(config(false), store, { credentialDelivery,
+    withProjectPreparerGuest: (actor, useGuest) => {
+      preparerRoute(actor);
+      return useGuest(preparer);
+    },
+  });
+  backends.push(result);
+  h.runAxExecution.mockResolvedValue(17);
 
   await expect(result.worker.recoverSavedExecution(input)).resolves.toBe(17);
 
+  if (guestRole) expect(preparerRoute).toHaveBeenCalledExactlyOnceWith(ref);
+  else expect(preparerRoute).not.toHaveBeenCalled();
   expect(h.runAxExecution).toHaveBeenCalledWith({
-    ...input, store, guest: result.worker.guest, timeoutMs: 1000,
+    ...input, store, guest: guestRole ? preparer : result.worker.guest, execution, resumeOnly: true, timeoutMs: 1000,
   });
 });
 
