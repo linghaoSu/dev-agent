@@ -2507,6 +2507,26 @@ integration("AX Session durable ownership", () => {
     expect(await h.f.store.getTask(h.f.task.id)).toEqual(h.before);
   });
 
+  it.each(["closed", "open"] as const)("only releases the aborted workspace claim when the Session is closed (%s)", async status => {
+    const h = await workspaceHarness();
+    const abort = new AbortController();
+    const interruption = new Error("Workspace observation interrupted");
+    const read = h.input.guest.readFile.bind(h.input.guest);
+    h.input.guest.readFile = async function* (...args) {
+      if (args[1].endsWith("/result.json") && (await h.saved()).phase === "running") {
+        if (status === "closed") await h.f.store.closeSession(h.f.task.id, h.f.session.id);
+        abort.abort(interruption);
+        throw interruption;
+      }
+      yield* read(...args);
+    };
+    await expect(prepareAxSessionWorkspace({ ...h.input, signal: abort.signal })).rejects.toBe(interruption);
+    const runtime = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: h.f.session.id } });
+    expect(runtime.runClaimUntil.getTime() === 0).toBe(status === "closed");
+    expect(readAxSessionCheckpoint(runtime.checkpointJson)).toMatchObject({ phase: "unconfirmed", processId: "workspace-process" });
+    expect(h.startProcess).toHaveBeenCalledOnce();
+  });
+
   it("retains a saved Session when its old sandbox is absent instead of creating a replacement", async () => {
     const h = await workspaceHarness(); await prepareAxSessionWorkspace(h.input); h.removeNative();
     await first.axSessionRuntime.update({ where: { sessionId: h.f.session.id }, data: { runClaimUntil: new Date(0) } });
