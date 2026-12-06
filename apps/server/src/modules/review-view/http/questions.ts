@@ -13,7 +13,7 @@ import type { DockerPrivateQuestionLaunch, PrivateQuestionRoute, ReviewViewAskSe
 import type { postgresPrivateQuestionTasks } from "../question-task-postgres.ts";
 import { reviewViewQuestionService } from "../question-service.ts";
 
-interface DockerQuestionAdmission {
+interface ApiKeyQuestionAdmission {
   preferences: PreferenceResolverStore;
   available?(): Promise<boolean>;
   /** The same authorized choice the owner would get from the credential gate. */
@@ -27,7 +27,8 @@ export interface ReviewViewQuestionRoutesDeps {
   views: CurrentViewStore;
   questions: Pick<ReviewViewQuestionStore, "listForOwner">;
   privateTasks: Pick<ReturnType<typeof postgresPrivateQuestionTasks>, "create">;
-  docker?: DockerQuestionAdmission;
+  docker?: ApiKeyQuestionAdmission;
+  axApiKey?: ApiKeyQuestionAdmission;
   axAvailable?: boolean;
   config: Pick<AppConfig, "runnerBackend" | "axProjects">;
   handlers: RunnerRouteHandlers;
@@ -84,31 +85,34 @@ export function isReviewViewQuestionReaderPost(method: string, path: string): bo
 
 /** Register only with the same private executor and database used by the queue consumer. */
 export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: ReviewViewQuestionRoutesDeps) {
+  async function planApiKey(admission: ApiKeyQuestionAdmission | undefined, route: PrivateQuestionRoute, scope: AskScope) {
+    if (!admission) return;
+    try {
+      if (admission.available && !await admission.available()) return;
+      const chosen = await admission.resolveOwnerCredential(scope, route);
+      if (!chosen.ok || chosen.method !== "apikey" || chosen.ownerGitlabUserId !== scope.gitlabUserId) return;
+      const { model } = await resolveRunPreference({
+        store: admission.preferences,
+        explicit: { agent: "codex" },
+        scope: { projectId: String(route.project.id), groupPath: groupPathFromProjectPath(route.project.pathWithNamespace) },
+      });
+      if (!model || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(model)) return;
+      return { admission, model, credentialId: chosen.credentialId };
+    } catch {
+      return undefined;
+    }
+  }
   async function planRoute(route: PrivateQuestionRoute, scope: AskScope) {
     const decision = decideRunnerRoute(
       { trigger: "SESSION_ASK", project: route.project, payload: {} },
       launchRouteConfig(deps.config), deps.handlers,
     );
     if (decision.reason === "allowlisted" || decision.reason === "primary_ax") {
-      return deps.axAvailable === false ? undefined : { backend: "ax" } as const;
+      if (deps.axAvailable === false) return;
+      return await planApiKey(deps.axApiKey, route, scope) ?? { admission: undefined };
     }
-    const docker = deps.docker;
-    if (decision.route !== "docker" || !docker) return;
-    try {
-      if (docker.available && !await docker.available()) return;
-      const chosen = await docker.resolveOwnerCredential(scope, route);
-      // An unsupported choice does not authorize choosing a different account.
-      if (!chosen.ok || chosen.method !== "apikey" || chosen.ownerGitlabUserId !== scope.gitlabUserId) return;
-      const { model } = await resolveRunPreference({
-        store: docker.preferences,
-        explicit: { agent: "codex" },
-        scope: { projectId: String(route.project.id), groupPath: groupPathFromProjectPath(route.project.pathWithNamespace) },
-      });
-      if (!model || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(model)) return;
-      return { backend: "docker", docker, model, credentialId: chosen.credentialId } as const;
-    } catch {
-      return undefined;
-    }
+    if (decision.route !== "docker") return;
+    return planApiKey(deps.docker, route, scope);
   }
   const service = reviewViewQuestionService({
     views: deps.views, questions: deps.questions,
@@ -120,11 +124,11 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
       const route = await readRoute();
       const plan = route && await planRoute(route, scope);
       if (!route || !plan) return;
-      const saved = plan.backend === "ax"
-        ? await deps.privateTasks.create(scope, requestId, selection, question, expiresAt, route)
-        : await plan.docker.create(scope, requestId, selection, question, expiresAt, route, {
+      const saved = plan.admission
+        ? await plan.admission.create(scope, requestId, selection, question, expiresAt, route, {
           model: plan.model, credentialId: plan.credentialId,
-        });
+        })
+        : await deps.privateTasks.create(scope, requestId, selection, question, expiresAt, route);
       if (!saved) return;
       await deps.tasks.enqueue(saved.taskId);
       return { id: saved.questionId };

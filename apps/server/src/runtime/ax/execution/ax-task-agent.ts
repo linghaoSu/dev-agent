@@ -1,18 +1,18 @@
 import { assertControlledBootstrapFailure, type ControlledRuntimeRecord } from "../../../task-control-runtime.ts";
 import { assertTaskControlledBootstrapFailureStop, type TaskControlledRetentionRow } from "../../../task-controlled-retention.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { databaseClock, taskFromRow } from "../../../prisma-store.ts";
 import path from "node:path";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
-import { prepareAxAgentExecution, prepareAxCodexEvidenceExecution, readAxExecutionReceipt, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
+import { prepareAxAgentExecution, prepareAxCodexEvidenceExecution, prepareAxExecution, readAxExecutionReceipt, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
 import type { ExecutePromptOptions } from "@ci-agent/runner";
 import { requestedBatchForkId, requestedBatchResumeId, selectBatchContinuation } from "@ci-agent/runner/src/commands.ts";
-import { composeRedactors, createTaskRedactor, finalAssistantMessage, parseAgentTranscript, type SecretRedactor, type Task } from "@ci-agent/shared";
+import { composeRedactors, createShapeRedactor, createTaskRedactor, finalAssistantMessage, parseAgentTranscript, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { isAxTerminalCleanupStatus, type TaskQueueStore, type TaskStore } from "../../../store.ts";
 import type { AppConfig } from "../../../config.ts";
-import type { PrivateReviewQuestionTask } from "../../../ports/review-view-question.ts";
+import type { PrivateQuestionExecution, PrivateReviewQuestionTask } from "../../../ports/review-view-question.ts";
 import { assertInjectionUnderEnforce, MissingCredentialInjectionError, resolveCredentialInjection, type CredentialInjection } from "../../../credential-injection.ts";
 import { AxDeterministicRefusalError, axRefusal } from "../task/refusal.ts";
 import { credentialServerDir } from "../../../credential-dirs.ts";
@@ -97,7 +97,7 @@ function assertAxResumeExecution(expected: AxExecution | undefined, actual: AxEx
 
 /** Reads the durable output from byte zero even when an earlier owner advanced the checkpoint offsets. */
 async function readSealedPrivateAnswer(guest: AxGuestClient, execution: AxExecution, expectedBytes: number,
-  redactor: SecretRedactor, signal?: AbortSignal): Promise<string | undefined> {
+  redactor: SecretRedactor, signal?: AbortSignal, plainText = false): Promise<string | undefined> {
   const maxBytes = 1024 * 1024;
   try {
     const receipt = await readAxExecutionReceipt(guest, execution, signal);
@@ -111,7 +111,9 @@ async function readSealedPrivateAnswer(guest: AxGuestClient, execution: AxExecut
       chunks.push(chunk);
     }
     if (bytes !== expectedBytes) throw new Error("Private answer output is incomplete");
-    const logs = Buffer.concat(chunks).toString("utf8").split("\n")
+    const text = Buffer.concat(chunks).toString("utf8");
+    if (plainText) return text.trim() ? redactor.redact(text.trim()) : undefined;
+    const logs = text.split("\n")
       .map(message => ({ stream: "stdout" as const, timestamp: "", message }));
     const answer = finalAssistantMessage(parseAgentTranscript(logs))?.trim();
     return answer ? redactor.redact(answer) : undefined;
@@ -120,6 +122,59 @@ async function readSealedPrivateAnswer(guest: AxGuestClient, execution: AxExecut
     // Do not propagate guest or parser details to ordinary Task error paths.
     throw new Error("Private AX answer could not be verified");
   }
+}
+
+export interface AxPrivateQuestionResponses {
+  endpoint(taskId: string): string;
+  issue(taskId: string, questionId: string, grant: {
+    runOwner: string; fingerprint: string; promptSha256: string; execution: PrivateQuestionExecution;
+  }): Promise<boolean>;
+}
+
+/** Run the stateless private question client inside its empty AX workspace.
+ * Its only input is a short-lived grant. The server supplies the model prompt. */
+export async function runTaskAxPrivateApiKeyQuestion(input: {
+  store: TaskStore; db: Parameters<typeof recordAxProviderAgentResult>[0];
+  guest: AxGuestClient; taskRef: AxTaskRef; task: Task; runOwner: string;
+  responses: AxPrivateQuestionResponses; questionId: string; prompt: string;
+  stage: PrivateReviewQuestionTask["stage"]; workspacePath: string; timeoutMs: number;
+  redactor: SecretRedactor; signal: AbortSignal;
+}): Promise<void> {
+  const { task, runOwner, signal } = input;
+  const executionId = taskAxAgentExecutionId(task.id, "initial");
+  const previous = task.runnerExecution;
+  let execution = previous?.execution.executionId === executionId ? previous.execution : undefined;
+  if (!execution) {
+    const endpoint = new URL(input.responses.endpoint(task.id));
+    if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password ||
+        endpoint.search || endpoint.hash) throw new Error("AX private question relay URL is invalid");
+    const token = "aq1." + randomBytes(32).toString("base64url");
+    execution = await prepareAxExecution(input.guest, input.taskRef, {
+      executionId, workspace: AX_WORKSPACE_ROOT, cwd: input.workspacePath, prompt: token,
+      command: ["/usr/local/bin/node", "/opt/ci-agent/private-evidence-responses.mjs", "--ax-relay", endpoint.toString()],
+    }, signal);
+    if (!await input.responses.issue(task.id, input.questionId, {
+      runOwner, fingerprint: createHash("sha256").update(token).digest("hex"),
+      promptSha256: createHash("sha256").update(input.prompt).digest("hex"),
+      execution: { executionId, task: execution.task, requestHash: execution.requestHash },
+    })) throw new Error("AX private question lost its response grant");
+  }
+  if (execution.task.name !== input.taskRef.name || execution.task.atespace !== input.taskRef.atespace) {
+    throw new Error("AX private question lost its sandbox");
+  }
+  const redactor = composeRedactors(input.redactor, createShapeRedactor([/aq1\.[A-Za-z0-9_-]{43}/g]));
+  const exitCode = await runAxExecution({ store: input.store, guest: input.guest, taskId: task.id, runOwner,
+    execution, timeoutMs: input.timeoutMs, redactor, signal });
+  signal.throwIfAborted();
+  if (exitCode === 0) {
+    const checkpoint = (await input.store.getTask(task.id))?.runnerExecution;
+    if (checkpoint?.phase !== "exited" || checkpoint.exitCode !== 0 || !sameAxExecution(execution, checkpoint.execution)) {
+      throw new Error("Private AX answer has no matching successful checkpoint");
+    }
+    const answer = await readSealedPrivateAnswer(input.guest, execution, checkpoint.offsets.stdout, redactor, signal, true);
+    if (answer) await input.stage(task.id, runOwner, execution, answer);
+  }
+  await recordAxProviderAgentResult(input.db, { taskId: task.id, runOwner, attemptId: executionId });
 }
 
 /** Native execution segment under the Worker's live claim. Recovery reuses the

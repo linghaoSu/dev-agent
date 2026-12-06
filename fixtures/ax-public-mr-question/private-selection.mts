@@ -32,7 +32,8 @@ const { AX_SUBSTRATE_ADDRESS: address, AX_SUBSTRATE_CA_FILE: caFile,
 assert(image && /^localhost:5001\/ax-controlled-rollout-native@sha256:[a-f0-9]{64}$/.test(image));
 assert(address && /^127[.]0[.]0[.]1:[0-9]+$/.test(address) && caFile && tokenFile && authority);
 
-const project = { id: 322, pathWithNamespace: "synthetic/private-selection" };
+const apiKey = process.argv.includes("--api-key");
+const project = { id: apiKey ? 323 : 322, pathWithNamespace: "synthetic/private-selection" };
 const mergeRequest = { iid: 24, sourceBranch: "change", targetBranch: "main" };
 const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
 let currentHead = headSha;
@@ -62,7 +63,7 @@ gitlab.get("/api/v4/users/:id", async request => {
 });
 gitlab.get(projectPath + "/members/all/:id", async request => {
   const { id } = request.params as { id: string };
-  return { id: Number(id), access_level: Number(id) === credentialOwner.id ? 40 : 20 };
+  return { id: Number(id), access_level: Number(id) === credentialOwner.id || (apiKey && Number(id) === owner.id) ? 40 : 20 };
 });
 gitlab.get(mrPath, async () => ({ id: version.merge_request_id, iid: mergeRequest.iid, project_id: project.id,
   source_project_id: project.id, state: "opened", sha: currentHead, source_branch: mergeRequest.sourceBranch,
@@ -73,10 +74,12 @@ gitlab.get(mrPath + "/versions/37", async () => ({ ...version, diffs: [
 ] }));
 const origin = await gitlab.listen({ host: "127.0.0.1", port: 0 });
 const root = await mkdtemp(join(tmpdir(), "ax-private-selection-"));
-const credential = "fixture-private-selection-oauth";
+const credential = apiKey ? "fixture-private-selection-apikey" : "fixture-private-selection-oauth";
+const syntheticKey = "synthetic-private-question-key";
+const model = "gpt-6.2-sol";
 const credentialRoot = join(root, "credentials");
 await mkdir(join(credentialRoot, credential), { recursive: true, mode: 0o700 });
-await writeFile(join(credentialRoot, credential, "auth.json"), "{}", { mode: 0o600 });
+await writeFile(join(credentialRoot, credential, "auth.json"), JSON.stringify(apiKey ? { OPENAI_API_KEY: syntheticKey } : {}), { mode: 0o600 });
 const config = loadConfig({ ...process.env, RUNNER_BACKEND: "ax", RUNNER_AX_PROJECTS: "", TASK_CONTROL_ENABLED: "false",
   GITLAB_URL: origin, GITLAB_FE_PR_TOKEN: "synthetic-gitlab-token", GITLAB_FE_PR_TOKEN_NAME: "fixture-bot",
   GITLAB_OAUTH_CLIENT_ID: "fixture-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-oauth-client-secret",
@@ -98,7 +101,25 @@ const backend = await loadAxBackend(config, store, { credentialDelivery });
 assert(backend?.runner && backend.worker && !backend.worker.controlled);
 const substrate = new AxSubstrateReadClient({ address, caFile, tokenFile, authority });
 const ports = createModulePorts({ config, store, userAuth, gitlabBot, enqueue: id => queue.enqueue(id), log: () => {} });
-const composition = await composePrivateReviewQuestions({ db, axAvailable: true, userAuth, gitlab: ports.gitlab });
+let modelCalls = 0;
+const composition = await composePrivateReviewQuestions({
+  db, axAvailable: true, userAuth, gitlab: ports.gitlab,
+  ...(apiKey ? { docker: { store, config, credentialGitLab: gitlabBot, modelUpstream: {
+    async fetch(url, options) {
+      assert.equal(String(url), "https://api.openai.com/v1/responses");
+      assert.equal(new Headers(options?.headers).get("authorization"), `Bearer ${syntheticKey}`);
+      const data = JSON.parse(String(options?.body));
+      assert.equal(data.model, model);
+      assert.equal(data.store, false);
+      assert.match(data.input, /privateOld/);
+      assert.doesNotMatch(data.input, /privateNew|synthetic-private-question-key/);
+      modelCalls++;
+      return Response.json({ status: "completed", output: [
+        { type: "message", role: "assistant", content: [{ type: "output_text", text: answer }] },
+      ] });
+    },
+  } } } : {}),
+});
 assert(composition.privateTasks && composition.worker);
 const worker = await createEnforceWorker(store, ownCredentialSetup(config), backend.runner, undefined, {
   ax: backend.worker, gitlabClient: gitlabBot, userAuth, privateQuestions: composition.worker, enqueueTask, enqueueReportRetry,
@@ -107,7 +128,7 @@ const worker = await createEnforceWorker(store, ownCredentialSetup(config), back
 const app = await createEnforceServerAppWithoutCredentials({
   config, store, runner: backend.runner, userAuth, queue, modulePorts: ports, gitlabClient: gitlabBot,
   privateReviewQuestions: { questions: composition.questions, privateTasks: composition.privateTasks, axAvailable: true,
-    handlers: { forTrigger: () => ({ kind: "agent" }) }, expiresAt: () => new Date(Date.now() + 240_000) },
+    handlers: { forTrigger: () => ({ kind: "agent" }) }, axApiKey: composition.axApiKey, expiresAt: () => new Date(Date.now() + 240_000) },
 });
 const delivered = Promise.withResolvers<string>();
 queue.start({ processTask: id => {
@@ -116,10 +137,17 @@ queue.start({ processTask: id => {
 }, processReportRetry: (id, now) => worker.processReportRetry(id, now) });
 
 try {
-  await store.createCredential({ id: credential, agent: "codex", method: "oauth", label: "synthetic",
-    ownerGitlabUserId: credentialOwner.id, ownerUsername: credentialOwner.username, storageDir: credential });
+  if (apiKey) {
+    const host = process.env.AX_PRIVATE_QUESTION_HOST;
+    assert(host && /^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$/.test(host));
+    config.publicBaseUrl = await app.listen({ host, port: 0 });
+    await store.upsertRunPreference({ scopeKind: "project", scopeRef: String(project.id) }, { perAgent: { codex: { model } } });
+  }
+  const credentialUser = apiKey ? owner : credentialOwner;
+  await store.createCredential({ id: credential, agent: "codex", method: apiKey ? "apikey" : "oauth", label: "synthetic",
+    ownerGitlabUserId: credentialUser.id, ownerUsername: credentialUser.username, storageDir: credential });
   await store.createCredentialBinding({ credentialId: credential, runnerAgent: "codex", targetKind: "project",
-    targetRef: String(project.id), boundByUserId: credentialOwner.id });
+    targetRef: String(project.id), boundByUserId: credentialUser.id });
   await store.upsertMergeRequestLifecycle({ ...scope, status: "OPEN", containerId: "", workspacePath: "" });
   const producer = await store.createTask({
     project, mergeRequest, headSha, generation: 1, trigger: "MR_REVIEW_VIEW", agent: "codex", payload: {},
@@ -173,9 +201,9 @@ try {
     task = await store.getTask(taskId);
   }
   assert.equal(task.status, "COMPLETED", lastProgress);
-  assert.deepEqual((task.payload as { providerResolved?: unknown }).providerResolved, {
-    actual: "default", nativeMethod: "oauth", credentialId: credential,
-  });
+  assert.deepEqual((task.payload as { providerResolved?: unknown }).providerResolved, apiKey ? {
+    actual: "custom", gateway: "codex-apikey", nativeMethod: "apiKey", model, credentialId: credential,
+  } : { actual: "default", nativeMethod: "oauth", credentialId: credential });
   const checkpoint = task.runnerExecution;
   assert(checkpoint?.phase === "exited" && checkpoint.exitCode === 0);
   const actor = await substrate.getActor(checkpoint.execution.task);
@@ -200,6 +228,15 @@ try {
   const ordinary = JSON.stringify([task, await store.getLogs(taskId), await store.getPromptBlocks(taskId)]);
   assert(!ordinary.includes(question) && !ordinary.includes(answer) && !ordinary.includes("privateOld"));
   assert.equal(writes, 0);
+  if (apiKey) {
+    assert.equal(modelCalls, 1);
+    const request = await backend.worker.guest.readFile(checkpoint.execution.task, checkpoint.execution.requestPath);
+    const requestParts: Buffer[] = [];
+    for await (const chunk of request) requestParts.push(chunk);
+    assert.doesNotMatch(Buffer.concat(requestParts).toString("utf8"), /synthetic-private-question-key|privateOld|auth.json/);
+    assert(!ordinary.includes(syntheticKey));
+    console.log("ax-private-review-selection api_key=server_only model_calls=1");
+  }
   const cutoff = await databaseClock(backend.worker.db);
   await suspendIdleAxTaskSandboxes(backend.worker.db, backend.worker.client, { completedBefore: cutoff,
     routeOnlySettledBefore: cutoff, max: 10, settled: new Set(), suspendTimeoutMs: config.ax!.timeoutMs });

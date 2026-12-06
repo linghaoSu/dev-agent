@@ -483,6 +483,7 @@ const app = await createServerApp({
     privateTasks: privateReviewQuestions.privateTasks,
     axAvailable: privateReviewQuestions.axAvailable,
     docker: privateReviewQuestions.docker,
+    axApiKey: privateReviewQuestions.axApiKey,
     handlers: taskHandlerRegistry,
     expiresAt: () => new Date(Date.now() + effectiveReviewViewTtlDays(config.retention ?? DEFAULT_RETENTION_CONFIG) * 86_400_000),
   } } : {}),

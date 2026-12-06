@@ -329,6 +329,7 @@ export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionReco
 
 type PrivateQuestionRuntime = PrivateReviewQuestionTask & {
   dispatchDocker?: DispatchDockerPrivateQuestion;
+  axResponses?: import("./runtime/ax/execution/ax-task-agent.ts").AxPrivateQuestionResponses;
   readEvidence(task: Task, runOwner: string, signal: AbortSignal): Promise<string | undefined>;
 };
 
@@ -3132,7 +3133,7 @@ export class Worker {
 
   private async runPrivateReviewQuestion(task: Task, runOwner: string, ax: WorkerAxRuntime,
     questions: PrivateQuestionRuntime, signal: AbortSignal): Promise<void> {
-    const { ownAxNativeResult, runTaskAxNativeAgent, taskAxAgentExecutionId } = await import("./runtime/ax/execution/ax-task-agent.ts");
+    const { ownAxNativeResult, runTaskAxNativeAgent, runTaskAxPrivateApiKeyQuestion, taskAxAgentExecutionId } = await import("./runtime/ax/execution/ax-task-agent.ts");
     const stageId = taskAxAgentExecutionId(task.id, "initial");
     const known = ownAxNativeResult(task, stageId);
     const binding = await questions.load(task.id, runOwner);
@@ -3149,6 +3150,7 @@ export class Worker {
       throw new Error("Private question authorization or evidence requires reconciliation");
     }
     const bound = providerResolvedFromTask(task);
+    const keyRoute = bound?.actual === "custom" && bound.gateway === "codex-apikey";
     let credentialId = bound?.credentialId;
     if (!bound) {
       const user = await this.preparation.userAuth?.authenticateUserId(binding.gitlabUserId);
@@ -3170,11 +3172,19 @@ export class Worker {
       if (!stamped) throw new Error("Private question credential lost its claim");
       task = stamped;
     }
-    if (!credentialId || providerResolvedFromTask(task)?.actual !== "default" ||
-        providerResolvedFromTask(task)?.nativeMethod !== "oauth") throw new Error("Private question requires a pinned native credential");
-    const injection = await resolveCredentialInjection({ config: this.config, agent: "codex", credentialId,
-      getCredential: id => this.store.getCredential(id) });
-    if (!injection || injection.method !== "oauth") throw new Error("Private question native credential is unavailable");
+    const injection = !keyRoute && credentialId ? await resolveCredentialInjection({
+      config: this.config, agent: "codex", credentialId, getCredential: id => this.store.getCredential(id),
+    }) : undefined;
+    const native = providerResolvedFromTask(task);
+    if (!keyRoute && (native?.actual !== "default" || native.nativeMethod !== "oauth" ||
+        !injection || injection.method !== "oauth")) {
+      throw new Error("Private question native credential is unavailable");
+    }
+    if (keyRoute && (!questions.axResponses || (task.runnerExecution?.execution.executionId === stageId &&
+        task.runnerExecution.phase === "prepared"))) {
+      if (await questions.fail(task.id, runOwner, { beforeDispatch: true })) return;
+      throw new Error("Private question relay was unavailable before dispatch");
+    }
 
     const { ensureTaskAxSandbox } = await import("./runtime/ax/task/sandbox.ts");
     const taskRef = await ensureTaskAxSandbox({ store: this.store, client: ax.client, taskId: task.id, runOwner,
@@ -3192,16 +3202,26 @@ export class Worker {
       if (await questions.fail(task.id, runOwner, { beforeDispatch: true })) return;
       throw new Error("Private question evidence changed before dispatch");
     }
-    await runTaskAxNativeAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
-      taskRef, taskId: task.id, runOwner, stage: "initial", evidenceOnly: true,
-      privateQuestion: {
-        stage: questions.stage,
-        stillCurrent: async () => (await questions.load(task.id, runOwner))?.questionId === binding.questionId,
-      },
-      options: { taskId: task.id, agent: "codex", workspaceContainerPath: workspacePath, projectPath: task.project.pathWithNamespace,
-        prompt: buildReviewQuestionPrompt(binding.question, currentEvidence), runnerImage: ax.image, env: {},
-        executables: runnerExecutables(this.config), abortSignal: signal },
-      timeoutMs: ax.timeoutMs, injection, redactor: this.persistRedactorFor([ax.workspaceConfig.gitlabToken]) });
+    const prompt = buildReviewQuestionPrompt(binding.question, currentEvidence);
+    const redactor = this.persistRedactorFor([ax.workspaceConfig.gitlabToken]);
+    if (keyRoute && questions.axResponses) {
+      await runTaskAxPrivateApiKeyQuestion({
+        store: this.store, db: ax.db, guest: ax.guest, taskRef, task, runOwner, responses: questions.axResponses,
+        questionId: binding.questionId, prompt, stage: questions.stage, workspacePath,
+        timeoutMs: ax.timeoutMs, redactor, signal,
+      });
+    } else {
+      await runTaskAxNativeAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
+        taskRef, taskId: task.id, runOwner, stage: "initial", evidenceOnly: true,
+        privateQuestion: {
+          stage: questions.stage,
+          stillCurrent: async () => (await questions.load(task.id, runOwner))?.questionId === binding.questionId,
+        },
+        options: { taskId: task.id, agent: "codex", workspaceContainerPath: workspacePath, projectPath: task.project.pathWithNamespace,
+          prompt, runnerImage: ax.image, env: {},
+          executables: runnerExecutables(this.config), abortSignal: signal },
+        timeoutMs: ax.timeoutMs, injection, redactor });
+    }
     const completed = (await this.store.getTask(task.id))?.runnerExecution;
     if (!completed || completed.execution.executionId !== stageId || completed.phase !== "exited") {
       throw new Error("Private question execution is not settled");
