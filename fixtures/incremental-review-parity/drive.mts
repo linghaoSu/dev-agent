@@ -16,6 +16,7 @@ import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 import type { startIncrementalGitLab } from "./gitlab.mts";
+import { assertRecoveredReviewOutcome } from "./recovery-outcome.mts";
 import { generateConsoleReviewView, signInReviewConsole, verifyConsoleReviewComparison } from "./review-view.mts";
 import { assertReviewCanFinish, prepareIncrementalIndexInputs, verifyIncrementalDriverUpdate } from "./scenario.mts";
 
@@ -152,12 +153,14 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     assert.equal(firstContext.mergeRequest.headSha, input.history.h1);
     await gitlabFixture.assertReportedTask(previousReview);
     if (recovery) {
-      assert(lostStart && handedOff);
+      assert(lostStart && handedOff && firstReviewId);
       assert.equal(recoveryDeliveries, 1);
-      assert.equal(previousReview.id, firstReviewId);
       const exit = await recovery.guest.getProcess(lostStart.execution.task, lostStart.processId, signal);
       assert.equal(exit.state, "PROCESS_STATE_EXITED");
-      assert.equal(exit.exitCode, 0);
+      assertRecoveredReviewOutcome({
+        task: previousReview, taskId: firstReviewId, headSha: input.history.h1, originalExitCode: exit.exitCode,
+        reportCount: gitlabFixture.countCompletedReports(firstReviewId),
+      });
     }
     console.log("Review fixture observed first pinned review writeback");
     if (input.index) {

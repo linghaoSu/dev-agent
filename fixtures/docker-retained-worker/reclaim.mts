@@ -26,6 +26,7 @@ import type { AgentLog } from "../../packages/shared/src/types.ts";
 import { enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 import { startIssueGitLab } from "../docker-issue-plan/gitlab.mts";
+import { assertRecoveredReviewOutcome } from "../incremental-review-parity/recovery-outcome.mts";
 import { dropRetainedStartReply } from "./start-reply-loss.mts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -349,7 +350,6 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
       assert.equal(stopped.ID, started.ID);
       assert.equal(stopped.ContainerID, started.ContainerID);
       assert.equal(stopped.Running, false);
-      assert.equal(stopped.ExitCode, 0);
       const sealedBytes = await readFile(spoolFile);
       const proof = JSON.parse(sealedBytes.toString("utf8"));
       assert.equal(proof.version, 2);
@@ -387,6 +387,7 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
       assert.deepEqual(await replacement.exit, [0, null]);
       const finalized = await store.getTask(task.id);
       if (receipt === "closed") {
+        assert.equal(stopped.ExitCode, 0);
         assert.equal(finalized?.status, "CANCELLED");
         assert.equal(await db.dockerRetainedReviewTranscript.count({ where: { taskId: task.id } }), 0);
         await assert.rejects(readFile(spoolFile), { code: "ENOENT" });
@@ -395,10 +396,10 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
         console.log("Retired the sealed receipt of a reclaimed Docker review whose merge request closed");
         return;
       }
-      assert(finalized?.status === "COMPLETED");
-      assert.equal(finalized.reportStatus, "REPORTED");
       const reports = (await readFile(join(root, "recovered-report.jsonl"), "utf8")).trim().split("\n");
-      assert.equal(reports.length, 1);
+      assertRecoveredReviewOutcome({
+        task: finalized, taskId: task.id, headSha: git.head, originalExitCode: stopped.ExitCode, reportCount: reports.length,
+      });
       const reportLogs = JSON.parse(reports[0]!) as AgentLog[];
       assert.deepEqual(reportLogs.map(log => [log.stream, log.message]), [
         ["stdout", Buffer.from(proof.stdout.encoded, "base64").toString("utf8")],
