@@ -54,12 +54,12 @@ describe("AX public MR question admission", () => {
   it("keeps an open AX terminal private from the owner's public comment", async () => {
     const f = await fixture();
     const { store } = f.request;
-    const owner = f.source.triggerActor!;
+    const ownerId = f.note.author.id;
     await store.updateTask(f.source.id, { payload: { ...(f.source.payload as Record<string, unknown>), runnerRoute: "ax" } });
     await store.addLog(f.source.id, "stdout", "private-terminal-turn");
     const opened = await store.createSession(f.source.id, "codex", undefined, new Date(Date.now() + 60_000).toISOString());
-    const bound = await store.bindSessionUser(f.source.id, owner.gitlabUserId, owner.username);
-    expect(bound).toMatchObject({ id: opened.id, status: "OPEN", gitlabUserId: owner.gitlabUserId });
+    const bound = await store.bindSessionUser(f.source.id, ownerId, f.source.triggerActor!.username);
+    expect(bound).toMatchObject({ id: opened.id, status: "OPEN", gitlabUserId: ownerId });
 
     await expect(queueAxPublicMrQuestion(f.request)).resolves.toEqual({ status: "ask_skipped", reason: "ax_session_active" });
     expect(f.preflight).not.toHaveBeenCalled();
@@ -73,11 +73,11 @@ describe("AX public MR question admission", () => {
     ]));
     expect(await store.getSession(f.source.id)).toEqual(bound);
 
-    await store.closeSession(f.source.id, opened.id, owner.gitlabUserId);
+    await store.closeSession(f.source.id, opened.id, ownerId);
     const queued = await queueAxPublicMrQuestion(f.request);
     expect(queued.status).toBe("queued");
     expect((await store.getTask(String(queued.taskId)))?.payload).toMatchObject({
-      axPublicMrQuestion: { reviewTaskId: f.source.id, gitlabUserId: owner.gitlabUserId },
+      axPublicMrQuestion: { reviewTaskId: f.source.id, gitlabUserId: ownerId },
     });
     expect(f.enqueue.mock.calls).toEqual([[queued.taskId]]);
   });
