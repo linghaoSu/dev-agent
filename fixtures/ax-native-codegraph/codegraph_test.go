@@ -97,18 +97,50 @@ func TestAXNativeCodeGraph(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer router.Close()
-	response, err := router.PostJSON(ctx, ref, "/codegraph", []byte("{}"))
-	if err != nil {
-		t.Fatalf("CodeGraph Guest call: %v", err)
+	waitForReceipts := func(mode string, ref resources.ActorRef) []codegraphReceipt {
+		t.Helper()
+		endpoint := "/" + mode
+		started, err := router.PostJSON(ctx, ref, endpoint, []byte("{}"))
+		if err != nil {
+			t.Fatalf("start %s Guest call: %v", mode, err)
+		}
+		started.Body.Close()
+		if started.StatusCode != http.StatusAccepted {
+			t.Fatalf("start %s Guest returned HTTP %d", mode, started.StatusCode)
+		}
+		poll, cancelPoll := context.WithTimeout(ctx, 90*time.Second)
+		defer cancelPoll()
+		for {
+			select {
+			case <-poll.Done():
+				t.Fatalf("%s Guest did not produce a receipt: %v", mode, poll.Err())
+			case <-time.After(time.Second):
+			}
+			response, err := router.Get(poll, ref, endpoint)
+			if err != nil {
+				t.Fatalf("get %s Guest receipt: %v", mode, err)
+			}
+			body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
+			response.Body.Close()
+			if err != nil {
+				t.Fatalf("read %s Guest receipt: %v", mode, err)
+			}
+			if response.StatusCode == http.StatusAccepted {
+				continue
+			}
+			if response.StatusCode != http.StatusOK {
+				t.Fatalf("%s Guest HTTP %d: %s", mode, response.StatusCode, body)
+			}
+			var receipts []codegraphReceipt
+			if err := json.Unmarshal(body, &receipts); err != nil {
+				t.Fatalf("invalid %s receipt: %v", mode, err)
+			}
+			return receipts
+		}
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
-	response.Body.Close()
-	if err != nil || response.StatusCode != 200 {
-		t.Fatalf("CodeGraph Guest HTTP %d: %s", response.StatusCode, body)
-	}
-	var receipts []codegraphReceipt
-	if err := json.Unmarshal(body, &receipts); err != nil || len(receipts) != 4 {
-		t.Fatalf("invalid CodeGraph receipts: %v", err)
+	receipts := waitForReceipts("codegraph", ref)
+	if len(receipts) != 4 {
+		t.Fatalf("expected four Codex launch receipts, got %d", len(receipts))
 	}
 	on, off := receipts[0], receipts[1]
 	if !regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(on.SHA) || on.SHA != off.SHA ||
@@ -149,48 +181,14 @@ func TestAXNativeCodeGraph(t *testing.T) {
 	}()
 	verifyAgent := func(mode string, ref resources.ActorRef) {
 		t.Helper()
-		endpoint := "/" + mode
-		started, err := router.PostJSON(ctx, ref, endpoint, []byte("{}"))
-		if err != nil {
-			t.Fatalf("start %s Guest call: %v", mode, err)
+		receipts := waitForReceipts(mode, ref)
+		if len(receipts) != 1 {
+			t.Fatalf("expected one %s receipt, got %d", mode, len(receipts))
 		}
-		started.Body.Close()
-		if started.StatusCode != http.StatusAccepted {
-			t.Fatalf("start %s Guest returned HTTP %d", mode, started.StatusCode)
-		}
-		poll, cancelPoll := context.WithTimeout(ctx, 90*time.Second)
-		defer cancelPoll()
-		for {
-			select {
-			case <-poll.Done():
-				t.Fatalf("%s Guest did not produce a receipt: %v", mode, poll.Err())
-			case <-time.After(time.Second):
-			}
-			response, err := router.Get(poll, ref, endpoint)
-			if err != nil {
-				t.Fatalf("get %s Guest receipt: %v", mode, err)
-			}
-			body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
-			response.Body.Close()
-			if err != nil {
-				t.Fatalf("read %s Guest receipt: %v", mode, err)
-			}
-			if response.StatusCode == http.StatusAccepted {
-				continue
-			}
-			if response.StatusCode != http.StatusOK {
-				t.Fatalf("%s Guest HTTP %d: %s", mode, response.StatusCode, body)
-			}
-			var receipts []codegraphReceipt
-			if err := json.Unmarshal(body, &receipts); err != nil || len(receipts) != 1 {
-				t.Fatalf("invalid %s receipt: %v", mode, err)
-			}
-			agent := receipts[0]
-			if agent.Mode != mode || agent.SHA != on.SHA || !agent.Advertised ||
-				!agent.Called || !agent.SourceProof || agent.Requests != 2 || agent.ExitCode != 0 {
-				t.Fatalf("%s proof did not bind the same source revision and tool: %+v", mode, agent)
-			}
-			return
+		agent := receipts[0]
+		if agent.Mode != mode || agent.SHA != on.SHA || !agent.Advertised ||
+			!agent.Called || !agent.SourceProof || agent.Requests != 2 || agent.ExitCode != 0 {
+			t.Fatalf("%s proof did not bind the same source revision and tool: %+v", mode, agent)
 		}
 	}
 	verifyAgent("opencode", openCodeRef)

@@ -398,41 +398,34 @@ if (process.argv[2] === "--docker") {
     upstream.close();
   }
 } else {
-  let codexStarted = false;
   const inFlight = new Map();
-  createServer(async (request, response) => {
+  const groups = new Map([
+    ["codegraph", launches.filter(launch => !isSecondaryAgent(launch.mode))],
+    ["opencode", launches.filter(launch => launch.mode === "opencode")],
+    ["claude", launches.filter(launch => launch.mode === "claude")],
+  ]);
+  createServer((request, response) => {
     if (request.method === "GET" && request.url === "/readyz") return response.writeHead(200).end();
     const mode = request.url?.slice(1);
-    if (isSecondaryAgent(mode)) {
-      // Launch and receipt reads use separate requests so Agent startup can
-      // continue beyond a single Router timeout.
-      if (request.method === "POST" && !inFlight.has(mode)) {
-        inFlight.set(mode, { status: 202, body: "" });
-        console.log(`${mode}-fixture-start`);
-        void testLaunch(launches.find(launch => launch.mode === mode)).then(
-          receipt => {
-            inFlight.set(mode, { status: 200, body: JSON.stringify([receipt]) });
-            console.log(`${mode}-fixture-finished`);
-          },
-          error => {
-            inFlight.set(mode, { status: 502, body: error.message });
-            console.log(`${mode}-fixture-error`);
-          },
-        );
-      }
-      const result = inFlight.get(mode);
-      if (result && ["GET", "POST"].includes(request.method)) return response.writeHead(result.status).end(result.body);
+    const group = groups.get(mode);
+    if (!group || !["POST", "GET"].includes(request.method)) return response.writeHead(404).end();
+    // The Router limits each request, independently of the agent runs.
+    if (request.method === "POST" && !inFlight.has(mode)) {
+      inFlight.set(mode, { status: 202, body: "" });
+      console.log(`${mode}-fixture-start`);
+      void (async () => {
+        const receipts = [];
+        for (const launch of group) receipts.push(await testLaunch(launch));
+        return receipts;
+      })().then(receipts => {
+        inFlight.set(mode, { status: 200, body: JSON.stringify(receipts) });
+        console.log(`${mode}-fixture-finished`);
+      }, error => {
+        inFlight.set(mode, { status: 502, body: error.message });
+        console.log(`${mode}-fixture-error`);
+      });
     }
-    if (request.method !== "POST" || request.url !== "/codegraph" || codexStarted) {
-      return response.writeHead(404).end();
-    }
-    codexStarted = true;
-    try {
-      const results = [];
-      for (const launch of launches.filter(launch => !isSecondaryAgent(launch.mode))) results.push(await testLaunch(launch));
-      response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(results));
-    } catch (error) {
-      response.writeHead(502).end(error.message);
-    }
+    const result = inFlight.get(mode);
+    return response.writeHead(result?.status ?? 404).end(result?.body);
   }).listen(80, "0.0.0.0");
 }
