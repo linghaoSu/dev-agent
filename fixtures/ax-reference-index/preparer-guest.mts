@@ -15,15 +15,17 @@ await withAxPreparerGuest({ address, authority: "reference-preparer.example.inva
   certFile: join(directory, "accepted.pem"), keyFile: join(directory, "accepted.key") }, ref, async guest => {
   const started = await guest.startProcess(ref, { cwd: "/workspace", timeoutMs: 60_000, command: [
     "/bin/sh", "-ec", `node /opt/reference-index/index.mjs prepare
-node -e 'require("node:fs").writeFileSync("/mnt/ate-reference/seed.txt", process.argv[1])' "$1"`,
+node -e '
+  const fs = require("node:fs");
+  const path = "/mnt/ate-reference/seed.txt";
+  fs.writeFileSync(path, process.argv[1]);
+  require("node:assert/strict").equal(fs.readFileSync(path, "utf8"), process.argv[1]);
+' "$1"`,
     "seed-reference", referencePayload,
   ] }, signal);
   const { process } = await guest.followProcess(ref, started.processId, { timeoutMs: 65_000, signal,
     onOutput: (stream, bytes) => { if (stream === "stderr") console.error(bytes.toString()); } });
   assert.equal(process.exitCode, 0);
-  const content: Buffer[] = [];
-  for await (const chunk of guest.readFile(ref, "/mnt/ate-reference/seed.txt", signal)) content.push(chunk);
-  assert.equal(Buffer.concat(content).toString(), referencePayload);
-  await guest.writeFile(ref, "/tmp/reference-preparer.stop", "stop", signal);
+  await guest.writeFile(ref, "/workspace/reference-preparer.stop", "stop", signal);
 });
 console.log("real AX preparer Guest seeded the reference over the authenticated tunnel");

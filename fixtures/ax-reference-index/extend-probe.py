@@ -73,7 +73,7 @@ replace_once(
 			case err := <-done:
 				log.Fatalf("reference Guest exited before stop: %v", err)
 			case <-poll.C:
-				if _, err := os.Stat("/tmp/reference-preparer.stop"); err == nil {
+				if _, err := os.Stat("/workspace/reference-preparer.stop"); err == nil {
 					if err := guest.Process.Signal(syscall.SIGTERM); err != nil {
 						log.Fatalf("stopping the reference Guest: %v", err)
 					}
