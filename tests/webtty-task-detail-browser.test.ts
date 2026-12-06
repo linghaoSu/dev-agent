@@ -284,19 +284,29 @@ const checkLayout = String.raw`
 
     const toolbarButton = label => [...mount().querySelectorAll(".terminal-toolbar button")]
       .find(button => button.textContent === label);
-    fixture.style.height = "880px";
+    fixture.style.height = "1060px";
     await paint();
     toolbarButton("尝试同步尺寸").click();
     await paint();
     await waitFor(() => mount().querySelector('[role="status"]').textContent.includes("终端已连接") &&
       !mount().querySelector(".terminal-frame-fixed"), "confirm manual size synchronization");
-    const nativeScreen = () => mount().querySelector(".xterm-screen");
-    const nativeTallHeight = nativeScreen().clientHeight;
+    const nativeGeometry = () => ({
+      panel: panel().clientHeight,
+      frame: mount().querySelector(".terminal-frame-resizable").clientHeight,
+      screen: mount().querySelector(".xterm-screen").clientHeight,
+      status: mount().querySelector('[role="status"]').textContent,
+    });
+    await paint();
+    const nativeTall = nativeGeometry();
     fixture.style.height = "650px";
     await paint();
-    await waitFor(() => nativeScreen().clientHeight < nativeTallHeight &&
-      mount().querySelector('[role="status"]').textContent.includes("终端已连接"),
-      "confirm a shorter native PTY after reducing only the task view height");
+    try {
+      await waitFor(() => nativeGeometry().screen < nativeTall.screen &&
+        nativeGeometry().status.includes("终端已连接"),
+        "confirm a shorter native PTY after reducing only the task view height");
+    } catch (error) {
+      throw new Error(error.message + ": " + JSON.stringify({ tall: nativeTall, short: nativeGeometry() }));
+    }
     toolbarButton("重新连接").click();
     await paint();
     await waitFor(() => mount().querySelector('[role="status"]').textContent.includes("终端已连接") &&

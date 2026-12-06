@@ -3538,6 +3538,11 @@ a.actor-badge:hover .actor-name {
   contain: size;
 }
 
+.terminal-body:has(.terminal-frame-resizable),
+.terminal-tab:has(.terminal-frame-resizable) {
+  flex-basis: 0;
+}
+
 .terminal-frame .xterm-viewport { overscroll-behavior: contain; scroll-behavior: auto; }
 
 .terminal-frame .xterm,
