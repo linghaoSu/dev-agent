@@ -4,6 +4,7 @@ import { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { startAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import { AxSubstrateReadClient } from "@ci-agent/runner/src/ax/substrate-read.ts";
 import type { AppConfig } from "../../config.ts";
+import type { Task } from "@ci-agent/shared";
 import type { CredentialDelivery } from "../../credential-delivery.ts";
 import { PrismaTaskStore, TERMINAL_TASK_STATUSES } from "../../prisma-store.ts";
 import type { TaskStore } from "../../store.ts";
@@ -27,6 +28,7 @@ import { AxToolSandboxInvocation } from "./tool/ax-tool-sandbox-invocation.ts";
 import { sweepAxToolSandboxRetirement } from "./tool/ax-tool-sandbox-retirement.ts";
 import { AxToolSandboxStore } from "./tool/ax-tool-sandbox-store.ts";
 import { prepareAxWorkspaceExecution, readAxPreparedWorkspace } from "./workspace/ax-workspace.ts";
+import { preparePinnedAxProjectInputs, type PreparedAxProjectReference } from "./workspace/ax-project-reference-inputs.ts";
 import { createScopedAxToolRunner } from "./tool/ax-tool.ts";
 import { startAxWorkerTask } from "./execution/worker-task-start.ts";
 import { createAxRunner } from "./agent-runner.ts";
@@ -50,7 +52,12 @@ export async function createAxBackend(
   config: AppConfig,
   store: TaskStore,
   // credentialDelivery: the AX OAuth Sessions revoke their per-Session proxy tokens through it (consolidation-plan-2026-11 1.6 C3).
-  options: { credentialDelivery: CredentialDelivery; backendStop?: AxControlledBackendStopAdapter },
+  options: {
+    credentialDelivery: CredentialDelivery;
+    backendStop?: AxControlledBackendStopAdapter;
+    /** Server-owned lookup of the provisioned template for the claimed task. */
+    resolveProjectReference?(task: Task, signal: AbortSignal): Promise<PreparedAxProjectReference | undefined>;
+  },
 ) {
   const idleSuspendSettled = new Set<string>();
   // 2.9 R1: AX is configured either as the main backend or for the rollout projects; loadConfig sets `ax` for exactly those.
@@ -70,18 +77,24 @@ export async function createAxBackend(
     // is decided by axGuestClientOptions; it refuses a config without one.
     client = new AxClient(axControlClientOptions(config.ax));
     guest = new AxGuestClient(axGuestClientOptions(config.ax));
+    const resolveProjectReference = options.resolveProjectReference;
+    if (config.taskControl || resolveProjectReference) {
+      if (!config.ax.substrateAddress) {
+        throw new Error(config.taskControl ? "AX controlled tasks require Substrate provenance configuration" :
+          "AX project references require Substrate provenance configuration");
+      }
+      substrate = new AxSubstrateReadClient({ address: config.ax.substrateAddress,
+        insecure: config.ax.substrateInsecure ?? false, caFile: config.ax.substrateCaFile,
+        tokenFile: config.ax.substrateTokenFile, authority: config.ax.substrateAuthority });
+    }
     let controlled: NonNullable<WorkerPreparationDependencies["ax"]>["controlled"];
-    if (config.taskControl) {
-      if (!config.ax.substrateAddress) throw new Error("AX controlled tasks require Substrate provenance configuration");
+    if (config.taskControl && substrate) {
       const key = parseEncryptionKey(config.gitlabUserTokenEncryptionKey);
       if (!key) throw new Error("AX controlled tasks require the configured private input encryption key");
       // Check the whole durable aggregate projection before advertising CLI
       // input capability. Default AX/Compose startup never queries this table.
       await db.$queryRawUnsafe('SELECT "taskId", "revision", "epoch", "mode", "bindingHash", "stateJson" FROM "TaskControl" LIMIT 0');
       const controlStore = new PrismaTaskControlStore(db, key);
-      substrate = new AxSubstrateReadClient({ address: config.ax.substrateAddress,
-        insecure: config.ax.substrateInsecure ?? false, caFile: config.ax.substrateCaFile,
-        tokenFile: config.ax.substrateTokenFile, authority: config.ax.substrateAuthority });
       // `db` answers only the database clock for Task claim checks.
       const scope = { store, db, client, guest, substrate, image: config.ax.image, workerOptIn: config.ax.workerOptIn };
       controlled = { store: controlStore,
@@ -117,6 +130,17 @@ export async function createAxBackend(
       terminate: (ref, identity) => axClient.stopTaskBackend(ref, identity),
       readReceipt: (ref, identity) => axClient.readBackendStopReceipt(ref, identity),
     } : undefined);
+    const prepareProjectInputs: NonNullable<WorkerPreparationDependencies["ax"]>["prepareProjectInputs"] =
+      resolveProjectReference && reader ? async ({ task, runOwner, signal, redactor, beforeExecution }) => {
+        if (task.trigger !== "PROFILE_HARVEST" && task.trigger !== "PROFILE_CHANGE_NOTICE") {
+          throw new Error("AX project inputs require a project platform task");
+        }
+        const preparedReference = await resolveProjectReference(task, signal);
+        if (!preparedReference) throw new Error("AX 项目任务没有可用的可信工作区");
+        return preparePinnedAxProjectInputs({ store, db, client: axClient, guest: axGuest, substrate: reader,
+          taskId: task.id, runOwner, trigger: task.trigger, signal, redactor, preparedReference, beforeExecution,
+          timeoutMs: worker.timeoutMs, config: worker.workspaceConfig });
+      } : undefined;
     const worker: NonNullable<WorkerPreparationDependencies["ax"]> = {
       db, client, guest, atespace: config.ax.atespace, image: config.ax.image,
       workerOptIn: config.ax.workerOptIn,
@@ -152,6 +176,7 @@ export async function createAxBackend(
       ...(controlled ? { controlled } : {}),
       ...(controlled && backendStop ? { backendStop } : {}),
       prepareTaskFiles: prepareAxFilesForStage(config),
+      ...(prepareProjectInputs ? { prepareProjectInputs } : {}),
       workspaceConfig: { gitlabUrl: config.gitlabUrl, gitlabToken: config.gitlabToken,
         gitlabUsername: config.botUsername, defaultBranch: config.defaultBranch,
         gitUserName: config.agentGitUserName, gitUserEmail: config.agentGitUserEmail,

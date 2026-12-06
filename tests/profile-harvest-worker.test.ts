@@ -11,6 +11,7 @@ import { enqueueProfileHarvest } from "../apps/server/src/modules/project-profil
 import { projectProfileScope } from "../apps/server/src/project-profile.ts";
 import { taskEnqueuePort } from "../apps/server/src/module-ports.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
+import type { WorkerAxRuntime } from "../apps/server/src/worker.ts";
 import { createEnforceWorker } from "./helpers/enforce-worker.ts";
 import type { DockerAgentRunner, RunnerEvents } from "../packages/runner/src/index.ts";
 
@@ -75,6 +76,7 @@ async function setup(options: {
   noteBody?: string;
   answer?: string;
   modelOverride?: { model: string };
+  ax?: WorkerAxRuntime;
   /** consolidation-plan-2026-11 1.3 H5b: the runner throws this instead of answering. */
   runnerError?: string;
   /** H5b: done inside the runner, before it answers or throws. */
@@ -113,7 +115,9 @@ async function setup(options: {
       return 0;
     }),
   } as unknown as DockerAgentRunner;
-  const worker = await createEnforceWorker(store, config(root), runner, undefined, { harvestGitLab: gitlab, enqueueTask: async () => undefined });
+  const worker = await createEnforceWorker(store, config(root), runner, undefined, {
+    harvestGitLab: gitlab, enqueueTask: async () => undefined, ...(options.ax ? { ax: options.ax } : {}),
+  });
   const queued = await enqueueProfileHarvest(
     { store, gitlab, tasks: taskEnqueuePort({ store, enqueue: async () => undefined }), config: { defaultAgent: "codex" } },
     { state: { projectId: PROJECT_ID, ...(options.modelOverride ? { modelOverride: options.modelOverride } : {}) }, now: new Date() },
@@ -152,6 +156,35 @@ describe("PROFILE_HARVEST through the worker", () => {
       lastTaskId: taskId,
       consecutiveFailures: 0,
     });
+  });
+
+  it("gives the ordinary AX Worker's module the runtime-owned input writer", async () => {
+    const workspacePath = "/workspace/repositories/fixture-project-input";
+    const writeInput = vi.fn(async () => undefined);
+    const prepareProjectInputs = vi.fn(async () => ({
+      workspacePath, writer: { path: `${workspacePath}/harvest-input.json`, writeInput },
+    }));
+    const ax = {
+      prepareProjectInputs,
+      workspaceConfig: { gitlabUrl: "https://gitlab.example", gitlabToken: "fixture-token", defaultBranch: "main" },
+      db: { $queryRaw: async () => [{ now: new Date() }] },
+    } as unknown as WorkerAxRuntime;
+    const { store, worker, runner, taskId } = await setup({ ax, noteBody: "LGTM" });
+
+    await worker.processTask(taskId);
+
+    expect(prepareProjectInputs).toHaveBeenCalledOnce();
+    expect(prepareProjectInputs).toHaveBeenCalledWith(expect.objectContaining({
+      task: expect.objectContaining({ id: taskId, trigger: "PROFILE_HARVEST" }),
+      runOwner: expect.any(String),
+    }));
+    expect(writeInput).toHaveBeenCalledOnce();
+    expect(writeInput).toHaveBeenCalledWith(expect.objectContaining({
+      window: expect.objectContaining({ mergeRequests: [12] }),
+    }));
+    expect(await store.getTask(taskId)).toMatchObject({ status: "COMPLETED", workspacePath });
+    expect(runner.executePrompt).not.toHaveBeenCalled();
+    expect(existsSync(path.join(root!, ".profile-harvest", taskId))).toBe(false);
   });
 
   it("launches the agent with the project's harvest model override", async () => {
