@@ -39,6 +39,7 @@ start_preparer_ingress() {
           | .args |= (map(select(startswith("--envoy-cert-path=") | not)) + [
               "--envoy-cert-path=/run/reference-ingress/serving.pem",
               "--ingress-client-ca-file=/run/reference-ingress/ca.pem",
+              "--ingress-client-source=127.0.0.1",
               "--ingress-client-uri-san=" + $identity])
         elif .name == "envoy" then
           .volumeMounts |= (map(select(.name != "servicedns")) + [{name:"fixture-ingress-tls",mountPath:"/run/reference-ingress",readOnly:true}])
