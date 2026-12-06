@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import type { Task } from "@ci-agent/shared";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
-import { claimAxSandboxIdleSuspend, readAxMrAgentResult, releaseAxSandboxIdleSuspend } from "../../apps/server/src/ax-credential-reservation.ts";
+import { claimAxSandboxIdleSuspend, readAxMrAgentResult, releaseAxSandboxIdleSuspend } from "../../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import { taskAxSandboxRef } from "../../apps/server/src/runtime/ax/task/sandbox.ts";
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";

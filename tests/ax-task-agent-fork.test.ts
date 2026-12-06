@@ -1,7 +1,7 @@
 // Phase 2 2.3-6b-2: the native AX agent path hands a round's fork session to prepareAxAgentExecution.
 //
 // Mocked modules (paths as in tests/ax-task-provider-agent.test.ts, checked against ax-task-agent.ts's imports):
-// - ../apps/server/src/ax-credential-reservation.ts: the reservation and its unstarted release (their transactions run
+// - ../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts: the reservation and its unstarted release (their transactions run
 //   against PostgreSQL in ax-credential-reservation.integration.test.ts);
 // - ../apps/server/src/runtime/ax/credentials/ax-credential-files.ts: the native credential files;
 // - ../packages/runner/src/ax/execution.ts ("@ci-agent/runner/src/ax/execution.ts" in ax-task-agent.ts):
@@ -16,7 +16,7 @@ import type { AppConfig } from "../apps/server/src/config.ts";
 import { createTaskRedactor } from "../packages/shared/src/secret-redaction.ts";
 
 const h = vi.hoisted(() => ({ acquire: vi.fn(), unstarted: vi.fn(), credentialFiles: vi.fn(), prepare: vi.fn() }));
-vi.mock("../apps/server/src/ax-credential-reservation.ts", async (original) => ({ ...await original<object>(),
+vi.mock("../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts", async (original) => ({ ...await original<object>(),
   acquireAxCredentialReservation: h.acquire, releaseAxUnstartedCredentialReservation: h.unstarted }));
 vi.mock("../apps/server/src/runtime/ax/credentials/ax-credential-files.ts", async (original) => ({ ...await original<object>(), prepareAxCredentialFiles: h.credentialFiles }));
 vi.mock("../packages/runner/src/ax/execution.ts", async (original) => ({ ...await original<object>(), prepareAxAgentExecution: h.prepare }));

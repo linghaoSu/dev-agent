@@ -2,19 +2,19 @@ import { randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { AxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import type { Task } from "@ci-agent/shared";
-import { sameAxExecution } from "./runtime/ax/execution/checkpoint.ts";
+import { sameAxExecution } from "../execution/checkpoint.ts";
 import { AX_TERMINAL_CLEANUP_STATUSES, assertRunnerExecutionCheckpoint, hasRecoverableReportState, hasTerminalStatusNoteRecoveryState,
-  isAxTerminalCleanupStatus, type AxTerminalCleanupStatus } from "./store.ts";
-import { databaseClock, taskFromRow, TERMINAL_TASK_STATUSES } from "./prisma-store.ts";
-import { taskAxSandboxRef } from "./runtime/ax/task/sandbox.ts";
-import { AX_SESSION_EXECUTION_PREFIX, axSessionExecutionId, axSessionStoppedForCleanup, lockOwnedAxSessionRuntime, readAxSessionCheckpoint } from "./runtime/ax/session/runtime.ts";
-import { assertControlledMrWriterRelease, type ControlledMrWriterReleaseGuard } from "./task-controlled-writer.ts";
-import { taskControlHash, type TaskControlState } from "./task-control.ts";
-import { hasTaskControlledRetentionState, isTaskControlledPrelaunch, assertTaskControlledBootstrapFailureStop, type TaskControlledRetentionRow } from "./task-controlled-retention.ts";
-import { AX_CONTROLLED_BACKEND_STOP_FIELD, assertAxControlledBackendStop } from "./runtime/ax/task/ax-controlled-backend-stop.ts";
-import { nativeCredentialKey as axNativeCredentialKey } from "./runtime/native-credential-key.ts";
-import { axIssueWorkspaceWriterKey, axMergeRequestWriterKey } from "./runtime/ax/workspace/writer-keys.ts";
-import { AX_WORKSPACE_EXECUTION_PREFIX } from "./runtime/ax/workspace/ax-workspace.ts";
+  isAxTerminalCleanupStatus, type AxTerminalCleanupStatus } from "../../../store.ts";
+import { databaseClock, taskFromRow, TERMINAL_TASK_STATUSES } from "../../../prisma-store.ts";
+import { taskAxSandboxRef } from "../task/sandbox.ts";
+import { AX_SESSION_EXECUTION_PREFIX, axSessionExecutionId, axSessionStoppedForCleanup, lockOwnedAxSessionRuntime, readAxSessionCheckpoint } from "../session/runtime.ts";
+import { assertControlledMrWriterRelease, type ControlledMrWriterReleaseGuard } from "../../../task-controlled-writer.ts";
+import { taskControlHash, type TaskControlState } from "../../../task-control.ts";
+import { hasTaskControlledRetentionState, isTaskControlledPrelaunch, assertTaskControlledBootstrapFailureStop, type TaskControlledRetentionRow } from "../../../task-controlled-retention.ts";
+import { AX_CONTROLLED_BACKEND_STOP_FIELD, assertAxControlledBackendStop } from "../task/ax-controlled-backend-stop.ts";
+import { nativeCredentialKey as axNativeCredentialKey } from "../../native-credential-key.ts";
+import { axIssueWorkspaceWriterKey, axMergeRequestWriterKey } from "../workspace/writer-keys.ts";
+import { AX_WORKSPACE_EXECUTION_PREFIX } from "../workspace/ax-workspace.ts";
 
 // Key builders live in a leaf module so the controlled backend stop can use them
 // without importing this module (which imports the stop path back).

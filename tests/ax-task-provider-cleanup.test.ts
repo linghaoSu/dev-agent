@@ -17,7 +17,7 @@ const h = vi.hoisted(() => ({
   releaseWriter: vi.fn(), run: vi.fn(), tokens: vi.fn(), refresh: vi.fn(), readRefresh: vi.fn(), injection: vi.fn(),
 }));
 // Each path is the file ax-task-agent.ts imports by the matching "./…" specifier.
-vi.mock("../apps/server/src/ax-credential-reservation.ts", async (original) => ({ ...await original<object>(),
+vi.mock("../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts", async (original) => ({ ...await original<object>(),
   claimAxTerminalCleanup: h.claim, renewAxTerminalCleanup: h.renew, releaseAxUnstartedCredentialReservation: h.unstarted,
   releaseAxCredentialReservation: h.releaseNative, writeAxReservedCredential: h.writeNative }));
 vi.mock("../apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts", async (original) => ({ ...await original<object>(), releaseAxWorkspaceWriter: h.releaseWriter }));

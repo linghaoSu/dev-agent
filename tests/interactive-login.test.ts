@@ -9,7 +9,7 @@ import type { AgentCredentialRecord } from "../apps/server/src/store.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC } from "../apps/server/src/credential-system-fallback.ts";
 import type { AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
-import * as axCredentialReservations from "../apps/server/src/ax-credential-reservation.ts";
+import * as axCredentialReservations from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import { loginCommandFor } from "../apps/server/src/interactive-login-command.ts";
 import {
   DEFAULT_INTERACTIVE_LOGIN_TIMEOUT_MS,

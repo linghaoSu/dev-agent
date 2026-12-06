@@ -26,7 +26,7 @@ import { prepareAxCredentialFiles, readAxSocksProxyUrl } from "../credentials/ax
 import { databaseClock } from "../../../prisma-store.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey,
   bindAxCredentialExecution, releaseAxCredentialReservation,
-  writeAxReservedCredential, releaseAxUnstartedCredentialReservation, AxCredentialBusyError } from "../../../ax-credential-reservation.ts";
+  writeAxReservedCredential, releaseAxUnstartedCredentialReservation, AxCredentialBusyError } from "../credentials/ax-credential-reservation.ts";
 import { acquireAxWorkspaceWriter, axMergeRequestWriterClaim, axMergeRequestWriterKey, releaseAxWorkspaceWriter } from "../workspace/ax-workspace-writer.ts";
 import { persistAxCredentialRefresh, readAxExecutionCredentialTokens } from "../credentials/ax-credential-refresh.ts";
 import { assertAxSessionHistorySource, axHistorySecrets, axSessionHistorySourceBinding, prepareAxSessionHistory,

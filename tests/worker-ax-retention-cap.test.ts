@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { runAxExecution } from "../apps/server/src/runtime/ax/execution/checkpoint.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
-import { AxCredentialBusyError } from "../apps/server/src/ax-credential-reservation.ts";
+import { AxCredentialBusyError } from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import { AxAgentExecutionPendingError, AxMrWriterBusyError } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
 import { AxDeterministicRefusalError } from "../apps/server/src/runtime/ax/task/refusal.ts";
 import { payloadWithRunnerRoute } from "../apps/server/src/runner-route.ts";

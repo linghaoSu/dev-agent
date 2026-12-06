@@ -16,7 +16,7 @@ import { createTaskRedactor } from "../packages/shared/src/secret-redaction.ts";
  */
 const h = vi.hoisted(() => ({ claim: vi.fn(), renew: vi.fn(), run: vi.fn() }));
 // Each path is the file ax-task-agent.ts imports by the matching "./…" specifier.
-vi.mock("../apps/server/src/ax-credential-reservation.ts", async (original) => ({ ...await original<object>(),
+vi.mock("../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts", async (original) => ({ ...await original<object>(),
   claimAxTerminalCleanup: h.claim, renewAxTerminalCleanup: h.renew }));
 vi.mock("../apps/server/src/runtime/ax/execution/checkpoint.ts", async (original) => ({ ...await original<object>(), runAxExecution: h.run }));
 

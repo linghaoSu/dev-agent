@@ -23,7 +23,7 @@ import {
   acquireAxCredentialReservation,
   readAxMrAgentResult,
   releaseAxWorkspaceWriter,
-} from "../../../ax-credential-reservation.ts";
+} from "../credentials/ax-credential-reservation.ts";
 
 export { axIssueWorkspaceWriterKey, axMergeRequestWriterKey, readAxMrAgentResult, releaseAxWorkspaceWriter };
 

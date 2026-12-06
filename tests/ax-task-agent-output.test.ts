@@ -2,7 +2,7 @@
 // row it persists (tests/ax-execution.test.ts). The Worker parses a round's output from it: on AX nothing else carries it.
 //
 // Mocked modules (paths as in tests/ax-task-agent-fork.test.ts, checked against ax-task-agent.ts's imports):
-// - ../apps/server/src/ax-credential-reservation.ts: the reservation, its binding to the execution and its release;
+// - ../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts: the reservation, its binding to the execution and its release;
 // - ../apps/server/src/runtime/ax/credentials/ax-credential-files.ts: the native credential files;
 // - ../apps/server/src/runtime/ax/credentials/ax-credential-refresh.ts: the execution's credential tokens (read from its sandbox in production) and
 //   the refreshed credential's writeback;
@@ -20,7 +20,7 @@ import { createTaskRedactor } from "../packages/shared/src/secret-redaction.ts";
 
 const h = vi.hoisted(() => ({ acquire: vi.fn(), unstarted: vi.fn(), bind: vi.fn(), release: vi.fn(), credentialFiles: vi.fn(),
   tokens: vi.fn(), refresh: vi.fn(), prepare: vi.fn(), prepareEvidence: vi.fn(), run: vi.fn() }));
-vi.mock("../apps/server/src/ax-credential-reservation.ts", async (original) => ({ ...await original<object>(),
+vi.mock("../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts", async (original) => ({ ...await original<object>(),
   acquireAxCredentialReservation: h.acquire, releaseAxUnstartedCredentialReservation: h.unstarted, bindAxCredentialExecution: h.bind,
   releaseAxCredentialReservation: h.release }));
 vi.mock("../apps/server/src/runtime/ax/credentials/ax-credential-files.ts", async (original) => ({ ...await original<object>(), prepareAxCredentialFiles: h.credentialFiles }));

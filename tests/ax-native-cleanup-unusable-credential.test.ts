@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { cleanupTaskAxNativeAgent } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
-import { AxCredentialWritebackRefusedError, axNativeCredentialKey } from "../apps/server/src/ax-credential-reservation.ts";
+import { AxCredentialWritebackRefusedError, axNativeCredentialKey } from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { createTaskRedactor } from "../packages/shared/src/secret-redaction.ts";
 
@@ -20,7 +20,7 @@ const h = vi.hoisted(() => ({
   run: vi.fn(), tokens: vi.fn(), refresh: vi.fn(), injection: vi.fn(),
 }));
 // Each path is the file ax-task-agent.ts imports by the matching "./…" specifier.
-vi.mock("../apps/server/src/ax-credential-reservation.ts", async (original) => ({ ...await original<object>(),
+vi.mock("../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts", async (original) => ({ ...await original<object>(),
   claimAxTerminalCleanup: h.claim, renewAxTerminalCleanup: h.renew,
   releaseAxCredentialReservation: h.releaseNative, writeAxReservedCredential: h.writeNative }));
 vi.mock("../apps/server/src/runtime/ax/execution/checkpoint.ts", async (original) => ({ ...await original<object>(), runAxExecution: h.run }));

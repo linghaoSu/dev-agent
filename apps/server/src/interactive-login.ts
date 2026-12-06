@@ -1,7 +1,7 @@
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { PrismaClient } from "@prisma/client";
-import type { acquireAxManualCredentialReservation } from "./ax-credential-reservation.ts";
+import type { acquireAxManualCredentialReservation } from "./runtime/ax/credentials/ax-credential-reservation.ts";
 
 import type { AgentRunner, InteractiveProcessHandle } from "@ci-agent/runner";
 import {
@@ -305,7 +305,7 @@ export class InteractiveLoginManager {
         );
       }
       if (this.deps.axCredentialDb) {
-        const { axNativeCredentialKey, acquireAxManualCredentialReservation } = await import("./ax-credential-reservation.ts");
+        const { axNativeCredentialKey, acquireAxManualCredentialReservation } = await import("./runtime/ax/credentials/ax-credential-reservation.ts");
         session.axReservation = await acquireAxManualCredentialReservation(this.deps.axCredentialDb,
           axNativeCredentialKey(agent, credential.id), `manual-login:${session.containerName}`);
       }
@@ -703,7 +703,7 @@ export class InteractiveLoginManager {
       createdAt }, select })).filter(row => row.taskId.startsWith("manual-probe:"));
     const logins = (await db.axCredentialReservation.findMany({ where: { backend: "ax", taskId: { startsWith: "manual-login:" }, attemptId: "manual",
       createdAt }, select })).filter(row => row.taskId.startsWith("manual-login:"));
-    const { releaseAxManualCredentialReservation } = await import("./ax-credential-reservation.ts");
+    const { releaseAxManualCredentialReservation } = await import("./runtime/ax/credentials/ax-credential-reservation.ts");
     let reclaimed = 0;
     const failures: unknown[] = [];
     // One row that cannot be confirmed must not starve the others: each row is
@@ -737,12 +737,12 @@ export class InteractiveLoginManager {
    * deleted), so only its completion remains. */
   private async settleBoundAxProbe(row: AxManualReservationRow, probe: { resourceName: string; started: boolean }): Promise<void> {
     if (probe.started) await this.deps.axConfirmStopped!(probe.resourceName);
-    const { completeAxManualProbe } = await import("./ax-credential-reservation.ts");
+    const { completeAxManualProbe } = await import("./runtime/ax/credentials/ax-credential-reservation.ts");
     await completeAxManualProbe(this.deps.axCredentialDb!, row, probe.resourceName);
   }
 
   private async releaseAxReservation(session: InteractiveLoginSession): Promise<void> {
-    const { releaseAxManualCredentialReservation } = await import("./ax-credential-reservation.ts");
+    const { releaseAxManualCredentialReservation } = await import("./runtime/ax/credentials/ax-credential-reservation.ts");
     const reservation = session.axReservation!;
     // The post-login verification binds a probe to this same row; if its end
     // was unconfirmed the row still carries it and release would never match.

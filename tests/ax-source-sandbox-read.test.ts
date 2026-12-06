@@ -16,7 +16,7 @@ import type { Task } from "../packages/shared/src/types.ts";
 const prepare = vi.hoisted(() => vi.fn());
 vi.mock("../apps/server/src/runtime/ax/session/ax-task-session-history.ts", async (original) => ({ ...await original<object>(), prepareAxTaskSessionHistory: prepare }));
 const { AxSourceSandboxBusyError, AxSourceSandboxUnavailableError, readAxSourceSessionHistory } = await import("../apps/server/src/runtime/ax/session/ax-source-sandbox-read.ts");
-const { AX_SOURCE_READ_HEARTBEAT_MS } = await import("../apps/server/src/ax-credential-reservation.ts");
+const { AX_SOURCE_READ_HEARTBEAT_MS } = await import("../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts");
 
 const RESUMED = { status: "resumed", sessionId: "review-session", files: [] };
 type PrepareArgs = { guest: { readFile(): unknown }; signal?: AbortSignal };

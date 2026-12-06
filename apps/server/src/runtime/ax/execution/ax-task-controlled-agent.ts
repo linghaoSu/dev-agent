@@ -16,7 +16,7 @@ import { prepareAxCredentialFiles } from "../credentials/ax-credential-files.ts"
 import { persistAxCredentialRefresh, readAxCredentialRefresh, readAxExecutionCredentialTokens } from "../credentials/ax-credential-refresh.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey, AxCredentialBusyError,
   bindAxCredentialExecution, restoreAxNativeAgentResult, releaseAxCredentialReservation,
-  releaseAxUnstartedCredentialReservation, writeAxReservedCredential } from "../../../ax-credential-reservation.ts";
+  releaseAxUnstartedCredentialReservation, writeAxReservedCredential } from "../credentials/ax-credential-reservation.ts";
 import { acquireAxWorkspaceWriter, axAgentStageWriterClaim, findAxWorkspaceWriterRow, isAxReadOnlySnapshotTask, readAxMrAgentResult, releaseAxWorkspaceWriter } from "../workspace/ax-workspace-writer.ts";
 import { AxAgentExecutionPendingError, AxMrWriterBusyError, taskAxAgentExecutionId } from "./ax-task-agent.ts";
 import { databaseClock, taskFromRow } from "../../../prisma-store.ts";

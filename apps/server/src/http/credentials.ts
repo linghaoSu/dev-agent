@@ -673,7 +673,7 @@ async function deleteCredentialAndDir(
 
 async function nativeCredentialMutation<T>(deps: CredentialRoutesDeps, credential: AgentCredentialRecord, write: () => Promise<T>): Promise<T> {
   if (!deps.axCredentialDb || !credential.agent || (credential.method !== "oauth" && credential.method !== "apikey")) return write();
-  const { axNativeCredentialKey, withAxManualCredentialWrite } = await import("../ax-credential-reservation.ts");
+  const { axNativeCredentialKey, withAxManualCredentialWrite } = await import("../runtime/ax/credentials/ax-credential-reservation.ts");
   return withAxManualCredentialWrite(deps.axCredentialDb, axNativeCredentialKey(credential.agent, credential.id), write);
 }
 

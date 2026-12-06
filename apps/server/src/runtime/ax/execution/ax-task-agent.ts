@@ -24,7 +24,7 @@ import { acquireAxCredentialReservation, AxCredentialBusyError, axNativeCredenti
   restoreAxNativeAgentResult, claimAxTerminalCleanup, bindAxCredentialExecution, releaseAxCredentialReservation, releaseAxUnstartedCredentialReservation, writeAxReservedCredential,
   AxCredentialWritebackRefusedError, type AxCredentialWritebackRefusal,
   recordAxProviderAgentResult, restoreAxProviderAgentResult, boundExecution,
-  renewAxTerminalCleanup, AX_TERMINAL_CLEANUP_HEARTBEAT_MS } from "../../../ax-credential-reservation.ts";
+  renewAxTerminalCleanup, AX_TERMINAL_CLEANUP_HEARTBEAT_MS } from "../credentials/ax-credential-reservation.ts";
 import {
   acquireAxWorkspaceWriter, axAgentStageWriterClaim, axWorkspaceWriterClaim, axWorkspaceWriterFlag, axWorkspaceWriterKey,
   findAxWorkspaceWriterRow, readAxMrAgentResult, releaseAxWorkspaceWriter,

@@ -13,7 +13,7 @@ on:
       - 'apps/server/src/runtime/ax/review/ax-mr-ask-readonly.ts'
       - 'apps/server/src/review-question-context.ts'
       - 'apps/server/src/review-question-prompt.ts'
-      - 'apps/server/src/ax-credential-reservation.ts'
+      - 'apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts'
       - 'apps/server/src/runtime/native-credential-key.ts'
       - 'apps/server/src/runtime/docker/credential-reservation.ts'
       - 'apps/server/src/http/ax-public-mr-question.ts'
@@ -231,7 +231,7 @@ jobs:
           public_ask_inputs=(
             .github/workflows/ax-data-cache.yml fixtures/ax-public-mr-question fixtures/ax-controlled-rollout
             apps/server/src/ax-public-mr-question.ts apps/server/src/runtime/ax/review/ax-mr-ask-published-review.ts
-            apps/server/src/runtime/ax/review/ax-mr-ask-readonly.ts apps/server/src/runtime/ax/execution/ax-task-agent.ts apps/server/src/ax-credential-reservation.ts
+            apps/server/src/runtime/ax/review/ax-mr-ask-readonly.ts apps/server/src/runtime/ax/execution/ax-task-agent.ts apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts
             apps/server/src/runtime/ax/execution/task-files.ts
             apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts apps/server/src/runtime/ax/workspace/writer-keys.ts
             apps/server/src/review-question-context.ts apps/server/src/review-question-prompt.ts

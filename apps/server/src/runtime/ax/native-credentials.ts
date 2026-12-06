@@ -11,7 +11,7 @@ import { agentProbeCommand, type AgentProbeKind } from "@ci-agent/runner/src/aut
 import type { AppConfig } from "../../config.ts";
 import type { AgentCredentialStore } from "../../store.ts";
 import { assertRunnerExecutionCheckpoint } from "../../store.ts";
-import { axNativeCredentialKey } from "../../ax-credential-reservation.ts";
+import { axNativeCredentialKey } from "./credentials/ax-credential-reservation.ts";
 import { axCredentialPrivatePath, readAxPrivateSourceFile, readAxSocksProxyUrl } from "./credentials/ax-credential-files.ts";
 import { credentialServerDir } from "../../credential-dirs.ts";
 import { credentialContainerDir } from "../../runner-options.ts";

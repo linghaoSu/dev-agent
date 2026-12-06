@@ -8,7 +8,7 @@ import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 import { prepareAxCredentialFiles } from "../apps/server/src/runtime/ax/credentials/ax-credential-files.ts";
 import * as axCredentialFiles from "../apps/server/src/runtime/ax/credentials/ax-credential-files.ts";
 import { persistAxCredentialRefresh, readAxCredentialRefresh, readAxExecutionCredentialTokens } from "../apps/server/src/runtime/ax/credentials/ax-credential-refresh.ts";
-import * as axCredentialReservation from "../apps/server/src/ax-credential-reservation.ts";
+import * as axCredentialReservation from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import * as credentialVerification from "../apps/server/src/credential-verify.ts";
 import * as fileWriteQueue from "../apps/server/src/file-write-queue.ts";
 import { credentialFingerprintForDir } from "../apps/server/src/credential-storage.ts";
