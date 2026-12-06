@@ -287,24 +287,27 @@ describe("runner image release gate", () => {
     expect(entrypoint).toContain("return 0");
   });
 
-  it("installs OpenCode CodeGraph only in the staged AX configuration home", async () => {
+  it.each([
+    { agent: "claude", key: "CLAUDE_CONFIG_DIR", directory: ".claude" },
+    { agent: "opencode", key: "XDG_CONFIG_HOME", directory: ".config" },
+  ])("installs $agent CodeGraph only in the staged AX configuration home", async ({ agent, key, directory }) => {
     const fixture = await createEntrypointFixture();
     const installer = path.join(fixture.homeDir, "ax-native-codegraph-install");
     await writeFile(installer, await readFile(runnerEntrypointPath));
     const graph = path.join(fixture.fakeBin, "codegraph");
     const invocation = path.join(fixture.homeDir, "graph-invocation");
-    await writeFile(graph, '#!/bin/sh\nprintf "%s\\n" "$*" "$XDG_CONFIG_HOME" > "$HOME/graph-invocation"\n', { mode: 0o755 });
-    const configHome = path.join(fixture.homeDir, ".config");
-    const env = { ...process.env, HOME: fixture.homeDir, CODEX_HOME: "", CI_AGENT_RUNNER_AGENT: "opencode",
-      CODEGRAPH_INSTALL_ENABLED: "1", PATH: `${fixture.fakeBin}:${process.env.PATH ?? ""}` };
+    await writeFile(graph, '#!/bin/sh\n{ printf "%s\\n" "$*"; printenv "$FIXTURE_CONFIG_KEY"; } > "$HOME/graph-invocation"\n', { mode: 0o755 });
+    const configHome = path.join(fixture.homeDir, directory);
+    const env = { ...process.env, HOME: fixture.homeDir, CODEX_HOME: "", CI_AGENT_RUNNER_AGENT: agent,
+      FIXTURE_CONFIG_KEY: key, CODEGRAPH_INSTALL_ENABLED: "1", PATH: `${fixture.fakeBin}:${process.env.PATH ?? ""}` };
 
-    await execFileAsync("/bin/sh", [installer], { env: { ...env, XDG_CONFIG_HOME: configHome,
+    await execFileAsync("/bin/sh", [installer], { env: { ...env, [key]: configHome,
       CODEGRAPH_INSTALL_ENABLED: "0" } });
-    await execFileAsync("/bin/sh", [installer], { env: { ...env, XDG_CONFIG_HOME: path.join(fixture.homeDir, "other") } });
+    await execFileAsync("/bin/sh", [installer], { env: { ...env, [key]: path.join(fixture.homeDir, "other") } });
     await expect(access(invocation)).rejects.toMatchObject({ code: "ENOENT" });
-    await execFileAsync("/bin/sh", [installer], { env: { ...env, XDG_CONFIG_HOME: configHome } });
+    await execFileAsync("/bin/sh", [installer], { env: { ...env, [key]: configHome } });
     await expect(readFile(invocation, "utf8")).resolves.toEqual(
-      `install --target=opencode --location=global --yes\n${configHome}\n`,
+      `install --target=${agent} --location=global --yes\n${configHome}\n`,
     );
   });
 

@@ -73,7 +73,7 @@ export async function prepareAxAgentExecution(
     throw new Error("AX browser pilot requires an ordinary sealed Guest agent and its isolated proxy");
   }
   const browserArtifactRoot = path.posix.join(directory, "browser-artifacts");
-  const codeGraphAgent = input.installNativeCodeGraph && (input.agent === "codex" || input.agent === "opencode")
+  const codeGraphAgent = input.installNativeCodeGraph && (input.agent === "codex" || input.agent === "claude" || input.agent === "opencode")
     ? input.agent : undefined;
   const command = withAxNodeGypCache(buildGitLabAuthPreflightRunnerCommand(buildRunnerCommand({ ...input, mode: "nonInteractive", supportsYolo: true }), {
     consumePromptStdin: true, workspace: input.workspace,

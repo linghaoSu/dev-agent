@@ -12,7 +12,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
      * to burn its whole timeout before the real run started it again.
      */
     codegraph?: boolean;
-    axNativeCodeGraph?: "codex" | "opencode";
+    axNativeCodeGraph?: "codex" | "claude" | "opencode";
     waitForCodeGraph?: boolean;
     foregroundOwner?: readonly string[];
     startupMarker?: string;
