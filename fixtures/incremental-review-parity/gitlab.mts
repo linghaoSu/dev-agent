@@ -66,6 +66,10 @@ export async function startIncrementalGitLab(input: {
   const sourceNote = { id: 71, body: "/review", author: driver, system: false, internal: false, confidential: false };
   const notes = new Map([[sourceNote.id, sourceNote]]);
   const updates = new Map<number, Set<string>>();
+  const completedNotes: string[] = [];
+  const recordCompletedNote = (body: string) => {
+    if (body.includes("- 状态: `COMPLETED`")) completedNotes.push(body);
+  };
   let origin = "";
   let state = "opened";
   const refs = async (head: string) => {
@@ -148,12 +152,14 @@ export async function startIncrementalGitLab(input: {
       if (request.method === "POST" && route === mrPath + "/notes") {
         const note = { id: 1000 + notes.size, body: await readNoteBody(request), author: reviewer, system: false, internal: false, confidential: false };
         notes.set(note.id, note);
+        recordCompletedNote(note.body);
         return send(reply, 201, note);
       }
       if (request.method === "PUT" && noteMatch !== undefined && noteMatch !== sourceNote.id) {
         const note = notes.get(noteMatch);
         if (!note) return send(reply, 404);
         note.body = await readNoteBody(request);
+        recordCompletedNote(note.body);
         const revisions = updates.get(noteMatch) ?? new Set<string>();
         revisions.add(await current());
         updates.set(noteMatch, revisions);
@@ -196,6 +202,9 @@ export async function startIncrementalGitLab(input: {
       const details = await mr();
       return { object_kind: "merge_request", event_type: "merge_request", project, user: driver,
         object_attributes: { ...details, action: "close", last_commit: { id: details.sha } } };
+    },
+    countCompletedReports(taskId: string) {
+      return completedNotes.filter(body => body.includes(`/?task=${encodeURIComponent(taskId)}`)).length;
     },
     async assertReportedTask(task: Task) {
       assert.equal(task.status, "COMPLETED");

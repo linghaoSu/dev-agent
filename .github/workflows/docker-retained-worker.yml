@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/docker-retained-worker.yml'
       - 'fixtures/docker-retained-worker/**'
+      - 'fixtures/incremental-review-parity/recovery-outcome.mts'
       - 'docker/server.Dockerfile'
       - 'deploy/docker-compose.yml'
       - 'fixtures/docker-issue-plan/gitlab.mts'
