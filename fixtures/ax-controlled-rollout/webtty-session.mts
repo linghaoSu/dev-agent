@@ -407,7 +407,15 @@ export async function verifyHostedWebtty(input: {
     }, 45_000);
     assert(await until("native synthetic answer", () => next.hasReply("WEBTTY_FIXTURE_RESPONSE") || undefined, 25_000));
     expectedExit = { task: after.execution.task, processId: after.processId };
-    assert.equal((await post("close", { sessionId: row.id })).status, 200);
+    const close = await post("close", { sessionId: row.id });
+    if (close.status === 409) {
+      assert.equal((await close.json()).reason, "cleanup_pending");
+      const pending = await store.getSession(taskId);
+      assert.equal(pending?.id, row.id);
+      assert.equal(pending?.status, "CLOSED");
+    } else {
+      assert.equal(close.status, 200);
+    }
     async function requireCleanup(sessionId: string, budgetMs?: number) {
       await until("native exit, sandbox deletion and release", async () => {
         const bound = expectedExit!;

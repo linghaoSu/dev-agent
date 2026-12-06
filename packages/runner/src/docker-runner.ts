@@ -301,6 +301,7 @@ export class DockerAgentRunner implements AgentRunner {
           env: options.env,
           command: buildGitLabAuthPreflightRunnerCommand(command, {
             consumePromptStdin: false,
+            checkAgentExecutable: true,
             workspace: options.workspaceHostPath ? resolveWorkspaceContainerPath(options) : undefined,
             taskId: options.taskId,
             codegraph: false,
@@ -748,6 +749,7 @@ export class DockerAgentRunner implements AgentRunner {
       executable: options.executables?.[options.agent],
     }), {
       consumePromptStdin: true,
+      checkAgentExecutable: true,
       workspace,
       taskId: executionNameOf(options),
       waitForCodeGraph: options.agent === "codex",
@@ -891,6 +893,7 @@ export class DockerAgentRunner implements AgentRunner {
       ? terminalCommand(command, workspace, startupMarker)
       : buildGitLabAuthPreflightRunnerCommand(command, {
         consumePromptStdin: true,
+        checkAgentExecutable: true,
         workspace,
         waitForCodeGraph: options.agent === "codex",
         ...(browser && browserDir && !isolatedBrowser ? { foregroundOwner: playwrightTaskOwnerArgs({
@@ -1143,6 +1146,7 @@ export function buildAuthCheckArgs(options: AuthCheckOptions, probeCommand?: str
     options.runnerImage,
     ...buildGitLabAuthPreflightRunnerCommand(command, {
       consumePromptStdin: false,
+      checkAgentExecutable: true,
       workspace: hasWorkspace ? resolveWorkspaceContainerPath(options) : undefined,
       codegraph: false,
     }),

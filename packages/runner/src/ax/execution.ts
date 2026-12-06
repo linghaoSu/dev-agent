@@ -77,6 +77,7 @@ export async function prepareAxAgentExecution(
     ? input.agent : undefined;
   const command = withAxNodeGypCache(buildGitLabAuthPreflightRunnerCommand(buildRunnerCommand({ ...input, mode: "nonInteractive", supportsYolo: true }), {
     consumePromptStdin: true, workspace: input.workspace,
+    checkAgentExecutable: true,
     axNativeCodeGraph: codeGraphAgent,
     ...(browser ? { foregroundOwner: playwrightTaskOwnerArgs({
       ...browser, artifactRoot: browserArtifactRoot, createArtifactRoot: true,
