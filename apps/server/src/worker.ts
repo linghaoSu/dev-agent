@@ -147,7 +147,7 @@ import { isDueReportSend, isReportFailureStatus, isReportSuccessStatus, isReport
 import { actorOAuthExpiredComment, actorOAuthPromptComment, actorOAuthTimeoutComment, actorOAuthUnavailableComment } from "./worker-support/actor-oauth.ts";
 import { GitLabUserAuthUnavailableError, hasReadScope } from "./http/gitlab-user-auth.ts";
 import { REPORTER_ACCESS } from "./http/route-access.ts";
-import { AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, axPublicMrQuestionEvidenceHash, axPublicMrQuestionFromTask, matchesAxPublicMrQuestionCommand } from "./ax-public-mr-question.ts";
+import { AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, axPublicMrQuestionEvidenceHash, axPublicMrQuestionFromTask, matchesAxPublicMrQuestionCommand } from "./review-question/public-task.ts";
 import type { AxPublishedReviewEvidence } from "./runtime/ax/review/ax-mr-ask-published-review.ts";
 // Type-only: the controlled modules are imported dynamically on the AX path, so
 // a Docker Worker never loads them.
