@@ -34,8 +34,8 @@ on:
       - 'apps/server/src/prompts.ts'
       - 'apps/server/src/runner-options.ts'
       - 'fixtures/incremental-review-parity/**'
-      - 'apps/server/src/ax-review-code-index.ts'
-      - 'apps/server/src/ax-review-incremental.ts'
+      - 'apps/server/src/runtime/ax/review/ax-review-code-index.ts'
+      - 'apps/server/src/runtime/ax/review/ax-review-incremental.ts'
       - 'apps/server/src/review-incremental.ts'
       - 'apps/server/src/services/code-index/**'
       - 'apps/server/src/modules/index.ts'
@@ -275,10 +275,10 @@ jobs:
                 packages/runner/src/ax/execution.ts packages/runner/src/docker-runner.ts packages/runner/src/launch-command.ts \
                 docker/ax-execute.mjs docker/ax-browser-screenshot.mjs docker/ax-runner.Dockerfile docker/runner.Dockerfile \
                 ':(glob)docker/playwright-*.mjs' docker/ci-agent-playwright.mjs docker/playwright-runtime)
-              incremental=$(path_changed fixtures/incremental-review-parity apps/server/src/ax-review-code-index.ts \
+              incremental=$(path_changed fixtures/incremental-review-parity apps/server/src/runtime/ax/review/ax-review-code-index.ts \
                 fixtures/ax-controlled-rollout/with-control-plane.sh fixtures/ax-controlled-rollout/Dockerfile \
                 docker/runner.Dockerfile docker/ax-runner.Dockerfile \
-                apps/server/src/ax-review-incremental.ts apps/server/src/review-incremental.ts \
+                apps/server/src/runtime/ax/review/ax-review-incremental.ts apps/server/src/review-incremental.ts \
                 apps/server/src/services/code-index apps/server/src/worker.ts apps/server/src/config.ts \
                 apps/server/src/runtime/ax/workspace/ax-task-workspace.ts apps/server/src/modules/index.ts \
                 apps/server/src/modules/review-view/code-impact.ts apps/server/src/ports/review-context.ts \

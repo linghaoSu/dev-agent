@@ -7,8 +7,8 @@ import path from "node:path";
 
 import { verifyDockerLifecycle } from "./docker-lifecycle.mts";
 
-import { AX_REVIEW_INDEX_COMMAND } from "../../apps/server/src/ax-review-code-index.ts";
-import { AX_INCREMENTAL_REVIEW_GIT } from "../../apps/server/src/ax-review-incremental.ts";
+import { AX_REVIEW_INDEX_COMMAND } from "../../apps/server/src/runtime/ax/review/ax-review-code-index.ts";
+import { AX_INCREMENTAL_REVIEW_GIT } from "../../apps/server/src/runtime/ax/review/ax-review-incremental.ts";
 import { axCommitsWorkspaceSource } from "../../apps/server/src/runtime/ax/workspace/ax-workspace-commits.ts";
 import { gitArchive } from "../../apps/server/src/git-archive.ts";
 import { SCAN_AX_GO_REFS, SCAN_AX_MIXED_SYMBOLS, SCAN_AX_TYPESCRIPT_INDEX } from "../../apps/server/src/modules/project-profile/symbol-scan.ts";

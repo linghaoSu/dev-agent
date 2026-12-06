@@ -6959,13 +6959,13 @@ export class Worker {
         return evidence;
       } : undefined;
       const readGitEvidence = withAxEvidence && found ? () => withAxEvidence(async (guest, taskRef) =>
-        (await import("./ax-review-incremental.ts")).readAxIncrementalReviewGit({
+        (await import("./runtime/ax/review/ax-review-incremental.ts")).readAxIncrementalReviewGit({
           guest, task: taskRef, workspace: task.workspacePath!,
           fromHeadSha: found.review.headSha!, toHeadSha: task.headSha!, baseSha, signal,
         })) : undefined;
       const readCodeImpact = withAxEvidence && found && codeImpactProvider
         ? () => codeImpactProvider.snapshot(task.project.id, task.headSha!, found.review.headSha!, shas =>
-          withAxEvidence(async (guest, taskRef) => (await import("./ax-review-code-index.ts")).buildAxReviewCodeIndexes({
+          withAxEvidence(async (guest, taskRef) => (await import("./runtime/ax/review/ax-review-code-index.ts")).buildAxReviewCodeIndexes({
             guest, task: taskRef, workspace: task.workspacePath!, head: task.headSha!, shas, signal,
           })))
         : undefined;
