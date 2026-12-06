@@ -18,6 +18,7 @@ import { createEnforceServerAppWithoutCredentials } from "./helpers/enforce-app.
 import { ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import { taskForOperatorApi } from "../apps/server/src/http/operator-api.ts";
 import { setModelSelection } from "../apps/server/src/model-selection.ts";
+import { CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
 import type { ProviderConfigInput } from "../apps/server/src/provider-config.ts";
 import { seedProviderSelection } from "./helpers/provider-selection.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
@@ -64,6 +65,7 @@ async function bindSystemCredential(
   store: InMemoryStore,
   row: {
     agent?: "codex" | "claude" | "opencode";
+    runnerAgent?: "codex" | "claude";
     method: "apikey" | "copilot";
     storageDir?: string;
     verifiedOk?: boolean;
@@ -82,7 +84,8 @@ async function bindSystemCredential(
     ...(row.verifiedAt !== undefined ? { verifiedAt: row.verifiedAt } : {}),
     ...(row.verificationCode !== undefined ? { verificationCode: row.verificationCode } : {}),
   });
-  await store.createCredentialBinding({ credentialId: credential.id, targetKind: "system", boundByUserId: 7 });
+  await store.createCredentialBinding({ credentialId: credential.id, targetKind: "system", boundByUserId: 7,
+    ...(row.runnerAgent ? { runnerAgent: row.runnerAgent } : {}) });
   return credential;
 }
 
@@ -494,9 +497,11 @@ describe("auth source HTTP routes", () => {
   });
 
   it("configures the copilot model mapping, and reports the effective list", async () => {
-    vi.stubGlobal("fetch", githubFetcher({
-      "/models": () => Response.json({ data: [{ id: "gpt-5.1", name: "GPT-5.1", vendor: "OpenAI" }] }),
-    }));
+    vi.stubGlobal("fetch", githubFetcher());
+    const scopedCatalog = vi.spyOn(CopilotAuthManager.prototype, "listModelsForCredential").mockResolvedValue({
+      models: [{ id: "gpt-5.1", name: "GPT-5.1", vendor: "OpenAI" }], fetchedAt: "2026-12-06T00:00:00Z",
+    });
+    const legacyCatalog = vi.spyOn(CopilotAuthManager.prototype, "listModels");
     const harness = await createHarness();
     try {
       await harness.app.inject({
@@ -505,7 +510,7 @@ describe("auth source HTTP routes", () => {
         payload: { deviceCode: "dev-1" },
       });
       // Routing comes from the system binding, not a deployment-wide switch.
-      await bindSystemCredential(harness.store, { method: "copilot" });
+      const credential = await bindSystemCredential(harness.store, { method: "copilot", runnerAgent: "codex" });
 
       const set = await harness.app.inject({
         method: "PUT",
@@ -525,6 +530,11 @@ describe("auth source HTTP routes", () => {
       });
       expect(codex.copilot.catalog?.models).toEqual([{ id: "gpt-5.1", name: "GPT-5.1", vendor: "OpenAI" }]);
       expect(codex.copilot.catalogError).toBeUndefined();
+      expect(scopedCatalog).toHaveBeenCalledWith(credential.id);
+      expect(legacyCatalog).not.toHaveBeenCalled();
+      expect(await harness.store.listCredentialBindingsByTarget("system")).toEqual([
+        expect.objectContaining({ credentialId: credential.id, modelMapping: { model: "gpt-5.1" } }),
+      ]);
       expect((await harness.store.listAuditEvents({ projectId: 0 })).map((event) => event.result))
         .toContain("copilot_models:codex:model=gpt-5.1");
 
@@ -563,7 +573,8 @@ describe("auth source HTTP routes", () => {
   });
 
   it("degrades to a catalog error instead of failing the whole overview", async () => {
-    vi.stubGlobal("fetch", githubFetcher({ "/models": () => new Response("{}", { status: 401 }) }));
+    vi.stubGlobal("fetch", githubFetcher());
+    vi.spyOn(CopilotAuthManager.prototype, "listModelsForCredential").mockRejectedValue(new Error("catalog unavailable"));
     const harness = await createHarness();
     try {
       await harness.app.inject({
@@ -571,6 +582,7 @@ describe("auth source HTTP routes", () => {
         url: "/api/providers/copilot/device-flow/poll",
         payload: { deviceCode: "dev-1" },
       });
+      await bindSystemCredential(harness.store, { method: "copilot", runnerAgent: "claude" });
       const read = await harness.app.inject({ method: "GET", url: "/api/auth-sources" });
       expect(read.statusCode).toBe(200);
       const body = read.json<{ copilot: { catalog?: unknown; catalogError?: string } }>();
@@ -583,11 +595,21 @@ describe("auth source HTTP routes", () => {
     }
   });
 
-  it("omits the catalog entirely while Copilot is not connected", async () => {
+  it("omits the catalog when only the legacy connection exists", async () => {
+    vi.stubGlobal("fetch", githubFetcher());
+    const legacyCatalog = vi.spyOn(CopilotAuthManager.prototype, "listModels");
+    const scopedCatalog = vi.spyOn(CopilotAuthManager.prototype, "listModelsForCredential");
     const harness = await createHarness();
     try {
+      await harness.app.inject({
+        method: "POST", url: "/api/providers/copilot/device-flow/poll", payload: { deviceCode: "dev-1" },
+      });
       const read = await harness.app.inject({ method: "GET", url: "/api/auth-sources" });
-      expect(read.json<{ copilot: Record<string, unknown> }>().copilot).toEqual({ connected: false });
+      const copilot = read.json<{ copilot: Record<string, unknown> }>().copilot;
+      expect(copilot.connected).toBe(true);
+      expect(copilot).not.toHaveProperty("catalog");
+      expect(legacyCatalog).not.toHaveBeenCalled();
+      expect(scopedCatalog).not.toHaveBeenCalled();
     } finally {
       await harness.close();
     }
@@ -1190,10 +1212,14 @@ describe("copilot catalog validation and reasoning effort on the overview", () =
       providerInput: dirs(),
       copilotStatus: { connected: true, login: "octocat" },
       readOnly: false,
-      credentialVerification: noSystemRoutes,
-      copilotCatalog: async () => ({
+      credentialVerification: { systemCredentialRoutes: async () => ({
+        codex: { method: "copilot", credentialId: "codex-bound", modelMapping: { model: "gpt-5.1" } },
+        claude: { method: "copilot", credentialId: "claude-bound" },
+      }) },
+      copilotCatalog: async credentialId => ({
         fetchedAt: "2026-01-01T00:00:00.000Z",
-        models: [{ id: "claude-sonnet-4.5" }, { id: "claude-haiku-4.5" }, { id: "gpt-5" }],
+        models: credentialId === "codex-bound" ? [{ id: "gpt-5.1" }, { id: "claude-opus-4.5" }]
+          : [{ id: "claude-sonnet-4.5" }, { id: "claude-haiku-4.5" }],
       }),
     });
     const claude = overview.agents.find((entry) => entry.agent === "claude")!;
@@ -1207,7 +1233,8 @@ describe("copilot catalog validation and reasoning effort on the overview", () =
     expect(claude.copilotModelsWarning).toBe("以下模型不在当前 Copilot 目录中：claude-opus-4.5");
     // codex's pin is served, so no warning at all.
     const codex = overview.agents.find((entry) => entry.agent === "codex")!;
-    expect(codex.copilotModels?.slots[0]).toMatchObject({ key: "model", inCatalog: true });
+    expect(codex.copilotModels?.slots[0]).toMatchObject({ key: "model", model: "gpt-5.1", inCatalog: true });
+    expect(overview.copilot).not.toHaveProperty("catalog");
     expect(codex.copilotModelsWarning).toBeUndefined();
   });
 
@@ -1217,7 +1244,9 @@ describe("copilot catalog validation and reasoning effort on the overview", () =
       providerInput: dirs(),
       copilotStatus: { connected: true, login: "octocat" },
       readOnly: false,
-      credentialVerification: noSystemRoutes,
+      credentialVerification: { systemCredentialRoutes: async () => ({
+        claude: { method: "copilot", credentialId: "claude-bound" },
+      }) },
       // A GitHub outage must not make a working mapping look wrong.
       copilotCatalog: async () => { throw new Error("boom"); },
     });
@@ -1268,6 +1297,7 @@ describe("operator detail filtering (#82)", () => {
       credentialVerification: {
         systemCredentialRoutes: async () => ({
           codex: { credentialId: "system-codex", method: "apikey", verification: { ok: true, at: "2026-09-01T00:00:00.000Z", code: "ok" } },
+          claude: { credentialId: "system-claude", method: "copilot" },
         }),
       },
       copilotCatalog: async () => { throw new Error("catalog boom"); },
