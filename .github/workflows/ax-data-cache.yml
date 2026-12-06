@@ -548,6 +548,9 @@ jobs:
                   pnpm exec tsx fixtures/incremental-review-parity/ax.mts "$AX_INCREMENTAL_CASE" |
                   tee "$receipt/incremental-review.log"
                 grep -qx "AX incremental review verified $AX_INCREMENTAL_CASE, exact revisions, caller scope and GitLab writeback" "$receipt/incremental-review.log"
+                if [[ "$AX_INCREMENTAL_CASE" == indexed ]]; then
+                  grep -Fx "Ordinary AX MR Worker recovered the original Guest Start and reported the pinned review" "$receipt/incremental-review.log"
+                fi
                 exit 0
               fi
               if [[ "$AX_VERIFICATION_SCENARIO" == issue-playwright* ]]; then

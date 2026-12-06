@@ -63,7 +63,8 @@ try {
   const ax = backend.worker;
   const signal = AbortSignal.timeout(240_000);
 
-  async function observe(task: Task, expected: { updated: boolean; from: string | null; directCaller: boolean }) {
+  async function observe(task: Task, expected: { updated: boolean; from: string | null; directCaller: boolean },
+    recoveredExecution?: NonNullable<Task["runnerExecution"]>["execution"]) {
     assert.equal(savedRunnerRoute(task), "ax");
     assert.equal(task.trigger, expected.updated ? "MR_UPDATED_REVIEW" : "SLASH_REVIEW");
     assert.equal(task.headSha, expected.updated ? history.h2 : history.h1);
@@ -78,6 +79,7 @@ try {
     const execution = readAxMrAgentResult(saved ?? null);
     assert(execution && execution.exitCode === 0);
     assert.deepEqual(execution.execution.task, ref);
+    if (recoveredExecution) assert.deepEqual(execution.execution, recoveredExecution);
     const chunks: Buffer[] = [];
     for await (const chunk of ax.guest.readFile(ref, "/workspace/incremental-review-receipts", signal)) chunks.push(chunk);
     assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString("utf8")), { head: task.headSha, ...expected });
@@ -111,7 +113,7 @@ try {
   await driveIncrementalReview({
     config, store, gitlabFixture: gitlab, history, scenario, signal,
     runtime: { kind: "ax", runner: backend.runner, ax },
-    assertFirstRun: task => observe(task, { updated: false, from: null, directCaller: false }),
+    assertFirstRun: (task, recoveredExecution) => observe(task, { updated: false, from: null, directCaller: false }, recoveredExecution),
     async assertObservedRun(task, expected) {
       assert.equal(expected.narrowed, scenario === "indexed");
       assert.equal(expected.affectedPath, history.caller);
