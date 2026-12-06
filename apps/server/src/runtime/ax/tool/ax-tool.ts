@@ -4,13 +4,13 @@ import { type AxClient, type AxTask, type AxTaskRef } from "@ci-agent/runner/src
 import { uploadAxExecution, type AxExecutionUpload } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
 
-import { axSandboxFailedToAllocateWorker, confirmAxResumeCapacityRejection } from "../runtime/ax/task/sandbox.ts";
-import { AX_WORKSPACE_ROOT, initializeAxWorkspaceExecution } from "../runtime/ax/workspace/ax-workspace.ts";
-import { assertAxCommitsSource, assertAxProjectSource, type AxCommitsSource, type AxProjectSource } from "../runtime/ax/workspace/ax-workspace-commits.ts";
-import type { AppConfig } from "../config.ts";
-import { scopedAxProjectAllowed } from "../launch-runner-support.ts";
-import { ScopedAxToolBusyError, type ScopedAxToolRun, type ScopedAxToolResult } from "../ports/container-exec.ts";
-import type { PreparedWorkspace } from "../workspace.ts";
+import { axSandboxFailedToAllocateWorker, confirmAxResumeCapacityRejection } from "../task/sandbox.ts";
+import { AX_WORKSPACE_ROOT, initializeAxWorkspaceExecution } from "../workspace/ax-workspace.ts";
+import { assertAxCommitsSource, assertAxProjectSource, type AxCommitsSource, type AxProjectSource } from "../workspace/ax-workspace-commits.ts";
+import type { AppConfig } from "../../../config.ts";
+import { scopedAxProjectAllowed } from "../../../launch-runner-support.ts";
+import { ScopedAxToolBusyError, type ScopedAxToolRun, type ScopedAxToolResult } from "../../../ports/container-exec.ts";
+import type { PreparedWorkspace } from "../../../workspace.ts";
 import { planAxToolExecution, type AxToolSandboxInvocation } from "./ax-tool-sandbox-invocation.ts";
 import type { AxToolSandboxStore, AxToolSandboxUse } from "./ax-tool-sandbox-store.ts";
 
