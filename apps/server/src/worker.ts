@@ -8,6 +8,7 @@ import { codexForkFrameForOutput, composeRedactors, finalAssistantMessage, token
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
 import { dockerPlaywrightPreviewMount, prepareDockerPlaywrightPreview, usesDockerPlaywright } from "./docker-playwright-preview.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
+import type { PreparedTaskFiles, TaskExecutionFilePreparation } from "./ports/task-execution-files.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
 import type { TaskExecutionCleanup } from "./ports/task-execution-cleanup.ts";
@@ -318,6 +319,7 @@ export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionReco
   image: string;
   workerOptIn?: string;
   resources?: import("@ci-agent/runner/src/ax/client.ts").AxTask["spec"]["resources"];
+  prepareTaskFiles: TaskExecutionFilePreparation["prepareTaskFiles"];
   workspaceConfig: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceInput["config"];
   timeoutMs: number;
   backendStop?: import("./runtime/ax/task/ax-controlled-backend-stop.ts").AxControlledBackendStopAdapter;
@@ -1824,13 +1826,10 @@ export class Worker {
           if (executionTask.command?.kind !== "ask") throw new AxDeterministicRefusalError("AX 公开问答的原始命令已变更");
           axAskEvidencePrompt = buildReviewQuestionPrompt(executionTask.command.message, context, published.text, published.previousAnswer);
         }
-        type AxStageFiles = Awaited<ReturnType<typeof import("./runtime/ax/execution/task-files.ts").prepareAxTaskFiles>>;
-        const axFilesFor = async (stage: string): Promise<AxStageFiles> => (await import("./runtime/ax/execution/task-files.ts")).prepareAxTaskFiles({
-          taskId: executionTask.id, config: this.config, executionRoot: "/workspace/.ci-agent-runtime",
-          executionId: (await import("./runtime/ax/execution/ax-task-agent.ts")).taskAxAgentExecutionId(executionTask.id, stage),
-          skills, capabilities: artifactPreparation.capabilities,
-        });
-        const axInitialFiles = ax && !isAxAsk ? await axFilesFor("initial") : undefined;
+        const axFilesFor = ax ? (stage: string) => ax.prepareTaskFiles({
+          taskId: executionTask.id, stage, skills, capabilities: artifactPreparation.capabilities,
+        }) : undefined;
+        const axInitialFiles = !isAxAsk ? await axFilesFor?.("initial") : undefined;
         // Phase 2 2.3-6b-3: the first round resumes the review's session from its history file (prepareAxSnapshotResume).
         const axFiles = axInitialFiles && runnerContextPreparation.axResumeFiles
           ? { ...axInitialFiles, privateFiles: [...axInitialFiles.privateFiles, ...runnerContextPreparation.axResumeFiles] } : axInitialFiles;
@@ -1849,7 +1848,7 @@ export class Worker {
           ? profileBlock.compositionRecord.value as ProfileInjectionRecord : undefined;
         const upstreamImpact = promptContext.find((contribution) => contribution.slot === "upstreamImpact")?.text;
         const upstreamNotice = promptContext.find((contribution) => contribution.slot === "upstreamNotice")?.text;
-        const buildRunnerOptions = (taskForRun: Task, resumeSessionId?: string, stageFiles: AxStageFiles | undefined = axFiles): BatchExecutionOptions => {
+        const buildRunnerOptions = (taskForRun: Task, resumeSessionId?: string, stageFiles: PreparedTaskFiles | undefined = axFiles): BatchExecutionOptions => {
           const env: Record<string, string> = {
             ...runnerEnvForTask(taskForRun, this.config, injection, Boolean(admitted.ax)),
             ...actorEnvOverride,
@@ -2003,7 +2002,7 @@ export class Worker {
         const runAgent = async (
           options: BatchExecutionOptions = runnerOptions,
           sink: (stream: AgentLog["stream"], message: string) => void = recordRunnerLog,
-          axStage: { stage: string; files: AxStageFiles; tokenPhase?: string } | undefined = undefined,
+          axStage: { stage: string; files: PreparedTaskFiles; tokenPhase?: string } | undefined = undefined,
           axOutput?: (stream: "stdout" | "stderr", message: string) => void,
         ): Promise<number> => {
           // Only a run whose output is parsed takes it (!662 review): runMain while it captures, or a handler's round. An
@@ -2270,7 +2269,7 @@ export class Worker {
           // Phase 2 2.3-6b-3: on AX the cold start is its own execution. The "initial" stage is the resume, which a
           // second run of that stage would only replay; the cold one gets its own private files, without the history.
           const coldStage = ax ? (await import("./runtime/ax/execution/ax-task-agent.ts")).axRoundStage("initial-cold") : undefined;
-          const coldFiles = coldStage ? await axFilesFor(coldStage) : undefined;
+          const coldFiles = coldStage ? await axFilesFor?.(coldStage) : undefined;
           runnerOptions = buildRunnerOptions(taskForRun(), undefined, coldFiles ?? axFiles);
           await this.persistPromptComposition(
             executionTask.id,
@@ -2369,7 +2368,7 @@ export class Worker {
               recordRunnerLog("system", `AX session ${session.id} was not carried to this round; it starts cold`);
               session = { kind: "cold" };
             }
-            const ownFiles = axStage ? await axFilesFor(axStage) : axFiles;
+            const ownFiles = axStage ? await axFilesFor?.(axStage) : axFiles;
             const stageFiles = ownFiles && carried ? { ...ownFiles, privateFiles: [...ownFiles.privateFiles, carried] } : ownFiles;
             const options: BatchExecutionOptions = {
               ...buildRunnerOptions(taskView, session.kind === "resume" ? session.id : undefined, stageFiles),

@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { renderSkillPrompt } from "../packages/runner/src/skill-resolver.ts";
 import type { SkillSnapshot } from "../packages/shared/src/index.ts";
-import { prepareAxTaskFiles } from "../apps/server/src/runtime/ax/execution/task-files.ts";
+import { prepareAxFilesForStage, prepareAxTaskFiles } from "../apps/server/src/runtime/ax/execution/task-files.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { blobFileNameForDigest } from "../apps/server/src/artifacts/types.ts";
 
@@ -39,6 +39,17 @@ describe("AX task skill and artifact files", () => {
     }];
     return { taskId: "task-1", config, skills, executionRoot: `${root}/runtime`, executionId: "attempt-1" };
   }
+
+  it("uses a distinct frozen execution directory for each Worker round", async () => {
+    const { config, taskId, skills } = await fixture();
+    const prepare = prepareAxFilesForStage(config);
+    const initial = await prepare({ taskId, stage: "initial", skills });
+    const retry = await prepare({ taskId, stage: "round-initial-cold", skills });
+    const resumed = await prepare({ taskId, stage: "initial", skills });
+    expect(initial.skills[0]?.filePath).toMatch(/^\/workspace\/\.ci-agent-runtime\/\.ci-agent\/executions\/agent-/);
+    expect(retry.skills[0]?.filePath).not.toBe(initial.skills[0]?.filePath);
+    expect(resumed).toEqual(initial);
+  });
 
   it("preserves relative resources and script execution, maps prompt paths, and transfers only pinned verified blobs", async () => {
     const input = await fixture();

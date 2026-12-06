@@ -25,6 +25,7 @@ import { AxToolSandboxStore } from "./tool/ax-tool-sandbox-store.ts";
 import { prepareAxWorkspaceExecution, readAxPreparedWorkspace } from "./workspace/ax-workspace.ts";
 import { createScopedAxToolRunner } from "./tool/ax-tool.ts";
 import { createAxRunner } from "./agent-runner.ts";
+import { prepareAxFilesForStage } from "./execution/task-files.ts";
 
 /** Imported only for RUNNER_BACKEND=ax. No Docker runner is constructed. */
 // Finished Tasks are suspended a minute after completion, newest first, at
@@ -134,6 +135,7 @@ export async function createAxBackend(
       resources: config.ax.resources, timeoutMs: config.ax.timeoutMs,
       ...(controlled ? { controlled } : {}),
       ...(controlled && backendStop ? { backendStop } : {}),
+      prepareTaskFiles: prepareAxFilesForStage(config),
       workspaceConfig: { gitlabUrl: config.gitlabUrl, gitlabToken: config.gitlabToken,
         gitlabUsername: config.botUsername, defaultBranch: config.defaultBranch,
         gitUserName: config.agentGitUserName, gitUserEmail: config.agentGitUserEmail,

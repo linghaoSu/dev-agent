@@ -17,6 +17,7 @@ import { loadConfig } from "../apps/server/src/config.ts";
 import type { CredentialScopeGateOutcome } from "../apps/server/src/credential-gate.ts";
 import { createCopilotCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
 import { moduleTaskHandlers } from "../apps/server/src/modules/index.ts";
+import { prepareAxFilesForStage } from "../apps/server/src/runtime/ax/execution/task-files.ts";
 import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts";
 import * as providerConfig from "../apps/server/src/provider-config.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
@@ -64,7 +65,7 @@ afterEach(async () => {
 
 function axRuntime(config: AppConfig): WorkerAxRuntime {
   const sandboxes = new Map<string, AxTask>();
-  return { finishWorkspaceWriter: remote.finish, cleanupTerminalExecution: remote.cleanup, guest: { stopProcess: vi.fn(async () => ({ state: "PROCESS_STATE_EXITED", exitCode: 0 })) },
+  return { prepareTaskFiles: prepareAxFilesForStage(config), finishWorkspaceWriter: remote.finish, cleanupTerminalExecution: remote.cleanup, guest: { stopProcess: vi.fn(async () => ({ state: "PROCESS_STATE_EXITED", exitCode: 0 })) },
     db: { $queryRaw: async () => [{ now: new Date() }] }, atespace: "ci-agent", image: "ci-agent-ax-runner:local",
     client: { ensureTask: vi.fn(async (task: AxTask) => {
       if (!sandboxes.has(task.metadata.name)) sandboxes.set(task.metadata.name, { ...task, status: { phase: "Suspended" } });

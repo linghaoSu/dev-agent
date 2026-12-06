@@ -8,6 +8,7 @@ import type { AppConfig } from "../apps/server/src/config.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import type { CredentialScopeGateOutcome } from "../apps/server/src/credential-gate.ts";
 import { moduleTaskHandlers } from "../apps/server/src/modules/index.ts";
+import { prepareAxFilesForStage } from "../apps/server/src/runtime/ax/execution/task-files.ts";
 import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts";
 import { payloadWithRunnerRoute } from "../apps/server/src/runner-route.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
@@ -49,7 +50,7 @@ afterEach(async () => {
 
 function axRuntime(config: AppConfig): WorkerAxRuntime {
   const sandboxes = new Map<string, AxTask>();
-  return { finishWorkspaceWriter: vi.fn(async () => undefined), guest: { stopProcess: vi.fn(async () => ({ state: "PROCESS_STATE_EXITED", exitCode: 0 })) },
+  return { prepareTaskFiles: prepareAxFilesForStage(config), finishWorkspaceWriter: vi.fn(async () => undefined), guest: { stopProcess: vi.fn(async () => ({ state: "PROCESS_STATE_EXITED", exitCode: 0 })) },
     db: { $queryRaw: async () => [{ now: new Date() }] }, atespace: "ci-agent", image: "ci-agent-ax-runner:local",
     client: { ensureTask: vi.fn(async (task: AxTask) => {
       if (!sandboxes.has(task.metadata.name)) sandboxes.set(task.metadata.name, { ...task, status: { phase: "Running" } });
