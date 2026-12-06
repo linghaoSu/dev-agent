@@ -57,8 +57,8 @@ func TestOperatorProjectReferenceTemplate(t *testing.T) {
 		t.Fatal("register unmodified operator template:", err)
 	}
 	templateRef := e2e.TemplateRef(template)
-	templateRef.Uid = template.GetMetadata().GetUid()
-	if templateRef.GetUid() == "" {
+	templateUID := template.GetMetadata().GetUid()
+	if templateUID == "" {
 		t.Fatal("registration did not return a template UID")
 	}
 	t.Cleanup(func() {
@@ -72,8 +72,9 @@ func TestOperatorProjectReferenceTemplate(t *testing.T) {
 
 	ref := resources.ActorRef{Atespace: atespace, Name: "operator-" + ns.Name}
 	actor, err := api.CreateActor(ctx, &ateapipb.CreateActorRequest{Actor: &ateapipb.Actor{
-		Metadata:      &ateapipb.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name},
-		ActorTemplate: templateRef,
+		Metadata:               &ateapipb.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name},
+		ActorTemplate:          templateRef,
+		PinnedActorTemplateUid: templateUID,
 	}})
 	if err != nil {
 		t.Fatal("create Actor from the registered UID:", err)
@@ -115,6 +116,6 @@ func TestOperatorProjectReferenceTemplate(t *testing.T) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("operator reader Guest readiness returned HTTP %d", response.StatusCode)
 	}
-	t.Logf("operator project reference API registered template=%s actor=%s image=%s", templateRef.GetUid(),
+	t.Logf("operator project reference API registered template=%s actor=%s image=%s", templateUID,
 		actor.GetMetadata().GetUid(), env["AX_OPERATOR_FIXTURE_IMAGE"])
 }
