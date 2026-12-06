@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createTaskRedactor, type Task } from "@ci-agent/shared";
+import { isCodexSessionRolloutPath, parseCodexSessionRollout } from "@ci-agent/runner/src/agents/codex-session-format.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { recoverAxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxSessionHistory } from "./types.ts";
@@ -242,17 +243,13 @@ async function readValidatedHistory(input: HistoryReadInput, manifestHash?: stri
   const names = new Set<string>(); let total = 0;
   const candidates: Array<{ file: AxPrivateFile; sessionId: string; timestamp: number }> = [];
   for (const file of manifest.files) {
-    if (typeof file.path !== "string" || !file.path.startsWith(".codex/sessions/") || !file.path.endsWith(".jsonl") ||
-        file.path.includes("\\") || file.path.includes("\0") || file.path.split("/").some(part => !part || part === "." || part === "..") ||
-        file.path.split("/").length > 11 || names.has(file.path) || typeof file.content !== "string" || file.content.length > Math.ceil(MAX_FILE / 3) * 4) invalid();
+    if (!isCodexSessionRolloutPath(file.path) || names.has(file.path) ||
+        typeof file.content !== "string" || file.content.length > Math.ceil(MAX_FILE / 3) * 4) invalid();
     names.add(file.path);
     const content = Buffer.from(file.content, "base64"); total += content.length;
     if (content.toString("base64") !== file.content || content.length > MAX_FILE || total > MAX_TOTAL || hash(content) !== file.sha256) invalid();
-    if (!Buffer.from(content.toString("utf8")).equals(content)) invalid();
-    const lines = content.toString("utf8").split("\n");
-    let records: Array<Record<string, any>>;
-    try { records = lines.filter(line => line.trim()).map(line => JSON.parse(line)); } catch { invalid(); }
-    if (records.some(record => !record || typeof record !== "object" || Array.isArray(record))) invalid();
+    const records = parseCodexSessionRollout(content);
+    if (!records) invalid();
     const meta = records[0];
     if (meta?.type !== "session_meta" || meta.payload?.cwd !== request.cwd || meta.payload?.id !== file.sessionId ||
         typeof file.sessionId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(file.sessionId)) invalid();
@@ -260,16 +257,16 @@ async function readValidatedHistory(input: HistoryReadInput, manifestHash?: stri
     if (!["exec", "cli"].includes(meta.payload.source)) continue;
     const timestamp = Date.parse(meta.timestamp);
     if (!Number.isFinite(timestamp)) invalid();
-    records = records.map(record => redactHistoryValue(record, redactor.redact));
-    const promoted = records[0]!;
+    const redactedRecords = records.map(record => redactHistoryValue(record, redactor.redact));
+    const promoted = redactedRecords[0]!;
     promoted.payload.id = file.sessionId;
     promoted.payload.cwd = input.workspace; promoted.payload.source = "cli"; promoted.payload.originator = "codex-tui";
     delete promoted.payload.ci_agent;
     promoted.payload.ciAgent = { taskId: source.id, projectId: source.project.id, mergeRequestIid: source.mergeRequest?.iid,
       issueIid: source.issue?.iid, headSha: source.headSha, generation: source.generation,
       credentialId: input.credentialId, gitlabUserId: input.gitlabUserId, agentSessionId: input.sessionId, sessionId: file.sessionId };
-    for (const record of records) if (record.type === "turn_context" && record.payload?.cwd === request.cwd) record.payload.cwd = input.workspace;
-    candidates.push({ file: { path: file.path, content: Buffer.from(records.map(record => JSON.stringify(record)).join("\n") + "\n") }, sessionId: file.sessionId, timestamp });
+    for (const record of redactedRecords) if (record.type === "turn_context" && record.payload?.cwd === request.cwd) record.payload.cwd = input.workspace;
+    candidates.push({ file: { path: file.path, content: Buffer.from(redactedRecords.map(record => JSON.stringify(record)).join("\n") + "\n") }, sessionId: file.sessionId, timestamp });
   }
   candidates.sort((left, right) => right.timestamp - left.timestamp || left.file.path.localeCompare(right.file.path));
   const selected = candidates[0];
