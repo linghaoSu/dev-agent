@@ -646,7 +646,8 @@ describe("scoped AX tool execution", () => {
     const { client, guest, run, occupancy } = fixture();
     const unavailable = Object.assign(new Error("AX initial lookup unavailable"), { code: 14 });
     client.ensureTask.mockImplementationOnce(async (_task, options) => {
-      options?.onInitialLookupError();
+      expect(options?.onInitialLookupError).toBeTypeOf("function");
+      options?.onInitialLookupError?.();
       throw unavailable;
     });
     await expect(run(request)).rejects.toBe(unavailable);
