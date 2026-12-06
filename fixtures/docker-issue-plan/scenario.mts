@@ -48,6 +48,8 @@ const axCredentialExclusion = process.argv.includes("--ax-credential-exclusion")
 assert(!axCredentialExclusion || useAx);
 const controlledRebase = process.argv.includes("--controlled-rebase");
 const dockerRebase = process.argv.includes("--docker-rebase");
+const staleDockerRebase = process.argv.includes("--stale-source");
+assert(!staleDockerRebase || dockerRebase);
 const axRebase = process.argv.includes("--rebase") || controlledRebase;
 const rebase = axRebase || dockerRebase;
 if (rebase) assert(useAx === axRebase && !playwright);
@@ -73,7 +75,8 @@ await mkdir(codexAuth, { recursive: true, mode: 0o700 });
 if (controlledRebase) await writeCredentialMaterial(codexAuth, "codex", "apiKey", "fixture-native-api-key");
 else if (axHost) await writeFile(join(codexAuth, "auth.json"), "{}", { mode: 0o600 });
 // The ordinary case uses a fork; the controlled case retains same-project coverage.
-const git = await startIssueGitLab(repoRoot, rebase, 1, axHost, rebase && !controlledRebase ? "fork" : rebase);
+const rebaseMode = staleDockerRebase ? "stale-fork" : rebase && !controlledRebase ? "fork" : rebase;
+const git = await startIssueGitLab(repoRoot, rebase, 1, axHost, rebaseMode);
 const fixtureBrowserOrigin = "http://issue-browser.invalid";
 const fixtureBrowserHost = new URL(fixtureBrowserOrigin).host;
 let browserRequests = 0;
@@ -1184,21 +1187,35 @@ async function verifyDockerRebase() {
   while (!finishedTasks.has(taskId)) await sleep(250, undefined, { signal: deadline });
   const task = await store.getTask(taskId);
   assert(task);
+  if (task.status !== "COMPLETED" || savedRunnerRoute(task) !== "docker") {
+    const logs = await store.getLogs(taskId);
+    const diagnostics = logs.filter(log => log.stream === "system" || log.stream === "stderr").slice(-8).map(log =>
+      log.message.replaceAll(user.accessToken, "[fixture credential]").replaceAll(config.gitlabToken, "[fixture credential]").slice(0, 240));
+    console.log("Docker rebase terminal", JSON.stringify({
+      route: savedRunnerRoute(task), status: task.status, reportStatus: task.reportStatus, diagnostics,
+    }));
+  }
   assert.equal(savedRunnerRoute(task), "docker");
   assert.equal(task.trigger, "CI_REBASE");
   assert.equal(task.status, "COMPLETED");
   step = "docker-rebase-push";
   const pushed = git.revision("feature");
-  assert.notEqual(pushed, git.head);
-  assert.equal(git.sourceParent(), git.targetHead);
   assert.equal(git.targetRevision("main"), git.targetHead);
   assert.equal(git.targetRevision("feature"), git.head);
-  assert.equal(git.show("feature", "target-only.txt"), "target-only change");
   assert.equal(git.show("feature", "seed.txt"), "synthetic review change");
-  assert.equal(git.authorizedPushes, 1);
+  if (staleDockerRebase) {
+    assert(git.sourceMoved && git.concurrentHead);
+    assert.equal(pushed, git.concurrentHead);
+    assert.equal(git.authorizedPushes, 0);
+  } else {
+    assert.notEqual(pushed, git.head);
+    assert.equal(git.sourceParent(), git.targetHead);
+    assert.equal(git.show("feature", "target-only.txt"), "target-only change");
+    assert.equal(git.authorizedPushes, 1);
+  }
   step = "docker-rebase-report";
   assert.equal(task.reportStatus, "REPORTED");
-  assert(git.notes.some(note => note.body.includes(pushed)));
+  assert(git.notes.some(note => note.body.includes(staleDockerRebase ? "无法安全 rebase:" : `已完成 rebase: ${pushed}`)));
   assert.equal(await dockerDatabase.axCredentialReservation.count({ where: { taskId } }), 0);
   step = "docker-rebase-cleanup";
   const close = await app.inject({
@@ -1216,7 +1233,8 @@ async function verifyDockerRebase() {
   assert.equal(close.statusCode, 200);
   assert.equal(close.json().status, "lifecycle_closed");
   assert.equal(containers(), "");
-  console.log("Docker rebase verified the ordinary comment, one authorized fork push, report, and cleanup");
+  console.log(staleDockerRebase ? "Docker rebase reported a stale lease without pushing and retired the workspace"
+    : "Docker rebase verified the ordinary comment, one authorized fork push, report, and cleanup");
 }
 
 try {

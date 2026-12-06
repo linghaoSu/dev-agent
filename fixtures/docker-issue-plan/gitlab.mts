@@ -10,11 +10,12 @@ export async function startIssueGitLab(
   includeMergeRequest = false,
   mergeRequestIid = 1,
   bindHost = "127.0.0.1",
-  rebaseMode: boolean | "fork" = false,
+  rebaseMode: boolean | "fork" | "stale-fork" = false,
   issueIid = 7,
 ) {
   const rebase = Boolean(rebaseMode);
-  const forkRebase = rebaseMode === "fork";
+  const staleFork = rebaseMode === "stale-fork";
+  const forkRebase = rebaseMode === "fork" || staleFork;
   const route = "/synthetic/project.git";
   const sourceRoute = forkRebase ? "/synthetic/fork.git" : route;
   const bare = join(root, route);
@@ -44,6 +45,10 @@ export async function startIssueGitLab(
   }
   const targetHead = git("rev-parse", "main");
   const head = includeMergeRequest ? git("rev-parse", "feature") : base;
+  const concurrentHead = staleFork
+    ? git("--git-dir", sourceBare, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
+      "commit-tree", `${head}^{tree}`, "-p", head, "-m", "Advance the source branch before push")
+    : undefined;
   git("clone", "--bare", ".", bare);
   git("--git-dir", bare, "config", "http.receivepack", "true");
 
@@ -55,6 +60,7 @@ export async function startIssueGitLab(
     ? git("--git-dir", sourceBare, "rev-parse", `refs/heads/${branch}`) : targetRevision(branch);
   const mrPath = `${path}/merge_requests/${mergeRequestIid}`;
   let authorizedPushes = 0;
+  let sourceMoved = false;
   let origin: string;
   const server = createServer(async (request, reply) => {
     try {
@@ -137,6 +143,10 @@ export async function startIssueGitLab(
           if (gitRoute !== sourceRoute) return reply.writeHead(403).end();
           const authorization = "Basic " + Buffer.from("oauth2:synthetic-oauth").toString("base64");
           if (request.headers.authorization !== authorization) return reply.writeHead(401, { "www-authenticate": 'Basic realm="fixture"' }).end();
+          if (request.method === "GET" && concurrentHead && !sourceMoved) {
+            git("--git-dir", sourceBare, "update-ref", "refs/heads/feature", concurrentHead, head);
+            sourceMoved = true;
+          }
           if (request.method === "POST") authorizedPushes += 1;
         }
         return gitHttp(request, reply, root, url);
@@ -151,7 +161,8 @@ export async function startIssueGitLab(
   const address = server.address();
   assert(address && typeof address === "object");
   origin = `http://${bindHost}:${address.port}`;
-  return { origin, head, targetHead, sourceProjectId, sourceProjectPath,
+  return { origin, head, targetHead, sourceProjectId, sourceProjectPath, concurrentHead,
+    get sourceMoved() { return sourceMoved; },
     revision, targetRevision, sourceParent: () => git("--git-dir", sourceBare, "rev-parse", "refs/heads/feature^"),
     get authorizedPushes() { return authorizedPushes; },
     drafts, notes, show: (branch: string, file: string) => git("--git-dir", branch === "feature" ? sourceBare : bare, "show", `${branch}:${file}`),

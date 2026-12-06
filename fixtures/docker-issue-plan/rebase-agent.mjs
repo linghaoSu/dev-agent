@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 
 if (process.argv.includes("--version")) {
   console.log("codex-cli 0.174.0");
@@ -21,9 +21,17 @@ if (!prompt.includes("The Worker publishes the verified source branch")) {
   assert.equal(origin.pathname, "/synthetic/fork.git");
   const source = git("rev-parse", "HEAD");
   git("rebase", "refs/remotes/origin/main");
-  git("push", `--force-with-lease=refs/heads/feature:${source}`, sourceRemote, "HEAD:refs/heads/feature");
-  console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message",
-    text: `已完成 rebase: ${git("rev-parse", "HEAD")}` } }));
+  const pushed = spawnSync("git", ["push", `--force-with-lease=refs/heads/feature:${source}`, sourceRemote, "HEAD:refs/heads/feature"], {
+    encoding: "utf8", timeout: 30_000, env: { ...process.env, LC_ALL: "C" },
+  });
+  if (pushed.error) throw pushed.error;
+  let result;
+  if (pushed.status === 0) result = `已完成 rebase: ${git("rev-parse", "HEAD")}`;
+  else {
+    assert.match(pushed.stderr, /\(stale info\)/);
+    result = "无法安全 rebase: 源分支已更新，Git 拒绝了租约。";
+  }
+  console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: result } }));
   process.exit(0);
 }
 

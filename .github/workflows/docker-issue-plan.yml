@@ -80,3 +80,6 @@ jobs:
           export ISSUE_PLAN_FIXTURE_IMAGE="$(docker image inspect --format '{{.Id}}' docker-rebase:fixture)"
           export DATABASE_URL="postgresql://postgres:fixture@127.0.0.1:$POSTGRES_PORT/rebase_fixture"
           pnpm exec tsx fixtures/docker-issue-plan/verify.mts --docker-rebase
+          docker exec "$POSTGRES_CONTAINER" createdb -U postgres rebase_stale_fixture
+          export DATABASE_URL="postgresql://postgres:fixture@127.0.0.1:$POSTGRES_PORT/rebase_stale_fixture"
+          pnpm exec tsx fixtures/docker-issue-plan/verify.mts --docker-rebase --stale-source
