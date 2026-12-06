@@ -10,6 +10,7 @@ cd "$project"
 out="$RUNNER_TEMP/reference-index"
 mkdir -p "$out"
 node "$fixture/prepare.mjs" "$out"
+node scripts/bundle-ax-workspace.mjs "$out/image/ax-workspace.mjs"
 
 readonly registry=localhost:5001/reference-vue-index
 readonly runner=ghcr.io/linghaosu/dev-agent-runner@sha256:6e97d40c77eb98bb42ee6de032f66992ea54b14cb9cc568e0dbe1c54cd6d814b
