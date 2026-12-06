@@ -156,6 +156,8 @@ Entering a credential does not mean tasks will use it — it must be **bound** t
 
 ### Project settings
 
+Run preferences show the parent group supplying an inherited Agent, model, or effort. When a project maintainer cannot read the group preferences, the form shows that the inherited source is unknown.
+
 First choose a project or group under "Scope".
 
 - **Credential bindings**: bind one of your own credentials to this project / group so that tasks in that scope can use it. Binding and unbinding your own bindings require **Developer or higher** on the target; a Maintainer / Owner can also unbind bindings created by others. Group bindings require the bot to be a member of that group.

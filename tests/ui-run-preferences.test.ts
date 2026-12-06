@@ -353,6 +353,18 @@ describe("field source chip", () => {
     })).toMatchObject({ kind: "inherit", value: "gpt-5-codex", layer: "群组 fe" });
   });
 
+  it("treats an ancestor of the selected subgroup as an inherited source", () => {
+    const subgroup = { ...base, scopeKind: "group" as const, scopeRef: "sample/platform/ui" };
+    expect(fieldSource({
+      ...subgroup,
+      effective: { value: "parent-model", source: { scopeKind: "group", scopeRef: "sample/platform" } },
+    })).toMatchObject({ kind: "inherit", value: "parent-model", layer: "群组 sample/platform" });
+    expect(fieldSource({
+      ...subgroup,
+      effective: { value: "same-group-model", source: { scopeKind: "group", scopeRef: subgroup.scopeRef } },
+    })).toEqual({ kind: "suppressed", dirty: false });
+  });
+
   it("tells a deployment file value apart from one someone set in the console", () => {
     // The system view merges models.json into perAgent, so a draft being
     // non-empty proves nothing about who chose it.
@@ -516,6 +528,22 @@ describe("run preference block", () => {
   it("says so when the group layer could not be included", () => {
     const html = renderForm({ effective: effectiveView({ groupPathMissing: true }) });
     expect(html).toContain("未包含群组层配置");
+    expect(html).not.toContain("gpt-5-codex");
+  });
+
+  it("renders inherited Agent, model and effort from a subgroup's ancestor", () => {
+    const source = { scopeKind: "group", scopeRef: "sample/platform" } as const;
+    const html = renderForm({
+      scopeKind: "group", scopeLabel: "sample/platform/ui",
+      view: view({ scopeKind: "group", scopeRef: "sample/platform/ui" }),
+      effective: effectiveView({
+        defaultAgent: { value: "claude", source },
+        perAgent: { claude: { model: { value: "parent-model", source }, effort: { value: "high", source } } },
+      }),
+    });
+    expect(html).toContain("沿用上层：Claude Code（群组 sample/platform）");
+    expect(html).toContain("沿用上层：parent-model（群组 sample/platform）");
+    expect(html).toContain("沿用上层：high（群组 sample/platform）");
   });
 
   it("offers a fixed list where one exists and free text where it does not", () => {
