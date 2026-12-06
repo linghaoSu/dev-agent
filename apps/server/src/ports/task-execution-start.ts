@@ -1,6 +1,5 @@
 import type { ExecutePromptOptions } from "@ci-agent/runner";
-import type { AxExecution, AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
-import type { SecretRedactor, Task } from "@ci-agent/shared";
+import type { AxExecutionIdentity, SecretRedactor, Task } from "@ci-agent/shared";
 import type { CredentialInjection } from "../credential-injection.ts";
 
 export interface TaskExecutionStartInput {
@@ -9,8 +8,8 @@ export interface TaskExecutionStartInput {
   stage: string;
   options: ExecutePromptOptions;
   injection?: CredentialInjection;
-  privateFiles?: AxPrivateFile[];
-  resumeExecution?: AxExecution;
+  privateFiles?: Array<{ path: string; content: Buffer | string; executable?: boolean }>;
+  resumeExecution?: AxExecutionIdentity;
   evidenceOnly?: true;
   tokenPhase?: string;
   withheldSecrets: readonly string[];
