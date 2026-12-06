@@ -16,6 +16,8 @@ For support, capture the authentication stage, provider, task state and a redact
 
 If a runner still has a deployment-wide login file or API key, have the credential owner add it in **Personal settings → My credentials**. For OAuth, use a fresh login where the runner supports it. This avoids running two copies of a rotating login session. See [Credentials](../guide/credentials) for the available methods.
 
+Legacy clients that send `source: "apiKey"` or `source: "oauth"` to `PUT /api/auth-sources/:agent` receive HTTP 410. Use the owner's credential flow to enter new native credentials.
+
 Verify the new credential, then select it under **Runner credential routing** at the project or group that uses that runner. Use a system binding only for credentials intended for deployment-wide fallback.
 
 The system authentication overview reports the effective system binding. A credential file left in a legacy directory does not make the runner appear configured there.

@@ -29,7 +29,6 @@ import type { TaskLaunchGate } from "./task-launch-request.ts";
 import { createProxyTaskTokenService, type ProxyTaskTokenService } from "./proxy-task-token.ts";
 import { createCopilotCredentialDelivery, type CredentialDelivery } from "./credential-delivery.ts";
 import type { DefaultAgentSelection } from "./default-agent.ts";
-import type { AuthConfigurableAgent } from "./agent-auth.ts";
 import { InteractiveLoginManager } from "./interactive-login.ts";
 import { WebhookInboxReplayer } from "./webhook-inbox.ts";
 import type { CopilotAuthManager } from "./provider-auth.ts";
@@ -289,14 +288,7 @@ export async function createServerApp({
   modulePorts: injectedModulePorts,
   gitlabBot,
 }: ServerAppDependencies): Promise<FastifyInstance> {
-  // AX only: a system credential write waits out (and blocks) any AX writer of
-  // the same native credential. Docker assembly omits the database and writes as before.
   const credentialLockDb = axCredentialLockDb ?? axCredentialDb;
-  const nativeCredentialWrite = async <T>(agent: AuthConfigurableAgent, write: () => Promise<T>): Promise<T> => {
-    if (!credentialLockDb) return write();
-    const { axNativeCredentialKey, withAxManualCredentialWrite } = await import("./runtime/ax/credentials/ax-credential-reservation.ts");
-    return withAxManualCredentialWrite(credentialLockDb, axNativeCredentialKey(agent), write);
-  };
   if (!launchGate) {
     // `preflightLaunch(undefined, ...)` admits unconditionally, so an assembly
     // path that forgets the gate turns a scoped deployment into one
@@ -456,7 +448,7 @@ export async function createServerApp({
   registerCredentialVerifyRoutes(fastify, { store, userAuth, interactiveLogin, verifyCredentialById });
 
   registerAuthSourceRoutes(fastify, {
-    config, store, userAuth, copilotAuth, systemPreference, nativeCredentialWrite, isAgentAuthManager,
+    config, store, userAuth, copilotAuth, systemPreference, isAgentAuthManager,
     resolveSystemCredentialRoute, systemCredentialRoutes, verifyCredentialById, runNativeProbe,
   });
 

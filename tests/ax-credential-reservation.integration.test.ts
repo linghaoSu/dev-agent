@@ -1019,35 +1019,6 @@ integration("AX credential persistent PostgreSQL exclusion", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  // The global HTTP auth writer (PUT /api/auth-sources/:agent writing the
-  // shared credential file) is the legacy file-based route; enforce answers it
-  // from system bindings instead. Legacy comparison case: retired with the
-  // legacy code (M8).
-  it("fences the global HTTP auth writer before effects and permits writes after confirmed release", async () => {
-    const f = await claimed("worker");
-    app = await credentialsApp({ store: f.store, axCredentialDb: first, managers: ["alice"] });
-    app.config.codexHome = path.join(root, "global-codex");
-    await mkdir(app.config.codexHome);
-    const file = path.join(app.config.codexHome, "auth.json");
-    await writeFile(file, "{}", { mode: 0o600 });
-    const claim = { ...f.input, key: axNativeCredentialKey("codex") };
-    const reservation = { ...claim, token: (await acquireAxCredentialReservation(second, claim))!.token };
-    const blocked = await app.app.inject({ method: "PUT", url: "/api/auth-sources/codex", headers: app.headers,
-      payload: { source: "oauth", value: "{}" } });
-    expect(blocked.statusCode).toBe(409);
-    expect(blocked.json().code).toBe("credential_in_use");
-    expect(blocked.json().error).toContain("凭证正在使用");
-    expect(await readFile(file, "utf8")).toBe("{}");
-    expect(await f.store.listAuditEvents({})).toEqual([]);
-    await bindAxCredentialExecution(first, reservation, await exit(f));
-    await writeAxReservedCredential(first, reservation, async () => {});
-    await releaseAxCredentialReservation(second, reservation);
-    const response = await app.app.inject({ method: "PUT", url: "/api/auth-sources/codex", headers: app.headers, payload: { source: "apiKey", value: "new-api-key" } });
-    expect(response.statusCode).toBe(200);
-    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ OPENAI_API_KEY: "new-api-key" });
-    expect(await first.axCredentialReservation.findUnique({ where: { key: claim.key } })).toBeNull();
-  });
-
   it("protects credential creation and both owner/admin HTTP deletes with the same native key", async () => {
     const f = await claimed("worker");
     app = await credentialsApp({ store: f.store, axCredentialDb: first, managers: ["alice"] });
