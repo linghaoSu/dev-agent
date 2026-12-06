@@ -16,7 +16,8 @@ import type { PrivateQuestionExecution, PrivateReviewQuestionTask } from "../../
 import { assertInjectionUnderEnforce, MissingCredentialInjectionError, resolveCredentialInjection, type CredentialInjection } from "../../../credential-injection.ts";
 import { AxDeterministicRefusalError, axRefusal } from "../task/refusal.ts";
 import { credentialServerDir } from "../../../credential-dirs.ts";
-import { codexApiKeyGatewayOverrides, providerResolvedFromTask, type ProviderResolvedRecord } from "../../../provider-config.ts";
+import { providerResolvedFromTask, type ProviderResolvedRecord } from "../../../provider-config.ts";
+import { matchesCodexApiKeyGatewayOverrides } from "../../../agents/codex/gateway-options.ts";
 import { prepareAxCredentialFiles } from "../credentials/ax-credential-files.ts";
 import { axProxyEnv } from "../../../runner-options.ts";
 import { persistAxCredentialRefresh, readAxCredentialRefresh, readAxExecutionCredentialTokens } from "../credentials/ax-credential-refresh.ts";
@@ -544,13 +545,9 @@ export async function runTaskAxProviderAgent(input: {
         const credential = await input.store.getCredential(resolved.credentialId);
         const token = input.options.env?.CODEX_API_KEY;
         const bound = token ? await createProxyTaskTokenService(input.store).resolve(token) : undefined;
-        const expected = codexApiKeyGatewayOverrides(input.config.publicBaseUrl, resolved.credentialId);
-        const actual = (input.options.codexConfigOverrides ?? []).filter(
-          (override) => !override.startsWith("model=") && !override.startsWith("model_reasoning_effort="),
-        );
         if (credential?.agent !== "codex" || credential.method !== "apikey" || credential.disabledReason !== undefined ||
             bound?.credentialId !== resolved.credentialId || bound.taskId !== task.id || bound.sessionId !== undefined ||
-            actual.length !== expected.length || expected.some((override) => !actual.includes(override)) ||
+            !matchesCodexApiKeyGatewayOverrides(input.options.codexConfigOverrides ?? [], input.config.publicBaseUrl, resolved.credentialId) ||
             input.options.volumeMounts?.length || privateFiles.some((file) => file.path.split("/").at(-1) === "auth.json")) {
           throw new Error("AX Codex API-key gateway launch does not match its credential and scoped token");
         }
