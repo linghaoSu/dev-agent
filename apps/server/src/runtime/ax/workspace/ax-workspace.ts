@@ -70,16 +70,50 @@ export async function initializeAxWorkspaceExecution(
   if (initialization.process.exitCode !== 0) throw new Error("AX workspace directory initialization failed");
 }
 
+export interface AxProjectReferenceSeedInput extends Omit<AxWorkspaceInput, "source" | "expectedHeadSha"> {
+  source: { kind: "project"; ownerId: string };
+  expectedHeadSha: string;
+  mountPath: string;
+  lockPath: string;
+}
+
+/** Call on the separately admitted writable preparer Guest. */
+export function prepareAxProjectReferenceSeedExecution(
+  guest: AxGuestClient, task: AxTaskRef, executionId: string, input: AxProjectReferenceSeedInput, signal?: AbortSignal,
+): Promise<AxExecution> {
+  assertAxProjectSource(input.source, input.project, input.expectedHeadSha);
+  const { mountPath, lockPath, ...checkout } = input;
+  return prepareWorkspaceCommand(guest, task, executionId, { mountPath, lockPath }, checkout, signal);
+}
+
+export async function readAxProjectReferenceSeedReceipt(
+  guest: AxGuestClient, execution: AxExecution,
+  expected: Pick<AxProjectReferenceSeedInput, "source" | "project" | "expectedHeadSha" | "lockPath">, signal?: AbortSignal,
+): Promise<{ lockSha256: string }> {
+  const receipt = await readWorkspaceReceipt(guest, execution, signal);
+  if (receipt.version !== 1 || receipt.taskId !== expected.source.ownerId || receipt.projectId !== expected.project.id ||
+      receipt.projectPath !== expected.project.pathWithNamespace || receipt.headSha !== expected.expectedHeadSha ||
+      receipt.lockPath !== expected.lockPath || typeof receipt.lockSha256 !== "string" || !/^[a-f0-9]{64}$/.test(receipt.lockSha256)) {
+    throw new Error("AX project seed receipt does not match the requested reference");
+  }
+  return { lockSha256: receipt.lockSha256 };
+}
+
 async function prepareWorkspaceCommand(
-  guest: AxGuestClient, task: AxTaskRef, executionId: string, command: "prepare" | "operate",
+  guest: AxGuestClient, task: AxTaskRef, executionId: string, command: "prepare" | "operate" | { mountPath: string; lockPath: string },
   input: AxWorkspaceInput | AxWorkspaceOperationInput, signal?: AbortSignal,
 ): Promise<AxExecution> {
   await initializeAxWorkspaceExecution(guest, task, executionId, signal);
   const executionRoot = path.posix.join(AX_WORKSPACE_ROOT, "state");
   const directory = axExecutionDirectory(executionRoot, executionId);
+  const receipt = path.posix.join(directory, "workspace.json");
+  const argv = typeof command === "string"
+    ? ["node", "/opt/ci-agent/ax-workspace.mjs", command, AX_WORKSPACE_ROOT, receipt]
+    : ["/bin/sh", "-c", 'exec node /opt/ci-agent/ax-workspace.mjs seed-project-reference "$1" "$2" > "$3"',
+      "seed-project-reference", command.mountPath, command.lockPath, receipt];
   return prepareAxExecution(guest, task, {
     executionId, workspace: executionRoot, cwd: AX_WORKSPACE_ROOT,
-    command: ["node", "/opt/ci-agent/ax-workspace.mjs", command, AX_WORKSPACE_ROOT, path.posix.join(directory, "workspace.json")],
+    command: argv,
     prompt: JSON.stringify(input), privateFiles: [], env: { HOME: path.posix.join(directory, "private") },
   }, signal);
 }
