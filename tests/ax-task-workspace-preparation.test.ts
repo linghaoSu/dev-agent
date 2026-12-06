@@ -11,7 +11,7 @@ import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 
 const lower = vi.hoisted(() => ({ upload: vi.fn(), receipt: vi.fn(), run: vi.fn() }));
-vi.mock("../apps/server/src/ax-workspace.ts", async (original) => ({ ...await original<object>(),
+vi.mock("../apps/server/src/runtime/ax/workspace/ax-workspace.ts", async (original) => ({ ...await original<object>(),
   prepareAxWorkspaceExecution: lower.upload, readAxPreparedWorkspace: lower.receipt }));
 vi.mock("../apps/server/src/runtime/ax/execution/checkpoint.ts", async (original) => ({ ...await original<object>(), runAxExecution: lower.run }));
 

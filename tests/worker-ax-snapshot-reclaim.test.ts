@@ -30,7 +30,7 @@ import type { AgentRunner } from "../packages/runner/src/agent-runner.ts";
 import { createEnforceWorker, defaultTaskHandlers } from "./helpers/enforce-worker.ts";
 
 const lower = vi.hoisted(() => ({ upload: vi.fn(), receipt: vi.fn(), run: vi.fn(), snapshot: vi.fn(), agent: vi.fn(), provider: vi.fn(), tokens: vi.fn() }));
-vi.mock("../apps/server/src/ax-workspace.ts", async (original) => ({ ...await original<object>(),
+vi.mock("../apps/server/src/runtime/ax/workspace/ax-workspace.ts", async (original) => ({ ...await original<object>(),
   prepareAxWorkspaceExecution: lower.upload, readAxPreparedWorkspace: lower.receipt }));
 vi.mock("../apps/server/src/runtime/ax/execution/checkpoint.ts", async (original) => ({ ...await original<object>(), runAxExecution: lower.run }));
 vi.mock("../apps/server/src/workspace-snapshot.ts", async (original) => ({ ...await original<object>(), prepareReviewViewSnapshot: lower.snapshot }));

@@ -5,7 +5,7 @@ import { uploadAxExecution, type AxExecutionUpload } from "@ci-agent/runner/src/
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
 
 import { axSandboxFailedToAllocateWorker, confirmAxResumeCapacityRejection } from "../runtime/ax/task/sandbox.ts";
-import { AX_WORKSPACE_ROOT, initializeAxWorkspaceExecution } from "../ax-workspace.ts";
+import { AX_WORKSPACE_ROOT, initializeAxWorkspaceExecution } from "../runtime/ax/workspace/ax-workspace.ts";
 import { assertAxCommitsSource, assertAxProjectSource, type AxCommitsSource, type AxProjectSource } from "../runtime/ax/workspace/ax-workspace-commits.ts";
 import type { AppConfig } from "../config.ts";
 import { scopedAxProjectAllowed } from "../launch-runner-support.ts";

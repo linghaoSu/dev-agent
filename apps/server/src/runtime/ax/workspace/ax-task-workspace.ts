@@ -15,7 +15,7 @@ import { axRefusal } from "../task/refusal.ts";
 import { fixedRevisionWorkspacePath } from "../../../workspace.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT, prepareAxWorkspaceExecution, prepareAxWorkspaceOperation,
   readAxPreparedWorkspace, readAxWorkspaceOperationResult,
-  type AxWorkspaceInput, type AxWorkspaceOperation, type AxWorkspaceOperationInput } from "../../../ax-workspace.ts";
+  type AxWorkspaceInput, type AxWorkspaceOperation, type AxWorkspaceOperationInput } from "./ax-workspace.ts";
 
 export interface AxTaskWorkspaceContext extends Omit<Parameters<typeof runAxExecution>[0], "execution" | "store"> {
   store: Pick<TaskQueueStore, "getTask" | "checkpointRunnerExecution">;

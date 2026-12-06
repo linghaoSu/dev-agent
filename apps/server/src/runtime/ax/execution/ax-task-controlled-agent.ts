@@ -21,7 +21,7 @@ import { acquireAxWorkspaceWriter, axAgentStageWriterClaim, findAxWorkspaceWrite
 import { AxAgentExecutionPendingError, AxMrWriterBusyError, taskAxAgentExecutionId } from "../../../ax-task-agent.ts";
 import { databaseClock, taskFromRow } from "../../../prisma-store.ts";
 import { sameAxExecution } from "./checkpoint.ts";
-import { AX_WORKSPACE_ROOT } from "../../../ax-workspace.ts";
+import { AX_WORKSPACE_ROOT } from "../workspace/ax-workspace.ts";
 import { taskControlHash, createTaskControlWriterHeadProof, failedFinalTurn, assertTaskControlTaskSnapshot, type PrismaTaskControlStore, type TaskControlState, type TaskControlAxMrWriteScope } from "../../../task-control.ts";
 import { taskWritesToRepo } from "../../../worker-support/issue-plan.ts";
 import { createTaskControlledStopAttestation, createTaskControlledFailureStopAttestation, createTaskControlledBootstrapFailureStopAttestation, assertTaskControlledBootstrapFailureStop, assertTaskControlledBootstrapFailureState, type TaskControlledStopAttestation,

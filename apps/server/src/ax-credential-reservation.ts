@@ -13,7 +13,7 @@ import { taskControlHash, type TaskControlState } from "./task-control.ts";
 import { hasTaskControlledRetentionState, isTaskControlledPrelaunch, assertTaskControlledBootstrapFailureStop, type TaskControlledRetentionRow } from "./task-controlled-retention.ts";
 import { AX_CONTROLLED_BACKEND_STOP_FIELD, assertAxControlledBackendStop } from "./ax-controlled-backend-stop.ts";
 import { axIssueWorkspaceWriterKey, axMergeRequestWriterKey, axNativeCredentialKey } from "./ax-credential-keys.ts";
-import { AX_WORKSPACE_EXECUTION_PREFIX } from "./ax-workspace.ts";
+import { AX_WORKSPACE_EXECUTION_PREFIX } from "./runtime/ax/workspace/ax-workspace.ts";
 
 // Key builders live in a leaf module so the controlled backend stop can use them
 // without importing this module (which imports the stop path back).

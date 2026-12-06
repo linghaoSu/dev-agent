@@ -20,7 +20,7 @@ import { axControlClientOptions, axGuestClientOptions } from "./runtime/ax/clien
 import { AxToolSandboxInvocation } from "./container-exec/ax-tool-sandbox-invocation.ts";
 import { sweepAxToolSandboxRetirement } from "./container-exec/ax-tool-sandbox-retirement.ts";
 import { AxToolSandboxStore } from "./container-exec/ax-tool-sandbox-store.ts";
-import { prepareAxWorkspaceExecution, readAxPreparedWorkspace } from "./ax-workspace.ts";
+import { prepareAxWorkspaceExecution, readAxPreparedWorkspace } from "./runtime/ax/workspace/ax-workspace.ts";
 import { createScopedAxToolRunner } from "./container-exec/ax-tool.ts";
 import { createAxRunner } from "./runtime/ax/agent-runner.ts";
 

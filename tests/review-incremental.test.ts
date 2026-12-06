@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentRunner } from "../packages/runner/src/index.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 import { buildAxReviewCodeIndexes } from "../apps/server/src/runtime/ax/review/ax-review-code-index.ts";
-import { AX_WORKSPACE_ROOT } from "../apps/server/src/ax-workspace.ts";
+import { AX_WORKSPACE_ROOT } from "../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { Worker, type WorkerAxRuntime } from "../apps/server/src/worker.ts";
 import type { Task } from "../packages/shared/src/index.ts";

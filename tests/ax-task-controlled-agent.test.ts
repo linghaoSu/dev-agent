@@ -13,7 +13,7 @@ import { assertControlledRuntimeTransition, prepareControlledRuntime, type Contr
 import { codexBridgeBindingHash } from "../packages/runner/src/codex-controlled-bridge.ts";
 import { syntheticBootstrapFailureRecord } from "./helpers/controlled-bootstrap-failure.ts";
 import { syntheticBirth, syntheticIsolationPolicy, syntheticIsolationRecord } from "./helpers/controlled-runtime-fixture.ts";
-import { AX_WORKSPACE_ROOT } from "../apps/server/src/ax-workspace.ts";
+import { AX_WORKSPACE_ROOT } from "../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
 import { createTaskControlledBootstrapFailureStopAttestation } from "../apps/server/src/task-controlled-retention.ts";
 import { createTaskRedactor } from "../packages/shared/src/secret-redaction.ts";
 

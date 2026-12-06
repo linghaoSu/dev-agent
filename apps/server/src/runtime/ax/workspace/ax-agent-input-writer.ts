@@ -40,7 +40,7 @@ import type { AgentInputWriter } from "../../../ports/task-handler.ts";
 import { AX_INPUT_STAGING_DIRECTORY, AX_PLATFORM_INPUT_DIRECTORY, assertAxInputSize, assertAxInstallInputs,
   axPlatformInputFile, axPlatformInputWorkspacePath, axPlatformPreparationMatches, type AxInstallInputsOperation, type AxPlatformInputTrigger } from "./ax-agent-inputs.ts";
 import { operateTaskAxWorkspace, readClaimedAxWorkspaceTask, recoverAxPlatformInputInstall, type AxTaskWorkspaceContext } from "./ax-task-workspace.ts";
-import { AX_WORKSPACE_ROOT } from "../../../ax-workspace.ts";
+import { AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
 import { isAxReadOnlySnapshotTask } from "./ax-workspace-writer.ts";
 
 /**
