@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/ax-reference-component-set.yml
-      - fixtures/ax-reference-index/operator-template_test.go
+      - fixtures/ax-reference-component-set/operator-template_test.go
       - scripts/ax-project-reference-template.mjs
       - scripts/build-substrate-images.sh
       - scripts/verify-substrate-reference-oci.sh
@@ -56,7 +56,7 @@ jobs:
           BUCKET_NAME: ate-snapshots
         run: |
           set -euo pipefail
-          cp fixtures/ax-reference-index/operator-template_test.go .substrate-source/internal/e2e/suites/combinedvolumes/
+          cp fixtures/ax-reference-component-set/operator-template_test.go .substrate-source/internal/e2e/suites/combinedvolumes/
           cd .substrate-source
           hack/run-e2e.sh ./internal/e2e/suites/combinedvolumes -run '^TestOperatorProjectReferenceTemplate$' -count=1 \
             2>&1 | tee ../substrate-build/operator-reference-template.txt
