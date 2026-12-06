@@ -446,9 +446,10 @@ describe("DockerAgentRunner process commands", () => {
     const process = new DockerAgentRunner().startInteractive({
       taskId: "session-proof", agent: "claude", projectPath: "sample/project",
       runnerImage: "runner:optional", workspaceContainerPath: "/work",
-      containerName, executables: { claude: "/opt/custom/claude" },
+      containerName, command: ["/opt/custom/claude", "--model", "fixture-model"],
     });
     expect(spawnArgs()).toContain("command -v /opt/custom/claude");
+    expect(spawnArgs()).toContain("--model fixture-model");
     const marker = spawnArgs().match(/(CI_AGENT_EXEC_[a-f0-9]+)_found/)?.[1];
     expect(marker).toBeDefined();
     const output = vi.fn();

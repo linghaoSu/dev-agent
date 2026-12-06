@@ -25,10 +25,8 @@ export interface InteractiveSessionOptions {
   containerName?: string;
   workspaceHostPath?: string;
   workspaceContainerPath?: string;
-  /** Per-launch `-c` overrides for codex; see RunnerCommandOptions. */
-  codexConfigOverrides?: string[];
-  /** Extra CLI flags for claude/opencode (see RunnerCommandOptions.extraArgs). */
-  extraArgs?: string[];
+  /** Complete interactive argv, executable included. */
+  command?: string[];
 }
 
 /**

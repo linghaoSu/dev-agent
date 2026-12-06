@@ -572,15 +572,7 @@ export class DockerAgentRunner implements AgentRunner {
     const startupMarker = "CI_AGENT_EXEC_" + randomBytes(16).toString("hex");
     const terminalCommand = options.nativeTerminal ? buildDockerInteractiveRunnerCommand : buildInteractiveRunnerCommand;
     const command = terminalCommand(
-      buildRunnerCommand({
-        agent: options.agent,
-        mode: "interactive",
-        workspace,
-        supportsYolo: true,
-        executable: options.executables?.[options.agent],
-        codexConfigOverrides: options.codexConfigOverrides,
-        extraArgs: options.extraArgs,
-      }),
+      resolveInteractiveAgentCommand(options, workspace),
       workspace, startupMarker,
     );
     // `secretEnv` reaches only new containers: the exec form
@@ -868,12 +860,9 @@ export class DockerAgentRunner implements AgentRunner {
     name = mode === "nonInteractive" ? executionNameOf(options) : options.taskId,
   ): DockerInvocation {
     const workspace = resolveWorkspaceContainerPath(options);
-    const command = buildRunnerCommand(mode === "nonInteractive" ? {
-      ...options, mode, workspace, supportsYolo: true, executable: options.executables?.[options.agent],
-    } : {
-      agent: options.agent, mode, workspace, supportsYolo: true, executable: options.executables?.[options.agent],
-      codexConfigOverrides: options.codexConfigOverrides, extraArgs: options.extraArgs,
-    });
+    const command = mode === "nonInteractive"
+      ? buildRunnerCommand({ ...options, mode, workspace, supportsYolo: true, executable: options.executables?.[options.agent] })
+      : resolveInteractiveAgentCommand(options, workspace);
     const browser = mode === "nonInteractive" && "playwrightBrowser" in options ? options.playwrightBrowser : undefined;
     const browserDir = options.env?.BROWSER_TASK_ARTIFACT_DIR;
     if (browser && (options.containerName || options.dockerNetwork !== "none" || !browserDir
@@ -1531,6 +1520,16 @@ function staleImageReason(
     return `retained container runs a stale ${expected.runnerImage} (${inspected.imageId.slice(0, 19)}); the tag now points at ${expectedImageId.slice(0, 19)}`;
   }
   return undefined;
+}
+
+function resolveInteractiveAgentCommand(options: InteractiveSessionOptions, workspace: string): string[] {
+  return options.command ?? buildRunnerCommand({
+    agent: options.agent,
+    mode: "interactive",
+    workspace,
+    supportsYolo: true,
+    executable: options.executables?.[options.agent],
+  });
 }
 
 function resolveWorkspaceContainerPath(options: { workspaceContainerPath?: string }): string {
