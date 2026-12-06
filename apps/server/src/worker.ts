@@ -3,7 +3,7 @@ import type { ProfileInjectionRecord } from "@ci-agent/shared";
 import path from "node:path";
 import { hostAgentInputWriter } from "./agent-input-writer.ts";
 import { GitLabClient, GitLabRequestError, type CreateDraftMergeRequestRequest, type GitLabCreatedMergeRequest } from "@ci-agent/gitlab";
-import { RetainedDockerExecUnconfirmedError, type AgentRunner, type BatchExecutionOptions, type ExecutePromptOptions } from "@ci-agent/runner";
+import { TaskExecutionUnconfirmedError, type AgentRunner, type BatchExecutionOptions, type ExecutePromptOptions } from "@ci-agent/runner";
 import { codexForkFrameForOutput, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
 import { usesDockerPlaywright } from "./docker-playwright-preview.ts";
@@ -2667,7 +2667,7 @@ export class Worker {
       await this.store.addLog(task.id, "system", `${prefix}: ${message}`);
       return;
     }
-    if (!admitted.ax && error instanceof RetainedDockerExecUnconfirmedError && currentTask.status === "RUNNING") {
+    if (!admitted.ax && error instanceof TaskExecutionUnconfirmedError && currentTask.status === "RUNNING") {
       await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { errorMessage: message });
       return;
     }

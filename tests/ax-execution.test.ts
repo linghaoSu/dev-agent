@@ -10,6 +10,7 @@ import path from "node:path";
 import * as grpc from "@grpc/grpc-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { TaskExecutionUnconfirmedError } from "../packages/runner/src/agent-runner.ts";
 import { AxGuestClient, loadAxGuestServiceDefinition, type AxProcess } from "../packages/runner/src/ax/guest.ts";
 import { prepareAxExecution, prepareAxAgentExecution, planAxInteractiveExecution } from "../packages/runner/src/ax/execution.ts";
 import { buildRunnerCommand } from "../packages/runner/src/commands.ts";
@@ -379,7 +380,9 @@ describe("AX execution checkpoint coordinator", () => {
     const unknown = (await input.store.getTask(input.taskId))!.runnerExecution;
     expect(unknown).toMatchObject({ phase: "unconfirmed" });
     await vi.waitFor(async () => expect(await readFile(path.join(fileRoot, "effects"), "utf8")).toBe("once"), fixtureWait);
-    await expect(runAxExecution(input)).rejects.toThrow("start is unconfirmed");
+    const unconfirmed = runAxExecution(input);
+    await expect(unconfirmed).rejects.toBeInstanceOf(TaskExecutionUnconfirmedError);
+    await expect(unconfirmed).rejects.toThrow("start is unconfirmed");
     expect((await input.store.getTask(input.taskId))!.runnerExecution).toEqual(unknown);
     expect(starts).toHaveBeenCalledTimes(1);
     await writeFile(path.join(fileRoot, "release"), "continue");

@@ -6,7 +6,7 @@ import { validateAxTaskRef, type AxTaskRef } from "./client.ts";
 import { AxGuestClient, type AxOutputOffsets } from "./guest.ts";
 import { buildCodexEvidenceCommand, buildRunnerCommand, type RunnerCommandOptions } from "../commands.ts";
 import { buildGitLabAuthPreflightRunnerCommand, buildInteractiveRunnerCommand, playwrightTaskOwnerArgs } from "../launch-command.ts";
-import type { RunnerPlaywrightPolicy } from "../agent-runner.ts";
+import { TaskExecutionUnconfirmedError, type RunnerPlaywrightPolicy } from "../agent-runner.ts";
 import { withAxNodeGypCache } from "./node-gyp-cache.ts";
 export { axNodeGypCacheInitialization, withAxNodeGypCache } from "./node-gyp-cache.ts";
 
@@ -281,7 +281,7 @@ export async function followAxExecution(
   const followed = await guest.followProcess(execution.task, processId, options);
   const result = await recoverAxExecution(guest, execution, { ...options, offsets: followed.offsets });
   if (!result || result.exitCode !== followed.process.exitCode) {
-    throw new Error("AX process exited without a matching durable execution result; execution is unconfirmed");
+    throw new TaskExecutionUnconfirmedError("AX process exited without a matching durable execution result; execution is unconfirmed");
   }
   return result;
 }

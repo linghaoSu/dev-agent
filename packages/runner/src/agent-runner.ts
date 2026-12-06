@@ -84,6 +84,9 @@ export interface RunnerEvents {
  */
 export type RunnerBackend = "docker" | "ax" | "sandbox";
 
+/** A task may have started, but the runtime cannot verify its outcome yet. */
+export class TaskExecutionUnconfirmedError extends Error {}
+
 export class InteractiveExecutableUnavailableError extends Error {
   constructor() {
     super("The runner cannot find the selected agent executable. Configure a runner image or a working executable for this agent.");
