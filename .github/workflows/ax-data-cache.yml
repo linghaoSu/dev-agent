@@ -592,6 +592,12 @@ jobs:
             ]}]' > "$receipt/bootstrap-counter-pods.json" || true
           timeout 30s go run ./cmd/kubectl-ate --context="$KUBECTL_CONTEXT" get actors -a ate-golden -o json |
             jq '[.actors[] | .status.state]' > "$receipt/bootstrap-golden-actors.json" || true
+          # The pinned control plane emits normalized operation and failure labels for Actor crashes.
+          kubectl --context "$KUBECTL_CONTEXT" --request-timeout=10s -n ate-system \
+            logs -l app=ate-api-server -c ate-api-server --tail=500 |
+            jq -Rn '[inputs | fromjson? | select(.msg == "Actor crashed" and .["ate.atespace"] == "ate-golden") |
+              {operation: .["ate.actor.operation.name"], reason: .["ate.failure.reason"], domain: .["ate.failure.domain"]}]' \
+            > "$receipt/bootstrap-golden-crash-reasons.json" || true
       - name: Delete the disposable Kind cluster
         if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
         working-directory: substrate
