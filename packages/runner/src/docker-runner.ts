@@ -165,6 +165,7 @@ export class DockerAgentRunner implements AgentRunner {
     private readonly retainedEngine?: RetainedDockerEngine,
     private readonly observeBoundRetainedExec?: ObserveBoundRetainedExec,
     private readonly captureBoundRetainedExec?: BoundRetainedExecCapture,
+    private readonly cancelSavedRetainedExec?: (taskId: string) => Promise<void>,
   ) {}
 
   /**
@@ -802,9 +803,9 @@ export class DockerAgentRunner implements AgentRunner {
   }
 
   async cancelTask(taskId: string, reason = "Task cancelled"): Promise<void> {
-    for (const handle of [...(this.activeExecutions.get(taskId) ?? [])]) {
-      handle.cancel(reason);
-    }
+    const active = [...(this.activeExecutions.get(taskId) ?? [])];
+    for (const handle of active) handle.cancel(reason);
+    if (!active.length) await this.cancelSavedRetainedExec?.(taskId);
   }
 
   async stopPersistentContainer(containerName: string): Promise<void> {

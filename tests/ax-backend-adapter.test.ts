@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
 import { inertSecretRedactor, type Task } from "../packages/shared/src/index.ts";
-import { createAxBackend } from "../apps/server/src/ax-backend.ts";
+import { createAxBackend } from "../apps/server/src/runtime/ax/ax-backend.ts";
 import type { CredentialDelivery } from "../apps/server/src/credential-delivery.ts";
 
 const h = vi.hoisted(() => ({

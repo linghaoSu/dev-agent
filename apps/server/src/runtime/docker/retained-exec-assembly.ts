@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { DockerAgentRunner, type BoundRetainedExecCapture, type ObserveBoundRetainedExec } from "@ci-agent/runner";
+import { runnerTaskPidFile } from "@ci-agent/runner/src/launch-command.ts";
 import { localPrivateDockerEngineId, permitsDefaultLocalDockerEndpoint } from "@ci-agent/runner/src/docker-private-evidence.ts";
 import { inertSecretRedactor } from "@ci-agent/shared";
 import type { ReviewExecutionReceiptResult } from "../../ports/task-execution-recovery.ts";
@@ -13,12 +14,46 @@ import type { DockerRetainedExecutionIntent } from "../../store.ts";
 import { createLocalDockerControlledDriver } from "../../task-control-runtime.ts";
 import { consumeRetainedExecReceipt, createRetainedExecTextDecoder } from "./retained-exec-consumption.ts";
 import { captureRetainedExecThroughSocket, retainedExecCaptureHandler } from "./retained-exec-capture.ts";
-import { createRetainedExecReceipts, observeRetainedExecReceipt, type RetainedExecBinding } from "./retained-exec-receipt.ts";
+import { createRetainedExecReceipts, observeRetainedExecReceipt, retainedExecCommandHash, type RetainedExecBinding } from "./retained-exec-receipt.ts";
 
 const socket = "/var/run/docker.sock";
 const spoolName = ".docker-retained-exec-v2";
 const readDockerCli = promisify(execFile);
 type RetainedIntent = DockerRetainedExecutionIntent & { execId: string; commandHash: string };
+
+// Docker exposes the Exec's host PID, while the task PID file and /proc read
+// here use the retained container's namespace. Bind the file's process to
+// the exact parent command, which includes this task's private launch path.
+const stopRetainedTask = String.raw`
+const { readFileSync } = require("node:fs");
+const { createHash } = require("node:crypto");
+const [pidFile, parentHash] = process.argv.slice(1);
+const disappears = error => error.code === "ENOENT" || error.code === "ESRCH";
+function identity(pid) {
+  const stat = readFileSync("/proc/" + pid + "/stat", "utf8");
+  const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(/\s+/);
+  return { parent: Number(fields[1]), birth: fields[19] };
+}
+async function stop() {
+  const pid = Number(readFileSync(pidFile, "utf8").trim());
+  if (!Number.isSafeInteger(pid) || pid <= 1) return;
+  const original = identity(pid);
+  if (original.parent <= 1) return;
+  const wrapper = identity(original.parent);
+  const args = readFileSync("/proc/" + original.parent + "/cmdline", "utf8").split("\0");
+  if (args.pop() !== "" || createHash("sha256").update(JSON.stringify(args)).digest("hex") !== parentHash) return;
+  function matches() {
+    const now = identity(pid);
+    return now.parent === original.parent && now.birth === original.birth &&
+      identity(original.parent).birth === wrapper.birth;
+  }
+  if (!matches()) return;
+  process.kill(pid, "SIGTERM");
+  await new Promise(resolve => setTimeout(resolve, 2000));
+  if (matches()) process.kill(pid, "SIGKILL");
+}
+stop().catch(error => { if (!disappears(error)) process.exitCode = 1; });
+`;
 
 function receiptBinding({ taskId, runOwner: originalOwner, containerId, imageId, execId, commandHash, workspacePath, headSha }: RetainedIntent): RetainedExecBinding {
   return { taskId, originalOwner, containerId, imageId, execId, commandHash, workspacePath, headSha };
@@ -155,20 +190,38 @@ export async function prepareDockerRetainedExecAssembly(input: {
     return updated === 1;
   }
 
-  async function readTerminalBinding(taskId: string, originalOwner?: string): Promise<RetainedExecBinding | undefined> {
+  async function readTerminalBinding(taskId: string, originalOwner?: string, cancelledOnly = false): Promise<RetainedExecBinding | undefined> {
     const [row] = await db.$queryRaw<Array<{ intent: RetainedIntent }>>`
       SELECT "dockerRetainedExecutionJson" AS intent FROM "Task" WHERE id = ${taskId}
         AND status IN ('COMPLETED', 'COMPLETED_WITH_POLICY_VIOLATION', 'FAILED', 'FAILED_POLICY',
           'CANCELLED', 'SUPERSEDED', 'BLOCKED_AUTH', 'BLOCKED_CREDENTIAL_SCOPE')
         AND trigger = 'SLASH_REVIEW' AND agent = 'codex'
+        AND (NOT ${cancelledOnly} OR status = 'CANCELLED')
         AND "dockerRetainedExecutionJson"->>'taskId' = ${taskId}
         AND (${originalOwner ?? null}::text IS NULL OR "dockerRetainedExecutionJson"->>'runOwner' = ${originalOwner ?? null}::text)
         AND "dockerRetainedExecutionJson" ? 'execId'`;
     if (row?.intent.taskId === taskId) return receiptBinding(row.intent);
   }
 
+  async function cancelSavedRetainedExec(taskId: string) {
+    const binding = await readTerminalBinding(taskId, undefined, true);
+    if (!binding) return;
+    const execution = await engine.inspectExec(binding.execId);
+    if (!execution.Running) return;
+    const container = await engine.inspectContainer(binding.containerId);
+    if (execution.ID !== binding.execId || execution.ContainerID !== container.Id || container.Id !== binding.containerId ||
+        container.Image !== binding.imageId ||
+        retainedExecCommandHash([execution.ProcessConfig.entrypoint, ...execution.ProcessConfig.arguments]) !== binding.commandHash) {
+      throw new Error("Cancelled Docker execution identity is unconfirmed");
+    }
+    const stop = await engine.createExec(binding.containerId,
+      ["node", "-e", stopRetainedTask, runnerTaskPidFile(taskId), binding.commandHash], "/", false, true);
+    await engine.runAttached(stop);
+    if ((await engine.inspectExec(binding.execId)).Running) throw new Error("Cancelled Docker execution is still running");
+  }
+
   return {
-    runner: new DockerAgentRunner(undefined, engine, observe, capture),
+    runner: new DockerAgentRunner(undefined, engine, observe, capture, cancelSavedRetainedExec),
     async listenForCapture(signal: AbortSignal) {
       // Compose runs one capture process for this private spool. Unlink the
       // socket left behind if that service was stopped ungracefully.

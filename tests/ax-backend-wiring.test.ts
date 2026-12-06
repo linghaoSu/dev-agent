@@ -37,7 +37,7 @@ describe("loadAxBackend (startup-steps.ts)", () => {
     vi.resetModules();
     const loaded = vi.fn();
     const createAxBackend = vi.fn(async () => ({ runner: "ax-runner" }));
-    vi.doMock("../apps/server/src/ax-backend.ts", () => {
+    vi.doMock("../apps/server/src/runtime/ax/ax-backend.ts", () => {
       loaded();
       return { createAxBackend };
     });
@@ -63,7 +63,7 @@ describe("loadAxBackend (startup-steps.ts)", () => {
       await expect(loadAxBackend(rollout, store, { credentialDelivery })).resolves.toEqual({ runner: "ax-runner" });
       expect(createAxBackend).toHaveBeenLastCalledWith(rollout, store, { credentialDelivery });
     } finally {
-      vi.doUnmock("../apps/server/src/ax-backend.ts");
+      vi.doUnmock("../apps/server/src/runtime/ax/ax-backend.ts");
       vi.resetModules();
     }
   });
@@ -112,14 +112,14 @@ describe("server entry point AX wiring (index.ts syntax tree)", () => {
     for (const name of ["index.ts", "startup-steps.ts"]) {
       const file = await parse(name);
       const staticImports = file.statements.filter((statement) =>
-        ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier) && statement.moduleSpecifier.text === "./ax-backend.ts");
+        ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier) && statement.moduleSpecifier.text === "./runtime/ax/ax-backend.ts");
       expect(staticImports, name).toEqual([]);
     }
   });
 
   it("enters the AX module graph through exactly one dynamic import, inside loadAxBackend, which index.ts calls once", async () => {
     const isAxDynamicImport = (call: ts.CallExpression) =>
-      call.expression.kind === ts.SyntaxKind.ImportKeyword && firstStringArgument(call) === "./ax-backend.ts";
+      call.expression.kind === ts.SyntaxKind.ImportKeyword && firstStringArgument(call) === "./runtime/ax/ax-backend.ts";
     expect(callsMatching(await parse("index.ts"), isAxDynamicImport)).toHaveLength(0);
     expect(callsMatching(await parse("startup-steps.ts"), isAxDynamicImport)).toHaveLength(1);
     expect(callsMatching(await parse("index.ts"), (call) => calleeText(call) === "loadAxBackend")).toHaveLength(1);

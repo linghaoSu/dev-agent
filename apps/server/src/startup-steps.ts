@@ -117,7 +117,7 @@ export function workerCredentialHooks(credentialGateDeps: CredentialGateDependen
   };
 }
 
-type AxBackend = Awaited<ReturnType<typeof import("./ax-backend.ts")["createAxBackend"]>>;
+type AxBackend = Awaited<ReturnType<typeof import("./runtime/ax/ax-backend.ts")["createAxBackend"]>>;
 
 /**
  * Only when AX is configured: as the main backend (RUNNER_BACKEND=ax), or for the
@@ -134,6 +134,6 @@ export async function loadAxBackend(
   deps: { credentialDelivery: CredentialDelivery },
 ): Promise<AxBackend | undefined> {
   return config.ax
-    ? await (await import("./ax-backend.ts")).createAxBackend(config, store, { credentialDelivery: deps.credentialDelivery })
+    ? await (await import("./runtime/ax/ax-backend.ts")).createAxBackend(config, store, { credentialDelivery: deps.credentialDelivery })
     : undefined;
 }

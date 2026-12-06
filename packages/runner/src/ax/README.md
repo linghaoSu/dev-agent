@@ -19,7 +19,7 @@ tests (`tests/ax-client.test.ts`, `tests/ax-guest.test.ts`).
 
 `client.ts`, `guest.ts`, `substrate-read.ts`, `execution.ts`, `interactive.ts`
 and `node-gyp-cache.ts` are not exported through the default Docker runner
-entrypoint. The server loads them only through `apps/server/src/ax-backend.ts`
+entrypoint. The server loads them only through `apps/server/src/runtime/ax/ax-backend.ts`
 when `RUNNER_BACKEND=ax`; Docker Compose deployments never import them.
 
 `docker/ax-runner.Dockerfile` builds the pinned upstream `ax-task-runner`, which

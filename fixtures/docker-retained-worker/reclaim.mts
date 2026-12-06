@@ -10,6 +10,7 @@ import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/inde
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
 import type { CredentialAttributionWithMethod } from "../../apps/server/src/credential-gate.ts";
+import { cancelMergeRequestReviewTask } from "../../apps/server/src/http/task-enqueue.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { createLocalDockerControlledDriver } from "../../apps/server/src/task-control-runtime.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
@@ -213,8 +214,8 @@ async function runWorker(root: string, origin: string, image: string, taskId: st
   }
 }
 
-async function observe<T>(label: string, read: () => Promise<T | undefined>): Promise<T> {
-  const deadline = Date.now() + 35_000;
+async function observe<T>(label: string, read: () => Promise<T | undefined>, timeoutMs = 35_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
   do {
     const result = await read();
     if (result !== undefined) return result;
@@ -499,6 +500,33 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
       const receipt = mode === "start-reply-loss" ? "dropped-exec-start" : "dropped-exec-stream";
       assert.equal(await readFile(join(root, receipt), "utf8"), stored.execId);
       console.log(`Ordinary Docker Worker retained one live Engine Exec after ${mode}`);
+      if (mode === "start-reply-loss") {
+        // The API handles cancellation in a process without the former Worker's handles.
+        const assembly = await prepareDockerRetainedExecAssembly({ workspaceRoot: join(root, "workspaces"), db: storeClient });
+        assert(assembly);
+        const apiRunner = assembly.runner;
+        const cancelQueue = createTaskQueue(undefined);
+        try {
+          const config = loadConfig({ GITLAB_URL: git.origin, GITLAB_FE_PR_TOKEN: "synthetic-retained-token",
+            WORKSPACE_ROOT: join(root, "workspaces") });
+          assert(await cancelMergeRequestReviewTask(retained, store, cancelQueue, undefined, apiRunner, config));
+          const cancelled = await store.getTask(task.id);
+          assert.equal(cancelled?.status, "CANCELLED");
+          assert.equal(cancelled?.runOwner, undefined);
+          assert.equal(await store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", original.owner, { status: "COMPLETED" }), undefined);
+          const stopped = await observe("cancelled review's original Engine Exec to stop", async () => {
+            const current = await engine.inspectExec(stored.execId);
+            return current.Running ? undefined : current;
+          }, 8_000);
+          assert.equal(stopped.ID, stored.execId);
+          assert.equal(stopped.ContainerID, original.id);
+          assert.equal((await engine.inspectContainer(original.id)).State.Running, true);
+          assert.equal(docker("exec", original.id, "cat", "/tmp/retained-worker-starts"), original.lines);
+          console.log("Ordinary Docker review cancellation stopped the original Exec after loss of the Start reply");
+        } finally {
+          await cancelQueue.close();
+        }
+      }
       return;
     }
     console.log(JSON.stringify({ ordinaryRetainedWorker: true, liveOwnerRefused: true, firstWorkerKilled: true,
