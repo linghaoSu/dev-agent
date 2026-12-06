@@ -1,8 +1,8 @@
 diff --git a/cmd/ateapi/internal/controlapi/actor_template.go b/cmd/ateapi/internal/controlapi/actor_template.go
-index 0de51c6..3bf9b4c 100644
+index 0de51c6..8b396a0 100644
 --- a/cmd/ateapi/internal/controlapi/actor_template.go
 +++ b/cmd/ateapi/internal/controlapi/actor_template.go
-@@ -172,12 +172,32 @@ func (s *RPCService) deleteActorTemplate(ctx context.Context, req *ateapipb.Dele
+@@ -172,12 +172,35 @@ func (s *RPCService) deleteActorTemplate(ctx context.Context, req *ateapipb.Dele
  	}
  
  	templateRef := resources.ActorTemplateRefFromObjectRef(req.GetActorTemplate())
@@ -23,6 +23,9 @@ index 0de51c6..3bf9b4c 100644
 +		if errors.Is(err, store.ErrNotFound) {
 +			return nil, status.Errorf(codes.NotFound, "ActorTemplate %s not found", templateRef)
 +		}
++		if errors.Is(err, store.ErrUIDConflict) {
++			return nil, status.Error(codes.FailedPrecondition, "ActorTemplate incarnation changed before deletion")
++		}
 +		return nil, err
 +	}
  	// Serialize cleanup against golden actor/tag creation by the reconciler.
@@ -36,7 +39,7 @@ index 0de51c6..3bf9b4c 100644
  	tmpl, err := s.impl.GetActorTemplate(ctx, templateRef)
  	if errors.Is(err, store.ErrNotFound) {
  		return nil, status.Errorf(codes.NotFound, "ActorTemplate %s not found", templateRef)
-@@ -186,8 +206,8 @@ func (s *RPCService) deleteActorTemplate(ctx context.Context, req *ateapipb.Dele
+@@ -186,8 +209,8 @@ func (s *RPCService) deleteActorTemplate(ctx context.Context, req *ateapipb.Dele
  		return nil, err
  	}
  	precondition := store.PreconditionFrom(tmpl)
@@ -47,7 +50,7 @@ index 0de51c6..3bf9b4c 100644
  	}
  	goldenRef := &ateapipb.ObjectRef{Atespace: resources.GoldenActorAtespace, Name: tmpl.GetMetadata().GetUid()}
  	if _, err := s.DeleteActor(ctx, &ateapipb.DeleteActorRequest{Actor: goldenRef, AnyState: true}); err != nil && status.Code(err) != codes.NotFound {
-@@ -215,6 +235,41 @@ func (s *RPCService) deleteActorTemplate(ctx context.Context, req *ateapipb.Dele
+@@ -215,6 +238,41 @@ func (s *RPCService) deleteActorTemplate(ctx context.Context, req *ateapipb.Dele
  	return deleted, nil
  }
  
