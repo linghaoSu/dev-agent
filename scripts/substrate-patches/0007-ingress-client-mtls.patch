@@ -1,21 +1,30 @@
 diff --git a/cmd/atenet/internal/router/cmd.go b/cmd/atenet/internal/router/cmd.go
-index d01dca4c..19baebea 100644
+index d01dca4..8f0ea08 100644
 --- a/cmd/atenet/internal/router/cmd.go
 +++ b/cmd/atenet/internal/router/cmd.go
-@@ -59,6 +59,8 @@ func NewRouterCmd() *cobra.Command {
+@@ -59,6 +59,9 @@ func NewRouterCmd() *cobra.Command {
  	cmd.Flags().DurationVar(&cfg.HealthInterval, "health-interval", 1*time.Second, "Interval for checking health of dependent services")
  	cmd.Flags().IntVar(&cfg.HttpsPort, "port-https", 8443, "TCP port for HTTPS workload traffic entering through the router dataplane")
  	cmd.Flags().StringVar(&cfg.EnvoyCertPath, "envoy-cert-path", "", "Path to the Envoy certificate file.")
 +	cmd.Flags().StringVar(&cfg.IngressClientCAPath, "ingress-client-ca-file", "", "PEM CA bundle every ingress client certificate must chain to. When set, ingress listeners require a client certificate and the plaintext HTTP/CONNECT ingress listeners are not served. Empty (the default) leaves ingress unauthenticated: any caller that can reach it may address any actor by its ate-target-actor header")
 +	cmd.Flags().StringVar(&cfg.IngressClientURISAN, "ingress-client-uri-san", "", "Exact URI SAN an ingress client certificate must carry; requires --ingress-client-ca-file. Empty accepts any certificate from that CA")
++	cmd.Flags().StringVar(&cfg.IngressClientSource, "ingress-client-source", "", "Exact directly connected IPv4 or IPv6 address allowed on the mTLS ingress listeners")
  	cmd.Flags().StringVar(&cfg.UpstreamCredentialBundlePath, "upstream-credential-bundle", "/run/podidentity.podcert.ate.dev/credential-bundle.pem", "PEM credential bundle (cert+key) the router presents as the client cert when dialing the actor's atunnel ingress server over mTLS. Empty disables upstream mTLS (legacy plaintext pod-IP:80).")
  	cmd.Flags().StringVar(&cfg.UpstreamTrustBundlePath, "upstream-trust-bundle", "/run/podidentity.podcert.ate.dev/trust-bundle.pem", "PEM trust bundle used to validate the actor's atunnel ingress server certificate.")
  	cmd.Flags().StringVar(&cfg.UpstreamSpiffePrefix, "upstream-spiffe-prefix", "spiffe://cluster.local/", "SPIFFE URI SAN prefix (trust domain) the actor's atunnel server cert must match. Empty falls back to default SAN check against the dialed pod IP (which SPIFFE-only certs never match).")
 diff --git a/cmd/atenet/internal/router/config.go b/cmd/atenet/internal/router/config.go
-index fc7cd3bd..64b10f4b 100644
+index fc7cd3b..6b14325 100644
 --- a/cmd/atenet/internal/router/config.go
 +++ b/cmd/atenet/internal/router/config.go
-@@ -116,6 +116,12 @@ type routerConfig struct {
+@@ -16,6 +16,7 @@ package router
+ 
+ import (
+ 	"fmt"
++	"net/netip"
+ 	"time"
+ 
+ 	"github.com/agent-substrate/substrate/cmd/atenet/internal/router/ingress"
+@@ -116,6 +117,13 @@ type routerConfig struct {
  	ConnectTLSPort       int
  	EnvoyCertPath        string
  
@@ -24,16 +33,26 @@ index fc7cd3bd..64b10f4b 100644
 +	// ingress listeners. IngressClientURISAN optionally pins the exact URI SAN.
 +	IngressClientCAPath string
 +	IngressClientURISAN string
++	IngressClientSource string
 +
  	// UpstreamCredentialBundlePath is the router's podidentity credential bundle
  	// (cert+key) presented as the client cert when dialing the actor's atunnel
  	// ingress server over mTLS. UpstreamTrustBundlePath is the CA bundle used to
-@@ -257,6 +263,17 @@ func (c routerConfig) validate() error {
+@@ -257,6 +265,26 @@ func (c routerConfig) validate() error {
  	if err := c.ParkedRequest.Validate(); err != nil {
  		return err
  	}
 +	if c.IngressClientURISAN != "" && c.IngressClientCAPath == "" {
 +		return fmt.Errorf("--ingress-client-uri-san requires --ingress-client-ca-file")
++	}
++	if c.IngressClientSource != "" {
++		address, err := netip.ParseAddr(c.IngressClientSource)
++		if err != nil || address.Zone() != "" {
++			return fmt.Errorf("--ingress-client-source requires one IPv4 or IPv6 address")
++		}
++		if c.IngressClientCAPath == "" {
++			return fmt.Errorf("--ingress-client-source requires --ingress-client-ca-file")
++		}
 +	}
 +	if c.IngressClientCAPath != "" {
 +		if c.atenetRouter() != atenetRouterEnvoy {
@@ -47,23 +66,38 @@ index fc7cd3bd..64b10f4b 100644
  	if c.ExtProcMaxRequests < 0 {
  		return fmt.Errorf("--extproc-max-requests must not be negative, got %d (0 derives it from --parked-request-max)", c.ExtProcMaxRequests)
 diff --git a/cmd/atenet/internal/router/dataplane.go b/cmd/atenet/internal/router/dataplane.go
-index 1169b93d..244f6148 100644
+index 1169b93..b588789 100644
 --- a/cmd/atenet/internal/router/dataplane.go
 +++ b/cmd/atenet/internal/router/dataplane.go
-@@ -76,6 +76,7 @@ func (s *RouterServer) startEnvoyDataplane(ctx context.Context, g *errgroup.Grou
+@@ -19,6 +19,7 @@ import (
+ 	"fmt"
+ 	"log/slog"
+ 	"net"
++	"net/netip"
+ 	"time"
+ 
+ 	"golang.org/x/sync/errgroup"
+@@ -76,6 +77,14 @@ func (s *RouterServer) startEnvoyDataplane(ctx context.Context, g *errgroup.Grou
  	}
  
  	xdsSrv.SetTlsConfig(s.cfg.HttpsPort, s.cfg.EnvoyCertPath)
 +	xdsSrv.SetIngressClientAuth(s.cfg.IngressClientCAPath, s.cfg.IngressClientURISAN)
++	if s.cfg.IngressClientSource != "" {
++		address, err := netip.ParseAddr(s.cfg.IngressClientSource)
++		if err != nil {
++			return fmt.Errorf("parsing the ingress client source: %w", err)
++		}
++		xdsSrv.SetIngressClientSource(address)
++	}
  	xdsSrv.SetUpstreamTls(s.cfg.UpstreamCredentialBundlePath, s.cfg.UpstreamTrustBundlePath, s.cfg.UpstreamSpiffePrefix)
  
  	// The snapshot is a pure function of the configuration applied above, so it
 diff --git a/cmd/atenet/internal/router/ingress_client_auth_test.go b/cmd/atenet/internal/router/ingress_client_auth_test.go
 new file mode 100644
-index 00000000..ea5b8915
+index 0000000..45a77e0
 --- /dev/null
 +++ b/cmd/atenet/internal/router/ingress_client_auth_test.go
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,244 @@
 +// Copyright 2026 Google LLC
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -81,6 +115,7 @@ index 00000000..ea5b8915
 +package router
 +
 +import (
++	"net/netip"
 +	"strings"
 +	"testing"
 +
@@ -210,6 +245,31 @@ index 00000000..ea5b8915
 +	}
 +}
 +
++func TestIngressClientAuth_MatchesTheDirectClientAddress(t *testing.T) {
++	for _, address := range []netip.Addr{netip.MustParseAddr("192.0.2.42"), netip.MustParseAddr("2001:db8::42")} {
++		t.Run(address.String(), func(t *testing.T) {
++			snap := ingressClientAuthSnapshot(t, func(x *XdsServer) {
++				x.SetIngressClientAuth(ingressTestCAPath, ingressTestURISAN)
++				x.SetIngressClientSource(address)
++			})
++			listeners := snap.GetResources(resourcev3.ListenerType)
++			for _, name := range []string{IngressHTTPSListener, "connect_terminate_tls"} {
++				listener := listeners[name].(*listenerv3.Listener)
++				if listener.GetDefaultFilterChain() != nil || len(listener.GetFilterChains()) != 1 {
++					t.Fatalf("listener %q must have a single filter chain and no fallback", name)
++				}
++				ranges := listener.GetFilterChains()[0].GetFilterChainMatch().GetDirectSourcePrefixRanges()
++				if len(ranges) != 1 || ranges[0].GetAddressPrefix() != address.String() || int(ranges[0].GetPrefixLen().GetValue()) != address.BitLen() {
++					t.Fatalf("listener %q direct source ranges = %v, want %s/%d", name, ranges, address, address.BitLen())
++				}
++				if !downstreamTlsContext(t, listener).GetRequireClientCertificate().GetValue() {
++					t.Fatalf("listener %q does not require a client certificate", name)
++				}
++			}
++		})
++	}
++}
++
 +// Enabling client auth must never leave a plaintext fallback: with no TLS
 +// ingress listener to serve, building the snapshot fails instead.
 +func TestIngressClientAuth_RefusesWithoutTlsIngress(t *testing.T) {
@@ -253,6 +313,11 @@ index 00000000..ea5b8915
 +			c.ConnectTLSPort = 8444
 +		}},
 +		{name: "SAN without CA", mutate: func(c *routerConfig) { c.IngressClientURISAN = ingressTestURISAN }, wantErr: "requires --ingress-client-ca-file"},
++		{name: "source without CA", mutate: func(c *routerConfig) { c.IngressClientSource = "192.0.2.42" }, wantErr: "requires --ingress-client-ca-file"},
++		{name: "source CIDR is not an address", mutate: func(c *routerConfig) {
++			c.IngressClientSource = "192.0.2.0/24"
++			c.IngressClientCAPath = ingressTestCAPath
++		}, wantErr: "requires one IPv4 or IPv6 address"},
 +		{name: "CA without serving certificate", mutate: func(c *routerConfig) { c.IngressClientCAPath = ingressTestCAPath; c.EnvoyCertPath = "" }, wantErr: "requires a TLS ingress listener"},
 +		{name: "CA without TLS ports", mutate: func(c *routerConfig) { c.IngressClientCAPath = ingressTestCAPath; c.HttpsPort = 0 }, wantErr: "requires a TLS ingress listener"},
 +		{name: "CA with agentgateway", mutate: func(c *routerConfig) {
@@ -278,10 +343,18 @@ index 00000000..ea5b8915
 +	}
 +}
 diff --git a/cmd/atenet/internal/router/xds.go b/cmd/atenet/internal/router/xds.go
-index e56ec79d..3ce60eef 100644
+index 0bac1bd..6061d6e 100644
 --- a/cmd/atenet/internal/router/xds.go
 +++ b/cmd/atenet/internal/router/xds.go
-@@ -92,6 +92,11 @@ const (
+@@ -20,6 +20,7 @@ import (
+ 	"fmt"
+ 	"log/slog"
+ 	"net"
++	"net/netip"
+ 	"net/url"
+ 	"path/filepath"
+ 	"strconv"
+@@ -92,6 +93,11 @@ const (
  	UpstreamCertSecretName  = "upstream_client_cert"
  	UpstreamTrustSecretName = "upstream_trust_bundle"
  
@@ -293,7 +366,7 @@ index e56ec79d..3ce60eef 100644
  	// httpProtocolOptionsName is the well-known extension key Envoy looks for in
  	// a cluster's typed_extension_protocol_options. It must match the message's
  	// full proto type name exactly; a typo is silently ignored rather than
-@@ -209,6 +214,16 @@ type XdsServer struct {
+@@ -209,6 +215,17 @@ type XdsServer struct {
  	// SAN check against the dialed IP fails ("verify SAN list").
  	upstreamSpiffePrefix string
  
@@ -306,11 +379,12 @@ index e56ec79d..3ce60eef 100644
 +	// and the plaintext ingress listeners are not served at all.
 +	ingressClientCAPath string
 +	ingressClientURISAN string
++	ingressClientSource netip.Addr
 +
  	otlpHost string
  	otlpPort uint32
  
-@@ -334,6 +349,20 @@ func (x *XdsServer) SetTlsConfig(httpsPort int, certPath string) {
+@@ -334,6 +351,26 @@ func (x *XdsServer) SetTlsConfig(httpsPort int, certPath string) {
  	x.certPath = certPath
  }
  
@@ -328,16 +402,25 @@ index e56ec79d..3ce60eef 100644
 +	x.ingressClientURISAN = uriSAN
 +}
 +
++func (x *XdsServer) SetIngressClientSource(address netip.Addr) {
++	x.mu.Lock()
++	defer x.mu.Unlock()
++	x.ingressClientSource = address.Unmap()
++}
++
  // otlpDefaultPort is the OTLP/gRPC default port, used when the collector
  // endpoint names no port.
  const otlpDefaultPort = "4317"
-@@ -472,16 +501,26 @@ func (x *XdsServer) UpdateSnapshot() error {
+@@ -472,16 +509,29 @@ func (x *XdsServer) UpdateSnapshot() error {
  	}
  
  	// Listeners
 -	listeners := []types.Resource{
 -		x.buildListener(),
 +	clientAuth := x.ingressClientCAPath != ""
++	if x.ingressClientSource.IsValid() && !clientAuth {
++		return fmt.Errorf("ingress client source requires client authentication")
++	}
 +	if clientAuth && (x.certPath == "" || (x.httpsPort <= 0 && x.connectTLSPort <= 0)) {
 +		return fmt.Errorf("ingress client authentication requires a TLS ingress listener (--port-https or --port-connect-tls with --envoy-cert-path)")
 +	}
@@ -361,7 +444,7 @@ index e56ec79d..3ce60eef 100644
  	needsCert := x.certPath != "" && (x.httpsPort > 0 || x.connectTLSPort > 0)
  	if x.httpsPort > 0 && x.certPath != "" {
  		listeners = append(listeners, x.buildHttpsListener())
-@@ -1243,7 +1282,7 @@ func (x *XdsServer) buildListener() *listenerv3.Listener {
+@@ -1226,7 +1276,7 @@ func (x *XdsServer) buildListener() *listenerv3.Listener {
  // includes whenever any TLS listener (HTTPS or CONNECT-TLS) is configured.
  // alpnProtocols, when non-empty, is offered during the handshake; empty
  // advertises nothing, leaving clients on HTTP/1.1.
@@ -370,7 +453,7 @@ index e56ec79d..3ce60eef 100644
  	tlsConfig := &tlsv3.DownstreamTlsContext{
  		CommonTlsContext: &tlsv3.CommonTlsContext{
  			AlpnProtocols: alpnProtocols,
-@@ -1255,6 +1294,32 @@ func buildDownstreamTlsTransportSocket(alpnProtocols []string) *corev3.Transport
+@@ -1238,6 +1288,32 @@ func buildDownstreamTlsTransportSocket(alpnProtocols []string) *corev3.Transport
  			},
  		},
  	}
@@ -403,25 +486,46 @@ index e56ec79d..3ce60eef 100644
  	tlsConfigAny := newAny(tlsConfig)
  	return &corev3.TransportSocket{
  		Name: "envoy.transport_sockets.tls",
-@@ -1297,7 +1362,7 @@ func (x *XdsServer) buildHttpsListener() *listenerv3.Listener {
+@@ -1247,6 +1323,18 @@ func buildDownstreamTlsTransportSocket(alpnProtocols []string) *corev3.Transport
+ 	}
+ }
+ 
++func (x *XdsServer) ingressSourceMatch() *listenerv3.FilterChainMatch {
++	if !x.ingressClientSource.IsValid() {
++		return nil
++	}
++	return &listenerv3.FilterChainMatch{
++		DirectSourcePrefixRanges: []*corev3.CidrRange{{
++			AddressPrefix: x.ingressClientSource.String(),
++			PrefixLen:     wrapperspb.UInt32(uint32(x.ingressClientSource.BitLen())),
++		}},
++	}
++}
++
+ func (x *XdsServer) buildHttpsListener() *listenerv3.Listener {
+ 	hcm := x.buildHcm("ingress_https", true)
+ 
+@@ -1280,7 +1368,8 @@ func (x *XdsServer) buildHttpsListener() *listenerv3.Listener {
  						},
  					},
  				},
 -				TransportSocket: buildDownstreamTlsTransportSocket(alpn),
-+				TransportSocket: x.buildDownstreamTlsTransportSocket(alpn),
++				FilterChainMatch: x.ingressSourceMatch(),
++				TransportSocket:  x.buildDownstreamTlsTransportSocket(alpn),
  			},
  		},
  	}
-@@ -1366,7 +1431,7 @@ func (x *XdsServer) buildConnectTerminateTLSListener() *listenerv3.Listener {
+@@ -1349,7 +1438,8 @@ func (x *XdsServer) buildConnectTerminateTLSListener() *listenerv3.Listener {
  				// No ALPN: CONNECT-TLS clients speak HTTP/1.1 CONNECT
  				// today, and the HTTPS listener's h2 offer deliberately
  				// leaves this listener alone.
 -				TransportSocket: buildDownstreamTlsTransportSocket(nil),
-+				TransportSocket: x.buildDownstreamTlsTransportSocket(nil),
++				FilterChainMatch: x.ingressSourceMatch(),
++				TransportSocket:  x.buildDownstreamTlsTransportSocket(nil),
  			},
  		},
  	}
-@@ -1447,6 +1512,26 @@ func (x *XdsServer) buildUpstreamTrustSecret() *tlsv3.Secret {
+@@ -1430,6 +1520,26 @@ func (x *XdsServer) buildUpstreamTrustSecret() *tlsv3.Secret {
  	}
  }
  

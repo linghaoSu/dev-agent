@@ -17,7 +17,7 @@ function render({ base, image, "tls-secret": tlsSecret, "client-uri": clientUri,
     }
   }
   const clientFamily = isIP(clientAddress ?? "");
-  if (clientAddress !== undefined && !clientFamily) {
+  if (clientAddress !== undefined && (!clientFamily || clientAddress.includes("%"))) {
     throw new Error("--client-address must be the application's source IPv4 or IPv6 address");
   }
   const deployment = JSON.parse(readFileSync(base, "utf8"));
@@ -32,12 +32,13 @@ function render({ base, image, "tls-secret": tlsSecret, "client-uri": clientUri,
 
   const podLabels = { app: name };
   const replaced = ["--envoy-cert-path=", "--ingress-client-ca-file=", "--ingress-client-uri-san=",
-    "--port-https=", "--port-connect-tls="];
+    "--ingress-client-source=", "--port-https=", "--port-connect-tls="];
   router.image = image;
   router.args = [...router.args.filter(arg => !replaced.some(flag => arg.startsWith(flag))),
     "--port-https=0", `--port-connect-tls=${connectPort}`,
     `--envoy-cert-path=${tlsMount}/serving.pem`, `--ingress-client-ca-file=${tlsMount}/ca.pem`,
-    `--ingress-client-uri-san=${clientUri}`];
+    `--ingress-client-uri-san=${clientUri}`,
+    ...(clientFamily ? [`--ingress-client-source=${clientAddress}`] : [])];
   pod.spec.volumes = [...pod.spec.volumes.filter(volume => volume.name !== "servicedns"),
     { name: "reference-ingress-tls", secret: { secretName: tlsSecret } }];
   envoy.volumeMounts = [...envoy.volumeMounts.filter(mount => mount.name !== "servicedns"),

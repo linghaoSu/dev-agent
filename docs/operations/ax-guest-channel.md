@@ -34,12 +34,12 @@ through the existing reader and terminal routes before binding project tasks.
 
 If the server runs outside the worker cluster and needs a private node port,
 add `--client-address 192.0.2.42` with the server's actual egress address. The
-generated Service then uses NodePort with local traffic policy and the router
-ingress policy allows that one address. Route the server to the assigned port
-on a node with a ready router endpoint. Verify source-IP enforcement with the
-cluster's network plugin and keep the node port reachable only through the
-approved private network. The certificate authority and client identity
-checks still apply.
+generated Service uses NodePort with local traffic policy, and the router
+matches that exact directly connected address in Envoy in addition to its
+certificate checks. The generated NetworkPolicy also limits the source where
+the cluster enforces it. Use a private node with a ready router endpoint.
+Before binding project tasks, confirm that the service certificate works from
+the server address and is denied from a different source address.
 
 Keep the exact image digest and the test task's outcome in the deployment record. For implementation and recovery semantics see [AX runtime](../development/ax-runtime).
 
