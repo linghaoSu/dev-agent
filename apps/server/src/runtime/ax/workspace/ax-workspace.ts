@@ -78,12 +78,13 @@ export interface AxProjectReferenceSeedInput extends Omit<AxWorkspaceInput, "sou
 }
 
 /** Call on the separately admitted writable preparer Guest. */
-export function prepareAxProjectReferenceSeedExecution(
+export async function prepareAxProjectReferenceSeedExecution(
   guest: AxGuestClient, task: AxTaskRef, executionId: string, input: AxProjectReferenceSeedInput, signal?: AbortSignal,
 ): Promise<AxExecution> {
   assertAxProjectSource(input.source, input.project, input.expectedHeadSha);
   const { mountPath, lockPath, ...checkout } = input;
-  return prepareWorkspaceCommand(guest, task, executionId, { mountPath, lockPath }, checkout, signal);
+  const execution = await prepareWorkspaceCommand(guest, task, executionId, { mountPath, lockPath }, checkout, signal);
+  return { ...execution, guestRole: "project-reference-preparer" };
 }
 
 export async function readAxProjectReferenceSeedReceipt(

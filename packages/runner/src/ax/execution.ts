@@ -371,7 +371,8 @@ export function validateAxExecution(execution: AxExecution): void {
   validateAxTaskRef(execution.task);
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(execution.executionId) || !/^[a-f0-9]{64}$/.test(execution.requestHash) ||
       !validAbsolutePath(execution.requestPath) || !validAbsolutePath(execution.directory) ||
-      (execution.playwright !== undefined && execution.playwright !== true)) {
+      (execution.playwright !== undefined && execution.playwright !== true) ||
+      (execution.guestRole !== undefined && execution.guestRole !== "project-reference-preparer")) {
     throw new Error("Invalid AX execution descriptor");
   }
 }

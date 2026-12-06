@@ -19,7 +19,8 @@ import { parseEncryptionKey } from "../../token-cipher.ts";
 import { runTaskAxControlledAgent } from "./execution/ax-task-controlled-agent.ts";
 import { taskAxSandboxRef } from "./task/sandbox.ts";
 import { ensureTaskAxControlledBackend, prepareTaskAxControlledRuntime } from "./task/task-controlled-backend.ts";
-import { canStopUnconfirmedAxExecution, runAxExecution, stopOwnedAxExecution, stopUnconfirmedAxExecution } from "./execution/checkpoint.ts";
+import { canStopUnconfirmedAxExecution, runAxExecution, stopOwnedAxExecution, stopUnconfirmedAxExecution,
+  withAxCheckpointGuest, type WithAxProjectPreparerGuest } from "./execution/checkpoint.ts";
 import { cleanupTaskAxNativeAgent, finishTaskAxWorkspaceWriter } from "./execution/ax-task-agent.ts";
 import { listAxTerminalCleanupTaskIds } from "./credentials/ax-credential-reservation.ts";
 import type { AxControlledBackendStopAdapter } from "./task/ax-controlled-backend-stop.ts";
@@ -57,6 +58,7 @@ export async function createAxBackend(
     backendStop?: AxControlledBackendStopAdapter;
     /** Server-owned lookup of the provisioned template for the claimed task. */
     resolveProjectReference?(task: Task, signal: AbortSignal): Promise<PreparedAxProjectReference | undefined>;
+    withProjectPreparerGuest?: WithAxProjectPreparerGuest;
   },
 ) {
   const idleSuspendSettled = new Set<string>();
@@ -154,9 +156,11 @@ export async function createAxBackend(
             state?.backend !== "ax" || state.revision !== expectedRevision ||
             state.phase === "exited" || state.phase === "prepared") return { status: "not-applicable" };
         try {
-          if (state.processId) await stopOwnedAxExecution(axGuest, state.execution, state.processId);
-          else if (task.status === "CANCELLED" && canStopUnconfirmedAxExecution(state)) await stopUnconfirmedAxExecution(axGuest, state.execution);
-          else throw new Error("AX start is unconfirmed; cancellation retains its reservation for reconciliation");
+          await withAxCheckpointGuest(state.execution, axGuest, options.withProjectPreparerGuest, async (savedGuest) => {
+            if (state.processId) await stopOwnedAxExecution(savedGuest, state.execution, state.processId);
+            else if (task.status === "CANCELLED" && canStopUnconfirmedAxExecution(state)) await stopUnconfirmedAxExecution(savedGuest, state.execution);
+            else throw new Error("AX start is unconfirmed; cancellation retains its reservation for reconciliation");
+          });
           return { status: "stopped" };
         } catch (cause) {
           return { status: "unconfirmed", cause };
@@ -165,10 +169,16 @@ export async function createAxBackend(
       finishWorkspaceWriter: (input) => finishTaskAxWorkspaceWriter({ ...input, store, db }),
       listTerminalCleanupTasks: () => listAxTerminalCleanupTaskIds(db),
       cleanupTerminalExecution: ({ taskId, redactor }) =>
-        cleanupTaskAxNativeAgent({ store, db, config, guest: axGuest, taskId, timeoutMs: worker.timeoutMs, redactor, backendStop: worker.backendStop }),
+        cleanupTaskAxNativeAgent({ store, db, config, guest: axGuest, taskId, timeoutMs: worker.timeoutMs, redactor, backendStop: worker.backendStop,
+          withProjectPreparerGuest: options.withProjectPreparerGuest }),
       retireTaskBrowserPublisher: (taskId) => retireAxBrowserPublisher(store, axClient, taskId),
-      recoverSavedExecution: ({ taskId, runOwner, redactor, signal }) =>
-        runAxExecution({ store, guest: axGuest, taskId, runOwner, timeoutMs: worker.timeoutMs, redactor, signal }),
+      recoverSavedExecution: async ({ taskId, runOwner, redactor, signal }) => {
+        const execution = (await store.getTask(taskId))?.runnerExecution?.execution;
+        if (!execution) throw new Error("AX recovery requires its persisted execution");
+        return withAxCheckpointGuest(execution, axGuest, options.withProjectPreparerGuest, (savedGuest) =>
+          runAxExecution({ store, guest: savedGuest, execution, resumeOnly: true, taskId, runOwner,
+            timeoutMs: worker.timeoutMs, redactor, signal }));
+      },
       readRoundSessionHistory: createAxRoundHistoryReader(store, axGuest),
       readReviewSourceSessionHistory: createAxReviewSourceHistoryReader({ db, client: axClient, guest: axGuest, store,
         timeoutMs: config.ax.timeoutMs }, config.gitlabToken),
