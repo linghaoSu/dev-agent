@@ -62,6 +62,8 @@ When Claude Code uses a bound Copilot credential for a model such as MAI Code 2,
 
 New tasks using a bound Copilot credential require a proxy token for that task. If the token cannot be issued, the task stops and reports that it can be retried.
 
+After moving Copilot runners to credential bindings, set `PROVIDER_PROXY_LEGACY_TOKEN=off` to stop accepting and issuing deployment-wide tokens. Start a new task or session to use a scoped token. The existing token file can be retained for rollback.
+
 ### Custom Provider
 
 A custom provider also belongs to no agent up front. The console only offers protocol/runner combinations that can launch: OpenAI Responses → Codex; OpenAI Chat Completions → Codex / opencode; Anthropic Messages → Claude Code / opencode. The API key is encrypted and cannot be read back. Localhost and link-local endpoints are rejected.

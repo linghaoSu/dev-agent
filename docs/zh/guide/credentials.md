@@ -77,6 +77,8 @@ Claude Code 通过绑定的 Copilot 凭证使用 MAI Code 2 等模型时，服�
 
 使用已绑定 Copilot 凭证的新任务需要专用代理令牌。令牌签发失败时，任务停止并提示稍后重试。
 
+将 Copilot Runner 迁移到凭证绑定后，可设置 `PROVIDER_PROXY_LEGACY_TOKEN=off`，停止接受和创建部署级令牌。新建任务或会话后使用专用令牌。已有的令牌文件可保留用于回滚。
+
 ### 自定义 Provider
 
 自定义 Provider 同样不预先属于某个 agent。控制台会按协议只展示可用组合：OpenAI Responses → Codex；OpenAI Chat Completions → Codex / opencode；Anthropic Messages → Claude Code / opencode。API Key 加密保存且不可回读。端点不允许指向本机或链路本地地址；公司内网地址（如 10.x、172.16–31.x、192.168.x）可以用。

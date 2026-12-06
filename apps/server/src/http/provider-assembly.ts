@@ -9,6 +9,7 @@ import type { FastifyInstance } from "fastify";
 import type { ServerAppDependencies } from "../app.ts";
 import { patternRedactionEnabled } from "../credential-redaction.ts";
 import { CopilotAuthManager, ensureProviderProxyToken } from "../provider-auth.ts";
+import { legacyCopilotProxyToken } from "../provider-config.ts";
 import { createCredentialDeliveryAudit, type CredentialDelivery } from "../credential-delivery.ts";
 import type { ModelUpstream } from "../outbound-http.ts";
 import { parseEncryptionKey } from "../token-cipher.ts";
@@ -28,9 +29,11 @@ export interface ProviderAssemblyDeps {
 }
 
 export async function createProviderAssembly({ fastify, config, store, credentialDelivery, injectedCopilotAuth, modelUpstream }: ProviderAssemblyDeps) {
-  // GitHub Copilot uses device authorization and the inference proxy. The deployment token is
-  // persisted next to the provider credentials.
-  config.providerProxyToken ??= await ensureProviderProxyToken(config.providerAuthDir).catch(() => undefined);
+  // The legacy proxy token is persisted next to the provider credentials only
+  // when the deployment still accepts it.
+  if (config.providerProxyLegacyToken !== false) {
+    config.providerProxyToken ??= await ensureProviderProxyToken(config.providerAuthDir).catch(() => undefined);
+  }
   /**
    * Redaction for the two endpoints that hand raw task logs to an operator.
    *
@@ -63,9 +66,7 @@ export async function createProviderAssembly({ fastify, config, store, credentia
     copilot: copilotAuth,
     // 2.8 N1: Copilot inference goes out through the model-upstream fetch (the global fetch when no proxy is configured).
     ...(modelUpstream ? { fetcher: modelUpstream.fetch } : {}),
-    // 过渡期开关（#82 P3-5）：off 时不传令牌，registerProviderProxy 既有的
-    // `!input.proxyToken → 401` 分支自动生效，鉴权逻辑本身一行不改。
-    ...(config.providerProxyLegacyToken === false ? {} : { proxyToken: config.providerProxyToken }),
+    proxyToken: legacyCopilotProxyToken(config),
     // 每任务令牌的校验经凭证交付接口（consolidation-plan-2026-11「1.6 的 MR 拆分」C4），与签发、吊销是同一个实例。
     taskTokens: credentialDelivery,
     // `message` 只用于排障日志，不入审计行。审计行由凭证交付的审计出口写（credential-delivery.ts，1.6 C4），

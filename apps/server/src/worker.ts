@@ -101,7 +101,7 @@ import {
   RUNNER_PROXY_TOKEN_FILE_LABEL,
 } from "./proxy-token-file.ts";
 import type { ResolvedRunPreference } from "./preference-resolver.ts";
-import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreferenceFromTask, mergeProviderResolvedPayload, preferenceRecordFromLaunch, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ProviderLaunchResult, withCodexApiKeyGateway } from "./provider-config.ts";
+import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreferenceFromTask, legacyCopilotProxyToken, mergeProviderResolvedPayload, preferenceRecordFromLaunch, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ProviderLaunchResult, withCodexApiKeyGateway } from "./provider-config.ts";
 import { getAgentAuthStatuses } from "./agent-auth.ts";
 import { CopilotAuthManager, CopilotUnreachableError, ProviderAuthError } from "./provider-auth.ts";
 import { extractRunnerFailureHint } from "./runner-failure-hint.ts";
@@ -1708,7 +1708,7 @@ export class Worker {
             throw new Error(failure);
           }
           // A launch without a scoped credential may still use the legacy route.
-          const token = state.issuedProxyToken?.token ?? this.config.providerProxyToken;
+          const token = state.issuedProxyToken?.token ?? legacyCopilotProxyToken(this.config);
           const tokenDelivery = issuingDelivery ?? credentialDelivery;
           const delivery = !tokenDelivery ? "env" : tokenDelivery.deliveryFor({
             capability: proxyTokenCapability,
