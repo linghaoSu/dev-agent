@@ -14,7 +14,7 @@ import {
 import { customProviderConnection } from "../gateway-registry.ts";
 import { credentialServerDir } from "../credential-dirs.ts";
 import type { OwnerCacheInvalidator } from "../credential-owner-sweep.ts";
-import { isReservedMigrationLabel } from "../credential-migration.ts";
+import { isReservedMigrationLabel, MIGRATED_COPILOT_LABEL } from "../credential-migration.ts";
 import { AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC, disabledReasonTextFor, systemFallbackCandidateIds } from "../credential-system-fallback.ts";
 import {
   AUTH_CONFIGURABLE_AGENTS,
@@ -27,7 +27,7 @@ import {
   type RemoveCredentialDirConfig,
 } from "../credential-storage.ts";
 import type { CredentialContainerInvalidator } from "../credential-container-invalidation.ts";
-import { verificationTextFor, isDeploymentLevelCopilotRow } from "../credential-verify.ts";
+import { verificationTextFor } from "../credential-verify.ts";
 import { serializeFileWrites } from "../file-write-queue.ts";
 import { parseEncryptionKey } from "../token-cipher.ts";
 import { InteractiveLoginError, type InteractiveLoginManager } from "../interactive-login.ts";
@@ -816,8 +816,9 @@ export function toCredentialView(credential: AgentCredentialRecord, bindingCount
   // Structural, not `disabledReason === "copilot_pending"`: an admin clearing
   // that column through PATCH /api/admin/credentials/:id (P2-11) must not turn
   // a half-finished device flow into a credential anything will try to use.
-  const copilotPending = credential.method === "copilot" && credential.encryptedMaterial === undefined
-    && !isDeploymentLevelCopilotRow(credential);
+  const copilotWithoutMaterial = credential.method === "copilot" && credential.encryptedMaterial === undefined;
+  const readOnlyMigrated = copilotWithoutMaterial && credential.label === MIGRATED_COPILOT_LABEL;
+  const copilotPending = copilotWithoutMaterial && !readOnlyMigrated;
   return {
     id: credential.id,
     ...(credential.agent !== undefined ? { agent: credential.agent } : {}),
@@ -833,14 +834,7 @@ export function toCredentialView(credential: AgentCredentialRecord, bindingCount
     ...(credential.disabledReason !== undefined
       ? { disabledReason: credential.disabledReason, disabledReasonText: disabledReasonTextFor(credential.disabledReason) }
       : {}),
-    // Only a deployment-level row WITHOUT ciphertext is read-only: the startup
-    // migration's row carries its own material and verifies itself like any
-    // other copilot row, a personal one likewise, and a pending one is rendered
-    // through `copilotPending` instead.
-    ...(credential.method === "copilot" && credential.encryptedMaterial === undefined
-      && isDeploymentLevelCopilotRow(credential)
-      ? { readOnlyMigrated: true }
-      : {}),
+    ...(readOnlyMigrated ? { readOnlyMigrated: true } : {}),
     ...(copilotPending
       ? {
         copilotPending: true,

@@ -4,7 +4,6 @@ import { MIGRATED_COPILOT_LABEL } from "../apps/server/src/credential-migration.
 import {
   CredentialProbeRefusedError,
   clearCredentialVerification,
-  isDeploymentLevelCopilotRow,
   runCredentialAuthProbe,
   verificationTextFor,
 } from "../apps/server/src/credential-verify.ts";
@@ -313,18 +312,12 @@ describe("credential verification", () => {
     });
   });
 
-  /**
-   * Since P3-1 the refusal runs the other way: a copilot row WITHOUT ciphertext
-   * has nothing of its own to test, and the global exchange reads the
-   * deployment's github-copilot.json — verifying against it would stamp 已验证
-   * on a token this row never had. Only a deployment-level migration row may
-   * borrow it — since P3-5 that is the reserved `migrated-copilot` label.
-   */
-  it("refuses a copilot credential that carries no material of its own", async () => {
+  it.each(["copilot-alice", MIGRATED_COPILOT_LABEL])("refuses a Copilot row without its own material (%s)", async label => {
     const store = new InMemoryStore();
     const credential = await seed(store, {
       agent: undefined,
       method: "copilot",
+      label,
       storageDir: undefined,
     });
     const before = await store.getCredential(credential.id);
@@ -374,23 +367,6 @@ describe("credential verification", () => {
 
     await clearCredentialVerification(store, credential.id, { fingerprint: null });
     expect((await store.getCredential(credential.id))?.fingerprint).toBeUndefined();
-  });
-
-  it("recognises the deployment-level migration row by its reserved label only", () => {
-    const row = (patch: Partial<AgentCredentialRecord>): AgentCredentialRecord => ({
-      id: "c1",
-      method: "copilot",
-      label: MIGRATED_COPILOT_LABEL,
-      ownerGitlabUserId: 7,
-      ownerUsername: "alice",
-      createdAt: "2026-01-01T00:00:00.000Z",
-      updatedAt: "2026-01-01T00:00:00.000Z",
-      ...patch,
-    } as AgentCredentialRecord);
-
-    expect(isDeploymentLevelCopilotRow(row({}))).toBe(true);
-    expect(isDeploymentLevelCopilotRow(row({ label: "copilot-alice" }))).toBe(false);
-    expect(isDeploymentLevelCopilotRow(row({ method: "oauth" }))).toBe(false);
   });
 
   it("verifies the migration row in the exact shape the migration mints it: cutover reason and all", async () => {

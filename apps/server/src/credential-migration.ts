@@ -12,9 +12,7 @@ import { AUTH_CONFIGURABLE_AGENTS, type AuthConfigurableAgent } from "./credenti
 export const MIGRATION_PENDING_CUTOVER = "migration_pending_cutover";
 
 /**
- * 部署级 copilot 迁移行的保留 label。`isDeploymentLevelCopilotRow` 按它判别存量的
- * 部署级行，所以 `http/credentials.ts` 与 `http/copilot-credentials.ts` 仍拒绝
- * 用户占用它。
+ * 存量 Copilot 迁移行的保留 label，凭证创建和重命名继续保留此名称。
  */
 export const MIGRATED_COPILOT_LABEL = "migrated-copilot";
 
