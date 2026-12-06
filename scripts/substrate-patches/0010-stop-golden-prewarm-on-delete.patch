@@ -1,0 +1,334 @@
+diff --git a/cmd/ateapi/internal/controlapi/actor_template.go b/cmd/ateapi/internal/controlapi/actor_template.go
+index 0de51c6..8b396a0 100644
+--- a/cmd/ateapi/internal/controlapi/actor_template.go
++++ b/cmd/ateapi/internal/controlapi/actor_template.go
+@@ -172,12 +172,35 @@ func (s *RPCService) deleteActorTemplate(ctx context.Context, req *ateapipb.Dele
+ 	}
+ 
+ 	templateRef := resources.ActorTemplateRefFromObjectRef(req.GetActorTemplate())
++	observed, err := s.impl.GetActorTemplate(ctx, templateRef)
++	if errors.Is(err, store.ErrNotFound) {
++		return nil, status.Errorf(codes.NotFound, "ActorTemplate %s not found", templateRef)
++	}
++	if err != nil {
++		return nil, err
++	}
++	observedUID := observed.GetMetadata().GetUid()
++	if strict && observedUID != req.GetExpectedUid() {
++		return nil, status.Error(codes.FailedPrecondition, "ActorTemplate incarnation does not match expected_uid")
++	}
++	// Publish the intent before contending for the lease so the next
++	// reconciler observes it even if the current holder releases immediately.
++	if err := s.recordTemplateDeletion(ctx, templateRef, observedUID); err != nil {
++		if errors.Is(err, store.ErrNotFound) {
++			return nil, status.Errorf(codes.NotFound, "ActorTemplate %s not found", templateRef)
++		}
++		if errors.Is(err, store.ErrUIDConflict) {
++			return nil, status.Error(codes.FailedPrecondition, "ActorTemplate incarnation changed before deletion")
++		}
++		return nil, err
++	}
+ 	// Serialize cleanup against golden actor/tag creation by the reconciler.
+-	ctx, lease, err := acquireLease(ctx, s.impl, "lease:actortemplate:"+templateRef.Atespace+":"+templateRef.Name, "ActorTemplate "+templateRef.String())
++	leaseCtx, lease, err := acquireLease(ctx, s.impl, "lease:actortemplate:"+templateRef.Atespace+":"+templateRef.Name, "ActorTemplate "+templateRef.String())
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 	defer lease.Close()
++	ctx = leaseCtx
+ 	tmpl, err := s.impl.GetActorTemplate(ctx, templateRef)
+ 	if errors.Is(err, store.ErrNotFound) {
+ 		return nil, status.Errorf(codes.NotFound, "ActorTemplate %s not found", templateRef)
+@@ -186,8 +209,8 @@ func (s *RPCService) deleteActorTemplate(ctx context.Context, req *ateapipb.Dele
+ 		return nil, err
+ 	}
+ 	precondition := store.PreconditionFrom(tmpl)
+-	if strict && (precondition.UID != req.GetExpectedUid() || precondition.Version < 1) {
+-		return nil, status.Error(codes.FailedPrecondition, "ActorTemplate incarnation does not match expected_uid")
++	if precondition.UID != observedUID || (strict && precondition.Version < 1) {
++		return nil, status.Error(codes.FailedPrecondition, "ActorTemplate incarnation changed before deletion")
+ 	}
+ 	goldenRef := &ateapipb.ObjectRef{Atespace: resources.GoldenActorAtespace, Name: tmpl.GetMetadata().GetUid()}
+ 	if _, err := s.DeleteActor(ctx, &ateapipb.DeleteActorRequest{Actor: goldenRef, AnyState: true}); err != nil && status.Code(err) != codes.NotFound {
+@@ -215,6 +238,41 @@ func (s *RPCService) deleteActorTemplate(ctx context.Context, req *ateapipb.Dele
+ 	return deleted, nil
+ }
+ 
++const templateDeletionPending = "TemplateDeletionRequested: deletion is waiting for the current operation"
++
++// Record the deletion against the observed template version without touching
++// the lease. The current operation can finish, but resync must not start a
++// new golden boot before the caller retries cleanup.
++func (s *RPCService) recordTemplateDeletion(ctx context.Context, ref resources.ActorTemplateRef, observedUID string) error {
++	for range 3 {
++		tmpl, err := s.impl.GetActorTemplate(ctx, ref)
++		if err != nil {
++			return err
++		}
++		precondition := store.PreconditionFrom(tmpl)
++		if precondition.UID != observedUID {
++			return status.Error(codes.FailedPrecondition, "ActorTemplate incarnation changed before deletion")
++		}
++		if goldenSnapshotDone(tmpl.GetStatus().GetGoldenSnapshotStatus()) {
++			return nil
++		}
++		_, err = s.impl.UpdateActorTemplate(ctx, ref, precondition, func(current *ateapipb.ActorTemplate) error {
++			if current.Status == nil {
++				current.Status = &ateapipb.ActorTemplateStatus{}
++			}
++			if current.Status.GoldenSnapshotStatus == nil {
++				current.Status.GoldenSnapshotStatus = &ateapipb.GoldenSnapshotStatus{}
++			}
++			current.Status.GoldenSnapshotStatus.ErrorMessage = templateDeletionPending
++			return nil
++		})
++		if !errors.Is(err, store.ErrVersionConflict) {
++			return err
++		}
++	}
++	return status.Error(codes.Aborted, "ActorTemplate deletion intent is waiting for a stable revision")
++}
++
+ func (s *ServiceImpl) DeleteActorTemplate(ctx context.Context, templateRef resources.ActorTemplateRef) (*ateapipb.ActorTemplate, error) {
+ 	// TODO: implement this
+ 	return s.store.DeleteActorTemplate(ctx, templateRef)
+diff --git a/cmd/ateapi/internal/controlapi/actor_template_strict_test.go b/cmd/ateapi/internal/controlapi/actor_template_strict_test.go
+index c9df0c8..5ef8f69 100644
+--- a/cmd/ateapi/internal/controlapi/actor_template_strict_test.go
++++ b/cmd/ateapi/internal/controlapi/actor_template_strict_test.go
+@@ -29,14 +29,14 @@ import (
+ const templateStrictUID = "54697fdd-d87a-4cb6-9fde-27d79d5f2773"
+ const templateReplacementUID = "d7c460f6-191f-48e7-9368-519b83b2b7f2"
+ 
+-// Unused embedded methods panic: the fake only supports an absent golden actor
+-// and tag, so strict template deletion must never need any other workflow step.
++// The fake supports guarded deletion and its pre-lease status update.
+ type strictTemplateStore struct {
+ 	store.Interface
+ 	t                                                         *testing.T
+ 	template                                                  *ateapipb.ActorTemplate
+ 	leases                                                    map[string]bool
+ 	beforeGuard                                               func(*ateapipb.ActorTemplate)
++	removeAfterObservation                                    bool
+ 	reads, goldenActors, goldenTags, guarded, legacy, deleted int
+ }
+ 
+@@ -59,7 +59,6 @@ func (s *strictTemplateStore) AcquireLease(ctx context.Context, key string) (*st
+ 	return store.NewLease(ctx, func() { delete(s.leases, key) }), nil
+ }
+ func (s *strictTemplateStore) GetActorTemplate(_ context.Context, ref resources.ActorTemplateRef) (*ateapipb.ActorTemplate, error) {
+-	s.checkTemplateLease()
+ 	if ref.Atespace != "team-a" || ref.Name != "tmpl" {
+ 		s.t.Fatal("wrong template ref")
+ 	}
+@@ -67,7 +66,29 @@ func (s *strictTemplateStore) GetActorTemplate(_ context.Context, ref resources.
+ 	if s.template == nil {
+ 		return nil, store.ErrNotFound
+ 	}
+-	return proto.CloneOf(s.template), nil
++	observed := proto.CloneOf(s.template)
++	if s.removeAfterObservation {
++		s.template = nil
++	}
++	return observed, nil
++}
++func (s *strictTemplateStore) UpdateActorTemplate(_ context.Context, ref resources.ActorTemplateRef, pre store.Precondition, mutate func(*ateapipb.ActorTemplate) error) (*ateapipb.ActorTemplate, error) {
++	if s.leases["lease:actortemplate:team-a:tmpl"] || ref.Atespace != "team-a" || ref.Name != "tmpl" {
++		s.t.Fatal("deletion marker must use the template identity before acquiring the lease")
++	}
++	if s.template == nil {
++		return nil, store.ErrNotFound
++	}
++	if err := pre.Check(s.template.GetMetadata()); err != nil {
++		return nil, err
++	}
++	updated := proto.CloneOf(s.template)
++	if err := mutate(updated); err != nil {
++		return nil, err
++	}
++	updated.Metadata.Version++
++	s.template = updated
++	return proto.CloneOf(updated), nil
+ }
+ func (s *strictTemplateStore) GetActor(_ context.Context, ref resources.ActorRef) (*ateapipb.Actor, error) {
+ 	s.checkTemplateLease()
+@@ -88,7 +109,7 @@ func (s *strictTemplateStore) GetTag(_ context.Context, ref resources.TagRef) (*
+ func (s *strictTemplateStore) DeleteActorTemplateGuarded(_ context.Context, ref resources.ActorTemplateRef, pre store.Precondition) (*ateapipb.ActorTemplate, error) {
+ 	s.checkTemplateLease()
+ 	s.guarded++
+-	if ref.Atespace != "team-a" || ref.Name != "tmpl" || pre.UID != templateStrictUID || pre.Version != 9 {
++	if ref.Atespace != "team-a" || ref.Name != "tmpl" || pre.UID != templateStrictUID || pre.Version != 10 {
+ 		s.t.Fatal("delete omitted loaded UID/version guard")
+ 	}
+ 	if s.beforeGuard != nil {
+@@ -165,6 +186,16 @@ func TestStrictTemplateMissingBeforeGoldenCleanup(t *testing.T) {
+ 		t.Fatal("missing template triggered cleanup")
+ 	}
+ }
++func TestStrictTemplateDisappearsBeforeDeletionMarker(t *testing.T) {
++	s := newStrictTemplateStore(t)
++	s.removeAfterObservation = true
++	if _, err := strictTemplateRPC(s).DeleteActorTemplateStrict(context.Background(), strictTemplateRequest()); status.Code(err) != codes.NotFound {
++		t.Fatalf("got %v, want NotFound", err)
++	}
++	if s.goldenActors+s.goldenTags+s.guarded+s.legacy+s.deleted != 0 || len(s.leases) != 0 {
++		t.Fatal("the removed template triggered cleanup")
++	}
++}
+ func TestStrictTemplateFinalGuardPreservesDrift(t *testing.T) {
+ 	for _, tc := range []struct {
+ 		name   string
+@@ -188,7 +219,7 @@ func TestStrictTemplateFinalGuardPreservesDrift(t *testing.T) {
+ func TestStrictTemplateDeletesExactIncarnation(t *testing.T) {
+ 	s := newStrictTemplateStore(t)
+ 	got, err := strictTemplateRPC(s).DeleteActorTemplateStrict(context.Background(), strictTemplateRequest())
+-	if err != nil || got.GetMetadata().GetUid() != templateStrictUID || got.GetMetadata().GetVersion() != 9 {
++	if err != nil || got.GetMetadata().GetUid() != templateStrictUID || got.GetMetadata().GetVersion() != 10 {
+ 		t.Fatalf("unexpected response %v, %v", got, err)
+ 	}
+ 	if s.template != nil || s.guarded != 1 || s.legacy != 0 || s.deleted != 1 || s.goldenActors != 1 || s.goldenTags != 1 || len(s.leases) != 0 {
+diff --git a/cmd/ateapi/internal/controlapi/actor_template_test.go b/cmd/ateapi/internal/controlapi/actor_template_test.go
+index 4426653..781efa3 100644
+--- a/cmd/ateapi/internal/controlapi/actor_template_test.go
++++ b/cmd/ateapi/internal/controlapi/actor_template_test.go
+@@ -20,6 +20,7 @@ import (
+ 	"fmt"
+ 	"strings"
+ 	"testing"
++	"time"
+ 
+ 	"github.com/agent-substrate/substrate/cmd/ateapi/internal/store"
+ 	"github.com/agent-substrate/substrate/cmd/ateapi/internal/store/storetest"
+@@ -350,6 +351,120 @@ func TestCreateActorTemplateIgnoresServerOwnedFields(t *testing.T) {
+ 	}
+ }
+ 
++type templateDeleteRaceStore struct {
++	serviceStore
++	conflictOnce    bool
++	updates         int
++	reads           int
++	replaceOnRead   int
++	onLeaseConflict func()
++}
++
++func (s *templateDeleteRaceStore) AcquireLease(ctx context.Context, key string) (*store.Lease, error) {
++	lease, err := s.serviceStore.AcquireLease(ctx, key)
++	if errors.Is(err, store.ErrLeaseConflict) && s.onLeaseConflict != nil {
++		s.onLeaseConflict()
++	}
++	return lease, err
++}
++
++func (s *templateDeleteRaceStore) GetActorTemplate(ctx context.Context, ref resources.ActorTemplateRef) (*ateapipb.ActorTemplate, error) {
++	template, err := s.serviceStore.GetActorTemplate(ctx, ref)
++	s.reads++
++	if err == nil && s.reads == s.replaceOnRead {
++		template.Metadata.Uid = "00000000-0000-4000-8000-000000000002"
++	}
++	return template, err
++}
++
++func (s *templateDeleteRaceStore) UpdateActorTemplate(ctx context.Context, ref resources.ActorTemplateRef, pre store.Precondition, mutate func(*ateapipb.ActorTemplate) error) (*ateapipb.ActorTemplate, error) {
++	s.updates++
++	if s.conflictOnce {
++		s.conflictOnce = false
++		// A reconciler status update advances the persisted revision while
++		// the delete request still holds its earlier observation.
++		if _, err := s.serviceStore.UpdateActorTemplate(ctx, ref, pre, func(*ateapipb.ActorTemplate) error { return nil }); err != nil {
++			return nil, err
++		}
++	}
++	return s.serviceStore.UpdateActorTemplate(ctx, ref, pre, mutate)
++}
++
++func TestBusyActorTemplateDeleteStopsNextGoldenBoot(t *testing.T) {
++	ctx := t.Context()
++	persistence := newTestPersistence(t)
++	tmpl := seedSubstrateTemplate(t, ctx, persistence, "tmpl")
++	ref := resources.ActorTemplateRefFromActorTemplate(tmpl)
++	golden := resources.ActorRef{Atespace: resources.GoldenActorAtespace, Name: tmpl.GetMetadata().GetUid()}
++	storetest.MustCreateActor(t, ctx, persistence, &ateapipb.Actor{
++		Metadata:      &ateapipb.ResourceMetadata{Atespace: golden.Atespace, Name: golden.Name},
++		ActorTemplate: ref.ToObjectRef(),
++		Status:        &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_SUSPENDED},
++	})
++	workflow, objects := newFinalizeWorkflow(persistence)
++	racing := &templateDeleteRaceStore{serviceStore: newServiceImpl(persistence, nil), conflictOnce: true}
++	svc := &RPCService{impl: racing, actorWorkflow: workflow, objectStore: objects}
++	req := &ateapipb.DeleteActorTemplateRequest{ActorTemplate: ref.ToObjectRef()}
++	control := &fakeGoldenControl{}
++	reconciler := NewActorTemplateReconciler(persistence, control, time.Minute)
++	handoff := false
++	func() {
++		lease, err := persistence.AcquireLease(ctx, "lease:actortemplate:"+ref.Atespace+":"+ref.Name)
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer func() {
++			if !handoff {
++				lease.Close()
++			}
++		}()
++		wrong := &ateapipb.DeleteActorTemplateRequest{ActorTemplate: ref.ToObjectRef(), ExpectedUid: "00000000-0000-4000-8000-000000000001"}
++		if _, err := svc.DeleteActorTemplateStrict(ctx, wrong); status.Code(err) != codes.FailedPrecondition {
++			t.Fatalf("deleting another UID during prewarm = %v, want FailedPrecondition", err)
++		}
++		untouched, err := persistence.GetActorTemplate(ctx, ref)
++		if err != nil || goldenSnapshotDone(untouched.GetStatus().GetGoldenSnapshotStatus()) {
++			t.Fatalf("delete for another UID disturbed the template: %v", err)
++		}
++		racing.reads, racing.replaceOnRead = 0, 2
++		if _, err := svc.DeleteActorTemplate(ctx, req); status.Code(err) != codes.FailedPrecondition || racing.updates != 0 {
++			t.Fatalf("legacy deletion of a replaced template = %v, mutation attempts = %d", err, racing.updates)
++		}
++		racing.replaceOnRead = 0
++		racing.onLeaseConflict = func() {
++			// Run the next pass before the deletion RPC receives the lease conflict.
++			lease.Close()
++			handoff = true
++			if _, err := reconciler.reconcileOne(ctx, ref); err != nil {
++				t.Fatal(err)
++			}
++		}
++		if _, err := svc.DeleteActorTemplate(ctx, req); status.Code(err) != codes.Aborted {
++			t.Fatalf("deletion during prewarm = %v, want Aborted", err)
++		}
++		pending, err := persistence.GetActorTemplate(ctx, ref)
++		if racing.updates != 2 {
++			t.Fatalf("deletion marker updates = %d, want one conflict and one retry", racing.updates)
++		}
++		if err != nil || pending.GetStatus().GetGoldenSnapshotStatus().GetErrorMessage() != templateDeletionPending {
++			t.Fatalf("deletion intent was not retained: %v", err)
++		}
++	}()
++
++	if !handoff || len(control.createReqs) != 0 || len(control.resumeReqs) != 0 {
++		t.Fatal("reconcile started a new golden actor after the delete request")
++	}
++	if _, err := svc.DeleteActorTemplate(ctx, req); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := persistence.GetActorTemplate(ctx, ref); !errors.Is(err, store.ErrNotFound) {
++		t.Fatalf("template lookup after delete = %v", err)
++	}
++	if _, err := persistence.GetActor(ctx, golden); !errors.Is(err, store.ErrNotFound) {
++		t.Fatalf("golden actor lookup after delete = %v", err)
++	}
++}
++
+ func TestDeleteActorTemplate(t *testing.T) {
+ 	tests := []struct {
+ 		name         string
+diff --git a/cmd/ateapi/internal/controlapi/service.go b/cmd/ateapi/internal/controlapi/service.go
+index 1a9a65d..a0533ef 100644
+--- a/cmd/ateapi/internal/controlapi/service.go
++++ b/cmd/ateapi/internal/controlapi/service.go
+@@ -128,6 +128,7 @@ type serviceStore interface {
+ 	CreateActorTemplate(ctx context.Context, template *ateapipb.ActorTemplate) (*ateapipb.ActorTemplate, error)
+ 	GetActorTemplate(ctx context.Context, templateRef resources.ActorTemplateRef) (*ateapipb.ActorTemplate, error)
+ 	ListActorTemplates(ctx context.Context, atespace string, opts store.ListOptions) (store.ListResponse[*ateapipb.ActorTemplate], error)
++	UpdateActorTemplate(ctx context.Context, ref resources.ActorTemplateRef, precondition store.Precondition, mutate func(*ateapipb.ActorTemplate) error) (*ateapipb.ActorTemplate, error)
+ 	DeleteActorTemplate(ctx context.Context, templateRef resources.ActorTemplateRef) (*ateapipb.ActorTemplate, error)
+ 
+ 	// DeleteActorTemplateGuarded atomically pins UID and version before removal.
