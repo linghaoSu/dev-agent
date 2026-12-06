@@ -127,6 +127,13 @@ export async function ensureTaskAxSandbox(input: {
   // refuses to replay an unconfirmed agent process.
   const beforeExecution = !task.runnerExecution && !task.workspacePath && !task.containerId;
   const capacityFailureBeforeExecution = beforeExecution && axSandboxFailedToAllocateWorker(sandbox);
+  if (beforeExecution && sandbox.status?.phase === "Failed" && !capacityFailureBeforeExecution &&
+      sandbox.status.conditions?.some(condition => condition.type === "Ready" && condition.status === "False" &&
+        condition.reason === "ActorResumeFailed" && condition.message?.includes("imageCache.EnsureImage") &&
+        condition.message.includes("context deadline exceeded"))) {
+    throw axRefusal("AX 工位准备运行镜像时超时，任务尚未启动。请确认工位可以拉取并解包该镜像",
+      "AX Runner image preparation deadline exceeded");
+  }
   if (sandbox.status?.phase === "Suspended" || capacityFailureBeforeExecution) {
     const wait = beforeExecution ? readAxWorkerCapacityWait(task.payload) : undefined;
     // A saved failure describes a previous ResumeTask, not current capacity.
