@@ -33,7 +33,9 @@ export function buildCodexCommand(options: RunnerCommandOptions, continuation?: 
   // Config overrides and --yolo are root-level flags.
   const overrides = (options.codexConfigOverrides ?? []).flatMap(pair => ["-c", pair]);
   const legacy = options.supportsYolo === false;
-  const prefix = [executable, ...(legacy ? [] : ["--yolo"]), ...overrides];
+  // A managed daemon can outlive the TUI and keep writing session history.
+  const processFlags = options.mode === "interactive" && options.interactiveSingleProcess ? ["--no-daemon"] : [];
+  const prefix = [executable, ...processFlags, ...(legacy ? [] : ["--yolo"]), ...overrides];
   const bypass = legacy ? ["--dangerously-bypass-approvals-and-sandbox", "-s", "danger-full-access", "-a", "never"] : [];
   const workspace = ["-C", options.workspace];
   if (options.mode === "interactive") {

@@ -34,6 +34,8 @@ export interface RunnerCommandOptions {
   workspace: string;
   supportsYolo?: boolean;
   executable?: string;
+  /** Keep the interactive agent and its session server in the process the runtime owns. */
+  interactiveSingleProcess?: boolean;
   /** Explicit native TUI session ID, or the legacy batch resume alias. */
   codexResumeSessionId?: string;
   /** AX private HOME may have no conversation. Default keeps Docker resume-last. */

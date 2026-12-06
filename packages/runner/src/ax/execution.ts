@@ -210,7 +210,7 @@ export async function uploadAxExecution(guest: Pick<AxGuestClient, "writeFile">,
 export async function prepareAxInteractiveExecution(
   guest: AxGuestClient,
   task: AxTaskRef,
-  input: Omit<RunnerCommandOptions, "mode" | "supportsYolo"> & {
+  input: Omit<RunnerCommandOptions, "mode" | "supportsYolo" | "interactiveSingleProcess"> & {
     executionId: string; executionRoot: string; projectPath: string; sourceBranch?: string;
     env?: Record<string, string>; privateFiles?: AxPrivateFile[]; socksProxyUrl?: string;
     terminalHandoff?: string;
@@ -227,11 +227,7 @@ export function planAxInteractiveExecution(task: AxTaskRef, input: Parameters<ty
   const directory = axExecutionDirectory(input.executionRoot, input.executionId);
   const repository = path.posix.resolve(input.workspace);
   if (directory === repository || directory.startsWith(`${repository}/`)) throw new Error("AX private execution state must be outside the repository");
-  const nativeCommand = buildRunnerCommand({ ...input, mode: "interactive", supportsYolo: true });
-  // AX owns one Session process. Codex's managed daemon would outlive that
-  // process and keep writing the private history after StopProcess returns.
-  // Keep the app-server in the TUI process; the Compose command is unchanged.
-  if (input.agent === "codex") nativeCommand.splice(1, 0, "--no-daemon");
+  const nativeCommand = buildRunnerCommand({ ...input, mode: "interactive", supportsYolo: true, interactiveSingleProcess: true });
   const privateHome = path.posix.join(directory, "private");
   const privateFiles = [...(input.privateFiles ?? [])];
   let launchCommand = nativeCommand;

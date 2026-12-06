@@ -266,6 +266,7 @@ jobs:
                 fixtures/ax-controlled-rollout/with-control-plane.sh)
               native=$(path_changed fixtures/ax-controlled-rollout/webtty-session.mts docker/ax-session-pty.mjs \
                 apps/server/src/session.ts apps/server/src/session-terminal-replay.ts apps/server/src/runtime/ax/session \
+                packages/runner/src/agents/codex.ts packages/runner/src/commands.ts packages/runner/src/ax/execution.ts \
                 packages/runner/src/terminal-resize.ts packages/runner/src/launch-command.ts)
               playwright=$(path_changed fixtures/docker-issue-plan apps/server/src/runtime/ax/browser-artifact.ts \
                 apps/server/src/http/playwright-preview.ts \
