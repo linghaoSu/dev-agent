@@ -107,7 +107,7 @@ jobs:
           [[ -z "$(docker ps -aq --filter "name=^/$container$")" ]]
           printf 'DOCKER_CODEGRAPH_FIXTURE_SHA=%s\n' "$sha" >> "$GITHUB_ENV"
           printf 'Docker verified CodeGraph at %s and removed the fixture container\n' "$sha"
-      - name: Verify Codex and OpenCode MCP tool calls and Actor removal
+      - name: Verify native MCP tool calls and Actor removal
         working-directory: substrate
         run: |
           set -o pipefail

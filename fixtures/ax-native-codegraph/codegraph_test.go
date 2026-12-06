@@ -49,6 +49,12 @@ func TestAXNativeCodeGraph(t *testing.T) {
 			if template.GetSandboxConfig().GetSandboxClass() != ateapipb.SandboxClass_SANDBOX_CLASS_GVISOR {
 				t.Fatal("expected gVisor")
 			}
+			// Leave headroom for the real CLI and its CodeGraph MCP process.
+			for _, limit := range template.GetResources().GetLimits() {
+				if limit.GetName() == "memory" {
+					limit.Quantity = "768Mi"
+				}
+			}
 			template.Volumes = nil
 			template.Containers = []*ateapipb.Container{{
 				Name: "codegraph", Image: image,
