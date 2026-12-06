@@ -1,7 +1,5 @@
 import type { BatchExecutionOptions } from "@ci-agent/runner";
-import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
-import type { AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
-import type { SecretRedactor, Task } from "@ci-agent/shared";
+import type { AxExecutionIdentity, SecretRedactor, Task } from "@ci-agent/shared";
 import type { CredentialInjection } from "../credential-injection.ts";
 import type { PrismaTaskControlStore, TaskControlAxMrWriteScope, TaskControlState } from "../task-control.ts";
 import type { ControlledMrLocalProof } from "../task-controlled-writer.ts";
@@ -14,7 +12,7 @@ export interface ControlledTaskStart {
   runOwner: string;
   options: BatchExecutionOptions & { codexResumeSessionId?: string };
   injection?: CredentialInjection;
-  privateFiles?: AxPrivateFile[];
+  privateFiles?: Array<{ path: string; content: Buffer | string; executable?: boolean }>;
   redactor: SecretRedactor;
   /** Immutable backend creation and image evidence for the prepared attempt. */
   runtime: {
@@ -36,7 +34,7 @@ export interface ControlledTaskStart {
 /** Controlled execution for the backend's single frozen task attempt. */
 export interface ControlledTaskExecution {
   store: ControlledTaskStore & Pick<PrismaTaskControlStore, "request" | "getControlledReportLogs">;
-  ensure(input: { taskId: string; runOwner: string; signal?: AbortSignal }): Promise<AxTaskRef>;
+  ensure(input: { taskId: string; runOwner: string; signal?: AbortSignal }): Promise<AxExecutionIdentity["task"]>;
   prepare(task: Task, runOwner: string): Promise<Omit<ControlledTaskStart["runtime"], "model" | "modelProvider">>;
   run(task: Task, input: ControlledTaskStart): Promise<number>;
 }
