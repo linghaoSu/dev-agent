@@ -7,7 +7,7 @@ import type { TaskStore } from "../../store.ts";
 import type { AxControlledBackendStopAdapter } from "./task/ax-controlled-backend-stop.ts";
 import type { AxOpencodeLogin } from "./native-credentials.ts";
 import { cleanupTaskAxNativeAgent } from "./execution/ax-task-agent.ts";
-import { stopOwnedAxExecution } from "./execution/checkpoint.ts";
+import { canStopUnconfirmedAxExecution, stopOwnedAxExecution, stopUnconfirmedAxExecution } from "./execution/checkpoint.ts";
 import type { ControlledRuntimeRecord } from "../../task-control-types.ts";
 
 export function createAxRunner(input: {
@@ -57,8 +57,9 @@ export function createAxRunner(input: {
           redactor: inertSecretRedactor, backendStop: runtime.backendStop });
         return;
       }
-      if (!state.processId) return unsupported("cancel without a saved process identity");
-      await stopOwnedAxExecution(runtime.guest, state.execution, state.processId);
+      if (state.processId) await stopOwnedAxExecution(runtime.guest, state.execution, state.processId);
+      else if (task.status === "CANCELLED" && canStopUnconfirmedAxExecution(state)) await stopUnconfirmedAxExecution(runtime.guest, state.execution);
+      else return unsupported("cancel without a saved process identity");
       // Receipt/credential synchronization remains under the Worker's cleanup claim.
     },
   };

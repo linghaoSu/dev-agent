@@ -49,6 +49,7 @@ if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
   [[ "$AX_ISSUE_PLAN_HOST" == "$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")" ]]
   if [[ "${FIXTURE_AX_INCREMENTAL_REVIEW:-}" == 1 ]]; then
     install -m 0755 fixtures/incremental-review-parity/codex.mjs "$tmp/image/issue-fixture/incremental-codex"
+    install -m 0755 fixtures/incremental-review-parity/codex.mjs "$tmp/image/issue-fixture/incremental-cancel-codex"
   else
     node scripts/e2e-bundle-fake-codex.mjs "$tmp/image/issue-fixture/fake-codex"
   fi

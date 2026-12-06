@@ -1131,6 +1131,7 @@ describe("AX bootstrap direct read boundary", () => {
   }
   it.each([
     CONTROLLED_BOOTSTRAP_FAILURE_PINS.executeModuleHash,
+    "12c75e4441991ce60fa1553ecb8806126abb4924c4ebffefd05d5aef13f9c5b9",
     "dbd50a1e1e6e95a6a7907c5078b690c3380ceaf6d1ef5efdd20a6f3f8f7a19ef",
   ])("checks exact launch evidence for audited executor %s", async executeModuleHash => {
     const f = directFixture();

@@ -20,7 +20,8 @@ import { startIncrementalGitLab } from "./gitlab.mts";
 import { seedIncrementalReviewHistory } from "./scenario.mts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
-const scenario = process.argv[2];
+const cancelLostStart = process.argv[2] === "cancel-lost-start";
+const scenario = cancelLostStart ? "indexed" : process.argv[2];
 assert(scenario === "indexed" || scenario === "missing-head");
 const { RUNNER_TEMP: runnerTemp, AX_ISSUE_PLAN_HOST: host, DATABASE_URL: databaseUrl, AX_RUNNER_IMAGE: image,
   AX_SUBSTRATE_ADDRESS: address, AX_SUBSTRATE_CA_FILE: caFile, AX_SUBSTRATE_TOKEN_FILE: tokenFile,
@@ -42,7 +43,7 @@ try {
   await mkdir(codexAuth, { recursive: true, mode: 0o700 });
   await writeFile(join(codexAuth, "auth.json"), "{}", { mode: 0o600 });
   const history = await seedIncrementalReviewHistory(source, { unindexedCaller: scenario === "missing-head" });
-  const projectId = scenario === "indexed" ? 703 : 704;
+  const projectId = cancelLostStart ? 705 : scenario === "indexed" ? 703 : 704;
   const iid = 3;
   gitlab = await startIncrementalGitLab({ root: join(root, "gitlab"), source, history, projectId, iid, host });
   const config = loadConfig({
@@ -51,7 +52,8 @@ try {
     GITLAB_WEBHOOK_SECRET: "synthetic-incremental-webhook", PUBLIC_BASE_URL: "https://dev-agent.example",
     GITLAB_OAUTH_CLIENT_ID: "fixture-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-oauth-client-secret",
     REDIS_URL: "", RUNNER_BACKEND: "ax", RUNNER_AX_PROJECTS: "", RUNNER_IMAGE: image,
-    DEFAULT_AGENT: "codex", CODEX_EXECUTABLE: "/opt/fixture/incremental-codex", TASK_CONTROL_ENABLED: "false",
+    DEFAULT_AGENT: "codex", TASK_CONTROL_ENABLED: "false",
+    CODEX_EXECUTABLE: cancelLostStart ? "/opt/fixture/incremental-cancel-codex" : "/opt/fixture/incremental-codex",
     WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: credentials, CREDENTIALS_ROOT_HOST: credentials,
     CODEGRAPH_INIT_ENABLED: "0", CODEGRAPH_INSTALL_ENABLED: "0", BROWSER_ARTIFACT_ROOT: "", REVIEW_VIEW_ENABLED: "1",
     REVIEW_VIEW_HOVER_ROOT: join(root, "review-view"), REVIEW_VIEW_HOVER_ENABLED: "1", REVIEW_VIEW_CODE_INDEX_ENABLED: "1",
@@ -110,8 +112,8 @@ try {
     }
   }
 
-  await driveIncrementalReview({
-    config, store, gitlabFixture: gitlab, history, scenario, signal,
+  const reviewed = await driveIncrementalReview({
+    config, store, gitlabFixture: gitlab, history, scenario, signal, cancelLostStart,
     runtime: { kind: "ax", runner: backend.runner, ax },
     assertFirstRun: (task, recoveredExecution) => observe(task, { updated: false, from: null, directCaller: false }, recoveredExecution),
     async assertObservedRun(task, expected) {
@@ -120,7 +122,16 @@ try {
       await observe(task, { updated: true, from: expected.narrowed ? history.h1 : null, directCaller: expected.narrowed });
     },
   });
-  console.log(`AX incremental review verified ${scenario}, exact revisions, caller scope and GitLab writeback`);
+  if (!cancelLostStart) {
+    if (scenario === "indexed") {
+      // The cancellation rehearsal follows in the same disposable pool.
+      const ref = taskAxSandboxRef(reviewed);
+      const cleanup = AbortSignal.timeout(30_000);
+      await ax.client.deleteTask(ref, cleanup);
+      while (await substrate.getActor(ref, cleanup)) await delay(250, undefined, { signal: cleanup });
+    }
+    console.log(`AX incremental review verified ${scenario}, exact revisions, caller scope and GitLab writeback`);
+  }
 } finally {
   try { await backend?.close(); }
   finally {

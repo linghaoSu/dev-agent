@@ -30,16 +30,20 @@ export const CONTROLLED_BOOTSTRAP_RECEIPT_MS = 60_000;
 // exclusive started/private-directory creation order. Unknown images retain.
 export const CONTROLLED_BOOTSTRAP_FAILURE_PINS = {
   bridgeModuleHash: "99f531563ad7c05b08f17cccd7e1846ffa60ab80063a3cfa2fe692d9a504667e",
-  executeModuleHash: "12c75e4441991ce60fa1553ecb8806126abb4924c4ebffefd05d5aef13f9c5b9",
+  executeModuleHash: "dd38e4212c76d9da1d99383145940791e92aef1704f5f83228c100306e1978db",
   environmentModuleHash: "fca526237d929fbe3ba0502cefe0e94331327b227d06496c009c2d1e778872e4",
 } as const;
 // A retained execution continues to verify against the exact audited runner
 // it started with. Browser ownership is a separate ordinary execution mode.
 function hasAuditedBootstrapPins(pins: ControlledRuntimePins): boolean {
-  const previousExecutor = "dbd50a1e1e6e95a6a7907c5078b690c3380ceaf6d1ef5efdd20a6f3f8f7a19ef";
+  const auditedExecutors = [
+    CONTROLLED_BOOTSTRAP_FAILURE_PINS.executeModuleHash,
+    "12c75e4441991ce60fa1553ecb8806126abb4924c4ebffefd05d5aef13f9c5b9",
+    "dbd50a1e1e6e95a6a7907c5078b690c3380ceaf6d1ef5efdd20a6f3f8f7a19ef",
+  ];
   return pins.bridgeModuleHash === CONTROLLED_BOOTSTRAP_FAILURE_PINS.bridgeModuleHash &&
     pins.environmentModuleHash === CONTROLLED_BOOTSTRAP_FAILURE_PINS.environmentModuleHash &&
-    (pins.executeModuleHash === CONTROLLED_BOOTSTRAP_FAILURE_PINS.executeModuleHash || pins.executeModuleHash === previousExecutor);
+    auditedExecutors.includes(pins.executeModuleHash);
 }
 
 const BOOTSTRAP_ABSENCE = ["launch-intent.json", "events.ndjson", "control.sock"] as const;
