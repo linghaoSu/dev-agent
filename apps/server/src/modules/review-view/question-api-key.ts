@@ -1,0 +1,53 @@
+import type { GitLabClient } from "@ci-agent/gitlab";
+
+import type { AppConfig } from "../../config.ts";
+import { credentialServerDir } from "../../credential-dirs.ts";
+import { resolveCredential, type CredentialResolverGitLab, type CredentialResolverStore } from "../../credential-resolver.ts";
+import { readNativeCodexApiKey } from "../../credential-storage.ts";
+import { hasReadScope } from "../../http/gitlab-user-auth.ts";
+import type { AgentCredentialStore } from "../../store.ts";
+import type { PrivateQuestionEvidenceAccess } from "./question-evidence.ts";
+
+export interface PrivateQuestionApiKeyDeps {
+  userAuth: PrivateQuestionEvidenceAccess["userAuth"];
+  gitlabForUser: (user: Parameters<PrivateQuestionEvidenceAccess["gitlabForUser"]>[0]) =>
+    ReturnType<PrivateQuestionEvidenceAccess["gitlabForUser"]> & Pick<GitLabClient, "getProject">;
+  config: Pick<AppConfig, "credentialsRoot" | "agentAuthManagerUsers">;
+  store: Pick<AgentCredentialStore, "getCredential"> & CredentialResolverStore;
+  credentialGitLab: CredentialResolverGitLab;
+}
+
+/** Authorize the question owner's pinned credential at the model request boundary. */
+export function createPrivateQuestionApiKeyAccess(deps: PrivateQuestionApiKeyDeps) {
+  const authenticate = async (id: number) => {
+    const user = await deps.userAuth.authenticateUserId(id);
+    return user && Date.parse(user.accessTokenExpiresAt) > Date.now() ? user : undefined;
+  };
+
+  async function authorize(binding: { gitlabUserId: number; projectId: number; credentialId: string }, signal?: AbortSignal) {
+    const { gitlabUserId, projectId, credentialId } = binding;
+    signal?.throwIfAborted();
+    const user = await authenticate(gitlabUserId);
+    if (!user || user.id !== gitlabUserId || !hasReadScope(user)) return;
+    const project = await deps.gitlabForUser(user).getProject(projectId, signal).catch(() => undefined);
+    if (project?.id !== projectId || !project.path_with_namespace) return;
+    const resolved = await resolveCredential({
+      agent: "codex", projectId, projectPath: project.path_with_namespace,
+      explicitCredentialId: credentialId, agentAuthManagerUsers: deps.config.agentAuthManagerUsers,
+      store: deps.store, gitlab: deps.credentialGitLab, requireLiveAccess: true,
+    });
+    if (!resolved.ok || resolved.method !== "apikey" || resolved.ownerGitlabUserId !== gitlabUserId ||
+        resolved.credentialId !== credentialId) return;
+    const credential = await deps.store.getCredential(credentialId);
+    if (!credential || credential.ownerGitlabUserId !== gitlabUserId || credential.agent !== "codex" ||
+        credential.method !== "apikey" || credential.disabledReason) return;
+    try {
+      const key = await readNativeCodexApiKey(credentialServerDir(deps.config, credential.storageDir ?? credential.id));
+      if (key && /^[!-~]{1,4096}$/.test(key)) return `Bearer ${key}`;
+    } catch {
+      // A missing or invalid private file is a refusal without logging the path or contents.
+    }
+  }
+
+  return { authenticate, authorize };
+}

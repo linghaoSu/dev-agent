@@ -9,6 +9,7 @@ on:
       - "apps/server/src/modules/review-view/docker-question-dispatch.ts"
       - "apps/server/src/modules/review-view/docker-question-execution.ts"
       - "apps/server/src/modules/review-view/docker-question-provider.ts"
+      - "apps/server/src/modules/review-view/question-api-key.ts"
       - "apps/server/src/modules/review-view/private-question-composition.ts"
       - "apps/server/src/worker.ts"
       - "apps/server/src/credential-resolver.ts"
