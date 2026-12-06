@@ -369,6 +369,22 @@ async function command(note: string, id: number, status: TaskStatus) {
   const expectAxPreview = Boolean(ax && playwright && issueImplementation);
   const frameUrl = `/api/tasks/${taskId}/playwright-preview.jpg`;
   const viewerHeaders = { cookie: viewerCookie, origin: config.publicBaseUrl, "sec-fetch-site": "same-origin" };
+  async function assertCancelledBrowserPlayback(task: Task) {
+    step = "verify-cancelled-browser-artifacts";
+    const detail = await app.inject({ url: `/api/tasks/${taskId}`, headers: { ...viewerHeaders, cookie: ownerCookie } });
+    assert.equal(detail.statusCode, 200);
+    const opened = detail.json<{
+      browserArtifacts: { operations: Array<{ action: string; screenshotUrl?: string; videoUrl?: string }> };
+    }>().browserArtifacts.operations.find(operation => operation.action === "open");
+    if (!opened?.screenshotUrl || !opened.videoUrl) await logBrowserOutcome(task, previewSeen);
+    assert(opened?.screenshotUrl && opened?.videoUrl);
+    step = "verify-cancelled-recording-playback";
+    assert.equal((await app.inject({ url: opened.videoUrl, headers: viewerHeaders })).statusCode, 404);
+    const playback = await app.inject({ url: opened.videoUrl,
+      headers: { ...viewerHeaders, cookie: ownerCookie, range: "bytes=0-3" } });
+    assert.equal(playback.statusCode, 206);
+    assert.equal(playback.rawPayload.toString("hex"), "1a45dfa3");
+  }
   for (let attempt = 0; attempt < (ax ? 720 : 240); attempt++) {
     const task = await store.getTask(taskId);
     assert(task);
@@ -564,21 +580,7 @@ async function command(note: string, id: number, status: TaskStatus) {
       step = "verify-cancelled-publisher-retirement";
       assert(previewPublisher);
       assert.equal(await ax.backend.worker.client.getTask(previewPublisher), undefined);
-      step = "verify-cancelled-publisher-artifacts";
-      const detail = await app.inject({ url: `/api/tasks/${taskId}`, headers: { ...viewerHeaders, cookie: ownerCookie } });
-      assert.equal(detail.statusCode, 200);
-      const opened = detail.json().browserArtifacts.operations.find((operation: { action?: string }) => operation.action === "open");
-      if (!opened?.screenshotUrl || !opened.videoUrl) {
-        await logBrowserOutcome(task, previewSeen);
-      }
-      assert(opened?.screenshotUrl && opened?.videoUrl);
-      step = "verify-cancelled-recording-playback";
-      const denied = await app.inject({ url: opened.videoUrl, headers: viewerHeaders });
-      assert.equal(denied.statusCode, 404);
-      const playback = await app.inject({ url: opened.videoUrl,
-        headers: { ...viewerHeaders, cookie: ownerCookie, range: "bytes=0-3" } });
-      assert.equal(playback.statusCode, 206);
-      assert.equal(playback.rawPayload.toString("hex"), "1a45dfa3");
+      await assertCancelledBrowserPlayback(task);
       step = "verify-cancelled-browser-visibility";
       assert.equal((await app.inject({ url: frameUrl, headers: viewerHeaders })).statusCode, 404);
       assert.equal(await ax.backend.worker.db.axCredentialReservation.count({ where: { taskId } }), 0);
@@ -622,6 +624,7 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert.equal(refusedBrowserRequests, 0, "The Docker socket must reject an off-policy origin before reaching the upstream");
         assert.deepEqual(await readdir(join(browserRoot, ".playwright-egress")), [],
           "Task cleanup must remove the egress socket and its directory");
+        if (status === "CANCELLED") await assertCancelledBrowserPlayback(task);
       }
       if (ax) {
         const checkpoint = task.runnerExecution;
@@ -998,7 +1001,7 @@ async function verifyIssuePlan() {
       const cancelled = await command("/plan approve", 103, "CANCELLED");
       assert.equal(cancelled.runOwner, undefined);
       assert.deepEqual(git.drafts, []);
-      console.log("Cancelled an ordinary Docker Issue task with an active browser and removed its container, workspace and preview");
+      console.log("Docker Issue Worker removed the cancelled browser and retained protected playback");
     }
   } else {
     if (axBrowser) {
