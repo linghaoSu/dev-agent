@@ -284,14 +284,24 @@ const checkLayout = String.raw`
 
     const toolbarButton = label => [...mount().querySelectorAll(".terminal-toolbar button")]
       .find(button => button.textContent === label);
+    fixture.style.height = "880px";
+    await paint();
     toolbarButton("尝试同步尺寸").click();
     await paint();
     await waitFor(() => mount().querySelector('[role="status"]').textContent.includes("终端已连接") &&
       !mount().querySelector(".terminal-frame-fixed"), "confirm manual size synchronization");
+    const nativeScreen = () => mount().querySelector(".xterm-screen");
+    const nativeTallHeight = nativeScreen().clientHeight;
+    fixture.style.height = "650px";
+    await paint();
+    await waitFor(() => nativeScreen().clientHeight < nativeTallHeight &&
+      mount().querySelector('[role="status"]').textContent.includes("终端已连接"),
+      "confirm a shorter native PTY after reducing only the task view height");
     toolbarButton("重新连接").click();
     await paint();
     await waitFor(() => mount().querySelector('[role="status"]').textContent.includes("终端已连接") &&
       !mount().querySelector(".terminal-frame-fixed"), "reconnect with confirmed size synchronization");
+    fixture.style.height = "600px";
     await showTab("overview");
     const overviewStartsAtTop = panel().scrollTop === 0 && panel().scrollHeight > panel().clientHeight;
     const overviewPanel = panel();
@@ -421,6 +431,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     const packets: unknown[] = [];
     const resizeRequests: boolean[] = [];
     const acknowledgedConnections = new Set<number>();
+    const nativeGeometry: Array<{ cols: number; rows: number }> = [];
     let connectionCount = 0;
     sockets.on("connection", (socket: {
       protocol: string; on(event: "message", callback: (data: Buffer) => void): void;
@@ -437,6 +448,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
           const { sequence, cols, rows } = packet;
           socket.send(JSON.stringify({ type: "resized", sequence, cols, rows }));
           acknowledgedConnections.add(connection);
+          if (connection === 4) nativeGeometry.push({ cols, rows });
         } else packets.push(packet);
       });
       socket.send(JSON.stringify({ type: "ready", resize: resize && Boolean(request.url?.includes("terminalResize=1")) }));
@@ -471,6 +483,9 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       });
       expect(resizeRequests).toEqual([false, true, false, true, true, true, false, true]);
       expect([...acknowledgedConnections]).toEqual([4, 5, 8]);
+      expect(nativeGeometry.length).toBeGreaterThan(1);
+      expect(nativeGeometry.at(-1)?.cols).toBe(nativeGeometry[0]?.cols);
+      expect(nativeGeometry.at(-1)!.rows).toBeLessThan(nativeGeometry[0]!.rows);
       expect(packets).toEqual([
         { type: "input", data: "\r" }, { type: "input", data: "\x1b[A" }, { type: "input", data: "\x1b[B" },
         { type: "input", data: "\x1b[A" }, { type: "input", data: "\r" }, { type: "input", data: "paste one\rpaste two" },
