@@ -16,6 +16,7 @@
 import type { AgentLog, Task, TaskStatus, TriggerType } from "@ci-agent/shared";
 
 import type { ModulePorts } from "./capability-module.ts";
+import type { PreparedProjectPlatformInputs } from "./project-platform-input.ts";
 
 /**
  * 任务在某运行环境下的支持情况（阶段二 2.0 E1）。支持：照常运行；降级：能运行但少了某项能力；拒绝：不运行。
@@ -148,6 +149,7 @@ export interface AgentRoundRunner {
  */
 export interface AgentTaskContext extends TaskExecutionContext {
   ensureRunnableForCompletion(): Promise<Task>;
+  projectInputs?: PreparedProjectPlatformInputs;
   /** Where the handler writes its agent's input files (phase 2 2.3-4); see AgentInputWriter. */
   agentInputs: AgentInputWriter;
 }
@@ -272,7 +274,7 @@ export interface AgentTaskHandler<State = unknown> extends TaskHandlerBase {
    * 由 runAgent 的各轮沿用（审查视图就是这样），所以 beforePrepare、runAgent 的参数类型不带它。
    */
   prepare(
-    ctx: TaskExecutionContext & Pick<AgentTaskContext, "agentInputs"> & { workspacePath?: string },
+    ctx: TaskExecutionContext & Pick<AgentTaskContext, "agentInputs" | "projectInputs"> & { workspacePath?: string },
     ports: ModulePorts,
   ): Promise<{ state: State; projectInputPath?: string; skipAgent?: boolean; task?: Task; release?(): Promise<void> }>;
   /**

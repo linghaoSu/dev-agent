@@ -132,18 +132,18 @@ export function profileHarvestTaskHandler(deps: ProfileHarvestTaskDeps): AgentTa
 
     /** Was worker.ts prepareProfileHarvestTask: project-profile-design §2.2.9 phase 1. Nothing worth extracting: done here, no runner, no tokens. */
     async prepare(ctx) {
-      const { task, runOwner } = ctx;
-      const prepared = await prepareProfileHarvestRun({ ...harvestDeps(), log: taskLog(task) }, task, new Date());
+      const { task, runOwner, projectInputs } = ctx;
+      const prepared = await prepareProfileHarvestRun({ ...harvestDeps(), log: taskLog(task) }, task, new Date(), projectInputs);
       const updated = await store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { workspacePath: prepared.dir });
       if (!updated) {
-        await removeProfileHarvestDir(prepared.dir);
+        if (!projectInputs) await removeProfileHarvestDir(prepared.dir);
         throw new Error("Task claimed by another worker before the harvest input was recorded");
       }
       return {
         state: prepared,
         projectInputPath: prepared.inputPath,
         task: updated,
-        release: () => removeProfileHarvestDir(prepared.dir),
+        ...(!projectInputs ? { release: () => removeProfileHarvestDir(prepared.dir) } : {}),
         ...(prepared.needsAgent ? {} : { skipAgent: true }),
       };
     },

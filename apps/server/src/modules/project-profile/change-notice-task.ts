@@ -61,7 +61,7 @@ export function changeNoticeTaskHandler(deps: ChangeNoticeTaskDeps): AgentTaskHa
 
     /** Was worker.ts prepareChangeNoticeTask: the draft's input file; nothing used downstream any more means no agent. */
     async prepare(ctx, ports) {
-      const { task, runOwner } = ctx;
+      const { task, runOwner, projectInputs } = ctx;
       let client: ModuleGitLabClient | undefined;
       try {
         client = ports.gitlab.asBot();
@@ -73,17 +73,18 @@ export function changeNoticeTaskHandler(deps: ChangeNoticeTaskDeps): AgentTaskHa
       const prepared = await prepareChangeNoticeRun(
         { store, gitlab: { getMergeRequest: (projectId, iid) => bot.getMergeRequest(projectId, iid) }, workspaceRoot: config.workspaceRoot },
         task,
+        projectInputs,
       );
       const updated = await store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { workspacePath: prepared.dir });
       if (!updated) {
-        await removeChangeNoticeDir(prepared.dir);
+        if (!projectInputs) await removeChangeNoticeDir(prepared.dir);
         throw new Error("Task claimed by another worker before the change notice input was recorded");
       }
       return {
         state: prepared,
         ...(prepared.inputPath ? { projectInputPath: prepared.inputPath } : {}),
         task: updated,
-        release: () => removeChangeNoticeDir(prepared.dir),
+        ...(!projectInputs ? { release: () => removeChangeNoticeDir(prepared.dir) } : {}),
         ...(prepared.needsAgent ? {} : { skipAgent: true }),
       };
     },
