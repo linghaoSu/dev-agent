@@ -4,11 +4,11 @@ import type { Task } from "@ci-agent/shared";
 import { validateAxTaskRef, validateAxWorkerOptIn, type AxClient, type AxTask, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import type { AxSubstrateReader } from "@ci-agent/runner/src/ax/substrate-read.ts";
-import type { AxControlledAgentInput } from "./runtime/ax/execution/ax-task-controlled-agent.ts";
-import { ensureTaskAxSandbox, taskAxSandboxRef } from "./runtime/ax/task/sandbox.ts";
-import { taskControlHash } from "./task-control.ts";
-import { databaseClock } from "./prisma-store.ts";
-import type { TaskQueueStore } from "./store.ts";
+import type { AxControlledAgentInput } from "../execution/ax-task-controlled-agent.ts";
+import { ensureTaskAxSandbox, taskAxSandboxRef } from "./sandbox.ts";
+import { taskControlHash } from "../../../task-control.ts";
+import { databaseClock } from "../../../prisma-store.ts";
+import type { TaskQueueStore } from "../../../store.ts";
 
 const MANIFEST = "/opt/ci-agent/codex-controlled-image-pins.json";
 const GUEST = "/usr/local/bin/ax-task-runner";
