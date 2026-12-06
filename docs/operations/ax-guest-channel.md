@@ -10,4 +10,26 @@ Start with one authorized test project. Use its task history to verify each hop 
 4. An authorized user can attach a native session, reconnect and close it.
 5. After completion the task and session records show whether resources were released or held for reconciliation.
 
+## Prepare the dedicated project ingress
+
+Use the verified router image digest, the deployment JSON of the platform's Envoy
+router, and the intended worker pool. Provision a Secret in the router namespace
+with `serving.pem` (the serving certificate and key) and `ca.pem` (the trusted
+client CA). The serving certificate must match the hostname used by the server.
+
+```shell
+node scripts/ax-reference-preparer-router.mjs \
+  --base atenet-router.json --image "$VERIFIED_ROUTER_DIGEST_REF" \
+  --tls-secret reference-ingress-tls --client-uri spiffe://example.org/dev-agent \
+  --worker-namespace test-workers --worker-pool reference-workers > preparer-ingress.json
+```
+
+The command prints a separate ClusterIP Service and Deployment with an
+authenticated CONNECT listener on 8444. Its NetworkPolicy admits that
+Deployment's pods to the chosen worker pool's TCP 443 listener. Use the actual
+router namespace, worker pool and certificate identity in the rendered manifest.
+In the target deployment, verify a synthetic Guest call with the service
+certificate, rejection with missing and wrong identities, and connectivity
+through the existing reader and terminal routes before binding project tasks.
+
 Keep the exact image digest and the test task's outcome in the deployment record. For implementation and recovery semantics see [AX runtime](../development/ax-runtime).
