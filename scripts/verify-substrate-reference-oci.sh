@@ -4,6 +4,8 @@ set -euo pipefail
 ko_config=${1:?Supply the verified upstream ko config}
 output=${2:?Supply the build directory}
 version=${3:?Supply the pinned Substrate version}
+shift 3
+if (($# == 0)); then set -- ateapi atecontroller atelet ateom-gvisor; fi
 base="$(awk '$1 == "defaultBaseImage:" {print $2}' "$ko_config")"
 [[ "$base" =~ ^gcr\.io/distroless/static-debian13:[a-z0-9.-]+@sha256:[0-9a-f]{64}$ ]]
 base_name="${base%@*}"
@@ -14,7 +16,16 @@ trap 'rm -rf -- "$temp"' EXIT
 # Read only the public base metadata for linux/amd64. The candidate paths below
 # are local OCI layouts, never read from or written to a remote registry.
 skopeo inspect --override-os linux --override-arch amd64 --config "docker://$base" > "$temp/base.json"
-for component in ateapi atecontroller atelet ateom-gvisor; do
+for component; do
+  command=()
+  case "$component" in
+    ateapi) expected_flags=(grpc-listen-addr postgres-connection-string) ;;
+    atecontroller) expected_flags=(ateapi-conn-spec ateapi-client-cert) ;;
+    atelet) expected_flags=(grpc-server-cred-bundle image-cache-dir) ;;
+    ateom-gvisor) expected_flags=(atunnel-credential-bundle pod-uid) ;;
+    atenet) command=(router); expected_flags=(ingress-client-ca-file ingress-client-uri-san port-connect-tls) ;;
+    *) exit 1 ;;
+  esac
   layout="$output/oci/$component"
   manifest_digest="$(skopeo inspect --raw "oci:$layout" | sha256sum | cut -d ' ' -f 1)"
   config_digest="$(skopeo inspect --raw "oci:$layout" | jq -er '.config.digest | select(test("^sha256:[a-f0-9]{64}$"))')"
@@ -48,13 +59,7 @@ for component in ateapi atecontroller atelet ateom-gvisor; do
   binary_digest="$(sha256sum "$temp/executable" | cut -d ' ' -f 1)"
   reported="$(timeout 15 docker run --rm --network none --read-only "$image" --version)"
   [[ "$reported" == *"$version"* && "$reported" == *"linux/amd64"* ]]
-  case "$component" in
-    ateapi) expected_flags=(grpc-listen-addr postgres-connection-string) ;;
-    atecontroller) expected_flags=(ateapi-conn-spec ateapi-client-cert) ;;
-    atelet) expected_flags=(grpc-server-cred-bundle image-cache-dir) ;;
-    ateom-gvisor) expected_flags=(atunnel-credential-bundle pod-uid) ;;
-  esac
-  help="$(timeout 15 docker run --rm --network none --read-only "$image" --help 2>&1)"
+  help="$(timeout 15 docker run --rm --network none --read-only "$image" "${command[@]}" --help 2>&1)"
   for flag in "${expected_flags[@]}"; do
     grep -Fq -- "--$flag" <<<"$help"
   done
