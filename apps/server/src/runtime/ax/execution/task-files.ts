@@ -4,11 +4,21 @@ import path from "node:path";
 import type { SkillSnapshot } from "@ci-agent/shared";
 import { axExecutionDirectory, type AxPrivateFile } from "../../../../../../packages/runner/src/ax/execution.ts";
 import type { AppConfig } from "../../../config.ts";
+import type { TaskExecutionFilePreparation } from "../../../ports/task-execution-files.ts";
 import { readAxPrivateSourceFile } from "../credentials/ax-credential-files.ts";
 import { artifactCapabilitiesEnv, taskCapabilitiesHostDir } from "../../../runner-options.ts";
 import { parseArtifactWorkspaceCapabilities } from "../../../artifacts/pin.ts";
 import { blobFileNameForDigest, stripSha256Prefix } from "../../../artifacts/types.ts";
 import { RUNNER_SKILL_ROOT } from "../../../skills/resolver.ts";
+import { AX_WORKSPACE_ROOT } from "../workspace/ax-workspace.ts";
+import { taskAxAgentExecutionId } from "./ax-task-agent.ts";
+
+export function prepareAxFilesForStage(config: AppConfig): TaskExecutionFilePreparation["prepareTaskFiles"] {
+  return ({ taskId, stage, skills, capabilities }) => prepareAxTaskFiles({
+    taskId, config, skills, capabilities,
+    executionRoot: AX_WORKSPACE_ROOT, executionId: taskAxAgentExecutionId(taskId, stage),
+  });
+}
 
 /** Return task-local prompt paths; never overwrite the server's skill snapshots. */
 export async function prepareAxTaskFiles(input: {

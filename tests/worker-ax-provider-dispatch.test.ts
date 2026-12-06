@@ -14,6 +14,7 @@ import {
   createCustomCredentialDelivery,
 } from "../apps/server/src/credential-delivery.ts";
 import { moduleTaskHandlers } from "../apps/server/src/modules/index.ts";
+import { prepareAxFilesForStage } from "../apps/server/src/runtime/ax/execution/task-files.ts";
 import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts";
 import * as providerConfig from "../apps/server/src/provider-config.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
@@ -69,7 +70,7 @@ const databaseNow = async () => [{ now: new Date() }];
 /** The AX runtime stand-in tests/worker-ax.test.ts uses: sandboxes kept in memory, the database clock answered. */
 function axRuntime(config: AppConfig): WorkerAxRuntime {
   const sandboxes = new Map<string, AxTask>();
-  return { finishWorkspaceWriter: remote.finish, guest: { stopProcess: vi.fn(async () => ({ state: "PROCESS_STATE_EXITED", exitCode: 0 })) },
+  return { prepareTaskFiles: prepareAxFilesForStage(config), finishWorkspaceWriter: remote.finish, guest: { stopProcess: vi.fn(async () => ({ state: "PROCESS_STATE_EXITED", exitCode: 0 })) },
     db: { $queryRaw: databaseNow }, atespace: "ci-agent", image: "ci-agent-ax-runner:local",
     client: { ensureTask: vi.fn(async (task: AxTask) => {
       if (!sandboxes.has(task.metadata.name)) sandboxes.set(task.metadata.name, { ...task, status: { phase: "Suspended" } });

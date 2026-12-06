@@ -62,6 +62,13 @@ export async function createEnforceWorker(
   }
   if (!("reviewLifecycle" in preparation)) preparation.reviewLifecycle = defaultReviewLifecycle(store, config, preparation);
   if (!("reviewContext" in preparation)) preparation.reviewContext = defaultReviewPromptContext(store, config, preparation);
+  for (const ax of [preparation.ax, preparation.axRollout]) {
+    if (ax && !ax.prepareTaskFiles) {
+      const { prepareAxFilesForStage } = await import("../../apps/server/src/runtime/ax/execution/task-files.ts");
+      ax.prepareTaskFiles = prepareAxFilesForStage(config);
+    }
+  }
+
   // M8c-1: the composition root's MR lifecycle hooks, as index.ts passes them (a review or fix start, a bot push).
   if (!("moduleLifecycleHooks" in preparation)) preparation.moduleLifecycleHooks = moduleLifecycleHooks({
     store,
