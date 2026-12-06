@@ -194,7 +194,7 @@ const workspaceProvider = new WorkspaceProvider({
 });
 const reporter = ax ? new GitLabReporter(client, config.publicBaseUrl) : undefined;
 const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies({ queue });
-const worker = await createEnforceWorker(store, config, runner, reporter, {
+const makeWorker = () => createEnforceWorker(store, config, runner, reporter, {
   enqueueTask, enqueueReportRetry,
   workspaceProvider, gitlabClient: client, ...(ax ? { ax: ax.backend.worker } : {}),
   ...(dockerDatabase && ownDockerCredential ? {
@@ -210,6 +210,9 @@ const worker = await createEnforceWorker(store, config, runner, reporter, {
   } : {}),
   ...(ax && userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
 });
+const worker = await makeWorker();
+const recoveryWorker = axCredentialExclusion ? await makeWorker() : undefined;
+
 async function startDockerCredentialPeer(issueIid: number) {
   assert(ax);
   const image = process.env.DOCKER_CREDENTIAL_FIXTURE_IMAGE;
@@ -328,10 +331,49 @@ let releaseDockerHolder: (() => Promise<void>) | undefined;
 let observedAxHoldingCredential = false;
 let deliveredTaskId: string | undefined;
 const finishedTasks = new Set<string>();
+let loseRevisedPlanStart = false;
+let lostPlanStart: { taskId: string; execution: NonNullable<Task["runnerExecution"]>["execution"]; processId: string } | undefined;
+let originalPlanDetached = false;
+let recoveryDeliveries = 0;
+if (ax && recoveryWorker) {
+  const guest = ax.backend.worker.guest;
+  const startProcess = guest.startProcess.bind(guest);
+  guest.startProcess = async (ref, request, signal) => {
+    if (!loseRevisedPlanStart || request.command[1] !== "/opt/ci-agent/ax-execute.mjs") {
+      return startProcess(ref, request, signal);
+    }
+    const task = deliveredTaskId ? await store.getTask(deliveredTaskId) : undefined;
+    const checkpoint = task?.runnerExecution;
+    if (!checkpoint?.execution.executionId.startsWith("agent-")) return startProcess(ref, request, signal);
+    assert(task && task.trigger === "ISSUE_PLAN_REVISED");
+    assert.equal(checkpoint.phase, "starting");
+    assert.equal(request.command[3], checkpoint.execution.directory);
+    assert(!lostPlanStart, "Ordinary AX Worker must not start a second agent after an unconfirmed Start");
+    const started = await startProcess(ref, request, signal);
+    lostPlanStart = { taskId: task.id, execution: checkpoint.execution, processId: started.processId };
+    throw new Error("Fixture discarded the successful AX Guest Start reply");
+  };
+}
 queue.start({ async processTask(taskId) {
   deliveredTaskId = taskId;
   try {
-    await worker.processTask(taskId);
+    if (recoveryWorker && originalPlanDetached && lostPlanStart?.taskId === taskId) {
+      recoveryDeliveries++;
+      await recoveryWorker.processTask(taskId);
+    } else {
+      await worker.processTask(taskId);
+      if (lostPlanStart?.taskId === taskId) {
+        const retained = await store.getTask(taskId);
+        assert(retained);
+        assert.equal(retained.status, "RUNNING");
+        assert.equal(retained.runOwner, undefined);
+        assert(retained.runnerExecution);
+        assert.equal(retained.runnerExecution.phase, "unconfirmed");
+        assert.equal(retained.runnerExecution.processId, undefined);
+        assert.deepEqual(retained.runnerExecution.execution, lostPlanStart.execution);
+        originalPlanDetached = true;
+      }
+    }
   } finally {
     finishedTasks.add(taskId);
   }
@@ -980,7 +1022,34 @@ async function verifyIssuePlan() {
   assert(!(await store.getLogs(initial.id)).some(log => log.message.split("\n").includes(artifactOnlyLine)));
   assert(!git.notes.some(note => note.body.split("\n").includes(artifactOnlyLine)));
   step = "revise-plan";
+  loseRevisedPlanStart = Boolean(recoveryWorker);
   const second = await command("/plan revise Include a rollback step.", 102, "COMPLETED");
+  loseRevisedPlanStart = false;
+  if (ax && recoveryWorker) {
+    step = "verify-revised-plan-claim-handoff";
+    assert(lostPlanStart && originalPlanDetached);
+    assert.equal(lostPlanStart.taskId, second.id);
+    assert.equal(recoveryDeliveries, 1);
+
+    // Applying the plan can checkpoint a later workspace operation. The native
+    // result is the durable receipt for the Agent execution we interrupted.
+    step = "verify-revised-plan-agent-result";
+    const payload = second.payload as { axNativeResult?: Parameters<typeof readAxMrAgentResult>[0] } | undefined;
+    const result = readAxMrAgentResult(payload?.axNativeResult ?? null);
+    assert(result);
+    assert.deepEqual(result.execution, lostPlanStart.execution);
+    assert.equal(result.exitCode, 0);
+
+    step = "verify-revised-plan-original-exit";
+    const { execution, processId } = lostPlanStart;
+    const original = await ax.backend.worker.guest.getProcess(execution.task, processId);
+    assert.equal(original.state, "PROCESS_STATE_EXITED");
+    assert.equal(original.exitCode, 0);
+
+    step = "verify-single-revised-plan-artifact";
+    assert.equal(await ax.backend.worker.db.issuePlanArtifact.count({ where: { taskId: second.id } }), 1);
+    console.log("Ordinary AX Issue Worker recovered the original Guest Start and persisted one plan");
+  }
   const secondArtifact = await store.getIssuePlanArtifactForTask(second.id);
   assert(secondArtifact && secondArtifact.id !== initialArtifact.id);
   assert.deepEqual(runnerContextReuseFromPayload(second.payload)?.previous?.artifactId, initialArtifact.id);
