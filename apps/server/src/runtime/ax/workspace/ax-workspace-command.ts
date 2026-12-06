@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { DEFAULT_AGENT_GIT_USER_EMAIL, DEFAULT_AGENT_GIT_USER_NAME } from "../../../agent-git-identity.ts";
 import { assertRemoteTargets, isReusableWorkspace, WorkspaceProvider } from "../../../workspace.ts";
 import { withWorkspaceGitLog } from "../../../workspace-git-retry.ts";
-import { assertAxCommitsSource, assertAxProjectSource, type AxProjectSource } from "./ax-workspace-commits.ts";
+import { AX_PROJECT_REFERENCE_CHECKOUT, assertAxCommitsSource, assertAxProjectSource, type AxProjectSource } from "./ax-workspace-commits.ts";
 import { assertAxInputSize, assertAxInstallInputs, axPlatformInputWorkspacePath, type AxInstallInputsOperation } from "./ax-agent-inputs.ts";
 import { hostAgentInputWriter } from "../../../agent-input-writer.ts";
 import type { AxWorkspaceInput, AxWorkspaceOperationInput, AxWorkspaceOperationResult } from "./ax-workspace.ts";
@@ -211,7 +211,7 @@ async function seedProjectReference(mountPath: string, lockPath: string): Promis
   const input = await readInput(mountPath) as AxWorkspaceInput;
   if (input?.source?.kind !== "project" || input.source.reference || !input.config) throw new Error("Invalid AX project seed input");
   assertAxProjectSource(input.source, input.project, input.expectedHeadSha);
-  const destination = path.join(mountPath, "checkout");
+  const destination = path.join(mountPath, AX_PROJECT_REFERENCE_CHECKOUT);
   projectReferenceLockPath(destination, lockPath);
   const staging = await mkdtemp(path.join(mountPath, ".seed-"));
   try {
@@ -235,7 +235,7 @@ async function prepareProjectReference(root: string, source: AxProjectSource, pr
   const { mountPath, lockPath, lockSha256 } = source.reference!;
   if (!/^[a-f0-9]{64}$/.test(lockSha256)) throw new Error("Invalid AX project reference");
   await assertProjectReferenceMount(mountPath, "ro");
-  const checkout = path.join(mountPath, "checkout");
+  const checkout = path.join(mountPath, AX_PROJECT_REFERENCE_CHECKOUT);
   if (await realpath(checkout) !== checkout) throw new Error("Invalid AX project reference checkout");
   const head = await readPostflightGit(checkout, ["rev-parse", "--verify", "HEAD^{commit}"])
     .catch(() => { throw new Error("AX project reference Git head is unavailable"); });

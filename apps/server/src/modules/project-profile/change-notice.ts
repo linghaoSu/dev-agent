@@ -229,12 +229,13 @@ async function prepareInDir(deps: ChangeNoticeRunDeps, task: Task, payload: Chan
 
 export const CHANGE_NOTICE_STATEMENT = [
   "Task: Write migration notes for the downstream callers of API changes that this project just merged.",
-  "There is no repository checkout and nothing to change: do not modify files, commit, or push.",
+  "Do not modify files, commit, or push.",
 ].join("\n\n");
 
 export function changeNoticeInstructions(file = dockerProjectPlatformInputPath(CHANGE_NOTICE_INPUT_FILE)): string {
   return [
-    `Input: \`${file}\`. Read it first; it is the only input.`,
+    `Input: \`${file}\`. Read it first.`,
+    "- If the input includes `projectReference`, its `path` is a read-only checkout at `headSha`. Use it only to clarify the evidence in the input.",
     "- `mergeRequest`: the merged MR's title and description (the author's intent; it may name replacements or a transition period).",
     "- `changes`: every changed API element that downstream code uses, with `before` / `after`, whether it affects deployed callers as soon as this backend deploys (`effect: \"deploy\"`) or only when they upgrade (`\"upgrade\"`), and how many downstream projects and references use it. Downstream projects are deliberately not named.",
     "",

@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxSubstrateReader } from "@ci-agent/runner/src/ax/substrate-read.ts";
 import type { ProjectPlatformInputWriter } from "../../../ports/project-platform-input.ts";
@@ -8,6 +9,7 @@ import { axPlatformAgentInputWriter } from "./ax-agent-input-writer.ts";
 import { axPlatformInputExecutionPrefix, axPlatformInputWorkspacePath, type AxPlatformInputTrigger } from "./ax-agent-inputs.ts";
 import { verifyAxReferenceTemplate, type AxReferenceClaim, type AxReferenceTemplateBinding } from "./ax-reference-template.ts";
 import { prepareTaskAxWorkspace, readClaimedAxWorkspaceTask, type AxTaskWorkspaceContext } from "./ax-task-workspace.ts";
+import { AX_PROJECT_REFERENCE_CHECKOUT } from "./ax-workspace-commits.ts";
 import { AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
 
 export type PreparedAxProjectReference = Omit<AxReferenceTemplateBinding, "claim" | "actor"> & {
@@ -45,9 +47,14 @@ export async function preparePinnedAxProjectInputs(input: Omit<AxTaskWorkspaceCo
   const task = await readClaimedAxWorkspaceTask(context);
   const previous = task.runnerExecution?.execution.executionId;
   const workspacePath = axPlatformInputWorkspacePath(AX_WORKSPACE_ROOT, taskId);
+  const projectReference = { path: path.posix.join(reference.path, AX_PROJECT_REFERENCE_CHECKOUT), headSha: source.headSha };
+  const writerFor = (preparation?: string): ProjectPlatformInputWriter => {
+    const writer = axPlatformAgentInputWriter(context, preparation, trigger, input.beforeExecution);
+    return { path: writer.path, writeInput: value => writer.writeInput({ ...value, projectReference }) };
+  };
   if (previous?.startsWith(axPlatformInputExecutionPrefix(taskId, trigger))) {
     if (task.workspacePath !== workspacePath) throw new Error("AX project input installation has no matching workspace");
-    return { workspacePath, writer: axPlatformAgentInputWriter(context, undefined, trigger, input.beforeExecution) };
+    return { workspacePath, writer: writerFor() };
   }
   if (previous?.startsWith("agent-")) {
     throw axRefusal("AX 项目任务在执行中断后无法重新启动，请重跑任务。", "AX project task already started its agent");
@@ -56,5 +63,5 @@ export async function preparePinnedAxProjectInputs(input: Omit<AxTaskWorkspaceCo
   const prepared = await prepareTaskAxWorkspace({ ...context, stage: "prepare-project-reference", expectedHeadSha: source.headSha,
     source: { kind: "project", ownerId: taskId, reference: { mountPath: reference.path, lockPath, lockSha256: source.lockSha256 } } });
   return { workspacePath: prepared.workspacePath,
-    writer: axPlatformAgentInputWriter(context, prepared.executionId, trigger, input.beforeExecution) };
+    writer: writerFor(prepared.executionId) };
 }

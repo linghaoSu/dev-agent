@@ -14,6 +14,7 @@ import type { ProjectRef, Task } from "@ci-agent/shared";
 import { fixedRevisionRequest, matchesFixedRevision, type FixedRevisionWorkspace } from "../../../fixed-revision-workspace.ts";
 
 export const AX_COMMITS_MAX = 16;
+export const AX_PROJECT_REFERENCE_CHECKOUT = "checkout";
 
 export interface AxCommitsSource extends FixedRevisionWorkspace {
   kind: "commits";

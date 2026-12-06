@@ -37,7 +37,11 @@ describe("AX project reference inputs", () => {
     await expect(preparePinnedAxProjectInputs({ ...input, preparedReference: { ...input.preparedReference, source: { ...source, headSha: "d".repeat(40) } } }))
       .rejects.toThrow("AX 项目工作区与当前任务不一致");
     expect(calls.ensure).not.toHaveBeenCalled();
-    await expect(preparePinnedAxProjectInputs(input)).resolves.toEqual({ workspacePath, writer });
+    const prepared = await preparePinnedAxProjectInputs(input);
+    expect(prepared).toMatchObject({ workspacePath, writer: { path: writer.path } });
+    await prepared.writer.writeInput({ evidence: ["fixture"] });
+    expect(writer.writeInput).toHaveBeenCalledWith({ evidence: ["fixture"],
+      projectReference: { path: "/mnt/reference/checkout", headSha } });
     expect(calls.verify).toHaveBeenCalledWith(expect.objectContaining({ binding: expect.objectContaining({ actor: { name: actor.name, atespace: actor.atespace, uid: actor.pinnedActorUid } }) }));
     expect(calls.prepare).toHaveBeenCalledWith(expect.objectContaining({ expectedHeadSha: headSha, source: { kind: "project", ownerId: task.id,
       reference: { mountPath: "/mnt/reference", lockPath: "pnpm-lock.yaml", lockSha256: source.lockSha256 } } }));
