@@ -1,12 +1,35 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { unwatchFile, watchFile } from "node:fs";
 import { chmod, lstat, mkdir, open, readFile, realpath, rm, writeFile, rename } from "node:fs/promises";
 import { constants } from "node:os";
 import path from "node:path";
 import { finished } from "node:stream/promises";
 import { parseSocksProxy, startSocksProxy } from "./ax-socks-proxy.mjs";
 import { snapshotAxSessionHistory } from "./ax-session-history.mjs";
+
+async function requestStop(directory, requestHash) {
+  const executionId = path.basename(directory);
+  const expectedDirectory = `/workspace/.ci-agent-runtime/.ci-agent/executions/${executionId}`;
+  if (directory !== expectedDirectory || !/^agent-[a-f0-9]{64}$/.test(executionId) ||
+      !/^[a-f0-9]{64}$/.test(requestHash) || await realpath(directory) !== directory) {
+    throw new Error("Invalid AX execution stop scope");
+  }
+  const started = JSON.parse(await readFile(path.join(directory, "started.json"), "utf8"));
+  if (started.version !== 1 || started.executionId !== executionId || started.requestHash !== requestHash) {
+    throw new Error("AX execution stop does not match the started request");
+  }
+  const marker = path.join(directory, "stop-request");
+  const temporary = `${marker}.${randomUUID()}`;
+  try {
+    await writeFile(temporary, requestHash, { flag: "wx", mode: 0o600 });
+    await rename(temporary, marker);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+  return 0;
+}
 
 // One directory per execution attempt in the retained AX workspace.
 // started.json is deliberately never cleared: an interrupted execution needs
@@ -173,6 +196,21 @@ async function execute(requestPath, executionDirectory, expectedHash) {
   const onInt = () => terminate("SIGINT");
   process.on("SIGTERM", onTerm);
   process.on("SIGINT", onInt);
+  const marker = path.join(directory, "stop-request");
+  let stopDeadline;
+  const checkStopRequest = () => {
+    void readFile(marker, "utf8").then(hash => {
+      if (hash !== requestHash || interrupted || child.exitCode !== null || child.signalCode !== null) return;
+      onTerm();
+      stopDeadline = setTimeout(() => child.kill("SIGKILL"), request.playwright ? 50_000 : 2_000);
+      stopDeadline.unref();
+    }, () => {});
+  };
+  const acceptsStopRequest = /^agent-[a-f0-9]{64}$/.test(request.executionId);
+  if (acceptsStopRequest) {
+    watchFile(marker, { interval: 250, persistent: false }, checkStopRequest);
+    checkStopRequest();
+  }
   stdout.on("error", () => child.kill("SIGTERM"));
   stderr.on("error", () => child.kill("SIGTERM"));
   child.stdout.pipe(stdout);
@@ -214,13 +252,17 @@ async function execute(requestPath, executionDirectory, expectedHash) {
     }
     process.removeListener("SIGTERM", onTerm);
     process.removeListener("SIGINT", onInt);
+    if (acceptsStopRequest) unwatchFile(marker, checkStopRequest);
+    clearTimeout(stopDeadline);
     await proxy?.close();
   }
 }
 
 try {
   if (process.argv.length < 3 || process.argv.length > 5) throw new Error("Usage: ax-execute.mjs <request.json> [execution-directory] [expected-hash]");
-  process.exitCode = await execute(process.argv[2], process.argv[3], process.argv[4]);
+  process.exitCode = process.argv[2] === "--request-stop"
+    ? await requestStop(process.argv[3], process.argv[4])
+    : await execute(process.argv[2], process.argv[3], process.argv[4]);
 } catch (error) {
   console.error(error.message);
   process.exitCode = 75; // Unconfirmed execution is distinct from an agent exit.

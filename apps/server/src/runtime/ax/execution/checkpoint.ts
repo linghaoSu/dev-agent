@@ -1,5 +1,6 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { codexForkFrameForOutput, tokenUsagePhaseLog, type RunnerExecutionCheckpoint, type SecretRedactor } from "@ci-agent/shared";
-import { type AxExecution, isAxGrpcNotFoundError, startAxExecution, followAxExecution, recoverAxExecution, readAxExecutionReceipt } from "@ci-agent/runner/src/ax/execution.ts";
+import { axExecutionDirectory, type AxExecution, isAxGrpcNotFoundError, startAxExecution, followAxExecution, recoverAxExecution, readAxExecutionReceipt, validateAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { isAxTerminalCleanupStatus, type AxTerminalCleanupStatus, type CheckpointRunnerExecutionInput, type TaskQueueStore } from "../../../store.ts";
 
@@ -86,6 +87,9 @@ export async function runAxExecution(input: {
       if (!input.cleanupMissingProcess || !isAxGrpcNotFoundError(error)) throw error;
       processMissing = true;
     }
+  }
+  if (input.cleanupStatus === "CANCELLED" && canStopUnconfirmedAxExecution(state!)) {
+    stoppedExitCode = (await stopUnconfirmedAxExecution(input.guest, state!.execution, input.signal)).exitCode;
   }
   if (state!.phase === "prepared") {
     // Commit before the RPC. A crash on either side of StartProcess must enter
@@ -183,6 +187,33 @@ export const AX_STOPPED_WITHOUT_RECEIPT_EXIT_CODE = 137;
 export function sameAxExecution(before: AxExecution, after: AxExecution): boolean {
   return (["executionId", "requestHash", "requestPath", "directory", "playwright"] as const).every((key) => before[key] === after[key]) &&
     before.task.name === after.task.name && before.task.atespace === after.task.atespace;
+}
+
+export function canStopUnconfirmedAxExecution(state: RunnerExecutionCheckpoint): boolean {
+  return !state.processId && !("controlledRuntime" in state) &&
+    /^agent-[a-f0-9]{64}$/.test(state.execution.executionId) &&
+    state.execution.directory === axExecutionDirectory("/workspace/.ci-agent-runtime", state.execution.executionId);
+}
+
+/** With no Guest process ID, the original execution wrapper handles its own stop. */
+export async function stopUnconfirmedAxExecution(guest: AxGuestClient, execution: AxExecution, signal?: AbortSignal) {
+  validateAxExecution(execution);
+  const existing = await readAxExecutionReceipt(guest, execution, signal);
+  if (existing) return existing;
+  const stop = await guest.startProcess(execution.task, {
+    command: ["node", "/opt/ci-agent/ax-execute.mjs", "--request-stop", execution.directory, execution.requestHash],
+    cwd: "/workspace", timeoutMs: 5_000,
+  }, signal);
+  const requested = await guest.followProcess(execution.task, stop.processId, { timeoutMs: 5_000, signal });
+  if (requested.process.exitCode !== 0) throw new Error("AX execution stop request was not recorded");
+  const deadline = AbortSignal.timeout(execution.playwright ? 55_000 : 8_000);
+  const waiting = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  for (;;) {
+    waiting.throwIfAborted();
+    const receipt = await readAxExecutionReceipt(guest, execution, waiting);
+    if (receipt) return receipt;
+    await delay(250, undefined, { signal: waiting });
+  }
 }
 
 /** The saved Guest process has a longer grace only when its sealed command owns a browser. */

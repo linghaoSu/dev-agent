@@ -97,7 +97,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
       const task = await store.getTask(firstReviewId);
       const checkpoint = task?.runnerExecution;
       if (checkpoint?.execution.executionId.startsWith("agent-") &&
-          request.command[3] === checkpoint.execution.directory) {
+          request.command[2] === checkpoint.execution.requestPath && request.command[3] === checkpoint.execution.directory) {
         assert.equal(checkpoint.phase, "starting");
         firstReviewStarts++;
         assert(!lostStart, "The first AX review issued a second Agent Start");

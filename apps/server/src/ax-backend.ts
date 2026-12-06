@@ -14,7 +14,7 @@ import { AxOAuthSessions } from "./runtime/ax/session/oauth.ts";
 import { PrismaTaskControlStore } from "./task-control.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
 import { ensureTaskAxControlledBackend, prepareTaskAxControlledRuntime } from "./task-controlled-backend.ts";
-import { runAxExecution, stopOwnedAxExecution } from "./runtime/ax/execution/checkpoint.ts";
+import { canStopUnconfirmedAxExecution, runAxExecution, stopOwnedAxExecution, stopUnconfirmedAxExecution } from "./runtime/ax/execution/checkpoint.ts";
 import type { AxControlledBackendStopAdapter } from "./runtime/ax/task/ax-controlled-backend-stop.ts";
 import { axControlClientOptions, axGuestClientOptions } from "./runtime/ax/client-options.ts";
 import { AxToolSandboxInvocation } from "./container-exec/ax-tool-sandbox-invocation.ts";
@@ -114,8 +114,9 @@ export async function createAxBackend(
         if (!task || !TERMINAL_TASK_STATUSES.some(status => status === task.status) ||
             state?.backend !== "ax" || state.revision !== expectedRevision ||
             state.phase === "exited" || state.phase === "prepared") return false;
-        if (!state.processId) throw new Error("AX start is unconfirmed; cancellation retains its reservation for reconciliation");
-        await stopOwnedAxExecution(axGuest, state.execution, state.processId);
+        if (state.processId) await stopOwnedAxExecution(axGuest, state.execution, state.processId);
+        else if (task.status === "CANCELLED" && canStopUnconfirmedAxExecution(state)) await stopUnconfirmedAxExecution(axGuest, state.execution);
+        else throw new Error("AX start is unconfirmed; cancellation retains its reservation for reconciliation");
         return true;
       },
       recoverSavedExecution: ({ taskId, runOwner, redactor, signal }) =>
