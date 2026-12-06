@@ -508,7 +508,7 @@ describe("assertAxLaunchWithholdsSecrets", () => {
  * Since phase2 2.8 N4 the Worker's AX dispatch is the provider path's one production caller (worker.ts, for a recorded
  * Copilot or custom gateway credential route); nothing else in the server calls it. Syntax tree, not text.
  */
-describe("the provider path's only production caller is the Worker's AX dispatch", () => {
+describe("the provider path's only production caller is the ordinary AX task start", () => {
   const SRC_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "../apps/server/src");
 
   async function sourceFiles(dir: string): Promise<string[]> {
@@ -521,7 +521,7 @@ describe("the provider path's only production caller is the Worker's AX dispatch
     return nested.flat();
   }
 
-  it("is referenced only where it is defined and in worker.ts", async () => {
+  it("is referenced only where it is defined and in the AX start adapter", async () => {
     const referencing: string[] = [];
     for (const file of await sourceFiles(SRC_ROOT)) {
       const text = await readFile(file, "utf8");
@@ -535,6 +535,6 @@ describe("the provider path's only production caller is the Worker's AX dispatch
       visit(source);
       if (used) referencing.push(path.relative(SRC_ROOT, file));
     }
-    expect(referencing).toEqual(["worker.ts"]);
+    expect(referencing).toEqual(["runtime/ax/execution/worker-task-start.ts"]);
   });
 });

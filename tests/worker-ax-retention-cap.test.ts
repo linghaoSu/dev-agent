@@ -23,6 +23,7 @@ import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createTaskHandlerRegistry } from "../apps/server/src/task-handlers.ts";
 import * as workerModule from "../apps/server/src/worker.ts";
+import { startAxWorkerTask } from "../apps/server/src/runtime/ax/execution/worker-task-start.ts";
 import type { WorkerAxRuntime } from "../apps/server/src/worker.ts";
 import type { AxTask } from "../packages/runner/src/ax/client.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
@@ -83,6 +84,8 @@ function productionWorker(store: InMemoryStore, config: AppConfig, runner: Docke
     prepareDefaultBranchCheckout: async () => { throw new Error("unused"); },
     log: () => undefined, gitlabClient: () => undefined, enqueueTask: () => undefined, tasks: () => undefined, harvestGitLab: () => undefined,
   }));
+  const ax = extra.axRollout;
+  if (ax) ax.startTask = (input) => startAxWorkerTask(store, config, ax, input);
   return workerModule.createWorkerForQueue({
     store, config, runner,
     reporter: { reportSuccess: vi.fn(async () => {}), reportFailure: vi.fn(async () => {}) } as unknown as GitLabReporter,
