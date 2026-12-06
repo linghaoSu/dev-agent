@@ -74,6 +74,69 @@ function projectTerminalChain(value: unknown) {
   return chain;
 }
 
+// Inspect the synthetic rollout inside the running Actor. Only its boolean
+// receipt crosses the Guest channel. The PTY output does not supply the turn.
+const liveTurnProbe = String.raw`
+import { globSync, readFileSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const [directory, prompt] = process.argv.slice(1);
+function completed() {
+  const paths = globSync("**/rollout-*.jsonl", { cwd: directory });
+  for (const path of paths) {
+    const lines = readFileSync(directory + "/" + path, "utf8").split("\n");
+    lines.pop(); // An in-flight append may have left an incomplete final record.
+    let turnId;
+    let userMatched = false;
+    for (const line of lines) {
+      const { type, payload } = JSON.parse(line);
+      if (type !== "event_msg") continue;
+      if (payload.type === "task_started") {
+        turnId = payload.turn_id;
+        userMatched = false;
+      }
+      if (payload.type === "user_message" && payload.message === prompt) userMatched = true;
+      if (payload.type === "task_complete") {
+        if (turnId && payload.turn_id === turnId && userMatched &&
+            !payload.error && payload.last_agent_message === "WEBTTY_FIXTURE_RESPONSE") return true;
+        turnId = undefined;
+        userMatched = false;
+      }
+    }
+  }
+  return false;
+}
+
+const deadline = performance.now() + 8000;
+while (performance.now() < deadline) {
+  if (completed()) {
+    console.log(JSON.stringify({ completed: true }));
+    process.exit(0);
+  }
+  await sleep(250);
+}
+process.exitCode = 1;
+`;
+
+async function readLiveTurnReceipt(
+  guest: Backend["worker"]["guest"],
+  execution: { task: { name: string; atespace: string }; directory: string },
+  prompt: string,
+): Promise<unknown> {
+  const probe = await guest.startProcess(execution.task, {
+    command: ["node", "--input-type=module", "-e", liveTurnProbe, `${execution.directory}/private/.codex/sessions`, prompt],
+    cwd: execution.directory,
+    timeoutMs: 10_000,
+  });
+  const receipt: Buffer[] = [];
+  const { process } = await guest.followProcess(execution.task, probe.processId, {
+    timeoutMs: 15_000,
+    onOutput: (source, data) => { if (source === "stdout") receipt.push(data); },
+  });
+  assert(process.state === "PROCESS_STATE_EXITED" && process.exitCode === 0, "Could not read a completed turn from the live native rollout");
+  return JSON.parse(Buffer.concat(receipt).toString("utf8"));
+}
+
 async function until<T>(label: string, callback: () => Promise<T | undefined> | T | undefined, ms = 25_000): Promise<T> {
   const deadline = performance.now() + ms;
   while (performance.now() < deadline) {
@@ -395,17 +458,31 @@ export async function verifyHostedWebtty(input: {
     await trustSyntheticWorkspace(next);
     await until("visible Codex composer after trust", () =>
       !next.hasVisibleText(trustPrompt) && next.hasVisibleText(composer) || undefined, 45_000);
+    async function submitPrompt(text: string) {
+      const previous = (await inspectModelWire()).webttyRequests;
+      assert(typeof previous === "number");
+      await writeTerminal(next, text, "Guest confirmed the complete WebTTY input");
+      await until("Codex rendered the complete draft", () => next.hasVisibleText(text) || undefined);
+      await sleep(pasteEnterWindowMs);
+      await writeTerminal(next, "\r", "Guest confirmed the WebTTY prompt submission");
+      await until("native model received the submitted WebTTY input", async () => {
+        const { webttyRequests } = await inspectModelWire();
+        assert(typeof webttyRequests === "number");
+        return webttyRequests > previous || undefined;
+      }, 45_000);
+    }
     wireBeforeInput = await inspectModelWire();
-    await writeTerminal(next, prompt, "Guest confirmed the complete WebTTY input");
-    await until("Codex rendered the complete draft", () => next.hasVisibleText(prompt) || undefined);
-    await sleep(pasteEnterWindowMs);
-    await writeTerminal(next, "\r", "Guest confirmed the WebTTY prompt submission");
-    await until("native model received the submitted WebTTY input", async () => {
-      const { webttyRequests } = await inspectModelWire();
-      assert(typeof webttyRequests === "number" && typeof wireBeforeInput?.webttyRequests === "number");
-      return webttyRequests > wireBeforeInput.webttyRequests || undefined;
-    }, 45_000);
+    await submitPrompt(prompt);
     assert(await until("native synthetic answer", () => next.hasReply("WEBTTY_FIXTURE_RESPONSE") || undefined, 25_000));
+
+    const liveReceipt = await readLiveTurnReceipt(backend.worker.guest, after.execution, prompt);
+    assert.deepEqual(liveReceipt, { completed: true });
+    const liveProcess = await backend.worker.guest.getProcess(after.execution.task, after.processId);
+    assert.equal(liveProcess.state, "PROCESS_STATE_RUNNING");
+    assert.equal(liveProcess.processId, before.processId);
+    assert.equal((await store.getSession(taskId))?.status, "OPEN");
+    await submitPrompt("WEBTTY_FIXTURE_REQUEST_AFTER_LIVE_READ");
+    console.log("WebTTY fixture: native rollout contained a completed synthetic turn while the same terminal remained writable");
     expectedExit = { task: after.execution.task, processId: after.processId };
     const close = await post("close", { sessionId: row.id });
     if (close.status === 409) {
