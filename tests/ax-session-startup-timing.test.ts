@@ -4,7 +4,7 @@ import type { AxClient } from "../packages/runner/src/ax/client.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import type { TaskStore } from "../apps/server/src/store.ts";
-import { AxOAuthSessions, measureAxSessionStartupPhase, type AxSessionStartupTiming } from "../apps/server/src/ax-oauth-session.ts";
+import { AxOAuthSessions, measureAxSessionStartupPhase, type AxSessionStartupTiming } from "../apps/server/src/runtime/ax/session/oauth.ts";
 import * as workspace from "../apps/server/src/runtime/ax/session/workspace.ts";
 import * as runtime from "../apps/server/src/runtime/ax/session/runtime.ts";
 import * as credentialFiles from "../apps/server/src/runtime/ax/credentials/ax-credential-files.ts";

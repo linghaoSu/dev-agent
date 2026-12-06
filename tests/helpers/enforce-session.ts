@@ -3,7 +3,7 @@
  * phase 1, batch 2, M4 session / AX fixtures). Kept apart from
  * enforce-fixture.ts so worker and app fixtures do not load the session module.
  */
-import type { AxOAuthSessionAdapter } from "../../apps/server/src/ax-oauth-session.ts";
+import type { AxOAuthSessionAdapter } from "../../apps/server/src/runtime/ax/session/oauth.ts";
 import type { AppConfig } from "../../apps/server/src/config.ts";
 import type { CredentialAttributionResolver } from "../../apps/server/src/credential-attribution.ts";
 import type { CredentialScopeGateRunner } from "../../apps/server/src/credential-gate.ts";

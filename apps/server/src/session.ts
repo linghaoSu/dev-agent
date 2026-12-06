@@ -57,7 +57,7 @@ import { CustomProviderError, loadCustomProvider } from "./custom-provider.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
 import { workspaceContainerPathForTask } from "./workspace-container-path.ts";
 import { tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type MergeRequestLeaseRelease } from "./workspace-lease.ts";
-import type { AxOAuthSessionAdapter } from "./ax-oauth-session.ts";
+import type { AxOAuthSessionAdapter } from "./runtime/ax/session/oauth.ts";
 import { savedRunnerRoute } from "./runner-route.ts";
 import { getAgentAuthStatuses } from "./agent-auth.ts";
 import { SessionTerminalReplay } from "./session-terminal-replay.ts";

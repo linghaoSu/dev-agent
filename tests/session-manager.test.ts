@@ -28,7 +28,7 @@ import { CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
 import { resetWorkspaceLeasesForTests, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease } from "../apps/server/src/workspace-lease.ts";
 import { InteractiveExecutableUnavailableError, InteractiveProcess, type DockerAgentRunner } from "../packages/runner/src/index.ts";
 import { createSecretRedactor } from "../packages/shared/src/index.ts";
-import type { AxOAuthSessionAdapter, AxSessionLaunch } from "../apps/server/src/ax-oauth-session.ts";
+import type { AxOAuthSessionAdapter, AxSessionLaunch } from "../apps/server/src/runtime/ax/session/oauth.ts";
 import { AxInteractiveProcess, type AxInteractiveGuest } from "../packages/runner/src/ax/interactive.ts";
 
 interface SessionRuntime {

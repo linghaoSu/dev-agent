@@ -8,35 +8,35 @@ import { buildRunnerCommand, type RunnerCommandOptions } from "@ci-agent/runner/
 import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
 import { axExecutionDirectory, planAxInteractiveExecution, uploadAxExecution, type AxExecution, type AxPrivateFile, recoverAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
-import type { AppConfig } from "./config.ts";
-import type { TaskStore } from "./store.ts";
-import type { CredentialDelivery } from "./credential-delivery.ts";
-import type { CredentialInjection } from "./credential-injection.ts";
-import type { AuthenticatedGitLabUser } from "./http/gitlab-user-auth.ts";
-import { actorIdentityFromOAuth, resolveTaskGitIdentity } from "./actor-identity.ts";
-import { prepareAxSessionWorkspace, type AxSessionWorkspacePhase } from "./runtime/ax/session/workspace.ts";
+import type { AppConfig } from "../../../config.ts";
+import type { TaskStore } from "../../../store.ts";
+import type { CredentialDelivery } from "../../../credential-delivery.ts";
+import type { CredentialInjection } from "../../../credential-injection.ts";
+import type { AuthenticatedGitLabUser } from "../../../http/gitlab-user-auth.ts";
+import { actorIdentityFromOAuth, resolveTaskGitIdentity } from "../../../actor-identity.ts";
+import { prepareAxSessionWorkspace, type AxSessionWorkspacePhase } from "./workspace.ts";
 import { axSessionExecutionId, claimAxSessionRuntime, ownedAxSessionRuntime, ownedAxSessionCleanupRuntime, ownedClosedAxSessionRuntime, readAxSessionCheckpoint, confirmedAxSessionTerminalSize, isPreparedAxSessionWorkspace,
   renewAxSessionRuntime, checkpointAxSessionRuntime, completeAxUnstartedSessionCleanup,
-  completeAxSessionCleanup, axSessionStoppedForCleanup, assertAxSessionSandbox, type AxSessionCheckpoint } from "./runtime/ax/session/runtime.ts";
-import { recoverClosedAxSessionHistory } from "./runtime/ax/session/cleanup-recovery.ts";
-import { createAxSessionOutput } from "./runtime/ax/session/output.ts";
-import { startOrRecoverAxSession } from "./runtime/ax/session/execution.ts";
-import { recoverAxSessionTerminalResize } from "./runtime/ax/session/terminal.ts";
-import { prepareAxCredentialFiles, readAxSocksProxyUrl } from "./runtime/ax/credentials/ax-credential-files.ts";
-import { databaseClock } from "./prisma-store.ts";
+  completeAxSessionCleanup, axSessionStoppedForCleanup, assertAxSessionSandbox, type AxSessionCheckpoint } from "./runtime.ts";
+import { recoverClosedAxSessionHistory } from "./cleanup-recovery.ts";
+import { createAxSessionOutput } from "./output.ts";
+import { startOrRecoverAxSession } from "./execution.ts";
+import { recoverAxSessionTerminalResize } from "./terminal.ts";
+import { prepareAxCredentialFiles, readAxSocksProxyUrl } from "../credentials/ax-credential-files.ts";
+import { databaseClock } from "../../../prisma-store.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey,
   bindAxCredentialExecution, releaseAxCredentialReservation,
-  writeAxReservedCredential, releaseAxUnstartedCredentialReservation, AxCredentialBusyError } from "./ax-credential-reservation.ts";
-import { acquireAxWorkspaceWriter, axMergeRequestWriterClaim, axMergeRequestWriterKey, releaseAxWorkspaceWriter } from "./runtime/ax/workspace/ax-workspace-writer.ts";
-import { persistAxCredentialRefresh, readAxExecutionCredentialTokens } from "./runtime/ax/credentials/ax-credential-refresh.ts";
+  writeAxReservedCredential, releaseAxUnstartedCredentialReservation, AxCredentialBusyError } from "../../../ax-credential-reservation.ts";
+import { acquireAxWorkspaceWriter, axMergeRequestWriterClaim, axMergeRequestWriterKey, releaseAxWorkspaceWriter } from "../workspace/ax-workspace-writer.ts";
+import { persistAxCredentialRefresh, readAxExecutionCredentialTokens } from "../credentials/ax-credential-refresh.ts";
 import { assertAxSessionHistorySource, axHistorySecrets, axSessionHistorySourceBinding, prepareAxSessionHistory,
-  readAxExecutionSessionHistory, readClosedAxSessionHistory, type AxSessionHistory } from "./runtime/ax/session/history.ts";
+  readAxExecutionSessionHistory, readClosedAxSessionHistory, type AxSessionHistory } from "./history.ts";
 
-import { readAxSourceForSession, recoverAxSessionSourceWorker } from "./runtime/ax/session/ax-source-sandbox-read.ts";
+import { readAxSourceForSession, recoverAxSessionSourceWorker } from "./ax-source-sandbox-read.ts";
 import { axHistoryArchiveKey, confirmedAxHistoryArchive, MAX_AX_HISTORY_ROLLOUT_BYTES, loadAxHistoryArchive, openAxHistoryArchive, saveAxHistoryArchive,
-  sealAxHistoryArchive, type AxHistoryArchiveBinding } from "./runtime/ax/session/history-archive.ts";
-import { parseEncryptionKey } from "./token-cipher.ts";
-import type { AxHistoryArchiveScope, AxStagedSourceHistory } from "./runtime/ax/session/types.ts";
+  sealAxHistoryArchive, type AxHistoryArchiveBinding } from "./history-archive.ts";
+import { parseEncryptionKey } from "../../../token-cipher.ts";
+import type { AxHistoryArchiveScope, AxStagedSourceHistory } from "./types.ts";
 
 const SOURCE_HISTORY_CWD = "/workspace/.ci-agent-runtime/repositories/staged-source";
 function stagedSourceBinding(source: Task, scope: AxHistoryArchiveScope, sessionId: string) {

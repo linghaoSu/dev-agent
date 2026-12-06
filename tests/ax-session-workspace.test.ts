@@ -8,7 +8,7 @@ import type { AxSessionCheckpoint } from "../apps/server/src/runtime/ax/session/
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 import { prepareAxSessionWorkspace } from "../apps/server/src/runtime/ax/session/workspace.ts";
-import { measureAxSessionStartupPhase, type AxSessionStartupTiming } from "../apps/server/src/ax-oauth-session.ts";
+import { measureAxSessionStartupPhase, type AxSessionStartupTiming } from "../apps/server/src/runtime/ax/session/oauth.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
