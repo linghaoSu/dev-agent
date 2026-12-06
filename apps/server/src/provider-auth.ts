@@ -659,7 +659,7 @@ export class CopilotAuthManager {
       return this.catalogCache.catalog!;
     }
     try {
-      const catalog = await this.fetchModels();
+      const catalog = await this.fetchModels(() => this.getBearer({ untracked: true }));
       this.catalogCache = { expiresAtMs: Date.now() + CATALOG_TTL_MS, catalog };
       return catalog;
     } catch (error) {
@@ -680,7 +680,7 @@ export class CopilotAuthManager {
     const existingRefresh = this.credentialCatalogRefreshes.get(credentialId);
     if (existingRefresh) return existingRefresh;
 
-    const refresh: Promise<CopilotModelCatalog> = this.fetchModels(credentialId).then(
+    const refresh: Promise<CopilotModelCatalog> = this.fetchModels(() => this.getBearerForCredential(credentialId, { untracked: true })).then(
       (catalog) => {
         if (this.credentialCatalogRefreshes.get(credentialId) === refresh) {
           this.credentialCatalogs.set(credentialId, { expiresAtMs: Date.now() + CATALOG_TTL_MS, catalog });
@@ -738,25 +738,22 @@ export class CopilotAuthManager {
    * (`capabilities.type === "embeddings"`). Not memoised: only the profile's
    * settings page asks.
    */
-  async listEmbeddingModels(credentialId?: string): Promise<CopilotModelCatalog> {
-    return this.fetchModels(credentialId, "embeddings");
+  async listEmbeddingModels(credentialId: string): Promise<CopilotModelCatalog> {
+    return this.fetchModels(() => this.getBearerForCredential(credentialId, { untracked: true }), "embeddings");
   }
 
   /**
    * `POST {COPILOT_API_BASE}/embeddings` with the same bearer and editor
    * headers as the proxy's inference calls (OpenAI request and response
-   * shape). `credentialId` absent = the deployment-level link. Errors keep the
-   * same split as the bearer exchange: unreachable vs unusable.
+   * shape). Resolve the selected credential for each request.
    */
   async createEmbeddings(input: {
-    credentialId?: string;
+    credentialId: string;
     model: string;
     input: readonly string[];
     timeoutMs?: number;
   }): Promise<{ data: number[][]; promptTokens: number; model: string }> {
-    const bearer = input.credentialId
-      ? await this.getBearerForCredential(input.credentialId, { untracked: true })
-      : await this.getBearer({ untracked: true });
+    const bearer = await this.getBearerForCredential(input.credentialId, { untracked: true });
     let response: Response;
     try {
       response = await this.fetcher(`${COPILOT_API_BASE}/embeddings`, {
@@ -791,15 +788,13 @@ export class CopilotAuthManager {
     return parseEmbeddingResponse(body, input.model, input.input.length);
   }
 
-  private async fetchModels(credentialId?: string, kind: "chat" | "embeddings" = "chat"): Promise<CopilotModelCatalog> {
+  private async fetchModels(getBearer: () => Promise<string>, kind: "chat" | "embeddings" = "chat"): Promise<CopilotModelCatalog> {
     // The bearer exchange's own message names the revocation remedy and is
     // written for the manager-only verify response; the catalog error is served
     // by the open GET, so it is reduced to a status here.
     let bearer: string;
     try {
-      bearer = credentialId
-        ? await this.getBearerForCredential(credentialId, { untracked: true })
-        : await this.getBearer({ untracked: true });
+      bearer = await getBearer();
     } catch (error) {
       throw error instanceof CopilotUnreachableError
         ? new CopilotUnreachableError("GitHub 暂时不可达")

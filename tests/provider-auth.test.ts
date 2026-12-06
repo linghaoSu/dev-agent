@@ -125,6 +125,27 @@ function catalogCalls(fetcher: typeof fetch): number {
 }
 
 describe("CopilotAuthManager", () => {
+  it("uses the selected credential for embedding discovery and inference", async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ data: [{ id: "embedding-model", capabilities: { type: "embeddings" } }] }))
+      .mockResolvedValueOnce(Response.json({ data: [{ index: 0, embedding: [0.5] }], usage: { prompt_tokens: 1 } }));
+    const manager = new CopilotAuthManager({ dir: dirs().providerAuthDir, fetcher });
+    const scoped = vi.spyOn(manager, "getBearerForCredential").mockResolvedValue("synthetic-scoped-bearer");
+    const deployment = vi.spyOn(manager, "getBearer");
+    const input = { credentialId: "fixture-credential", model: "embedding-model", input: ["example"] };
+    await expect(manager.listEmbeddingModels(input.credentialId)).resolves.toMatchObject({ models: [{ id: input.model }] });
+    await expect(manager.createEmbeddings(input)).resolves.toMatchObject({ data: [[0.5]], promptTokens: 1 });
+    expect(scoped.mock.calls).toEqual([[input.credentialId, { untracked: true }], [input.credentialId, { untracked: true }]]);
+    for (const [, options] of fetcher.mock.calls) {
+      expect(new Headers(options?.headers).get("authorization")).toBe("Bearer synthetic-scoped-bearer");
+    }
+    scoped.mockRejectedValue(new Error("Credential is unavailable"));
+    await expect(manager.listEmbeddingModels(input.credentialId)).rejects.toMatchObject({ statusCode: 503 });
+    await expect(manager.createEmbeddings(input)).rejects.toThrow("Credential is unavailable");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(deployment).not.toHaveBeenCalled();
+  });
+
   it("runs the device flow, persists the GitHub token with 0600, and reports status", async () => {
     const manager = new CopilotAuthManager({ dir: dirs().providerAuthDir, fetcher: githubFetcher() });
 
