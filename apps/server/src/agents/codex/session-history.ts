@@ -1,10 +1,12 @@
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { AgentLog } from "@ci-agent/shared";
 
 export interface PromoteCodexExecSessionInput {
   codexHome?: string;
   cwd: string;
   binding?: CodexExecSessionBinding;
+  scope?: { binding: CodexExecSessionBinding; unboundSessionId?: string };
 }
 
 export type PromoteCodexExecSessionResult =
@@ -84,14 +86,21 @@ export async function promoteLatestCodexExecSession(
     if (!isPromotableCodexExecSession(parsed, input.cwd)) {
       continue;
     }
+    const sessionId = stringValue(parsed.payload.id);
+    const scope = input.scope;
+    const adoptingUnboundSession = scope?.unboundSessionId !== undefined &&
+      sessionId === scope.unboundSessionId && parsed.payload.ciAgent === undefined && parsed.payload.ci_agent === undefined;
+    if (scope && !adoptingUnboundSession && !bindingsMatch(sessionBinding(parsed), scope.binding, true)) {
+      continue;
+    }
 
     parsed.payload.originator = "codex-tui";
     parsed.payload.source = "cli";
-    const sessionId = stringValue(parsed.payload.id);
-    if (input.binding) {
+    const binding = adoptingUnboundSession ? scope?.binding : input.binding;
+    if (binding) {
       parsed.payload.ciAgent = compactBinding({
-        ...input.binding,
-        sessionId: input.binding.sessionId ?? sessionId,
+        ...binding,
+        sessionId: binding.sessionId ?? sessionId,
       });
     }
     await writeFile(filePath, `${JSON.stringify(parsed)}${rest}`, "utf8");
@@ -100,6 +109,25 @@ export async function promoteLatestCodexExecSession(
   }
 
   return { status: "skipped", reason: `No Codex exec session found for ${input.cwd}` };
+}
+
+/** Failed batch runs may only have the thread identity recorded in their Codex JSON output. */
+export function codexStartedThreadId(logs: readonly AgentLog[]): string | undefined {
+  const threads = new Set<string>();
+  const stdout = logs.filter((log) => log.stream === "stdout").map((log) => log.message).join("");
+  for (const line of stdout.split("\n")) {
+    if (!line.includes('"thread.started"')) continue;
+    try {
+      const event = JSON.parse(line) as unknown;
+      if (isRecord(event) && event["type"] === "thread.started") {
+        const threadId = stringValue(event["thread_id"]);
+        if (threadId) threads.add(threadId);
+      }
+    } catch {
+      // Plain stdout can mention the event name without containing a Codex event.
+    }
+  }
+  return threads.size === 1 ? threads.values().next().value : undefined;
 }
 
 /**
@@ -239,13 +267,13 @@ function sessionBinding(meta: CodexSessionMetaLine): CodexExecSessionBinding {
  */
 const OPTIONAL_MATCH_KEYS = new Set<string>(["credentialId"]);
 
-function bindingsMatch(actual: CodexExecSessionBinding, expected: CodexExecSessionBinding): boolean {
+function bindingsMatch(actual: CodexExecSessionBinding, expected: CodexExecSessionBinding, strict = false): boolean {
   const normalizedActual = compactBinding(actual);
   const normalizedExpected = compactBinding(expected);
   return Object.entries(normalizedExpected).every(([key, expectedValue]) => {
     const actualScalar = bindingScalar(normalizedActual[key as keyof CodexExecSessionBinding]);
     const expectedScalar = bindingScalar(expectedValue);
-    if (OPTIONAL_MATCH_KEYS.has(key)) {
+    if (!strict && OPTIONAL_MATCH_KEYS.has(key)) {
       // 与 nativeResumeBindingInvalidReason 同语义：缺键视为「未知」，不是「不同」。
       return !actualScalar || !expectedScalar || actualScalar === expectedScalar;
     }

@@ -11,7 +11,7 @@ import {
   writeCapabilitiesFile,
 } from "./artifacts/pin.ts";
 import type { ArtifactWorkspaceCapabilities } from "./artifacts/types.ts";
-import { promoteLatestCodexExecSession } from "./agents/codex/session-history.ts";
+import { codexStartedThreadId, promoteLatestCodexExecSession } from "./agents/codex/session-history.ts";
 import type { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
 import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount } from "./runtime/docker/codex-history-dir.ts";
 import type { AppConfig } from "./config.ts";
@@ -1025,7 +1025,18 @@ export class SessionManager {
         workspacePath: task.workspacePath,
       });
       await this.audit(task, "session_open", task.triggerActor, "gitlab", "opened");
-      await this.promoteCodexSessionHistory(task);
+      // Reuse, credential injection, history and attribution share this one resolution.
+      const runnerImage = runnerImageForAgent(this.config, task.agent);
+      const credential = await this.resolveSessionCredential(task);
+      const credentialOwner = this.dockerSessionCredential(task.id, openedSession, credential.injection);
+      const reuse = await this.reusableContainerFor(
+        task,
+        runnerImage,
+        credential.outcome.kind === "allowed" ? credential.outcome.resolution.credentialId : undefined,
+        task.agent === "codex" && credential.injection?.method === "apikey",
+        Boolean(credentialOwner.reserveDisposableCredential),
+      );
+      await this.promoteDockerNativeHistory(task, credential.injection, reuse.legacyContainer);
       // Re-check the session AFTER the awaits above: a concurrent
       // `/session close` that ran between createSession and here sees no
       // registered process yet, marks the row CLOSED, and returns — starting
@@ -1053,20 +1064,6 @@ export class SessionManager {
         }
       }
 
-      // This path may reuse the retained container via docker exec, where new
-      // mounts are ignored because they already exist from create time.
-      const runnerImage = runnerImageForAgent(this.config, task.agent);
-      // One gate run per open: its result feeds the reuse comparison, the
-      // injection and the attribution stamp alike. Denied throws out of here.
-      const credential = await this.resolveSessionCredential(task);
-      const credentialOwner = this.dockerSessionCredential(task.id, openedSession, credential.injection);
-      const reuse = await this.reusableContainerFor(
-        task,
-        runnerImage,
-        credential.outcome.kind === "allowed" ? credential.outcome.resolution.credentialId : undefined,
-        task.agent === "codex" && credential.injection?.method === "apikey",
-        Boolean(credentialOwner.reserveDisposableCredential),
-      );
       const containerName = reuse.containerName;
       const gatewayHistory = !containerName ? await this.codexGatewayHistoryForSession(task, credential.injection) : undefined;
       // 复用的老容器里挂的是切换前的全局凭证目录，与本次解析结果无关：按那条凭证
@@ -1915,7 +1912,6 @@ export class SessionManager {
           email: this.config.agentGitUserEmail,
         }, actorIdentityFromOAuth(user, this.config.gitlabUrl)),
       );
-      await this.promoteCodexSessionHistory(task);
       const session = await this.store.getSession(task.id);
       if (
         signal.aborted ||
@@ -1945,6 +1941,8 @@ export class SessionManager {
       // Gate runs before anything is started: a denied session must not reach
       // startInteractive at all.
       const credential = await this.resolveSessionCredential(task);
+      await this.promoteDockerNativeHistory(task, credential.injection);
+      signal.throwIfAborted();
       const gatewayHistory = await this.codexGatewayHistoryForSession(task, credential.injection);
       const sessionEnv = runnerEnvForSession(this.config, user, credential.injection);
       const { GITLAB_TOKEN, ...env } = sessionEnv;
@@ -2327,11 +2325,8 @@ export class SessionManager {
 
   private async codexGatewayHistoryForSession(task: Task, injection: CredentialInjection | undefined) {
     if (task.agent !== "codex" || injection?.method !== "apikey" || !this.codexGatewayHistory) return;
-    const sourceTask = task.trigger === "SESSION_OPEN" && task.mergeRequest
-      ? await this.store.getLatestStartedMergeRequestTask(task.project.id, task.mergeRequest.iid) : task;
-    if (!sourceTask || sourceTask.agent !== "codex" || sourceTask.project.id !== task.project.id ||
-        sourceTask.mergeRequest?.iid !== task.mergeRequest?.iid || (sourceTask.generation ?? 1) !== (task.generation ?? 1) ||
-        sourceTask.workspacePath !== task.workspacePath || (task.headSha && sourceTask.headSha !== task.headSha)) return;
+    const sourceTask = await this.codexHistorySourceTask(task);
+    if (!sourceTask) return;
     const source = providerResolvedFromTask(sourceTask);
     if (source?.gateway !== "codex-apikey" || source.credentialId !== injection.credentialId) return;
     const session = await this.store.getSession(task.id);
@@ -2344,17 +2339,61 @@ export class SessionManager {
       release: () => history.release({ kind: "stopped" }) };
   }
 
-  private async promoteCodexSessionHistory(task: Task, gatewayDir?: string): Promise<void> {
-    if (task.agent !== "codex" || (!gatewayDir && providerResolvedFromTask(task)?.gateway === "codex-apikey")) {
+  private async promoteDockerNativeHistory(
+    task: Task,
+    injection: CredentialInjection | undefined,
+    legacyContainer = false,
+  ): Promise<void> {
+    // Unwired launches and reused legacy containers still mount the global home.
+    if (legacyContainer || !injection) {
+      if (providerResolvedFromTask(task)?.gateway !== "codex-apikey") {
+        await this.promoteCodexSessionHistory(task, this.config.codexHome);
+      }
       return;
     }
-    // 目录来源恒等于 session 容器当前实际挂的目录。session.ts 的 runnerVolumeMounts
-    // 尚未接 credentialInjection（整体缺省 → 回落全局 CODEX_HOME），改读凭证目录会制造
-    // 读写分叉。切换与接线一起放在 P2-6 的同一个 commit。
+    if (task.agent !== "codex" || injection.method !== "oauth") return;
+    const sourceTask = await this.codexHistorySourceTask(task);
+    if (!sourceTask) return;
+    await this.promoteCodexSessionHistory(task, injection.serverDir, { sourceTask, credentialId: injection.credentialId });
+  }
+
+  private async codexHistorySourceTask(task: Task): Promise<Task | undefined> {
+    const source = task.trigger === "SESSION_OPEN" && task.mergeRequest
+      ? await this.store.getLatestStartedMergeRequestTask(task.project.id, task.mergeRequest.iid)
+      : task;
+    if (source?.agent === "codex" && source.project.id === task.project.id &&
+        source.mergeRequest?.iid === task.mergeRequest?.iid && (source.generation ?? 1) === (task.generation ?? 1) &&
+        source.workspacePath === task.workspacePath && (!task.headSha || source.headSha === task.headSha)) return source;
+  }
+
+  private async promoteCodexSessionHistory(
+    task: Task,
+    home: string | undefined,
+    scope?: { sourceTask: Task; credentialId: string },
+  ): Promise<void> {
+    if (task.agent !== "codex" || !home) return;
     try {
+      const sourceTask = scope?.sourceTask;
+      const previous = sourceTask && providerResolvedFromTask(sourceTask);
+      const unboundSessionId = (sourceTask?.status === "FAILED" || sourceTask?.status === "CANCELLED") && previous?.nativeMethod === "oauth" &&
+        previous.credentialId === scope?.credentialId
+        ? codexStartedThreadId(await this.store.getLogs(sourceTask.id))
+        : undefined;
       const result = await promoteLatestCodexExecSession({
-        codexHome: gatewayDir ?? this.config.codexHome,
+        codexHome: home,
         cwd: workspaceContainerPathForTask(task),
+        scope: scope && {
+          binding: {
+            taskId: scope.sourceTask.id,
+            projectId: scope.sourceTask.project.id,
+            mergeRequestIid: scope.sourceTask.mergeRequest?.iid,
+            issueIid: scope.sourceTask.issue?.iid,
+            headSha: scope.sourceTask.headSha,
+            generation: scope.sourceTask.generation,
+            credentialId: scope.credentialId,
+          },
+          unboundSessionId,
+        },
       });
       if (result.status === "promoted") {
         this.recordLog(task.id, "system", "Promoted Codex exec session for interactive resume");

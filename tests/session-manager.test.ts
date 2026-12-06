@@ -2,7 +2,7 @@ import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token
 import { EventEmitter } from "node:events";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -19,7 +19,7 @@ import {
   type CredentialDelivery,
 } from "../apps/server/src/credential-delivery.ts";
 import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
-import { ownCredentialSetup } from "./helpers/enforce-fixture.ts";
+import { enforceSessionGate, ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import { createCredentialScopeGateRunner, type CredentialScopeGateRunner } from "../apps/server/src/credential-gate.ts";
 import { createCredentialResolverCache } from "../apps/server/src/credential-resolver.ts";
 import { InMemoryStore, type RunPreferenceScope } from "../apps/server/src/store.ts";
@@ -829,68 +829,106 @@ describe("SessionManager runtime ownership", () => {
     await sessions.close(task.id);
   });
 
-  // 过渡口径：session.ts 的 runnerVolumeMounts 尚未接 credentialInjection，容器挂的
-  // 仍是全局 CODEX_HOME，所以 promote 也必须作用在那里。P2-6 接线时必须在同一 commit
-  // 把 promote 目录改为凭证目录并翻转这条断言，否则会产生读写分叉。
-  it("promotes the Codex rollout from the global CODEX_HOME the session container actually mounts", async () => {
+  it.each(["COMPLETED", "FAILED", "CANCELLED"] as const)("promotes only the scoped Codex rollout selected for WebTTY (%s)", async (status) => {
     const credentialsRoot = await mkdtemp(path.join(os.tmpdir(), "ci-agent-session-credentials-"));
     const codexHome = await mkdtemp(path.join(os.tmpdir(), "ci-agent-session-codex-home-"));
     try {
       const store = new InMemoryStore();
-      const task = await store.createTask(createReviewInput());
+      const interrupted = status !== "COMPLETED";
+      const task = await store.createTask({
+        ...createReviewInput(),
+        payload: { providerResolved: interrupted
+          ? { actual: "default", nativeMethod: "oauth", credentialId: "credx" }
+          : { actual: "custom", gateway: "codex-apikey", credentialId: "old-key" } },
+        triggerActor: { gitlabUserId: 1, username: "alice" },
+      });
+      await store.updateTask(task.id, { status });
+      if (interrupted) {
+        await store.addLog(task.id, "stdout", '{"type":"thread.');
+        await store.addLog(task.id, "stderr", "Codex diagnostic\n");
+        await store.addLog(task.id, "stdout", 'started","thread_id":"credential-session"}\n');
+      }
       const credential = await store.createCredential({
+        id: "credx",
         agent: "codex",
         method: "oauth",
         label: "A",
         ownerGitlabUserId: 1,
         ownerUsername: "alice",
         storageDir: "credx",
-      } as never);
+      });
+      await store.createCredentialBinding({
+        credentialId: credential.id,
+        runnerAgent: "codex",
+        targetKind: "project",
+        targetRef: String(task.project.id),
+        boundByUserId: 1,
+      });
       const cwd = `/work-123-mr-45`;
-      const writeRollout = async (home: string, id: string) => {
+      const writeRollout = async (home: string, id: string, binding?: { taskId: string; headSha: string }) => {
         const dir = path.join(home, "sessions", "2026", "06", "18");
         await mkdir(dir, { recursive: true });
-        const filePath = path.join(dir, "rollout.jsonl");
+        const filePath = path.join(dir, `rollout-${id}.jsonl`);
         await writeFile(filePath, `${
           JSON.stringify({
             timestamp: "2026-06-18T00:00:00.000Z",
             type: "session_meta",
-            payload: { id, cwd, originator: "codex_exec", source: "exec" },
+            payload: { id, cwd, originator: "codex_exec", source: "exec", ciAgent: binding && {
+              ...binding, projectId: task.project.id, mergeRequestIid: 45,
+              credentialId: credential.id, generation: task.generation,
+            } },
           })
         }\n`, "utf8");
         return filePath;
       };
       const globalRollout = await writeRollout(codexHome, "global-session");
-      const credentialRollout = await writeRollout(path.join(credentialsRoot, "credx"), "credential-session");
+      const scopedHome = path.join(credentialsRoot, "credx");
+      const credentialRollout = await writeRollout(scopedHome, "credential-session", interrupted ? undefined : { taskId: task.id, headSha: "sha-1" });
+      const staleRollout = await writeRollout(scopedHome, "stale-session", interrupted ? undefined : { taskId: task.id, headSha: "old-head" });
+      await utimes(credentialRollout, 1, 1);
 
       const process = new FakeInteractiveProcess();
       const runner = { startInteractive: vi.fn(() => process) } as unknown as DockerAgentRunner;
+      const config = ownCredentialSetup({
+        ...createOAuthConfig(),
+        codexHome,
+        codexHomeHost: "/host/codex-home",
+        credentialsRoot,
+        credentialsRootHost: credentialsRoot,
+      });
+      const { resolveCredentialAttribution, credentialScopeGate } = enforceSessionGate(store, config);
       const sessions = createEnforceSessionManager(
         store,
-        ownCredentialSetup({
-          ...createOAuthConfig(),
-          codexHome,
-          codexHomeHost: "/host/codex-home",
-          credentialsRoot,
-          credentialsRootHost: credentialsRoot,
-        }) as AppConfig,
+        config,
         runner,
         undefined,
-        async () => ({ credentialId: credential.id, ownerUsername: "alice", label: "A", source: "project" as const }),
+        resolveCredentialAttribution,
+        credentialScopeGate,
       );
 
-      await sessions.open(task);
+      await sessions.open((await store.getTask(task.id))!);
       await sessions.attach(task.id, oauthUser(1, "alice"), new FakeSocket());
+      expect(runner.startInteractive).toHaveBeenCalledWith(expect.objectContaining({
+        volumeMounts: expect.arrayContaining([
+          expect.objectContaining({ source: path.join(credentialsRoot, "credx"), destination: codexHome }),
+        ]),
+      }));
       await sessions.close(task.id);
 
-      const promoted = JSON.parse((await readFile(globalRollout, "utf8")).split("\n")[0]!) as {
-        payload: { originator: string };
+      const promoted = JSON.parse((await readFile(credentialRollout, "utf8")).split("\n")[0]!) as {
+        payload: { originator: string; ciAgent: { taskId: string } };
       };
       expect(promoted.payload.originator).toBe("codex-tui");
-      const untouched = JSON.parse((await readFile(credentialRollout, "utf8")).split("\n")[0]!) as {
+      expect(promoted.payload.ciAgent.taskId).toBe(task.id);
+      const promotionLogs = (await store.getLogs(task.id))
+        .map((log) => log.message)
+        .filter((message) => message.startsWith("Promoted Codex exec session"));
+      expect(promotionLogs).toEqual(["Promoted Codex exec session for interactive resume"]);
+      const untouched = JSON.parse((await readFile(globalRollout, "utf8")).split("\n")[0]!) as {
         payload: { originator: string };
       };
       expect(untouched.payload.originator).toBe("codex_exec");
+      expect(await readFile(staleRollout, "utf8")).toContain('"originator":"codex_exec"');
     } finally {
       await rm(credentialsRoot, { recursive: true, force: true }).catch(() => undefined);
       await rm(codexHome, { recursive: true, force: true }).catch(() => undefined);
