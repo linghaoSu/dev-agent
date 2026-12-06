@@ -364,9 +364,29 @@ jobs:
       - name: Prepare a disposable gVisor cluster
         id: cluster
         working-directory: substrate
+        env:
+          AX_VERIFICATION_SCENARIO: ${{ matrix.scenario }}
         run: |
+          set -o pipefail
           hack/create-kind-cluster.sh
-          hack/install-ate-kind.sh --deploy-ate-system --deploy-demo-counter --atenet-dataplane=envoy
+          if [[ "$AX_VERIFICATION_SCENARIO" == data || "$AX_VERIFICATION_SCENARIO" == controlled ]]; then
+            hack/install-ate-kind.sh --deploy-ate-system --deploy-demo-counter --atenet-dataplane=envoy
+          else
+            hack/install-ate-kind.sh --deploy-ate-system --atenet-dataplane=envoy
+            # Business fixtures create their own Actors. Reuse the upstream pool without the unrelated Counter template.
+            version=$(kubectl --context "$KUBECTL_CONTEXT" get nodes \
+              -o jsonpath='{.items[0].metadata.labels.ate\.dev/substrate-version}')
+            ldflags=$(make -s ldflags)
+            flags=()
+            while IFS= read -r line; do
+              if [[ -n "$line" ]]; then flags+=("--ldflags=$line"); fi
+            done <<< "$ldflags"
+            sed "s|\${SUBSTRATE_VERSION}|$version|g" demos/counter/counter.yaml.tmpl |
+              KO_DOCKER_REPO=localhost:5001 KO_DEFAULTPLATFORMS="linux/$(go env GOARCH)" \
+                hack/run-tool.sh ko apply -f - "${flags[@]}" -- --context="$KUBECTL_CONTEXT"
+            kubectl --context "$KUBECTL_CONTEXT" -n ate-demo-counter wait --for=create deployment/counter --timeout=300s
+            kubectl --context "$KUBECTL_CONTEXT" -n ate-demo-counter rollout status deployment/counter --timeout=300s
+          fi
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
