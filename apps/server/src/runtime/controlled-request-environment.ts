@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { codexControlledTransportEnvironment, type ControlledEnvironmentScope } from "../../../docker/codex-controlled-environment.mjs";
+import { codexControlledTransportEnvironment, type ControlledEnvironmentScope } from "../../../../docker/codex-controlled-environment.mjs";
 
 /** The private broker marker stays in the sealed capsule. The execution
  * request can carry only the capsule's transport settings and input hash. */
