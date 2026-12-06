@@ -1,6 +1,6 @@
 import { composeRedactors, createTaskRedactor } from "@ci-agent/shared";
 import type { AppConfig } from "../../../config.ts";
-import type { TaskExecutionStartInput } from "../../../ports/task-execution-start.ts";
+import type { AxTaskExecutionStartInput } from "../../../ports/task-execution-start.ts";
 import { providerResolvedFromTask } from "../../../provider-config.ts";
 import type { TaskStore } from "../../../store.ts";
 import { messageFromError } from "../../../worker-support/misc.ts";
@@ -11,7 +11,7 @@ import { isAxProviderRoute, runTaskAxNativeAgent, runTaskAxProviderAgent, taskAx
 
 /** Start or follow the ordinary task's saved provider route and its browser, if any. */
 export async function startAxWorkerTask(
-  store: TaskStore, config: AppConfig, ax: WorkerAxRuntime, input: TaskExecutionStartInput,
+  store: TaskStore, config: AppConfig, ax: WorkerAxRuntime, input: AxTaskExecutionStartInput,
 ): Promise<number> {
   const { task, runOwner, stage, options } = input;
   const taskRef = taskAxSandboxRef(task);

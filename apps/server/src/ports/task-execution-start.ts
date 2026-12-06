@@ -5,8 +5,11 @@ import type { CredentialInjection } from "../credential-injection.ts";
 export interface TaskExecutionStartInput {
   task: Task;
   runOwner: string;
-  stage: string;
   options: ExecutePromptOptions;
+}
+
+export interface AxTaskExecutionStartInput extends TaskExecutionStartInput {
+  stage: string;
   injection?: CredentialInjection;
   privateFiles?: Array<{ path: string; content: Buffer | string; executable?: boolean }>;
   resumeExecution?: AxExecutionIdentity;
@@ -19,6 +22,6 @@ export interface TaskExecutionStartInput {
   onBrowserCleanupError: (message: string) => void;
 }
 
-export interface TaskExecutionStart {
-  startTask(input: TaskExecutionStartInput): Promise<number>;
+export interface TaskExecutionStart<Input extends TaskExecutionStartInput> {
+  startTask(input: Input): Promise<number>;
 }
