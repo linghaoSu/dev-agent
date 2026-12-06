@@ -1,4 +1,4 @@
-import { Activity, Bell, ChevronDown, ClipboardList, Database, ExternalLink, FolderOpen, ListChecks, Moon, Package, RefreshCw, Server, Settings, Sun, UserRound } from "lucide-react";
+import { Activity, Bell, ChevronDown, Database, ExternalLink, FolderOpen, ListChecks, Moon, Package, RefreshCw, Server, Settings, Sun, UserRound } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, Navigate, Route, Routes, matchPath, useLocation, useSearchParams } from "react-router-dom";
 import { ApiError, archiveApproval, cancelTask, fetchApprovals, fetchAuthSession, fetchTaskDetail, fetchTokenUsageDashboard, logout, rerunTask, type ApprovalItem, type AuthSession, type Task, type TaskDetail, type TokenUsageDashboard } from "./api.ts";
@@ -7,6 +7,7 @@ import { useTheme, usePolling } from "./hooks.ts";
 import { approvalNotificationBody, filterApprovals, groupApprovals, isApprovalMine, type ApprovalActorFilter, type ApprovalGroupBy, type ApprovalTypeFilter, type Filter } from "./task-status.ts";
 import { ApprovalsView } from "./views/ApprovalsView.tsx";
 import { ArtifactSourcesView } from "./views/ArtifactSourcesView.tsx";
+import { ProjectsView } from "./views/ProjectsView.tsx";
 import { ProjectProfileView } from "./views/profile/ProjectProfileView.tsx";
 import { PersonalSettingsPage } from "./views/settings/PersonalSettingsPage.tsx";
 import { SkillPackagesView } from "./views/skills/SkillPackagesView.tsx";
@@ -28,11 +29,11 @@ type View = "tasks" | "dashboard" | "approvals" | "sources" | "skills" | "profil
 
 const navItems = [
   { to: "/tasks", label: "任务", icon: ListChecks },
+  { to: "/projects", label: "项目", icon: FolderOpen },
   { to: "/dashboard", label: "Token 消耗", icon: Activity },
   { to: "/approvals", label: "待审批", icon: Bell },
   { to: "/sources", label: "制品源", icon: Database },
   { to: "/skills", label: "技能包", icon: Package },
-  { to: "/profile", label: "项目画像", icon: ClipboardList },
 ];
 
 /** Children of the 设置 parent; the sidebar is the only navigation between them. */
@@ -48,7 +49,7 @@ const viewCopy: Record<View, { title: string }> = {
   approvals: { title: "待审批" },
   sources: { title: "制品源" },
   skills: { title: "技能包" },
-  profile: { title: "项目画像" },
+  profile: { title: "项目" },
   settings: { title: "设置" },
 };
 
@@ -79,7 +80,7 @@ function viewFromPath(pathname: string): View {
   if (pathname.startsWith("/skills")) {
     return "skills";
   }
-  if (pathname.startsWith("/profile")) {
+  if (pathname.startsWith("/profile") || (pathname === "/projects" || pathname === "/projects/")) {
     return "profile";
   }
   if (pathname.startsWith("/settings")) {
@@ -574,7 +575,7 @@ export function App() {
             (item.to !== "/sources" || auth.canManageArtifacts) &&
             (item.to !== "/skills" || auth.skillRegistryEnabled)).map((item) => (
             <NavLink
-              className={({ isActive }) => (isActive ? "nav-item active" : "nav-item")}
+              className={({ isActive }) => (isActive || (item.to === "/projects" && activeView === "profile") ? "nav-item active" : "nav-item")}
               key={item.to}
               to={{ pathname: item.to, search: location.search }}
             >
@@ -758,6 +759,7 @@ export function App() {
                 }
               />
             ) : null}
+            <Route path="/projects" element={<ProjectsView />} />
             <Route path="/profile/*" element={<ProjectProfileView />} />
             <Route
               path="/settings"

@@ -123,6 +123,12 @@ describe("task detail transcript navigation", () => {
     expect(cssSource).toContain(".text-button:disabled");
   });
 
+  it("routes the project catalog and preserves profile deep links", () => {
+    expect(appComponentSource).toContain('to: "/projects"');
+    expect(appComponentSource).toContain('path="/projects" element={<ProjectsView />}');
+    expect(appComponentSource).toContain('path="/profile/*" element={<ProjectProfileView />}');
+  });
+
   it("exposes pending approvals and system settings navigation", () => {
     expect(appSource).toContain('"approvals"');
     expect(appSource).toContain("待审批");

@@ -2,7 +2,7 @@
 
 The console address is provided by your administrator (in the form `https://<host>/`). Log in with your GitLab account; what you see depends on your permissions in the corresponding GitLab project: **Reporter and above can view, Developer and above can operate**.
 
-Left navigation: Tasks, Token usage, Approvals, Artifact sources, Skill packages, Settings (Personal settings / Project settings / System).
+Left navigation: Tasks, Projects, Token usage, Approvals, Artifact sources, Skill packages, Settings (Personal settings / Project settings / System).
 
 The “文档” (Docs) button in the top action bar includes an external-link icon and opens the documentation site in a new tab. Administrators configure its destination with the server-side `DOCS_URL` variable.
 
@@ -116,6 +116,8 @@ Any repository in the package format works; nothing ties this to one particular 
 Slots with no skill bound use the built-in generic methodology.
 
 ## Project profile
+
+Open **项目** (Projects) to browse repositories with task history by GitLab group. Filter by group or project path and open a repository’s project home. **依赖画像** (Dependencies) opens the existing dependency view. The project picker also opens repositories you can work on before they have task history.
 
 The project header stays above the profile tabs. It shows the project path and your GitLab role. Developer and Maintainer users can also see the configured default Agent and model, with the scope supplying each value.
 

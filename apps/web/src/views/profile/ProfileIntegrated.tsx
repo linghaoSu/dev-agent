@@ -37,7 +37,7 @@ function Languages({ languages }: { languages: Array<"Go" | "TS"> }) {
 }
 
 /** The original project search, kept in the page head (§10 I5). */
-function OpenOtherProject() {
+export function OpenOtherProject() {
   const navigate = useNavigate();
   const [target, setTarget] = useState<BindingTarget | null>(null);
   return (

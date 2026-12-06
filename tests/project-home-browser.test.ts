@@ -17,6 +17,7 @@ const fixture = String.raw`
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Link, Route, Routes } from "react-router-dom";
 import { DEFAULT_PROFILE_SETTINGS } from "@ci-agent/shared";
+import { ProjectsView } from "./src/views/ProjectsView.tsx";
 import { ProjectProfileView } from "./src/views/profile/ProjectProfileView.tsx";
 
 const reads = [];
@@ -32,7 +33,7 @@ window.fetch = (input, options) => {
   if (!url.pathname.startsWith("/api/")) return networkFetch(input, options);
   const profile = /^\/api\/projects\/(123|456)\/profile$/.exec(url.pathname);
   if (profile) return Promise.resolve(Response.json({
-    projectId: Number(profile[1]), projectPath: "sample/project-" + profile[1],
+    projectId: Number(profile[1]), projectPath: "sample/" + (profile[1] === "123" ? "frontend/" : "backend/") + "project-" + profile[1],
     settings: DEFAULT_PROFILE_SETTINGS, rules: [], role: "developer",
   }));
   if (url.pathname === "/api/preferences/effective") return Promise.resolve(Response.json(preference));
@@ -46,12 +47,18 @@ window.fetch = (input, options) => {
     reads.push(["connection", JSON.parse(options.body).projectIds]);
     return Promise.resolve(Response.json({ projects: [{ id: 123, status: "configured", missing: [], botAccessLevel: 30 }] }));
   }
+  if (url.pathname === "/api/profile/integrated") return Promise.resolve(Response.json({
+    projects: [
+      { projectId: 123, path: "sample/frontend/project-123" },
+      { projectId: 456, path: "sample/backend/project-456" },
+    ],
+  }));
   if (url.pathname === "/api/task-groups") return Promise.resolve(Response.json({ groups: [] }));
   return Promise.resolve(Response.json({ error: "Fixture endpoint unavailable" }, { status: 404 }));
 };
 createRoot(document.getElementById("fixture")).render(<BrowserRouter>
   <Link to="/profile/456/usage">Other project usage</Link>
-  <Routes><Route path="/profile/*" element={<ProjectProfileView />} /></Routes>
+  <Routes><Route path="/profile/*" element={<ProjectProfileView />} /><Route path="/projects" element={<ProjectsView />} /></Routes>
 </BrowserRouter>);
 
 const summary = () => document.querySelector(".project-summary");
@@ -74,12 +81,19 @@ try {
   ]) {
     projectTab(tab).click();
     await waitFor(() => location.pathname === "/profile/123" + path && document.body.textContent.includes(content), tab + " did not load");
-    tabs.push([path, summary() === first && first.textContent.includes("sample/project-123")]);
+    tabs.push([path, summary() === first && first.textContent.includes("sample/frontend/project-123")]);
   }
   document.querySelector('a[href="/profile/456/usage"]').click();
-  await waitFor(() => summary()?.textContent.includes("sample/project-456") && document.body.textContent.includes("59"), "Second project usage did not load");
+  await waitFor(() => summary()?.textContent.includes("sample/backend/project-456") && document.body.textContent.includes("59"), "Second project usage did not load");
+  const scoped = !summary().textContent.includes("sample/frontend/project-123");
+  summary().querySelector('a[href="/projects"]').click();
+  const catalogLink = () => document.querySelector('.project-tree a[href="/profile/123"]');
+  await waitFor(() => catalogLink(), "Grouped project directory did not load");
+  const catalog = catalogLink().closest("details").querySelector("summary").textContent === "frontend";
+  catalogLink().click();
+  await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes("sample/frontend/project-123"), "Catalog project link did not open the matching project");
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
-    tabs, scoped: !summary().textContent.includes("sample/project-123"), source: first.textContent.includes("群组 sample"), reads,
+    tabs, scoped, catalog, source: first.textContent.includes("群组 sample"), reads,
   }) });
 } catch (error) {
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
@@ -123,7 +137,7 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project-home browser receipt")), 22_000); }),
     ])).toEqual({
       tabs: [["/rules", true], ["/settings", true], ["/connection", true], ["", true], ["/usage", true]],
-      scoped: true, source: true, reads: [["usage", "123"], ["connection", [123]], ["usage", "123"], ["usage", "456"]],
+      scoped: true, catalog: true, source: true, reads: [["usage", "123"], ["connection", [123]], ["usage", "123"], ["usage", "456"]],
     });
   } finally {
     clearTimeout(timer);
