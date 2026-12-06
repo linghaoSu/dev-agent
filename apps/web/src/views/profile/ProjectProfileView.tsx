@@ -7,9 +7,10 @@ import type { ProfileHarvestView, ProfileOutputFilterView, ProfileRule, ProfileS
 import { DEFAULT_PROFILE_SETTINGS, PROFILE_SETTINGS_LIMITS } from "@ci-agent/shared";
 import { ApiError, fetchProfileHarvest, fetchProfileOutputFilter, fetchProjectProfile, saveProfileSettings } from "../../api.ts";
 import { InlineNotice } from "../../components/ui/inline-notice.tsx";
-import { autoDisabledCount, autoPromotedSince, PROFILE_HARVEST_POLL_MS, profileEvents, profileHarvestInFlight, queueCounts, ROLE_LABEL, relativeDay, ruleId, statusCounts } from "./model.ts";
-import { HarvestCard, HarvestRunsSection, HarvestSettingsPage, LockIcon } from "./ProfileHarvest.tsx";
+import { autoDisabledCount, autoPromotedSince, PROFILE_HARVEST_POLL_MS, profileEvents, profileHarvestInFlight, queueCounts, relativeDay, ruleId, statusCounts } from "./model.ts";
+import { HarvestCard, HarvestRunsSection, HarvestSettingsPage } from "./ProfileHarvest.tsx";
 import { OutputFilterCard, OutputFilterPage } from "./ProfileOutputFilter.tsx";
+import { ProjectSummary } from "./ProjectSummary.tsx";
 import { PromptPreviewPage } from "./ProfilePromptPreview.tsx";
 import { CandidateQueuePage } from "./ProfileQueue.tsx";
 import { RuleEditorPage, RuleListPage } from "./ProfileRulesPages.tsx";
@@ -157,16 +158,7 @@ function ProjectProfileShell() {
   return (
     <div className="pp-page">
       <div className="pp-head">
-        <div>
-          <div className="pp-crumb"><Link to="/profile">项目画像</Link> › <code>{profile.projectPath ?? `项目 ${profile.projectId}`}</code></div>
-          <div className="pp-project-line">
-            <code>{profile.projectPath ?? "—"}</code>
-            <span>项目 ID {profile.projectId}</span>
-            <span className={profile.role === "reporter" ? "pp-tag readonly" : "pp-tag"}>
-              {profile.role === "reporter" ? <LockIcon /> : null}{ROLE_LABEL[profile.role]}
-            </span>
-          </div>
-        </div>
+        <ProjectSummary key={profile.projectId} profile={profile} />
       </div>
       {profile.actingAsSystemManager ? (
         <InlineNotice tone="info">你以系统管理员身份查看本项目，修改会在审计里标注。</InlineNotice>

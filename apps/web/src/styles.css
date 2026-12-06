@@ -12051,6 +12051,48 @@ a.actor-badge:hover .actor-name {
 .pp-project-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--text-muted); }
 .pp-project-line code { color: var(--text); font-family: var(--mono); }
 .pp-tag { display: inline-flex; align-items: center; padding: 1px 8px; border: 1px solid var(--border-strong); border-radius: 5px; background: var(--surface-muted); font-size: 12px; }
+/* Project identity and effective defaults stay above the project tabs. */
+.project-summary {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px 32px;
+  padding: 12px 0 8px;
+}
+
+.project-summary h1 {
+  margin: 8px 0 4px;
+  font-size: 21px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.project-summary-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.project-summary-details dt {
+  margin-bottom: 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.project-summary-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-summary-settings {
+  flex-basis: 100%;
+}
+
 .pp-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); overflow-x: auto; }
 .pp-tab { display: flex; align-items: center; gap: 7px; min-height: 40px; padding: 0 14px; margin-bottom: -1px; font-size: 12.5px; color: var(--text-muted); border-bottom: 2px solid transparent; white-space: nowrap; text-decoration: none; }
 .pp-tab:hover { color: var(--text); }
