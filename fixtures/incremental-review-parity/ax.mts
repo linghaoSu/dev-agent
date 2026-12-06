@@ -112,7 +112,7 @@ try {
     }
   }
 
-  await driveIncrementalReview({
+  const reviewed = await driveIncrementalReview({
     config, store, gitlabFixture: gitlab, history, scenario, signal, cancelLostStart,
     runtime: { kind: "ax", runner: backend.runner, ax },
     assertFirstRun: (task, recoveredExecution) => observe(task, { updated: false, from: null, directCaller: false }, recoveredExecution),
@@ -122,7 +122,16 @@ try {
       await observe(task, { updated: true, from: expected.narrowed ? history.h1 : null, directCaller: expected.narrowed });
     },
   });
-  if (!cancelLostStart) console.log(`AX incremental review verified ${scenario}, exact revisions, caller scope and GitLab writeback`);
+  if (!cancelLostStart) {
+    if (scenario === "indexed") {
+      // The cancellation rehearsal follows in the same disposable pool.
+      const ref = taskAxSandboxRef(reviewed);
+      const cleanup = AbortSignal.timeout(30_000);
+      await ax.client.deleteTask(ref, cleanup);
+      while (await substrate.getActor(ref, cleanup)) await delay(250, undefined, { signal: cleanup });
+    }
+    console.log(`AX incremental review verified ${scenario}, exact revisions, caller scope and GitLab writeback`);
+  }
 } finally {
   try { await backend?.close(); }
   finally {
