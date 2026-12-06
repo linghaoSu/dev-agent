@@ -3950,22 +3950,21 @@ export class Worker {
       previous: previousCredentialId,
       current: currentCredentialId,
     });
-    if (invalidReason) {
-      await this.store.addLog(task.id, "system", `${NATIVE_RESUME_FALLBACK_PREFIX}: ${invalidReason}`);
+    const fallback = async (failedReason: string): Promise<NativeResumePreparation> => {
+      await this.store.addLog(task.id, "system", `${NATIVE_RESUME_FALLBACK_PREFIX}: ${failedReason}`);
       return {
         status: {
           attempted: true,
           succeeded: false,
-          failedReason: invalidReason,
+          failedReason,
           fallbackUsed: true,
         },
       };
-    }
+    };
+    if (invalidReason) return fallback(invalidReason);
 
     if (!codexHome && !codexApiKey) {
-      const failedReason = "No credential history directory for this run";
-      await this.store.addLog(task.id, "system", `${NATIVE_RESUME_FALLBACK_PREFIX}: ${failedReason}`);
-      return { status: { attempted: true, succeeded: false, failedReason, fallbackUsed: true } };
+      return fallback("No credential history directory for this run");
     }
 
     let gatewayHistory: GatewayHistoryUse | undefined;
@@ -3977,11 +3976,11 @@ export class Worker {
         const route = source && providerResolvedFromTask(source);
         if (source?.agent !== "codex" || source.project.id !== task.project.id ||
             route?.gateway !== "codex-apikey" || route.credentialId !== currentCredentialId) {
-          throw new Error("Previous native Codex history cannot be safely transferred to the gateway; falling back to text context");
+          return fallback("Previous native Codex history cannot be safely transferred to the gateway; falling back to text context");
         }
         const pin = currentCredentialId
           ? await this.preparation.codexGatewayHistory?.prepare(currentCredentialId, { taskId: task.id }) : undefined;
-        if (!pin || !currentCredentialId) throw new Error("Gateway history is unavailable for this task");
+        if (!pin || !currentCredentialId) return fallback("Gateway history is unavailable for this task");
         gatewayHistory = { credentialId: currentCredentialId, pin };
         historyDir = pin.home;
       }
@@ -4001,28 +4000,10 @@ export class Worker {
         };
       }
       await gatewayHistory?.pin.release({ kind: "stopped" }).catch(() => undefined);
-      const failedReason = result.reason;
-      await this.store.addLog(task.id, "system", `${NATIVE_RESUME_FALLBACK_PREFIX}: ${failedReason}`);
-      return {
-        status: {
-          attempted: true,
-          succeeded: false,
-          failedReason,
-          fallbackUsed: true,
-        },
-      };
+      return fallback(result.reason);
     } catch {
       await gatewayHistory?.pin.release({ kind: "stopped" }).catch(() => undefined);
-      const failedReason = "Unable to read the previous Codex session history";
-      await this.store.addLog(task.id, "system", `${NATIVE_RESUME_FALLBACK_PREFIX}: ${failedReason}`);
-      return {
-        status: {
-          attempted: true,
-          succeeded: false,
-          failedReason,
-          fallbackUsed: true,
-        },
-      };
+      return fallback("Unable to read the previous Codex session history");
     }
   }
 
