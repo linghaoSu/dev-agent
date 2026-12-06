@@ -1631,7 +1631,7 @@ export async function fetchMergeRequestReviewView(
   mergeRequestIid: number,
   revision: { generation: number; headSha: string },
 ): Promise<MergeRequestReviewViewRef | null> {
-  const query = new URLSearchParams({ generation: String(revision.generation), headSha: revision.headSha });
+  const query = `generation=${revision.generation}&headSha=${encodeURIComponent(revision.headSha)}`;
   const response = await fetch(`/api/merge-requests/${projectId}/${mergeRequestIid}/review-view?${query}`, { credentials: "same-origin" });
   if (response.status === 404) {
     return null;
