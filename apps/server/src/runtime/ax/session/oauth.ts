@@ -387,6 +387,14 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
         try {
           const task = await store.getTask(identity.taskId);
           if (!task || task.agent !== saved.session.agent) throw new Error("AX Session business task or agent identity changed");
+          if (closed && task.agent === "claude" && task.mergeRequest && checkpoint.execution.executionId === agentId &&
+              checkpoint.processId && ["running", "unconfirmed"].includes(checkpoint.phase)) {
+            const retired = await this.cleanupTerminatingClaudeCopilotSession(task, claim, checkpoint);
+            if (retired) {
+              await completeAxSessionCleanup(db, { ...claim, checkpoint: retired });
+              cleaned++; continue;
+            }
+          }
           if (checkpoint.terminalPty?.resize?.phase === "pending") {
             if (!closed) throw new Error("AX Session terminal resize is unconfirmed; cleanup remains fenced");
             assertAxSessionSandbox(await client.getTask(checkpoint.execution.task), checkpoint, axSessionSandboxImages(this.deps.config));
@@ -453,7 +461,7 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
             if (!closed || task.agent !== "claude" || checkpoint.execution.executionId !== agentId) {
               throw new Error("AX Session cleanup exit proof belongs to a different execution");
             }
-            await this.cleanupClaudeCopilotGuestExit(task, claim, checkpoint);
+            await this.cleanupClaudeCopilotSandbox(task, claim, checkpoint);
           } else if (checkpoint.execution.executionId === agentId) {
             const reservations = await db.axCredentialReservation.count({ where: { backend: "ax", taskId: task.id, attemptId: agentId } });
             // Deletion may have succeeded immediately before a server crash.
@@ -504,21 +512,62 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
     return readAxSessionCheckpoint(saved.checkpointJson);
   }
 
-  private async cleanupClaudeCopilotGuestExit(
+  private async cleanupTerminatingClaudeCopilotSession(
     task: Task, claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string },
     checkpoint: AxSessionCheckpoint,
-  ): Promise<void> {
+  ): Promise<AxSessionCheckpoint | undefined> {
+    const { db, client } = this.deps;
+    if (!checkpoint.terminatingSandboxCleanup) {
+      const sandbox = await client.getTask(checkpoint.execution.task).catch(() => undefined);
+      if (sandbox?.status?.phase !== "Terminating" || sandbox.status.strictStop) return;
+      // The Guest can be unreachable. The scoped token row still identifies the
+      // original provider, even after the token expires or is revoked.
+      const tokens = await db.proxyTaskToken.findMany({ where: {
+        taskId: task.id, sessionId: claim.sessionId, gitlabUserId: claim.gitlabUserId,
+      }, select: { credentialId: true } });
+      const copilot = await db.agentCredential.findFirst({ where: {
+        method: "copilot", id: { in: tokens.map(token => token.credentialId) },
+      }, select: { id: true } });
+      if (!copilot) return;
+    }
+    return this.cleanupClaudeCopilotSandbox(task, claim, checkpoint, true);
+  }
+
+  private async cleanupClaudeCopilotSandbox(
+    task: Task, claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string },
+    checkpoint: AxSessionCheckpoint, terminating = false,
+  ): Promise<AxSessionCheckpoint> {
     const { db, client, config } = this.deps;
     const { execution } = checkpoint;
     const writerKey = task.mergeRequest ? axMergeRequestWriterKey(task.project.id, task.mergeRequest.iid) : undefined;
     const rows = await db.axCredentialReservation.findMany({ where: { backend: "ax", taskId: task.id, attemptId: execution.executionId } });
     if (rows.some(row => row.key !== writerKey)) throw new Error("AX Session reservation identity changed");
     const remote = await client.getTask(execution.task);
+    if (remote) assertAxSessionSandbox(remote, checkpoint, axSessionSandboxImages(config));
+    if (terminating) {
+      if (remote && (remote.status?.phase !== "Terminating" || remote.status.strictStop)) {
+        throw new Error("AX Session sandbox is no longer on its original termination path");
+      }
+      if (!checkpoint.terminatingSandboxCleanup) {
+        if (!remote) throw new Error("AX Session sandbox disappeared before its termination was recorded");
+        const saved = await checkpointAxSessionRuntime(db, { ...claim, checkpoint: {
+          ...checkpoint, revision: checkpoint.revision + 1, terminatingSandboxCleanup: "pending",
+        } });
+        checkpoint = readAxSessionCheckpoint(saved.checkpointJson);
+      } else if (remote && checkpoint.terminatingSandboxCleanup === "deleted") {
+        throw new Error("AX Session sandbox reappeared after confirmed deletion");
+      }
+    }
     if (remote) {
-      assertAxSessionSandbox(remote, checkpoint, axSessionSandboxImages(config));
       await ownedClosedAxSessionRuntime(db, claim);
       await client.deleteTask(execution.task);
       if (await client.getTask(execution.task)) throw new Error("AX Session sandbox deletion is unconfirmed");
+    }
+    if (terminating && checkpoint.terminatingSandboxCleanup === "pending") {
+      const saved = await checkpointAxSessionRuntime(db, { ...claim, checkpoint: {
+        ...checkpoint, revision: checkpoint.revision + 1, terminatingSandboxCleanup: "deleted",
+      } });
+      checkpoint = readAxSessionCheckpoint(saved.checkpointJson);
     }
     await ownedClosedAxSessionRuntime(db, claim);
     await this.deps.delivery.revoke({ taskId: task.id, sessionId: claim.sessionId });
@@ -526,6 +575,7 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
     if (writer) await releaseAxWorkspaceWriter(db, { taskId: task.id, runOwner: claim.runOwner,
       attemptId: execution.executionId, key: writer.key, token: writer.token, mrWriter: true,
       session: { sessionId: claim.sessionId, gitlabUserId: claim.gitlabUserId } });
+    return checkpoint;
   }
 
   private async cleanupExited(task: Task, claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string },

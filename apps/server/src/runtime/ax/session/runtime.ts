@@ -41,6 +41,8 @@ export type AxSessionCheckpoint = RunnerExecutionCheckpoint & {
   sourceCleanupHash?: string;
   /** Only set by closed Session cleanup after observing the exact dedicated sandbox. */
   workspaceDeleteIntent?: true;
+  /** Closed Claude Copilot Session whose exact sandbox was already terminating. */
+  terminatingSandboxCleanup?: "pending" | "deleted";
   stagedSourceHistory?: import("./types.ts").AxStagedSourceHistory;
   /** Closed Claude Copilot session with a confirmed Guest exit and no durable stdout/stderr tail. */
   cleanupExitProof?: "claude-copilot-guest";
@@ -96,7 +98,7 @@ function assertSandboxLaunch(checkpoint: AxSessionCheckpoint): void {
 /** Session cleanup authorization does not change the original execution result. */
 export function axSessionStoppedForCleanup(checkpoint: RunnerExecutionCheckpoint): boolean {
   const saved = readCheckpoint(checkpoint as unknown as Prisma.JsonValue);
-  return saved.phase === "exited" || saved.cleanupRecovery?.phase === "confirmed";
+  return saved.phase === "exited" || saved.cleanupRecovery?.phase === "confirmed" || saved.terminatingSandboxCleanup === "deleted";
 }
 
 interface SessionIdentity { taskId: string; sessionId: string; gitlabUserId: number }
@@ -244,6 +246,17 @@ export async function checkpointAxSessionRuntime(db: PrismaClient, input: Sessio
           !isDeepStrictEqual({ ...input.checkpoint, revision: previous.revision, workspaceDeleteIntent: undefined },
             { ...previous, workspaceDeleteIntent: undefined }))) {
       throw new Error("AX Session workspace deletion requires the exact closed prepared checkpoint");
+    }
+    const termination = input.checkpoint.terminatingSandboxCleanup;
+    if (previous.terminatingSandboxCleanup || termination) {
+      const expected = previous.terminatingSandboxCleanup === undefined ? "pending" : "deleted";
+      if (session.status !== "CLOSED" || session.agent !== "claude" || termination !== expected ||
+          previous.terminatingSandboxCleanup === "deleted" ||
+          previous.execution.executionId !== axSessionExecutionId(input.sessionId, input.gitlabUserId, "agent") ||
+          !isDeepStrictEqual({ ...input.checkpoint, revision: previous.revision, terminatingSandboxCleanup: undefined },
+            { ...previous, terminatingSandboxCleanup: undefined })) {
+        throw new Error("AX Session sandbox termination requires its exact closed agent checkpoint");
+      }
     }
     if (previous.sourceReadPending) {
       if (input.checkpoint.phase !== "prepared" || input.checkpoint.sourceReadPending || previous.sourceCleanupHash) {
@@ -453,6 +466,13 @@ function readCheckpoint(value: Prisma.JsonValue): AxSessionCheckpoint {
   if (checkpoint.workspaceDeleteIntent !== undefined && (checkpoint.workspaceDeleteIntent !== true ||
       checkpoint.phase !== "prepared" || checkpoint.sourceReadPending || checkpoint.terminalPty || checkpoint.cleanupRecovery)) {
     throw new Error("Invalid AX Session workspace deletion intent");
+  }
+  if (checkpoint.terminatingSandboxCleanup !== undefined &&
+      (!["pending", "deleted"].includes(checkpoint.terminatingSandboxCleanup) ||
+        !["running", "unconfirmed"].includes(checkpoint.phase) || !checkpoint.processId ||
+        checkpoint.workspaceDeleteIntent || checkpoint.sourceReadPending || checkpoint.cleanupRecovery ||
+        checkpoint.cleanupExitProof)) {
+    throw new Error("Invalid AX Session sandbox termination checkpoint");
   }
   if (checkpoint.cleanupExitProof !== undefined &&
       (checkpoint.cleanupExitProof !== "claude-copilot-guest" || checkpoint.phase !== "exited" || !checkpoint.processId)) {

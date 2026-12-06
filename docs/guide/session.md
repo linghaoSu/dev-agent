@@ -107,7 +107,7 @@ A refusal carries a `reason`:
 
 A server restart does **not** close AX Sessions: the process stays in its remote sandbox and reconnecting after the restart resumes it; the WebSocket closes with 1012 "Server is restarting; reconnect". Closed or expired AX Sessions are stopped, archived, released and deleted by the server's reconciliation every 30 seconds. Under the rollout list (Docker still the main backend) there is one exception: an AX Session opened but not yet connected to a terminal is closed by the restart (it has no remote process yet); open it again afterwards.
 
-When a Claude Copilot session on AX closes or expires, the server can finish cleanup if it confirms the original process exited, even if the exit result file is missing. You can still view the saved, redacted terminal logs. Any final output that was still unsaved when the process exited may be unavailable.
+When a Claude Copilot session on AX closes or expires, the server can finish cleanup if it confirms the original process exited, even if the exit result file is missing. If the original sandbox is already terminating and its Guest can no longer respond, reopening becomes available after the server confirms that sandbox has been removed. You can still view the saved, redacted terminal logs. Any final output that was still unsaved when the process exited may be unavailable.
 
 ## Write boundaries
 

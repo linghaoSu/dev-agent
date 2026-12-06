@@ -2289,6 +2289,53 @@ integration("AX Session durable ownership", () => {
       expect(await first.axSessionHistoryArchive.count()).toBe(0);
     });
 
+  it("resumes the exact terminating Claude Copilot sandbox after losing its delete reply", async () => {
+    const h = await oauthHarness("copilot", true, "claude");
+    const credential = await h.f.store.createCredential({
+      method: "copilot", label: "synthetic-copilot", ownerGitlabUserId: 7, ownerUsername: "alice",
+    });
+    const proxy = createProxyTaskTokenService(h.f.store);
+    const issued = await proxy.issue({ taskId: h.f.task.id, credentialId: credential.id, session: {
+      id: h.f.session.id, gitlabUserId: 7, accessTokenExpiresAt: h.input.user.accessTokenExpiresAt } });
+    const start = await h.service.start({ ...h.input, resolveLaunch: async () => ({
+      env: { GITLAB_TOKEN: h.input.user.accessToken, ANTHROPIC_AUTH_TOKEN: issued.token },
+      nativeMethod: "unknown", actualProvider: "copilot", proxyTokenHash: issued.tokenHash,
+      injection: { agent: "claude", credentialId: credential.id, method: "copilot" }, command: {},
+    }) });
+    processes.push(start.process);
+    await h.f.store.closeSession(h.f.task.id);
+    await proxy.revoke({ taskId: h.f.task.id, sessionId: h.f.session.id });
+    const checkpoint = await h.saved();
+    const native = (await h.client.getTask(checkpoint.execution.task))!;
+    const ref = checkpoint.execution.task;
+    let exists = true;
+    vi.mocked(h.client.getTask).mockImplementation(async () =>
+      exists ? { ...native, status: { ...native.status, phase: "Terminating" } } : undefined);
+    h.guest.readFile = async function* () { throw new Error("Guest unavailable"); };
+    vi.mocked(h.client.deleteTask).mockImplementationOnce(async () => {
+      expect(await h.saved()).toMatchObject({ phase: "running", terminatingSandboxCleanup: "pending" });
+      expect(await first.axCredentialReservation.count()).toBe(1);
+      exists = false;
+      throw new Error("deletion reply lost");
+    });
+    const reclaim = () => first.axSessionRuntime.update({
+      where: { sessionId: h.f.session.id }, data: { runClaimUntil: new Date(0) },
+    });
+
+    await reclaim();
+    expect(await h.service.reconcile()).toEqual({ cleaned: 0, retained: 1 });
+    expect(await first.axCredentialReservation.count()).toBe(1);
+    expect(await h.saved()).toMatchObject({ phase: "running", terminatingSandboxCleanup: "pending" });
+
+    await reclaim();
+    expect(await h.service.reconcile()).toEqual({ cleaned: 1, retained: 0 });
+    expect(h.client.deleteTask).toHaveBeenCalledExactlyOnceWith(ref);
+    expect(h.guest.stopProcess).not.toHaveBeenCalled();
+    expect(await first.axCredentialReservation.count()).toBe(0);
+    expect(await first.axSessionRuntime.count()).toBe(0);
+    expect(await first.axSessionHistoryArchive.count()).toBe(0);
+  });
+
   it("refuses a business token as Session identity before issuing the agent RPC", async () => {
     const h = await oauthHarness("copilot");
     const proxy = createProxyTaskTokenService(h.f.store);
