@@ -2451,7 +2451,9 @@ export class PrismaTaskStore implements TaskStore {
       const row = await this.prisma.credentialBinding.update({
         where: {
           id,
-          ...(expected ? { modelMapping: { equals: expected.modelMapping ? toJson(expected.modelMapping) : Prisma.DbNull } } : {}),
+          ...(expected?.modelMapping ? { modelMapping: { equals: toJson(expected.modelMapping) } }
+            : expected ? { OR: [{ modelMapping: { equals: Prisma.AnyNull } }, { modelMapping: { equals: {} } }] }
+              : {}),
         },
         data: { modelMapping: Object.keys(modelMapping).length > 0 ? toJson(modelMapping) : Prisma.DbNull },
       });
