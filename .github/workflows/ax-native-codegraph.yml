@@ -6,6 +6,7 @@ on:
       - ".github/workflows/ax-native-codegraph.yml"
       - "fixtures/ax-native-codegraph/**"
       - "tests/helpers/codex-responses-fixture.*"
+      - "docker/agent-addons/package.json"
       - "docker/runner-entrypoint.sh"
       - "docker/ax-native-codegraph-config.mjs"
       - "docker/runner.Dockerfile"
@@ -73,16 +74,19 @@ jobs:
           set -euo pipefail
           codex="$(sed -n "s/^ARG CODEX_CLI_VERSION=//p" docker/runner.Dockerfile)"
           graph="$(sed -n "s/^ARG CODEGRAPH_VERSION=//p" docker/runner.Dockerfile)"
-          [[ "$codex" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$graph" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          claude="$(node -p 'require("./docker/agent-addons/package.json").dependencies["@anthropic-ai/claude-code"]')"
+          [[ "$codex" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$graph" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$claude" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           image=localhost:5001/ax-codegraph:fixture
-          docker build --build-arg "CODEX_VERSION=$codex" --build-arg "CODEGRAPH_VERSION=$graph" --build-arg "OPENCODE_VERSION=$OPENCODE_FIXTURE_VERSION" -t "$image" -f - . <<'DOCKERFILE'
+          docker build --build-arg "CODEX_VERSION=$codex" --build-arg "CODEGRAPH_VERSION=$graph" --build-arg "OPENCODE_VERSION=$OPENCODE_FIXTURE_VERSION" --build-arg "CLAUDE_VERSION=$claude" -t "$image" -f - . <<'DOCKERFILE'
           FROM node:26-bookworm-slim
           ARG CODEX_VERSION
           ARG CODEGRAPH_VERSION
           ARG OPENCODE_VERSION
+          ARG CLAUDE_VERSION
+          ENV IS_SANDBOX=1
           RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* \
-            && npm install -g "@openai/codex@$CODEX_VERSION" "@colbymchenry/codegraph@$CODEGRAPH_VERSION" "opencode-ai@$OPENCODE_VERSION" \
-            && test "$(codex --version)" = "codex-cli $CODEX_VERSION" && test "$(opencode --version)" = "$OPENCODE_VERSION" && codegraph version
+            && npm install -g "@openai/codex@$CODEX_VERSION" "@colbymchenry/codegraph@$CODEGRAPH_VERSION" "opencode-ai@$OPENCODE_VERSION" "@anthropic-ai/claude-code@$CLAUDE_VERSION" \
+            && test "$(codex --version)" = "codex-cli $CODEX_VERSION" && test "$(opencode --version)" = "$OPENCODE_VERSION" && claude --version | grep -F "$CLAUDE_VERSION" && codegraph version
           COPY docker/runner-entrypoint.sh /opt/ci-agent/ax-native-codegraph-install
           COPY --chmod=0755 docker/runner-entrypoint.sh /opt/ci-agent/runner-entrypoint.sh
           COPY docker/ax-native-codegraph-config.mjs /opt/ci-agent/ax-native-codegraph-config.mjs

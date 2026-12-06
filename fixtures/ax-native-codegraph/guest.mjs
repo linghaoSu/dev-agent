@@ -81,7 +81,53 @@ async function openCodeCompletion(request, reply) {
   }
 }
 
+async function claudeMessage(request, reply) {
+  const receipt = wire.get("claude");
+  if (!receipt || request.headers["x-api-key"] !== key) return reply.writeHead(401).end();
+  try {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const { model, messages, tools, stream } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const tool = tools?.find(entry => entry.name === "mcp__codegraph__codegraph_explore");
+    const result = messages.flatMap(message => Array.isArray(message.content) ? message.content : [])
+      .find(block => block.type === "tool_result" && block.tool_use_id === "toolu_fixture_graph");
+    let block = { type: "text", text: "CodeGraph fixture." };
+    if (result) {
+      const evidence = JSON.stringify(result.content);
+      assert(!result.is_error && evidence.includes("proof.ts") && evidence.includes(marker),
+        "Claude did not return the pinned source symbol");
+      receipt.sourceProof = true;
+      receipt.requests++;
+    } else if (tool) {
+      assert(!JSON.stringify(messages).includes(marker));
+      receipt.advertised = true;
+      receipt.requests++;
+      block = { type: "tool_use", id: "toolu_fixture_graph", name: tool.name, input: { query: "graphProof" } };
+    }
+    const stopReason = block.type === "tool_use" ? "tool_use" : "end_turn";
+    const message = { id: "msg_fixture_graph", type: "message", model, role: "assistant",
+      content: [block], stop_reason: stopReason, stop_sequence: null, usage: { input_tokens: 12, output_tokens: 4 } };
+    if (!stream) return reply.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(message));
+    const frames = [
+      { type: "message_start", message: { ...message, content: [], stop_reason: null, usage: { ...message.usage, output_tokens: 0 } } },
+      { type: "content_block_start", index: 0, content_block: block.type === "tool_use" ? { ...block, input: {} } : { ...block, text: "" } },
+      { type: "content_block_delta", index: 0, delta: block.type === "tool_use"
+        ? { type: "input_json_delta", partial_json: JSON.stringify(block.input) }
+        : { type: "text_delta", text: block.text } },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: 4 } },
+      { type: "message_stop" },
+    ];
+    return reply.writeHead(200, { "Content-Type": "text/event-stream" })
+      .end(frames.map(item => `event: ${item.type}\ndata: ${JSON.stringify(item)}\n\n`).join(""));
+  } catch (error) {
+    receipt.failure ??= error.message;
+    return reply.writeHead(400).end();
+  }
+}
+
 const upstream = createServer(async (request, reply) => {
+  if (request.method === "POST" && request.url?.split("?")[0] === "/claude/v1/messages") return claudeMessage(request, reply);
   if (request.method === "POST" && request.url === "/opencode/v1/chat/completions") return openCodeCompletion(request, reply);
   const mode = /^\/(enabled|disabled|configured-grace|configured-other)\/v1\/responses$/.exec(request.url)?.[1];
   if (!mode) return reply.writeHead(404).end();
@@ -210,13 +256,14 @@ async function testLaunch(launch) {
     const result = await exec("node", [
       "/opt/ci-agent/ax-execute.mjs", execution.requestPath, execution.directory, execution.requestHash,
     ], { cwd: workspace, timeout: 75_000, maxBuffer: 1024 * 1024 });
-    receipt.called = mode === "opencode" ? receipt.sourceProof : observedCodeGraphCall(result.stdout);
+    receipt.called = isSecondaryAgent(mode) ? receipt.sourceProof : observedCodeGraphCall(result.stdout);
     const exit = JSON.parse(await readFile(path.join(execution.directory, "result.json"), "utf8"));
     assert.equal(exit.requestHash, execution.requestHash);
     assert.equal(exit.exitCode, 0);
     assert.equal((await git("rev-parse", "HEAD")).stdout.trim(), sha);
     assert.match(result.stderr, /codegraph init completed/);
-    if (mode === "opencode") {
+    if (isSecondaryAgent(mode)) {
+      if (mode === "claude") await assertClaudeSettings(path.join(execution.directory, "private"));
       assert.equal(receipt.advertised, true);
       assert.equal(receipt.sourceProof, true);
       assert.equal(receipt.requests, 2);
@@ -241,11 +288,11 @@ async function testLaunch(launch) {
     assert.equal(receipt.requests, (mode === "enabled" ? 2 : 1) + Number(Boolean(receipt.discovered)));
     return { ...receipt, exitCode: exit.exitCode };
   } catch (error) {
-    if (mode === "opencode") {
+    if (isSecondaryAgent(mode)) {
       const stderr = await readFile(path.join(execution.directory, "stderr.log"), "utf8").catch(() => "");
       const diagnostics = stderr.split("\n").filter(line => /error|mcp|codegraph|model/i.test(line))
         .slice(-5).join("\n").replaceAll(key, "[fixture-key]").slice(-1200);
-      throw new Error(`AX OpenCode: requests=${receipt.requests}; ${receipt.failure ?? error.code ?? error.message}; ${diagnostics}`);
+      throw new Error(`AX ${mode}: requests=${receipt.requests}; ${receipt.failure ?? error.code ?? error.message}; ${diagnostics}`);
     }
     const config = await readFile(path.join(execution.directory, "private/.codex/config.toml"), "utf8").catch(() => "");
     const mcpSection = config.includes("[mcp_servers.codegraph]");
@@ -274,6 +321,15 @@ function observedCodeGraphCall(stdout) {
   });
 }
 
+function isSecondaryAgent(mode) {
+  return mode === "opencode" || mode === "claude";
+}
+
+async function assertClaudeSettings(home) {
+  const settings = JSON.parse(await readFile(path.join(home, ".claude/settings.json"), "utf8"));
+  assert.equal(settings.env.CODEGRAPH_FIXTURE_SETTINGS, "preserved");
+}
+
 async function testDockerLaunch(launch) {
   const { mode, workspace, dockerCommand, prompt } = launch;
   const { git, sha } = await checkout(workspace);
@@ -284,7 +340,7 @@ async function testDockerLaunch(launch) {
   const promptFile = path.join(home, "prompt.txt");
   await mkdir(codexHome, { recursive: true, mode: 0o700 });
   await writeFile(path.join(codexHome, "auth.json"), JSON.stringify({ OPENAI_API_KEY: key }), { mode: 0o600 });
-  if (mode === "opencode") {
+  if (isSecondaryAgent(mode)) {
     const configPath = path.join(home, launch.configPath);
     await mkdir(path.dirname(configPath), { recursive: true });
     await writeFile(configPath, launch.config);
@@ -297,11 +353,13 @@ async function testDockerLaunch(launch) {
       env: { ...process.env, HOME: home, CODEX_HOME: codexHome, CODEGRAPH_FIXTURE_PROMPT_FILE: promptFile,
         ...launch.env, XDG_CONFIG_HOME: path.join(home, ".config"),
         XDG_DATA_HOME: path.join(home, ".local/share"), XDG_CACHE_HOME: path.join(home, ".cache"),
-        CI_AGENT_RUNNER_AGENT: mode === "opencode" ? "opencode" : "codex", RTK_INIT_ENABLED: "0", CODEGRAPH_INIT_ENABLED: "1",
+        ...(mode === "claude" ? { CLAUDE_CONFIG_DIR: path.join(home, ".claude") } : {}),
+        CI_AGENT_RUNNER_AGENT: isSecondaryAgent(mode) ? mode : "codex", RTK_INIT_ENABLED: "0", CODEGRAPH_INIT_ENABLED: "1",
         CODEGRAPH_INSTALL_ENABLED: mode === "disabled" ? "0" : "1", CODEGRAPH_TELEMETRY: "0" },
     });
     assert.equal((await git("rev-parse", "HEAD")).stdout.trim(), sha);
-    if (mode === "opencode") {
+    if (isSecondaryAgent(mode)) {
+      if (mode === "claude") await assertClaudeSettings(home);
       assert.equal(receipt.advertised, true);
       assert.equal(receipt.sourceProof, true);
       assert.equal(receipt.requests, 2);
@@ -313,7 +371,7 @@ async function testDockerLaunch(launch) {
     assert.equal(receipt.requests, (mode === "enabled" ? 2 : 1) + Number(Boolean(receipt.discovered)));
     return sha;
   } catch (error) {
-    if (mode === "opencode") throw new Error(`Docker OpenCode: ${receipt.failure ?? error.message}`);
+    if (isSecondaryAgent(mode)) throw new Error(`Docker ${mode}: ${receipt.failure ?? error.message.replaceAll(key, "[fixture-key]")}`);
     const config = await readFile(path.join(codexHome, "config.toml"), "utf8").catch(() => "");
     const configured = /^\[mcp_servers\.codegraph\]$/m.test(config);
     const setup = String(error.stderr ?? "");
@@ -332,36 +390,38 @@ if (process.argv[2] === "--docker") {
     const [enabled, disabled] = launches;
     const sha = await testDockerLaunch(enabled);
     assert.equal(await testDockerLaunch(disabled), sha);
-    assert.equal(await testDockerLaunch(launches.find(launch => launch.mode === "opencode")), sha);
+    for (const launch of launches.filter(launch => isSecondaryAgent(launch.mode))) {
+      assert.equal(await testDockerLaunch(launch), sha);
+    }
     process.stdout.write(`${sha}\n`);
   } finally {
     upstream.close();
   }
 } else {
   let codexStarted = false;
-  let openCode;
+  const inFlight = new Map();
   createServer(async (request, response) => {
     if (request.method === "GET" && request.url === "/readyz") return response.writeHead(200).end();
-    if (request.url === "/opencode") {
-      // The router HTTP client gives each request 30 seconds. The sealed
-      // launch has its own deadline and can finish after the initiating request.
-      if (request.method === "POST" && !openCode) {
-        openCode = { status: 202, body: "" };
-        console.log("opencode-fixture-start");
-        void testLaunch(launches.find(launch => launch.mode === "opencode")).then(
+    const mode = request.url?.slice(1);
+    if (isSecondaryAgent(mode)) {
+      // Launch and receipt reads use separate requests so Agent startup can
+      // continue beyond a single Router timeout.
+      if (request.method === "POST" && !inFlight.has(mode)) {
+        inFlight.set(mode, { status: 202, body: "" });
+        console.log(`${mode}-fixture-start`);
+        void testLaunch(launches.find(launch => launch.mode === mode)).then(
           receipt => {
-            openCode = { status: 200, body: JSON.stringify([receipt]) };
-            console.log("opencode-fixture-finished");
+            inFlight.set(mode, { status: 200, body: JSON.stringify([receipt]) });
+            console.log(`${mode}-fixture-finished`);
           },
           error => {
-            openCode = { status: 502, body: error.message };
-            console.log("opencode-fixture-error");
+            inFlight.set(mode, { status: 502, body: error.message });
+            console.log(`${mode}-fixture-error`);
           },
         );
       }
-      if (openCode && ["GET", "POST"].includes(request.method)) {
-        return response.writeHead(openCode.status).end(openCode.body);
-      }
+      const result = inFlight.get(mode);
+      if (result && ["GET", "POST"].includes(request.method)) return response.writeHead(result.status).end(result.body);
     }
     if (request.method !== "POST" || request.url !== "/codegraph" || codexStarted) {
       return response.writeHead(404).end();
@@ -369,7 +429,7 @@ if (process.argv[2] === "--docker") {
     codexStarted = true;
     try {
       const results = [];
-      for (const launch of launches.filter(launch => launch.mode !== "opencode")) results.push(await testLaunch(launch));
+      for (const launch of launches.filter(launch => !isSecondaryAgent(launch.mode))) results.push(await testLaunch(launch));
       response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(results));
     } catch (error) {
       response.writeHead(502).end(error.message);
