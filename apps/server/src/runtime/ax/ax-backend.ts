@@ -11,6 +11,7 @@ import type { WorkerPreparationDependencies } from "../../worker.ts";
 import { suspendIdleAxTaskSandboxes, sweepAxSandboxRetirement } from "./task/retention.ts";
 import { AX_NATIVE_CREDENTIAL_AGENTS, AxOpencodeLogin } from "./native-credentials.ts";
 import { AxOAuthSessions } from "./session/oauth.ts";
+import { createAxRoundHistoryReader } from "./session/round-history.ts";
 import { PrismaTaskControlStore } from "../../task-control.ts";
 import { parseEncryptionKey } from "../../token-cipher.ts";
 import { runTaskAxControlledAgent } from "./execution/ax-task-controlled-agent.ts";
@@ -141,6 +142,7 @@ export async function createAxBackend(
         cleanupTaskAxNativeAgent({ store, db, config, guest: axGuest, taskId, timeoutMs: worker.timeoutMs, redactor, backendStop: worker.backendStop }),
       recoverSavedExecution: ({ taskId, runOwner, redactor, signal }) =>
         runAxExecution({ store, guest: axGuest, taskId, runOwner, timeoutMs: worker.timeoutMs, redactor, signal }),
+      readRoundSessionHistory: createAxRoundHistoryReader(store, axGuest),
       resources: config.ax.resources, timeoutMs: config.ax.timeoutMs,
       ...(controlled ? { controlled } : {}),
       ...(controlled && backendStop ? { backendStop } : {}),

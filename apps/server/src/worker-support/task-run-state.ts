@@ -12,7 +12,7 @@ import type { CredentialRedactionSource } from "../credential-redaction.ts";
 import type { IssuedProxyTaskToken } from "../proxy-task-token.ts";
 import type { ReviewViewSnapshot } from "../workspace-snapshot.ts";
 import type { AgentInputWriter } from "../ports/task-handler.ts";
-import type { AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
+import type { RoundSessionHistoryFile } from "../ports/task-execution-recovery.ts";
 import { messageFromError } from "./misc.ts";
 
 /** 状态段用到的 worker 能力（原来经 `this` 取）。 */
@@ -105,7 +105,7 @@ export interface TaskRunMutableState {
    * Phase 2 2.3-6b-4: an AX snapshot task's Codex sessions carried from round to round: each round's latest session
    * history file by session id (read back from that round's execution), and the session the last round left.
    */
-  axCarriedSessions: { files: Map<string, AxPrivateFile>; latest: string | undefined } | undefined;
+  axCarriedSessions: { files: Map<string, RoundSessionHistoryFile>; latest: string | undefined } | undefined;
   preserveIssueWorkspaceOnFailure: boolean;
   /**
    * Set once the startup log and PREPARING audit are written. Before that no
