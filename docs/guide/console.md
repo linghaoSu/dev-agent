@@ -119,6 +119,8 @@ Slots with no skill bound use the built-in generic methodology.
 
 The project header stays above the profile tabs. It shows the project path and your GitLab role. Developer and Maintainer users can also see the configured default Agent and model, with the scope supplying each value.
 
+Use **概览** (Overview), **项目约定** (Conventions), **设置** (Settings), **用量** (Usage), and **接入** (Connection) within the project. Usage is calculated for the selected project. On Connection, users with the required GitLab access can recheck bot and webhook status.
+
 Sidebar → 项目画像 (project profile): one per project, recording how that project wants to be reviewed. `/profile` opens the 依赖画像 page (`/profile/integrated`, below); 打开其他项目的画像 in its head searches projects where you are Developer or higher, or open `/profile/<project id>` directly.
 
 - **Access**: Reporters read; Developers propose rules (a new rule starts as a candidate); Maintainers create active rules, edit, confirm / reject / merge candidates, disable and enable, and change the profile settings. System admins can act on any project, flagged in the audit.

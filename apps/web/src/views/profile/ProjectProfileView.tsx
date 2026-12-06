@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { ProjectConnectionTab, ProjectRunnerSettings, ProjectUsageTab } from "./ProjectProfileTabs.tsx";
 import { BreakingCard, DependenciesPage, DependencyCard, NoticesPage } from "./ProfileDependencies.tsx";
 import { IntegratedDetailPage, IntegratedListPage } from "./ProfileIntegrated.tsx";
-import { Link, Navigate, NavLink, Route, Routes, useParams } from "react-router-dom";
+import { Link, Navigate, NavLink, Route, Routes, useLocation, useParams } from "react-router-dom";
 
 import type { ProfileHarvestView, ProfileOutputFilterView, ProfileRule, ProfileSettings, ProjectProfileView as ProfileData } from "@ci-agent/shared";
 import { DEFAULT_PROFILE_SETTINGS, PROFILE_SETTINGS_LIMITS } from "@ci-agent/shared";
@@ -30,7 +31,7 @@ export function ProjectProfileView() {
       <Route index element={<Navigate to="integrated" replace />} />
       <Route path="integrated" element={<IntegratedListPage />} />
       <Route path="integrated/:projectId" element={<IntegratedDetailPage />} />
-      <Route path=":projectId/*" element={<ProjectProfileShell />} />
+      <Route path=":projectId/*" element={<ProjectProfileRoute />} />
     </Routes>
   );
 }
@@ -54,8 +55,18 @@ export interface ProfileContext {
   now: Date;
 }
 
-function ProjectProfileShell() {
+function ProjectProfileRoute() {
   const { projectId = "" } = useParams();
+  return <ProjectProfileShell key={projectId} projectId={projectId} />;
+}
+
+const conventionTabs = new Set(["rules", "queue", "stats", "harvest", "filter", "preview", "dependencies", "notices"]);
+
+function ProjectProfileShell({ projectId }: { projectId: string }) {
+  const location = useLocation();
+  const activeTab = location.pathname.split("/")[3] ?? "";
+  const inConventions = conventionTabs.has(activeTab);
+  const [preferenceRevision, setPreferenceRevision] = useState(0);
   const [profile, setProfile] = useState<ProfileData | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -149,8 +160,8 @@ function ProjectProfileShell() {
   const counts = statusCounts(profile.rules);
   const queue = queueCounts(profile.rules);
   const waiting = queue.pending + queue.due;
-  const tab = (to: string, label: ReactNode, end = false) => (
-    <NavLink className={({ isActive }) => (isActive ? "pp-tab active" : "pp-tab")} end={end} to={`/profile/${projectId}${to}`}>
+  const tab = (to: string, label: ReactNode, end = false, current = false) => (
+    <NavLink className={({ isActive }) => (isActive || current ? "pp-tab active" : "pp-tab")} end={end} to={`/profile/${projectId}${to}`}>
       {label}
     </NavLink>
   );
@@ -158,26 +169,40 @@ function ProjectProfileShell() {
   return (
     <div className="pp-page">
       <div className="pp-head">
-        <ProjectSummary key={profile.projectId} profile={profile} />
+        <ProjectSummary profile={profile} preferenceRevision={preferenceRevision} />
       </div>
       <div className="pp-note"><Link to={`/tasks?project=${projectId}`}>查看项目任务</Link></div>
       {profile.actingAsSystemManager ? (
         <InlineNotice tone="info">你以系统管理员身份查看本项目，修改会在审计里标注。</InlineNotice>
       ) : null}
       {error ? <InlineNotice tone="error" title="刷新失败">{error}</InlineNotice> : null}
-      <nav aria-label="项目画像" className="pp-tabs">
+      <nav aria-label="项目主页" className="pp-tabs">
         {tab("", "概览", true)}
-        {tab("/rules", <>评审偏好 <span className="pp-count">{counts.active}</span></>)}
-        {tab("/queue", <>候选审批 <span className={waiting > 0 ? "pp-count warn" : "pp-count"}>{waiting}</span></>)}
-        {tab("/stats", "误报率")}
-        {tab("/harvest", "收集设置")}
-        {tab("/filter", "输出侧过滤")}
-        {tab("/preview", "Prompt 预览")}
-        {tab("/dependencies", "依赖关系")}
-        {tab("/notices", "变更须知")}
+        {tab("/rules", "项目约定", false, inConventions)}
+        {tab("/settings", "设置")}
+        {tab("/usage", "用量")}
+        {tab("/connection", "接入")}
       </nav>
+      {inConventions ? (
+        <nav aria-label="项目约定" className="pp-tabs">
+          {tab("/rules", <>评审偏好 <span className="pp-count">{counts.active}</span></>)}
+          {tab("/queue", <>候选审批 <span className={waiting > 0 ? "pp-count warn" : "pp-count"}>{waiting}</span></>)}
+          {tab("/stats", "误报率")}
+          {tab("/harvest", "收集设置")}
+          {tab("/filter", "输出侧过滤")}
+          {tab("/preview", "Prompt 预览")}
+          {tab("/dependencies", "依赖关系")}
+          {tab("/notices", "变更须知")}
+        </nav>
+      ) : null}
       <Routes>
         <Route index element={<OverviewPage context={context} />} />
+        <Route path="settings" element={<>
+          <ProjectRunnerSettings profile={profile} onSaved={() => setPreferenceRevision((value) => value + 1)} />
+          <SettingsCard context={context} />
+        </>} />
+        <Route path="usage" element={<ProjectUsageTab projectId={profile.projectId} />} />
+        <Route path="connection" element={<ProjectConnectionTab projectId={profile.projectId} />} />
         <Route path="rules" element={<RuleListPage context={context} />} />
         <Route path="rules/new" element={<RuleEditorPage context={context} />} />
         <Route path="rules/:seq" element={<RuleEditorPage context={context} />} />
@@ -256,7 +281,6 @@ function OverviewPage({ context }: { context: ProfileContext }) {
         <BreakingCard context={context} />
       </div>
       <HarvestRunsSection context={context} />
-      <SettingsCard context={context} />
     </>
   );
 }

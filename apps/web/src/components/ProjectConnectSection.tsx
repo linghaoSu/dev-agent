@@ -33,7 +33,7 @@ const STATUS_CLASS: Record<ProjectConnectStatus, string> = {
   unknown: "unknown",
 };
 
-const MISSING_LABELS: Record<ProjectConnectMissing, string> = {
+export const PROJECT_CONNECT_MISSING_LABELS: Record<ProjectConnectMissing, string> = {
   bot_access: "机器人权限",
   webhook: "Webhook",
   merge_request_event: "MR 事件",
@@ -1158,11 +1158,11 @@ export function ProjectConnectSection({
                     {disconnecting.has(item.id) ? (
                       <span className="st busy"><span aria-hidden="true" className="sdot" />解除中…</span>
                     ) : (
-                      <StatusBadge status={item.status} />
+                      <ProjectConnectionBadge status={item.status} />
                     )}
                     {item.missing.length > 0 ? (
                       <span className="repo-chips">
-                        {item.missing.map((key) => <span className="chip" key={key}>{MISSING_LABELS[key]}</span>)}
+                        {item.missing.map((key) => <span className="chip" key={key}>{PROJECT_CONNECT_MISSING_LABELS[key]}</span>)}
                       </span>
                     ) : null}
                     <span className="rc-meta">
@@ -1271,7 +1271,7 @@ function ProjectLink({ item }: { item: Pick<ProjectConnectPreviewItem, "pathWith
   );
 }
 
-function StatusBadge({ status }: { status: ProjectConnectStatus }) {
+export function ProjectConnectionBadge({ status }: { status: ProjectConnectStatus }) {
   return (
     <span className={`st ${STATUS_CLASS[status]}`}>
       <span aria-hidden="true" className="sdot" />
@@ -1382,7 +1382,7 @@ function ProjectRow({
         ) : disconnecting ? (
           <span className="st busy"><span aria-hidden="true" className="sdot" />解除中…</span>
         ) : (
-          <StatusBadge status={item.status} />
+          <ProjectConnectionBadge status={item.status} />
         )}
       </td>
       <td className="repo-missing">
@@ -1390,7 +1390,7 @@ function ProjectRow({
           <span className="dim">—</span>
         ) : (
           <div className="repo-chips">
-            {item.missing.map((key) => <span className="chip" key={key}>{MISSING_LABELS[key]}</span>)}
+            {item.missing.map((key) => <span className="chip" key={key}>{PROJECT_CONNECT_MISSING_LABELS[key]}</span>)}
           </div>
         )}
       </td>
@@ -1469,7 +1469,7 @@ function ConnectConfirmDialog({
               <li key={item.id}>
                 <span className="rc-path" title={item.pathWithNamespace}>{item.pathWithNamespace}</span>
                 <span className="rc-miss">{item.missing.length > 0 ? `缺 ${item.missing.length} 项` : "已是目标配置"}</span>
-                <StatusBadge status={item.status} />
+                <ProjectConnectionBadge status={item.status} />
               </li>
             ))}
           </ul>
@@ -1525,7 +1525,7 @@ function DisconnectConfirmDialog({
             <li>
               <span className="rc-path" title={item.pathWithNamespace}>{item.pathWithNamespace}</span>
               <span className="rc-miss">{ACCESS_LABELS[item.botAccessLevel] ?? `Level ${item.botAccessLevel}`}</span>
-              <StatusBadge status={item.status} />
+              <ProjectConnectionBadge status={item.status} />
             </li>
           </ul>
           <p className="ac-help rc-note">以你的 GitLab 身份执行，会先校验你仍是该项目的 Maintainer / Owner；写入一条 <span className="mono">repo_disconnect</span> 审计记录。</p>

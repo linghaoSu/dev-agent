@@ -153,7 +153,7 @@ export function ProjectSettingsPage() {
         ) : null}
       </div>
 
-      <div className="set-group">
+      <div className="set-group" id="project-connection">
         <div className="set-group-head">
           <h2>仓库接入</h2>
           <span>
