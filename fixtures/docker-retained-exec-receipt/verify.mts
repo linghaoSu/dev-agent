@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
+import { createServer } from "node:http";
 import { mkdtemp, mkdir, rm, stat, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
@@ -15,7 +17,8 @@ import { Worker } from "../../apps/server/src/worker.ts";
 import { finalAssistantMessage, parseAgentTranscript } from "../../packages/shared/src/agent-transcript.ts";
 import { createSecretRedactor } from "../../packages/shared/src/secret-redaction.ts";
 import type { AgentLog } from "../../packages/shared/src/types.ts";
-import { consumeRetainedExecReceipt, createRetainedExecTextDecoder } from "../../apps/server/src/runtime/docker/retained-exec-consumption.ts";
+import { consumeRetainedExecReceipt } from "../../apps/server/src/runtime/docker/retained-exec-consumption.ts";
+import { captureRetainedExecThroughSocket, retainedExecCaptureHandler } from "../../apps/server/src/runtime/docker/retained-exec-capture.ts";
 import { createLocalDockerControlledDriver } from "../../apps/server/src/task-control-runtime.ts";
 import { captureRetainedExecOutput, createRetainedExecReceipts, retainedExecCommandHash, type RetainedExecBinding } from "../../apps/server/src/runtime/docker/retained-exec-receipt.ts";
 
@@ -76,36 +79,26 @@ async function inspect(binding: RetainedExecBinding) {
   assert.deepEqual([execution.ProcessConfig.entrypoint, ...execution.ProcessConfig.arguments], command);
   return execution;
 }
-async function observe(spool: string, taskId: string) {
-  const binding = await bindingFor(taskId);
-  assert.equal((await inspect(binding)).Running, false);
-  const dispatched = await db.$executeRaw`UPDATE "FixtureRetainedExec" b SET dispatched = true FROM "Task" t
-    WHERE b."taskId" = t.id AND t.id = ${taskId} AND t.status = 'RUNNING'
-      AND t."runOwner" = b.claim AND t."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC') AND NOT b.dispatched`;
-  assert.equal(dispatched, 1);
-  const live = { stdout: "", stderr: "" };
-  const decoder = createRetainedExecTextDecoder((source, value) => { live[source] += value; });
-  let firstBytes = 0;
-  const capture = captureRetainedExecOutput(async (source, chunk) => {
-    decoder.write(source, chunk);
-    if (source !== "stdout" || firstBytes >= Buffer.byteLength("opened\n")) return;
-    firstBytes += chunk.length;
-    if (firstBytes >= Buffer.byteLength("opened\n")) {
-      await writeFile(join(spool, "live-output"), "seen", { flag: "wx", mode: 0o600 });
-    }
-  }, limit);
-  await engine.runAttachedOutput(binding.execId, { stdin: input, signal: AbortSignal.timeout(55_000) }, capture.observe);
-  decoder.end();
-  assert.equal(live.stdout, `opened\n查 closed ${secret}\n`);
-  assert.equal(live.stderr, "diagnostic\n🔒 exit\n");
-  const output = capture.result();
-  assert(output);
-  const observed = await wait("exact Engine exit", async () => {
-    const value = await inspect(binding);
-    return value.Running ? undefined : value;
+async function observe(spool: string) {
+  const handle = retainedExecCaptureHandler({
+    engine,
+    receipts: createRetainedExecReceipts(spool, engine, limit, 2),
+    outputLimit: limit,
+    signal: AbortSignal.timeout(75_000),
+    async claim(binding) {
+      if (!isDeepStrictEqual(await bindingFor(binding.taskId), binding)) return false;
+      return await db.$executeRaw`UPDATE "FixtureRetainedExec" b SET dispatched = true FROM "Task" t
+        WHERE b."taskId" = t.id AND t.id = ${binding.taskId} AND t.status = 'RUNNING'
+          AND t."runOwner" = b.claim AND t."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC') AND NOT b.dispatched` === 1;
+    },
   });
-  await createRetainedExecReceipts(spool, engine, limit, 2).publish(binding, output, observed.ExitCode, createSecretRedactor([secret]));
+  const server = createServer((request, response) => { void handle(request, response); });
+  server.listen(join(spool, "capture.sock"));
+  await once(server, "listening");
+  await writeFile(join(spool, "observer-pid"), String(process.pid), { flag: "wx", mode: 0o600 });
+  await once(server, "close");
 }
+
 async function wait<T>(name: string, read: () => Promise<T | undefined>): Promise<T> {
   const until = Date.now() + 8_000;
   do {
@@ -133,11 +126,19 @@ async function worker(spool: string, taskId: string, containerId: string) {
   }), true);
   assert.equal(await db.$executeRaw`INSERT INTO "FixtureRetainedExec" ("taskId", "execId", "containerId", "imageId", claim, "workspacePath", "headSha", "commandHash")
     VALUES (${taskId}, ${execId}, ${containerId}, ${imageId}, ${owner}, ${task.workspacePath}, ${task.headSha}, ${retainedExecCommandHash(command)})`, 1);
-  const child = start("observe", spool, taskId);
-  assert(child.pid);
-  await writeFile(join(spool, "observer-pid"), String(child.pid), { flag: "wx", mode: 0o600 });
-  const [code] = await once(child, "exit");
-  assert.equal(code, 0);
+  let head = Buffer.alloc(0);
+  const livePrefix = Buffer.from("opened\n");
+  const code = await captureRetainedExecThroughSocket(join(spool, "capture.sock"), {
+    binding: await bindingFor(taskId), prompt: input, redaction: { secrets: [secret], patterns: true },
+  }, AbortSignal.timeout(55_000), async (source, chunk) => {
+    if (source !== "stdout" || head.length >= livePrefix.length) return;
+    head = Buffer.concat([head, chunk.subarray(0, livePrefix.length - head.length)]);
+    if (head.length === livePrefix.length) {
+      assert.deepEqual(head, livePrefix);
+      await writeFile(join(spool, "live-output"), "seen", { flag: "wx", mode: 0o600 });
+    }
+  });
+  assert.equal(code, 23);
 }
 function start(...args: string[]) {
   return spawn(process.execPath, ["--import", "tsx", process.argv[1]!, ...args], { stdio: ["ignore", "ignore", "inherit"] });
@@ -262,7 +263,8 @@ async function run() {
   await mkdir(spool, { mode: 0o700 });
   const directory = await stat(spool);
   assert(directory.uid === process.getuid?.() && (directory.mode & 0o777) === 0o700);
-  let containerId: string | undefined, finalizingContainer: string | undefined, first: ReturnType<typeof spawn> | undefined;
+  let containerId: string | undefined, finalizingContainer: string | undefined;
+  let first: ReturnType<typeof spawn> | undefined, capture: ReturnType<typeof spawn> | undefined;
   try {
     await db.$executeRaw`CREATE TABLE "FixtureRetainedExec" ("taskId" text PRIMARY KEY, "execId" text UNIQUE NOT NULL,
       "containerId" text NOT NULL, "imageId" text NOT NULL, claim text NOT NULL, dispatched boolean NOT NULL DEFAULT false,
@@ -272,16 +274,18 @@ async function run() {
     const { task } = await store.reserveMergeRequestReviewTask({ trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" },
       project: { id: 171, pathWithNamespace: "synthetic/project" }, mergeRequest: { iid: 1, title: "Fixture", sourceBranch: "fixture", targetBranch: "main" },
       payload: {}, containerId, headSha: "a".repeat(40), workspacePath: workspace });
+    capture = start("observe", spool);
+    const observer = await wait("independent observer process", () => readFile(join(spool, "observer-pid"), "utf8").catch(() => undefined));
+    assert.equal(Number(observer), capture.pid);
     first = start("worker", spool, task.id, containerId);
     const firstExit = once(first, "exit");
-    const observer = await wait("independent observer process", () => readFile(join(spool, "observer-pid"), "utf8").catch(() => undefined));
-    assert(Number.isSafeInteger(Number(observer)) && Number(observer) > 1);
     const binding = await bindingFor(task.id);
     const running = await wait("original exec running", async () => {
       const process = await inspect(binding);
       return process.Running && process.Pid > 0 ? process : undefined;
     });
     assert.equal(await claim(task.id, "replacement"), undefined);
+    await wait("live output before caller exits", () => readFile(join(spool, "live-output"), "utf8").catch(() => undefined));
     first.kill("SIGKILL");
     assert.deepEqual(await firstExit, [null, "SIGKILL"]);
     process.kill(Number(observer), 0);
@@ -291,7 +295,6 @@ async function run() {
     assert(await claim(task.id, "replacement"));
     await assert.rejects(readResult(spool, binding, binding.originalOwner), /claim was replaced/u);
     assert.equal(await readResult(spool, binding, "replacement"), undefined);
-    await wait("live output before Engine exit", () => readFile(join(spool, "live-output"), "utf8").catch(() => undefined));
     // The old short RPC helper timed out after 15 seconds of silence. The
     // attached observer must preserve the original Exec through this gap.
     await sleep(16_000);
@@ -454,6 +457,11 @@ async function run() {
       first.kill("SIGKILL");
       await closed;
     }
+    if (capture?.exitCode === null && capture.signalCode === null) {
+      const closed = once(capture, "exit");
+      capture.kill("SIGTERM");
+      await closed;
+    }
     if (finalizingContainer) docker("rm", "--force", finalizingContainer);
     if (containerId) docker("rm", "--force", containerId);
     await rm(root, { recursive: true, force: true });
@@ -462,7 +470,7 @@ async function run() {
 
 try {
   const [mode, spool, taskId, containerId] = process.argv.slice(2);
-  if (mode === "observe" && spool && taskId) await observe(spool, taskId);
+  if (mode === "observe" && spool) await observe(spool);
   else if (mode === "worker" && spool && taskId && containerId) await worker(spool, taskId, containerId);
   else await run();
 } finally { await db.$disconnect(); }
