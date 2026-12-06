@@ -107,19 +107,16 @@ replace_once(
 	if defaultResponse.StatusCode != http.StatusNotFound {
 		t.Fatalf("reader route accepted the preparer request: HTTP %d", defaultResponse.StatusCode)
 	}
-	prepareThroughReferenceTunnel(ctx, t, router, ref)
+	prepareThroughReferenceTunnel(ctx, t, ref)
 	waitForStoppedPreparer(ctx, t, clients, tmpl, running, ns.Name)
 ''',
 )
 with test.open("a") as output:
     output.write('''
 
-func prepareThroughReferenceTunnel(ctx context.Context, t *testing.T, router *e2e.RouterClient, ref resources.ActorRef) {
+func prepareThroughReferenceTunnel(ctx context.Context, t *testing.T, ref resources.ActorRef) {
 	t.Helper()
-	conn, err := router.Connect(ctx, ref, 18081)
-	if err != nil {
-		t.Fatal("could not connect to the distinct preparer port:", err)
-	}
+	conn := authenticatedPreparerTunnel(ctx, t, ref)
 	defer conn.Close()
 	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
 		t.Fatal(err)
