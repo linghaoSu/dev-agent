@@ -51,6 +51,11 @@ func authenticatedPreparerTunnel(ctx context.Context, t *testing.T, ref resource
 	}
 	connect := func(name string) (net.Conn, error) {
 		config := &tls.Config{RootCAs: roots, ServerName: "reference-preparer.example.invalid", MinVersion: tls.VersionTLS12}
+		if name != "accepted" {
+			// Require the peer's authentication alert during the handshake. With
+			// TLS 1.3, the port-forward can close after our first write and hide it.
+			config.MaxVersion = tls.VersionTLS12
+		}
 		if name != "" {
 			certificate, err := tls.LoadX509KeyPair(filepath.Join(directory, name+".pem"), filepath.Join(directory, name+".key"))
 			if err != nil {
