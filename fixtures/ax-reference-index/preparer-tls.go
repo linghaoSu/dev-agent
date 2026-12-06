@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -51,7 +52,25 @@ func allowReferencePreparerRouter(ctx context.Context, t *testing.T, clients *e2
 
 func runReferenceGuestPreparation(ctx context.Context, t *testing.T, ref resources.ActorRef) {
 	t.Helper()
-	authenticatedPreparerTunnel(ctx, t, ref).Close()
+	tunnel := authenticatedPreparerTunnel(ctx, t, ref)
+	defer tunnel.Close()
+	ready := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/readyz"}, Host: ref.Name,
+		Header: http.Header{"Ate-Target-Actor": {ref.String()}}}
+	if err := ready.Write(tunnel); err != nil {
+		t.Fatal("write preparer readiness request:", err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(tunnel), ready)
+	if err != nil {
+		t.Fatal("read preparer readiness response:", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 256))
+		response.Body.Close()
+		t.Fatalf("authenticated preparer readiness returned %s: %s", response.Status, body)
+	}
+	response.Body.Close()
+	tunnel.Close()
+	t.Log("preparer Guest readiness verified through the authenticated route")
 	root := os.Getenv("GITHUB_WORKSPACE")
 	if root == "" {
 		t.Fatal("fixture requires the GitHub Actions checkout")

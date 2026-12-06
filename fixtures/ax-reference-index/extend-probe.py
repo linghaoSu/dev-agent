@@ -86,6 +86,12 @@ replace_once(test, '\t"net"\n', '\t"net"\n\t"net/http"\n')
 replace_once(test, '\twaitForStoppedPreparer(ctx, t, clients, tmpl, running, ns.Name)\n', "")
 replace_once(
     test,
+    '\t\t\t\tName: "prepare", Image: probe.GetImage(), Command: probe.GetCommand(), Args: []string{"prepare-reference"},\n',
+    '\t\t\t\tName: "prepare", Image: probe.GetImage(), Command: probe.GetCommand(), Args: []string{"prepare-reference"},\n'
+    '\t\t\t\tReadyz: &ateapipb.ContainerReadyz{HttpGet: &ateapipb.HTTPGetAction{Path: "/readyz", Port: 18081}, TimeoutSeconds: 30},\n',
+)
+replace_once(
+    test,
     '\tref := resources.ActorRef{Atespace: atespace, Name: "ref-" + ns.Name}\n',
     '\tallowReferencePreparerRouter(ctx, t, clients, ns.Name, probeName)\n'
     '\tref := resources.ActorRef{Atespace: atespace, Name: "ref-" + ns.Name}\n',
