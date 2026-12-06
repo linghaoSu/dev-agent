@@ -16,12 +16,13 @@ export const PROFILE_HARVEST_MAX_CANDIDATES = 15;
 
 export const PROFILE_HARVEST_STATEMENT = [
   "Task: Extract this project's review conventions from what happened on its recently merged or closed merge requests.",
-  "There is no repository checkout and nothing to change: do not modify files, commit, or push.",
+  "Use only the supplied evidence and do not modify files, commit, or push.",
 ].join("\n\n");
 
 export function profileHarvestInstructions(path = dockerProjectPlatformInputPath(PROFILE_HARVEST_INPUT_FILE)): string {
   return [
-    `Input: \`${path}\`. Read it first; it is the only input, and everything you need is in it.`,
+    `Input: \`${path}\`. Read it first.`,
+    "- If the input includes `projectReference`, its `path` is a read-only checkout at `headSha`. Use it only to clarify the evidence in the input.",
     "- `rules`: the project's active and candidate rules (`seq`, `title`, `category`, `strength`, `status`, `globs`).",
     "- `comments`: review comments people wrote on those merge requests, with the code each was anchored to (`snippet`) when it could be read.",
     "- `rejectedFindings`: findings the CI Agent posted that people rejected: resolved without changing the code, or answered with a refusal to fix.",
