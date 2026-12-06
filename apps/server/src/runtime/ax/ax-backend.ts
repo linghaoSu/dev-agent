@@ -29,6 +29,7 @@ import { createScopedAxToolRunner } from "./tool/ax-tool.ts";
 import { startAxWorkerTask } from "./execution/worker-task-start.ts";
 import { createAxRunner } from "./agent-runner.ts";
 import { prepareAxFilesForStage } from "./execution/task-files.ts";
+import { retireAxBrowserPublisher } from "./browser-publisher.ts";
 
 /** Imported only for RUNNER_BACKEND=ax. No Docker runner is constructed. */
 // Finished Tasks are suspended a minute after completion, newest first, at
@@ -139,6 +140,7 @@ export async function createAxBackend(
       listTerminalCleanupTasks: () => listAxTerminalCleanupTaskIds(db),
       cleanupTerminalExecution: ({ taskId, redactor }) =>
         cleanupTaskAxNativeAgent({ store, db, config, guest: axGuest, taskId, timeoutMs: worker.timeoutMs, redactor, backendStop: worker.backendStop }),
+      retireTaskBrowserPublisher: (taskId) => retireAxBrowserPublisher(store, axClient, taskId),
       recoverSavedExecution: ({ taskId, runOwner, redactor, signal }) =>
         runAxExecution({ store, guest: axGuest, taskId, runOwner, timeoutMs: worker.timeoutMs, redactor, signal }),
       resources: config.ax.resources, timeoutMs: config.ax.timeoutMs,

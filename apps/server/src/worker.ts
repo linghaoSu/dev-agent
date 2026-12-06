@@ -7964,7 +7964,7 @@ export class Worker {
       await cleanupTerminalBrowserResources(task, this.config);
       const ax = this.axFor(task);
       if (ax && (task.payload as { axBrowserPublisher?: unknown } | undefined)?.axBrowserPublisher) {
-        await (await import("./runtime/ax/browser-publisher.ts")).retireAxBrowserPublisher(this.store, ax.client, taskId);
+        await ax.retireTaskBrowserPublisher(taskId);
       }
     } catch (error) {
       await this.store.addLog(

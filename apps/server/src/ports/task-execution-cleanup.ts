@@ -7,4 +7,6 @@ export interface TaskExecutionCleanup {
   listTerminalCleanupTasks(): Promise<string[]>;
   /** Settle the saved terminal execution under the backend's cleanup claim. */
   cleanupTerminalExecution(input: { taskId: string; redactor: SecretRedactor }): Promise<"not-claimed" | "no-reservation" | "released">;
+  /** Retire the task's separate browser publisher after execution has stopped. */
+  retireTaskBrowserPublisher(taskId: string): Promise<void>;
 }
