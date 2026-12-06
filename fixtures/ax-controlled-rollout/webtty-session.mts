@@ -83,6 +83,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 const [directory, prompt] = process.argv.slice(1);
 function completed() {
   const paths = globSync("**/rollout-*.jsonl", { cwd: directory });
+  const observed = { files: paths.length, starts: 0, typedInputs: 0, completions: 0 };
   for (const path of paths) {
     const lines = readFileSync(directory + "/" + path, "utf8").split("\n");
     lines.pop(); // An in-flight append may have left an incomplete final record.
@@ -92,30 +93,35 @@ function completed() {
       const { type, payload } = JSON.parse(line);
       if (type !== "event_msg") continue;
       if (payload.type === "task_started") {
+        observed.starts++;
         turnId = payload.turn_id;
         userMatched = false;
       }
       if (payload.type === "user_message" && payload.message === prompt) userMatched = true;
+      if (payload.type === "item_completed" && payload.turn_id === turnId && payload.item?.type === "UserMessage") {
+        observed.typedInputs++;
+        userMatched ||= payload.item.content.some(input => input.type === "text" && input.text === prompt);
+      }
       if (payload.type === "task_complete") {
+        observed.completions++;
         if (turnId && payload.turn_id === turnId && userMatched &&
-            !payload.error && payload.last_agent_message === "WEBTTY_FIXTURE_RESPONSE") return true;
+            !payload.error && payload.last_agent_message === "WEBTTY_FIXTURE_RESPONSE") return { completed: true };
         turnId = undefined;
         userMatched = false;
       }
     }
   }
-  return false;
+  return { completed: false, ...observed };
 }
 
 const deadline = performance.now() + 8000;
-while (performance.now() < deadline) {
-  if (completed()) {
-    console.log(JSON.stringify({ completed: true }));
-    process.exit(0);
-  }
+let receipt;
+do {
+  receipt = completed();
+  if (receipt.completed) break;
   await sleep(250);
-}
-process.exitCode = 1;
+} while (performance.now() < deadline);
+console.log(JSON.stringify(receipt));
 `;
 
 async function readLiveTurnReceipt(
