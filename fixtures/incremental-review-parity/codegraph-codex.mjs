@@ -24,7 +24,9 @@ const head = execFileSync("git", ["-c", `safe.directory=${cwd}`, "rev-parse", "H
   encoding: "utf8", timeout: 5_000,
 }).trim();
 assert.match(head, /^[a-f0-9]{40}$/);
-await access(join(cwd, ".codegraph/ci-agent-ready"));
+await access(join(cwd, ".codegraph/ci-agent-ready")).catch(() => {
+  assert.fail("CodeGraph startup did not produce the index-ready marker");
+});
 const sourcePath = "src/receipt.ts";
 const source = (await readFile(join(cwd, sourcePath), "utf8")).split("\n");
 const line = source.findIndex(text => text.includes("makeReceipt")) + 1;

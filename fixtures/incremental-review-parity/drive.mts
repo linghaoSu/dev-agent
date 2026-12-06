@@ -193,6 +193,14 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     for (;;) {
       signal.throwIfAborted();
       const task = await store.getTask(taskId);
+      if (input.codegraph && task?.status === "FAILED") {
+        const lines = (await store.getLogs(taskId)).filter(log => log.stream === "stderr" || log.stream === "system")
+          .flatMap(log => log.message.split("\n"))
+          .filter(line => /codegraph|codex|assertion|\b(?:error|failed|exception)\b|EACCES|ENOENT/i.test(line)).slice(-12);
+        const safe = [task.errorMessage ?? "", ...lines].map(line => line
+          .replace(/synthetic-[\w.-]+/g, "[fixture value]").replace(/\bBearer\s+[\w.-]+/gi, "Bearer [redacted]").slice(0, 400));
+        console.log("Ordinary CodeGraph failure " + JSON.stringify(safe));
+      }
       assertReviewCanFinish(task, "first-review");
       if (task.status === "COMPLETED" && task.reportStatus === "REPORTED") {
         previousReview = task;
