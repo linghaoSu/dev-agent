@@ -1,5 +1,6 @@
 import type { BatchExecutionOptions } from "@ci-agent/runner/src/agent-runner.ts";
 import { requestedBatchResumeId } from "@ci-agent/runner/src/commands.ts";
+import type { TaskControlLaunch } from "../../task-control.ts";
 
 type ControlledCodexOptions = Pick<BatchExecutionOptions,
   "codexConfigOverrides" | "continuation" | "executables" | "extraArgs"> & { codexResumeSessionId?: string };
@@ -22,4 +23,15 @@ export function resolveControlledCodexLaunch(
     return undefined;
   }
   return { reasoningEffort };
+}
+
+/** A saved launch owns its model and provider even after preferences change. */
+export function resolveControlledCodexBinding(input: {
+  savedLaunch?: Pick<TaskControlLaunch, "model" | "modelProvider">;
+  selectedModel?: string;
+  configuredModel?: string;
+}): { model: string; modelProvider: string } | undefined {
+  const model = input.savedLaunch?.model ?? input.selectedModel ?? input.configuredModel;
+  if (!model) return undefined;
+  return { model, modelProvider: input.savedLaunch?.modelProvider ?? "openai" };
 }

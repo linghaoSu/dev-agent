@@ -127,6 +127,7 @@ import { AX_WORKER_CAPACITY_WAIT_KEY, AxDeterministicRefusalError, AxWorkerCapac
   readAxWorkerCapacityWait } from "./runtime/ax/task/refusal.ts";
 import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";
 import { isTaskExecutionOccupancyWait, TaskExecutionPendingError } from "./runtime/task-execution-pending.ts";
+import { resolveControlledCodexBinding } from "./agents/codex/controlled-launch-options.ts";
 import { headMovedDispatcher } from "./module-request-hooks.ts";
 import type { ModuleLifecycleHooks } from "./ports/module-hooks.ts";
 import { headChangeCategory, interruptOldHeadTasks, revokeSupersededTaskProxyTokens } from "./head-change.ts";
@@ -2034,8 +2035,10 @@ export class Worker {
               const runtime = await ax.controlled.prepare(executionTask, runOwner);
               const savedLaunch = existingControl?.plan.launch ?? ((executionTask.payload as { runnerControlledStop?: unknown } | undefined)?.runnerControlledStop
                 ? (await ax.controlled.store.get(executionTask.id))?.launch : undefined);
-              const model = savedLaunch?.model ?? providerResolvedFromTask(executionTask)?.model ?? this.config.taskControl?.codexModel;
-              if (!model) throw new AxAgentExecutionPendingError(new Error("Controlled native model binding is missing"));
+              const modelBinding = resolveControlledCodexBinding({
+                savedLaunch, selectedModel: providerResolvedFromTask(executionTask)?.model, configuredModel: this.config.taskControl?.codexModel,
+              });
+              if (!modelBinding) throw new AxAgentExecutionPendingError(new Error("Controlled native model binding is missing"));
               const { taskControlHash, assertTaskControlTaskSnapshot } = await import("./task-control.ts");
               const { ControlledMrProofError } = await import("./task-controlled-writer.ts");
               // Old saved launches remain frozen, including a missing scope.
@@ -2044,7 +2047,7 @@ export class Worker {
                   ? await this.freezeControlledMrWriterScope(executionTask) : undefined;
               return ax.controlled.run(executionTask, {
                 runOwner, options, injection, privateFiles: axFiles?.privateFiles, redactor: state.persistRedactor,
-                runtime: { ...runtime, model, modelProvider: savedLaunch?.modelProvider ?? "openai" },
+                runtime: { ...runtime, ...modelBinding },
                 onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); },
                 writeScope,
                 verifyWriterHeadChange: async (state, local) => {
