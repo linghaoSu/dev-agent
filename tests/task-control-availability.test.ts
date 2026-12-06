@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createAxTaskControlAvailability } from "../apps/server/src/task-control-availability.ts";
+import { createAxTaskControlAvailability } from "../apps/server/src/runtime/ax/task/task-control-availability.ts";
 import { createTaskControl, taskControlHash as hash } from "../apps/server/src/task-control.ts";
 import { prepareControlledRuntime } from "../apps/server/src/task-control-runtime.ts";
 import { syntheticBirth, syntheticIsolationPolicy, syntheticIsolationRecord } from "./helpers/controlled-runtime-fixture.ts";

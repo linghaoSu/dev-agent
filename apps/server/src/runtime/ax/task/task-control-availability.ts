@@ -1,12 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Task } from "@ci-agent/shared";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
-import { hasControlledAxRolloutRoute } from "./runner-route.ts";
-import { providerResolvedFromTask } from "./provider-config.ts";
-import { assertControlledRuntimeTransition, type ControlledRuntimeRecord } from "./task-control-runtime.ts";
-import { assertTaskControlTaskSnapshot, reduceTaskControl, type TaskControlState } from "./task-control.ts";
-import { assertTaskControlledStop } from "./task-controlled-retention.ts";
-import { controlledMrStop } from "./task-controlled-writer.ts";
+import { hasControlledAxRolloutRoute } from "../../../runner-route.ts";
+import { providerResolvedFromTask } from "../../../provider-config.ts";
+import { assertControlledRuntimeTransition, type ControlledRuntimeRecord } from "../../../task-control-runtime.ts";
+import { assertTaskControlTaskSnapshot, reduceTaskControl, type TaskControlState } from "../../../task-control.ts";
+import { assertTaskControlledStop } from "../../../task-controlled-retention.ts";
+import { controlledMrStop } from "../../../task-controlled-writer.ts";
 
 /** Public capability derives from the original durable launch and actual
  * managed owner. Native input still passes the coordinator's quiet fence;

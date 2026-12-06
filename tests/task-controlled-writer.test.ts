@@ -16,7 +16,7 @@ import { planAxExecution } from "../packages/runner/src/ax/execution.ts";
 import { codexBridgeBindingHash } from "../packages/runner/src/codex-controlled-bridge.ts";
 import { releaseAxWorkspaceWriter, axMergeRequestWriterKey } from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import { syntheticBirth, syntheticIsolationPolicy, syntheticIsolationRecord } from "./helpers/controlled-runtime-fixture.ts";
-import { createAxTaskControlAvailability } from "../apps/server/src/task-control-availability.ts";
+import { createAxTaskControlAvailability } from "../apps/server/src/runtime/ax/task/task-control-availability.ts";
 import { registerCliControlRoutes } from "../apps/server/src/http/cli-control.ts";
 
 // Proof checks for the controlled AX MR writer, and the Worker finalization,
