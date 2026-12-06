@@ -8,7 +8,7 @@ import {
   findCodexExecSession,
   promoteLatestCodexExecSession,
   updateCodexExecSessionBinding,
-} from "../apps/server/src/codex-session-history.ts";
+} from "../apps/server/src/agents/codex/session-history.ts";
 
 describe("Codex session history promotion", () => {
   it("promotes the latest matching Codex exec session so TUI resume can see it", async () => {

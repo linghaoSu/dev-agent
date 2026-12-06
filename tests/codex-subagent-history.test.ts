@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { readCodexSubagentThreads } from "../apps/server/src/codex-subagent-history.ts";
+import { readCodexSubagentThreads } from "../apps/server/src/agents/codex/subagent-history.ts";
 
 const PARENT = "019f6a3a-65ba-7413-aaee-1d96581782ac";
 

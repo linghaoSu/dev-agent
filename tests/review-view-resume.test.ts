@@ -5,7 +5,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { Task } from "../packages/shared/src/index.ts";
-import { findCodexExecSession, promoteLatestCodexExecSession } from "../apps/server/src/codex-session-history.ts";
+import { findCodexExecSession, promoteLatestCodexExecSession } from "../apps/server/src/agents/codex/session-history.ts";
 import { runnerContextReuseFromPayload } from "../apps/server/src/context-reuse.ts";
 import { reviewViewTaskInput } from "../apps/server/src/modules/review-view/task.ts";
 import {
