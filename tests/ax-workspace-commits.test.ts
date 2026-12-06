@@ -4,7 +4,9 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { Task } from "../packages/shared/src/index.ts";
 import { AX_COMMITS_MAX, assertAxCommitsSource, axCommitsWorkspaceSource } from "../apps/server/src/runtime/ax/workspace/ax-workspace-commits.ts";
-import { prepareAxWorkspaceExecution } from "../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
+import {
+  prepareAxProjectReferenceSeedExecution, prepareAxWorkspaceExecution, readAxProjectReferenceSeedReceipt,
+} from "../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
 
 const head = "a".repeat(40), base = "b".repeat(40), start = "c".repeat(40);
 const mergeRequest = { iid: 7, title: "t", sourceBranch: "feature", targetBranch: "main" };
@@ -89,4 +91,59 @@ it("rejects an invalid pinned project before making any Guest requests", async (
   await expect(prepareAxWorkspaceExecution(guest as never, { name: "sandbox", atespace: "ci-agent" }, "prepare", input))
     .rejects.toThrow("Invalid AX project workspace source");
   for (const method of Object.values(guest)) expect(method).not.toHaveBeenCalled();
+});
+
+
+it("seeds a pinned reference with private stdin and accepts only its successful receipt", async () => {
+  const input = {
+    config: { gitlabUrl: "https://gitlab.example", gitlabToken: "synthetic-token", defaultBranch: "main" },
+    project, expectedHeadSha: head, source: { kind: "project" as const, ownerId: "profile-task" },
+    mountPath: "/references/project checkout", lockPath: "pnpm-lock.yaml",
+  };
+  const ref = { name: "preparer", atespace: "ci-agent" };
+  const guest = {
+    startProcess: vi.fn().mockResolvedValue({ processId: "init" }),
+    followProcess: vi.fn().mockResolvedValue({ process: { exitCode: 0 } }),
+    writeFile: vi.fn(),
+    readFile: vi.fn(),
+  };
+  const execution = await prepareAxProjectReferenceSeedExecution(guest as never, ref, "seed", input);
+  const workspaceReceiptPath = `${execution.directory}/workspace.json`;
+  expect(guest.writeFile).toHaveBeenCalledTimes(2);
+  const [[, promptPath, prompt], [, requestPath, request]] = guest.writeFile.mock.calls;
+  expect(requestPath).toBe(execution.requestPath);
+  expect(promptPath).toBe(requestPath.replace(/request\.json$/, "prompt.txt"));
+  expect(JSON.parse(prompt)).toEqual({
+    config: input.config, project, expectedHeadSha: head, source: input.source,
+  });
+  expect(request).not.toContain("synthetic-token");
+  expect(JSON.parse(request)).toMatchObject({
+    stdinFile: "prompt.txt",
+    command: [
+      "/bin/sh", "-c", 'exec node /opt/ci-agent/ax-workspace.mjs seed-project-reference "$1" "$2" > "$3"',
+      "seed-project-reference", input.mountPath, input.lockPath, workspaceReceiptPath,
+    ],
+  });
+
+  let exitCode = 0;
+  const receipt = {
+    version: 1, taskId: input.source.ownerId, projectId: project.id, projectPath: project.pathWithNamespace,
+    headSha: head, lockPath: input.lockPath, lockSha256: "e".repeat(64),
+  };
+  guest.readFile.mockImplementation(async function* (_task, file: string) {
+    if (file.endsWith("/result.json")) yield Buffer.from(JSON.stringify({
+      version: 1, executionId: execution.executionId, requestHash: execution.requestHash, exitCode,
+    }));
+    if (file === workspaceReceiptPath) yield Buffer.from(JSON.stringify(receipt));
+  });
+  await expect(readAxProjectReferenceSeedReceipt(guest as never, execution, input))
+    .resolves.toEqual({ lockSha256: receipt.lockSha256 });
+  await expect(readAxProjectReferenceSeedReceipt(guest as never, execution, { ...input, expectedHeadSha: base }))
+    .rejects.toThrow("AX project seed receipt does not match the requested reference");
+
+  exitCode = 1;
+  guest.readFile.mockClear();
+  await expect(readAxProjectReferenceSeedReceipt(guest as never, execution, input))
+    .rejects.toThrow("AX workspace preparation has not completed successfully");
+  expect(guest.readFile.mock.calls.map(([, file]) => file)).not.toContain(workspaceReceiptPath);
 });
