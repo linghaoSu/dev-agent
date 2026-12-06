@@ -6,6 +6,9 @@ import { createAgentRunner } from "../apps/server/src/runner-backend.ts";
 import { axControlClientOptions, axGuestAuthWarning, axGuestClientOptions } from "../apps/server/src/runtime/ax/client-options.ts";
 import { DEFAULT_CREDENTIALS_ROOT } from "../apps/server/src/credential-dirs.ts";
 import { patternRedactionEnabled } from "../apps/server/src/credential-redaction.ts";
+import { usesDockerPlaywright } from "../apps/server/src/docker-playwright-preview.ts";
+import { payloadWithRunnerRoute } from "../apps/server/src/runner-route.ts";
+import { makeWebTask } from "./helpers/web-task.ts";
 
 describe("server config", () => {
   it("validates the deployment proxy and keeps Playwright origins scoped to numeric projects", () => {
@@ -435,6 +438,22 @@ describe("server config", () => {
   describe("RUNNER_AX_PROJECTS: the 2.9 rollout list (consolidation-plan-2026-11 §8 item 21)", () => {
     const ax = { DATABASE_URL: "postgres://localhost/db", AX_ADDRESS: "ax:8080", AX_GUEST_ADDRESS: "router:8080",
       AX_GUEST_UNAUTHENTICATED: "isolated-network", AX_ATESPACE: "ci-agent", AX_RUNNER_IMAGE: "ax-runner:test" };
+
+    it("allows an AX-only Playwright policy while a previously routed Docker task keeps its existing network", () => {
+      const policy = JSON.stringify({ proxyUrl: "http://proxy.example", projectOrigins: { 123: ["https://preview.example"] } });
+      const env = { ...ax, RUNNER_AX_PROJECTS: "123", RUNNER_DOCKER_NETWORK: "bridge", PLAYWRIGHT_BROWSER_POLICY: policy };
+      const config = loadConfig(env);
+      expect(config.playwrightBrowser?.projectOrigins).toEqual({ 123: ["https://preview.example"] });
+      expect(config.runnerDockerNetwork).toBe("bridge");
+      const retainedRoute = makeWebTask({
+        trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
+        project: { id: 123, pathWithNamespace: "fixture/project" },
+        payload: payloadWithRunnerRoute({}, "docker"),
+      });
+      expect(usesDockerPlaywright(config, retainedRoute)).toBe(false);
+      expect(usesDockerPlaywright(loadConfig({ ...env, RUNNER_DOCKER_NETWORK: "none" }), retainedRoute)).toBe(true);
+      expect(() => loadConfig({ ...env, RUNNER_AX_PROJECTS: "456" })).toThrow("RUNNER_DOCKER_NETWORK=none");
+    });
 
     it("leaves the config exactly as before when unset or empty: no axProjects key, no ax, AX variables unread", () => {
       for (const list of [undefined, "", " , ", "[]"]) {

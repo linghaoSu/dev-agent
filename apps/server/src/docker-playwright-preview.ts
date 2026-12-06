@@ -8,8 +8,9 @@ import type { AppConfig } from "./config.ts";
 import type { PlaywrightPreviewFrameSource, PlaywrightPreviewLease } from "./ports/playwright-preview.ts";
 
 const maxFrameBytes = 2 * 1024 * 1024;
-export function usesDockerPlaywright(config: Pick<AppConfig, "playwrightBrowser">, task: Task): boolean {
-  return savedRunnerRoute(task) !== "ax" && !task.containerId && task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" &&
+export function usesDockerPlaywright(config: Pick<AppConfig, "playwrightBrowser" | "runnerDockerNetwork">, task: Task): boolean {
+  return config.runnerDockerNetwork === "none" && savedRunnerRoute(task) !== "ax" &&
+    !task.containerId && task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" &&
     Boolean(config.playwrightBrowser?.projectOrigins[String(task.project.id)]);
 }
 

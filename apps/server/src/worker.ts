@@ -6,7 +6,7 @@ import { GitLabClient, GitLabRequestError, type CreateDraftMergeRequestRequest, 
 import { RetainedDockerExecUnconfirmedError, type AgentRunner, type BatchExecutionOptions, type ExecutePromptOptions } from "@ci-agent/runner";
 import { codexForkFrame, codexStartedThreadId, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
-import { dockerPlaywrightPreviewMount, prepareDockerPlaywrightPreview } from "./docker-playwright-preview.ts";
+import { dockerPlaywrightPreviewMount, prepareDockerPlaywrightPreview, usesDockerPlaywright } from "./docker-playwright-preview.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
@@ -1776,7 +1776,7 @@ export class Worker {
         if (!executionTask.containerId && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
           if (!ax) {
             playwrightBrowser = this.preparation.dockerPlaywrightBrowser?.(executionTask) ??
-              (browserPolicy && allowedOrigins && this.config.browserArtifactRoot ? {
+              (browserPolicy && allowedOrigins && this.config.browserArtifactRoot && usesDockerPlaywright(this.config, executionTask) ? {
                 origins: allowedOrigins, proxyUrl: browserPolicy.proxyUrl, dockerRelay: true as const,
                 chromiumSandbox: false,
                 ...(gitlabUserAuthConfigured(this.config) ? { preview: true as const } : {}),

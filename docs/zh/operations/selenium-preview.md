@@ -8,7 +8,9 @@
 PLAYWRIGHT_BROWSER_POLICY='{"proxyUrl":"http://browser-proxy.example:3128","projectOrigins":{"123":["https://preview.example"]}}'
 ```
 
-启用此策略的 Docker 部署必须配置 `RUNNER_DOCKER_NETWORK=none`。浏览器通过该任务的 Unix socket 访问正向代理。请先确认 Agent 在此网络配置下仍可使用受支持的方式访问模型和 Git 服务。请在代理上配置目标访问策略。启用 GitLab OAuth 后，任务运行期间可以从详情页打开只读实时预览，把链接分享给已登录用户。完成后的录像继续按项目权限在任务详情页查看。
+在 Docker 任务中使用 Playwright 时，需配置 `RUNNER_DOCKER_NETWORK=none`。浏览器通过该任务的 Unix socket 访问正向代理。请先确认 Agent 在此网络配置下仍可使用受支持的方式访问模型和 Git 服务。请在代理上配置目标访问策略。启用 GitLab OAuth 后，任务运行期间可以从详情页打开只读实时预览，把链接分享给已登录用户。完成后的录像继续按项目权限在任务详情页查看。
+
+混合部署可在 `RUNNER_AX_PROJECTS` 中按数字 ID 列出策略包含的全部项目，使 Playwright 在 AX 生效，同时保留 Docker 当前的网络。当 Docker 网络设置为 `none` 时，已经固定为 Docker 路由的任务也可使用 Playwright，否则沿用现有浏览器路径。
 
 启用普通 AX 原生 Issue 实施时，请使用按镜像摘要固定的 AX Runner，并在 AX 出站策略中允许独立发布 Actor 访问所配置的代理。浏览器每运行一次，会在 Agent 的工位之外占用一个 AX 工位。混合部署应填写 server 与 AX 发布端都能访问的代理地址。开启任务控制的 AX 任务走独立执行路径。
 
