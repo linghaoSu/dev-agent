@@ -63,7 +63,7 @@ it("retains the confirmed seed across a worker takeover after the reader replace
   const trigger = "PROFILE_HARVEST" as const;
   const project = { id: 7, pathWithNamespace: "fixture/project" };
   const headSha = "a".repeat(40);
-  const task = await store.createTask({ trigger, agent: "codex", project, headSha, payload: { retainedInput: true } });
+  const task = await store.createTask({ trigger, agent: "codex", project, payload: { retainedInput: true } });
   const now = Date.now();
   await store.claimProcessTask({ taskId: task.id, runOwner: "owner", now: new Date(now).toISOString(),
     claimUntil: new Date(now + 60_000).toISOString(), workerPhase: "PREPARING" });
@@ -84,8 +84,9 @@ it("retains the confirmed seed across a worker takeover after the reader replace
   });
   const lockSha256 = "b".repeat(64);
   calls.readSeed.mockResolvedValue({ lockSha256 });
+  const resolveHead = vi.fn().mockResolvedValueOnce(headSha).mockResolvedValue("f".repeat(40));
   const input: Parameters<typeof seedPinnedAxProjectReference>[0] = {
-    store, client: {} as never, guest: {} as never, substrate: {} as never, taskId: task.id, trigger, runOwner: "owner",
+    store, client: {} as never, guest: {} as never, substrate: {} as never, taskId: task.id, trigger, runOwner: "owner", resolveHead,
     timeoutMs: 1_000, config: { gitlabUrl: "", gitlabToken: "", defaultBranch: "" }, redactor: createTaskRedactor({ secrets: [] }),
     withPreparer: (ref, callback) => { expect(ref).toEqual(actor); return callback(preparerGuest); },
     plan: { template: { name: "reference-template", atespace: "fixture", uid: "11111111-1111-4111-8111-111111111111" },
@@ -95,6 +96,7 @@ it("retains the confirmed seed across a worker takeover after the reader replace
   };
   const first = await seedPinnedAxProjectReference(input);
   expect(first.source).toEqual({ taskId: task.id, project, headSha, lockSha256 });
+  expect((await store.getTask(task.id))?.headSha).toBe(headSha);
   expect(calls.verifyPreparer.mock.invocationCallOrder[0]).toBeLessThan(calls.prepareSeed.mock.invocationCallOrder[0]!);
   const seeded = (await store.getTask(task.id))!.runnerExecution!;
   expect(await store.checkpointRunnerExecution({ taskId: task.id, runOwner: "owner", expectedRevision: seeded.revision,
@@ -104,6 +106,7 @@ it("retains the confirmed seed across a worker takeover after the reader replace
   await store.claimProcessTask({ taskId: task.id, runOwner: "replacement", now: new Date(now + 61_000).toISOString(),
     claimUntil: new Date(now + 120_000).toISOString(), workerPhase: "PREPARING" });
   await expect(seedPinnedAxProjectReference({ ...input, runOwner: "replacement" })).resolves.toEqual(first);
+  expect(resolveHead).toHaveBeenCalledOnce();
   expect((await store.getTask(task.id))?.payload).toMatchObject({ retainedInput: true });
   expect(calls.prepareSeed).toHaveBeenCalledOnce();
   expect(calls.execute).toHaveBeenCalledOnce();

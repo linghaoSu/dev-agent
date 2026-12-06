@@ -1,4 +1,5 @@
 import { PrismaClient } from "@prisma/client";
+import { GitLabClient } from "@ci-agent/gitlab";
 import { AxClient, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { startAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
@@ -81,6 +82,7 @@ export async function createAxBackend(
     client = new AxClient(axControlClientOptions(config.ax));
     guest = new AxGuestClient(axGuestClientOptions(config.ax));
     const resolveProjectReference = options.resolveProjectReference;
+    const projectGitLab = resolveProjectReference ? new GitLabClient({ baseUrl: config.gitlabUrl, token: config.gitlabToken }) : undefined;
     if (config.taskControl || resolveProjectReference) {
       if (!config.ax.substrateAddress) {
         throw new Error(config.taskControl ? "AX controlled tasks require Substrate provenance configuration" :
@@ -134,7 +136,7 @@ export async function createAxBackend(
       readReceipt: (ref, identity) => axClient.readBackendStopReceipt(ref, identity),
     } : undefined);
     const prepareProjectInputs: NonNullable<WorkerPreparationDependencies["ax"]>["prepareProjectInputs"] =
-      resolveProjectReference && reader ? async ({ task, runOwner, signal, redactor, beforeExecution }) => {
+      resolveProjectReference && reader && projectGitLab ? async ({ task, runOwner, signal, redactor, beforeExecution }) => {
         if (task.trigger !== "PROFILE_HARVEST" && task.trigger !== "PROFILE_CHANGE_NOTICE") {
           throw new Error("AX project inputs require a project platform task");
         }
@@ -146,7 +148,13 @@ export async function createAxBackend(
         let preparedReference: PreparedAxProjectReference;
         if ("preparerLaunch" in reference) {
           if (!options.withProjectPreparerGuest) throw new Error("AX 项目工作区缺少可信的准备端连接");
-          preparedReference = await seedPinnedAxProjectReference({ ...context, plan: reference, withPreparer: options.withProjectPreparerGuest });
+          preparedReference = await seedPinnedAxProjectReference({ ...context, plan: reference, withPreparer: options.withProjectPreparerGuest,
+            resolveHead: async project => {
+              const branch = project.defaultBranch ?? (await projectGitLab.getProject(project.id)).default_branch;
+              if (!branch) throw new Error("AX 项目没有可用于选定提交的默认分支");
+              return projectGitLab.getBranchHeadSha(project.id, branch);
+            },
+          });
         } else {
           preparedReference = reference;
         }

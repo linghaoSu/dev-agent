@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxSubstrateReader } from "@ci-agent/runner/src/ax/substrate-read.ts";
+import type { ProjectRef } from "@ci-agent/shared";
 import type { TaskQueueStore } from "../../../store.ts";
 import { runAxExecution, type WithAxProjectPreparerGuest } from "../execution/checkpoint.ts";
 import { ensureTaskAxSandbox } from "../task/sandbox.ts";
@@ -21,17 +22,25 @@ export async function seedPinnedAxProjectReference(input: Omit<AxTaskWorkspaceCo
   substrate: AxSubstrateReader;
   trigger: AxPlatformInputTrigger;
   plan: AxProjectReferencePlan;
+  resolveHead: (project: ProjectRef) => Promise<string>;
   withPreparer: WithAxProjectPreparerGuest;
   beforeExecution?: () => void;
 }): Promise<PreparedAxProjectReference> {
   const { client, substrate, plan, taskId, runOwner, signal, trigger } = input;
   const { template, reader, preparer, image, reference, output, lockPath, preparerLaunch } = plan;
   const task = await input.store.getTask(taskId);
-  if (!task?.headSha || task.trigger !== trigger || task.mergeRequest || task.issue ||
+  if (!task || task.trigger !== trigger || task.mergeRequest || task.issue ||
       task.status !== "RUNNING" || task.runOwner !== runOwner || output.path !== AX_WORKSPACE_ROOT) {
     throw new Error("AX project seed requires its claimed task and configured reference mount");
   }
-  const { project, headSha } = task;
+  const { project } = task;
+  signal?.throwIfAborted();
+  const headSha = task.headSha ?? await input.resolveHead(project);
+  if (!/^[a-f0-9]{40}$/.test(headSha)) throw new Error("AX project seed requires an exact Git commit");
+  signal?.throwIfAborted();
+  if (!task.headSha && !await input.store.updateTaskIfStatusAndRunOwner(taskId, "RUNNING", runOwner, { headSha })) {
+    throw new Error("AX project seed lost the Worker claim before recording the commit");
+  }
   const claim = { taskId, runOwner, project: { id: project.id, pathWithNamespace: project.pathWithNamespace }, headSha };
   const taskRef = await ensureTaskAxSandbox({ ...input, atespace: template.atespace, image,
     pinnedTemplate: { name: template.name, uid: template.uid } });
