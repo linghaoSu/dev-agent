@@ -132,7 +132,7 @@ export class AxClient {
   }
 
   /** Recover an uncertain create by querying the same name, never by renaming. */
-  async ensureTask(task: AxTask, options?: { onInitialLookupError(): void }): Promise<AxTask> {
+  async ensureTask(task: AxTask, options?: { onInitialLookupError?(): void; pinnedActorUid?: string }): Promise<AxTask> {
     validateAxTaskRef(task.metadata);
     validateAxWorkerOptIn(task.spec.workerOptIn);
     const { pinnedActorTemplateName, pinnedActorTemplateUid } = task.spec;
@@ -144,9 +144,12 @@ export class AxClient {
       throw new Error("AX task image and command are required");
     }
     const existing = await this.getTask(task.metadata).catch(error => {
-      options?.onInitialLookupError();
+      options?.onInitialLookupError?.();
       throw error;
     });
+    if (options?.pinnedActorUid && (!existing || existing.status?.pinnedActorUid !== options.pinnedActorUid)) {
+      throw new Error("AX saved pinned Actor is unavailable");
+    }
     if (existing) return assertSameTask(existing, task);
     try {
       const created = assertSameTask(await this.unary<AxTask>("CreateTask", { task }), task);

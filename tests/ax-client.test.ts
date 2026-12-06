@@ -170,6 +170,11 @@ describe("AX control protocol over real gRPC", () => {
     expect(resumed).not.toHaveBeenCalled();
   });
 
+  it("does not recreate a missing Task once the application has saved its pinned Actor", async () => {
+    await expect(client.ensureTask(pinnedTask(), { pinnedActorUid: actorUid })).rejects.toThrow("saved pinned Actor is unavailable");
+    expect(created).not.toHaveBeenCalled();
+  });
+
   it("rejects an older server that echoes the spec without its own acknowledgment", async () => {
     const store = new InMemoryStore();
     const record = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex", project: { id: 1, pathWithNamespace: "test/ax" }, payload: {} });
