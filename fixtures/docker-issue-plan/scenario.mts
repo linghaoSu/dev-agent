@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { writeSync } from "node:fs";
+import { existsSync, writeSync } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1297,13 +1297,19 @@ try {
         return new Promise<void>(resolve => browserProxy.close(() => resolve()));
       }, () => {
         if (playwright && !ax) execFileSync("sudo", ["chown", "-R", fixtureUid, browserRoot]);
+        if (dockerRebase && existsSync(config.workspaceRoot)) {
+          // Git can create .git directories as root inside the bind mount.
+          execFileSync("sudo", ["chown", "--no-dereference", "-R", fixtureUid, config.workspaceRoot]);
+        }
         return rm(root, { recursive: true, force: true });
       }];
     for (const close of alwaysClose) {
       try {
         await close();
-      } catch {
-        if (!failedScenario) writeSync(1, "issue-plan-fixture shutdown=failed\n");
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+        const errno = typeof code === "string" && /^[A-Z0-9_]{2,32}$/.test(code) ? code : "unknown";
+        if (!failedScenario) writeSync(1, `issue-plan-fixture shutdown=failed errno=${errno}\n`);
         process.exitCode = 1;
       }
     }
