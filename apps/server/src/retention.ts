@@ -1,4 +1,4 @@
-import type { CodexGatewayHistory } from "./codex-gateway-history.ts";
+import type { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
 import type { Dirent } from "node:fs";
 import { lstat, readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";

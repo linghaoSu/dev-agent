@@ -8,7 +8,7 @@ import path from "node:path";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { CODEX_GATEWAY_HISTORY_LABEL } from "../apps/server/src/codex-history-dir.ts";
+import { CODEX_GATEWAY_HISTORY_LABEL } from "../apps/server/src/runtime/docker/codex-history-dir.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { encryptCustomProviderSecret } from "../apps/server/src/custom-provider.ts";
 import { SessionCredentialDeniedError, SessionManager } from "../apps/server/src/session.ts";

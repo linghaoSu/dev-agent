@@ -1,6 +1,4 @@
 import { savedRunnerRoute } from "../runner-route.ts";
-import type { CodexGatewayHistory } from "../codex-gateway-history.ts";
-import { providerResolvedFromTask } from "../provider-config.ts";
 // Console task detail: the task with its logs, usage, subagent threads and
 // browser artifacts, plus the on-demand sub-resources (a skill's SKILL.md, a
 // prompt block, the rebuilt prompt segments, a browser artifact file, the
@@ -13,7 +11,6 @@ import { agentTokenUsageBaseline, parseAgentThreadId, parseAgentTokenUsage, pars
 import type { ServerAppDependencies } from "../app.ts";
 import { dockerPlaywrightPreviewUrl, usesDockerPlaywright } from "../docker-playwright-preview.ts";
 import { browserArtifactsWithUrls, browserPreviewUrlForTask, openBrowserArtifactFile, readBrowserArtifacts, resolveBrowserTaskArtifactDir } from "../browser-artifacts.ts";
-import { codexHistoryDirForTask } from "../codex-history-dir.ts";
 import { readCodexSubagentThreads } from "../agents/codex/subagent-history.ts";
 import { browserTaskArtifactDirCandidates } from "../runner-options.ts";
 import { runnerContextReuseFromPayload } from "../context-reuse.ts";
@@ -24,7 +21,7 @@ import { oauthUserFromRequest } from "./gitlab-user-auth.ts";
 import { REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
 
 export interface TaskDetailRouteDeps {
-  codexGatewayHistory?: CodexGatewayHistory;
+  resolveCodexHistoryDir(task: Task): Promise<string | undefined>;
   config: ServerAppDependencies["config"];
   store: ServerAppDependencies["store"];
   sessions: Pick<NonNullable<ServerAppDependencies["sessions"]>, "hasConfirmedTerminalResize">;
@@ -42,7 +39,7 @@ export interface TaskDetailRouteDeps {
 }
 
 export function registerTaskDetailRoutes(fastify: FastifyInstance, {
-  config, store, sessions, axBrowserSessions, axPlaywrightPreviewUrl, playwrightPreviewEnabled, codexGatewayHistory, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
+  config, store, sessions, axBrowserSessions, axPlaywrightPreviewUrl, playwrightPreviewEnabled, resolveCodexHistoryDir, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
 }: TaskDetailRouteDeps): void {
   fastify.get("/api/tasks/:taskId", async (request, reply) => {
     const taskId = (request.params as { taskId: string }).taskId;
@@ -70,10 +67,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     // spawned by a LATER run of that same session.
     // enforce 下历史任务的会话在它当时那个凭证目录里；目录解不出来（凭证已删、
     // 旧行的 storageDir 与 id 不一致）就读空，绝不回落全局目录。
-    const route = providerResolvedFromTask(task);
-    const codexHistoryDir = route?.gateway === "codex-apikey" && route.credentialId
-      ? await codexGatewayHistory?.homeForTask(route.credentialId, task.id).catch(() => undefined)
-      : codexHistoryDirForTask(config, task);
+    const codexHistoryDir = await resolveCodexHistoryDir(task);
     const subagentThreads = codexHistoryDir
       ? await readCodexSubagentThreads({
         codexHome: codexHistoryDir,

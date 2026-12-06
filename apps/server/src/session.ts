@@ -12,8 +12,8 @@ import {
 } from "./artifacts/pin.ts";
 import type { ArtifactWorkspaceCapabilities } from "./artifacts/types.ts";
 import { promoteLatestCodexExecSession } from "./agents/codex/session-history.ts";
-import type { CodexGatewayHistory } from "./codex-gateway-history.ts";
-import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount } from "./codex-history-dir.ts";
+import type { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
+import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount } from "./runtime/docker/codex-history-dir.ts";
 import type { AppConfig } from "./config.ts";
 import type { createDockerSessionCredentialOwner } from "./runtime/docker/credential-reservation.ts";
 import { CopilotRouteUnavailableError, launchPreferenceFromTask, mergeProviderResolvedPayload, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ResolvedLaunchProvider } from "./provider-config.ts";

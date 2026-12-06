@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { codexHistoryDirForRun } from "../apps/server/src/codex-history-dir.ts";
+import { codexHistoryDirForRun } from "../apps/server/src/runtime/docker/codex-history-dir.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import type { CredentialInjection } from "../apps/server/src/credential-injection.ts";
 import {

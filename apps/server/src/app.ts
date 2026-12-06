@@ -1,4 +1,5 @@
-import type { CodexGatewayHistory } from "./codex-gateway-history.ts";
+import type { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
+import { codexHistoryDirForTask } from "./runtime/docker/codex-history-dir.ts";
 import type { PrismaClient } from "@prisma/client";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
@@ -32,7 +33,7 @@ import type { AuthConfigurableAgent } from "./agent-auth.ts";
 import { InteractiveLoginManager } from "./interactive-login.ts";
 import { WebhookInboxReplayer } from "./webhook-inbox.ts";
 import type { CopilotAuthManager } from "./provider-auth.ts";
-import { providerConfigInput } from "./provider-config.ts";
+import { providerConfigInput, providerResolvedFromTask } from "./provider-config.ts";
 import { systemRowPreferred } from "./run-preference.ts";
 import { registerGitCredentialRoute } from "./http/git-credential.ts";
 import type { ActorTokenFeed } from "./git-credential-grant.ts";
@@ -196,7 +197,7 @@ export interface ServerAppDependencies {
    * `proxyTaskTokens` (also given to the AX backend and the sessions, C3); when absent, one is built over `proxyTaskTokens`.
    */
   credentialDelivery?: CredentialDelivery;
-  codexGatewayHistory?: CodexGatewayHistory;
+  codexGatewayHistory?: Pick<CodexGatewayHistory, "homeForTask" | "removeCredential">;
   /** Shared with the worker so tokens the git credential route serves are redacted before they leave. */
   actorTokenFeed?: ActorTokenFeed;
   /**
@@ -461,7 +462,16 @@ export async function createServerApp({
 
   registerApprovalRoutes(fastify, { config, store, plannotatorProxy, hasProjectAccess, filterByProjectAccess, taskApiOptions });
 
-  registerTaskDetailRoutes(fastify, { config, store, sessions, axBrowserSessions, axPlaywrightPreviewUrl: axPlaywrightPreview?.previewUrl, playwrightPreviewEnabled: Boolean(dockerPlaywrightFrames), codexGatewayHistory, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered });
+  registerTaskDetailRoutes(fastify, {
+    config, store, sessions, axBrowserSessions, axPlaywrightPreviewUrl: axPlaywrightPreview?.previewUrl,
+    playwrightPreviewEnabled: Boolean(dockerPlaywrightFrames), taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
+    async resolveCodexHistoryDir(task) {
+      const route = providerResolvedFromTask(task);
+      return route?.gateway === "codex-apikey" && route.credentialId
+        ? codexGatewayHistory?.homeForTask(route.credentialId, task.id).catch(() => undefined)
+        : codexHistoryDirForTask(config, task);
+    },
+  });
   if (hasPlaywrightPreview) {
     registerPlaywrightPreviewRoutes(fastify, { config, store, framesForTask });
   }
