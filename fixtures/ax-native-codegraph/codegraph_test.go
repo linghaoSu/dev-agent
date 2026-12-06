@@ -49,6 +49,12 @@ func TestAXNativeCodeGraph(t *testing.T) {
 			if template.GetSandboxConfig().GetSandboxClass() != ateapipb.SandboxClass_SANDBOX_CLASS_GVISOR {
 				t.Fatal("expected gVisor")
 			}
+			// Leave headroom for the real CLI and its CodeGraph MCP process.
+			for _, limit := range template.GetResources().GetLimits() {
+				if limit.GetName() == "memory" {
+					limit.Quantity = "768Mi"
+				}
+			}
 			template.Volumes = nil
 			template.Containers = []*ateapipb.Container{{
 				Name: "codegraph", Image: image,
@@ -97,18 +103,50 @@ func TestAXNativeCodeGraph(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer router.Close()
-	response, err := router.PostJSON(ctx, ref, "/codegraph", []byte("{}"))
-	if err != nil {
-		t.Fatalf("CodeGraph Guest call: %v", err)
+	waitForReceipts := func(mode string, ref resources.ActorRef) []codegraphReceipt {
+		t.Helper()
+		endpoint := "/" + mode
+		started, err := router.PostJSON(ctx, ref, endpoint, []byte("{}"))
+		if err != nil {
+			t.Fatalf("start %s Guest call: %v", mode, err)
+		}
+		started.Body.Close()
+		if started.StatusCode != http.StatusAccepted {
+			t.Fatalf("start %s Guest returned HTTP %d", mode, started.StatusCode)
+		}
+		poll, cancelPoll := context.WithTimeout(ctx, 90*time.Second)
+		defer cancelPoll()
+		for {
+			select {
+			case <-poll.Done():
+				t.Fatalf("%s Guest did not produce a receipt: %v", mode, poll.Err())
+			case <-time.After(time.Second):
+			}
+			response, err := router.Get(poll, ref, endpoint)
+			if err != nil {
+				t.Fatalf("get %s Guest receipt: %v", mode, err)
+			}
+			body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
+			response.Body.Close()
+			if err != nil {
+				t.Fatalf("read %s Guest receipt: %v", mode, err)
+			}
+			if response.StatusCode == http.StatusAccepted {
+				continue
+			}
+			if response.StatusCode != http.StatusOK {
+				t.Fatalf("%s Guest HTTP %d: %s", mode, response.StatusCode, body)
+			}
+			var receipts []codegraphReceipt
+			if err := json.Unmarshal(body, &receipts); err != nil {
+				t.Fatalf("invalid %s receipt: %v", mode, err)
+			}
+			return receipts
+		}
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
-	response.Body.Close()
-	if err != nil || response.StatusCode != 200 {
-		t.Fatalf("CodeGraph Guest HTTP %d: %s", response.StatusCode, body)
-	}
-	var receipts []codegraphReceipt
-	if err := json.Unmarshal(body, &receipts); err != nil || len(receipts) != 4 {
-		t.Fatalf("invalid CodeGraph receipts: %v", err)
+	receipts := waitForReceipts("codegraph", ref)
+	if len(receipts) != 4 {
+		t.Fatalf("expected four Codex launch receipts, got %d", len(receipts))
 	}
 	on, off := receipts[0], receipts[1]
 	if !regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(on.SHA) || on.SHA != off.SHA ||
@@ -147,50 +185,24 @@ func TestAXNativeCodeGraph(t *testing.T) {
 			}
 		}
 	}()
-	started, err := router.PostJSON(ctx, openCodeRef, "/opencode", []byte("{}"))
-	if err != nil {
-		t.Fatalf("start OpenCode Guest call: %v", err)
-	}
-	started.Body.Close()
-	if started.StatusCode != http.StatusAccepted {
-		t.Fatalf("start OpenCode Guest returned HTTP %d", started.StatusCode)
-	}
-	openCodePoll, cancelOpenCode := context.WithTimeout(ctx, 90*time.Second)
-	defer cancelOpenCode()
-	var openCodeBody []byte
-	for {
-		select {
-		case <-openCodePoll.Done():
-			t.Fatalf("OpenCode Guest did not produce a receipt: %v", openCodePoll.Err())
-		case <-time.After(time.Second):
+	verifyAgent := func(mode string, ref resources.ActorRef) {
+		t.Helper()
+		receipts := waitForReceipts(mode, ref)
+		if len(receipts) != 1 {
+			t.Fatalf("expected one %s receipt, got %d", mode, len(receipts))
 		}
-		response, err := router.Get(openCodePoll, openCodeRef, "/opencode")
-		if err != nil {
-			t.Fatalf("get OpenCode Guest receipt: %v", err)
-		}
-		openCodeBody, err = io.ReadAll(io.LimitReader(response.Body, 4096))
-		response.Body.Close()
-		if err != nil {
-			t.Fatalf("read OpenCode Guest receipt: %v", err)
-		}
-		if response.StatusCode == http.StatusOK {
-			break
-		}
-		if response.StatusCode != http.StatusAccepted {
-			t.Fatalf("OpenCode Guest HTTP %d: %s", response.StatusCode, openCodeBody)
+		agent := receipts[0]
+		if agent.Mode != mode || agent.SHA != on.SHA || !agent.Advertised ||
+			!agent.Called || !agent.SourceProof || agent.Requests != 2 || agent.ExitCode != 0 {
+			t.Fatalf("%s proof did not bind the same source revision and tool: %+v", mode, agent)
 		}
 	}
-	var openCodeReceipts []codegraphReceipt
-	if err := json.Unmarshal(openCodeBody, &openCodeReceipts); err != nil || len(openCodeReceipts) != 1 {
-		t.Fatalf("invalid OpenCode receipt: %v", err)
-	}
-	openCode := openCodeReceipts[0]
-	if openCode.Mode != "opencode" || openCode.SHA != on.SHA || !openCode.Advertised ||
-		!openCode.Called || !openCode.SourceProof || openCode.Requests != 2 || openCode.ExitCode != 0 {
-		t.Fatalf("OpenCode proof did not bind the same source revision and tool: %+v", openCode)
-	}
+	verifyAgent("opencode", openCodeRef)
 	removeActor(openCodeRef)
-	t.Logf("ax-native-codegraph sha=%s actor=%s worker_pod=%s tool=codegraph_explore opencode=verified discovery=%t source=verified disabled=absent configured_grace=preserved other_mcp=preserved actor=removed",
+	claudeRef, _, _ := startActor("claude")
+	verifyAgent("claude", claudeRef)
+	removeActor(claudeRef)
+	t.Logf("ax-native-codegraph sha=%s actor=%s worker_pod=%s tool=codegraph_explore opencode=verified claude=verified discovery=%t source=verified disabled=absent configured_grace=preserved other_mcp=preserved actor=removed",
 		on.SHA, actor.GetMetadata().GetUid(), placement.GetWorkerPodUid(), on.Discovered)
 }
 

@@ -13,7 +13,7 @@ import { AX_NATIVE_CREDENTIAL_AGENTS, AxOpencodeLogin } from "./native-credentia
 import { AxOAuthSessions } from "./session/oauth.ts";
 import { PrismaTaskControlStore } from "../../task-control.ts";
 import { parseEncryptionKey } from "../../token-cipher.ts";
-import { ensureTaskAxControlledBackend, prepareTaskAxControlledRuntime } from "../../task-controlled-backend.ts";
+import { ensureTaskAxControlledBackend, prepareTaskAxControlledRuntime } from "./task/task-controlled-backend.ts";
 import { canStopUnconfirmedAxExecution, runAxExecution, stopOwnedAxExecution, stopUnconfirmedAxExecution } from "./execution/checkpoint.ts";
 import type { AxControlledBackendStopAdapter } from "./task/ax-controlled-backend-stop.ts";
 import { axControlClientOptions, axGuestClientOptions } from "./client-options.ts";

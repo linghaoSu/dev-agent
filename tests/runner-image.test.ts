@@ -20,7 +20,7 @@ const pnpmVersion = "10.33.4";
 const plannotatorVersion = "0.21.1";
 const codexCliVersion = "0.174.0";
 const opencodeCliVersion = "latest";
-const codegraphVersion = "1.1.1";
+const codegraphVersion = "1.6.1";
 const rtkVersion = "v0.42.4";
 const glabVersion = "1.105.0";
 

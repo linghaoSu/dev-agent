@@ -16,6 +16,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
     waitForCodeGraph?: boolean;
     foregroundOwner?: readonly string[];
     startupMarker?: string;
+    checkAgentExecutable?: boolean;
   },
 ): string[] {
   const taskPidFile = options.taskId ? runnerTaskPidFile(options.taskId) : undefined;
@@ -58,11 +59,13 @@ export function buildGitLabAuthPreflightRunnerCommand(
     // wrapper enters the workspace for every agent rather than trusting each
     // CLI's own option. The same command is used by Docker and AX.
     ...(options.workspace ? [`cd ${shellQuote(options.workspace)}`] : []),
-    ...(options.startupMarker ? [
+    ...(options.startupMarker || options.checkAgentExecutable ? [
       `if ! executable="$(command -v ${shellQuote(command[0]!)})" || [ ! -f "$executable" ] || [ ! -x "$executable" ]; then`,
-      `  echo ${shellQuote(options.startupMarker + "_missing")}; exit 127`,
-      'fi',
-      `echo ${shellQuote(options.startupMarker + "_found")}`,
+      options.startupMarker
+        ? `  echo ${shellQuote(options.startupMarker + "_missing")}; exit 127`
+        : "  printf '%s\\n' 'Runner 镜像找不到所选 Agent 的可执行文件。请联系管理员安装对应的 Agent，再重试任务。' >&2; exit 127",
+      "fi",
+      ...(options.startupMarker ? [`echo ${shellQuote(options.startupMarker + "_found")}`] : []),
     ] : []),
     ...(taskPidFile
       ? [

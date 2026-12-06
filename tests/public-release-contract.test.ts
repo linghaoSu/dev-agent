@@ -23,6 +23,16 @@ describe("public release workflow", () => {
     expect(release.jobs["deployment-manifest"].needs).toBe("images");
   });
 
+  it("keeps optional Claude image publication in the private caller's workflow", () => {
+    const addon = yaml.load(read(".github/workflows/operator-claude-addon.yml"));
+    expect(Object.keys(addon.on)).toEqual(["workflow_call"]);
+    expect(addon.jobs.build.if).toContain("github.event.repository.private == true");
+    expect(addon.jobs.build.permissions).toEqual({ contents: "read", packages: "write" });
+    expect(addon.jobs.build.strategy.matrix.backend).toEqual(["docker", "ax"]);
+    const smoke = yaml.load(read(".github/workflows/nightly-addon-provenance.yml"));
+    expect(smoke.permissions).toEqual({ contents: "read" });
+  });
+
   it("builds the CLI downloads before packaging the web image", () => {
     expect(release.jobs.cli.steps.some((step: { with?: { path?: string } }) => step.with?.path === "cli/dist/")).toBe(true);
     expect(read("scripts/github-build-image.sh")).toContain("REQUIRE_CLI=1");

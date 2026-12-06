@@ -1,0 +1,52 @@
+name: Operator Claude add-on
+
+on:
+  workflow_call:
+    inputs:
+      nightly-tag:
+        description: Published Nightly tag used as the base
+        required: true
+        type: string
+      recipe-sha:
+        description: Full approved Dev Agent recipe commit
+        required: true
+        type: string
+
+jobs:
+  build:
+    if: github.event.repository.private == true && github.repository != 'linghaoSu/dev-agent'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [docker, ax]
+    steps:
+      - name: Check the requested recipe reference
+        env:
+          RECIPE_SHA: ${{ inputs.recipe-sha }}
+        run: '[[ "$RECIPE_SHA" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: linghaoSu/dev-agent
+          ref: ${{ inputs.recipe-sha }}
+          persist-credentials: false
+      - name: Build the add-on and capture its immutable receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_TAG: ${{ inputs.nightly-tag }}
+          RECIPE_SHA: ${{ inputs.recipe-sha }}
+          ADDON_BACKEND: ${{ matrix.backend }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$RECIPE_SHA"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          bash scripts/build-nightly-claude-addon.sh "$NIGHTLY_TAG" "$ADDON_BACKEND" \
+            "ghcr.io/${GITHUB_REPOSITORY,,}-claude-addon" "claude-addon-$ADDON_BACKEND.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: claude-addon-${{ matrix.backend }}-receipt
+          path: claude-addon-${{ matrix.backend }}.json
+          if-no-files-found: error

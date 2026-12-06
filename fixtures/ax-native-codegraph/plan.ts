@@ -5,7 +5,11 @@ import { buildGitLabAuthPreflightRunnerCommand } from "../../packages/runner/src
 
 const executionRoot = "/workspace/.ci-agent-runtime";
 const ref = { atespace: "fixture", name: "codegraph" };
-const launches = [];
+const launches: Array<{
+  mode: string; workspace: string; execution: Awaited<ReturnType<typeof prepareAxAgentExecution>>;
+  files: Array<{ path: string; content: string }>; dockerCommand: string[]; prompt: string;
+  config?: string; configPath?: string; env?: Record<string, string>;
+}> = [];
 for (const mode of ["enabled", "disabled", "configured-grace", "configured-other"] as const) {
   const executionId = `fixture-${mode}`;
   const files: Array<{ path: string; content: string }> = [];
@@ -74,4 +78,34 @@ const execution = await prepareAxAgentExecution(guest as AxGuestClient, ref, {
 const dockerCommand = buildGitLabAuthPreflightRunnerCommand(buildRunnerCommand({
   ...command, mode: "nonInteractive", supportsYolo: true,
 }), { consumePromptStdin: true, workspace, taskId: executionId });
-process.stdout.write(JSON.stringify([...launches, { mode, workspace, execution, files, dockerCommand, prompt, config, configPath, env }]));
+launches.push({ mode, workspace, execution, files, dockerCommand, prompt, config, configPath, env });
+
+const claudeId = "fixture-claude";
+const claudeWorkspace = `${executionRoot}/repositories/claude`;
+const claudeHome = `${executionRoot}/.ci-agent/executions/${claudeId}/private`;
+const claudeCommand = { agent: "claude" as const, workspace: claudeWorkspace, extraArgs: ["--model", "claude-sonnet-4-6"] };
+const claudeEnv = {
+  ANTHROPIC_BASE_URL: "http://127.0.0.1:14189/claude",
+  ANTHROPIC_API_KEY: "synthetic-codegraph-fixture-key",
+  DISABLE_NONESSENTIAL_TRAFFIC: "1", ENABLE_TOOL_SEARCH: "false", MCP_CONNECTION_NONBLOCKING: "0",
+  // Prove the source arrives from the MCP response, independently of prompt-hook preloading.
+  CODEGRAPH_NO_PROMPT_HOOK: "1",
+  CODEGRAPH_INIT_ENABLED: "1", CODEGRAPH_INSTALL_ENABLED: "1", CODEGRAPH_TELEMETRY: "0",
+};
+const claudeConfigPath = ".claude/settings.json";
+const claudeConfig = JSON.stringify({ env: { CODEGRAPH_FIXTURE_SETTINGS: "preserved" } });
+const claudeFiles: Array<{ path: string; content: string }> = [];
+const claudeGuest = {
+  writeFile: async (_ref, path, content) => { claudeFiles.push({ path, content: Buffer.from(content).toString("base64") }); },
+} satisfies Pick<AxGuestClient, "writeFile">;
+const claudeExecution = await prepareAxAgentExecution(claudeGuest as AxGuestClient, ref, {
+  ...claudeCommand, installNativeCodeGraph: true, executionId: claudeId, executionRoot, projectPath: "fixture/codegraph", prompt,
+  env: { ...claudeEnv, CLAUDE_CONFIG_DIR: `${claudeHome}/.claude` },
+  privateFiles: [{ path: claudeConfigPath, content: claudeConfig }],
+});
+const claudeDockerCommand = buildGitLabAuthPreflightRunnerCommand(buildRunnerCommand({
+  ...claudeCommand, mode: "nonInteractive", supportsYolo: true,
+}), { consumePromptStdin: true, workspace: claudeWorkspace, taskId: claudeId });
+launches.push({ mode: "claude", workspace: claudeWorkspace, execution: claudeExecution, files: claudeFiles,
+  dockerCommand: claudeDockerCommand, prompt, config: claudeConfig, configPath: claudeConfigPath, env: claudeEnv });
+process.stdout.write(JSON.stringify(launches));
