@@ -10,6 +10,7 @@ import { dockerPlaywrightPreviewMount, prepareDockerPlaywrightPreview, usesDocke
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
+import type { TaskExecutionCleanup } from "./ports/task-execution-cleanup.ts";
 import type { TaskExecutionCancellation } from "./ports/task-execution-cancellation.ts";
 import type { RetainedReviewExecutionRecovery, SavedTaskExecutionRecovery } from "./ports/task-execution-recovery.ts";
 import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
@@ -307,7 +308,7 @@ export interface WorkerActorWriteAuth extends ActorWriteAuthResolver {
  * AX runtime handed to the Worker by `createAxBackend` (RUNNER_BACKEND=ax only).
  * Type-only imports: nothing here loads an AX module into a Docker deployment.
  */
-export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionRecovery & {
+export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionRecovery & TaskExecutionCleanup & {
   guest: import("@ci-agent/runner/src/ax/guest.ts").AxGuestClient;
   db: Parameters<typeof import("./runtime/ax/credentials/ax-credential-reservation.ts").acquireAxCredentialReservation>[0];
   // getTask / suspendTask: a review view reads its review's history in the review's sandbox, resuming and suspending it
@@ -3020,9 +3021,7 @@ export class Worker {
           await this.store.updateTaskIfStatusAndRunOwner(task.id, terminal.status, runOwner, { runClaimUntil: now.toISOString() });
         }
         try {
-          const { cleanupTaskAxNativeAgent } = await import("./runtime/ax/execution/ax-task-agent.ts");
-          await cleanupTaskAxNativeAgent({ store: this.store, db: admitted.ax.db, config: this.config, guest: admitted.ax.guest,
-            taskId: task.id, timeoutMs: admitted.ax.timeoutMs, redactor: state.persistRedactor, backendStop: admitted.ax.backendStop });
+          await admitted.ax.cleanupTerminalExecution({ taskId: task.id, redactor: state.persistRedactor });
         } catch {
           await this.store.addLog(task.id, "system", "AX terminal credential cleanup remains unconfirmed; reservation retained");
         }
@@ -3233,34 +3232,30 @@ export class Worker {
     if (!ax) return settled;
     // ponytail: one startup pass over native slots; page if credential count makes startup slow.
     // Not a Session's rows on a finished task, nor manual probes (listAxTerminalCleanupTaskIds, D-72 MR-2).
-    const { listAxTerminalCleanupTaskIds } = await import("./runtime/ax/credentials/ax-credential-reservation.ts");
-    const rows = (await listAxTerminalCleanupTaskIds(ax.db)).map((taskId) => ({ taskId }));
-    const { cleanupTaskAxNativeAgent } = await import("./runtime/ax/execution/ax-task-agent.ts");
-    for (const row of rows) {
+    for (const taskId of await ax.listTerminalCleanupTasks()) {
       if (options.periodic) {
-        const terminal = await this.store.getTask(row.taskId).catch(() => undefined);
+        const terminal = await this.store.getTask(taskId).catch(() => undefined);
         if (!terminal || !isAxTerminalCleanupStatus(terminal.status)) continue;
         if (terminal.completedAt && Date.now() - Date.parse(terminal.completedAt) < AX_TERMINAL_CLEANUP_SWEEP_GRACE_MS) continue;
       }
       const redactor = this.persistRedactorFor([ax.workspaceConfig.gitlabToken]);
       try {
-        const outcome = await cleanupTaskAxNativeAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
-          taskId: row.taskId, timeoutMs: ax.timeoutMs, redactor, backendStop: ax.backendStop });
+        const outcome = await ax.cleanupTerminalExecution({ taskId, redactor });
         if (outcome === "released") settled.released += 1;
-        this.axTerminalCleanupUnconfirmed.delete(row.taskId);
+        this.axTerminalCleanupUnconfirmed.delete(taskId);
       } catch (error) {
         settled.unconfirmed += 1;
         // The failure itself (for example a Guest call's gRPC status), redacted and bounded: without it an unconfirmed
         // cleanup cannot be diagnosed from the logs.
         const reason = redactor.redact(messageFromError(error)).slice(0, AX_TERMINAL_CLEANUP_ERROR_CHARS);
         if (!options.periodic) {
-          settled.errors[row.taskId] = reason;
-          await this.store.addLog(row.taskId, "system", `AX startup credential cleanup remains unconfirmed; reservation retained: ${reason}`).catch(() => undefined);
-        } else if (!this.axTerminalCleanupUnconfirmed.has(row.taskId)) {
-          this.axTerminalCleanupUnconfirmed.add(row.taskId);
-          settled.newlyUnconfirmed.push(row.taskId);
-          settled.errors[row.taskId] = reason;
-          await this.store.addLog(row.taskId, "system", `AX terminal cleanup remains unconfirmed; reservation retained and retried every 30 seconds: ${reason}`).catch(() => undefined);
+          settled.errors[taskId] = reason;
+          await this.store.addLog(taskId, "system", `AX startup credential cleanup remains unconfirmed; reservation retained: ${reason}`).catch(() => undefined);
+        } else if (!this.axTerminalCleanupUnconfirmed.has(taskId)) {
+          this.axTerminalCleanupUnconfirmed.add(taskId);
+          settled.newlyUnconfirmed.push(taskId);
+          settled.errors[taskId] = reason;
+          await this.store.addLog(taskId, "system", `AX terminal cleanup remains unconfirmed; reservation retained and retried every 30 seconds: ${reason}`).catch(() => undefined);
         }
       }
     }
@@ -7810,10 +7805,9 @@ export class Worker {
         const now = await (await import("./prisma-store.ts")).databaseClock(ax.db);
         await this.store.updateTaskIfStatusAndRunOwner(taskId, terminal.status, runOwner, { runClaimUntil: now.toISOString() });
       }
-      const { cleanupTaskAxNativeAgent } = await import("./runtime/ax/execution/ax-task-agent.ts");
       // "not-claimed": another live owner or cleanup holds it, so nothing was confirmed here.
-      if (await cleanupTaskAxNativeAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
-        taskId, timeoutMs: ax.timeoutMs, redactor: this.persistRedactorFor([ax.workspaceConfig.gitlabToken]), backendStop: ax.backendStop }) !== "not-claimed") return true;
+      const redactor = this.persistRedactorFor([ax.workspaceConfig.gitlabToken]);
+      if (await ax.cleanupTerminalExecution({ taskId, redactor }) !== "not-claimed") return true;
     } catch {
       // Logged below, as an unconfirmed cleanup.
     }

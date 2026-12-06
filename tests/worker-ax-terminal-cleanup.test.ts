@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AppConfig } from "../apps/server/src/config.ts";
 import type { CredentialDelivery } from "../apps/server/src/credential-delivery.ts";
+import { listAxTerminalCleanupTaskIds } from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import { AX_SESSION_EXECUTION_PREFIX } from "../apps/server/src/runtime/ax/session/runtime.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import * as workerModule from "../apps/server/src/worker.ts";
@@ -15,12 +16,10 @@ import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
  * - R10b: reconcileAxTerminalCredentials also serves the AX background sweep (`periodic`), counting what it settled and
  *   writing no per-task log for an unconfirmed cleanup; Docker returns at once.
  *
- * Mocked: cleanupTaskAxNativeAgent only (its own behaviour is tested in tests/ax-task-provider-cleanup.test.ts and the
+ * Mocked: terminal cleanup operation (its own behaviour is tested in tests/ax-task-provider-cleanup.test.ts and the
  * reservation integration tests). The claim, the classification and the worker's cleanup call run for real.
  */
-const h = vi.hoisted(() => ({ cleanup: vi.fn() }));
-// worker.ts imports "./runtime/ax/execution/ax-task-agent.ts"; the mock names the same file by its path.
-vi.mock("../apps/server/src/runtime/ax/execution/ax-task-agent.ts", async (original) => ({ ...await original<object>(), cleanupTaskAxNativeAgent: h.cleanup }));
+const h = { cleanup: vi.fn() };
 
 afterEach(() => {
   h.cleanup.mockReset();
@@ -46,9 +45,10 @@ function axRuntime(rows: Array<{ taskId: string }> = [], unfinished: Array<{ id:
   const findMany = vi.fn(async () => rows);
   const taskFindMany = vi.fn(async () => unfinished);
   const tokenFindMany = vi.fn(async () => []);
-  const runtime = { db: { $queryRaw: async (query?: { strings?: readonly string[] }) =>
+  const db = { $queryRaw: async (query?: { strings?: readonly string[] }) =>
     query?.strings?.some((part) => part.includes("ProxyTaskToken")) ? tokenFindMany() : [{ now: new Date() }],
-    axCredentialReservation: { findMany }, task: { findMany: taskFindMany } },
+    axCredentialReservation: { findMany }, task: { findMany: taskFindMany } } as unknown as WorkerAxRuntime["db"];
+  const runtime = { db, listTerminalCleanupTasks: () => listAxTerminalCleanupTaskIds(db), cleanupTerminalExecution: h.cleanup,
     guest: {}, timeoutMs: 1000, workspaceConfig: { gitlabToken: "fixture-token" } } as unknown as WorkerAxRuntime;
   return { runtime, findMany, taskFindMany, tokenFindMany };
 }
@@ -114,7 +114,7 @@ describe("a recovered AX review superseded at its claim (D-72 MR-1, R10c)", () =
 
     expect((await store.getTask(task.id))?.status).toBe("SUPERSEDED");
     expect(h.cleanup).toHaveBeenCalledOnce();
-    expect(h.cleanup).toHaveBeenCalledWith(expect.objectContaining({ taskId: task.id, db: runtime.db }));
+    expect(h.cleanup).toHaveBeenCalledWith(expect.objectContaining({ taskId: task.id }));
     expect(seen).toEqual({ status: "SUPERSEDED", claimExpired: true });
     // A retained AX run kept its proxy tokens for recovery (2.8 N4); this task will not recover.
     expect(credentialDelivery.revoke).toHaveBeenCalledWith({ taskId: task.id });
