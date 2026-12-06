@@ -436,15 +436,15 @@ describe("#82 !121 R2：交互会话的每任务代理令牌", () => {
     vi.unstubAllGlobals();
   });
 
-  it("没接签发服务的装配路径：enforce 也只能回落静态令牌，且不报错", async () => {
+  it("refuses to start a bound Copilot session without a token issuer", async () => {
     stubCopilotBearer();
     const store = await seedCopilotWorld();
     const task = await store.createTask(sessionTaskInput());
     const runner = interactiveRunner();
 
-    await sessionsFor(store, runner, undefined).open(task);
+    await expect(sessionsFor(store, runner, undefined).open(task)).rejects.toThrow("Copilot 代理令牌签发失败");
 
-    expect(interactiveCall(runner)!.env.ANTHROPIC_AUTH_TOKEN).toBe(STATIC_TOKEN);
+    expect(runner.startInteractive).not.toHaveBeenCalled();
 
     vi.unstubAllGlobals();
   });
@@ -503,21 +503,35 @@ describe("#82 !121 R2：交互会话的每任务代理令牌", () => {
     vi.unstubAllGlobals();
   });
 
-  it("签发失败且静态令牌已关闭：日志说明按路由不可用处理，不谎称回退静态令牌", async () => {
+  it.each(["docker", "ax"] as const)("closes a bound %s Copilot WebTTY when token issuance fails", async runnerBackend => {
     stubCopilotBearer();
     const store = await seedCopilotWorld();
     const task = await store.createTask(sessionTaskInput());
     const tokens = createProxyTaskTokenService(store);
-    vi.spyOn(tokens, "issue").mockRejectedValue(new Error("db jitter"));
+    const issue = vi.spyOn(tokens, "issue").mockRejectedValue(new Error("db jitter"));
     const runner = interactiveRunner();
+    const config = baseConfig({ runnerBackend, ...oauthConfigOverrides() });
+    const adapter: AxOAuthSessionAdapter | undefined = runnerBackend === "ax" ? {
+      start: async input => {
+        await input.resolveLaunch();
+        throw new Error("Expected AX Copilot token issuance to fail before launch");
+      },
+    } : undefined;
+    const sessions = new SessionManager(store, config, runner, undefined, undefined,
+      createCredentialScopeGateRunner(gateDeps(store)), createCopilotCredentialDelivery({ tokens, config }), adapter);
+    try {
+      await sessions.open(task);
+      const socket = new FakeSocket();
+      await sessions.attach(task.id, oauthUser(7, "alice"), socket);
 
-    await sessionsFor(store, runner, tokens, { providerProxyLegacyToken: false })
-      .open(task)
-      .catch(() => undefined);
-
-    expect((await store.getLogs(task.id)).map((log) => log.message).join("\n"))
-      .toContain("部署级静态令牌已关闭");
-
-    vi.unstubAllGlobals();
+      expect(issue).toHaveBeenCalledOnce();
+      expect(socket.close).toHaveBeenCalledWith(4409, "copilot_token_issue_failed");
+      expect(runner.startInteractive).not.toHaveBeenCalled();
+      expect((await store.getSession(task.id))?.status).toBe("CLOSED");
+      expect((await store.getLogs(task.id)).map(log => log.message).join("\n"))
+        .toContain("会话的每任务 Copilot 代理令牌签发失败，本次会话不启动：db jitter");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

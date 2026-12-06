@@ -432,6 +432,8 @@ describe("operator/API auth boundary", () => {
       expect(send.mock.calls).toEqual([[JSON.stringify({ type: "input", data: "after readiness" })]]);
       handlers.get("close")!({ code: 4409, reason: "custom_gateway_token_issue_failed" });
       expect(write).toHaveBeenLastCalledWith("\r\n自定义网关的代理令牌签发失败。请稍后开启新会话，或在 MR 中重新执行 /session open。\r\n");
+      handlers.get("close")!({ code: 4409, reason: "copilot_token_issue_failed" });
+      expect(write).toHaveBeenLastCalledWith("\r\nCopilot 代理令牌签发失败。请稍后开启新会话，或在 MR 中重新执行 /session open。\r\n");
       handlers.get("close")!({ code: 4409, reason: "unrelated" });
       expect(write).toHaveBeenLastCalledWith("\r\nDisconnected (4409).\r\n");
 

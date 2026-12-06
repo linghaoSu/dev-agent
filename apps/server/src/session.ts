@@ -165,10 +165,7 @@ interface ReusableContainerDecision {
   legacyContainer: boolean;
 }
 
-/**
- * 一次会话启动的每任务代理令牌：签发结果 + 交付方式。两者都可能缺席——签发失败、
- * 写文件失败都只回退到部署级静态令牌，不产生任何启动失败路径。
- */
+/** The scoped token and its delivery method, when the session uses the proxy. */
 interface SessionProxyToken {
   issued?: IssuedProxyTaskToken;
   delivery: ProxyTokenDelivery;
@@ -183,12 +180,14 @@ function routedThroughProxy(provider: ResolvedLaunchProvider["provider"]): boole
   return provider === "copilot" || provider === "custom";
 }
 
-/** Shown when a custom gateway Session's per-task token could not be issued (phase2 2.8 N7a); the cause is in the task log. */
-const CUSTOM_GATEWAY_TOKEN_FAILED = "自定义网关的代理令牌签发失败，本次会话未启动，请稍后重试";
+class SessionProxyTokenIssueError extends SessionCredentialDeniedError {
+  readonly closeReason: string;
 
-class SessionCustomGatewayTokenIssueError extends SessionCredentialDeniedError {
-  constructor() {
-    super(CUSTOM_GATEWAY_TOKEN_FAILED, CUSTOM_GATEWAY_TOKEN_FAILED, "credential_lookup_error");
+  constructor(method: "copilot" | "custom") {
+    const provider = method === "copilot" ? "Copilot " : "自定义网关的";
+    const message = `${provider}代理令牌签发失败，本次会话未启动，请稍后重试`;
+    super(message, message, "credential_lookup_error");
+    this.closeReason = method === "copilot" ? "copilot_token_issue_failed" : "custom_gateway_token_issue_failed";
   }
 }
 
@@ -688,28 +687,25 @@ export class SessionManager {
     return this.catalogManager.catalogIdsForLaunch(credentialId);
   }
 
-  /**
-   * 会话的每任务代理令牌。与 worker 的签发点同源，只是会话没有队列重试。
-   *
-   * 签发失败时回退部署级静态令牌（与 P3-2 之前逐字相同的行为）；若该部署已关掉
-   * PROVIDER_PROXY_LEGACY_TOKEN，静态令牌并不存在，此时路由预检按「Copilot 路由不
-   * 可用」拒绝会话——不像 worker 那样降级 native：enforce 下 copilot 凭证的会话降级
-   * native 会改用部署账号的 agent 配置调用，正是本次要消除的归属错位。
-   *
-   * 只在闸门 allowed、且凭证方式经网关交付（copilot，或 2.8 N7a 起的自定义网关）时签发。自定义网关签发失败时拒绝会话：
-   * 部署级静态令牌网关不认，退回真实 key 又会把它交进沙箱（2.8 N7 决定，2026-12-01）。
-   */
+  /** Issue a token for the bound proxy credential before constructing the launch. */
   private async issueSessionProxyToken(
     task: Task,
     credential: SessionCredentialResolution,
     options: { retained: boolean; session?: { id: string; gitlabUserId: number; accessTokenExpiresAt: string } },
   ): Promise<SessionProxyToken> {
     const outcome = credential.outcome;
-    const method = outcome.kind === "allowed" ? deliveredMethodOf(outcome.resolution.method) : undefined;
-    const delivery = !method ? undefined
-      : this.credentialDeliveries ? this.credentialDeliveries.forMethod(method)
+    if (outcome.kind !== "allowed") return NO_SESSION_PROXY_TOKEN;
+
+    const method = deliveredMethodOf(outcome.resolution.method);
+    if (method !== "copilot" && method !== "custom") return NO_SESSION_PROXY_TOKEN;
+
+    const delivery = this.credentialDeliveries ? this.credentialDeliveries.forMethod(method)
       : method === "copilot" ? this.credentialDelivery : undefined;
-    if (!delivery || outcome.kind !== "allowed") {
+    if (!delivery) {
+      if (method === "copilot") {
+        await this.store.addLog(task.id, "system", "会话的 Copilot 代理令牌签发服务未配置").catch(() => undefined);
+        throw new SessionProxyTokenIssueError(method);
+      }
       return NO_SESSION_PROXY_TOKEN;
     }
     let issued: IssuedProxyTaskToken;
@@ -723,19 +719,10 @@ export class SessionManager {
         ...(options.retained && task.containerId ? { containerId: task.containerId } : {}),
       });
     } catch (error) {
-      if (method === "custom") {
-        await this.store.addLog(task.id, "system",
-          `会话的每任务自定义网关代理令牌签发失败，本次会话不启动：${error instanceof Error ? error.message : String(error)}`).catch(() => undefined);
-        throw new SessionCustomGatewayTokenIssueError();
-      }
-      await this.store.addLog(
-        task.id,
-        "system",
-        this.config.providerProxyLegacyToken === false
-          ? `会话的每任务 Copilot 代理令牌签发失败，且部署级静态令牌已关闭，本次会话按 Copilot 路由不可用处理：${error instanceof Error ? error.message : String(error)}`
-          : `会话的每任务 Copilot 代理令牌签发失败，回退部署级令牌：${error instanceof Error ? error.message : String(error)}`,
-      ).catch(() => undefined);
-      return NO_SESSION_PROXY_TOKEN;
+      const provider = method === "custom" ? "自定义网关" : " Copilot ";
+      await this.store.addLog(task.id, "system",
+        `会话的每任务${provider}代理令牌签发失败，本次会话不启动：${error instanceof Error ? error.message : String(error)}`).catch(() => undefined);
+      throw new SessionProxyTokenIssueError(method);
     }
     const hostRootConfigured = Boolean(this.config.credentialsRootHost);
     const capability = delivery.capability({
@@ -1598,7 +1585,7 @@ export class SessionManager {
         // so it gets its own close code instead of the generic 1011 the route
         // falls back to.
         if (error instanceof SessionCredentialDeniedError) {
-          socket.close(4409, error instanceof SessionCustomGatewayTokenIssueError ? "custom_gateway_token_issue_failed" : error.reason);
+          socket.close(4409, error instanceof SessionProxyTokenIssueError ? error.closeReason : error.reason);
           return;
         }
         if (error instanceof InteractiveExecutableUnavailableError) {
@@ -1886,7 +1873,7 @@ export class SessionManager {
         // startAxOAuthProcess revokes only the exact token this attempt issued;
         // the Session scope may hold the live token of another replica's claim.
         if (error instanceof SessionCredentialDeniedError) {
-          if (error instanceof SessionCustomGatewayTokenIssueError) {
+          if (error instanceof SessionProxyTokenIssueError) {
             // Issuance precedes the durable AX claim. Never close a Session
             // already claimed by another replica or revoke its token scope.
             const closed = await this.store.closeUnclaimedAxSession(taskId, sessionId, user.id).catch(() => undefined);
