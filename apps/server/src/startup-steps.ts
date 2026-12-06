@@ -133,7 +133,11 @@ export async function loadAxBackend(
   store: TaskStore,
   deps: { credentialDelivery: CredentialDelivery },
 ): Promise<AxBackend | undefined> {
-  return config.ax
-    ? await (await import("./runtime/ax/ax-backend.ts")).createAxBackend(config, store, { credentialDelivery: deps.credentialDelivery })
-    : undefined;
+  if (!config.ax) return undefined;
+  const [{ createAxBackend }, { loadAxProjectReferenceRuntime }] = await Promise.all([
+    import("./runtime/ax/ax-backend.ts"),
+    import("./runtime/ax/workspace/ax-project-reference-runtime.ts"),
+  ]);
+  const projectReference = await loadAxProjectReferenceRuntime(config.ax);
+  return createAxBackend(config, store, { credentialDelivery: deps.credentialDelivery, ...projectReference });
 }

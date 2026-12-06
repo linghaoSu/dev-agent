@@ -11,3 +11,28 @@ Start with one authorized test project. Use its task history to verify each hop 
 5. After completion the task and session records show whether resources were released or held for reconciliation.
 
 Keep the exact image digest and the test task's outcome in the deployment record. For implementation and recovery semantics see [AX runtime](../development/ax-runtime).
+
+## Project reference preparation
+
+After verifying the read-only reference mount and the authenticated preparer
+route in the target runtime, mount the operator-managed binding read-only at
+`/run/dev-agent/ax-project-reference.json` on the server. Use the template UID
+reported by Substrate, the same immutable image configured for AX, and the
+expected repository lockfile path. The preparer router uses TLS CONNECT and
+must reject clients without the approved service identity.
+
+```json
+{
+  "template": { "name": "project-ref-v1-example", "uid": "11111111-1111-4111-8111-111111111111" },
+  "lockPath": "pnpm-lock.yaml",
+  "router": {
+    "address": "preparer.example.org:8444",
+    "authority": "preparer.example.org",
+    "caFile": "/run/certs/ca.pem",
+    "certFile": "/run/certs/client.pem",
+    "keyFile": "/run/certs/client.key"
+  }
+}
+```
+
+With the binding absent, AX project reference preparation stays disabled.
