@@ -63,6 +63,10 @@ describe("task group API", () => {
         url: `/api/task-groups?project=123&limit=1&cursor=${encodeURIComponent(page.nextCursor!)}` }))
         .json<GroupPageResponse>();
       expect(second.groups.map((group) => group.key)).toEqual(["mr:123:45"]);
+      const issues = (await app.inject({ method: "GET", url: "/api/task-groups?project=123&kind=issue&limit=1" }))
+        .json<GroupPageResponse>();
+      expect(issues.groups.map((group) => group.latestTask.id)).toEqual([seed.plan.id]);
+      expect(issues.statusCounts).toMatchObject({ all: 1, running: 0, failed: 0 });
 
       const empty = (await app.inject({ method: "GET", url: "/api/task-groups?project=456" }))
         .json<GroupPageResponse>();

@@ -15,6 +15,7 @@ import { PromptPreviewPage } from "./ProfilePromptPreview.tsx";
 import { CandidateQueuePage } from "./ProfileQueue.tsx";
 import { RuleEditorPage, RuleListPage } from "./ProfileRulesPages.tsx";
 import { OutcomeStatsPage } from "./ProfileStatsPage.tsx";
+import { ProjectRelatedTasks } from "./ProjectRelatedTasks.tsx";
 
 /**
  * 项目画像 (docs/design/project-profile-design.md §2.1.4): one page per
@@ -207,6 +208,7 @@ function OverviewPage({ context }: { context: ProfileContext }) {
     .slice(0, Math.max(0, 4 - events.length));
   return (
     <>
+      <ProjectRelatedTasks key={profile.projectId} projectId={profile.projectId} />
       <div className="pp-cards">
         <section className="pp-card">
           <div className="pp-card-head"><h2><span className="pp-num">①</span>评审偏好</h2><span className="pp-phase p1">一期</span></div>

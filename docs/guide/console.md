@@ -137,6 +137,8 @@ Sidebar → 项目画像 (project profile): one per project, recording how that 
 - **Upstream impact in reviews (phase 3)**: when an MR changes `.proto` files of an API root, the review compares the base and head API definitions and gives the bot the changes used downstream with their counts; the review summary gains one line — 「本 MR 修改了 N 个被下游使用的接口…影响 X 个前端项目、Y 个 Go 服务，共 Z 处引用」 — counts only, never downstream project names. In the review view, the unit holding the change gets a 「风险 · 接口变化影响下游」 entry under its blast radius; 展开下游明细 lists the downstream projects you can see (TS / Go) with sample call sites.
 - **Where rules come from**: rules live only in Dev Agent's database and change only here; the bot never reads review rules from any file on the MR branch, so an MR author cannot rewrite the rules in their own MR.
 
+The overview lists recent issues and merge requests with tasks. Select an issue or merge request to open its latest task in the project's grouped queue.
+
 ## Settings
 
 ### Personal settings
