@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import { PrismaTaskStore, taskFromRow } from "../apps/server/src/prisma-store.ts";
 import { retireTaskAxSandbox } from "../apps/server/src/runtime/ax/task/retention.ts";
-import { axMergeRequestWriterKey, axNativeCredentialKey, releaseAxUnstartedCredentialReservation } from "../apps/server/src/ax-credential-reservation.ts";
+import { axMergeRequestWriterKey, axNativeCredentialKey, releaseAxUnstartedCredentialReservation } from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import { assertTaskControlledBootstrapFailureStop, assertTaskControlledRetired, assertTaskControlledStop, createTaskControlledRetirementAttestation,
   createTaskControlledStopAttestation, createTaskControlledBootstrapFailureStopAttestation, isTaskControlledPrelaunch } from "../apps/server/src/task-controlled-retention.ts";
 import { createTaskControl, registerTaskControlInitialTurn, claimTaskControlInitialTurn, reduceTaskControl, reduceTaskControlUsage, taskControlHash as hash } from "../apps/server/src/task-control.ts";

@@ -309,7 +309,7 @@ export interface WorkerActorWriteAuth extends ActorWriteAuthResolver {
  */
 export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionRecovery & {
   guest: import("@ci-agent/runner/src/ax/guest.ts").AxGuestClient;
-  db: Parameters<typeof import("./ax-credential-reservation.ts").acquireAxCredentialReservation>[0];
+  db: Parameters<typeof import("./runtime/ax/credentials/ax-credential-reservation.ts").acquireAxCredentialReservation>[0];
   // getTask / suspendTask: a review view reads its review's history in the review's sandbox, resuming and suspending it
   // again (phase 2 2.3-6b-3, ax-source-sandbox-read.ts). The AX backend hands its whole client (ax-backend.ts).
   client: Pick<import("@ci-agent/runner/src/ax/client.ts").AxClient, "ensureTask" | "resumeTask" | "waitForReady" | "getTask" | "suspendTask" | "deleteTask">;
@@ -3224,7 +3224,7 @@ export class Worker {
     if (!ax) return settled;
     // ponytail: one startup pass over native slots; page if credential count makes startup slow.
     // Not a Session's rows on a finished task, nor manual probes (listAxTerminalCleanupTaskIds, D-72 MR-2).
-    const { listAxTerminalCleanupTaskIds } = await import("./ax-credential-reservation.ts");
+    const { listAxTerminalCleanupTaskIds } = await import("./runtime/ax/credentials/ax-credential-reservation.ts");
     const rows = (await listAxTerminalCleanupTaskIds(ax.db)).map((taskId) => ({ taskId }));
     const { cleanupTaskAxNativeAgent } = await import("./runtime/ax/execution/ax-task-agent.ts");
     for (const row of rows) {
@@ -5433,7 +5433,7 @@ export class Worker {
   private async operateAxWriteWorkspace(task: Task, runOwner: string, operation: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceOperation, signal?: AbortSignal) {
     const ax = this.axFor(task)!;
     const current = await this.store.getTask(task.id) ?? task;
-    const { readAxMrAgentResult } = await import("./ax-credential-reservation.ts");
+    const { readAxMrAgentResult } = await import("./runtime/ax/credentials/ax-credential-reservation.ts");
     const payload = current.payload as {
       axNativeResult?: Parameters<typeof readAxMrAgentResult>[0];
       runnerControlledStop?: import("./task-controlled-retention.ts").TaskControlledStopAttestation;
@@ -6258,7 +6258,7 @@ export class Worker {
       select: { executionJson: true },
     });
     const saved = execution ?? (reservation?.executionJson
-      ? (await import("./ax-credential-reservation.ts")).boundExecution(reservation.executionJson) : undefined);
+      ? (await import("./runtime/ax/credentials/ax-credential-reservation.ts")).boundExecution(reservation.executionJson) : undefined);
     if (!saved) {
       if (payload?.axNativeResult !== undefined) throw refuse();
       return undefined;
@@ -6566,7 +6566,7 @@ export class Worker {
         || [lifecycle[0].headSha, lifecycle[0].pendingHeadSha].some(head => head && head !== task.headSha && head !== local.finalHeadSha)) {
         throw new Error("Controlled MR postflight lost the original lifecycle generation or HEAD");
       }
-      const nativeKey = (await import("./ax-credential-reservation.ts")).axNativeCredentialKey("codex", state.launch.credentialId);
+      const nativeKey = (await import("./runtime/ax/credentials/ax-credential-reservation.ts")).axNativeCredentialKey("codex", state.launch.credentialId);
       const native = await tx.axCredentialReservation.findFirst({ where: { taskId, key: nativeKey }, select: { key: true } });
       if (native) throw new Error("Controlled MR native credential release is unconfirmed");
       const payload = task.payload && typeof task.payload === "object" && !Array.isArray(task.payload) ? task.payload as Record<string, unknown> : {};

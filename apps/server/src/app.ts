@@ -293,7 +293,7 @@ export async function createServerApp({
   const credentialLockDb = axCredentialLockDb ?? axCredentialDb;
   const nativeCredentialWrite = async <T>(agent: AuthConfigurableAgent, write: () => Promise<T>): Promise<T> => {
     if (!credentialLockDb) return write();
-    const { axNativeCredentialKey, withAxManualCredentialWrite } = await import("./ax-credential-reservation.ts");
+    const { axNativeCredentialKey, withAxManualCredentialWrite } = await import("./runtime/ax/credentials/ax-credential-reservation.ts");
     return withAxManualCredentialWrite(credentialLockDb, axNativeCredentialKey(agent), write);
   };
   if (!launchGate) {

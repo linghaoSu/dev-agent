@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AX_TERMINAL_CLEANUP_LEASE_MS, axNativeCredentialKey, claimAxSandboxIdleSuspend, claimAxSandboxRetirement, claimAxTerminalCleanup,
-  renewAxTerminalCleanup } from "../apps/server/src/ax-credential-reservation.ts";
+  renewAxTerminalCleanup } from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import { cleanupTaskAxNativeAgent } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
 import { prepareAxCredentialFiles } from "../apps/server/src/runtime/ax/credentials/ax-credential-files.ts";
 import { taskFromRow } from "../apps/server/src/prisma-store.ts";

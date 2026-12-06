@@ -10,7 +10,7 @@ import type { FastifyInstance } from "fastify";
 import type {} from "@fastify/websocket";
 import { removeAuthCheckContainerResult, type AuthCheckOptions, type AgentRunner } from "@ci-agent/runner";
 import type { ServerAppDependencies } from "../app.ts";
-import type { acquireAxManualCredentialReservation } from "../ax-credential-reservation.ts";
+import type { acquireAxManualCredentialReservation } from "../runtime/ax/credentials/ax-credential-reservation.ts";
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import type { AuthConfigurableAgent } from "../agent-auth.ts";
 import { AUTH_VERIFY_TIMEOUT_MS, type ProbeResult } from "../auth-sources.ts";
@@ -364,7 +364,7 @@ export function createCredentialVerification({
         if (reservation) {
           try {
             if (!unstarted) await axConfirmProbeStopped!(probeOptions.taskId);
-            const { completeAxManualProbe } = await import("../ax-credential-reservation.ts");
+            const { completeAxManualProbe } = await import("../runtime/ax/credentials/ax-credential-reservation.ts");
             await completeAxManualProbe(axCredentialDb!, reservation, probeOptions.taskId);
           } catch {
             throw Object.assign(new Error("认证探针结束尚未确认，凭证占用已保留"), { statusCode: 503, code: "probe_completion_unconfirmed" });
@@ -373,7 +373,7 @@ export function createCredentialVerification({
       }
     };
     if (!axCredentialDb) return execute();
-    const { axNativeCredentialKey, acquireAxManualCredentialReservation, releaseAxManualCredentialReservation, bindAxManualProbe } = await import("../ax-credential-reservation.ts");
+    const { axNativeCredentialKey, acquireAxManualCredentialReservation, releaseAxManualCredentialReservation, bindAxManualProbe } = await import("../runtime/ax/credentials/ax-credential-reservation.ts");
     const key = axNativeCredentialKey(agent, scope?.credentialId);
     const inherited = scope?.inherited;
     if (inherited && inherited.key !== key) throw new Error("AX probe reservation differs from its credential");

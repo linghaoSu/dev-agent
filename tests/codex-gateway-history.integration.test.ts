@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import type { acquireAxCredentialReservation } from "../apps/server/src/ax-credential-reservation.ts";
+import type { acquireAxCredentialReservation } from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import { CodexGatewayHistory } from "../apps/server/src/codex-gateway-history.ts";
 import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase, truncateAllTables } from "./helpers/test-database.ts";
 

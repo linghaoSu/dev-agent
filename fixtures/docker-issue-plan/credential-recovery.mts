@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import {
   acquireAxManualCredentialReservation, axNativeCredentialKey, AxCredentialBusyError, releaseAxManualCredentialReservation,
-} from "../../apps/server/src/ax-credential-reservation.ts";
+} from "../../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import {
   createDockerDisposableCredentialOwner, createDockerSessionCredentialOwner, reconcileDockerCredentialReservations,

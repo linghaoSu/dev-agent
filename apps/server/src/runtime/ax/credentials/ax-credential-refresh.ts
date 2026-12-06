@@ -14,7 +14,7 @@ import { axCredentialPrivatePath, readAxPrivateSourceFile } from "./ax-credentia
 import { credentialFilesFor, readCredentialTokenFields, credentialFingerprintForFiles, CURSOR_AUTH_FILE, OPENCODE_AUTH_FILE } from "../../../credential-storage.ts";
 import { credentialContainerDir, credentialDirEnvKey } from "../../../runner-options.ts";
 import { providerResolvedFromTask } from "../../../provider-config.ts";
-import { AxCredentialWritebackRefusedError, axNativeCredentialKey, writeAxReservedCredential } from "../../../ax-credential-reservation.ts";
+import { AxCredentialWritebackRefusedError, axNativeCredentialKey, writeAxReservedCredential } from "./ax-credential-reservation.ts";
 import { sameAxExecution } from "../execution/checkpoint.ts";
 import { writeSecretFile } from "../../../file-write-queue.ts";
 import { credentialServerDir } from "../../../credential-dirs.ts";

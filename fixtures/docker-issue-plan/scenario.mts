@@ -15,7 +15,7 @@ import { readAxRebasePublication } from "../../apps/server/src/runtime/ax/worksp
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { taskAxSandboxRef } from "../../apps/server/src/runtime/ax/task/sandbox.ts";
 import { acquireAxManualCredentialReservation, axNativeCredentialKey, AxCredentialBusyError, claimAxSandboxIdleSuspend,
-  readAxMrAgentResult, releaseAxManualCredentialReservation, releaseAxSandboxIdleSuspend } from "../../apps/server/src/ax-credential-reservation.ts";
+  readAxMrAgentResult, releaseAxManualCredentialReservation, releaseAxSandboxIdleSuspend } from "../../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import { readAxWorkerCapacityWait } from "../../apps/server/src/runtime/ax/task/refusal.ts";
 import { writeCredentialMaterial } from "../../apps/server/src/credential-storage.ts";
 import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";

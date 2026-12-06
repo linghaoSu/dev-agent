@@ -8,7 +8,7 @@ import { nativeCredentialKey } from "../apps/server/src/runtime/native-credentia
 
 const acquire = vi.hoisted(() => vi.fn());
 const release = vi.hoisted(() => vi.fn());
-vi.mock("../apps/server/src/ax-credential-reservation.ts", async (original) => ({
+vi.mock("../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts", async (original) => ({
   ...(await original<object>()),
   acquireAxCredentialReservation: acquire,
   releaseAxWorkspaceWriter: release,
@@ -16,7 +16,7 @@ vi.mock("../apps/server/src/ax-credential-reservation.ts", async (original) => (
 
 const writer = await import("../apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts");
 const keys = await import("../apps/server/src/runtime/ax/workspace/writer-keys.ts");
-const reservation = await import("../apps/server/src/ax-credential-reservation.ts");
+const reservation = await import("../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts");
 
 const project = { id: 7, pathWithNamespace: "fe/app" };
 const mrTask = { id: "task-mr", project, mergeRequest: { iid: 482, title: "t", sourceBranch: "f", targetBranch: "main" } } as unknown as Task;

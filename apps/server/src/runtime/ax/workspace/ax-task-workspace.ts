@@ -6,7 +6,7 @@ import type { TaskQueueStore } from "../../../store.ts";
 import { assertAxRebaseOperation } from "./ax-rebase-publication.ts";
 import { runAxExecution } from "../execution/checkpoint.ts";
 import { databaseClock } from "../../../prisma-store.ts";
-import { acquireAxCredentialReservation, bindAxCredentialExecution } from "../../../ax-credential-reservation.ts";
+import { acquireAxCredentialReservation, bindAxCredentialExecution } from "../credentials/ax-credential-reservation.ts";
 import { acquireAxWorkspaceWriter, axWorkspaceWriterClaim, readAxMrAgentResult, releaseAxWorkspaceWriter } from "./ax-workspace-writer.ts";
 import { axPlatformInputExecutionId, axPlatformInputExecutionPrefix, axPlatformInputWorkspacePath,
   axPlatformPreparationMatches, type AxPlatformInputTrigger } from "./ax-agent-inputs.ts";

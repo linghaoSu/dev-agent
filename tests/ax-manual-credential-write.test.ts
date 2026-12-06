@@ -4,7 +4,7 @@ import {
   acquireAxManualCredentialReservation,
   axNativeCredentialKey,
   withAxManualCredentialWrite,
-} from "../apps/server/src/ax-credential-reservation.ts";
+} from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 
 type Row = { key: string; token: string; taskId: string; attemptId: string; executionJson: unknown };
 

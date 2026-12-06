@@ -27,7 +27,7 @@ const h = vi.hoisted(() => ({
   acquireWriter: vi.fn(), releaseWriter: vi.fn(), findWriter: vi.fn(), readResult: vi.fn(),
   credentialFiles: vi.fn(), prepare: vi.fn(), recover: vi.fn(), run: vi.fn(),
 }));
-vi.mock("../apps/server/src/ax-credential-reservation.ts", async (original) => ({ ...await original<object>(),
+vi.mock("../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts", async (original) => ({ ...await original<object>(),
   acquireAxCredentialReservation: h.acquireReservation, bindAxCredentialExecution: h.bind,
   releaseAxUnstartedCredentialReservation: h.unstarted, restoreAxNativeAgentResult: h.restore, recordAxProviderAgentResult: h.record,
   // Their real transactions run against PostgreSQL in ax-credential-reservation.integration.test.ts.

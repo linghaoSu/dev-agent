@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";
 import type { Task } from "@ci-agent/shared";
-import { axClosedSourceCleanupFilter, claimAxSandboxIdleSuspend, claimAxSandboxRetirement, releaseAxSandboxIdleSuspend } from "../../../ax-credential-reservation.ts";
+import { axClosedSourceCleanupFilter, claimAxSandboxIdleSuspend, claimAxSandboxRetirement, releaseAxSandboxIdleSuspend } from "../credentials/ax-credential-reservation.ts";
 import { taskAxSandboxRef } from "./sandbox.ts";
 import { databaseClock, taskFromRow, TERMINAL_TASK_STATUSES } from "../../../prisma-store.ts";
 import { hasRecoverableReportState, hasTerminalStatusNoteRecoveryState } from "../../../store.ts";

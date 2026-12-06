@@ -13,7 +13,7 @@ import { prepareAxSessionWorkspace } from "../apps/server/src/runtime/ax/session
 import { retireTaskAxSandbox } from "../apps/server/src/runtime/ax/task/retention.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey, axMergeRequestWriterKey, bindAxCredentialExecution, claimAxSandboxRetirement,
-  releaseAxCredentialReservation, releaseAxUnstartedCredentialReservation, releaseAxWorkspaceWriter, writeAxReservedCredential } from "../apps/server/src/ax-credential-reservation.ts";
+  releaseAxCredentialReservation, releaseAxUnstartedCredentialReservation, releaseAxWorkspaceWriter, writeAxReservedCredential } from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import { reconcileExitedAxSession, startOrRecoverAxSession } from "../apps/server/src/runtime/ax/session/execution.ts";
 import { createAxSessionOutput } from "../apps/server/src/runtime/ax/session/output.ts";
 import { InteractiveExecutableUnavailableError } from "../packages/runner/src/docker-runner.ts";
