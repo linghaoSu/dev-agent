@@ -19,7 +19,7 @@ import {
   type CredentialDelivery,
 } from "../apps/server/src/credential-delivery.ts";
 import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
-import { ownCredentialSetup } from "./helpers/enforce-fixture.ts";
+import { enforceSessionGate, ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import { createCredentialScopeGateRunner, type CredentialScopeGateRunner } from "../apps/server/src/credential-gate.ts";
 import { createCredentialResolverCache } from "../apps/server/src/credential-resolver.ts";
 import { InMemoryStore, type RunPreferenceScope } from "../apps/server/src/store.ts";
@@ -834,15 +834,26 @@ describe("SessionManager runtime ownership", () => {
     const codexHome = await mkdtemp(path.join(os.tmpdir(), "ci-agent-session-codex-home-"));
     try {
       const store = new InMemoryStore();
-      const task = await store.createTask(createReviewInput());
+      const task = await store.createTask({
+        ...createReviewInput(),
+        triggerActor: { gitlabUserId: 1, username: "alice" },
+      });
       const credential = await store.createCredential({
+        id: "credx",
         agent: "codex",
         method: "oauth",
         label: "A",
         ownerGitlabUserId: 1,
         ownerUsername: "alice",
         storageDir: "credx",
-      } as never);
+      });
+      await store.createCredentialBinding({
+        credentialId: credential.id,
+        runnerAgent: "codex",
+        targetKind: "project",
+        targetRef: String(task.project.id),
+        boundByUserId: 1,
+      });
       const cwd = `/work-123-mr-45`;
       const writeRollout = async (home: string, id: string) => {
         const dir = path.join(home, "sessions", "2026", "06", "18");
@@ -862,18 +873,21 @@ describe("SessionManager runtime ownership", () => {
 
       const process = new FakeInteractiveProcess();
       const runner = { startInteractive: vi.fn(() => process) } as unknown as DockerAgentRunner;
+      const config = ownCredentialSetup({
+        ...createOAuthConfig(),
+        codexHome,
+        codexHomeHost: "/host/codex-home",
+        credentialsRoot,
+        credentialsRootHost: credentialsRoot,
+      });
+      const { resolveCredentialAttribution, credentialScopeGate } = enforceSessionGate(store, config);
       const sessions = createEnforceSessionManager(
         store,
-        ownCredentialSetup({
-          ...createOAuthConfig(),
-          codexHome,
-          codexHomeHost: "/host/codex-home",
-          credentialsRoot,
-          credentialsRootHost: credentialsRoot,
-        }) as AppConfig,
+        config,
         runner,
         undefined,
-        async () => ({ credentialId: credential.id, ownerUsername: "alice", label: "A", source: "project" as const }),
+        resolveCredentialAttribution,
+        credentialScopeGate,
       );
 
       await sessions.open(task);
