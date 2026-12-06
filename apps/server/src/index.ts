@@ -242,6 +242,7 @@ const taskHandlerRegistry = createTaskHandlerRegistry(
     store,
     hoverDiffPostgres,
     config,
+    axProjectReferences: Boolean(loadedAxBackend?.worker.prepareProjectInputs),
     // project-profile-design §2.5.3: symbol scans check out the consumer's default branch (P2 待定 4: not a port).
     prepareDefaultBranchCheckout: (project, dir) =>
       workspaceProvider.prepareDefaultBranchSnapshot({ id: project.id, pathWithNamespace: project.pathWithNamespace, defaultBranch: project.defaultBranch }, dir),
