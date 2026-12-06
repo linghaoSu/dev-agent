@@ -107,14 +107,16 @@ if (browserProxy) {
   browserProxyUrl = `http://${browserHost}:${address.port}`;
 }
 
+const mixedAxBrowser = axBrowser && cancelPlaywright;
+const runnerDockerNetwork = mixedAxBrowser ? "bridge" : "none";
 const config = loadConfig({
   ...(axHost ? process.env : {}),
   ...(axHost ? { GITLAB_OAUTH_CLIENT_ID: "fixture-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-oauth-client-secret" } : {}),
   GITLAB_URL: git.origin, GITLAB_FE_PR_TOKEN: "synthetic-gitlab-token", GITLAB_FE_PR_TOKEN_NAME: "fixture-bot",
   GITLAB_WEBHOOK_SECRET: "synthetic-issue-webhook",
-  PUBLIC_BASE_URL: "https://dev-agent.example", DEFAULT_AGENT: "codex", RUNNER_BACKEND: axHost ? "ax" : "docker",
-  RUNNER_AX_PROJECTS: "", TASK_CONTROL_ENABLED: controlledRebase ? "true" : "false",
-  RUNNER_IMAGE: image, RUNNER_DOCKER_NETWORK: "none", CODEGRAPH_INIT_ENABLED: "0",
+  PUBLIC_BASE_URL: "https://dev-agent.example", DEFAULT_AGENT: "codex", RUNNER_BACKEND: axHost && !mixedAxBrowser ? "ax" : "docker",
+  RUNNER_AX_PROJECTS: mixedAxBrowser ? "1" : "", TASK_CONTROL_ENABLED: controlledRebase ? "true" : "false",
+  RUNNER_IMAGE: image, RUNNER_DOCKER_NETWORK: runnerDockerNetwork, CODEGRAPH_INIT_ENABLED: "0",
   BROWSER_ARTIFACT_ROOT: playwright ? browserRoot : "",
   PLAYWRIGHT_BROWSER_POLICY: browserProxyUrl
     ? JSON.stringify({ proxyUrl: browserProxyUrl, projectOrigins: { 1: [fixtureBrowserOrigin] } }) : "",
@@ -128,7 +130,7 @@ const config = loadConfig({
     axCredentialExclusion ? "/opt/fixture/ax-credential-agent" : playwright ? "/opt/fixture/playwright-agent" : "/opt/fixture/fake-codex" } : {}),
   PLANNOTATOR_EXECUTABLE: "/bin/false", PLANNOTATOR_ARTIFACT_DIR: join(root, "artifacts"),
 });
-assert.equal(config.runnerDockerNetwork, "none");
+assert.equal(config.runnerDockerNetwork, runnerDockerNetwork);
 const client = new GitLabClient({ baseUrl: git.origin, token: config.gitlabToken });
 async function connectAx() {
   const { AX_SUBSTRATE_ADDRESS: address, AX_SUBSTRATE_CA_FILE: caFile,
@@ -169,7 +171,7 @@ if (controlledRebase) {
   await store.createCredentialBinding({ credentialId, runnerAgent: "codex", targetKind: "system", boundByUserId: 1 });
 }
 const queue = createTaskQueue(undefined);
-const runner = ax?.backend.runner ?? new DockerAgentRunner();
+const runner = !mixedAxBrowser && ax ? ax.backend.runner : new DockerAgentRunner();
 const user = { id: 1, username: "fixture", accessToken: "synthetic-oauth", email: "fixture@example.com",
   scopes: ["api", "write_repository"], accessTokenExpiresAt: new Date(Date.now() + 600_000).toISOString() };
 const ownerCookie = "ci_agent_session=synthetic-ax-task-owner";
@@ -467,6 +469,7 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert(previewPublisher.name !== execution.task.name);
         if (status === "CANCELLED") {
           step = "cancel-running-browser";
+          assert.equal(savedRunnerRoute(task), "ax");
           const processId = task.runnerExecution.processId;
           assert(processId);
           const guest = ax.backend.worker.guest;

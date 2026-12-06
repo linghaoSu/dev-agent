@@ -868,13 +868,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   assertDatabaseTaskStore(env.TASK_STORE);
   const runnerBackend = parseRunnerBackend(env.RUNNER_BACKEND);
   const playwrightBrowser = parsePlaywrightBrowserPolicy(env.PLAYWRIGHT_BROWSER_POLICY);
-  if (playwrightBrowser && runnerBackend === "docker" && env.RUNNER_DOCKER_NETWORK !== "none") {
-    throw new Error("PLAYWRIGHT_BROWSER_POLICY requires RUNNER_DOCKER_NETWORK=none for Docker");
-  }
   // 2.9 R1: a rollout list keeps docker as the main backend and needs the AX configuration all the same.
   const axProjects = parseList(env.RUNNER_AX_PROJECTS).map((entry) => entry.trim()).filter(Boolean);
   if (axProjects.length > 0 && runnerBackend !== "docker") {
     throw new Error(`RUNNER_AX_PROJECTS only applies when RUNNER_BACKEND=docker (got ${runnerBackend}): with RUNNER_BACKEND=ax every task already runs on AX`);
+  }
+  if (playwrightBrowser && runnerBackend === "docker" && env.RUNNER_DOCKER_NETWORK !== "none" &&
+      Object.keys(playwrightBrowser.projectOrigins).some(projectId => !axProjects.includes(projectId))) {
+    throw new Error("PLAYWRIGHT_BROWSER_POLICY requires RUNNER_DOCKER_NETWORK=none for Docker projects");
   }
   const ax = runnerBackend === "ax" ? parseAxConfig(env, "RUNNER_BACKEND=ax")
     : axProjects.length > 0 ? parseAxConfig(env, "RUNNER_AX_PROJECTS") : undefined;
