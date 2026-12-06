@@ -57,8 +57,10 @@ CMD []
 FROM ${AX_AGENT_IMAGE} AS ax-runner
 # Coding tasks need development dependencies and React test support.
 ENV NODE_ENV=development
-COPY --from=node26 /usr/local/bin/node /usr/local/bin/node
-COPY --from=node26 /usr/local/include/node/ /opt/ci-agent/node-gyp-headers/include/node/
+# Linked copies keep their own layers when a Dev release changes the core
+# runner revision without changing these inputs.
+COPY --link --from=node26 /usr/local/bin/node /usr/local/bin/node
+COPY --link --from=node26 /usr/local/include/node/ /opt/ci-agent/node-gyp-headers/include/node/
 ENV COREPACK_HOME=/opt/ci-agent/corepack
 # Cache format is supplied by the two actual preheated pnpm distributions. Keep
 # headers paired with the same Node stage; never mask custom headers with ENV.
@@ -71,13 +73,13 @@ RUN node -e 'const fs=require("node:fs"),path=require("node:path"); \
     for(const version of ["10.33.2","10.33.4"]){const gyp=JSON.parse(fs.readFileSync(path.join(process.env.COREPACK_HOME,"v1/pnpm",version,"dist/node_modules/node-gyp/package.json"),"utf8"));if(gyp.version!=="11.5.0"||gyp.installVersion!==11)throw Error("Unsupported pnpm node-gyp cache format: "+version);} \
     fs.writeFileSync(path.join(root,"installVersion"),"11\n");' \
     && command -v python3 && command -v make && command -v g++
-COPY --from=ax-build /out/ax-task-runner /usr/local/bin/ax-task-runner
-COPY docker/ax-execute.mjs docker/ax-socks-proxy.mjs docker/ax-session-history.mjs docker/ax-browser-screenshot.mjs /opt/ci-agent/
-COPY docker/codex-controlled-bridge.mjs docker/codex-controlled-quiescence.mjs docker/codex-controlled-environment.mjs docker/codex-controlled-image-pins.mjs /opt/ci-agent/
-COPY docker/ax-session-pty.mjs /opt/ci-agent/
-COPY docker/runner-entrypoint.sh /opt/ci-agent/ax-native-codegraph-install
-COPY docker/ax-native-codegraph-config.mjs /opt/ci-agent/ax-native-codegraph-config.mjs
-COPY --from=workspace-build /out/ax-workspace.mjs /opt/ci-agent/ax-workspace.mjs
+COPY --link --from=ax-build /out/ax-task-runner /usr/local/bin/ax-task-runner
+COPY --link docker/ax-execute.mjs docker/ax-socks-proxy.mjs docker/ax-session-history.mjs docker/ax-browser-screenshot.mjs /opt/ci-agent/
+COPY --link docker/codex-controlled-bridge.mjs docker/codex-controlled-quiescence.mjs docker/codex-controlled-environment.mjs docker/codex-controlled-image-pins.mjs /opt/ci-agent/
+COPY --link docker/ax-session-pty.mjs /opt/ci-agent/
+COPY --link docker/runner-entrypoint.sh /opt/ci-agent/ax-native-codegraph-install
+COPY --link docker/ax-native-codegraph-config.mjs /opt/ci-agent/ax-native-codegraph-config.mjs
+COPY --link --from=workspace-build /out/ax-workspace.mjs /opt/ci-agent/ax-workspace.mjs
 RUN node --version && command -v codex && command -v opencode
 # Recompute after the AX image replaces Node and installs the actual Guest;
 # never inherit the Compose runner's content identity as an AX baseline.
