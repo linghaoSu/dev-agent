@@ -32,7 +32,7 @@ interface IncrementalFixtureInput {
   gitlabFixture: Awaited<ReturnType<typeof startIncrementalGitLab>>;
   runtime: PreparedRuntime;
   index?: Pick<IndexInputs, "checkout" | "exec">;
-  assertFirstRun?: (task: Task) => Promise<void>;
+  assertFirstRun?: (task: Task, recoveredExecution?: NonNullable<Task["runnerExecution"]>["execution"]) => Promise<void>;
   history: ReviewUpdate["history"];
   scenario: ReviewUpdate["scenario"];
   assertObservedRun: ReviewUpdate["assertObservedRun"];
@@ -65,10 +65,14 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     gitlabUrl: config.gitlabUrl, gitlabToken: config.gitlabToken, gitlabUsername: config.botUsername,
     defaultBranch: config.defaultBranch, workspaceRoot: config.workspaceRoot,
   });
-  const worker = await createEnforceWorker(store, config, runtime.runner, reporter, {
+  const createWorker = () => createEnforceWorker(store, config, runtime.runner, reporter, {
     contextProvider, gitlabClient: gitlab, enqueueTask, enqueueReportRetry, reviewContext, workspaceProvider,
     ...(runtime.kind === "ax" ? { ax: runtime.ax } : {}),
   });
+  const worker = await createWorker();
+  const recovery = runtime.kind === "ax" && input.scenario === "indexed"
+    ? { guest: runtime.ax.guest, worker: await createWorker() }
+    : undefined;
   const app = await createEnforceServerApp({ config: consoleConfig, store, runner: runtime.runner, queue, gitlabClient: gitlab, userAuth,
     statusReporter: reporter, modulePorts: ports });
   app.log.level = "silent";
@@ -79,7 +83,51 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     },
     payload: JSON.stringify(payload),
   });
-  queue.start({ processTask: id => worker.processTask(id), processReportRetry: (id, now) => worker.processReportRetry(id, now) });
+  let firstReviewId: string | undefined;
+  let lostStart: { execution: NonNullable<Task["runnerExecution"]>["execution"]; processId: string } | undefined;
+  let handedOff = false;
+  let recoveryDeliveries = 0;
+  const startProcess = recovery?.guest.startProcess.bind(recovery.guest);
+  if (recovery && startProcess) recovery.guest.startProcess = async (ref, request, abortSignal) => {
+    if (firstReviewId && request.command[1] === "/opt/ci-agent/ax-execute.mjs") {
+      const task = await store.getTask(firstReviewId);
+      const checkpoint = task?.runnerExecution;
+      if (checkpoint?.execution.executionId.startsWith("agent-") &&
+          request.command[3] === checkpoint.execution.directory) {
+        assert.equal(checkpoint.phase, "starting");
+        assert(!lostStart, "The first AX review issued a second Agent Start");
+        const original = await startProcess(ref, request, abortSignal);
+        lostStart = { execution: checkpoint.execution, processId: original.processId };
+        throw new Error("Fixture discarded the successful AX review Start reply");
+      }
+    }
+    return startProcess(ref, request, abortSignal);
+  };
+  queue.start({
+    async processTask(id) {
+      if (recovery && !firstReviewId) {
+        assert.equal((await store.getTask(id))?.trigger, "SLASH_REVIEW");
+        firstReviewId = id;
+      }
+      if (recovery && handedOff && id === firstReviewId) {
+        recoveryDeliveries++;
+        await recovery.worker.processTask(id);
+        return;
+      }
+      await worker.processTask(id);
+      if (lostStart && id === firstReviewId) {
+        const retained = await store.getTask(id);
+        assert(retained?.runnerExecution);
+        assert.equal(retained.status, "RUNNING");
+        assert.equal(retained.runOwner, undefined);
+        assert.equal(retained.runnerExecution.phase, "unconfirmed");
+        assert.equal(retained.runnerExecution.processId, undefined);
+        assert.deepEqual(retained.runnerExecution.execution, lostStart.execution);
+        handedOff = true;
+      }
+    },
+    processReportRetry: (id, now) => worker.processReportRetry(id, now),
+  });
   try {
     const initial = await submitWebhook(firstReviewNote);
     assert.equal(initial.statusCode, 200);
@@ -103,6 +151,14 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     assert(firstContext && "mergeRequest" in firstContext);
     assert.equal(firstContext.mergeRequest.headSha, input.history.h1);
     await gitlabFixture.assertReportedTask(previousReview);
+    if (recovery) {
+      assert(lostStart && handedOff);
+      assert.equal(recoveryDeliveries, 1);
+      assert.equal(previousReview.id, firstReviewId);
+      const exit = await recovery.guest.getProcess(lostStart.execution.task, lostStart.processId, signal);
+      assert.equal(exit.state, "PROCESS_STATE_EXITED");
+      assert.equal(exit.exitCode, 0);
+    }
     console.log("Review fixture observed first pinned review writeback");
     if (input.index) {
       await prepareIncrementalIndexInputs({
@@ -120,7 +176,8 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     const fromId = await generateConsoleReviewView({ app, store, headers, task: previousReview, signal,
       expectResume: false, trigger: "open" });
     console.log("Signed-in console generated the historical baseline before the driver push");
-    await input.assertFirstRun?.(previousReview);
+    await input.assertFirstRun?.(previousReview, lostStart?.execution);
+    if (recovery) console.log("Ordinary AX MR Worker recovered the original Guest Start and reported the pinned review");
     const reviewed = await verifyIncrementalDriverUpdate({
       ...input, project, driver, reviewer, pushAndExposeHead, previousReview, tasks: store, submitWebhook,
       async assertObservedRun(task, expected) {
@@ -157,6 +214,8 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     assert.equal((await store.getMergeRequestLifecycle(project.id, reviewed.mergeRequest!.iid))?.status, "CLOSED");
     return reviewed;
   } finally {
+    if (recovery && startProcess) recovery.guest.startProcess = startProcess;
+    await recovery?.worker.shutdown(5_000).catch(() => undefined);
     await worker.shutdown(5_000).catch(() => undefined);
     try { await queue.close(); }
     finally { await app.close(); }
