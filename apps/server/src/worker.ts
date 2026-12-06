@@ -11,7 +11,7 @@ import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIn
 import type { PreparedTaskFiles } from "./ports/task-execution-files.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
-import { isAxWorkerClaimLive, operateAxWorkerWorkspace, renewAxWorkerClaim, type WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
+import { hasSealedAxWorkerExecution, holdsAxWorkerCredentialAfterExit, isAxWorkerClaimLive, operateAxWorkerWorkspace, renewAxWorkerClaim, type WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
 import { createDockerTaskRuntime } from "./runtime/docker/task-runtime.ts";
 import type { RetainedReviewExecutionRecovery } from "./ports/task-execution-recovery.ts";
 import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
@@ -1418,12 +1418,8 @@ export class Worker {
         // A sealed AX attempt has already selected its provider. Recovery only
         // observes that request; today's binding/preferences must not restamp it.
         const isAxAsk = Boolean(admitted.ax && executionTask.trigger === "SESSION_ASK");
-        const axResumedExecution = isAxAsk ? axAskRecovery !== undefined : Boolean(admitted.ax && (
-          executionTask.runnerExecution?.execution.executionId.startsWith("agent-") ||
-          (executionTask.payload as { axNativeResult?: unknown } | undefined)?.axNativeResult ||
-          (typeof admitted.ax.db.axCredentialReservation?.findFirst === "function" &&
-            await admitted.ax.db.axCredentialReservation.findFirst({ where: { taskId: executionTask.id,
-              executionJson: { path: ["executionId"], string_starts_with: "agent-" } }, select: { key: true } }))));
+        const axResumedExecution = isAxAsk ? axAskRecovery !== undefined
+          : Boolean(admitted.ax && await hasSealedAxWorkerExecution(admitted.ax, executionTask));
         // phase2 2.8 N4: a sealed provider (Copilot / custom gateway credential row) attempt recovers on the provider path,
         // keeping its recorded route; anything else that is not native still cannot be recovered.
         let sealedProviderRoute: "copilot" | "custom" | undefined;
@@ -2748,10 +2744,8 @@ export class Worker {
       message = axFailure.explain(true);
       await this.store.addLog(task.id, "system", "AX deterministic refusal; failing the task instead of retaining it for recovery").catch(() => undefined);
     }
-    const heldAxReservation = admitted.ax && currentTask.runnerExecution?.phase === "exited" &&
-      typeof admitted.ax.db.axCredentialReservation?.findFirst === "function"
-      ? await admitted.ax.db.axCredentialReservation.findFirst({ where: { taskId: task.id }, select: { key: true } }).then(Boolean).catch(() => true)
-      : false;
+    const heldAxReservation = admitted.ax
+      ? await holdsAxWorkerCredentialAfterExit(admitted.ax, currentTask) : false;
     if (!axFailure && admitted.ax && (heldAxReservation || error instanceof AxPublicQuestionAuthorizationUnavailable ||
         error instanceof TaskExecutionPendingError ||
         (error instanceof Error && "code" in error && error.code === "ax_agent_execution_pending") ||
