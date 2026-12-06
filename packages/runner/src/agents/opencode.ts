@@ -67,6 +67,15 @@ export function buildOpencodeAuthCheckCommand(executable = "opencode"): string[]
   return ["sh", "-c", OPENCODE_AUTH_CHECK_SCRIPT, executable];
 }
 
+export function opencodeFailureHint(record: Record<string, unknown>): string | undefined {
+  if (record.type !== "error" || !record.error || typeof record.error !== "object") return undefined;
+  const { data, name } = record.error as Record<string, unknown>;
+  const message = data && typeof data === "object" ? (data as Record<string, unknown>).message : undefined;
+  if (typeof message === "string" && message.trim()) return message.trim();
+  if (typeof name === "string" && name.trim()) return name.trim();
+  return undefined;
+}
+
 export function buildOpencodeModelCatalogCommand(executable = "opencode"): string[] {
   return [executable, "models", "--verbose"];
 }

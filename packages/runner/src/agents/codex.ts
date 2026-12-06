@@ -14,6 +14,15 @@ export function codexEvidenceAnswer(stdout: string): string | undefined {
   return finalAssistantMessage(parseAgentTranscript(logs));
 }
 
+/** Codex emits upstream model rejections as plain text. */
+export function codexModelFailureHint(line: string): string | undefined {
+  const lower = line.toLowerCase();
+  if (lower.includes("model") && (lower.includes("not found") || lower.includes("unsupported") || lower.includes("does not exist"))) {
+    return line;
+  }
+  return undefined;
+}
+
 /** A noninteractive evidence-only question, fed on stdin with no file or shell tool. */
 export function buildCodexEvidenceCommand(input: { executable?: string; workspace: string; config?: string[] }): string[] {
   const config = input.config ?? [];
