@@ -7,6 +7,11 @@ if (process.argv.includes("--version")) {
   process.exit(0);
 }
 
+if (process.argv[2] === "login" && process.argv[3] === "status") {
+  console.log("Logged in using ChatGPT");
+  process.exit(0);
+}
+
 let prompt = "";
 for await (const chunk of process.stdin) prompt += chunk;
 const target = prompt.match(/Frozen target commit: ([a-f0-9]{40})/)?.[1];
