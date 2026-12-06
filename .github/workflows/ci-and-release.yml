@@ -285,6 +285,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
+      actions: read
       contents: read
       packages: write
     strategy:
@@ -329,14 +330,33 @@ jobs:
             grep -Eq 'manifest unknown|failed to resolve reference .*: not found' "$pull_error"
             if [[ "$COMPONENT" == runner && "$GITHUB_EVENT_NAME" == push ]]; then
               export RUNNER_RELEASE_CACHE_DAY="$(date -u +%Y-%m-%d)"
-              previous_tag=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --limit 15 --json tagName \
-                --jq '[.[] | select(.tagName | test("^v0[.]0[.]0-dev[.][a-f0-9]{40}$"))][0].tagName // empty' || true)
-              if [[ -n "$previous_tag" ]]; then
+              # The main push's immutable Runner is already in GHCR when
+              # its image-runner artifact exists, even before the Dev release.
+              previous_runs=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci-and-release.yml --branch main --event push \
+                --limit 6 --json databaseId --jq '.[].databaseId' || true)
+              cache_dir=$(mktemp -d)
+              export RUNNER_RELEASE_CACHE_FROM=""
+              for previous_run in $previous_runs; do
+                [[ "$previous_run" =~ ^[0-9]+$ && "$previous_run" != "$GITHUB_RUN_ID" ]] || continue
+                if gh run download "$previous_run" -R "$GITHUB_REPOSITORY" --name image-runner --dir "$cache_dir/$previous_run" >/dev/null 2>&1; then
+                  RUNNER_RELEASE_CACHE_FROM=$(jq -r --arg prefix "$repo@sha256:" '
+                    .runner | strings | select(startswith($prefix) and (ltrimstr($prefix) | test("^[a-f0-9]{64}$")))
+                  ' "$cache_dir/$previous_run/image.json" || true)
+                  if [[ -n "$RUNNER_RELEASE_CACHE_FROM" ]]; then
+                    echo "Using Dev Runner cache from GitHub Actions run $previous_run"
+                    break
+                  fi
+                fi
+              done
+              if [[ -z "$RUNNER_RELEASE_CACHE_FROM" ]]; then
+                previous_tag=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --limit 15 --json tagName \
+                  --jq '[.[] | select(.tagName | test("^v0[.]0[.]0-dev[.][a-f0-9]{40}$"))][0].tagName // empty' || true)
+              fi
+              if [[ -n "${previous_tag:-}" ]]; then
                 RUNNER_RELEASE_CACHE_FROM=$(gh release download "$previous_tag" -R "$GITHUB_REPOSITORY" \
                   --pattern deployment-manifest.json --output - | jq -r --arg tag "$previous_tag" --arg prefix "$repo@sha256:" '
                     select(.tag == $tag and .commit == ($tag | ltrimstr("v0.0.0-dev."))) | .images.runner |
                     select(startswith($prefix) and (ltrimstr($prefix) | test("^[a-f0-9]{64}$")))' || true)
-                export RUNNER_RELEASE_CACHE_FROM
               fi
             fi
             bash scripts/github-build-image.sh "$COMPONENT" "$tagged"

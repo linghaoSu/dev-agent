@@ -17,7 +17,7 @@ describe("public release workflow", () => {
     for (const name of ["validate", "cli", "postgres"]) {
       expect(release.jobs[name].permissions).toBeUndefined();
     }
-    expect(release.jobs.images.permissions).toEqual({ contents: "read", packages: "write" });
+    expect(release.jobs.images.permissions).toEqual({ actions: "read", contents: "read", packages: "write" });
     expect(release.jobs.images.if).toContain("github.event_name == 'release'");
     expect(release.jobs.images.needs).toEqual(["validate", "cli", "postgres", "release-state", "prerelease-state"]);
     expect(release.jobs["deployment-manifest"].needs).toBe("images");
