@@ -57,6 +57,12 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
   assert.equal(config.runnerBackend, runtime.kind);
   assert.equal(config.reviewIncremental?.enabled, true);
   await store.updateProjectSettings(project.id, { reviewViewMode: "on", reviewViewTiming: "on_open" });
+  if (input.codegraph) {
+    // Use the same model profile as the native CodeGraph protocol fixture.
+    await store.upsertRunPreference({ scopeKind: "project", scopeRef: String(project.id) }, {
+      perAgent: { codex: { model: "gpt-5.5" } },
+    });
+  }
   const queue = createTaskQueue(config.redisUrl);
   const reporter = new GitLabReporter(gitlab, config.publicBaseUrl);
   const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies({ queue });

@@ -58,6 +58,7 @@ function toolResponse(item, model) {
 
 let receipt;
 let failure;
+let catalog;
 const upstream = createServer(async (request, reply) => {
   if (request.url !== "/v1/responses") return reply.writeHead(404).end();
   if (request.method !== "POST") return reply.writeHead(426).end();
@@ -81,6 +82,8 @@ const upstream = createServer(async (request, reply) => {
     assert(!body.includes("calculate(4)"), "The model received the caller before querying CodeGraph");
     const discovery = input?.find(item => item.type === "tool_search_output" && item.call_id === "search_graph");
     const available = graphTool(tools) ?? graphTool(discovery?.tools);
+    const shape = entries => (entries ?? []).slice(0, 15).map(({ type, name, execution }) => ({ type, name, execution }));
+    catalog = { model, offered: shape(tools), discovered: shape(discovery?.tools) };
     if (!available && !discovery && tools?.some(entry => entry.type === "tool_search" && entry.execution === "client")) {
       return send(toolResponse({ type: "tool_search_call", id: "tsc_graph", call_id: "search_graph", execution: "client",
         status: "completed", arguments: { query: "codegraph explore source code symbols and callers" } }, model));
@@ -102,6 +105,7 @@ try {
   if (code !== 0 || !receipt) {
     const configured = spawnSync(codex, ["mcp", "get", "codegraph", "--json"], { timeout: 5_000 }).status === 0;
     console.error(`Ordinary CodeGraph MCP registered=${configured}; startupWait=${args.includes("mcp_optional_startup_grace_ms=0")}`);
+    if (catalog) console.error("Ordinary CodeGraph tool catalog " + JSON.stringify(catalog));
   }
   assert.equal(code, 0, failure);
   assert(receipt, failure ?? "Missing native CodeGraph result");
