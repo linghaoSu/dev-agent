@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import Fastify from "fastify";
@@ -487,32 +487,51 @@ describe("provider proxy — transitional static token (P3-5)", () => {
     return vi.fn(async () => Response.json({ ok: true })) as unknown as typeof fetch;
   }
 
-  it("starts the scoped proxy without creating a deployment token when legacy auth is off", async () => {
-    const app = Fastify();
-    const config = loadConfig({ PROVIDER_AUTH_DIR: providerDir(), PROVIDER_PROXY_LEGACY_TOKEN: "off" });
-    const store = new InMemoryStore();
-    const credential = await seedCopilotRow(store);
-    const tokens = createProxyTaskTokenService(store);
-    const issued = await tokens.issue({ taskId: "scoped-proxy-startup", credentialId: credential.id });
-    const getBearerForCredential = vi.fn(async () => "scoped-bearer");
-    const { getBearer } = bearerStub();
-    try {
-      await createProviderAssembly({ fastify: app, config, store,
-        credentialDelivery: createCopilotCredentialDelivery({ tokens, config }),
-        injectedCopilotAuth: { getBearer, getBearerForCredential } as unknown as CopilotAuthManager,
-        modelUpstream: { fetch: upstreamFetcher(), redactionSecrets: [] },
-      });
+  it.each(["fresh installation", "existing deployment"] as const)(
+    "starts the scoped proxy with legacy auth off on a %s",
+    async (installation) => {
+      const app = Fastify();
+      const config = loadConfig({ PROVIDER_AUTH_DIR: providerDir(), PROVIDER_PROXY_LEGACY_TOKEN: "off" });
+      const legacyToken = "synthetic-deployment-token";
+      const tokenFile = path.join(providerDir(), "proxy-token");
+      if (installation === "existing deployment") {
+        await mkdir(providerDir(), { recursive: true });
+        await writeFile(tokenFile, legacyToken);
+        config.providerProxyToken = legacyToken;
+      }
+      const store = new InMemoryStore();
+      const credential = await seedCopilotRow(store);
+      const tokens = createProxyTaskTokenService(store);
+      const issued = await tokens.issue({ taskId: "scoped-proxy-startup", credentialId: credential.id });
+      const getBearerForCredential = vi.fn(async () => "scoped-bearer");
+      const { getBearer } = bearerStub();
+      try {
+        await createProviderAssembly({ fastify: app, config, store,
+          credentialDelivery: createCopilotCredentialDelivery({ tokens, config }),
+          injectedCopilotAuth: { getBearer, getBearerForCredential } as unknown as CopilotAuthManager,
+          modelUpstream: { fetch: upstreamFetcher(), redactionSecrets: [] },
+        });
 
-      await expect(stat(path.join(providerDir(), "proxy-token"))).rejects.toMatchObject({ code: "ENOENT" });
-      const response = await app.inject({ method: "POST", url: "/proxy/copilot/v1/responses",
-        headers: { authorization: `Bearer ${issued.token}` }, payload: {} });
-      expect(response.statusCode).toBe(200);
-      expect(getBearerForCredential).toHaveBeenCalledWith(credential.id);
-      expect(getBearer).not.toHaveBeenCalled();
-    } finally {
-      await app.close();
-    }
-  });
+        if (installation === "existing deployment") {
+          expect(await readFile(tokenFile, "utf8")).toBe(legacyToken);
+        } else {
+          await expect(stat(tokenFile)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+        const legacy = await app.inject({ method: "POST", url: "/proxy/copilot/v1/responses",
+          headers: { authorization: `Bearer ${legacyToken}` }, payload: {} });
+        expect(legacy.statusCode).toBe(401);
+        expect(getBearerForCredential).not.toHaveBeenCalled();
+        expect(getBearer).not.toHaveBeenCalled();
+        const response = await app.inject({ method: "POST", url: "/proxy/copilot/v1/responses",
+          headers: { authorization: `Bearer ${issued.token}` }, payload: {} });
+        expect(response.statusCode).toBe(200);
+        expect(getBearerForCredential).toHaveBeenCalledWith(credential.id);
+        expect(getBearer).not.toHaveBeenCalled();
+      } finally {
+        await app.close();
+      }
+    },
+  );
 
   it("keeps accepting the static token by default and warns exactly once per process", async () => {
     const { app, deprecations } = loggingApp();
