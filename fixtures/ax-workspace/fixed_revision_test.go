@@ -235,8 +235,18 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 	t.Logf("process lifecycle docker-container=%s docker-pid=%d docker-exit=%d ax-pid=%d ax-exit=%d ax-request-hash=%s ax-recovered-without-process-id=true",
 		host.Docker.ContainerID, host.Docker.Pid, host.Docker.Exited, guest.Pid, cancellation.ExitCode, cancellation.RequestHash)
 
+	// The stop receipt covers the child process. Suspend the supporting Actor
+	// and confirm that its worker was released before deleting its record.
+	stopped, err := api.SuspendActor(ctx, &ateapipb.SuspendActorRequest{Actor: ref})
+	if err != nil {
+		t.Fatalf("Failed to suspend fixed revision Actor: %v", err)
+	}
+	placement := stopped.GetActor().GetStatus()
+	if placement.GetState() != ateapipb.ActorState_ACTOR_STATE_SUSPENDED || placement.GetWorkerAssignment().GetWorkerPodUid() != "" {
+		t.Fatal("Fixed revision Actor did not release its worker after suspension")
+	}
 	if _, err := api.DeleteActor(ctx, &ateapipb.DeleteActorRequest{Actor: ref, AnyState: true}); err != nil {
-		t.Fatal(err)
+		t.Fatalf("Failed to delete suspended fixed revision Actor: %v", err)
 	}
 	if _, err := api.GetActor(ctx, &ateapipb.GetActorRequest{Actor: ref}); status.Code(err) != codes.NotFound {
 		t.Fatalf("Actor still present after cleanup: %v", err)
