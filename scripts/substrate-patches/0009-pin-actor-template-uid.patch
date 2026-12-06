@@ -1,0 +1,154 @@
+diff --git a/cmd/ateapi/internal/controlapi/actor.go b/cmd/ateapi/internal/controlapi/actor.go
+index 839be64b..f150db71 100644
+--- a/cmd/ateapi/internal/controlapi/actor.go
++++ b/cmd/ateapi/internal/controlapi/actor.go
+@@ -84,7 +84,7 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapipb.Actor)
+ 	// will still exist later.  Checking it here produces a nice error UX, but
+ 	// we still have to handle the template not existing later, which makes the
+ 	// UX inconsistent, at best.  Is it actually worth checking at all?
+-	template, err := resolveActorTemplate(ctx, s.store, inActor)
++	template, err := resolveActorTemplateForLaunch(ctx, s.store, inActor)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -318,6 +318,10 @@ func (s *ServiceImpl) UpdateActor(ctx context.Context, actorRef resources.ActorR
+ 			return err
+ 		}
+ 		newVal := toUpdate
++		if newVal.GetPinnedActorTemplateUid() != oldVal.GetPinnedActorTemplateUid() ||
++			(oldVal.GetPinnedActorTemplateUid() != "" && !proto.Equal(newVal.GetActorTemplate(), oldVal.GetActorTemplate())) {
++			return status.Error(codes.FailedPrecondition, "pinned ActorTemplate cannot be changed")
++		}
+
+ 		// Validate the user's input before doing any further work.
+ 		if errs := validateActorUpdate(ctx, field.NewPath("actor"), newVal, oldVal, false); len(errs) > 0 {
+diff --git a/cmd/ateapi/internal/controlapi/actor_template.go b/cmd/ateapi/internal/controlapi/actor_template.go
+index b2e302ec..63d38752 100644
+--- a/cmd/ateapi/internal/controlapi/actor_template.go
++++ b/cmd/ateapi/internal/controlapi/actor_template.go
+@@ -478,6 +478,18 @@ func resolveActorTemplate(ctx context.Context, st actorTemplateGetter, actor *at
+ 	return template, nil
+ }
+
++// resolveActorTemplateForLaunch checks the exact template that will be used to allocate the Actor.
++func resolveActorTemplateForLaunch(ctx context.Context, st actorTemplateGetter, actor *ateapipb.Actor) (*ateapipb.ActorTemplate, error) {
++	template, err := resolveActorTemplate(ctx, st, actor)
++	if err != nil {
++		return nil, err
++	}
++	if uid := actor.GetPinnedActorTemplateUid(); uid != "" && uid != template.GetMetadata().GetUid() {
++		return nil, status.Error(codes.FailedPrecondition, "pinned ActorTemplate UID changed")
++	}
++	return template, nil
++}
++
+ // actorTemplateObjectRef returns a fresh copy of the actor's template
+ // reference — fresh so records built from it never alias the actor message.
+ func actorTemplateObjectRef(actor *ateapipb.Actor) *ateapipb.ObjectRef {
+diff --git a/cmd/ateapi/internal/controlapi/actor_template_test.go b/cmd/ateapi/internal/controlapi/actor_template_test.go
+index 4426653d..e1bb8a6c 100644
+--- a/cmd/ateapi/internal/controlapi/actor_template_test.go
++++ b/cmd/ateapi/internal/controlapi/actor_template_test.go
+@@ -1340,6 +1340,23 @@ func TestResolveActorTemplate(t *testing.T) {
+ 	})
+ }
+
++func TestResolveActorTemplateForLaunch(t *testing.T) {
++	ctx := context.Background()
++	persistence := newTestPersistence(t)
++	stored := seedSubstrateTemplate(t, ctx, persistence, "sub-tmpl")
++	actor := &ateapipb.Actor{
++		ActorTemplate:          &ateapipb.ObjectRef{Atespace: "team-a", Name: "sub-tmpl"},
++		PinnedActorTemplateUid: stored.GetMetadata().GetUid(),
++	}
++	if _, err := resolveActorTemplateForLaunch(ctx, persistence, actor); err != nil {
++		t.Fatalf("the pinned template should resolve: %v", err)
++	}
++	actor.PinnedActorTemplateUid = "replaced-template-uid"
++	if _, err := resolveActorTemplateForLaunch(ctx, persistence, actor); status.Code(err) != codes.FailedPrecondition {
++		t.Fatalf("a same-name replacement should fail before launch: %v", err)
++	}
++}
++
+ // TestResolveActorTemplate_NotFound verifies a vanished template and an actor
+ // naming no template at all surface errActorTemplateNotFound, so callers like
+ // delete can tolerate them.
+diff --git a/cmd/ateapi/internal/controlapi/workflow_resume.go b/cmd/ateapi/internal/controlapi/workflow_resume.go
+index 773a19a9..453c4017 100644
+--- a/cmd/ateapi/internal/controlapi/workflow_resume.go
++++ b/cmd/ateapi/internal/controlapi/workflow_resume.go
+@@ -175,7 +175,7 @@ func (w *ActorWorkflow) loadActorForResume(ctx context.Context, actorRef resourc
+ 		return actor, nil, src, nil
+ 	}
+
+-	actorTemplate, err := resolveActorTemplate(ctx, w.store, actor)
++	actorTemplate, err := resolveActorTemplateForLaunch(ctx, w.store, actor)
+ 	if err != nil {
+ 		return nil, nil, src, err
+ 	}
+diff --git a/pkg/proto/ateapipb/ateapi.pb.go b/pkg/proto/ateapipb/ateapi.pb.go
+index b6b46763..a7ca1cf3 100644
+--- a/pkg/proto/ateapipb/ateapi.pb.go
++++ b/pkg/proto/ateapipb/ateapi.pb.go
+@@ -1007,8 +1007,11 @@ type Actor struct {
+ 	// Output-only, returned only by a strict DeleteActor after synchronous backend cleanup.
+ 	// +k8s:optional
+ 	DeleteStopReceipt *BackendStopReceipt `protobuf:"bytes,8,opt,name=delete_stop_receipt,json=deleteStopReceipt,proto3" json:"delete_stop_receipt,omitempty"`
+-	unknownFields     protoimpl.UnknownFields
+-	sizeCache         protoimpl.SizeCache
++	// When set by the caller at creation, this Actor can only start with this
++	// exact template UID. It cannot be changed after creation.
++	PinnedActorTemplateUid string `protobuf:"bytes,9,opt,name=pinned_actor_template_uid,json=pinnedActorTemplateUid,proto3" json:"pinned_actor_template_uid,omitempty"`
++	unknownFields          protoimpl.UnknownFields
++	sizeCache              protoimpl.SizeCache
+ }
+
+ func (x *Actor) Reset() {
+@@ -1083,6 +1086,13 @@ func (x *Actor) GetDeleteStopReceipt() *BackendStopReceipt {
+ 	return nil
+ }
+
++func (x *Actor) GetPinnedActorTemplateUid() string {
++	if x != nil {
++		return x.PinnedActorTemplateUid
++	}
++	return ""
++}
++
+ // EgressPolicy is an egress policy resource nested under an Actor. An Actor has
+ // at most one egress policy resource, named "default".
+ type EgressPolicy struct {
+@@ -7180,7 +7190,7 @@ const file_ateapi_proto_rawDesc = "" +
+ 	"\x12STATUS_UNSPECIFIED\x10\x00\x12\x12\n" +
+ 	"\x0eSTATUS_PENDING\x10\x01\x12\x12\n" +
+ 	"\x0eSTATUS_CREATED\x10\x02\x12\x13\n" +
+-	"\x0fSTATUS_DELETING\x10\x03\"\xdd\x02\n" +
++	"\x0fSTATUS_DELETING\x10\x03\"\x98\x03\n" +
+ 	"\x05Actor\x124\n" +
+ 	"\bmetadata\x18\x01 \x01(\v2\x18.ateapi.ResourceMetadataR\bmetadata\x128\n" +
+ 	"\x0eactor_template\x18\x04 \x01(\v2\x11.ateapi.ObjectRefR\ractorTemplate\x129\n" +
+@@ -7188,7 +7198,8 @@ const file_ateapi_proto_rawDesc = "" +
+ 	"\n" +
+ 	"source_tag\x18\x06 \x01(\v2\x11.ateapi.ObjectRefR\tsourceTag\x12+\n" +
+ 	"\x06status\x18\a \x01(\v2\x13.ateapi.ActorStatusR\x06status\x12J\n" +
+-	"\x13delete_stop_receipt\x18\b \x01(\v2\x1a.ateapi.BackendStopReceiptR\x11deleteStopReceipt\"n\n" +
++	"\x13delete_stop_receipt\x18\b \x01(\v2\x1a.ateapi.BackendStopReceiptR\x11deleteStopReceipt\x129\n" +
++	"\x19pinned_actor_template_uid\x18\t \x01(\tR\x16pinnedActorTemplateUid\"n\n" +
+ 	"\fEgressPolicy\x124\n" +
+ 	"\bmetadata\x18\x01 \x01(\v2\x18.ateapi.ResourceMetadataR\bmetadata\x12(\n" +
+ 	"\x05rules\x18\x02 \x03(\v2\x12.ateapi.EgressRuleR\x05rules\"\x92\x01\n" +
+diff --git a/pkg/proto/ateapipb/ateapi.proto b/pkg/proto/ateapipb/ateapi.proto
+index 8058eb4f..34270a7c 100644
+--- a/pkg/proto/ateapipb/ateapi.proto
++++ b/pkg/proto/ateapipb/ateapi.proto
+@@ -396,6 +396,10 @@ message Actor {
+   // Output-only, returned only by a strict DeleteActor after synchronous backend cleanup.
+   // +k8s:optional
+   BackendStopReceipt delete_stop_receipt = 8;
++
++  // When set by the caller at creation, this Actor can only start with this
++  // exact template UID. It cannot be changed after creation.
++  string pinned_actor_template_uid = 9;
+ }
+
+ // EgressPolicy is an egress policy resource nested under an Actor. An Actor has
