@@ -5,8 +5,8 @@ function scrollDelta(start: number, end: number, min: number, max: number): numb
   return Math.max(0, end - max);
 }
 
-/** The fixed PTY scrolls inside the detail panel. Keep an active prompt visible without leaving inspected history. */
-export function bindFixedTerminalViewport(terminal: Terminal, frame: HTMLElement, isFixed: () => boolean) {
+/** Keep the live PTY prompt reachable without leaving inspected history. */
+export function bindTerminalViewport(terminal: Terminal, frame: HTMLElement) {
   const terminalScreen = terminal.element?.querySelector<HTMLElement>(".xterm-screen");
   if (!terminalScreen) return undefined;
   const screen = terminalScreen;
@@ -75,7 +75,7 @@ export function bindFixedTerminalViewport(terminal: Terminal, frame: HTMLElement
 
   function trackScroll() {
     const current = position();
-    if (isFixed() && containers.some((element, index) => {
+    if (containers.some((element, index) => {
       // Resizing can clamp last frame's scroll offsets without a user scroll.
       const [x, y] = saved[index]!;
       return Math.abs(element.scrollLeft - Math.min(x, element.scrollWidth - element.clientWidth)) >= 1 ||
@@ -90,13 +90,13 @@ export function bindFixedTerminalViewport(terminal: Terminal, frame: HTMLElement
   }
 
   function schedule() {
-    if (animation || !isFixed() || terminal.options.disableStdin) return;
+    if (animation || terminal.options.disableStdin) return;
     animation = requestAnimationFrame(() => {
       animation = 0;
       const showRecentOutput = outputParsed;
       outputParsed = false;
       trackScroll();
-      if (!following || !isFixed() || terminal.options.disableStdin) return;
+      if (!following || terminal.options.disableStdin) return;
       for (const element of containers) {
         const delta = offset(element, showRecentOutput);
         if (!delta) break;
@@ -181,9 +181,13 @@ export function bindFixedTerminalViewport(terminal: Terminal, frame: HTMLElement
   }
   return {
     dispose,
-    focusPrompt() {
+    focusPrompt(returnToLive: boolean) {
       // Browser focus scrolling would look like a user leaving the live cursor.
       terminal.textarea?.focus({ preventScroll: true });
+      if (!returnToLive) {
+        schedule();
+        return;
+      }
       terminal.scrollToBottom();
       draftRows.clear();
       draftGeometry = terminalGeometry();
