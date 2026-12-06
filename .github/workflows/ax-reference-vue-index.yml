@@ -156,5 +156,14 @@ jobs:
               "$evidence" LICENSE router.json patch.sha256 NOTICE*
           )
           evidence_digest=$(oras manifest fetch --registry-config "$root/auth.json" --descriptor "$evidence" | jq -er .digest)
+          evidence_ref="${evidence%:*}@$evidence_digest"
+          # AX workers pull release images without credentials.
+          printf '%s\n' '{"auths":{}}' > "$root/anonymous.json"
+          actual=$(skopeo inspect --authfile "$root/anonymous.json" --raw "docker://$image@$ROUTER_DIGEST" | sha256sum | cut -d ' ' -f1)
+          [[ "sha256:$actual" == "$ROUTER_DIGEST" ]]
+          oras pull --registry-config "$root/anonymous.json" --output "$root/readback" "$evidence_ref"
+          for file in "$root/evidence/"*; do
+            cmp -- "$file" "$root/readback/${file##*/}"
+          done
           printf 'Verified router image: `%s@%s`\n\nSource and license evidence: `%s@%s`\n\nVerification run: `%s`\n' \
             "$image" "$ROUTER_DIGEST" "${evidence%:*}" "$evidence_digest" "$GITHUB_RUN_ID" >> "$GITHUB_STEP_SUMMARY"
