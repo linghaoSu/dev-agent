@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { type AxReferenceTemplateBinding, verifyAxReferenceTemplate } from "../apps/server/src/ax-reference-template.ts";
+import { type AxReferenceTemplateBinding, verifyAxReferenceTemplate } from "../apps/server/src/runtime/ax/workspace/ax-reference-template.ts";
 import type { AxSubstrateReader, SubstrateActor, SubstrateActorTemplate } from "../packages/runner/src/ax/substrate-read.ts";
 
 function fixture() {
