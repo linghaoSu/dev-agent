@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -99,6 +99,10 @@ try {
   const child = spawn(codex, ["-c", `openai_base_url=http://127.0.0.1:${upstream.address().port}/v1`,
     "-c", "cli_auth_credentials_store=file", ...args], { stdio: "inherit" });
   const [code] = await once(child, "exit");
+  if (code !== 0 || !receipt) {
+    const configured = spawnSync(codex, ["mcp", "get", "codegraph", "--json"], { timeout: 5_000 }).status === 0;
+    console.error(`Ordinary CodeGraph MCP registered=${configured}; startupWait=${args.includes("mcp_optional_startup_grace_ms=0")}`);
+  }
   assert.equal(code, 0, failure);
   assert(receipt, failure ?? "Missing native CodeGraph result");
   console.error("ORDINARY_CODEGRAPH_RECEIPT " + JSON.stringify(receipt));

@@ -9,6 +9,7 @@ on:
       - 'fixtures/docker-issue-plan/gitlab.mts'
       - 'tests/helpers/enforce-*.ts'
       - 'tests/helpers/codex-responses-fixture.mjs'
+      - 'docker/ax-native-codegraph-config.mjs'
       - 'apps/server/src/config.ts'
       - 'apps/server/src/container-exec/docker.ts'
       - 'apps/server/src/http/gitlab-user-auth.ts'
@@ -92,13 +93,15 @@ jobs:
           fixture="$RUNNER_TEMP/incremental-review-image"
           mkdir -p "$fixture"
           cp fixtures/incremental-review-parity/{codex,codegraph-codex}.mjs tests/helpers/codex-responses-fixture.mjs "$fixture/"
+          cp docker/ax-native-codegraph-config.mjs "$fixture/"
           docker build --network none --build-arg "BASE=$FIXTURE_RUNNER_IMAGE" --build-arg "SCENARIO=$SCENARIO" -t docker-incremental-review:fixture -f - "$fixture" <<'DOCKERFILE'
           ARG BASE
           FROM $BASE
           ARG SCENARIO
           RUN if [ "$SCENARIO" = codegraph ]; then git config --system --add safe.directory /work-706-mr-4; fi
           COPY --chmod=0755 codex.mjs codegraph-codex.mjs /opt/incremental-fixture/
-          COPY codex-responses-fixture.mjs /opt/incremental-fixture/
+          COPY codex-responses-fixture.mjs ax-native-codegraph-config.mjs /opt/incremental-fixture/
+          RUN if [ "$SCENARIO" = codegraph ]; then install -m 0644 /opt/incremental-fixture/ax-native-codegraph-config.mjs /opt/ci-agent/; fi
           DOCKERFILE
           echo "INCREMENTAL_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-incremental-review:fixture)" >> "$GITHUB_ENV"
       - name: Exercise driver push and verify exact re-review
