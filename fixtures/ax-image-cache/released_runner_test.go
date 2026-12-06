@@ -40,6 +40,10 @@ func TestReleasedAxRunner(t *testing.T) {
 		t.Fatal("Release preflight requires the verified immutable release image and its disposable Kind context")
 	}
 	_, digest, _ := strings.Cut(image, "@")
+	mirror := os.Getenv("AX_RELEASED_MIRROR")
+	if mirror != "" && mirror != "localhost:5001/ax-release-prewarm@"+digest {
+		t.Fatal("Release mirror must be the disposable registry and preserve the verified digest")
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
 	defer cancel()
 	clients := e2e.GetClients()
@@ -95,6 +99,34 @@ func TestReleasedAxRunner(t *testing.T) {
 			HttpGet: &ateapipb.HTTPGetAction{Path: "/readyz", Port: 80}, TimeoutSeconds: 90,
 		},
 	}}
+	originGoldenHits := 0
+	if mirror != "" {
+		mirrorSpec := proto.CloneOf(spec)
+		mirrorSpec.Metadata.Name += "-mirror"
+		mirrorSpec.SnapshotsConfig.StorageLocation += "-mirror"
+		mirrorSpec.Containers[0].Image = mirror
+		mirrorTemplate, err := api.CreateActorTemplate(ctx, &ateapipb.CreateActorTemplateRequest{ActorTemplate: mirrorSpec})
+		if err != nil {
+			t.Fatal("Release mirror template create failed:", status.Code(err))
+		}
+		mirrorRef := e2e.TemplateRef(mirrorTemplate)
+		t.Cleanup(func() {
+			cleanup, stop := context.WithTimeout(context.Background(), time.Minute)
+			defer stop()
+			_, _ = api.DeleteActorTemplate(cleanup, &ateapipb.DeleteActorTemplateRequest{ActorTemplate: mirrorRef})
+		})
+		e2e.WaitForSubstrateTemplateReady(ctx, t, clients, mirrorRef.Atespace, mirrorRef.Name)
+		empty()
+		warmed := fixtureCacheLog(t, ctx, clients, worker.GetNodeName(), digest, image)
+		if warmed.podUID != baseline.podUID || warmed.miss != 1 || warmed.pulled != 1 || warmed.hit != 0 {
+			t.Fatalf("Release mirror did not perform the only cold pull: %+v", warmed)
+		}
+		t.Logf("release-mirror-pull image=%s atelet_pod=%s miss=1 completed=1", mirror, warmed.podUID)
+		if _, err := api.DeleteActorTemplate(ctx, &ateapipb.DeleteActorTemplateRequest{ActorTemplate: mirrorRef}); err != nil {
+			t.Fatal("Release mirror template deletion failed:", status.Code(err))
+		}
+		originGoldenHits = 1
+	}
 	tmpl, err := api.CreateActorTemplate(ctx, &ateapipb.CreateActorTemplateRequest{ActorTemplate: spec})
 	if err != nil {
 		t.Fatal("Release template create failed:", status.Code(err))
@@ -123,10 +155,11 @@ func TestReleasedAxRunner(t *testing.T) {
 	e2e.WaitForSubstrateTemplateReady(ctx, t, clients, templateRef.Atespace, templateRef.Name)
 	empty()
 	cold := fixtureCacheLog(t, ctx, clients, worker.GetNodeName(), digest, image)
-	if cold.podUID != baseline.podUID || cold.miss != 1 || cold.pulled != 1 || cold.hit != 0 {
-		t.Fatalf("missing complete Release cold pull: %+v", cold)
+	if cold.podUID != baseline.podUID || cold.miss != 1 || cold.pulled != 1 || cold.hit != originGoldenHits || cold.originHit != originGoldenHits {
+		t.Fatalf("Release origin template did not observe the expected cache state: %+v", cold)
 	}
-	t.Logf("release-pull image=%s worker=%s atelet_pod=%s miss=%d completed=%d", image, worker.GetMetadata().GetUid(), cold.podUID, cold.miss, cold.pulled)
+	t.Logf("release-template image=%s worker=%s atelet_pod=%s miss=%d completed=%d origin_hits=%d",
+		image, worker.GetMetadata().GetUid(), cold.podUID, cold.miss, cold.pulled, cold.originHit)
 	if _, err := api.ResumeActor(ctx, &ateapipb.ResumeActorRequest{Actor: ref.ToObjectRef()}); err != nil {
 		t.Fatal("Release actor did not become ready:", status.Code(err))
 	}
@@ -167,7 +200,7 @@ func TestReleasedAxRunner(t *testing.T) {
 	}
 	t.Logf("release-exec actor=%s worker_pod=%s exit=%d stdout=%q", actor.GetMetadata().GetUid(), assignment.GetWorkerPodUid(), *version.Exit, version.Stdout)
 	warm := fixtureCacheLog(t, ctx, clients, worker.GetNodeName(), digest, image)
-	if warm.podUID != cold.podUID || warm.miss != 1 || warm.pulled != 1 || warm.originHit != 1 {
+	if warm.podUID != cold.podUID || warm.miss != 1 || warm.pulled != 1 || warm.originHit != originGoldenHits+1 {
 		t.Fatalf("Release Actor did not execute from the freshly pulled local image: %+v", warm)
 	}
 	if _, err := api.DeleteActor(ctx, &ateapipb.DeleteActorRequest{Actor: ref.ToObjectRef(), AnyState: true}); err != nil {

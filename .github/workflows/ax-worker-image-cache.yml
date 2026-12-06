@@ -20,6 +20,10 @@ on:
         description: Published Dev tag with its full commit SHA. Leave blank for the synthetic cache test.
         required: false
         type: string
+      mirror_release:
+        description: Prewarm the selected release from a disposable registry before booting from GHCR
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -73,6 +77,23 @@ jobs:
         run: |
           hack/create-kind-cluster.sh
           hack/install-ate-kind.sh --deploy-ate-system --deploy-demo-counter --atenet-dataplane=envoy
+      - name: Mirror the verified release without changing its digest
+        if: github.event_name == 'workflow_dispatch' && inputs.mirror_release
+        run: |
+          set -euo pipefail
+          source_image=${AX_RELEASED_RUNNER:?Select a published release tag for mirror prewarm}
+          digest=${source_image#*@}
+          destination=localhost:5001/ax-release-prewarm
+          authfile="$RUNNER_TEMP/release-mirror-auth.json"
+          printf '{}\n' > "$authfile"
+          skopeo copy --all --preserve-digests --authfile "$authfile" --dest-tls-verify=false \
+            "docker://$source_image" "docker://$destination:release"
+          skopeo inspect --authfile "$authfile" --raw "docker://$source_image" > "$RUNNER_TEMP/release-origin-manifest.json"
+          skopeo inspect --authfile "$authfile" --tls-verify=false --raw "docker://$destination@$digest" > "$RUNNER_TEMP/release-mirror-manifest.json"
+          cmp "$RUNNER_TEMP/release-origin-manifest.json" "$RUNNER_TEMP/release-mirror-manifest.json"
+          printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/release-mirror-manifest.json" | sha256sum -c -
+          printf 'source=%s\nmirror=%s@%s\n' "$source_image" "$destination" "$digest" > "$RUNNER_TEMP/cache-receipt/release-mirror"
+          printf 'AX_RELEASED_MIRROR=%s@%s\n' "$destination" "$digest" >> "$GITHUB_ENV"
       - name: Copy the synthetic OCI index across two disposable registries
         if: env.AX_RELEASED_RUNNER == ''
         run: |
