@@ -77,6 +77,8 @@ Claude Code 通过绑定的 Copilot 凭证使用 MAI Code 2 等模型时，服�
 
 使用已绑定 Copilot 凭证的新任务需要专用代理令牌。令牌签发失败时，任务停止并提示稍后重试。
 
+将 Copilot Runner 迁移到凭证绑定后，可设置 `PROVIDER_PROXY_LEGACY_TOKEN=off`，停止接受和创建部署级令牌。新建任务或会话后使用专用令牌。已有的令牌文件可保留用于回滚。
+
 ### 自定义 Provider
 
 自定义 Provider 同样不预先属于某个 agent。控制台会按协议只展示可用组合：OpenAI Responses → Codex；OpenAI Chat Completions → Codex / opencode；Anthropic Messages → Claude Code / opencode。API Key 加密保存且不可回读。端点不允许指向本机或链路本地地址；公司内网地址（如 10.x、172.16–31.x、192.168.x）可以用。
@@ -102,6 +104,7 @@ Anthropic Messages 的端点仍填写完整版本路径，例如 `https://gatewa
 - Copilot 可分别绑定给 Codex 和 Claude Code；两者互不联动。Runner 行只展示当前最终映射，点击「模型映射」会打开独立编辑窗口。
 - 编辑窗口会用这条 Copilot 凭证获取可用模型列表。每个槽位都可从列表选择或手动输入；留空则采用界面显示的建议值。映射保存在这一条 Runner 绑定上，因此项目、group、系统层，以及 Codex、Claude Code 之间都不会串用。
 - Copilot 新绑定或「恢复建议值」不会再读取旧部署文件的模型映射；任务和交互会话启动时都使用本次绑定账号的模型目录校验，不受旧部署账号目录影响。目录成功返回但没有可用聊天模型时，会在启动前拒绝；目录暂时读取失败时保留原有的兼容启动行为。
+- 系统认证概览会按各 Runner 实际绑定的账号校验模型。升级后若需编辑旧通配绑定的 Copilot 映射，请到「Runner 凭证路由」分别绑定所用的 Runner，再设置各自的映射。
 - Copilot 的每个实际注入槽位都必须在账号目录中，包括 Claude 的主模型、Haiku、Sonnet、Opus。报错会指出不可用的模型；可在「模型映射」中将相应槽位改为账号支持的模型。
 - 自定义 Provider 也使用同一个独立「模型映射」窗口；模型为必填。Runner 主界面只显示最终结果，目录不可用时仍可手动输入模型 ID。
 - 映射保存期间不能取消或按 Escape 关闭窗口；请等待保存结果后再切换凭证。

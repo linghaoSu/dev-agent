@@ -11,7 +11,6 @@ import {
   copilotEffectiveModels,
   copilotModelSlotsForAgent,
   copilotPrimaryModel,
-  getCopilotModelSelection,
   providerResolvedFromTask,
   type ProviderConfigInput,
 } from "./provider-config.ts";
@@ -272,6 +271,7 @@ export interface SystemCredentialRoute {
   method: CredentialMethod;
   /** Provider model already supplied by the winning runner binding. */
   model?: string;
+  modelMapping?: Record<string, string>;
   verification?: SystemCredentialVerification;
 }
 
@@ -304,7 +304,7 @@ export async function getAuthSourcesOverview(input: {
    * overview is the console's polling endpoint: a GitHub outage must degrade
    * the model list, not the whole认证来源 page.
    */
-  copilotCatalog?: () => Promise<CopilotModelCatalog>;
+  copilotCatalog?: (credentialId: string) => Promise<CopilotModelCatalog>;
   /** Read the model choice the same way a launch does, so the console cannot show a value tasks will not get. */
   systemPreference?: SystemPreferenceSource;
   /**
@@ -320,23 +320,29 @@ export async function getAuthSourcesOverview(input: {
    */
   operatorDetail?: boolean;
 }): Promise<AuthSourcesOverview> {
-  const [statuses, models, copilotOverrides, copilot, opencodeCatalog] =
-    await Promise.all([
-      getAgentAuthStatuses(input.config),
-      resolveModelSelection(input.systemPreference ?? {}, input.providerInput),
-      getCopilotModelSelection(input.providerInput),
-      copilotWithCatalog(input.copilotStatus, input.copilotCatalog),
-      readOpencodeCatalog(input.providerInput.providerAuthDir),
-    ]);
-  const catalogIds = copilot.catalog ? new Set(copilot.catalog.models.map((model) => model.id)) : undefined;
-  // Routing is decided by credential bindings only; the snapshot also carries
-  // the winning row's verdict.
-  const systemCredentialRoutes = await readSystemCredentialRoutes(input.credentialVerification?.systemCredentialRoutes);
+  const [statuses, models, opencodeCatalog, systemCredentialRoutes] = await Promise.all([
+    getAgentAuthStatuses(input.config),
+    resolveModelSelection(input.systemPreference ?? {}, input.providerInput),
+    readOpencodeCatalog(input.providerInput.providerAuthDir),
+    readSystemCredentialRoutes(input.credentialVerification?.systemCredentialRoutes),
+  ]);
+  const credentialIds = new Set(Object.values(systemCredentialRoutes)
+    .flatMap(route => route?.method === "copilot" ? [route.credentialId] : []));
+  const readCatalog = input.copilotCatalog;
+  const catalogs = new Map(await Promise.all([...credentialIds].map(async id =>
+    [id, await copilotWithCatalog(readCatalog && (() => readCatalog(id)))] as const)));
+  const copilot = {
+    ...input.copilotStatus,
+    ...(catalogs.size === 1 ? catalogs.values().next().value : {}),
+  };
   const agents = AUTH_CONFIGURABLE_AGENTS.map((agent): AuthSourceEntry => {
     const status = statuses.find((item) => item.agent === agent);
     const systemRoute = systemCredentialRoutes[agent];
     const viaCopilot = systemRoute?.method === "copilot";
     const nativeConfigured = Boolean(status?.configured);
+    const catalog = viaCopilot ? catalogs.get(systemRoute.credentialId)?.catalog : undefined;
+    const catalogIds = catalog ? new Set(catalog.models.map(model => model.id)) : undefined;
+    const copilotOverrides = viaCopilot && systemRoute.modelMapping ? { [agent]: systemRoute.modelMapping } : {};
     return {
       agent,
       source: systemRoute ? sourceForSystemRoute(systemRoute.method) : "none",
@@ -439,19 +445,15 @@ function effortOptionsFor(
   return catalog.models.find((entry) => entry.id === model)?.variants ?? [];
 }
 
-/** Never lets a catalog failure fail the overview; only connected accounts have one. */
+/** Its bound account's catalog can be unavailable while the rest of the overview remains readable. */
 async function copilotWithCatalog(
-  status: CopilotStatus,
   load: (() => Promise<CopilotModelCatalog>) | undefined,
-): Promise<AuthSourcesOverview["copilot"]> {
-  if (!status.connected || !load) {
-    return status;
-  }
+): Promise<Pick<AuthSourcesOverview["copilot"], "catalog" | "catalogError">> {
+  if (!load) return {};
   try {
-    return { ...status, catalog: await load() };
+    return { catalog: await load() };
   } catch (error) {
     return {
-      ...status,
       catalogError: error instanceof Error && error.message
         ? `无法获取 Copilot 模型目录：${error.message}`
         : "无法获取 Copilot 模型目录",

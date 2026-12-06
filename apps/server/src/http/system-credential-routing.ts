@@ -85,6 +85,7 @@ export function createSystemCredentialRouting({ config, store, userAuth, launchG
         credentialId: resolved.credentialId,
         method: resolved.method,
         ...(resolved.modelMapping?.model ? { model: resolved.modelMapping.model } : {}),
+        ...(resolved.modelMapping ? { modelMapping: resolved.modelMapping } : {}),
         ...(row?.verifiedOk !== undefined
           ? {
             verification: {

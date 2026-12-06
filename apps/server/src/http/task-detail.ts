@@ -14,7 +14,7 @@ import type { ServerAppDependencies } from "../app.ts";
 import { dockerPlaywrightPreviewUrl, usesDockerPlaywright } from "../docker-playwright-preview.ts";
 import { browserArtifactsWithUrls, browserPreviewUrlForTask, openBrowserArtifactFile, readBrowserArtifacts, resolveBrowserTaskArtifactDir } from "../browser-artifacts.ts";
 import { codexHistoryDirForTask } from "../codex-history-dir.ts";
-import { readCodexSubagentThreads } from "../codex-subagent-history.ts";
+import { readCodexSubagentThreads } from "../agents/codex/subagent-history.ts";
 import { browserTaskArtifactDirCandidates } from "../runner-options.ts";
 import { runnerContextReuseFromPayload } from "../context-reuse.ts";
 import { SessionActionError, type TaskSnapshotStore } from "../store.ts";

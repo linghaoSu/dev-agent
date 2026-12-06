@@ -14,7 +14,7 @@ import { runnerEnvForMergeRequest, runnerExecutableMounts, credentialContainerDi
 import { credentialHostDir } from "../credential-dirs.ts";
 import { verificationTextFor } from "../credential-verify.ts";
 import { ProviderAuthError, isProviderConfigurableAgent, type CopilotAuthManager } from "../provider-auth.ts";
-import { providerConfigInput, setCopilotModelSelection } from "../provider-config.ts";
+import { applyCopilotModelPatch, providerConfigInput } from "../provider-config.ts";
 import { parseOpencodeModelsVerbose, writeOpencodeCatalog, type OpencodeCatalog } from "../opencode-catalog.ts";
 import type { CredentialMethod } from "../store.ts";
 import type { CredentialVerification } from "./credential-verification.ts";
@@ -33,7 +33,7 @@ export interface AuthSourceRouteDeps {
   resolveSystemCredentialRoute(
     agent: AuthConfigurableAgent,
     methods?: readonly CredentialMethod[],
-  ): Promise<{ credentialId: string; bindingId: string } | undefined>;
+  ): Promise<{ credentialId: string; bindingId: string; method: CredentialMethod } | undefined>;
   systemCredentialRoutes(): Promise<Partial<Record<AuthConfigurableAgent, SystemCredentialRoute>>>;
   verifyCredentialById: CredentialVerification["verifyCredentialById"];
   runNativeProbe: CredentialVerification["runNativeProbe"];
@@ -170,7 +170,7 @@ export function registerAuthSourceRoutes(fastify: FastifyInstance, {
     providerInput: providerConfigInput(config),
     systemPreference,
     copilotStatus: await copilotAuth.status(),
-    copilotCatalog: () => copilotAuth.listModels(),
+    copilotCatalog: credentialId => copilotAuth.listModelsForCredential(credentialId),
     credentialVerification: { systemCredentialRoutes },
     operatorDetail,
     readOnly,
@@ -242,10 +242,8 @@ export function registerAuthSourceRoutes(fastify: FastifyInstance, {
     }
   });
 
-  // Per-slot model mapping for the copilot route. Overrides are applied at the
-  // NEXT launch; ids are not validated against the catalog (the CLI reports a
-  // bad id), the same as native default models, which are written through
-  // PUT /api/preferences/system.
+  // Keep the operator endpoint compatible with the current system binding.
+  // The binding-specific editor uses the same stored model mapping.
   fastify.put("/api/auth-sources/:agent/copilot-models", async (request, reply) => {
     if (!requireAgentAuthManager(request, reply)) return reply;
     const agent = (request.params as { agent: string }).agent;
@@ -258,12 +256,14 @@ export function registerAuthSourceRoutes(fastify: FastifyInstance, {
       return reply.code(400).send({ error: "models must be an object or null" });
     }
     try {
-      const overrides = await setCopilotModelSelection(
-        providerConfigInput(config),
-        agent,
-        models as Record<string, string | null> | null,
-      );
-      const stored = overrides[agent] ?? {};
+      const route = await resolveSystemCredentialRoute(agent);
+      const binding = route && await store.getCredentialBinding(route.bindingId);
+      if (route?.method !== "copilot" || !binding || binding.runnerAgent !== agent) {
+        throw new ProviderAuthError(409, "请先在「Runner 凭证路由」为此 Runner 绑定 GitHub Copilot 凭证");
+      }
+      const stored = applyCopilotModelPatch(agent, binding.modelMapping ?? {}, models as Record<string, unknown> | null);
+      const updated = await store.updateCredentialBindingModelMapping(binding.id, stored, { modelMapping: binding.modelMapping });
+      if (!updated) throw new ProviderAuthError(409, "模型映射已变更，请刷新后重试");
       const summary = Object.keys(stored).length > 0
         ? Object.entries(stored).map(([key, value]) => `${key}=${value}`).join(",")
         : "default";

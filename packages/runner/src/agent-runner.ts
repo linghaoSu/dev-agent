@@ -226,6 +226,8 @@ export interface RetainedContainerExecution {
   bindEngineExec?: boolean;
   /** Original owner's redactor for the complete private receipt. */
   receiptRedactor?: { redact(text: string): string };
+  receiptRedaction?: { secrets: string[]; patterns: boolean };
+  detachCaptureOnAbort?: () => boolean;
   beforeRetainedDispatch?: (identity: {
     containerId: string;
     imageId: string;

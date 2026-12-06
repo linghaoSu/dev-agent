@@ -23,7 +23,7 @@ import {
 import type { TaskHandlerRegistry } from "./task-handlers.ts";
 import { applyTaskPrecheck, runLaneTask, type LaneTaskRunnerDeps } from "./lane-task-runner.ts";
 import type { AgentInputWriter, AgentMainRoundInput, AgentRoundOutcome, AgentRoundRunner, AgentTaskContext, AgentTaskHandler } from "./ports/task-handler.ts";
-import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./codex-session-history.ts";
+import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./agents/codex/session-history.ts";
 import { decideRunnerRoute, hasControlledAxRolloutRoute, isAxMergeRequestAsk, payloadWithRunnerRoute, savedRunnerRoute, type RunnerRoute } from "./runner-route.ts";
 import { backendSupport } from "./trigger-backend-support.ts";
 import { mergeRunnerContextReusePayload, NATIVE_RESUME_FALLBACK_PREFIX, runnerContextReuseFromPayload, type NativeResumeStatus, type PlanRevisionContext, type ResolvedPlanRevisionContext, type ResolvedRunnerContextReuse, type RunnerContextReuse } from "./context-reuse.ts";
@@ -101,7 +101,7 @@ import {
   RUNNER_PROXY_TOKEN_FILE_LABEL,
 } from "./proxy-token-file.ts";
 import type { ResolvedRunPreference } from "./preference-resolver.ts";
-import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreferenceFromTask, mergeProviderResolvedPayload, preferenceRecordFromLaunch, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ProviderLaunchResult, withCodexApiKeyGateway } from "./provider-config.ts";
+import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreferenceFromTask, legacyCopilotProxyToken, mergeProviderResolvedPayload, preferenceRecordFromLaunch, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ProviderLaunchResult, withCodexApiKeyGateway } from "./provider-config.ts";
 import { getAgentAuthStatuses } from "./agent-auth.ts";
 import { CopilotAuthManager, CopilotUnreachableError, ProviderAuthError } from "./provider-auth.ts";
 import { extractRunnerFailureHint } from "./runner-failure-hint.ts";
@@ -147,7 +147,7 @@ import { isDueReportSend, isReportFailureStatus, isReportSuccessStatus, isReport
 import { actorOAuthExpiredComment, actorOAuthPromptComment, actorOAuthTimeoutComment, actorOAuthUnavailableComment } from "./worker-support/actor-oauth.ts";
 import { GitLabUserAuthUnavailableError, hasReadScope } from "./http/gitlab-user-auth.ts";
 import { REPORTER_ACCESS } from "./http/route-access.ts";
-import { AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, axPublicMrQuestionEvidenceHash, axPublicMrQuestionFromTask, matchesAxPublicMrQuestionCommand } from "./ax-public-mr-question.ts";
+import { AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, axPublicMrQuestionEvidenceHash, axPublicMrQuestionFromTask, matchesAxPublicMrQuestionCommand } from "./review-question/public-task.ts";
 import type { AxPublishedReviewEvidence } from "./runtime/ax/review/ax-mr-ask-published-review.ts";
 // Type-only: the controlled modules are imported dynamically on the AX path, so
 // a Docker Worker never loads them.
@@ -742,16 +742,17 @@ export class Worker {
     };
   }
 
-  private redactorFor(extraSecrets: Array<string | undefined>): SecretRedactor {
-    const extras = extraSecrets.filter((secret): secret is string => Boolean(secret));
-    return extras.length === 0
-      ? this.baseRedactor
-      : createSecretRedactor([
-        this.config.gitlabToken,
-        this.config.providerProxyToken,
-        ...secretIntegrationValues(this.config.integrationParams),
-        ...extras,
-      ]);
+  private taskRedactionSecrets(extras: Array<string | undefined>): string[] {
+    return [
+      this.config.gitlabToken,
+      this.config.providerProxyToken,
+      ...secretIntegrationValues(this.config.integrationParams),
+      ...extras,
+    ].filter((secret): secret is string => Boolean(secret));
+  }
+
+  private redactorFor(extras: Array<string | undefined>): SecretRedactor {
+    return extras.length === 0 ? this.baseRedactor : createSecretRedactor(this.taskRedactionSecrets(extras));
   }
 
   /**
@@ -1708,7 +1709,7 @@ export class Worker {
             throw new Error(failure);
           }
           // A launch without a scoped credential may still use the legacy route.
-          const token = state.issuedProxyToken?.token ?? this.config.providerProxyToken;
+          const token = state.issuedProxyToken?.token ?? legacyCopilotProxyToken(this.config);
           const tokenDelivery = issuingDelivery ?? credentialDelivery;
           const delivery = !tokenDelivery ? "env" : tokenDelivery.deliveryFor({
             capability: proxyTokenCapability,
@@ -2162,7 +2163,14 @@ export class Worker {
             issuedToken && options.env?.OPENAI_API_KEY === issuedToken ? state.persistRedactor : undefined;
           return this.runner.executePromptInContainer({ ...options, containerName,
             bindEngineExec: coldReview,
-            ...(receiptRedactor ? { receiptRedactor } : {}),
+            ...(receiptRedactor ? {
+              receiptRedactor,
+              receiptRedaction: {
+                secrets: this.taskRedactionSecrets([...state.actorTokensForRedaction, ...state.credentialSecretsForRedaction]),
+                patterns: patternRedactionEnabled(this.config),
+              },
+              detachCaptureOnAbort: () => this.axShuttingDown && !state.runnerCancellationObserved,
+            } : {}),
             beforeRetainedDispatch: async ({ containerId, imageId, engine }) => {
               const current = await this.ensureTaskRunnableForRunner(launchTask, runOwner);
               return Boolean(workspacePath && headSha && current.containerId === containerName &&

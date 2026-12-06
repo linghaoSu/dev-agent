@@ -3,7 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { appendFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
@@ -26,11 +26,13 @@ import type { AgentLog } from "../../packages/shared/src/types.ts";
 import { enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 import { startIssueGitLab } from "../docker-issue-plan/gitlab.mts";
+import { assertRecoveredReviewOutcome } from "../incremental-review-parity/recovery-outcome.mts";
 import { dropRetainedStartReply } from "./start-reply-loss.mts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const databaseUrl = process.env.DATABASE_URL;
 const baseImage = process.env.FIXTURE_RUNNER_IMAGE;
+const workerImage = process.env.FIXTURE_SERVER_IMAGE;
 assert(databaseUrl && new URL(databaseUrl).hostname === "127.0.0.1");
 assert(baseImage && /^ghcr\.io\/linghaosu\/dev-agent-runner@sha256:[a-f0-9]{64}$/.test(baseImage));
 const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
@@ -223,11 +225,12 @@ async function observe<T>(label: string, read: () => Promise<T | undefined>): Pr
 
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
 
-async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "start-reply-loss" | "receipt-recover" | "receipt-closed") {
+async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "start-reply-loss" | "receipt-recover" | "receipt-closed" | "capture-recover") {
   const complete = mode === "complete";
   const interruptedConnection = mode === "stream-loss" || mode === "start-reply-loss";
-  const receipt = mode === "receipt-closed" ? "closed" : mode === "receipt-recover" ? "recover" : undefined;
-  const iid = receipt === "closed" ? 4 : receipt === "recover" ? 3 : mode === "start-reply-loss" ? 6 : mode === "stream-loss" ? 5 : complete ? 2 : 1;
+  const delegated = mode === "capture-recover";
+  const receipt = mode === "receipt-closed" ? "closed" : mode === "receipt-recover" || delegated ? "recover" : undefined;
+  const iid = delegated ? 7 : receipt === "closed" ? 4 : receipt === "recover" ? 3 : mode === "start-reply-loss" ? 6 : mode === "stream-loss" ? 5 : complete ? 2 : 1;
   const root = await realpath(await mkdtemp(join(tmpdir(), "retained-worker-")));
   const gitRoot = join(root, "git");
   await mkdir(gitRoot);
@@ -235,6 +238,26 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
   const git = await startIssueGitLab(gitRoot, true, iid);
   const image = "dev-agent-retained-worker:fixture";
   const children = new Set<ReturnType<typeof spawn>>();
+  const containers = new Set<string>();
+  const home = join(root, "home");
+  const startService = async (name: string, command: string[], env: NodeJS.ProcessEnv) => {
+    assert(workerImage && /^dev-agent-retained-server:[a-f0-9]{40}$/.test(workerImage));
+    const container = `${basename(root)}-${name}`;
+    const socket = await lstat("/var/run/docker.sock");
+    containers.add(container);
+    const child = spawn("docker", ["run", "--rm", "--name", container, "--network", "host",
+      "--user", `${process.getuid?.()}:${process.getgid?.()}`, "--group-add", String(socket.gid),
+      "--mount", `type=bind,source=${root},target=${root}`,
+      "--mount", "type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock",
+      "--mount", `type=bind,source=${resolve("fixtures")},target=/app/fixtures,readonly`,
+      "--mount", `type=bind,source=${resolve("tests/helpers")},target=/app/tests/helpers,readonly`,
+      "--env", "DATABASE_URL", "--env", "WORKSPACE_ROOT", "--env", "FIXTURE_RUNNER_IMAGE",
+      "--env", "GITHUB_ACTIONS", "--env", "HOME", "--workdir", "/app/apps/server",
+      workerImage, "node", "--import", "tsx", ...command],
+    { env: { ...process.env, ...env, HOME: home }, stdio: ["ignore", "inherit", "inherit"] });
+    const exit = once(child, "exit").finally(() => containers.delete(container));
+    return { child, container, exit };
+  };
   try {
     execFileSync("docker", ["build", "--network", "none", "-t", image, "-f", "-", "fixtures/docker-retained-worker"], {
       input: `FROM ${baseImage}\nCOPY codex.mjs /opt/retained-fixture/codex.mjs\n`, timeout: 90_000, stdio: ["pipe", "inherit", "inherit"],
@@ -245,14 +268,26 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
       mergeRequest: { iid, sourceBranch: "feature", targetBranch: "main", title: "Synthetic retained review" },
       triggerActor: { gitlabUserId: 1, username: "fixture" }, payload: { object_kind: "merge_request" }, headSha: git.head,
     });
-    const start = (mode: string) => {
+    const start = async (mode: string) => {
+      if (delegated) return startService(mode, ["/app/fixtures/docker-retained-worker/reclaim.mts", root, git.origin, image, task.id, mode], {});
       const child = spawn(process.execPath, ["--import", "tsx", process.argv[1]!, root, git.origin, image, task.id, mode],
         { stdio: mode === "receipt-owner" ? ["ignore", "inherit", "inherit", "ipc"] : ["ignore", "inherit", "inherit"] });
       children.add(child);
       const exit = once(child, "exit").finally(() => children.delete(child));
-      return { child, exit };
+      return { child, exit, container: undefined };
     };
-    const first = start(receipt ? "receipt-owner" : interruptedConnection ? mode : "enqueue");
+    let captureContainer: string | undefined;
+    if (delegated) {
+      await mkdir(home);
+      const workspaceRoot = join(root, "workspaces");
+      const capture = await startService("capture", ["src/runtime/docker/retained-exec-capture-service.ts"], { WORKSPACE_ROOT: workspaceRoot });
+      captureContainer = capture.container;
+      await observe("production capture socket", async () => {
+        assert(capture.child.exitCode === null && capture.child.signalCode === null, "Capture service exited before listening");
+        return (await lstat(join(workspaceRoot, ".docker-retained-exec-v2", "capture.sock")).catch(() => undefined))?.isSocket() || undefined;
+      });
+    }
+    const first = await start(receipt ? "receipt-owner" : interruptedConnection ? mode : "enqueue");
     const original = await observe("first retained launch", async () => {
       assert((first.child.exitCode === null || interruptedConnection && first.child.exitCode === 0) && first.child.signalCode === null,
         `First Worker exited before binding the retained execution (${first.child.exitCode ?? first.child.signalCode})`);
@@ -276,27 +311,45 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
     });
     assert.match(original.lines, /^[1-9][0-9]* [a-f0-9]{40}$/);
     if (receipt) {
-      const [binding] = await db.$queryRaw<Array<{ execId: string; commandHash: string }>>`SELECT
+      const [binding] = await db.$queryRaw<Array<{ execId: string; commandHash: string; delegated: boolean }>>`SELECT
         "dockerRetainedExecutionJson"->>'execId' AS "execId",
-        "dockerRetainedExecutionJson"->>'commandHash' AS "commandHash"
+        "dockerRetainedExecutionJson"->>'commandHash' AS "commandHash",
+        "dockerRetainedExecutionJson" ? 'captureDispatched' AS delegated
         FROM "Task" WHERE id = ${task.id} AND "runOwner" = ${original.owner}`;
       assert(binding && /^[a-f0-9]{64}$/.test(binding.execId));
+      assert.equal(binding.delegated, delegated);
       const engine = createLocalDockerControlledDriver("/var/run/docker.sock");
       const started = await engine.inspectExec(binding.execId);
       assert.equal(started.ID, binding.execId);
       assert.equal(started.ContainerID, original.id);
       assert.equal(started.Running, true);
       assert.equal(retainedExecCommandHash([started.ProcessConfig.entrypoint, ...started.ProcessConfig.arguments]), binding.commandHash);
-      const sealed = once(first.child, "message", { signal: AbortSignal.timeout(35_000) });
-      docker("exec", original.id, "touch", "/tmp/retained-worker-release");
-      const [message] = await sealed;
-      assert.equal(message, "receipt-sealed");
+      const spoolFile = join(root, "workspaces", ".docker-retained-exec-v2", `${binding.execId}.json`);
+      const liveLogs = async () => (await store.getLogs(task.id)).filter(log => log.stream === "stdout" || log.stream === "stderr");
+      let originalLogs: AgentLog[] | undefined;
+      if (delegated) {
+        originalLogs = await observe("live output from capture service", async () => {
+          const logs = await liveLogs();
+          if (logs.some(log => log.stream === "stderr" && log.message.includes("retained fixture reached synthetic command"))) return logs;
+        });
+        assert(first.container && captureContainer);
+        const captureId = docker("inspect", "--format", "{{.Id}}", captureContainer);
+        docker("kill", "--signal", "KILL", first.container);
+        assert.deepEqual(await first.exit, [137, null]);
+        assert.equal(docker("ps", "-q", "--no-trunc", "--filter", `id=${captureId}`), captureId);
+        assert.deepEqual(await engine.inspectExec(binding.execId), started);
+        docker("exec", original.id, "touch", "/tmp/retained-worker-release");
+        await observe("receipt published after original Worker exited", () => readFile(spoolFile).catch(() => undefined));
+      } else {
+        const sealed = once(first.child, "message", { signal: AbortSignal.timeout(35_000) });
+        docker("exec", original.id, "touch", "/tmp/retained-worker-release");
+        const [message] = await sealed;
+        assert.equal(message, "receipt-sealed");
+      }
       const stopped = await engine.inspectExec(binding.execId);
       assert.equal(stopped.ID, started.ID);
       assert.equal(stopped.ContainerID, started.ContainerID);
       assert.equal(stopped.Running, false);
-      assert.equal(stopped.ExitCode, 0);
-      const spoolFile = join(root, "workspaces", ".docker-retained-exec-v2", `${binding.execId}.json`);
       const sealedBytes = await readFile(spoolFile);
       const proof = JSON.parse(sealedBytes.toString("utf8"));
       assert.equal(proof.version, 2);
@@ -311,16 +364,17 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
       await assembly.reapTerminalReceipts();
       assert.deepEqual(await readFile(spoolFile), sealedBytes);
 
-      const liveLogs = async () => (await store.getLogs(task.id)).filter(log => log.stream === "stdout" || log.stream === "stderr");
-      const originalLogs = await observe("original live stdout and stderr persisted", async () => {
+      originalLogs ??= await observe("original live stdout and stderr persisted", async () => {
         const logs = await liveLogs();
         const stdout = logs.filter(log => log.stream === "stdout").map(log => log.message).join("");
         const stderr = logs.filter(log => log.stream === "stderr").map(log => log.message).join("");
         if (stdout.includes("Synthetic retained review complete.") && stdout.trimEnd().endsWith("}}") &&
             stderr.includes("retained fixture reached synthetic command")) return logs;
       });
-      first.child.kill("SIGKILL");
-      assert.deepEqual(await first.exit, [null, "SIGKILL"]);
+      if (!delegated) {
+        first.child.kill("SIGKILL");
+        assert.deepEqual(await first.exit, [null, "SIGKILL"]);
+      }
       assert.equal((await db.task.updateMany({ where: { id: task.id, runOwner: original.owner, status: "RUNNING" },
         data: { runClaimUntil: new Date(0) } })).count, 1);
       if (receipt === "closed") {
@@ -328,11 +382,12 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
         assert(current?.project.id === 1 && current.mergeRequest?.iid === iid && current.status === "RUNNING");
         assert.equal((await store.closeMergeRequestLifecycle(current.project.id, iid))?.status, "CLOSED");
       }
-      const replacement = start(receipt === "closed" ? "receipt-closed" : "receipt-recover");
+      const replacement = await start(receipt === "closed" ? "receipt-closed" : "receipt-recover");
       await observe("recovered receipt report", async () => replacement.child.exitCode ?? undefined);
       assert.deepEqual(await replacement.exit, [0, null]);
       const finalized = await store.getTask(task.id);
       if (receipt === "closed") {
+        assert.equal(stopped.ExitCode, 0);
         assert.equal(finalized?.status, "CANCELLED");
         assert.equal(await db.dockerRetainedReviewTranscript.count({ where: { taskId: task.id } }), 0);
         await assert.rejects(readFile(spoolFile), { code: "ENOENT" });
@@ -341,10 +396,10 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
         console.log("Retired the sealed receipt of a reclaimed Docker review whose merge request closed");
         return;
       }
-      assert(finalized?.status === "COMPLETED");
-      assert.equal(finalized.reportStatus, "REPORTED");
       const reports = (await readFile(join(root, "recovered-report.jsonl"), "utf8")).trim().split("\n");
-      assert.equal(reports.length, 1);
+      assertRecoveredReviewOutcome({
+        task: finalized, taskId: task.id, headSha: git.head, originalExitCode: stopped.ExitCode, reportCount: reports.length,
+      });
       const reportLogs = JSON.parse(reports[0]!) as AgentLog[];
       assert.deepEqual(reportLogs.map(log => [log.stream, log.message]), [
         ["stdout", Buffer.from(proof.stdout.encoded, "base64").toString("utf8")],
@@ -366,7 +421,9 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
       await assembly.reapTerminalReceipts();
       await assert.rejects(readFile(spoolFile), { code: "ENOENT" });
       console.log("Reaped a sealed receipt left behind after durable task completion");
-      console.log("Opt-in Worker reclaimed one sealed Engine Exec, reconciled one redacted report, and released both receipts");
+      console.log(delegated
+        ? "Independent capture sealed the original ordinary Docker Exec after the first Worker container stopped and its replacement reported once"
+        : "Opt-in Worker reclaimed one sealed Engine Exec, reconciled one redacted report, and released both receipts");
       return;
     }
     if (complete) {
@@ -394,7 +451,7 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
       const logs = await store.getLogs(task.id);
       assert(!logs.some(log => log.message.includes("retained fixture reached synthetic command")));
     } else {
-      const contender = start("enqueue");
+      const contender = await start("enqueue");
       assert.deepEqual(await contender.exit, [0, null]);
       assert.equal((await store.getTask(task.id))?.runOwner, original.owner);
       first.child.kill("SIGKILL");
@@ -405,7 +462,7 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
     // Advance only the dead disposable claim, then use the ordinary recoverable-task sweep.
     assert.equal((await db.task.updateMany({ where: { id: task.id, runOwner: original.owner, status: "RUNNING" },
       data: { runClaimUntil: new Date(0) } })).count, 1);
-    const second = start("recover");
+    const second = await start("recover");
     await observe("second PostgreSQL owner", async () => {
       const current = await store.getTask(task.id);
       return current?.runOwner && current.runOwner !== original.owner ? current : undefined;
@@ -448,6 +505,9 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
       originalAlive, staleOwnerSettleRefused: true, starts: 1, checkoutPreserved: true, originalIntentPreserved: true, exactEngineExec: true,
       outcome: "retained-unconfirmed" }));
   } finally {
+    for (const container of containers) {
+      if (docker("ps", "-aq", "--filter", `name=^${container}$`)) docker("rm", "-f", container);
+    }
     await Promise.all([...children].map(async child => {
       const exit = once(child, "exit");
       child.kill("SIGKILL");
@@ -470,6 +530,7 @@ try {
     await store.createCredential(copilotCredential);
     await scenario("receipt-recover");
     await scenario("receipt-closed");
+    await scenario("capture-recover");
   }
 } finally {
   await db.$disconnect();

@@ -148,35 +148,47 @@ export function createAxSessionTerminal(input: {
       await guard();
       if (!isDeepStrictEqual(before, await wrapper())) throw new Error("AX Session terminal wrapper changed before binding");
     }
-    signal.throwIfAborted();
-    diagnostic.stage = "probe-launch";
-    const probe = await input.guest.startProcess(cp.execution.task, {
-      command: ["/usr/local/bin/node", MODULE, operation, JSON.stringify(previous ? { binding: previous.binding, pins: nextPins } : { scope, pins: nextPins })], cwd: "/workspace", timeoutMs: 15_000,
-      env: { HOME: "/workspace", PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C" },
-    }, signal);
-    diagnostic.stage = "probe-result";
-    const chunks: Buffer[] = [], errors: Buffer[] = []; let bytes = 0;
-    const observed = await input.guest.followProcess(cp.execution.task, probe.processId, { timeoutMs: 15_000, signal, onOutput: (source, b) => {
-      bytes += b.length; if (bytes > 32768) throw new Error("AX Session terminal binding evidence is too large");
-      if (source === "stderr") { if (b.length) errors.push(b); }
-      else chunks.push(b);
-    } });
-    if (observed.process.exitCode !== 0 || errors.length) {
-      const lines = Buffer.concat(errors).toString("utf8").split("\n");
-      const [reason, receipt, tail] = lines;
-      const code = /^ax_session_pty_unconfirmed (pty_[a-z0-9_]{1,50}|EACCES|EPERM|ENOENT)$/.exec(reason ?? "")?.[1];
-      const reasonOnly = lines.length === 2 && receipt === "";
-      const withChain = code === "pty_native_chain_ambiguous" && lines.length === 3 && Boolean(receipt) && tail === "";
-      if (code && (reasonOnly || withChain)) {
-        diagnostic.helperCode = code;
-        if (code === "pty_native_chain_ambiguous" && receipt) {
-          const chain = ptyChainDiagnostic(receipt);
-          if (chain) diagnostic.chain = chain;
+    async function readProbe(canRetry: boolean) {
+      signal.throwIfAborted();
+      diagnostic.stage = "probe-launch";
+      const probe = await input.guest.startProcess(cp.execution.task, {
+        command: ["/usr/local/bin/node", MODULE, operation, JSON.stringify(previous ? { binding: previous.binding, pins: nextPins } : { scope, pins: nextPins })], cwd: "/workspace", timeoutMs: 15_000,
+        env: { HOME: "/workspace", PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C" },
+      }, signal);
+      diagnostic.stage = "probe-result";
+      const chunks: Buffer[] = [], errors: Buffer[] = []; let bytes = 0;
+      const observed = await input.guest.followProcess(cp.execution.task, probe.processId, { timeoutMs: 15_000, signal, onOutput: (source, b) => {
+        bytes += b.length; if (bytes > 32768) throw new Error("AX Session terminal binding evidence is too large");
+        if (source === "stderr") { if (b.length) errors.push(b); }
+        else chunks.push(b);
+      } });
+      if (observed.process.exitCode !== 0 || errors.length) {
+        const lines = Buffer.concat(errors).toString("utf8").split("\n");
+        const [reason, receipt, tail] = lines;
+        const code = /^ax_session_pty_unconfirmed (pty_[a-z0-9_]{1,50}|EACCES|EPERM|ENOENT)$/.exec(reason ?? "")?.[1];
+        const reasonOnly = lines.length === 2 && receipt === "";
+        const withChain = code === "pty_native_chain_ambiguous" && lines.length === 3 && Boolean(receipt) && tail === "";
+        if (canRetry && observed.process.exitCode === 75 && code === "ENOENT" && reasonOnly && !chunks.length) return undefined;
+        if (code && (reasonOnly || withChain)) {
+          diagnostic.helperCode = code;
+          if (code === "pty_native_chain_ambiguous" && receipt) {
+            const chain = ptyChainDiagnostic(receipt);
+            if (chain) diagnostic.chain = chain;
+          }
         }
+        throw new Error("AX Session terminal binding is unconfirmed");
       }
-      throw new Error("AX Session terminal binding is unconfirmed");
+      return JSON.parse(Buffer.concat(chunks).toString("utf8"));
     }
-    const proof = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    let proof = await readProbe(!previous);
+    if (proof === undefined) {
+      // A descendant can disappear while the initial read-only bind enumerates /proc.
+      await delay(200, undefined, { signal });
+      diagnostic.stage = "wrapper";
+      await guard();
+      if (!isDeepStrictEqual(before, await wrapper())) throw new Error("AX Session terminal wrapper changed before binding retry");
+      proof = await readProbe(false);
+    }
     if (proof.version === 1 && proof.operation === "bind" && !previous &&
         isDeepStrictEqual(proof.result, { unavailable: "no-controlling-tty" })) {
       diagnostic.stage = "binding";

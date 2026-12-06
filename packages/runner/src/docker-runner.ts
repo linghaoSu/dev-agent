@@ -124,13 +124,26 @@ export interface RetainedDockerEngine {
     output: (stream: "stdout" | "stderr", data: Buffer) => void): Promise<void>;
 }
 
-export type ObserveBoundRetainedExec = ((identity: Readonly<{
+type RetainedExecIdentity = Readonly<{
   taskId: string;
   containerId: string;
   imageId: string;
   execId: string;
   commandHash: string;
-}>, redactor?: RetainedContainerExecution["receiptRedactor"]) => {
+}>;
+
+export interface BoundRetainedExecCapture {
+  available(): Promise<boolean>;
+  run(input: {
+    identity: RetainedExecIdentity;
+    prompt: string;
+    redaction: NonNullable<RetainedContainerExecution["receiptRedaction"]>;
+    signal: AbortSignal;
+    events: RunnerEvents;
+  }): Promise<number>;
+}
+
+export type ObserveBoundRetainedExec = ((identity: RetainedExecIdentity, redactor?: RetainedContainerExecution["receiptRedactor"]) => {
   observe(source: "stdout" | "stderr", data: Buffer): void;
   complete(exitCode: number): Promise<void>;
 } | undefined) & { requiresOriginalRedactor?: boolean };
@@ -151,6 +164,7 @@ export class DockerAgentRunner implements AgentRunner {
     private readonly runDockerCommand: (args: string[]) => Promise<string> = dockerCommand,
     private readonly retainedEngine?: RetainedDockerEngine,
     private readonly observeBoundRetainedExec?: ObserveBoundRetainedExec,
+    private readonly captureBoundRetainedExec?: BoundRetainedExecCapture,
   ) {}
 
   /**
@@ -959,16 +973,26 @@ export class DockerAgentRunner implements AgentRunner {
       if (!await options.beforeRetainedDispatch?.({ ...identity, engine: { execId, commandHash: hash } })) {
         throw new Error("Retained Docker execution dispatch was not authorized");
       }
+      const redaction = options.receiptRedaction;
+      const capture = redaction && await this.captureBoundRetainedExec?.available() ? this.captureBoundRetainedExec : undefined;
       const stream = new AbortController();
       unregister = this.registerExecution(options.taskId, { cancel: () => {
         if (stream.signal.aborted) return;
         stream.abort();
-        if (uncertainExecution) terminateContainerTask(containerId, executionNameOf(options));
+        if (uncertainExecution && !(capture && options.detachCaptureOnAbort?.())) {
+          terminateContainerTask(containerId, executionNameOf(options));
+        }
       } }, options.abortSignal);
       stream.signal.throwIfAborted();
-      const observer = this.observeBoundRetainedExec?.(
-        { ...identity, taskId: options.taskId, execId, commandHash: hash }, options.receiptRedactor,
-      );
+      const bound = { ...identity, taskId: options.taskId, execId, commandHash: hash };
+      if (capture && redaction) {
+        uncertainExecution = true;
+        const exitCode = await capture.run({ identity: bound, prompt: options.prompt, redaction, signal: stream.signal, events });
+        const result = await inspect();
+        if (result.Running || result.ExitCode !== exitCode) throw new RetainedDockerExecUnconfirmedError();
+        return exitCode;
+      }
+      const observer = this.observeBoundRetainedExec?.(bound, options.receiptRedactor);
       uncertainExecution = true;
       await engine.runAttachedOutput(execId, { stdin: options.prompt, signal: stream.signal }, (source, data) => {
         observer?.observe(source, data);

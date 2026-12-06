@@ -11,7 +11,7 @@ import {
   writeCapabilitiesFile,
 } from "./artifacts/pin.ts";
 import type { ArtifactWorkspaceCapabilities } from "./artifacts/types.ts";
-import { promoteLatestCodexExecSession } from "./codex-session-history.ts";
+import { promoteLatestCodexExecSession } from "./agents/codex/session-history.ts";
 import type { CodexGatewayHistory } from "./codex-gateway-history.ts";
 import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount } from "./codex-history-dir.ts";
 import type { AppConfig } from "./config.ts";

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { AxExecutionIdentity, RunnerExecutionCheckpoint, Task } from "@ci-agent/shared";
-import { databaseClock } from "./prisma-store.ts";
+import { databaseClock } from "../../prisma-store.ts";
 
 interface BrowserExecution {
   taskId: string;

@@ -1,5 +1,5 @@
 import { isAxMergeRequestAsk, savedRunnerRoute } from "./runner-route.ts";
-import { axPublicMrQuestionFromTask } from "./ax-public-mr-question.ts";
+import { axPublicMrQuestionFromTask } from "./review-question/public-task.ts";
 
 import { GitLabRequestError } from "@ci-agent/gitlab";
 import type {

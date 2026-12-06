@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { axPublicMrQuestionDedupeSuffix, axPublicMrQuestionFromTask } from "./ax-public-mr-question.ts";
+import { isDeepStrictEqual } from "node:util";
+import { axPublicMrQuestionDedupeSuffix, axPublicMrQuestionFromTask } from "./review-question/public-task.ts";
 import { isAxMergeRequestAsk } from "./runner-route.ts";
 import { isReportFailureStatus } from "./worker-support/report-status.ts";
 
@@ -2346,6 +2347,7 @@ export interface AgentCredentialStore {
   updateCredentialBindingModelMapping(
     id: string,
     modelMapping: Record<string, string>,
+    expected?: { modelMapping?: Record<string, string> },
   ): Promise<CredentialBindingRecord | undefined>;
   deleteCredentialBinding(id: string): Promise<boolean>;
   listCredentialBindingsByCredential(credentialId: string): Promise<CredentialBindingRecord[]>;
@@ -4037,9 +4039,11 @@ export class InMemoryStore implements TaskStore {
   async updateCredentialBindingModelMapping(
     id: string,
     modelMapping: Record<string, string>,
+    expected?: { modelMapping?: Record<string, string> },
   ): Promise<CredentialBindingRecord | undefined> {
     const current = this.credentialBindings.get(id);
     if (!current) return undefined;
+    if (expected && !isDeepStrictEqual(current.modelMapping, expected.modelMapping)) return undefined;
     const next = { ...current };
     if (Object.keys(modelMapping).length > 0) next.modelMapping = { ...modelMapping };
     else delete next.modelMapping;

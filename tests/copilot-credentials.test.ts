@@ -12,6 +12,10 @@ import {
 } from "../apps/server/src/provider-auth.ts";
 import { decrypt, encrypt } from "../apps/server/src/token-cipher.ts";
 import { registerProviderProxy } from "../apps/server/src/http/provider-proxy.ts";
+import { createProviderAssembly } from "../apps/server/src/http/provider-assembly.ts";
+import { loadConfig } from "../apps/server/src/config.ts";
+import { createCopilotCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
+import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { InMemoryStore, type AgentCredentialRecord } from "../apps/server/src/store.ts";
 
 let workDir: string;
@@ -482,6 +486,33 @@ describe("provider proxy — transitional static token (P3-5)", () => {
   function upstreamFetcher() {
     return vi.fn(async () => Response.json({ ok: true })) as unknown as typeof fetch;
   }
+
+  it("starts the scoped proxy without creating a deployment token when legacy auth is off", async () => {
+    const app = Fastify();
+    const config = loadConfig({ PROVIDER_AUTH_DIR: providerDir(), PROVIDER_PROXY_LEGACY_TOKEN: "off" });
+    const store = new InMemoryStore();
+    const credential = await seedCopilotRow(store);
+    const tokens = createProxyTaskTokenService(store);
+    const issued = await tokens.issue({ taskId: "scoped-proxy-startup", credentialId: credential.id });
+    const getBearerForCredential = vi.fn(async () => "scoped-bearer");
+    const { getBearer } = bearerStub();
+    try {
+      await createProviderAssembly({ fastify: app, config, store,
+        credentialDelivery: createCopilotCredentialDelivery({ tokens, config }),
+        injectedCopilotAuth: { getBearer, getBearerForCredential } as unknown as CopilotAuthManager,
+        modelUpstream: { fetch: upstreamFetcher(), redactionSecrets: [] },
+      });
+
+      await expect(stat(path.join(providerDir(), "proxy-token"))).rejects.toMatchObject({ code: "ENOENT" });
+      const response = await app.inject({ method: "POST", url: "/proxy/copilot/v1/responses",
+        headers: { authorization: `Bearer ${issued.token}` }, payload: {} });
+      expect(response.statusCode).toBe(200);
+      expect(getBearerForCredential).toHaveBeenCalledWith(credential.id);
+      expect(getBearer).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
 
   it("keeps accepting the static token by default and warns exactly once per process", async () => {
     const { app, deprecations } = loggingApp();

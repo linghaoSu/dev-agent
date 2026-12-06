@@ -214,6 +214,20 @@ describe("AX Session image-pinned terminal geometry", () => {
     else f.files.set(f.manifest, Buffer.from(JSON.stringify({ version: 1, backend: "ax" })));
     expect(await f.service.prepare()).toBe(false); expect(f.start).not.toHaveBeenCalled(); expect(f.save).not.toHaveBeenCalled();
   });
+  it("retries an initial PTY bind once when a proc entry disappears", async () => {
+    const f = fixture();
+    const stderr = "ax_session_pty_unconfirmed ENOENT\n";
+    f.follow.mockImplementationOnce(async (_ref, _id, options) => {
+      await options.onOutput?.("stderr", Buffer.from(stderr), { stdout: 0, stderr: stderr.length });
+      return { process: { processId: "helper", state: "PROCESS_STATE_EXITED", exitCode: 75 }, offsets: { stdout: 0, stderr: stderr.length } };
+    });
+    await expect(f.service.prepare()).resolves.toBe(true);
+    expect(f.start.mock.calls.map(([, request]) => request.command[2])).toEqual(["bind", "bind"]);
+    expect(f.guest.getProcess).toHaveBeenCalledTimes(3);
+    expect(f.saved).toHaveLength(1);
+    expect(f.saved[0]?.binding).toEqual(f.binding);
+  });
+
   it("permits fixed geometry when the original read-only bind confirms that no controlling TTY exists", async () => {
     const f = fixture();
     f.follow.mockImplementationOnce(async (_ref, _id, options) => {

@@ -177,11 +177,29 @@ export async function getCopilotModelSelection(
   return overrides;
 }
 
-/**
- * Applies a partial patch: `null` for a slot clears it, `models: null` clears
- * every slot of the agent. Read-modify-write, serialised like every other
- * shared record in providerAuthDir.
- */
+export function applyCopilotModelPatch(
+  agent: ProviderConfigurableAgent,
+  current: Record<string, string>,
+  models: Record<string, unknown> | null,
+): Record<string, string> {
+  if (models === null) return {};
+  const known = new Set(COPILOT_MODEL_SLOTS[agent].map(slot => slot.key));
+  const next = { ...current };
+  for (const [key, value] of Object.entries(models)) {
+    if (!known.has(key)) throw new ProviderAuthError(400, `Unknown model slot for ${agent}: ${key}`);
+    if (value !== null && typeof value !== "string") throw new ProviderAuthError(400, "model must be a string or null");
+    const trimmed = value?.trim();
+    if (trimmed) {
+      assertModelId(trimmed);
+      next[key] = trimmed;
+    } else {
+      delete next[key];
+    }
+  }
+  return next;
+}
+
+/** Apply the model patch to the legacy file for callers that still use it. */
 export async function setCopilotModelSelection(
   input: Pick<ProviderConfigInput, "providerAuthDir">,
   agent: ProviderConfigurableAgent,
@@ -190,35 +208,12 @@ export async function setCopilotModelSelection(
   if (!input.providerAuthDir) {
     throw new ProviderAuthError(503, "Provider credential directory is not configured on this deployment");
   }
-  const known = new Set(COPILOT_MODEL_SLOTS[agent].map((slot) => slot.key));
-  const patch: Array<[string, string | null]> = [];
-  if (models) {
-    for (const [key, value] of Object.entries(models)) {
-      if (!known.has(key)) {
-        throw new ProviderAuthError(400, `Unknown model slot for ${agent}: ${key}`);
-      }
-      if (value !== null && typeof value !== "string") {
-        throw new ProviderAuthError(400, "model must be a string or null");
-      }
-      const trimmed = value?.trim() ?? "";
-      if (trimmed) assertModelId(trimmed);
-      patch.push([key, trimmed || null]);
-    }
-  }
   const file = path.join(input.providerAuthDir, COPILOT_MODELS_FILE);
   return serializeFileWrites(file, async () => {
     const current = await getCopilotModelSelection(input);
-    if (!models) {
-      delete current[agent];
-    } else {
-      const slots = { ...(current[agent] ?? {}) };
-      for (const [key, value] of patch) {
-        if (value) slots[key] = value;
-        else delete slots[key];
-      }
-      if (Object.keys(slots).length > 0) current[agent] = slots;
-      else delete current[agent];
-    }
+    const slots = applyCopilotModelPatch(agent, current[agent] ?? {}, models);
+    if (Object.keys(slots).length > 0) current[agent] = slots;
+    else delete current[agent];
     await writeJsonFileAtomic(file, `${JSON.stringify(current, null, 2)}\n`);
     return current;
   });
@@ -302,6 +297,10 @@ export interface ProviderConfigInput {
  * behaviour; launch paths pass one so a revoked token degrades instead of
  * producing a runner that 503s.
  */
+export function legacyCopilotProxyToken(config: Pick<AppConfig, "providerProxyLegacyToken" | "providerProxyToken">): string | undefined {
+  return config.providerProxyLegacyToken === false ? undefined : config.providerProxyToken;
+}
+
 export function providerConfigInput(
   config: AppConfig,
   checkCopilotBearer?: () => Promise<CopilotBearerCheck>,
@@ -315,7 +314,7 @@ export function providerConfigInput(
     // static token either — `resolveProviderForLaunch` then degrades to the
     // native route with `proxy_token_unavailable` instead of producing runners
     // that 401 on every inference call.
-    proxyToken: config.providerProxyLegacyToken === false ? undefined : config.providerProxyToken,
+    proxyToken: legacyCopilotProxyToken(config),
     ...(checkCopilotBearer ? { checkCopilotBearer } : {}),
     ...(copilotCatalogIds ? { copilotCatalogIds } : {}),
     ...(systemPreference ? { systemPreference } : {}),
