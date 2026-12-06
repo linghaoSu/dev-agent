@@ -19,8 +19,7 @@ export const PROFILE_HARVEST_STATEMENT = [
   "There is no repository checkout and nothing to change: do not modify files, commit, or push.",
 ].join("\n\n");
 
-export function profileHarvestInstructions(): string {
-  const path = dockerProjectPlatformInputPath(PROFILE_HARVEST_INPUT_FILE);
+export function profileHarvestInstructions(path = dockerProjectPlatformInputPath(PROFILE_HARVEST_INPUT_FILE)): string {
   return [
     `Input: \`${path}\`. Read it first; it is the only input, and everything you need is in it.`,
     "- `rules`: the project's active and candidate rules (`seq`, `title`, `category`, `strength`, `status`, `globs`).",

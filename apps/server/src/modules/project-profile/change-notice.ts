@@ -136,6 +136,7 @@ export interface PreparedChangeNotice {
   dir: string;
   needsAgent: boolean;
   input?: ChangeNoticeInput;
+  inputPath?: string;
   changeSetId?: string;
   impact: { projects: number; references: number };
 }
@@ -218,8 +219,9 @@ async function prepareInDir(deps: ChangeNoticeRunDeps, task: Task, payload: Chan
       ...(item.generatedNames ? { generatedNames: item.generatedNames } : {}),
     })),
   };
-  await hostProjectPlatformInputWriter(dir, CHANGE_NOTICE_INPUT_FILE).writeInput(input);
-  return { dir, needsAgent: true, input, changeSetId: set.id, impact: { projects: totals.projects, references: totals.references } };
+  const writer = hostProjectPlatformInputWriter(dir, CHANGE_NOTICE_INPUT_FILE);
+  await writer.writeInput(input);
+  return { dir, needsAgent: true, input, inputPath: writer.path, changeSetId: set.id, impact: { projects: totals.projects, references: totals.references } };
 }
 
 export const CHANGE_NOTICE_STATEMENT = [
@@ -227,8 +229,7 @@ export const CHANGE_NOTICE_STATEMENT = [
   "There is no repository checkout and nothing to change: do not modify files, commit, or push.",
 ].join("\n\n");
 
-export function changeNoticeInstructions(): string {
-  const file = dockerProjectPlatformInputPath(CHANGE_NOTICE_INPUT_FILE);
+export function changeNoticeInstructions(file = dockerProjectPlatformInputPath(CHANGE_NOTICE_INPUT_FILE)): string {
   return [
     `Input: \`${file}\`. Read it first; it is the only input.`,
     "- `mergeRequest`: the merged MR's title and description (the author's intent; it may name replacements or a transition period).",

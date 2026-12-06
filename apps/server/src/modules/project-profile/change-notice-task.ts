@@ -55,7 +55,7 @@ export function changeNoticeTaskHandler(deps: ChangeNoticeTaskDeps): AgentTaskHa
       kit.skillBlock,
       kit.languageBlock,
       kit.statement(CHANGE_NOTICE_STATEMENT),
-      kit.track("change-notice", changeNoticeInstructions()),
+      kit.track("change-notice", changeNoticeInstructions(kit.projectInputPath)),
       kit.contractPrecedence,
     ].join("\n\n"),
 
@@ -81,6 +81,7 @@ export function changeNoticeTaskHandler(deps: ChangeNoticeTaskDeps): AgentTaskHa
       }
       return {
         state: prepared,
+        ...(prepared.inputPath ? { projectInputPath: prepared.inputPath } : {}),
         task: updated,
         release: () => removeChangeNoticeDir(prepared.dir),
         ...(prepared.needsAgent ? {} : { skipAgent: true }),

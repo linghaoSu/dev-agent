@@ -1365,3 +1365,17 @@ describe("PROFILE_HARVEST prompt", () => {
     expect(prompt.trimEnd().endsWith(blockTexts.find((entry) => entry.blockId === "contract-precedence")!.content.trimEnd())).toBe(true);
   });
 });
+
+it.each([
+  ["PROFILE_HARVEST", "profile-harvest", "harvest-input.json"],
+  ["PROFILE_CHANGE_NOTICE", "change-notice", "change-notice-input.json"],
+] as const)("renders the prepared project input path for %s", (trigger, blockId, filename) => {
+  const projectInputPath = `/workspace/task-inputs/${filename}`;
+  const { blockTexts } = buildPromptWithComposition(TRIGGER_TASK_FACTORIES[trigger](), [], undefined, undefined, undefined, [], {
+    ...MODULE_PROMPT_OPTIONS,
+    projectInputPath,
+  });
+  const block = blockTexts.find((entry) => entry.blockId === blockId)?.content;
+  expect(block).toContain(`\`${projectInputPath}\``);
+  expect(block).not.toContain(`/work/${filename}`);
+});

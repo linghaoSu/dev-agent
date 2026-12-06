@@ -1259,11 +1259,13 @@ export class Worker {
     let runnableTask = await this.ensureTaskRunnableForRunner(preparedTask, runOwner);
     // H4: a registered agent task handler builds its input here; the inline module branches below are for the rest.
     let moduleState: unknown;
+    let projectInputPath: string | undefined;
     if (agentHandler) {
       const ctx = this.agentTaskContext(runnableTask, runOwner, runnerAbortController.signal, this.runAgentInputs(admitted, state));
       // Phase 2 2.3-5c: on AX the server reads git in its own snapshot; the task's workspace is the agent's sandbox path.
       const prepared = await agentHandler.prepare({ ...ctx, workspacePath: axSnapshot?.snapshot.path ?? runnableTask.workspacePath }, this.preparation.taskHandlers!.ports);
       moduleState = prepared.state;
+      projectInputPath = prepared.projectInputPath;
       // H5a: the module's scratch directory (or the like), released in finalizeRun whatever the outcome.
       if (prepared.release) state.moduleRelease = prepared.release;
       // H5a: prepare may have rewritten the task (a change notice records its scratch directory as the workspace).
@@ -1886,6 +1888,7 @@ export class Worker {
               ...(axRebaseCandidate ? { axRebaseCandidate: true } : {}),
               // Capability modules' prompts (1.3 H7a): the agent task handlers registered for the trigger.
               modulePrompts: this.modulePrompts(),
+              ...(projectInputPath ? { projectInputPath } : {}),
               unavailableRoleSkill: this.unavailableRoleSkills.get(taskForRun.id),
               roleText: this.roleTexts.get(taskForRun.id),
               roleSkillText: this.roleSkillTexts.get(taskForRun.id),
