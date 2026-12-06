@@ -135,6 +135,7 @@ export interface PromptOptions {
    * back to the generic status prompt.
    */
   modulePrompts?: (trigger: TriggerType) => ModulePromptProvider | undefined;
+  projectInputPath?: string;
   /** `INTEGRATION_PARAM_PREFIXES`; empty means no integration parameter is recognized. */
   integrationParamPrefixes?: readonly string[];
   /** The task's slot binding resolved but could not be loaded (delisted, unsynced, version missing). */
@@ -626,6 +627,7 @@ function buildPromptInternal(
       skillBlock,
       languageBlock,
       contractPrecedence,
+      ...(options.projectInputPath ? { projectInputPath: options.projectInputPath } : {}),
       statement,
       workspaceReadyNoWorktree: () => track("workspace-ready", WORKSPACE_READY_NO_WORKTREE),
       routedSkillBlock,

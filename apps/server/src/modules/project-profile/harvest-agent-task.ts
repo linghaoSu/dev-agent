@@ -126,7 +126,7 @@ export function profileHarvestTaskHandler(deps: ProfileHarvestTaskDeps): AgentTa
       kit.skillBlock,
       kit.languageBlock,
       kit.statement(PROFILE_HARVEST_STATEMENT),
-      kit.track("profile-harvest", profileHarvestInstructions()),
+      kit.track("profile-harvest", profileHarvestInstructions(kit.projectInputPath)),
       kit.contractPrecedence,
     ].join("\n\n"),
 
@@ -141,6 +141,7 @@ export function profileHarvestTaskHandler(deps: ProfileHarvestTaskDeps): AgentTa
       }
       return {
         state: prepared,
+        projectInputPath: prepared.inputPath,
         task: updated,
         release: () => removeProfileHarvestDir(prepared.dir),
         ...(prepared.needsAgent ? {} : { skipAgent: true }),

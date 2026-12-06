@@ -49,6 +49,7 @@ export interface ProfileHarvestTaskDeps {
 export interface PreparedProfileHarvest {
   /** The scratch directory, bind-mounted at `/work`. */
   dir: string;
+  inputPath: string;
   collection: ProfileHarvestCollection;
   /** False when nothing is worth extracting: the task completes without a runner (§2.2.9). */
   needsAgent: boolean;
@@ -108,8 +109,9 @@ export async function prepareProfileHarvestRun(
   for (const note of collection.notes) await deps.log?.(`画像收集：${note}`);
   const dir = profileHarvestDir(deps.config.workspaceRoot, task.id);
   await mkdir(dir, { recursive: true });
-  await hostProjectPlatformInputWriter(dir, PROFILE_HARVEST_INPUT_FILE).writeInput(collection.input);
-  return { dir, collection, needsAgent, backfill: batch !== undefined };
+  const writer = hostProjectPlatformInputWriter(dir, PROFILE_HARVEST_INPUT_FILE);
+  await writer.writeInput(collection.input);
+  return { dir, inputPath: writer.path, collection, needsAgent, backfill: batch !== undefined };
 }
 
 /** Phase 3: the agent's final message (when one ran) → rules, statistics, state. Throws on output that does not parse. */

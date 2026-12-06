@@ -274,7 +274,7 @@ export interface AgentTaskHandler<State = unknown> extends TaskHandlerBase {
   prepare(
     ctx: TaskExecutionContext & Pick<AgentTaskContext, "agentInputs"> & { workspacePath?: string },
     ports: ModulePorts,
-  ): Promise<{ state: State; skipAgent?: boolean; task?: Task; release?(): Promise<void> }>;
+  ): Promise<{ state: State; projectInputPath?: string; skipAgent?: boolean; task?: Task; release?(): Promise<void> }>;
   /**
    * agent 正常结束（或 skipAgent）后：把结果落到模块自己的数据，并写任务终态（与 worker 现有的内联完成函数相同，H4 起平台不再另写完成状态）。
    * finalMessage 为 agent 日志里的最终消息；skipAgent 时没有。
@@ -319,6 +319,8 @@ export type TaskHandler = LaneTaskHandler | AgentTaskHandler;
  * 直接放进数组；statement、track 在调用时才追踪（id 由平台固定或须在 promptBlockIds 里声明）。只给现有模块段用到的项。
  */
 export interface PromptKit {
+  /** Input file as seen by the agent, returned by the project task's input writer. */
+  readonly projectInputPath?: string;
   /** id "header" */
   readonly header: string;
   /** id "skill-prompt" */
