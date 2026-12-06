@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import type { SecretRedactor } from "@ci-agent/shared";
+import type { AppliedReviewExecutionReceipt, ReviewExecutionReceiptResult } from "../../ports/task-execution-recovery.ts";
 import { finalizeMergeRequestReviewInTransaction, type PrismaTaskStoreClient, type PrismaTaskStoreTransactionClient } from "../../prisma-store.ts";
 import type {
   DockerRetainedExecutionIntent, FinalizeMergeRequestReviewTaskInput, FinalizeMergeRequestReviewTaskResult,
@@ -47,16 +48,15 @@ interface ReceiptConsumption {
 
 type FinalizeReview = Omit<FinalizeMergeRequestReviewTaskInput, "taskId" | "runOwner"> & { generation: number };
 type FinalizeFromExit = Pick<FinalizeReview, "generation" | "completedAt"> & { status: "FROM_EXIT" };
-type FinalizedReceipt = { status: "applied"; finalized: FinalizeMergeRequestReviewTaskResult };
 type ReceiptResult = "pending" | "fenced" | "applied";
 
 /** The callback only writes database state. On rollback, neither the receipt
  * consumption nor finalization is visible. External reporting starts after commit. */
 export function consumeRetainedExecReceipt(input: ReceiptConsumption & { finalizeReview: FinalizeReview | FinalizeFromExit }):
-  Promise<"pending" | "fenced" | FinalizedReceipt>;
+  Promise<ReviewExecutionReceiptResult>;
 export function consumeRetainedExecReceipt(input: ReceiptConsumption & { finalizeReview?: never }): Promise<ReceiptResult>;
 export async function consumeRetainedExecReceipt(input: ReceiptConsumption & { finalizeReview?: FinalizeReview | FinalizeFromExit }):
-  Promise<ReceiptResult | FinalizedReceipt> {
+  Promise<ReceiptResult | AppliedReviewExecutionReceipt> {
   const { db, intent, runOwner } = input;
   const proof = await input.receipts.read({
     taskId: intent.taskId, originalOwner: intent.runOwner, containerId: intent.containerId, imageId: intent.imageId,
@@ -82,7 +82,7 @@ export async function consumeRetainedExecReceipt(input: ReceiptConsumption & { f
   if (finalizeReview?.status === "COMPLETED" && !transcript) return "fenced";
   const expected = JSON.stringify(intent);
   const mark = JSON.stringify({ receiptDigest, exitCode: proof.exitCode });
-  return withTransactionRetry(() => db.$transaction<"applied" | "fenced" | FinalizedReceipt>(async tx => {
+  return withTransactionRetry(() => db.$transaction<"applied" | "fenced" | AppliedReviewExecutionReceipt>(async tx => {
     if (finalizeReview) {
       // Lock the bound Task before its lifecycle, as finalization writes them.
       // A missing or replaced lifecycle must never be recreated by recovery.

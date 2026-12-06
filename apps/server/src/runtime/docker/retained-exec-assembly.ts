@@ -5,6 +5,7 @@ import { isDeepStrictEqual, promisify } from "node:util";
 import { DockerAgentRunner, type ObserveBoundRetainedExec } from "@ci-agent/runner";
 import { localPrivateDockerEngineId, permitsDefaultLocalDockerEndpoint } from "@ci-agent/runner/src/docker-private-evidence.ts";
 import { inertSecretRedactor } from "@ci-agent/shared";
+import type { ReviewExecutionReceiptResult } from "../../ports/task-execution-recovery.ts";
 import { databaseClock, type PrismaTaskStoreClient } from "../../prisma-store.ts";
 import type { DockerRetainedExecutionIntent } from "../../store.ts";
 import { createLocalDockerControlledDriver } from "../../task-control-runtime.ts";
@@ -152,10 +153,10 @@ export async function prepareDockerRetainedExecAssembly(input: {
         if (binding && isDeepStrictEqual(sealed, binding)) await receipts.remove(binding);
       }
     },
-    async recover(taskId: string, runOwner: string, signal: AbortSignal) {
+    async recover(taskId: string, runOwner: string, signal: AbortSignal): Promise<ReviewExecutionReceiptResult> {
       signal.throwIfAborted();
       const bound = await readIntent(taskId, runOwner);
-      if (!bound) return "fenced" as const;
+      if (!bound) return "fenced";
       const { intent, generation } = bound;
       const completedAt = (await databaseClock(db)).toISOString();
       const result = await consumeRetainedExecReceipt({
