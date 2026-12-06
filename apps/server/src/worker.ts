@@ -3007,8 +3007,8 @@ export class Worker {
       // outlives this claim; Docker keeps fire-and-forget stops.
       if (admitted.ax) await Promise.all([watchStopped, heartbeatStopped]);
     }
+    const terminal = admitted.ax ? await this.store.getTask(task.id) : undefined;
     if (admitted.ax) {
-      const terminal = await this.store.getTask(task.id);
       if (terminal && ["CANCELLED", "SUPERSEDED"].includes(terminal.status)) {
         // Expire this claim on the database clock: the cleanup claim below is judged against it.
         if (terminal.runOwner === runOwner) {
@@ -3025,10 +3025,11 @@ export class Worker {
       }
     }
     await sweepAfterRun();
-    if (admitted.ax && admitted.agentHandler?.workspace === "snapshot" && !state.axRecovery) {
-      // Snapshot sandboxes become eligible for idle suspension only after this claim is released.
+    if (admitted.ax && !state.axRecovery &&
+        (admitted.agentHandler?.workspace === "snapshot" || terminal?.reportStatus === "SUPPRESSED")) {
+      // A status-note takeover can skip normal report settlement; release the old claim after cleanup.
       await this.store.updateTaskIfStatusAndRunOwner(taskId, "COMPLETED", runOwner, releaseProcessClaimPatch())
-        .catch(() => this.store.addLog(taskId, "system", "AX snapshot task claim release failed; idle suspension waits for expiry").catch(() => undefined));
+        .catch(() => this.store.addLog(taskId, "system", "AX completed task claim release failed; idle suspension waits for expiry").catch(() => undefined));
     }
     if (state.axRecovery) {
       // All old RPCs, checkpoint/log writes, ticks and finally cleanup have
