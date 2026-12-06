@@ -1,3 +1,4 @@
+import { expireAxOwnedTerminalClaim } from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -86,7 +87,10 @@ function productionWorker(store: InMemoryStore, config: AppConfig, runner: Docke
     log: () => undefined, gitlabClient: () => undefined, enqueueTask: () => undefined, tasks: () => undefined, harvestGitLab: () => undefined,
   }));
   const ax = extra.axRollout;
-  if (ax) ax.startTask = (input) => startAxWorkerTask(store, config, ax, input);
+  if (ax) {
+    ax.startTask = (input) => startAxWorkerTask(store, config, ax, input);
+    ax.expireOwnedTerminalClaim = (input) => expireAxOwnedTerminalClaim(ax.db, store, input);
+  }
   return workerModule.createWorkerForQueue({
     store, config, runner,
     reporter: { reportSuccess: vi.fn(async () => {}), reportFailure: vi.fn(async () => {}) } as unknown as GitLabReporter,

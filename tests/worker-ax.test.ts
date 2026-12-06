@@ -13,6 +13,7 @@ import { InMemoryStore } from "../apps/server/src/store.ts";
 import { GitLabClient, GitLabRequestError } from "../packages/gitlab/src/client.ts";
 import { AxAgentExecutionPendingError, taskAxAgentExecutionId } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
 import { runAxExecution } from "../apps/server/src/runtime/ax/execution/checkpoint.ts";
+import { expireAxOwnedTerminalClaim } from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import { prepareControlledRuntime, type ControlledRuntimeRecord } from "../apps/server/src/task-control-runtime.ts";
 import { PrismaTaskControlStore, registerTaskControlInitialTurn, claimTaskControlInitialTurn, reduceTaskControl, reduceTaskControlUsage,
   taskControlHash, type TaskControlState } from "../apps/server/src/task-control.ts";
@@ -84,6 +85,7 @@ async function fixture(trigger: "SLASH_REVIEW" | "SLASH_FIX" | "MR_FIX_PLAN_REVI
     }),
       waitForReady: vi.fn(async (metadata) => ({ metadata })) },
     workspaceConfig: { gitlabUrl: config.gitlabUrl, gitlabToken: "fixture-token", defaultBranch: "main" }, timeoutMs: 1000 } as unknown as NonNullable<WorkerPreparationDependencies["ax"]>;
+  ax.expireOwnedTerminalClaim = (input) => expireAxOwnedTerminalClaim(ax.db, store, input);
   const preparation: WorkerPreparationDependencies = {
     ax,
     contextProvider: pinned ? undefined : { getMergeRequestContext: async input => ({

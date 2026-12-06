@@ -23,7 +23,7 @@ import { ensureTaskAxControlledBackend, prepareTaskAxControlledRuntime } from ".
 import { canStopUnconfirmedAxExecution, runAxExecution, stopOwnedAxExecution, stopUnconfirmedAxExecution,
   withAxCheckpointGuest, type WithAxProjectPreparerGuest } from "./execution/checkpoint.ts";
 import { cleanupTaskAxNativeAgent, finishTaskAxWorkspaceWriter } from "./execution/ax-task-agent.ts";
-import { listAxTerminalCleanupTaskIds } from "./credentials/ax-credential-reservation.ts";
+import { expireAxOwnedTerminalClaim, listAxTerminalCleanupTaskIds } from "./credentials/ax-credential-reservation.ts";
 import type { AxControlledBackendStopAdapter } from "./task/ax-controlled-backend-stop.ts";
 import { axControlClientOptions, axGuestClientOptions } from "./client-options.ts";
 import { AxToolSandboxInvocation } from "./tool/ax-tool-sandbox-invocation.ts";
@@ -185,6 +185,7 @@ export async function createAxBackend(
       },
       finishWorkspaceWriter: (input) => finishTaskAxWorkspaceWriter({ ...input, store, db }),
       listTerminalCleanupTasks: () => listAxTerminalCleanupTaskIds(db),
+      expireOwnedTerminalClaim: (input) => expireAxOwnedTerminalClaim(db, store, input),
       cleanupTerminalExecution: ({ taskId, redactor }) =>
         cleanupTaskAxNativeAgent({ store, db, config, guest: axGuest, taskId, timeoutMs: worker.timeoutMs, redactor, backendStop: worker.backendStop,
           withProjectPreparerGuest: options.withProjectPreparerGuest }),

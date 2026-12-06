@@ -4,7 +4,8 @@ import type { AxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import type { Task } from "@ci-agent/shared";
 import { sameAxExecution } from "../execution/checkpoint.ts";
 import { AX_TERMINAL_CLEANUP_STATUSES, assertRunnerExecutionCheckpoint, hasRecoverableReportState, hasTerminalStatusNoteRecoveryState,
-  isAxTerminalCleanupStatus, type AxTerminalCleanupStatus } from "../../../store.ts";
+  isAxTerminalCleanupStatus, type AxTerminalCleanupStatus, type TaskStore } from "../../../store.ts";
+import type { TaskExecutionCleanup } from "../../../ports/task-execution-cleanup.ts";
 import { databaseClock, taskFromRow, TERMINAL_TASK_STATUSES } from "../../../prisma-store.ts";
 import { taskAxSandboxRef } from "../task/sandbox.ts";
 import { AX_SESSION_EXECUTION_PREFIX, axSessionExecutionId, axSessionStoppedForCleanup, lockOwnedAxSessionRuntime, readAxSessionCheckpoint } from "../session/runtime.ts";
@@ -101,6 +102,15 @@ export async function listAxTerminalCleanupTaskIds(db: Pick<PrismaClient, "$quer
 /** How many unfinished workspace stages one listing returns; older ones come on later sweeps, once these exit. */
 const AX_TERMINAL_UNFINISHED_WORKSPACE_LIMIT = 50;
 const AX_TERMINAL_UNREVOKED_TOKEN_LIMIT = 50;
+
+export async function expireAxOwnedTerminalClaim(
+  db: Parameters<typeof databaseClock>[0],
+  store: Pick<TaskStore, "updateTaskIfStatusAndRunOwner">,
+  { taskId, status, runOwner }: Parameters<TaskExecutionCleanup["expireOwnedTerminalClaim"]>[0],
+): Promise<void> {
+  const now = await databaseClock(db);
+  await store.updateTaskIfStatusAndRunOwner(taskId, status, runOwner, { runClaimUntil: now.toISOString() });
+}
 
 /** Separate terminal lease: never changes task status or grants StartProcess.
  * A live execution owner or another cleanup owner must finish/expire first. */
