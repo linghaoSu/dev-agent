@@ -115,11 +115,15 @@ export async function createAxBackend(
         const state = task?.runnerExecution;
         if (!task || !TERMINAL_TASK_STATUSES.some(status => status === task.status) ||
             state?.backend !== "ax" || state.revision !== expectedRevision ||
-            state.phase === "exited" || state.phase === "prepared") return false;
-        if (state.processId) await stopOwnedAxExecution(axGuest, state.execution, state.processId);
-        else if (task.status === "CANCELLED" && canStopUnconfirmedAxExecution(state)) await stopUnconfirmedAxExecution(axGuest, state.execution);
-        else throw new Error("AX start is unconfirmed; cancellation retains its reservation for reconciliation");
-        return true;
+            state.phase === "exited" || state.phase === "prepared") return { status: "not-applicable" };
+        try {
+          if (state.processId) await stopOwnedAxExecution(axGuest, state.execution, state.processId);
+          else if (task.status === "CANCELLED" && canStopUnconfirmedAxExecution(state)) await stopUnconfirmedAxExecution(axGuest, state.execution);
+          else throw new Error("AX start is unconfirmed; cancellation retains its reservation for reconciliation");
+          return { status: "stopped" };
+        } catch (cause) {
+          return { status: "unconfirmed", cause };
+        }
       },
       listTerminalCleanupTasks: () => listAxTerminalCleanupTaskIds(db),
       cleanupTerminalExecution: ({ taskId, redactor }) =>

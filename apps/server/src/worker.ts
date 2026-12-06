@@ -4670,9 +4670,16 @@ export class Worker {
         // A replacement Worker can recover this same PID; only a terminal Task
         // state authorizes stopping the remote process.
         const state = latestTask?.runnerExecution;
-        if (ax && latestTask && (await import("./prisma-store.ts")).TERMINAL_TASK_STATUSES.some((status) => status === latestTask.status) &&
-            state && await ax.cancelSavedProcess(taskId, state.revision)) {
-          await this.store.addLog(taskId, "system", "AX remote process stop confirmed; terminal credential cleanup still requires reconciliation");
+        if (ax && latestTask && state &&
+            (await import("./prisma-store.ts")).TERMINAL_TASK_STATUSES.some((status) => status === latestTask.status)) {
+          const outcome = await ax.cancelSavedProcess(taskId, state.revision);
+          if (outcome.status === "stopped") {
+            await this.store.addLog(taskId, "system", "AX remote process stop confirmed; terminal credential cleanup still requires reconciliation");
+          } else if (outcome.status === "unconfirmed") {
+            const message = privateQuestion ? "Private AX remote process stop is unconfirmed" :
+              `AX remote process stop is unconfirmed: ${this.persistRedactorFor([ax.workspaceConfig.gitlabToken]).redact(messageFromError(outcome.cause))}`;
+            await this.store.addLog(taskId, "system", message).catch(() => undefined);
+          }
         }
       } catch (error) {
         await this.store.addLog(

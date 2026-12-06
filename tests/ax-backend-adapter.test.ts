@@ -106,7 +106,7 @@ describe("Worker's saved process cancellation adapter", () => {
 
   it("stops the frozen sandbox and process of the exact terminal checkpoint with task control disabled", async () => {
     const { read, cancel } = await fixture(terminal);
-    await expect(cancel()).resolves.toBe(true);
+    await expect(cancel()).resolves.toEqual({ status: "stopped" });
     expect(read).toHaveBeenCalledOnce();
     expect(read).toHaveBeenCalledWith(terminal.id);
     expect(h.guestStopProcess).toHaveBeenCalledOnce();
@@ -123,7 +123,7 @@ describe("Worker's saved process cancellation adapter", () => {
     ["exited", { ...terminal, runnerExecution: { ...checkpoint, phase: "exited" as const, exitCode: 0 } }],
   ] as const)("does not stop a process when the current row is %s", async (_case, row) => {
     const { cancel } = await fixture(row);
-    await expect(cancel()).resolves.toBe(false);
+    await expect(cancel()).resolves.toEqual({ status: "not-applicable" });
     expect(h.guestStopProcess).not.toHaveBeenCalled();
     expect(h.stopTaskBackend).not.toHaveBeenCalled();
   });
@@ -131,7 +131,9 @@ describe("Worker's saved process cancellation adapter", () => {
   it("preserves the unknown Start failure until cleanup can reconcile it", async () => {
     const { cancel } = await fixture({ ...terminal, runnerExecution: { ...checkpoint,
       phase: "unconfirmed", processId: undefined } });
-    await expect(cancel()).rejects.toThrow("AX start is unconfirmed; cancellation retains its reservation for reconciliation");
+    await expect(cancel()).resolves.toMatchObject({
+      status: "unconfirmed", cause: { message: "AX start is unconfirmed; cancellation retains its reservation for reconciliation" },
+    });
     expect(h.guestStopProcess).not.toHaveBeenCalled();
   });
 });
