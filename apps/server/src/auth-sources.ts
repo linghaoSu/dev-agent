@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { AUTH_CONFIGURABLE_AGENTS, getAgentAuthStatuses, type AgentAuthStatus, type AuthConfigurableAgent } from "./agent-auth.ts";
+import { AUTH_CONFIGURABLE_AGENTS, type AgentAuthStatus, type AuthConfigurableAgent } from "./agent-auth.ts";
 import { ProviderAuthError, isProviderConfigurableAgent, type CopilotModelCatalog, type CopilotStatus } from "./provider-auth.ts";
 import { AGENT_EFFORT_OPTIONS } from "./model-selection.ts";
 import { resolveModelSelection, type SystemPreferenceSource } from "./run-preference.ts";
@@ -15,7 +15,6 @@ import {
   type ProviderConfigInput,
 } from "./provider-config.ts";
 import { serializeFileWrites, writeJsonFileAtomic } from "./file-write-queue.ts";
-import type { AppConfig } from "./config.ts";
 import type { CredentialMethod } from "./store.ts";
 import type { TaskAuthSource } from "@ci-agent/shared";
 
@@ -94,10 +93,9 @@ export interface AuthSourceEntry {
   source: AuthSourceKind;
   /** Whether the SELECTED source can currently launch a task. */
   configured: boolean;
-  /** Native credential presence, independent of the selected source. */
+  /** Whether the effective system binding selects a native credential. */
   nativeConfigured: boolean;
   nativeMethod?: AgentAuthStatus["method"];
-  nativeUpdatedAt?: string;
   verified: AuthSourceVerification | null;
   /** Effective upstream models — copilot source only (override over default). */
   models?: string[];
@@ -295,7 +293,6 @@ async function readSystemCredentialRoutes(load: CredentialVerificationSource["sy
 }
 
 export async function getAuthSourcesOverview(input: {
-  config: Pick<AppConfig, "codexHome" | "claudeConfigDir" | "opencodeConfigDir" | "cursorConfigDir" | "providerAuthDir">;
   providerInput: Pick<ProviderConfigInput, "providerAuthDir">;
   copilotStatus: CopilotStatus;
   readOnly: boolean;
@@ -320,8 +317,7 @@ export async function getAuthSourcesOverview(input: {
    */
   operatorDetail?: boolean;
 }): Promise<AuthSourcesOverview> {
-  const [statuses, models, opencodeCatalog, systemCredentialRoutes] = await Promise.all([
-    getAgentAuthStatuses(input.config),
+  const [models, opencodeCatalog, systemCredentialRoutes] = await Promise.all([
     resolveModelSelection(input.systemPreference ?? {}, input.providerInput),
     readOpencodeCatalog(input.providerInput.providerAuthDir),
     readSystemCredentialRoutes(input.credentialVerification?.systemCredentialRoutes),
@@ -336,22 +332,21 @@ export async function getAuthSourcesOverview(input: {
     ...(catalogs.size === 1 ? catalogs.values().next().value : {}),
   };
   const agents = AUTH_CONFIGURABLE_AGENTS.map((agent): AuthSourceEntry => {
-    const status = statuses.find((item) => item.agent === agent);
     const systemRoute = systemCredentialRoutes[agent];
     const viaCopilot = systemRoute?.method === "copilot";
-    const nativeConfigured = Boolean(status?.configured);
+    const source = systemRoute ? sourceForSystemRoute(systemRoute.method) : "none";
+    const nativeMethod = source === "apiKey" || source === "oauth" ? source : undefined;
     const catalog = viaCopilot ? catalogs.get(systemRoute.credentialId)?.catalog : undefined;
     const catalogIds = catalog ? new Set(catalog.models.map(model => model.id)) : undefined;
     const copilotOverrides = viaCopilot && systemRoute.modelMapping ? { [agent]: systemRoute.modelMapping } : {};
     return {
       agent,
-      source: systemRoute ? sourceForSystemRoute(systemRoute.method) : "none",
+      source,
       // The selected row is the credential; a stale deployment-global native
       // file says nothing about the next task.
       configured: Boolean(systemRoute),
-      nativeConfigured,
-      ...(status?.method ? { nativeMethod: status.method } : {}),
-      ...(status?.updatedAt ? { nativeUpdatedAt: status.updatedAt } : {}),
+      nativeConfigured: nativeMethod !== undefined,
+      ...(nativeMethod ? { nativeMethod } : {}),
       verified: systemRoute?.verification ? credentialRowVerification(systemRoute.verification) : null,
       ...(viaCopilot && isProviderConfigurableAgent(agent)
         ? { models: copilotEffectiveModels(agent, copilotOverrides) }

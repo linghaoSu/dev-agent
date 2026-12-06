@@ -18,6 +18,8 @@ If a runner still has a deployment-wide login file or API key, have the credenti
 
 Verify the new credential, then select it under **Runner credential routing** at the project or group that uses that runner. Use a system binding only for credentials intended for deployment-wide fallback.
 
+The system authentication overview reports the effective system binding. A credential file left in a legacy directory does not make the runner appear configured there.
+
 In **Runner credential routing**, confirm the selected credential and its owner at the intended scope. Run an ordinary task there and confirm the runner, credential label and source layer in the task details.
 
 Once all affected scopes have been verified, remove the obsolete secret from the legacy directory. For a Claude Code API key, remove the old `env.ANTHROPIC_API_KEY` or `apiKeyHelper` entry from `settings.json` and keep the file's remaining settings.
