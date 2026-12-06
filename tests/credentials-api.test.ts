@@ -3,6 +3,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { registerCredentialRoutes } from "../apps/server/src/http/credentials.ts";
+import { assertInjectionUnderEnforce, resolveCredentialInjection } from "../apps/server/src/credential-injection.ts";
+import { createCredentialResolverCache, resolveCredential } from "../apps/server/src/credential-resolver.ts";
 import { decryptCustomProviderSecret } from "../apps/server/src/custom-provider.ts";
 import { parseEncryptionKey } from "../apps/server/src/token-cipher.ts";
 import { credentialsApp, expectNoSecrets } from "./helpers/credentials-api.ts";
@@ -485,6 +487,81 @@ describe("POST /api/credentials", () => {
       row!,
       parseEncryptionKey(harness.config.gitlabUserTokenEncryptionKey),
     )).toEqual({ baseUrl: "https://gateway.example/v1", apiKey: "provider-secret" });
+  });
+});
+
+describe("native credential upgrade", () => {
+  it("routes an existing Codex key only through its new owner and project binding", async () => {
+    const app = await credentialsApp({ projectAccess: () => 40 });
+    harness = app;
+    const legacyHome = path.join(app.workDir, "legacy-codex");
+    const legacyFile = path.join(legacyHome, "auth.json");
+    const key = "synthetic-legacy-key";
+    app.config.codexHome = legacyHome;
+    await mkdir(legacyHome);
+    await writeFile(legacyFile, JSON.stringify({ OPENAI_API_KEY: key }));
+
+    const resolveFor = (projectId: number) => resolveCredential({
+      agent: "codex",
+      projectId,
+      projectPath: `example/project-${projectId}`,
+      store: app.store,
+      cache: createCredentialResolverCache(),
+      gitlab: {
+        getUser: async (id) => ({ id, state: "active" }),
+        getProjectMemberAll: async () => ({ access_level: 40 }),
+        getGroupMemberAll: async () => undefined,
+      },
+    });
+    const injectionFor = (credentialId?: string) => resolveCredentialInjection({
+      config: app.config,
+      agent: "codex",
+      credentialId,
+      getCredential: (id) => app.store.getCredential(id),
+    });
+    expect(await resolveFor(7)).toMatchObject({ ok: false, reason: "no_binding" });
+
+    const created = await app.app.inject({
+      method: "POST",
+      url: "/api/credentials",
+      headers: app.headers,
+      payload: { agent: "codex", method: "apikey", label: "upgraded-codex", value: key },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.body).not.toContain(key);
+    const credentialId = created.json().id;
+    expect(await resolveFor(7)).toMatchObject({ ok: false, reason: "no_binding" });
+
+    const bound = await app.app.inject({
+      method: "POST",
+      url: "/api/projects/7/credential-bindings",
+      headers: app.headers,
+      payload: { credentialId },
+    });
+    expect(bound.statusCode).toBe(201);
+    expect(await resolveFor(7)).toMatchObject({
+      ok: true,
+      credentialId,
+      ownerGitlabUserId: ALICE.id,
+      source: "project",
+    });
+    expect(await resolveFor(8)).toMatchObject({ ok: false, reason: "no_binding" });
+    const injection = await injectionFor(credentialId);
+    assertInjectionUnderEnforce(injection, "default");
+    expect(injection.serverDir).toBe(path.join(app.config.credentialsRoot!, credentialId));
+    expect(injection.hostDir).toBe(path.join(app.config.credentialsRootHost!, credentialId));
+    expect(JSON.parse(await readFile(path.join(injection.serverDir!, "auth.json"), "utf8")))
+      .toEqual({ OPENAI_API_KEY: key });
+
+    const revoked = await app.app.inject({
+      method: "DELETE",
+      url: `/api/credentials/${credentialId}`,
+      headers: app.headers,
+    });
+    expect(revoked.statusCode).toBe(204);
+    expect(await resolveFor(7)).toMatchObject({ ok: false, reason: "no_binding" });
+    expect(await injectionFor(credentialId)).toBeUndefined();
+    expect(JSON.parse(await readFile(legacyFile, "utf8"))).toEqual({ OPENAI_API_KEY: key });
   });
 });
 

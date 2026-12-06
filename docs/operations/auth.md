@@ -11,3 +11,11 @@ Dev Agent uses three identities. Start troubleshooting with the one that owns th
 Follow [Get started](../guide/getting-started) for OAuth scopes and callback setup. Use the effective settings shown for the task to locate the binding that actually applied. Verify the credential as the appropriate scoped user. A successful console login only establishes the GitLab user identity.
 
 For support, capture the authentication stage, provider, task state and a redacted message. Keep tokens, cookies, OAuth authorization codes, and internal URLs in your deployment's restricted records.
+
+## Move a legacy native credential to a binding
+
+If a runner still has a deployment-wide login file or API key, have the credential owner add it in **Personal settings → My credentials**. For OAuth, use a fresh login where the runner supports it. This avoids running two copies of a rotating login session. See [Credentials](../guide/credentials) for the available methods.
+
+Verify the new credential, then select it under **Runner credential routing** at the project or group that uses that runner. Use a system binding only for credentials intended for deployment-wide fallback.
+
+Run an ordinary task in the affected scope. In its effective settings, confirm the runner, credential owner and binding. Once all affected scopes have been verified, remove the obsolete credential file from the legacy directory. Keep agent configuration files as needed.
