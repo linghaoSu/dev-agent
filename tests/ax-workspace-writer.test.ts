@@ -4,6 +4,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { Task } from "../packages/shared/src/index.ts";
+import { nativeCredentialKey } from "../apps/server/src/runtime/native-credential-key.ts";
 
 const acquire = vi.hoisted(() => vi.fn());
 const release = vi.hoisted(() => vi.fn());
@@ -36,7 +37,7 @@ describe("the AX workspace writer's identity (1.6 W1)", () => {
   it("marks only the task's own writer key, with the flag of its kind", () => {
     expect(writer.axWorkspaceWriterFlag(mrTask, keys.axMergeRequestWriterKey(7, 482))).toEqual({ mrWriter: true });
     expect(writer.axWorkspaceWriterFlag(issueTask, keys.axIssueWorkspaceWriterKey("task-issue"))).toEqual({ issueWriter: true });
-    expect(writer.axWorkspaceWriterFlag(mrTask, keys.axNativeCredentialKey("codex", "cred-1"))).toEqual({});
+    expect(writer.axWorkspaceWriterFlag(mrTask, nativeCredentialKey("codex", "cred-1"))).toEqual({});
     expect(writer.axWorkspaceWriterFlag(neither, keys.axIssueWorkspaceWriterKey("task-none"))).toEqual({});
   });
 
