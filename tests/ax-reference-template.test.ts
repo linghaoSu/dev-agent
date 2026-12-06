@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { type AxReferenceTemplateBinding, verifyAxReferenceTemplate } from "../apps/server/src/runtime/ax/workspace/ax-reference-template.ts";
+import { type AxReferenceTemplateBinding, verifyAxReferencePreparer, verifyAxReferenceTemplate } from "../apps/server/src/runtime/ax/workspace/ax-reference-template.ts";
 import type { AxSubstrateReader, SubstrateActor, SubstrateActorTemplate } from "../packages/runner/src/ax/substrate-read.ts";
 import type { AxClient, AxTask } from "../packages/runner/src/ax/client.ts";
 
@@ -47,6 +47,21 @@ function fixture() {
 }
 
 describe("AX reference template provenance", () => {
+  it("checks the preparer's launch under the live claim before the lock digest exists", async () => {
+    const input = fixture();
+    const { lockSha256: _lockSha256, ...claim } = input.binding.claim;
+    const preparerLaunch = { command: ["/ko-app/probe"], args: ["prepare-reference"] };
+    const inspection = { ...input, binding: { ...input.binding, claim }, readCurrentClaim: async () => claim, preparerLaunch };
+    await expect(verifyAxReferencePreparer(inspection)).resolves.toBeUndefined();
+
+    input.template.containers[0]!.args = ["check-reference"];
+    await expect(verifyAxReferencePreparer(inspection)).rejects.toThrow("preparer launch unconfirmed");
+
+    input.template.containers[0]!.args = preparerLaunch.args;
+    input.template.containers[1]!.volumeMounts[0]!.readOnly = false;
+    await expect(verifyAxReferencePreparer(inspection)).rejects.toThrow("mount layout unconfirmed");
+  });
+
   it("checks the exact scoped Actor and template around the trusted claim", async () => {
     const input = fixture();
     await expect(verifyAxReferenceTemplate(input)).resolves.toBeUndefined();

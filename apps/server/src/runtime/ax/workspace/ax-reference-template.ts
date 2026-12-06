@@ -3,16 +3,18 @@ import { validateAxTaskRef, type AxClient, type AxTaskRef } from "@ci-agent/runn
 import type { AxSubstrateReader, SubstrateVolume, SubstrateVolumeMount } from "@ci-agent/runner/src/ax/substrate-read.ts";
 import { assertAxProjectSource } from "./ax-workspace-commits.ts";
 
-export interface AxReferenceClaim {
+interface AxReferenceSourceClaim {
   taskId: string;
   runOwner: string;
   project: Pick<ProjectRef, "id" | "pathWithNamespace">;
   headSha: string;
+}
+export interface AxReferenceClaim extends AxReferenceSourceClaim {
   lockSha256: string;
 }
 interface MountBinding { name: string; path: string }
-export interface AxReferenceTemplateBinding {
-  claim: AxReferenceClaim;
+export interface AxReferenceTemplateBinding<Claim extends AxReferenceSourceClaim = AxReferenceClaim> {
+  claim: Claim;
   actor: AxTaskRef & { uid: string };
   template: AxTaskRef & { uid: string };
   reader: string;
@@ -23,9 +25,9 @@ export interface AxReferenceTemplateBinding {
 }
 
 const sameRef = (left: AxTaskRef, right: AxTaskRef) => left.name === right.name && left.atespace === right.atespace;
-const sameClaim = (left: AxReferenceClaim | undefined, right: AxReferenceClaim) => left?.taskId === right.taskId &&
+const sameSource = (left: AxReferenceSourceClaim | undefined, right: AxReferenceSourceClaim) => left?.taskId === right.taskId &&
   left.runOwner === right.runOwner && left.project.id === right.project.id && left.project.pathWithNamespace === right.project.pathWithNamespace &&
-  left.headSha === right.headSha && left.lockSha256 === right.lockSha256;
+  left.headSha === right.headSha;
 const isDurableDir = (volume: SubstrateVolume) => volume.durableDir != null &&
   volume.externalVolumeTemplate == null && volume.systemInfo == null && volume.image == null;
 
@@ -37,27 +39,53 @@ function matchesMount(mounts: SubstrateVolumeMount[], binding: MountBinding, rea
     (mount.readOnly === true) === readOnly;
 }
 
-/**
- * Verify that the running AX task points to the declared reference/output layout under the persisted claim.
- * The caller supplies the expected mount declarations and reads the live claim
- * and prepared source from trusted storage.
- * This is template provenance only. It does not observe the preparer exit,
- * verify dependency bytes in the Guest, or admit a production task.
- */
-export async function verifyAxReferenceTemplate(input: {
+interface AxReferenceInspection<Claim extends AxReferenceSourceClaim> {
   ax: Pick<AxClient, "getTask">;
   substrate: AxSubstrateReader;
-  binding: AxReferenceTemplateBinding;
-  readCurrentClaim: () => Promise<AxReferenceClaim | undefined>;
+  binding: AxReferenceTemplateBinding<Claim>;
+  readCurrentClaim: () => Promise<Claim | undefined>;
   signal?: AbortSignal;
-}): Promise<void> {
+}
+
+interface PreparerLaunch {
+  command: readonly string[];
+  args: readonly string[];
+}
+
+/** After seeding, verify the mounted Actor and the lock digest bound to its claim. */
+export async function verifyAxReferenceTemplate(input: AxReferenceInspection<AxReferenceClaim>): Promise<void> {
+  const { claim } = input.binding;
+  if (!/^[a-f0-9]{64}$/u.test(claim.lockSha256)) throw new Error("Invalid AX reference template binding");
+  return verifyReferenceMounts(input, async () => {
+    const current = await input.readCurrentClaim();
+    return sameSource(current, claim) && current?.lockSha256 === claim.lockSha256;
+  });
+}
+
+/** Before uploading anything, verify the trusted launch and both mount roles. */
+export async function verifyAxReferencePreparer(
+  input: AxReferenceInspection<AxReferenceSourceClaim> & { preparerLaunch: PreparerLaunch },
+): Promise<void> {
+  if (!input.preparerLaunch.command.length) throw new Error("Invalid AX reference preparer launch");
+  return verifyReferenceMounts(input, async () => sameSource(await input.readCurrentClaim(), input.binding.claim), input.preparerLaunch);
+}
+
+function sameArguments(observed: readonly string[], expected: readonly string[]): boolean {
+  return observed.length === expected.length && expected.every((value, index) => value === observed[index]);
+}
+
+async function verifyReferenceMounts(
+  input: AxReferenceInspection<AxReferenceSourceClaim>,
+  claimMatches: () => Promise<boolean>,
+  preparerLaunch?: PreparerLaunch,
+): Promise<void> {
   const { binding, signal, substrate } = input;
   const { actor: expectedActor, template: expectedTemplate, claim, reference, output } = binding;
   signal?.throwIfAborted();
   validateAxTaskRef(expectedActor);
   validateAxTaskRef(expectedTemplate);
   assertAxProjectSource({ kind: "project", ownerId: claim.taskId }, claim.project, claim.headSha);
-  if (!claim.runOwner || !/^[a-f0-9]{64}$/u.test(claim.lockSha256) || !expectedActor.uid || !expectedTemplate.uid ||
+  if (!claim.runOwner || !expectedActor.uid || !expectedTemplate.uid ||
       !binding.reader || !binding.preparer || binding.reader === binding.preparer ||
       !/@sha256:[a-f0-9]{64}$/u.test(binding.image) ||
       reference.name === output.name || reference.path === output.path ||
@@ -66,7 +94,7 @@ export async function verifyAxReferenceTemplate(input: {
   }
   const checkClaim = async () => {
     signal?.throwIfAborted();
-    if (!sameClaim(await input.readCurrentClaim(), claim)) throw new Error("AX reference source or owner changed");
+    if (!await claimMatches()) throw new Error("AX reference source or owner changed");
   };
   const checkTask = async () => {
     const task = await input.ax.getTask(expectedActor, signal);
@@ -99,6 +127,9 @@ export async function verifyAxReferenceTemplate(input: {
       !matchesMount(reader.volumeMounts, reference, true) || !matchesMount(reader.volumeMounts, output, false) ||
       !matchesMount(preparer.volumeMounts, reference, false) || preparer.volumeMounts.some(mount => mount.name === output.name)) {
     throw new Error("AX reference mount layout unconfirmed");
+  }
+  if (preparerLaunch && (!sameArguments(preparer.command, preparerLaunch.command) || !sameArguments(preparer.args, preparerLaunch.args))) {
+    throw new Error("AX reference preparer launch unconfirmed");
   }
   for (const { name } of [reference, output]) {
     const volumes = template.volumes?.filter(volume => volume.name === name);
