@@ -15,6 +15,8 @@ describe("AX control protocol over real gRPC", () => {
   const resumed = vi.fn();
   const resumeError = vi.fn<(task: AxTask) => { code: number; details: string } | undefined>();
   const queried = vi.fn();
+  const templateUid = "c21d6b1b-cc90-4dc4-aa02-7abfa3d44975";
+  const actorUid = "bcb3dfbb-5941-43de-97ba-893257889f89";
   const task = (): AxTask => ({
     apiVersion: "ax.io/v1alpha1",
     kind: "Task",
@@ -27,6 +29,13 @@ describe("AX control protocol over real gRPC", () => {
       debug: true,
     },
   });
+  const pinnedTask = (): AxTask => {
+    const requested = task();
+    delete requested.spec.workspaces;
+    requested.spec.pinnedActorTemplateName = "prepared-reference";
+    requested.spec.pinnedActorTemplateUid = templateUid;
+    return requested;
+  };
 
   beforeEach(async () => {
     tasks.clear();
@@ -67,7 +76,7 @@ describe("AX control protocol over real gRPC", () => {
         const current = tasks.get(call.request.name)!;
         const failure = resumeError(current);
         if (failure) return done(failure);
-        current.status = { phase: "Running", conditions: [{ type: "Ready", status: "True" }] };
+        current.status = { ...current.status, phase: "Running", conditions: [{ type: "Ready", status: "True" }] };
         done(null, current);
       },
     });
@@ -135,6 +144,30 @@ describe("AX control protocol over real gRPC", () => {
     expect(queried).toHaveBeenCalledTimes(2);
     await expect(client.ensureTask({ ...requested, spec: { ...requested.spec, workerOptIn: "different-pool" } })).rejects.toThrow("different launch configuration");
     expect(created).toHaveBeenCalledOnce();
+  });
+
+  it("requires the explicit template and original Actor over real gRPC before resuming", async () => {
+    const requested = pinnedTask();
+    created.mockImplementation((saved: AxTask) => {
+      saved.status = { actor: saved.metadata.name, pinnedActorUid: actorUid, phase: "Suspended" };
+    });
+    const admitted = await client.ensureTask(requested);
+    expect(admitted).toMatchObject({ spec: requested.spec, status: { pinnedActorUid: actorUid } });
+    expect(queried).toHaveBeenCalledTimes(2);
+    await expect(client.resumePinnedTask(requested, actorUid)).resolves.toMatchObject({
+      status: { phase: "Running", pinnedActorUid: actorUid },
+    });
+
+    const saved = tasks.get(requested.metadata.name)!;
+    saved.status!.pinnedActorUid = "2507aafb-f057-4f18-9b63-a849c7b63ceb";
+    await expect(client.resumePinnedTask(requested, actorUid)).rejects.toThrow("changed before resume");
+    expect(resumed).toHaveBeenCalledOnce();
+  });
+
+  it("rejects a pinned task from a control plane that echoes the spec without acknowledging the Actor", async () => {
+    await expect(client.ensureTask(pinnedTask())).rejects.toThrow("pinned Actor is not acknowledged");
+    expect(created).toHaveBeenCalledOnce();
+    expect(resumed).not.toHaveBeenCalled();
   });
 
   it("rejects an older server that echoes the spec without its own acknowledgment", async () => {
