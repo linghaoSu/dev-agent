@@ -6,6 +6,9 @@ on:
     paths:
       - '.github/workflows/ax-reference-vue-index.yml'
       - 'fixtures/ax-reference-index/**'
+      - 'scripts/bundle-ax-workspace.mjs'
+      - 'apps/server/src/runtime/ax/workspace/ax-workspace-command.ts'
+      - 'apps/server/src/workspace.ts'
       - 'scripts/build-substrate-images.sh'
       - 'scripts/verify-substrate-reference-oci.sh'
       - 'scripts/verify-substrate-reference-runtime.sh'
@@ -38,6 +41,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '26'
+      - run: pnpm install --frozen-lockfile
       - run: sudo apt-get update && sudo apt-get install -y skopeo
       - name: Compare fixed pnpm and Vue inputs in Docker and gVisor
         env:

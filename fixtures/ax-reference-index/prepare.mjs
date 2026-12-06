@@ -52,7 +52,7 @@ const env = {
   GIT_AUTHOR_DATE: "2020-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2020-01-01T00:00:00Z",
 };
 const git = (...args) => execFileSync("git", args, { cwd: source, env });
-git("init", "--quiet");
+git("init", "--quiet", "--initial-branch=main");
 const commits = {};
 for (const side of ["previous", "current"]) {
   write("packages/api/index.ts", `export function label() {\n  return "${side}";\n}\n`);
@@ -66,9 +66,14 @@ for (const side of ["previous", "current"]) {
   execFileSync("pnpm", ["install", "--ignore-scripts", "--ignore-pnpmfile", "--frozen-lockfile"], { cwd: tree, stdio: "inherit", timeout: 120_000 });
   assert.equal(readFileSync(join(tree, "pnpm-lock.yaml"), "utf8"), fixtureLock);
 }
+const project = "fixture/reference-index";
+const bareRepository = join(destination, "image", "git", `${project}.git`);
+mkdirSync(join(destination, "image", "git", "fixture"), { recursive: true });
+git("clone", "--quiet", "--bare", "--no-hardlinks", source, bareRepository);
+assert.equal(git("--git-dir", bareRepository, "rev-parse", "refs/heads/main").toString().trim(), commits.current);
 const hashed = (contents) => createHash("sha256").update(contents).digest("hex");
 writeFileSync(join(trees, "identity.json"), JSON.stringify({
-  project: "fixture/reference-index", commits, lock: hashed(fixtureLock),
+  project, commits, lock: hashed(fixtureLock),
   source: Object.fromEntries(Object.keys(commits).map(side => [side, hashed(readFileSync(join(trees, side, "packages/api/index.ts")))])),
 }));
 for (const name of ["ci-agent-code-index.mjs", "ci-agent-hover-ts.mjs"]) copyFileSync(join("docker", name), join(destination, "image", name));
