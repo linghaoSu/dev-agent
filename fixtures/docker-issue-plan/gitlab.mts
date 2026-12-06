@@ -152,7 +152,8 @@ export async function startIssueGitLab(
   assert(address && typeof address === "object");
   origin = `http://${bindHost}:${address.port}`;
   return { origin, head, targetHead, sourceProjectId, sourceProjectPath,
-    revision, targetRevision, get authorizedPushes() { return authorizedPushes; },
+    revision, targetRevision, sourceParent: () => git("--git-dir", sourceBare, "rev-parse", "refs/heads/feature^"),
+    get authorizedPushes() { return authorizedPushes; },
     drafts, notes, show: (branch: string, file: string) => git("--git-dir", branch === "feature" ? sourceBare : bare, "show", `${branch}:${file}`),
     close: () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) };
 }

@@ -10,7 +10,24 @@ if (process.argv.includes("--version")) {
 let prompt = "";
 for await (const chunk of process.stdin) prompt += chunk;
 const target = prompt.match(/Frozen target commit: ([a-f0-9]{40})/)?.[1];
-assert(target && prompt.includes("The Worker publishes the verified source branch"));
+const git = (...args) => execFileSync("git", args, { encoding: "utf8", timeout: 30_000 }).trim();
+if (!prompt.includes("The Worker publishes the verified source branch")) {
+  assert(prompt.includes("Task: Rebase the current MR source branch onto the target remote ref"));
+  assert.equal(process.env.GITLAB_TOKEN === "synthetic-oauth", true);
+  const sourceRemote = git("config", "--local", "--get", "ci-agent.pushRemote");
+  assert.equal(sourceRemote, "source");
+  const origin = new URL(git("remote", "get-url", sourceRemote));
+  assert.equal(origin.hostname, "127.0.0.1");
+  assert.equal(origin.pathname, "/synthetic/fork.git");
+  const source = git("rev-parse", "HEAD");
+  git("rebase", "refs/remotes/origin/main");
+  git("push", `--force-with-lease=refs/heads/feature:${source}`, sourceRemote, "HEAD:refs/heads/feature");
+  console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message",
+    text: `已完成 rebase: ${git("rev-parse", "HEAD")}` } }));
+  process.exit(0);
+}
+
+assert(target);
 assert.equal(process.env.GITLAB_TOKEN, undefined);
 assert.equal(process.env.GITLAB_FE_PR_TOKEN, undefined);
 function worktreeState() {
