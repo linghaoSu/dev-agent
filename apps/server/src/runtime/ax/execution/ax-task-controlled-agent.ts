@@ -1,6 +1,5 @@
 import path from "node:path";
 import { Prisma } from "@prisma/client";
-import { requestedBatchResumeId } from "@ci-agent/runner/src/commands.ts";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { axBrowserArtifactEnvironment, axExecutionDirectory, type AxExecution } from "@ci-agent/runner/src/ax/execution.ts";
@@ -8,6 +7,7 @@ import { composeRedactors, createTaskRedactor } from "@ci-agent/shared";
 import type { AppConfig } from "../../../config.ts";
 import type { TaskStore } from "../../../store.ts";
 import type { ControlledTaskStart, ControlledTaskStore } from "../../../ports/controlled-task-execution.ts";
+import { resolveControlledCodexLaunch } from "../../../agents/codex/controlled-launch-options.ts";
 import { assertInjectionUnderEnforce } from "../../../credential-injection.ts";
 import { credentialServerDir } from "../../../credential-dirs.ts";
 import { providerResolvedFromTask } from "../../../provider-config.ts";
@@ -60,17 +60,11 @@ export async function runTaskAxControlledAgent(input: AxControlledAgentInput): P
     || !Number.isSafeInteger(actor?.gitlabUserId) || (actor?.gitlabUserId ?? 0) < 1 || !Number.isSafeInteger(input.timeoutMs) || input.timeoutMs < 1 || input.timeoutMs > 2_147_483_647) {
     initialFailure("AX controlled agent differs from the prepared task workspace or actor");
   }
-  // The model is bound in the controlled launch. Only its exact legacy pair
-  // may be dropped, and only one reasoning preference can reach the bridge.
-  const [effortOverride, conflictingOverride] = (input.options.codexConfigOverrides ?? [])
-    .filter(value => value !== `model=${input.runtime.model}`);
-  const reasoningEffort = /^model_reasoning_effort=(low|medium|high|xhigh)$/.exec(effortOverride ?? "")?.[1] as
-    "low" | "medium" | "high" | "xhigh" | undefined;
-  if (requestedBatchResumeId(input.options) || conflictingOverride !== undefined ||
-    (effortOverride !== undefined && reasoningEffort === undefined) || input.options.extraArgs?.length
-    || input.options.executables?.codex && input.options.executables.codex !== input.runtime.executable) {
-    initialFailure("AX controlled agent does not support legacy resume or additional native arguments");
+  const launch = resolveControlledCodexLaunch(input.options, input.runtime);
+  if (!launch) {
+    return initialFailure("AX controlled agent does not support legacy resume or additional native arguments");
   }
+  const { reasoningEffort } = launch;
   // Phase 2 2.3-2: a read-only snapshot task (review view, comparison) never takes the controlled launch. It holds no MR
   // writer, while the controlled stop and release paths expect an MR task's native and writer rows as a pair
   // (ax-controlled-backend-stop.ts reservation keys); its sandbox is decided apart from prepareAxTask (2.3-5).
