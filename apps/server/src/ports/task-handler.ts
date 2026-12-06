@@ -274,7 +274,7 @@ export interface AgentTaskHandler<State = unknown> extends TaskHandlerBase {
    * 由 runAgent 的各轮沿用（审查视图就是这样），所以 beforePrepare、runAgent 的参数类型不带它。
    */
   prepare(
-    ctx: TaskExecutionContext & Pick<AgentTaskContext, "agentInputs"> & { workspacePath?: string },
+    ctx: TaskExecutionContext & Pick<AgentTaskContext, "agentInputs" | "projectInputs"> & { workspacePath?: string },
     ports: ModulePorts,
   ): Promise<{ state: State; projectInputPath?: string; skipAgent?: boolean; task?: Task; release?(): Promise<void> }>;
   /**
