@@ -16,6 +16,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // Readiness becomes available only once the installed native CLI exits 0.
@@ -136,6 +138,13 @@ func TestReleasedAxRunner(t *testing.T) {
 		assignment.GetWorkerPodUid() != worker.GetWorkerPodUid() || assignment.GetNodeName() != worker.GetNodeName() {
 		t.Fatal("Release actor placement or fresh readiness proof is missing")
 	}
+	// Capture from the Actor's execution Pod before the fixture's earlier
+	// cleanup callbacks delete the Actor, its template, and the namespace.
+	t.Cleanup(func() {
+		if t.Failed() {
+			logReleasedWorkerTeardown(t, clients, ns.Name, assignment.GetWorkerPodUid())
+		}
+	})
 	router, err := e2e.NewRouterClient(ctx)
 	if err != nil {
 		t.Fatal("Release readiness route unavailable")
@@ -172,4 +181,32 @@ func TestReleasedAxRunner(t *testing.T) {
 	}
 	empty()
 	t.Logf("release-cleanup actor=%s worker=%s assignments=0", actor.GetMetadata().GetUid(), worker.GetMetadata().GetUid())
+}
+
+func logReleasedWorkerTeardown(t *testing.T, clients *e2e.Clients, namespace, uid string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	pods := clients.K8s.CoreV1().Pods(namespace)
+	list, err := pods.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		t.Logf("release teardown evidence unavailable: list worker Pods: %v", err)
+		return
+	}
+	for _, pod := range list.Items {
+		if string(pod.UID) != uid {
+			continue
+		}
+		tail, limit := int64(120), int64(65_536)
+		data, err := pods.GetLogs(pod.Name, &corev1.PodLogOptions{
+			Container: "ateom", TailLines: &tail, LimitBytes: &limit,
+		}).DoRaw(ctx)
+		if err != nil {
+			t.Logf("release teardown evidence unavailable for worker_pod=%s: %v", uid, err)
+			return
+		}
+		t.Logf("release worker teardown worker_pod=%s:\n%s", uid, data)
+		return
+	}
+	t.Logf("release teardown evidence unavailable: worker_pod=%s was not found", uid)
 }
