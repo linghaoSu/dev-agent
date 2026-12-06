@@ -1307,9 +1307,10 @@ function taskGroupQuery(filter: string | undefined, projectId: number | undefine
 }
 
 export async function fetchTaskGroupPage(
-  options: { filter?: string; cursor?: string; limit?: number; projectId?: number } = {},
+  options: { filter?: string; cursor?: string; limit?: number; projectId?: number; kind?: "mr" | "issue" } = {},
 ): Promise<TaskGroupPage> {
   const parts = taskGroupQuery(options.filter, options.projectId);
+  if (options.kind) parts.push(`kind=${options.kind}`);
   if (options.cursor) parts.push(`cursor=${encodeURIComponent(options.cursor)}`);
   if (options.limit) parts.push(`limit=${encodeURIComponent(String(options.limit))}`);
   const query = parts.join("&");

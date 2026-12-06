@@ -1946,6 +1946,7 @@ export interface TaskPage {
  */
 export interface ListTaskGroupPageInput {
   projectId?: number;
+  kind?: "mr" | "issue";
   /** Groups to return. The caller is responsible for bounding this. */
   limit: number;
   /** Exclusive: return groups strictly after this position. */
@@ -3264,7 +3265,9 @@ export class InMemoryStore implements TaskStore {
     // Same total order inside a group as the Postgres store's latest-task
     // pick, so both name the same task as the group's newest.
     const everyTask = Array.from(this.tasks.values()).filter(task =>
-      !task.privateReviewQuestion && (input.projectId === undefined || task.project.id === input.projectId));
+      !task.privateReviewQuestion &&
+      (input.projectId === undefined || task.project.id === input.projectId) &&
+      (!input.kind || taskGroupKey(task).startsWith(`${input.kind}:`)));
     const rows = everyTask
       .filter((task) => discoversTaskGroup(task, filter))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));

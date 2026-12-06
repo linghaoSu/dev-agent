@@ -4486,6 +4486,18 @@ export function defineTaskStoreContract({
       });
     });
 
+    it("filters project object kinds before paging and counting", async () => {
+      await withStore(createStore, async (store) => {
+        await seedGroupedQueue(store);
+        const issues = await store.listTaskGroupPage({ limit: 1, projectId: 123, kind: "issue" });
+        expect(issues.groups.map((group) => group.key)).toEqual(["issue:123:7"]);
+        expect(issues.nextCursor).toBeUndefined();
+        expect(issues.statusCounts).toMatchObject([{ projectId: 123, all: issues.groups[0]?.taskCount }]);
+        const other = await store.listTaskGroupPage({ limit: 1, projectId: 456, kind: "issue" });
+        expect(other).toEqual({ groups: [], statusCounts: [] });
+      });
+    });
+
     it("summarizes a group with its title and kind, and never lists review-view tasks as rows", async () => {
       await withStore(createStore, async (store) => {
         await seedGroupedQueue(store);

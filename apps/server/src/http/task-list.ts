@@ -131,9 +131,13 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
    * are fetched per group by `/api/task-groups/:key/tasks`.
    */
   fastify.get("/api/task-groups", async (request, reply) => {
-    const query = request.query as { limit?: string; cursor?: string; filter?: string; project?: string };
+    const query = request.query as { limit?: string; cursor?: string; filter?: string; project?: string; kind?: string };
     const projectId = scopedProjectId(query.project);
     if (projectId === null) return reply.code(400).send({ error: "invalid project" });
+    const kind = query.kind;
+    if (kind !== undefined && kind !== "mr" && kind !== "issue") {
+      return reply.code(400).send({ error: "invalid group kind" });
+    }
     const filter = isTaskQueueFilter(query.filter) ? query.filter : "all";
     const limit = Math.min(taskPageLimit(query.limit), MAX_TASK_GROUP_PAGE_SIZE);
     const cursor = parseTaskGroupCursor(query.cursor);
@@ -149,6 +153,7 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
         limit: limit - groups.length,
         filter,
         projectId,
+        kind,
         ...(readCursor ? { cursor: readCursor } : {}),
         ...(attempt === 0 ? {} : { skipStatusCounts: true }),
       });
