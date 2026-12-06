@@ -843,7 +843,9 @@ describe("SessionManager runtime ownership", () => {
       });
       if (failed) {
         await store.updateTask(task.id, { status: "FAILED" });
-        await store.addLog(task.id, "stdout", '{"type":"thread.started","thread_id":"credential-session"}\n');
+        await store.addLog(task.id, "stdout", '{"type":"thread.');
+        await store.addLog(task.id, "stderr", "Codex diagnostic\n");
+        await store.addLog(task.id, "stdout", 'started","thread_id":"credential-session"}\n');
       }
       const credential = await store.createCredential({
         id: "credx",

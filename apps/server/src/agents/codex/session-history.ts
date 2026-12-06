@@ -114,19 +114,17 @@ export async function promoteLatestCodexExecSession(
 /** Failed batch runs may only have the thread identity recorded in their Codex JSON output. */
 export function codexStartedThreadId(logs: readonly AgentLog[]): string | undefined {
   const threads = new Set<string>();
-  for (const log of logs) {
-    if (log.stream !== "stdout") continue;
-    for (const line of log.message.split("\n")) {
-      if (!line.includes('"thread.started"')) continue;
-      try {
-        const event = JSON.parse(line) as unknown;
-        if (isRecord(event) && event["type"] === "thread.started") {
-          const threadId = stringValue(event["thread_id"]);
-          if (threadId) threads.add(threadId);
-        }
-      } catch {
-        // Plain stdout can mention the event name without containing a Codex event.
+  const stdout = logs.filter((log) => log.stream === "stdout").map((log) => log.message).join("");
+  for (const line of stdout.split("\n")) {
+    if (!line.includes('"thread.started"')) continue;
+    try {
+      const event = JSON.parse(line) as unknown;
+      if (isRecord(event) && event["type"] === "thread.started") {
+        const threadId = stringValue(event["thread_id"]);
+        if (threadId) threads.add(threadId);
       }
+    } catch {
+      // Plain stdout can mention the event name without containing a Codex event.
     }
   }
   return threads.size === 1 ? threads.values().next().value : undefined;
