@@ -16,7 +16,7 @@ export const PROFILE_HARVEST_MAX_CANDIDATES = 15;
 
 export const PROFILE_HARVEST_STATEMENT = [
   "Task: Extract this project's review conventions from what happened on its recently merged or closed merge requests.",
-  "Do not modify files, commit, or push.",
+  "Use only the supplied evidence and do not modify files, commit, or push.",
 ].join("\n\n");
 
 export function profileHarvestInstructions(path = dockerProjectPlatformInputPath(PROFILE_HARVEST_INPUT_FILE)): string {

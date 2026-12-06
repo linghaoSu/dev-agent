@@ -229,7 +229,7 @@ async function prepareInDir(deps: ChangeNoticeRunDeps, task: Task, payload: Chan
 
 export const CHANGE_NOTICE_STATEMENT = [
   "Task: Write migration notes for the downstream callers of API changes that this project just merged.",
-  "Do not modify files, commit, or push.",
+  "Use only the supplied evidence and do not modify files, commit, or push.",
 ].join("\n\n");
 
 export function changeNoticeInstructions(file = dockerProjectPlatformInputPath(CHANGE_NOTICE_INPUT_FILE)): string {
