@@ -43,7 +43,7 @@ import type {
   RunnerVolumeMount,
 } from "./agent-runner.ts";
 
-import { InteractiveExecutableUnavailableError } from "./agent-runner.ts";
+import { InteractiveExecutableUnavailableError, TaskExecutionUnconfirmedError } from "./agent-runner.ts";
 
 export { buildGitLabAuthPreflightRunnerCommand, buildInteractiveRunnerCommand, codeGraphPreflightScript, playwrightTaskOwnerArgs } from "./launch-command.ts";
 export { InteractiveExecutableUnavailableError } from "./agent-runner.ts";
@@ -148,7 +148,7 @@ export type ObserveBoundRetainedExec = ((identity: RetainedExecIdentity, redacto
   complete(exitCode: number): Promise<void>;
 } | undefined) & { requiresOriginalRedactor?: boolean };
 
-export class RetainedDockerExecUnconfirmedError extends Error {
+export class RetainedDockerExecUnconfirmedError extends TaskExecutionUnconfirmedError {
   constructor() {
     super("A previous retained Docker execution is unconfirmed. Its workspace was preserved without restarting it.");
   }

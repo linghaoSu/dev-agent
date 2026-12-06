@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { codexForkFrameForOutput, tokenUsagePhaseLog, type RunnerExecutionCheckpoint, type SecretRedactor } from "@ci-agent/shared";
 import { axExecutionDirectory, type AxExecution, isAxGrpcNotFoundError, startAxExecution, followAxExecution, recoverAxExecution, readAxExecutionReceipt, validateAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
+import { TaskExecutionUnconfirmedError } from "@ci-agent/runner/src/agent-runner.ts";
 import { isAxTerminalCleanupStatus, type AxTerminalCleanupStatus, type CheckpointRunnerExecutionInput, type TaskQueueStore } from "../../../store.ts";
 
 export type WithAxProjectPreparerGuest = <T>(actor: AxExecution["task"], useGuest: (guest: AxGuestClient) => Promise<T>) => Promise<T>;
@@ -172,7 +173,7 @@ export async function runAxExecution(input: {
     }
     if (!result) {
       if (input.cleanupStatus) throw new Error("AX stopped execution has no durable exit receipt; cleanup remains unconfirmed");
-      if (!state!.processId) throw new Error("AX start is unconfirmed; inspect durable state before a new attempt");
+      if (!state!.processId) throw new TaskExecutionUnconfirmedError("AX start is unconfirmed; inspect durable state before a new attempt");
       // A saved process ID lets us observe, but does not prove the process still runs.
       result = await followAxExecution(input.guest, state!.execution, state!.processId!, { ...options, timeoutMs: input.timeoutMs });
     }
