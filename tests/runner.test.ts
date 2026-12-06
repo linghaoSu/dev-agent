@@ -22,6 +22,18 @@ import {
 import { codeGraphPreflightScript } from "../packages/runner/src/docker-runner.ts";
 
 describe("runner commands", () => {
+  it("explains a missing batch executable before consuming the prompt", () => {
+    const [shell, ...args] = buildGitLabAuthPreflightRunnerCommand(["/missing-optional-agent/claude"], {
+      consumePromptStdin: true,
+      checkAgentExecutable: true,
+    });
+    const result = spawnSync(shell, args, { input: "synthetic prompt", encoding: "utf8" });
+
+    expect(result.status).toBe(127);
+    expect(result.stderr).toContain("Runner 镜像找不到所选 Agent 的可执行文件");
+    expect(result.stdout).toBe("");
+  });
+
   it("lists mount sources from running Docker containers", async () => {
     const command = vi.fn(async (args: string[]) => {
       if (args[0] === "ps") return "abc\ndef\n";

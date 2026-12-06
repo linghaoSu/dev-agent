@@ -4,6 +4,8 @@ The public runner includes Codex and OpenCode. The public AX runner inherits the
 same agent set. Deployments that select Claude Code or Cursor must supply a
 compatible operator-managed image before switching their runner configuration.
 
+When the selected executable is missing, ordinary Docker and AX tasks record the cause in the task's run log. Use a Runner image containing the selected CLI before retrying.
+
 ## Build with authorization
 
 Use isolated remote CI. Confirm that your authorization covers installing and
