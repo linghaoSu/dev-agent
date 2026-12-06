@@ -32,7 +32,7 @@ start_preparer_ingress() {
     {apiVersion, kind, metadata:{name:"reference-preparer-router",namespace:.metadata.namespace}, spec}
     | .spec.selector.matchLabels.app = "reference-preparer-router"
     | .spec.template.metadata.labels.app = "reference-preparer-router"
-    | .spec.template.spec.volumes += [{name:"fixture-ingress-tls",secret:{secretName:"reference-preparer-tls"}}]
+    | .spec.template.spec.volumes |= (map(select(.name != "servicedns")) + [{name:"fixture-ingress-tls",secret:{secretName:"reference-preparer-tls"}}])
     | .spec.template.spec.containers |= map(
         if .name == "atenet-router" then
           .image = $image
@@ -41,10 +41,15 @@ start_preparer_ingress() {
               "--ingress-client-ca-file=/run/reference-ingress/ca.pem",
               "--ingress-client-uri-san=" + $identity])
         elif .name == "envoy" then
-          .volumeMounts += [{name:"fixture-ingress-tls",mountPath:"/run/reference-ingress",readOnly:true}]
+          .volumeMounts |= (map(select(.name != "servicedns")) + [{name:"fixture-ingress-tls",mountPath:"/run/reference-ingress",readOnly:true}])
         else . end)
   ' | "${k[@]}" create -f -
-  "${k[@]}" rollout status deployment/reference-preparer-router --timeout=120s
+  if ! "${k[@]}" rollout status deployment/reference-preparer-router --timeout=120s; then
+    "${k[@]}" get events -o json | jq '[.items[] | select(.involvedObject.name | startswith("reference-preparer-router")) | {reason,message}]' \
+      | tee "$receipt/preparer-router-events.json" >&2
+    "${k[@]}" logs deployment/reference-preparer-router --all-containers --tail=70 >&2 || true
+    return 1
+  fi
   "${k[@]}" get pods -l app=reference-preparer-router -o json | jq -e \
     --arg image "$repository@$digest" --arg digest "$digest" --arg config "$(jq -er .configDigest "$layout/atenet.oci.json")" '
       [.items[] as $pod | $pod.status.containerStatuses[]? | select(.name == "atenet-router")

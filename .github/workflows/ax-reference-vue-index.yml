@@ -66,5 +66,6 @@ jobs:
             ${{ runner.temp }}/reference-index/fixture-image
             ${{ runner.temp }}/reference-index/gvisor.txt
             ${{ runner.temp }}/reference-index/preparer-router-image
+            ${{ runner.temp }}/reference-index/preparer-router-events.json
             ${{ runner.temp }}/reference-index/router-build/substrate-build/atenet.oci.json
           if-no-files-found: ignore
