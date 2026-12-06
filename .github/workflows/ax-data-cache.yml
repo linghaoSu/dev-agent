@@ -379,7 +379,8 @@ jobs:
         env:
           AX_VERIFICATION_SCENARIO: ${{ matrix.scenario }}
         run: |
-          set -o pipefail
+          # Fail the step before the job deadline so the diagnostic and teardown steps can run.
+          timeout --verbose --kill-after=10s 20m bash -eo pipefail <<'BOOTSTRAP'
           hack/create-kind-cluster.sh
           if [[ "$AX_VERIFICATION_SCENARIO" == data || "$AX_VERIFICATION_SCENARIO" == controlled ]]; then
             hack/install-ate-kind.sh --deploy-ate-system --deploy-demo-counter --atenet-dataplane=envoy
@@ -399,6 +400,7 @@ jobs:
             kubectl --context "$KUBECTL_CONTEXT" -n ate-demo-counter wait --for=create deployment/counter --timeout=300s
             kubectl --context "$KUBECTL_CONTEXT" -n ate-demo-counter rollout status deployment/counter --timeout=300s
           fi
+          BOOTSTRAP
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
