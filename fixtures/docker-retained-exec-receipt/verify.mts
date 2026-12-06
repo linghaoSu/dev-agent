@@ -143,6 +143,15 @@ async function worker(spool: string, taskId: string, containerId: string) {
 function start(...args: string[]) {
   return spawn(process.execPath, ["--import", "tsx", process.argv[1]!, ...args], { stdio: ["ignore", "ignore", "inherit"] });
 }
+async function startObserver(spool: string, observers: Set<ReturnType<typeof spawn>>) {
+  const child = start("observe", spool);
+  observers.add(child);
+  child.once("exit", () => observers.delete(child));
+  const pid = await wait("independent observer process", () => readFile(join(spool, "observer-pid"), "utf8").catch(() => undefined));
+  assert.equal(Number(pid), child.pid);
+  return Number(pid);
+}
+
 async function readResult(spool: string, binding: RetainedExecBinding, owner: string) {
   async function assertHeld() {
     const [current] = await db.$queryRaw<{ owned: boolean }[]>`SELECT EXISTS (
@@ -264,7 +273,8 @@ async function run() {
   const directory = await stat(spool);
   assert(directory.uid === process.getuid?.() && (directory.mode & 0o777) === 0o700);
   let containerId: string | undefined, finalizingContainer: string | undefined;
-  let first: ReturnType<typeof spawn> | undefined, capture: ReturnType<typeof spawn> | undefined;
+  let first: ReturnType<typeof spawn> | undefined;
+  const observers = new Set<ReturnType<typeof spawn>>();
   try {
     await db.$executeRaw`CREATE TABLE "FixtureRetainedExec" ("taskId" text PRIMARY KEY, "execId" text UNIQUE NOT NULL,
       "containerId" text NOT NULL, "imageId" text NOT NULL, claim text NOT NULL, dispatched boolean NOT NULL DEFAULT false,
@@ -274,9 +284,7 @@ async function run() {
     const { task } = await store.reserveMergeRequestReviewTask({ trigger: "SLASH_REVIEW", agent: "codex", command: { kind: "review", scope: "diff" },
       project: { id: 171, pathWithNamespace: "synthetic/project" }, mergeRequest: { iid: 1, title: "Fixture", sourceBranch: "fixture", targetBranch: "main" },
       payload: {}, containerId, headSha: "a".repeat(40), workspacePath: workspace });
-    capture = start("observe", spool);
-    const observer = await wait("independent observer process", () => readFile(join(spool, "observer-pid"), "utf8").catch(() => undefined));
-    assert.equal(Number(observer), capture.pid);
+    const observer = await startObserver(spool, observers);
     first = start("worker", spool, task.id, containerId);
     const firstExit = once(first, "exit");
     await wait("live output before caller exits", () => readFile(join(spool, "live-output"), "utf8").catch(() => undefined));
@@ -372,6 +380,7 @@ async function run() {
     });
     const finishing = await store.getTask(reservation.id);
     assert(finishing?.generation === 1);
+    await startObserver(finalizedSpool, observers);
     await worker(finalizedSpool, finishing.id, finalizingContainer);
     const { originalOwner: finishingOriginalOwner, ...finishingExec } = await bindingFor(finishing.id);
     assert.equal(await db.$executeRaw`UPDATE "Task" SET "runClaimUntil" = TIMESTAMP '1970-01-01'
@@ -457,11 +466,11 @@ async function run() {
       first.kill("SIGKILL");
       await closed;
     }
-    if (capture?.exitCode === null && capture.signalCode === null) {
-      const closed = once(capture, "exit");
-      capture.kill("SIGTERM");
+    await Promise.all([...observers].map(async child => {
+      const closed = once(child, "exit");
+      child.kill("SIGTERM");
       await closed;
-    }
+    }));
     if (finalizingContainer) docker("rm", "--force", finalizingContainer);
     if (containerId) docker("rm", "--force", containerId);
     await rm(root, { recursive: true, force: true });
