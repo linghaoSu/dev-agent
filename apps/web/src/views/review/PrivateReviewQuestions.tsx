@@ -92,6 +92,8 @@ export function PrivateReviewQuestions({ viewId, revision, open, selection, file
           <button className="rv-btn" onClick={onClose} type="button">关闭</button>
         </div>
         <div className="rv-dialog-body">
+          {!selection && questions.length === 0 && !loadError && !submitted &&
+            <p>在差异中选择代码行，再点击「询问 Agent」。</p>}
           {selection && <form className="rv-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
             <p className="rv-composer-anchor"><code>{selection.label}</code><code>{selection.headSha}</code></p>
             {unavailable && <p role="status">此审查版本已不可提问。草稿保留在这里。</p>}

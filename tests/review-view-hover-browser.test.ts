@@ -81,6 +81,15 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => notice()?.textContent.includes("依赖安装失败"), "failure details did not appear");
   const noFalseToast = !document.body.textContent.includes("类型信息已加载");
   await render("private-selection", 14);
+  const questionDialog = 'dialog[aria-label="私有提问"][open]';
+  const openQuestions = () => [...document.querySelectorAll(".rv-main-inner > button")]
+    .find(button => button.textContent === "私有提问");
+  await wait(openQuestions, "private questions button missing");
+  openQuestions().click();
+  await wait(() => document.querySelector(questionDialog)?.textContent.includes("在差异中选择代码行，再点击「询问 Agent」"),
+    "private questions did not explain how to start");
+  document.querySelector(questionDialog + " .rv-dialog-head button").click();
+  await wait(() => !document.querySelector(questionDialog), "private questions did not close");
   const first = document.querySelector('button[aria-label^="选择旧代码第 12 行"]');
   const last = document.querySelector('button[aria-label^="选择旧代码第 13 行"]');
   if (!first || !last) throw new Error("Old-side line selectors missing");
@@ -90,7 +99,6 @@ if (location.pathname === "/reviews/signed-out") {
   last.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
   await wait(() => last.closest("tr")?.nextElementSibling?.contains(ask() ?? null), "selection did not extend to the second old line");
   ask().click();
-  const questionDialog = 'dialog[aria-label="私有提问"][open]';
   await wait(() => document.querySelector(questionDialog + " .rv-composer-anchor"), "private question form did not open");
   const dialog = document.querySelector(questionDialog);
   const editor = dialog.querySelector('textarea[aria-label="问题"]');
