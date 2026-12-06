@@ -3805,20 +3805,8 @@ export class Worker {
     // The run's credential as tryPrepareNativeResume resolves it (resolveCodexHistoryDir): providerResolved is stamped later.
     const credentialId = (await Promise.resolve().then(() => this.preparation.resolveCredentialAttribution?.(task)).catch(() => undefined))?.credentialId
       ?? providerResolvedFromTask(task)?.credentialId;
-    const { AxSourceSandboxBusyError, AxSourceSandboxUnavailableError, readAxSourceSessionHistory } = await import("./runtime/ax/session/ax-source-sandbox-read.ts");
-    let history: Awaited<ReturnType<typeof readAxSourceSessionHistory>>;
-    try {
-      history = await readAxSourceSessionHistory({ db: ax.db, client: ax.client, guest: ax.guest, store: this.store,
-        timeoutMs: ax.timeoutMs, task, sourceTaskId: previous.taskId!, credentialId, workspace: task.workspacePath!,
-        currentSecrets: ax.workspaceConfig.gitlabToken ? [ax.workspaceConfig.gitlabToken] : [], signal,
-        log: (message) => this.store.addLog(task.id, "system", message) });
-    } catch (error) {
-      signal.throwIfAborted();
-      // The two kinds docs/design/review-view-ax-continuation.md §1.2 tells apart, then any other read failure.
-      throw axRefusal(error instanceof AxSourceSandboxBusyError ? "评审沙箱暂时被占用，审查视图没能续接评审会话，请稍后在页面上重新生成"
-        : error instanceof AxSourceSandboxUnavailableError ? "评审沙箱已不可用，本次无法续接评审会话，请在页面上重新生成（将不带续接）"
-          : "审查视图没能读取评审沙箱里的会话，请稍后在页面上重新生成", messageFromError(error));
-    }
+    const history = await ax.readReviewSourceSessionHistory({ task, sourceTaskId: previous.taskId!, credentialId,
+      workspace: task.workspacePath!, signal, log: (message) => this.store.addLog(task.id, "system", message) });
     if (history.status === "resumed") {
       await this.store.addLog(task.id, "system", `AX review session ${history.sessionId} read from task ${previous.taskId}`);
       return { task, contextReuse, codexResumeSessionId: history.sessionId, axResumeFiles: history.files };

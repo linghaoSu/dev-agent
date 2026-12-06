@@ -285,11 +285,11 @@ describe("readAxSourceSessionHistory (2.3-6b-1)", () => {
   });
 });
 
-describe("readAxSourceSessionHistory's only production caller is the Worker's AX review view resume (2.3-6b-3)", () => {
-  it("is referenced in apps/server/src by its own file and worker.ts only", () => {
+describe("AX review source history is confined to the runtime", () => {
+  it("exposes the sandbox reader only through the AX runtime adapter", () => {
     const root = new URL("../apps/server/src/", import.meta.url).pathname;
     const files = (readdirSync(root, { recursive: true }) as string[]).filter((file) => file.endsWith(".ts"));
     const callers = files.filter((file) => file !== path.join("runtime", "ax", "session", "ax-source-sandbox-read.ts") && readFileSync(path.join(root, file), "utf8").includes("readAxSourceSessionHistory"));
-    expect(callers).toEqual(["worker.ts"]);
+    expect(callers).toEqual([path.join("runtime", "ax", "session", "source-review-history.ts")]);
   });
 });

@@ -108,6 +108,7 @@ on:
       - 'packages/runner/src/ax/grpc.ts'
       - 'apps/server/src/runtime/ax/execution/**'
       - 'apps/server/src/runtime/ax/session/ax-source-sandbox-read.ts'
+      - 'apps/server/src/runtime/ax/session/source-review-history.ts'
       - 'apps/server/src/runtime/ax/session/ax-task-session-history.ts'
       - 'apps/server/src/prisma-store.ts'
       - 'apps/server/src/store.ts'
@@ -281,6 +282,7 @@ jobs:
                 docker/ax-execute.mjs docker/ax-browser-screenshot.mjs docker/ax-runner.Dockerfile docker/runner.Dockerfile \
                 ':(glob)docker/playwright-*.mjs' docker/ci-agent-playwright.mjs docker/playwright-runtime)
               incremental=$(path_changed fixtures/incremental-review-parity apps/server/src/runtime/ax/review/ax-review-code-index.ts \
+                apps/server/src/runtime/ax/session/source-review-history.ts \
                 fixtures/ax-controlled-rollout/with-control-plane.sh fixtures/ax-controlled-rollout/Dockerfile \
                 docker/runner.Dockerfile docker/ax-runner.Dockerfile \
                 apps/server/src/runtime/ax/review/ax-review-incremental.ts apps/server/src/review-incremental.ts \

@@ -12,6 +12,7 @@ import { suspendIdleAxTaskSandboxes, sweepAxSandboxRetirement } from "./task/ret
 import { AX_NATIVE_CREDENTIAL_AGENTS, AxOpencodeLogin } from "./native-credentials.ts";
 import { AxOAuthSessions } from "./session/oauth.ts";
 import { createAxRoundHistoryReader } from "./session/round-history.ts";
+import { createAxReviewSourceHistoryReader } from "./session/source-review-history.ts";
 import { PrismaTaskControlStore } from "../../task-control.ts";
 import { parseEncryptionKey } from "../../token-cipher.ts";
 import { runTaskAxControlledAgent } from "./execution/ax-task-controlled-agent.ts";
@@ -145,6 +146,8 @@ export async function createAxBackend(
       recoverSavedExecution: ({ taskId, runOwner, redactor, signal }) =>
         runAxExecution({ store, guest: axGuest, taskId, runOwner, timeoutMs: worker.timeoutMs, redactor, signal }),
       readRoundSessionHistory: createAxRoundHistoryReader(store, axGuest),
+      readReviewSourceSessionHistory: createAxReviewSourceHistoryReader({ db, client: axClient, guest: axGuest, store,
+        timeoutMs: config.ax.timeoutMs }, config.gitlabToken),
       resources: config.ax.resources, timeoutMs: config.ax.timeoutMs,
       ...(controlled ? { controlled } : {}),
       ...(controlled && backendStop ? { backendStop } : {}),
