@@ -2375,7 +2375,7 @@ export class SessionManager {
     try {
       const sourceTask = scope?.sourceTask;
       const previous = sourceTask && providerResolvedFromTask(sourceTask);
-      const unboundSessionId = sourceTask?.status === "FAILED" && previous?.nativeMethod === "oauth" &&
+      const unboundSessionId = (sourceTask?.status === "FAILED" || sourceTask?.status === "CANCELLED") && previous?.nativeMethod === "oauth" &&
         previous.credentialId === scope?.credentialId
         ? codexStartedThreadId(await this.store.getLogs(sourceTask.id))
         : undefined;
