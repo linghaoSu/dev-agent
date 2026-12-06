@@ -26,6 +26,7 @@ import { enableAxStatusNoteDrain, drainAxStatusNoteWork, scheduleClaimedQueuedSt
 import { mergeRunnerContextReusePayload, runnerContextReuseEnabled, type ResolvedRunnerContextReuse } from "../apps/server/src/context-reuse.ts";
 import { planHash } from "../apps/server/src/plan-artifacts.ts";
 import { buildIssueRunnerContextReuse } from "../apps/server/src/http/task-rerun.ts";
+import { takePlanStatusNote } from "../apps/server/src/http/plan-chain.ts";
 import type { AgentRunner } from "../packages/runner/src/agent-runner.ts";
 import { GitLabReporter } from "../apps/server/src/reporter.ts";
 import type { AxTask } from "../packages/runner/src/ax/client.ts";
@@ -1494,6 +1495,32 @@ describe("Worker optional AX path", () => {
     const savedReuse = (await f.store.getTask(f.task.id))?.payload as { runnerContextReuse?: Record<string, unknown> };
     expect(savedReuse.runnerContextReuse).not.toHaveProperty("nativeResume");
     expect(JSON.stringify(savedReuse)).not.toContain("FIRST_PINNED_PLAN_LINE");
+  });
+
+  it("releases the completed AX plan claim when its successor takes over the status note", async () => {
+    const f = await planRevisionFixture();
+    await f.store.updateTask(f.task.id, { statusNoteId: "plan-note", statusNoteState: "CREATED" });
+    remote.prepare.mockImplementation(async input => {
+      await input.store.updateTask(input.taskId, { workspacePath: "/workspace/.ci-agent-runtime/repositories/mr-1" });
+    });
+    remote.run.mockResolvedValue(0);
+    const claimReportRetry = f.store.claimReportRetry.bind(f.store);
+    const reportAttempt = vi.spyOn(f.store, "claimReportRetry").mockImplementation(async (...args) => {
+      const before = await f.store.getTask(f.task.id);
+      expect(before).toMatchObject({ status: "COMPLETED", reportStatus: "PENDING", runOwner: expect.any(String) });
+      const takeover = await takePlanStatusNote(f.store, { taskId: f.task.id });
+      expect(takeover.statusNoteId).toBe("plan-note");
+      return claimReportRetry(...args);
+    });
+
+    await f.worker.processTask(f.task.id);
+
+    expect(reportAttempt).toHaveBeenCalledOnce();
+    expect(f.reporter.reportSuccess).not.toHaveBeenCalled();
+    const completed = await f.store.getTask(f.task.id);
+    expect(completed).toMatchObject({ status: "COMPLETED", reportStatus: "SUPPRESSED" });
+    expect(completed?.runOwner).toBeUndefined();
+    expect(completed?.runClaimUntil).toBeUndefined();
   });
 
   it.each(["id", "taskId", "projectId", "mergeRequestIid", "headSha", "generation", "planHash"] as const)(
