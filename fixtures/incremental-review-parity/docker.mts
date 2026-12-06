@@ -107,6 +107,14 @@ try {
       await runner.stopPersistentContainer(container);
     }
   } finally {
-    await Promise.all([gitlab?.close(), db.$disconnect(), rm(root, { recursive: true, force: true })]);
+    try {
+      await Promise.all([gitlab?.close(), db.$disconnect()]);
+    } finally {
+      if (codegraph) {
+        // The real CLI and indexer create files as root in the fixture mounts.
+        execFileSync("sudo", ["chown", "--no-dereference", "-R", String(process.getuid!()), root], { timeout: 10_000 });
+      }
+      await rm(root, { recursive: true, force: true });
+    }
   }
 }
