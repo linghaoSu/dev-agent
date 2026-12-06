@@ -5,7 +5,7 @@ import { SessionManager } from "../apps/server/src/session.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createSecretRedactor } from "../packages/shared/src/index.ts";
 import type { AgentRunner } from "../packages/runner/src/index.ts";
-import type { AxOAuthSessionAdapter } from "../apps/server/src/ax-oauth-session.ts";
+import type { AxOAuthSessionAdapter } from "../apps/server/src/runtime/ax/session/oauth.ts";
 import type { AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { confirmedAxBusinessTask } from "./helpers/ax-console-session.ts";
 import { enforceConfig, enforceSessionGate, seedSystemCredentials } from "./helpers/enforce-fixture.ts";

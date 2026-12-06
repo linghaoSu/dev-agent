@@ -9,7 +9,7 @@
  * 令牌格式、有效期、表结构、文件路径、env 名、转发路由、部署级静态令牌开关都不动。
  *
  * 已接线：
- * - C3（!579）：session.ts 交互会话的签发、交付方式判定、写令牌文件与吊销；ax-oauth-session.ts 的三处吊销；
+ * - C3（!579）：session.ts 交互会话的签发、交付方式判定、写令牌文件与吊销；runtime/ax/session/oauth.ts 的三处吊销；
  * - C4：http/provider-proxy.ts 转发鉴权的 resolve（经 http/provider-assembly.ts 交入）；app.ts 的取消选项（REVOKE_PROXY_TASK_TOKENS）
  *   与凭证解绑、index.ts 的凭证停用、http/credentials.ts 删除凭证时的吊销；http/provider-assembly.ts 的 credential_denied 审计
  *   改由 createCredentialDeliveryAudit 写。

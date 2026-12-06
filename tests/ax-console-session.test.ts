@@ -4,7 +4,7 @@ import WebSocket from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServerApp } from "../apps/server/src/app.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
-import type { AxOAuthSessionAdapter } from "../apps/server/src/ax-oauth-session.ts";
+import type { AxOAuthSessionAdapter } from "../apps/server/src/runtime/ax/session/oauth.ts";
 import { GitLabUserAuth, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";

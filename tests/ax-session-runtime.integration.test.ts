@@ -22,7 +22,7 @@ import { recoverAxExecution } from "../packages/runner/src/ax/execution.ts";
 import type { AxInteractiveProcess } from "../packages/runner/src/ax/interactive.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { createCopilotCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
-import { AxOAuthSessions } from "../apps/server/src/ax-oauth-session.ts";
+import { AxOAuthSessions } from "../apps/server/src/runtime/ax/session/oauth.ts";
 import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
 import { ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";

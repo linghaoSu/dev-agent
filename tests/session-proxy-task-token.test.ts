@@ -1,5 +1,5 @@
 import { createSecretRedactor } from "../packages/shared/src/secret-redaction.ts";
-import type { AxOAuthSessionAdapter, AxSessionLaunch } from "../apps/server/src/ax-oauth-session.ts";
+import type { AxOAuthSessionAdapter, AxSessionLaunch } from "../apps/server/src/runtime/ax/session/oauth.ts";
 import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";

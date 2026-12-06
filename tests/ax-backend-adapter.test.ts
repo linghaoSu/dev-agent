@@ -296,7 +296,7 @@ describe("AX backend surface before the Worker and Session slices", () => {
 describe("AX OAuth Session credential delivery wiring (1.6 C3)", () => {
   it("hands the delivery createAxBackend receives to the AX OAuth Sessions, which revoke through it", async () => {
     const result = await backend();
-    // The Sessions' revokes read deps.delivery (ax-oauth-session.ts); the same instance must arrive there.
+    // The Sessions' revokes read deps.delivery (runtime/ax/session/oauth.ts); the same instance must arrive there.
     expect((result.sessions as unknown as { deps: { delivery: unknown } }).deps.delivery).toBe(credentialDelivery);
   });
 });
