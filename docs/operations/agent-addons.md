@@ -57,8 +57,27 @@ in disposable GitHub Actions runners and check the CLI version with networking
 disabled. It uses the selected published Nightly, with no package upload or
 deployment receipt.
 
-Run one command for each backend you use. Set the two destination variables to
-operator-owned repository references without a tag.
+From a private operator repository, call the reusable workflow below after
+replacing `RECIPE_SHA` in both fields with the same approved full commit and
+setting the Nightly tag. Grant the caller write access to its restricted
+`ghcr.io/<owner>/<repository>-claude-addon` package. The workflow produces
+separate Docker and AX receipt artifacts for the existing operator verification
+and deployment steps.
+
+```yaml
+jobs:
+  claude-addon:
+    uses: linghaoSu/dev-agent/.github/workflows/operator-claude-addon.yml@RECIPE_SHA
+    permissions:
+      contents: read
+      packages: write
+    with:
+      nightly-tag: v0.0.0-nightly.YYYYMMDD
+      recipe-sha: RECIPE_SHA
+```
+
+For another registry, run one command per backend. The destination variables
+identify operator-owned image repositories without a tag.
 
 ```bash
 scripts/build-nightly-claude-addon.sh "$NIGHTLY_TAG" docker "$DOCKER_ADDON_REPOSITORY" docker-addon.json
