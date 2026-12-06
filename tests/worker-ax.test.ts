@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { createPrivateQuestionEvidenceReader } from "../apps/server/src/modules/review-view/question-evidence.ts";
+import type { TaskExecutionCancellation } from "../apps/server/src/ports/task-execution-cancellation.ts";
 import type { ReviewViewAskSelection } from "../apps/server/src/ports/review-view-question.ts";
 import type { WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
 import { createEnforceWorker } from "./helpers/enforce-worker.ts";
@@ -61,12 +62,12 @@ async function fixture(trigger: "SLASH_REVIEW" | "SLASH_FIX" | "MR_FIX_PLAN_REVI
   const stopProcess = vi.fn(async (_ref: { atespace: string; name: string }, _processId: string) => ({
     state: "PROCESS_STATE_EXITED", exitCode: 0,
   }));
-  const cancelSavedProcess = vi.fn(async (taskId: string, revision: number) => {
+  const cancelSavedProcess = vi.fn<TaskExecutionCancellation["cancelSavedProcess"]>(async (taskId, revision) => {
     const checkpoint = (await store.getTask(taskId))?.runnerExecution;
-    if (checkpoint?.revision !== revision || checkpoint.phase === "prepared" || checkpoint.phase === "exited") return false;
+    if (checkpoint?.revision !== revision || checkpoint.phase === "prepared" || checkpoint.phase === "exited") return { status: "not-applicable" };
     if (!checkpoint.processId) throw new Error("Expected the fixture's saved process");
     await stopProcess(checkpoint.execution.task, checkpoint.processId);
-    return true;
+    return { status: "stopped" };
   });
   const sandboxes = new Map<string, AxTask>();
   // main judges AX leases on the database clock (databaseClock); the fake answers it.
@@ -2591,11 +2592,15 @@ describe("Worker optional AX path", () => {
 
     await f.store.updateTask(f.task.id, { status });
     const confirmed = "AX remote process stop confirmed; terminal credential cleanup still requires reconciliation";
-    f.cancelSavedProcess.mockResolvedValueOnce(false);
+    f.cancelSavedProcess.mockResolvedValueOnce({ status: "not-applicable" });
     await detach("new");
     expect(f.cancelSavedProcess).toHaveBeenCalledOnce();
     expect(f.cancelSavedProcess).toHaveBeenCalledWith(f.task.id, revision);
     expect((await f.store.getLogs(f.task.id)).map(log => log.message)).not.toContain(confirmed);
+    f.cancelSavedProcess.mockResolvedValueOnce({ status: "unconfirmed", cause: new Error("synthetic stop reply lost") });
+    await detach("new");
+    expect((await f.store.getLogs(f.task.id)).map(log => log.message)).toContain("AX remote process stop is unconfirmed: synthetic stop reply lost");
+    expect(f.stopProcess).not.toHaveBeenCalled();
     f.cancelSavedProcess.mockClear();
     await detach("new");
     expect(f.cancelSavedProcess).toHaveBeenCalledOnce();
