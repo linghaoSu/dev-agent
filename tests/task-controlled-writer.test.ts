@@ -3,7 +3,6 @@ import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GitLabClient } from "../packages/gitlab/src/client.ts";
 import { Worker } from "../apps/server/src/worker.ts";
-import * as axTaskAgent from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
 import { taskFromRow } from "../apps/server/src/prisma-store.ts";
 import { PrismaTaskControlStore, registerTaskControlInitialTurn, claimTaskControlInitialTurn, reduceTaskControl, reduceTaskControlUsage,
   requestTaskControl, dispatchTaskControl, createTaskControlWriterHeadProof,
@@ -103,7 +102,7 @@ async function fixture(outcome: "completed" | "interrupted" | "failed" = "comple
       if (row.status !== status || row.runOwner !== owner) return undefined;
       Object.assign(row, patch); return taskFromRow(row);
     }) };
-  worker.preparation = { ax: { controlled: { store: { get: vi.fn(async () => structuredClone(state)) } } } };
+  worker.preparation = { ax: { finishWorkspaceWriter: vi.fn(async () => undefined), controlled: { store: { get: vi.fn(async () => structuredClone(state)) } } } };
   worker.cleanupTerminalBrowserResources = vi.fn();
   vi.spyOn(worker, "resolveFinalActorWriteAuthForTask").mockResolvedValue({ ok: true, token: "synthetic-oauth-only" });
   vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockImplementation(async () => structuredClone(mr));
@@ -430,15 +429,19 @@ describe("controlled AX MR writer proofs", () => {
 
   it("releases only a confirmed stopped writer on a definite external C failure, leaving no report proof", async () => {
     const f = await fixture(); f.branch.commit.id = C;
-    const release = vi.spyOn(axTaskAgent, "finishTaskAxWorkspaceWriter").mockResolvedValueOnce();
+    const release = f.worker.preparation.ax.finishWorkspaceWriter;
     await expect(f.worker.confirmControlledMrPostflight(f.task(), f.row.runOwner, f.state, f.local)).rejects.toBeInstanceOf(ControlledMrProofError);
-    expect(release).toHaveBeenCalledOnce(); expect(f.row.payloadJson.runnerControlledMrPostflight).toBeUndefined();
+    expect(release).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledWith({
+      taskId: f.row.id, runOwner: f.row.runOwner, controlledMr: expect.objectContaining({ local: f.local }),
+    });
+    expect(f.row.payloadJson.runnerControlledMrPostflight).toBeUndefined();
     expect(f.row.headSha).toBe(A); expect(f.row.status).toBe("RUNNING"); // Original Worker failure finalization follows this rejection.
   });
 
   it.each(["temporary-read", "database-unknown", "running-cp", "stop-unknown", "old-owner", "generation"])("keeps the writer held for %s rather than releasing an uncertain result", async fault => {
     const f = await fixture(), owner = f.row.runOwner;
-    const release = vi.spyOn(axTaskAgent, "finishTaskAxWorkspaceWriter").mockResolvedValueOnce();
+    const release = f.worker.preparation.ax.finishWorkspaceWriter;
     if (fault === "temporary-read") vi.mocked(GitLabClient.prototype.getRepositoryBranch).mockRejectedValueOnce(new TypeError("synthetic read unavailable"));
     if (fault === "database-unknown") f.worker.preparation.ax.db.$transaction = vi.fn(async () => { throw new Error("synthetic database response unknown"); });
     if (fault === "running-cp") f.row.runnerExecutionJson.phase = "running";

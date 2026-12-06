@@ -49,7 +49,7 @@ afterEach(async () => {
 
 function axRuntime(config: AppConfig): WorkerAxRuntime {
   const sandboxes = new Map<string, AxTask>();
-  return { guest: { stopProcess: vi.fn(async () => ({ state: "PROCESS_STATE_EXITED", exitCode: 0 })) },
+  return { finishWorkspaceWriter: vi.fn(async () => undefined), guest: { stopProcess: vi.fn(async () => ({ state: "PROCESS_STATE_EXITED", exitCode: 0 })) },
     db: { $queryRaw: async () => [{ now: new Date() }] }, atespace: "ci-agent", image: "ci-agent-ax-runner:local",
     client: { ensureTask: vi.fn(async (task: AxTask) => {
       if (!sandboxes.has(task.metadata.name)) sandboxes.set(task.metadata.name, { ...task, status: { phase: "Running" } });

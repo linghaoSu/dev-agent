@@ -39,7 +39,7 @@ import { savedRunnerRoute } from "../apps/server/src/runner-route.ts";
 const remote = vi.hoisted(() => ({ prepare: vi.fn(), run: vi.fn(), providerRun: vi.fn(), controlledRun: vi.fn(), finish: vi.fn(), operate: vi.fn() }));
 vi.mock("../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts", () => ({ prepareTaskAxWorkspace: remote.prepare, operateTaskAxWorkspace: remote.operate }));
 vi.mock("../apps/server/src/runtime/ax/execution/ax-task-agent.ts", async (original) => ({ ...await original<object>(), runTaskAxNativeAgent: remote.run,
-  runTaskAxProviderAgent: remote.providerRun, finishTaskAxWorkspaceWriter: remote.finish }));
+  runTaskAxProviderAgent: remote.providerRun }));
 vi.mock("../apps/server/src/runtime/ax/execution/ax-task-controlled-agent.ts", () => ({ runTaskAxControlledAgent: remote.controlledRun }));
 let root: string;
 /** Fake `SELECT clock_timestamp()`: follows the (possibly fake) timer clock, like Date.now() did on the AX branch. */
@@ -71,7 +71,7 @@ async function fixture(trigger: "SLASH_REVIEW" | "SLASH_FIX" | "MR_FIX_PLAN_REVI
   });
   const sandboxes = new Map<string, AxTask>();
   // main judges AX leases on the database clock (databaseClock); the fake answers it.
-  const ax = { guest: { stopProcess }, cancelSavedProcess, db: { $queryRaw: databaseNow }, atespace: "ci-agent", image: "ci-agent-ax-runner:local",
+  const ax = { finishWorkspaceWriter: remote.finish, guest: { stopProcess }, cancelSavedProcess, db: { $queryRaw: databaseNow }, atespace: "ci-agent", image: "ci-agent-ax-runner:local",
     client: { getTask: vi.fn(async (metadata) => sandboxes.get(metadata.name)),
       ensureTask: vi.fn(async (task: AxTask) => {
       if (!sandboxes.has(task.metadata.name)) sandboxes.set(task.metadata.name, { ...task, status: { phase: "Suspended" } });

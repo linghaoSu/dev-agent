@@ -2591,14 +2591,13 @@ export class Worker {
     if (admitted.ax && (runnableTask.mergeRequest || runnableTask.issue)) {
       // Release the AX workspace writer (MR or Issue) held since preparation;
       // a controlled MR writer only against its recorded postflight proof.
-      const { finishTaskAxWorkspaceWriter } = await import("./runtime/ax/execution/ax-task-agent.ts");
       const current = await this.store.getTask(task.id), state = current && await this.controlledMrWriterState(current);
       const writer = state ? await import("./task-controlled-writer.ts") : undefined;
       const postflight = state && writer!.readControlledMrPostflight(current!, state);
       const controlledMr = state && postflight ? writer!.controlledMrWriterReleaseGuard(current!, state, {
         baseSha: state.launch.writeScope!.headSha, sourceProjectId: state.launch.writeScope!.sourceProjectId,
         sourceBranch: state.launch.writeScope!.sourceBranch, finalHeadSha: postflight.finalHeadSha, attributionHash: postflight.attributionHash }) : undefined;
-      await finishTaskAxWorkspaceWriter({ store: this.store, db: admitted.ax.db, taskId: task.id, runOwner, controlledMr });
+      await admitted.ax.finishWorkspaceWriter({ taskId: task.id, runOwner, controlledMr });
     }
     const completedTask = runnableTask.mergeRequest
       ? await this.finalizeMergeRequestTask(runnableTask, {
@@ -5390,7 +5389,7 @@ export class Worker {
     if (ax) {
       if (!runOwner) throw new Error("AX Issue workspace discard requires its Task claim");
       await this.operateAxWriteWorkspace(task, runOwner, { kind: "discardIssue", workspacePath: task.workspacePath }, signal);
-      if (releaseWriter) await (await import("./runtime/ax/execution/ax-task-agent.ts")).finishTaskAxWorkspaceWriter({ store: this.store, db: ax.db, taskId: task.id, runOwner });
+      if (releaseWriter) await ax.finishWorkspaceWriter({ taskId: task.id, runOwner });
       return;
     }
     const provider = this.preparation.workspaceProvider as Partial<WorkerWorkspaceProvider> | undefined;
@@ -6532,8 +6531,7 @@ export class Worker {
     const state = await this.controlledMrWriterState(current);
     const postflight = state && writer.readControlledMrPostflight(current, state);
     if (!state || !postflight) throw new Error("Controlled MR failed-turn postflight is unavailable");
-    const { finishTaskAxWorkspaceWriter } = await import("./runtime/ax/execution/ax-task-agent.ts");
-    await finishTaskAxWorkspaceWriter({ store: this.store, db: ax.db, taskId: task.id, runOwner,
+    await ax.finishWorkspaceWriter({ taskId: task.id, runOwner,
       controlledMr: writer.controlledMrWriterReleaseGuard(current, state, { baseSha: state.launch.writeScope!.headSha,
         sourceProjectId: state.launch.writeScope!.sourceProjectId, sourceBranch: state.launch.writeScope!.sourceBranch,
         finalHeadSha: postflight.finalHeadSha, attributionHash: postflight.attributionHash }) });
@@ -6561,8 +6559,7 @@ export class Worker {
       if (lifecycle?.status !== "OPEN" || lifecycle.generation !== actual.launch.writeScope!.generation) {
         throw new Error("Controlled MR failed postflight cannot release an unknown lifecycle generation");
       }
-      const { finishTaskAxWorkspaceWriter } = await import("./runtime/ax/execution/ax-task-agent.ts");
-      await finishTaskAxWorkspaceWriter({ store: this.store, db: this.axFor(task)!.db, taskId: task.id, runOwner,
+      await this.axFor(task)!.finishWorkspaceWriter({ taskId: task.id, runOwner,
         controlledMr: writer.controlledMrWriterReleaseGuard(current, actual, local) });
       throw error;
     }

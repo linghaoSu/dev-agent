@@ -87,7 +87,7 @@ async function fixture(options: { handler?: AgentTaskHandler; payload?: Record<s
   const sandboxes = new Map<string, AxTask>();
   const guest = { stopProcess: vi.fn(), writeFile: vi.fn(async () => undefined) };
   const controlled = { ensure: vi.fn(), prepare: vi.fn(), store: {} };
-  const ax = { guest, db: { $queryRaw: async () => [{ now: new Date() }] }, atespace: "ci-agent", image: "ci-agent-ax-runner:local", controlled,
+  const ax = { finishWorkspaceWriter: vi.fn(async () => undefined), guest, db: { $queryRaw: async () => [{ now: new Date() }] }, atespace: "ci-agent", image: "ci-agent-ax-runner:local", controlled,
     client: { ensureTask: vi.fn(async (sandbox: AxTask) => {
       if (!sandboxes.has(sandbox.metadata.name)) sandboxes.set(sandbox.metadata.name, { ...sandbox, status: { phase: "Suspended" } });
       return sandboxes.get(sandbox.metadata.name)!;
