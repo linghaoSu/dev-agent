@@ -829,10 +829,7 @@ describe("SessionManager runtime ownership", () => {
     await sessions.close(task.id);
   });
 
-  // 过渡口径：session.ts 的 runnerVolumeMounts 尚未接 credentialInjection，容器挂的
-  // 仍是全局 CODEX_HOME，所以 promote 也必须作用在那里。P2-6 接线时必须在同一 commit
-  // 把 promote 目录改为凭证目录并翻转这条断言，否则会产生读写分叉。
-  it("promotes the Codex rollout from the global CODEX_HOME the session container actually mounts", async () => {
+  it("promotes only the Codex rollout in the scoped directory mounted by WebTTY", async () => {
     const credentialsRoot = await mkdtemp(path.join(os.tmpdir(), "ci-agent-session-credentials-"));
     const codexHome = await mkdtemp(path.join(os.tmpdir(), "ci-agent-session-codex-home-"));
     try {
@@ -881,13 +878,18 @@ describe("SessionManager runtime ownership", () => {
 
       await sessions.open(task);
       await sessions.attach(task.id, oauthUser(1, "alice"), new FakeSocket());
+      expect(runner.startInteractive).toHaveBeenCalledWith(expect.objectContaining({
+        volumeMounts: expect.arrayContaining([
+          expect.objectContaining({ source: path.join(credentialsRoot, "credx"), destination: codexHome }),
+        ]),
+      }));
       await sessions.close(task.id);
 
-      const promoted = JSON.parse((await readFile(globalRollout, "utf8")).split("\n")[0]!) as {
+      const promoted = JSON.parse((await readFile(credentialRollout, "utf8")).split("\n")[0]!) as {
         payload: { originator: string };
       };
       expect(promoted.payload.originator).toBe("codex-tui");
-      const untouched = JSON.parse((await readFile(credentialRollout, "utf8")).split("\n")[0]!) as {
+      const untouched = JSON.parse((await readFile(globalRollout, "utf8")).split("\n")[0]!) as {
         payload: { originator: string };
       };
       expect(untouched.payload.originator).toBe("codex_exec");

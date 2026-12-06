@@ -1025,7 +1025,18 @@ export class SessionManager {
         workspacePath: task.workspacePath,
       });
       await this.audit(task, "session_open", task.triggerActor, "gitlab", "opened");
-      await this.promoteCodexSessionHistory(task);
+      // Reuse, credential injection, history and attribution share this one resolution.
+      const runnerImage = runnerImageForAgent(this.config, task.agent);
+      const credential = await this.resolveSessionCredential(task);
+      const credentialOwner = this.dockerSessionCredential(task.id, openedSession, credential.injection);
+      const reuse = await this.reusableContainerFor(
+        task,
+        runnerImage,
+        credential.outcome.kind === "allowed" ? credential.outcome.resolution.credentialId : undefined,
+        task.agent === "codex" && credential.injection?.method === "apikey",
+        Boolean(credentialOwner.reserveDisposableCredential),
+      );
+      await this.promoteDockerNativeHistory(task, credential.injection, reuse.legacyContainer);
       // Re-check the session AFTER the awaits above: a concurrent
       // `/session close` that ran between createSession and here sees no
       // registered process yet, marks the row CLOSED, and returns — starting
@@ -1053,20 +1064,6 @@ export class SessionManager {
         }
       }
 
-      // This path may reuse the retained container via docker exec, where new
-      // mounts are ignored because they already exist from create time.
-      const runnerImage = runnerImageForAgent(this.config, task.agent);
-      // One gate run per open: its result feeds the reuse comparison, the
-      // injection and the attribution stamp alike. Denied throws out of here.
-      const credential = await this.resolveSessionCredential(task);
-      const credentialOwner = this.dockerSessionCredential(task.id, openedSession, credential.injection);
-      const reuse = await this.reusableContainerFor(
-        task,
-        runnerImage,
-        credential.outcome.kind === "allowed" ? credential.outcome.resolution.credentialId : undefined,
-        task.agent === "codex" && credential.injection?.method === "apikey",
-        Boolean(credentialOwner.reserveDisposableCredential),
-      );
       const containerName = reuse.containerName;
       const gatewayHistory = !containerName ? await this.codexGatewayHistoryForSession(task, credential.injection) : undefined;
       // 复用的老容器里挂的是切换前的全局凭证目录，与本次解析结果无关：按那条凭证
@@ -1915,7 +1912,6 @@ export class SessionManager {
           email: this.config.agentGitUserEmail,
         }, actorIdentityFromOAuth(user, this.config.gitlabUrl)),
       );
-      await this.promoteCodexSessionHistory(task);
       const session = await this.store.getSession(task.id);
       if (
         signal.aborted ||
@@ -1945,6 +1941,8 @@ export class SessionManager {
       // Gate runs before anything is started: a denied session must not reach
       // startInteractive at all.
       const credential = await this.resolveSessionCredential(task);
+      await this.promoteDockerNativeHistory(task, credential.injection);
+      signal.throwIfAborted();
       const gatewayHistory = await this.codexGatewayHistoryForSession(task, credential.injection);
       const sessionEnv = runnerEnvForSession(this.config, user, credential.injection);
       const { GITLAB_TOKEN, ...env } = sessionEnv;
@@ -2344,16 +2342,24 @@ export class SessionManager {
       release: () => history.release({ kind: "stopped" }) };
   }
 
-  private async promoteCodexSessionHistory(task: Task, gatewayDir?: string): Promise<void> {
-    if (task.agent !== "codex" || (!gatewayDir && providerResolvedFromTask(task)?.gateway === "codex-apikey")) {
-      return;
-    }
-    // 目录来源恒等于 session 容器当前实际挂的目录。session.ts 的 runnerVolumeMounts
-    // 尚未接 credentialInjection（整体缺省 → 回落全局 CODEX_HOME），改读凭证目录会制造
-    // 读写分叉。切换与接线一起放在 P2-6 的同一个 commit。
+  private async promoteDockerNativeHistory(
+    task: Task,
+    injection: CredentialInjection | undefined,
+    legacyContainer = false,
+  ): Promise<void> {
+    if (providerResolvedFromTask(task)?.gateway === "codex-apikey") return;
+    // Unwired launches and reused legacy containers still mount the global home.
+    const home = legacyContainer || !injection
+      ? this.config.codexHome
+      : injection.method === "oauth" ? injection.serverDir : undefined;
+    await this.promoteCodexSessionHistory(task, home);
+  }
+
+  private async promoteCodexSessionHistory(task: Task, home: string | undefined): Promise<void> {
+    if (task.agent !== "codex" || !home) return;
     try {
       const result = await promoteLatestCodexExecSession({
-        codexHome: gatewayDir ?? this.config.codexHome,
+        codexHome: home,
         cwd: workspaceContainerPathForTask(task),
       });
       if (result.status === "promoted") {
