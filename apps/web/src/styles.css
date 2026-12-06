@@ -3534,8 +3534,11 @@ a.actor-badge:hover .actor-name {
 
 /* In the task detail, fit the native PTY to the frame allocated by the panel.
    The previous PTY size must not become the minimum height of that panel. */
+/* The fitted PTY uses its own viewport for history. Only the outer task
+   panel should scroll to expose the frame when the task panel is short. */
 .terminal-body .terminal-frame-resizable {
   contain: size;
+  overflow: clip;
 }
 
 .terminal-body:has(.terminal-frame-resizable),
