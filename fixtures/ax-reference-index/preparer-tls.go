@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,7 +19,24 @@ import (
 	"github.com/agent-substrate/substrate/internal/resources"
 )
 
-// The existing fixture sends its synthetic preparation request on the returned tunnel.
+func runReferenceGuestPreparation(ctx context.Context, t *testing.T, ref resources.ActorRef) {
+	t.Helper()
+	authenticatedPreparerTunnel(ctx, t, ref).Close()
+	root := os.Getenv("GITHUB_WORKSPACE")
+	if root == "" {
+		t.Fatal("fixture requires the GitHub Actions checkout")
+	}
+	command := exec.CommandContext(ctx, "pnpm", "exec", "tsx", "fixtures/ax-reference-index/preparer-guest.mts",
+		ref.Atespace, ref.Name, "prepared by a separate container")
+	command.Dir = root
+	output, err := command.CombinedOutput()
+	t.Logf("%s", output)
+	if err != nil || !strings.Contains(string(output), "real AX preparer Guest seeded the reference over the authenticated tunnel") {
+		t.Fatalf("reference preparation did not produce a Guest result: %v", err)
+	}
+	t.Log("trusted fixture reached the distinct preparer route")
+}
+
 func authenticatedPreparerTunnel(ctx context.Context, t *testing.T, ref resources.ActorRef) net.Conn {
 	t.Helper()
 	directory := os.Getenv("AX_PREPARER_TLS_DIR")

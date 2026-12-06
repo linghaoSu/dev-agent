@@ -14,7 +14,10 @@ node scripts/bundle-ax-workspace.mjs "$out/image/ax-workspace.mjs"
 
 readonly registry=localhost:5001/reference-vue-index
 readonly runner=ghcr.io/linghaosu/dev-agent-runner@sha256:6e97d40c77eb98bb42ee6de032f66992ea54b14cb9cc568e0dbe1c54cd6d814b
-docker build --platform linux/amd64 --build-arg "RUNNER_IMAGE=$runner" -t "$registry:fixture" "$out/image"
+# Worker cache preflight 47656158254 launched this exact published Guest image.
+readonly ax_guest=ghcr.io/linghaosu/dev-agent-ax-runner@sha256:c61c0cbcd83405e643f52162866174d0b0d1d2ee79c3405034715e127add3e63
+docker build --platform linux/amd64 --build-arg "RUNNER_IMAGE=$runner" --build-arg "AX_GUEST_IMAGE=$ax_guest" \
+  -t "$registry:fixture" "$out/image"
 docker run --rm --network none --read-only \
   --mount "type=bind,source=$out/image,target=/mnt/ate-reference,readonly" \
   --tmpfs /mnt/ate-reference-output:rw \
@@ -60,6 +63,7 @@ hack/run-readonly-reference-kind.sh 2>&1 | tee "$out/gvisor.log"
 LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$out/gvisor.log" > "$out/gvisor.txt"
 grep -E '^--- PASS: TestDurableReferenceReadOnly( |$)' "$out/gvisor.txt"
 grep -F 'preparer ingress proved allowed identity and rejected missing or wrong identity' "$out/gvisor.txt"
+grep -F 'real AX preparer Guest seeded the reference over the authenticated tunnel' "$out/gvisor.txt"
 grep -F 'trusted fixture reached the distinct preparer route' "$out/gvisor.txt"
 grep -F 'locked Vue caller parity runner=' "$out/gvisor.txt"
 grep -F 'synthetic reference actor released' "$out/gvisor.txt"
