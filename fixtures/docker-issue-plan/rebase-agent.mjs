@@ -1,16 +1,48 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 
 if (process.argv.includes("--version")) {
   console.log("codex-cli 0.174.0");
   process.exit(0);
 }
 
+if (process.argv[2] === "login" && process.argv[3] === "status") {
+  console.log("Logged in using ChatGPT");
+  process.exit(0);
+}
+
 let prompt = "";
 for await (const chunk of process.stdin) prompt += chunk;
 const target = prompt.match(/Frozen target commit: ([a-f0-9]{40})/)?.[1];
-assert(target && prompt.includes("The Worker publishes the verified source branch"));
+const git = (...args) => execFileSync("git", args, { encoding: "utf8", timeout: 30_000 }).trim();
+if (!prompt.includes("The Worker publishes the verified source branch")) {
+  assert(prompt.includes("Task: Rebase the current MR source branch onto the target remote ref"));
+  assert.equal(process.env.GITLAB_TOKEN === "synthetic-oauth", true);
+  assert.equal(process.cwd(), "/work-1-mr-1");
+  assert.equal(git("rev-parse", "--is-inside-work-tree"), "true");
+  const sourceRemote = git("config", "--local", "--get", "ci-agent.pushRemote");
+  assert.equal(sourceRemote, "source");
+  const origin = new URL(git("remote", "get-url", sourceRemote));
+  assert.equal(origin.hostname, "127.0.0.1");
+  assert.equal(origin.pathname, "/synthetic/fork.git");
+  const source = git("rev-parse", "HEAD");
+  git("rebase", "refs/remotes/origin/main");
+  const pushed = spawnSync("git", ["push", `--force-with-lease=refs/heads/feature:${source}`, sourceRemote, "HEAD:refs/heads/feature"], {
+    encoding: "utf8", timeout: 30_000, env: { ...process.env, LC_ALL: "C" },
+  });
+  if (pushed.error) throw pushed.error;
+  let result;
+  if (pushed.status === 0) result = `已完成 rebase: ${git("rev-parse", "HEAD")}`;
+  else {
+    assert.match(pushed.stderr, /\(stale info\)/);
+    result = "无法安全 rebase: 源分支已更新，Git 拒绝了租约。";
+  }
+  console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: result } }));
+  process.exit(0);
+}
+
+assert(target);
 assert.equal(process.env.GITLAB_TOKEN, undefined);
 assert.equal(process.env.GITLAB_FE_PR_TOKEN, undefined);
 function worktreeState() {

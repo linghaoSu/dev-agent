@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { writeSync } from "node:fs";
+import { existsSync, writeSync } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,8 +47,12 @@ const playwright = process.argv.includes("--playwright");
 const axCredentialExclusion = process.argv.includes("--ax-credential-exclusion");
 assert(!axCredentialExclusion || useAx);
 const controlledRebase = process.argv.includes("--controlled-rebase");
-const rebase = process.argv.includes("--rebase") || controlledRebase;
-if (rebase) assert(useAx && !playwright);
+const dockerRebase = process.argv.includes("--docker-rebase");
+const staleDockerRebase = process.argv.includes("--stale-source");
+assert(!staleDockerRebase || dockerRebase);
+const axRebase = process.argv.includes("--rebase") || controlledRebase;
+const rebase = axRebase || dockerRebase;
+if (rebase) assert(useAx === axRebase && !playwright);
 const cancelPlaywright = process.argv.includes("--cancel-playwright");
 const axBrowser = useAx && playwright;
 if (cancelPlaywright) assert(playwright, "Cancellation requires Playwright");
@@ -71,7 +75,8 @@ await mkdir(codexAuth, { recursive: true, mode: 0o700 });
 if (controlledRebase) await writeCredentialMaterial(codexAuth, "codex", "apiKey", "fixture-native-api-key");
 else if (axHost) await writeFile(join(codexAuth, "auth.json"), "{}", { mode: 0o600 });
 // The ordinary case uses a fork; the controlled case retains same-project coverage.
-const git = await startIssueGitLab(repoRoot, rebase, 1, axHost, rebase && !controlledRebase ? "fork" : rebase);
+const rebaseMode = staleDockerRebase ? "stale-fork" : rebase && !controlledRebase ? "fork" : rebase;
+const git = await startIssueGitLab(repoRoot, rebase, 1, axHost, rebaseMode);
 const fixtureBrowserOrigin = "http://issue-browser.invalid";
 const fixtureBrowserHost = new URL(fixtureBrowserOrigin).host;
 let browserRequests = 0;
@@ -108,10 +113,13 @@ if (browserProxy) {
 }
 
 const mixedAxBrowser = axBrowser && cancelPlaywright;
-const runnerDockerNetwork = mixedAxBrowser ? "bridge" : "none";
+const runnerDockerNetwork = dockerRebase ? "host" : mixedAxBrowser ? "bridge" : "none";
 const config = loadConfig({
   ...(axHost ? process.env : {}),
-  ...(axHost ? { GITLAB_OAUTH_CLIENT_ID: "fixture-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-oauth-client-secret" } : {}),
+  ...(axHost || dockerRebase ? {
+    GITLAB_OAUTH_CLIENT_ID: "fixture-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-oauth-client-secret",
+    GITLAB_USER_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
+  } : {}),
   GITLAB_URL: git.origin, GITLAB_FE_PR_TOKEN: "synthetic-gitlab-token", GITLAB_FE_PR_TOKEN_NAME: "fixture-bot",
   GITLAB_WEBHOOK_SECRET: "synthetic-issue-webhook",
   PUBLIC_BASE_URL: "https://dev-agent.example", DEFAULT_AGENT: "codex", RUNNER_BACKEND: axHost && !mixedAxBrowser ? "ax" : "docker",
@@ -177,7 +185,7 @@ const user = { id: 1, username: "fixture", accessToken: "synthetic-oauth", email
 const ownerCookie = "ci_agent_session=synthetic-ax-task-owner";
 const viewerCookie = "ci_agent_session=synthetic-ax-preview-viewer";
 const viewer = { ...user, id: 2, username: "preview-viewer", scopes: ["read_api"] };
-const userAuth = ax || playwright ? new GitLabUserAuth(config, store) : undefined;
+const userAuth = ax || playwright || dockerRebase ? new GitLabUserAuth(config, store) : undefined;
 if (userAuth) {
   if (playwright) {
     userAuth.authenticate = async request => {
@@ -192,7 +200,7 @@ const workspaceProvider = new WorkspaceProvider({
   gitlabUrl: git.origin, gitlabToken: config.gitlabToken, gitlabUsername: config.botUsername,
   workspaceRoot: config.workspaceRoot, defaultBranch: "main",
 });
-const reporter = ax ? new GitLabReporter(client, config.publicBaseUrl) : undefined;
+const reporter = ax || dockerRebase ? new GitLabReporter(client, config.publicBaseUrl) : undefined;
 const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies({ queue });
 const makeWorker = () => createEnforceWorker(store, config, runner, reporter, {
   enqueueTask, enqueueReportRetry,
@@ -208,7 +216,7 @@ const makeWorker = () => createEnforceWorker(store, config, runner, reporter, {
       } };
     },
   } : {}),
-  ...(ax && userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
+  ...((ax || dockerRebase) && userAuth ? { userAuth: { authenticateUserId: id => userAuth.authenticateUserId(id), hasWriteScope: () => true } } : {}),
 });
 const worker = await makeWorker();
 const recoveryWorker = axCredentialExclusion ? await makeWorker() : undefined;
@@ -863,18 +871,24 @@ async function verifyConsoleProbe(db: NonNullable<typeof dockerDatabase>) {
   }
 }
 
-async function verifyRebase() {
-  assert(ax);
-  step = "rebase-webhook";
+function rebaseMergeRequest(head: string) {
   const project = { id: 1, path_with_namespace: "synthetic/project", default_branch: "main" };
+  const mergeRequest = {
+    id: 1, iid: 1, project_id: 1,
+    source_project_id: git.sourceProjectId, target_project_id: project.id, source_branch: "feature", target_branch: "main",
+    source: { id: git.sourceProjectId, path_with_namespace: git.sourceProjectPath, default_branch: "main" },
+    target: project, last_commit: { id: head },
+  };
+  return { project, mergeRequest };
+}
+
+async function queueRebase() {
+  step = "rebase-webhook";
+  const { project, mergeRequest } = rebaseMergeRequest(git.head);
   const response = await app.inject({ method: "POST", url: "/gitlab/webhook",
     headers: { "x-gitlab-token": "synthetic-issue-webhook" }, payload: {
       object_kind: "note", event_type: "note", user: { id: user.id, username: user.username },
-      project, merge_request: { id: 1, iid: 1, project_id: 1, state: "opened",
-        source_project_id: git.sourceProjectId, target_project_id: 1, source_branch: "feature", target_branch: "main",
-        source: { id: git.sourceProjectId, path_with_namespace: git.sourceProjectPath, default_branch: "main" },
-        target: project,
-        last_commit: { id: git.head } },
+      project, merge_request: { ...mergeRequest, state: "opened" },
       object_attributes: { id: 101, note: "/ci-rebase --no-inherit-context", action: "create", noteable_type: "MergeRequest" },
     } });
   assert.equal(response.statusCode, 200);
@@ -885,11 +899,17 @@ async function verifyRebase() {
   const queuedTask = await store.getTask(queued.taskId);
   assert.equal(queuedTask?.mergeRequest?.sourceProject?.id, git.sourceProjectId);
   assert.equal(queuedTask?.mergeRequest?.sourceProject?.pathWithNamespace, git.sourceProjectPath);
+  return queued.taskId;
+}
+
+async function verifyRebase() {
+  assert(ax);
+  const taskId = await queueRebase();
   step = "rebase-writeback";
   const budget = AbortSignal.timeout(240_000);
   let lastState: string | undefined;
   for (;;) {
-    const task = await store.getTask(queued.taskId);
+    const task = await store.getTask(taskId);
     assert(task);
     const execution = task.runnerExecution;
     const publication = readAxRebasePublication(task);
@@ -1166,8 +1186,72 @@ async function verifyIssuePlan() {
   }
 }
 
+async function verifyDockerRebase() {
+  assert(dockerDatabase);
+  const taskId = await queueRebase();
+  const deadline = AbortSignal.timeout(120_000);
+  step = "docker-rebase-execution";
+  while (!finishedTasks.has(taskId)) await sleep(250, undefined, { signal: deadline });
+  const task = await store.getTask(taskId);
+  assert(task);
+  if (task.status !== "COMPLETED" || !task.containerId) {
+    const logs = await store.getLogs(taskId);
+    const diagnostics = logs.filter(log => log.stream === "system" || log.stream === "stderr").slice(-8).map(log =>
+      log.message.replaceAll(user.accessToken, "[fixture credential]").replaceAll(config.gitlabToken, "[fixture credential]").slice(0, 240));
+    console.log("Docker rebase terminal", JSON.stringify({
+      route: savedRunnerRoute(task), status: task.status, reportStatus: task.reportStatus, diagnostics,
+    }));
+  }
+  assert.equal(task.trigger, "CI_REBASE");
+  assert.equal(task.status, "COMPLETED");
+  step = "docker-rebase-placement";
+  assert.notEqual(savedRunnerRoute(task), "ax");
+  assert(task.containerId);
+  const containerImage = execFileSync("docker", ["container", "inspect", "--format", "{{.Image}}", task.containerId], {
+    encoding: "utf8",
+  }).trim();
+  assert.equal(containerImage, image);
+  step = "docker-rebase-push";
+  const pushed = git.revision("feature");
+  assert.equal(git.targetRevision("main"), git.targetHead);
+  assert.equal(git.targetRevision("feature"), git.head);
+  assert.equal(git.show("feature", "seed.txt"), "synthetic review change");
+  if (staleDockerRebase) {
+    assert(git.sourceMoved && git.concurrentHead);
+    assert.equal(pushed, git.concurrentHead);
+    assert.equal(git.authorizedPushes, 0);
+  } else {
+    assert.notEqual(pushed, git.head);
+    assert.equal(git.sourceParent(), git.targetHead);
+    assert.equal(git.show("feature", "target-only.txt"), "target-only change");
+    assert.equal(git.authorizedPushes, 1);
+  }
+  step = "docker-rebase-report";
+  assert.equal(task.reportStatus, "REPORTED");
+  assert(git.notes.some(note => note.body.includes(staleDockerRebase ? "无法安全 rebase:" : `已完成 rebase: ${pushed}`)));
+  assert.equal(await dockerDatabase.axCredentialReservation.count({ where: { taskId } }), 0);
+  step = "docker-rebase-close-webhook";
+  const { project, mergeRequest } = rebaseMergeRequest(pushed);
+  const close = await app.inject({
+    method: "POST", url: "/gitlab/webhook",
+    headers: { "x-gitlab-token": "synthetic-issue-webhook" },
+    payload: {
+      object_kind: "merge_request", event_type: "merge_request", user: { id: user.id, username: user.username },
+      project, object_attributes: { ...mergeRequest, state: "closed", action: "close" },
+    },
+  });
+  if (close.statusCode !== 200) console.log(`Docker rebase close webhook HTTP ${close.statusCode}`);
+  assert.equal(close.statusCode, 200);
+  assert.equal(close.json().status, "lifecycle_closed");
+  step = "docker-rebase-cleanup";
+  assert.equal(containers(), "");
+  console.log(staleDockerRebase ? "Docker rebase reported a stale lease without pushing and retired the workspace"
+    : "Docker rebase verified the ordinary comment, one authorized fork push, report, and cleanup");
+}
+
 try {
-  if (rebase) await verifyRebase();
+  if (dockerRebase) await verifyDockerRebase();
+  else if (axRebase) await verifyRebase();
   else await verifyIssuePlan();
 } catch (error) {
   failedScenario = true;
@@ -1213,13 +1297,19 @@ try {
         return new Promise<void>(resolve => browserProxy.close(() => resolve()));
       }, () => {
         if (playwright && !ax) execFileSync("sudo", ["chown", "-R", fixtureUid, browserRoot]);
+        if (dockerRebase && existsSync(config.workspaceRoot)) {
+          // Git can create .git directories as root inside the bind mount.
+          execFileSync("sudo", ["chown", "--no-dereference", "-R", fixtureUid, config.workspaceRoot]);
+        }
         return rm(root, { recursive: true, force: true });
       }];
     for (const close of alwaysClose) {
       try {
         await close();
-      } catch {
-        if (!failedScenario) writeSync(1, "issue-plan-fixture shutdown=failed\n");
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+        const errno = typeof code === "string" && /^[A-Z0-9_]{2,32}$/.test(code) ? code : "unknown";
+        if (!failedScenario) writeSync(1, `issue-plan-fixture shutdown=failed errno=${errno}\n`);
         process.exitCode = 1;
       }
     }
