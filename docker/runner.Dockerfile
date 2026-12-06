@@ -167,7 +167,7 @@ RUN set -eux; \
 
 ARG CODEX_CLI_VERSION=0.174.0
 ARG OPENCODE_CLI_VERSION=latest
-ARG CODEGRAPH_VERSION=1.1.1
+ARG CODEGRAPH_VERSION=1.6.1
 RUN pnpm config set registry ${NPM_REGISTRY} \
   # OpenCode ships the CLI as a per-platform optional
   # dependency and link it into place from a postinstall script, which pnpm 10
