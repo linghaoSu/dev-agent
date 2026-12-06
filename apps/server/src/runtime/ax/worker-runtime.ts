@@ -11,7 +11,8 @@ import type { TaskExecutionFilePreparation } from "../../ports/task-execution-fi
 import type { SavedTaskExecutionRecovery } from "../../ports/task-execution-recovery.ts";
 import type { TaskExecutionStart, TaskExecutionStartInput } from "../../ports/task-execution-start.ts";
 import type { AxControlledBackendStopAdapter } from "./task/ax-controlled-backend-stop.ts";
-import type { AxWorkspaceInput } from "./workspace/ax-workspace-types.ts";
+import type { AxTaskWorkspaceContext } from "./workspace/ax-task-workspace.ts";
+import type { AxWorkspaceInput, AxWorkspaceOperation } from "./workspace/ax-workspace-types.ts";
 
 export interface AxTaskExecutionStartInput extends TaskExecutionStartInput {
   stage: string;
@@ -49,3 +50,26 @@ export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionReco
   backendStop?: AxControlledBackendStopAdapter;
   controlled?: ControlledTaskExecution;
 };
+
+/** Run a stage against the saved task workspace without the global GitLab token. */
+export async function operateAxWorkerWorkspace(
+  runtime: Pick<WorkerAxRuntime, "db" | "guest" | "workspaceConfig" | "timeoutMs">,
+  input: {
+    store: AxTaskWorkspaceContext["store"];
+    task: Task;
+    runOwner: string;
+    stage: string;
+    redactor: SecretRedactor;
+    signal?: AbortSignal;
+  },
+  operation: AxWorkspaceOperation,
+) {
+  const { taskAxSandboxRef } = await import("./task/sandbox.ts");
+  const { operateTaskAxWorkspace } = await import("./workspace/ax-task-workspace.ts");
+  const { store, task, runOwner, stage, redactor, signal } = input;
+  return operateTaskAxWorkspace({
+    store, taskId: task.id, taskRef: taskAxSandboxRef(task), runOwner, stage, redactor, signal,
+    db: runtime.db, guest: runtime.guest, timeoutMs: runtime.timeoutMs,
+    config: { ...runtime.workspaceConfig, gitlabToken: "" },
+  }, operation);
+}
