@@ -1,0 +1,46 @@
+import { describe, expect, it, vi } from "vitest";
+import { createTaskRedactor } from "../packages/shared/src/index.ts";
+import { InMemoryStore } from "../apps/server/src/store.ts";
+import { preparePinnedAxProjectInputs } from "../apps/server/src/runtime/ax/workspace/ax-project-reference-inputs.ts";
+import { AX_WORKSPACE_ROOT } from "../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
+import { axPlatformInputWorkspacePath } from "../apps/server/src/runtime/ax/workspace/ax-agent-inputs.ts";
+
+const calls = vi.hoisted(() => ({ ensure: vi.fn(), verify: vi.fn(), prepare: vi.fn(), writer: vi.fn() }));
+vi.mock("../apps/server/src/runtime/ax/task/sandbox.ts", () => ({ ensureTaskAxSandbox: calls.ensure }));
+vi.mock("../apps/server/src/runtime/ax/workspace/ax-reference-template.ts", () => ({ verifyAxReferenceTemplate: calls.verify }));
+vi.mock("../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts", async original => ({ ...await original<object>(), prepareTaskAxWorkspace: calls.prepare }));
+vi.mock("../apps/server/src/runtime/ax/workspace/ax-agent-input-writer.ts", () => ({ axPlatformAgentInputWriter: calls.writer }));
+
+describe("AX project reference inputs", () => {
+  it.each(["PROFILE_HARVEST", "PROFILE_CHANGE_NOTICE"] as const)("prepares the pinned reference before offering the input writer to %s", async trigger => {
+    vi.resetAllMocks();
+    const store = new InMemoryStore();
+    const project = { id: 7, pathWithNamespace: "fixture/project" };
+    const headSha = "a".repeat(40);
+    const task = await store.createTask({ trigger, agent: "codex", project, headSha, payload: {} });
+    await store.claimProcessTask({ taskId: task.id, runOwner: "owner", now: new Date().toISOString(),
+      claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "PREPARING" });
+    const source = { taskId: task.id, project, headSha, lockSha256: "b".repeat(64) };
+    const template = { name: "reference-template", atespace: "fixture", uid: "11111111-1111-4111-8111-111111111111" };
+    const actor = { name: "actor", atespace: "fixture", pinnedActorUid: "22222222-2222-4222-8222-222222222222" };
+    const workspacePath = axPlatformInputWorkspacePath(AX_WORKSPACE_ROOT, task.id);
+    const writer = { path: `${workspacePath}/inputs/example.json`, writeInput: vi.fn() };
+    calls.ensure.mockResolvedValue(actor);
+    calls.verify.mockImplementation(async ({ readCurrentClaim }) => expect(await readCurrentClaim()).toEqual({ ...source, runOwner: "owner" }));
+    calls.prepare.mockResolvedValue({ workspacePath, headSha, executionId: "ws-fixture" });
+    calls.writer.mockReturnValue(writer);
+    const input: Parameters<typeof preparePinnedAxProjectInputs>[0] = { store, client: {} as never, guest: {} as never, substrate: {} as never,
+      trigger, taskId: task.id, runOwner: "owner", timeoutMs: 1_000, config: { gitlabUrl: "", gitlabToken: "", defaultBranch: "" },
+      redactor: createTaskRedactor({ secrets: [] }), preparedReference: { source, template, reader: "guest", preparer: "prepare",
+        image: `fixture/runner@sha256:${"c".repeat(64)}`, reference: { name: "reference", path: "/mnt/reference" },
+        output: { name: "output", path: AX_WORKSPACE_ROOT }, lockPath: "pnpm-lock.yaml" } };
+    await expect(preparePinnedAxProjectInputs({ ...input, preparedReference: { ...input.preparedReference, source: { ...source, headSha: "d".repeat(40) } } }))
+      .rejects.toThrow("AX 项目工作区与当前任务不一致");
+    expect(calls.ensure).not.toHaveBeenCalled();
+    await expect(preparePinnedAxProjectInputs(input)).resolves.toEqual({ workspacePath, writer });
+    expect(calls.verify).toHaveBeenCalledWith(expect.objectContaining({ binding: expect.objectContaining({ actor: { name: actor.name, atespace: actor.atespace, uid: actor.pinnedActorUid } }) }));
+    expect(calls.prepare).toHaveBeenCalledWith(expect.objectContaining({ expectedHeadSha: headSha, source: { kind: "project", ownerId: task.id,
+      reference: { mountPath: "/mnt/reference", lockPath: "pnpm-lock.yaml", lockSha256: source.lockSha256 } } }));
+    expect(calls.verify.mock.invocationCallOrder[0]).toBeLessThan(calls.prepare.mock.invocationCallOrder[0]!);
+  });
+});
