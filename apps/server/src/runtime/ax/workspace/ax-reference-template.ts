@@ -1,5 +1,5 @@
 import type { ProjectRef } from "@ci-agent/shared";
-import { validateAxTaskRef, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
+import { validateAxTaskRef, type AxClient, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxSubstrateReader, SubstrateVolume, SubstrateVolumeMount } from "@ci-agent/runner/src/ax/substrate-read.ts";
 import { assertAxProjectSource } from "./ax-workspace-commits.ts";
 
@@ -38,13 +38,14 @@ function matchesMount(mounts: SubstrateVolumeMount[], binding: MountBinding, rea
 }
 
 /**
- * Verify the declared same-Actor reference/output layout under the persisted claim.
+ * Verify that the running AX task points to the declared reference/output layout under the persisted claim.
  * The caller supplies the expected mount declarations and reads the live claim
  * and prepared source from trusted storage.
  * This is template provenance only. It does not observe the preparer exit,
  * verify dependency bytes in the Guest, or admit a production task.
  */
 export async function verifyAxReferenceTemplate(input: {
+  ax: Pick<AxClient, "getTask">;
   substrate: AxSubstrateReader;
   binding: AxReferenceTemplateBinding;
   readCurrentClaim: () => Promise<AxReferenceClaim | undefined>;
@@ -67,6 +68,15 @@ export async function verifyAxReferenceTemplate(input: {
     signal?.throwIfAborted();
     if (!sameClaim(await input.readCurrentClaim(), claim)) throw new Error("AX reference source or owner changed");
   };
+  const checkTask = async () => {
+    const task = await input.ax.getTask(expectedActor, signal);
+    if (!task || !sameRef(task.metadata, expectedActor) || task.spec.image !== binding.image ||
+        task.spec.pinnedActorTemplateName !== expectedTemplate.name || task.spec.pinnedActorTemplateUid !== expectedTemplate.uid ||
+        task.status?.phase !== "Running" || task.status.actor !== expectedActor.name || task.status.pinnedActorUid !== expectedActor.uid ||
+        !task.status.conditions?.some(condition => condition.type === "Ready" && condition.status === "True")) {
+      throw new Error("AX reference task did not acknowledge the running Actor");
+    }
+  };
   const readActor = async () => {
     const actor = await substrate.getActor(expectedActor, signal);
     if (!actor || !sameRef(actor.metadata, expectedActor) || actor.metadata.uid !== expectedActor.uid ||
@@ -78,6 +88,7 @@ export async function verifyAxReferenceTemplate(input: {
   };
 
   await checkClaim();
+  await checkTask();
   const workerPodUid = await readActor();
   const template = await substrate.getActorTemplate(expectedTemplate, signal);
   const reader = template?.containers.find(container => container.name === binding.reader);
@@ -94,5 +105,6 @@ export async function verifyAxReferenceTemplate(input: {
     if (volumes?.length !== 1 || !isDurableDir(volumes[0]!)) throw new Error("AX reference volume source unconfirmed");
   }
   if (await readActor() !== workerPodUid) throw new Error("AX reference Actor placement changed");
+  await checkTask();
   await checkClaim();
 }
