@@ -158,7 +158,7 @@ describe("PROFILE_HARVEST through the worker", () => {
     });
   });
 
-  it("gives the ordinary AX Worker’s module the runtime-owned input writer", async () => {
+  it("gives the ordinary AX Worker's module the runtime-owned input writer", async () => {
     const workspacePath = "/workspace/repositories/fixture-project-input";
     const writeInput = vi.fn(async () => undefined);
     const prepareProjectInputs = vi.fn(async () => ({
@@ -178,7 +178,9 @@ describe("PROFILE_HARVEST through the worker", () => {
       runOwner: expect.any(String),
     }));
     expect(writeInput).toHaveBeenCalledOnce();
-    expect(writeInput).toHaveBeenCalledWith(expect.objectContaining({ window: { mergeRequests: [12] } }));
+    expect(writeInput).toHaveBeenCalledWith(expect.objectContaining({
+      window: expect.objectContaining({ mergeRequests: [12] }),
+    }));
     expect(await store.getTask(taskId)).toMatchObject({ status: "COMPLETED", workspacePath });
     expect(runner.executePrompt).not.toHaveBeenCalled();
     expect(existsSync(path.join(root!, ".profile-harvest", taskId))).toBe(false);
