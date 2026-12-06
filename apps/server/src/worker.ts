@@ -2961,7 +2961,7 @@ export class Worker {
     }
     const terminal = admitted.ax ? await this.store.getTask(task.id) : undefined;
     if (admitted.ax) {
-      if (terminal && ["CANCELLED", "SUPERSEDED"].includes(terminal.status)) {
+      if (terminal?.status === "CANCELLED" || terminal?.status === "SUPERSEDED") {
         // Expire this claim on the database clock: the cleanup claim below is judged against it.
         if (terminal.runOwner === runOwner) {
           await admitted.ax.expireOwnedTerminalClaim({ taskId: task.id, status: terminal.status, runOwner });
