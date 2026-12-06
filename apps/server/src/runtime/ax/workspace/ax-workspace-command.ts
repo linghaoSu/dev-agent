@@ -179,26 +179,80 @@ async function readInput(root: string, receipt?: string): Promise<unknown> {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
-async function prepareProjectReference(root: string, source: AxProjectSource, headSha: string) {
-  const reference = source.reference!;
-  const { mountPath, lockPath, lockSha256 } = reference;
-  if (!/^\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/.test(mountPath) || path.resolve(mountPath) !== mountPath ||
-      !/^(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/.test(lockPath) || path.normalize(lockPath) !== lockPath ||
-      lockPath.split("/").some(part => part === "." || part === "..") || !/^[a-f0-9]{64}$/.test(lockSha256)) {
-    throw new Error("Invalid AX project reference");
+const PROJECT_REFERENCE_RECEIPT = ".git/ci-agent-project-reference.json";
+
+async function assertProjectReferenceMount(mountPath: string, mode: "ro" | "rw"): Promise<void> {
+  if (!/^\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/.test(mountPath) || path.resolve(mountPath) !== mountPath) {
+    throw new Error("Invalid AX project reference mount");
   }
   const mounts = (await readFile("/proc/self/mountinfo", "utf8")).split("\n").map(line => line.split(" "));
   const matches = mounts.filter(fields => fields[4] === mountPath);
-  if (matches.length !== 1 || !matches[0]![5]?.split(",").includes("ro") || await realpath(mountPath) !== mountPath) {
-    throw new Error("AX project reference mount is not read-only");
+  if (matches.length !== 1 || !matches[0]![5]?.split(",").includes(mode) || await realpath(mountPath) !== mountPath) {
+    throw new Error(mode === "ro" ? "AX project reference mount is not read-only" : "AX project reference mount is not writable");
   }
-  const head = await readPostflightGit(mountPath, ["rev-parse", "--verify", "HEAD^{commit}"])
+}
+
+function projectReferenceLockPath(checkout: string, lockPath: string): string {
+  if (!/^(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/.test(lockPath) || path.normalize(lockPath) !== lockPath ||
+      lockPath.split("/").some(part => part === "." || part === ".." || part === ".git")) {
+    throw new Error("Invalid AX project reference lockfile");
+  }
+  return path.join(checkout, lockPath);
+}
+
+async function readProjectReferenceLockDigest(file: string): Promise<string> {
+  if (await realpath(file) !== file || !(await lstat(file)).isFile()) throw new Error("Invalid AX project reference lockfile");
+  return createHash("sha256").update(await readFile(file)).digest("hex");
+}
+
+/** Run by the trusted preparer on the writable side, before admitting the reader. */
+async function seedProjectReference(mountPath: string, lockPath: string): Promise<void> {
+  await assertProjectReferenceMount(mountPath, "rw");
+  const input = await readInput(mountPath) as AxWorkspaceInput;
+  if (input?.source?.kind !== "project" || input.source.reference || !input.config) throw new Error("Invalid AX project seed input");
+  assertAxProjectSource(input.source, input.project, input.expectedHeadSha);
+  const destination = path.join(mountPath, "checkout");
+  projectReferenceLockPath(destination, lockPath);
+  const staging = await mkdtemp(path.join(mountPath, ".seed-"));
+  try {
+    const provider = new WorkspaceProvider({ ...input.config, workspaceRoot: staging });
+    const prepared = await provider.prepareProjectCommit(input.project, input.source, input.expectedHeadSha!);
+    const lockSha256 = await readProjectReferenceLockDigest(projectReferenceLockPath(prepared.workspacePath, lockPath));
+    const receipt = JSON.stringify({ version: 1, taskId: input.source.ownerId, projectId: input.project.id,
+      projectPath: input.project.pathWithNamespace, headSha: prepared.headSha, lockPath, lockSha256 });
+    await writeFile(path.join(prepared.workspacePath, PROJECT_REFERENCE_RECEIPT), receipt, { flag: "wx", mode: 0o600 });
+    // A finished checkout contains .git, so a repeated seed cannot replace it.
+    await rename(prepared.workspacePath, destination);
+    process.stdout.write(receipt);
+  } catch {
+    throw new Error("AX project reference could not be seeded");
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+}
+
+async function prepareProjectReference(root: string, source: AxProjectSource, project: AxWorkspaceInput["project"], headSha: string) {
+  const { mountPath, lockPath, lockSha256 } = source.reference!;
+  if (!/^[a-f0-9]{64}$/.test(lockSha256)) throw new Error("Invalid AX project reference");
+  await assertProjectReferenceMount(mountPath, "ro");
+  const checkout = path.join(mountPath, "checkout");
+  if (await realpath(checkout) !== checkout) throw new Error("Invalid AX project reference checkout");
+  const head = await readPostflightGit(checkout, ["rev-parse", "--verify", "HEAD^{commit}"])
     .catch(() => { throw new Error("AX project reference Git head is unavailable"); });
   if (head !== headSha) throw new Error("AX project reference commit differs from the queued commit");
-  const lock = path.join(mountPath, lockPath);
-  if (await realpath(lock) !== lock || !(await lstat(lock)).isFile() ||
-      createHash("sha256").update(await readFile(lock)).digest("hex") !== lockSha256) {
+  const lock = projectReferenceLockPath(checkout, lockPath);
+  if (await readProjectReferenceLockDigest(lock) !== lockSha256) {
     throw new Error("AX project reference lockfile differs from its prepared digest");
+  }
+  const receiptPath = path.join(checkout, PROJECT_REFERENCE_RECEIPT);
+  if (await realpath(receiptPath) !== receiptPath || !(await lstat(receiptPath)).isFile()) {
+    throw new Error("AX project reference receipt is invalid");
+  }
+  const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
+  if (receipt?.version !== 1 || receipt.taskId !== source.ownerId || receipt.projectId !== project.id ||
+      receipt.projectPath !== project.pathWithNamespace || receipt.headSha !== headSha ||
+      receipt.lockPath !== lockPath || receipt.lockSha256 !== lockSha256) {
+    throw new Error("AX project reference receipt differs from the queued task");
   }
   const workspacePath = axPlatformInputWorkspacePath(root, source.ownerId);
   await mkdir(workspacePath, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
@@ -222,7 +276,7 @@ async function prepare(root: string, receipt: string): Promise<void> {
       case "mergeRequest": return provider.prepareMergeRequest(input.project, source.mergeRequest, source.generation, input.identity);
       case "commits": return provider.prepareMergeRequestCommits(input.project, source.mergeRequest, source.ownerId, source.shas);
       case "project": return source.reference
-        ? prepareProjectReference(root, source, input.expectedHeadSha!)
+        ? prepareProjectReference(root, source, input.project, input.expectedHeadSha!)
         : provider.prepareProjectCommit(input.project, source, input.expectedHeadSha!);
       case "issue": return provider.prepareIssue(input.project, source.issue, source.ownerId, input.identity);
     }
@@ -410,10 +464,11 @@ try {
   if (operation === "initialize" && root) await initialize(root, receipt);
   else if (operation === "initialize-private" && root && receipt) await initializePrivate(root, receipt);
   else if (operation === "initialize-node-cache" && root && extra.length === 0) await initializeNodeCache(root, receipt);
+  else if (operation === "seed-project-reference" && root && receipt && extra.length === 0) await seedProjectReference(root, receipt);
   else if (operation === "prepare" && root && receipt) await prepare(root, receipt);
   else if (operation === "operate" && root && receipt) await operate(root, receipt);
   else if (operation === "controlled-probe" && root && !receipt) await operate(root);
-  else throw new Error("Usage: ax-workspace.mjs initialize <root> [execution-id] | initialize-private <home> codex|opencode | initialize-node-cache <home> [cache-root] | prepare|operate <root> <receipt>");
+  else throw new Error("Usage: ax-workspace.mjs initialize <root> [execution-id] | initialize-private <home> codex|opencode | initialize-node-cache <home> [cache-root] | seed-project-reference <mount> <lockfile> | prepare|operate <root> <receipt>");
 } catch (error) {
   console.error(error instanceof Error ? error.message : "AX workspace preparation failed");
   process.exitCode = 1;

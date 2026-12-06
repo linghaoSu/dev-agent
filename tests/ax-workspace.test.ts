@@ -542,20 +542,37 @@ describe("AX bundled workspace preparation", () => {
     expect(`${result.stdout}${result.stderr}`).not.toContain(input.config.gitlabToken);
   });
 
-  it.each(["read-only", "writable", "different-commit", "different-lock"] as const)("checks the %s reference before preparing private inputs", async mode => {
+  it.each(["read-only", "writable", "different-commit", "different-lock", "different-task", "different-project"] as const)("checks the %s reference before preparing private inputs", async mode => {
     const { root, receipt } = await commitsRoot(`reference-${mode}`);
-    const checkout = path.join(temporary, "seed");
-    const sha = git(checkout, "rev-parse", "HEAD");
-    const digest = createHash("sha256").update(await readFile(path.join(checkout, "tracked.txt"))).digest("hex");
+    const mountPath = path.join(root, "reference");
+    const checkout = path.join(mountPath, "checkout");
+    await mkdir(mountPath);
+    const sha = git(`${input.config.gitlabUrl}/group/project.git`, "rev-parse", "main");
     const mountInfo = path.join(root, "mountinfo");
-    await writeFile(mountInfo, `441 73 0:37 / ${checkout} ${mode === "writable" ? "rw" : "ro"},relatime - tmpfs tmpfs rw\n`);
+    const setMode = async (access: "rw" | "ro") =>
+      writeFile(mountInfo, `441 73 0:37 / ${mountPath} ${access},relatime - tmpfs tmpfs rw\n`);
+    await setMode("rw");
     const fixtureBundle = path.join(root, "workspace.mjs");
     const code = await readFile(bundle, "utf8");
     expect(code).toContain('"/proc/self/mountinfo"');
     await writeFile(fixtureBundle, code.replace('"/proc/self/mountinfo"', JSON.stringify(mountInfo)));
-    const source = { kind: "project", ownerId: "profile-task", reference: { mountPath: checkout, lockPath: "tracked.txt",
-      lockSha256: mode === "different-lock" ? "0".repeat(64) : digest } };
-    const request = { config: input.config, project: input.project, expectedHeadSha: mode === "different-commit" ? "0".repeat(40) : sha, source };
+    const seedRequest = { config: input.config, project: input.project, expectedHeadSha: sha,
+      source: { kind: "project", ownerId: "profile-task" } };
+    const seed = spawnSync(process.execPath, [fixtureBundle, "seed-project-reference", mountPath, "tracked.txt"], {
+      input: JSON.stringify(seedRequest), encoding: "utf8",
+    });
+    expect(seed.status, seed.stderr).toBe(0);
+    const digest = createHash("sha256").update("base").digest("hex");
+    expect(JSON.parse(seed.stdout)).toEqual({ version: 1, taskId: "profile-task", projectId: input.project.id,
+      projectPath: input.project.pathWithNamespace, headSha: sha, lockPath: "tracked.txt", lockSha256: digest });
+    expect(git(checkout, "remote")).toBe("");
+    expect(await readdir(mountPath)).toEqual(["checkout"]);
+    expect(seed.stdout + seed.stderr + await readFile(path.join(checkout, ".git/config"), "utf8")).not.toContain(input.config.gitlabToken);
+    await setMode(mode === "writable" ? "rw" : "ro");
+    const source = { kind: "project", ownerId: mode === "different-task" ? "another-task" : "profile-task",
+      reference: { mountPath, lockPath: "tracked.txt", lockSha256: mode === "different-lock" ? "0".repeat(64) : digest } };
+    const project = mode === "different-project" ? { ...input.project, id: 998, pathWithNamespace: "group/another" } : input.project;
+    const request = { config: input.config, project, expectedHeadSha: mode === "different-commit" ? "0".repeat(40) : sha, source };
     const result = spawnSync(process.execPath, [fixtureBundle, "prepare", root, receipt], { input: JSON.stringify(request), encoding: "utf8" });
     const workspacePath = axPlatformInputWorkspacePath(root, source.ownerId);
     if (mode === "read-only") {
@@ -565,7 +582,10 @@ describe("AX bundled workspace preparation", () => {
       return;
     }
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain({ writable: "mount is not read-only", "different-commit": "commit differs", "different-lock": "lockfile differs" }[mode]);
+    expect(result.stderr).toContain({
+      writable: "mount is not read-only", "different-commit": "commit differs", "different-lock": "lockfile differs",
+      "different-task": "receipt differs", "different-project": "receipt differs",
+    }[mode]);
     await expect(lstat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(lstat(workspacePath)).rejects.toMatchObject({ code: "ENOENT" });
   });
