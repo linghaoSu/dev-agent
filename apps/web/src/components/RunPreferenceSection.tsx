@@ -104,6 +104,7 @@ const SCOPE_RANK: Record<string, number> = {
  */
 export function fieldSource(input: {
   scopeKind: PreferenceScope["kind"];
+  scopeRef?: string | null;
   draftValue: string;
   savedValue: string;
   /** system only: this field's `view.effectiveSource` entry. */
@@ -113,7 +114,7 @@ export function fieldSource(input: {
   layeredOff: boolean;
   display?: (raw: string) => string;
 }): FieldSource {
-  const { draftValue, effective, layeredOff, savedValue, scopeKind, valueSource } = input;
+  const { draftValue, effective, layeredOff, savedValue, scopeKind, scopeRef, valueSource } = input;
   const display = input.display ?? ((raw: string) => raw);
   const dirty = draftValue !== savedValue;
 
@@ -133,7 +134,11 @@ export function fieldSource(input: {
   if (!effective || effective.value === null) return { kind: "inherit", dirty: false };
   const kind = effective.source.scopeKind;
   if (layeredOff && kind !== "system" && kind !== "default") return { kind: "suppressed", dirty: false };
-  if ((SCOPE_RANK[kind] ?? 0) <= (SCOPE_RANK[scopeKind] ?? 0)) return { kind: "suppressed", dirty: false };
+  const parentGroup = scopeKind === "group" && kind === "group" && effective.source.scopeRef
+    && scopeRef?.startsWith(`${effective.source.scopeRef}/`);
+  if (!parentGroup && (SCOPE_RANK[kind] ?? 0) <= (SCOPE_RANK[scopeKind] ?? 0)) {
+    return { kind: "suppressed", dirty: false };
+  }
   return {
     kind: "inherit",
     value: display(effective.value),
@@ -476,13 +481,17 @@ export function RunPreferenceForm({
           : null;
   const defaultAgentDisabled = disabled || defaultAgentHint !== null;
 
+  // A fallback that excluded the group can read the system defaults but
+  // cannot name the actual inherited value. Legacy mode applies system only.
+  const inherited = effective?.groupPathMissing && effective.layeredPreferenceEffective ? undefined : effective;
   const defaultAgentSource = fieldSource({
     draftValue: draft.defaultAgent,
     layeredOff,
     savedValue: view?.defaultAgent ?? "",
     scopeKind,
+    scopeRef: view?.scopeRef,
     display: (raw) => labelForAgent(raw as AgentName),
-    ...(effective ? { effective: effective.defaultAgent } : {}),
+    ...(inherited ? { effective: inherited.defaultAgent } : {}),
     ...(view?.effectiveSource ? { valueSource: view.effectiveSource.defaultAgent } : {}),
   });
 
@@ -536,9 +545,10 @@ export function RunPreferenceForm({
             onChange={(next) => onDraft({ ...draft, perAgent: { ...draft.perAgent, [agent]: next } })}
             saved={{ model: view?.perAgent?.[agent]?.model ?? "", effort: view?.perAgent?.[agent]?.effort ?? "" }}
             scopeKind={scopeKind}
+            scopeRef={view?.scopeRef}
             {...(view?.effectiveSource?.perAgent[agent] ? { valueSource: view.effectiveSource.perAgent[agent]! } : {})}
             {...(agent === "opencode" && opencodeCatalog ? { modelSuggestions: opencodeCatalog } : {})}
-            {...(effective?.perAgent[agent] ? { effective: effective.perAgent[agent]! } : {})}
+            {...(inherited?.perAgent[agent] ? { effective: inherited.perAgent[agent]! } : {})}
           />
         ))}
 
@@ -618,6 +628,7 @@ function AgentPreferenceRow({
   onChange,
   saved,
   scopeKind,
+  scopeRef,
   valueSource,
 }: {
   agent: AgentName;
@@ -635,6 +646,7 @@ function AgentPreferenceRow({
   onChange: (next: { model: string; effort: string }) => void;
   saved: { model: string; effort: string };
   scopeKind: PreferenceScope["kind"];
+  scopeRef?: string | null;
   valueSource?: "row" | "legacyFile" | "unset";
 }) {
   const effortLabel = AGENT_EFFORT_LABEL[agent];
@@ -644,6 +656,7 @@ function AgentPreferenceRow({
     layeredOff,
     savedValue: saved.model,
     scopeKind,
+    scopeRef,
     ...(effective ? { effective: effective.model } : {}),
     ...(valueSource ? { valueSource } : {}),
   });
@@ -662,6 +675,7 @@ function AgentPreferenceRow({
     layeredOff,
     savedValue: saved.effort,
     scopeKind,
+    scopeRef,
     ...(effective ? { effective: effective.effort } : {}),
     ...(valueSource ? { valueSource } : {}),
   });
