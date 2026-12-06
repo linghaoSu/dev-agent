@@ -4471,6 +4471,21 @@ export function defineTaskStoreContract({
       });
     });
 
+    it("limits grouped pages and all status counts to one project", async () => {
+      await withStore(createStore, async (store) => {
+        await seedGroupedQueue(store);
+        const all = await store.listTasks();
+        const scoped = all.filter((task) => task.project.id === 456);
+        const page = await store.listTaskGroupPage({ limit: 10, projectId: 456 });
+        expect(page.groups.map((group) => group.key).sort()).toEqual(["mr:456:9", "project:456:PROFILE_HARVEST"]);
+        expect(page.statusCounts).toEqual([{
+          projectId: 456,
+          ...Object.fromEntries(TASK_QUEUE_FILTERS.map((filter) =>
+            [filter, scoped.filter((task) => discoversTaskGroup(task, filter) && taskMatchesFilter(task, filter)).length])),
+        }]);
+      });
+    });
+
     it("summarizes a group with its title and kind, and never lists review-view tasks as rows", async () => {
       await withStore(createStore, async (store) => {
         await seedGroupedQueue(store);

@@ -1300,10 +1300,16 @@ function filterQuery(filter: string | undefined): string[] {
   return filter && filter !== "all" ? [`filter=${encodeURIComponent(filter)}`] : [];
 }
 
+function taskGroupQuery(filter: string | undefined, projectId: number | undefined): string[] {
+  const parts = filterQuery(filter);
+  if (projectId !== undefined) parts.push(`project=${projectId}`);
+  return parts;
+}
+
 export async function fetchTaskGroupPage(
-  options: { filter?: string; cursor?: string; limit?: number } = {},
+  options: { filter?: string; cursor?: string; limit?: number; projectId?: number } = {},
 ): Promise<TaskGroupPage> {
-  const parts = filterQuery(options.filter);
+  const parts = taskGroupQuery(options.filter, options.projectId);
   if (options.cursor) parts.push(`cursor=${encodeURIComponent(options.cursor)}`);
   if (options.limit) parts.push(`limit=${encodeURIComponent(String(options.limit))}`);
   const query = parts.join("&");
@@ -1314,8 +1320,8 @@ export async function fetchTaskGroupPage(
   return response.json() as Promise<TaskGroupPage>;
 }
 
-export async function fetchTaskGroupTasks(key: string, filter?: string): Promise<TaskGroupTasks> {
-  const query = filterQuery(filter).join("&");
+export async function fetchTaskGroupTasks(key: string, filter?: string, projectId?: number): Promise<TaskGroupTasks> {
+  const query = taskGroupQuery(filter, projectId).join("&");
   const response = await fetch(
     `/api/task-groups/${encodeURIComponent(key)}/tasks${query ? `?${query}` : ""}`,
     { credentials: "same-origin" },
@@ -1326,8 +1332,8 @@ export async function fetchTaskGroupTasks(key: string, filter?: string): Promise
   return response.json() as Promise<TaskGroupTasks>;
 }
 
-export async function locateTaskGroup(taskId: string, filter?: string): Promise<TaskGroupLocation> {
-  const parts = [`task=${encodeURIComponent(taskId)}`, ...filterQuery(filter)];
+export async function locateTaskGroup(taskId: string, filter?: string, projectId?: number): Promise<TaskGroupLocation> {
+  const parts = [`task=${encodeURIComponent(taskId)}`, ...taskGroupQuery(filter, projectId)];
   const response = await fetch(`/api/task-groups/locate?${parts.join("&")}`, { credentials: "same-origin" });
   if (!response.ok) {
     throw new ApiError(response.status, await errorMessage(response, "Failed to locate task"));

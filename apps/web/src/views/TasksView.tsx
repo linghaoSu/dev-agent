@@ -1,3 +1,5 @@
+import { Link } from "react-router-dom";
+
 import { TaskDetail } from "../components/TaskDetail.tsx";
 import { TaskQueuePanel } from "../components/TaskQueuePanel.tsx";
 import { StatusTile } from "../components/status.tsx";
@@ -9,6 +11,7 @@ export interface TasksViewProps {
   detail: TaskDetailData | null;
   filter: Filter;
   logs: AgentLog[];
+  projectId?: number;
   selectedId: string | null;
   selectedTask: Task | null;
   rerunningTaskId: string | null;
@@ -26,6 +29,7 @@ export function TasksView({
   detail,
   filter,
   logs,
+  projectId,
   selectedId,
   selectedTask,
   rerunningTaskId,
@@ -47,6 +51,12 @@ export function TasksView({
 
   return (
     <div className="tasks-view">
+      {projectId !== undefined ? (
+        <div className="notice">
+          项目任务 · {queue.groups.find((group) => group.project.id === projectId)?.project.pathWithNamespace ?? projectId}
+          {" · "}<Link to="/tasks">查看全部项目任务</Link>
+        </div>
+      ) : null}
       <section className="stats-row" aria-label="任务状态汇总">
         <StatusTile label="运行中" value={statusCounts?.running ?? null} tone="teal" />
         <StatusTile label="认证阻塞" value={statusCounts?.blocked ?? null} tone="amber" />

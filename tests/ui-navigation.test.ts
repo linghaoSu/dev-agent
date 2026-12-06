@@ -187,7 +187,7 @@ describe("task detail transcript navigation", () => {
     expect(appComponentSource.match(/intervalMs: 60_000/g)).toHaveLength(2);
     expect(taskQueueSource).toContain("intervalMs: 60_000, load: loadHead");
     expect(appComponentSource).toContain("intervalMs: 5_000");
-    expect(appComponentSource).toContain("!detail || !isTaskDetailStable(detail.task)");
+    expect(appComponentSource).toContain("!visibleDetail || !isTaskDetailStable(visibleDetail.task)");
     expect(appComponentSource).toContain("refreshTasks(),");
     expect(appComponentSource).toContain("refreshApprovals(),");
     expect(appComponentSource).toContain("refreshDetail(),");

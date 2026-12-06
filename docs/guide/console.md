@@ -8,7 +8,7 @@ The “文档” (Docs) button in the top action bar includes an external-link i
 
 ## Tasks
 
-Every review, fix, or plan the bot has run is a task.
+Every review, fix, or plan the bot has run is a task. From a project profile, select **查看项目任务** to open its queue. The status totals and the Issue and Merge Request groups follow the selected project. Select **查看全部项目任务** to return to the full queue.
 
 - At the top is a status summary (queued / running / completed / failed / blocked).
 - The table lists each task's project, target (`!MR number` or `#Issue number`), trigger type, agent, status, and time; click a row to open the details.
