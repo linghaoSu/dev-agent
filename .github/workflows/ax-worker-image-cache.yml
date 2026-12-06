@@ -160,6 +160,21 @@ jobs:
             awk -v digest="$digest" 'index($0,digest) {print}' > "$RUNNER_TEMP/cache-receipt/${AX_RELEASE_CHANNEL}-pull.log"
           bash scripts/read-ax-worker-cache-evidence.sh "$KUBECTL_CONTEXT" "$digest" \
             > "$RUNNER_TEMP/cache-receipt/${AX_RELEASE_CHANNEL}-cache-events"
+      - name: Capture the failed release Actor worker's teardown
+        if: failure() && env.AX_RELEASED_RUNNER != ''
+        run: |
+          receipt="$RUNNER_TEMP/cache-receipt"
+          worker=$(grep -Eo 'worker_pod=[0-9a-f-]{36}' "$receipt/${AX_RELEASE_CHANNEL}-actor.log" | tail -n 1 || true)
+          if [[ -z "$worker" ]]; then exit 0; fi
+          # An Actor can move between its cold pull and execution. Select the
+          # Pod from the execution receipt, where deletion actually ran.
+          pod=$(kubectl --context "$KUBECTL_CONTEXT" get pods --all-namespaces -o json |
+            jq -r --arg uid "${worker#worker_pod=}" '.items[] | select(.metadata.uid == $uid) |
+              [.metadata.namespace, .metadata.name] | @tsv')
+          if [[ -z "$pod" ]]; then exit 0; fi
+          read -r namespace name <<< "$pod"
+          kubectl --context "$KUBECTL_CONTEXT" -n "$namespace" logs "$name" -c ateom --tail=120 --limit-bytes=65536 \
+            > "$receipt/${AX_RELEASE_CHANNEL}-worker-teardown.log"
       - name: Upload bounded evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
