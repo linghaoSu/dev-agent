@@ -86,6 +86,13 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 	actor := resources.ActorRef{Atespace: ref.Atespace, Name: ref.Name}
 	body, err := callActorPath(t, actor, "GET", "/fixed-revision")
 	if err != nil {
+		checkpoint, _ := callActorPathOnce(t, actor, "GET", "/fixed-revision-progress")
+		switch checkpoint {
+		case "idle", "request-received", "pinned-workspace-and-hover", "project-symbols", "review-and-rebase", "complete":
+			t.Logf("Fixed revision Guest checkpoint: %s", checkpoint)
+		default:
+			t.Log("Fixed revision Guest checkpoint: unavailable")
+		}
 		t.Fatal(err)
 	}
 	var guest struct {

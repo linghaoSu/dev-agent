@@ -3,12 +3,19 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { gunzipSync } from "node:zlib";
 import { existsSync, mkdirSync, readFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { setImmediate } from "node:timers/promises";
 import lifecycle from "./ax-lifecycle.cjs";
 import { checkPinnedHover } from "./hover.mjs";
 
 const input = JSON.parse(readFileSync("/fixture/input.json", "utf8"));
 let running;
 let stopped;
+let checkpoint = "idle";
+
+async function recordCheckpoint(stage) {
+  checkpoint = stage;
+  await setImmediate();
+}
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
 function checkRebaseLease(root, { head, base }) {
@@ -159,6 +166,7 @@ function checkRebaseLease(root, { head, base }) {
 }
 
 async function check() {
+  await recordCheckpoint("request-received");
   const root = mkdtempSync("/tmp/fixed-revision-");
   const run = (name, request, command = "prepare", workspaceRoot = root) => {
     const receipt = `${workspaceRoot}/state/.ci-agent/executions/${name}/workspace.json`;
@@ -187,6 +195,7 @@ async function check() {
     project: input.project, mergeRequest: input.source.mergeRequest,
     headSha: input.expectedHeadSha, baseSha: input.baseSha,
   }, root);
+  await recordCheckpoint("pinned-workspace-and-hover");
   const projectRequest = { config: input.config, project: input.project, expectedHeadSha: head,
     source: { kind: "project", ownerId: "project-input" } };
   const rejectedProject = run("other-project", {
@@ -250,6 +259,7 @@ async function check() {
   assert.deepEqual(JSON.parse(noTs.go.toString("utf8")), input.dockerGoRefs);
   assert.equal(noTs.ts.length, 0);
   const mixedSymbols = { pinnedHead: head, matchedDocker: true, independentFailure: true };
+  await recordCheckpoint("project-symbols");
   const runtimeRoot = "/workspace/.ci-agent-runtime";
   const prepareReviewHead = (to, ownerId) => {
     const { operation, receipt } = run(ownerId, {
@@ -295,13 +305,19 @@ async function check() {
   assert(currentIndex.files["imports.ts"].edges.some(edge => edge.kind === "call" && edge.to === "widgets.ts#button"));
   const reviewIndexes = { current: tip, previous: head, previousMatchesDocker: true, currentIndexesMovedTree: true };
   const rebase = checkRebaseLease(root, { head, base: input.baseSha });
+  await recordCheckpoint("review-and-rebase");
   const { proof, stop } = await lifecycle.launchAxLifecycle(root, result.workspacePath, head);
+  checkpoint = "complete";
   return { stop, proof: { ...proof, base: input.baseSha, tip, invalidOwnerRejected: true, wrongProjectRejected: true, ...hover, projectInput, goSymbols, tsIndex, mixedSymbols, reviewGit, reviewIndexes, rebase } };
 }
 
 createServer(async (request, response) => {
   if (request.method === "GET" && request.url === "/readyz") {
     response.writeHead(200).end("ok");
+    return;
+  }
+  if (request.method === "GET" && request.url === "/fixed-revision-progress") {
+    response.writeHead(200, { "Content-Type": "text/plain" }).end(checkpoint);
     return;
   }
   try {
