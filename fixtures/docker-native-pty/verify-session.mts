@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -153,6 +153,10 @@ function hasContainer(taskId: string): boolean {
   return spawnSync("docker", ["inspect", taskId], { stdio: "ignore", timeout: 5_000 }).status === 0;
 }
 
+function containerId(taskId: string): string {
+  return execFileSync("docker", ["inspect", "--format", "{{.Id}}", taskId], { encoding: "utf8", timeout: 5_000 }).trim();
+}
+
 try {
   const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
   const owner = await login("owner");
@@ -199,11 +203,24 @@ try {
     assert.deepEqual(await until("132×42 resize receipt", () => reconnected.control("resized")), { type: "resized", sequence: 1, cols: 132, rows: 42 });
     reconnected.ws.send(JSON.stringify({ type: "input", data: "reconnected\n" }));
     await until("same native PID after reconnect", () => reconnected.text(new RegExp(`reconnected ${pid} 132 42`)));
-    reconnected.ws.close(1000);
-    await reconnected.closed;
+    const originalContainer = containerId(task.id);
     await sessions.close(task.id);
+    assert.equal((await reconnected.closed)[0], 4403);
     assert.equal(hasContainer(task.id), false);
     console.log("Signed-in Docker WebTTY confirmed owner-only reconnect, same native PID and exact kernel sizes");
+
+    await sessions.open(task);
+    const replacement = attach(address, task.id, other);
+    await until("replacement terminal readiness", () => replacement.control("ready"));
+    assert.notEqual(containerId(task.id), originalContainer);
+    const retiredOwner = attach(address, task.id, owner);
+    assert.equal((await retiredOwner.closed)[0], 4403);
+    replacement.ws.send(JSON.stringify({ type: "input", data: "replacement\n" }));
+    await until("replacement owner's native reply", () => replacement.text(/replacement \d+/));
+    await sessions.close(task.id);
+    await replacement.closed;
+    assert.equal(hasContainer(task.id), false);
+    console.log("Signed-in Docker WebTTY isolated the replacement owner and removed both containers");
   }
 
   config.claudeExecutable = "/fixture-claude-not-installed";
