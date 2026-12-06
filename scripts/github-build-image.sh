@@ -31,6 +31,12 @@ case "$component" in
   runner)
     args+=(--build-arg NPM_REGISTRY=https://registry.npmjs.org
            --build-arg OPENCODE_CLI_VERSION=1.19.6)
+    if [[ -n "${RUNNER_RELEASE_CACHE_DAY:-}" ]]; then
+      args+=(--build-arg "RUNNER_RELEASE_CACHE_DAY=$RUNNER_RELEASE_CACHE_DAY" --build-arg BUILDKIT_INLINE_CACHE=1)
+      if [[ -n "${RUNNER_RELEASE_CACHE_FROM:-}" ]]; then
+        args+=(--cache-from "type=registry,ref=$RUNNER_RELEASE_CACHE_FROM")
+      fi
+    fi
     ;;
 esac
 
