@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AppConfig } from "../apps/server/src/config.ts";
 import type { CredentialDelivery } from "../apps/server/src/credential-delivery.ts";
-import { listAxTerminalCleanupTaskIds } from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
+import { expireAxOwnedTerminalClaim, listAxTerminalCleanupTaskIds } from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import { AX_SESSION_EXECUTION_PREFIX } from "../apps/server/src/runtime/ax/session/runtime.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import * as workerModule from "../apps/server/src/worker.ts";
@@ -54,6 +54,8 @@ function axRuntime(rows: Array<{ taskId: string }> = [], unfinished: Array<{ id:
 }
 
 function productionWorker(store: InMemoryStore, extra: Partial<Pick<workerModule.CreateWorkerForQueueInput, "ax" | "axRollout" | "credentialDelivery" | "queue">>) {
+  const ax = extra.ax ?? extra.axRollout;
+  if (ax) ax.expireOwnedTerminalClaim = (input) => expireAxOwnedTerminalClaim(ax.db, store, input);
   return workerModule.createWorkerForQueue({
     store, config: config(), runner: { executePrompt: vi.fn(async () => 0) } as unknown as DockerAgentRunner,
     queue: { enqueue: async () => undefined, enqueueReportRetry: async () => undefined } as never,

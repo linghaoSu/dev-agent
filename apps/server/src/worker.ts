@@ -2964,8 +2964,7 @@ export class Worker {
       if (terminal && ["CANCELLED", "SUPERSEDED"].includes(terminal.status)) {
         // Expire this claim on the database clock: the cleanup claim below is judged against it.
         if (terminal.runOwner === runOwner) {
-          const now = await (await import("./prisma-store.ts")).databaseClock(admitted.ax.db);
-          await this.store.updateTaskIfStatusAndRunOwner(task.id, terminal.status, runOwner, { runClaimUntil: now.toISOString() });
+          await admitted.ax.expireOwnedTerminalClaim({ taskId: task.id, status: terminal.status, runOwner });
         }
         try {
           await admitted.ax.cleanupTerminalExecution({ taskId: task.id, redactor: state.persistRedactor });
@@ -7735,8 +7734,7 @@ export class Worker {
     if (terminal.runnerExecution?.backend !== "ax") return true;
     try {
       if (runOwner && terminal.runOwner === runOwner) {
-        const now = await (await import("./prisma-store.ts")).databaseClock(ax.db);
-        await this.store.updateTaskIfStatusAndRunOwner(taskId, terminal.status, runOwner, { runClaimUntil: now.toISOString() });
+        await ax.expireOwnedTerminalClaim({ taskId, status: terminal.status, runOwner });
       }
       // "not-claimed": another live owner or cleanup holds it, so nothing was confirmed here.
       const redactor = this.persistRedactorFor([ax.workspaceConfig.gitlabToken]);
