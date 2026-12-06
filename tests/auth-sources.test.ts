@@ -120,7 +120,6 @@ function githubFetcher(overrides: Record<string, () => Response> = {}): typeof f
 describe("auth source aggregation", () => {
   it("reports every agent as unconfigured with no credentials and no copilot", async () => {
     const overview = await getAuthSourcesOverview({
-      config: dirs(),
       providerInput: dirs(),
       copilotStatus: { connected: false },
       readOnly: false,
@@ -806,7 +805,7 @@ describe("auth-sources enforce route authority", () => {
       const overview = await harness.app.inject({ method: "GET", url: "/api/auth-sources" });
       expect(overview.statusCode).toBe(200);
       expect(overview.json().agents.find((entry: { agent: string }) => entry.agent === "codex"))
-        .toMatchObject({ source: "none", configured: false, verified: null });
+        .toMatchObject({ source: "none", configured: false, nativeConfigured: false, verified: null });
       const verify = await harness.app.inject({ method: "POST", url: "/api/auth-sources/codex/verify" });
       expect(verify.statusCode).toBe(409);
       expect(verify.json()).toEqual({ error: "请先为此 Runner 绑定可用的系统凭证" });
@@ -850,7 +849,7 @@ describe("auth-sources enforce route authority", () => {
       ok: true, at: "2026-09-17T10:00:00.000Z", code: "ok", source: "native",
     });
     const overview = await getAuthSourcesOverview({
-      config, providerInput: config, copilotStatus: { connected: true }, readOnly: false,
+      providerInput: config, copilotStatus: { connected: true }, readOnly: false,
       credentialVerification: {
         systemCredentialRoutes: async () => ({
           claude: { credentialId: "claude-copilot", method: "copilot", verification: { ok: true, code: "ok" } },
@@ -858,34 +857,40 @@ describe("auth-sources enforce route authority", () => {
       },
     });
     expect(overview.agents.find((entry) => entry.agent === "codex")).toMatchObject({
-      source: "none", configured: false, nativeConfigured: true, verified: null,
+      source: "none", configured: false, nativeConfigured: false, verified: null,
     });
     expect(overview.agents.find((entry) => entry.agent === "claude")).toMatchObject({
       source: "copilot", configured: true, verified: { ok: true },
     });
   });
 
-  it.each(["apikey", "openai_responses"] as const)("shows the winning %s row instead of stale Copilot selection", async (method) => {
+  it.each([
+    { method: "apikey", source: "apiKey", nativeMethod: "apiKey" },
+    { method: "oauth", source: "oauth", nativeMethod: "oauth" },
+    { method: "openai_responses", source: "custom", nativeMethod: undefined },
+  ] as const)("shows the winning $method row instead of stale Copilot selection", async ({ method, source, nativeMethod }) => {
     const config = dirs();
     await seedProviderSelection(configInput(), "codex", "copilot");
     const overview = await getAuthSourcesOverview({
-      config, providerInput: config, copilotStatus: { connected: true }, readOnly: false,
+      providerInput: config, copilotStatus: { connected: true }, readOnly: false,
       credentialVerification: {
         systemCredentialRoutes: async () => ({
           codex: { credentialId: "selected", method, verification: { ok: true, code: "ok" } },
         }),
       },
     });
-    expect(overview.agents.find((entry) => entry.agent === "codex")).toMatchObject({
-      source: method === "apikey" ? "apiKey" : "custom", configured: true, verified: { ok: true, code: "ok" },
+    const codex = overview.agents.find((entry) => entry.agent === "codex");
+    expect(codex).toMatchObject({
+      source, configured: true, nativeConfigured: nativeMethod !== undefined, verified: { ok: true, code: "ok" },
     });
+    expect(codex?.nativeMethod).toBe(nativeMethod);
   });
 
   it("reports an unavailable snapshot instead of falling back to global credentials", async () => {
     const config = dirs();
     await updateAgentAuth(config, { agent: "codex", method: "apiKey", value: "sk-stale" });
     await expect(getAuthSourcesOverview({
-      config, providerInput: config, copilotStatus: { connected: true }, readOnly: false,
+      providerInput: config, copilotStatus: { connected: true }, readOnly: false,
       credentialVerification: {
         systemCredentialRoutes: async () => { throw new Error("database unavailable"); },
       },
@@ -1208,7 +1213,6 @@ describe("copilot catalog validation and reasoning effort on the overview", () =
     // The real 400 that motivated this: our default pinned an id the
     // integrator does not serve, and nothing in the console said so.
     const overview = await getAuthSourcesOverview({
-      config: dirs(),
       providerInput: dirs(),
       copilotStatus: { connected: true, login: "octocat" },
       readOnly: false,
@@ -1240,7 +1244,6 @@ describe("copilot catalog validation and reasoning effort on the overview", () =
 
   it("leaves every slot unjudged when no catalog can be read", async () => {
     const overview = await getAuthSourcesOverview({
-      config: dirs(),
       providerInput: dirs(),
       copilotStatus: { connected: true, login: "octocat" },
       readOnly: false,
@@ -1290,7 +1293,6 @@ describe("operator detail filtering (#82)", () => {
     await updateAgentAuth(config, { agent: "codex", method: "apiKey", value: "sk-1" });
     vi.stubGlobal("fetch", githubFetcher());
     return getAuthSourcesOverview({
-      config,
       providerInput: config,
       copilotStatus: { connected: true, login: "octocat", connectedAt: "2026-09-01T00:00:00.000Z" },
       readOnly,

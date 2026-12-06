@@ -166,7 +166,6 @@ export function registerAuthSourceRoutes(fastify: FastifyInstance, {
     if (!prioritized) throw new ProviderAuthError(409, "凭证绑定已变更，请刷新后重试");
   };
   const authSourcesOverview = async (readOnly: boolean, operatorDetail = true) => getAuthSourcesOverview({
-    config,
     providerInput: providerConfigInput(config),
     systemPreference,
     copilotStatus: await copilotAuth.status(),
