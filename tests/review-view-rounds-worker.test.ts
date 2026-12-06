@@ -405,6 +405,8 @@ describe("review view rounds through the worker, pinned before M8d (consolidatio
     expectCompareBlock(second.logs, second.viewRuns[2]!);
     // Promoted before the comparison, so not again after the run.
     expect(second.promotions).toBe(1);
+    expect(second.logs.filter((log) => log.stream === "system" && PROMOTION_LINE.test(log.message))
+      .map((log) => log.message)).toEqual(["Promoted Codex exec session for interactive resume"]);
     expect(second.task.status).toBe("COMPLETED");
     expect(second.view.status).toBe("READY");
   });

@@ -166,7 +166,7 @@ export async function updateCodexExecSessionBinding(
   const rest = newlineIndex >= 0 ? raw.slice(newlineIndex) : "";
   const parsed = parseSessionMeta(firstLine);
   if (!parsed?.payload) {
-    return { status: "skipped", reason: `No Codex session metadata found in ${input.filePath}` };
+    return { status: "skipped", reason: "No Codex session metadata found" };
   }
 
   const sessionId = stringValue(parsed.payload.id);
