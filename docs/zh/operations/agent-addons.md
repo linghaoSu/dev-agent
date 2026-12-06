@@ -29,7 +29,21 @@ docker buildx build --platform linux/amd64 \
 
 可手动运行 **Nightly add-on provenance**，在临时 GitHub Actions Runner 中从指定的已发布 Nightly 构建两种 Claude 扩展镜像，并断网检查 CLI 版本。该作业只做构建验收，不上传镜像或生成部署回执。
 
-按需为两个后端分别执行命令。目标镜像变量填部署者镜像仓库的名称，不含 tag。
+部署方可从私有仓库调用以下工作流。将两处 `RECIPE_SHA` 替换为同一个已批准的完整提交，并填写实际的 Nightly 标签。授予调用仓库对受限镜像 `ghcr.io/<owner>/<repository>-claude-addon` 的写权限。工作流为 Docker 和 AX 分别生成回执，可接入现有验证和部署步骤。
+
+```yaml
+jobs:
+  claude-addon:
+    uses: linghaoSu/dev-agent/.github/workflows/operator-claude-addon.yml@RECIPE_SHA
+    permissions:
+      contents: read
+      packages: write
+    with:
+      nightly-tag: v0.0.0-nightly.YYYYMMDD
+      recipe-sha: RECIPE_SHA
+```
+
+使用其他镜像仓库时，可按需为两个后端分别执行命令。目标镜像变量填部署者镜像仓库的名称，不含 tag。
 
 ```bash
 scripts/build-nightly-claude-addon.sh "$NIGHTLY_TAG" docker "$DOCKER_ADDON_REPOSITORY" docker-addon.json
