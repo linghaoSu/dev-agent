@@ -84,16 +84,36 @@ func TestFixedRevisionWorkspace(t *testing.T) {
 	}
 	waitForActorState(ctx, t, clients, ref.Name, ateapipb.ActorState_ACTOR_STATE_RUNNING)
 	actor := resources.ActorRef{Atespace: ref.Atespace, Name: ref.Name}
-	body, err := callActorPath(t, actor, "GET", "/fixed-revision")
-	if err != nil {
+	if started, err := callActorPath(t, actor, "POST", "/fixed-revision"); err != nil || started != "started" {
+		t.Fatalf("Failed to start fixed revision Guest work: %v", err)
+	}
+	completion, stopWaiting := context.WithTimeout(ctx, 2*time.Minute)
+	defer stopWaiting()
+	lastCheckpoint := "unavailable"
+	for {
 		checkpoint, _ := callActorPathOnce(t, actor, "GET", "/fixed-revision-progress")
 		switch checkpoint {
-		case "idle", "request-received", "pinned-workspace-and-hover", "project-symbols", "review-and-rebase", "complete":
-			t.Logf("Fixed revision Guest checkpoint: %s", checkpoint)
-		default:
-			t.Log("Fixed revision Guest checkpoint: unavailable")
+		case "complete":
+			lastCheckpoint = checkpoint
+		case "failed":
+			_, err := callActorPathOnce(t, actor, "GET", "/fixed-revision")
+			t.Fatalf("Fixed revision Guest work failed: %v", err)
+		case "idle", "request-received", "pinned-workspace-and-hover", "project-symbols", "review-and-rebase":
+			lastCheckpoint = checkpoint
 		}
-		t.Fatal(err)
+		if lastCheckpoint == "complete" {
+			break
+		}
+		select {
+		case <-completion.Done():
+			t.Fatalf("Fixed revision Guest work did not finish (checkpoint: %s): %v", lastCheckpoint, completion.Err())
+		case <-time.After(time.Second):
+		}
+	}
+	t.Log("Fixed revision Guest work completed before its receipt was requested")
+	body, err := callActorPath(t, actor, "GET", "/fixed-revision")
+	if err != nil {
+		t.Fatalf("Completed fixed revision Guest receipt was unavailable: %v", err)
 	}
 	var guest struct {
 		Head                 string
