@@ -17,7 +17,7 @@ import { codexHistoryDirForTask } from "../codex-history-dir.ts";
 import { readCodexSubagentThreads } from "../codex-subagent-history.ts";
 import { browserTaskArtifactDirCandidates } from "../runner-options.ts";
 import { runnerContextReuseFromPayload } from "../context-reuse.ts";
-import type { TaskSnapshotStore } from "../store.ts";
+import { SessionActionError, type TaskSnapshotStore } from "../store.ts";
 import { rebuildPromptFromBlocks } from "../prompt-preview.ts";
 import { auditForOperatorApi, browserArtifactContentType, browserArtifactUrl, logsForOperatorApi, parseByteRange, taskForOperatorApi, type TaskApiOptions } from "./operator-api.ts";
 import { oauthUserFromRequest } from "./gitlab-user-auth.ts";
@@ -97,6 +97,12 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     }
     const session = await store.getSession(taskId);
     const gitlabUserId = oauthUserFromRequest(request)?.id;
+    const sessionCleanupPending = gitlabUserId !== undefined && session?.status === "CLOSED" &&
+      task.runnerExecution?.backend === "ax" && await store.hasAxSessionRuntime(taskId, session.id).catch(error => {
+        // A replacement invalidates the closed session snapshot returned by this read.
+        if (error instanceof SessionActionError && error.reason === "session_changed") return true;
+        throw error;
+      });
     const sessionTerminalResize = gitlabUserId !== undefined && session?.status === "OPEN" &&
       session.gitlabUserId === gitlabUserId &&
       await sessions.hasConfirmedTerminalResize(task, session.id, gitlabUserId).catch(() => false);
@@ -119,6 +125,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
       ...(browserPreviewStatus ? { browserPreviewStatus } : {}),
       auditEvents: (await store.listAuditEvents({ taskId })).map(auditForOperatorApi),
       session,
+      ...(sessionCleanupPending ? { sessionCleanupPending: true } : {}),
       ...(sessionTerminalResize ? { sessionTerminalResize: true } : {}),
       // Frontmatter is parsed from the FULL content, not the preview: the
       // 240-character cut usually lands inside the block, before its closing

@@ -122,8 +122,7 @@ export function TerminalTab({
   const [mutationError, setMutationError] = useState<string | null>(null);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [pendingCleanupIdentity, setPendingCleanupIdentity] = useState<string | null>(null);
-  const cleanupPending = pendingCleanupIdentity === sessionIdentity;
+  const cleanupPending = freshDetail?.sessionCleanupPending === true;
   const currentIdentity = useRef(identity);
   const currentSessionIdentity = useRef(sessionIdentity);
   const tokenRequest = useRef<object | null>(null);
@@ -184,12 +183,9 @@ export function TerminalTab({
       try {
         if ((state === "open" || confirmCleanup) && session) await closeTaskSession(selectedTask.id, session.id);
         else await openTaskSession(selectedTask.id);
-        if (confirmCleanup && stillCurrent()) setPendingCleanupIdentity(null);
       } catch (error) {
         if (!stillCurrent()) return;
-        if (error instanceof ApiError && error.reason === "cleanup_pending") {
-          setPendingCleanupIdentity(sessionIdentity);
-        } else {
+        if (!(error instanceof ApiError && ["cleanup_pending", "session_cleanup_incomplete"].includes(error.reason ?? ""))) {
           const message = sessionActionMessage(error);
           setMutationError(`${message}。请确认刷新后的会话状态，再重试。`);
         }
