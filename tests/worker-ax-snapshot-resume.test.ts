@@ -6,7 +6,7 @@
 // - ../apps/server/src/workspace-snapshot.ts ("./workspace-snapshot.ts"): the host snapshot;
 // - ../apps/server/src/runtime/ax/session/ax-source-sandbox-read.ts ("./runtime/ax/session/ax-source-sandbox-read.ts", dynamic import): readAxSourceSessionHistory,
 //   whose own lease / resume / read is tests/ax-source-sandbox-read.test.ts;
-// - ../apps/server/src/ax-task-agent.ts ("./ax-task-agent.ts"): runTaskAxNativeAgent only (axRoundStage and the rest are real).
+// - ../apps/server/src/runtime/ax/execution/ax-task-agent.ts ("./runtime/ax/execution/ax-task-agent.ts"): runTaskAxNativeAgent only (axRoundStage and the rest are real).
 // The Worker's preparation, context reuse, runResumable and the AX dispatch run for real. A test handler stands for the
 // review view's (both declare AX supported since 2.3-8) so the cases need no review view rows.
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -28,7 +28,7 @@ vi.mock("../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts", async (o
   prepareTaskAxWorkspace: remote.prepare, operateTaskAxWorkspace: remote.operate }));
 vi.mock("../apps/server/src/workspace-snapshot.ts", async (original) => ({ ...await original<object>(), prepareReviewViewSnapshot: remote.snapshot }));
 vi.mock("../apps/server/src/runtime/ax/session/ax-source-sandbox-read.ts", async (original) => ({ ...await original<object>(), readAxSourceSessionHistory: remote.read }));
-vi.mock("../apps/server/src/ax-task-agent.ts", async (original) => ({ ...await original<object>(), runTaskAxNativeAgent: remote.run }));
+vi.mock("../apps/server/src/runtime/ax/execution/ax-task-agent.ts", async (original) => ({ ...await original<object>(), runTaskAxNativeAgent: remote.run }));
 // 2.3-6b-4: the history each AX round's execution exported, read back after the round (its own parsing is tested in
 // tests/ax-session-history.test.ts and tests/ax-task-session-history.test.ts).
 vi.mock("../apps/server/src/runtime/ax/session/history.ts", async (original) => ({ ...await original<object>(), readAxExecutionSessionHistory: remote.history }));
@@ -214,7 +214,7 @@ describe("an AX snapshot task carries each round's Codex session to the next rou
     const seen: Seen = {};
     const f = await fixture({ handler: roundsHandler(seen) });
     remote.read.mockResolvedValue({ status: "fresh", reason: "source_credential_differs", files: [] });
-    const { taskAxAgentExecutionId } = await import("../apps/server/src/ax-task-agent.ts");
+    const { taskAxAgentExecutionId } = await import("../apps/server/src/runtime/ax/execution/ax-task-agent.ts");
     // Each run leaves its completed result on the task, as the real stage does.
     remote.run.mockImplementation(async (input: { taskId: string; stage: string }) => {
       const id = taskAxAgentExecutionId(input.taskId, input.stage);
@@ -292,7 +292,7 @@ describe("a resumed AX view keeps what its agent stage recorded (!658 review, be
     // Read where the handler completes: after the resume's status was recorded, before any terminal step.
     handler.complete = async (ctx) => { atComplete = (await f.store.getTask(ctx.task.id))!.payload as Record<string, unknown>; };
     remote.read.mockResolvedValue({ status: "resumed", sessionId: "review-session", files: [HISTORY] });
-    const { taskAxAgentExecutionId } = await import("../apps/server/src/ax-task-agent.ts");
+    const { taskAxAgentExecutionId } = await import("../apps/server/src/runtime/ax/execution/ax-task-agent.ts");
     // The real stage records its completed result on the payload while it runs.
     remote.run.mockImplementation(async (input: { taskId: string; stage: string }) => {
       const payload = (await f.store.getTask(input.taskId))!.payload as Record<string, unknown>;
@@ -399,7 +399,7 @@ describe("an AX snapshot task's later rounds stay under the worker shutdown (!65
     worker = f.worker;
     remote.read.mockResolvedValue({ status: "fresh", reason: "source_credential_differs", files: [] });
     remote.history.mockResolvedValue({ status: "resumed", sessionId: "s-initial", files: [{ path: ".codex/sessions/2026/12/01/s-initial.jsonl", content: Buffer.from("{}\n") }] });
-    const { taskAxAgentExecutionId } = await import("../apps/server/src/ax-task-agent.ts");
+    const { taskAxAgentExecutionId } = await import("../apps/server/src/runtime/ax/execution/ax-task-agent.ts");
     remote.run.mockImplementation(async (input: { taskId: string; stage: string; onFinalizing?: () => void }) => {
       const id = taskAxAgentExecutionId(input.taskId, input.stage);
       const payload = (await f.store.getTask(input.taskId))!.payload as Record<string, unknown>;

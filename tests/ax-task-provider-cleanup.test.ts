@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { cleanupTaskAxNativeAgent } from "../apps/server/src/ax-task-agent.ts";
+import { cleanupTaskAxNativeAgent } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
 import { axMergeRequestWriterKey } from "../apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";

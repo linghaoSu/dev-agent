@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { cleanupTaskAxNativeAgent } from "../apps/server/src/ax-task-agent.ts";
+import { cleanupTaskAxNativeAgent } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { createTaskRedactor } from "../packages/shared/src/secret-redaction.ts";
 

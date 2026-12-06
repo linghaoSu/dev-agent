@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Task } from "../packages/shared/src/types.ts";
 import type { AxControlledAgentInput } from "../apps/server/src/runtime/ax/execution/ax-task-controlled-agent.ts";
 import { runTaskAxControlledAgent } from "../apps/server/src/runtime/ax/execution/ax-task-controlled-agent.ts";
-import { runTaskAxNativeAgent, taskAxAgentExecutionId, cleanupTaskAxNativeAgent } from "../apps/server/src/ax-task-agent.ts";
+import { runTaskAxNativeAgent, taskAxAgentExecutionId, cleanupTaskAxNativeAgent } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
 import { axNativeCredentialKey, axMergeRequestWriterKey } from "../apps/server/src/ax-credential-reservation.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { taskControlHash as hash, createTaskControl, reduceTaskControl, registerTaskControlInitialTurn,

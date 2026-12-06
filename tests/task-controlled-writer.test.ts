@@ -3,7 +3,7 @@ import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GitLabClient } from "../packages/gitlab/src/client.ts";
 import { Worker } from "../apps/server/src/worker.ts";
-import * as axTaskAgent from "../apps/server/src/ax-task-agent.ts";
+import * as axTaskAgent from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
 import { taskFromRow } from "../apps/server/src/prisma-store.ts";
 import { PrismaTaskControlStore, registerTaskControlInitialTurn, claimTaskControlInitialTurn, reduceTaskControl, reduceTaskControlUsage,
   requestTaskControl, dispatchTaskControl, createTaskControlWriterHeadProof,

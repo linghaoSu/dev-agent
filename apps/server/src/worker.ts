@@ -1424,7 +1424,7 @@ export class Worker {
         let sealedProviderRoute: "copilot" | "custom" | undefined;
         if (axResumedExecution) {
           const sealedProvider = providerResolvedFromTask(executionTask);
-          if ((await import("./ax-task-agent.ts")).isAxProviderRoute(sealedProvider)) {
+          if ((await import("./runtime/ax/execution/ax-task-agent.ts")).isAxProviderRoute(sealedProvider)) {
             sealedProviderRoute = sealedProvider.actual;
             state.axRecoveredProviderExecution = true;
           }
@@ -1821,7 +1821,7 @@ export class Worker {
         type AxStageFiles = Awaited<ReturnType<typeof import("./runtime/ax/execution/task-files.ts").prepareAxTaskFiles>>;
         const axFilesFor = async (stage: string): Promise<AxStageFiles> => (await import("./runtime/ax/execution/task-files.ts")).prepareAxTaskFiles({
           taskId: executionTask.id, config: this.config, executionRoot: "/workspace/.ci-agent-runtime",
-          executionId: (await import("./ax-task-agent.ts")).taskAxAgentExecutionId(executionTask.id, stage),
+          executionId: (await import("./runtime/ax/execution/ax-task-agent.ts")).taskAxAgentExecutionId(executionTask.id, stage),
           skills, capabilities: artifactPreparation.capabilities,
         });
         const axInitialFiles = ax && !isAxAsk ? await axFilesFor("initial") : undefined;
@@ -2024,7 +2024,7 @@ export class Worker {
               && (executionTask.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend
               && providerResolvedFromTask(executionTask)?.actual === "default" && injection && ["oauth", "apikey"].includes(injection.method));
             if (controlledLaunch) {
-              const { AxAgentExecutionPendingError } = await import("./ax-task-agent.ts");
+              const { AxAgentExecutionPendingError } = await import("./runtime/ax/execution/ax-task-agent.ts");
               // A controlled launch is one frozen execution; a handler's extra rounds never run through it.
               if (axStage) throw new Error("Controlled AX execution runs a single stage");
               if (!ax.controlled) throw new AxAgentExecutionPendingError(new Error("Controlled AX execution requires its configured backend"));
@@ -2058,7 +2058,7 @@ export class Worker {
                 },
                 assertRunnable: async () => { await this.ensureTaskRunnableForRunner(executionTask, runOwner); await this.assertCredentialResolutionStillUsable(executionTask, routableCredential); } });
             }
-            const { isAxProviderRoute, runTaskAxNativeAgent, runTaskAxProviderAgent, taskAxAgentExecutionId } = await import("./ax-task-agent.ts");
+            const { isAxProviderRoute, runTaskAxNativeAgent, runTaskAxProviderAgent, taskAxAgentExecutionId } = await import("./runtime/ax/execution/ax-task-agent.ts");
             // phase2 2.8 N4: a credential row's Copilot or custom gateway route runs on the provider path (no native
             // reservation, no native credential file); the recorded route decides, so a recovered attempt keeps its path.
             const agentTaskRef = (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(executionTask);
@@ -2256,7 +2256,7 @@ export class Worker {
 
           // Phase 2 2.3-6b-3: on AX the cold start is its own execution. The "initial" stage is the resume, which a
           // second run of that stage would only replay; the cold one gets its own private files, without the history.
-          const coldStage = ax ? (await import("./ax-task-agent.ts")).axRoundStage("initial-cold") : undefined;
+          const coldStage = ax ? (await import("./runtime/ax/execution/ax-task-agent.ts")).axRoundStage("initial-cold") : undefined;
           const coldFiles = coldStage ? await axFilesFor(coldStage) : undefined;
           runnerOptions = buildRunnerOptions(taskForRun(), undefined, coldFiles ?? axFiles);
           await this.persistPromptComposition(
@@ -2339,7 +2339,7 @@ export class Worker {
           runRound: async ({ taskView, attempt, session, tokenPhase, parallel }) => {
             // Phase 2 2.3-1: on AX each try of a round is its own execution, named by the attempt the module gives (the
             // round's own identity, never the call order), so a reclaimed run restores each try's own result.
-            const axStage = ax ? (await import("./ax-task-agent.ts")).axRoundStage(attempt) : undefined;
+            const axStage = ax ? (await import("./runtime/ax/execution/ax-task-agent.ts")).axRoundStage(attempt) : undefined;
             // Phase 2 2.3-6b-4: on AX a session lives in the execution that left it; the round gets its carried history file
             // as a private file, and starts cold (said in the log) when there is none.
             const carried = state.axCarriedSessions && session.kind !== "cold" ? state.axCarriedSessions.files.get(session.id) : undefined;
@@ -2578,7 +2578,7 @@ export class Worker {
     if (admitted.ax && (runnableTask.mergeRequest || runnableTask.issue)) {
       // Release the AX workspace writer (MR or Issue) held since preparation;
       // a controlled MR writer only against its recorded postflight proof.
-      const { finishTaskAxWorkspaceWriter } = await import("./ax-task-agent.ts");
+      const { finishTaskAxWorkspaceWriter } = await import("./runtime/ax/execution/ax-task-agent.ts");
       const current = await this.store.getTask(task.id), state = current && await this.controlledMrWriterState(current);
       const writer = state ? await import("./task-controlled-writer.ts") : undefined;
       const postflight = state && writer!.readControlledMrPostflight(current!, state);
@@ -2806,7 +2806,7 @@ export class Worker {
       // D-72 MR-3: counted, and reset whenever the execution moved on (its checkpoint revision advanced) since the last
       // retention. A shutdown detach (above) and a claim another worker took over (returned above) are not counted, nor is
       // a wait for a credential or MR writer another execution holds (this one has not started; the holder is bounded).
-      if ((await import("./ax-task-agent.ts")).isAxOccupancyWait(error)) {
+      if ((await import("./runtime/ax/execution/ax-task-agent.ts")).isAxOccupancyWait(error)) {
         state.axRecovery = { shutdown: false, message: `AX execution retained for recovery: ${message}` };
         return;
       }
@@ -3014,7 +3014,7 @@ export class Worker {
           await this.store.updateTaskIfStatusAndRunOwner(task.id, terminal.status, runOwner, { runClaimUntil: now.toISOString() });
         }
         try {
-          const { cleanupTaskAxNativeAgent } = await import("./ax-task-agent.ts");
+          const { cleanupTaskAxNativeAgent } = await import("./runtime/ax/execution/ax-task-agent.ts");
           await cleanupTaskAxNativeAgent({ store: this.store, db: admitted.ax.db, config: this.config, guest: admitted.ax.guest,
             taskId: task.id, timeoutMs: admitted.ax.timeoutMs, redactor: state.persistRedactor, backendStop: admitted.ax.backendStop });
         } catch {
@@ -3107,7 +3107,7 @@ export class Worker {
     const current = await this.store.getTask(taskId);
     if (!current || current.status !== "RUNNING" || current.runOwner !== runOwner) return;
     const message = "Private AX question retained for recovery";
-    if (this.axShuttingDown || (await import("./ax-task-agent.ts")).isAxOccupancyWait(error)) {
+    if (this.axShuttingDown || (await import("./runtime/ax/execution/ax-task-agent.ts")).isAxOccupancyWait(error)) {
       state.axRecovery = { shutdown: this.axShuttingDown, message };
       return;
     }
@@ -3126,7 +3126,7 @@ export class Worker {
 
   private async runPrivateReviewQuestion(task: Task, runOwner: string, ax: WorkerAxRuntime,
     questions: PrivateQuestionRuntime, signal: AbortSignal): Promise<void> {
-    const { ownAxNativeResult, runTaskAxNativeAgent, taskAxAgentExecutionId } = await import("./ax-task-agent.ts");
+    const { ownAxNativeResult, runTaskAxNativeAgent, taskAxAgentExecutionId } = await import("./runtime/ax/execution/ax-task-agent.ts");
     const stageId = taskAxAgentExecutionId(task.id, "initial");
     const known = ownAxNativeResult(task, stageId);
     const binding = await questions.load(task.id, runOwner);
@@ -3229,7 +3229,7 @@ export class Worker {
     // Not a Session's rows on a finished task, nor manual probes (listAxTerminalCleanupTaskIds, D-72 MR-2).
     const { listAxTerminalCleanupTaskIds } = await import("./ax-credential-reservation.ts");
     const rows = (await listAxTerminalCleanupTaskIds(ax.db)).map((taskId) => ({ taskId }));
-    const { cleanupTaskAxNativeAgent } = await import("./ax-task-agent.ts");
+    const { cleanupTaskAxNativeAgent } = await import("./runtime/ax/execution/ax-task-agent.ts");
     for (const row of rows) {
       if (options.periodic) {
         const terminal = await this.store.getTask(row.taskId).catch(() => undefined);
@@ -3871,7 +3871,7 @@ export class Worker {
     carried.latest = undefined;
     try {
       const task = await this.store.getTask(taskId);
-      const { ownAxNativeResult, taskAxAgentExecutionId } = await import("./ax-task-agent.ts");
+      const { ownAxNativeResult, taskAxAgentExecutionId } = await import("./runtime/ax/execution/ax-task-agent.ts");
       const result = task ? ownAxNativeResult(task, taskAxAgentExecutionId(taskId, stage)) : undefined;
       if (!task?.workspacePath || !result) {
         log(`AX session of stage ${stage} not carried: no completed result`);
@@ -5357,7 +5357,7 @@ export class Worker {
     if (ax) {
       if (!runOwner) throw new Error("AX Issue workspace discard requires its Task claim");
       await this.operateAxWriteWorkspace(task, runOwner, { kind: "discardIssue", workspacePath: task.workspacePath }, signal);
-      if (releaseWriter) await (await import("./ax-task-agent.ts")).finishTaskAxWorkspaceWriter({ store: this.store, db: ax.db, taskId: task.id, runOwner });
+      if (releaseWriter) await (await import("./runtime/ax/execution/ax-task-agent.ts")).finishTaskAxWorkspaceWriter({ store: this.store, db: ax.db, taskId: task.id, runOwner });
       return;
     }
     const provider = this.preparation.workspaceProvider as Partial<WorkerWorkspaceProvider> | undefined;
@@ -5758,7 +5758,7 @@ export class Worker {
         && !(task.payload as { runnerSandbox?: unknown } | undefined)?.runnerSandbox
         && (this.preparation.ax || hasControlledAxRolloutRoute(task, this.config.axProjects ?? [])));
     if (controlledSandbox && !ax.controlled) {
-      const { AxAgentExecutionPendingError } = await import("./ax-task-agent.ts");
+      const { AxAgentExecutionPendingError } = await import("./runtime/ax/execution/ax-task-agent.ts");
       throw new AxAgentExecutionPendingError(new Error("Controlled AX backend configuration is unavailable; retaining its original route"));
     }
     const taskRef = controlledSandbox
@@ -6247,7 +6247,7 @@ export class Worker {
 
   /** Prove the original initial stage before bypassing workspace and evidence preparation. */
   private async findAxAskRecovery(task: Task, runOwner: string, ax: WorkerAxRuntime, signal: AbortSignal) {
-    const { ownAxNativeResult, taskAxAgentExecutionId } = await import("./ax-task-agent.ts");
+    const { ownAxNativeResult, taskAxAgentExecutionId } = await import("./runtime/ax/execution/ax-task-agent.ts");
     const executionId = taskAxAgentExecutionId(task.id, "initial");
     const refuse = () => new AxDeterministicRefusalError("AX /ask 无法恢复不匹配的原有执行");
     const checkpoint = task.runnerExecution;
@@ -6499,7 +6499,7 @@ export class Worker {
     const state = await this.controlledMrWriterState(current);
     const postflight = state && writer.readControlledMrPostflight(current, state);
     if (!state || !postflight) throw new Error("Controlled MR failed-turn postflight is unavailable");
-    const { finishTaskAxWorkspaceWriter } = await import("./ax-task-agent.ts");
+    const { finishTaskAxWorkspaceWriter } = await import("./runtime/ax/execution/ax-task-agent.ts");
     await finishTaskAxWorkspaceWriter({ store: this.store, db: ax.db, taskId: task.id, runOwner,
       controlledMr: writer.controlledMrWriterReleaseGuard(current, state, { baseSha: state.launch.writeScope!.headSha,
         sourceProjectId: state.launch.writeScope!.sourceProjectId, sourceBranch: state.launch.writeScope!.sourceBranch,
@@ -6513,7 +6513,7 @@ export class Worker {
       const classification = classifyGitLabReportError(error);
       if (!(error instanceof writer.ControlledMrProofError) && !(error instanceof ActorOAuthExpiredError)
         && !(classification.statusCode && classification.statusCode >= 400 && classification.statusCode < 500 && !classification.retryable)) {
-        const { AxAgentExecutionPendingError } = await import("./ax-task-agent.ts");
+        const { AxAgentExecutionPendingError } = await import("./runtime/ax/execution/ax-task-agent.ts");
         throw new AxAgentExecutionPendingError(error);
       }
       // Only a definite remote-proof failure may become terminal. Unknown
@@ -6528,7 +6528,7 @@ export class Worker {
       if (lifecycle?.status !== "OPEN" || lifecycle.generation !== actual.launch.writeScope!.generation) {
         throw new Error("Controlled MR failed postflight cannot release an unknown lifecycle generation");
       }
-      const { finishTaskAxWorkspaceWriter } = await import("./ax-task-agent.ts");
+      const { finishTaskAxWorkspaceWriter } = await import("./runtime/ax/execution/ax-task-agent.ts");
       await finishTaskAxWorkspaceWriter({ store: this.store, db: this.axFor(task)!.db, taskId: task.id, runOwner,
         controlledMr: writer.controlledMrWriterReleaseGuard(current, actual, local) });
       throw error;
@@ -7804,7 +7804,7 @@ export class Worker {
         const now = await (await import("./prisma-store.ts")).databaseClock(ax.db);
         await this.store.updateTaskIfStatusAndRunOwner(taskId, terminal.status, runOwner, { runClaimUntil: now.toISOString() });
       }
-      const { cleanupTaskAxNativeAgent } = await import("./ax-task-agent.ts");
+      const { cleanupTaskAxNativeAgent } = await import("./runtime/ax/execution/ax-task-agent.ts");
       // "not-claimed": another live owner or cleanup holds it, so nothing was confirmed here.
       if (await cleanupTaskAxNativeAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
         taskId, timeoutMs: ax.timeoutMs, redactor: this.persistRedactorFor([ax.workspaceConfig.gitlabToken]), backendStop: ax.backendStop }) !== "not-claimed") return true;

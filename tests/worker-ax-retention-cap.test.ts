@@ -9,7 +9,7 @@ import { runAxExecution } from "../apps/server/src/runtime/ax/execution/checkpoi
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 import { AxCredentialBusyError } from "../apps/server/src/ax-credential-reservation.ts";
-import { AxAgentExecutionPendingError, AxMrWriterBusyError } from "../apps/server/src/ax-task-agent.ts";
+import { AxAgentExecutionPendingError, AxMrWriterBusyError } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
 import { AxDeterministicRefusalError } from "../apps/server/src/runtime/ax/task/refusal.ts";
 import { payloadWithRunnerRoute } from "../apps/server/src/runner-route.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
@@ -41,7 +41,7 @@ import type { GitLabReporter } from "../apps/server/src/reporter.ts";
 const remote = vi.hoisted(() => ({ prepare: vi.fn(), operate: vi.fn(), run: vi.fn(), providerRun: vi.fn(), finish: vi.fn(), cleanup: vi.fn() }));
 // Each path is the file worker.ts imports by the matching "./…" specifier.
 vi.mock("../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts", () => ({ prepareTaskAxWorkspace: remote.prepare, operateTaskAxWorkspace: remote.operate }));
-vi.mock("../apps/server/src/ax-task-agent.ts", async (original) => ({ ...await original<object>(),
+vi.mock("../apps/server/src/runtime/ax/execution/ax-task-agent.ts", async (original) => ({ ...await original<object>(),
   runTaskAxNativeAgent: remote.run, runTaskAxProviderAgent: remote.providerRun, finishTaskAxWorkspaceWriter: remote.finish,
   cleanupTaskAxNativeAgent: remote.cleanup }));
 vi.mock("../apps/server/src/provider-config.ts", async (original) => {
