@@ -21,7 +21,8 @@ import { seedIncrementalReviewHistory } from "./scenario.mts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const cancelLostStart = process.argv[2] === "cancel-lost-start";
-const scenario = cancelLostStart ? "indexed" : process.argv[2];
+const codegraph = process.argv[2] === "codegraph";
+const scenario = cancelLostStart || codegraph ? "indexed" : process.argv[2];
 assert(scenario === "indexed" || scenario === "missing-head");
 const { RUNNER_TEMP: runnerTemp, AX_ISSUE_PLAN_HOST: host, DATABASE_URL: databaseUrl, AX_RUNNER_IMAGE: image,
   AX_SUBSTRATE_ADDRESS: address, AX_SUBSTRATE_CA_FILE: caFile, AX_SUBSTRATE_TOKEN_FILE: tokenFile,
@@ -43,8 +44,8 @@ try {
   await mkdir(codexAuth, { recursive: true, mode: 0o700 });
   await writeFile(join(codexAuth, "auth.json"), "{}", { mode: 0o600 });
   const history = await seedIncrementalReviewHistory(source, { unindexedCaller: scenario === "missing-head" });
-  const projectId = cancelLostStart ? 705 : scenario === "indexed" ? 703 : 704;
-  const iid = 3;
+  const projectId = codegraph ? 706 : cancelLostStart ? 705 : scenario === "indexed" ? 703 : 704;
+  const iid = codegraph ? 4 : 3;
   gitlab = await startIncrementalGitLab({ root: join(root, "gitlab"), source, history, projectId, iid, host });
   const config = loadConfig({
     ...process.env,
@@ -53,9 +54,11 @@ try {
     GITLAB_OAUTH_CLIENT_ID: "fixture-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-oauth-client-secret",
     REDIS_URL: "", RUNNER_BACKEND: "ax", RUNNER_AX_PROJECTS: "", RUNNER_IMAGE: image,
     DEFAULT_AGENT: "codex", TASK_CONTROL_ENABLED: "false",
-    CODEX_EXECUTABLE: cancelLostStart ? "/opt/fixture/incremental-cancel-codex" : "/opt/fixture/incremental-codex",
+    CODEX_EXECUTABLE: codegraph ? "/opt/fixture/codegraph-codex.mjs" :
+      cancelLostStart ? "/opt/fixture/incremental-cancel-codex" : "/opt/fixture/incremental-codex",
     WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: credentials, CREDENTIALS_ROOT_HOST: credentials,
-    CODEGRAPH_INIT_ENABLED: "0", CODEGRAPH_INSTALL_ENABLED: "0", BROWSER_ARTIFACT_ROOT: "", REVIEW_VIEW_ENABLED: "1",
+    CODEGRAPH_INIT_ENABLED: codegraph ? "1" : "0", CODEGRAPH_INSTALL_ENABLED: codegraph ? "1" : "0",
+    BROWSER_ARTIFACT_ROOT: "", REVIEW_VIEW_ENABLED: "1",
     REVIEW_VIEW_HOVER_ROOT: join(root, "review-view"), REVIEW_VIEW_HOVER_ENABLED: "1", REVIEW_VIEW_CODE_INDEX_ENABLED: "1",
     REVIEW_VIEW_CODE_INDEX_TIMEOUT_MS: "30000", REVIEW_INCREMENTAL_ENABLED: "1",
   });
@@ -82,9 +85,11 @@ try {
     assert(execution && execution.exitCode === 0);
     assert.deepEqual(execution.execution.task, ref);
     if (recoveredExecution) assert.deepEqual(execution.execution, recoveredExecution);
-    const chunks: Buffer[] = [];
-    for await (const chunk of ax.guest.readFile(ref, "/workspace/incremental-review-receipts", signal)) chunks.push(chunk);
-    assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString("utf8")), { head: task.headSha, ...expected });
+    if (!codegraph) {
+      const chunks: Buffer[] = [];
+      for await (const chunk of ax.guest.readFile(ref, "/workspace/incremental-review-receipts", signal)) chunks.push(chunk);
+      assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString("utf8")), { head: task.headSha, ...expected });
+    }
     assert.equal(await ax.db.axCredentialReservation.count({ where: { taskId: task.id } }), 0);
 
     // The updated review is still the source of an automatically queued view.
@@ -114,6 +119,7 @@ try {
 
   const reviewed = await driveIncrementalReview({
     config, store, gitlabFixture: gitlab, history, scenario, signal, cancelLostStart,
+    ...(codegraph ? { codegraph: true as const } : {}),
     runtime: { kind: "ax", runner: backend.runner, ax },
     assertFirstRun: (task, recoveredExecution) => observe(task, { updated: false, from: null, directCaller: false }, recoveredExecution),
     async assertObservedRun(task, expected) {
@@ -130,7 +136,8 @@ try {
       await ax.client.deleteTask(ref, cleanup);
       while (await substrate.getActor(ref, cleanup)) await delay(250, undefined, { signal: cleanup });
     }
-    console.log(`AX incremental review verified ${scenario}, exact revisions, caller scope and GitLab writeback`);
+    console.log(codegraph ? "Ordinary AX review verified the indexed caller, GitLab writeback and Actor retirement"
+      : `AX incremental review verified ${scenario}, exact revisions, caller scope and GitLab writeback`);
   }
 } finally {
   try { await backend?.close(); }

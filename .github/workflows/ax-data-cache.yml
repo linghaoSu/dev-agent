@@ -38,6 +38,7 @@ on:
       - 'apps/server/src/prompts.ts'
       - 'apps/server/src/runner-options.ts'
       - 'fixtures/incremental-review-parity/**'
+      - 'tests/helpers/codex-responses-fixture.mjs'
       - 'apps/server/src/runtime/ax/review/ax-review-code-index.ts'
       - 'apps/server/src/runtime/ax/review/ax-review-incremental.ts'
       - 'apps/server/src/review-incremental.ts'
@@ -289,7 +290,7 @@ jobs:
                 packages/runner/src/ax/execution.ts packages/runner/src/docker-runner.ts packages/runner/src/launch-command.ts \
                 docker/ax-execute.mjs docker/ax-browser-screenshot.mjs docker/ax-runner.Dockerfile docker/runner.Dockerfile \
                 ':(glob)docker/playwright-*.mjs' docker/ci-agent-playwright.mjs docker/playwright-runtime)
-              incremental=$(path_changed fixtures/incremental-review-parity apps/server/src/runtime/ax/review/ax-review-code-index.ts \
+              incremental=$(path_changed fixtures/incremental-review-parity tests/helpers/codex-responses-fixture.mjs apps/server/src/runtime/ax/review/ax-review-code-index.ts \
                 apps/server/src/runtime/ax/session/source-review-history.ts \
                 fixtures/ax-controlled-rollout/with-control-plane.sh fixtures/ax-controlled-rollout/Dockerfile \
                 docker/runner.Dockerfile docker/ax-runner.Dockerfile \
@@ -331,7 +332,8 @@ jobs:
               ] else . end
             | if $incremental then . + [
                 {name: "isolated-incremental-indexed", scenario: "incremental-review", reviewCase: "indexed", artifact: "ax-incremental-indexed"},
-                {name: "isolated-incremental-missing-head", scenario: "incremental-review", reviewCase: "missing-head", artifact: "ax-incremental-missing-head"}
+                {name: "isolated-incremental-missing-head", scenario: "incremental-review", reviewCase: "missing-head", artifact: "ax-incremental-missing-head"},
+                {name: "isolated-ordinary-codegraph", scenario: "incremental-review", reviewCase: "codegraph", artifact: "ax-ordinary-codegraph"}
               ] else . end
             | if $native then . + [{name: "isolated-native-webtty", scenario: "webtty", artifact: "ax-native-webtty-evidence"}] else . end
             | if $public_ask then . + [{name: "isolated-public-ask", scenario: "public-ask", artifact: "ax-public-ask-evidence"}] else . end
@@ -550,6 +552,13 @@ jobs:
                 exit 0
               fi
               if [[ "$AX_VERIFICATION_SCENARIO" == incremental-review ]]; then
+                if [[ "$AX_INCREMENTAL_CASE" == codegraph ]]; then
+                  export AX_ROLLOUT_NATIVE_BASE=ghcr.io/linghaosu/dev-agent-ax-runner@sha256:15a2e76a023e03ecb491c26ea4700537073bbe8c8e7933a52d7a59f45e9760c4
+                  FIXTURE_AX_INCREMENTAL_REVIEW=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh \
+                    pnpm exec tsx fixtures/incremental-review-parity/ax.mts codegraph | tee "$receipt/ordinary-codegraph.log"
+                  grep -Fx 'Ordinary AX review verified the indexed caller, GitLab writeback and Actor retirement' "$receipt/ordinary-codegraph.log"
+                  exit 0
+                fi
                 runner=dev-agent-incremental-review-runner:fixture
                 ax_runner=localhost:5001/ax-incremental-review-native:fixture
                 docker build --platform linux/amd64 --target runner -f docker/runner.Dockerfile -t "$runner" .

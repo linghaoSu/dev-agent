@@ -40,6 +40,7 @@ interface IncrementalFixtureInput {
   assertObservedRun: ReviewUpdate["assertObservedRun"];
   signal: AbortSignal;
   cancelLostStart?: boolean;
+  codegraph?: true;
 }
 
 /** Compose the actual HTTP, review context, queue and Worker shared by the
@@ -56,6 +57,12 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
   assert.equal(config.runnerBackend, runtime.kind);
   assert.equal(config.reviewIncremental?.enabled, true);
   await store.updateProjectSettings(project.id, { reviewViewMode: "on", reviewViewTiming: "on_open" });
+  if (input.codegraph) {
+    // Use the same model profile as the native CodeGraph protocol fixture.
+    await store.upsertRunPreference({ scopeKind: "project", scopeRef: String(project.id) }, {
+      perAgent: { codex: { model: "gpt-5.5" } },
+    });
+  }
   const queue = createTaskQueue(config.redisUrl);
   const reporter = new GitLabReporter(gitlab, config.publicBaseUrl);
   const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies({ queue });
@@ -73,7 +80,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     ...(runtime.kind === "ax" ? { ax: runtime.ax } : {}),
   });
   const worker = await createWorker();
-  const recovery = runtime.kind === "ax" && input.scenario === "indexed"
+  const recovery = runtime.kind === "ax" && input.scenario === "indexed" && !input.codegraph
     ? { guest: runtime.ax.guest, worker: await createWorker() }
     : undefined;
   const app = await createEnforceServerApp({ config: consoleConfig, store, runner: runtime.runner, queue, gitlabClient: gitlab, userAuth,
@@ -133,6 +140,12 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     },
     processReportRetry: (id, now) => worker.processReportRetry(id, now),
   });
+  const closeReview = async (task: Task) => {
+    const closed = await submitWebhook(await gitlabFixture.closeMergeRequest());
+    assert.equal(closed.statusCode, 200);
+    assert.equal((closed.json() as { status?: string }).status, "lifecycle_closed");
+    assert.equal((await store.getMergeRequestLifecycle(project.id, task.mergeRequest!.iid))?.status, "CLOSED");
+  };
   try {
     const initial = await submitWebhook(firstReviewNote);
     assert.equal(initial.statusCode, 200);
@@ -186,6 +199,14 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     for (;;) {
       signal.throwIfAborted();
       const task = await store.getTask(taskId);
+      if (input.codegraph && task?.status === "FAILED") {
+        const lines = (await store.getLogs(taskId)).filter(log => log.stream === "stderr" || log.stream === "system")
+          .flatMap(log => log.message.split("\n"))
+          .filter(line => /codegraph|codex|assertion|\b(?:error|failed|exception)\b|EACCES|ENOENT/i.test(line)).slice(-12);
+        const safe = [task.errorMessage ?? "", ...lines].map(line => line
+          .replace(/synthetic-[\w.-]+/g, "[fixture value]").replace(/\bBearer\s+[\w.-]+/gi, "Bearer [redacted]").slice(0, 400));
+        console.log("Ordinary CodeGraph failure " + JSON.stringify(safe));
+      }
       assertReviewCanFinish(task, "first-review");
       if (task.status === "COMPLETED" && task.reportStatus === "REPORTED") {
         previousReview = task;
@@ -199,6 +220,17 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     assert(firstContext && "mergeRequest" in firstContext);
     assert.equal(firstContext.mergeRequest.headSha, input.history.h1);
     await gitlabFixture.assertReportedTask(previousReview);
+    if (input.codegraph) {
+      const logs = (await store.getLogs(taskId)).map(log => log.message).join("\n");
+      const receipts = [...logs.matchAll(/ORDINARY_CODEGRAPH_RECEIPT (\{[^\n]+\})/g)];
+      assert.equal(receipts.length, 1, "Expected one observed native CodeGraph receipt");
+      assert.deepEqual(JSON.parse(receipts[0]![1]!), {
+        head: input.history.h1, path: input.history.caller, line: 2, symbol: "makeReceipt",
+      });
+      await input.assertFirstRun?.(previousReview);
+      await closeReview(previousReview);
+      return previousReview;
+    }
     if (recovery) {
       assert(lostStart && handedOff && firstReviewId);
       assert.equal(recoveryDeliveries, 1);
@@ -260,10 +292,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
       expectResume: input.scenario === "indexed", trigger: "immediate" });
     await verifyConsoleReviewComparison({ app, headers, from: previousReview, to: reviewed, fromId, toId,
       implementation: input.history.implementation });
-    const closed = await submitWebhook(await gitlabFixture.closeMergeRequest());
-    assert.equal(closed.statusCode, 200);
-    assert.equal((closed.json() as { status?: string }).status, "lifecycle_closed");
-    assert.equal((await store.getMergeRequestLifecycle(project.id, reviewed.mergeRequest!.iid))?.status, "CLOSED");
+    await closeReview(reviewed);
     return reviewed;
   } finally {
     if (recovery && startProcess) recovery.guest.startProcess = startProcess;

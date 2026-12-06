@@ -55,6 +55,8 @@ if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
   if [[ "${FIXTURE_AX_INCREMENTAL_REVIEW:-}" == 1 ]]; then
     install -m 0755 fixtures/incremental-review-parity/codex.mjs "$tmp/image/issue-fixture/incremental-codex"
     install -m 0755 fixtures/incremental-review-parity/codex.mjs "$tmp/image/issue-fixture/incremental-cancel-codex"
+    install -m 0755 fixtures/incremental-review-parity/codegraph-codex.mjs "$tmp/image/issue-fixture/codegraph-codex.mjs"
+    install -m 0644 tests/helpers/codex-responses-fixture.mjs "$tmp/image/issue-fixture/codex-responses-fixture.mjs"
   else
     node scripts/e2e-bundle-fake-codex.mjs "$tmp/image/issue-fixture/fake-codex"
   fi

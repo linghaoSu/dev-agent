@@ -1,11 +1,24 @@
 import { spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
 
 // Ask Codex for its effective configuration (including workspace layers).
 // Only a constant marker leaves this process; never print the reply or errors.
 const [executable] = process.argv.slice(2);
 const home = process.env.HOME;
-if (!executable || !home || process.env.CODEX_HOME !== `${home}/.codex` ||
+const codexHome = process.env.CODEX_HOME;
+if (!executable || !home || !codexHome ||
     /^(0|false|no|off)$/i.test(process.env.CODEGRAPH_INSTALL_ENABLED ?? "1")) process.exit(0);
+
+// Docker links the default home to its credential mount. AX uses the
+// default path directly. Inspect either spelling of the same directory.
+const defaultCodexHome = `${home}/.codex`;
+if (codexHome !== defaultCodexHome) {
+  try {
+    if (realpathSync(codexHome) !== realpathSync(defaultCodexHome)) process.exit(0);
+  } catch {
+    process.exit(0);
+  }
+}
 
 const child = spawn(executable, ["app-server", "--listen", "stdio://"], {
   detached: true, stdio: ["pipe", "pipe", "ignore"],
