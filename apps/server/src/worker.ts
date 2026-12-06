@@ -644,6 +644,7 @@ interface PreparedRun {
   axAskRecovery?: import("@ci-agent/runner/src/ax/execution.ts").AxExecution;
   /** H4: what the agent task handler's `prepare` returned (M8d-3: replaced by what its `runAgent` returned), handed to its `complete`. */
   moduleState?: unknown;
+  projectInputPath?: string;
 }
 
 /** A read-only authorization check may be retried without launching or writing anything. */
@@ -1318,6 +1319,7 @@ export class Worker {
     return {
       runnableTask, gitLabContextSnapshot, runnerContextPreparation, executionTask, axAskRecovery,
       ...(agentHandler ? { moduleState } : {}),
+      ...(projectInputPath ? { projectInputPath } : {}),
     };
   }
 
@@ -1888,7 +1890,7 @@ export class Worker {
               ...(axRebaseCandidate ? { axRebaseCandidate: true } : {}),
               // Capability modules' prompts (1.3 H7a): the agent task handlers registered for the trigger.
               modulePrompts: this.modulePrompts(),
-              ...(projectInputPath ? { projectInputPath } : {}),
+              ...(prepared.projectInputPath ? { projectInputPath: prepared.projectInputPath } : {}),
               unavailableRoleSkill: this.unavailableRoleSkills.get(taskForRun.id),
               roleText: this.roleTexts.get(taskForRun.id),
               roleSkillText: this.roleSkillTexts.get(taskForRun.id),
