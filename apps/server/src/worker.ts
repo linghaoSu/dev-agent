@@ -1682,18 +1682,14 @@ export class Worker {
             rebuildPersistRedactor();
             await this.store.addLog(executionTask.id, "system", `Issued per-task ${tokenKind} proxy token`);
           } catch (error) {
-            // Copilot can fall back; a custom gateway requires an issued token to launch.
             await this.store.addLog(
               executionTask.id,
               "system",
-              providerLaunch.resolved.provider === "custom"
-                ? `Per-task ${tokenKind} proxy token issue failed: ${messageFromError(error)}`
-                : `Per-task Copilot proxy token issue failed, continuing without one: ${messageFromError(error)}`,
+              `Per-task ${tokenKind} proxy token issue failed: ${messageFromError(error)}`,
             );
           }
         }
-        // 令牌交付收口：上面构造 injection 时只知道「预期签得出」，这里才知道实际结果。
-        // 写文件失败、Copilot 签发失败都只是回退；唯一会让任务失败的是自定义网关拿不到令牌（2.8 N7b，见下）。
+        // Resolve token delivery after issuing so a failed write can still use the issued token in env.
         const proxyTokenEnvKey = providerInjection.proxyTokenEnvKey;
         let proxyTokenEnv: Record<string, string> = {};
         let proxyTokenEnvKeysToDrop: string[] = [];
@@ -1706,7 +1702,12 @@ export class Worker {
             if (admitted.ax) throw new AxDeterministicRefusalError(failure);
             throw new Error(failure);
           }
-          // 签发失败时注入部署级静态令牌。
+          if (providerLaunch.resolved.provider === "copilot" && proxyCredentialId && !state.issuedProxyToken) {
+            const failure = "Copilot 代理令牌签发失败，本次任务未启动，请稍后重试";
+            if (admitted.ax) throw new AxDeterministicRefusalError(failure);
+            throw new Error(failure);
+          }
+          // A launch without a scoped credential may still use the legacy route.
           const token = state.issuedProxyToken?.token ?? this.config.providerProxyToken;
           const tokenDelivery = issuingDelivery ?? credentialDelivery;
           const delivery = !tokenDelivery ? "env" : tokenDelivery.deliveryFor({

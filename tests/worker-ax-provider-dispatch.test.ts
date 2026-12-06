@@ -221,6 +221,18 @@ describe("the Worker's AX dispatch on the rollout (phase2 2.8 N4)", () => {
     expect((await store.getLogs(task.id)).map((log) => log.message).join("\n")).toContain("synthetic token table outage");
   });
 
+  it("refuses a bound AX Copilot task when its proxy token cannot be issued", async () => {
+    const { store, task, issue, docker } = await rolloutRun("copilot", { issueFails: true });
+
+    expect(issue).toHaveBeenCalledOnce();
+    expect(remote.providerRun).not.toHaveBeenCalled();
+    expect(remote.run).not.toHaveBeenCalled();
+    expect(docker.executePrompt).not.toHaveBeenCalled();
+    expect(await store.getTask(task.id)).toMatchObject({
+      status: "FAILED", errorMessage: expect.stringContaining("Copilot 代理令牌签发失败"),
+    });
+  });
+
   it("routes a new AX Codex API-key task through public ingress with only the scoped token", async () => {
     vi.stubEnv("PROVIDER_PROXY_BASE_URL", "http://server:8787");
     const { issue, store, task } = await rolloutRun("apikey", { registry: true });
@@ -301,7 +313,7 @@ describe("a deployment without the rollout list (phase2 2.8 N4)", () => {
     expect(await tokens.resolve(issued.token)).toBeUndefined();
   });
 
-  it("runs a Copilot credential task on Docker and never reaches either AX entry", async () => {
+  it.each([false, true])("requires a per-task token for a bound Docker Copilot task (issue fails: %s)", async issueFails => {
     // The real provider launch, whatever an earlier case set.
     const actual = await vi.importActual<typeof import("../apps/server/src/provider-config.ts")>("../apps/server/src/provider-config.ts");
     vi.mocked(providerConfig.providerLaunchForResolved).mockImplementation(actual.providerLaunchForResolved);
@@ -330,6 +342,7 @@ describe("a deployment without the rollout list (phase2 2.8 N4)", () => {
       payload: { object_kind: "note", providerRequest: { provider: "copilot" } } });
     const tokens = createProxyTaskTokenService(store);
     const issue = vi.spyOn(tokens, "issue");
+    if (issueFails) issue.mockRejectedValue(new Error("synthetic token table outage"));
     const runner = { checkAuth: vi.fn(async () => 0), executePrompt: vi.fn(async () => 0) } as unknown as DockerAgentRunner;
 
     await productionWorker(store, config, runner, {
@@ -337,8 +350,15 @@ describe("a deployment without the rollout list (phase2 2.8 N4)", () => {
       credentialDelivery: createCopilotCredentialDelivery({ tokens, config }),
     }).processTask(task.id);
 
-    expect(runner.executePrompt).toHaveBeenCalledOnce();
     expect(issue).toHaveBeenCalledOnce();
+    if (issueFails) {
+      expect(runner.executePrompt).not.toHaveBeenCalled();
+      expect(await store.getTask(task.id)).toMatchObject({
+        status: "FAILED", errorMessage: expect.stringContaining("Copilot 代理令牌签发失败"),
+      });
+    } else {
+      expect(runner.executePrompt).toHaveBeenCalledOnce();
+    }
     expect(remote.run).not.toHaveBeenCalled();
     expect(remote.providerRun).not.toHaveBeenCalled();
     expect(remote.prepare).not.toHaveBeenCalled();
