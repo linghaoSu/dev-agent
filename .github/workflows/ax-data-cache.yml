@@ -30,6 +30,7 @@ on:
       - 'fixtures/ax-controlled-rollout/*.sh'
       - 'fixtures/docker-issue-plan/**'
       - 'apps/server/src/runtime/ax/workspace/ax-rebase-publication.ts'
+      - 'apps/server/src/rebase-task-payload.ts'
       - 'apps/server/src/http/merge-request-auto-fix.ts'
       - 'apps/server/src/trigger-backend-support.ts'
       - 'apps/server/src/prompts.ts'
@@ -260,6 +261,7 @@ jobs:
                 fixtures/docker-issue-plan/gitlab.mts apps/server/src/runtime/ax/workspace \
                 apps/server/src/workspace.ts apps/server/src/worker.ts apps/server/src/runner-options.ts apps/server/src/prompts.ts \
                 apps/server/src/http/merge-request-auto-fix.ts apps/server/src/trigger-backend-support.ts apps/server/src/reporter.ts \
+                apps/server/src/rebase-task-payload.ts \
                 apps/server/src/runtime/ax/execution/ax-task-controlled-agent.ts fixtures/ax-controlled-rollout/native-wire.mjs \
                 fixtures/ax-controlled-rollout/with-control-plane.sh)
               native=$(path_changed fixtures/ax-controlled-rollout/webtty-session.mts docker/ax-session-pty.mjs \

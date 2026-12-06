@@ -2,7 +2,7 @@ import type { TriggerType } from "@ci-agent/shared";
 
 import { runnerContextReuseFromPayload } from "./context-reuse.ts";
 import type { BackendSupport, SupportedRunnerBackend, TaskHandler } from "./ports/task-handler.ts";
-import { frozenRebaseTarget } from "./runtime/ax/workspace/ax-rebase-publication.ts";
+import { frozenRebaseTarget } from "./rebase-task-payload.ts";
 import { TRIGGER_TRAITS } from "./trigger-traits.ts";
 
 /**

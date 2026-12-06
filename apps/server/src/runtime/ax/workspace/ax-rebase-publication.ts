@@ -1,4 +1,5 @@
 import type { Task } from "@ci-agent/shared";
+import { frozenRebaseTarget } from "../../../rebase-task-payload.ts";
 import type { PublishVerifiedRebaseInput } from "../../../workspace.ts";
 
 const sha = /^[a-f0-9]{40}$/;
@@ -6,14 +7,6 @@ export const AX_REBASE_PUBLICATION_KEY = "axRebasePublication";
 
 export type RebaseProjects = Pick<PublishVerifiedRebaseInput, "sourceProject" | "targetProject" | "sourceBranch" | "targetBranch" | "sourceSha" | "targetSha">;
 export type AxRebasePublication = Omit<PublishVerifiedRebaseInput, "auth"> & { generation: number; published?: true };
-
-export function frozenRebaseTarget(payload: unknown): { targetProjectId: number; targetHeadSha: string } | undefined {
-  const rebase = record(record(payload)?.ciRebase);
-  const targetProjectId = rebase?.targetProjectId;
-  const targetHeadSha = rebase?.targetHeadSha;
-  if (typeof targetProjectId !== "number" || typeof targetHeadSha !== "string" || !sha.test(targetHeadSha)) return undefined;
-  return { targetProjectId, targetHeadSha };
-}
 
 export function frozenAxRebase(task: Task): RebaseProjects | undefined {
   if (task.trigger !== "CI_REBASE" || !task.mergeRequest || !task.headSha || !sha.test(task.headSha)) return undefined;
