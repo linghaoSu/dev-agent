@@ -99,7 +99,7 @@ async function claudeMessage(request, reply) {
       receipt.sourceProof = true;
       receipt.requests++;
     } else if (tool) {
-      assert(!JSON.stringify(messages).includes(marker));
+      assert(!JSON.stringify(messages).includes(marker), "Claude received source before its CodeGraph MCP call");
       receipt.advertised = true;
       receipt.requests++;
       block = { type: "tool_use", id: "toolu_fixture_graph", name: tool.name, input: { query: "graphProof" } };

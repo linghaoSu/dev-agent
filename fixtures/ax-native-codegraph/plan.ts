@@ -88,6 +88,8 @@ const claudeEnv = {
   ANTHROPIC_BASE_URL: "http://127.0.0.1:14189/claude",
   ANTHROPIC_API_KEY: "synthetic-codegraph-fixture-key",
   DISABLE_NONESSENTIAL_TRAFFIC: "1", ENABLE_TOOL_SEARCH: "false", MCP_CONNECTION_NONBLOCKING: "0",
+  // Prove the source arrives from the MCP response, independently of prompt-hook preloading.
+  CODEGRAPH_NO_PROMPT_HOOK: "1",
   CODEGRAPH_INIT_ENABLED: "1", CODEGRAPH_INSTALL_ENABLED: "1", CODEGRAPH_TELEMETRY: "0",
 };
 const claudeConfigPath = ".claude/settings.json";
