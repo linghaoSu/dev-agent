@@ -496,7 +496,7 @@ const app = await createServerApp({
   // a controlled AX backend the routes answer 503, exactly as before.
   ...(loadedAxBackend?.worker.controlled ? { cliControl: {
     store: loadedAxBackend.worker.controlled.store,
-    available: (await import("./task-control-availability.ts")).createAxTaskControlAvailability(
+    available: (await import("./runtime/ax/task/task-control-availability.ts")).createAxTaskControlAvailability(
       loadedAxBackend.worker.guest, axBackend ? undefined : config.axProjects ?? [],
     ),
   } } : {}),
