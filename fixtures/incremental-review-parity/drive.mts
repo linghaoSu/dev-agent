@@ -170,7 +170,9 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
       const indexes = reviewContext.codeImpact;
       assert(indexes);
       assert.deepEqual(await indexes.snapshot(project.id, input.history.h2, input.history.h1), { ok: false, missing: "head" });
-      assert.deepEqual(await indexes.snapshot(project.id, input.history.h1, input.history.h2), { ok: false, missing: "head" });
+      // Recovery can publish the first review's index. The next head must
+      // still be built through the ordinary Worker after the push.
+      if (!recovery) assert.deepEqual(await indexes.snapshot(project.id, input.history.h1, input.history.h2), { ok: false, missing: "head" });
     }
     const headers = await signInReviewConsole(app, gitlabFixture.origin, config.publicBaseUrl);
     const fromId = await generateConsoleReviewView({ app, store, headers, task: previousReview, signal,
