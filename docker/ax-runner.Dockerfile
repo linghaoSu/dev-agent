@@ -55,6 +55,8 @@ ENTRYPOINT ["/usr/local/bin/ax-task-runner"]
 CMD []
 
 FROM ${AX_AGENT_IMAGE} AS ax-runner
+# Refresh Dev system package installs once per UTC day.
+ARG AX_RUNNER_RELEASE_CACHE_DAY=
 # Coding tasks need development dependencies and React test support.
 ENV NODE_ENV=development
 COPY --from=node26 /usr/local/bin/node /usr/local/bin/node

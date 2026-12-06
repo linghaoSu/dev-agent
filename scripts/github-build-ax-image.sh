@@ -29,6 +29,13 @@ case "$component" in
     test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.source" }}' "$runner")" = "https://github.com/$GITHUB_REPOSITORY"
     test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$runner")" = linux/amd64
     args+=(--build-arg "AX_AGENT_IMAGE=$runner" --label "io.dev-agent.core-runner=$runner")
+    if [[ -n "${AX_RUNNER_RELEASE_CACHE_DAY:-}" ]]; then
+      args+=(--build-arg "AX_RUNNER_RELEASE_CACHE_DAY=$AX_RUNNER_RELEASE_CACHE_DAY" --build-arg BUILDKIT_INLINE_CACHE=1)
+      if [[ -n "${AX_RUNNER_RELEASE_CACHE_FROM:-}" ]]; then
+        [[ "$AX_RUNNER_RELEASE_CACHE_FROM" =~ ^ghcr\.io/linghaosu/dev-agent-ax-runner@sha256:[0-9a-f]{64}$ ]]
+        args+=(--cache-from "type=registry,ref=$AX_RUNNER_RELEASE_CACHE_FROM")
+      fi
+    fi
     ;;
   *) printf 'Unknown AX image component: %s\n' "$component" >&2; exit 2 ;;
 esac

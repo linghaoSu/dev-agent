@@ -439,6 +439,7 @@ jobs:
       - name: Verify and publish the AX runner derived from the core runner digest
         env:
           GHCR_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           core=$(jq -er .runner image.json)
@@ -455,6 +456,21 @@ jobs:
           else
             cat "$pull_error" >&2
             grep -Eq 'manifest unknown|failed to resolve reference .*: not found' "$pull_error"
+            if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+              export AX_RUNNER_RELEASE_CACHE_DAY="$(date -u +%Y-%m-%d)"
+              previous_tag=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --limit 15 --json tagName \
+                --jq '[.[] | select(.tagName | test("^v0[.]0[.]0-dev[.][a-f0-9]{40}$"))][0].tagName // empty' || true)
+              if [[ -n "$previous_tag" ]]; then
+                AX_RUNNER_RELEASE_CACHE_FROM=$(gh release download "$previous_tag" -R "$GITHUB_REPOSITORY" \
+                  --pattern deployment-manifest.json --output - | jq -r --arg tag "$previous_tag" --arg repo "$GITHUB_REPOSITORY" --arg prefix "$repo@sha256:" '
+                    select(.version == 1 and .repository == $repo and .tag == $tag and .commit == ($tag | ltrimstr("v0.0.0-dev."))) |
+                    .axRunner | strings | select(startswith($prefix) and (ltrimstr($prefix) | test("^[a-f0-9]{64}$")))' || true)
+                if [[ -n "$AX_RUNNER_RELEASE_CACHE_FROM" ]]; then
+                  export AX_RUNNER_RELEASE_CACHE_FROM
+                  echo "Using AX Runner cache from Dev release $previous_tag"
+                fi
+              fi
+            fi
             bash scripts/github-build-ax-image.sh ax-runner "$tagged" "$GITHUB_SHA" "$core"
             docker push "$tagged"
             docker pull --platform linux/amd64 "$tagged"
