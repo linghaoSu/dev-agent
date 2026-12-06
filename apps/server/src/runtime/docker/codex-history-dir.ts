@@ -3,17 +3,17 @@ import path from "node:path";
 import type { DockerVolumeMount } from "@ci-agent/runner";
 import type { Task } from "@ci-agent/shared";
 
-import type { AppConfig } from "./config.ts";
-import type { CredentialAttributionResolver } from "./credential-attribution.ts";
-import { credentialServerDir, InvalidCredentialStorageDirError } from "./credential-dirs.ts";
+import type { AppConfig } from "../../config.ts";
+import type { CredentialAttributionResolver } from "../../credential-attribution.ts";
+import { credentialServerDir, InvalidCredentialStorageDirError } from "../../credential-dirs.ts";
 import {
   MissingCredentialInjectionError,
   resolveCredentialInjection,
   type CredentialInjection,
-} from "./credential-injection.ts";
-import { providerResolvedFromTask } from "./provider-config.ts";
-import { credentialContainerDir, credentialMountsNarrowed } from "./runner-options.ts";
-import type { CredentialMethod } from "./store.ts";
+} from "../../credential-injection.ts";
+import { providerResolvedFromTask } from "../../provider-config.ts";
+import { credentialContainerDir, credentialMountsNarrowed } from "../../runner-options.ts";
+import type { CredentialMethod } from "../../store.ts";
 
 export const CODEX_GATEWAY_HISTORY_LABEL = "ci-agent.codex-gateway-history";
 

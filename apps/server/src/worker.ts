@@ -62,8 +62,8 @@ import {
   taskCapabilitiesContainerDir,
   taskCapabilitiesHostDir,
 } from "./runner-options.ts";
-import type { CodexGatewayHistory } from "./codex-gateway-history.ts";
-import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount, codexHistoryDirForRun, resolveCodexHistoryDir } from "./codex-history-dir.ts";
+import type { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
+import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount, codexHistoryDirForRun, resolveCodexHistoryDir } from "./runtime/docker/codex-history-dir.ts";
 import { credentialAttributionLogLine, type CredentialAttribution, type CredentialAttributionResolver } from "./credential-attribution.ts";
 import {
   axRolloutCredentialWarning,

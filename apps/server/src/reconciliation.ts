@@ -2,7 +2,7 @@ import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import type { PrismaClient } from "@prisma/client";
 
-import { CODEX_GATEWAY_HISTORY_LABEL } from "./codex-history-dir.ts";
+import { CODEX_GATEWAY_HISTORY_LABEL } from "./runtime/docker/codex-history-dir.ts";
 import type { AgentRunner } from "@ci-agent/runner";
 import { INTERACTIVE_LOGIN_PURPOSE, INTERACTIVE_LOGIN_PURPOSE_LABEL } from "@ci-agent/runner";
 import type { AppConfig } from "./config.ts";

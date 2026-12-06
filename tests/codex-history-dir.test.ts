@@ -4,7 +4,7 @@ import {
   codexHistoryDirForRun,
   codexHistoryDirForTask,
   resolveCodexHistoryDir,
-} from "../apps/server/src/codex-history-dir.ts";
+} from "../apps/server/src/runtime/docker/codex-history-dir.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { InvalidCredentialStorageDirError } from "../apps/server/src/credential-dirs.ts";
 import { MissingCredentialInjectionError, type CredentialInjection } from "../apps/server/src/credential-injection.ts";

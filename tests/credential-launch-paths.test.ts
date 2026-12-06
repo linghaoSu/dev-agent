@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 
 import { createRunnerMergeRequestAutoFixDecider } from "../apps/server/src/auto-fix-decider.ts";
-import { codexHistoryDirForTask } from "../apps/server/src/codex-history-dir.ts";
+import { codexHistoryDirForTask } from "../apps/server/src/runtime/docker/codex-history-dir.ts";
 import { credentialSourceLabel } from "../apps/server/src/credential-attribution.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import {

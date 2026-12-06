@@ -1,4 +1,4 @@
-import { CodexGatewayHistory } from "./codex-gateway-history.ts";
+import { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
 import { GitLabClient } from "@ci-agent/gitlab";
 import { createServerApp } from "./app.ts";
 import { createCredentialResolverCache, resolveCredential } from "./credential-resolver.ts";
