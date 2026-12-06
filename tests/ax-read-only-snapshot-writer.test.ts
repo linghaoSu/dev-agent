@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { Task } from "../packages/shared/src/index.ts";
 import * as writer from "../apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts";
-import { axIssueWorkspaceWriterKey, axMergeRequestWriterKey } from "../apps/server/src/ax-credential-keys.ts";
+import { axIssueWorkspaceWriterKey, axMergeRequestWriterKey } from "../apps/server/src/runtime/ax/workspace/writer-keys.ts";
 import { finishTaskAxWorkspaceWriter } from "../apps/server/src/ax-task-agent.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
