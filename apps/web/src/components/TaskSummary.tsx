@@ -342,9 +342,16 @@ export function TaskSummary({
               </button>
             ) : null}
           </>
-        ) : hasReviewViewEntry(task) && task.mergeRequest ? (
+        ) : hasReviewViewEntry(task) && task.mergeRequest && task.headSha ? (
           // Re-checked when the task changes state: the view row is created as the review finishes.
-          <ReviewViewLink mergeRequestIid={task.mergeRequest.iid} projectId={task.project.id} refreshKey={`${task.id}:${task.status}`} />
+          <ReviewViewLink
+            generation={task.generation ?? 1}
+            headSha={task.headSha}
+            key={`${task.id}:${task.generation}:${task.headSha}`}
+            mergeRequestIid={task.mergeRequest.iid}
+            projectId={task.project.id}
+            refreshKey={task.status}
+          />
         ) : null}
         {reviewOwnerId && onOpenTask ? (
           <button className="link-button" onClick={() => onOpenTask(reviewOwnerId)} type="button">

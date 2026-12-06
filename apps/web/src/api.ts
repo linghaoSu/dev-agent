@@ -1625,9 +1625,14 @@ export async function startReviewView(id: string): Promise<void> {
   }
 }
 
-/** The current generation's latest view of an MR; null when there is none (404). */
-export async function fetchMergeRequestReviewView(projectId: number, mergeRequestIid: number): Promise<MergeRequestReviewViewRef | null> {
-  const response = await fetch(`/api/merge-requests/${projectId}/${mergeRequestIid}/review-view`, { credentials: "same-origin" });
+/** The view for this task's revision; null until it exists. */
+export async function fetchMergeRequestReviewView(
+  projectId: number,
+  mergeRequestIid: number,
+  revision: { generation: number; headSha: string },
+): Promise<MergeRequestReviewViewRef | null> {
+  const query = new URLSearchParams({ generation: String(revision.generation), headSha: revision.headSha });
+  const response = await fetch(`/api/merge-requests/${projectId}/${mergeRequestIid}/review-view?${query}`, { credentials: "same-origin" });
   if (response.status === 404) {
     return null;
   }

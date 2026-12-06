@@ -4813,9 +4813,10 @@ export class PrismaTaskStore implements TaskStore {
     projectId: number,
     mergeRequestIid: number,
     generation?: number,
+    headSha?: string,
   ): Promise<ReviewViewRecord | undefined> {
     const row = await this.prisma.reviewView.findFirst({
-      where: { projectId, mergeRequestIid, ...(generation !== undefined ? { generation } : {}) },
+      where: { projectId, mergeRequestIid, generation, headSha },
       // Same order as compareReviewViewsNewestFirst in the memory store.
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     });
