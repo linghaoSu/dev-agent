@@ -2155,7 +2155,9 @@ export class PrismaTaskStore implements TaskStore {
   }
 
   async hasAxSessionRuntime(taskId: string, sessionId: string): Promise<boolean> {
-    const row = await this.prisma.agentSession.findUnique({ where: { taskId }, include: { axRuntime: true } });
+    const row = await this.prisma.agentSession.findUnique({
+      where: { taskId }, select: { id: true, axRuntime: { select: { sessionId: true } } },
+    });
     if (!row || row.id !== sessionId) throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
     return Boolean(row.axRuntime);
   }

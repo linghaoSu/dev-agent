@@ -830,6 +830,9 @@ describe("AX console Session OAuth routes", () => {
       }
       const result = await f.post("close", { sessionId: id });
       expect(result.statusCode).toBe(409); expect(result.json().reason).toBe("cleanup_pending");
+      const detail = () => f.app.inject({ method: "GET", url: `/api/tasks/${f.task.id}`,
+        headers: { cookie: "synthetic-test-cookie" } });
+      expect((await detail()).json()).toMatchObject({ session: { id, status: "CLOSED" }, sessionCleanupPending: true });
       expect((await f.store.getProxyTaskToken(sessionToken.tokenHash))!.revokedAt).toBeTruthy();
       expect((await f.store.getProxyTaskToken(business.tokenHash))!.revokedAt).toBeUndefined();
       expect(await f.store.getSession(f.task.id)).toMatchObject({ id, status: "CLOSED", gitlabUserId: 1 });
@@ -839,6 +842,7 @@ describe("AX console Session OAuth routes", () => {
       expect(runtime).toHaveBeenCalledWith(f.task.id, id);
       expect((await f.post("close", { sessionId: id })).json().reason).toBe("cleanup_pending");
       runtime.mockResolvedValue(false);
+      expect((await detail()).json()).not.toHaveProperty("sessionCleanupPending");
       expect((await f.post("close", { sessionId: id })).statusCode).toBe(200);
       expect((await f.post("open")).json().session.id).not.toBe(id);
     } finally { await f.sessions.close(f.task.id); await f.app.close(); }
