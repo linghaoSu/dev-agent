@@ -7,7 +7,7 @@ import type { WithAxProjectPreparerGuest } from "../execution/checkpoint.ts";
 import type { AxProjectReferencePlan } from "./ax-project-reference-seed.ts";
 import { AX_WORKSPACE_ROOT } from "./ax-workspace.ts";
 
-const REFERENCE_RUNTIME_PATH = "/run/dev-agent/ax-project-reference.json";
+const REFERENCE_RUNTIME_PATHS = ["/run/dev-agent/ax-project-reference.json", "/run/secrets/ax/ax-project-reference.json"];
 type AxPlacement = Pick<NonNullable<AppConfig["ax"]>, "atespace" | "image">;
 
 interface ProjectReferenceRuntimeFile {
@@ -19,17 +19,20 @@ interface ProjectReferenceRuntimeFile {
 const absolutePath = (path: unknown): path is string => typeof path === "string" && isAbsolute(path);
 
 /** Read the operator-mounted binding once, without admitting an unconfigured target. */
-export async function loadAxProjectReferenceRuntime(ax: AxPlacement, file = REFERENCE_RUNTIME_PATH): Promise<{
+export async function loadAxProjectReferenceRuntime(ax: AxPlacement, file?: string): Promise<{
   resolveProjectReference: () => Promise<AxProjectReferencePlan>;
   withProjectPreparerGuest: WithAxProjectPreparerGuest;
 } | undefined> {
-  let contents: string;
-  try {
-    contents = await readFile(file, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
+  let contents: string | undefined;
+  for (const bindingPath of file === undefined ? REFERENCE_RUNTIME_PATHS : [file]) {
+    try {
+      contents = await readFile(bindingPath, "utf8");
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
   }
+  if (contents === undefined) return undefined;
   const runtime = JSON.parse(contents) as ProjectReferenceRuntimeFile | null;
   const { template, lockPath, router } = runtime ?? {};
   if (typeof template?.name !== "string" || !isNonZeroAxUuid(template.uid) ||

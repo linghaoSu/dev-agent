@@ -27,7 +27,9 @@ node scripts/ax-reference-preparer-router.mjs \
 
 ## 项目引用工作区准备
 
-在目标运行环境验证引用卷只读挂载和准备端身份校验后，将运维维护的绑定文件以只读方式挂载到服务端的 `/run/dev-agent/ax-project-reference.json`。填写 Substrate 返回的模板 UID、仓库锁文件相对路径和准备端路由。模板使用与 AX 部署一致的固定镜像摘要。准备端通过 TLS CONNECT 接入，并拒绝未提供获准服务身份的客户端。
+在目标运行环境验证引用卷只读挂载和准备端身份后，将 `ax-project-reference.json` 和准备端客户端证书放在 Compose 宿主机的 `/opt/fe-agent/secrets/ax` 下。服务端可从只读目录 `/run/secrets/ax` 读取。已有的自定义挂载 `/run/dev-agent/ax-project-reference.json` 优先。填写 Substrate 返回的模板 UID、仓库锁文件相对路径和准备端路由，模板使用与 AX 部署一致的固定镜像摘要。
+
+如果服务端在工位集群外，挂载绑定前从服务容器内验证私网地址和 TLS 主机名。
 
 ```json
 {
@@ -36,9 +38,9 @@ node scripts/ax-reference-preparer-router.mjs \
   "router": {
     "address": "preparer.example.org:8444",
     "authority": "preparer.example.org",
-    "caFile": "/run/certs/ca.pem",
-    "certFile": "/run/certs/client.pem",
-    "keyFile": "/run/certs/client.key"
+    "caFile": "/run/secrets/ax/project-reference/ca.pem",
+    "certFile": "/run/secrets/ax/project-reference/client.pem",
+    "keyFile": "/run/secrets/ax/project-reference/client.key"
   }
 }
 ```
