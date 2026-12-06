@@ -36,6 +36,9 @@ import {
   type CustomProviderSecret,
 } from "./custom-provider.ts";
 import { getGateway, registerGateway, type GatewayProfile } from "./gateway-launch-registry.ts";
+import { codexApiKeyGatewayOverrides } from "./agents/codex/gateway-options.ts";
+
+export { codexApiKeyGatewayOverrides } from "./agents/codex/gateway-options.ts";
 
 /**
  * Provider credentials stay on the server. Each CLI receives its routing at
@@ -729,13 +732,6 @@ export async function providerLaunchForResolved(
     // Only providerLaunchForAgent (legacy) reads deployment mappings.
     resolved.modelMapping ?? {},
   );
-}
-
-export function codexApiKeyGatewayOverrides(proxyBaseUrl: string, credentialId: string): string[] {
-  return [
-    "model_provider=openai",
-    `openai_base_url=${proxyBaseUrl.replace(/\/$/, "")}/proxy/openai/${encodeURIComponent(credentialId)}/v1`,
-  ];
 }
 
 /** Route a native Codex API-key task through the fixed Responses gateway, preserving native model preferences. */

@@ -99,6 +99,7 @@ on:
       - 'apps/server/src/runtime/controlled-request-environment.ts'
       - 'apps/server/src/proxy-task-token.ts'
       - 'apps/server/src/provider-config.ts'
+      - 'apps/server/src/agents/codex/gateway-options.ts'
       - 'apps/server/src/runner-options.ts'
       - 'apps/server/src/runner-route.ts'
       - 'apps/server/src/task-launch-request.ts'
@@ -239,6 +240,7 @@ jobs:
             apps/server/src/review-question/public-task.ts apps/server/src/review-question/published-review.ts
             apps/server/src/runtime/ax/review/ax-mr-ask-published-review.ts
             apps/server/src/runtime/ax/review/ax-mr-ask-readonly.ts apps/server/src/runtime/ax/execution/ax-task-agent.ts apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts
+            apps/server/src/agents/codex/gateway-options.ts
             apps/server/src/runtime/ax/execution/task-files.ts
             apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts apps/server/src/runtime/ax/workspace/writer-keys.ts
             apps/server/src/review-question-context.ts apps/server/src/review-question-prompt.ts

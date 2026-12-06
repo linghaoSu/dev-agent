@@ -20,6 +20,7 @@ on:
       - 'apps/server/src/credential-delivery.ts'
       - 'apps/server/src/credential-injection.ts'
       - 'apps/server/src/provider-config.ts'
+      - 'apps/server/src/agents/codex/gateway-options.ts'
       - 'apps/server/src/proxy-task-token.ts'
       - 'apps/server/src/runner-options.ts'
       - 'apps/server/src/task-queue.ts'
