@@ -829,16 +829,22 @@ describe("SessionManager runtime ownership", () => {
     await sessions.close(task.id);
   });
 
-  it("promotes only the Codex rollout in the scoped directory mounted by WebTTY", async () => {
+  it.each([false, true])("promotes only the scoped Codex rollout selected for WebTTY (failed run: %s)", async (failed) => {
     const credentialsRoot = await mkdtemp(path.join(os.tmpdir(), "ci-agent-session-credentials-"));
     const codexHome = await mkdtemp(path.join(os.tmpdir(), "ci-agent-session-codex-home-"));
     try {
       const store = new InMemoryStore();
       const task = await store.createTask({
         ...createReviewInput(),
-        payload: { providerResolved: { actual: "custom", gateway: "codex-apikey", credentialId: "old-key" } },
+        payload: { providerResolved: failed
+          ? { actual: "default", nativeMethod: "oauth", credentialId: "credx" }
+          : { actual: "custom", gateway: "codex-apikey", credentialId: "old-key" } },
         triggerActor: { gitlabUserId: 1, username: "alice" },
       });
+      if (failed) {
+        await store.updateTask(task.id, { status: "FAILED" });
+        await store.addLog(task.id, "stdout", '{"type":"thread.started","thread_id":"credential-session"}\n');
+      }
       const credential = await store.createCredential({
         id: "credx",
         agent: "codex",
@@ -874,8 +880,8 @@ describe("SessionManager runtime ownership", () => {
       };
       const globalRollout = await writeRollout(codexHome, "global-session");
       const scopedHome = path.join(credentialsRoot, "credx");
-      const credentialRollout = await writeRollout(scopedHome, "credential-session", { taskId: task.id, headSha: "sha-1" });
-      const staleRollout = await writeRollout(scopedHome, "stale-session", { taskId: task.id, headSha: "old-head" });
+      const credentialRollout = await writeRollout(scopedHome, "credential-session", failed ? undefined : { taskId: task.id, headSha: "sha-1" });
+      const staleRollout = await writeRollout(scopedHome, "stale-session", failed ? undefined : { taskId: task.id, headSha: "old-head" });
       await utimes(credentialRollout, 1, 1);
 
       const process = new FakeInteractiveProcess();
@@ -897,7 +903,7 @@ describe("SessionManager runtime ownership", () => {
         credentialScopeGate,
       );
 
-      await sessions.open(task);
+      await sessions.open((await store.getTask(task.id))!);
       await sessions.attach(task.id, oauthUser(1, "alice"), new FakeSocket());
       expect(runner.startInteractive).toHaveBeenCalledWith(expect.objectContaining({
         volumeMounts: expect.arrayContaining([
@@ -907,9 +913,10 @@ describe("SessionManager runtime ownership", () => {
       await sessions.close(task.id);
 
       const promoted = JSON.parse((await readFile(credentialRollout, "utf8")).split("\n")[0]!) as {
-        payload: { originator: string };
+        payload: { originator: string; ciAgent: { taskId: string } };
       };
       expect(promoted.payload.originator).toBe("codex-tui");
+      expect(promoted.payload.ciAgent.taskId).toBe(task.id);
       const promotionLogs = (await store.getLogs(task.id))
         .map((log) => log.message)
         .filter((message) => message.startsWith("Promoted Codex exec session"));

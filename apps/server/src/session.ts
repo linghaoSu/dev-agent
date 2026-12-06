@@ -11,7 +11,7 @@ import {
   writeCapabilitiesFile,
 } from "./artifacts/pin.ts";
 import type { ArtifactWorkspaceCapabilities } from "./artifacts/types.ts";
-import { promoteLatestCodexExecSession, type CodexExecSessionBinding } from "./agents/codex/session-history.ts";
+import { codexStartedThreadId, promoteLatestCodexExecSession } from "./agents/codex/session-history.ts";
 import type { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
 import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount } from "./runtime/docker/codex-history-dir.ts";
 import type { AppConfig } from "./config.ts";
@@ -2354,14 +2354,7 @@ export class SessionManager {
     if (task.agent !== "codex" || injection.method !== "oauth") return;
     const sourceTask = await this.codexHistorySourceTask(task);
     if (!sourceTask) return;
-    await this.promoteCodexSessionHistory(task, injection.serverDir, {
-      taskId: sourceTask.id,
-      projectId: sourceTask.project.id,
-      mergeRequestIid: sourceTask.mergeRequest?.iid,
-      headSha: sourceTask.headSha,
-      generation: sourceTask.generation,
-      credentialId: injection.credentialId,
-    });
+    await this.promoteCodexSessionHistory(task, injection.serverDir, { sourceTask, credentialId: injection.credentialId });
   }
 
   private async codexHistorySourceTask(task: Task): Promise<Task | undefined> {
@@ -2376,14 +2369,31 @@ export class SessionManager {
   private async promoteCodexSessionHistory(
     task: Task,
     home: string | undefined,
-    expectedBinding?: CodexExecSessionBinding,
+    scope?: { sourceTask: Task; credentialId: string },
   ): Promise<void> {
     if (task.agent !== "codex" || !home) return;
     try {
+      const sourceTask = scope?.sourceTask;
+      const previous = sourceTask && providerResolvedFromTask(sourceTask);
+      const unboundSessionId = sourceTask?.status === "FAILED" && previous?.nativeMethod === "oauth" &&
+        previous.credentialId === scope?.credentialId
+        ? codexStartedThreadId(await this.store.getLogs(sourceTask.id))
+        : undefined;
       const result = await promoteLatestCodexExecSession({
         codexHome: home,
         cwd: workspaceContainerPathForTask(task),
-        expectedBinding,
+        scope: scope && {
+          binding: {
+            taskId: scope.sourceTask.id,
+            projectId: scope.sourceTask.project.id,
+            mergeRequestIid: scope.sourceTask.mergeRequest?.iid,
+            issueIid: scope.sourceTask.issue?.iid,
+            headSha: scope.sourceTask.headSha,
+            generation: scope.sourceTask.generation,
+            credentialId: scope.credentialId,
+          },
+          unboundSessionId,
+        },
       });
       if (result.status === "promoted") {
         this.recordLog(task.id, "system", "Promoted Codex exec session for interactive resume");

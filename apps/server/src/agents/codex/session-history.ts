@@ -1,11 +1,12 @@
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { AgentLog } from "@ci-agent/shared";
 
 export interface PromoteCodexExecSessionInput {
   codexHome?: string;
   cwd: string;
   binding?: CodexExecSessionBinding;
-  expectedBinding?: CodexExecSessionBinding;
+  scope?: { binding: CodexExecSessionBinding; unboundSessionId?: string };
 }
 
 export type PromoteCodexExecSessionResult =
@@ -85,17 +86,21 @@ export async function promoteLatestCodexExecSession(
     if (!isPromotableCodexExecSession(parsed, input.cwd)) {
       continue;
     }
-    if (input.expectedBinding && !bindingsMatch(sessionBinding(parsed), input.expectedBinding, true)) {
+    const sessionId = stringValue(parsed.payload.id);
+    const scope = input.scope;
+    const adoptingUnboundSession = scope?.unboundSessionId !== undefined &&
+      sessionId === scope.unboundSessionId && parsed.payload.ciAgent === undefined && parsed.payload.ci_agent === undefined;
+    if (scope && !adoptingUnboundSession && !bindingsMatch(sessionBinding(parsed), scope.binding, true)) {
       continue;
     }
 
     parsed.payload.originator = "codex-tui";
     parsed.payload.source = "cli";
-    const sessionId = stringValue(parsed.payload.id);
-    if (input.binding) {
+    const binding = adoptingUnboundSession ? scope?.binding : input.binding;
+    if (binding) {
       parsed.payload.ciAgent = compactBinding({
-        ...input.binding,
-        sessionId: input.binding.sessionId ?? sessionId,
+        ...binding,
+        sessionId: binding.sessionId ?? sessionId,
       });
     }
     await writeFile(filePath, `${JSON.stringify(parsed)}${rest}`, "utf8");
@@ -104,6 +109,27 @@ export async function promoteLatestCodexExecSession(
   }
 
   return { status: "skipped", reason: `No Codex exec session found for ${input.cwd}` };
+}
+
+/** Failed batch runs may only have the thread identity recorded in their Codex JSON output. */
+export function codexStartedThreadId(logs: readonly AgentLog[]): string | undefined {
+  const threads = new Set<string>();
+  for (const log of logs) {
+    if (log.stream !== "stdout") continue;
+    for (const line of log.message.split("\n")) {
+      if (!line.includes('"thread.started"')) continue;
+      try {
+        const event = JSON.parse(line) as unknown;
+        if (isRecord(event) && event["type"] === "thread.started") {
+          const threadId = stringValue(event["thread_id"]);
+          if (threadId) threads.add(threadId);
+        }
+      } catch {
+        // Plain stdout can mention the event name without containing a Codex event.
+      }
+    }
+  }
+  return threads.size === 1 ? threads.values().next().value : undefined;
 }
 
 /**
