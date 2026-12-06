@@ -34,7 +34,7 @@ import { importAxBrowserScreenshot } from "./runtime/ax/browser-artifact.ts";
 import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT } from "./runtime/ax/workspace/ax-workspace.ts";
 import { createProxyTaskTokenRedactor, createProxyTaskTokenService } from "./proxy-task-token.ts";
-import { stopAxCancelledPristineBootstrap, type AxControlledBackendStopAdapter } from "./ax-controlled-backend-stop.ts";
+import { stopAxCancelledPristineBootstrap, type AxControlledBackendStopAdapter } from "./runtime/ax/task/ax-controlled-backend-stop.ts";
 
 export class AxAgentExecutionPendingError extends Error {
   readonly code = "ax_agent_execution_pending";

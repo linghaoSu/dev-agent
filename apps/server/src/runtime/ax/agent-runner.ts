@@ -4,7 +4,7 @@ import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { inertSecretRedactor } from "@ci-agent/shared";
 import type { AppConfig } from "../../config.ts";
 import type { TaskStore } from "../../store.ts";
-import type { AxControlledBackendStopAdapter } from "../../ax-controlled-backend-stop.ts";
+import type { AxControlledBackendStopAdapter } from "./task/ax-controlled-backend-stop.ts";
 import type { AxOpencodeLogin } from "./native-credentials.ts";
 import { cleanupTaskAxNativeAgent } from "../../ax-task-agent.ts";
 import { stopOwnedAxExecution } from "./execution/checkpoint.ts";

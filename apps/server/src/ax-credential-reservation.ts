@@ -11,7 +11,7 @@ import { AX_SESSION_EXECUTION_PREFIX, axSessionExecutionId, axSessionStoppedForC
 import { assertControlledMrWriterRelease, type ControlledMrWriterReleaseGuard } from "./task-controlled-writer.ts";
 import { taskControlHash, type TaskControlState } from "./task-control.ts";
 import { hasTaskControlledRetentionState, isTaskControlledPrelaunch, assertTaskControlledBootstrapFailureStop, type TaskControlledRetentionRow } from "./task-controlled-retention.ts";
-import { AX_CONTROLLED_BACKEND_STOP_FIELD, assertAxControlledBackendStop } from "./ax-controlled-backend-stop.ts";
+import { AX_CONTROLLED_BACKEND_STOP_FIELD, assertAxControlledBackendStop } from "./runtime/ax/task/ax-controlled-backend-stop.ts";
 import { axIssueWorkspaceWriterKey, axMergeRequestWriterKey, axNativeCredentialKey } from "./ax-credential-keys.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX } from "./runtime/ax/workspace/ax-workspace.ts";
 

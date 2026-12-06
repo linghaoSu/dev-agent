@@ -4,7 +4,7 @@ import { reduceTaskControl, createTaskControl, taskControlHash, assertTaskContro
 import { assertControlledRuntimeTransition, assertControlledBootstrapFailure, type ControlledRuntimeRecord } from "./task-control-runtime.ts";
 import { providerResolvedFromTask } from "./provider-config.ts";
 import { assertRunnerExecutionCheckpoint } from "./store.ts";
-import { AX_CONTROLLED_BACKEND_STOP_FIELD, assertAxControlledBackendStop, type AxControlledBackendStop } from "./ax-controlled-backend-stop.ts";
+import { AX_CONTROLLED_BACKEND_STOP_FIELD, assertAxControlledBackendStop, type AxControlledBackendStop } from "./runtime/ax/task/ax-controlled-backend-stop.ts";
 
 /** Metadata only: neither the encrypted input nor model/tool output is copied. */
 export interface TaskControlledStopAttestation {

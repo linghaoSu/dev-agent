@@ -8,7 +8,7 @@ import { databaseClock, taskFromRow, TERMINAL_TASK_STATUSES } from "../../../pri
 import { hasRecoverableReportState, hasTerminalStatusNoteRecoveryState } from "../../../store.ts";
 import { createTaskControlledRetirementAttestation, isTaskControlledPrelaunch, isTaskNeverControlledForRetirement, requiresTaskControlledRetirement,
   type TaskControlledRetentionRow } from "../../../task-controlled-retention.ts";
-import { AX_CONTROLLED_BACKEND_STOP_FIELD, assertAxControlledBackendStop } from "../../../ax-controlled-backend-stop.ts";
+import { AX_CONTROLLED_BACKEND_STOP_FIELD, assertAxControlledBackendStop } from "./ax-controlled-backend-stop.ts";
 export { createTaskControlledStopAttestation, type TaskControlledStopAttestation } from "../../../task-controlled-retention.ts";
 
 type RetirementClient = Pick<AxClient, "deleteTask" | "getTask"> & Partial<Pick<AxClient, "retireStoppedTask">>;

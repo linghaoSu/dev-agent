@@ -319,7 +319,7 @@ export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionReco
   resources?: import("@ci-agent/runner/src/ax/client.ts").AxTask["spec"]["resources"];
   workspaceConfig: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceInput["config"];
   timeoutMs: number;
-  backendStop?: import("./ax-controlled-backend-stop.ts").AxControlledBackendStopAdapter;
+  backendStop?: import("./runtime/ax/task/ax-controlled-backend-stop.ts").AxControlledBackendStopAdapter;
   controlled?: {
     store: import("./runtime/ax/execution/ax-task-controlled-agent.ts").AxControlledAgentInput["controlStore"] & Pick<import("./task-control.ts").PrismaTaskControlStore, "request" | "getControlledReportLogs">;
     ensure(input: { taskId: string; runOwner: string; signal?: AbortSignal }): Promise<import("@ci-agent/runner/src/ax/client.ts").AxTaskRef>;
