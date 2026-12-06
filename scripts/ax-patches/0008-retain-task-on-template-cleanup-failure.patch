@@ -1,0 +1,62 @@
+diff --git a/internal/controller/reconciler.go b/internal/controller/reconciler.go
+index 343346a..89e2d24 100644
+--- a/internal/controller/reconciler.go
++++ b/internal/controller/reconciler.go
+@@ -483,10 +483,7 @@ func (r *TaskReconciler) ReconcileDelete(ctx context.Context, atespace, taskName
+ 	if err := r.client.DeleteActor(ctx, atespace, taskName); err != nil {
+ 		return err
+ 	}
+-	if err := r.deleteTaskTemplates(ctx, atespace, taskName); err != nil {
+-		slog.Warn("could not clean up actor templates for task", "task", taskName, "error", err)
+-	}
+-	return nil
++	return r.deleteTaskTemplates(ctx, atespace, taskName)
+ }
+ 
+ // deleteTaskTemplates removes all ActorTemplates belonging to the task. Templates
+diff --git a/internal/controller/reconciler_test.go b/internal/controller/reconciler_test.go
+index aa63ef0..5d6f197 100644
+--- a/internal/controller/reconciler_test.go
++++ b/internal/controller/reconciler_test.go
+@@ -510,6 +510,41 @@ func TestReconcileDelete_RemovesActorAndTemplates(t *testing.T) {
+ 	}
+ }
+ 
++type warmingTemplateControl struct {
++	mockControlServer
++}
++
++func (*warmingTemplateControl) DeleteActorTemplate(context.Context, *ateapipb.DeleteActorTemplateRequest) (*ateapipb.ActorTemplate, error) {
++	return nil, status.Error(codes.Aborted, "another operation is in progress for this ActorTemplate")
++}
++
++func TestReconcileDelete_ReportsBlockedTemplateRemoval(t *testing.T) {
++	lis, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer lis.Close()
++
++	mockSrv := &warmingTemplateControl{mockControlServer{actorTemplates: map[string]bool{
++		"job-tmpl-0a1b2c3d": true,
++	}}}
++	grpcServer := grpc.NewServer()
++	ateapipb.RegisterControlServer(grpcServer, mockSrv)
++	go grpcServer.Serve(lis)
++	defer grpcServer.Stop()
++
++	client, err := substrate.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer client.Close()
++
++	reconciler := controller.NewTaskReconciler(client, "test-template", "ax-system")
++	if err := reconciler.ReconcileDelete(context.Background(), "default", "job"); status.Code(err) != codes.Aborted {
++		t.Fatalf("expected retryable template cleanup error, got %v", err)
++	}
++}
++
+ func TestReconcileDelete_BlocksUntilActorDeleted(t *testing.T) {
+ 	ctx := context.Background()
+ 
