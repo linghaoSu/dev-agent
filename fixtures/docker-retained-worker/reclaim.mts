@@ -26,6 +26,7 @@ import type { AgentLog } from "../../packages/shared/src/types.ts";
 import { enforceCredentialId } from "../../tests/helpers/enforce-fixture.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 import { startIssueGitLab } from "../docker-issue-plan/gitlab.mts";
+import { dropRetainedStartReply } from "./start-reply-loss.mts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const databaseUrl = process.env.DATABASE_URL;
@@ -171,6 +172,11 @@ async function runWorker(root: string, origin: string, image: string, taskId: st
       assert.equal(row?.bound, true, "The live Worker claim must bind the original Engine Exec before Start");
       assert.equal((await engine.inspectExec(execId)).Running, false);
       console.log("Retained Docker Engine Exec bound before Start");
+      if (mode === "start-reply-loss") {
+        await dropRetainedStartReply(root, execId, options);
+        await writeFile(join(root, "dropped-exec-start"), execId, { flag: "wx" });
+        throw new Error("Fixture discarded the attached Engine Start reply");
+      }
       if (mode !== "stream-loss") return engine.runAttachedOutput(execId, options, output);
 
       const connection = new AbortController();
@@ -217,11 +223,11 @@ async function observe<T>(label: string, read: () => Promise<T | undefined>): Pr
 
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
 
-async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "receipt-recover" | "receipt-closed") {
+async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "start-reply-loss" | "receipt-recover" | "receipt-closed") {
   const complete = mode === "complete";
-  const streamLoss = mode === "stream-loss";
+  const interruptedConnection = mode === "stream-loss" || mode === "start-reply-loss";
   const receipt = mode === "receipt-closed" ? "closed" : mode === "receipt-recover" ? "recover" : undefined;
-  const iid = receipt === "closed" ? 4 : receipt === "recover" ? 3 : streamLoss ? 5 : complete ? 2 : 1;
+  const iid = receipt === "closed" ? 4 : receipt === "recover" ? 3 : mode === "start-reply-loss" ? 6 : mode === "stream-loss" ? 5 : complete ? 2 : 1;
   const root = await realpath(await mkdtemp(join(tmpdir(), "retained-worker-")));
   const gitRoot = join(root, "git");
   await mkdir(gitRoot);
@@ -246,9 +252,9 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "rece
       const exit = once(child, "exit").finally(() => children.delete(child));
       return { child, exit };
     };
-    const first = start(receipt ? "receipt-owner" : streamLoss ? "stream-loss" : "enqueue");
+    const first = start(receipt ? "receipt-owner" : interruptedConnection ? mode : "enqueue");
     const original = await observe("first retained launch", async () => {
-      assert((first.child.exitCode === null || streamLoss && first.child.exitCode === 0) && first.child.signalCode === null,
+      assert((first.child.exitCode === null || interruptedConnection && first.child.exitCode === 0) && first.child.signalCode === null,
         `First Worker exited before binding the retained execution (${first.child.exitCode ?? first.child.signalCode})`);
       const current = await store.getTask(task.id);
       const authFailure = /^(codex (?:auth check|preflight) failed with exit code [0-9]+)$/.exec(current?.errorMessage ?? "")?.[1];
@@ -379,8 +385,8 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "rece
     const [pid] = original.lines.split(" ");
     const sentinel = join(original.workspace, "retained-worker-untracked.txt");
     await writeFile(sentinel, "original working tree", { flag: "wx" });
-    if (streamLoss) {
-      await observe("Worker return after the attached stream was lost", async () => first.child.exitCode ?? undefined);
+    if (interruptedConnection) {
+      await observe("Worker return after the attached connection was lost", async () => first.child.exitCode ?? undefined);
       assert.deepEqual(await first.exit, [0, null]);
       const unconfirmed = await store.getTask(task.id);
       assert.equal(unconfirmed?.status, "RUNNING");
@@ -432,9 +438,10 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "rece
     assert.equal(originalExec.ContainerID, original.id);
     assert.equal(originalExec.Running, true);
     assert.equal(retainedExecCommandHash([originalExec.ProcessConfig.entrypoint, ...originalExec.ProcessConfig.arguments]), stored.commandHash);
-    if (streamLoss) {
-      assert.equal(await readFile(join(root, "dropped-exec-stream"), "utf8"), stored.execId);
-      console.log("Ordinary Docker Worker retained one live Engine Exec after losing its attached output stream");
+    if (interruptedConnection) {
+      const receipt = mode === "start-reply-loss" ? "dropped-exec-start" : "dropped-exec-stream";
+      assert.equal(await readFile(join(root, receipt), "utf8"), stored.execId);
+      console.log(`Ordinary Docker Worker retained one live Engine Exec after ${mode}`);
       return;
     }
     console.log(JSON.stringify({ ordinaryRetainedWorker: true, liveOwnerRefused: true, firstWorkerKilled: true,
@@ -459,6 +466,7 @@ try {
     await scenario("complete");
     await scenario("caller-loss");
     await scenario("stream-loss");
+    await scenario("start-reply-loss");
     await store.createCredential(copilotCredential);
     await scenario("receipt-recover");
     await scenario("receipt-closed");
