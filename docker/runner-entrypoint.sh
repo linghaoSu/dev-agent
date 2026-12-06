@@ -180,6 +180,9 @@ if [ "${0##*/}" = "ax-native-codegraph-install" ]; then
       codex)
         if [ "${CODEX_HOME:-}" = "$HOME/.codex" ]; then codegraph_install_for_agent codex; fi
         ;;
+      claude)
+        if [ "${CLAUDE_CONFIG_DIR:-}" = "$HOME/.claude" ]; then codegraph_install_for_agent claude; fi
+        ;;
       opencode)
         if [ "${XDG_CONFIG_HOME:-}" = "$HOME/.config" ]; then codegraph_install_for_agent opencode; fi
         ;;
