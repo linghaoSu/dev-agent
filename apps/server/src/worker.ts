@@ -28,6 +28,7 @@ import {
 import type { TaskHandlerRegistry } from "./task-handlers.ts";
 import { applyTaskPrecheck, runLaneTask, type LaneTaskRunnerDeps } from "./lane-task-runner.ts";
 import type { AgentInputWriter, AgentMainRoundInput, AgentRoundOutcome, AgentRoundRunner, AgentTaskContext, AgentTaskHandler } from "./ports/task-handler.ts";
+import type { PreparedProjectPlatformInputs } from "./ports/project-platform-input.ts";
 import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./agents/codex/session-history.ts";
 import { decideRunnerRoute, hasControlledAxRolloutRoute, isAxMergeRequestAsk, payloadWithRunnerRoute, savedRunnerRoute, type RunnerRoute } from "./runner-route.ts";
 import { backendSupport } from "./trigger-backend-support.ts";
@@ -323,6 +324,12 @@ export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionReco
   workerOptIn?: string;
   resources?: import("@ci-agent/runner/src/ax/client.ts").AxTask["spec"]["resources"];
   prepareTaskFiles: TaskExecutionFilePreparation["prepareTaskFiles"];
+  prepareProjectInputs?(input: {
+    task: Task;
+    runOwner: string;
+    signal: AbortSignal;
+    beforeExecution: () => void;
+  }): Promise<PreparedProjectPlatformInputs>;
   workspaceConfig: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceInput["config"];
   timeoutMs: number;
   backendStop?: import("./runtime/ax/task/ax-controlled-backend-stop.ts").AxControlledBackendStopAdapter;
@@ -1223,6 +1230,7 @@ export class Worker {
     // rollout, while an AX main backend relies on the enqueue gate alone, so a task queued before that gate (or any task
     // of a type still rejected on AX) keeps the original snapshot path below, unchanged.
     let axSnapshot: Awaited<ReturnType<Worker["prepareAxSnapshotTask"]>> | undefined;
+    let projectInputs: PreparedProjectPlatformInputs | undefined;
     if (snapshotRun && admitted.ax && agentHandler?.backendSupport("ax", runningTask.payload).status === "supported") {
       axSnapshot = await this.prepareAxSnapshotTask(runningTask, runOwner, admitted.ax, agentHandler, runnerAbortController.signal,
         // An input installation is a remote execution too; once the agent phase is over, completion finishes naturally.
@@ -1238,6 +1246,13 @@ export class Worker {
       });
       preparedTask = prepared.task;
       state.reviewViewSnapshot = prepared.snapshot;
+    } else if (admitted.ax && agentHandler?.workspace === "platform") {
+      if (!admitted.ax.prepareProjectInputs) throw new Error("AX 项目任务没有可用的可信工作区");
+      projectInputs = await admitted.ax.prepareProjectInputs({
+        task: runningTask, runOwner, signal: runnerAbortController.signal,
+        beforeExecution: () => { if (!state.axAgentPhaseOver) this.enterAxExecution(runnerAbortController); },
+      });
+      preparedTask = await this.ensureTaskRunnableForRunner(runningTask, runOwner);
     } else if (axAskRecovery) {
       preparedTask = runningTask;
     } else {
@@ -1267,7 +1282,10 @@ export class Worker {
     if (agentHandler) {
       const ctx = this.agentTaskContext(runnableTask, runOwner, runnerAbortController.signal, this.runAgentInputs(admitted, state));
       // Phase 2 2.3-5c: on AX the server reads git in its own snapshot; the task's workspace is the agent's sandbox path.
-      const prepared = await agentHandler.prepare({ ...ctx, workspacePath: axSnapshot?.snapshot.path ?? runnableTask.workspacePath }, this.preparation.taskHandlers!.ports);
+      const prepared = await agentHandler.prepare({
+        ...ctx, workspacePath: axSnapshot?.snapshot.path ?? runnableTask.workspacePath,
+        ...(projectInputs ? { projectInputs } : {}),
+      }, this.preparation.taskHandlers!.ports);
       moduleState = prepared.state;
       projectInputPath = prepared.projectInputPath;
       // H5a: the module's scratch directory (or the like), released in finalizeRun whatever the outcome.
