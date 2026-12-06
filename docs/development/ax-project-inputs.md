@@ -22,8 +22,8 @@ The Runner includes a preparation command for the trusted writable side of a
 project reference mount. It checks out the task's pinned commit under
 `checkout/` and returns the project, task, commit, and lockfile digest after
 publishing the directory. The preparer receives the checkout request over
-standard input. The reader checks the read-only mount, commit, and lockfile
-digest before preparing task inputs.
+standard input. The reader checks the read-only mount, commit, lockfile digest,
+and the receipt's project and task before preparing task inputs.
 
 Production use still requires a trusted provisioner to run the preparation
 command, retain the receipt, and admit the reader on the matching AX runtime.

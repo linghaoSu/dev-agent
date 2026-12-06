@@ -179,6 +179,8 @@ async function readInput(root: string, receipt?: string): Promise<unknown> {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
+const PROJECT_REFERENCE_RECEIPT = ".git/ci-agent-project-reference.json";
+
 async function assertProjectReferenceMount(mountPath: string, mode: "ro" | "rw"): Promise<void> {
   if (!/^\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/.test(mountPath) || path.resolve(mountPath) !== mountPath) {
     throw new Error("Invalid AX project reference mount");
@@ -216,10 +218,12 @@ async function seedProjectReference(mountPath: string, lockPath: string): Promis
     const provider = new WorkspaceProvider({ ...input.config, workspaceRoot: staging });
     const prepared = await provider.prepareProjectCommit(input.project, input.source, input.expectedHeadSha!);
     const lockSha256 = await readProjectReferenceLockDigest(projectReferenceLockPath(prepared.workspacePath, lockPath));
+    const receipt = JSON.stringify({ version: 1, taskId: input.source.ownerId, projectId: input.project.id,
+      projectPath: input.project.pathWithNamespace, headSha: prepared.headSha, lockPath, lockSha256 });
+    await writeFile(path.join(prepared.workspacePath, PROJECT_REFERENCE_RECEIPT), receipt, { flag: "wx", mode: 0o600 });
     // A finished checkout contains .git, so a repeated seed cannot replace it.
     await rename(prepared.workspacePath, destination);
-    process.stdout.write(JSON.stringify({ version: 1, taskId: input.source.ownerId, projectId: input.project.id,
-      headSha: prepared.headSha, lockPath, lockSha256 }));
+    process.stdout.write(receipt);
   } catch {
     throw new Error("AX project reference could not be seeded");
   } finally {
@@ -227,7 +231,7 @@ async function seedProjectReference(mountPath: string, lockPath: string): Promis
   }
 }
 
-async function prepareProjectReference(root: string, source: AxProjectSource, headSha: string) {
+async function prepareProjectReference(root: string, source: AxProjectSource, project: AxWorkspaceInput["project"], headSha: string) {
   const { mountPath, lockPath, lockSha256 } = source.reference!;
   if (!/^[a-f0-9]{64}$/.test(lockSha256)) throw new Error("Invalid AX project reference");
   await assertProjectReferenceMount(mountPath, "ro");
@@ -239,6 +243,16 @@ async function prepareProjectReference(root: string, source: AxProjectSource, he
   const lock = projectReferenceLockPath(checkout, lockPath);
   if (await readProjectReferenceLockDigest(lock) !== lockSha256) {
     throw new Error("AX project reference lockfile differs from its prepared digest");
+  }
+  const receiptPath = path.join(checkout, PROJECT_REFERENCE_RECEIPT);
+  if (await realpath(receiptPath) !== receiptPath || !(await lstat(receiptPath)).isFile()) {
+    throw new Error("AX project reference receipt is invalid");
+  }
+  const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
+  if (receipt?.version !== 1 || receipt.taskId !== source.ownerId || receipt.projectId !== project.id ||
+      receipt.projectPath !== project.pathWithNamespace || receipt.headSha !== headSha ||
+      receipt.lockPath !== lockPath || receipt.lockSha256 !== lockSha256) {
+    throw new Error("AX project reference receipt differs from the queued task");
   }
   const workspacePath = axPlatformInputWorkspacePath(root, source.ownerId);
   await mkdir(workspacePath, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
@@ -262,7 +276,7 @@ async function prepare(root: string, receipt: string): Promise<void> {
       case "mergeRequest": return provider.prepareMergeRequest(input.project, source.mergeRequest, source.generation, input.identity);
       case "commits": return provider.prepareMergeRequestCommits(input.project, source.mergeRequest, source.ownerId, source.shas);
       case "project": return source.reference
-        ? prepareProjectReference(root, source, input.expectedHeadSha!)
+        ? prepareProjectReference(root, source, input.project, input.expectedHeadSha!)
         : provider.prepareProjectCommit(input.project, source, input.expectedHeadSha!);
       case "issue": return provider.prepareIssue(input.project, source.issue, source.ownerId, input.identity);
     }
