@@ -307,6 +307,9 @@ const checkLayout = String.raw`
     } catch (error) {
       throw new Error(error.message + ": " + JSON.stringify({ tall: nativeTall, short: nativeGeometry() }));
     }
+    const nativeFrame = mount().querySelector(".terminal-frame-resizable");
+    await waitFor(() => panel().scrollTop > 0 && focused(nativeFrame) && liveAnswerInView(nativeFrame, "native fixture prompt>"),
+      "expose the native prompt without a manual scroll of the short task panel");
     toolbarButton("重新连接").click();
     await paint();
     await waitFor(() => mount().querySelector('[role="status"]').textContent.includes("终端已连接") &&
@@ -458,7 +461,10 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
           const { sequence, cols, rows } = packet;
           socket.send(JSON.stringify({ type: "resized", sequence, cols, rows }));
           acknowledgedConnections.add(connection);
-          if (connection === 4) nativeGeometry.push({ cols, rows });
+          if (connection === 4) {
+            nativeGeometry.push({ cols, rows });
+            socket.send(JSON.stringify({ type: "data", data: `\x1b[${rows};1Hnative fixture prompt> ` }));
+          }
         } else packets.push(packet);
       });
       socket.send(JSON.stringify({ type: "ready", resize: resize && Boolean(request.url?.includes("terminalResize=1")) }));

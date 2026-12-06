@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { bindSessionTerminalSocket, SESSION_TERMINAL_PROTOCOL, sessionTerminalCloseMessage, sessionWebSocketUrl, type TerminalInputOptions, type TerminalStatus } from "./session-terminal.ts";
 import { bindTerminalWheel } from "./terminal-wheel.ts";
 import { fitSessionTerminal } from "./terminal-size.ts";
-import { bindFixedTerminalViewport } from "./terminal-viewport.ts";
+import { bindTerminalViewport } from "./terminal-viewport.ts";
 
 type WebTerminalProps = {
   taskId: string;
@@ -44,7 +44,7 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
   const [resizeSupported, setResizeSupported] = useState(false);
   const resizeSupportedRef = useRef(false);
   const fitRef = useRef<(() => void) | null>(null);
-  const focusFixedPromptRef = useRef<(() => void) | undefined>(undefined);
+  const focusPromptRef = useRef<((returnToLive: boolean) => void) | undefined>(undefined);
   const preferResize = oauth && (backend !== "ax" || resizeOnConnect);
   // Detail polling can pick up a later resize receipt. It must not reopen a live socket.
   const initialResize = useRef(preferResize);
@@ -80,8 +80,8 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
     const observer = new ResizeObserver(fit);
     observer.observe(frame);
     const renderDisposable = terminal.onRender(fit);
-    const viewport = backend === "ax" ? bindFixedTerminalViewport(terminal, frame, () => !resizeSupportedRef.current) : undefined;
-    focusFixedPromptRef.current = viewport?.focusPrompt;
+    const viewport = backend === "ax" ? bindTerminalViewport(terminal, frame) : undefined;
+    focusPromptRef.current = viewport?.focusPrompt;
     const disposeWheel = bindTerminalWheel(terminal, (data) => inputRef.current?.(data, { kind: "wheel" }));
     if (!oauth) terminal.writeln("粘贴会话令牌后点击连接。");
     const dataDisposable = terminal.onData((data) => inputRef.current?.(data));
@@ -92,7 +92,7 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
       socketRef.current = null;
       inputRef.current = null;
       fitRef.current = null;
-      focusFixedPromptRef.current = undefined;
+      focusPromptRef.current = undefined;
       observer.disconnect();
       renderDisposable.dispose();
       viewport?.dispose();
@@ -122,13 +122,15 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
     const terminal = terminalRef.current;
     const socket = new WebSocket(sessionWebSocketUrl(taskId, window.location, oauth ? undefined : token, requestResize), SESSION_TERMINAL_PROTOCOL);
     socketRef.current = socket;
+    let firstFocus = true;
     inputRef.current = bindSessionTerminalSocket(socket, terminal, {
       isCurrent: () => socketRef.current === socket,
       onStatus: setStatus,
       focusTerminal: () => {
-        const focusFixedPrompt = focusFixedPromptRef.current;
-        if (!resizeSupportedRef.current && focusFixedPrompt) focusFixedPrompt();
+        const focusPrompt = focusPromptRef.current;
+        if (focusPrompt) focusPrompt(firstFocus || !resizeSupportedRef.current);
         else terminal.focus();
+        firstFocus = false;
       },
       // Docker servers that predate the subprotocol keep their raw stream; an
       // AX Session server always negotiates v2.
