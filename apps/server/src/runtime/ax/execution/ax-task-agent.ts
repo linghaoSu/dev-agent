@@ -35,11 +35,13 @@ import { AxRoundOutput } from "./round-output.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT } from "../workspace/ax-workspace.ts";
 import { createProxyTaskTokenRedactor, createProxyTaskTokenService } from "../../../proxy-task-token.ts";
 import { stopAxCancelledPristineBootstrap, type AxControlledBackendStopAdapter } from "../task/ax-controlled-backend-stop.ts";
+import { TaskExecutionPendingError } from "../../task-execution-pending.ts";
 
-export class AxAgentExecutionPendingError extends Error {
+export class AxAgentExecutionPendingError extends TaskExecutionPendingError {
   readonly code = "ax_agent_execution_pending";
   constructor(cause: unknown) {
-    super(cause instanceof Error ? cause.message : "AX native execution remains reserved", { cause });
+    super(cause instanceof Error ? cause.message : "AX native execution remains reserved", cause,
+      cause instanceof AxCredentialBusyError || cause instanceof AxMrWriterBusyError ? "occupancy" : "recovery");
   }
 }
 
@@ -49,16 +51,6 @@ export class AxMrWriterBusyError extends Error {
     super("AX MR writer is still occupied by another execution");
     this.name = "AxMrWriterBusyError";
   }
-}
-
-/**
- * D-72 MR-3: a retained execution that only waits for a reservation another execution holds (the native credential or the
- * MR writer), its own execution not started yet. Such a wait is not a failure to recover and is not counted toward the
- * retention limit; the holder is bounded by its own limit and terminal cleanup.
- */
-export function isAxOccupancyWait(error: unknown): boolean {
-  return error instanceof AxAgentExecutionPendingError &&
-    (error.cause instanceof AxCredentialBusyError || error.cause instanceof AxMrWriterBusyError);
 }
 
 export function taskAxAgentExecutionId(taskId: string, stage: string): string {

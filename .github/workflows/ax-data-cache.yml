@@ -97,6 +97,7 @@ on:
       - 'apps/server/src/credential-*.ts'
       - 'apps/server/src/runtime/ax/credentials/**'
       - 'apps/server/src/runtime/controlled-request-environment.ts'
+      - 'apps/server/src/runtime/task-execution-pending.ts'
       - 'apps/server/src/proxy-task-token.ts'
       - 'apps/server/src/provider-config.ts'
       - 'apps/server/src/runner-options.ts'
@@ -220,7 +221,7 @@ jobs:
             apps/server/src/credential-delivery.ts apps/server/src/prisma-store.ts apps/server/src/proxy-task-token.ts
             apps/server/src/runtime/ax/task/task-controlled-backend.ts apps/server/src/runner-route.ts
             ':(glob)apps/server/src/runtime/ax/credentials/*.ts' apps/server/src/runtime/controlled-request-environment.ts docker/codex-controlled-environment.mjs
-            apps/server/src/worker.ts apps/server/src/task-queue.ts ':(glob)apps/server/src/task-control*.ts'
+            apps/server/src/worker.ts apps/server/src/task-queue.ts apps/server/src/runtime/task-execution-pending.ts ':(glob)apps/server/src/task-control*.ts'
             apps/server/src/runtime/ax/execution/ax-task-controlled-agent.ts apps/server/src/agents/codex/controlled-launch-options.ts
             apps/server/src/gitlab-context.ts tests/helpers/enforce-worker.ts
             apps/server/src/credential-resolver.ts apps/server/src/credential-storage.ts apps/server/src/workspace.ts
@@ -245,7 +246,7 @@ jobs:
             packages/runner/src/commands.ts packages/runner/src/ax/execution.ts
             apps/server/src/http/ax-public-mr-question.ts apps/server/src/http/ax-mr-session.ts
             apps/server/src/http/gitlab-webhook.ts apps/server/src/reporter.ts apps/server/src/status-note.ts
-            apps/server/src/store.ts apps/server/src/prisma-store.ts apps/server/src/worker.ts packages/gitlab/src/client.ts
+            apps/server/src/store.ts apps/server/src/prisma-store.ts apps/server/src/worker.ts apps/server/src/runtime/task-execution-pending.ts packages/gitlab/src/client.ts
           )
 
           path_changed() {
