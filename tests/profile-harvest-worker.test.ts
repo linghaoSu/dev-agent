@@ -166,6 +166,7 @@ describe("PROFILE_HARVEST through the worker", () => {
     }));
     const ax = {
       prepareProjectInputs,
+      workspaceConfig: { gitlabUrl: "https://gitlab.example", gitlabToken: "fixture-token", defaultBranch: "main" },
       db: { $queryRaw: async () => [{ now: new Date() }] },
     } as unknown as WorkerAxRuntime;
     const { store, worker, runner, taskId } = await setup({ ax, noteBody: "LGTM" });
