@@ -329,27 +329,40 @@ integration("AX Session durable ownership", () => {
     expect(await first.axSessionRuntime.count()).toBe(1);
   });
 
-  it("reconciles a closed Session with an unconfirmed resize by stopping the agent and deleting the sandbox without replay", async () => {
-    const { f, image, cp, upload } = await unconfirmedResizeFixture();
-    await f.store.closeSession(f.task.id);
-    const g = guestFixture(cp), read = vi.fn();
-    const readFile = g.guest.readFile.bind(g.guest);
-    g.guest.readFile = async function* (ref, filename, signal) {
-      read(filename);
-      if (filename.startsWith(upload.execution.directory)) throw Object.assign(new Error("resize helper left no receipt"), { code: 5 });
-      yield* readFile(ref, filename, signal);
-    };
-    let deleted = false;
-    const client = { getTask: vi.fn(async () => deleted ? undefined : ({ apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: cp.execution.task,
-      spec: { image, command: ["sleep", "infinity"], debug: true } })), deleteTask: vi.fn(async () => { deleted = true; }) } as unknown as AxClient;
-    await first.axSessionRuntime.update({ where: { sessionId: f.session.id }, data: { runClaimUntil: new Date(0) } });
-    const service = new AxOAuthSessions({ db: first, store: f.store, guest: g.guest, client, config: { ax: { image } } as AppConfig, delivery: copilotDelivery(f.store) });
-    expect(await service.reconcile()).toEqual({ cleaned: 1, retained: 0 });
-    expect(read).toHaveBeenCalledWith(`${upload.execution.directory}/result.json`);
-    expect(g.stop).toHaveBeenCalledOnce(); expect(g.start).not.toHaveBeenCalled(); expect(g.write).not.toHaveBeenCalled();
-    expect(client.deleteTask).toHaveBeenCalledOnce();
-    expect(await first.axSessionRuntime.count()).toBe(0);
-  });
+  it.each(["missing receipt", "failed helper"] as const)(
+    "stops and retires the exact closed Session after resize: %s", async outcome => {
+      const { f, image, cp, upload } = await unconfirmedResizeFixture();
+      await f.store.closeSession(f.task.id);
+      const g = guestFixture(cp), read = vi.fn();
+      const readFile = g.guest.readFile.bind(g.guest);
+      g.guest.readFile = async function* (ref, filename, signal) {
+        read(filename);
+        if (filename.startsWith(upload.execution.directory)) {
+          if (outcome === "missing receipt") throw Object.assign(new Error("resize helper left no receipt"), { code: 5 });
+          if (filename.endsWith("/result.json")) {
+            yield Buffer.from(JSON.stringify({
+              version: 1, executionId: upload.execution.executionId, requestHash: upload.execution.requestHash, exitCode: 1,
+            }));
+          } else if (filename.endsWith("/stderr.log")) {
+            yield Buffer.from("resize stopped after the Session closed");
+          } else {
+            yield Buffer.alloc(0);
+          }
+          return;
+        }
+        yield* readFile(ref, filename, signal);
+      };
+      let deleted = false;
+      const client = { getTask: vi.fn(async () => deleted ? undefined : ({ apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: cp.execution.task,
+        spec: { image, command: ["sleep", "infinity"], debug: true } })), deleteTask: vi.fn(async () => { deleted = true; }) } as unknown as AxClient;
+      await first.axSessionRuntime.update({ where: { sessionId: f.session.id }, data: { runClaimUntil: new Date(0) } });
+      const service = new AxOAuthSessions({ db: first, store: f.store, guest: g.guest, client, config: { ax: { image } } as AppConfig, delivery: copilotDelivery(f.store) });
+      expect(await service.reconcile()).toEqual({ cleaned: 1, retained: 0 });
+      expect(read).toHaveBeenCalledWith(`${upload.execution.directory}/result.json`);
+      expect(g.stop).toHaveBeenCalledOnce(); expect(g.start).not.toHaveBeenCalled(); expect(g.write).not.toHaveBeenCalled();
+      expect(client.deleteTask).toHaveBeenCalledOnce();
+      expect(await first.axSessionRuntime.count()).toBe(0);
+    });
 
   it("isolates persisted Session proxy tokens from business rotation and migrates existing tokens unchanged", async () => {
     const f = await fixture();
