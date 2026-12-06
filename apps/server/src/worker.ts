@@ -148,7 +148,7 @@ import { actorOAuthExpiredComment, actorOAuthPromptComment, actorOAuthTimeoutCom
 import { GitLabUserAuthUnavailableError, hasReadScope } from "./http/gitlab-user-auth.ts";
 import { REPORTER_ACCESS } from "./http/route-access.ts";
 import { AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, axPublicMrQuestionEvidenceHash, axPublicMrQuestionFromTask, matchesAxPublicMrQuestionCommand } from "./ax-public-mr-question.ts";
-import type { AxPublishedReviewEvidence } from "./ax-mr-ask-published-review.ts";
+import type { AxPublishedReviewEvidence } from "./runtime/ax/review/ax-mr-ask-published-review.ts";
 // Type-only: the controlled modules are imported dynamically on the AX path, so
 // a Docker Worker never loads them.
 import type { TaskControlAxMrWriteScope, TaskControlState } from "./task-control.ts";
@@ -3175,7 +3175,7 @@ export class Worker {
     const { ensureTaskAxSandbox } = await import("./runtime/ax/task/sandbox.ts");
     const taskRef = await ensureTaskAxSandbox({ store: this.store, client: ax.client, taskId: task.id, runOwner,
       atespace: ax.atespace, image: ax.image, workerOptIn: ax.workerOptIn, resources: ax.resources, timeoutMs: ax.timeoutMs, signal });
-    const { createAxMrAskWorkspace } = await import("./ax-mr-ask-readonly.ts");
+    const { createAxMrAskWorkspace } = await import("./runtime/ax/review/ax-mr-ask-readonly.ts");
     let workspacePath = task.workspacePath;
     if (!workspacePath) {
       workspacePath = await createAxMrAskWorkspace({ taskId: task.id, taskRef, guest: ax.guest, signal });
@@ -3742,7 +3742,7 @@ export class Worker {
   private async prepareAxAskPublishedReview(task: Task, signal: AbortSignal, reviewTaskId?: string): Promise<AxPublishedReviewEvidence | undefined> {
     const gitlab = this.preparation.gitlabClient;
     if (!gitlab?.getCurrentUser || !gitlab.getMergeRequest || !gitlab.getMergeRequestDiscussion) return;
-    const { loadAxMrAskPublishedReview } = await import("./ax-mr-ask-published-review.ts");
+    const { loadAxMrAskPublishedReview } = await import("./runtime/ax/review/ax-mr-ask-published-review.ts");
     const redactor = this.persistRedactorFor([]);
     return loadAxMrAskPublishedReview({
       task, signal, reviewTaskId,
@@ -5769,7 +5769,7 @@ export class Worker {
           atespace: ax.atespace, image: ax.image, workerOptIn: ax.workerOptIn, resources: ax.resources, timeoutMs: ax.timeoutMs, signal });
     task = (await this.store.getTask(task.id))!;
     if (publicQuestion) {
-      const { createAxMrAskWorkspace } = await import("./ax-mr-ask-readonly.ts");
+      const { createAxMrAskWorkspace } = await import("./runtime/ax/review/ax-mr-ask-readonly.ts");
       const workspacePath = await createAxMrAskWorkspace({ taskId: task.id, taskRef, guest: ax.guest, signal });
       const saved = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { workspacePath });
       if (!saved) throw new Error("Public question workspace lost its claim");

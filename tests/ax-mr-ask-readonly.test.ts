@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 
 import { readAxExecutionCredentialTokens } from "../apps/server/src/runtime/ax/credentials/ax-credential-refresh.ts";
-import { createAxMrAskWorkspace } from "../apps/server/src/ax-mr-ask-readonly.ts";
+import { createAxMrAskWorkspace } from "../apps/server/src/runtime/ax/review/ax-mr-ask-readonly.ts";
 import { buildReviewQuestionPrompt } from "../apps/server/src/review-question-prompt.ts";
 import { buildCodexEvidenceCommand } from "../packages/runner/src/commands.ts";
 import { prepareAxCodexEvidenceExecution } from "../packages/runner/src/ax/execution.ts";
