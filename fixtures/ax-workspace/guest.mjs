@@ -320,10 +320,17 @@ createServer(async (request, response) => {
     response.writeHead(200, { "Content-Type": "text/plain" }).end(checkpoint);
     return;
   }
+  if (request.method === "POST" && request.url === "/fixed-revision") {
+    response.writeHead(200).end("started");
+    if (!running) {
+      running = check();
+      void running.catch(() => { checkpoint = "failed"; });
+    }
+    return;
+  }
   try {
     let proof;
-    if (request.method === "GET" && request.url === "/fixed-revision") {
-      running ??= check();
+    if (request.method === "GET" && request.url === "/fixed-revision" && running) {
       proof = (await running).proof;
     } else if (request.method === "POST" && request.url === "/stop-fixed-revision" && running) {
       stopped ??= running.then(instance => instance.stop());
