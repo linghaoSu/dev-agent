@@ -2103,11 +2103,12 @@ export interface ReviewViewStore {
   /** Inserts a row unless one with the same `(projectId, mergeRequestIid, generation, headSha)` exists. */
   createReviewView(input: CreateReviewViewInput): Promise<CreateReviewViewResult>;
   getReviewView(id: string): Promise<ReviewViewRecord | undefined>;
-  /** The newest row of the MR, within `generation` when given. */
+  /** The newest row of the MR, optionally restricted to a lifecycle generation and head. */
   getLatestReviewView(
     projectId: number,
     mergeRequestIid: number,
     generation?: number,
+    headSha?: string,
   ): Promise<ReviewViewRecord | undefined>;
   /** Newest first (`compareReviewViewsNewestFirst`). */
   listReviewViews(filter: ListReviewViewsFilter): Promise<ReviewViewRecord[]>;
@@ -5628,12 +5629,14 @@ export class InMemoryStore implements TaskStore {
     projectId: number,
     mergeRequestIid: number,
     generation?: number,
+    headSha?: string,
   ): Promise<ReviewViewRecord | undefined> {
     const latest = Array.from(this.reviewViews.values())
       .filter((view) =>
         view.projectId === projectId &&
         view.mergeRequestIid === mergeRequestIid &&
-        (generation === undefined || view.generation === generation)
+        (generation === undefined || view.generation === generation) &&
+        (headSha === undefined || view.headSha === headSha)
       )
       .sort(compareReviewViewsNewestFirst)[0];
     return latest ? structuredClone(latest) : undefined;

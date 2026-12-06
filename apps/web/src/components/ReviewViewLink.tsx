@@ -7,15 +7,21 @@ import { reviewViewStatusLabel } from "../views/review/model.ts";
 
 /**
  * "审查视图" entry for a review task (docs/design/review-view-design.md §2.4,
- * §7): the MR's current view and its status. Nothing renders while there is
+ * §7): the task revision's view and its status. Nothing renders while there is
  * no view (404) or the lookup fails — the entry is a shortcut, not a status.
  */
-export function ReviewViewLink({ projectId, mergeRequestIid, refreshKey }: { projectId: number; mergeRequestIid: number; refreshKey: string }) {
+export function ReviewViewLink({ projectId, mergeRequestIid, generation, headSha, refreshKey }: {
+  projectId: number;
+  mergeRequestIid: number;
+  generation: number;
+  headSha: string;
+  refreshKey: string;
+}) {
   const [ref, setRef] = useState<MergeRequestReviewViewRef | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    fetchMergeRequestReviewView(projectId, mergeRequestIid)
+    fetchMergeRequestReviewView(projectId, mergeRequestIid, { generation, headSha })
       .then((next) => {
         if (!cancelled) setRef(next);
       })
@@ -25,7 +31,7 @@ export function ReviewViewLink({ projectId, mergeRequestIid, refreshKey }: { pro
     return () => {
       cancelled = true;
     };
-  }, [projectId, mergeRequestIid, refreshKey]);
+  }, [projectId, mergeRequestIid, generation, headSha, refreshKey]);
 
   if (!ref) return null;
   return (

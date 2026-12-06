@@ -517,8 +517,18 @@ export function registerReviewViewRoutes(fastify: FastifyInstance, deps: ReviewV
     if (!(await deps.hasProjectAccess(request, projectId, REPORTER_ACCESS))) {
       return reply.code(404).send({ error: "review_view_not_found" });
     }
-    const lifecycle = await store.getMergeRequestLifecycle(projectId, mergeRequestIid);
-    const latest = await store.getLatestReviewView(projectId, mergeRequestIid, lifecycle?.generation);
+    const query = request.query as { generation?: string; headSha?: string };
+    let generation: number | undefined;
+    if (query.headSha !== undefined || query.generation !== undefined) {
+      generation = Number(query.generation);
+      if (typeof query.headSha !== "string" || !query.headSha || typeof query.generation !== "string" ||
+          !query.generation || !Number.isSafeInteger(generation) || generation < 0) {
+        return reply.code(400).send({ error: "invalid_review_revision" });
+      }
+    } else {
+      generation = (await store.getMergeRequestLifecycle(projectId, mergeRequestIid))?.generation;
+    }
+    const latest = await store.getLatestReviewView(projectId, mergeRequestIid, generation, query.headSha);
     // A tombstone has no content to open (§18.3.1): the task summary hides the entry, as for no view.
     if (!latest || latest.status === "EXPIRED") {
       return reply.code(404).send({ error: "review_view_not_found" });

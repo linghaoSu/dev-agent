@@ -677,6 +677,24 @@ describe("GET /api/merge-requests/:projectId/:iid/review-view", () => {
     expect(response.json()).toEqual({ id: view.id, status: "GENERATING" });
   });
 
+  it("only links the requested revision while a task's view is still missing", async () => {
+    const { store, view } = await setup();
+    const newerHead = "e".repeat(40);
+    const baseUrl = "/api/merge-requests/7/3/review-view";
+    const { view: earlierGeneration } = await store.createReviewView({
+      projectId: 7, mergeRequestIid: 3, generation: 0, headSha: newerHead,
+      baseSha: "b", startSha: "s", reviewTaskId: "r", status: "GENERATING",
+    });
+    await store.updateReviewView(earlierGeneration.id, { status: "READY" });
+
+    const missing = await app!.inject({ method: "GET", url: `${baseUrl}?generation=1&headSha=${newerHead}` });
+    expect(missing.statusCode).toBe(404);
+
+    const existing = await app!.inject({ method: "GET", url: `${baseUrl}?generation=1&headSha=${HEAD}` });
+    expect(existing.statusCode).toBe(200);
+    expect(existing.json()).toEqual({ id: view.id, status: "GENERATING" });
+  });
+
   it("is a 404 without a view or without access, and a 400 on a malformed id", async () => {
     await setup();
     expect((await app!.inject({ method: "GET", url: "/api/merge-requests/7/99/review-view" })).statusCode).toBe(404);
