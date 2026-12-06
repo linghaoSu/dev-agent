@@ -71,6 +71,8 @@ Codex OAuth 的结果：
 
 一条 Copilot 凭证不属于具体 agent，**Codex 和 Claude 都能用**。连接流程是标准的 GitHub 设备码授权；没在超时前完成的会显示「授权已超时，请删除后重新连接」。新建后会标记为需要模型映射，实际映射在绑定到 Runner 后配置。
 
+使用已绑定 Copilot 凭证的交互会话需要本次会话的代理令牌。签发失败时，请在任务终端开启新会话，或在合并请求里重新执行 `/session open`。
+
 Claude Code 通过绑定的 Copilot 凭证使用 MAI Code 2 等模型时，服务端按该账号的模型目录选择协议。支持原生 Messages 的模型原样转发；其余模型优先使用 Responses，没有 Responses 时使用已声明的 Chat Completions。目录中未声明端点的 OpenAI 或 Azure OpenAI 旧版 GPT‑3.5/4 模型使用 Chat Completions，其他未知端点沿用 Messages。两种转换路径都保留文本、系统提示和工具往返历史，并使用按凭证和任务或会话划分的稳定缓存键。缓存命中取决于 Copilot。走 Responses 桥接的流式请求在本轮结束后交付最终文本和工具调用。显式设置的推理强度按模型目录声明的同名档位传递。目录未提供档位或明确列出空列表时，使用模型默认推理强度。桥接遇到含图片等非文本内容的工具结果会返回明确错误。当模型拒答或触发内容过滤时，Claude Code 会收到拒答结束状态，该轮的工具调用不会执行。Claude 的 `cache_control` 临时断点和保留时间只适用于原生 Messages 路径。
 
 ### 自定义 Provider

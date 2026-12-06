@@ -28,6 +28,7 @@ export function sessionTerminalCloseMessage({ code, reason }: Pick<CloseEvent, "
   if (code === 4403) return "当前登录用户不能连接这条会话。";
   if (code === 4410 && reason === "agent_executable_unavailable") return "Runner 镜像找不到所选 Agent 的可执行文件。请联系管理员安装对应的 Agent 或配置可用的可执行文件，然后开启新会话。";
   if (code === 4404) return "当前会话不可连接，请刷新任务查看会话状态。";
+  if (code === 4409 && reason === "copilot_token_issue_failed") return "Copilot 代理令牌签发失败。请稍后开启新会话，或在 MR 中重新执行 /session open。";
   if (code === 4409 && reason === "custom_gateway_token_issue_failed") return "自定义网关的代理令牌签发失败。请稍后开启新会话，或在 MR 中重新执行 /session open。";
   if (code === 4409 && reason === "credential_lookup_error") return "凭证门禁或凭证注入查询异常，请稍后重试连接。";
   if (code === 4409) return "当前会话的凭据不可用，请检查凭据绑定后重试。";

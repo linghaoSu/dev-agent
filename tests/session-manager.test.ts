@@ -2631,22 +2631,17 @@ describe("SessionManager credential scope", () => {
     const task = await store.createTask(createReviewInput());
     const runner = runnerWithLabels();
     vi.spyOn(store, "getCredential").mockResolvedValue({ ...credentialRow(), method: "copilot" as const });
-    const sessions = createEnforceSessionManager(
-      store,
-      ownCredentialSetup({
-        ...createConfig(),
-        ...CREDENTIAL_CONFIG,
-        providerProxyToken: "proxy-token-1",
-      }),
-      runner,
-      undefined,
-      undefined,
-      copilotGate(),
-    );
+    const config = ownCredentialSetup({ ...createConfig(), ...CREDENTIAL_CONFIG });
+    const tokens = createProxyTaskTokenService(store);
+    const issue = vi.spyOn(tokens, "issue");
+    const sessions = createEnforceSessionManager(store, config, runner, undefined, undefined,
+      copilotGate(), createCopilotCredentialDelivery({ tokens, config }));
 
     await sessions.open(task);
 
-    expect(launchCall(runner)?.env.OPENAI_API_KEY).toBe("proxy-token-1");
+    expect(issue).toHaveBeenCalledOnce();
+    const issued = await issue.mock.results[0]!.value;
+    expect(launchCall(runner)?.env.OPENAI_API_KEY).toBe(issued.token);
     await sessions.close(task.id);
     vi.restoreAllMocks();
   });
@@ -2670,10 +2665,9 @@ describe("SessionManager credential scope", () => {
       if (result.kind !== "allowed") throw new Error("expected allowed fixture");
       return { ...result, resolution: { ...result.resolution, modelMapping: { model: "bound-model" } } };
     };
-    const sessions = createEnforceSessionManager(store, ownCredentialSetup({
-      ...(oauth ? createOAuthConfig() : createConfig()), ...CREDENTIAL_CONFIG,
-      providerProxyToken: "proxy-token-1",
-    }), runner, undefined, undefined, gate);
+    const config = ownCredentialSetup({ ...(oauth ? createOAuthConfig() : createConfig()), ...CREDENTIAL_CONFIG });
+    const sessions = createEnforceSessionManager(store, config, runner, undefined, undefined, gate,
+      createCopilotCredentialDelivery({ tokens: createProxyTaskTokenService(store), config }));
     sessions.setAuthorizationValidator(async () => true);
     try {
       await sessions.open(task);
@@ -2712,11 +2706,9 @@ describe("SessionManager credential scope", () => {
         if (result.kind !== "allowed") throw new Error("expected allowed fixture");
         return { ...result, resolution: { ...result.resolution, modelMapping: { model: "gpt-selected" } } };
       };
-      const sessions = createEnforceSessionManager(store, ownCredentialSetup({
-        ...(oauth ? createOAuthConfig() : createConfig()),
-        ...CREDENTIAL_CONFIG,
-        providerProxyToken: "proxy-token-1",
-      }), runner, undefined, undefined, gate);
+      const config = ownCredentialSetup({ ...(oauth ? createOAuthConfig() : createConfig()), ...CREDENTIAL_CONFIG });
+      const sessions = createEnforceSessionManager(store, config, runner, undefined, undefined, gate,
+        createCopilotCredentialDelivery({ tokens: createProxyTaskTokenService(store), config }));
       const authorize = vi.fn(async () => true);
       sessions.setAuthorizationValidator(authorize);
       try {
@@ -3018,27 +3010,6 @@ describe("SessionManager credential scope", () => {
     } finally {
       await sessions.close(task.id);
     }
-  });
-
-  it("enforce + copilot 凭证但代理令牌缺失：不 startInteractive", async () => {
-    const store = new InMemoryStore();
-    const task = await store.createTask(createReviewInput());
-    const runner = runnerWithLabels();
-    vi.spyOn(store, "getCredential").mockResolvedValue({ ...credentialRow(), method: "copilot" as const });
-    const sessions = createEnforceSessionManager(
-      store,
-      // providerProxyToken 未配置 → 路由无法工作，必须失败而不是注入 undefined。
-      ownCredentialSetup({ ...createConfig(), ...CREDENTIAL_CONFIG }),
-      runner,
-      undefined,
-      undefined,
-      copilotGate(),
-    );
-
-    await expect(sessions.open(task)).rejects.toThrow();
-
-    expect(runner.startInteractive).not.toHaveBeenCalled();
-    vi.restoreAllMocks();
   });
 
   it("enforce + 闸门 fail-open（skipped）：回落 providers.json 口径，会话仍可开", async () => {

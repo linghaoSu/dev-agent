@@ -256,8 +256,11 @@ export function renderTerminalPage(taskId: string, token: string, geometry: { co
       socket.addEventListener("close", (event) => {
         status.textContent = "closed";
         terminal.options.disableStdin = true;
-        const message = event.code === 4409 && event.reason === "custom_gateway_token_issue_failed"
-          ? "自定义网关的代理令牌签发失败。请稍后开启新会话，或在 MR 中重新执行 /session open。"
+        let proxyProvider;
+        if (event.code === 4409 && event.reason === "custom_gateway_token_issue_failed") proxyProvider = "自定义网关的";
+        if (event.code === 4409 && event.reason === "copilot_token_issue_failed") proxyProvider = "Copilot ";
+        const message = proxyProvider
+          ? proxyProvider + "代理令牌签发失败。请稍后开启新会话，或在 MR 中重新执行 /session open。"
           : event.code === 4410 && event.reason === "agent_executable_unavailable"
             ? "Runner 镜像找不到所选 Agent 的可执行文件。请联系管理员配置对应的 Agent，然后开启新会话。"
             : event.code === 1011 && event.reason === "Session attach failed" && !ready
