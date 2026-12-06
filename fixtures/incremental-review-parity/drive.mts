@@ -141,7 +141,11 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     console.log(`Review fixture queued the first ${runtime.kind} review for ${input.scenario}`);
     if (input.cancelLostStart) {
       assert(runtime.kind === "ax" && recovery);
-      while (!handedOff || !lostStart) await delay(250, undefined, { signal });
+      while (!handedOff || !lostStart) {
+        assertReviewCanFinish(await store.getTask(taskId), "first-review");
+        await delay(250, undefined, { signal });
+      }
+      console.log("Cancellation fixture verified the original AX handoff without a process ID");
       const { execution, processId } = lostStart;
       const readReadyHead = async (abortSignal: AbortSignal) => {
         const chunks: Buffer[] = [];
@@ -161,6 +165,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
       }
       assert.equal((await recovery.guest.getProcess(execution.task, processId, signal)).state, "PROCESS_STATE_RUNNING");
       const headers = await signInReviewConsole(app, gitlabFixture.origin, config.publicBaseUrl);
+      console.log("Cancellation fixture reached the signed-in cancel route with the original Guest process running");
       const response = await app.inject({ method: "POST", url: `/api/tasks/${taskId}/cancel`, headers });
       assert.equal(response.statusCode, 200, response.body);
       assert.equal(response.json().cancelled, true);
