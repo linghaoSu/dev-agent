@@ -223,11 +223,12 @@ async function observe<T>(label: string, read: () => Promise<T | undefined>): Pr
 
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
 
-async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "start-reply-loss" | "receipt-recover" | "receipt-closed") {
+async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "start-reply-loss" | "receipt-recover" | "receipt-closed" | "capture-recover") {
   const complete = mode === "complete";
   const interruptedConnection = mode === "stream-loss" || mode === "start-reply-loss";
-  const receipt = mode === "receipt-closed" ? "closed" : mode === "receipt-recover" ? "recover" : undefined;
-  const iid = receipt === "closed" ? 4 : receipt === "recover" ? 3 : mode === "start-reply-loss" ? 6 : mode === "stream-loss" ? 5 : complete ? 2 : 1;
+  const delegated = mode === "capture-recover";
+  const receipt = mode === "receipt-closed" ? "closed" : mode === "receipt-recover" || delegated ? "recover" : undefined;
+  const iid = delegated ? 7 : receipt === "closed" ? 4 : receipt === "recover" ? 3 : mode === "start-reply-loss" ? 6 : mode === "stream-loss" ? 5 : complete ? 2 : 1;
   const root = await realpath(await mkdtemp(join(tmpdir(), "retained-worker-")));
   const gitRoot = join(root, "git");
   await mkdir(gitRoot);
@@ -252,6 +253,18 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
       const exit = once(child, "exit").finally(() => children.delete(child));
       return { child, exit };
     };
+    if (delegated) {
+      const workspaceRoot = join(root, "workspaces");
+      const child = spawn(process.execPath,
+        ["--import", "tsx", "apps/server/src/runtime/docker/retained-exec-capture-service.ts"],
+        { env: { ...process.env, WORKSPACE_ROOT: workspaceRoot }, stdio: ["ignore", "inherit", "inherit"] });
+      children.add(child);
+      child.once("exit", () => children.delete(child));
+      await observe("production capture socket", async () => {
+        assert(child.exitCode === null && child.signalCode === null, "Capture service exited before listening");
+        return (await lstat(join(workspaceRoot, ".docker-retained-exec-v2", "capture.sock")).catch(() => undefined))?.isSocket() || undefined;
+      });
+    }
     const first = start(receipt ? "receipt-owner" : interruptedConnection ? mode : "enqueue");
     const original = await observe("first retained launch", async () => {
       assert((first.child.exitCode === null || interruptedConnection && first.child.exitCode === 0) && first.child.signalCode === null,
@@ -276,27 +289,43 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
     });
     assert.match(original.lines, /^[1-9][0-9]* [a-f0-9]{40}$/);
     if (receipt) {
-      const [binding] = await db.$queryRaw<Array<{ execId: string; commandHash: string }>>`SELECT
+      const [binding] = await db.$queryRaw<Array<{ execId: string; commandHash: string; delegated: boolean }>>`SELECT
         "dockerRetainedExecutionJson"->>'execId' AS "execId",
-        "dockerRetainedExecutionJson"->>'commandHash' AS "commandHash"
+        "dockerRetainedExecutionJson"->>'commandHash' AS "commandHash",
+        "dockerRetainedExecutionJson" ? 'captureDispatched' AS delegated
         FROM "Task" WHERE id = ${task.id} AND "runOwner" = ${original.owner}`;
       assert(binding && /^[a-f0-9]{64}$/.test(binding.execId));
+      assert.equal(binding.delegated, delegated);
       const engine = createLocalDockerControlledDriver("/var/run/docker.sock");
       const started = await engine.inspectExec(binding.execId);
       assert.equal(started.ID, binding.execId);
       assert.equal(started.ContainerID, original.id);
       assert.equal(started.Running, true);
       assert.equal(retainedExecCommandHash([started.ProcessConfig.entrypoint, ...started.ProcessConfig.arguments]), binding.commandHash);
-      const sealed = once(first.child, "message", { signal: AbortSignal.timeout(35_000) });
-      docker("exec", original.id, "touch", "/tmp/retained-worker-release");
-      const [message] = await sealed;
-      assert.equal(message, "receipt-sealed");
+      const spoolFile = join(root, "workspaces", ".docker-retained-exec-v2", `${binding.execId}.json`);
+      const liveLogs = async () => (await store.getLogs(task.id)).filter(log => log.stream === "stdout" || log.stream === "stderr");
+      let originalLogs: AgentLog[] | undefined;
+      if (delegated) {
+        originalLogs = await observe("live output from capture service", async () => {
+          const logs = await liveLogs();
+          if (logs.some(log => log.stream === "stderr" && log.message.includes("retained fixture reached synthetic command"))) return logs;
+        });
+        first.child.kill("SIGKILL");
+        assert.deepEqual(await first.exit, [null, "SIGKILL"]);
+        assert.deepEqual(await engine.inspectExec(binding.execId), started);
+        docker("exec", original.id, "touch", "/tmp/retained-worker-release");
+        await observe("receipt published after original Worker exited", () => readFile(spoolFile).catch(() => undefined));
+      } else {
+        const sealed = once(first.child, "message", { signal: AbortSignal.timeout(35_000) });
+        docker("exec", original.id, "touch", "/tmp/retained-worker-release");
+        const [message] = await sealed;
+        assert.equal(message, "receipt-sealed");
+      }
       const stopped = await engine.inspectExec(binding.execId);
       assert.equal(stopped.ID, started.ID);
       assert.equal(stopped.ContainerID, started.ContainerID);
       assert.equal(stopped.Running, false);
       assert.equal(stopped.ExitCode, 0);
-      const spoolFile = join(root, "workspaces", ".docker-retained-exec-v2", `${binding.execId}.json`);
       const sealedBytes = await readFile(spoolFile);
       const proof = JSON.parse(sealedBytes.toString("utf8"));
       assert.equal(proof.version, 2);
@@ -311,16 +340,17 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
       await assembly.reapTerminalReceipts();
       assert.deepEqual(await readFile(spoolFile), sealedBytes);
 
-      const liveLogs = async () => (await store.getLogs(task.id)).filter(log => log.stream === "stdout" || log.stream === "stderr");
-      const originalLogs = await observe("original live stdout and stderr persisted", async () => {
+      originalLogs ??= await observe("original live stdout and stderr persisted", async () => {
         const logs = await liveLogs();
         const stdout = logs.filter(log => log.stream === "stdout").map(log => log.message).join("");
         const stderr = logs.filter(log => log.stream === "stderr").map(log => log.message).join("");
         if (stdout.includes("Synthetic retained review complete.") && stdout.trimEnd().endsWith("}}") &&
             stderr.includes("retained fixture reached synthetic command")) return logs;
       });
-      first.child.kill("SIGKILL");
-      assert.deepEqual(await first.exit, [null, "SIGKILL"]);
+      if (!delegated) {
+        first.child.kill("SIGKILL");
+        assert.deepEqual(await first.exit, [null, "SIGKILL"]);
+      }
       assert.equal((await db.task.updateMany({ where: { id: task.id, runOwner: original.owner, status: "RUNNING" },
         data: { runClaimUntil: new Date(0) } })).count, 1);
       if (receipt === "closed") {
@@ -366,7 +396,9 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
       await assembly.reapTerminalReceipts();
       await assert.rejects(readFile(spoolFile), { code: "ENOENT" });
       console.log("Reaped a sealed receipt left behind after durable task completion");
-      console.log("Opt-in Worker reclaimed one sealed Engine Exec, reconciled one redacted report, and released both receipts");
+      console.log(delegated
+        ? "Independent capture sealed the original ordinary Docker Exec after Worker loss and the replacement reported once"
+        : "Opt-in Worker reclaimed one sealed Engine Exec, reconciled one redacted report, and released both receipts");
       return;
     }
     if (complete) {
@@ -470,6 +502,7 @@ try {
     await store.createCredential(copilotCredential);
     await scenario("receipt-recover");
     await scenario("receipt-closed");
+    await scenario("capture-recover");
   }
 } finally {
   await db.$disconnect();

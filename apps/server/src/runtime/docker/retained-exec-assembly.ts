@@ -1,15 +1,18 @@
 import { execFile } from "node:child_process";
-import { lstat, mkdir, realpath } from "node:fs/promises";
+import { lstat, mkdir, realpath, unlink } from "node:fs/promises";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import path from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
-import { DockerAgentRunner, type ObserveBoundRetainedExec } from "@ci-agent/runner";
+import { DockerAgentRunner, type BoundRetainedExecCapture, type ObserveBoundRetainedExec } from "@ci-agent/runner";
 import { localPrivateDockerEngineId, permitsDefaultLocalDockerEndpoint } from "@ci-agent/runner/src/docker-private-evidence.ts";
 import { inertSecretRedactor } from "@ci-agent/shared";
 import type { ReviewExecutionReceiptResult } from "../../ports/task-execution-recovery.ts";
 import { databaseClock, type PrismaTaskStoreClient } from "../../prisma-store.ts";
 import type { DockerRetainedExecutionIntent } from "../../store.ts";
 import { createLocalDockerControlledDriver } from "../../task-control-runtime.ts";
-import { consumeRetainedExecReceipt } from "./retained-exec-consumption.ts";
+import { consumeRetainedExecReceipt, createRetainedExecTextDecoder } from "./retained-exec-consumption.ts";
+import { captureRetainedExecThroughSocket, retainedExecCaptureHandler } from "./retained-exec-capture.ts";
 import { createRetainedExecReceipts, observeRetainedExecReceipt, type RetainedExecBinding } from "./retained-exec-receipt.ts";
 
 const socket = "/var/run/docker.sock";
@@ -71,7 +74,7 @@ async function localEngineMatchesCli(): Promise<boolean> {
  * consumption. The caller must enable both paths together. */
 export async function prepareDockerRetainedExecAssembly(input: {
   workspaceRoot: string;
-  db: Pick<PrismaTaskStoreClient, "$queryRaw" | "$transaction">;
+  db: Pick<PrismaTaskStoreClient, "$queryRaw" | "$executeRaw" | "$transaction">;
 }) {
   const { workspaceRoot, db } = input;
   if (!await localEngineMatchesCli()) return undefined;
@@ -116,6 +119,42 @@ export async function prepareDockerRetainedExecAssembly(input: {
     return bound && receiptBinding(bound.intent);
   });
 
+  const captureSocket = path.join(spool, "capture.sock");
+  const capture: BoundRetainedExecCapture = {
+    async available() {
+      return (await lstat(captureSocket).catch(() => undefined))?.isSocket() === true;
+    },
+    async run({ identity, prompt, redaction, signal, events }) {
+      const bound = await readIntent(identity.taskId, undefined);
+      if (!bound) throw new Error("Retained Docker capture has no live owner");
+      const binding = receiptBinding(bound.intent);
+      if (binding.execId !== identity.execId || binding.commandHash !== identity.commandHash ||
+          binding.containerId !== identity.containerId || binding.imageId !== identity.imageId) {
+        throw new Error("Retained Docker capture binding changed");
+      }
+      const decoder = createRetainedExecTextDecoder((source, text) => {
+        if (source === "stdout") events.onStdout(text);
+        else events.onStderr(text);
+      });
+      const exit = await captureRetainedExecThroughSocket(captureSocket, { binding, prompt, redaction }, signal,
+        (source, bytes) => decoder.write(source, bytes));
+      decoder.end();
+      return exit;
+    },
+  };
+
+  async function claimCapture(binding: RetainedExecBinding): Promise<boolean> {
+    const bound = await readIntent(binding.taskId, undefined);
+    if (!db.$executeRaw || !bound || !isDeepStrictEqual(binding, receiptBinding(bound.intent))) return false;
+    const updated = await db.$executeRaw`UPDATE "Task"
+      SET "dockerRetainedExecutionJson" = "dockerRetainedExecutionJson" || '{"captureDispatched":true}'::jsonb
+      WHERE id = ${binding.taskId} AND status = 'RUNNING' AND "workerPhase" = 'EXECUTING'
+        AND "runOwner" = ${binding.originalOwner} AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+        AND "dockerRetainedExecutionJson" = ${JSON.stringify(bound.intent)}::jsonb
+        AND NOT ("dockerRetainedExecutionJson" ? 'captureDispatched')`;
+    return updated === 1;
+  }
+
   async function readTerminalBinding(taskId: string, originalOwner?: string): Promise<RetainedExecBinding | undefined> {
     const [row] = await db.$queryRaw<Array<{ intent: RetainedIntent }>>`
       SELECT "dockerRetainedExecutionJson" AS intent FROM "Task" WHERE id = ${taskId}
@@ -129,7 +168,19 @@ export async function prepareDockerRetainedExecAssembly(input: {
   }
 
   return {
-    runner: new DockerAgentRunner(undefined, engine, observe),
+    runner: new DockerAgentRunner(undefined, engine, observe, capture),
+    async listenForCapture(signal: AbortSignal) {
+      // Compose runs one capture process for this private spool. Unlink the
+      // socket left behind if that service was stopped ungracefully.
+      await unlink(captureSocket).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      const handler = retainedExecCaptureHandler({ engine, receipts, claim: claimCapture, signal });
+      const server = createServer((request, response) => { void handler(request, response); });
+      server.listen(captureSocket);
+      await once(server, "listening");
+      return server;
+    },
     async containersPendingRecovery(): Promise<ReadonlySet<string>> {
       const rows = await db.$queryRaw<Array<{ containerName: string }>>`
         SELECT DISTINCT "containerId" AS "containerName" FROM "Task"

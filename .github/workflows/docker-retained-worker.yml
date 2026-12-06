@@ -26,6 +26,7 @@ on:
       - 'apps/server/src/task-control-runtime.ts'
       - 'apps/server/src/runtime/docker/retained-exec-receipt.ts'
       - 'apps/server/src/runtime/docker/retained-exec-assembly.ts'
+      - 'apps/server/src/runtime/docker/retained-exec-capture*.ts'
       - 'apps/server/src/runtime/docker/retained-exec-consumption.ts'
       - 'apps/server/src/runtime/docker/retained-review-transcript.ts'
       - 'apps/server/src/reconciliation.ts'
