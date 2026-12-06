@@ -11,7 +11,7 @@ import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIn
 import type { PreparedTaskFiles } from "./ports/task-execution-files.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
-import { operateAxWorkerWorkspace, type WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
+import { isAxWorkerClaimLive, operateAxWorkerWorkspace, renewAxWorkerClaim, type WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
 import { createDockerTaskRuntime } from "./runtime/docker/task-runtime.ts";
 import type { RetainedReviewExecutionRecovery } from "./ports/task-execution-recovery.ts";
 import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
@@ -4498,13 +4498,7 @@ export class Worker {
     const renewClaim = async (): Promise<void> => {
       try {
         if (ax) {
-          // AX: the lease is judged and extended on the database clock, like
-          // every other AX claim check; an expired lease is never revived.
-          const { databaseClock } = await import("./prisma-store.ts");
-          const now = await databaseClock(ax.db);
-          const renewed = await ax.db.task.updateMany({ where: { id: taskId, status: "RUNNING", runOwner, runClaimUntil: { gt: now } },
-            data: { runClaimUntil: new Date(now.getTime() + PROCESS_TASK_CLAIM_TIMEOUT_MS) } });
-          if (!renewed.count) throw new Error("AX process claim expired or ownership changed");
+          await renewAxWorkerClaim(ax, taskId, runOwner, PROCESS_TASK_CLAIM_TIMEOUT_MS);
         } else {
           await this.store.updateTaskIfStatusAndRunOwner(taskId, "RUNNING", runOwner, {
             runClaimUntil: new Date(Date.now() + PROCESS_TASK_CLAIM_TIMEOUT_MS).toISOString(),
@@ -4552,8 +4546,7 @@ export class Worker {
         const sameOwner = latestTask?.status === "RUNNING" && latestTask.runOwner === runOwner;
         // AX: a lapsed lease means a replacement Worker may recover this run;
         // judged on the database clock. Docker keeps the owner check alone.
-        const liveLease = !ax || (sameOwner &&
-          Date.parse(latestTask.runClaimUntil ?? "") > (await (await import("./prisma-store.ts")).databaseClock(ax.db)).getTime());
+        const liveLease = !ax || (sameOwner && await isAxWorkerClaimLive(ax, latestTask));
         if (sameOwner && liveLease) {
           return;
         }
@@ -5104,7 +5097,7 @@ export class Worker {
             (receipt.draftMergeRequestWebUrl !== undefined && typeof receipt.draftMergeRequestWebUrl !== "string")) {
           throw new Error("AX Issue Draft MR receipt differs from its task");
         }
-        if (!await this.axTaskClaimLive(current)) throw new Error("AX Issue Draft MR recovery requires a live Task claim");
+        if (!await isAxWorkerClaimLive(ax, current)) throw new Error("AX Issue Draft MR recovery requires a live Task claim");
         if (artifact) await this.store.completeIssuePlanDraftMergeRequest({ artifactId: artifact.id,
           draftMergeRequestIid: receipt.draftMergeRequestIid, draftMergeRequestWebUrl: receipt.draftMergeRequestWebUrl as string | undefined });
         return;
@@ -5155,7 +5148,7 @@ export class Worker {
       }
       recoveredDraft = await draftClient.findIssueImplementationMergeRequest(publication);
       const reconciledTask = await this.ensureTaskStillRunning(task.id, "Task cancelled during Draft MR reconciliation", runOwner);
-      if (!await this.axTaskClaimLive(reconciledTask)) {
+      if (!await isAxWorkerClaimLive(ax, reconciledTask)) {
         throw new Error("AX Issue Draft MR publication requires a live Task claim");
       }
       if (!recoveredDraft) {
@@ -5187,7 +5180,7 @@ export class Worker {
     }
     if (ax) {
       const current = await this.ensureTaskStillRunning(task.id, "Task cancelled after Draft MR creation", runOwner);
-      if (!await this.axTaskClaimLive(current)) throw new Error("AX Issue Draft MR receipt requires a live Task claim");
+      if (!await isAxWorkerClaimLive(ax, current)) throw new Error("AX Issue Draft MR receipt requires a live Task claim");
       const saved = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
         payload: { ...(current.payload as Record<string, unknown>), axIssueDraftPublication: { ...publication,
           draftMergeRequestIid: draft.iid, ...(draft.webUrl ? { draftMergeRequestWebUrl: draft.webUrl } : {}) } },
@@ -5237,13 +5230,6 @@ export class Worker {
     }
     return [this.botReviewerUserId];
   }
-
-  /** AX only: the Task lease is judged by the database clock, never this process's. */
-  private async axTaskClaimLive(task: Task): Promise<boolean> {
-    const now = await (await import("./prisma-store.ts")).databaseClock(this.axFor(task)!.db);
-    return Date.parse(task.runClaimUntil ?? "") > now.getTime();
-  }
-
 
   private async recordIssuePlanWorkspaceChanges(task: Task, runOwner: string, signal?: AbortSignal): Promise<void> {
     if (!task.issue || !task.workspacePath || !task.headSha) {

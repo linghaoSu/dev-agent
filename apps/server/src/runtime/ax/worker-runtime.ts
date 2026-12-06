@@ -51,6 +51,32 @@ export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionReco
   controlled?: ControlledTaskExecution;
 };
 
+/** Renew on the database clock under the original, unexpired Worker claim. */
+export async function renewAxWorkerClaim(
+  runtime: Pick<WorkerAxRuntime, "db">,
+  taskId: string,
+  runOwner: string,
+  durationMs: number,
+): Promise<void> {
+  const { databaseClock } = await import("../../prisma-store.ts");
+  const now = await databaseClock(runtime.db);
+  const renewed = await runtime.db.task.updateMany({
+    where: { id: taskId, status: "RUNNING", runOwner, runClaimUntil: { gt: now } },
+    data: { runClaimUntil: new Date(now.getTime() + durationMs) },
+  });
+  if (!renewed.count) throw new Error("AX process claim expired or ownership changed");
+}
+
+/** Judge a Task snapshot whose status and ownership the caller has checked. */
+export async function isAxWorkerClaimLive(
+  runtime: Pick<WorkerAxRuntime, "db">,
+  task: Pick<Task, "runClaimUntil">,
+): Promise<boolean> {
+  const { databaseClock } = await import("../../prisma-store.ts");
+  const now = await databaseClock(runtime.db);
+  return Date.parse(task.runClaimUntil ?? "") > now.getTime();
+}
+
 /** Run a stage against the saved task workspace without the global GitLab token. */
 export async function operateAxWorkerWorkspace(
   runtime: Pick<WorkerAxRuntime, "db" | "guest" | "workspaceConfig" | "timeoutMs">,
