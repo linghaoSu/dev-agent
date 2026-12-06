@@ -16,7 +16,7 @@ import type { Readable } from "node:stream";
 import { createSecretRedactor, inertSecretRedactor, type SecretRedactor } from "@ci-agent/shared";
 import type { AgentName } from "@ci-agent/shared";
 import { agentProbeCommand } from "./auth.ts";
-import { buildRunnerCommand, type RunnerCommandOptions } from "./commands.ts";
+import { buildRunnerCommand } from "./commands.ts";
 import {
   buildGitLabAuthPreflightRunnerCommand,
   buildInteractiveRunnerCommand,
@@ -565,9 +565,9 @@ export class DockerAgentRunner implements AgentRunner {
     });
   }
 
-  startInteractive(options: DockerInteractiveSessionOptions & { reserveDisposableCredential?: undefined }): InteractiveProcess;
-  startInteractive(options: DockerInteractiveSessionOptions): InteractiveProcess | Promise<InteractiveProcess>;
-  startInteractive(options: DockerInteractiveSessionOptions): InteractiveProcess | Promise<InteractiveProcess> {
+  startInteractive(options: InteractiveSessionOptions & { reserveDisposableCredential?: undefined }): InteractiveProcess;
+  startInteractive(options: InteractiveSessionOptions): InteractiveProcess | Promise<InteractiveProcess>;
+  startInteractive(options: InteractiveSessionOptions): InteractiveProcess | Promise<InteractiveProcess> {
     const workspace = resolveWorkspaceContainerPath(options);
     const startupMarker = "CI_AGENT_EXEC_" + randomBytes(16).toString("hex");
     const terminalCommand = options.nativeTerminal ? buildDockerInteractiveRunnerCommand : buildInteractiveRunnerCommand;
@@ -851,7 +851,7 @@ export class DockerAgentRunner implements AgentRunner {
   }
 
   private buildDockerArgs(
-    options: ExecutePromptOptions | DockerInteractiveSessionOptions,
+    options: ExecutePromptOptions | InteractiveSessionOptions,
     mode: "nonInteractive" | "interactive",
     startupMarker?: string,
     egressSocket?: string,
@@ -1522,18 +1522,13 @@ function staleImageReason(
   return undefined;
 }
 
-type DockerInteractiveSessionOptions = InteractiveSessionOptions &
-  Pick<RunnerCommandOptions, "codexConfigOverrides" | "extraArgs">;
-
-function resolveInteractiveAgentCommand(options: DockerInteractiveSessionOptions, workspace: string): string[] {
+function resolveInteractiveAgentCommand(options: InteractiveSessionOptions, workspace: string): string[] {
   return options.command ?? buildRunnerCommand({
     agent: options.agent,
     mode: "interactive",
     workspace,
     supportsYolo: true,
     executable: options.executables?.[options.agent],
-    codexConfigOverrides: options.codexConfigOverrides,
-    extraArgs: options.extraArgs,
   });
 }
 
