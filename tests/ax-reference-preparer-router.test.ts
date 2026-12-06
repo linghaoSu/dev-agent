@@ -50,7 +50,8 @@ it("renders a separate CONNECT service and permits it to reach only the selected
         ports: [{ protocol: "TCP", port: 443 }],
       }],
     });
-    const { items: [outsideDeployment, outsideService, workerPolicy, sourcePolicy] } = render("--client-address", "192.0.2.42");
+    const { items: [sourcePolicy, outsideDeployment, outsideService, workerPolicy] } = render("--client-address", "192.0.2.42");
+    expect(sourcePolicy.metadata.name).toBe("reference-preparer-router-clients");
     expect(outsideDeployment).toEqual(deployment);
     expect(workerPolicy).toEqual(policy);
     expect(outsideService.spec).toEqual({ ...service.spec, type: "NodePort", externalTrafficPolicy: "Local" });

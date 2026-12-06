@@ -59,13 +59,13 @@ function render({ base, image, "tls-secret": tlsSecret, "client-uri": clientUri,
   }] : [];
   return {
     apiVersion: "v1", kind: "List", items: [
+      ...clientPolicy,
       { apiVersion: "apps/v1", kind: "Deployment", metadata: { name, namespace }, spec },
       { apiVersion: "v1", kind: "Service", metadata: { name, namespace }, spec: {
         type: clientFamily ? "NodePort" : "ClusterIP",
         ...(clientFamily ? { externalTrafficPolicy: "Local" } : {}),
         selector: podLabels, ports: [{ name: "connect-tls", port: connectPort, targetPort: connectPort }],
       } },
-      ...clientPolicy,
       { apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: { name, namespace: workerNamespace }, spec: {
         podSelector: { matchLabels: { "ate.dev/worker-pool": workerPool } },
         policyTypes: ["Ingress"],
