@@ -1347,12 +1347,10 @@ describe("Worker", () => {
       checkAuth: vi.fn(async () => 1),
       executePrompt: vi.fn(async () => 0),
     } as unknown as DockerAgentRunner;
-    const worker = await createEnforceWorker(store, ownCredentialSetup({
-      ...createConfig(),
-      credentialsRootHost: "/host/credentials",
-      providerProxyToken: "proxy-token-1",
-    }), runner, undefined, {
+    const config = ownCredentialSetup({ ...createConfig(), credentialsRootHost: "/host/credentials" });
+    const worker = await createEnforceWorker(store, config, runner, undefined, {
       resolveCredentialAttribution: copilotCredentialAttribution(),
+      credentialDelivery: createCopilotCredentialDelivery({ tokens: createProxyTaskTokenService(store), config }),
     });
 
     await worker.processTask(task.id);
@@ -1991,22 +1989,20 @@ describe("Worker", () => {
     const task = await store.createTask(createStatusInput());
     await seedEnforceCredential(store, { method: "copilot" });
     const runner = { executePrompt: vi.fn(async () => 0) } as unknown as DockerAgentRunner;
-    const worker = await createEnforceWorker(
-      store,
-      ownCredentialSetup({
-        ...createConfig(),
-        credentialsRootHost: "/host/credentials",
-        providerProxyToken: "proxy-token-1",
-      }),
-      runner,
-      undefined,
-      { resolveCredentialAttribution: copilotCredentialAttribution() },
-    );
+    const config = ownCredentialSetup({ ...createConfig(), credentialsRootHost: "/host/credentials" });
+    const tokens = createProxyTaskTokenService(store);
+    const issue = vi.spyOn(tokens, "issue");
+    const worker = await createEnforceWorker(store, config, runner, undefined, {
+      resolveCredentialAttribution: copilotCredentialAttribution(),
+      credentialDelivery: createCopilotCredentialDelivery({ tokens, config }),
+    });
 
     await worker.processTask(task.id);
 
     const call = (runner.executePrompt as ReturnType<typeof vi.fn>).mock.calls[0]![0];
-    expect(call.env.OPENAI_API_KEY).toBe("proxy-token-1");
+    expect(issue).toHaveBeenCalledOnce();
+    const issued = await issue.mock.results[0]!.value;
+    expect(call.env.OPENAI_API_KEY).toBe(issued.token);
     const resolved = ((await store.getTask(task.id))?.payload as { providerResolved?: Record<string, unknown> })
       .providerResolved;
     expect(resolved).toMatchObject({ actual: "copilot" });
@@ -2062,10 +2058,9 @@ describe("Worker", () => {
       ANTHROPIC_DEFAULT_OPUS_MODEL: "bound-model",
     };
     const runner = { executePrompt: vi.fn(async () => 0) } as unknown as DockerAgentRunner;
-    const worker = await createEnforceWorker(store, ownCredentialSetup({
-      ...createConfig(), credentialsRootHost: "/host/credentials",
-      providerProxyToken: "proxy-token-1",
-    }), runner, undefined, {
+    const config = ownCredentialSetup({ ...createConfig(), credentialsRootHost: "/host/credentials" });
+    const worker = await createEnforceWorker(store, config, runner, undefined, {
+      credentialDelivery: createCopilotCredentialDelivery({ tokens: createProxyTaskTokenService(store), config }),
       resolveCredentialAttribution: async () => ({ ...await copilotCredentialAttribution()(), modelMapping }),
     });
     try {
@@ -2105,10 +2100,9 @@ describe("Worker", () => {
       const task = await store.createTask(createStatusInput());
       await seedEnforceCredential(store, { id: "personal-b", method: "copilot" });
       const runner = { executePrompt: vi.fn(async () => 0) } as unknown as DockerAgentRunner;
-      const worker = await createEnforceWorker(store, ownCredentialSetup({
-        ...createConfig(), credentialsRootHost: "/host/credentials",
-        providerProxyToken: "proxy-token-1",
-      }), runner, undefined, {
+      const config = ownCredentialSetup({ ...createConfig(), credentialsRootHost: "/host/credentials" });
+      const worker = await createEnforceWorker(store, config, runner, undefined, {
+        credentialDelivery: createCopilotCredentialDelivery({ tokens: createProxyTaskTokenService(store), config }),
         resolveCredentialAttribution: async () => ({
           ...await copilotCredentialAttribution("personal-b")(), modelMapping: { model: "personal-model" },
         }),
