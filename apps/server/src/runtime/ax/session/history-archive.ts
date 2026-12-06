@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { createTaskRedactor, type Task, type AxExecutionIdentity } from "@ci-agent/shared";
+import { isCodexSessionRolloutPath, parseCodexSessionRollout } from "@ci-agent/runner/src/agents/codex-session-format.ts";
 import { encrypt, decrypt } from "../../../token-cipher.ts";
 import type { AxHistoryArchiveBinding, AxHistoryArchiveScope as Scope, AxSessionHistory, AxStagedSourceHistory } from "./types.ts";
 import { axSessionStoppedForCleanup, lockOwnedAxSessionRuntime, readAxSessionCheckpoint } from "./runtime.ts";
@@ -57,12 +58,9 @@ export function sealAxHistoryArchive(binding: AxHistoryArchiveBinding, history: 
 }
 
 function validateRollout(filename: string, content: Buffer, sessionId: string, cwd: string): Array<Record<string, any>> {
-  if (typeof filename !== "string" || !filename.startsWith(".codex/sessions/") || !filename.endsWith(".jsonl") || filename.includes("\\") || filename.includes("\0") ||
-      filename.split("/").length > 11 || filename.split("/").some(part => !part || part === "." || part === "..") || content.length > MAX_AX_HISTORY_ROLLOUT_BYTES) invalid();
-  if (!Buffer.from(content.toString("utf8")).equals(content)) invalid();
-  let records: Array<Record<string, any>>;
-  try { records = content.toString("utf8").split("\n").filter(line => line.trim()).map(line => JSON.parse(line)); } catch { invalid(); }
-  if (records.some(row => !row || typeof row !== "object" || Array.isArray(row))) invalid();
+  if (!isCodexSessionRolloutPath(filename) || content.length > MAX_AX_HISTORY_ROLLOUT_BYTES) invalid();
+  const records = parseCodexSessionRollout(content);
+  if (!records) invalid();
   const pending = records.map(value => ({ value: value as unknown, depth: 0 }));
   while (pending.length) {
     const { value, depth } = pending.pop()!;
