@@ -9,6 +9,7 @@ on:
       - 'scripts/ax-patches/**'
       - 'scripts/substrate-patches/0001-terminate-never-started-actor.patch'
       - 'scripts/substrate-patches/0004-strict-backend-stop.patch'
+      - 'scripts/substrate-patches/0010-stop-golden-prewarm-on-delete.patch'
       - 'scripts/github-build-ax-image.sh'
 
 permissions:

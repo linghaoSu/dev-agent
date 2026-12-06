@@ -18,6 +18,7 @@ COPY scripts/ax-patches/0008-retain-task-on-template-cleanup-failure.patch /buil
 COPY scripts/substrate-patches/0001-terminate-never-started-actor.patch /build/substrate-cleanup.patch
 COPY scripts/substrate-patches/0004-strict-backend-stop.patch /build/substrate-strict.patch
 COPY scripts/substrate-patches/0007-data-tag-borrow-fence.patch /build/substrate-borrow-fence.patch
+COPY scripts/substrate-patches/0010-stop-golden-prewarm-on-delete.patch /build/substrate-prewarm-delete.patch
 COPY scripts/substrate-patches/0008-volume-mount-read-only.patch /build/substrate-read-only.patch
 COPY scripts/substrate-patches/0009-pin-actor-template-uid.patch /build/substrate-template-uid.patch
 COPY substrate-build/substrate-source.tar.gz /build/substrate-source.tar.gz
@@ -29,6 +30,7 @@ RUN printf '%s  %s\n' e00705eb7276df62d883524421c7c22e2efc387e87c4748718a4c167af
     && git -C /build/substrate-source apply --check /build/substrate-strict.patch \
     && git -C /build/substrate-source apply /build/substrate-strict.patch \
     && git -C /build/substrate-source apply /build/substrate-borrow-fence.patch \
+    && git -C /build/substrate-source apply /build/substrate-prewarm-delete.patch \
     && git -C /build/substrate-source apply /build/substrate-read-only.patch \
     && git -C /build/substrate-source apply /build/substrate-template-uid.patch \
     && if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
