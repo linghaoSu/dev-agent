@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo=linghaoSu/dev-agent
-tag=${1:?Select an official Nightly tag}
+tag=${1:?Select a published Dev or Nightly tag}
 receipt_dir=${2:?Specify a receipt directory}
-[[ "$tag" =~ ^v0\.0\.0-nightly\.[0-9]{8}$ ]]
+if [[ "$tag" =~ ^v0\.0\.0-dev\.[a-f0-9]{40}$ ]]; then
+  channel=dev
+elif [[ "$tag" =~ ^v0\.0\.0-nightly\.[0-9]{8}$ ]]; then
+  channel=nightly
+else
+  echo "Invalid Dev or Nightly release tag" >&2
+  exit 1
+fi
 
 temp="$(mktemp -d)"
 trap 'rm -rf -- "$temp"' EXIT
@@ -39,5 +46,5 @@ for image in "$core" "$ax"; do
 done
 
 jq -n --arg sha "$asset" --slurpfile release "$manifest" \
-  '$release[0] + {manifestDigest: $sha}' > "$receipt_dir/nightly-release.json"
-printf 'AX_NIGHTLY_RUNNER=%s\n' "$ax" >> "${GITHUB_ENV:?}"
+  '$release[0] + {manifestDigest: $sha}' > "$receipt_dir/$channel-release.json"
+printf 'AX_RELEASED_RUNNER=%s\nAX_RELEASE_CHANNEL=%s\n' "$ax" "$channel" >> "${GITHUB_ENV:?}"

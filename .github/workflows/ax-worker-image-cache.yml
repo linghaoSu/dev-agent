@@ -7,13 +7,17 @@ on:
       - '.github/workflows/ax-worker-image-cache.yml'
       - 'fixtures/ax-image-cache/Dockerfile'
       - 'fixtures/ax-image-cache/*.go'
-      - 'scripts/verify-nightly-ax-release.sh'
+      - 'scripts/verify-released-ax-runner.sh'
       - 'scripts/read-ax-worker-cache-evidence.sh'
       - 'scripts/github-release-manifest.sh'
   workflow_dispatch:
     inputs:
       nightly_tag:
         description: Published Nightly tag for a real AX Runner preflight. Leave blank for the synthetic cache test.
+        required: false
+        type: string
+      dev_tag:
+        description: Published Dev tag with its full commit SHA. Leave blank for the synthetic cache test.
         required: false
         type: string
 
@@ -51,19 +55,26 @@ jobs:
           cache: false
       - name: Install OCI inspection tooling
         run: sudo apt-get update && sudo apt-get install -y skopeo
-      - name: Verify the released Nightly manifest and image metadata
-        if: github.event_name == 'workflow_dispatch' && inputs.nightly_tag != ''
+      - name: Verify the release manifest and image metadata
+        if: github.event_name == 'workflow_dispatch' && (inputs.nightly_tag != '' || inputs.dev_tag != '')
         env:
           GH_TOKEN: ${{ github.token }}
           NIGHTLY_TAG: ${{ inputs.nightly_tag }}
-        run: bash scripts/verify-nightly-ax-release.sh "$NIGHTLY_TAG" "$RUNNER_TEMP/cache-receipt"
+          DEV_TAG: ${{ inputs.dev_tag }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$NIGHTLY_TAG" && -n "$DEV_TAG" ]]; then
+            echo "Select one release tag" >&2
+            exit 1
+          fi
+          bash scripts/verify-released-ax-runner.sh "${DEV_TAG:-$NIGHTLY_TAG}" "$RUNNER_TEMP/cache-receipt"
       - name: Start the disposable gVisor cluster
         working-directory: substrate
         run: |
           hack/create-kind-cluster.sh
           hack/install-ate-kind.sh --deploy-ate-system --deploy-demo-counter --atenet-dataplane=envoy
       - name: Copy the synthetic OCI index across two disposable registries
-        if: env.AX_NIGHTLY_RUNNER == ''
+        if: env.AX_RELEASED_RUNNER == ''
         run: |
           set -euo pipefail
           docker run --detach --name ax-cache-origin --network kind --network-alias ax-cache-origin.invalid \
@@ -95,7 +106,7 @@ jobs:
           printf 'AX_CACHE_FIXTURE_IMAGE=localhost:5001/ax-cache-probe@%s\n' "$digest" >> "$GITHUB_ENV"
           printf 'AX_CACHE_ORIGIN_IMAGE=ax-cache-origin.invalid:5000/ax-cache-probe@%s\n' "$digest" >> "$GITHUB_ENV"
       - name: Verify cold pull and warm boot on the same AX worker
-        if: env.AX_NIGHTLY_RUNNER == ''
+        if: env.AX_RELEASED_RUNNER == ''
         working-directory: substrate
         run: |
           set -o pipefail
@@ -131,24 +142,24 @@ jobs:
           bash scripts/read-ax-worker-cache-evidence.sh "$KUBECTL_CONTEXT" "${AX_CACHE_FIXTURE_IMAGE#*@}" \
             > "$RUNNER_TEMP/cache-receipt/cache-events"
       - name: Cold pull and exercise the published AX Runner
-        if: env.AX_NIGHTLY_RUNNER != ''
+        if: env.AX_RELEASED_RUNNER != ''
         working-directory: substrate
         run: |
           set -o pipefail
           endpoint=$(kubectl --context "$KUBECTL_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
           [[ "$endpoint" =~ ^https://127\.0\.0\.1:[0-9]+$ ]]
-          log="$RUNNER_TEMP/cache-receipt/nightly-actor.log"
-          hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^TestReleasedNightlyRunner$' -count=1 2>&1 | tee "$log"
+          log="$RUNNER_TEMP/cache-receipt/${AX_RELEASE_CHANNEL}-actor.log"
+          hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^TestReleasedAxRunner$' -count=1 2>&1 | tee "$log"
           LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$log" |
-            grep -E '^--- PASS: TestReleasedNightlyRunner( |$)'
-      - name: Capture bounded Nightly pull evidence
-        if: always() && env.AX_NIGHTLY_RUNNER != ''
+            grep -E '^--- PASS: TestReleasedAxRunner( |$)'
+      - name: Capture bounded release pull evidence
+        if: always() && env.AX_RELEASED_RUNNER != ''
         run: |
-          digest=${AX_NIGHTLY_RUNNER#*@}
+          digest=${AX_RELEASED_RUNNER#*@}
           kubectl --context "$KUBECTL_CONTEXT" -n ate-system logs -l app=atelet -c atelet --limit-bytes=8388608 |
-            awk -v digest="$digest" 'index($0,digest) {print}' > "$RUNNER_TEMP/cache-receipt/nightly-pull.log"
+            awk -v digest="$digest" 'index($0,digest) {print}' > "$RUNNER_TEMP/cache-receipt/${AX_RELEASE_CHANNEL}-pull.log"
           bash scripts/read-ax-worker-cache-evidence.sh "$KUBECTL_CONTEXT" "$digest" \
-            > "$RUNNER_TEMP/cache-receipt/nightly-cache-events"
+            > "$RUNNER_TEMP/cache-receipt/${AX_RELEASE_CHANNEL}-cache-events"
       - name: Upload bounded evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
