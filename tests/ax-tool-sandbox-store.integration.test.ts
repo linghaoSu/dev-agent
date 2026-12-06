@@ -1,9 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { AxToolSandboxInvocation, planAxToolExecution } from "../apps/server/src/container-exec/ax-tool-sandbox-invocation.ts";
-import { sweepAxToolSandboxRetirement } from "../apps/server/src/container-exec/ax-tool-sandbox-retirement.ts";
-import { AxToolSandboxStore, type AxToolSandboxScope } from "../apps/server/src/container-exec/ax-tool-sandbox-store.ts";
+import { AxToolSandboxInvocation, planAxToolExecution } from "../apps/server/src/runtime/ax/tool/ax-tool-sandbox-invocation.ts";
+import { sweepAxToolSandboxRetirement } from "../apps/server/src/runtime/ax/tool/ax-tool-sandbox-retirement.ts";
+import { AxToolSandboxStore, type AxToolSandboxScope } from "../apps/server/src/runtime/ax/tool/ax-tool-sandbox-store.ts";
 import { planAxExecution } from "../packages/runner/src/ax/execution.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 import type { AxClient, AxTask, AxTaskRef } from "../packages/runner/src/ax/client.ts";

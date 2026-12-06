@@ -17,11 +17,11 @@ import { ensureTaskAxControlledBackend, prepareTaskAxControlledRuntime } from ".
 import { canStopUnconfirmedAxExecution, runAxExecution, stopOwnedAxExecution, stopUnconfirmedAxExecution } from "./execution/checkpoint.ts";
 import type { AxControlledBackendStopAdapter } from "./task/ax-controlled-backend-stop.ts";
 import { axControlClientOptions, axGuestClientOptions } from "./client-options.ts";
-import { AxToolSandboxInvocation } from "../../container-exec/ax-tool-sandbox-invocation.ts";
-import { sweepAxToolSandboxRetirement } from "../../container-exec/ax-tool-sandbox-retirement.ts";
-import { AxToolSandboxStore } from "../../container-exec/ax-tool-sandbox-store.ts";
+import { AxToolSandboxInvocation } from "./tool/ax-tool-sandbox-invocation.ts";
+import { sweepAxToolSandboxRetirement } from "./tool/ax-tool-sandbox-retirement.ts";
+import { AxToolSandboxStore } from "./tool/ax-tool-sandbox-store.ts";
 import { prepareAxWorkspaceExecution, readAxPreparedWorkspace } from "./workspace/ax-workspace.ts";
-import { createScopedAxToolRunner } from "../../container-exec/ax-tool.ts";
+import { createScopedAxToolRunner } from "./tool/ax-tool.ts";
 import { createAxRunner } from "./agent-runner.ts";
 
 /** Imported only for RUNNER_BACKEND=ax. No Docker runner is constructed. */

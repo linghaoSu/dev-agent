@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { AX_TOOL_BRIDGE, AX_TOOL_OUTPUT_MAX_BYTES, AX_TOOL_STREAM_MAX_BYTES } from "../apps/server/src/container-exec/ax-tool-bridge.ts";
+import { AX_TOOL_BRIDGE, AX_TOOL_OUTPUT_MAX_BYTES, AX_TOOL_STREAM_MAX_BYTES } from "../apps/server/src/runtime/ax/tool/ax-tool-bridge.ts";
 
 describe("dedicated AX tool bridge", () => {
   const executionId = "tool-10ef916e-b37f-4bb5-8409-d29ae1f696e5";

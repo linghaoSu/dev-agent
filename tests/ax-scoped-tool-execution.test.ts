@@ -7,9 +7,9 @@ import { createHash, randomUUID } from "node:crypto";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { createScopedAxToolRunner, READ_TOOL_OUTPUT, type ScopedAxToolRuntime } from "../apps/server/src/container-exec/ax-tool.ts";
+import { createScopedAxToolRunner, READ_TOOL_OUTPUT, type ScopedAxToolRuntime } from "../apps/server/src/runtime/ax/tool/ax-tool.ts";
 import type { ScopedAxToolRun } from "../apps/server/src/ports/container-exec.ts";
-import { toolBridgeCommand } from "../apps/server/src/container-exec/ax-tool-bridge.ts";
+import { toolBridgeCommand } from "../apps/server/src/runtime/ax/tool/ax-tool-bridge.ts";
 import type { AxTask } from "../packages/runner/src/ax/client.ts";
 
 const project = { id: 41, pathWithNamespace: "group/tool" };
