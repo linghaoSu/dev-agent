@@ -413,7 +413,17 @@ async function command(note: string, id: number, status: TaskStatus) {
   const expectAxPreview = Boolean(ax && playwright && issueImplementation);
   const frameUrl = `/api/tasks/${taskId}/playwright-preview.jpg`;
   const viewerHeaders = { cookie: viewerCookie, origin: config.publicBaseUrl, "sec-fetch-site": "same-origin" };
-  async function assertCancelledBrowserPlayback(task: Task) {
+  async function cancelAsOwner() {
+    const url = `/api/tasks/${taskId}/cancel`;
+    assert.equal((await app.inject({ method: "POST", url, headers: viewerHeaders })).statusCode, 403);
+    return app.inject({ method: "POST", url, headers: { ...viewerHeaders, cookie: ownerCookie } });
+  }
+  async function assertCancelledBrowserOutcome(task: Task) {
+    step = "verify-cancelled-browser-visibility";
+    assert.equal(task.status, "CANCELLED");
+    assert.equal(task.runOwner, undefined);
+    assert.deepEqual(git.drafts, []);
+    assert.equal((await app.inject({ url: frameUrl, headers: viewerHeaders })).statusCode, 404);
     step = "verify-cancelled-browser-artifacts";
     const detail = await app.inject({ url: `/api/tasks/${taskId}`, headers: { ...viewerHeaders, cookie: ownerCookie } });
     assert.equal(detail.statusCode, 200);
@@ -516,11 +526,7 @@ async function command(note: string, id: number, status: TaskStatus) {
           assert(processId);
           const guest = ax.backend.worker.guest;
           assert.equal((await guest.getProcess(execution.task, processId)).state, "PROCESS_STATE_RUNNING");
-          const cancelUrl = `/api/tasks/${taskId}/cancel`;
-          assert.equal((await app.inject({ method: "POST", url: cancelUrl, headers: viewerHeaders })).statusCode, 403);
-          const cancel = await app.inject({
-            method: "POST", url: cancelUrl, headers: { ...viewerHeaders, cookie: ownerCookie },
-          });
+          const cancel = await cancelAsOwner();
           console.log(`ax-issue-plan step=${step} cancel_http_status=${cancel.statusCode}`);
           if (cancel.statusCode !== 200) {
             const signal = AbortSignal.timeout(3_000);
@@ -594,10 +600,7 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-playwright-command" && !mount.RW));
         if (status === "CANCELLED") {
           step = "cancel-active-browser-task";
-          const url = `/api/tasks/${taskId}/cancel`;
-          const denied = await app.inject({ method: "POST", url, headers: viewerHeaders });
-          assert.equal(denied.statusCode, 403);
-          const cancelled = await app.inject({ method: "POST", url, headers: { ...viewerHeaders, cookie: ownerCookie } });
+          const cancelled = await cancelAsOwner();
           assert.equal(cancelled.statusCode, 200);
           assert.equal(cancelled.json().cancelled, true);
         } else {
@@ -625,11 +628,8 @@ async function command(note: string, id: number, status: TaskStatus) {
       step = "verify-cancelled-publisher-retirement";
       assert(previewPublisher);
       assert.equal(await ax.backend.worker.client.getTask(previewPublisher), undefined);
-      await assertCancelledBrowserPlayback(task);
-      step = "verify-cancelled-browser-visibility";
-      assert.equal((await app.inject({ url: frameUrl, headers: viewerHeaders })).statusCode, 404);
       assert.equal(await ax.backend.worker.db.axCredentialReservation.count({ where: { taskId } }), 0);
-      assert.deepEqual(git.drafts, []);
+      await assertCancelledBrowserOutcome(task);
       return task;
     }
     if (task.status === status) {
@@ -663,13 +663,13 @@ async function command(note: string, id: number, status: TaskStatus) {
           console.error(`docker-preview stage=${step} task_status=${task.status} browser_entered=${browserEntered} egress=${category}`);
         }
         assert(previewSeen);
-        assert.equal((await app.inject({ url: frameUrl, headers: viewerHeaders })).statusCode, 404);
         assert.deepEqual(await readdir(join(browserRoot, ".playwright-preview")), []);
         assert(browserRequests > 0);
         assert.equal(refusedBrowserRequests, 0, "The Docker socket must reject an off-policy origin before reaching the upstream");
         assert.deepEqual(await readdir(join(browserRoot, ".playwright-egress")), [],
           "Task cleanup must remove the egress socket and its directory");
-        if (status === "CANCELLED") await assertCancelledBrowserPlayback(task);
+        if (status === "CANCELLED") await assertCancelledBrowserOutcome(task);
+        else assert.equal((await app.inject({ url: frameUrl, headers: viewerHeaders })).statusCode, 404);
       }
       if (ax) {
         const checkpoint = task.runnerExecution;
@@ -1070,9 +1070,7 @@ async function verifyIssuePlan() {
       console.log("AX Issue Worker retired the cancelled publisher and retained protected playback");
     } else {
       step = "approve-before-live-cancellation";
-      const cancelled = await command("/plan approve", 103, "CANCELLED");
-      assert.equal(cancelled.runOwner, undefined);
-      assert.deepEqual(git.drafts, []);
+      await command("/plan approve", 103, "CANCELLED");
       console.log("Docker Issue Worker removed the cancelled browser and retained protected playback");
     }
   } else {
