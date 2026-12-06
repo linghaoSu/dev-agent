@@ -51,6 +51,37 @@ async function fixture() {
 }
 
 describe("AX public MR question admission", () => {
+  it("keeps an open AX terminal private from the owner's public comment", async () => {
+    const f = await fixture();
+    const { store } = f.request;
+    const owner = f.source.triggerActor!;
+    await store.updateTask(f.source.id, { payload: { ...(f.source.payload as Record<string, unknown>), runnerRoute: "ax" } });
+    await store.addLog(f.source.id, "stdout", "private-terminal-turn");
+    const opened = await store.createSession(f.source.id, "codex", undefined, new Date(Date.now() + 60_000).toISOString());
+    const bound = await store.bindSessionUser(f.source.id, owner.gitlabUserId, owner.username);
+    expect(bound).toMatchObject({ id: opened.id, status: "OPEN", gitlabUserId: owner.gitlabUserId });
+
+    await expect(queueAxPublicMrQuestion(f.request)).resolves.toEqual({ status: "ask_skipped", reason: "ax_session_active" });
+    expect(f.preflight).not.toHaveBeenCalled();
+    expect(f.enqueue).not.toHaveBeenCalled();
+    expect(f.createMergeRequestNote).toHaveBeenCalledOnce();
+    expect(f.createMergeRequestNote).toHaveBeenCalledWith(expect.objectContaining({
+      body: expect.stringContaining("只读取公开评审"),
+    }));
+    expect(f.createMergeRequestNote.mock.calls).not.toEqual(expect.arrayContaining([
+      [expect.objectContaining({ body: expect.stringContaining("private-terminal-turn") })],
+    ]));
+    expect(await store.getSession(f.source.id)).toEqual(bound);
+
+    await store.closeSession(f.source.id, opened.id, owner.gitlabUserId);
+    const queued = await queueAxPublicMrQuestion(f.request);
+    expect(queued.status).toBe("queued");
+    expect((await store.getTask(String(queued.taskId)))?.payload).toMatchObject({
+      axPublicMrQuestion: { reviewTaskId: f.source.id, gitlabUserId: owner.gitlabUserId },
+    });
+    expect(f.enqueue.mock.calls).toEqual([[queued.taskId]]);
+  });
+
   it("allows webhook redelivery after a temporary membership read failure", async () => {
     const f = await fixture();
     const readAccess = vi.mocked(f.request.userAuth.projectAccessLevel);
