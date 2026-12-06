@@ -12,7 +12,7 @@ import { AX_CONTROLLED_BACKEND_STOP_FIELD, assertAxControlledBackendStop } from 
 export { createTaskControlledStopAttestation, type TaskControlledStopAttestation } from "../../../task-controlled-retention.ts";
 
 type RetirementClient = Pick<AxClient, "deleteTask" | "getTask"> & Partial<Pick<AxClient, "retireStoppedTask">>;
-type SuspendClient = Pick<AxClient, "getTask" | "suspendTask">;
+type IdleSandboxClient = RetirementClient & Pick<AxClient, "suspendTask">;
 
 /**
  * A finished Task keeps its sandbox until the terminal TTL so its workspace
@@ -21,6 +21,8 @@ type SuspendClient = Pick<AxClient, "getTask" | "suspendTask">;
  * Suspend a finished one once nothing can still use it; controlled
  * stop and retirement resume or delete it as before. `settled` remembers
  * sandboxes already confirmed suspended or absent so each is read once.
+ * A completed private review question has a durable answer and no reusable
+ * workspace. Retire its sandbox during this sweep.
  *
  * There is no lower bound on the completion time: a Task that finished long
  * ago but whose execution exited only now (a workspace stage stopped by the
@@ -37,7 +39,7 @@ type SuspendClient = Pick<AxClient, "getTask" | "suspendTask">;
  * read on every sweep and suspended again if it is Running, and a read that
  * finds it not Running does not count against `max`.
  */
-export async function suspendIdleAxTaskSandboxes(db: PrismaClient, client: SuspendClient, input: {
+export async function suspendIdleAxTaskSandboxes(db: PrismaClient, client: IdleSandboxClient, input: {
   completedBefore: Date; routeOnlySettledBefore: Date; max: number; settled: Set<string>; suspendTimeoutMs: number; onError?: (error: unknown) => void;
 }): Promise<number> {
   const rows = await db.task.findMany({ where: {
@@ -45,11 +47,20 @@ export async function suspendIdleAxTaskSandboxes(db: PrismaClient, client: Suspe
     AND: [{ payloadJson: { path: ["runnerSandbox", "backend"], equals: "ax" } },
       { OR: [{ runnerExecutionJson: { path: ["phase"], equals: "prepared" } }, { runnerExecutionJson: { path: ["phase"], equals: "exited" } },
         { runnerExecutionJson: { equals: Prisma.AnyNull } }] }],
-  }, orderBy: [{ completedAt: "desc" }, { id: "asc" }], take: IDLE_SUSPEND_CANDIDATES + input.settled.size, select: { id: true } });
+  }, orderBy: [{ completedAt: "desc" }, { id: "asc" }], take: IDLE_SUSPEND_CANDIDATES + input.settled.size,
+  select: { id: true, status: true, privateReviewQuestion: true } });
   let suspended = 0, claims = 0;
-  for (const { id } of rows.filter(row => !input.settled.has(row.id))) {
+  for (const { id, status, privateReviewQuestion } of rows.filter(row => !input.settled.has(row.id))) {
     if (claims >= input.max) break;
     try {
+      if (privateReviewQuestion && status === "COMPLETED") {
+        const claimed = await claimAxSandboxRetirement(db, id, input.completedBefore);
+        if (claimed) {
+          claims++;
+          await deleteClaimedSandbox(db, client, claimed);
+        }
+        continue;
+      }
       const claimed = await claimAxSandboxIdleSuspend(db, id, input.completedBefore);
       if (!claimed) continue;
       const recheck = !claimed.task.runnerExecution && Date.parse(claimed.task.completedAt ?? "") >= input.routeOnlySettledBefore.getTime();

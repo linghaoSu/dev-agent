@@ -24,7 +24,7 @@ function fixture(overrides: { phase?: string; reservations?: number; sessions?: 
         if (where.id !== bag.row.id || where.runOwner !== bag.row.runOwner) return { count: 0 };
         Object.assign(bag.row, structuredClone(data)); return { count: 1 };
       },
-      findMany: async () => [{ id: taskId }] },
+      findMany: async () => [{ id: taskId, status: bag.row.status, privateReviewQuestion: bag.row.privateReviewQuestion }] },
     axCredentialReservation: { count: async () => bag.reservations },
     agentSession: { count: async () => bag.sessions }, axSessionRuntime: { count: async () => 0 },
   };
@@ -40,6 +40,19 @@ function fixture(overrides: { phase?: string; reservations?: number; sessions?: 
 }
 
 describe("AX idle Task sandbox suspend", () => {
+  it("retires a completed private question without taking a workspace snapshot", async () => {
+    const f = fixture();
+    f.bag.row.status = "COMPLETED";
+    f.bag.row.privateReviewQuestion = true;
+    f.bag.row.runnerExecutionJson.exitCode = 0;
+
+    expect(await suspendIdleAxTaskSandboxes(f.db, f.client, { ...f.window, settled: new Set() })).toBe(0);
+
+    expect(f.client.deleteTask).toHaveBeenCalledWith(f.ref);
+    expect(f.client.suspendTask).not.toHaveBeenCalled();
+    expect(f.bag.row.payloadJson).not.toHaveProperty("runnerSandbox");
+  });
+
   it("suspends a finished Task's running sandbox, restores its claim exactly and reads it only once", async () => {
     const f = fixture(), settled = new Set<string>();
     const before = { runOwner: f.bag.row.runOwner, runClaimUntil: f.bag.row.runClaimUntil };

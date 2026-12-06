@@ -798,7 +798,8 @@ integration("AX credential persistent PostgreSQL exclusion", () => {
     const client = {
       getTask: vi.fn(async (ref: { name: string }) => ({ status: { phase: phases.get(ref.name) } })),
       suspendTask: vi.fn(async (ref: { name: string }) => { phases.set(ref.name, "Suspended"); return { status: { phase: "Suspended" } }; }),
-    } as unknown as Pick<AxClient, "getTask" | "suspendTask">;
+      deleteTask: vi.fn(),
+    } as unknown as Pick<AxClient, "getTask" | "suspendTask" | "deleteTask">;
     const settled = new Set<string>();
     const sweep = () => suspendIdleAxTaskSandboxes(first as never, client, { completedBefore: new Date(Date.now() - 60_000),
       routeOnlySettledBefore: new Date(Date.now() - 30 * 60_000), max: 1, settled, suspendTimeoutMs: 1000 });
@@ -832,7 +833,8 @@ integration("AX credential persistent PostgreSQL exclusion", () => {
     const client = {
       getTask: vi.fn(async (ref: { name: string }) => ({ status: { phase: phases.get(ref.name) } })),
       suspendTask: vi.fn(async (ref: { name: string }) => { phases.set(ref.name, "Suspended"); return { status: { phase: "Suspended" } }; }),
-    } as unknown as Pick<AxClient, "getTask" | "suspendTask">;
+      deleteTask: vi.fn(),
+    } as unknown as Pick<AxClient, "getTask" | "suspendTask" | "deleteTask">;
     const settled = new Set<string>();
     const sweep = () => suspendIdleAxTaskSandboxes(first as never, client, { completedBefore: new Date(Date.now() - 60_000),
       routeOnlySettledBefore: new Date(Date.now() - 30 * 60_000), max: 1, settled, suspendTimeoutMs: 1000 });

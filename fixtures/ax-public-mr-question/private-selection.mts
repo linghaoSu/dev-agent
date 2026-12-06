@@ -13,8 +13,9 @@ import { createCredentialResolverCache } from "../../apps/server/src/credential-
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { createModulePorts } from "../../apps/server/src/module-ports.ts";
 import { composePrivateReviewQuestions } from "../../apps/server/src/modules/review-view/private-question-composition.ts";
-import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
+import { suspendIdleAxTaskSandboxes } from "../../apps/server/src/runtime/ax/task/retention.ts";
 import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { createWorkerPreparationDependencies } from "../../apps/server/src/worker.ts";
@@ -199,7 +200,14 @@ try {
   const ordinary = JSON.stringify([task, await store.getLogs(taskId), await store.getPromptBlocks(taskId)]);
   assert(!ordinary.includes(question) && !ordinary.includes(answer) && !ordinary.includes("privateOld"));
   assert.equal(writes, 0);
-  console.log("ax-private-review-selection old_side=verified stale_head=rejected owner_only=verified request_replay=once credential_released=verified");
+  const cutoff = await databaseClock(backend.worker.db);
+  await suspendIdleAxTaskSandboxes(backend.worker.db, backend.worker.client, { completedBefore: cutoff,
+    routeOnlySettledBefore: cutoff, max: 10, settled: new Set(), suspendTimeoutMs: config.ax!.timeoutMs });
+  assert.equal(await backend.worker.client.getTask(checkpoint.execution.task), undefined);
+  const retired = await store.getTask(taskId);
+  assert(retired && !retired.runnerExecution && !(retired.payload as { runnerSandbox?: unknown }).runnerSandbox);
+  assert.equal((await read(owner.id))[0]?.answer, answer);
+  console.log("ax-private-review-selection old_side=verified stale_head=rejected owner_only=verified request_replay=once credential_released=verified sandbox_retired=verified");
 } finally {
   await worker.shutdown(5_000);
   await queue.close();
