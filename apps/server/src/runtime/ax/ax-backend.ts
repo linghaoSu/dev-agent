@@ -26,6 +26,7 @@ import { sweepAxToolSandboxRetirement } from "./tool/ax-tool-sandbox-retirement.
 import { AxToolSandboxStore } from "./tool/ax-tool-sandbox-store.ts";
 import { prepareAxWorkspaceExecution, readAxPreparedWorkspace } from "./workspace/ax-workspace.ts";
 import { createScopedAxToolRunner } from "./tool/ax-tool.ts";
+import { startAxWorkerTask } from "./execution/worker-task-start.ts";
 import { createAxRunner } from "./agent-runner.ts";
 
 /** Imported only for RUNNER_BACKEND=ax. No Docker runner is constructed. */
@@ -115,6 +116,7 @@ export async function createAxBackend(
     const worker: NonNullable<WorkerPreparationDependencies["ax"]> = {
       db, client, guest, atespace: config.ax.atespace, image: config.ax.image,
       workerOptIn: config.ax.workerOptIn,
+      startTask: (input) => startAxWorkerTask(store, config, worker, input),
       cancelSavedProcess: async (taskId, expectedRevision) => {
         // Cleanup may have advanced the checkpoint since the watcher detached.
         // Only the observed terminal revision can supply the remote identity.

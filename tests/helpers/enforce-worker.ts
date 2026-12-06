@@ -54,6 +54,12 @@ export async function createEnforceWorker(
   reporter?: GitLabReporter,
   preparation: WorkerPreparationDependencies & HoverPrewarmTestHook & HarvestGitLabTestHook & ProfileOutputFilterTestHook = {},
 ): Promise<Worker> {
+  for (const ax of [preparation.ax, preparation.axRollout]) {
+    if (ax && !ax.startTask) {
+      const { startAxWorkerTask } = await import("../../apps/server/src/runtime/ax/execution/worker-task-start.ts");
+      ax.startTask = (input) => startAxWorkerTask(store, config, ax, input);
+    }
+  }
   if (!("reviewLifecycle" in preparation)) preparation.reviewLifecycle = defaultReviewLifecycle(store, config, preparation);
   if (!("reviewContext" in preparation)) preparation.reviewContext = defaultReviewPromptContext(store, config, preparation);
   // M8c-1: the composition root's MR lifecycle hooks, as index.ts passes them (a review or fix start, a bot push).

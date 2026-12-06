@@ -13,6 +13,7 @@ import type { ModulePorts } from "./ports/capability-module.ts";
 import type { TaskExecutionCleanup } from "./ports/task-execution-cleanup.ts";
 import type { ControlledTaskExecution } from "./ports/controlled-task-execution.ts";
 import type { TaskExecutionCancellation } from "./ports/task-execution-cancellation.ts";
+import type { TaskExecutionStart } from "./ports/task-execution-start.ts";
 import type { RetainedReviewExecutionRecovery, SavedTaskExecutionRecovery } from "./ports/task-execution-recovery.ts";
 import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
 import type { ReviewLifecycleHooks } from "./ports/review-lifecycle.ts";
@@ -309,7 +310,7 @@ export interface WorkerActorWriteAuth extends ActorWriteAuthResolver {
  * AX runtime handed to the Worker by `createAxBackend` (RUNNER_BACKEND=ax only).
  * Type-only imports: nothing here loads an AX module into a Docker deployment.
  */
-export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionRecovery & TaskExecutionCleanup & {
+export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionRecovery & TaskExecutionCleanup & TaskExecutionStart & {
   guest: import("@ci-agent/runner/src/ax/guest.ts").AxGuestClient;
   db: Parameters<typeof import("./runtime/ax/credentials/ax-credential-reservation.ts").acquireAxCredentialReservation>[0];
   // getTask / suspendTask: a review view reads its review's history in the review's sandbox, resuming and suspending it
@@ -2059,55 +2060,15 @@ export class Worker {
                 },
                 assertRunnable: async () => { await this.ensureTaskRunnableForRunner(executionTask, runOwner); await this.assertCredentialResolutionStillUsable(executionTask, routableCredential); } });
             }
-            const { isAxProviderRoute, runTaskAxNativeAgent, runTaskAxProviderAgent, taskAxAgentExecutionId } = await import("./runtime/ax/execution/ax-task-agent.ts");
-            // phase2 2.8 N4: a credential row's Copilot or custom gateway route runs on the provider path (no native
-            // reservation, no native credential file); the recorded route decides, so a recovered attempt keeps its path.
-            const agentTaskRef = (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(executionTask);
-            const nativeProvider = !isAxProviderRoute(providerResolvedFromTask(executionTask));
-            const nativePolicy = nativeProvider ? options.playwrightBrowser : undefined;
-            const resumingNativeAgent = executionTask.runnerExecution?.execution.executionId ===
-              taskAxAgentExecutionId(executionTask.id, axStage?.stage ?? "initial");
-            const browserInput = { store: this.store, ax, config: this.config, taskId: executionTask.id, runOwner,
-              agent: agentTaskRef, signal: options.abortSignal };
-            const browser = nativeProvider && resumingNativeAgent && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION"
-              ? await (await import("./runtime/ax/worker-browser.ts")).resumeWorkerAxBrowser(browserInput)
-              : nativePolicy
-                ? await (await import("./runtime/ax/worker-browser.ts")).startWorkerAxBrowser({ ...browserInput, policy: nativePolicy })
-                : undefined;
-            const browserToken = browser?.env.CI_AGENT_PLAYWRIGHT_TOKEN;
-            const nativeOptions = nativePolicy
-              ? { ...options, playwrightBrowser: undefined, env: { ...options.env, ...browser?.env } }
-              : options;
-            let axRun: number;
-            try {
-              axRun = !nativeProvider
-                ? await runTaskAxProviderAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
-                  taskRef: agentTaskRef, taskId: executionTask.id, runOwner, stage: axStage?.stage ?? "initial", options, tokenPhase: axStage?.tokenPhase,
-                  onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); }, ...(roundOutput ? { onOutput: roundOutput } : {}),
-                  privateFiles: (axStage?.files ?? axFiles)?.privateFiles, ...(axAskRecovery ? { resumeExecution: axAskRecovery } : {}),
-                  timeoutMs: ax.timeoutMs, redactor: state.persistRedactor,
-                  // A custom gateway's real upstream key (providerLaunch.redactSecrets): it must not reach the sandbox.
-                  withheldSecrets: providerLaunch.redactSecrets ?? [] })
-                : await runTaskAxNativeAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
-                  taskRef: agentTaskRef, taskId: executionTask.id, runOwner, stage: axStage?.stage ?? "initial", options: nativeOptions, tokenPhase: axStage?.tokenPhase,
-                  onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); }, ...(roundOutput ? { onOutput: roundOutput } : {}),
-                  injection, privateFiles: (axStage?.files ?? axFiles)?.privateFiles, ...(axAskRecovery ? { resumeExecution: axAskRecovery } : {}),
-                  ...(freshAxAsk ? { evidenceOnly: true } : {}),
-                  timeoutMs: ax.timeoutMs, redactor: browserToken ? composeRedactors(state.persistRedactor,
-                    createTaskRedactor({ secrets: [browserToken], patterns: false })) : state.persistRedactor });
-            } catch (error) {
-              await browser?.complete(false).catch((cleanupError) => {
-                sink("system", `AX browser recording finalization failed: ${state.persistRedactor.redact(messageFromError(cleanupError))}`);
-              });
-              throw error;
-            }
-            if (browser) {
-              await browser.complete(!options.abortSignal?.aborted);
-            } else if (nativeProvider && executionTask.runnerExecution && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
-              await (await import("./runtime/ax/worker-browser.ts")).recoverWorkerAxBrowser({
-                store: this.store, ax, config: this.config, taskId: executionTask.id, runOwner,
-              });
-            }
+            const axRun = await ax.startTask({
+              task: executionTask, runOwner, stage: axStage?.stage ?? "initial", options, injection,
+              privateFiles: (axStage?.files ?? axFiles)?.privateFiles, resumeExecution: axAskRecovery,
+              ...(freshAxAsk ? { evidenceOnly: true } : {}),
+              tokenPhase: axStage?.tokenPhase, withheldSecrets: providerLaunch.redactSecrets ?? [],
+              redactor: state.persistRedactor, onOutput: roundOutput,
+              onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); },
+              onBrowserCleanupError: (message) => sink("system", `AX browser recording finalization failed: ${message}`),
+            });
             if (capturedOutput && captured) {
               // One by one: a spread of many short chunks would exceed the engine's argument limit (!662 review).
               for (const entry of capturedOutput.entries()) captured.push(entry);
