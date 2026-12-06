@@ -1187,7 +1187,7 @@ async function verifyDockerRebase() {
   while (!finishedTasks.has(taskId)) await sleep(250, undefined, { signal: deadline });
   const task = await store.getTask(taskId);
   assert(task);
-  if (task.status !== "COMPLETED" || savedRunnerRoute(task) !== "docker") {
+  if (task.status !== "COMPLETED" || !task.containerId) {
     const logs = await store.getLogs(taskId);
     const diagnostics = logs.filter(log => log.stream === "system" || log.stream === "stderr").slice(-8).map(log =>
       log.message.replaceAll(user.accessToken, "[fixture credential]").replaceAll(config.gitlabToken, "[fixture credential]").slice(0, 240));
@@ -1195,9 +1195,15 @@ async function verifyDockerRebase() {
       route: savedRunnerRoute(task), status: task.status, reportStatus: task.reportStatus, diagnostics,
     }));
   }
-  assert.equal(savedRunnerRoute(task), "docker");
   assert.equal(task.trigger, "CI_REBASE");
   assert.equal(task.status, "COMPLETED");
+  step = "docker-rebase-placement";
+  assert.notEqual(savedRunnerRoute(task), "ax");
+  assert(task.containerId);
+  const containerImage = execFileSync("docker", ["container", "inspect", "--format", "{{.Image}}", task.containerId], {
+    encoding: "utf8",
+  }).trim();
+  assert.equal(containerImage, image);
   step = "docker-rebase-push";
   const pushed = git.revision("feature");
   assert.equal(git.targetRevision("main"), git.targetHead);
