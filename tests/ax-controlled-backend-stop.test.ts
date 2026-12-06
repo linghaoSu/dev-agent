@@ -5,7 +5,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertAxControlledBackendStop, stopAxCancelledPristineBootstrap, type AxBackendStopReceipt,
-  type AxControlledBackendStopAdapter } from "../apps/server/src/ax-controlled-backend-stop.ts";
+  type AxControlledBackendStopAdapter } from "../apps/server/src/runtime/ax/task/ax-controlled-backend-stop.ts";
 import { axMergeRequestWriterKey, axNativeCredentialKey } from "../apps/server/src/ax-credential-keys.ts";
 import { PrismaTaskControlStore, taskControlHash } from "../apps/server/src/task-control.ts";
 import { prepareControlledRuntime, CONTROLLED_BOOTSTRAP_FAILURE_PINS } from "../apps/server/src/task-control-runtime.ts";
@@ -213,7 +213,7 @@ describe("cancelled pristine AX backend stop", () => {
 
   it("loads the production ESM entry without a retention/Prisma initialization cycle", () => {
     const imported = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
-      "await import('./apps/server/src/ax-controlled-backend-stop.ts')"], { cwd: path.resolve(import.meta.dirname, ".."), env: {}, timeout: 10_000, encoding: "utf8" });
+      "await import('./apps/server/src/runtime/ax/task/ax-controlled-backend-stop.ts')"], { cwd: path.resolve(import.meta.dirname, ".."), env: {}, timeout: 10_000, encoding: "utf8" });
     expect(imported.error).toBeUndefined(); expect(imported.status, imported.stderr).toBe(0);
   });
 });
