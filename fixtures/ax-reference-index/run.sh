@@ -18,6 +18,8 @@ readonly runner=ghcr.io/linghaosu/dev-agent-runner@sha256:6e97d40c77eb98bb42ee6d
 readonly ax_guest=ghcr.io/linghaosu/dev-agent-ax-runner@sha256:c61c0cbcd83405e643f52162866174d0b0d1d2ee79c3405034715e127add3e63
 docker build --platform linux/amd64 --build-arg "RUNNER_IMAGE=$runner" --build-arg "AX_GUEST_IMAGE=$ax_guest" \
   -t "$registry:fixture" "$out/image"
+docker run --rm --network none --entrypoint /usr/local/bin/node "$registry:fixture" \
+  /opt/reference-index/preparer-startup.mjs
 docker run --rm --network none --read-only \
   --mount "type=bind,source=$out/image,target=/mnt/ate-reference,readonly" \
   --tmpfs /mnt/ate-reference-output:rw \

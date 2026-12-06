@@ -53,9 +53,13 @@ replace_once(
 		return
 	}''',
     '''	if len(os.Args) == 2 && os.Args[1] == "prepare-reference" {
+		task, err := os.ReadFile("/opt/reference-index/preparer-task.json")
+		if err != nil {
+			log.Fatalf("reading the reference Guest fixture task: %v", err)
+		}
 		guest := exec.Command("/opt/reference-index/ax-task-runner", "--port", "18081")
 		guest.Dir = "/workspace"
-		guest.Env = append(os.Environ(), "AX_WORKSPACES_YAML=", `AX_TASK_YAML={"metadata":{"name":"preparer","atespace":"fixture"},"spec":{"image":"fixture"},"status":{"phase":"Running"}}`)
+		guest.Env = append(os.Environ(), "AX_WORKSPACES_YAML=", "AX_TASK_YAML="+string(task))
 		guest.Stdout, guest.Stderr = os.Stdout, os.Stderr
 		if err := guest.Start(); err != nil {
 			log.Fatalf("starting the reference Guest: %v", err)

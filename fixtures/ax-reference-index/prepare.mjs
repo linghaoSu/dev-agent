@@ -77,4 +77,6 @@ writeFileSync(join(trees, "identity.json"), JSON.stringify({
   source: Object.fromEntries(Object.keys(commits).map(side => [side, hashed(readFileSync(join(trees, side, "packages/api/index.ts")))])),
 }));
 for (const name of ["ci-agent-code-index.mjs", "ci-agent-hover-ts.mjs"]) copyFileSync(join("docker", name), join(destination, "image", name));
-for (const name of ["index.mjs", "Dockerfile"]) copyFileSync(join("fixtures/ax-reference-index", name), join(destination, "image", name));
+for (const name of ["index.mjs", "Dockerfile", "preparer-task.json", "preparer-startup.mjs"]) {
+  copyFileSync(join("fixtures/ax-reference-index", name), join(destination, "image", name));
+}
