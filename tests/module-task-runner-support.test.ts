@@ -31,6 +31,25 @@ const registry = createTaskHandlerRegistry([
 const refusing = async () => ({ status: "rejected" as const, reason: REASON });
 
 describe("the module task port's runner environment check (phase 2 2.0 E2b-2)", () => {
+  it.each(["PROFILE_HARVEST", "PROFILE_CHANGE_NOTICE"] as const)("pins the admitted %s task to its project revision", async trigger => {
+    const store = new InMemoryStore();
+    const firstSha = "a".repeat(40);
+    const gitlabProject = { id: project.id, path_with_namespace: project.pathWithNamespace, default_branch: "trunk" };
+    const gitlab = {
+      getProject: vi.fn(async () => gitlabProject),
+      getBranchHeadSha: vi.fn().mockResolvedValueOnce(firstSha).mockResolvedValue("b".repeat(40)),
+    };
+    const port = taskEnqueuePort({ store, projectSnapshot: { config: { runnerBackend: "docker", axProjects: [String(project.id)] }, gitlab } });
+    const taskRequest = { ...request, trigger };
+    const created = await port.create(taskRequest);
+    expect(created).toMatchObject({ created: true, task: { headSha: firstSha, project: { ...project, defaultBranch: "trunk" } } });
+    expect(gitlab.getBranchHeadSha).toHaveBeenCalledWith(project.id, "trunk");
+    expect(await port.create(taskRequest)).toMatchObject({ created: false, existing: { headSha: firstSha } });
+    gitlab.getProject.mockResolvedValueOnce({ ...gitlabProject, path_with_namespace: "group/other" });
+    expect(await port.create({ ...taskRequest, dedupeKey: "other" })).toMatchObject({ created: false, refused: expect.any(String) });
+    expect(gitlab.getBranchHeadSha).toHaveBeenCalledTimes(2);
+  });
+
   it("refuses without touching the store, and creates as before without a check", async () => {
     const store = new InMemoryStore();
     const tryCreateTask = vi.spyOn(store, "tryCreateTask");
