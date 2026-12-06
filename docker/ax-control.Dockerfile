@@ -14,6 +14,7 @@ COPY scripts/ax-patches/0004-native-auth-worker-opt-in.patch /build/native-auth-
 COPY scripts/ax-patches/0005-task-worker-opt-in.patch /build/task-worker-opt-in.patch
 COPY scripts/ax-patches/0006-confirm-cancelled-resume.patch /build/confirm-cancelled-resume.patch
 COPY scripts/ax-patches/0007-pinned-actor-template.patch /build/pinned-actor-template.patch
+COPY scripts/ax-patches/0008-retain-task-on-template-cleanup-failure.patch /build/template-cleanup.patch
 COPY scripts/substrate-patches/0001-terminate-never-started-actor.patch /build/substrate-cleanup.patch
 COPY scripts/substrate-patches/0004-strict-backend-stop.patch /build/substrate-strict.patch
 COPY scripts/substrate-patches/0007-data-tag-borrow-fence.patch /build/substrate-borrow-fence.patch
@@ -53,6 +54,7 @@ RUN go mod init ci-agent.local/ax-control \
     && git -C /build/ax-source apply --check /build/confirm-cancelled-resume.patch \
     && git -C /build/ax-source apply /build/confirm-cancelled-resume.patch \
     && git -C /build/ax-source apply /build/pinned-actor-template.patch \
+    && git -C /build/ax-source apply /build/template-cleanup.patch \
     && go mod edit -replace=github.com/google/ax=./ax-source \
     && go mod edit -replace=github.com/agent-substrate/substrate=./substrate-source \
     && go mod download github.com/google/uuid \
