@@ -742,16 +742,17 @@ export class Worker {
     };
   }
 
-  private redactorFor(extraSecrets: Array<string | undefined>): SecretRedactor {
-    const extras = extraSecrets.filter((secret): secret is string => Boolean(secret));
-    return extras.length === 0
-      ? this.baseRedactor
-      : createSecretRedactor([
-        this.config.gitlabToken,
-        this.config.providerProxyToken,
-        ...secretIntegrationValues(this.config.integrationParams),
-        ...extras,
-      ]);
+  private taskRedactionSecrets(extras: Array<string | undefined>): string[] {
+    return [
+      this.config.gitlabToken,
+      this.config.providerProxyToken,
+      ...secretIntegrationValues(this.config.integrationParams),
+      ...extras,
+    ].filter((secret): secret is string => Boolean(secret));
+  }
+
+  private redactorFor(extras: Array<string | undefined>): SecretRedactor {
+    return extras.length === 0 ? this.baseRedactor : createSecretRedactor(this.taskRedactionSecrets(extras));
   }
 
   /**
@@ -2162,7 +2163,14 @@ export class Worker {
             issuedToken && options.env?.OPENAI_API_KEY === issuedToken ? state.persistRedactor : undefined;
           return this.runner.executePromptInContainer({ ...options, containerName,
             bindEngineExec: coldReview,
-            ...(receiptRedactor ? { receiptRedactor } : {}),
+            ...(receiptRedactor ? {
+              receiptRedactor,
+              receiptRedaction: {
+                secrets: this.taskRedactionSecrets([...state.actorTokensForRedaction, ...state.credentialSecretsForRedaction]),
+                patterns: patternRedactionEnabled(this.config),
+              },
+              detachCaptureOnAbort: () => this.axShuttingDown && !state.runnerCancellationObserved,
+            } : {}),
             beforeRetainedDispatch: async ({ containerId, imageId, engine }) => {
               const current = await this.ensureTaskRunnableForRunner(launchTask, runOwner);
               return Boolean(workspacePath && headSha && current.containerId === containerName &&

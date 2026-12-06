@@ -23,6 +23,21 @@ services:
       timeout: 5s
       retries: 5
 
+  docker-capture:
+    image: ${SERVER_IMAGE:?SERVER_IMAGE is required}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    working_dir: /app/apps/server
+    command: ["node", "--import", "tsx", "src/runtime/docker/retained-exec-capture-service.ts"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      WORKSPACE_ROOT: ${WORKSPACE_ROOT:-/opt/fe-agent/workspaces}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${WORKSPACE_ROOT:-/opt/fe-agent/workspaces}:${WORKSPACE_ROOT:-/opt/fe-agent/workspaces}
+
   server:
     image: ${SERVER_IMAGE:?SERVER_IMAGE is required}
     restart: unless-stopped

@@ -41,6 +41,8 @@ Keep the previous image references and check migration compatibility before
 rolling back. Replacing application images alone does not undo a database
 migration.
 
+The `docker-capture` service uses the server image and keeps eligible Docker review executions attached while the `server` container restarts. When restarting only the API, restart the `server` service so the capture process can finish and write its private receipt. Both services share the existing workspace mount.
+
 ### Daily test images
 
 GitHub Actions schedules a build from `main` at 02:17 Asia/Shanghai every day.

@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/docker-retained-worker.yml'
       - 'fixtures/docker-retained-worker/**'
+      - 'docker/server.Dockerfile'
+      - 'deploy/docker-compose.yml'
       - 'fixtures/docker-issue-plan/gitlab.mts'
       - 'tests/helpers/enforce-worker.ts'
       - 'tests/helpers/enforce-fixture.ts'
@@ -26,6 +28,7 @@ on:
       - 'apps/server/src/task-control-runtime.ts'
       - 'apps/server/src/runtime/docker/retained-exec-receipt.ts'
       - 'apps/server/src/runtime/docker/retained-exec-assembly.ts'
+      - 'apps/server/src/runtime/docker/retained-exec-capture*.ts'
       - 'apps/server/src/runtime/docker/retained-exec-consumption.ts'
       - 'apps/server/src/runtime/docker/retained-review-transcript.ts'
       - 'apps/server/src/reconciliation.ts'
@@ -54,6 +57,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:
+      FIXTURE_SERVER_IMAGE: dev-agent-retained-server:${{ github.sha }}
       FIXTURE_RUNNER_IMAGE: ghcr.io/linghaosu/dev-agent-runner@sha256:6e97d40c77eb98bb42ee6de032f66992ea54b14cb9cc568e0dbe1c54cd6d814b
     services:
       postgres:
@@ -81,6 +85,8 @@ jobs:
           pnpm --filter @ci-agent/server prisma:generate
           pnpm --filter @ci-agent/server exec prisma migrate deploy
           docker pull --platform linux/amd64 "$FIXTURE_RUNNER_IMAGE"
+      - name: Build the server image for container replacement
+        run: docker build --tag "$FIXTURE_SERVER_IMAGE" --file docker/server.Dockerfile .
       - name: Observe a second Worker claim against an ordinary retained execution
         env:
           DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
