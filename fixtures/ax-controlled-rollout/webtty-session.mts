@@ -286,8 +286,8 @@ export async function verifyHostedWebtty(input: {
     const detail = await get(endpoint, owner);
     assert.equal(detail.status, 200);
     assert.equal((await detail.json()).task.id, taskId);
-    const post = (operation: string, body: object) => fetch(new URL(`${endpoint}/session/${operation}`, origin), {
-      method: "POST", headers: { ...headers, Cookie: owner, "Content-Type": "application/json" },
+    const post = (operation: string, body: object, cookie = owner) => fetch(new URL(`${endpoint}/session/${operation}`, origin), {
+      method: "POST", headers: { ...headers, Cookie: cookie, "Content-Type": "application/json" },
       body: JSON.stringify(body), signal: AbortSignal.timeout(20_000),
     });
     async function openFailure(response: Response) {
@@ -312,8 +312,8 @@ export async function verifyHostedWebtty(input: {
     assert.deepEqual(await note.json(), { count: 1, taskLink: taskId, completed: true });
     console.log("WebTTY fixture: one real GitLab reporter write, REPORTED and original source claim cleared");
 
-    async function open() {
-      const response = await post("open", {});
+    async function open(cookie = owner, gitlabUserId = 1) {
+      const response = await post("open", {}, cookie);
       if (response.status !== 200) {
         throw new Error(`Authorized AX Session open returned ${response.status} (${await openFailure(response)})`);
       }
@@ -321,7 +321,7 @@ export async function verifyHostedWebtty(input: {
       assert.equal(session.status, "OPEN");
       const row = await db.agentSession.findUniqueOrThrow({ where: { id: session.id } });
       assert.equal(row.taskId, taskId);
-      assert.equal(row.gitlabUserId, 1);
+      assert.equal(row.gitlabUserId, gitlabUserId);
       opened = row;
       return row;
     }
@@ -524,6 +524,28 @@ export async function verifyHostedWebtty(input: {
     const reconnect = attach(owner);
     assert.equal(await until("expired Session refuses reconnect", reconnect.closeCode), 4404);
     console.log("WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified");
+
+    const expiredSessionId = row.id;
+    row = await open(other, 2);
+    assert.notEqual(row.id, expiredSessionId);
+    const replacement = attach(other);
+    const replacementProcess = await resize(replacement, 100, 33);
+    assert.notEqual(replacementProcess.execution.task.name, expiryProcess.execution.task.name);
+    const previousOwner = attach(owner);
+    assert.equal(await until("previous owner refused by the replacement Session", previousOwner.closeCode), 4403);
+    terminalInput = { processId: replacementProcess.processId, task: replacementProcess.execution.task };
+    const replacementScreen = await until("replacement native screen", () => {
+      if (showsTrust(replacement)) return "trust";
+      if (replacement.hasVisibleText(composer)) return "ready";
+    }, 45_000);
+    if (replacementScreen === "trust") await trustSyntheticWorkspace(replacement);
+    await until("replacement Codex composer", () => replacement.hasVisibleText(composer) || undefined, 45_000);
+    assert(!replacement.hasReply("WEBTTY_FIXTURE_RESPONSE"), "Replacement exposed the previous user's native reply");
+    exitedBeforeDelete = false;
+    expectedExit = { task: replacementProcess.execution.task, processId: replacementProcess.processId };
+    assert.equal((await post("close", { sessionId: row.id }, other)).status, 200);
+    await requireCleanup(row.id);
+    console.log("WebTTY fixture: replacement owner reached the native composer without the previous owner's history, and cleanup completed");
   } catch (error) {
     if (opened) {
       const sessionId = opened.id;
