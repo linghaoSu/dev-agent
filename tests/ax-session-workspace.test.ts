@@ -67,6 +67,14 @@ describe("AX Session workspace initialization", () => {
         findUnique: async () => row,
         create: async ({ data }: { data: Row }) => (row = structuredClone(data)),
         update: async ({ data }: { data: Partial<Row> }) => Object.assign(row!, structuredClone(data)),
+        updateMany: async ({ where, data }: {
+          where: { sessionId: string; runOwner: string; session?: { status: string } }; data: Partial<Row>;
+        }) => {
+          if (!row || row.sessionId !== where.sessionId || row.runOwner !== where.runOwner ||
+              (where.session && session.status !== where.session.status)) return { count: 0 };
+          Object.assign(row, data);
+          return { count: 1 };
+        },
       },
       agentLog: { create: async ({ data }: { data: unknown }) => { logs.push(data); return data; } },
     };

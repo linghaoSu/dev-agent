@@ -178,8 +178,12 @@ export async function prepareAxSessionWorkspace(input: {
   } finally {
     clearInterval(heartbeat);
     await renewal;
-    // No destination RPC followed a failed preflight. Allow a new owner to retry without waiting for the lease.
-    if (preflightFailed) await input.db.axSessionRuntime.updateMany({ where: { sessionId: claim.sessionId, runOwner: claim.runOwner },
-      data: { runClaimUntil: new Date(0) } }).catch(() => {});
+    // After an abort, hand a closed Session to reconciliation without waiting for the old lease.
+    // A failed preflight can also release an open Session because no destination RPC ran.
+    if (preflightFailed || signal.aborted) await input.db.axSessionRuntime.updateMany({
+      where: { sessionId: claim.sessionId, runOwner: claim.runOwner,
+        ...(preflightFailed ? {} : { session: { status: "CLOSED" } }) },
+      data: { runClaimUntil: new Date(0) },
+    }).catch(() => {});
   }
 }
