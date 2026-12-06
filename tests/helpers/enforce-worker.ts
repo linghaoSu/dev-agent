@@ -63,6 +63,11 @@ export async function createEnforceWorker(
       const { createAxRoundHistoryReader } = await import("../../apps/server/src/runtime/ax/session/round-history.ts");
       ax.readRoundSessionHistory = createAxRoundHistoryReader(store, ax.guest);
     }
+    if (ax && !ax.readReviewSourceSessionHistory) {
+      const { createAxReviewSourceHistoryReader } = await import("../../apps/server/src/runtime/ax/session/source-review-history.ts");
+      ax.readReviewSourceSessionHistory = input => createAxReviewSourceHistoryReader({ db: ax.db, client: ax.client, guest: ax.guest,
+        store, timeoutMs: ax.timeoutMs }, ax.workspaceConfig.gitlabToken)(input);
+    }
   }
   if (!("reviewLifecycle" in preparation)) preparation.reviewLifecycle = defaultReviewLifecycle(store, config, preparation);
   if (!("reviewContext" in preparation)) preparation.reviewContext = defaultReviewPromptContext(store, config, preparation);
