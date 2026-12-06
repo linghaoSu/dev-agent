@@ -5,6 +5,7 @@ export interface PromoteCodexExecSessionInput {
   codexHome?: string;
   cwd: string;
   binding?: CodexExecSessionBinding;
+  expectedBinding?: CodexExecSessionBinding;
 }
 
 export type PromoteCodexExecSessionResult =
@@ -82,6 +83,9 @@ export async function promoteLatestCodexExecSession(
     const rest = newlineIndex >= 0 ? raw.slice(newlineIndex) : "";
     const parsed = parseSessionMeta(firstLine);
     if (!isPromotableCodexExecSession(parsed, input.cwd)) {
+      continue;
+    }
+    if (input.expectedBinding && !bindingsMatch(sessionBinding(parsed), input.expectedBinding, true)) {
       continue;
     }
 
@@ -239,13 +243,13 @@ function sessionBinding(meta: CodexSessionMetaLine): CodexExecSessionBinding {
  */
 const OPTIONAL_MATCH_KEYS = new Set<string>(["credentialId"]);
 
-function bindingsMatch(actual: CodexExecSessionBinding, expected: CodexExecSessionBinding): boolean {
+function bindingsMatch(actual: CodexExecSessionBinding, expected: CodexExecSessionBinding, strict = false): boolean {
   const normalizedActual = compactBinding(actual);
   const normalizedExpected = compactBinding(expected);
   return Object.entries(normalizedExpected).every(([key, expectedValue]) => {
     const actualScalar = bindingScalar(normalizedActual[key as keyof CodexExecSessionBinding]);
     const expectedScalar = bindingScalar(expectedValue);
-    if (OPTIONAL_MATCH_KEYS.has(key)) {
+    if (!strict && OPTIONAL_MATCH_KEYS.has(key)) {
       // 与 nativeResumeBindingInvalidReason 同语义：缺键视为「未知」，不是「不同」。
       return !actualScalar || !expectedScalar || actualScalar === expectedScalar;
     }

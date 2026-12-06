@@ -11,7 +11,7 @@ import {
   writeCapabilitiesFile,
 } from "./artifacts/pin.ts";
 import type { ArtifactWorkspaceCapabilities } from "./artifacts/types.ts";
-import { promoteLatestCodexExecSession } from "./agents/codex/session-history.ts";
+import { promoteLatestCodexExecSession, type CodexExecSessionBinding } from "./agents/codex/session-history.ts";
 import type { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
 import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount } from "./runtime/docker/codex-history-dir.ts";
 import type { AppConfig } from "./config.ts";
@@ -2325,11 +2325,8 @@ export class SessionManager {
 
   private async codexGatewayHistoryForSession(task: Task, injection: CredentialInjection | undefined) {
     if (task.agent !== "codex" || injection?.method !== "apikey" || !this.codexGatewayHistory) return;
-    const sourceTask = task.trigger === "SESSION_OPEN" && task.mergeRequest
-      ? await this.store.getLatestStartedMergeRequestTask(task.project.id, task.mergeRequest.iid) : task;
-    if (!sourceTask || sourceTask.agent !== "codex" || sourceTask.project.id !== task.project.id ||
-        sourceTask.mergeRequest?.iid !== task.mergeRequest?.iid || (sourceTask.generation ?? 1) !== (task.generation ?? 1) ||
-        sourceTask.workspacePath !== task.workspacePath || (task.headSha && sourceTask.headSha !== task.headSha)) return;
+    const sourceTask = await this.codexHistorySourceTask(task);
+    if (!sourceTask) return;
     const source = providerResolvedFromTask(sourceTask);
     if (source?.gateway !== "codex-apikey" || source.credentialId !== injection.credentialId) return;
     const session = await this.store.getSession(task.id);
@@ -2347,20 +2344,46 @@ export class SessionManager {
     injection: CredentialInjection | undefined,
     legacyContainer = false,
   ): Promise<void> {
-    if (providerResolvedFromTask(task)?.gateway === "codex-apikey") return;
     // Unwired launches and reused legacy containers still mount the global home.
-    const home = legacyContainer || !injection
-      ? this.config.codexHome
-      : injection.method === "oauth" ? injection.serverDir : undefined;
-    await this.promoteCodexSessionHistory(task, home);
+    if (legacyContainer || !injection) {
+      if (providerResolvedFromTask(task)?.gateway !== "codex-apikey") {
+        await this.promoteCodexSessionHistory(task, this.config.codexHome);
+      }
+      return;
+    }
+    if (task.agent !== "codex" || injection.method !== "oauth") return;
+    const sourceTask = await this.codexHistorySourceTask(task);
+    if (!sourceTask) return;
+    await this.promoteCodexSessionHistory(task, injection.serverDir, {
+      taskId: sourceTask.id,
+      projectId: sourceTask.project.id,
+      mergeRequestIid: sourceTask.mergeRequest?.iid,
+      headSha: sourceTask.headSha,
+      generation: sourceTask.generation,
+      credentialId: injection.credentialId,
+    });
   }
 
-  private async promoteCodexSessionHistory(task: Task, home: string | undefined): Promise<void> {
+  private async codexHistorySourceTask(task: Task): Promise<Task | undefined> {
+    const source = task.trigger === "SESSION_OPEN" && task.mergeRequest
+      ? await this.store.getLatestStartedMergeRequestTask(task.project.id, task.mergeRequest.iid)
+      : task;
+    if (source?.agent === "codex" && source.project.id === task.project.id &&
+        source.mergeRequest?.iid === task.mergeRequest?.iid && (source.generation ?? 1) === (task.generation ?? 1) &&
+        source.workspacePath === task.workspacePath && (!task.headSha || source.headSha === task.headSha)) return source;
+  }
+
+  private async promoteCodexSessionHistory(
+    task: Task,
+    home: string | undefined,
+    expectedBinding?: CodexExecSessionBinding,
+  ): Promise<void> {
     if (task.agent !== "codex" || !home) return;
     try {
       const result = await promoteLatestCodexExecSession({
         codexHome: home,
         cwd: workspaceContainerPathForTask(task),
+        expectedBinding,
       });
       if (result.status === "promoted") {
         this.recordLog(task.id, "system", "Promoted Codex exec session for interactive resume");

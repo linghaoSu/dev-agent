@@ -2,7 +2,7 @@ import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token
 import { EventEmitter } from "node:events";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -836,6 +836,7 @@ describe("SessionManager runtime ownership", () => {
       const store = new InMemoryStore();
       const task = await store.createTask({
         ...createReviewInput(),
+        payload: { providerResolved: { actual: "custom", gateway: "codex-apikey", credentialId: "old-key" } },
         triggerActor: { gitlabUserId: 1, username: "alice" },
       });
       const credential = await store.createCredential({
@@ -855,21 +856,27 @@ describe("SessionManager runtime ownership", () => {
         boundByUserId: 1,
       });
       const cwd = `/work-123-mr-45`;
-      const writeRollout = async (home: string, id: string) => {
+      const writeRollout = async (home: string, id: string, binding?: { taskId: string; headSha: string }) => {
         const dir = path.join(home, "sessions", "2026", "06", "18");
         await mkdir(dir, { recursive: true });
-        const filePath = path.join(dir, "rollout.jsonl");
+        const filePath = path.join(dir, `rollout-${id}.jsonl`);
         await writeFile(filePath, `${
           JSON.stringify({
             timestamp: "2026-06-18T00:00:00.000Z",
             type: "session_meta",
-            payload: { id, cwd, originator: "codex_exec", source: "exec" },
+            payload: { id, cwd, originator: "codex_exec", source: "exec", ciAgent: binding && {
+              ...binding, projectId: task.project.id, mergeRequestIid: 45,
+              credentialId: credential.id, generation: task.generation,
+            } },
           })
         }\n`, "utf8");
         return filePath;
       };
       const globalRollout = await writeRollout(codexHome, "global-session");
-      const credentialRollout = await writeRollout(path.join(credentialsRoot, "credx"), "credential-session");
+      const scopedHome = path.join(credentialsRoot, "credx");
+      const credentialRollout = await writeRollout(scopedHome, "credential-session", { taskId: task.id, headSha: "sha-1" });
+      const staleRollout = await writeRollout(scopedHome, "stale-session", { taskId: task.id, headSha: "old-head" });
+      await utimes(credentialRollout, 1, 1);
 
       const process = new FakeInteractiveProcess();
       const runner = { startInteractive: vi.fn(() => process) } as unknown as DockerAgentRunner;
@@ -911,6 +918,7 @@ describe("SessionManager runtime ownership", () => {
         payload: { originator: string };
       };
       expect(untouched.payload.originator).toBe("codex_exec");
+      expect(await readFile(staleRollout, "utf8")).toContain('"originator":"codex_exec"');
     } finally {
       await rm(credentialsRoot, { recursive: true, force: true }).catch(() => undefined);
       await rm(codexHome, { recursive: true, force: true }).catch(() => undefined);
