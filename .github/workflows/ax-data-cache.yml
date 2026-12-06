@@ -15,6 +15,8 @@ on:
       - 'apps/server/src/review-question-prompt.ts'
       - 'apps/server/src/ax-task-agent.ts'
       - 'apps/server/src/ax-credential-reservation.ts'
+      - 'apps/server/src/runtime/native-credential-key.ts'
+      - 'apps/server/src/runtime/docker/credential-reservation.ts'
       - 'apps/server/src/http/ax-public-mr-question.ts'
       - 'apps/server/src/http/ax-mr-session.ts'
       - 'apps/server/src/http/gitlab-webhook.ts'
@@ -254,7 +256,8 @@ jobs:
           case "$GITHUB_EVENT_NAME" in
             pull_request)
               controlled=$(path_changed "${controlled_inputs[@]}")
-              issue=$(path_changed fixtures/docker-issue-plan)
+              issue=$(path_changed fixtures/docker-issue-plan apps/server/src/runtime/native-credential-key.ts \
+                apps/server/src/runtime/docker/credential-reservation.ts)
               rebase=$(path_changed fixtures/docker-issue-plan/rebase-agent.mjs fixtures/docker-issue-plan/scenario.mts \
                 fixtures/docker-issue-plan/gitlab.mts apps/server/src/runtime/ax/workspace \
                 apps/server/src/workspace.ts apps/server/src/worker.ts apps/server/src/runner-options.ts apps/server/src/prompts.ts \

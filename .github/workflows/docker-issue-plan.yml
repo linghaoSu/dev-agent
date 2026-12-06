@@ -12,6 +12,8 @@ on:
       - "apps/server/src/worker.ts"
       - "apps/server/src/workspace.ts"
       - "apps/server/src/plan-artifacts.ts"
+      - "apps/server/src/runtime/native-credential-key.ts"
+      - "apps/server/src/runtime/docker/credential-reservation.ts"
       - "packages/gitlab/src/client.ts"
       - "packages/runner/src/launch-command.ts"
       - "packages/runner/src/docker-runner.ts"

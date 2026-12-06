@@ -1,7 +1,7 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { DisposableCredentialReservation } from "@ci-agent/runner/src/agent-runner.ts";
 import { removeDisposableDockerCredentialContainer } from "@ci-agent/runner/src/docker-runner.ts";
-import { axNativeCredentialKey } from "../../ax-credential-keys.ts";
+import { nativeCredentialKey } from "../native-credential-key.ts";
 
 interface DockerCredentialResource {
   credentialId: string;
@@ -46,7 +46,7 @@ export function createDockerCredentialProbeOwner(db: PrismaClient) {
       return await db.$transaction(async tx => {
         const reservation = { ...claim, expiresAt: await databaseTimeMs(tx) + timeoutMs };
         const saved = await tx.axCredentialReservation.create({ data: {
-          key: axNativeCredentialKey("codex", claim.credentialId), backend,
+          key: nativeCredentialKey("codex", claim.credentialId), backend,
           taskId: claim.taskId, attemptId: claim.attemptId, executionJson: queuedExecution(reservation),
         }, select: { token: true } });
         return disposableReservation(db, { ...reservation, token: saved.token });
@@ -72,7 +72,7 @@ export async function reserveDockerCredential(db: PrismaClient, claim: DockerWri
     return await db.$transaction(async tx => {
       if (!await lockDockerCredentialWriter(tx, claim)) return undefined;
       const saved = await tx.axCredentialReservation.create({ data: {
-        key: axNativeCredentialKey("codex", claim.credentialId), backend,
+        key: nativeCredentialKey("codex", claim.credentialId), backend,
         taskId: claim.taskId, attemptId: claim.attemptId, executionJson: queuedExecution(claim),
       }, select: { token: true } });
       return { ...claim, token: saved.token };
@@ -167,7 +167,7 @@ async function withLockedDockerCredential(db: PrismaClient, key: string, token: 
 }
 
 function reservationIdentity(claim: DockerCredentialReservation) {
-  return { key: axNativeCredentialKey("codex", claim.credentialId), backend, taskId: claim.taskId, attemptId: claim.attemptId, token: claim.token };
+  return { key: nativeCredentialKey("codex", claim.credentialId), backend, taskId: claim.taskId, attemptId: claim.attemptId, token: claim.token };
 }
 
 function queuedExecution(claim: DockerWriterClaim | DockerProbeClaim): Prisma.InputJsonObject {
