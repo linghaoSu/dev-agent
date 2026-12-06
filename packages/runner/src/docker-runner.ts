@@ -16,7 +16,7 @@ import type { Readable } from "node:stream";
 import { createSecretRedactor, inertSecretRedactor, type SecretRedactor } from "@ci-agent/shared";
 import type { AgentName } from "@ci-agent/shared";
 import { agentProbeCommand } from "./auth.ts";
-import { buildRunnerCommand } from "./commands.ts";
+import { buildRunnerCommand, type RunnerCommandOptions } from "./commands.ts";
 import {
   buildGitLabAuthPreflightRunnerCommand,
   buildInteractiveRunnerCommand,
@@ -565,22 +565,14 @@ export class DockerAgentRunner implements AgentRunner {
     });
   }
 
-  startInteractive(options: InteractiveSessionOptions & { reserveDisposableCredential?: undefined }): InteractiveProcess;
-  startInteractive(options: InteractiveSessionOptions): InteractiveProcess | Promise<InteractiveProcess>;
-  startInteractive(options: InteractiveSessionOptions): InteractiveProcess | Promise<InteractiveProcess> {
+  startInteractive(options: DockerInteractiveSessionOptions & { reserveDisposableCredential?: undefined }): InteractiveProcess;
+  startInteractive(options: DockerInteractiveSessionOptions): InteractiveProcess | Promise<InteractiveProcess>;
+  startInteractive(options: DockerInteractiveSessionOptions): InteractiveProcess | Promise<InteractiveProcess> {
     const workspace = resolveWorkspaceContainerPath(options);
     const startupMarker = "CI_AGENT_EXEC_" + randomBytes(16).toString("hex");
     const terminalCommand = options.nativeTerminal ? buildDockerInteractiveRunnerCommand : buildInteractiveRunnerCommand;
     const command = terminalCommand(
-      buildRunnerCommand({
-        agent: options.agent,
-        mode: "interactive",
-        workspace,
-        supportsYolo: true,
-        executable: options.executables?.[options.agent],
-        codexConfigOverrides: options.codexConfigOverrides,
-        extraArgs: options.extraArgs,
-      }),
+      resolveInteractiveAgentCommand(options, workspace),
       workspace, startupMarker,
     );
     // `secretEnv` reaches only new containers: the exec form
@@ -859,7 +851,7 @@ export class DockerAgentRunner implements AgentRunner {
   }
 
   private buildDockerArgs(
-    options: ExecutePromptOptions | InteractiveSessionOptions,
+    options: ExecutePromptOptions | DockerInteractiveSessionOptions,
     mode: "nonInteractive" | "interactive",
     startupMarker?: string,
     egressSocket?: string,
@@ -868,12 +860,9 @@ export class DockerAgentRunner implements AgentRunner {
     name = mode === "nonInteractive" ? executionNameOf(options) : options.taskId,
   ): DockerInvocation {
     const workspace = resolveWorkspaceContainerPath(options);
-    const command = buildRunnerCommand(mode === "nonInteractive" ? {
-      ...options, mode, workspace, supportsYolo: true, executable: options.executables?.[options.agent],
-    } : {
-      agent: options.agent, mode, workspace, supportsYolo: true, executable: options.executables?.[options.agent],
-      codexConfigOverrides: options.codexConfigOverrides, extraArgs: options.extraArgs,
-    });
+    const command = mode === "nonInteractive"
+      ? buildRunnerCommand({ ...options, mode, workspace, supportsYolo: true, executable: options.executables?.[options.agent] })
+      : resolveInteractiveAgentCommand(options, workspace);
     const browser = mode === "nonInteractive" && "playwrightBrowser" in options ? options.playwrightBrowser : undefined;
     const browserDir = options.env?.BROWSER_TASK_ARTIFACT_DIR;
     if (browser && (options.containerName || options.dockerNetwork !== "none" || !browserDir
@@ -1531,6 +1520,21 @@ function staleImageReason(
     return `retained container runs a stale ${expected.runnerImage} (${inspected.imageId.slice(0, 19)}); the tag now points at ${expectedImageId.slice(0, 19)}`;
   }
   return undefined;
+}
+
+type DockerInteractiveSessionOptions = InteractiveSessionOptions &
+  Pick<RunnerCommandOptions, "codexConfigOverrides" | "extraArgs">;
+
+function resolveInteractiveAgentCommand(options: DockerInteractiveSessionOptions, workspace: string): string[] {
+  return options.command ?? buildRunnerCommand({
+    agent: options.agent,
+    mode: "interactive",
+    workspace,
+    supportsYolo: true,
+    executable: options.executables?.[options.agent],
+    codexConfigOverrides: options.codexConfigOverrides,
+    extraArgs: options.extraArgs,
+  });
 }
 
 function resolveWorkspaceContainerPath(options: { workspaceContainerPath?: string }): string {

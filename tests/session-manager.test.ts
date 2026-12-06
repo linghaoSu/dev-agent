@@ -2681,7 +2681,7 @@ describe("SessionManager credential scope", () => {
 
       expect(runner.startInteractive).toHaveBeenCalledOnce();
       expect(runner.startInteractive).toHaveBeenCalledWith(expect.objectContaining({
-        codexConfigOverrides: expect.arrayContaining(["model=bound-model", "model_reasoning_effort=high"]),
+        command: expect.arrayContaining(["-c", "model=bound-model", "model_reasoning_effort=high"]),
       }));
     } finally {
       await sessions.close(task.id);
@@ -2748,7 +2748,7 @@ describe("SessionManager credential scope", () => {
           await launching;
           expect(runner.startInteractive).toHaveBeenCalledOnce();
           expect(runner.startInteractive).toHaveBeenCalledWith(expect.objectContaining({
-            codexConfigOverrides: expect.arrayContaining(["model=gpt-selected"]),
+            command: expect.arrayContaining(["-c", "model=gpt-selected"]),
           }));
         }
         expect(boundCatalog).toHaveBeenCalledOnce();

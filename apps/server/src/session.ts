@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import { DOCKER_NATIVE_TERMINAL_IMAGE_LABEL, InteractiveExecutableUnavailableError, RETAINED_CREDENTIAL_OWNER_LABEL, terminalResizeCapability, type AgentRunner, type InteractiveProcessHandle, type InteractiveSessionOptions, type RunnerVolumeMount } from "@ci-agent/runner";
+import { buildRunnerCommand } from "@ci-agent/runner/src/commands.ts";
 import { createSecretRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
 import {
   parseArtifactWorkspaceCapabilities,
@@ -15,7 +16,7 @@ import type { CodexGatewayHistory } from "./codex-gateway-history.ts";
 import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount } from "./codex-history-dir.ts";
 import type { AppConfig } from "./config.ts";
 import type { createDockerSessionCredentialOwner } from "./runtime/docker/credential-reservation.ts";
-import { CopilotRouteUnavailableError, launchPreferenceFromTask, mergeProviderResolvedPayload, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ResolvedLaunchProvider } from "./provider-config.ts";
+import { CopilotRouteUnavailableError, launchPreferenceFromTask, mergeProviderResolvedPayload, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ResolvedLaunchProvider } from "./provider-config.ts";
 import type { CredentialAttributionResolver, CredentialAttribution } from "./credential-attribution.ts";
 import { credentialDeniedNote } from "./credential-attribution.ts";
 import {
@@ -1134,8 +1135,6 @@ export class SessionManager {
           workspaceContainerPath: workspaceContainerPathForTask(task),
           env: launchEnv,
           executables: runnerExecutables(this.config),
-          codexConfigOverrides: providerInjection.codexConfigOverrides,
-          extraArgs: providerInjection.extraArgs,
           // Retained containers ignore new mounts (docker exec); ephemeral
           // sessions still need the task capabilities parent when a pin exists.
           volumeMounts: [
@@ -1153,7 +1152,7 @@ export class SessionManager {
           // Ignored for docker exec; an ephemeral fallback container needs the
           // Compose network to reach the provider proxy (`http://server:8787`).
           dockerNetwork: this.config.runnerDockerNetwork,
-        });
+        }, providerInjection);
       } catch (error) {
         await this.releaseSessionProxyToken(task.id);
         await this.store.closeSession(task.id, openedSession.id, undefined, openedSession.createdAt);
@@ -2001,8 +2000,6 @@ export class SessionManager {
         abortSignal: signal,
         ...this.dockerSessionCredential(task.id, session, credential.injection),
         executables: runnerExecutables(this.config),
-        codexConfigOverrides: providerInjection.codexConfigOverrides,
-        extraArgs: providerInjection.extraArgs,
         volumeMounts: [
           ...runnerVolumeMounts(this.config, {
             agent: task.agent,
@@ -2013,7 +2010,7 @@ export class SessionManager {
           ...proxyTokenDelivery.volumeMounts,
         ],
         dockerNetwork: this.config.runnerDockerNetwork,
-      });
+      }, providerInjection);
       if (gatewayHistory) process.once("close", () => void gatewayHistory.release().catch(() => undefined));
       this.registerProcess(task.id, process, this.sessionRedactor(proxyToken, providerLaunch.redactSecrets), false, session);
       await this.confirmDockerExecutable(task.id, session, process, signal);
@@ -2057,12 +2054,21 @@ export class SessionManager {
     };
   }
 
-  private async startDockerInteractive(options: InteractiveSessionOptions): Promise<InteractiveProcessHandle> {
-    if (options.containerName) return this.runner.startInteractive(options);
-    const image = await this.inspectRunnerImage(options.runnerImage);
+  private async startDockerInteractive(
+    options: InteractiveSessionOptions & { workspaceContainerPath: string },
+    injection: Pick<ProviderInjection, "codexConfigOverrides" | "extraArgs">,
+  ): Promise<InteractiveProcessHandle> {
+    const command = buildRunnerCommand({
+      agent: options.agent, mode: "interactive", workspace: options.workspaceContainerPath,
+      supportsYolo: true, executable: options.executables?.[options.agent],
+      codexConfigOverrides: injection.codexConfigOverrides, extraArgs: injection.extraArgs,
+    });
+    const launch = { ...options, command };
+    if (launch.containerName) return this.runner.startInteractive(launch);
+    const image = await this.inspectRunnerImage(launch.runnerImage);
     return this.runner.startInteractive(image?.labels[DOCKER_NATIVE_TERMINAL_IMAGE_LABEL] === "1"
-      ? { ...options, runnerImage: image.imageId, nativeTerminal: true }
-      : options);
+      ? { ...launch, runnerImage: image.imageId, nativeTerminal: true }
+      : launch);
   }
 
   private async confirmDockerExecutable(taskId: string, opening: SessionOpening, process: InteractiveProcessHandle, signal?: AbortSignal): Promise<void> {
