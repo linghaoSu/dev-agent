@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, chownSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 const reviewSessionId = "e08af742-6d0b-4d92-810e-42262086ce1a";
 const historyMarker = "Synthetic fact from the original review.";
@@ -63,6 +64,12 @@ if (process.argv.includes("--version")) {
     process.exit(0);
   }
   assert(initial !== updated, "Unexpected review task statement");
+  if (basename(process.argv[1]) === "incremental-cancel-codex") {
+    assert(initial);
+    writeFileSync("/workspace/incremental-cancel-ready", head);
+    await delay(90_000);
+    assert.fail("The original AX review execution was never stopped");
+  }
   const from = /^Incremental re-review: the previous review covered ([a-f0-9]{40})\./m.exec(prompt)?.[1] ?? null;
   const directCaller = /Read these direct callers of what changed, and report where the change breaks them:\n- src\/receipt\.ts \(/.test(prompt);
   // Guest Router can read the sandbox workspace but cannot read /tmp.

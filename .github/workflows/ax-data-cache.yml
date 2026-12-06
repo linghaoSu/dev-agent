@@ -545,11 +545,16 @@ jobs:
                 [[ "$AX_ROLLOUT_NATIVE_BASE" =~ ^localhost:5001/ax-incremental-review-native@sha256:[a-f0-9]{64}$ ]]
                 printf '%s\n' "$AX_ROLLOUT_NATIVE_BASE" > "$receipt/incremental-review-runner-image"
                 FIXTURE_AX_INCREMENTAL_REVIEW=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh \
-                  pnpm exec tsx fixtures/incremental-review-parity/ax.mts "$AX_INCREMENTAL_CASE" |
-                  tee "$receipt/incremental-review.log"
+                  bash -ec '
+                    pnpm exec tsx fixtures/incremental-review-parity/ax.mts "$1"
+                    if [[ "$1" == indexed ]]; then
+                      pnpm exec tsx fixtures/incremental-review-parity/ax.mts cancel-lost-start
+                    fi
+                  ' ax-incremental-review "$AX_INCREMENTAL_CASE" | tee "$receipt/incremental-review.log"
                 grep -qx "AX incremental review verified $AX_INCREMENTAL_CASE, exact revisions, caller scope and GitLab writeback" "$receipt/incremental-review.log"
                 if [[ "$AX_INCREMENTAL_CASE" == indexed ]]; then
                   grep -Fx "Ordinary AX MR Worker recovered the original Guest Start and reported the pinned review" "$receipt/incremental-review.log"
+                  grep -Fx "Ordinary AX review cancellation stopped the original Guest process after loss of the Start reply" "$receipt/incremental-review.log"
                 fi
                 exit 0
               fi

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { Task } from "@ci-agent/shared";
 import type { AgentRunner } from "@ci-agent/runner";
+import { isAxReadFileNotFoundError } from "../../packages/runner/src/ax/execution.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AppConfig } from "../../apps/server/src/config.ts";
 import { GitLabContextProvider } from "../../apps/server/src/gitlab-context.ts";
@@ -38,6 +39,7 @@ interface IncrementalFixtureInput {
   scenario: ReviewUpdate["scenario"];
   assertObservedRun: ReviewUpdate["assertObservedRun"];
   signal: AbortSignal;
+  cancelLostStart?: boolean;
 }
 
 /** Compose the actual HTTP, review context, queue and Worker shared by the
@@ -87,6 +89,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
   let firstReviewId: string | undefined;
   let lostStart: { execution: NonNullable<Task["runnerExecution"]>["execution"]; processId: string } | undefined;
   let handedOff = false;
+  let firstReviewStarts = 0;
   let recoveryDeliveries = 0;
   const startProcess = recovery?.guest.startProcess.bind(recovery.guest);
   if (recovery && startProcess) recovery.guest.startProcess = async (ref, request, abortSignal) => {
@@ -96,6 +99,7 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
       if (checkpoint?.execution.executionId.startsWith("agent-") &&
           request.command[3] === checkpoint.execution.directory) {
         assert.equal(checkpoint.phase, "starting");
+        firstReviewStarts++;
         assert(!lostStart, "The first AX review issued a second Agent Start");
         const original = await startProcess(ref, request, abortSignal);
         lostStart = { execution: checkpoint.execution, processId: original.processId };
@@ -135,6 +139,44 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     const { status, taskId } = initial.json() as { status?: string; taskId?: string };
     assert(status === "queued" && taskId);
     console.log(`Review fixture queued the first ${runtime.kind} review for ${input.scenario}`);
+    if (input.cancelLostStart) {
+      assert(runtime.kind === "ax" && recovery);
+      while (!handedOff || !lostStart) await delay(250, undefined, { signal });
+      const { execution, processId } = lostStart;
+      const readReadyHead = async (abortSignal: AbortSignal) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of recovery.guest.readFile(execution.task, "/workspace/incremental-cancel-ready", abortSignal)) chunks.push(chunk);
+        return Buffer.concat(chunks).toString();
+      };
+      const ready = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
+      for (;;) {
+        ready.throwIfAborted();
+        try {
+          assert.equal(await readReadyHead(ready), input.history.h1);
+          break;
+        } catch (error) {
+          if (!isAxReadFileNotFoundError(error)) throw error;
+          await delay(250, undefined, { signal: ready });
+        }
+      }
+      assert.equal((await recovery.guest.getProcess(execution.task, processId, signal)).state, "PROCESS_STATE_RUNNING");
+      const headers = await signInReviewConsole(app, gitlabFixture.origin, config.publicBaseUrl);
+      const response = await app.inject({ method: "POST", url: `/api/tasks/${taskId}/cancel`, headers });
+      assert.equal(response.statusCode, 200, response.body);
+      assert.equal(response.json().cancelled, true);
+      const cancelled = await store.getTask(taskId);
+      assert(cancelled?.status === "CANCELLED");
+      assert.equal(cancelled.runOwner, undefined);
+      const stopping = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
+      while ((await recovery.guest.getProcess(execution.task, processId, stopping)).state !== "PROCESS_STATE_EXITED") {
+        await delay(250, undefined, { signal: stopping });
+      }
+      assert.equal(await readReadyHead(stopping), input.history.h1, "The retained AX workspace must still exist");
+      assert.equal(firstReviewStarts, 1);
+      assert.equal(gitlabFixture.countCompletedReports(taskId), 0);
+      console.log("Ordinary AX review cancellation stopped the original Guest process after loss of the Start reply");
+      return cancelled;
+    }
     let previousReview: Task;
     for (;;) {
       signal.throwIfAborted();
@@ -220,6 +262,9 @@ export async function driveIncrementalReview(input: IncrementalFixtureInput) {
     return reviewed;
   } finally {
     if (recovery && startProcess) recovery.guest.startProcess = startProcess;
+    if (input.cancelLostStart && recovery && lostStart) {
+      await recovery.guest.stopProcess(lostStart.execution.task, lostStart.processId).catch(() => undefined);
+    }
     await recovery?.worker.shutdown(5_000).catch(() => undefined);
     await worker.shutdown(5_000).catch(() => undefined);
     try { await queue.close(); }
