@@ -16,6 +16,7 @@ on:
       - 'apps/server/src/ports/project-platform-input.ts'
       - 'packages/runner/src/ax/preparer-guest.ts'
       - 'packages/runner/src/ax/guest*'
+      - 'packages/runner/src/ax/grpc.ts'
       - 'packages/runner/src/ax/client.ts'
       - 'scripts/build-substrate-images.sh'
       - 'scripts/verify-substrate-reference-oci.sh'
