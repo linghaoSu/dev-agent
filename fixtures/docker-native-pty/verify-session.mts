@@ -162,7 +162,7 @@ try {
     const workspacePath = await mkdtemp(join(root, "workspace-"));
     const task = await store.createTask({
       trigger: "SESSION_OPEN", project: { id: 123, pathWithNamespace: "synthetic/project" },
-      agent: "claude", payload: {}, workspacePath,
+      agent: "claude", payload: {}, workspacePath, dedupeSuffix: expires ? "expiry" : "reconnect",
     });
     tasks.push(task.id);
     if (expires) store.deadline = { taskId: task.id, expiresAt: new Date(Date.now() + 15_000).toISOString() };
@@ -209,7 +209,7 @@ try {
   config.claudeExecutable = "/fixture-claude-not-installed";
   const missingTask = await store.createTask({
     trigger: "SESSION_OPEN", project: { id: 123, pathWithNamespace: "synthetic/project" },
-    agent: "claude", payload: {}, workspacePath: await mkdtemp(join(root, "workspace-")),
+    agent: "claude", payload: {}, dedupeSuffix: "missing-executable", workspacePath: await mkdtemp(join(root, "workspace-")),
   });
   tasks.push(missingTask.id);
   await sessions.open(missingTask);
