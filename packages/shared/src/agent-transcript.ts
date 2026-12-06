@@ -1346,7 +1346,7 @@ function tokenUsageFrame(message: string, timestamp: string, fallbackSource?: st
  * `codex exec fork` (review-view-design §17.2) starts a new thread whose
  * `turn.completed` usage includes everything its parent had used. Codex says
  * nothing about the parent, so the worker appends this frame to the forked
- * run's output, after its `thread.started`.
+ * run's log before recording the child's cumulative usage.
  */
 export const CODEX_FORK_FRAME_TYPE = "thread.forked";
 
@@ -1363,6 +1363,12 @@ export function codexStartedThreadId(stdout: string): string | undefined {
 
 export function codexForkFrame(threadId: string, forkedFrom: string): string {
   return `${JSON.stringify({ type: CODEX_FORK_FRAME_TYPE, thread_id: threadId, forked_from: forkedFrom })}\n`;
+}
+
+/** Build the fork receipt once stdout identifies the child thread. */
+export function codexForkFrameForOutput(stdout: string, forkedFrom: string): string | undefined {
+  const child = codexStartedThreadId(stdout);
+  return child ? codexForkFrame(child, forkedFrom) : undefined;
 }
 
 function codexForkFrameOf(message: string): { threadId: string; forkedFrom: string } | undefined {

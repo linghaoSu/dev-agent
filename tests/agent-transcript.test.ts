@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   codexForkFrame,
+  codexForkFrameForOutput,
   createAgentTokenUsageParserState,
   ingestAgentTokenUsageLog,
   latestTranscriptItem,
@@ -1801,6 +1802,12 @@ describe("forked Codex sessions (review-view-design §17.2)", () => {
     id: `l${at}`, taskId: "t", stream: "stdout", message, timestamp: new Date(Date.UTC(2026, 10, 9, 0, 0, at)).toISOString(),
   }) as AgentLog;
   const usage = (input: number, output: number) => JSON.stringify({ type: "turn.completed", usage: { input_tokens: input, cached_input_tokens: 0, output_tokens: output } });
+
+  it("records the fork only after stdout identifies the child", () => {
+    expect(codexForkFrameForOutput(usage(900, 50), "parent")).toBeUndefined();
+    expect(codexForkFrameForOutput('{"type":"thread.started","thread_id":"child"}\n' + usage(900, 50), "parent"))
+      .toBe(codexForkFrame("child", "parent"));
+  });
 
   it("counts a fork's cumulative usage from where its parent stood", () => {
     const logs = [

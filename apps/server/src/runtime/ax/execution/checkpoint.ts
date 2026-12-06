@@ -1,4 +1,4 @@
-import { codexForkFrame, codexStartedThreadId, tokenUsagePhaseLog, type RunnerExecutionCheckpoint, type SecretRedactor } from "@ci-agent/shared";
+import { codexForkFrameForOutput, tokenUsagePhaseLog, type RunnerExecutionCheckpoint, type SecretRedactor } from "@ci-agent/shared";
 import { type AxExecution, isAxGrpcNotFoundError, startAxExecution, followAxExecution, recoverAxExecution, readAxExecutionReceipt } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { isAxTerminalCleanupStatus, type AxTerminalCleanupStatus, type CheckpointRunnerExecutionInput, type TaskQueueStore } from "../../../store.ts";
@@ -111,8 +111,9 @@ export async function runAxExecution(input: {
   const persisted = (source: "stdout" | "stderr", message: string): void => { input.onPersistedOutput?.(source, message); };
   const saveOutput = async (source: "stdout" | "stderr", message: string, length: number): Promise<void> => {
     const usage = state!.agentUsage;
-    const thread = source === "stdout" && usage?.forkedFrom && !usage.forkRecorded ? codexStartedThreadId(message) : undefined;
-    const forked = thread && usage?.forkedFrom ? codexForkFrame(thread, usage.forkedFrom) : undefined;
+    const forked = source === "stdout" && usage?.forkedFrom && !usage.forkRecorded
+      ? codexForkFrameForOutput(message, usage.forkedFrom)
+      : undefined;
     // The fork baseline must reach the ledger before the child's first cumulative usage frame in this chunk.
     await save({
       offsets: { ...state!.offsets, [source]: state!.offsets[source] + length },
