@@ -681,10 +681,11 @@ describe("GET /api/merge-requests/:projectId/:iid/review-view", () => {
     const { store, view } = await setup();
     const newerHead = "e".repeat(40);
     const baseUrl = "/api/merge-requests/7/3/review-view";
-    await store.createReviewView({
+    const { view: earlierGeneration } = await store.createReviewView({
       projectId: 7, mergeRequestIid: 3, generation: 0, headSha: newerHead,
-      baseSha: "b", startSha: "s", reviewTaskId: "r", status: "READY",
+      baseSha: "b", startSha: "s", reviewTaskId: "r", status: "GENERATING",
     });
+    await store.updateReviewView(earlierGeneration.id, { status: "READY" });
 
     const missing = await app!.inject({ method: "GET", url: `${baseUrl}?generation=1&headSha=${newerHead}` });
     expect(missing.statusCode).toBe(404);
