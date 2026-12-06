@@ -75,6 +75,8 @@ jobs:
           docker exec "$POSTGRES_CONTAINER" createdb -U postgres rebase_fixture
           docker build --network none -t docker-rebase:fixture -f - fixtures/docker-issue-plan <<'DOCKERFILE'
           FROM ghcr.io/linghaosu/dev-agent-runner@sha256:16ae4cfc90431a9aa63a91b3d2ec9815bff09a3ec24536c5995b4c5fd40bc12b
+          # The hosted checkout belongs to the runner UID while the container runs as root.
+          RUN git config --system --add safe.directory /work-1-mr-1
           COPY --chmod=0755 rebase-agent.mjs /opt/fixture/rebase-agent
           DOCKERFILE
           export ISSUE_PLAN_FIXTURE_IMAGE="$(docker image inspect --format '{{.Id}}' docker-rebase:fixture)"

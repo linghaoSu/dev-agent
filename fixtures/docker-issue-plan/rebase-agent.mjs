@@ -19,6 +19,8 @@ const git = (...args) => execFileSync("git", args, { encoding: "utf8", timeout: 
 if (!prompt.includes("The Worker publishes the verified source branch")) {
   assert(prompt.includes("Task: Rebase the current MR source branch onto the target remote ref"));
   assert.equal(process.env.GITLAB_TOKEN === "synthetic-oauth", true);
+  assert.equal(process.cwd(), "/work-1-mr-1");
+  assert.equal(git("rev-parse", "--is-inside-work-tree"), "true");
   const sourceRemote = git("config", "--local", "--get", "ci-agent.pushRemote");
   assert.equal(sourceRemote, "source");
   const origin = new URL(git("remote", "get-url", sourceRemote));
