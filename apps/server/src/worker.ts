@@ -11,7 +11,7 @@ import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIn
 import type { PreparedTaskFiles } from "./ports/task-execution-files.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
-import type { WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
+import { operateAxWorkerWorkspace, type WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
 import { createDockerTaskRuntime } from "./runtime/docker/task-runtime.ts";
 import type { RetainedReviewExecutionRecovery } from "./ports/task-execution-recovery.ts";
 import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
@@ -2483,15 +2483,15 @@ export class Worker {
       await this.publishAxRebase(runnableTask, runOwner, state, runnerAbortController.signal);
     } else if (admitted.ax && runnableTask.mergeRequest && taskWritesToRepo(runnableTask)) {
       const ax = admitted.ax;
-      const { operateTaskAxWorkspace } = await import("./runtime/ax/workspace/ax-task-workspace.ts");
       const latest = await this.ensureTaskRunnableForCompletion(runnableTask, runOwner);
       // A controlled writer proves its frozen scope instead (postflight).
       const controlled = await this.controlledMrWriterState(latest);
       if (controlled) (await import("./task-controlled-writer.ts")).controlledMrStop(latest, controlled);
-      const result = await operateTaskAxWorkspace({ store: this.store, db: ax.db, guest: ax.guest,
-        taskRef: (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(runnableTask),
-        config: { ...ax.workspaceConfig, gitlabToken: "" }, taskId: task.id, runOwner,
-        stage: controlled ? "controlled-fix-postflight" : "fix-attribution", timeoutMs: ax.timeoutMs, redactor: state.persistRedactor, signal: runnerAbortController.signal },
+      const result = await operateAxWorkerWorkspace(ax, {
+        store: this.store, task: runnableTask, runOwner,
+        stage: controlled ? "controlled-fix-postflight" : "fix-attribution",
+        redactor: state.persistRedactor, signal: runnerAbortController.signal,
+      },
         controlled ? { kind: "controlledMrPostflight", workspacePath: runnableTask.workspacePath!, scope: controlled.launch.writeScope! }
           : { kind: "attribution", workspacePath: runnableTask.workspacePath!, range: `${runnableTask.headSha}..HEAD` });
       if (controlled) {
@@ -5382,10 +5382,10 @@ export class Worker {
     const redactor = this.persistRedactorFor([...tokens,
       ...((operation.kind === "commitIssue" || operation.kind === "publishVerifiedRebase") && operation.input.auth
         ? [operation.input.auth.token] : [])]);
-    const result = await (await import("./runtime/ax/workspace/ax-task-workspace.ts")).operateTaskAxWorkspace({ store: this.store, db: ax.db, guest: ax.guest,
-      taskRef: (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(task), config: { ...ax.workspaceConfig, gitlabToken: "" },
-      taskId: task.id, runOwner, stage: `${task.trigger === "CI_REBASE" ? "rebase" : "issue"}-${operation.kind}`, timeoutMs: ax.timeoutMs,
-      redactor, signal }, operation);
+    const result = await operateAxWorkerWorkspace(ax, {
+      store: this.store, task, runOwner, stage: `${task.trigger === "CI_REBASE" ? "rebase" : "issue"}-${operation.kind}`,
+      redactor, signal,
+    }, operation);
     return redactDeep(result, redactor);
   }
 
@@ -6417,11 +6417,9 @@ export class Worker {
     const ax = this.axFor(task)!;
     const writer = await import("./task-controlled-writer.ts");
     writer.controlledMrStop(latest, controlled);
-    const { operateTaskAxWorkspace } = await import("./runtime/ax/workspace/ax-task-workspace.ts");
-    const result = await operateTaskAxWorkspace({ store: this.store, db: ax.db, guest: ax.guest,
-      taskRef: (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(task),
-      config: { ...ax.workspaceConfig, gitlabToken: "" }, taskId: task.id, runOwner,
-      stage: "controlled-fix-postflight", timeoutMs: ax.timeoutMs, redactor, signal },
+    const result = await operateAxWorkerWorkspace(ax, {
+      store: this.store, task, runOwner, stage: "controlled-fix-postflight", redactor, signal,
+    },
       { kind: "controlledMrPostflight", workspacePath: task.workspacePath!, scope: controlled.launch.writeScope! });
     if (result.kind !== "controlledMrPostflight") throw new Error("Controlled MR postflight receipt is unavailable");
     await this.confirmControlledMrPostflight(task, runOwner, controlled, result.value);
