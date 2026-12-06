@@ -39,7 +39,7 @@ export function ProjectSummary({ profile, preferenceRevision }: { profile: Proje
   return (
     <header className="project-summary">
       <div>
-        <div className="pp-crumb"><Link to="/profile">项目</Link> {groupPath ? <>› {groupPath}</> : null}</div>
+        <div className="pp-crumb"><Link to="/projects">项目</Link> {groupPath ? <>› {groupPath}</> : null}</div>
         <h1>{name}</h1>
         {projectPath ? <div className="pp-note"><code>{projectPath}</code></div> : null}
       </div>
