@@ -11,6 +11,7 @@ import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIn
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
 import type { TaskExecutionCleanup } from "./ports/task-execution-cleanup.ts";
+import type { ControlledTaskExecution } from "./ports/controlled-task-execution.ts";
 import type { TaskExecutionCancellation } from "./ports/task-execution-cancellation.ts";
 import type { RetainedReviewExecutionRecovery, SavedTaskExecutionRecovery } from "./ports/task-execution-recovery.ts";
 import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
@@ -321,11 +322,7 @@ export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionReco
   workspaceConfig: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceInput["config"];
   timeoutMs: number;
   backendStop?: import("./runtime/ax/task/ax-controlled-backend-stop.ts").AxControlledBackendStopAdapter;
-  controlled?: {
-    store: import("./runtime/ax/execution/ax-task-controlled-agent.ts").AxControlledAgentInput["controlStore"] & Pick<import("./task-control.ts").PrismaTaskControlStore, "request" | "getControlledReportLogs">;
-    ensure(input: { taskId: string; runOwner: string; signal?: AbortSignal }): Promise<import("@ci-agent/runner/src/ax/client.ts").AxTaskRef>;
-    prepare(task: Task, runOwner: string): Promise<Omit<import("./runtime/ax/execution/ax-task-controlled-agent.ts").AxControlledAgentInput["runtime"], "model" | "modelProvider">>;
-  };
+  controlled?: ControlledTaskExecution;
 };
 
 type PrivateQuestionRuntime = PrivateReviewQuestionTask & {
@@ -2039,17 +2036,15 @@ export class Worker {
                 ? (await ax.controlled.store.get(executionTask.id))?.launch : undefined);
               const model = savedLaunch?.model ?? providerResolvedFromTask(executionTask)?.model ?? this.config.taskControl?.codexModel;
               if (!model) throw new AxAgentExecutionPendingError(new Error("Controlled native model binding is missing"));
-              const { runTaskAxControlledAgent } = await import("./runtime/ax/execution/ax-task-controlled-agent.ts");
               const { taskControlHash, assertTaskControlTaskSnapshot } = await import("./task-control.ts");
               const { ControlledMrProofError } = await import("./task-controlled-writer.ts");
               // Old saved launches remain frozen, including a missing scope.
               const writeScope = savedLaunch ? savedLaunch.writeScope
                 : executionTask.mergeRequest && taskWritesToRepo(executionTask) && !axRebaseCandidate
                   ? await this.freezeControlledMrWriterScope(executionTask) : undefined;
-              return runTaskAxControlledAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
-                taskRef: (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(executionTask), taskId: executionTask.id, runOwner,
-                stage: "initial", options, injection, privateFiles: axFiles?.privateFiles, timeoutMs: ax.timeoutMs, redactor: state.persistRedactor,
-                controlStore: ax.controlled.store, runtime: { ...runtime, model, modelProvider: savedLaunch?.modelProvider ?? "openai" },
+              return ax.controlled.run(executionTask, {
+                runOwner, options, injection, privateFiles: axFiles?.privateFiles, redactor: state.persistRedactor,
+                runtime: { ...runtime, model, modelProvider: savedLaunch?.modelProvider ?? "openai" },
                 onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); },
                 writeScope,
                 verifyWriterHeadChange: async (state, local) => {

@@ -6,6 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createPrivateQuestionEvidenceReader } from "../apps/server/src/modules/review-view/question-evidence.ts";
 import type { TaskExecutionCancellation } from "../apps/server/src/ports/task-execution-cancellation.ts";
 import type { ReviewViewAskSelection } from "../apps/server/src/ports/review-view-question.ts";
+import type { ControlledTaskStart } from "../apps/server/src/ports/controlled-task-execution.ts";
 import type { WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
 import { createEnforceWorker } from "./helpers/enforce-worker.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
@@ -292,6 +293,15 @@ async function controlledFixture(
       return route;
     }),
     prepare: vi.fn(async () => { events.push("controlled runtime"); return runtime; }),
+    run: async (task: Task, input: ControlledTaskStart): Promise<number> => {
+      const { taskAxSandboxRef } = await import("../apps/server/src/runtime/ax/task/sandbox.ts");
+      const { runTaskAxControlledAgent } = await import("../apps/server/src/runtime/ax/execution/ax-task-controlled-agent.ts");
+      return runTaskAxControlledAgent({
+        ...input, taskId: task.id, taskRef: taskAxSandboxRef(task), stage: "initial",
+        store: f.store, db: f.ax.db, config: f.config, guest: f.ax.guest, timeoutMs: f.ax.timeoutMs,
+        controlStore: controlled.store,
+      });
+    },
   };
   f.ax.controlled = controlled;
   const mr = { iid: 1, project_id: 1, target_project_id: 1, source_project_id: 2, source_branch: "feature", target_branch: "main",
