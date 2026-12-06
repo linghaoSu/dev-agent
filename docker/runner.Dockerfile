@@ -25,6 +25,8 @@ FROM ${DOCKERHUB_MIRROR}library/node:26-bookworm-slim AS runner-base
 # ~180 MB) whenever an agent CLI release was resolved.
 ARG DEBIAN_REPOSITORY_HOST=deb.debian.org
 ARG NPM_REGISTRY=https://registry.npmjs.org
+# GitHub Dev releases refresh the package-install layers each UTC day.
+ARG RUNNER_RELEASE_CACHE_DAY=
 ARG TARGETARCH
 
 ENV PNPM_HOME=/pnpm

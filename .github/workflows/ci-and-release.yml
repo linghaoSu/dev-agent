@@ -306,6 +306,7 @@ jobs:
       - name: Recover or publish the release image
         env:
           GHCR_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           repo="ghcr.io/${GITHUB_REPOSITORY,,}-$COMPONENT"
           tagged="$repo:$GITHUB_SHA-r$RELEASE_ID"
@@ -326,6 +327,18 @@ jobs:
             cat "$pull_error" >&2
             # Other failures (including auth/transport) must never cause an overwrite.
             grep -Eq 'manifest unknown|failed to resolve reference .*: not found' "$pull_error"
+            if [[ "$COMPONENT" == runner && "$GITHUB_EVENT_NAME" == push ]]; then
+              export RUNNER_RELEASE_CACHE_DAY="$(date -u +%Y-%m-%d)"
+              previous_tag=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --limit 15 --json tagName \
+                --jq '[.[] | select(.tagName | test("^v0[.]0[.]0-dev[.][a-f0-9]{40}$"))][0].tagName // empty' || true)
+              if [[ -n "$previous_tag" ]]; then
+                RUNNER_RELEASE_CACHE_FROM=$(gh release download "$previous_tag" -R "$GITHUB_REPOSITORY" \
+                  --pattern deployment-manifest.json --output - | jq -r --arg tag "$previous_tag" --arg prefix "$repo@sha256:" '
+                    select(.tag == $tag and .commit == ($tag | ltrimstr("v0.0.0-dev."))) | .images.runner |
+                    select(startswith($prefix) and (ltrimstr($prefix) | test("^[a-f0-9]{64}$")))' || true)
+                export RUNNER_RELEASE_CACHE_FROM
+              fi
+            fi
             bash scripts/github-build-image.sh "$COMPONENT" "$tagged"
             push_output=$(mktemp)
             docker push "$tagged" | tee "$push_output"
