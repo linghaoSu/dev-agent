@@ -871,17 +871,24 @@ async function verifyConsoleProbe(db: NonNullable<typeof dockerDatabase>) {
   }
 }
 
+function rebaseMergeRequest(head: string) {
+  const project = { id: 1, path_with_namespace: "synthetic/project", default_branch: "main" };
+  const mergeRequest = {
+    id: 1, iid: 1, project_id: 1,
+    source_project_id: git.sourceProjectId, target_project_id: project.id, source_branch: "feature", target_branch: "main",
+    source: { id: git.sourceProjectId, path_with_namespace: git.sourceProjectPath, default_branch: "main" },
+    target: project, last_commit: { id: head },
+  };
+  return { project, mergeRequest };
+}
+
 async function queueRebase() {
   step = "rebase-webhook";
-  const project = { id: 1, path_with_namespace: "synthetic/project", default_branch: "main" };
+  const { project, mergeRequest } = rebaseMergeRequest(git.head);
   const response = await app.inject({ method: "POST", url: "/gitlab/webhook",
     headers: { "x-gitlab-token": "synthetic-issue-webhook" }, payload: {
       object_kind: "note", event_type: "note", user: { id: user.id, username: user.username },
-      project, merge_request: { id: 1, iid: 1, project_id: 1, state: "opened",
-        source_project_id: git.sourceProjectId, target_project_id: 1, source_branch: "feature", target_branch: "main",
-        source: { id: git.sourceProjectId, path_with_namespace: git.sourceProjectPath, default_branch: "main" },
-        target: project,
-        last_commit: { id: git.head } },
+      project, merge_request: { ...mergeRequest, state: "opened" },
       object_attributes: { id: 101, note: "/ci-rebase --no-inherit-context", action: "create", noteable_type: "MergeRequest" },
     } });
   assert.equal(response.statusCode, 200);
@@ -1223,21 +1230,20 @@ async function verifyDockerRebase() {
   assert.equal(task.reportStatus, "REPORTED");
   assert(git.notes.some(note => note.body.includes(staleDockerRebase ? "无法安全 rebase:" : `已完成 rebase: ${pushed}`)));
   assert.equal(await dockerDatabase.axCredentialReservation.count({ where: { taskId } }), 0);
-  step = "docker-rebase-cleanup";
+  step = "docker-rebase-close-webhook";
+  const { project, mergeRequest } = rebaseMergeRequest(pushed);
   const close = await app.inject({
     method: "POST", url: "/gitlab/webhook",
     headers: { "x-gitlab-token": "synthetic-issue-webhook" },
     payload: {
       object_kind: "merge_request", event_type: "merge_request", user: { id: user.id, username: user.username },
-      project: { id: 1, path_with_namespace: "synthetic/project", default_branch: "main" },
-      object_attributes: {
-        id: 1, iid: 1, project_id: 1, state: "closed", action: "close", source_branch: "feature", target_branch: "main",
-        source_project_id: git.sourceProjectId, target_project_id: 1, last_commit: { id: pushed },
-      },
+      project, object_attributes: { ...mergeRequest, state: "closed", action: "close" },
     },
   });
+  if (close.statusCode !== 200) console.log(`Docker rebase close webhook HTTP ${close.statusCode}`);
   assert.equal(close.statusCode, 200);
   assert.equal(close.json().status, "lifecycle_closed");
+  step = "docker-rebase-cleanup";
   assert.equal(containers(), "");
   console.log(staleDockerRebase ? "Docker rebase reported a stale lease without pushing and retired the workspace"
     : "Docker rebase verified the ordinary comment, one authorized fork push, report, and cleanup");
