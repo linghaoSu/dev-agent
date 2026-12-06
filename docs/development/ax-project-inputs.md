@@ -27,3 +27,19 @@ and the receipt's project and task before preparing task inputs.
 
 Production use still requires a trusted provisioner to run the preparation
 command, retain the receipt, and admit the reader on the matching AX runtime.
+
+Render the two-container Substrate template from an approved AX Runner digest:
+
+```shell
+node scripts/ax-project-reference-template.mjs \
+  --atespace my-test-space --image "$AX_RUNNER_DIGEST_REF" \
+  --snapshot-root s3://example-snapshots/project-reference \
+  --worker-label example.org/pool=reference
+```
+
+The command prints the ActorTemplate JSON. Each Actor gets its own reference
+volume and separate durable scratch for the reader and preparer. The reader
+mounts the reference read-only and serves the normal Guest port 80. The
+preparer writes the reference and serves the authenticated route on port 18081.
+Record the UID returned by Substrate when the operator registers the template.
+The application binds a task to that UID before it can send checkout inputs.
