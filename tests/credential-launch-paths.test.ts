@@ -1,4 +1,6 @@
 import { EventEmitter } from "node:events";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
@@ -25,6 +27,7 @@ import { InMemoryStore, type CredentialTargetKind } from "../apps/server/src/sto
 import { Worker } from "../apps/server/src/worker.ts";
 import type { Task } from "../packages/shared/src/index.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
+import { credentialsApp } from "./helpers/credentials-api.ts";
 
 /**
  * #82 P2-12：六条凭证解析路径在 enforce 下的统一矩阵。
@@ -225,17 +228,92 @@ function promptCall(runner: DockerAgentRunner) {
 async function runWorker(
   store: InMemoryStore,
   runner: DockerAgentRunner,
-  options: { gitlab?: ReturnType<typeof gitlabStub>; agent?: "codex" | "claude" } = {},
+  options: {
+    gitlab?: ReturnType<typeof gitlabStub>;
+    agent?: "codex" | "claude";
+    config?: Partial<AppConfig>;
+    input?: ReturnType<typeof taskInput>;
+  } = {},
 ): Promise<{ task: Task; deps: CredentialGateDependencies }> {
-  const task = await store.createTask(taskInput(options.agent ?? "codex"));
+  const task = await store.createTask(options.input ?? taskInput(options.agent ?? "codex"));
   const deps = gateDeps(store, createCredentialResolverCache(), options.gitlab ?? gitlabStub());
-  const worker = new Worker(store, baseConfig(), runner, undefined, {
+  const worker = new Worker(store, baseConfig(options.config), runner, undefined, {
     credentialScopeGate: createCredentialScopeGateRunner(deps),
     resolveCredentialAttribution: createCredentialAttributionResolver(deps),
   });
   await worker.processTask(task.id);
   return { task: (await store.getTask(task.id))!, deps };
 }
+
+describe("legacy native credential upgrade", () => {
+  it("runs with the adopted Codex credential and denies a live legacy file after revocation", async () => {
+    const store = new InMemoryStore();
+    const app = await credentialsApp({ store, projectAccess: () => 40 });
+    try {
+      const legacyHome = path.join(app.workDir, "legacy-codex");
+      const legacyFile = path.join(legacyHome, "auth.json");
+      const material = JSON.stringify({ tokens: { access_token: "synthetic-legacy-token" } });
+      await mkdir(legacyHome);
+      await writeFile(legacyFile, material);
+
+      const credential = await app.app.inject({
+        method: "POST",
+        url: "/api/credentials",
+        headers: app.headers,
+        payload: { agent: "codex", method: "oauth", label: "upgraded-codex", value: material },
+      });
+      expect(credential.statusCode).toBe(201);
+      const credentialId: string = credential.json().id;
+      const binding = await app.app.inject({
+        method: "POST",
+        url: `/api/projects/${PROJECT_ID}/credential-bindings`,
+        headers: app.headers,
+        payload: { credentialId },
+      });
+      expect(binding.statusCode).toBe(201);
+
+      const config = {
+        credentialsRoot: app.config.credentialsRoot,
+        credentialsRootHost: app.config.credentialsRootHost,
+        codexHome: legacyHome,
+        codexHomeHost: legacyHome,
+      };
+      const runner = promptRunner();
+      const { task } = await runWorker(store, runner, { config });
+      expect(task.status).toBe("COMPLETED");
+      expect(task.payload).toMatchObject({
+        providerResolved: { credentialId, source: "project", nativeMethod: "oauth" },
+      });
+      const scopedHost = path.join(app.config.credentialsRootHost!, credentialId);
+      expect(promptCall(runner)?.volumeMounts).toContainEqual(expect.objectContaining({ source: scopedHost }));
+      expect(promptCall(runner)?.volumeMounts).not.toContainEqual(expect.objectContaining({ source: legacyHome }));
+      expect(JSON.parse(await readFile(path.join(app.config.credentialsRoot!, credentialId, "auth.json"), "utf8")))
+        .toEqual(JSON.parse(material));
+      const audit = (await store.listAuditEvents({ taskId: task.id })).find((event) => event.action === "credential_used");
+      expect(audit?.credentialId).toBe(credentialId);
+
+      const unboundInput = taskInput();
+      unboundInput.project = { ...unboundInput.project, id: PROJECT_ID + 1, pathWithNamespace: "group/sub/other" };
+      const unbound = await runWorker(store, runner, { config, input: unboundInput });
+      expect(unbound.task.status).toBe("BLOCKED_CREDENTIAL_SCOPE");
+
+      const revoked = await app.app.inject({
+        method: "DELETE",
+        url: `/api/credentials/${credentialId}`,
+        headers: app.headers,
+      });
+      expect(revoked.statusCode).toBe(204);
+      expect(await readFile(legacyFile, "utf8")).toBe(material);
+      const denied = await runWorker(store, runner, { config });
+      expect(denied.task.id).not.toBe(task.id);
+      expect(denied.task.status).toBe("BLOCKED_CREDENTIAL_SCOPE");
+      expect(runner.executePrompt).toHaveBeenCalledTimes(1);
+    } finally {
+      await app.cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+});
 
 // ----------------------------------------------------------- session fakes
 
