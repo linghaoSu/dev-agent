@@ -12,7 +12,7 @@ import type { PreparedTaskFiles } from "./ports/task-execution-files.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
 import type { WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
-import { createDockerTaskStart } from "./runtime/docker/task-start.ts";
+import { createDockerTaskRuntime } from "./runtime/docker/task-runtime.ts";
 import type { RetainedReviewExecutionRecovery } from "./ports/task-execution-recovery.ts";
 import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
 import type { ReviewLifecycleHooks } from "./ports/review-lifecycle.ts";
@@ -646,12 +646,12 @@ export class Worker {
     private readonly preparation: WorkerPreparationDependencies = {},
   ) {
     this.workspaceWaits = new WorkspaceWaits(workspaceBusyConfig(config));
-    this.dockerTaskStart = createDockerTaskStart(runner, config);
+    this.dockerTaskRuntime = createDockerTaskRuntime(runner, config);
   }
 
   /** Tasks waiting for a busy lease: backoff, log summaries, one status note per holder. */
   private readonly workspaceWaits: WorkspaceWaits;
-  private readonly dockerTaskStart: ReturnType<typeof createDockerTaskStart>;
+  private readonly dockerTaskRuntime: ReturnType<typeof createDockerTaskRuntime>;
   /**
    * Stops the runner of a task executing in THIS process at once, instead of
    * at the cancellation watcher's next poll. Used when a stale review view is
@@ -2097,7 +2097,7 @@ export class Worker {
               ownCredential && options.agent === "codex" && injection.method === "oauth" && injection.hostDir
                 ? (attemptId, engineId) => ownCredential({ credentialId: injection.credentialId, taskId: id, runOwner, attemptId, engineId })
                 : undefined;
-            return this.dockerTaskStart.startTask({ task: launchTask, runOwner, options, events, reserveCredential });
+            return this.dockerTaskRuntime.startTask({ task: launchTask, runOwner, options, events, reserveCredential });
           }
           const coldReview = launchTask.trigger === "SLASH_REVIEW" && launchTask.agent === "codex" &&
             !admitted.agentHandler?.runAgent && !runnerContextPreparation.codexResumeSessionId && !options.continuation;
@@ -2108,7 +2108,7 @@ export class Worker {
             providerLaunch.resolved.provider === "copilot" && injection.method === "copilot" &&
             !injection.hostDir && !injection.serverDir && !state.proxyTokenFileHost &&
             issuedToken && options.env?.OPENAI_API_KEY === issuedToken ? state.persistRedactor : undefined;
-          return this.dockerTaskStart.startTask({ task: launchTask, runOwner, options, events, retained: {
+          return this.dockerTaskRuntime.startTask({ task: launchTask, runOwner, options, events, retained: {
             containerName, bindEngineExec: coldReview,
             ...(receiptRedactor ? {
               receiptRedactor,
@@ -5891,20 +5891,18 @@ export class Worker {
         dockerNetwork: this.config.runnerDockerNetwork,
       };
       const own = this.preparation.ownDockerDisposableCredential;
-      const startOwned = this.runner.startRetainedCredentialContainer;
-      if (startOwned && own && onRetainedCredential && task.agent === "codex" &&
-          ensuredInjection.method === "oauth" && ensuredInjection.hostDir) {
-        onRetainedCredential(await startOwned.call(this.runner, options, (attemptId, engineId) => own({
+      const reserveCredential = own && onRetainedCredential && task.agent === "codex" &&
+          ensuredInjection.method === "oauth" && ensuredInjection.hostDir
+        ? (attemptId: string, engineId: string) => own({
           credentialId: ensuredInjection.credentialId, taskId: task.id, runOwner, attemptId, engineId,
-        })));
-      } else {
-        await this.runner.ensurePersistentContainer(options);
-      }
+        })
+        : undefined;
+      const closeCredential = await this.dockerTaskRuntime.prepareRetainedWorkspace(options, reserveCredential);
+      if (closeCredential) onRetainedCredential?.(closeCredential);
       containerEnsured = true;
-      if (gatewayHistory) await gatewayHistory.release({ kind: "mounted", mounts: async () => {
-        const container = await this.runner.containerLaunch(containerName);
-        return container?.running ? container.mountSources ?? [] : [];
-      } });
+      if (gatewayHistory) await gatewayHistory.release({
+        kind: "mounted", mounts: () => this.dockerTaskRuntime.runningWorkspaceMounts(containerName),
+      });
       await this.ensureMergeRequestTaskRunnable(
         task,
         headSha,
@@ -5966,7 +5964,7 @@ export class Worker {
       return updated;
     } catch (error) {
       if (containerEnsured && await this.isMergeRequestTaskStopped(task)) {
-        await this.runner.stopPersistentContainer(containerName).catch((stopError) => {
+        await this.dockerTaskRuntime.stopRetainedWorkspace(containerName).catch((stopError) => {
           const message = messageFromError(stopError);
           void this.store.addLog(task.id, "system", `Failed to stop cancelled container: ${message}`).catch(() => undefined);
         });
@@ -7949,7 +7947,7 @@ export class Worker {
         `Credential launch revalidation failed: ${messageFromError(error)}`,
       );
       if (containerName) {
-        await this.runner.stopPersistentContainer(containerName).catch(() => undefined);
+        await this.dockerTaskRuntime.stopRetainedWorkspace(containerName).catch(() => undefined);
       }
       throw new Error("凭证状态暂时无法确认，请稍后重新触发任务");
     }
@@ -7973,7 +7971,7 @@ export class Worker {
       `Credential launch revalidation rejected binding ${resolution.bindingId}: ${invalidReason}.`,
     );
     if (containerName) {
-      await this.runner.stopPersistentContainer(containerName).catch((error) => {
+      await this.dockerTaskRuntime.stopRetainedWorkspace(containerName).catch((error) => {
         void this.store.addLog(
           task.id,
           "system",
@@ -8012,7 +8010,7 @@ export class Worker {
       "system",
       `Credential ${credentialId} ${invalidReason} while the retained container was being created; stopping it.`,
     );
-    await this.runner.stopPersistentContainer(containerName).catch((error) => {
+    await this.dockerTaskRuntime.stopRetainedWorkspace(containerName).catch((error) => {
       void this.store.addLog(
         task.id,
         "system",
