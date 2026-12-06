@@ -4,7 +4,7 @@ import path from "node:path";
 import { hostAgentInputWriter } from "./agent-input-writer.ts";
 import { GitLabClient, GitLabRequestError, type CreateDraftMergeRequestRequest, type GitLabCreatedMergeRequest } from "@ci-agent/gitlab";
 import { RetainedDockerExecUnconfirmedError, type AgentRunner, type BatchExecutionOptions, type ExecutePromptOptions } from "@ci-agent/runner";
-import { codexForkFrame, codexStartedThreadId, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
+import { codexForkFrameForOutput, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
 import { dockerPlaywrightPreviewMount, prepareDockerPlaywrightPreview, usesDockerPlaywright } from "./docker-playwright-preview.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
@@ -2392,12 +2392,10 @@ export class Worker {
             const axOutputEntries = axHeld?.entries() ?? [];
             const axNotice = axHeld?.droppedNotice();
             if (axNotice) recordRunnerLog("system", axNotice);
-            const forkedThread = !ax && session.kind === "fork"
-              ? codexStartedThreadId(held.filter((line) => line.stream === "stdout").map((line) => line.message).join(""))
+            const forkFrame = !ax && session.kind === "fork"
+              ? codexForkFrameForOutput(held.filter((line) => line.stream === "stdout").map((line) => line.message).join(""), session.id)
               : undefined;
-            if (forkedThread && session.kind === "fork") {
-              recordRunnerLog("stdout", codexForkFrame(forkedThread, session.id));
-            }
+            if (forkFrame) recordRunnerLog("stdout", forkFrame);
             for (const line of held) {
               recordRunnerLog(line.stream, line.message);
             }
