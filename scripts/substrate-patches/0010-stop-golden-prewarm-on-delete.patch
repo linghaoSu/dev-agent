@@ -1,8 +1,8 @@
 diff --git a/cmd/ateapi/internal/controlapi/actor_template.go b/cmd/ateapi/internal/controlapi/actor_template.go
-index 0de51c6..03c5096 100644
+index 0de51c6..3bf9b4c 100644
 --- a/cmd/ateapi/internal/controlapi/actor_template.go
 +++ b/cmd/ateapi/internal/controlapi/actor_template.go
-@@ -172,12 +172,29 @@ func (s *RPCService) deleteActorTemplate(ctx context.Context, req *ateapipb.Dele
+@@ -172,12 +172,32 @@ func (s *RPCService) deleteActorTemplate(ctx context.Context, req *ateapipb.Dele
  	}
  
  	templateRef := resources.ActorTemplateRefFromObjectRef(req.GetActorTemplate())
@@ -20,6 +20,9 @@ index 0de51c6..03c5096 100644
 +	// Publish the intent before contending for the lease so the next
 +	// reconciler observes it even if the current holder releases immediately.
 +	if err := s.recordTemplateDeletion(ctx, templateRef, observedUID); err != nil {
++		if errors.Is(err, store.ErrNotFound) {
++			return nil, status.Errorf(codes.NotFound, "ActorTemplate %s not found", templateRef)
++		}
 +		return nil, err
 +	}
  	// Serialize cleanup against golden actor/tag creation by the reconciler.
@@ -33,7 +36,7 @@ index 0de51c6..03c5096 100644
  	tmpl, err := s.impl.GetActorTemplate(ctx, templateRef)
  	if errors.Is(err, store.ErrNotFound) {
  		return nil, status.Errorf(codes.NotFound, "ActorTemplate %s not found", templateRef)
-@@ -186,8 +203,8 @@ func (s *RPCService) deleteActorTemplate(ctx context.Context, req *ateapipb.Dele
+@@ -186,8 +206,8 @@ func (s *RPCService) deleteActorTemplate(ctx context.Context, req *ateapipb.Dele
  		return nil, err
  	}
  	precondition := store.PreconditionFrom(tmpl)
@@ -44,7 +47,7 @@ index 0de51c6..03c5096 100644
  	}
  	goldenRef := &ateapipb.ObjectRef{Atespace: resources.GoldenActorAtespace, Name: tmpl.GetMetadata().GetUid()}
  	if _, err := s.DeleteActor(ctx, &ateapipb.DeleteActorRequest{Actor: goldenRef, AnyState: true}); err != nil && status.Code(err) != codes.NotFound {
-@@ -215,6 +232,41 @@ func (s *RPCService) deleteActorTemplate(ctx context.Context, req *ateapipb.Dele
+@@ -215,6 +235,41 @@ func (s *RPCService) deleteActorTemplate(ctx context.Context, req *ateapipb.Dele
  	return deleted, nil
  }
  
@@ -86,6 +89,101 @@ index 0de51c6..03c5096 100644
  func (s *ServiceImpl) DeleteActorTemplate(ctx context.Context, templateRef resources.ActorTemplateRef) (*ateapipb.ActorTemplate, error) {
  	// TODO: implement this
  	return s.store.DeleteActorTemplate(ctx, templateRef)
+diff --git a/cmd/ateapi/internal/controlapi/actor_template_strict_test.go b/cmd/ateapi/internal/controlapi/actor_template_strict_test.go
+index c9df0c8..5ef8f69 100644
+--- a/cmd/ateapi/internal/controlapi/actor_template_strict_test.go
++++ b/cmd/ateapi/internal/controlapi/actor_template_strict_test.go
+@@ -29,14 +29,14 @@ import (
+ const templateStrictUID = "54697fdd-d87a-4cb6-9fde-27d79d5f2773"
+ const templateReplacementUID = "d7c460f6-191f-48e7-9368-519b83b2b7f2"
+ 
+-// Unused embedded methods panic: the fake only supports an absent golden actor
+-// and tag, so strict template deletion must never need any other workflow step.
++// The fake supports guarded deletion and its pre-lease status update.
+ type strictTemplateStore struct {
+ 	store.Interface
+ 	t                                                         *testing.T
+ 	template                                                  *ateapipb.ActorTemplate
+ 	leases                                                    map[string]bool
+ 	beforeGuard                                               func(*ateapipb.ActorTemplate)
++	removeAfterObservation                                    bool
+ 	reads, goldenActors, goldenTags, guarded, legacy, deleted int
+ }
+ 
+@@ -59,7 +59,6 @@ func (s *strictTemplateStore) AcquireLease(ctx context.Context, key string) (*st
+ 	return store.NewLease(ctx, func() { delete(s.leases, key) }), nil
+ }
+ func (s *strictTemplateStore) GetActorTemplate(_ context.Context, ref resources.ActorTemplateRef) (*ateapipb.ActorTemplate, error) {
+-	s.checkTemplateLease()
+ 	if ref.Atespace != "team-a" || ref.Name != "tmpl" {
+ 		s.t.Fatal("wrong template ref")
+ 	}
+@@ -67,7 +66,29 @@ func (s *strictTemplateStore) GetActorTemplate(_ context.Context, ref resources.
+ 	if s.template == nil {
+ 		return nil, store.ErrNotFound
+ 	}
+-	return proto.CloneOf(s.template), nil
++	observed := proto.CloneOf(s.template)
++	if s.removeAfterObservation {
++		s.template = nil
++	}
++	return observed, nil
++}
++func (s *strictTemplateStore) UpdateActorTemplate(_ context.Context, ref resources.ActorTemplateRef, pre store.Precondition, mutate func(*ateapipb.ActorTemplate) error) (*ateapipb.ActorTemplate, error) {
++	if s.leases["lease:actortemplate:team-a:tmpl"] || ref.Atespace != "team-a" || ref.Name != "tmpl" {
++		s.t.Fatal("deletion marker must use the template identity before acquiring the lease")
++	}
++	if s.template == nil {
++		return nil, store.ErrNotFound
++	}
++	if err := pre.Check(s.template.GetMetadata()); err != nil {
++		return nil, err
++	}
++	updated := proto.CloneOf(s.template)
++	if err := mutate(updated); err != nil {
++		return nil, err
++	}
++	updated.Metadata.Version++
++	s.template = updated
++	return proto.CloneOf(updated), nil
+ }
+ func (s *strictTemplateStore) GetActor(_ context.Context, ref resources.ActorRef) (*ateapipb.Actor, error) {
+ 	s.checkTemplateLease()
+@@ -88,7 +109,7 @@ func (s *strictTemplateStore) GetTag(_ context.Context, ref resources.TagRef) (*
+ func (s *strictTemplateStore) DeleteActorTemplateGuarded(_ context.Context, ref resources.ActorTemplateRef, pre store.Precondition) (*ateapipb.ActorTemplate, error) {
+ 	s.checkTemplateLease()
+ 	s.guarded++
+-	if ref.Atespace != "team-a" || ref.Name != "tmpl" || pre.UID != templateStrictUID || pre.Version != 9 {
++	if ref.Atespace != "team-a" || ref.Name != "tmpl" || pre.UID != templateStrictUID || pre.Version != 10 {
+ 		s.t.Fatal("delete omitted loaded UID/version guard")
+ 	}
+ 	if s.beforeGuard != nil {
+@@ -165,6 +186,16 @@ func TestStrictTemplateMissingBeforeGoldenCleanup(t *testing.T) {
+ 		t.Fatal("missing template triggered cleanup")
+ 	}
+ }
++func TestStrictTemplateDisappearsBeforeDeletionMarker(t *testing.T) {
++	s := newStrictTemplateStore(t)
++	s.removeAfterObservation = true
++	if _, err := strictTemplateRPC(s).DeleteActorTemplateStrict(context.Background(), strictTemplateRequest()); status.Code(err) != codes.NotFound {
++		t.Fatalf("got %v, want NotFound", err)
++	}
++	if s.goldenActors+s.goldenTags+s.guarded+s.legacy+s.deleted != 0 || len(s.leases) != 0 {
++		t.Fatal("the removed template triggered cleanup")
++	}
++}
+ func TestStrictTemplateFinalGuardPreservesDrift(t *testing.T) {
+ 	for _, tc := range []struct {
+ 		name   string
+@@ -188,7 +219,7 @@ func TestStrictTemplateFinalGuardPreservesDrift(t *testing.T) {
+ func TestStrictTemplateDeletesExactIncarnation(t *testing.T) {
+ 	s := newStrictTemplateStore(t)
+ 	got, err := strictTemplateRPC(s).DeleteActorTemplateStrict(context.Background(), strictTemplateRequest())
+-	if err != nil || got.GetMetadata().GetUid() != templateStrictUID || got.GetMetadata().GetVersion() != 9 {
++	if err != nil || got.GetMetadata().GetUid() != templateStrictUID || got.GetMetadata().GetVersion() != 10 {
+ 		t.Fatalf("unexpected response %v, %v", got, err)
+ 	}
+ 	if s.template != nil || s.guarded != 1 || s.legacy != 0 || s.deleted != 1 || s.goldenActors != 1 || s.goldenTags != 1 || len(s.leases) != 0 {
 diff --git a/cmd/ateapi/internal/controlapi/actor_template_test.go b/cmd/ateapi/internal/controlapi/actor_template_test.go
 index 4426653..781efa3 100644
 --- a/cmd/ateapi/internal/controlapi/actor_template_test.go
