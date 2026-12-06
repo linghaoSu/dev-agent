@@ -1,5 +1,12 @@
 import type { SecretRedactor } from "@ci-agent/shared";
 import type { FinalizeMergeRequestReviewTaskResult } from "../store.ts";
+import type { PreparedTaskFiles } from "./task-execution-files.ts";
+
+export type RoundSessionHistoryFile = PreparedTaskFiles["privateFiles"][number];
+
+export type RoundSessionHistory =
+  | { status: "resumed"; sessionId: string; file: RoundSessionHistoryFile }
+  | { status: "fresh"; reason: string };
 
 export interface SavedTaskExecutionRecovery {
   /**
@@ -13,6 +20,7 @@ export interface SavedTaskExecutionRecovery {
     redactor: SecretRedactor;
     signal: AbortSignal;
   }): Promise<number>;
+  readRoundSessionHistory(taskId: string, stage: string, currentSecrets: string[]): Promise<RoundSessionHistory>;
 }
 
 export type AppliedReviewExecutionReceipt = { status: "applied"; finalized: FinalizeMergeRequestReviewTaskResult };

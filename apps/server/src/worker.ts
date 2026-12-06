@@ -3850,22 +3850,12 @@ export class Worker {
     carried: NonNullable<TaskRunState["axCarriedSessions"]>, log: (message: string) => void, currentSecrets: string[]): Promise<void> {
     carried.latest = undefined;
     try {
-      const task = await this.store.getTask(taskId);
-      const { ownAxNativeResult, taskAxAgentExecutionId } = await import("./runtime/ax/execution/ax-task-agent.ts");
-      const result = task ? ownAxNativeResult(task, taskAxAgentExecutionId(taskId, stage)) : undefined;
-      if (!task?.workspacePath || !result) {
-        log(`AX session of stage ${stage} not carried: no completed result`);
-        return;
-      }
-      const { readAxExecutionSessionHistory } = await import("./runtime/ax/session/history.ts");
-      const history = await readAxExecutionSessionHistory({ guest: ax.guest, task, execution: result.execution, exitCode: result.exitCode,
-        sourceWorkspace: task.workspacePath, workspace: task.workspacePath, credentialId: providerResolvedFromTask(task)?.credentialId, currentSecrets });
+      const history = await ax.readRoundSessionHistory(taskId, stage, currentSecrets);
       if (history.status !== "resumed") {
         log(`AX session of stage ${stage} not carried: ${history.reason}`);
         return;
       }
-      // readValidatedHistory hands back exactly the selected main conversation: one rollout file per session.
-      carried.files.set(history.sessionId, history.files[0]!);
+      carried.files.set(history.sessionId, history.file);
       carried.latest = history.sessionId;
     } catch (error) {
       log(`AX session of stage ${stage} not carried: ${messageFromError(error)}`);

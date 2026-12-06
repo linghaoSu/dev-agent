@@ -59,6 +59,10 @@ export async function createEnforceWorker(
       const { startAxWorkerTask } = await import("../../apps/server/src/runtime/ax/execution/worker-task-start.ts");
       ax.startTask = (input) => startAxWorkerTask(store, config, ax, input);
     }
+    if (ax && !ax.readRoundSessionHistory) {
+      const { createAxRoundHistoryReader } = await import("../../apps/server/src/runtime/ax/session/round-history.ts");
+      ax.readRoundSessionHistory = createAxRoundHistoryReader(store, ax.guest);
+    }
   }
   if (!("reviewLifecycle" in preparation)) preparation.reviewLifecycle = defaultReviewLifecycle(store, config, preparation);
   if (!("reviewContext" in preparation)) preparation.reviewContext = defaultReviewPromptContext(store, config, preparation);
