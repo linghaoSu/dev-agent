@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { seleniumWebDriverCommand } from "../apps/server/src/ax-selenium-webdriver-policy.ts";
+import { seleniumWebDriverCommand } from "../apps/server/src/runtime/ax/selenium-webdriver-policy.ts";
 
 const id = "a".repeat(32);
 const root = `/session/${id}`;

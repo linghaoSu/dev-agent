@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { postgresAxBrowserSessions, reapClosedAxBrowserSessions } from "../apps/server/src/ax-browser-session-binding.ts";
+import { postgresAxBrowserSessions, reapClosedAxBrowserSessions } from "../apps/server/src/runtime/ax/browser-session-binding.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { moduleTaskConsoleHooks } from "../apps/server/src/modules/index.ts";
 import { ensureReviewViewHoverTask } from "../apps/server/src/modules/review-view/hover-task.ts";

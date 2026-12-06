@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 // @ts-expect-error ws is installed without declarations in this repository.
 import WebSocket, { WebSocketServer } from "ws";
 import { expect, it } from "vitest";
-import { createAxSeleniumCdpUpgrade } from "../apps/server/src/ax-selenium-cdp-upgrade.ts";
+import { createAxSeleniumCdpUpgrade } from "../apps/server/src/runtime/ax/selenium-cdp-upgrade.ts";
 
 async function listen(server: Server): Promise<number> {
   server.listen(0, "127.0.0.1");
