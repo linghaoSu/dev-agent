@@ -502,7 +502,9 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
       console.log(`Ordinary Docker Worker retained one live Engine Exec after ${mode}`);
       if (mode === "start-reply-loss") {
         // The API handles cancellation in a process without the former Worker's handles.
-        const apiRunner = new DockerAgentRunner();
+        const assembly = await prepareDockerRetainedExecAssembly({ workspaceRoot: join(root, "workspaces"), db: storeClient });
+        assert(assembly);
+        const apiRunner = assembly.runner;
         const cancelQueue = createTaskQueue(undefined);
         try {
           const config = loadConfig({ GITLAB_URL: git.origin, GITLAB_FE_PR_TOKEN: "synthetic-retained-token",
