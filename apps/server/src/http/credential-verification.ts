@@ -17,7 +17,7 @@ import { AUTH_VERIFY_TIMEOUT_MS, type ProbeResult } from "../auth-sources.ts";
 import { runnerEnvForMergeRequest, runnerExecutableMounts, runnerExecutables, runnerImageForAgent, runnerVolumeMounts, credentialContainerDir, credentialMounts } from "../runner-options.ts";
 import { credentialHostDir, credentialServerDir } from "../credential-dirs.ts";
 import { credentialFingerprintForDir, readCredentialTokenFields } from "../credential-storage.ts";
-import { CODEX_LIVE_AUTH_REFRESHED_LINE, CredentialProbeRefusedError, isDeploymentLevelCopilotRow, liveAuthProbeResult, runCredentialAuthProbe, verificationTextFor, type CredentialProbeRefusal, type CredentialVerifyOutcome } from "../credential-verify.ts";
+import { CODEX_LIVE_AUTH_REFRESHED_LINE, CredentialProbeRefusedError, liveAuthProbeResult, runCredentialAuthProbe, verificationTextFor, type CredentialProbeRefusal, type CredentialVerifyOutcome } from "../credential-verify.ts";
 import { InteractiveLoginManager, interactiveLoginHandshakeRefusal } from "../interactive-login.ts";
 import { CopilotCredentialUnusableError, type CopilotAuthManager } from "../provider-auth.ts";
 import { decryptCustomProviderSecret, discoverCustomProviderModels, isCustomProviderMethod, probeCustomProviderModel } from "../custom-provider.ts";
@@ -138,28 +138,9 @@ export function createCredentialVerification({
         probeNative: (row, dir) => runCredentialNativeProbe(row, dir, options?.axReservation),
         probeCopilot: async (row) => {
           try {
-            if (row.encryptedMaterial) {
-              // The row's own token, so the verdict belongs to this credential.
-              await copilotAuth.getBearerForCredential(row.id, { forceRefresh: true });
-            } else if (isDeploymentLevelCopilotRow(row)) {
-              // Material lives in github-copilot.json: the global exchange IS
-              // this row's exchange. (Unreachable today — the migration row
-              // carries its own ciphertext and takes the branch above. It waits
-              // for a genuinely material-less deployment-level row from P4-3;
-              // if P4-3 mints none, delete this branch with the flag.)
-              await copilotAuth.getBearer({ forceRefresh: true });
-            } else {
-              // Defence in depth: runCredentialAuthProbe refuses this shape
-              // before calling us, and a refusal must not become a 已验证=false
-              // verdict written onto the row.
-              throw new CredentialProbeRefusedError(
-                "not_verifiable",
-                `copilot credential ${row.id} has no material of its own`,
-              );
-            }
+            await copilotAuth.getBearerForCredential(row.id, { forceRefresh: true });
             return { ok: true, code: "ok" as const };
           } catch (error) {
-            if (error instanceof CredentialProbeRefusedError) throw error;
             return {
               ok: false,
               code: "copilot_exchange_failed" as const,

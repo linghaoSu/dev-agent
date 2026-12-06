@@ -1,7 +1,7 @@
 import { CODEX_LIVE_AUTH_REFRESHED_MARKER, CODEX_LIVE_AUTH_REJECTED_EXIT } from "@ci-agent/runner";
 import { AUTH_VERIFICATION_CODE_TEXT, type AuthVerificationCode, type ProbeResult } from "./auth-sources.ts";
 import type { AuthConfigurableAgent } from "./agent-auth.ts";
-import { MIGRATED_COPILOT_LABEL, MIGRATION_PENDING_CUTOVER } from "./credential-migration.ts";
+import { MIGRATION_PENDING_CUTOVER } from "./credential-migration.ts";
 import { isCustomProviderMethod } from "./custom-provider.ts";
 import { AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC } from "./credential-system-fallback.ts";
 import type { AgentCredentialRecord, AgentCredentialStore } from "./store.ts";
@@ -41,28 +41,6 @@ export class CredentialProbeRefusedError extends Error {
   }
 }
 
-/**
- * Is this copilot row the deployment-level one the startup migration
- * (`credential-migration.ts`) registered from the global `github-copilot.json`?
- *
- * The test is the reserved label: `http/credentials.ts` (POST and PATCH) and
- * `http/copilot-credentials.ts` all refuse it, which is what turns "guess by
- * label pattern" into a contract — without those three gates a user could mint
- * the label and borrow the deployment's token.
- *
- * Note for the callers: the migration row carries its OWN ciphertext, so it is
- * verifiable like any other copilot row. Every caller below pairs this test
- * with `encryptedMaterial === undefined`, which means the console's
- * 「只读（不可验证）」badge and the personal page's「由迁移导入，不支持自助验证」
- * branch stay unreachable — deliberately, since labelling a verifiable row
- * "not verifiable" would be a factual error. They wait for a genuinely
- * material-less deployment-level row (P4-3); if P4-3 does not mint one, both
- * branches should be deleted rather than kept as dead code.
- */
-export function isDeploymentLevelCopilotRow(credential: AgentCredentialRecord): boolean {
-  return credential.method === "copilot" && credential.label === MIGRATED_COPILOT_LABEL;
-}
-
 export interface CredentialVerifyOutcome {
   /** The verdict as written back to the credential row. */
   verified: { ok: boolean; at: string; code: AuthVerificationCode; message: string };
@@ -80,7 +58,7 @@ export interface CredentialAuthProbeDeps {
   store: Pick<AgentCredentialStore, "updateCredential" | "getCredential">;
   /** Native probe: a throwaway container mounting only this credential's directory. */
   probeNative: (credential: AgentCredentialRecord, storageDir: string) => Promise<ProbeResult>;
-  /** Copilot probe: a forced bearer exchange, with the row's own material when it has any. */
+  /** Copilot probe: a forced bearer exchange with the row's own material. */
   probeCopilot: (credential: AgentCredentialRecord) => Promise<ProbeResult>;
   /** Custom provider probe: fetches and validates its model catalog. */
   probeProvider?: (credential: AgentCredentialRecord) => Promise<ProbeResult>;
@@ -170,16 +148,8 @@ export async function runCredentialAuthProbe(
   const at = (deps.now?.() ?? new Date()).toISOString();
 
   if (credential.method === "copilot") {
-    // A row carrying its own ciphertext verifies against THAT token (P3-1:
-    // `probeCopilot` performs a forced exchange with the row's own material).
-    // A row without ciphertext has nothing of its own to test: either it is a
-    // pending device flow, or its material was cleared. Running the global
-    // exchange for it would stamp 已验证 using the deployment's
-    // github-copilot.json — somebody else's token — and a false 已验证 is
-    // harder to notice than a refusal. The deployment-level migration row is
-    // the one exception, and `probeCopilot` owns that distinction (it alone
-    // knows which rows the migration produced).
-    if (credential.encryptedMaterial === undefined && !isDeploymentLevelCopilotRow(credential)) {
+    // A verdict must belong to the token carried by this row.
+    if (credential.encryptedMaterial === undefined) {
       throw new CredentialProbeRefusedError(
         "not_verifiable",
         `copilot credential ${credential.id} carries no material of its own and cannot be verified`,
