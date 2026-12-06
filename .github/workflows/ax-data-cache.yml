@@ -369,7 +369,7 @@ jobs:
           git -C substrate init --quiet
           cp fixtures/ax-cache/data_tag_reuse_test.go fixtures/ax-workspace/{fixed_revision_test.go,guest_router_test.go} substrate/internal/e2e/suites/demo/
           printf 'KUBECONFIG=%s/ax-data-cache.kubeconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: substrate/go.mod
           cache: false

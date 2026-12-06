@@ -53,7 +53,7 @@ jobs:
           cp fixtures/ax-image-cache/*_test.go substrate/internal/e2e/suites/demo/
           printf 'KUBECONFIG=%s/ax-image-cache.kubeconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
           printf '%s\n' "$SUBSTRATE_REVISION" > "$RUNNER_TEMP/cache-receipt/substrate"
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v6.3.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: substrate/go.mod
           cache: false
