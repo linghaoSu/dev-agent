@@ -815,6 +815,20 @@ describe("GitLab OAuth user boundary", () => {
       JSON.parse(usageBody, (_key, value) => (typeof value === "number" && numbers.push(value), value));
       expect(numbers).not.toContain(999);
 
+      const denied = await app.inject({ method: "GET", url: "/api/token-usage?projectId=456", headers: { cookie: sessionCookie } });
+      expect(denied.json().periods.day.total.totalTokens).toBe(0);
+      const project789 = await store.createTask(taskInput(789, "four"));
+      accessLevels.set(789, 20);
+      await store.addLog(project789.id, "stdout", `${JSON.stringify({
+        type: "turn.completed",
+        thread_id: "t-789",
+        usage: { input_tokens: 30, output_tokens: 0, total_tokens: 30 },
+      })}\n`);
+      const scoped123 = await app.inject({ method: "GET", url: "/api/token-usage?projectId=123", headers: { cookie: sessionCookie } });
+      expect(scoped123.json().periods.day.total.totalTokens).toBe(10);
+      const scoped789 = await app.inject({ method: "GET", url: "/api/token-usage?projectId=789", headers: { cookie: sessionCookie } });
+      expect(scoped789.json().periods.day.total.totalTokens).toBe(30);
+
       const reporterSession = await app.inject({
         method: "POST",
         url: `/api/tasks/${project123a.id}/session/token`,

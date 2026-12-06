@@ -1369,8 +1369,9 @@ export async function fetchTaskDetail(taskId: string): Promise<TaskDetail> {
   return response.json() as Promise<TaskDetail>;
 }
 
-export async function fetchTokenUsageDashboard(): Promise<TokenUsageDashboard> {
-  const response = await fetch("/api/token-usage", { credentials: "same-origin" });
+export async function fetchTokenUsageDashboard(projectId?: number): Promise<TokenUsageDashboard> {
+  const query = projectId === undefined ? "" : `?projectId=${projectId}`;
+  const response = await fetch(`/api/token-usage${query}`, { credentials: "same-origin" });
   if (!response.ok) {
     throw new Error(await errorMessage(response, "Failed to load token usage"));
   }
