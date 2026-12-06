@@ -20,11 +20,12 @@ it("renders a separate CONNECT service and permits it to reach only the selected
       } } },
     }));
     const image = `ghcr.io/example/atenet@sha256:${"a".repeat(64)}`;
-    const { items: [deployment, service, policy] } = JSON.parse(execFileSync(process.execPath, [
+    const render = (...args: string[]) => JSON.parse(execFileSync(process.execPath, [
       "scripts/ax-reference-preparer-router.mjs", "--base", file, "--image", image,
       "--tls-secret", "reference-tls", "--client-uri", "spiffe://example.org/dev-agent", "--worker-namespace", "validation",
-      "--worker-pool", "reference-workers",
+      "--worker-pool", "reference-workers", ...args,
     ], { encoding: "utf8" }));
+    const { items: [deployment, service, policy] } = render();
     const labels = { app: "reference-preparer-router" };
     expect(deployment.spec.selector.matchLabels).toEqual(labels);
     expect(deployment.spec.template.spec).toMatchObject({
@@ -48,6 +49,15 @@ it("renders a separate CONNECT service and permits it to reach only the selected
         }],
         ports: [{ protocol: "TCP", port: 443 }],
       }],
+    });
+    const { items: [outsideDeployment, outsideService, workerPolicy, sourcePolicy] } = render("--client-address", "192.0.2.42");
+    expect(outsideDeployment).toEqual(deployment);
+    expect(workerPolicy).toEqual(policy);
+    expect(outsideService.spec).toEqual({ ...service.spec, type: "NodePort", externalTrafficPolicy: "Local" });
+    expect(sourcePolicy.metadata.namespace).toBe("ate-system");
+    expect(sourcePolicy.spec).toEqual({
+      podSelector: { matchLabels: labels }, policyTypes: ["Ingress"],
+      ingress: [{ from: [{ ipBlock: { cidr: "192.0.2.42/32" } }], ports: [{ protocol: "TCP", port: 8444 }] }],
     });
   } finally {
     rmSync(temporary, { recursive: true, force: true });
