@@ -2,7 +2,7 @@ import { GitLabRequestError, mergeRequestFromPayload, projectFromPayload, type W
 import type { GitLabWebhookPayload, SlashCommand } from "@ci-agent/shared";
 
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
-import { emptyPublishedReviewNoteId, isReportedCodexReview, isVerifiedEmptyReviewNote } from "../runtime/ax/review/ax-mr-ask-published-review.ts";
+import { emptyPublishedReviewNoteId, isReportedCodexReview, isVerifiedEmptyReviewNote } from "../review-question/published-review.ts";
 import { axPublicMrQuestionDedupeSuffix, isReportedAxPublicAnswer, type AxPublicMrQuestion } from "../review-question/public-task.ts";
 import { providerResolvedFromTask } from "../provider-config.ts";
 import { REVIEW_QUESTION_MAX_LENGTH } from "../review-question-prompt.ts";

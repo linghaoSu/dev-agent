@@ -10,6 +10,7 @@ on:
       - 'fixtures/ax-public-mr-question/**'
       - 'docker/private-evidence-responses.mjs'
       - 'apps/server/src/review-question/public-task.ts'
+      - 'apps/server/src/review-question/published-review.ts'
       - 'apps/server/src/runtime/ax/review/ax-mr-ask-published-review.ts'
       - 'apps/server/src/runtime/ax/review/ax-mr-ask-readonly.ts'
       - 'apps/server/src/review-question-context.ts'
@@ -233,7 +234,8 @@ jobs:
           )
           public_ask_inputs=(
             .github/workflows/ax-data-cache.yml fixtures/ax-public-mr-question fixtures/ax-controlled-rollout docker/private-evidence-responses.mjs
-            apps/server/src/review-question/public-task.ts apps/server/src/runtime/ax/review/ax-mr-ask-published-review.ts
+            apps/server/src/review-question/public-task.ts apps/server/src/review-question/published-review.ts
+            apps/server/src/runtime/ax/review/ax-mr-ask-published-review.ts
             apps/server/src/runtime/ax/review/ax-mr-ask-readonly.ts apps/server/src/runtime/ax/execution/ax-task-agent.ts apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts
             apps/server/src/runtime/ax/execution/task-files.ts
             apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts apps/server/src/runtime/ax/workspace/writer-keys.ts
