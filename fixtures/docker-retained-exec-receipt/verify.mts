@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, mkdir, rm, stat, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -32,8 +33,13 @@ const docker = (...args: string[]) => execFileSync("docker", args,
 const cwd = "/repository";
 const limit = 4_096;
 const secret = "synthetic-retained-result-credential";
+const input = "Synthetic pinned review prompt\n";
+const redactedOut = "opened\n查 closed [REDACTED]\n";
 const script = `
   const fs = require("node:fs");
+  const crypto = require("node:crypto");
+  const inputHash = crypto.createHash("sha256").update(fs.readFileSync(0)).digest("hex");
+  if (inputHash !== ${JSON.stringify(createHash("sha256").update(input).digest("hex"))}) process.exit(24);
   fs.writeFileSync("/tmp/started", String(process.pid), { flag: "wx" });
   process.stdout.write("opened\\n");
   process.stderr.write("diagnostic\\n");
@@ -88,17 +94,17 @@ async function observe(spool: string, taskId: string) {
       await writeFile(join(spool, "live-output"), "seen", { flag: "wx", mode: 0o600 });
     }
   }, limit);
-  await engine.runAttachedOutput(binding.execId, { signal: AbortSignal.timeout(55_000) }, capture.observe);
+  await engine.runAttachedOutput(binding.execId, { stdin: input, signal: AbortSignal.timeout(55_000) }, capture.observe);
   decoder.end();
   assert.equal(live.stdout, `opened\n查 closed ${secret}\n`);
   assert.equal(live.stderr, "diagnostic\n🔒 exit\n");
   const output = capture.result();
   assert(output);
-  await wait("exact Engine exit", async () => {
+  const observed = await wait("exact Engine exit", async () => {
     const value = await inspect(binding);
     return value.Running ? undefined : value;
   });
-  await createRetainedExecReceipts(spool, engine, limit).publish(binding, output);
+  await createRetainedExecReceipts(spool, engine, limit, 2).publish(binding, output, observed.ExitCode, createSecretRedactor([secret]));
 }
 async function wait<T>(name: string, read: () => Promise<T | undefined>): Promise<T> {
   const until = Date.now() + 8_000;
@@ -120,7 +126,7 @@ async function worker(spool: string, taskId: string, containerId: string) {
   const imageId = (await engine.inspectContainer(containerId)).Image;
   const task = await store.getTask(taskId);
   assert(task?.workspacePath && task.headSha);
-  const execId = await engine.createExec(containerId, command, cwd, false, true);
+  const execId = await engine.createExec(containerId, command, cwd, true, true);
   assert.equal(await store.recordDockerRetainedExecution({
     taskId, runOwner: owner, containerName: containerId, containerId, imageId,
     workspacePath: task.workspacePath, headSha: task.headSha, execId, commandHash: retainedExecCommandHash(command),
@@ -145,7 +151,7 @@ async function readResult(spool: string, binding: RetainedExecBinding, owner: st
   }
   await assertHeld();
   assert.deepEqual(await bindingFor(binding.taskId), binding);
-  return createRetainedExecReceipts(spool, engine, limit).read(binding, assertHeld);
+  return createRetainedExecReceipts(spool, engine, limit, 2).read(binding, assertHeld);
 }
 
 async function verifyRecoveredReport(spool: string, containerId: string, workspacePath: string,
@@ -292,12 +298,12 @@ async function run() {
     assert.deepEqual(await inspect(binding), running);
     docker("exec", containerId, "/usr/bin/touch", "/tmp/release");
     const result = await wait("published receipt", () => readResult(spool, binding, "replacement"));
-    assert.equal(result.stdout.toString(), `opened\n查 closed ${secret}\n`);
+    assert.equal(result.stdout.toString(), redactedOut);
     assert.equal(result.stderr.toString(), "diagnostic\n🔒 exit\n");
     assert.equal(result.exitCode, 23);
     await assert.rejects(readResult(spool, binding, binding.originalOwner), /claim was replaced/u);
     await assert.rejects(readResult(spool, { ...binding, execId: "0".repeat(64) }, "replacement"));
-    const receipts = createRetainedExecReceipts(spool, engine, limit);
+    const receipts = createRetainedExecReceipts(spool, engine, limit, 2);
     await assert.rejects(receipts.read({ ...binding, headSha: "f".repeat(40) }, async () => {}), /receipt binding changed/u);
     const { originalOwner, ...boundExec } = binding;
     const sealedIntent = { ...boundExec, runOwner: originalOwner, containerName: binding.containerId };
@@ -345,7 +351,7 @@ async function run() {
       ...consumption, intent: consumed.intent, runOwner: "next-replacement", apply: refuse,
     }), "fenced");
     assert.equal((await store.getLogs(task.id)).length, 1);
-    await assert.rejects(receipts.publish(binding, result), { code: "EEXIST" });
+    await assert.rejects(receipts.publish(binding, result, result.exitCode, consumption.redactor), { code: "EEXIST" });
     const receipt = join(spool, `${binding.execId}.json`);
     assert.equal((await stat(receipt)).mode & 0o777, 0o600);
     await writeFile(receipt, Buffer.alloc(32 * 1024));
@@ -371,7 +377,7 @@ async function run() {
     const finish = {
       ...consumption,
       intent: { ...finishingExec, containerName: finalizingContainer, runOwner: finishingOriginalOwner },
-      receipts: createRetainedExecReceipts(finalizedSpool, engine, limit),
+      receipts: createRetainedExecReceipts(finalizedSpool, engine, limit, 2),
       runOwner: "finalizing-replacement",
       finalizeReview: { status: "FAILED" as const, generation: finishing.generation, completedAt: (await databaseClock(db)).toISOString() },
     };
@@ -441,7 +447,7 @@ async function run() {
     await engine.runAttachedOutput(verbose, { signal: AbortSignal.timeout(8_000) }, bounded.observe);
     assert.deepEqual(live, { stdout: 8192, stderr: 4 });
     assert.equal(bounded.result(), undefined);
-    console.log("exact Engine exec, 16s silent gap, live dual streams preserved, exit=23, split UTF-8 and redaction verified, second owner applied once, reloaded consumed row refused by the next owner, stale owner/wrong exec/oversized recovery refused");
+    console.log("Independent Engine observer preserved stdin, both output streams and exact exit after Worker loss, then published a redacted v2 receipt consumed once");
   } finally {
     if (first?.exitCode === null && first.signalCode === null) {
       const closed = once(first, "exit");
