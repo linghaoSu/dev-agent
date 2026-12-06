@@ -53,6 +53,10 @@ export interface TaskEnqueuePortDeps {
    * 不给时不判定（测试装配）。
    */
   runnerSupport?: LaunchRunnerSupport;
+  projectSnapshot?: {
+    config: Pick<AppConfig, "runnerBackend" | "axProjects">;
+    gitlab?: Pick<ModuleGitLabClient, "getProject" | "getBranchHeadSha">;
+  };
 }
 
 export function taskEnqueuePort(deps: TaskEnqueuePortDeps): TaskEnqueuePort {
@@ -66,7 +70,24 @@ export function taskEnqueuePort(deps: TaskEnqueuePortDeps): TaskEnqueuePort {
     async create(request): Promise<ModuleTaskCreateResult> {
       const refused = await runnerRefusal(request);
       if (refused !== undefined) return { created: false, refused };
-      const result = await deps.store.tryCreateTask(createTaskInputOf(request));
+      const input = createTaskInputOf(request);
+      const snapshot = deps.projectSnapshot;
+      if (snapshot && !input.mergeRequest &&
+          (input.trigger === "PROFILE_HARVEST" || input.trigger === "PROFILE_CHANGE_NOTICE") &&
+          scopedAxProjectAllowed(snapshot.config, input.project)) {
+        const { gitlab } = snapshot;
+        if (!gitlab) return { created: false, refused: "无法读取项目的提交，未创建 AX 任务。" };
+        const project = await gitlab.getProject(input.project.id);
+        if (!project?.default_branch || project.id !== input.project.id || project.path_with_namespace !== input.project.pathWithNamespace) {
+          return { created: false, refused: "无法确认项目的默认分支，未创建 AX 任务。" };
+        }
+        input.headSha ??= await gitlab.getBranchHeadSha(project.id, project.default_branch);
+        if (!/^[a-f0-9]{40}$/.test(input.headSha)) {
+          return { created: false, refused: "无法确认项目的提交，未创建 AX 任务。" };
+        }
+        input.project = { ...input.project, defaultBranch: project.default_branch };
+      }
+      const result = await deps.store.tryCreateTask(input);
       return result.created ? { created: true, task: result.task } : { created: false, existing: result.task };
     },
     async enqueue(taskId, options) {
@@ -131,7 +152,8 @@ export function createModulePorts(deps: ModulePortsDeps): ModulePorts {
   // One rate-limited client (and so one limiter) per rate for the whole process (P2-4).
   const rateLimitedBots = new Map<number, ModuleGitLabClient>();
   return {
-    tasks: taskEnqueuePort({ store: deps.store, enqueue: deps.enqueue, ...(deps.runnerSupport ? { runnerSupport: deps.runnerSupport } : {}) }),
+    tasks: taskEnqueuePort({ store: deps.store, enqueue: deps.enqueue, ...(deps.runnerSupport ? { runnerSupport: deps.runnerSupport } : {}),
+      projectSnapshot: { config, ...(deps.gitlabBot ? { gitlab: deps.gitlabBot } : {}) } }),
     containers: {
       ...dockerContainerExecution({ runnerImage: () => runnerImageForAgent(config, config.defaultAgent), log: deps.log }),
       ...(deps.scopedAxToolRun ? { scopedAxRun: deps.scopedAxToolRun,
