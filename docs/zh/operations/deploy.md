@@ -29,6 +29,10 @@ done
 
 `docker-capture` 服务复用 Server 镜像，在 `server` 容器重启时继续捕获符合条件的 Docker 审查执行。单独重启 API 时，只重启 `server` 服务，让捕获端继续运行并写完私有回执。两个服务共用已有的工作区挂载。
 
+### 每次合入的 Dev 版本
+
+产品变更合入 `main` 后，通过 CI 和镜像核验即发布 `v0.0.0-dev.<完整提交 SHA>` 预发布版。部署测试实例时，使用该标签及其 `deployment-manifest.json` 中的不可变镜像摘要。清单包含使用同一核心 Runner 构建的 AX Runner。纯文档变更走文档流水线。
+
 ### 每日测试镜像
 
 GitHub Actions 每天北京时间 02:17 从 `main` 开始构建。预发布标签为

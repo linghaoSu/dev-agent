@@ -6,7 +6,8 @@ jq -e --arg repository "${GITHUB_REPOSITORY:?}" --arg tag "${RELEASE_TAG:?}" \
   --arg commit "${GITHUB_SHA:?}" --arg repo "ghcr.io/${GITHUB_REPOSITORY,,}" '
   .version == 1 and .repository == $repository and .tag == $tag and
   (.commit == $commit and (.commit | test("^[0-9a-f]{40}$"))) and
-  (if ($tag | test("^v0[.]0[.]0-nightly[.][0-9]{8}$")) then
+  (if ($tag | startswith("v0.0.0-dev.")) then $tag == ("v0.0.0-dev." + $commit) else true end) and
+  (if ($tag | startswith("v0.0.0-dev.")) or ($tag | test("^v0[.]0[.]0-nightly[.][0-9]{8}$")) then
     (.axRunner | type == "string" and startswith($repo + "-ax-runner@sha256:") and
       (ltrimstr($repo + "-ax-runner@sha256:") | test("^[a-f0-9]{64}$")))
   else true end) and

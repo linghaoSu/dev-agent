@@ -19,7 +19,7 @@ describe("public release workflow", () => {
     }
     expect(release.jobs.images.permissions).toEqual({ contents: "read", packages: "write" });
     expect(release.jobs.images.if).toContain("github.event_name == 'release'");
-    expect(release.jobs.images.needs).toEqual(["validate", "cli", "postgres", "release-state", "nightly-state"]);
+    expect(release.jobs.images.needs).toEqual(["validate", "cli", "postgres", "release-state", "prerelease-state"]);
     expect(release.jobs["deployment-manifest"].needs).toBe("images");
   });
 
@@ -105,16 +105,20 @@ describe("nightly prerelease", () => {
     expect(release.on.schedule).toEqual([{ cron: "17 18 * * *" }]);
     expect(release.concurrency.group).toContain("&& 'nightly'");
     expect(release.on.workflow_dispatch.inputs["publish-nightly"].default).toBe(false);
-    expect(release.jobs["nightly-state"].if).toContain("github.ref == 'refs/heads/main'");
-    expect(release.jobs["nightly-state"].if).toContain("inputs.publish-nightly == true");
-    expect(release.jobs["nightly-state"].needs).toEqual(["validate", "cli", "postgres"]);
-    expect(release.jobs["nightly-ax-runner"].needs).toContain("images");
-    expect(release.jobs["publish-nightly"].needs).toEqual(["nightly-state", "images", "nightly-ax-runner"]);
-    expect(release.jobs["publish-nightly"].if).toContain("needs.nightly-state.outputs.published");
+    expect(release.jobs["prerelease-state"].if).toContain("github.event_name == 'push' && needs.change-scope.outputs.product == 'true'");
+    expect(release.concurrency.group).toContain("github.event_name == 'push' && github.sha");
+    expect(release.concurrency["cancel-in-progress"]).toBe("${{ github.event_name == 'pull_request' }}");
+    expect(release.jobs["release-state"].if).toContain("!startsWith(github.event.release.tag_name, 'v0.0.0-dev.')");
+    expect(release.jobs["prerelease-state"].if).toContain("github.ref == 'refs/heads/main'");
+    expect(release.jobs["prerelease-state"].if).toContain("inputs.publish-nightly == true");
+    expect(release.jobs["prerelease-state"].needs).toEqual(["change-scope", "validate", "cli", "postgres"]);
+    expect(release.jobs["prerelease-ax-runner"].needs).toContain("images");
+    expect(release.jobs["publish-prerelease"].needs).toEqual(["prerelease-state", "images", "prerelease-ax-runner"]);
+    expect(release.jobs["publish-prerelease"].if).toContain("needs.prerelease-state.outputs.published");
   });
 
   it("bypasses implicit skipped ancestry without bypassing failures or cancellation", () => {
-    const workflowJobs = ["nightly-state", "images", "nightly-ax-runner", "publish-nightly", "deployment-manifest"];
+    const workflowJobs = ["prerelease-state", "images", "prerelease-ax-runner", "publish-prerelease", "deployment-manifest"];
     for (const name of workflowJobs) {
       const job = release.jobs[name];
       const condition = job.if.replace(/\s+/g, " ");
@@ -126,7 +130,7 @@ describe("nightly prerelease", () => {
     }
     // The source gate for the opposite release mode is skipped by design.
     const images = release.jobs.images.if.replace(/\s+/g, " ");
-    expect(images).toContain("(github.event_name == 'release' && needs.release-state.result == 'success' && needs.release-state.outputs.published == 'false') || (needs.nightly-state.result == 'success' && needs.nightly-state.outputs.published == 'false')");
+    expect(images).toContain("(github.event_name == 'release' && needs.release-state.result == 'success' && needs.release-state.outputs.published == 'false') || (needs.prerelease-state.result == 'success' && needs.prerelease-state.outputs.published == 'false')");
   });
 
   it("keeps one Shanghai-date draft across attempts and never publishes incomplete images", () => {
@@ -151,7 +155,7 @@ set -euo pipefail
 ${script}
 `, { mode: 0o700 });
     const run = (command: string, attempt: string, invisible = "", overrides = {}) => spawnSync("bash", [
-      "scripts/github-nightly-release.sh", command,
+      "scripts/github-prerelease.sh", command,
     ], { cwd: dir, encoding: "utf8", env: { ...env, GITHUB_RUN_ATTEMPT: attempt, INVISIBLE: invisible, ...overrides } });
     try {
       symlinkSync(fileURLToPath(new URL("../scripts", import.meta.url)), join(dir, "scripts"));
@@ -242,6 +246,17 @@ esac`);
       expect(run("state", "3").status).toBe(0);
       expect(readFileSync(output, "utf8")).toMatch(/published=true\n$/);
       expect(readFileSync(trace, "utf8")).toBe("create\nretarget\nupload\npublish\n");
+      for (const path of ["release.json", "stored.json", "output", "trace"]) rmSync(join(dir, path));
+      const devTag = `v0.0.0-dev.${sha}`;
+      const dev = { GITHUB_EVENT_NAME: "push", RELEASE_TAG: devTag };
+      expect(run("state", "1", "", dev).status).toBe(0);
+      expect(readFileSync(output, "utf8")).toBe(`tag=${devTag}\nid=7\npublished=false\n`);
+      writeFileSync(join(dir, "deployment-manifest.json"), JSON.stringify({ ...manifest, tag: devTag, axRunner: undefined }));
+      expect(run("publish", "1", "", dev).status).not.toBe(0);
+      writeFileSync(join(dir, "deployment-manifest.json"), JSON.stringify({ ...manifest, tag: devTag }));
+      expect(run("publish", "1", "", dev).status).toBe(0);
+      expect(run("state", "2", "", dev).status).toBe(0);
+      expect(readFileSync(trace, "utf8")).toBe("create\nupload\npublish\n");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

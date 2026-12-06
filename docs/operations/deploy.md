@@ -43,6 +43,10 @@ migration.
 
 The `docker-capture` service uses the server image and keeps eligible Docker review executions attached while the `server` container restarts. When restarting only the API, restart the `server` service so the capture process can finish and write its private receipt. Both services share the existing workspace mount.
 
+### Per-merge Dev builds
+
+A product change merged into `main` publishes a `v0.0.0-dev.<full commit SHA>` prerelease after CI and image verification. Deploy a test instance using that exact tag and the immutable digests in its `deployment-manifest.json`. The manifest includes the AX Runner built from the same core Runner. Documentation-only changes follow the documentation workflow.
+
 ### Daily test images
 
 GitHub Actions schedules a build from `main` at 02:17 Asia/Shanghai every day.
