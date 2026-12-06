@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { validateAxTaskRef, validateAxWorkerOptIn, type AxClient, type AxTask, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
+import { isNonZeroAxUuid, validateAxTaskRef, validateAxWorkerOptIn, type AxClient, type AxTask, type AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { Task } from "@ci-agent/shared";
 import type { TaskQueueStore } from "../../../store.ts";
 import { AxWorkerCapacityWaitError, axRefusal, readAxWorkerCapacityWait } from "./refusal.ts";
 
-type SandboxBinding = { version: 1; backend: "ax"; name: string; atespace: string; image: string; workerOptIn?: string; command?: string[]; resources?: AxTask["spec"]["resources"] };
+type PinnedTemplate = { name: string; uid: string };
+type SandboxBinding = { version: 1; backend: "ax"; name: string; atespace: string; image: string; workerOptIn?: string; command?: string[];
+  resources?: AxTask["spec"]["resources"]; pinnedTemplate?: PinnedTemplate; pinnedActorUid?: string };
 const sandboxName = (taskId: string) => `ci-agent-${createHash("sha256").update(taskId).digest("hex").slice(0, 40)}`;
 
 /** Read the saved launch, never derive a replacement route for an existing execution. */
@@ -56,13 +58,20 @@ export async function ensureTaskAxSandbox(input: {
   command?: readonly string[];
   /** Default for a fresh business Task only; retained launches keep their value. */
   workerOptIn?: string;
-}): Promise<AxTaskRef> {
+} & ({ pinnedTemplate?: undefined } | { pinnedTemplate: PinnedTemplate;
+  client: Pick<AxClient, "resumePinnedTask"> })): Promise<AxTaskRef & { pinnedActorUid?: string }> {
   validateAxTaskRef({ name: sandboxName(input.taskId), atespace: input.atespace });
   validateAxWorkerOptIn(input.workerOptIn);
   if (!input.image.trim() || input.image.includes("\0") || !Number.isSafeInteger(input.timeoutMs) || input.timeoutMs <= 0) {
     throw new Error("Invalid AX sandbox launch or readiness budget");
   }
   const resources = structuredClone(input.resources);
+  if (input.pinnedTemplate) {
+    validateAxTaskRef({ name: input.pinnedTemplate.name, atespace: input.atespace });
+    if (!isNonZeroAxUuid(input.pinnedTemplate.uid) || input.workerOptIn || resources) {
+      throw new Error("AX reference sandbox placement must come from the pinned template");
+    }
+  }
   const command = [...(input.command ?? ["sleep", "infinity"])];
   if (!validCommand(command)) throw new Error("Invalid AX sandbox anchor command");
   const deadline = Date.now() + input.timeoutMs;
@@ -72,6 +81,7 @@ export async function ensureTaskAxSandbox(input: {
     if (task.runnerExecution || task.containerId) throw new Error("AX refuses to create a replacement for an existing execution or Docker container");
     binding = { version: 1, backend: "ax", name: sandboxName(task.id), atespace: input.atespace, image: input.image,
       ...(input.workerOptIn ? { workerOptIn: input.workerOptIn } : {}),
+      ...(input.pinnedTemplate ? { pinnedTemplate: { ...input.pinnedTemplate } } : {}),
       ...(input.command ? { command } : {}), ...(resources ? { resources } : {}) };
     const payload = task.payload && typeof task.payload === "object" && !Array.isArray(task.payload) ? task.payload : {};
     const saved = await input.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", input.runOwner, {
@@ -84,6 +94,7 @@ export async function ensureTaskAxSandbox(input: {
   // The configuration is a default for new launches. A saved digest keeps its
   // original image across upgrades; mutable references still require a match.
   if (binding.atespace !== input.atespace || (binding.image !== input.image && !immutableImage(binding.image)) || !isDeepStrictEqual(binding.resources, resources)
+      || !isDeepStrictEqual(binding.pinnedTemplate, input.pinnedTemplate)
       || !isDeepStrictEqual(binding.command ?? ["sleep", "infinity"], command)) {
     // D-72 MR-4 (R3b): the saved launch and this process's configuration do not change while it runs.
     throw axRefusal("AX 运行环境的沙箱配置在这次任务运行期间改变了，无法继续使用原来的沙箱。",
@@ -92,9 +103,25 @@ export async function ensureTaskAxSandbox(input: {
   const ref = { name: binding.name, atespace: binding.atespace };
   const execution = task.runnerExecution?.execution.task;
   if (execution && (execution.name !== ref.name || execution.atespace !== ref.atespace)) throw new Error("AX sandbox differs from the saved execution route");
-  const sandbox = await input.client.ensureTask({ apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: ref,
-    spec: { image: binding.image, command, debug: true, ...(binding.workerOptIn ? { workerOptIn: binding.workerOptIn } : {}), ...(binding.resources ? { resources: binding.resources } : {}) } });
-  await claimed();
+  const launch: AxTask = { apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: ref,
+    spec: { image: binding.image, command, debug: true, ...(binding.workerOptIn ? { workerOptIn: binding.workerOptIn } : {}),
+      ...(binding.resources ? { resources: binding.resources } : {}), ...(binding.pinnedTemplate ? {
+        pinnedActorTemplateName: binding.pinnedTemplate.name, pinnedActorTemplateUid: binding.pinnedTemplate.uid,
+      } : {}) } };
+  if (binding.pinnedTemplate && !binding.pinnedActorUid && execution) throw new Error("AX reference sandbox lost its Actor receipt");
+  const sandbox = binding.pinnedActorUid
+    ? await input.client.ensureTask(launch, { pinnedActorUid: binding.pinnedActorUid })
+    : await input.client.ensureTask(launch);
+  const afterCreate = await claimed();
+  let pinnedActorUid = binding.pinnedActorUid;
+  if (input.pinnedTemplate && !pinnedActorUid) {
+    pinnedActorUid = sandbox.status?.pinnedActorUid;
+    if (!isNonZeroAxUuid(pinnedActorUid)) throw new Error("AX reference sandbox did not acknowledge its Actor");
+    const payload = afterCreate.payload as Record<string, unknown>;
+    if (!await input.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", input.runOwner, {
+      payload: { ...payload, runnerSandbox: { ...binding, pinnedActorUid } },
+    })) throw new Error("AX reference sandbox receipt lost its Task claim");
+  }
   // The pinned AX server creates every new Task suspended. Resume the Guest
   // sandbox; the execution coordinator still owns agent receipt recovery and
   // refuses to replay an unconfirmed agent process.
@@ -107,7 +134,11 @@ export async function ensureTaskAxSandbox(input: {
     const resumeBudget = wait ? Math.max(wait.deadlineMs - Date.now(), FINAL_CAPACITY_CHECK_TIMEOUT_MS) : Infinity;
     const timeoutMs = Math.min(remaining(), resumeBudget);
     try {
-      await input.client.resumeTask(ref, { timeoutMs, signal: input.signal });
+      if (input.pinnedTemplate) {
+        await input.client.resumePinnedTask(launch, pinnedActorUid!, { timeoutMs, signal: input.signal });
+      } else {
+        await input.client.resumeTask(ref, { timeoutMs, signal: input.signal });
+      }
     } catch (error) {
       if (beforeExecution && await confirmAxResumeCapacityRejection(input.client, ref, error, input.signal)) {
         const latest = await claimed();
@@ -124,13 +155,11 @@ export async function ensureTaskAxSandbox(input: {
   if (binding.workerOptIn && (ready.spec.workerOptIn !== binding.workerOptIn || ready.status?.workerOptIn !== binding.workerOptIn)) {
     throw new Error("AX sandbox worker opt-in changed during readiness");
   }
-  const latest = await claimed();
-  const latestRef = taskAxSandboxRef(latest);
-  if (latestRef.name !== ref.name || latestRef.atespace !== ref.atespace || readBinding(latest)!.image !== binding.image || !isDeepStrictEqual(readBinding(latest)!.resources, resources)
-      || readBinding(latest)!.workerOptIn !== binding.workerOptIn) {
+  if (pinnedActorUid && ready.status?.pinnedActorUid !== pinnedActorUid) throw new Error("AX reference sandbox Actor changed during readiness");
+  if (!isDeepStrictEqual(readBinding(await claimed()), { ...binding, ...(pinnedActorUid ? { pinnedActorUid } : {}) })) {
     throw new Error("AX sandbox binding changed during readiness");
   }
-  return ref;
+  return pinnedActorUid ? { ...ref, pinnedActorUid } : ref;
 
   function remaining(): number {
     const budget = deadline - Date.now();
@@ -155,6 +184,9 @@ function readBinding(task: Task): SandboxBinding | undefined {
       typeof binding.image !== "string" || !binding.image.trim() || binding.image.includes("\0") || (binding.command !== undefined && !validCommand(binding.command))) throw new Error("Invalid AX saved sandbox launch");
   validateAxTaskRef({ name: binding.name, atespace: binding.atespace });
   validateAxWorkerOptIn(binding.workerOptIn);
+  if (binding.pinnedActorUid !== undefined && (!binding.pinnedTemplate || !isNonZeroAxUuid(binding.pinnedActorUid))) {
+    throw new Error("Invalid AX saved pinned Actor receipt");
+  }
   return binding;
 }
 

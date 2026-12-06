@@ -6,6 +6,35 @@ import { createHash } from "node:crypto";
 import type { AxTask, AxTaskRef } from "../packages/runner/src/ax/client.ts";
 
 describe("AX sandbox capacity recovery", () => {
+  it("saves the pinned Actor before resuming and requires the same Actor after recovery", async () => {
+    const store = new InMemoryStore();
+    const task = await store.createTask({ trigger: "PROFILE_HARVEST", agent: "codex", project: { id: 1, pathWithNamespace: "test/ax" }, payload: {} });
+    await store.claimProcessTask({ taskId: task.id, runOwner: "owner", now: new Date().toISOString(),
+      claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "PREPARING" });
+    const pinnedTemplate = { name: "project-reference", uid: "11111111-1111-4111-8111-111111111111" };
+    const pinnedActorUid = "22222222-2222-4222-8222-222222222222";
+    let remote: AxTask;
+    const client = {
+      getTask: vi.fn(),
+      ensureTask: vi.fn(async (launch: AxTask) => remote ??= { ...launch, status: { phase: "Suspended", pinnedActorUid } }),
+      resumeTask: vi.fn(),
+      resumePinnedTask: vi.fn(async () => {
+        expect((await store.getTask(task.id))?.payload).toMatchObject({ runnerSandbox: { pinnedTemplate, pinnedActorUid } });
+        remote = { ...remote, status: { phase: "Running", pinnedActorUid } };
+        return remote;
+      }),
+      waitForReady: vi.fn(async () => remote),
+    };
+    const input = { store, client, taskId: task.id, runOwner: "owner", atespace: "ci-agent", image: "runner:test", timeoutMs: 1000, pinnedTemplate };
+    await expect(ensureTaskAxSandbox(input)).resolves.toMatchObject({ pinnedActorUid });
+    await expect(ensureTaskAxSandbox(input)).resolves.toMatchObject({ pinnedActorUid });
+    expect(client.ensureTask).toHaveBeenLastCalledWith(expect.objectContaining({ spec: expect.objectContaining({ pinnedActorTemplateUid: pinnedTemplate.uid }) }), { pinnedActorUid });
+    expect(client.resumePinnedTask).toHaveBeenCalledTimes(1);
+    expect(client.resumeTask).not.toHaveBeenCalled();
+    remote = { ...remote!, status: { phase: "Running", pinnedActorUid: pinnedTemplate.uid } };
+    await expect(ensureTaskAxSandbox(input)).rejects.toThrow("Actor changed during readiness");
+  });
+
   it.each([undefined, "strict-business-1"])("freezes the original worker opt-in %s before creation and ignores later defaults", async workerOptIn => {
     const store = new InMemoryStore();
     const task = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex", project: { id: 1, pathWithNamespace: "test/ax" }, payload: {} });
