@@ -44,7 +44,6 @@ replace_once(
 			resp["vueIndex"] = string(receipt)
 		}''',
 )
-replace_once(probe, '\t"log"\n', '\t"log"\n\t"syscall"\n')
 replace_once(
     probe,
     '''	if len(os.Args) == 2 && os.Args[1] == "prepare-reference" {
