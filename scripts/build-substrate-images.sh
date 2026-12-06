@@ -43,7 +43,10 @@ if [[ "$build_mode" == strict-backend-stop || "$build_mode" == verify-read-only-
     "$patch_dir/0007-data-tag-borrow-fence.patch"
   )
   if [[ "$build_mode" == verify-read-only-volume || "$build_mode" == verify-read-only-volume-oci ]]; then
-    patch_files+=("$patch_dir/0008-volume-mount-read-only.patch")
+    patch_files+=(
+      "$patch_dir/0008-volume-mount-read-only.patch"
+      "$patch_dir/0009-pin-actor-template-uid.patch"
+    )
   fi
   for patch_file in "${patch_files[@]}"; do
     git apply --check "$patch_file"
@@ -55,7 +58,7 @@ if [[ "$build_mode" == verify-read-only-volume || "$build_mode" == verify-read-o
   printf 'SUBSTRATE_REVISION=%s\nSOURCE_ARCHIVE_SHA256=%s\nSUBSTRATE_BUILD_MODE=%s\n' \
     "$substrate_revision" "$source_checksum" "$build_mode" > "$output_dir/build.env"
   sha256sum "${patch_files[@]}" > "$output_dir/patch.sha256"
-  test_pattern='^(TestReadOnlyDurableMountValidationAndProjection|TestGVisorDurableReferenceMountKeepsWritablePreparationSeparate|TestBuild_VolumeMounts)$'
+  test_pattern='^(TestReadOnlyDurableMountValidationAndProjection|TestGVisorDurableReferenceMountKeepsWritablePreparationSeparate|TestBuild_VolumeMounts|TestResolveActorTemplateForLaunch)$'
   if ! CGO_ENABLED=0 go test -json -count=1 -run "$test_pattern" \
     ./cmd/ateapi/internal/controlapi ./internal/ocispec > "$output_dir/tests.jsonl"; then
     tail -n 100 "$output_dir/tests.jsonl"
@@ -66,8 +69,9 @@ if [[ "$build_mode" == verify-read-only-volume || "$build_mode" == verify-read-o
       if (/"Test":"TestReadOnlyDurableMountValidationAndProjection"/) projected=1
       if (/"Test":"TestGVisorDurableReferenceMountKeepsWritablePreparationSeparate"/) shaped=1
       if (/"Test":"TestBuild_VolumeMounts"/) legacy=1
+      if (/"Test":"TestResolveActorTemplateForLaunch"/) pinned=1
     }
-    END { exit !(projected && shaped && legacy) }
+    END { exit !(projected && shaped && legacy && pinned) }
   ' "$output_dir/tests.jsonl"
   mkdir -p "$output_dir/verified-components"
   for component in ateapi atecontroller atelet ateom-gvisor; do
