@@ -321,9 +321,9 @@ export type WorkerAxRuntime = TaskExecutionCancellation & SavedTaskExecutionReco
   timeoutMs: number;
   backendStop?: import("./ax-controlled-backend-stop.ts").AxControlledBackendStopAdapter;
   controlled?: {
-    store: import("./ax-task-controlled-agent.ts").AxControlledAgentInput["controlStore"] & Pick<import("./task-control.ts").PrismaTaskControlStore, "request" | "getControlledReportLogs">;
+    store: import("./runtime/ax/execution/ax-task-controlled-agent.ts").AxControlledAgentInput["controlStore"] & Pick<import("./task-control.ts").PrismaTaskControlStore, "request" | "getControlledReportLogs">;
     ensure(input: { taskId: string; runOwner: string; signal?: AbortSignal }): Promise<import("@ci-agent/runner/src/ax/client.ts").AxTaskRef>;
-    prepare(task: Task, runOwner: string): Promise<Omit<import("./ax-task-controlled-agent.ts").AxControlledAgentInput["runtime"], "model" | "modelProvider">>;
+    prepare(task: Task, runOwner: string): Promise<Omit<import("./runtime/ax/execution/ax-task-controlled-agent.ts").AxControlledAgentInput["runtime"], "model" | "modelProvider">>;
   };
 };
 
@@ -2033,7 +2033,7 @@ export class Worker {
                 ? (await ax.controlled.store.get(executionTask.id))?.launch : undefined);
               const model = savedLaunch?.model ?? providerResolvedFromTask(executionTask)?.model ?? this.config.taskControl?.codexModel;
               if (!model) throw new AxAgentExecutionPendingError(new Error("Controlled native model binding is missing"));
-              const { runTaskAxControlledAgent } = await import("./ax-task-controlled-agent.ts");
+              const { runTaskAxControlledAgent } = await import("./runtime/ax/execution/ax-task-controlled-agent.ts");
               const { taskControlHash, assertTaskControlTaskSnapshot } = await import("./task-control.ts");
               const { ControlledMrProofError } = await import("./task-controlled-writer.ts");
               // Old saved launches remain frozen, including a missing scope.

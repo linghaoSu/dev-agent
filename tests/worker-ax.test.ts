@@ -38,7 +38,7 @@ const remote = vi.hoisted(() => ({ prepare: vi.fn(), run: vi.fn(), providerRun: 
 vi.mock("../apps/server/src/runtime/ax/workspace/ax-task-workspace.ts", () => ({ prepareTaskAxWorkspace: remote.prepare, operateTaskAxWorkspace: remote.operate }));
 vi.mock("../apps/server/src/ax-task-agent.ts", async (original) => ({ ...await original<object>(), runTaskAxNativeAgent: remote.run,
   runTaskAxProviderAgent: remote.providerRun, finishTaskAxWorkspaceWriter: remote.finish }));
-vi.mock("../apps/server/src/ax-task-controlled-agent.ts", () => ({ runTaskAxControlledAgent: remote.controlledRun }));
+vi.mock("../apps/server/src/runtime/ax/execution/ax-task-controlled-agent.ts", () => ({ runTaskAxControlledAgent: remote.controlledRun }));
 let root: string;
 /** Fake `SELECT clock_timestamp()`: follows the (possibly fake) timer clock, like Date.now() did on the AX branch. */
 const databaseNow = async () => [{ now: new Date() }];
@@ -314,7 +314,7 @@ async function controlledFixture(
       resolution: { ...attribution, ok: true, bindingId: "fixture-binding", ownerGitlabUserId: 79, exclusions: [] } }),
     userAuth: { authenticateUserId: async () => ({ id: 79, username: "original-user", name: "Original User", email: "original@example.test", accessToken: "fixture-actor-token", scopes: ["api", "write_repository"] }), hasWriteScope: () => true },
   });
-  const saveControlledIntent = async (input: Parameters<typeof import("../apps/server/src/ax-task-controlled-agent.ts").runTaskAxControlledAgent>[0]) => {
+  const saveControlledIntent = async (input: Parameters<typeof import("../apps/server/src/runtime/ax/execution/ax-task-controlled-agent.ts").runTaskAxControlledAgent>[0]) => {
     const prepared = prepareControlledRuntime({ backend: "ax", route: input.taskRef, binding: { taskId: input.taskId, userId: 79, credentialId,
       provider: "default", model: input.runtime.model, modelProvider: input.runtime.modelProvider, cwd: input.options.workspaceContainerPath! },
       executionRoot: "/workspace/.ci-agent-runtime", executionId: taskAxAgentExecutionId(input.taskId, "initial"), executable: runtime.executable,
@@ -357,7 +357,7 @@ async function controlledFixture(
   // main judges AX leases on the database clock; the fake answers it outside the transaction too.
   const db = { $transaction: async (fn: (value: typeof tx) => unknown) => fn(tx), $queryRaw: databaseNow };
   f.ax.db = db as unknown as typeof f.ax.db;
-  const saveControlledCompletion = async (input: Parameters<typeof import("../apps/server/src/ax-task-controlled-agent.ts").runTaskAxControlledAgent>[0], status: "completed" | "failed" = "completed") => {
+  const saveControlledCompletion = async (input: Parameters<typeof import("../apps/server/src/runtime/ax/execution/ax-task-controlled-agent.ts").runTaskAxControlledAgent>[0], status: "completed" | "failed" = "completed") => {
     const plan = await saveControlledIntent(input), key = randomBytes(32);
     let state = await new PrismaTaskControlStore(db as any, key).registerLaunch({ taskId: input.taskId, runOwner: input.runOwner, launch: plan.launch });
     const native = { processId: "synthetic-native", pid: 123, birthTime: taskControlHash(syntheticBirth(123)), threadId: "synthetic-thread",
