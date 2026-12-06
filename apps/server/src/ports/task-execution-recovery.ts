@@ -1,4 +1,5 @@
 import type { SecretRedactor } from "@ci-agent/shared";
+import type { FinalizeMergeRequestReviewTaskResult } from "../store.ts";
 
 export interface SavedTaskExecutionRecovery {
   /**
@@ -12,4 +13,14 @@ export interface SavedTaskExecutionRecovery {
     redactor: SecretRedactor;
     signal: AbortSignal;
   }): Promise<number>;
+}
+
+export type AppliedReviewExecutionReceipt = { status: "applied"; finalized: FinalizeMergeRequestReviewTaskResult };
+export type ReviewExecutionReceiptResult = "pending" | "fenced" | AppliedReviewExecutionReceipt;
+
+export interface RetainedReviewExecutionRecovery {
+  /** Settle the retained review under the current claim. An applied result already committed the task state. */
+  recover(taskId: string, runOwner: string, signal: AbortSignal): Promise<ReviewExecutionReceiptResult>;
+  /** Reclaim the retained receipt once the task is terminal. The adapter checks the stored identity. */
+  releaseTerminal(taskId: string, originalOwner?: string): Promise<void>;
 }

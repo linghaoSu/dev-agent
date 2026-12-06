@@ -11,7 +11,7 @@ import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIn
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
 import type { TaskExecutionCancellation } from "./ports/task-execution-cancellation.ts";
-import type { SavedTaskExecutionRecovery } from "./ports/task-execution-recovery.ts";
+import type { RetainedReviewExecutionRecovery, SavedTaskExecutionRecovery } from "./ports/task-execution-recovery.ts";
 import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
 import type { ReviewLifecycleHooks } from "./ports/review-lifecycle.ts";
 import {
@@ -332,14 +332,10 @@ type PrivateQuestionRuntime = PrivateReviewQuestionTask & {
   readEvidence(task: Task, runOwner: string, signal: AbortSignal): Promise<string | undefined>;
 };
 
-type RetainedDockerReceiptAssembly = NonNullable<Awaited<ReturnType<
-  typeof import("./runtime/docker/retained-exec-assembly.ts").prepareDockerRetainedExecAssembly
->>>;
-
 export interface WorkerPreparationDependencies {
   ownDockerDisposableCredential?: ReturnType<typeof import("./runtime/docker/credential-reservation.ts").createDockerDisposableCredentialOwner>;
   privateQuestions?: PrivateQuestionRuntime;
-  retainedDockerReceipts?: Pick<RetainedDockerReceiptAssembly, "recover" | "releaseTerminal">;
+  retainedDockerReceipts?: RetainedReviewExecutionRecovery;
   /** Explicit deployment or fixture admission for the disposable Docker Issue pilot. */
   dockerPlaywrightBrowser?: (task: Task) => BatchExecutionOptions["playwrightBrowser"];
   workspaceProvider?: WorkerWorkspaceProvider;
@@ -410,7 +406,8 @@ export interface WorkerPreparationDependencies {
 export interface CreateWorkerForQueueInput {
   ownDockerDisposableCredential?: WorkerPreparationDependencies["ownDockerDisposableCredential"];
   privateQuestions?: PrivateQuestionRuntime;
-  retainedDockerReceipts?: RetainedDockerReceiptAssembly;
+  /** Pair the receipt observer's runner with the recovery operations. */
+  retainedDockerReceipts?: RetainedReviewExecutionRecovery & { runner: AgentRunner };
   store: TaskStore;
   config: AppConfig;
   runner: AgentRunner;

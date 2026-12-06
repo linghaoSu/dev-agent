@@ -21,6 +21,7 @@ on:
       - 'apps/server/src/runner-options.ts'
       - 'apps/server/src/task-queue.ts'
       - 'apps/server/src/worker.ts'
+      - 'apps/server/src/ports/task-execution-recovery.ts'
       - 'apps/server/src/worker-support/task-run-state.ts'
       - 'apps/server/src/task-control-runtime.ts'
       - 'apps/server/src/runtime/docker/retained-exec-receipt.ts'
