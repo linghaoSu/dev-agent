@@ -8,7 +8,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ServerAppDependencies } from "../app.ts";
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
-import { AUTH_CONFIGURABLE_AGENTS, AgentAuthError, updateAgentAuth, type AuthConfigurableAgent } from "../agent-auth.ts";
+import { AUTH_CONFIGURABLE_AGENTS, AgentAuthError, type AuthConfigurableAgent } from "../agent-auth.ts";
 import { getAuthSourcesOverview, verifyAuthSource, writeVerification, type ProbeResult, type SystemCredentialRoute } from "../auth-sources.ts";
 import { runnerEnvForMergeRequest, runnerExecutableMounts, credentialContainerDir, credentialMounts } from "../runner-options.ts";
 import { credentialHostDir } from "../credential-dirs.ts";
@@ -28,7 +28,6 @@ export interface AuthSourceRouteDeps {
   copilotAuth: CopilotAuthManager;
   systemPreference: NonNullable<Parameters<typeof getAuthSourcesOverview>[0]["systemPreference"]>;
   /** AX-only writer serialization for native credential writes; plain call-through on Docker. */
-  nativeCredentialWrite<T>(agent: AuthConfigurableAgent, write: () => Promise<T>): Promise<T>;
   isAgentAuthManager(request: FastifyRequest): boolean;
   resolveSystemCredentialRoute(
     agent: AuthConfigurableAgent,
@@ -40,7 +39,7 @@ export interface AuthSourceRouteDeps {
 }
 
 export function registerAuthSourceRoutes(fastify: FastifyInstance, {
-  config, store, userAuth, copilotAuth, systemPreference, nativeCredentialWrite, isAgentAuthManager,
+  config, store, userAuth, copilotAuth, systemPreference, isAgentAuthManager,
   resolveSystemCredentialRoute, systemCredentialRoutes, verifyCredentialById, runNativeProbe,
 }: AuthSourceRouteDeps): void {
   // Console-managed runner agent credentials. Only privileged operators (the
@@ -194,51 +193,27 @@ export function registerAuthSourceRoutes(fastify: FastifyInstance, {
     }
     const body = (request.body ?? {}) as Record<string, unknown>;
     const source = body.source;
-    if (source !== "apiKey" && source !== "oauth" && source !== "copilot" && source !== "default") {
-      return reply.code(400).send({ error: "source must be one of \"apiKey\", \"oauth\", \"copilot\", \"default\"" });
+    if (source === "apiKey" || source === "oauth") {
+      return reply.code(410).send({
+        error: "此入口已停用。请在「个人设置 → 我的凭证」录入原生凭证，再通过「Runner 凭证路由」绑定。",
+        code: "legacy_native_credential_write_retired",
+      });
+    }
+    if (source !== "copilot" && source !== "default") {
+      return reply.code(400).send({ error: "source must be \"copilot\" or \"default\"" });
+    }
+    if (!isProviderConfigurableAgent(agent)) {
+      return reply.code(400).send({ error: `${agent} cannot be routed through a provider; it always uses its own credentials` });
     }
     try {
-      if (source === "copilot" || source === "default") {
-        if (!isProviderConfigurableAgent(agent)) {
-          return reply.code(400).send({ error: `${agent} cannot be routed through a provider; it always uses its own credentials` });
-        }
-        await selectSystemAuthSource(agent, source);
-        // Changing route invalidates the stored native verdict either way: it
-        // described a credential this agent is no longer using (copilot), or
-        // one that has not been probed since the detour (default).
-        await writeVerification(config.providerAuthDir, agent, undefined);
-        await providerAudit(request, `provider:${agent}:${source}`);
-        request.log.info({ agent, provider: source }, "Auth source selection updated");
-        return authSourcesOverview(false);
-      }
-      const value = body.value;
-      if (typeof value !== "string") {
-        return reply.code(400).send({ error: "value must be a string" });
-      }
-      return await nativeCredentialWrite(agent, async () => {
-        await updateAgentAuth(config, { agent, method: source === "apiKey" ? "apiKey" : "json", value });
-        // Audit IMMEDIATELY after the write succeeds: the material has changed
-        // no matter what the follow-up steps do (a previous review review).
-        const auditUser = oauthUserFromRequest(request);
-        const audit = (result: string) => store.createAuditEvent({
-          ...(auditUser ? { actor: actorIdentityFromOAuth(auditUser, config.gitlabUrl) } : {}),
-          action: "agent_auth_update",
-          source: "console",
-          result,
-          projectId: 0,
-        }).catch(() => undefined);
-        await audit(`${agent}:${source}`);
-        // Writing a credential invalidates any prior probe of the OLD one, and
-        // returns the card to 已配置 rather than leaving a stale 已验证可用.
-        await writeVerification(config.providerAuthDir, agent, undefined);
-        request.log.info({ agent, source, actor: auditUser?.username }, "Auth source credential updated");
-        return authSourcesOverview(false);
-      });
+      await selectSystemAuthSource(agent, source);
+      // The stored verdict predates the effective route change.
+      await writeVerification(config.providerAuthDir, agent, undefined);
+      await providerAudit(request, `provider:${agent}:${source}`);
+      request.log.info({ agent, provider: source }, "Auth source selection updated");
+      return authSourcesOverview(false);
     } catch (error) {
-      if (error instanceof AgentAuthError || error instanceof ProviderAuthError) {
-        return reply.code(error.statusCode).send({ error: error.message });
-      }
-      throw error;
+      return sendProviderError(reply, error);
     }
   });
 

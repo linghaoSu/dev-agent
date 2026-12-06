@@ -356,7 +356,7 @@ describe("task auth source (D4)", () => {
 });
 
 describe("auth source HTTP routes", () => {
-  it("serves the aggregate, writes credentials, and clears a stale verification", async () => {
+  it("serves the aggregate and retires writes to the legacy native file", async () => {
     const harness = await createHarness();
     try {
       const empty = await harness.app.inject({ method: "GET", url: "/api/auth-sources" });
@@ -367,20 +367,25 @@ describe("auth source HTTP routes", () => {
         agents: [{ agent: "codex", source: "none" }, { agent: "claude", source: "none" }, { agent: "opencode", source: "none" }, { agent: "cursor", source: "none" }],
       });
 
-      await writeVerification(dirs().providerAuthDir, "codex", { ok: true, at: "2026-01-01T00:00:00.000Z", code: "ok", source: "native" });
-      const update = await harness.app.inject({
-        method: "PUT",
-        url: "/api/auth-sources/codex",
-        payload: { source: "apiKey", value: "sk-live-1" },
-      });
-      expect(update.statusCode).toBe(200);
-      // The credential value must never appear in the response.
-      expect(update.body).not.toContain("sk-live-1");
-      // An overwrite invalidates the probe of the credential it replaced.
-      expect(await readVerifications(dirs().providerAuthDir)).toEqual({});
-
-      const events = await harness.store.listAuditEvents({ projectId: 0 });
-      expect(events.map((event) => event.result)).toContain("codex:apiKey");
+      const config = dirs();
+      await updateAgentAuth(config, { agent: "codex", method: "apiKey", value: "sk-original" });
+      const file = path.join(config.codexHome, "auth.json");
+      const original = await readFile(file, "utf8");
+      for (const source of ["apiKey", "oauth"]) {
+        const update = await harness.app.inject({
+          method: "PUT",
+          url: "/api/auth-sources/codex",
+          payload: { source, value: "replacement-secret" },
+        });
+        expect(update.statusCode).toBe(410);
+        expect(update.json()).toMatchObject({
+          code: "legacy_native_credential_write_retired",
+          error: expect.stringContaining("Runner 凭证路由"),
+        });
+        expect(update.body).not.toContain("replacement-secret");
+      }
+      expect(await readFile(file, "utf8")).toBe(original);
+      expect(await harness.store.listAuditEvents({ projectId: 0 })).toEqual([]);
     } finally {
       await harness.close();
     }
@@ -461,14 +466,12 @@ describe("auth source HTTP routes", () => {
         payload: { source: "apiKey", value: "sk-x" },
       })).statusCode).toBe(404);
 
-      // opencode is auth-configurable but has no single API key and no
-      // Copilot route: both requests are well-formed for other agents and
-      // must fail with a reason, not a 404 that hides the card.
+      // OpenCode is auth-configurable, but does not support a Copilot route.
       expect((await harness.app.inject({
         method: "PUT",
         url: "/api/auth-sources/opencode",
         payload: { source: "apiKey", value: "sk-x" },
-      })).statusCode).toBe(400);
+      })).statusCode).toBe(410);
       expect((await harness.app.inject({
         method: "PUT",
         url: "/api/auth-sources/opencode",
@@ -485,7 +488,7 @@ describe("auth source HTTP routes", () => {
         method: "PUT",
         url: "/api/auth-sources/codex",
         payload: { source: "apiKey" },
-      })).statusCode).toBe(400);
+      })).statusCode).toBe(410);
 
       expect((await harness.app.inject({
         method: "POST",

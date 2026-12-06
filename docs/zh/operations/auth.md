@@ -16,6 +16,8 @@ OAuth 范围和回调配置见[快速开始](../guide/getting-started)。用任�
 
 如果 Runner 仍有部署级登录文件或 API Key，由凭证所有者在**个人设置 → 我的凭证**录入。对于 OAuth，Runner 支持时优先重新登录，避免两份登录状态同时续期。各 Runner 支持的录入方式见[凭证](../guide/credentials)。
 
+旧客户端向 `PUT /api/auth-sources/:agent` 发送 `source: "apiKey"` 或 `source: "oauth"` 时会收到 HTTP 410。请通过凭证所有者的录入流程添加新的原生凭证。
+
 验证新凭证后，在使用该 Runner 的项目或群组中，通过 **Runner 凭证路由**选择它。只有确实需要作为整个部署的兜底凭证时，才创建系统绑定。
 
 在目标作用域的 **Runner 凭证路由**中确认所选凭证及其所有者。在该作用域触发一条普通任务，从任务详情核对 Runner、凭证名称和来源层级。

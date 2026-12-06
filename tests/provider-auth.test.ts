@@ -1658,13 +1658,6 @@ describe("enforce 下的 provider 路由端点", () => {
       // enforce 仍不写 providers.json：实际切换只调整绑定优先级。
       await expect(getProviderSelection(configInput())).resolves.toEqual({ codex: "default", claude: "default" });
 
-      // 写凭证不是路由操作，必须照常成功。
-      const write = await harness.app.inject({
-        method: "PUT",
-        url: "/api/auth-sources/claude",
-        payload: { source: "apiKey", value: "sk-ant-1" },
-      });
-      expect(write.statusCode).toBe(200);
     } finally {
       await harness.close();
     }
