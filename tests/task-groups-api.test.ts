@@ -44,6 +44,41 @@ describe("task group API", () => {
     }
   });
 
+  it("scopes grouped tasks, counts and deep links to the requested project", async () => {
+    const { store, seed } = await seededStore();
+    const other = await store.createTask({
+      trigger: "MR_UPDATED_REVIEW", project: { id: 789, pathWithNamespace: "other/project" },
+      mergeRequest: { iid: 45, title: "Unrelated", sourceBranch: "feature", targetBranch: "main" },
+      agent: "codex", payload: {}, headSha: "unrelated-head",
+    });
+    await store.updateTask(other.id, { status: "RUNNING" });
+    const app = await createApp(store);
+    try {
+      const page = (await app.inject({ method: "GET", url: "/api/task-groups?project=123&limit=1" }))
+        .json<GroupPageResponse>();
+      expect(page.groups.map((group) => group.key)).toEqual(["project:123:SKILL_COMMAND"]);
+      expect(page.statusCounts).toMatchObject({ all: 5, running: 1, failed: 1 });
+      expect(page.nextCursor).toBeDefined();
+      const second = (await app.inject({ method: "GET",
+        url: `/api/task-groups?project=123&limit=1&cursor=${encodeURIComponent(page.nextCursor!)}` }))
+        .json<GroupPageResponse>();
+      expect(second.groups.map((group) => group.key)).toEqual(["mr:123:45"]);
+
+      const empty = (await app.inject({ method: "GET", url: "/api/task-groups?project=456" }))
+        .json<GroupPageResponse>();
+      expect(empty).toMatchObject({ groups: [], statusCounts: { all: 0, running: 0, failed: 0 } });
+      for (const [endpoint, querySeparator] of [
+        ["/api/task-groups/mr%3A123%3A45/tasks", "?"],
+        [`/api/task-groups/locate?task=${seed.review.id}`, "&"],
+      ]) {
+        expect((await app.inject({ method: "GET", url: `${endpoint}${querySeparator}project=123` })).statusCode).toBe(200);
+        expect((await app.inject({ method: "GET", url: `${endpoint}${querySeparator}project=456` })).statusCode).toBe(404);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
   it("pages whole groups and walks the queue exactly once", async () => {
     const { store, seed } = await seededStore();
     const app = await createApp(store);

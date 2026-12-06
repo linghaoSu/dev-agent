@@ -130,8 +130,10 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
    * whole queue — but the unit is a group: a page never splits one. Children
    * are fetched per group by `/api/task-groups/:key/tasks`.
    */
-  fastify.get("/api/task-groups", async (request) => {
-    const query = request.query as { limit?: string; cursor?: string; filter?: string };
+  fastify.get("/api/task-groups", async (request, reply) => {
+    const query = request.query as { limit?: string; cursor?: string; filter?: string; project?: string };
+    const projectId = scopedProjectId(query.project);
+    if (projectId === null) return reply.code(400).send({ error: "invalid project" });
     const filter = isTaskQueueFilter(query.filter) ? query.filter : "all";
     const limit = Math.min(taskPageLimit(query.limit), MAX_TASK_GROUP_PAGE_SIZE);
     const cursor = parseTaskGroupCursor(query.cursor);
@@ -146,6 +148,7 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
       const page = await store.listTaskGroupPage({
         limit: limit - groups.length,
         filter,
+        projectId,
         ...(readCursor ? { cursor: readCursor } : {}),
         ...(attempt === 0 ? {} : { skipStatusCounts: true }),
       });
@@ -154,7 +157,7 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
       }
       // An MR / issue group lives in one project, so its project decides the whole group. A
       // dependency-scan batch spans projects: it is recomputed over the rows the caller may read.
-      const scanReader = scanRowReader(request, canRead);
+      const scanReader = scanRowReader(request, canRead, projectId);
       const visible = await Promise.all(page.groups.map(async (group): Promise<TaskGroupSummary | null> => {
         if (group.kind === "scan") {
           // Shown with the time and latest task of the visible rows; paging keeps the
@@ -192,15 +195,20 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
    * the review row it is folded into.
    */
   fastify.get("/api/task-groups/locate", async (request, reply) => {
-    const query = request.query as { task?: string; filter?: string };
+    const query = request.query as { task?: string; filter?: string; project?: string };
+    const projectId = scopedProjectId(query.project);
+    if (projectId === null) return reply.code(400).send({ error: "invalid project" });
     const filter = isTaskQueueFilter(query.filter) ? query.filter : "all";
     if (!query.task) {
       return reply.code(400).send({ error: "task is required" });
     }
     const task = await taskForUser(request, reply, query.task, REPORTER_ACCESS);
     if (!task) return reply;
+    if (projectId !== undefined && task.project.id !== projectId) {
+      return reply.code(404).send({ error: "Task not found" });
+    }
     const groupKey = taskGroupKey(task);
-    const { group } = await taskGroupRows(groupKey, filter, scanRowReader(request, projectReader(request)));
+    const { group } = await taskGroupRows(groupKey, filter, scanRowReader(request, projectReader(request), projectId));
     // Resolved against the review's existence, not the filtered rows: under a
     // filter the review may be hidden, and the view task is never a row.
     const owner = reviewViewOwnerTaskId(task);
@@ -211,17 +219,20 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
 
   fastify.get("/api/task-groups/:key/tasks", async (request, reply) => {
     const key = (request.params as { key: string }).key;
-    const query = request.query as { filter?: string };
+    const query = request.query as { filter?: string; project?: string };
+    const scope = scopedProjectId(query.project);
+    if (scope === null) return reply.code(400).send({ error: "invalid project" });
     const filter = isTaskQueueFilter(query.filter) ? query.filter : "all";
     const parsed = parseTaskGroupKey(key);
     if (!parsed) {
       return reply.code(400).send({ error: "invalid group key" });
     }
     const canRead = projectReader(request);
-    const { group, rows, projectId } = await taskGroupRows(key, filter, scanRowReader(request, canRead));
+    const { group, rows, projectId } = await taskGroupRows(key, filter, scanRowReader(request, canRead, scope));
     // Unknown and unreadable look the same, so the endpoint does not confirm
     // that a group exists in a project the caller cannot see.
-    if (projectId === undefined || (parsed.kind !== "scan" && !await canRead(projectId))) {
+    if (projectId === undefined || (parsed.kind !== "scan" &&
+        ((scope !== undefined && projectId !== scope) || !await canRead(projectId)))) {
       return reply.code(404).send({ error: "Task group not found" });
     }
     return { group, tasks: rows };
@@ -232,9 +243,14 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
    * a system manager sees every project, everyone else the projects they are
    * a Reporter+ member of.
    */
-  function scanRowReader(request: FastifyRequest, canRead: (projectId: number | string) => Promise<boolean>): (task: Task) => Promise<boolean> {
+  function scanRowReader(
+    request: FastifyRequest,
+    canRead: (projectId: number | string) => Promise<boolean>,
+    projectId?: number,
+  ): (task: Task) => Promise<boolean> {
     const manager = isSystemManager(request);
-    return (task) => (manager ? Promise.resolve(true) : canRead(task.project.id));
+    return async (task) => (projectId === undefined || task.project.id === projectId) &&
+      (manager || await canRead(task.project.id));
   }
 
   /** Per-request project access, each project asked about once. */
@@ -330,6 +346,11 @@ const MAX_TASK_PAGE_SIZE = 200;
  * nothing from walking the entire table on every poll.
  */
 const MAX_TASK_PAGE_READS = 5;
+
+function scopedProjectId(raw: string | undefined): number | null | undefined {
+  if (raw === undefined) return undefined;
+  return /^[1-9]\d*$/.test(raw) && Number(raw) <= 2_147_483_647 ? Number(raw) : null;
+}
 
 function taskPageLimit(raw: string | undefined): number {
   const parsed = raw === undefined ? Number.NaN : Number(raw);

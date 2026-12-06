@@ -1366,9 +1366,10 @@ export class PrismaTaskStore implements TaskStore {
     const filter = input.filter ?? "all";
     // Under "all" a view task is folded into its review; under a status filter
     // it keeps its group visible (`discoversTaskGroup` in @ci-agent/shared).
+    const projectScope = input.projectId === undefined ? {} : { projectId: input.projectId };
     const rowWhere: Prisma.TaskWhereInput = filter === "all"
-      ? { AND: [taskFilterWhere(filter), TASK_GROUP_ROW_WHERE] }
-      : taskFilterWhere(filter);
+      ? { AND: [projectScope, taskFilterWhere(filter), TASK_GROUP_ROW_WHERE] }
+      : { AND: [projectScope, taskFilterWhere(filter)] };
     // One extra group says whether another page exists. The aggregate runs
     // over every matching row, which the `(groupKey, createdAt)` index serves.
     const groupByKey = this.prisma.task.groupBy as unknown as TaskGroupKeyGroupBy;
@@ -1415,7 +1416,7 @@ export class PrismaTaskStore implements TaskStore {
       ...(hasMore && last
         ? { nextCursor: { lastActivityAt: last._max.createdAt.toISOString(), key: last.groupKey } }
         : {}),
-      statusCounts: input.skipStatusCounts ? [] : await this.taskStatusCounts(TASK_GROUP_ROW_WHERE),
+      statusCounts: input.skipStatusCounts ? [] : await this.taskStatusCounts(TASK_GROUP_ROW_WHERE, input.projectId),
     };
   }
 
@@ -1427,15 +1428,16 @@ export class PrismaTaskStore implements TaskStore {
     return rows.map(taskFromRow);
   }
 
-  private async taskStatusCounts(scope: Prisma.TaskWhereInput = {}): Promise<TaskProjectStatusCounts[]> {
+  private async taskStatusCounts(allRows: Prisma.TaskWhereInput = {}, projectId?: number): Promise<TaskProjectStatusCounts[]> {
     // Grouped by project so the endpoint can sum only the projects the caller
     // can read. Five grouped counts rather than one scan per filter per
     // project; each is served by the `(status, createdAt)` index.
-    // `scope` narrows the "all" tile only: a status tile counts every task in
-    // that status, view tasks included, as the status filters list them.
-    const scoped = (filter: TaskQueueFilter): Prisma.TaskWhereInput => taskFilterWhere(filter);
+    // "All" counts group rows only. The status tiles include view tasks,
+    // which appear on their own under a status filter.
+    const projectScope = projectId === undefined ? {} : { projectId };
+    const scoped = (filter: TaskQueueFilter): Prisma.TaskWhereInput => ({ AND: [projectScope, taskFilterWhere(filter)] });
     const [all, running, blocked, failed, completed] = await Promise.all([
-      this.prisma.task.groupBy({ by: ["projectId"], _count: { _all: true }, where: { ...scope, privateReviewQuestion: false } }),
+      this.prisma.task.groupBy({ by: ["projectId"], _count: { _all: true }, where: { ...allRows, ...projectScope, privateReviewQuestion: false } }),
       this.prisma.task.groupBy({ by: ["projectId"], _count: { _all: true }, where: scoped("running") }),
       this.prisma.task.groupBy({ by: ["projectId"], _count: { _all: true }, where: scoped("blocked") }),
       this.prisma.task.groupBy({ by: ["projectId"], _count: { _all: true }, where: scoped("failed") }),

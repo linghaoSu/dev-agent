@@ -178,6 +178,11 @@ export function App() {
     ? "tasks"
     : requestedView;
   const selectedId = searchParams.get("task");
+  const projectParam = activeView === "tasks" ? searchParams.get("project") : null;
+  const projectId = projectParam && /^[1-9]\d*$/.test(projectParam) && Number(projectParam) <= 2_147_483_647
+    ? Number(projectParam)
+    : undefined;
+  const visibleDetail = projectId === undefined || detail?.task.project.id === projectId ? detail : null;
   const filter = readParam(searchParams, "filter", filterValues, "all");
   const approvalProjectFilter = searchParams.get("aproject") ?? "all";
   const approvalTypeFilter = readParam(searchParams, "atype", approvalTypeValues, "all");
@@ -271,6 +276,7 @@ export function App() {
   const queue = useTaskGroupQueue({
     enabled: Boolean(auth),
     filter,
+    projectId,
     selectedId,
     selectTask,
     clearSelection,
@@ -416,8 +422,10 @@ export function App() {
     if (!selectedId) {
       return null;
     }
-    return fetchTaskDetail(selectedId);
-  }, [selectedId]);
+    const next = await fetchTaskDetail(selectedId);
+    if (projectId !== undefined && next.task.project.id !== projectId) throw new ApiError(404, "Task not found");
+    return next;
+  }, [projectId, selectedId]);
 
   /**
    * A stale `?task=` (deleted by retention, or copied from another
@@ -484,7 +492,7 @@ export function App() {
   }, [selectedId]);
 
   usePolling({
-    enabled: Boolean(auth && selectedId && (!detail || !isTaskDetailStable(detail.task))),
+    enabled: Boolean(auth && selectedId && (!visibleDetail || !isTaskDetailStable(visibleDetail.task))),
     intervalMs: 5_000,
     load: loadDetail,
     onData: setDetail,
@@ -514,7 +522,7 @@ export function App() {
     [approvals, auth],
   );
 
-  const selectedTask = detail?.task
+  const selectedTask = visibleDetail?.task
     ?? (queue.selectedRow?.row.task.id === selectedId ? queue.selectedRow.row.task : undefined)
     ?? tasksRef.current.find((task) => task.id === selectedId)
     ?? null;
@@ -687,9 +695,10 @@ export function App() {
               path="/tasks"
               element={
                 <TasksView
-                  detail={detail}
+                  detail={visibleDetail}
                   filter={filter}
-                  logs={detail?.logs ?? []}
+                  logs={visibleDetail?.logs ?? []}
+                  projectId={projectId}
                   selectedTask={selectedTask}
                   rerunningTaskId={rerunningTaskId}
                   queue={queue}

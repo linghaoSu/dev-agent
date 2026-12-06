@@ -55,6 +55,7 @@ export interface TaskGroupQueue {
 export function useTaskGroupQueue({
   enabled,
   filter,
+  projectId,
   selectedId,
   selectTask,
   clearSelection,
@@ -62,20 +63,22 @@ export function useTaskGroupQueue({
 }: {
   enabled: boolean;
   filter: Filter;
+  projectId?: number;
   selectedId: string | null;
   selectTask: (taskId: string, options?: { replace?: boolean }) => void;
   clearSelection: () => void;
   /** Returns true when it handled the error (a 401). */
   onUnauthorized: (error: unknown) => boolean;
 }): TaskGroupQueue {
-  // Each tagged with the filter it was loaded under: a filter switch leaves the
-  // previous filter's data in state until the new data lands, and nothing may
-  // treat it as the current filter's (placeSelection).
-  const [pageState, setPageState] = useState<{ filter: Filter; groups: TaskGroup[] }>({ filter, groups: [] });
-  const [locatedState, setLocatedState] = useState<{ filter: Filter; groups: TaskGroup[] }>({ filter, groups: [] });
-  const [rowState, setRowState] = useState<{ filter: Filter; byKey: Map<string, TaskGroupChildRow[]> }>(() => ({ filter, byKey: new Map() }));
-  const pages = pageState.groups;
-  const rowsByKey = rowState.byKey;
+  const queryKey = `${projectId ?? "all"}:${filter}`;
+  // Scope the page, located groups, and expanded rows to the same queue.
+  const [pageState, setPageState] = useState<{ filter: string; groups: TaskGroup[] }>({ filter: queryKey, groups: [] });
+  const [locatedState, setLocatedState] = useState<{ filter: string; groups: TaskGroup[] }>({ filter: queryKey, groups: [] });
+  const [rowState, setRowState] = useState<{ filter: string; byKey: Map<string, TaskGroupChildRow[]> }>(() => ({ filter: queryKey, byKey: new Map() }));
+  const currentPage = pageState.filter === queryKey;
+  const pages = useMemo(() => currentPage ? pageState.groups : [], [currentPage, pageState.groups]);
+  const rowsByKey = useMemo(() => rowState.filter === queryKey ? rowState.byKey : new Map<string, TaskGroupChildRow[]>(),
+    [queryKey, rowState]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [aliases, setAliases] = useState<Map<string, string>>(() => new Map());
   const [statusCounts, setStatusCounts] = useState<TaskStatusCounts | null>(null);
@@ -88,30 +91,31 @@ export function useTaskGroupQueue({
 
   const nextCursorRef = useRef<string | null>(null);
   const loadingMoreRef = useRef(false);
-  const filterRef = useRef<Filter>(filter);
+  const queryKeyRef = useRef(queryKey);
   const selectedIdRef = useRef(selectedId);
   useEffect(() => {
     selectedIdRef.current = selectedId;
   }, [selectedId]);
 
   useEffect(() => {
-    filterRef.current = filter;
+    queryKeyRef.current = queryKey;
+    setError(null);
     // A position in one filter's sequence means nothing in another's, and a
     // located group's summary was computed under the old filter.
     nextCursorRef.current = null;
     setHasMore(false);
     setLoadMoreFailed(false);
-    setLocatedState({ filter, groups: [] });
-    setRowState({ filter, byKey: new Map() });
-  }, [filter]);
+    setLocatedState({ filter: queryKey, groups: [] });
+    setRowState({ filter: queryKey, byKey: new Map() });
+  }, [queryKey]);
 
   // A located group the pages now contain is the pages' to show: their copy
   // is refreshed every poll, the located one never is.
   const located = useMemo(() => {
-    if (locatedState.filter !== pageState.filter) return [];
+    if (locatedState.filter !== queryKey) return [];
     const pageKeys = new Set(pages.map((group) => group.key));
     return locatedState.groups.filter((group) => !pageKeys.has(group.key));
-  }, [locatedState, pageState.filter, pages]);
+  }, [locatedState, pages, queryKey]);
   const groups = useMemo(() => mergeTaskGroups(pages, located), [pages, located]);
 
   const handleError = useCallback((loadError: unknown) => {
@@ -120,9 +124,9 @@ export function useTaskGroupQueue({
     setError(loadError instanceof Error ? loadError.message : String(loadError));
   }, [onUnauthorized]);
 
-  const applyHead = useCallback(({ filter: pageFilter, page }: { filter: Filter; page: TaskGroupPage }) => {
-    if (pageFilter !== filterRef.current) return;
-    setPageState({ filter: pageFilter, groups: page.groups });
+  const applyHead = useCallback(({ key, page }: { key: string; page: TaskGroupPage }) => {
+    if (key !== queryKeyRef.current) return;
+    setPageState({ filter: key, groups: page.groups });
     setStatusCounts(page.statusCounts);
     nextCursorRef.current = page.nextCursor ?? null;
     setHasMore(Boolean(page.nextCursor));
@@ -138,7 +142,7 @@ export function useTaskGroupQueue({
     }
   }, [clearSelection, selectTask]);
 
-  const loadHead = useCallback(async () => ({ filter, page: await fetchTaskGroupPage({ filter }) }), [filter]);
+  const loadHead = useCallback(async () => ({ key: queryKey, page: await fetchTaskGroupPage({ filter, projectId }) }), [filter, projectId, queryKey]);
   usePolling({ enabled, intervalMs: 60_000, load: loadHead, onData: applyHead, onError: handleError });
 
   const refresh = useCallback(async () => {
@@ -155,24 +159,24 @@ export function useTaskGroupQueue({
     loadingMoreRef.current = true;
     setLoadingMore(true);
     try {
-      const page = await fetchTaskGroupPage({ filter, cursor });
+      const page = await fetchTaskGroupPage({ filter, projectId, cursor });
       // A page from the previous filter would mix sequences; the new filter
       // has already loaded its own head.
-      if (filterRef.current !== filter) return;
+      if (queryKeyRef.current !== queryKey) return;
       nextCursorRef.current = page.nextCursor ?? null;
       setHasMore(Boolean(page.nextCursor));
       // The page just read is the freshest copy of its groups, so it goes first.
-      setPageState((current) => ({ filter, groups: mergeTaskGroups(page.groups, current.groups) }));
+      setPageState((current) => ({ filter: queryKey, groups: mergeTaskGroups(page.groups, current.groups) }));
       setLoadMoreFailed(false);
     } catch (loadError) {
       // The loaded groups stay usable; the row turns into a retry rather than
       // a page-wide error. A 401 still signs the operator out.
-      if (filterRef.current === filter && !onUnauthorized(loadError)) setLoadMoreFailed(true);
+      if (queryKeyRef.current === queryKey && !onUnauthorized(loadError)) setLoadMoreFailed(true);
     } finally {
       loadingMoreRef.current = false;
       setLoadingMore(false);
     }
-  }, [filter, onUnauthorized]);
+  }, [filter, onUnauthorized, projectId, queryKey]);
 
   // Rows of the expanded groups: fetched as soon as a group opens (the poller
   // ticks immediately when its inputs change) and refreshed while open.
@@ -185,7 +189,7 @@ export function useTaskGroupQueue({
     const keys = expandedSignature ? expandedSignature.split("\n") : [];
     const entries = await Promise.all(keys.map(async (key): Promise<[string, TaskGroupChildRow[]]> => {
       try {
-        return [key, nestReviewViewRows((await fetchTaskGroupTasks(key, filter)).tasks)];
+        return [key, nestReviewViewRows((await fetchTaskGroupTasks(key, filter, projectId)).tasks)];
       } catch (loadError) {
         // A group that vanished (retention) or became unreadable shows as
         // empty rather than failing every other open group's refresh.
@@ -193,11 +197,11 @@ export function useTaskGroupQueue({
         throw loadError;
       }
     }));
-    return { filter, entries };
-  }, [expandedSignature, filter]);
-  const applyChildren = useCallback((result: { filter: Filter; entries: Array<[string, TaskGroupChildRow[]]> }) => {
-    if (result.filter !== filterRef.current) return;
-    setRowState({ filter: result.filter, byKey: new Map(result.entries.map(([key, rows]) => [key, rows])) });
+    return { key: queryKey, entries };
+  }, [expandedSignature, filter, projectId, queryKey]);
+  const applyChildren = useCallback((result: { key: string; entries: Array<[string, TaskGroupChildRow[]]> }) => {
+    if (result.key !== queryKeyRef.current) return;
+    setRowState({ filter: result.key, byKey: new Map(result.entries.map(([key, rows]) => [key, rows])) });
   }, []);
   usePolling({
     enabled: enabled && expandedSignature !== "",
@@ -219,10 +223,10 @@ export function useTaskGroupQueue({
   const placedRef = useRef<string | null>(null);
   useEffect(() => {
     if (!selectedId || !loaded) return;
-    const marker = `${filter}|${selectedId}`;
+    const marker = `${queryKey}|${selectedId}`;
     if (placedRef.current === marker) return;
     const expand = (key: string) => setExpanded((current) => current.has(key) ? current : new Set(current).add(key));
-    const placement = placeSelection({ selectedId, filter, pages: pageState, located: locatedState, rows: rowState, aliases });
+    const placement = placeSelection({ selectedId, filter: queryKey, pages: pageState, located: locatedState, rows: rowState, aliases });
     // Not marked as placed: the current filter's data is not in yet.
     if (placement.kind === "wait") return;
     if (placement.kind === "row") {
@@ -239,16 +243,16 @@ export function useTaskGroupQueue({
     // Not cancelled when the effect re-runs: its inputs change on every poll,
     // and the selection is already marked as placed. Stale only if the
     // operator moved on.
-    const stale = () => selectedIdRef.current !== selectedId || filterRef.current !== filter;
-    locateTaskGroup(selectedId, filter)
+    const stale = () => selectedIdRef.current !== selectedId || queryKeyRef.current !== queryKey;
+    locateTaskGroup(selectedId, filter, projectId)
       .then((location) => {
         if (stale()) return;
         setAliases((current) => new Map(current).set(selectedId, location.rowTaskId));
         if (!location.group) return;
         const found = location.group;
         setLocatedState((current) => ({
-          filter,
-          groups: mergeTaskGroups([found], current.filter === filter ? current.groups : []),
+          filter: queryKey,
+          groups: mergeTaskGroups([found], current.filter === queryKey ? current.groups : []),
         }));
         if (isExpandableGroup(found)) expand(found.key);
       })
@@ -258,7 +262,7 @@ export function useTaskGroupQueue({
         if (stale() || (locateError instanceof ApiError && locateError.status === 404)) return;
         handleError(locateError);
       });
-  }, [aliases, filter, handleError, loaded, locatedState, pageState, rowState, selectedId]);
+  }, [aliases, filter, handleError, loaded, locatedState, pageState, projectId, queryKey, rowState, selectedId]);
 
   const selectedRow = useMemo(() => {
     const found = findSelectedRow(selectedId, rowsByKey, aliases);
@@ -277,9 +281,9 @@ export function useTaskGroupQueue({
   const dismissLocatedNotice = useCallback(() => setDismissedNoticeKey(selectedGroupKey ?? null), [selectedGroupKey]);
 
   const reset = useCallback(() => {
-    setPageState({ filter: filterRef.current, groups: [] });
-    setLocatedState({ filter: filterRef.current, groups: [] });
-    setRowState({ filter: filterRef.current, byKey: new Map() });
+    setPageState({ filter: queryKeyRef.current, groups: [] });
+    setLocatedState({ filter: queryKeyRef.current, groups: [] });
+    setRowState({ filter: queryKeyRef.current, byKey: new Map() });
     setExpanded(new Set());
     setAliases(new Map());
     setStatusCounts(null);
@@ -295,14 +299,14 @@ export function useTaskGroupQueue({
     rowsByKey,
     expanded,
     selectedRow,
-    statusCounts,
-    hasMore,
+    statusCounts: currentPage ? statusCounts : null,
+    hasMore: currentPage && hasMore,
     loadingMore,
     loadMoreFailed,
     unloadedKeys,
     locatedNotice,
     dismissLocatedNotice,
-    loaded,
+    loaded: (currentPage && loaded) || Boolean(error),
     error,
     clickGroup,
     loadMore,
