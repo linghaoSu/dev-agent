@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { type AxReferenceTemplateBinding, verifyAxReferenceTemplate } from "../apps/server/src/runtime/ax/workspace/ax-reference-template.ts";
 import type { AxSubstrateReader, SubstrateActor, SubstrateActorTemplate } from "../packages/runner/src/ax/substrate-read.ts";
+import type { AxClient, AxTask } from "../packages/runner/src/ax/client.ts";
 
 function fixture() {
   // Match the cold same-Actor topology proven by the hosted Vue reference:
@@ -36,8 +37,13 @@ function fixture() {
   };
   const getActor = vi.fn<AxSubstrateReader["getActor"]>().mockResolvedValue(actor);
   const getActorTemplate = vi.fn<AxSubstrateReader["getActorTemplate"]>().mockResolvedValue(template);
+  const task: AxTask = { apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: binding.actor,
+    spec: { image: binding.image, command: ["sleep", "infinity"], pinnedActorTemplateName: binding.template.name,
+      pinnedActorTemplateUid: binding.template.uid },
+    status: { phase: "Running", actor: binding.actor.name, pinnedActorUid: binding.actor.uid, conditions: [{ type: "Ready", status: "True" }] } };
+  const getTask = vi.fn<AxClient["getTask"]>().mockResolvedValue(task);
   const readCurrentClaim = vi.fn(async () => structuredClone(binding.claim));
-  return { binding, actor, template, substrate: { getActor, getActorTemplate }, readCurrentClaim };
+  return { binding, actor, template, task, ax: { getTask }, substrate: { getActor, getActorTemplate }, readCurrentClaim };
 }
 
 describe("AX reference template provenance", () => {
@@ -46,7 +52,15 @@ describe("AX reference template provenance", () => {
     await expect(verifyAxReferenceTemplate(input)).resolves.toBeUndefined();
     expect(input.substrate.getActor).toHaveBeenCalledTimes(2);
     expect(input.substrate.getActorTemplate).toHaveBeenCalledTimes(1);
+    expect(input.ax.getTask).toHaveBeenCalledTimes(2);
     expect(input.readCurrentClaim).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a changed AX Actor acknowledgement even when the reference mounts still match", async () => {
+    const input = fixture();
+    input.ax.getTask.mockResolvedValueOnce(input.task)
+      .mockResolvedValueOnce({ ...input.task, status: { ...input.task.status, pinnedActorUid: input.binding.template.uid } });
+    await expect(verifyAxReferenceTemplate(input)).rejects.toThrow("did not acknowledge the running Actor");
   });
 
   it.each(["runOwner", "headSha", "lockSha256", "project"] as const)("rejects a different %s before querying the runtime", async field => {

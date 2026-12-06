@@ -13,8 +13,12 @@ COPY scripts/ax-patches/0003-strict-backend-stop.patch /build/strict-backend-sto
 COPY scripts/ax-patches/0004-native-auth-worker-opt-in.patch /build/native-auth-worker-opt-in.patch
 COPY scripts/ax-patches/0005-task-worker-opt-in.patch /build/task-worker-opt-in.patch
 COPY scripts/ax-patches/0006-confirm-cancelled-resume.patch /build/confirm-cancelled-resume.patch
+COPY scripts/ax-patches/0007-pinned-actor-template.patch /build/pinned-actor-template.patch
 COPY scripts/substrate-patches/0001-terminate-never-started-actor.patch /build/substrate-cleanup.patch
 COPY scripts/substrate-patches/0004-strict-backend-stop.patch /build/substrate-strict.patch
+COPY scripts/substrate-patches/0007-data-tag-borrow-fence.patch /build/substrate-borrow-fence.patch
+COPY scripts/substrate-patches/0008-volume-mount-read-only.patch /build/substrate-read-only.patch
+COPY scripts/substrate-patches/0009-pin-actor-template-uid.patch /build/substrate-template-uid.patch
 COPY substrate-build/substrate-source.tar.gz /build/substrate-source.tar.gz
 RUN printf '%s  %s\n' e00705eb7276df62d883524421c7c22e2efc387e87c4748718a4c167afb8be33 /build/substrate-source.tar.gz | sha256sum -c - \
     && mkdir /build/substrate-source \
@@ -23,6 +27,9 @@ RUN printf '%s  %s\n' e00705eb7276df62d883524421c7c22e2efc387e87c4748718a4c167af
     && git -C /build/substrate-source apply /build/substrate-cleanup.patch \
     && git -C /build/substrate-source apply --check /build/substrate-strict.patch \
     && git -C /build/substrate-source apply /build/substrate-strict.patch \
+    && git -C /build/substrate-source apply /build/substrate-borrow-fence.patch \
+    && git -C /build/substrate-source apply /build/substrate-read-only.patch \
+    && git -C /build/substrate-source apply /build/substrate-template-uid.patch \
     && if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
          sed -i "s|deb.debian.org|${DEBIAN_REPOSITORY_HOST}|g; s|security.debian.org|${DEBIAN_REPOSITORY_HOST}|g" /etc/apt/sources.list.d/debian.sources; \
        fi \
@@ -45,6 +52,7 @@ RUN go mod init ci-agent.local/ax-control \
     && git -C /build/ax-source apply /build/task-worker-opt-in.patch \
     && git -C /build/ax-source apply --check /build/confirm-cancelled-resume.patch \
     && git -C /build/ax-source apply /build/confirm-cancelled-resume.patch \
+    && git -C /build/ax-source apply /build/pinned-actor-template.patch \
     && go mod edit -replace=github.com/google/ax=./ax-source \
     && go mod edit -replace=github.com/agent-substrate/substrate=./substrate-source \
     && go mod download github.com/google/uuid \

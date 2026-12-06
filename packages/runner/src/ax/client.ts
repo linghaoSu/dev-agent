@@ -38,6 +38,8 @@ export interface AxTask {
     debug?: boolean;
     /** New-launch opt-in for Workers labelled ate.dev/worker-opt-in. */
     workerOptIn?: string;
+    pinnedActorTemplateName?: string;
+    pinnedActorTemplateUid?: string;
   };
   status?: {
     phase?: string;
@@ -46,6 +48,7 @@ export interface AxTask {
     strictStop?: { identity?: AxBackendStopIdentity; completed?: boolean };
     /** Server-owned acknowledgment after validating the actual template selector. */
     workerOptIn?: string;
+    pinnedActorUid?: string;
   };
 }
 
@@ -132,6 +135,11 @@ export class AxClient {
   async ensureTask(task: AxTask, options?: { onInitialLookupError(): void }): Promise<AxTask> {
     validateAxTaskRef(task.metadata);
     validateAxWorkerOptIn(task.spec.workerOptIn);
+    const { pinnedActorTemplateName, pinnedActorTemplateUid } = task.spec;
+    if (pinnedActorTemplateName || pinnedActorTemplateUid) {
+      validateAxTaskRef({ atespace: task.metadata.atespace, name: pinnedActorTemplateName ?? "" });
+      if (!isNonZeroAxUuid(pinnedActorTemplateUid)) throw new Error("AX pinned template requires an exact template UID");
+    }
     if (!task.spec.image || !task.spec.command.length) {
       throw new Error("AX task image and command are required");
     }
@@ -144,10 +152,14 @@ export class AxClient {
       const created = assertSameTask(await this.unary<AxTask>("CreateTask", { task }), task);
       // Older servers may echo unknown spec fields. Require the independent
       // server acknowledgment and durable placement before any ResumeTask.
-      if (task.spec.workerOptIn) {
+      if (task.spec.workerOptIn || pinnedActorTemplateUid) {
         const persisted = await this.getTask(task.metadata);
-        if (!persisted) throw new Error("AX task worker opt-in was not persisted");
-        return assertSameTask(persisted, task);
+        if (!persisted) throw new Error("AX task placement was not persisted");
+        assertSameTask(persisted, task);
+        if (pinnedActorTemplateUid && persisted.status?.pinnedActorUid !== created.status?.pinnedActorUid) {
+          throw new Error("AX pinned Actor changed after task creation");
+        }
+        return persisted;
       }
       return created;
     } catch (error) {
@@ -203,6 +215,17 @@ export class AxClient {
     const timeoutMs = options?.timeoutMs ?? this.timeoutMs;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error("AX resume timeoutMs must be a positive integer");
     return unaryRpc(this.client, this.service.ResumeTask!, ref, { timeoutMs, signal: options?.signal });
+  }
+
+  /** Resume an explicit-template task only after confirming its saved Actor. */
+  async resumePinnedTask(task: AxTask, actorUid: string, options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<AxTask> {
+    if (!task.spec.pinnedActorTemplateUid || !isNonZeroAxUuid(actorUid)) throw new Error("AX pinned task requires its admitted Actor identity");
+    const current = await this.getTask(task.metadata, options?.signal);
+    if (!current) throw new Error("AX pinned task is no longer available");
+    if (assertSameTask(current, task).status?.pinnedActorUid !== actorUid) throw new Error("AX pinned Actor changed before resume");
+    const resumed = await this.resumeTask(task.metadata, options);
+    if (assertSameTask(resumed, task).status?.pinnedActorUid !== actorUid) throw new Error("AX pinned Actor changed during resume");
+    return resumed;
   }
 
   /** A lost reply is success only if a subsequent query confirms removal. */
@@ -295,6 +318,10 @@ function assertSameTask(actual: AxTask, expected: AxTask): AxTask {
   if (expected.spec.workerOptIn && actual.status?.workerOptIn !== expected.spec.workerOptIn) {
     throw new Error("AX task worker opt-in is not acknowledged by the server");
   }
+  if (expected.spec.pinnedActorTemplateUid && (actual.status?.actor !== actual.metadata.name ||
+      !isNonZeroAxUuid(actual.status?.pinnedActorUid))) {
+    throw new Error("AX pinned Actor is not acknowledged by the server");
+  }
   return actual;
 }
 
@@ -315,5 +342,7 @@ function normalizeSpec(spec: AxTask["spec"]): unknown {
     },
     debug: spec.debug ?? false,
     workerOptIn: spec.workerOptIn ?? "",
+    pinnedActorTemplateName: spec.pinnedActorTemplateName ?? "",
+    pinnedActorTemplateUid: spec.pinnedActorTemplateUid ?? "",
   };
 }

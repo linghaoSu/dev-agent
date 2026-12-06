@@ -82,6 +82,8 @@ message TaskSpec {
   // access) that back `ax ssh`. Off by default.
   bool debug = 6;
   string worker_opt_in = 7;
+  string pinned_actor_template_name = 8;
+  string pinned_actor_template_uid = 9;
 }
 
 message EnvVar {
@@ -107,6 +109,7 @@ message WorkspaceRef {
 
 message TaskStatus {
   string worker_opt_in = 10;
+  string pinned_actor_uid = 11;
   string phase = 1;
   string id = 2;
   string actor = 3;
