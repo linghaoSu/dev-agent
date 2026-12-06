@@ -63,18 +63,20 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
     Promise<{ questionId: string; taskId: string } | undefined>;
   createDocker(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
     route: PrivateQuestionRoute, launch: DockerPrivateQuestionLaunch): Promise<{ questionId: string; taskId: string } | undefined>;
+  createAxApiKey(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
+    route: PrivateQuestionRoute, launch: DockerPrivateQuestionLaunch): Promise<{ questionId: string; taskId: string } | undefined>;
   readPendingDockerAdmission(taskId: string): Promise<DockerPrivateQuestionAdmission | undefined>;
   readClaimedDockerQuestion(scope: DockerQuestionScope): Promise<string | undefined>;
   failUnusableDockerAdmission(admission: DockerPrivateQuestionAdmission): Promise<void>;
   claimPendingDockerAdmission(admission: DockerPrivateQuestionAdmission, runOwner: string, claimUntil: Date, runtimeId?: string): Promise<boolean>;
 } {
   async function create(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
-    route?: PrivateQuestionRoute, docker?: DockerPrivateQuestionLaunch) {
-    if (docker && (!route || !validDockerLaunch(docker))) return;
-    const payload = JSON.stringify(docker ? {
-      runnerRoute: "docker",
+    route?: PrivateQuestionRoute, keyed?: { backend: "ax" | "docker"; launch: DockerPrivateQuestionLaunch }) {
+    if (keyed && (!route || !validDockerLaunch(keyed.launch))) return;
+    const payload = JSON.stringify(keyed ? {
+      runnerRoute: keyed.backend,
       providerResolved: {
-        actual: "custom", gateway: "codex-apikey", nativeMethod: "apiKey", model: docker.model, credentialId: docker.credentialId,
+        actual: "custom", gateway: "codex-apikey", nativeMethod: "apiKey", model: keyed.launch.model, credentialId: keyed.launch.credentialId,
       },
     } : { runnerRoute: "ax" });
     if (route && (route.project.id !== selection.projectId || route.mergeRequest.iid !== selection.iid ||
@@ -84,13 +86,13 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
       const created = await postgresReviewViewQuestions(tx).create(scope, requestId, selection, question, expiresAt);
       if (!created) return;
       const [row] = await tx.$queryRaw<Array<{ taskId: string | null; matches: boolean | null }>>(Prisma.sql`
-        SELECT q."taskId", CASE WHEN ${Boolean(docker)} THEN t."payloadJson" @> ${payload}::jsonb
+        SELECT q."taskId", CASE WHEN ${Boolean(keyed)} THEN t."payloadJson" @> ${payload}::jsonb
           ELSE t.id IS NOT NULL AND ${axQuestionRoute} END AS matches
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
         LEFT JOIN "Task" t ON ${binding}
         WHERE q.id = ${created.id} AND q."gitlabUserId" = ${scope.gitlabUserId}
           AND v.id = ${scope.viewId} AND v."projectId" = ${scope.projectId}
-          AND ${currentBinding} AND (NOT ${Boolean(docker)} OR ${newestReadyView})
+          AND ${currentBinding} AND (NOT ${Boolean(keyed)} OR ${newestReadyView})
         FOR UPDATE OF q`);
       if (!row) throw new QuestionProducerUnavailable();
       if (row.taskId) {
@@ -114,7 +116,7 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
           LEFT JOIN "Task" source ON source.id = v."viewTaskId" AND source."projectId" = v."projectId"
             AND source."mergeRequestIid" = v."mergeRequestIid" AND source."headSha" = v."headSha" AND NOT source."privateReviewQuestion"
         WHERE q.id = ${created.id} AND ${currentBinding}
-          AND (NOT ${Boolean(docker)} OR ${newestReadyView})
+          AND (NOT ${Boolean(keyed)} OR ${newestReadyView})
           AND (source.id IS NOT NULL OR ${Boolean(route)})`);
       if (count !== 1) throw new QuestionProducerUnavailable();
       await tx.$executeRaw(Prisma.sql`
@@ -129,7 +131,9 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
     create: (scope, requestId, selection, question, expiresAt, route) =>
       create(scope, requestId, selection, question, expiresAt, route),
     createDocker: (scope, requestId, selection, question, expiresAt, route, launch) =>
-      create(scope, requestId, selection, question, expiresAt, route, launch),
+      create(scope, requestId, selection, question, expiresAt, route, { backend: "docker", launch }),
+    createAxApiKey: (scope, requestId, selection, question, expiresAt, route, launch) =>
+      create(scope, requestId, selection, question, expiresAt, route, { backend: "ax", launch }),
     async readPendingDockerAdmission(taskId) {
       const [row] = await db.$queryRaw<DockerPrivateQuestionAdmission[]>(Prisma.sql`
         SELECT t.id AS "taskId", q.id AS "questionId", q."gitlabUserId", q.selection,
@@ -236,6 +240,82 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
         UPDATE "Task" task SET status = 'FAILED', "completedAt" = (clock_timestamp() AT TIME ZONE 'UTC'),
           "runOwner" = NULL, "runClaimUntil" = NULL
         FROM finished WHERE task.id = finished."taskId"`)) === 1;
+    },
+  };
+}
+
+interface AxPrivateQuestionGrant {
+  runOwner: string;
+  fingerprint: string;
+  promptSha256: string;
+  execution: PrivateQuestionExecution;
+}
+
+interface AxPrivateQuestionResponsesBinding {
+  questionId: string;
+  gitlabUserId: number;
+  question: string;
+  selection: ReviewViewAskSelection;
+  credentialId: string;
+  model: string;
+  grant: AxPrivateQuestionGrant & { consumed: false };
+}
+
+/** An AX Guest receives a single-use grant for its current private question.
+ * The fingerprint and input digest are kept on the task; question text stays
+ * in the owner-visible question row. */
+export function postgresAxPrivateQuestionGrants(db: Pick<PrismaClient, "$executeRaw" | "$queryRaw">) {
+  const apiKeyRoute = Prisma.sql`${axQuestionRoute} AND t."payloadJson" @>
+    '{"providerResolved":{"actual":"custom","gateway":"codex-apikey","nativeMethod":"apiKey"}}'::jsonb`;
+  const pending = Prisma.sql`${binding} AND ${currentBinding} AND ${newestReadyView}
+    AND ${apiKeyRoute} AND q.status = 'PENDING' AND q."stagedExecution" IS NULL
+    AND t.status = 'RUNNING' AND t."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')`;
+  const stored = Prisma.sql`t."payloadJson"->'privateAxResponsesGrant'`;
+
+  function eligible(taskId: string, fingerprint: string) {
+    return Prisma.sql`t.id = ${taskId} AND ${pending}
+      AND ${stored}->>'fingerprint' = ${fingerprint}
+      AND ${stored}->>'runOwner' = t."runOwner"
+      AND ${stored}->'consumed' = 'false'::jsonb
+      AND t."runnerExecutionJson"->>'backend' = 'ax'
+      AND t."runnerExecutionJson"->>'phase' IN ('starting', 'running', 'unconfirmed')
+      AND (t."runnerExecutionJson"->'execution') @> (${stored}->'execution')`;
+  }
+
+  return {
+    async issue(taskId: string, questionId: string, grant: AxPrivateQuestionGrant) {
+      const issued = JSON.stringify({ ...grant, consumed: false });
+      // Workspace preparation may leave its own completed checkpoint. Only
+      // the question's first launch can acquire a new grant.
+      return (await db.$executeRaw(Prisma.sql`
+        UPDATE "Task" t SET "payloadJson" = t."payloadJson" ||
+          jsonb_build_object('privateAxResponsesGrant', ${issued}::jsonb)
+        FROM "ReviewViewQuestion" q, "ReviewView" v
+        WHERE t.id = ${taskId} AND q.id = ${questionId} AND t."runOwner" = ${grant.runOwner}
+          AND ${pending} AND (t."runnerExecutionJson" IS NULL OR
+            (t."runnerExecutionJson"->>'phase' = 'exited' AND
+              starts_with(t."runnerExecutionJson"#>>'{execution,executionId}', ${AX_WORKSPACE_EXECUTION_PREFIX})))
+          AND (${stored} IS NULL OR (${stored}->>'runOwner' <> t."runOwner" AND ${stored}->'consumed' = 'false'::jsonb))`
+      )) === 1;
+    },
+    async load(taskId: string, fingerprint: string) {
+      const [row] = await db.$queryRaw<AxPrivateQuestionResponsesBinding[]>(Prisma.sql`
+        SELECT q.id AS "questionId", q."gitlabUserId", q.question, q.selection,
+          t."payloadJson"#>>'{providerResolved,credentialId}' AS "credentialId",
+          t."payloadJson"#>>'{providerResolved,model}' AS model, ${stored} AS grant
+        FROM "ReviewViewQuestion" q, "ReviewView" v, "Task" t WHERE ${eligible(taskId, fingerprint)}`);
+      return row;
+    },
+    async consume(taskId: string, expected: AxPrivateQuestionResponsesBinding) {
+      const { grant, questionId, gitlabUserId, selection, credentialId, model, question } = expected;
+      return (await db.$executeRaw(Prisma.sql`
+        UPDATE "Task" t SET "payloadJson" = jsonb_set(t."payloadJson", '{privateAxResponsesGrant,consumed}', 'true')
+        FROM "ReviewViewQuestion" q, "ReviewView" v
+        WHERE ${eligible(taskId, grant.fingerprint)} AND q.id = ${questionId}
+          AND q."gitlabUserId" = ${gitlabUserId} AND q.selection = ${JSON.stringify(selection)}::jsonb
+          AND q.question = ${question} AND ${stored} = ${JSON.stringify(grant)}::jsonb
+          AND t."payloadJson"#>>'{providerResolved,credentialId}' = ${credentialId}
+          AND t."payloadJson"#>>'{providerResolved,model}' = ${model}`)) === 1;
     },
   };
 }

@@ -1,7 +1,9 @@
-import { request } from "node:http";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 
 const maxPromptBytes = 128 * 1024;
 const maxResponseBytes = 1024 * 1024;
+const axRelay = process.argv[2] === "--ax-relay" ? new URL(process.argv[3]) : undefined;
 const model = process.argv[2];
 const chunks = [];
 let bytes = 0;
@@ -12,20 +14,21 @@ for await (const chunk of process.stdin) {
 }
 const input = Buffer.concat(chunks).toString("utf8");
 const separator = input.indexOf("\n");
-const bearer = input.slice(0, separator);
+const bearer = axRelay ? input : input.slice(0, separator);
 const prompt = input.slice(separator + 1);
-if (separator < 0 || !/^dq1\.[A-Za-z0-9_-]{43}$/.test(bearer) ||
-    !prompt.trim() || Buffer.byteLength(prompt) > maxPromptBytes ||
-    !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(model ?? "")) process.exit(1);
-
-const body = JSON.stringify({ model, input: prompt, store: false });
+if (axRelay ? !/^aq1\.[A-Za-z0-9_-]{43}$/.test(bearer) :
+    separator < 0 || !/^dq1\.[A-Za-z0-9_-]{43}$/.test(bearer) || !prompt.trim() ||
+      Buffer.byteLength(prompt) > maxPromptBytes || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(model ?? "")) {
+  process.exit(1);
+}
+const body = axRelay ? undefined : JSON.stringify({ model, input: prompt, store: false });
+const headers = { Authorization: `Bearer ${bearer}`,
+  ...(body === undefined ? {} : { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }),
+};
 try {
   const answer = await new Promise((resolve, reject) => {
-    const call = request({
-      socketPath: "/run/private-evidence.sock", path: "/v1/responses", method: "POST",
-      signal: AbortSignal.timeout(120_000),
-      headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
-    }, response => {
+    const options = { method: "POST", signal: AbortSignal.timeout(120_000), headers };
+    const onResponse = response => {
       if (response.statusCode !== 200 || !/^application\/json(?:;|$)/i.test(response.headers["content-type"] ?? "")) {
         response.destroy();
         return reject(new Error());
@@ -53,7 +56,10 @@ try {
         if (!text || text.length > 24_000) throw new Error();
         return text;
       })().then(resolve, reject);
-    });
+    };
+    const call = axRelay
+      ? (axRelay.protocol === "https:" ? httpsRequest : httpRequest)(axRelay, options, onResponse)
+      : httpRequest({ ...options, socketPath: "/run/private-evidence.sock", path: "/v1/responses" }, onResponse);
     call.on("error", reject);
     call.end(body);
   });

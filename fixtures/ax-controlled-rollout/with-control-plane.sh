@@ -42,6 +42,11 @@ fixture_source=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 mkdir -p "$tmp/image/issue-fixture"
 if [[ "${AX_PUBLIC_MR_ASK_FIXTURE:-}" == true ]]; then
   install -m 0755 "$fixture_source/../ax-public-mr-question/fake-codex.mjs" "$tmp/image/issue-fixture/public-ask-codex"
+  install -m 0644 docker/private-evidence-responses.mjs "$tmp/image/issue-fixture/private-evidence-responses.mjs"
+  node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
+  AX_PRIVATE_QUESTION_HOST=$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")
+  [[ "$AX_PRIVATE_QUESTION_HOST" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]
+  export AX_PRIVATE_QUESTION_HOST
 fi
 if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
   [[ "$AX_ISSUE_PLAN_HOST" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]
@@ -135,6 +140,9 @@ socks_wire=false
 rebase_wire=false
 wire_receipt_port=8080
 egress='{"hostnames":["native-wire.ax-controlled-rollout.svc.cluster.local"]}'
+if [[ "${AX_PUBLIC_MR_ASK_FIXTURE:-}" == true ]]; then
+  egress="$(jq --arg cidr "$AX_PRIVATE_QUESTION_HOST/32" '.cidrs = [$cidr]' <<< "$egress")"
+fi
 if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
   egress="$(jq -nc --arg cidr "$AX_ISSUE_PLAN_HOST/32" '{cidrs:[$cidr]}')"
   if [[ "${FIXTURE_AX_CONTROLLED_REBASE:-}" == 1 ]]; then
