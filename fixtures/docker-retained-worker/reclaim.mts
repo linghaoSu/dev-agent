@@ -171,7 +171,15 @@ async function runWorker(root: string, origin: string, image: string, taskId: st
       assert.equal(row?.bound, true, "The live Worker claim must bind the original Engine Exec before Start");
       assert.equal((await engine.inspectExec(execId)).Running, false);
       console.log("Retained Docker Engine Exec bound before Start");
-      return engine.runAttachedOutput(execId, options, output);
+      if (mode !== "stream-loss") return engine.runAttachedOutput(execId, options, output);
+
+      const connection = new AbortController();
+      const signal = AbortSignal.any([options.signal, connection.signal]);
+      const attached = engine.runAttachedOutput(execId, { ...options, signal }, () => connection.abort());
+      await assert.rejects(attached);
+      assert(connection.signal.aborted, "The Engine must return a real output frame before the fixture drops the stream");
+      await writeFile(join(root, "dropped-exec-stream"), execId, { flag: "wx" });
+      throw new Error("Fixture dropped the ordinary retained Exec stream");
     },
   });
   const run = router.executePromptInContainer.bind(router);
@@ -209,8 +217,11 @@ async function observe<T>(label: string, read: () => Promise<T | undefined>): Pr
 
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
 
-async function scenario(complete: boolean, receipt?: "recover" | "closed") {
-  const iid = receipt === "closed" ? 4 : receipt === "recover" ? 3 : complete ? 2 : 1;
+async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "receipt-recover" | "receipt-closed") {
+  const complete = mode === "complete";
+  const streamLoss = mode === "stream-loss";
+  const receipt = mode === "receipt-closed" ? "closed" : mode === "receipt-recover" ? "recover" : undefined;
+  const iid = receipt === "closed" ? 4 : receipt === "recover" ? 3 : streamLoss ? 5 : complete ? 2 : 1;
   const root = await realpath(await mkdtemp(join(tmpdir(), "retained-worker-")));
   const gitRoot = join(root, "git");
   await mkdir(gitRoot);
@@ -235,9 +246,9 @@ async function scenario(complete: boolean, receipt?: "recover" | "closed") {
       const exit = once(child, "exit").finally(() => children.delete(child));
       return { child, exit };
     };
-    const first = start(receipt ? "receipt-owner" : "enqueue");
+    const first = start(receipt ? "receipt-owner" : streamLoss ? "stream-loss" : "enqueue");
     const original = await observe("first retained launch", async () => {
-      assert(first.child.exitCode === null && first.child.signalCode === null,
+      assert((first.child.exitCode === null || streamLoss && first.child.exitCode === 0) && first.child.signalCode === null,
         `First Worker exited before binding the retained execution (${first.child.exitCode ?? first.child.signalCode})`);
       const current = await store.getTask(task.id);
       const authFailure = /^(codex (?:auth check|preflight) failed with exit code [0-9]+)$/.exec(current?.errorMessage ?? "")?.[1];
@@ -368,13 +379,23 @@ async function scenario(complete: boolean, receipt?: "recover" | "closed") {
     const [pid] = original.lines.split(" ");
     const sentinel = join(original.workspace, "retained-worker-untracked.txt");
     await writeFile(sentinel, "original working tree", { flag: "wx" });
-    const contender = start("enqueue");
-    assert.deepEqual(await contender.exit, [0, null]);
-    assert.equal((await store.getTask(task.id))?.runOwner, original.owner);
-    first.child.kill("SIGKILL");
-    assert.deepEqual(await first.exit, [null, "SIGKILL"]);
+    if (streamLoss) {
+      await observe("Worker return after the attached stream was lost", async () => first.child.exitCode ?? undefined);
+      assert.deepEqual(await first.exit, [0, null]);
+      const unconfirmed = await store.getTask(task.id);
+      assert.equal(unconfirmed?.status, "RUNNING");
+      assert.match(unconfirmed?.errorMessage ?? "", /previous retained Docker execution is unconfirmed/u);
+      const logs = await store.getLogs(task.id);
+      assert(!logs.some(log => log.message.includes("retained fixture reached synthetic command")));
+    } else {
+      const contender = start("enqueue");
+      assert.deepEqual(await contender.exit, [0, null]);
+      assert.equal((await store.getTask(task.id))?.runOwner, original.owner);
+      first.child.kill("SIGKILL");
+      assert.deepEqual(await first.exit, [null, "SIGKILL"]);
+    }
     const originalAlive = docker("exec", original.id, "sh", "-c", 'kill -0 "$1" 2>/dev/null && echo yes || echo no', "sh", pid!) === "yes";
-    assert(originalAlive, "The original in-container process must survive the killed Worker");
+    assert(originalAlive, "The original in-container process must survive the disconnected Worker");
     // Advance only the dead disposable claim, then use the ordinary recoverable-task sweep.
     assert.equal((await db.task.updateMany({ where: { id: task.id, runOwner: original.owner, status: "RUNNING" },
       data: { runClaimUntil: new Date(0) } })).count, 1);
@@ -411,6 +432,11 @@ async function scenario(complete: boolean, receipt?: "recover" | "closed") {
     assert.equal(originalExec.ContainerID, original.id);
     assert.equal(originalExec.Running, true);
     assert.equal(retainedExecCommandHash([originalExec.ProcessConfig.entrypoint, ...originalExec.ProcessConfig.arguments]), stored.commandHash);
+    if (streamLoss) {
+      assert.equal(await readFile(join(root, "dropped-exec-stream"), "utf8"), stored.execId);
+      console.log("Ordinary Docker Worker retained one live Engine Exec after losing its attached output stream");
+      return;
+    }
     console.log(JSON.stringify({ ordinaryRetainedWorker: true, liveOwnerRefused: true, firstWorkerKilled: true,
       originalAlive, staleOwnerSettleRefused: true, starts: 1, checkoutPreserved: true, originalIntentPreserved: true, exactEngineExec: true,
       outcome: "retained-unconfirmed" }));
@@ -430,11 +456,12 @@ try {
   const [root, origin, image, taskId, mode] = process.argv.slice(2);
   if (root && origin && image && taskId && mode) await runWorker(root, origin, image, taskId, mode);
   else {
-    await scenario(true);
-    await scenario(false);
+    await scenario("complete");
+    await scenario("caller-loss");
+    await scenario("stream-loss");
     await store.createCredential(copilotCredential);
-    await scenario(false, "recover");
-    await scenario(false, "closed");
+    await scenario("receipt-recover");
+    await scenario("receipt-closed");
   }
 } finally {
   await db.$disconnect();
