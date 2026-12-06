@@ -4,7 +4,7 @@ import { buildContainerName } from "@ci-agent/runner";
 import { MANUAL_REVIEW_RERUN_REASON, REVIEW_RE_REQUESTED_RERUN_REASON } from "@ci-agent/shared";
 import { triggerTraits } from "../trigger-traits.ts";
 import { randomUUID } from "node:crypto";
-import type { CodexExecSessionBinding } from "../codex-session-history.ts";
+import type { CodexExecSessionBinding } from "../agents/codex/session-history.ts";
 import type { ResolvedPlanRevisionContext, RunnerContextTarget } from "../context-reuse.ts";
 import type { UpdateTaskPatch } from "../store.ts";
 import type { Task } from "@ci-agent/shared";
