@@ -8,6 +8,8 @@ The “文档” (Docs) button in the top action bar includes an external-link i
 
 ## Tasks
 
+If a new AX task reports a Runner image preparation timeout, ask the deployment administrator to check that the Worker can pull and unpack the image before rerunning the task.
+
 Every review, fix, or plan the bot has run is a task. From a project profile, select **查看项目任务** to open its queue. The status totals and the Issue and Merge Request groups follow the selected project. Select **查看全部项目任务** to return to the full queue.
 
 - At the top is a status summary (queued / running / completed / failed / blocked).
