@@ -38,6 +38,7 @@ export function axCommitsWorkspaceSource(task: Pick<Task, "id" | "project" | "me
 export interface AxProjectSource {
   kind: "project";
   ownerId: string;
+  reference?: { mountPath: string; lockPath: string; lockSha256: string };
 }
 
 export function assertAxProjectSource(source: AxProjectSource, project: ProjectRef, headSha: string | undefined): void {
