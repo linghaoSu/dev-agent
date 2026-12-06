@@ -113,6 +113,8 @@ export interface AxExecutionIdentity {
   requestHash: string;
   requestPath: string;
   directory: string;
+  /** The execution uses the Actor's dedicated reference preparer Guest. */
+  guestRole?: "project-reference-preparer";
   /** The sealed command owns a Playwright browser and needs its shutdown budget. */
   playwright?: true;
 }

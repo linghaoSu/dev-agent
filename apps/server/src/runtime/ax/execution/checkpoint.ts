@@ -4,6 +4,19 @@ import { axExecutionDirectory, type AxExecution, isAxGrpcNotFoundError, startAxE
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { isAxTerminalCleanupStatus, type AxTerminalCleanupStatus, type CheckpointRunnerExecutionInput, type TaskQueueStore } from "../../../store.ts";
 
+export type WithAxProjectPreparerGuest = <T>(actor: AxExecution["task"], useGuest: (guest: AxGuestClient) => Promise<T>) => Promise<T>;
+
+/** A persisted preparation stays on its original Guest after Worker takeover. */
+export async function withAxCheckpointGuest<T>(
+  execution: AxExecution, defaultGuest: AxGuestClient, withPreparer: WithAxProjectPreparerGuest | undefined,
+  useGuest: (guest: AxGuestClient) => Promise<T>,
+): Promise<T> {
+  validateAxExecution(execution);
+  if (execution.guestRole !== "project-reference-preparer") return useGuest(defaultGuest);
+  if (!withPreparer) throw new Error("AX project reference preparer routing is unavailable");
+  return withPreparer(execution.task, useGuest);
+}
+
 /** Called under the existing Task worker claim. An abort detaches observation;
  * explicit task cancellation must stop the saved remote process separately. */
 export async function runAxExecution(input: {
@@ -185,14 +198,18 @@ export async function runAxExecution(input: {
 export const AX_STOPPED_WITHOUT_RECEIPT_EXIT_CODE = 137;
 
 export function sameAxExecution(before: AxExecution, after: AxExecution): boolean {
-  return (["executionId", "requestHash", "requestPath", "directory", "playwright"] as const).every((key) => before[key] === after[key]) &&
+  return (["executionId", "requestHash", "requestPath", "directory", "playwright", "guestRole"] as const).every((key) => before[key] === after[key]) &&
     before.task.name === after.task.name && before.task.atespace === after.task.atespace;
 }
 
 export function canStopUnconfirmedAxExecution(state: RunnerExecutionCheckpoint): boolean {
-  return !state.processId && !("controlledRuntime" in state) &&
-    /^agent-[a-f0-9]{64}$/.test(state.execution.executionId) &&
-    state.execution.directory === axExecutionDirectory("/workspace/.ci-agent-runtime", state.execution.executionId);
+  const { execution } = state;
+  if (state.processId || "controlledRuntime" in state) return false;
+  if (execution.guestRole === "project-reference-preparer") {
+    return execution.directory === axExecutionDirectory("/workspace/.ci-agent-runtime/state", execution.executionId);
+  }
+  return /^agent-[a-f0-9]{64}$/.test(execution.executionId) &&
+    execution.directory === axExecutionDirectory("/workspace/.ci-agent-runtime", execution.executionId);
 }
 
 /** With no Guest process ID, the original execution wrapper handles its own stop. */

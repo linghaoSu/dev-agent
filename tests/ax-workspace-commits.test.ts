@@ -2,7 +2,10 @@
 // whose every method is a spy, to show a refused source never reaches it.
 import { describe, expect, it, vi } from "vitest";
 
-import type { Task } from "../packages/shared/src/index.ts";
+import type { RunnerExecutionCheckpoint, Task } from "../packages/shared/src/index.ts";
+import { canStopUnconfirmedAxExecution, sameAxExecution, withAxCheckpointGuest,
+  type WithAxProjectPreparerGuest } from "../apps/server/src/runtime/ax/execution/checkpoint.ts";
+import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 import { AX_COMMITS_MAX, assertAxCommitsSource, axCommitsWorkspaceSource } from "../apps/server/src/runtime/ax/workspace/ax-workspace-commits.ts";
 import {
   prepareAxProjectReferenceSeedExecution, prepareAxWorkspaceExecution, readAxProjectReferenceSeedReceipt,
@@ -108,6 +111,28 @@ it("seeds a pinned reference with private stdin and accepts only its successful 
     readFile: vi.fn(),
   };
   const execution = await prepareAxProjectReferenceSeedExecution(guest as never, ref, "seed", input);
+  expect(execution.guestRole).toBe("project-reference-preparer");
+  const { guestRole: _guestRole, ...legacyExecution } = execution;
+  expect(sameAxExecution(execution, legacyExecution)).toBe(false);
+  const checkpoint: RunnerExecutionCheckpoint = {
+    backend: "ax", execution, revision: 1, phase: "unconfirmed", offsets: { stdout: 0, stderr: 0 },
+  };
+  expect(canStopUnconfirmedAxExecution(checkpoint)).toBe(true);
+  expect(canStopUnconfirmedAxExecution({ ...checkpoint, execution: legacyExecution })).toBe(false);
+
+  const defaultGuest = {} as AxGuestClient;
+  const preparerGuest = guest as unknown as AxGuestClient;
+  const visited = vi.fn(async (selectedGuest: AxGuestClient) => selectedGuest);
+  const withPreparer: WithAxProjectPreparerGuest = (actor, operation) => {
+    expect(actor).toEqual(ref);
+    return operation(preparerGuest);
+  };
+  await expect(withAxCheckpointGuest(execution, defaultGuest, undefined, visited))
+    .rejects.toThrow("AX project reference preparer routing is unavailable");
+  expect(visited).not.toHaveBeenCalled();
+  await expect(withAxCheckpointGuest(execution, defaultGuest, withPreparer, visited)).resolves.toBe(preparerGuest);
+  await expect(withAxCheckpointGuest(legacyExecution, defaultGuest, withPreparer, visited)).resolves.toBe(defaultGuest);
+
   const workspaceReceiptPath = `${execution.directory}/workspace.json`;
   expect(guest.writeFile).toHaveBeenCalledTimes(2);
   const [[, promptPath, prompt], [, requestPath, request]] = guest.writeFile.mock.calls;

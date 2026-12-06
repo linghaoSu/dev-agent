@@ -29,7 +29,7 @@ import {
   acquireAxWorkspaceWriter, axAgentStageWriterClaim, axWorkspaceWriterClaim, axWorkspaceWriterFlag, axWorkspaceWriterKey,
   findAxWorkspaceWriterRow, readAxMrAgentResult, releaseAxWorkspaceWriter,
 } from "../workspace/ax-workspace-writer.ts";
-import { runAxExecution, sameAxExecution } from "./checkpoint.ts";
+import { runAxExecution, sameAxExecution, withAxCheckpointGuest, type WithAxProjectPreparerGuest } from "./checkpoint.ts";
 import { importAxBrowserScreenshot } from "../browser-artifact.ts";
 import { AxRoundOutput } from "./round-output.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, AX_WORKSPACE_ROOT } from "../workspace/ax-workspace.ts";
@@ -630,6 +630,7 @@ export async function cleanupTaskAxNativeAgent(input: {
   store: TaskStore; db: Parameters<typeof acquireAxCredentialReservation>[0]; config: AppConfig;
   guest: AxGuestClient; taskId: string; timeoutMs: number; redactor: SecretRedactor;
   backendStop?: AxControlledBackendStopAdapter;
+  withProjectPreparerGuest?: WithAxProjectPreparerGuest;
 }): Promise<"not-claimed" | "no-reservation" | "released"> {
   const candidate = await input.store.getTask(input.taskId);
   if (!candidate || !isAxTerminalCleanupStatus(candidate.status)) return "not-claimed";
@@ -665,14 +666,17 @@ export async function cleanupTaskAxNativeAgent(input: {
       // all: it is still stopped. So is a workspace stage execution a task was ended during (its preparation takes no
       // reservation): left running, its sandbox would never be suspended and would hold an AX worker for good.
       // Everything else returns as before, including a native task whose reservations are already released.
-      const phase = task.runnerExecution?.phase;
-      const workspaceStage = task.runnerExecution?.execution.executionId.startsWith(AX_WORKSPACE_EXECUTION_PREFIX) === true &&
-        !Object.prototype.hasOwnProperty.call(task.runnerExecution, "controlledRuntime");
-      if ((!isAxProviderRoute(providerResolvedFromTask(task)) && !workspaceStage) || !phase || phase === "prepared" || phase === "exited") {
+      const state = task.runnerExecution;
+      const workspaceStage = (state?.execution.guestRole === "project-reference-preparer" ||
+        state?.execution.executionId.startsWith(AX_WORKSPACE_EXECUTION_PREFIX)) &&
+        !Object.prototype.hasOwnProperty.call(state, "controlledRuntime");
+      if ((!isAxProviderRoute(providerResolvedFromTask(task)) && !workspaceStage) || !state || state.phase === "prepared" || state.phase === "exited") {
         return "no-reservation";
       }
       // Only such a workspace stage may be recorded stopped when its process is gone without a receipt (gRPC NOT_FOUND).
-      await runAxExecution({ ...input, runOwner, cleanupStatus, signal, ...(workspaceStage ? { cleanupMissingProcess: true } : {}) });
+      await withAxCheckpointGuest(state.execution, input.guest, input.withProjectPreparerGuest, (savedGuest) =>
+        runAxExecution({ ...input, guest: savedGuest, execution: state.execution, resumeOnly: true, runOwner, cleanupStatus, signal,
+          ...(workspaceStage ? { cleanupMissingProcess: true } : {}) }));
       const swept = await input.store.redactStoredTaskText(task.id, { text: input.redactor, snapshot: input.redactor });
       if (swept.logScanTruncated) throw new Error("AX cleanup log redaction did not complete");
       return "released";
