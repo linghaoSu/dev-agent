@@ -77,6 +77,25 @@ RUN --network=none --mount=type=bind,source=docker/playwright-runtime/smoke.mjs,
 
 FROM playwright-dependencies AS runner
 
+# Keep native builds available on both task runtimes. The AX derivative
+# inherits these package layers from the same verified Runner revision.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends make g++ \
+    && rm -rf /var/lib/apt/lists/*
+# Preheat both pnpm releases in the image cache used by AX's private HOME.
+RUN set -eu; \
+    export COREPACK_HOME=/opt/ci-agent/corepack; \
+    corepack prepare pnpm@10.33.2; \
+    corepack prepare pnpm@10.33.4 --activate; \
+    smoke_dir="$(mktemp -d)"; \
+    trap 'rm -rf "$smoke_dir"' EXIT; \
+    mkdir -p "$smoke_dir/home" "$smoke_dir/project"; \
+    printf '{"packageManager":"pnpm@10.33.2"}\n' > "$smoke_dir/project/package.json"; \
+    cd "$smoke_dir/project"; \
+    test "$(env HOME="$smoke_dir/home" COREPACK_ENABLE_NETWORK=0 corepack pnpm --version)" = 10.33.2; \
+    cd "$smoke_dir"; \
+    test "$(env HOME="$smoke_dir/home" COREPACK_ENABLE_NETWORK=0 corepack pnpm --version)" = 10.33.4
+
 # Review view hover types (docs/design/review-view-design.md §18.8): the
 # extractor prefers the repository's own `typescript`, the way an IDE uses the
 # workspace version; this one is the fallback for repos without it (~23 MB).

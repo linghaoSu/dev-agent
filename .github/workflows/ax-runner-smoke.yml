@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - '.github/workflows/ax-runner-smoke.yml'
+      - 'docker/ax-runner.Dockerfile'
+      - 'docker/runner.Dockerfile'
       - 'scripts/ax-native-build-smoke/**'
       - 'scripts/verify-ax-runner-image.sh'
 

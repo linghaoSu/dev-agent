@@ -59,23 +59,7 @@ FROM ${AX_AGENT_IMAGE} AS ax-runner
 ENV NODE_ENV=development
 COPY --from=node26 /usr/local/bin/node /usr/local/bin/node
 COPY --from=node26 /usr/local/include/node/ /opt/ci-agent/node-gyp-headers/include/node/
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends make g++ \
-    && rm -rf /var/lib/apt/lists/*
-# Native executions use private HOME directories; keep package-manager downloads
-# in a non-credential image cache and retain the Compose runner's default version.
 ENV COREPACK_HOME=/opt/ci-agent/corepack
-RUN set -eu; \
-    corepack prepare pnpm@10.33.2; \
-    corepack prepare pnpm@10.33.4 --activate; \
-    smoke_dir="$(mktemp -d)"; \
-    trap 'rm -rf "$smoke_dir"' EXIT; \
-    mkdir -p "$smoke_dir/home" "$smoke_dir/project"; \
-    printf '{"packageManager":"pnpm@10.33.2"}\n' > "$smoke_dir/project/package.json"; \
-    cd "$smoke_dir/project"; \
-    test "$(env HOME="$smoke_dir/home" COREPACK_ENABLE_NETWORK=0 corepack pnpm --version)" = 10.33.2; \
-    cd "$smoke_dir"; \
-    test "$(env HOME="$smoke_dir/home" COREPACK_ENABLE_NETWORK=0 corepack pnpm --version)" = 10.33.4
 # Cache format is supplied by the two actual preheated pnpm distributions. Keep
 # headers paired with the same Node stage; never mask custom headers with ENV.
 RUN node -e 'const fs=require("node:fs"),path=require("node:path"); \
