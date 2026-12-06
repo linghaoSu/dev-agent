@@ -166,8 +166,12 @@ it.each([undefined, "project-reference-preparer"] as const)("recovers the saved 
 
   await expect(result.worker.recoverSavedExecution(input)).resolves.toBe(17);
 
-  if (guestRole) expect(preparerRoute).toHaveBeenCalledExactlyOnceWith(ref);
-  else expect(preparerRoute).not.toHaveBeenCalled();
+  if (guestRole) {
+    expect(preparerRoute).toHaveBeenCalledOnce();
+    expect(preparerRoute).toHaveBeenCalledWith(ref);
+  } else {
+    expect(preparerRoute).not.toHaveBeenCalled();
+  }
   expect(h.runAxExecution).toHaveBeenCalledWith({
     ...input, store, guest: guestRole ? preparer : result.worker.guest, execution, resumeOnly: true, timeoutMs: 1000,
   });
