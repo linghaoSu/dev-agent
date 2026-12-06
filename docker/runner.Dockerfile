@@ -62,10 +62,13 @@ COPY docker/playwright-runtime/package.json docker/playwright-runtime/package-lo
 RUN set -eu; \
   cache="$(mktemp -d)"; \
   trap 'rm -rf "$cache"' EXIT; \
-  npm ci --prefix /opt/ci-agent/playwright --omit=dev --ignore-scripts --no-audit --no-fund --cache "$cache"; \
-  PLAYWRIGHT_BROWSERS_PATH=/opt/ci-agent/playwright/browsers \
-    node /opt/ci-agent/playwright/node_modules/playwright-core/cli.js install --with-deps --no-shell --no-progress chromium; \
-  rm -rf /var/lib/apt/lists/*
+  npm ci --prefix /opt/ci-agent/playwright --omit=dev --ignore-scripts --no-audit --no-fund --cache "$cache"
+# AX image preparation can reuse completed layers after an unpack timeout.
+# Keep system packages and the large browser download in separate layers.
+RUN node /opt/ci-agent/playwright/node_modules/playwright-core/cli.js install-deps chromium \
+  && rm -rf /var/lib/apt/lists/*
+RUN PLAYWRIGHT_BROWSERS_PATH=/opt/ci-agent/playwright/browsers \
+  node /opt/ci-agent/playwright/node_modules/playwright-core/cli.js install --no-shell --no-progress chromium
 LABEL io.dev-agent.playwright.version="1.65.2" \
   io.dev-agent.playwright.chromium.version="159.0.8154.6"
 
