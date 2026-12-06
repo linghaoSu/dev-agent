@@ -430,7 +430,31 @@ try {
     const { verifyHostedWebtty } = await import("./webtty-session.mts");
     await verifyHostedWebtty({ config, taskId: task.id, hostGitLab, fixtureWire, backend, db: prisma, store,
       queue, runner: docker, workspace: workspaceProvider, delivery: credentialDelivery,
-      workerFinished: () => finished.has(task.id) });
+      workerFinished: () => finished.has(task.id),
+      async prepareClaudeSource() {
+        stage = "ordinary AX Claude source";
+        // Bootstrap a real resumable AX workspace with a no-op batch executable.
+        // The separate WebTTY app requests the missing Claude executable.
+        config.claudeExecutable = "/bin/true";
+        const credential = await store.createCredential({ method: "apikey", agent: "claude", label: "Synthetic Claude key",
+          ownerGitlabUserId: 1, ownerUsername: "fixture", storageDir: "claude-fixture", verifiedOk: true,
+          verifiedAt: new Date().toISOString() });
+        await writeCredentialMaterial(path.join(credentialRoot, "claude-fixture"), "claude", "apiKey", "fixture-claude-api-key");
+        await store.createCredentialBinding({ credentialId: credential.id, runnerAgent: "claude",
+          targetKind: "project", targetRef: "123", boundByUserId: 1 });
+        const reserved = await store.reserveMergeRequestReviewTask({
+          trigger: "SLASH_REVIEW", agent: "claude", command: { kind: "review", scope: "diff" }, project,
+          mergeRequest: { ...mergeRequest, iid: 2, title: "Synthetic Claude terminal source" },
+          triggerActor: { gitlabUserId: 1, username: "fixture" }, payload: { object_kind: "merge_request" }, headSha: fixture.head,
+        });
+        assert(reserved.task);
+        const id = reserved.task.id;
+        await within(stage, 15_000, queue.enqueue(id));
+        const source = await awaitTerminal(id);
+        assert.equal(savedRunnerRoute(source), "ax");
+        stage = "missing Claude WebTTY executable";
+        return id;
+      } });
   }
 
   console.log(`Controlled Worker turn completed head=${fixture.head} image=${creation.image} backend=ax requests=1 reservations=0 policy=verified; unbound refused before route claim, eligible unlisted route=docker, no controlled launch`);

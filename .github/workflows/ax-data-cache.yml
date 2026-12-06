@@ -498,6 +498,7 @@ jobs:
               grep -Fx 'WebTTY fixture: original reply restored from the archive in a distinct native process' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: close during workspace preparation removed the exact sandbox and allowed a fresh Session' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified' "$receipt/native-webtty.log"
+              grep -Fx 'WebTTY fixture: AX reported the missing Claude executable before readiness and removed the Session sandbox' "$receipt/native-webtty.log"
               ;;
             issue|incremental-review|rebase|controlled-rebase|issue-playwright-publisher|issue-playwright-worker-publisher|issue-playwright-worker-cancel)
               node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"

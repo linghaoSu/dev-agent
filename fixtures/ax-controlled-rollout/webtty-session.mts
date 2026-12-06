@@ -88,6 +88,7 @@ function openSocket(origin: string, pathname: string, cookies: string) {
   const url = new URL(`${pathname}?terminalResize=1`, origin.replace(/^http:/, "ws:"));
   const socket = new WebSocket(url, protocol, { headers: { Cookie: cookies, Origin: origin }, maxPayload: 64 * 1024 });
   let closeCode: number | undefined;
+  let closeReason: string | undefined;
   let text = "";
   let frames = 0;
   const terminal = new Terminal({ cols: 80, rows: 24, scrollback: 100, allowProposedApi: true });
@@ -101,8 +102,9 @@ function openSocket(origin: string, pathname: string, cookies: string) {
   let invalid = false;
   const control: WireFrame[] = [];
   socket.on("error", () => { invalid = true; });
-  socket.on("close", code => {
+  socket.on("close", (code, reason) => {
     closeCode = code;
+    closeReason = reason.toString();
     finalScreen = visibleScreen();
     terminal.dispose();
   });
@@ -125,6 +127,7 @@ function openSocket(origin: string, pathname: string, cookies: string) {
     close() { socket.close(1000); },
     terminate() { socket.terminate(); },
     closeCode: () => closeCode,
+    closeReason: () => closeReason,
     control(type: string) {
       assert(!invalid, "WebTTY fixture socket failed");
       return control.find(packet => packet.type === type);
@@ -147,6 +150,7 @@ export async function verifyHostedWebtty(input: {
   config: AppConfig; taskId: string; hostGitLab: string; fixtureWire: string; backend: Backend; db: PrismaClient;
   store: PrismaTaskStore; queue: ReturnType<typeof createTaskQueue>; runner: DockerAgentRunner;
   workspace: WorkspaceProvider; delivery: CredentialDelivery; workerFinished: () => boolean;
+  prepareClaudeSource: () => Promise<string>;
 }) {
   const { taskId, db, store, backend, queue, runner, delivery } = input;
   assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -154,6 +158,7 @@ export async function verifyHostedWebtty(input: {
   assert.equal(new URL(input.hostGitLab).hostname, "127.0.0.1");
   const config = { ...input.config, publicBaseUrl: "http://127.0.0.1", gitlabUrl: input.hostGitLab,
     gitlabOAuthClientId: "fixture-session-client", gitlabOAuthClientSecret: "fixture-session-secret",
+    claudeExecutable: "/fixture-claude-not-installed",
     codegraphInitEnabled: true };
   const gitlab = new GitLabClient({ baseUrl: config.gitlabUrl, token: config.gitlabToken });
   const gates = { config, gitlab, store, cache: createCredentialResolverCache() };
@@ -286,7 +291,7 @@ export async function verifyHostedWebtty(input: {
     const detail = await get(endpoint, owner);
     assert.equal(detail.status, 200);
     assert.equal((await detail.json()).task.id, taskId);
-    const post = (operation: string, body: object, cookie = owner) => fetch(new URL(`${endpoint}/session/${operation}`, origin), {
+    const post = (operation: string, body: object, cookie = owner, sourceEndpoint = endpoint) => fetch(new URL(`${sourceEndpoint}/session/${operation}`, origin), {
       method: "POST", headers: { ...headers, Cookie: cookie, "Content-Type": "application/json" },
       body: JSON.stringify(body), signal: AbortSignal.timeout(20_000),
     });
@@ -546,6 +551,36 @@ export async function verifyHostedWebtty(input: {
     assert.equal((await post("close", { sessionId: row.id }, other)).status, 200);
     await requireCleanup(row.id);
     console.log("WebTTY fixture: replacement owner reached the native composer without the previous owner's history, and cleanup completed");
+
+    const claudeSource = await input.prepareClaudeSource();
+    try {
+      const source = await until("resumable ordinary AX Claude task", async () => {
+        const task = await store.getTask(claudeSource);
+        return task?.runOwner || task?.runClaimUntil ? undefined : task;
+      });
+      assertAxBusinessTaskSessionAllowed(source);
+      assert.equal(source.agent, "claude");
+      const claudeEndpoint = `/api/tasks/${claudeSource}`;
+      const response = await post("open", {}, owner, claudeEndpoint);
+      assert.equal(response.status, 200);
+      const { session: missingSession } = await response.json();
+      const missing = openSocket(origin, `${claudeEndpoint}/session`, owner);
+      sockets.push(missing);
+      assert.equal(await until("missing Claude executable close", missing.closeCode, 85_000), 4410);
+      assert.equal(missing.closeReason(), "agent_executable_unavailable");
+      assert.equal(missing.control("ready"), undefined);
+      const ref = { atespace: config.ax!.atespace, name: axSessionSandboxName(missingSession.id, 1) };
+      await until("missing executable workspace and reservation cleanup", async () => {
+        const current = await store.getSession(claudeSource);
+        return current?.id === missingSession.id && current.status === "CLOSED" &&
+          await db.axSessionRuntime.count({ where: { sessionId: current.id } }) === 0 &&
+          await db.axCredentialReservation.count({ where: { taskId: claudeSource } }) === 0 &&
+          !await backend.worker.client.getTask(ref) || undefined;
+      });
+      console.log("WebTTY fixture: AX reported the missing Claude executable before readiness and removed the Session sandbox");
+    } finally {
+      if ((await store.getSession(claudeSource))?.status === "OPEN") await sessions.close(claudeSource);
+    }
   } catch (error) {
     if (opened) {
       const sessionId = opened.id;

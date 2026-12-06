@@ -31,6 +31,7 @@ const head = git(working, "rev-parse", "HEAD");
 const bare = join(repositories, route.slice(1));
 git(working, "clone", "--bare", working, bare);
 git(bare, "update-ref", "refs/merge-requests/1/head", head);
+git(bare, "update-ref", "refs/merge-requests/2/head", head);
 const file = "example.ts";
 const diff = git(working, "diff", base, head, "--", file);
 const project = { id: 123, name: basename(projectPath), path_with_namespace: projectPath, web_url: `${origin}/${projectPath}`,
@@ -39,6 +40,7 @@ const mr = { iid: 1, project_id: 123, source_project_id: 123, target_project_id:
   title: "Synthetic controlled rollout", description: "Synthetic one-turn fixture", source_branch: "fixture-change", target_branch: "main",
   sha: head, diff_refs: { base_sha: base, start_sha: base, head_sha: head }, web_url: `${project.web_url}/-/merge_requests/1` };
 const changes = [{ old_path: file, new_path: file, new_file: false, renamed_file: false, deleted_file: false, diff }];
+const claudeMr = { ...mr, iid: 2, title: "Synthetic Claude terminal source", web_url: `${project.web_url}/-/merge_requests/2` };
 const supplied = new Map([
   ["/receipt", { project, mergeRequest: mr, head, base }],
   ["/api/v4/projects/123", project],
@@ -48,6 +50,11 @@ const supplied = new Map([
   ["/api/v4/projects/123/merge_requests/1/changes", { ...mr, changes }],
   ["/api/v4/projects/123/merge_requests/1/notes", []],
   ["/api/v4/projects/123/merge_requests/1/discussions", []],
+  ["/api/v4/projects/123/merge_requests/2", claudeMr],
+  ["/api/v4/projects/123/merge_requests/2/diffs", changes],
+  ["/api/v4/projects/123/merge_requests/2/changes", { ...claudeMr, changes }],
+  ["/api/v4/projects/123/merge_requests/2/notes", []],
+  ["/api/v4/projects/123/merge_requests/2/discussions", []],
   ["/api/v4/projects/123/repository/branches/fixture-change", { name: "fixture-change", commit: { id: head } }],
   ["/api/v4/projects/123/members/all/1", { id: 1, username: "fixture", access_level: 40 }],
 ]);
@@ -77,7 +84,7 @@ const oauthJson = (reply, status, value) =>
 createServer(async (request, reply) => {
   const url = new URL(request.url, origin);
   if (process.env.FIXTURE_NATIVE_WEBTTY === "1") {
-    if (request.method === "POST" && url.pathname === "/api/v4/projects/123/merge_requests/1/notes") {
+    if (request.method === "POST" && /^\/api\/v4\/projects\/123\/merge_requests\/[12]\/notes$/.test(url.pathname)) {
       if (request.headers["private-token"] !== "synthetic-gitlab-key") return reply.writeHead(403).end();
       let bytes = 0;
       const fragments = [];
@@ -90,6 +97,7 @@ createServer(async (request, reply) => {
       try { body = JSON.parse(Buffer.concat(fragments).toString("utf8")).body; }
       catch { return reply.writeHead(400).end(); }
       if (typeof body !== "string") return reply.writeHead(400).end();
+      if (url.pathname.endsWith("/2/notes")) return oauthJson(reply, 201, { id: 12346, body: "Synthetic Claude review note" });
       reviewNoteReceipt.count++;
       reviewNoteReceipt.taskLink = /http:\/\/127[.]0[.]0[.]1\/\?task=([a-f0-9-]{36})/.exec(body)?.[1] ?? null;
       reviewNoteReceipt.completed = body.includes("CI Agent 任务已完成");
