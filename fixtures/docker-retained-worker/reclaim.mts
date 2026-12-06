@@ -476,7 +476,7 @@ async function scenario(mode: "complete" | "caller-loss" | "stream-loss" | "star
     const retained = await store.getTask(task.id);
     assert(retained);
     assert.equal(retained.errorMessage,
-      "A previous retained Docker execution is unconfirmed. Waiting for the original execution receipt. Its workspace was preserved without restarting it.");
+      "A previous retained Docker execution is unconfirmed. Retained Docker recovery is unavailable on this worker. Its workspace was preserved without restarting it.");
     assert.equal(retained.status, "RUNNING");
     assert.equal(retained.workerPhase, "EXECUTING");
     assert.equal(retained.headSha, git.head);
