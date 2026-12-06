@@ -6,7 +6,8 @@ import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertAxControlledBackendStop, stopAxCancelledPristineBootstrap, type AxBackendStopReceipt,
   type AxControlledBackendStopAdapter } from "../apps/server/src/runtime/ax/task/ax-controlled-backend-stop.ts";
-import { axMergeRequestWriterKey, axNativeCredentialKey } from "../apps/server/src/ax-credential-keys.ts";
+import { nativeCredentialKey as axNativeCredentialKey } from "../apps/server/src/runtime/native-credential-key.ts";
+import { axMergeRequestWriterKey } from "../apps/server/src/runtime/ax/workspace/writer-keys.ts";
 import { PrismaTaskControlStore, taskControlHash } from "../apps/server/src/task-control.ts";
 import { prepareControlledRuntime, CONTROLLED_BOOTSTRAP_FAILURE_PINS } from "../apps/server/src/task-control-runtime.ts";
 import { loadConfig } from "../apps/server/src/config.ts";

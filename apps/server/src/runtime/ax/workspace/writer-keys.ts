@@ -1,10 +1,6 @@
 import { createHash } from "node:crypto";
 
-export { nativeCredentialKey as axNativeCredentialKey } from "./runtime/native-credential-key.ts";
-
-// AX workspace writer keys. A leaf module so the controlled backend stop can name
-// the rows it deletes without importing the reservation module itself (which
-// imports the stop path back). `ax-credential-reservation.ts` re-exports these.
+// This leaf module lets task cleanup name a writer row without loading the reservation module.
 
 export function axMergeRequestWriterKey(projectId: number, mergeRequestIid: number): string {
   if (!Number.isSafeInteger(projectId) || projectId <= 0 || !Number.isSafeInteger(mergeRequestIid) || mergeRequestIid <= 0) throw new Error("Invalid AX MR writer identity");

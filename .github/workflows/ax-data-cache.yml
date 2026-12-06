@@ -212,7 +212,7 @@ jobs:
             ':(glob)fixtures/ax-controlled-rollout/*.sh'
             apps/server/src/config.ts apps/server/src/startup-steps.ts apps/server/src/ax-backend.ts
             apps/server/src/runtime/ax/agent-runner.ts
-            apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts
+            apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts apps/server/src/runtime/ax/workspace/writer-keys.ts
             ':(glob)apps/server/src/runtime/ax/task/**'
             apps/server/src/credential-delivery.ts apps/server/src/prisma-store.ts apps/server/src/proxy-task-token.ts
             apps/server/src/task-controlled-backend.ts apps/server/src/runner-route.ts
@@ -235,7 +235,7 @@ jobs:
             apps/server/src/ax-public-mr-question.ts apps/server/src/runtime/ax/review/ax-mr-ask-published-review.ts
             apps/server/src/runtime/ax/review/ax-mr-ask-readonly.ts apps/server/src/ax-task-agent.ts apps/server/src/ax-credential-reservation.ts
             apps/server/src/runtime/ax/execution/task-files.ts
-            apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts
+            apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts apps/server/src/runtime/ax/workspace/writer-keys.ts
             apps/server/src/review-question-context.ts apps/server/src/review-question-prompt.ts
             packages/runner/src/commands.ts packages/runner/src/ax/execution.ts
             apps/server/src/http/ax-public-mr-question.ts apps/server/src/http/ax-mr-session.ts
