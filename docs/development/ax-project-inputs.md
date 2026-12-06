@@ -18,6 +18,12 @@ uploading or starting another installation. An undispatched request that is
 already durably prepared can still be sent once through the execution
 checkpoint. Changed inputs are rejected.
 
-This is a lower-level input writer. Enabling profile collection and change
-notices on AX still requires application wiring, an authenticated preparation
-receipt, and verification of a read-only project mount without a writable alias.
+The Runner includes a preparation command for the trusted writable side of a
+project reference mount. It checks out the task's pinned commit under
+`checkout/` and returns the project, task, commit, and lockfile digest after
+publishing the directory. The preparer receives the checkout request over
+standard input. The reader checks the read-only mount, commit, and lockfile
+digest before preparing task inputs.
+
+Production use still requires a trusted provisioner to run the preparation
+command, retain the receipt, and admit the reader on the matching AX runtime.
