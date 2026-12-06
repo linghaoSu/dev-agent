@@ -22,11 +22,11 @@ defaults:
   run:
     shell: bash
 
-# New PR revisions and main pushes replace older validation for the same ref.
-# Release and nightly runs keep their own groups and finish publication.
+# PR revisions replace their previous validation. Each main commit keeps its
+# own run so a newer merge cannot cancel installation media for an older one.
 concurrency:
-  group: ci-and-release-${{ ((github.event_name == 'pull_request' || github.event_name == 'push') && github.ref) || (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish-nightly == true && github.ref == 'refs/heads/main')) && 'nightly' || github.event.release.id || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+  group: ci-and-release-${{ (github.event_name == 'pull_request' && github.ref) || (github.event_name == 'push' && github.sha) || (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish-nightly == true && github.ref == 'refs/heads/main')) && 'nightly' || github.event.release.id || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   change-scope:
@@ -168,7 +168,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [server, web, runner, ci-tools, ax-control]
+        # The public prerelease job builds the product images on main.
+        component: ${{ fromJSON(github.repository == 'linghaoSu/dev-agent' && '["ax-control"]' || '["server","web","runner","ci-tools","ax-control"]') }}
     env:
       DOCKER_BUILDKIT: "1"
       BUILDX_BUILDER: default
@@ -210,7 +211,8 @@ jobs:
   release-state:
     if: >-
       github.event_name == 'release' && github.repository == 'linghaoSu/dev-agent' &&
-      !startsWith(github.event.release.tag_name, 'v0.0.0-nightly.')
+      !startsWith(github.event.release.tag_name, 'v0.0.0-nightly.') &&
+      !startsWith(github.event.release.tag_name, 'v0.0.0-dev.')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -245,31 +247,32 @@ jobs:
             echo "published=false" >> "$GITHUB_OUTPUT"
           fi
 
-  nightly-state:
+  prerelease-state:
     if: >-
-      ${{ !cancelled() && needs.validate.result == 'success' && needs.cli.result == 'success' &&
+      ${{ !cancelled() && needs.change-scope.result == 'success' && needs.validate.result == 'success' && needs.cli.result == 'success' &&
           needs.postgres.result == 'success' &&
           github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main' &&
-          (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish-nightly == true)) }}
-    needs: [validate, cli, postgres]
+          (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish-nightly == true) ||
+           (github.event_name == 'push' && needs.change-scope.outputs.product == 'true')) }}
+    needs: [change-scope, validate, cli, postgres]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       actions: read
       contents: write
     outputs:
-      tag: ${{ steps.nightly.outputs.tag }}
-      id: ${{ steps.nightly.outputs.id }}
-      published: ${{ steps.nightly.outputs.published }}
+      tag: ${{ steps.prerelease.outputs.tag }}
+      id: ${{ steps.prerelease.outputs.id }}
+      published: ${{ steps.prerelease.outputs.published }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: nightly
+      - id: prerelease
         env:
           GH_TOKEN: ${{ github.token }}
           NIGHTLY_MANUAL: ${{ inputs.publish-nightly }}
-        run: bash scripts/github-nightly-release.sh state
+        run: bash scripts/github-prerelease.sh state
 
   images:
     if: >-
@@ -277,8 +280,8 @@ jobs:
           needs.postgres.result == 'success' &&
           ((github.event_name == 'release' && needs.release-state.result == 'success' &&
             needs.release-state.outputs.published == 'false') ||
-           (needs.nightly-state.result == 'success' && needs.nightly-state.outputs.published == 'false')) }}
-    needs: [validate, cli, postgres, release-state, nightly-state]
+           (needs.prerelease-state.result == 'success' && needs.prerelease-state.outputs.published == 'false')) }}
+    needs: [validate, cli, postgres, release-state, prerelease-state]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -290,7 +293,7 @@ jobs:
         component: [server, web, runner, postgres, ci-tools]
     env:
       COMPONENT: ${{ matrix.component }}
-      RELEASE_ID: ${{ github.event.release.id || needs.nightly-state.outputs.id }}
+      RELEASE_ID: ${{ github.event.release.id || needs.prerelease-state.outputs.id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -331,10 +334,18 @@ jobs:
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           docker buildx imagetools inspect "$repo@$digest"
           jq -n --arg key "$COMPONENT" --arg image "$repo@$digest" '{($key): $image}' > image.json
+      - name: Verify the optional server with Plannotator
+        if: github.event_name == 'push' && matrix.component == 'server'
+        run: |
+          base="ghcr.io/${GITHUB_REPOSITORY,,}-server:$GITHUB_SHA-r$RELEASE_ID"
+          derived="dev-agent-server-with-plannotator:$GITHUB_SHA"
+          docker build --platform linux/amd64 --build-arg "SERVER_BASE_IMAGE=$base" \
+            -f docker/server-with-plannotator.Dockerfile -t "$derived" .
+          bash scripts/verify-server-with-plannotator.sh "$derived"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-${{ matrix.component }}
-          overwrite: ${{ github.event_name == 'schedule' || inputs.publish-nightly == true }}
+          overwrite: true
           path: image.json
           if-no-files-found: error
 
@@ -343,7 +354,8 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.images.result == 'success' &&
           github.event_name == 'release' && github.repository == 'linghaoSu/dev-agent' &&
-          !startsWith(github.event.release.tag_name, 'v0.0.0-nightly.') }}
+          !startsWith(github.event.release.tag_name, 'v0.0.0-nightly.') &&
+          !startsWith(github.event.release.tag_name, 'v0.0.0-dev.') }}
     needs: images
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -372,18 +384,18 @@ jobs:
             gh release upload --repo "$GITHUB_REPOSITORY" "$RELEASE_TAG" deployment-manifest.json
           fi
 
-  nightly-ax-runner:
+  prerelease-ax-runner:
     if: >-
-      ${{ !cancelled() && needs.nightly-state.result == 'success' && needs.images.result == 'success' &&
-          github.repository == 'linghaoSu/dev-agent' && needs.nightly-state.outputs.published == 'false' }}
-    needs: [nightly-state, images]
+      ${{ !cancelled() && needs.prerelease-state.result == 'success' && needs.images.result == 'success' &&
+          github.repository == 'linghaoSu/dev-agent' && needs.prerelease-state.outputs.published == 'false' }}
+    needs: [prerelease-state, images]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
       packages: write
     env:
-      RELEASE_ID: ${{ needs.nightly-state.outputs.id }}
+      RELEASE_ID: ${{ needs.prerelease-state.outputs.id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -420,24 +432,24 @@ jobs:
           ' > ax-runner.ref
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nightly-ax-runner-ref
+          name: prerelease-ax-runner-ref
           overwrite: true
           path: ax-runner.ref
           if-no-files-found: error
 
-  publish-nightly:
+  publish-prerelease:
     if: >-
-      ${{ !cancelled() && needs.nightly-state.result == 'success' && needs.images.result == 'success' &&
-          needs.nightly-ax-runner.result == 'success' &&
-          github.repository == 'linghaoSu/dev-agent' && needs.nightly-state.outputs.published == 'false' }}
-    needs: [nightly-state, images, nightly-ax-runner]
+      ${{ !cancelled() && needs.prerelease-state.result == 'success' && needs.images.result == 'success' &&
+          needs.prerelease-ax-runner.result == 'success' &&
+          github.repository == 'linghaoSu/dev-agent' && needs.prerelease-state.outputs.published == 'false' }}
+    needs: [prerelease-state, images, prerelease-ax-runner]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     env:
-      RELEASE_TAG: ${{ needs.nightly-state.outputs.tag }}
-      RELEASE_ID: ${{ needs.nightly-state.outputs.id }}
+      RELEASE_TAG: ${{ needs.prerelease-state.outputs.tag }}
+      RELEASE_ID: ${{ needs.prerelease-state.outputs.id }}
       NIGHTLY_MANUAL: ${{ inputs.publish-nightly }}
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -450,11 +462,11 @@ jobs:
           path: image-results
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: nightly-ax-runner-ref
-      - name: Attach the verified manifest and publish the nightly prerelease
+          name: prerelease-ax-runner-ref
+      - name: Attach the verified manifest and publish the tested prerelease
         run: |
           jq -s --arg repository "$GITHUB_REPOSITORY" --arg tag "$RELEASE_TAG" --arg commit "$GITHUB_SHA" \
             --arg axRunner "$(cat ax-runner.ref)" \
             '{version: 1, repository: $repository, tag: $tag, commit: $commit, images: add, axRunner: $axRunner}' \
             image-results/*/image.json > deployment-manifest.json
-          bash scripts/github-nightly-release.sh publish
+          bash scripts/github-prerelease.sh publish
