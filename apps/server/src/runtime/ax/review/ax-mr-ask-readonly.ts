@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
-import { AX_WORKSPACE_ROOT } from "./runtime/ax/workspace/ax-workspace.ts";
+import { AX_WORKSPACE_ROOT } from "../workspace/ax-workspace.ts";
 
 const INITIALIZE = `
 const { mkdirSync, realpathSync, readdirSync } = require("node:fs");
