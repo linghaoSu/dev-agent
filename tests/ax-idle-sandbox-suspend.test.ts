@@ -125,7 +125,7 @@ describe("AX idle suspend and retirement of a route-only Task", () => {
     expect(f.bag.row.payloadJson).not.toHaveProperty("runnerSandbox");
   });
 
-  it("retries prelaunch retirement while AX is still removing the task", async () => {
+  it.each(["Terminating", "absent"])("finishes prelaunch retirement when a retry observes %s", async phase => {
     const f = routeOnly(row => { row.status = "FAILED"; row.workspacePath = null; });
     const settled = new Set<string>();
     const errors: unknown[] = [];
@@ -139,6 +139,7 @@ describe("AX idle suspend and retirement of a route-only Task", () => {
     expect(settled.size).toBe(0);
 
     f.bag.row.runClaimUntil = new Date(Date.now() - 1_000);
+    f.setPhase(phase);
     await sweep();
     expect(f.client.deleteTask).toHaveBeenCalledTimes(2);
     expect(f.bag.row.payloadJson).not.toHaveProperty("runnerSandbox");

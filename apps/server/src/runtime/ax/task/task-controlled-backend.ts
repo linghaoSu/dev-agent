@@ -89,7 +89,9 @@ export async function ensureTaskAxControlledBackend(input: Scope & {
   if (task.workspacePath || task.runnerExecution || task.containerId) fail("early_creation_receipt_missing");
   const sandbox = (task.payload as { runnerSandbox?: { workerOptIn?: string } } | undefined)?.runnerSandbox;
   if (sandbox && (sandbox.workerOptIn ?? "") !== (intent.workerOptIn ?? "")) fail("saved_sandbox_worker_opt_in_changed");
-  const ref = await ensureTaskAxSandbox({ ...input, image: intent.image, workerOptIn: intent.workerOptIn, command: ANCHOR });
+  const ref = await ensureTaskAxSandbox({
+    ...input, image: intent.image, workerOptIn: intent.workerOptIn, command: ANCHOR, controlledLaunch: true,
+  });
   if (!same(ref, intent.ref)) fail("created_route_changed");
   task = await claimed(input);
   if (task.workspacePath || task.runnerExecution) fail("early_creation_receipt_missing");

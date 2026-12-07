@@ -58,6 +58,8 @@ export async function ensureTaskAxSandbox(input: {
   command?: readonly string[];
   /** Default for a fresh business Task only; retained launches keep their value. */
   workerOptIn?: string;
+  /** The controlled caller owns its startup and retirement protocol. */
+  controlledLaunch?: true;
 } & ({ pinnedTemplate?: undefined } | { pinnedTemplate: PinnedTemplate;
   client: Pick<AxClient, "resumePinnedTask"> })): Promise<AxTaskRef & { pinnedActorUid?: string }> {
   validateAxTaskRef({ name: sandboxName(input.taskId), atespace: input.atespace });
@@ -135,7 +137,7 @@ export async function ensureTaskAxSandbox(input: {
         throw axRefusal("AX 工位准备运行镜像时超时，任务尚未启动。请确认工位可以拉取并解包该镜像",
           "AX Runner image preparation deadline exceeded");
       }
-      if (resumeFailure.includes("code = DeadlineExceeded")) {
+      if (!input.controlledLaunch && resumeFailure.includes("code = DeadlineExceeded")) {
         throw axRefusal("AX 沙箱启动超时，任务尚未启动。请查看 AX 工位启动日志",
           "AX sandbox startup deadline exceeded");
       }

@@ -74,7 +74,7 @@ export async function suspendIdleAxTaskSandboxes(db: PrismaClient, client: IdleS
         const sandbox = await client.getTask(ref);
         const phase = sandbox?.status?.phase;
         if (failedBeforeExecution(claimed.task) && !sandbox?.spec?.workspaces?.length && !sandbox?.status?.strictStop &&
-            (phase === "Failed" || phase === "Terminating")) {
+            (!sandbox || phase === "Failed" || phase === "Terminating")) {
           // A failed launch can still hold a worker for its prewarm. Let the
           // normal AX deletion workflow finish or retry before settling it.
           failedLaunchRef = ref;
