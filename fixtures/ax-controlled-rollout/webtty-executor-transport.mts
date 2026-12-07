@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import type { AxTaskRef } from "../../packages/runner/src/ax/client.ts";
 import type { AxGuestClient } from "../../packages/runner/src/ax/guest.ts";
+
+const { Terminal } = createRequire(import.meta.url)("@xterm/headless") as typeof import("@xterm/headless");
 
 type Guest = Pick<AxGuestClient, "startProcess" | "followProcess" | "writeProcessInput" | "stopProcess">;
 
@@ -295,13 +298,13 @@ try {
   });
   const screen = stripVTControlCharacters(output);
   console.log(JSON.stringify({
+    transcript: Buffer.from(output).toString("base64"),
     rendered, trustSelected, hadScreenOutput: screen.trim().length > 0,
     composer: screen.includes("Ask Codex to do anything"),
     resumeUnavailable: /no (matching |saved )?(thread|session|rollout)|failed to resume/i.test(screen),
     connectionError: /failed to connect|connection refused|handshake failed/i.test(screen),
     exitCode: child.exitCode,
   }));
-  if (!rendered) process.exitCode = 1;
 } finally {
   clearTimeout(timer);
   child.kill("SIGTERM");
@@ -398,9 +401,19 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
               timeoutMs: 28_000, signal, onOutput(name, chunk) { if (name === "stdout") chunks.push(chunk); },
             });
             const result = await Promise.race([finished, traffic.then(() => finished)]);
-            const screen = JSON.parse(Buffer.concat(chunks).toString());
-            console.log("WebTTY distinct Guest terminal receipt", JSON.stringify(screen));
-            assert.equal(screen.rendered, true, "The native TUI must render the earlier app-server reply");
+            const { transcript, ...screen } = JSON.parse(Buffer.concat(chunks).toString());
+            const emulator = new Terminal({ cols: 120, rows: 40, scrollback: 100, allowProposedApi: true });
+            try {
+              await new Promise<void>(resolve => emulator.write(Buffer.from(transcript, "base64"), resolve));
+              const buffer = emulator.buffer.active;
+              const visibleText = Array.from({ length: buffer.length },
+                (_, row) => buffer.getLine(row)?.translateToString(true) ?? "").join("\n");
+              const renderedInTerminal = visibleText.includes("FIXTURE_VERIFIED_WORKSPACE");
+              console.log("WebTTY distinct Guest terminal receipt", JSON.stringify({ ...screen, renderedInTerminal }));
+              assert.equal(renderedInTerminal, true, "The native TUI must render the earlier app-server reply");
+            } finally {
+              emulator.dispose();
+            }
             assert.equal(result.process.exitCode, 0);
             console.log("WebTTY distinct Guest terminal: native TUI rendered the completed turn from the credential Guest");
           } finally {
