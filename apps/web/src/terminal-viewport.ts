@@ -12,7 +12,10 @@ export function bindTerminalViewport(terminal: Terminal, frame: HTMLElement) {
   const screen = terminalScreen;
   const detail = frame.closest<HTMLElement>(".detail-body");
   const containers = [frame, ...(detail ? [detail] : [])];
-  const position = () => containers.map(element => [element.scrollLeft, element.scrollTop] as const);
+  // A fitted frame already contains the PTY height. Let the task panel follow
+  // it vertically, while the frame can still correct a clipped rightmost caret.
+  const fitted = () => frame.classList.contains("terminal-frame-resizable");
+  const position = () => containers.map(element => [element.scrollLeft, element === frame && fitted() ? 0 : element.scrollTop] as const);
   let saved = position();
   let following = true;
   // Only carets visited by local editing can mark continuation rows. Static
@@ -69,7 +72,7 @@ export function bindTerminalViewport(terminal: Terminal, frame: HTMLElement) {
     }
     return {
       x: horizontal,
-      y: vertical,
+      y: element === frame && fitted() ? 0 : vertical,
     };
   }
 
@@ -78,8 +81,9 @@ export function bindTerminalViewport(terminal: Terminal, frame: HTMLElement) {
     if (containers.some((element, index) => {
       // Resizing can clamp last frame's scroll offsets without a user scroll.
       const [x, y] = saved[index]!;
-      return Math.abs(element.scrollLeft - Math.min(x, element.scrollWidth - element.clientWidth)) >= 1 ||
-        Math.abs(element.scrollTop - Math.min(y, element.scrollHeight - element.clientHeight)) >= 1;
+      const [scrollLeft, scrollTop] = current[index]!;
+      return Math.abs(scrollLeft - Math.min(x, element.scrollWidth - element.clientWidth)) >= 1 ||
+        (element !== frame || !fitted()) && Math.abs(scrollTop - Math.min(y, element.scrollHeight - element.clientHeight)) >= 1;
     })) {
       following = containers.every(element => {
         const delta = offset(element);
@@ -95,6 +99,7 @@ export function bindTerminalViewport(terminal: Terminal, frame: HTMLElement) {
       animation = 0;
       const showRecentOutput = outputParsed;
       outputParsed = false;
+      if (fitted() && frame.scrollTop !== 0) frame.scrollTop = 0;
       trackScroll();
       if (!following || terminal.options.disableStdin) return;
       for (const element of containers) {

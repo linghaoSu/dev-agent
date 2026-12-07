@@ -77,6 +77,32 @@ export async function isAxWorkerClaimLive(
   return Date.parse(task.runClaimUntil ?? "") > now.getTime();
 }
 
+/** Recovery keeps the provider assigned to the original sealed execution. */
+export async function hasSealedAxWorkerExecution(
+  runtime: Pick<WorkerAxRuntime, "db">,
+  task: Pick<Task, "id" | "runnerExecution" | "payload">,
+): Promise<boolean> {
+  if (task.runnerExecution?.execution.executionId.startsWith("agent-") ||
+      (task.payload as { axNativeResult?: unknown } | undefined)?.axNativeResult) return true;
+  const reservations = runtime.db.axCredentialReservation;
+  return typeof reservations?.findFirst === "function" &&
+    Boolean(await reservations.findFirst({
+      where: { taskId: task.id, executionJson: { path: ["executionId"], string_starts_with: "agent-" } },
+      select: { key: true },
+    }));
+}
+
+/** If an exited task's credential state cannot be checked, retain it for recovery. */
+export async function holdsAxWorkerCredentialAfterExit(
+  runtime: Pick<WorkerAxRuntime, "db">,
+  task: Pick<Task, "id" | "runnerExecution">,
+): Promise<boolean> {
+  if (task.runnerExecution?.phase !== "exited") return false;
+  const reservations = runtime.db.axCredentialReservation;
+  if (typeof reservations?.findFirst !== "function") return false;
+  return reservations.findFirst({ where: { taskId: task.id }, select: { key: true } }).then(Boolean).catch(() => true);
+}
+
 /** Run a stage against the saved task workspace without the global GitLab token. */
 export async function operateAxWorkerWorkspace(
   runtime: Pick<WorkerAxRuntime, "db" | "guest" | "workspaceConfig" | "timeoutMs">,

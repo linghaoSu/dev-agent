@@ -308,8 +308,25 @@ const checkLayout = String.raw`
       throw new Error(error.message + ": " + JSON.stringify({ tall: nativeTall, short: nativeGeometry() }));
     }
     const nativeFrame = mount().querySelector(".terminal-frame-resizable");
-    await waitFor(() => panel().scrollTop > 0 && focused(nativeFrame) && liveAnswerInView(nativeFrame, "native fixture prompt>"),
-      "expose the native prompt without a manual scroll of the short task panel");
+    const nativePrompt = "native resized prompt>";
+    try {
+      await waitFor(() => focused(nativeFrame) && liveAnswerInView(nativeFrame, nativePrompt),
+        "expose the native prompt without a manual scroll of the short task panel");
+    } catch (error) {
+      throw new Error(error.message + ": " + JSON.stringify({
+        detailScroll: panel().scrollTop,
+        detailMaxScroll: panel().scrollHeight - panel().clientHeight,
+        frameScroll: nativeFrame.scrollTop,
+        cursorRow: nativeFrame.querySelector(".xterm-cursor")?.parentElement?.getBoundingClientRect().toJSON(),
+        promptRow: [...nativeFrame.querySelectorAll(".xterm-rows > div")]
+          .find(row => row.textContent.includes(nativePrompt))?.getBoundingClientRect().toJSON(),
+        focused: focused(nativeFrame),
+        painted: nativeFrame.querySelector(".xterm-rows").textContent.includes(nativePrompt),
+        visible: liveAnswerInView(nativeFrame, nativePrompt),
+        pane: viewport(panel()),
+        frame: viewport(nativeFrame),
+      }));
+    }
     toolbarButton("重新连接").click();
     await paint();
     await waitFor(() => mount().querySelector('[role="status"]').textContent.includes("终端已连接") &&
@@ -462,8 +479,9 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
           socket.send(JSON.stringify({ type: "resized", sequence, cols, rows }));
           acknowledgedConnections.add(connection);
           if (connection === 4) {
+            const prompt = rows < (nativeGeometry[0]?.rows ?? rows) ? "native resized prompt>" : "native fixture prompt>";
             nativeGeometry.push({ cols, rows });
-            socket.send(JSON.stringify({ type: "data", data: `\x1b[${rows};1Hnative fixture prompt> ` }));
+            socket.send(JSON.stringify({ type: "data", data: `\x1b[${rows};1H${prompt} ` }));
           }
         } else packets.push(packet);
       });
