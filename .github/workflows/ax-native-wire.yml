@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/ax-native-wire.yml'
       - 'fixtures/ax-controlled-rollout/probe/*.mjs'
+      - 'fixtures/ax-controlled-rollout/native-wire.mjs'
+      - 'fixtures/ax-controlled-rollout/Dockerfile'
   workflow_dispatch:
 
 permissions:
@@ -28,7 +30,7 @@ jobs:
           umask 077
           tmp=$(mktemp -d "$RUNNER_TEMP/native-wire.XXXXXX")
           trap 'rm -rf "$tmp"' EXIT
-          mkdir "$tmp/image"
+          mkdir -p "$tmp/image/issue-fixture" "$tmp/image/pty-fixture"
           openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj '/CN=Disposable native transport CA' \
             -keyout "$tmp/ca.key" -out "$tmp/image/fixture-ca.crt" 2>/dev/null
           chmod 0644 "$tmp/image/fixture-ca.crt"
@@ -48,4 +50,5 @@ jobs:
             --mount "type=bind,source=$tmp/leaf.pem,target=/run/fixture/leaf.pem,readonly" \
             --mount "type=bind,source=$tmp/leaf.key,target=/run/fixture/leaf.key,readonly" \
             --mount "type=bind,source=$GITHUB_WORKSPACE/fixtures/ax-controlled-rollout,target=/opt/fixture,readonly" \
+            --env FIXTURE_SELECTED_TURN=1 \
             --entrypoint node native-wire:fixture /opt/fixture/probe/app-server.mjs

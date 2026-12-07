@@ -118,6 +118,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
     tls: 0, tlsErrors: 0, tlsHttp1OrDefault: 0, requests: 0, postResponses: 0,
     postModelMatch: 0, postResponseCreateType: 0, webttyRequests: 0, unauthorized: 0,
     rebaseToolCalls: 0, rebaseToolResults: 0,
+    selectedTurnRequests: 0, selectedTurnMatches: 0, selectedTurnParentContinuations: 0,
     upgrades: 0, upgradeResponses: 0, upgradeAuthenticated: 0,
     upgradeWebSocket13: 0, upgradeUnexpectedBytes: 0, upgrade426Flushed: 0,
     upgradeCleanClose: 0, upgradeUncleanClose: 0,
@@ -151,6 +152,18 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
       if (requestText.includes("WEBTTY_FIXTURE_REQUEST")) {
         wire.webttyRequests++;
         replyText = "WEBTTY_FIXTURE_RESPONSE";
+      }
+      if (requestText.includes("FIXTURE_PUBLIC_FOLLOWUP")) {
+        wire.selectedTurnRequests++;
+        if (requestText.includes("FIXTURE_APPROVED_TURN") && requestText.includes(answer) &&
+            !requestText.includes("FIXTURE_PRIVATE_BEFORE") && !requestText.includes("FIXTURE_PRIVATE_AFTER")) {
+          wire.selectedTurnMatches++;
+        }
+      }
+      if (requestText.includes("FIXTURE_PARENT_STILL_WRITABLE") &&
+          requestText.includes("FIXTURE_PRIVATE_BEFORE") && requestText.includes("FIXTURE_PRIVATE_AFTER") &&
+          !requestText.includes("FIXTURE_PUBLIC_FOLLOWUP")) {
+        wire.selectedTurnParentContinuations++;
       }
       if (rebase && Array.isArray(parsed?.input)) {
         const returned = parsed.input.some(item => item?.type === "function_call_output" && item.call_id === rebaseCallId);
