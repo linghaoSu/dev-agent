@@ -324,9 +324,10 @@ async function verify() {
   const attached = attach(sessionTaskId);
   void attached.closed.catch(() => undefined);
   if (stockTerminal) {
-    await verifyStockTerminal(attached.socket, "fixture interactive request", fixtureAnswer);
+    const geometry = await verifyStockTerminal(attached.socket, "fixture interactive request", fixtureAnswer,
+      async () => (await store.getSession(sessionTaskId))?.status ?? "missing");
     assert(modelCalls.slice(reviewCallCount).includes("interactive"));
-    console.log("Stock Claude displayed the scoped reply on the signed-in Docker terminal.");
+    console.log(`Stock Claude displayed the scoped reply on the signed-in Docker terminal (${geometry} geometry).`);
   } else {
     await until("signed-in Docker terminal readiness", () => attached.output().includes("fixture terminal ready") || undefined);
     attached.socket.send("fixture interactive request\r");

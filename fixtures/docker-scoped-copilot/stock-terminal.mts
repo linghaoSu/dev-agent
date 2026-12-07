@@ -13,39 +13,53 @@ const onboarding = [
 ];
 
 /** Drive only the pinned CLI's observed synthetic-workspace prompts over its actual PTY. */
-export async function verifyStockTerminal(socket: WebSocket, prompt: string, expected: string): Promise<void> {
+export async function verifyStockTerminal(
+  socket: WebSocket, prompt: string, expected: string, sessionState: () => Promise<string>,
+): Promise<"fixed" | "resized"> {
   const terminal = new Terminal({ cols, rows, scrollback: 100, allowProposedApi: true });
   const handled = new Set<string>();
   let ready = false;
+  let resizeAdvertised = false;
   let resizeRequested = false;
   let resized = false;
   let submitted = false;
   let malformed = false;
+  let dataFrames = 0;
+  let closeCode: number | undefined;
+  const closed = (code: number) => { closeCode = code; };
   const receive = (data: WebSocket.RawData) => {
     try {
       const frame = JSON.parse(data.toString()) as { type: string; data?: string; resize?: boolean;
         sequence?: number; cols?: number; rows?: number };
-      if (frame.type === "data" && typeof frame.data === "string") terminal.write(frame.data);
-      if (frame.type === "ready") ready = frame.resize === true;
+      if (frame.type === "data" && typeof frame.data === "string") {
+        dataFrames++;
+        terminal.write(frame.data);
+      }
+      if (frame.type === "ready") {
+        ready = true;
+        resizeAdvertised = frame.resize === true;
+      }
       if (frame.type === "resized" && frame.sequence === 1 && frame.cols === cols && frame.rows === rows) resized = true;
     } catch { malformed = true; }
   };
   const send = (data: string) => socket.send(JSON.stringify({ type: "input", data }));
   socket.on("message", receive);
+  socket.on("close", closed);
   try {
     const deadline = performance.now() + 60_000;
     while (performance.now() < deadline) {
       assert(!malformed, "The stock terminal received a malformed WebSocket frame");
-      assert(socket.readyState < socket.CLOSING, "Stock Claude terminal closed before producing its scoped answer");
-      if (ready && !resizeRequested) {
+      if (socket.readyState >= socket.CLOSING) break;
+      if (ready && resizeAdvertised && !resizeRequested) {
         socket.send(JSON.stringify({ type: "resize", sequence: 1, cols, rows }));
         resizeRequested = true;
       }
-      if (resized) {
+      // The pinned legacy Runner still has a real Docker PTY with fixed 120×40 geometry.
+      if (ready && (!resizeAdvertised || resized)) {
         const buffer = terminal.buffer.active;
         const screen = Array.from({ length: rows }, (_, line) =>
           buffer.getLine(buffer.viewportY + line)?.translateToString(true) ?? "").join("\n");
-        if (submitted && screen.includes(expected)) return;
+        if (submitted && screen.includes(expected)) return resized ? "resized" : "fixed";
         const step = !submitted && onboarding.find(item => !handled.has(item.id) && item.title.test(screen));
         if (step) {
           const options = [...screen.matchAll(/^[ \t]*([❯›>])?[ \t]*(\d+)\.[ \t]+(.+)$/gm)];
@@ -62,10 +76,12 @@ export async function verifyStockTerminal(socket: WebSocket, prompt: string, exp
       }
       await delay(40);
     }
-    throw new Error(`Stock terminal did not complete the scoped request (PTY ready=${ready}, resized=${resized}, ` +
-      `onboarding=${[...handled].join(",")}, prompt submitted=${submitted})`);
+    throw new Error(`Stock terminal did not complete the scoped request (Session=${await sessionState()}, ` +
+      `ready=${ready}, resize advertised=${resizeAdvertised}, resized=${resized}, data frames=${dataFrames}, ` +
+      `close code=${closeCode ?? "none"}, onboarding=${[...handled].join(",")}, prompt submitted=${submitted})`);
   } finally {
     socket.off("message", receive);
+    socket.off("close", closed);
     terminal.dispose();
   }
 }
