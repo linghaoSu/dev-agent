@@ -2251,7 +2251,7 @@ integration("AX Session durable ownership", () => {
     expect(await first.axCredentialReservation.count()).toBe(0);
   });
 
-  it("retains a closed Claude Copilot Session behind an incomplete strict stop without routing to Guest", async () => {
+  it.each(["incomplete strict stop", "failed Control read"] as const)("retains a closed Claude Copilot Session without routing to Guest: %s", async scenario => {
     const h = await oauthHarness("copilot", true, "claude");
     const proxy = createProxyTaskTokenService(h.f.store);
     const issued = await proxy.issue({ taskId: h.f.task.id, credentialId: "user-provider", session: {
@@ -2271,13 +2271,18 @@ integration("AX Session durable ownership", () => {
     const token = await h.f.store.getProxyTaskToken(issued.tokenHash);
     const native = await h.client.getTask(checkpoint.execution.task);
     expect(native).toBeDefined();
-    vi.mocked(h.client.getTask).mockClear().mockResolvedValueOnce({ ...native!, status: {
-      ...native!.status, phase: "Terminating", strictStop: { completed: false, identity: {
-        operationId: "abc-1234-def-12345678-g1234567", actorUid: "11111111-1111-4111-8111-111111111111",
-        workerUid: "22222222-2222-4222-8222-222222222222", workerPodUid: "33333333-3333-4333-8333-333333333333",
-        actorTemplateUid: "44444444-4444-4444-8444-444444444444",
-      } },
-    } });
+    const getNative = vi.mocked(h.client.getTask).mockClear();
+    if (scenario === "failed Control read") {
+      getNative.mockRejectedValueOnce(new Error("AX Control unavailable"));
+    } else {
+      getNative.mockResolvedValueOnce({ ...native!, status: {
+        ...native!.status, phase: "Terminating", strictStop: { completed: false, identity: {
+          operationId: "abc-1234-def-12345678-g1234567", actorUid: "11111111-1111-4111-8111-111111111111",
+          workerUid: "22222222-2222-4222-8222-222222222222", workerPodUid: "33333333-3333-4333-8333-333333333333",
+          actorTemplateUid: "44444444-4444-4444-8444-444444444444",
+        } },
+      } });
+    }
     const read = vi.spyOn(h.guest, "readFile");
     const readProcess = vi.mocked(h.guest.getProcess).mockClear();
 
