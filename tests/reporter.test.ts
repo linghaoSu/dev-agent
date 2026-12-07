@@ -361,11 +361,12 @@ describe("GitLabReporter", () => {
 
     it.each([
       { name: "a scheduled acknowledgement", wakeupSource: "loop_wakeup", followup: "Structured review already returned.", expected: 1 },
+      { name: "consecutive scheduled acknowledgements", wakeupSource: "loop_wakeup", followup: "Structured review already returned.", expected: 1, repeatWakeup: true },
       { name: "an acknowledgement following a schema diagnostic", wakeupSource: "loop_wakeup", followup: "Review complete.", expected: 1, missingCategory: true },
       { name: "a replacement with no findings", wakeupSource: "loop_wakeup", followup: '{"changeSummary":"Updated","comments":[]}', expected: 0 },
       { name: "a malformed replacement", wakeupSource: "loop_wakeup", followup: '{"comments":', expected: 0 },
       { name: "an ordinary subsequent command", wakeupSource: undefined, followup: "No findings.", expected: 0 },
-    ])("keeps the correct Claude review through $name", ({ wakeupSource, followup, expected, missingCategory }) => {
+    ])("keeps the correct Claude review through $name", ({ wakeupSource, followup, expected, missingCategory, repeatWakeup }) => {
       const reporter = reporterWith([], false);
       const task = baseTask({ agent: "claude", headSha: "abc123" });
       const assistant = (text: string) => ({
@@ -376,13 +377,14 @@ describe("GitLabReporter", () => {
         changeSummary: "Synthetic review",
         comments: [{ category: missingCategory ? undefined : "issue", severity: "high", title: "Incorrect result", body: "The fixture returns a wrong result." }],
       });
-      const logs = [
-        assistant(result),
+      const wakeupFrames = [
         { type: "command_lifecycle", state: "started", wakeup_source: wakeupSource },
         { type: "system", subtype: "init" },
         assistant(followup),
         { type: "command_lifecycle", state: "completed" },
-      ].map((event, index) => agentLog("stdout", JSON.stringify(event) + "\n", index));
+      ];
+      const events = [assistant(result), ...wakeupFrames, ...(repeatWakeup ? wakeupFrames : [])];
+      const logs = events.map((event, index) => agentLog("stdout", JSON.stringify(event) + "\n", index));
 
       const report = reporter.reviewOutcomeFor(task, logs);
       expect(report?.funnel.extractedComments).toBe(expected);
@@ -390,7 +392,12 @@ describe("GitLabReporter", () => {
       expect(reporter.reviewCommentsFor(task, logs)).toHaveLength(expected);
       const view = reviewResultOfLogs(logs);
       expect(view.findings).toHaveLength(expected);
-      if (expected) expect(view.changeSummary).toBe("Synthetic review");
+      if (expected) {
+        expect(view.changeSummary).toBe("Synthetic review");
+        const note = formatGitLabTaskNote({ task, logs, status: "COMPLETED", title: "Task completed", taskUrl: "https://bot.example/task" });
+        expect(note).toContain("Synthetic review");
+        expect(note).not.toContain(followup);
+      }
     });
 
     it("accepts a tolerant JSON suffix only for review triggers", () => {
