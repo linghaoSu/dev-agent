@@ -15,10 +15,12 @@ export interface AxSessionOutput {
  * Preview is committed only after the caller saves its corresponding offset. */
 export function createAxSessionOutput(input: {
   guest: AxGuestClient; execution: AxExecution; agent: AgentName; secrets: string[]; readNativeFiles?: boolean;
+  readGitSecrets?: () => Promise<ReadonlySet<string>>;
 }): AxSessionOutput {
   const secrets = new Set(input.secrets);
   const pending: Record<Source, Buffer> = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
   return { preview: async (source, data, final = false) => {
+    for (const gitSecret of await input.readGitSecrets?.() ?? []) secrets.add(gitSecret);
     for (const file of input.readNativeFiles === false ? [] : credentialFilesFor(input.agent)) {
       let raw: Buffer;
       try {

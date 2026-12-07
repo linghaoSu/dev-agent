@@ -17,7 +17,7 @@ import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount } from "./runtime
 import type { AppConfig } from "./config.ts";
 import type { createDockerSessionCredentialOwner } from "./runtime/docker/credential-reservation.ts";
 import { CopilotRouteUnavailableError, launchPreferenceFromTask, mergeProviderResolvedPayload, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ResolvedLaunchProvider } from "./provider-config.ts";
-import type { SessionGitCredentialGrant } from "./git-credential-grant.ts";
+import type { ActorTokenFeed, SessionGitCredentialGrant } from "./git-credential-grant.ts";
 import type { CredentialAttributionResolver, CredentialAttribution } from "./credential-attribution.ts";
 import { credentialDeniedNote } from "./credential-attribution.ts";
 import {
@@ -637,6 +637,10 @@ export class SessionManager {
 
   setAuthorizationValidator(validator: SessionAuthorizationValidator): void {
     this.authorizationValidator = validator;
+  }
+
+  setGitCredentialTokenFeed(feed: ActorTokenFeed): void {
+    this.axOAuthSessions?.setGitCredentialTokenFeed?.(feed);
   }
 
   isAxGitCredentialGrantLive(grant: SessionGitCredentialGrant): Promise<boolean> {

@@ -9,7 +9,9 @@ import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
 import { axExecutionDirectory, planAxInteractiveExecution, uploadAxExecution, type AxExecution, type AxPrivateFile, recoverAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AppConfig } from "../../../config.ts";
-import type { SessionGitCredentialGrant } from "../../../git-credential-grant.ts";
+import { gitCredentialEnv, GIT_CREDENTIAL_GRANT_ENV, issueSessionGitCredentialGrant, SESSION_GIT_CREDENTIAL_GRANT_PREFIX,
+  sessionGitRepositories, type ActorTokenFeed, type SessionGitCredentialGrant } from "../../../git-credential-grant.ts";
+import { runnerCallbackBaseUrl } from "../../../provider-config.ts";
 import type { TaskStore } from "../../../store.ts";
 import type { CredentialDelivery } from "../../../credential-delivery.ts";
 import type { CredentialInjection } from "../../../credential-injection.ts";
@@ -37,7 +39,7 @@ import { assertAxSessionHistorySource, axHistorySecrets, axSessionHistorySourceB
 import { readAxSourceForSession, recoverAxSessionSourceWorker } from "./ax-source-sandbox-read.ts";
 import { axHistoryArchiveKey, confirmedAxHistoryArchive, MAX_AX_HISTORY_ROLLOUT_BYTES, loadAxHistoryArchive, openAxHistoryArchive, saveAxHistoryArchive,
   sealAxHistoryArchive, type AxHistoryArchiveBinding } from "./history-archive.ts";
-import { parseEncryptionKey } from "../../../token-cipher.ts";
+import { decrypt, parseEncryptionKey } from "../../../token-cipher.ts";
 import type { AxHistoryArchiveScope, AxStagedSourceHistory } from "./types.ts";
 
 const SOURCE_HISTORY_CWD = "/workspace/.ci-agent-runtime/repositories/staged-source";
@@ -88,11 +90,17 @@ export const axSessionSandboxImages = (config: AppConfig) => ({ image: config.ax
 
 /** User sessions own their route and checkpoints; business Task metadata is read-only. */
 export class AxOAuthSessions implements InteractiveSessionRuntime {
+  private gitCredentialTokenFeed?: ActorTokenFeed;
+
   constructor(private readonly deps: {
     db: PrismaClient; client: AxClient; guest: AxGuestClient; config: AppConfig; store: TaskStore;
     /** Revokes this Session's per-Session proxy tokens (consolidation-plan-2026-11 1.6 C3); reading a token row stays on the store. */
     delivery: Pick<CredentialDelivery, "revoke">;
   }) {}
+
+  setGitCredentialTokenFeed(feed: ActorTokenFeed): void {
+    this.gitCredentialTokenFeed = feed;
+  }
 
   async isGitCredentialGrantLive(grant: SessionGitCredentialGrant): Promise<boolean> {
     const { db } = this.deps;
@@ -103,7 +111,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     }, select: { checkpointJson: true } });
     if (!runtime) return false;
     const saved = readAxSessionCheckpoint(runtime.checkpointJson);
-    return saved.phase === "running" && saved.execution.executionId === axSessionExecutionId(grant.sessionId, grant.gitlabUserId, "agent");
+    return saved.phase === "running" && Boolean(saved.processId) && saved.execution.executionId === axSessionExecutionId(grant.sessionId, grant.gitlabUserId, "agent");
   }
 
   async readTerminalSize(taskId: string, gitlabUserId: number, sessionId?: string): Promise<{ cols: number; rows: number } | undefined> {
@@ -262,6 +270,20 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         }
         const env = { ...launch.env };
         for (const key of ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR", "CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) delete env[key];
+        const gitKey = parseEncryptionKey(config.gitlabUserTokenEncryptionKey);
+        if (gitKey) {
+          const session = await db.agentSession.findUniqueOrThrow({ where: { id: input.sessionId } });
+          const grant = issueSessionGitCredentialGrant({ ...identity, projectId: input.task.project.id,
+            repositories: sessionGitRepositories(input.task), expiresAt: session.expiresAt.toISOString() }, gitKey);
+          Object.assign(env, gitCredentialEnv(runnerCallbackBaseUrl(config, input.task), grant));
+          const gitSettings = Number(env.GIT_CONFIG_COUNT ?? "0");
+          const gitLabCredential = `credential.${config.gitlabUrl.replace(/\/$/, "")}`;
+          env[`GIT_CONFIG_KEY_${gitSettings}`] = `${gitLabCredential}.useHttpPath`;
+          env[`GIT_CONFIG_VALUE_${gitSettings}`] = "true";
+          env[`GIT_CONFIG_KEY_${gitSettings + 1}`] = `${gitLabCredential}.helper`;
+          env[`GIT_CONFIG_VALUE_${gitSettings + 1}`] = "";
+          env.GIT_CONFIG_COUNT = String(gitSettings + 2);
+        }
         Object.assign(env, { XDG_CONFIG_HOME: `${privateHome}/.config`, XDG_DATA_HOME: `${privateHome}/.local/share` }, auth.env);
         const currentSecrets = [...axHistorySecrets({ env, files: auth.privateFiles.map(file => ({ content: Buffer.from(file.content).toString("base64") })) }),
           ...(auth.socksProxyUrl !== undefined ? [auth.socksProxyUrl] : [])];
@@ -327,8 +349,16 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     const session = await db.agentSession.findUniqueOrThrow({ where: { id: input.sessionId } });
     const timeoutMs = Math.floor(Math.min(session.expiresAt.getTime(), Date.parse(input.user.accessTokenExpiresAt)) - Date.now());
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error("AX Session is closed or expired");
+    const redeemedGitSecrets = new Set<string>();
+    const readGitSecrets = sealed.sessionGitGrant ? async () => {
+      const stored = await this.currentGitAccessToken(input.user.id);
+      if (stored) redeemedGitSecrets.add(stored);
+      return redeemedGitSecrets;
+    } : undefined;
     const output = await measure("output_preparation", () => createAxSessionOutput({ guest, execution, agent: input.task.agent,
-      secrets: sealed.secrets, readNativeFiles: (metadata.actualProvider ?? "default") === "default" }));
+      secrets: sealed.secrets, readNativeFiles: (metadata.actualProvider ?? "default") === "default", readGitSecrets }));
+    const stopWatchingGit = sealed.sessionGitGrant
+      ? this.gitCredentialTokenFeed?.subscribe(input.user.id, token => redeemedGitSecrets.add(token)) : undefined;
     const process = await measure("native_start", () => startOrRecoverAxSession({ ...identity, runOwner, db, guest,
       timeoutMs, followTimeoutMs: timeoutMs,
       persistOutput: true,
@@ -347,10 +377,16 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
           })}`)).catch(() => {});
         },
       } } : {}),
-      cleanup: () => this.cleanupExited(input.task, claim, metadata, execution),
-    }));
+      cleanup: () => this.cleanupExited(input.task, claim, metadata, execution, redeemedGitSecrets),
+    })).catch(error => {
+      stopWatchingGit?.();
+      throw error;
+    });
+    if (stopWatchingGit) process.once("close", stopWatchingGit);
     if (input.signal.aborted) await process.terminate();
-    return { process, redactor, logsPersisted: true, detach: () => process.detach() };
+    return { process, redactor, logsPersisted: true, detach: async () => {
+      try { await process.detach(); } finally { stopWatchingGit?.(); }
+    } };
   }
 
   /** Cleanup retries use only the original ledger; they never reacquire credentials
@@ -538,10 +574,10 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
   }
 
   private async cleanupExited(task: Task, claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string },
-    metadata: Metadata, execution: AxExecution) {
+    metadata: Metadata, execution: AxExecution, redeemedGitSecrets?: ReadonlySet<string>) {
     const { db, store, guest, config, client } = this.deps;
     await ownedAxSessionCleanupRuntime(db, claim);
-    if (task.agent === "codex") await this.archiveExited(task, claim, metadata, execution);
+    if (task.agent === "codex") await this.archiveExited(task, claim, metadata, execution, redeemedGitSecrets);
     const rows = await db.axCredentialReservation.findMany({ where: { backend: "ax", taskId: task.id, attemptId: execution.executionId } });
     const nativeKey = (metadata.actualProvider ?? "default") === "default"
       ? axNativeCredentialKey(task.agent, metadata.injection?.credentialId) : undefined;
@@ -577,7 +613,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
   }
 
   private async archiveExited(task: Task, claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string },
-    metadata: Metadata, execution: AxExecution) {
+    metadata: Metadata, execution: AxExecution, redeemedGitSecrets: ReadonlySet<string> = new Set()) {
     const { db, guest, config } = this.deps;
     const key = parseEncryptionKey(config.gitlabUserTokenEncryptionKey);
     if (await confirmedAxHistoryArchive(db, { ...claim, execution, key })) return;
@@ -596,10 +632,11 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
       history = { status: "fresh" as const, reason: "session_history_binding_unknown", files: [] as [] };
     } else {
       const refreshed = metadata.actualProvider === "default" ? await readAxExecutionCredentialTokens(guest, execution, task.agent) : [];
+      const gitToken = sealed.sessionGitGrant ? await this.currentGitAccessToken(claim.gitlabUserId) : undefined;
       const historyInput = { guest, execution, task,
         sourceWorkspace: binding.workspace, workspace: binding.workspace, sessionId: claim.sessionId,
         gitlabUserId: claim.gitlabUserId, credentialId: binding.credentialId,
-        currentSecrets: [...sealed.secrets, ...refreshed], requestLimit: 32 * 1024 * 1024 };
+        currentSecrets: [...sealed.secrets, ...refreshed, ...redeemedGitSecrets, ...(gitToken ? [gitToken] : [])], requestLimit: 32 * 1024 * 1024 };
       history = checkpoint.cleanupRecovery?.phase === "confirmed"
         ? await readClosedAxSessionHistory({ ...historyInput, db, runOwner: claim.runOwner })
         : await readAxExecutionSessionHistory({ ...historyInput, exitCode: checkpoint.exitCode! });
@@ -741,6 +778,13 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
       const content = Buffer.from(file.content, "base64").toString("utf8");
       try { collect(JSON.parse(content)); } catch { if (content.length >= 8) secrets.push(content.trim()); }
     }
-    return { metadata, secrets, cwd: request.cwd };
+    const sessionGitGrant = request.env[GIT_CREDENTIAL_GRANT_ENV]?.startsWith(SESSION_GIT_CREDENTIAL_GRANT_PREFIX) ?? false;
+    return { metadata, secrets, cwd: request.cwd, sessionGitGrant };
+  }
+
+  private async currentGitAccessToken(gitlabUserId: number): Promise<string | undefined> {
+    const { store, config } = this.deps;
+    const credential = await store.getGitLabUserCredential(gitlabUserId);
+    if (credential) return decrypt(credential.encryptedAccessToken, parseEncryptionKey(config.gitlabUserTokenEncryptionKey));
   }
 }
