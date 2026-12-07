@@ -265,9 +265,17 @@ try {
   await until("scoped answer on the signed-in terminal", () => attached.output().includes(fixtureAnswer) || undefined);
   assert.equal(terminalStarts, 1);
   assert.deepEqual(modelCalls, ["task", "interactive"]);
-  assert.deepEqual(await db.proxyTaskToken.findMany({ where: { taskId: session.id }, select: { credentialId: true } }), [{ credentialId: scoped.id }]);
+  const [sessionToken, ...otherSessionTokens] = await db.proxyTaskToken.findMany({ where: { taskId: session.id },
+    select: { tokenHash: true, credentialId: true, revokedAt: true } });
+  assert(sessionToken);
+  assert.equal(otherSessionTokens.length, 0);
+  assert.equal(sessionToken.credentialId, scoped.id);
+  assert.equal(sessionToken.revokedAt, null);
   await sessions.close(session.id);
   await attached.closed;
+  assert.equal((await store.getSession(session.id))?.status, "CLOSED");
+  const revoked = await db.proxyTaskToken.findUnique({ where: { tokenHash: sessionToken.tokenHash }, select: { revokedAt: true } });
+  assert(revoked?.revokedAt, "Closing the Docker Session must revoke the original scoped token");
 
   const exchangesBeforeDenial = exchanges;
   const denied = await rerun(unboundProject);
@@ -283,7 +291,8 @@ try {
   assert.deepEqual(modelCalls, ["task", "interactive"]);
   assert.equal(exchanges, exchangesBeforeDenial);
   assert(exchanges > 0);
-  console.log("Legacy proxy token rejected. The bound ordinary Docker task and signed-in Docker terminal used scoped Copilot. Both unbound launches were refused before execution.");
+  console.log("Legacy proxy token rejected. The bound ordinary Docker task and signed-in Docker terminal used scoped Copilot.");
+  console.log("Closing the terminal revoked its scoped token. Both unbound launches were refused before execution.");
 } finally {
   for (const socket of sockets) socket.terminate();
   await Promise.allSettled(sessionTaskIds.map(id => sessions.close(id)));
