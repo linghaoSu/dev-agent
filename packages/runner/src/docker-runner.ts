@@ -78,6 +78,7 @@ const RUNNER_CANCEL_GRACE_MS = 2_000;
 const PLAYWRIGHT_DOCKER_STOP_SECONDS = 50;
 const PLAYWRIGHT_PREVIEW_MOUNT = "/run/ci-agent-playwright-preview";
 const PLAYWRIGHT_COMMAND_MOUNT = "/run/ci-agent-playwright-command";
+const CODEX_RESPONSES_MOUNT = "/run/ci-agent-codex-responses.sock";
 
 export interface DockerExecOptions {
   containerName: string;
@@ -882,6 +883,11 @@ export class DockerAgentRunner implements AgentRunner {
       : resolveInteractiveAgentCommand(options, workspace);
     const browser = mode === "nonInteractive" && "playwrightBrowser" in options ? options.playwrightBrowser : undefined;
     const browserDir = options.env?.BROWSER_TASK_ARTIFACT_DIR;
+    const codexSocket = mode === "nonInteractive" && "codexResponsesSocket" in options ? options.codexResponsesSocket : undefined;
+    if (codexSocket && (options.containerName || options.agent !== "codex" || options.dockerNetwork !== "none" ||
+        !browser || !path.isAbsolute(codexSocket) || codexSocket.includes(","))) {
+      throw new Error("The Codex Responses socket requires a disposable network-disabled browser task");
+    }
     if (browser && (options.containerName || options.dockerNetwork !== "none" || !browserDir
         || !options.volumeMounts?.some(mount => mount.destination === browserDir && mount.source === browserDir && mount.readOnly === isolatedBrowser))) {
       throw new Error("Playwright requires a disposable Docker task, scoped egress and a task artifact mount");
@@ -896,6 +902,7 @@ export class DockerAgentRunner implements AgentRunner {
         checkAgentExecutable: true,
         workspace,
         waitForCodeGraph: options.agent === "codex",
+        ...(codexSocket ? { commandPrefix: ["/usr/local/bin/node", "/opt/ci-agent/codex-responses-loopback.mjs"] } : {}),
         ...(browser && browserDir && !isolatedBrowser ? { foregroundOwner: playwrightTaskOwnerArgs({
           ...browser, ...(egressSocket ? { relay: true as const } : {}),
           taskId: options.taskId, artifactRoot: browserDir,
@@ -908,6 +915,7 @@ export class DockerAgentRunner implements AgentRunner {
       name,
     ];
     if (browser) args.push("--label", "io.dev-agent.playwright.task=" + options.taskId);
+    if (codexSocket) args.push("--mount", `type=bind,source=${codexSocket},target=${CODEX_RESPONSES_MOUNT},readonly`);
     if (egressSocket) {
       args.push("--mount", `type=bind,source=${egressSocket},target=${dockerPlaywrightEgressMount},readonly`);
     }

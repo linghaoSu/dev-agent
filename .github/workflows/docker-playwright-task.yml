@@ -9,6 +9,10 @@ on:
       - 'docker/runner-entrypoint.sh'
       - 'docker/playwright-*.mjs'
       - 'docker/ci-agent-playwright.mjs'
+      - 'docker/codex-responses-loopback.mjs'
+      - 'apps/server/src/runtime/docker/codex-responses-relay.ts'
+      - 'apps/server/src/runtime/docker/task-runtime.ts'
+      - 'packages/runner/src/agent-runner.ts'
       - 'docker/playwright-runtime/**'
       - 'packages/runner/src/launch-command.ts'
       - 'packages/runner/src/docker-runner.ts'
@@ -20,6 +24,8 @@ on:
       - 'apps/server/src/docker-playwright-preview.ts'
       - 'apps/server/src/http/playwright-preview.ts'
       - 'apps/server/src/prompts.ts'
+      - 'apps/server/src/prompt-contract.ts'
+      - 'apps/server/src/worker-support/issue-plan-text-source.ts'
       - 'apps/server/src/prompt-methodology.ts'
       - 'fixtures/docker-issue-plan/**'
       - 'tests/e2e/fixtures/fake-agent/**'
@@ -35,7 +41,10 @@ concurrency:
 jobs:
   docker-playwright-task:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
+    env:
+      # Same recorder image as the hosted AX Selenium fixture.
+      ISSUE_PLAN_PLAYBACK_IMAGE: docker.io/selenium/video@sha256:76ed348dc12ffc15df0084dc7ed44715a02181be80d238138794bfca417bf6ab
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -45,26 +54,34 @@ jobs:
         with:
           node-version: '26'
       - run: pnpm install --frozen-lockfile
-      - name: Install the recording playback verifier
-        run: command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+      - name: Pull the pinned recording playback verifier
+        timeout-minutes: 3
+        run: docker pull "$ISSUE_PLAN_PLAYBACK_IMAGE"
       - name: Build the disposable fixture with the ordinary entrypoint
         shell: bash
         run: |
-          docker build --target playwright-runtime -f docker/runner.Dockerfile -t dev-agent-playwright-image:fixture .
+          docker build --target runner -f docker/runner.Dockerfile -t dev-agent-runner:playwright-fixture .
+          docker run --rm --pull=never --network none --entrypoint sh dev-agent-runner:playwright-fixture -ec '
+            node --check /opt/ci-agent/private-evidence-responses.mjs
+            node --check /opt/ci-agent/codex-responses-loopback.mjs
+            codex --version
+          '
           fixture="$RUNNER_TEMP/docker-playwright-task"
           mkdir "$fixture"
           node scripts/e2e-bundle-fake-codex.mjs "$fixture/fake-codex"
-          cp docker/runner-entrypoint.sh fixtures/docker-issue-plan/playwright-agent.mjs "$fixture/"
+          cp fixtures/docker-issue-plan/playwright-agent.mjs "$fixture/"
           docker build --network none -t docker-playwright-task:fixture -f - "$fixture" <<'DOCKERFILE'
-          FROM dev-agent-playwright-image:fixture
+          FROM dev-agent-runner:playwright-fixture
           ENV RTK_INIT_ENABLED=0 IS_SANDBOX=1
-          COPY --chmod=0755 runner-entrypoint.sh /usr/local/bin/ci-agent-runner-entrypoint
           COPY --chmod=0755 fake-codex /opt/fixture/fake-codex
           COPY --chmod=0755 playwright-agent.mjs /opt/fixture/playwright-agent
-          ENTRYPOINT ["/usr/local/bin/ci-agent-runner-entrypoint"]
           DOCKERFILE
           echo "ISSUE_PLAN_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-playwright-task:fixture)" >> "$GITHUB_ENV"
       - name: Verify normal Issue execution and task-owned browser cleanup
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright
       - name: Cancel an ordinary running browser task and verify teardown
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --cancel-playwright
+      - name: Exercise the ordinary Issue route with stock isolated Codex
+        run: |
+          pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --codex-relay
+          pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --codex-relay --cancel-playwright

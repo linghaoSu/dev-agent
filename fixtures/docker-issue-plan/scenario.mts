@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync, fork } from "node:child_process";
+import { execFileSync, fork, type ExecFileSyncOptions } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { existsSync, writeSync } from "node:fs";
@@ -21,9 +22,11 @@ import { acquireAxManualCredentialReservation, axNativeCredentialKey, AxCredenti
 import { persistAxCredentialRefresh } from "../../apps/server/src/runtime/ax/credentials/ax-credential-refresh.ts";
 import { readAxWorkerCapacityWait } from "../../apps/server/src/runtime/ax/task/refusal.ts";
 import { writeCredentialMaterial } from "../../apps/server/src/credential-storage.ts";
-import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
+import { createCodexApiKeyCredentialDelivery, createCopilotCredentialDelivery, createCredentialDeliveryRegistry } from "../../apps/server/src/credential-delivery.ts";
 import { runnerContextReuseFromPayload } from "../../apps/server/src/context-reuse.ts";
 import { planHash } from "../../apps/server/src/plan-artifacts.ts";
+import { activePlaywrightPreviewLease } from "../../apps/server/src/ports/playwright-preview.ts";
+import { providerResolvedFromTask } from "../../apps/server/src/provider-config.ts";
 import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
@@ -42,6 +45,7 @@ import type { Task, TaskStatus } from "../../packages/shared/src/types.ts";
 import { createEnforceServerApp } from "../../tests/helpers/enforce-app.ts";
 import { enforceCredentialId, enforceWorkerDeps } from "../../tests/helpers/enforce-fixture.ts";
 import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
+import { responseStream } from "../../tests/helpers/codex-responses-fixture.mjs";
 import { startIssueGitLab } from "./gitlab.mts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -61,6 +65,12 @@ const axBrowser = useAx && playwright;
 if (cancelPlaywright) assert(playwright, "Cancellation requires Playwright");
 if (useAx && playwright) assert.equal(process.env.FIXTURE_AX_PLAYWRIGHT, "1");
 const dockerPreview = playwright && !useAx;
+const codexRelay = process.argv.includes("--codex-relay");
+assert(!codexRelay || dockerPreview);
+const fixtureApiKey = randomUUID();
+const fixtureAnswer = "The synthetic Codex gateway connection is ready.";
+let modelRequests = 0;
+let acceptedModelRequests = 0;
 const axHost = useAx ? process.env.AX_ISSUE_PLAN_HOST : undefined;
 if (useAx) assert(axHost, "The disposable AX Issue run requires the verified Kind node gateway");
 const image = axHost ? process.env.AX_RUNNER_IMAGE : process.env.ISSUE_PLAN_FIXTURE_IMAGE;
@@ -76,6 +86,7 @@ if (playwright) await mkdir(browserRoot);
 const codexAuth = join(credentialRoot, enforceCredentialId("codex"));
 await mkdir(codexAuth, { recursive: true, mode: 0o700 });
 if (controlledRebase) await writeCredentialMaterial(codexAuth, "codex", "apiKey", "fixture-native-api-key");
+else if (codexRelay) await writeCredentialMaterial(codexAuth, "codex", "apiKey", fixtureApiKey);
 else if (axCredentialExclusion) await writeFile(join(codexAuth, "auth.json"), JSON.stringify({ tokens: {
   access_token: "synthetic-initial-access", refresh_token: "synthetic-initial-refresh",
 } }), { mode: 0o600 });
@@ -124,7 +135,7 @@ if (browserProxy) {
 }
 
 const mixedAxBrowser = axBrowser && cancelPlaywright;
-const runnerDockerNetwork = dockerRebase ? "host" : mixedAxBrowser ? "bridge" : "none";
+const runnerDockerNetwork = dockerRebase ? "host" : mixedAxBrowser || codexRelay ? "bridge" : "none";
 const config = loadConfig({
   ...(axHost ? process.env : {}),
   ...(axHost || dockerRebase ? {
@@ -183,7 +194,7 @@ const store = ax?.store ?? (dockerDatabase ? new PrismaTaskStore(dockerDatabase 
 const credentialKey = axNativeCredentialKey("codex", enforceCredentialId("codex"));
 const ownDockerCredential = dockerDatabase ? createDockerDisposableCredentialOwner(dockerDatabase) : undefined;
 let dockerBinds = 0;
-if (controlledRebase) {
+if (controlledRebase || codexRelay) {
   const credentialId = enforceCredentialId("codex");
   await store.createCredential({ id: credentialId, agent: "codex", method: "apikey", storageDir: credentialId,
     label: "Synthetic native key", ownerGitlabUserId: 1, ownerUsername: "fixture" });
@@ -213,7 +224,10 @@ const workspaceProvider = new WorkspaceProvider({
 });
 const reporter = ax || dockerRebase ? new GitLabReporter(client, config.publicBaseUrl) : undefined;
 const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies({ queue });
+const proxyTaskTokens = createProxyTaskTokenService(store);
+const codexDelivery = createCodexApiKeyCredentialDelivery({ config, tokens: proxyTaskTokens });
 const makeWorker = () => createEnforceWorker(store, config, runner, reporter, {
+  ...(codexRelay ? { credentialDeliveries: createCredentialDeliveryRegistry([codexDelivery]) } : {}),
   enqueueTask, enqueueReportRetry,
   workspaceProvider, gitlabClient: client, ...(ax ? { ax: ax.backend.worker } : {}),
   ...(dockerDatabase && ownDockerCredential ? {
@@ -463,8 +477,24 @@ queue.start({ async processTask(taskId) {
   }
 }, processReportRetry: (taskId, now) => (originalPlanDetached ? recoveryWorker! : worker).processReportRetry(taskId, now) });
 const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client, userAuth, statusReporter: reporter,
+  ...(codexRelay ? { proxyTaskTokens, credentialDelivery: codexDelivery, modelUpstream: { redactionSecrets: [fixtureApiKey], fetch: async (url, init) => {
+    modelRequests++;
+    assert(url === "https://api.openai.com/v1/responses", "Unexpected synthetic upstream route");
+    assert(new Headers(init?.headers).get("authorization") === `Bearer ${fixtureApiKey}`, "Unexpected synthetic upstream authorization");
+    const body = JSON.parse(Buffer.from(init?.body as Uint8Array).toString());
+    assert(body.model === "gpt-5", "Unexpected synthetic upstream model");
+    assert(JSON.stringify(body.input).includes("Confirm the synthetic Codex gateway connection."), "Unexpected synthetic upstream prompt");
+    acceptedModelRequests++;
+    return new Response(responseStream(fixtureAnswer, body.model), { headers: { "content-type": "text/event-stream" } });
+  } } } : {}),
   ...(ax && axBrowser ? { axPlaywrightPreview: createBoundAxBrowserPreviewFrames(store, ax.backend.worker.client, ax.backend.worker.guest) } : {}),
 });
+if (codexRelay) {
+  await app.listen({ host: "127.0.0.1", port: 0 });
+  const address = app.server.address();
+  assert(address && typeof address !== "string");
+  config.port = address.port;
+}
 const containers = () => execFileSync("docker", ["ps", "-aq", "--filter", `ancestor=${image}`], { encoding: "utf8" }).trim();
 const actorTasks: Array<{ taskId: string; ref: ReturnType<typeof taskAxSandboxRef>; actorUid: string }> = [];
 assert.equal(containers(), "");
@@ -646,7 +676,12 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert.equal(response.statusCode, 204);
       }
     }
-    if (expectPreview && !previewSeen && task.status === "RUNNING" && task.runOwner) {
+    const previewProvider = codexRelay ? providerResolvedFromTask(task) : undefined;
+    if (expectPreview && !previewSeen && activePlaywrightPreviewLease(task) && (!codexRelay || previewProvider)) {
+      if (codexRelay) {
+        assert.equal(previewProvider?.gateway, "codex-apikey");
+        assert.equal(previewProvider?.credentialId, enforceCredentialId("codex"));
+      }
       const response = await app.inject({ url: frameUrl, headers: viewerHeaders });
       if (response.statusCode !== lastFrameStatus) {
         lastFrameStatus = response.statusCode;
@@ -682,6 +717,13 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert(!agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-playwright-preview" ||
           mount.Destination === "/run/ci-agent-playwright-egress.sock"));
         assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-playwright-command" && !mount.RW));
+        if (codexRelay) {
+          assert(acceptedModelRequests > 0);
+          assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-codex-responses.sock" && !mount.RW));
+          assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-approved-issue-plan.md" && !mount.RW));
+          assert(!publisher.Mounts.some(mount => mount.Destination === "/run/ci-agent-codex-responses.sock" ||
+            mount.Destination === "/run/ci-agent-approved-issue-plan.md"));
+        }
         if (status === "CANCELLED") {
           step = "cancel-active-browser-task";
           const cancelled = await cancelAsOwner();
@@ -717,12 +759,15 @@ async function command(note: string, id: number, status: TaskStatus) {
       return task;
     }
     if (task.status === status) {
-      if (status === "CANCELLED" && !finishedTasks.has(taskId)) {
+      if ((status === "CANCELLED" || (codexRelay && issueImplementation)) && !finishedTasks.has(taskId)) {
         await sleep(250);
         continue;
       }
       assert.equal(task.headSha, git.head);
       assert(task.workspacePath);
+      if (codexRelay && issueImplementation) {
+        assert(!(await readdir(config.workspaceRoot)).some(name => name.startsWith(".responses-")));
+      }
       if (ax && expectAxPreview) {
         if (!finishedTasks.has(taskId)) {
           await sleep(250);
@@ -744,7 +789,11 @@ async function command(note: string, id: number, status: TaskStatus) {
             owner: /could not start the task browser owner/,
           };
           const category = Object.entries(reasons).find(([, pattern]) => logs.some(log => pattern.test(log.message)))?.[0] ?? "unknown";
-          console.error(`docker-preview stage=${step} task_status=${task.status} browser_entered=${browserEntered} egress=${category}`);
+          const modelStage = logs.some(log => log.message.includes("failed step=stock-codex")) ? "stock-codex"
+            : logs.some(log => log.message.includes("failed step=codex-gateway")) ? "codex-gateway" : "unknown";
+          console.error(`docker-preview stage=${step} task_status=${task.status} browser_entered=${browserEntered} egress=${category}` +
+            (codexRelay ? ` gateway_selected=${previewProvider?.gateway === "codex-apikey"} model_stage=${modelStage}` +
+              ` model_requests=${modelRequests} accepted_model_requests=${acceptedModelRequests}` : ""));
         }
         assert(previewSeen);
         assert.deepEqual(await readdir(join(browserRoot, ".playwright-preview")), []);
@@ -1237,8 +1286,18 @@ async function verifyIssuePlan() {
           assert(timeline.some(operation => operation.action === "fill" && Number.isFinite(operation.videoTimeMs)));
           const png = await readFile(join(taskDir, open.screenshotPath));
           assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
-          execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-xerror", "-i", join(taskDir, open.videoPath),
-            "-map", "0:v:0", "-f", "null", "-"], { timeout: 30_000, stdio: ["ignore", "ignore", "pipe"] });
+          const recording = join(taskDir, open.videoPath);
+          const playbackImage = !ax ? process.env.ISSUE_PLAN_PLAYBACK_IMAGE : undefined;
+          const decode = (input: string) => ["-nostdin", "-v", "error", "-xerror", "-i", input, "-map", "0:v:0", "-f", "null", "-"];
+          const decodeOptions: ExecFileSyncOptions = { timeout: 30_000, stdio: ["ignore", "ignore", "pipe"] };
+          if (playbackImage) {
+            assert.match(playbackImage, /^docker\.io\/selenium\/video@sha256:[a-f0-9]{64}$/);
+            execFileSync("docker", ["run", "--rm", "--pull=never", "--network", "none", "--read-only",
+              "--cap-drop", "ALL", "--user", fixtureUid, "--mount", `type=bind,source=${recording},target=/recording.webm,readonly`,
+              "--entrypoint", "ffmpeg", playbackImage, ...decode("/recording.webm")], decodeOptions);
+          } else {
+            execFileSync("ffmpeg", decode(recording), decodeOptions);
+          }
           const url = published.find(operation => operation.sessionId === open.sessionId && operation.action === "open")?.videoUrl;
           assert(url);
           assert.equal((await app.inject({ url })).statusCode, 401);
