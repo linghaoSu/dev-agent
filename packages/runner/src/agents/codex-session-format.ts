@@ -19,6 +19,21 @@ export function parseCodexSessionRollout(content: Buffer): Array<Record<string, 
   }
 }
 
+/** Identify the main conversation in a rollout already associated with a source execution. */
+export function classifyCodexSessionRollout(content: Buffer, expected: { workspace: string; sessionId: string }):
+  | { kind: "invalid" | "secondary" }
+  | { kind: "main"; records: NonNullable<ReturnType<typeof parseCodexSessionRollout>>; timestamp: number } {
+  const records = parseCodexSessionRollout(content);
+  const meta = records?.[0];
+  if (!records || meta?.type !== "session_meta" || meta.payload?.cwd !== expected.workspace ||
+      meta.payload?.id !== expected.sessionId || typeof expected.sessionId !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(expected.sessionId)) return { kind: "invalid" };
+  // Subagent conversations can share the workspace of the main conversation.
+  if (!["exec", "cli"].includes(meta.payload.source)) return { kind: "secondary" };
+  const timestamp = Date.parse(meta.timestamp);
+  return Number.isFinite(timestamp) ? { kind: "main", records, timestamp } : { kind: "invalid" };
+}
+
 /** Rewrite a validated, freshly redacted rollout for its destination session. */
 export function rebindCodexSessionRollout(records: Array<Record<string, any>>, options: {
   sourceWorkspace: string;
