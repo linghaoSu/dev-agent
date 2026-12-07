@@ -171,8 +171,20 @@ const child = spawn(executables.codex.path, ["app-server", "--listen", "ws://127
   "-c", 'model_providers.fixture.name="Fixture"', "-c", 'model_providers.fixture.base_url="' + modelBase + '"',
   "-c", 'model_providers.fixture.wire_api="responses"', "-c", 'model_providers.fixture.env_key="CODEX_API_KEY"'], {
   cwd: "/workspace", env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/workspace", CODEX_API_KEY: "fixture",
-    CODEX_EXEC_SERVER_URL: "ws://127.0.0.1:" + port },
-  stdio: "ignore",
+    CODEX_EXEC_SERVER_URL: "ws://127.0.0.1:" + port,
+    RUST_LOG: "codex_app_server::message_processor=trace,codex_app_server::request_processors::thread_lifecycle=debug" },
+  stdio: ["ignore", "ignore", "pipe"],
+});
+const tracedMethods = new Set(["thread/start", "thread/read", "thread/resume", "thread/turns/list", "thread/items/list"]);
+let terminalStarted = false;
+const requests = Object.fromEntries([...tracedMethods].map(method => [method, 0]));
+let resumeResponse = false;
+const appServerLogs = createInterface({ input: child.stderr });
+appServerLogs.on("line", line => {
+  if (!terminalStarted) return;
+  const method = line.match(/app-server request: (thread\/[A-Za-z/]+)/)?.[1];
+  if (method && tracedMethods.has(method)) requests[method] += 1;
+  if (line.includes("composing running thread resume response")) resumeResponse = true;
 });
 const closed = new Promise(resolve => child.once("close", resolve));
 let client, timeout, resumableThreadId;
@@ -236,9 +248,11 @@ try {
   if (completedTurn && toolOutputConfirmed && /^[a-f0-9-]{36}$/.test(resumableThreadId ?? "")) {
     const input = createInterface({ input: process.stdin });
     const finish = Promise.race([once(input, "line"), once(input, "close"), closed]);
+    terminalStarted = true;
     console.log("ready " + resumableThreadId);
     await finish;
     input.close();
+    console.log(JSON.stringify({ requests, resumeResponse }));
   }
 } finally {
   clearTimeout(timeout);
@@ -401,6 +415,10 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
               timeoutMs: 28_000, signal, onOutput(name, chunk) { if (name === "stdout") chunks.push(chunk); },
             });
             const result = await Promise.race([finished, traffic.then(() => finished)]);
+            await guest.writeProcessInput(credential, probe.processId, "done\n", { signal });
+            const historyRequests = await lines.next();
+            assert(!historyRequests.done, "fixture app-server did not return its terminal request counts");
+            console.log("WebTTY distinct Guest app-server receipt", JSON.stringify(JSON.parse(historyRequests.value)));
             const { transcript, ...screen } = JSON.parse(Buffer.concat(chunks).toString());
             const emulator = new Terminal({ cols: 120, rows: 40, scrollback: 100, allowProposedApi: true });
             try {
@@ -422,7 +440,6 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
         } finally {
           await guest.stopProcess(workspace, terminalRelay.processId);
         }
-        await guest.writeProcessInput(credential, probe.processId, "done\n", { signal });
         assert.equal((await completion).process.exitCode, 0);
       } finally {
         await guest.stopProcess(credential, probe.processId);
