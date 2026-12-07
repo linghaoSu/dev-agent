@@ -192,6 +192,14 @@ function gitAskPassScript(): string[] {
     'allowed="${GITLAB_URL:-}"',
     'case "$target" in *://*) ;; *) exit 0 ;; esac',
     'if [ -z "$allowed" ] || [ "$(origin_of "$target")" != "$(origin_of "$allowed")" ]; then exit 0; fi',
+    'repo=""; scoped_session=false',
+    'case "${CI_AGENT_GIT_CREDENTIAL_GRANT:-}" in ci-agent-session-git-*)',
+    '  scoped_session=true; repo="${target#*://}"',
+    '  case "$repo" in */*) repo="${repo#*/}" ;; *) exit 0 ;; esac',
+    '  base_path="${allowed#*://}"',
+    '  case "$base_path" in */?*) prefix="${base_path#*/}"; prefix="${prefix%/}/"; case "$repo" in "$prefix"*) repo="${repo#"$prefix"}" ;; *) exit 0 ;; esac ;; esac',
+    '  repo="${repo%.git}"; case "$repo" in ""|*[!A-Za-z0-9_./-]*) exit 0 ;; esac',
+    'esac',
     'case "$1" in *sername*) printf "%s" oauth2; exit 0 ;; esac',
     'if [ -n "${CI_AGENT_GIT_CREDENTIAL_URL:-}" ] && [ -n "${CI_AGENT_GIT_CREDENTIAL_GRANT:-}" ]; then',
     '  fresh=""',
@@ -200,7 +208,8 @@ function gitAskPassScript(): string[] {
     // prefix; discard it so git falls back to the launch-time token.
     // -q first ignores ~/.curlrc (which could enable --location); only a
     // direct 200 counts, so a 3xx with a short text body is never a password.
-    '    fresh="$(curl -q -fsS --max-time 15 --max-redirs 0 -w " %{http_code}" -H "Authorization: Bearer $CI_AGENT_GIT_CREDENTIAL_GRANT" "$CI_AGENT_GIT_CREDENTIAL_URL" 2>/dev/null)" || fresh=""',
+    '    set --; if [ "$scoped_session" = true ]; then set -- -H "X-CI-Agent-Git-Repository: $repo"; fi',
+    '    fresh="$(curl -q -fsS --max-time 15 --max-redirs 0 -w " %{http_code}" "$@" -H "Authorization: Bearer $CI_AGENT_GIT_CREDENTIAL_GRANT" "$CI_AGENT_GIT_CREDENTIAL_URL" 2>/dev/null)" || fresh=""',
     '    case "$fresh" in *" 200") fresh="${fresh% 200}" ;; *) fresh="" ;; esac',
     // Never follow redirects: the grant rides in the Authorization header and
     // must reach only the exchange URL itself (curl does not follow without -L).
@@ -209,20 +218,23 @@ function gitAskPassScript(): string[] {
     // this call's file even if a wgetrc sets its own logfile; options precede the
     // URL (POSIXLY_CORRECT stops parsing there) and one try bounds the wait.
     '    wget_headers="$(mktemp)"',
-    '    fresh="$(wget -S -qO- -T 15 --tries=1 --max-redirect=0 -o "$wget_headers" --header="Authorization: Bearer $CI_AGENT_GIT_CREDENTIAL_GRANT" "$CI_AGENT_GIT_CREDENTIAL_URL" 2>/dev/null)" || fresh=""',
+    '    set --; if [ "$scoped_session" = true ]; then set -- "--header=X-CI-Agent-Git-Repository: $repo"; fi',
+    '    fresh="$(wget -S -qO- -T 15 --tries=1 --max-redirect=0 -o "$wget_headers" --header="Authorization: Bearer $CI_AGENT_GIT_CREDENTIAL_GRANT" "$@" "$CI_AGENT_GIT_CREDENTIAL_URL" 2>/dev/null)" || fresh=""',
     '    grep -q "^ *HTTP/[0-9.]* 200" "$wget_headers" 2>/dev/null || fresh=""',
     '    rm -f "$wget_headers"',
     "  fi",
     // Only a token-shaped answer counts: a misrouted URL can return 200 HTML.
     '  case "$fresh" in ""|*[!A-Za-z0-9_.-]*) ;; *) printf "%s" "$fresh"; exit 0 ;; esac',
     "fi",
+    '[ "$scoped_session" = false ] || exit 1',
     'printf "%s" "${GITLAB_TOKEN:-}"',
   ];
 }
 
 function gitLabAuthPreflightScript(): string {
   return [
-    'if [ -n "${GITLAB_TOKEN:-}" ]; then',
+    'session_git_grant="${CI_AGENT_GIT_CREDENTIAL_GRANT:-}"',
+    'if [ -n "${GITLAB_TOKEN:-}" ] || [ "${session_git_grant#ci-agent-session-git-}" != "$session_git_grant" ]; then',
     '  git_askpass="$(mktemp)"',
     // Quoted heredoc: nothing below expands now; the askpass reads its env when git calls it.
     "  cat > \"$git_askpass\" <<'CI_AGENT_GIT_ASKPASS'",

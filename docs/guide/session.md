@@ -79,6 +79,8 @@ Available when GitLab OAuth is enabled and the deployment sets `RUNNER_BACKEND=a
 
 On AX a Session runs in a remote sandbox and continues from the task's confirmed execution (a verified Codex history is resumed).
 
+For Git over HTTPS in a signed-in AX session, fetch, pull, and push to the task repository or its recorded source fork use your current GitLab credential. Your session must still be open and you must still have Developer access or higher. Git reports an authorization failure if the credential cannot be renewed or your access is withdrawn.
+
 On the task's Terminal tab in the console, a finished task with a confirmed AX execution shows an "open session" button. Once open, the terminal connects with your current GitLab login, with no token to paste; the button becomes "close session", and a closed session can be reopened. Close is disabled when the session belongs to another user. When remote cleanup after a close is not yet confirmed, the page says so and offers to retry the close or refresh the session state; after an uncertain result the page never replays an action by itself, so refresh the state before acting again.
 
 When the console terminal supports size synchronization, it shows "syncing terminal size" after connecting and enables input after the remote side confirms. When no resize is awaiting confirmation, a fixed-size connection uses the last confirmed remote size, or 120 columns by 40 rows if none is saved. On AX, when you sign in with GitLab in a browser and the first probe verifies that the native process has no controlling terminal, the server rechecks session ownership and the input state, then continues directly at a fixed size. Reconnecting does not replay a resize whose result is still uncertain.
