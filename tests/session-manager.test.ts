@@ -2325,6 +2325,30 @@ describe("SessionManager under the AX rollout (phase 2 2.9 R5-1)", () => {
     expect(runner.startInteractive).not.toHaveBeenCalled();
   });
 
+  it("does not infer AX session authentication from an unmounted legacy home", async () => {
+    const store = new InMemoryStore();
+    const task = await createConfirmedAxTask(store);
+    const user = oauthUser(1, "alice");
+    const codexHome = await mkdtemp(path.join(os.tmpdir(), "ax-session-legacy-home-"));
+    const start = vi.fn<InteractiveSessionRuntime["start"]>(async input => {
+      expect(await input.resolveLaunch()).toMatchObject({ injection: undefined, nativeMethod: "unknown" });
+      return { process: new FakeInteractiveProcess(), redactor: createSecretRedactor([]) };
+    });
+    const sessions = new SessionManager(store, { ...rolloutConfig(), codexHome }, {} as DockerAgentRunner,
+      undefined, undefined, undefined, undefined, { start });
+    try {
+      await writeFile(path.join(codexHome, "auth.json"), JSON.stringify({ OPENAI_API_KEY: "fixture-legacy-key" }));
+      const socket = new FakeSocket();
+      await sessions.open(task, user);
+      await sessions.attach(task.id, user, socket);
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(socket.close).not.toHaveBeenCalled();
+    } finally {
+      await sessions.close(task.id);
+      await rm(codexHome, { recursive: true, force: true });
+    }
+  });
+
   it("warns, as the rollout's AX tasks do, when an AX Session runs on a native credential not bound to the project alone", async () => {
     const store = new InMemoryStore();
     const task = await createConfirmedAxTask(store);

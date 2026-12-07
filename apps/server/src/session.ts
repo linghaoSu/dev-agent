@@ -61,7 +61,6 @@ import { tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type MergeReques
 import type { InteractiveSessionRuntime } from "./ports/interactive-session-runtime.ts";
 import { assertLaunchWithholdsSecrets } from "./runtime/launch-secrets.ts";
 import { savedRunnerRoute } from "./runner-route.ts";
-import { getAgentAuthStatuses } from "./agent-auth.ts";
 import { SessionTerminalReplay } from "./session-terminal-replay.ts";
 
 export type InteractiveSessionRunner = Pick<AgentRunner, "startInteractive"> &
@@ -2099,12 +2098,10 @@ export class SessionManager {
             provider: provider.resolved.provider,
             credential: credential.outcome.kind === "allowed" ? credential.outcome.resolution : credential.attribution }) : undefined;
           if (rolloutWarning) this.recordLog(task.id, "system", rolloutWarning);
-          const method = credential.outcome.kind === "allowed"
-            ? credential.outcome.resolution.method
-            : (await getAgentAuthStatuses(this.config)).find(s => s.agent === task.agent)?.method;
+          const method = credential.injection?.method;
           return { injection: credential.injection, actualProvider: provider.resolved.provider,
             ...(routedThroughProxy(provider.resolved.provider) && proxy.issued ? { proxyTokenHash: proxy.issued.tokenHash } : {}),
-            nativeMethod: method === "oauth" ? "oauth" : method === "apikey" || method === "apiKey" ? "apiKey" : "unknown",
+            nativeMethod: method === "oauth" ? "oauth" : method === "apikey" ? "apiKey" : "unknown",
             // 2.9 R5: an AX Session gets the AX egress proxy under the rollout too (runner-options.ts axProxyEnv).
             env: { ...runnerEnvForSession(this.config, user, credential.injection, true), ...provider.injection.env },
             command: { executable: runnerExecutables(this.config)[task.agent], extraArgs: provider.injection.extraArgs,
