@@ -184,8 +184,8 @@ export class AxClient {
         !value.actorState || !actorStates.includes(value.actorState) || !value.assignment || !assignmentObservations.includes(value.assignment) ||
         typeof value.externalSnapshot !== "boolean" || typeof value.localSnapshot !== "boolean" ||
         typeof value.snapshotInProgress !== "boolean") return;
-    const { actorIdentity, actorUid, actorState, assignment, externalSnapshot, localSnapshot, snapshotInProgress } = value;
-    return { actorIdentity, actorUid, actorState, assignment, externalSnapshot, localSnapshot, snapshotInProgress };
+    const { actorUid, actorState, assignment, externalSnapshot, localSnapshot, snapshotInProgress } = value;
+    return { actorIdentity: pinned ? "pinned" : "unknown", actorUid, actorState, assignment, externalSnapshot, localSnapshot, snapshotInProgress };
   }
 
   /** Recover an uncertain create by querying the same name, never by renaming. */
