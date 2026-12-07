@@ -1,6 +1,12 @@
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { get as httpGet } from "node:http";
+import { once } from "node:events";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { createServer, get as httpGet } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Writable } from "node:stream";
+import { promisify } from "node:util";
 
 import Fastify from "fastify";
 import { describe, expect, it } from "vitest";
@@ -15,10 +21,15 @@ import {
   GIT_CREDENTIAL_URL_ENV,
   gitCredentialEnv,
   issueGitCredentialGrant,
+  issueSessionGitCredentialGrant,
   readGitCredentialGrant,
+  type SessionGitCredentialGrant,
 } from "../apps/server/src/git-credential-grant.ts";
+import { gitHttp } from "../fixtures/docker-issue-plan/gitlab.mts";
+import { buildGitLabAuthPreflightRunnerCommand } from "../packages/runner/src/launch-command.ts";
 import { registerGitCredentialRoute } from "../apps/server/src/http/git-credential.ts";
 
+const run = promisify(execFile);
 const key = randomBytes(32);
 const otherKey = randomBytes(32);
 const now = new Date("2026-11-17T06:39:12.000Z");
@@ -80,6 +91,9 @@ describe("git credential route", () => {
     loggerUnavailable?: boolean;
     onResponseClose?: () => void;
     onTokenServed?: () => void;
+    sessionGrantLive?: (grant: SessionGitCredentialGrant) => Promise<boolean>;
+    recordSessionToken?: (grant: SessionGitCredentialGrant, token: string) => Promise<boolean>;
+    hasDeveloperAccess?: (user: ActorWriteAuthUser, projectId: number) => Promise<boolean>;
   } = {}) {
     const redemptions: Record<string, unknown>[] = [];
     const app = Fastify({
@@ -123,19 +137,136 @@ describe("git credential route", () => {
         return options.authenticate ? options.authenticate() : user();
       },
       hasWriteScope: (candidate) => candidate.scopes.includes("write_repository") || candidate.scopes.includes("api"),
+      sessionGrantLive: options.sessionGrantLive,
+      recordSessionToken: options.recordSessionToken ?? (async () => true),
+      hasDeveloperAccess: options.hasDeveloperAccess,
       now: () => now,
     });
     await app.ready();
-    const get = (grant?: string) => app.inject({
+    const get = (grant?: string, repository?: string) => app.inject({
       method: "GET",
       url: GIT_CREDENTIAL_PATH,
-      headers: grant ? { authorization: `Bearer ${grant}` } : {},
+      headers: { ...(grant ? { authorization: `Bearer ${grant}` } : {}), ...(repository ? { "x-ci-agent-git-repository": repository } : {}) },
     });
     return { app, get, calls, served, redemptions };
   }
 
   const grantFor = (gitlabUserId = 2017, taskId = "task-1", runOwner = "owner-a") =>
     issueGitCredentialGrant({ taskId, gitlabUserId, runOwner, now }, key);
+
+  it("redeems an exact signed-in Session grant against current owner, repo and membership", async () => {
+    const task = { ...runningFix, status: "COMPLETED", project: { id: 123, pathWithNamespace: "org/review" } } as Task;
+    const identity = { taskId: task.id, sessionId: "session-a", gitlabUserId: 2017, projectId: 123, repositories: ["org/review"] };
+    const grant = issueSessionGitCredentialGrant({ ...identity, expiresAt: new Date(now.getTime() + 60_000).toISOString() }, key);
+    let live = true;
+    let developer = true;
+    let authenticatedUser = user();
+    const { app, get, calls } = await setup({ task, authenticate: async () => authenticatedUser,
+      sessionGrantLive: async claim => { expect(claim).toEqual(identity); return live; },
+      hasDeveloperAccess: async (actor, projectId) => {
+        expect(actor.id).toBe(identity.gitlabUserId);
+        expect(projectId).toBe(identity.projectId);
+        return developer;
+      },
+    });
+    try {
+      expect((await get(grant)).statusCode).toBe(403);
+      expect((await get(grant, "org/different")).statusCode).toBe(403);
+      expect(calls).toEqual([]);
+      expect((await get(grant, "org/review")).body).toBe("current-oauth-token");
+      authenticatedUser = user({ accessToken: "rotated-oauth-token" });
+      expect((await get(grant, "org/review")).body).toBe("rotated-oauth-token");
+      developer = false;
+      expect((await get(grant, "org/review")).statusCode).toBe(403);
+      developer = true;
+      authenticatedUser = user({ id: 401 });
+      expect((await get(grant, "org/review")).statusCode).toBe(403);
+      live = false;
+      expect((await get(grant, "org/review")).statusCode).toBe(403);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("does not serve a Session token without committed redaction evidence", async () => {
+    const task = { ...runningFix, status: "COMPLETED", project: { id: 123, pathWithNamespace: "org/review" } } as Task;
+    const { app, get, served } = await setup({ task, sessionGrantLive: async () => true,
+      hasDeveloperAccess: async () => true, recordSessionToken: async () => false });
+    try {
+      const grant = issueSessionGitCredentialGrant({ taskId: task.id, sessionId: "session-a", gitlabUserId: 2017,
+        projectId: 123, repositories: ["org/review"], expiresAt: new Date(now.getTime() + 60_000).toISOString() }, key);
+      const response = await get(grant, "org/review");
+      expect(response.statusCode).toBe(503);
+      expect(response.body).not.toContain("current-oauth-token");
+      expect(served).toEqual([]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("uses the rotated Session credential for real Git fetch and push", async () => {
+    const task = { ...runningFix, status: "COMPLETED", project: { id: 123, pathWithNamespace: "org/review" } } as Task;
+    let currentOAuth = "synthetic-launch-oauth";
+    let developer = true;
+    const { app, served } = await setup({ task, authenticate: async () => user({ accessToken: currentOAuth }),
+      sessionGrantLive: async () => true, hasDeveloperAccess: async () => developer });
+    const tmp = await mkdtemp(join(tmpdir(), "ci-agent-session-git-"));
+    const local = join(tmp, "local");
+    const remote = join(tmp, "org", "review.git");
+    const gitRequests: string[] = [];
+    const gitlab = createServer((request, response) => {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      if (!url.pathname.startsWith("/org/review.git/")) return response.writeHead(404).end();
+      const expected = "Basic " + Buffer.from(`oauth2:${currentOAuth}`).toString("base64");
+      if (request.headers.authorization !== expected) {
+        return response.writeHead(401, { "www-authenticate": 'Basic realm="Session Git fixture"' }).end();
+      }
+      gitRequests.push(url.pathname);
+      gitHttp(request, response, tmp, url);
+    });
+    const git = async (cwd: string, ...args: string[]) =>
+      (await run("git", args, { cwd, timeout: 5_000 })).stdout.trim();
+    try {
+      await mkdir(join(tmp, "org"));
+      await git(tmp, "init", "--bare", "--initial-branch=main", remote);
+      await git(remote, "config", "http.receivepack", "true");
+      await git(tmp, "init", "--initial-branch=main", local);
+      await git(local, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-m", "Synthetic seed");
+      await git(local, "push", remote, "HEAD:refs/heads/main");
+      gitlab.listen(0, "127.0.0.1");
+      await once(gitlab, "listening");
+      const address = gitlab.address();
+      if (!address || typeof address === "string") throw new Error("Fixture Git address unavailable");
+      const gitlabUrl = `http://127.0.0.1:${address.port}`;
+      const callback = await app.listen({ host: "127.0.0.1", port: 0 });
+      const grant = issueSessionGitCredentialGrant({ taskId: task.id, sessionId: "session-a", gitlabUserId: 2017,
+        projectId: 123, repositories: ["org/review"], expiresAt: new Date(now.getTime() + 60_000).toISOString() }, key);
+      const launchToken = currentOAuth;
+      const repo = `${gitlabUrl}/org/review.git`;
+      const sessionGit = (...args: string[]) => {
+        const [shell, ...command] = buildGitLabAuthPreflightRunnerCommand(
+          ["git", "-c", `credential.${gitlabUrl}.useHttpPath=true`, "-c", `credential.${gitlabUrl}.helper=`, ...args],
+          { consumePromptStdin: false, workspace: local, codegraph: false });
+        return run(shell!, command, { cwd: local, timeout: 5_000, env: { ...process.env,
+          HOME: tmp, GIT_CONFIG_NOSYSTEM: "1", GITLAB_URL: gitlabUrl, GITLAB_TOKEN: launchToken,
+          ...gitCredentialEnv(callback, grant) } });
+      };
+      await sessionGit("fetch", repo, "refs/heads/main");
+      currentOAuth = "synthetic-rotated-oauth";
+      await sessionGit("push", repo, "HEAD:refs/heads/session-push");
+      await sessionGit("fetch", repo, "refs/heads/session-push");
+      expect(await git(local, "rev-parse", "FETCH_HEAD")).toBe(await git(local, "rev-parse", "HEAD"));
+      expect(gitRequests).toContain("/org/review.git/git-receive-pack");
+      expect(served.map(([, token]) => token)).toContain(currentOAuth);
+      developer = false;
+      await expect(sessionGit("push", repo, "HEAD:refs/heads/refused")).rejects.toThrow();
+      await expect(git(remote, "rev-parse", "--verify", "refs/heads/refused")).rejects.toThrow();
+    } finally {
+      if (gitlab.listening) await new Promise<void>(resolve => gitlab.close(() => resolve()));
+      await app.close();
+      await rm(tmp, { force: true, recursive: true });
+    }
+  }, 15_000);
 
   it("returns the actor's current token for a running write task", async () => {
     const { app, get, calls, served, redemptions } = await setup();

@@ -259,7 +259,7 @@ export class GitLabUserAuth {
   }
 
   async hasProjectAccess(
-    user: AuthenticatedGitLabUser,
+    user: Pick<AuthenticatedGitLabUser, "id" | "accessToken">,
     projectId: number | string,
     minimumAccessLevel: number,
   ): Promise<boolean> {
@@ -304,7 +304,7 @@ export class GitLabUserAuth {
     }
   }
 
-  private userClient(user: AuthenticatedGitLabUser): GitLabClient {
+  private userClient(user: Pick<AuthenticatedGitLabUser, "accessToken">): GitLabClient {
     return new GitLabClient({
       baseUrl: this.config.gitlabUrl,
       token: user.accessToken,

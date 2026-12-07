@@ -4,6 +4,7 @@ import type { AxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { credentialFilesFor, CURSOR_API_KEY_FILE } from "../../../credential-storage.ts";
 import { axCredentialPrivatePath } from "../credentials/ax-credential-files.ts";
+import type { AxGitMatch } from "./git-redaction.ts";
 
 type Source = "stdout" | "stderr";
 export interface AxSessionOutput {
@@ -15,10 +16,12 @@ export interface AxSessionOutput {
  * Preview is committed only after the caller saves its corresponding offset. */
 export function createAxSessionOutput(input: {
   guest: AxGuestClient; execution: AxExecution; agent: AgentName; secrets: string[]; readNativeFiles?: boolean;
+  readGitMatch?: () => Promise<AxGitMatch | undefined>;
 }): AxSessionOutput {
   const secrets = new Set(input.secrets);
   const pending: Record<Source, Buffer> = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
   return { preview: async (source, data, final = false) => {
+    const matchGit = await input.readGitMatch?.();
     for (const file of input.readNativeFiles === false ? [] : credentialFilesFor(input.agent)) {
       let raw: Buffer;
       try {
@@ -57,8 +60,11 @@ export function createAxSessionOutput(input: {
         if (final) { output += "[REDACTED]"; cursor = text.length; }
         break;
       }
+      const gitLength = matchGit?.(text, cursor, final);
+      if (gitLength === "partial") break;
       const match = values.find(value => rest.startsWith(value));
-      if (match) { output += "[REDACTED]"; cursor += match.length; continue; }
+      const redactedLength = Math.max(gitLength ?? 0, match?.length ?? 0);
+      if (redactedLength) { output += "[REDACTED]"; cursor += redactedLength; continue; }
       output += text[cursor++];
     }
     const held = Buffer.concat([Buffer.from(text.slice(cursor)), bytes.subarray(bytes.length - tail)]);

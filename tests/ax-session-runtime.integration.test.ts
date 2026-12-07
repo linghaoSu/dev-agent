@@ -8,7 +8,7 @@ import path from "node:path";
 import type { RunnerExecutionCheckpoint } from "../packages/shared/src/types.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
 import { axSessionCredentialGuestName, axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, checkpointAxSessionRuntime, completeAxSessionCleanup, completeAxUnstartedSessionCleanup, ownedAxSessionRuntime, readAxSessionCheckpoint, renewAxSessionRuntime, setAxSessionWorkspace,
-  type AxSessionCheckpoint, type AxSessionCleanupFailedAttempt } from "../apps/server/src/runtime/ax/session/runtime.ts";
+  axSessionGitFingerprints, recordAxSessionGitFingerprint, type AxSessionCheckpoint, type AxSessionCleanupFailedAttempt } from "../apps/server/src/runtime/ax/session/runtime.ts";
 import { prepareAxSessionWorkspace } from "../apps/server/src/runtime/ax/session/workspace.ts";
 import { retireTaskAxSandbox } from "../apps/server/src/runtime/ax/task/retention.ts";
 import { createTaskRedactor } from "../packages/shared/src/index.ts";
@@ -16,6 +16,7 @@ import { acquireAxCredentialReservation, axNativeCredentialKey, axMergeRequestWr
   releaseAxCredentialReservation, releaseAxUnstartedCredentialReservation, releaseAxWorkspaceWriter, writeAxReservedCredential } from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import { reconcileExitedAxSession, startOrRecoverAxSession } from "../apps/server/src/runtime/ax/session/execution.ts";
 import { createAxSessionOutput } from "../apps/server/src/runtime/ax/session/output.ts";
+import { fingerprintAxGitCredential, matchAxGitFingerprints, redactAxGitFingerprints } from "../apps/server/src/runtime/ax/session/git-redaction.ts";
 import { InteractiveExecutableUnavailableError } from "../packages/runner/src/docker-runner.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 import { recoverAxExecution } from "../packages/runner/src/ax/execution.ts";
@@ -529,6 +530,40 @@ integration("AX Session durable ownership", () => {
     expect(getActor.mock.calls).toEqual([[route], [route]]);
     expect(deleteTask.mock.calls).toEqual([[prepared.execution.task]]);
     expect(await first.axSessionRuntime.count()).toBe(0);
+  });
+
+  it("redacts both rotated AX Git credentials after another replica advances the terminal checkpoint", async () => {
+    const f = await fixture();
+    const prepared = { ...f.prepared, execution: { ...f.prepared.execution, executionId: axSessionExecutionId(f.session.id, 7, "agent") } };
+    const owner = { ...f.identity, runOwner: (await claimAxSessionRuntime(first, { ...f.identity, prepared }))!.runOwner };
+    const starting = { ...prepared, revision: 1, phase: "starting" as const };
+    const running = { ...starting, revision: 2, phase: "running" as const, processId: "original" };
+    await checkpointAxSessionRuntime(first, { ...owner, checkpoint: starting });
+    await checkpointAxSessionRuntime(first, { ...owner, checkpoint: running });
+    const key = randomBytes(32);
+    const oldOAuth = "synthetic-oauth-before-rotation";
+    const newOAuth = "synthetic-oauth-rotated-by-another-replica";
+    await expect(recordAxSessionGitFingerprint(first, f.identity, fingerprintAxGitCredential(key, f.session.id, oldOAuth)!)).resolves.toBe(true);
+    await expect(recordAxSessionGitFingerprint(second, f.identity, fingerprintAxGitCredential(key, f.session.id, newOAuth)!)).resolves.toBe(true);
+    await checkpointAxSessionRuntime(second, { ...owner, checkpoint: { ...running, revision: 3 } });
+    const current = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
+    expect(JSON.stringify(current.checkpointJson)).not.toContain(oldOAuth);
+    expect(JSON.stringify(current.checkpointJson)).not.toContain(newOAuth);
+    const fingerprints = axSessionGitFingerprints(current.checkpointJson);
+    expect(fingerprints).toHaveLength(2);
+    const match = matchAxGitFingerprints(key, f.session.id, fingerprints);
+    const output = createAxSessionOutput({ guest: guestFixture(prepared).guest, execution: prepared.execution, agent: "codex",
+      secrets: [], readNativeFiles: false, readGitMatch: async () => match });
+    const firstBytes = await output.preview("stdout", Buffer.from(`config=${oldOAuth.slice(0, 12)}`));
+    expect(firstBytes.data.toString()).toBe("config=");
+    expect(firstBytes.heldBytes).toBe(12);
+    firstBytes.commit();
+    const rest = `${oldOAuth.slice(12)} later=${newOAuth} done!\n`;
+    const secondBytes = await output.preview("stdout", Buffer.from(rest), true);
+    expect(secondBytes.data.toString()).toBe("[REDACTED] later=[REDACTED] done!\n");
+    expect(redactAxGitFingerprints(`history ${oldOAuth} ${newOAuth}`, match)).toBe("history [REDACTED] [REDACTED]");
+    await f.store.closeSession(f.task.id);
+    await expect(recordAxSessionGitFingerprint(second, f.identity, fingerprints[0]!)).resolves.toBe(false);
   });
 
   it("fences an AX startup failure against another replica's Session claim", async () => {
@@ -1666,6 +1701,7 @@ integration("AX Session durable ownership", () => {
     await mkdir(credentialHome, { recursive: true });
     await writeFile(path.join(credentialHome, "auth.json"), JSON.stringify(original), { mode: 0o600 });
     const config = ownCredentialSetup({ runnerBackend: "ax", codexHome: home, credentialsRoot, credentialsRootHost: credentialsRoot,
+      publicBaseUrl: "https://ci-agent.example.com",
       gitlabUrl: "https://gitlab.example.com", gitlabToken: "bot-token-never-project", botUsername: "bot", defaultBranch: "main",
       agentGitUserName: "bot", agentGitUserEmail: "bot@example.com",
       gitlabUserTokenEncryptionKey: randomBytes(32).toString("base64"),
