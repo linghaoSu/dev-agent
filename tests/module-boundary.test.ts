@@ -131,13 +131,14 @@ describe("runner AX transport boundary", () => {
 });
 
 describe("server runtime ports", () => {
-  it("rejects AX implementation types in a shared port and permits them at the Worker", () => {
+  it("rejects AX implementation imports in shared ports and the session manager", () => {
     const root = mkdtempSync(path.join(tmpdir(), "server-port-boundary-"));
     try {
       mkdirSync(path.join(root, "runtime/ax"), { recursive: true });
       mkdirSync(path.join(root, "ports"));
       writeFileSync(path.join(root, "runtime/ax/checkpoint.ts"), "export type Checkpoint = string;");
       writeFileSync(path.join(root, "worker.ts"), 'import type { Checkpoint } from "./runtime/ax/checkpoint.ts";');
+      writeFileSync(path.join(root, "session.ts"), 'void import("./runtime/ax/checkpoint.ts");');
       writeFileSync(path.join(root, "ports/execution.ts"), [
         'export type { Checkpoint } from "../runtime/ax/checkpoint.ts";',
         'import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";',
@@ -146,6 +147,7 @@ describe("server runtime ports", () => {
       expect(scanBoundaryViolations(root)).toEqual([
         { from: "ports/execution.ts", to: "@ci-agent/runner/src/ax/client.ts", rule: "port-imports-ax-implementation" },
         { from: "ports/execution.ts", to: "runtime/ax/checkpoint.ts", rule: "port-imports-ax-implementation" },
+        { from: "session.ts", to: "runtime/ax/checkpoint.ts", rule: "session-imports-ax-implementation" },
       ]);
     } finally {
       rmSync(root, { recursive: true, force: true });

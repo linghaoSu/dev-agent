@@ -3,7 +3,7 @@
  * phase 1, batch 2, M4 session / AX fixtures). Kept apart from
  * enforce-fixture.ts so worker and app fixtures do not load the session module.
  */
-import type { AxOAuthSessionAdapter } from "../../apps/server/src/runtime/ax/session/oauth.ts";
+import type { InteractiveSessionRuntime } from "../../apps/server/src/ports/interactive-session-runtime.ts";
 import type { AppConfig } from "../../apps/server/src/config.ts";
 import type { CredentialAttributionResolver } from "../../apps/server/src/credential-attribution.ts";
 import type { CredentialScopeGateRunner } from "../../apps/server/src/credential-gate.ts";
@@ -56,7 +56,7 @@ export function createEnforceSessionManager(
   resolveCredentialAttribution?: CredentialAttributionResolver,
   credentialScopeGate?: CredentialScopeGateRunner,
   proxyTaskTokens?: ProxyTaskTokenService,
-  axOAuthSessions?: AxOAuthSessionAdapter,
+  axOAuthSessions?: InteractiveSessionRuntime,
 ): SessionManager {
   // Production wraps the token service in the Copilot credential delivery over the same config (1.6 C3).
   const credentialDelivery = proxyTaskTokens && createCopilotCredentialDelivery({ tokens: proxyTaskTokens, config });
