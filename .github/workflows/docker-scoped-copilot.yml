@@ -6,6 +6,7 @@ on:
       - '.github/workflows/docker-scoped-copilot.yml'
       - 'fixtures/docker-scoped-copilot/**'
       - 'fixtures/docker-issue-plan/gitlab.mts'
+      - 'tests/helpers/codex-responses-fixture.*'
       - 'docker/runner-agent-addons.Dockerfile'
       - 'docker/agent-addons/**'
       - 'apps/server/src/app.ts'
