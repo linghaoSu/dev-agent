@@ -5619,3 +5619,113 @@ diff --git a/pkg/apis/v1alpha1/types.go b/pkg/apis/v1alpha1/types.go
 +	}
 +	return nil
 +}
+diff --git a/internal/store/memory/legacy_strict_stop_test.go b/internal/store/memory/legacy_strict_stop_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/store/memory/legacy_strict_stop_test.go
+@@ -0,0 +1,105 @@
++package memory
++
++import (
++	"context"
++	"errors"
++	"net"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/google/ax/internal/server"
++	"github.com/google/ax/pkg/apis/v1alpha1"
++	"google.golang.org/grpc"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/credentials/insecure"
++	"google.golang.org/grpc/status"
++	"google.golang.org/grpc/test/bufconn"
++	"google.golang.org/protobuf/proto"
++)
++
++func TestControlPreservesLegacyIncompleteStrictStop(t *testing.T) {
++	const space, name = "synthetic", "legacy-session"
++	identity := &v1alpha1.BackendStopIdentity{
++		OperationId:      "abc-1234-def-12345678-g1234567",
++		ActorUid:         "11111111-1111-4111-8111-111111111111",
++		WorkerUid:        "22222222-2222-4222-8222-222222222222",
++		WorkerPodUid:     "33333333-3333-4333-8333-333333333333",
++		ActorTemplateUid: "44444444-4444-4444-8444-444444444444",
++	}
++	snapshot := &v1alpha1.Task{
++		Metadata: &v1alpha1.ObjectMeta{Atespace: space, Name: name},
++		Status: &v1alpha1.TaskStatus{
++			Phase:      v1alpha1.PhaseTerminating,
++			Actor:      name,
++			StrictStop: &v1alpha1.BackendStopReceipt{Identity: identity},
++		},
++	}
++	st := NewStore()
++	// Restore an already-persisted synthetic snapshot before starting the server.
++	st.tasks[taskKey(space, name)] = clone(snapshot)
++	backend := &legacyStopBackend{}
++	grpcServer := server.NewServer(st, server.Options{Reconciler: backend}).GRPCServer()
++	listener := bufconn.Listen(1024 * 1024)
++	go grpcServer.Serve(listener)
++	t.Cleanup(grpcServer.Stop)
++	conn, err := grpc.NewClient("passthrough:///legacy-stop",
++		grpc.WithTransportCredentials(insecure.NewCredentials()),
++		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer conn.Close()
++	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
++	defer cancel()
++	client := v1alpha1.NewAXClient(conn)
++	get := &v1alpha1.GetTaskRequest{Atespace: space, Name: name}
++	before, err := client.GetTask(ctx, get)
++	if err != nil || !proto.Equal(before, snapshot) {
++		t.Fatalf("legacy intent did not survive gRPC readback: %v", err)
++	}
++
++	expect := func(label string, err error, code codes.Code, message string) {
++		t.Helper()
++		if status.Code(err) != code || status.Convert(err).Message() != message {
++			t.Errorf("%s: got %v, want %s: %s", label, err, code, message)
++		}
++	}
++	original := &v1alpha1.DeleteTaskRequest{Atespace: space, Name: name, StrictStop: identity}
++	_, err = client.DeleteTask(ctx, &v1alpha1.DeleteTaskRequest{Atespace: space, Name: name})
++	expect("ordinary delete", err, codes.FailedPrecondition, "strictly stopped tasks require RetireStoppedTask with the original identity")
++	_, err = client.StopTaskBackend(ctx, original)
++	expect("original stop", err, codes.InvalidArgument, "invalid strict stop operation_id")
++	_, err = client.RetireStoppedTask(ctx, original)
++	expect("original retirement", err, codes.InvalidArgument, "invalid strict stop operation_id")
++	replacement := clone(original)
++	replacement.StrictStop.OperationId = "55555555-5555-4555-8555-555555555555"
++	_, err = client.StopTaskBackend(ctx, replacement)
++	expect("replacement stop", err, codes.FailedPrecondition, "saving strict stop intent: task has an immutable strict stop intent")
++	_, err = client.RetireStoppedTask(ctx, replacement)
++	expect("replacement retirement", err, codes.FailedPrecondition, "strict retirement requires the original matching completed stop receipt")
++
++	after, err := client.GetTask(ctx, get)
++	if err != nil || !proto.Equal(after, before) || backend.calls.Load() != 0 {
++		t.Fatalf("legacy intent changed or reached the backend: read error %v, backend calls %d", err, backend.calls.Load())
++	}
++}
++
++type legacyStopBackend struct {
++	calls atomic.Int32
++}
++
++func (b *legacyStopBackend) Reconcile(context.Context, *v1alpha1.Task, ...*v1alpha1.Workspace) (*v1alpha1.Task, error) {
++	b.calls.Add(1)
++	return nil, errors.New("unexpected reconcile")
++}
++
++func (b *legacyStopBackend) ReconcileDelete(context.Context, string, string) error {
++	b.calls.Add(1)
++	return errors.New("unexpected legacy mutation")
++}
++
++func (b *legacyStopBackend) ReconcileDeleteStrict(context.Context, string, string, *v1alpha1.BackendStopIdentity) (*v1alpha1.BackendStopReceipt, error) {
++	b.calls.Add(1)
++	return nil, errors.New("unexpected strict mutation")
++}
