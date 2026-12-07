@@ -66,6 +66,15 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
       if (!current || current.id !== body.sessionId) throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
       return { session: sessionSummary(current) };
     } catch (error) {
+      if (!(error instanceof SessionActionError)) {
+        const current = await store.getSession(taskId).catch(() => undefined);
+        if (current?.id === body.sessionId && current.gitlabUserId === user.id && current.status === "CLOSED" &&
+            await store.hasAxSessionRuntime(taskId, current.id).catch(() => false)) {
+          return reply.code(409).send({
+            error: "Session is closed; AX cleanup is pending confirmation", reason: "cleanup_pending",
+          });
+        }
+      }
       return sessionActionFailure(reply, error);
     }
   });
