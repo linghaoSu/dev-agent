@@ -92,6 +92,9 @@ export function createCodexControlledImagePins(input) {
   }
   if (input.gitPath && !inside(directory, identity(path.join(directory, "ax-workspace.mjs")).path)) fail("helper_outside_image_directory");
   if (input.sttyPath && (backend !== "ax" || !inside(directory, identity(path.join(directory, "ax-session-pty.mjs")).path))) fail("invalid_session_pty_image_scope");
+  const appServerModule = path.join(directory, "ax-codex-session-server.mjs");
+  const sessionAppServer = backend === "ax" && fs.existsSync(appServerModule) ? identity(appServerModule) : undefined;
+  if (sessionAppServer && !inside(directory, sessionAppServer.path)) fail("helper_outside_image_directory");
   const codex = identity(codexPath, arch);
   // Codex keeps this resident tool host next to its native binary; the
   // controlled census accepts it only as the native's child with this hash.
@@ -99,7 +102,8 @@ export function createCodexControlledImagePins(input) {
   if (codeModeHost && codeModeHost.path !== path.join(path.dirname(codex.path), "codex-code-mode-host")) fail("code_mode_host_outside_native_directory");
   return Object.freeze({ version: 1, backend, platform: "linux", arch, executables: Object.freeze({
     codex, ...(codeModeHost ? { codeModeHost } : {}), node: identity(nodePath, arch), ...(backend === "ax" ? { guest: identity(guestPath, arch) } : {}),
-  }), helpers: Object.freeze(helpers), ...(input.gitPath ? { gitProof: Object.freeze({
+  }), helpers: Object.freeze(helpers), ...(sessionAppServer ? { sessionAppServer: sessionAppServer.sha256 } : {}),
+    ...(input.gitPath ? { gitProof: Object.freeze({
     workspaceModuleHash: identity(path.join(directory, "ax-workspace.mjs")).sha256,
     gitExecutableHash: identity(input.gitPath, arch).sha256,
   }) } : {}), ...(input.sttyPath ? { sessionPty: Object.freeze({

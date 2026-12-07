@@ -1,0 +1,198 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import type { loadAxBackend } from "../../apps/server/src/startup-steps.ts";
+
+type WorkerRuntime = NonNullable<Awaited<ReturnType<typeof loadAxBackend>>>["worker"];
+
+// This Guest receives no repository, provider, or session inputs. The probe
+// prints only fixed classifications of the sandbox prerequisites.
+const probe = String.raw`
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+
+async function unixSocketProbe(filename) {
+  const socket = createServer();
+  return new Promise(resolve => {
+    socket.once("error", () => resolve(false));
+    socket.listen(filename, () => socket.close(error => resolve(!error)));
+  });
+}
+
+const { executables } = JSON.parse(readFileSync("/opt/ci-agent/codex-controlled-image-pins.json", "utf8"));
+const offlineArgs = ["--disable", "multi_agent", "--disable", "plugins", "--disable", "remote_plugin",
+  "--disable", "apps", "-c", "cli_auth_credentials_store=file", "-c", "check_for_update_on_startup=false"];
+
+function launchAppServer(directory, transport, stdio) {
+  return spawn(executables.codex.path, ["app-server", ...transport, ...offlineArgs], {
+    cwd: directory, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: directory, CODEX_HOME: directory }, stdio,
+  });
+}
+
+async function stdioAppServerProbe(directory) {
+  const child = launchAppServer(directory, ["--stdio"], ["pipe", "pipe", "ignore"]);
+  const lines = createInterface({ input: child.stdout });
+  const closed = new Promise(resolve => child.once("close", resolve));
+  let timer;
+  try {
+    return await new Promise(resolve => {
+      timer = setTimeout(() => resolve(false), 4000);
+      child.once("error", () => resolve(false));
+      child.once("close", () => resolve(false));
+      child.stdin.once("error", () => resolve(false));
+      lines.on("line", line => {
+        let frame;
+        try { frame = JSON.parse(line); } catch { return; }
+        if (frame.id === 1) resolve(!!frame.result);
+      });
+      child.stdin.write(JSON.stringify({ id: 1, method: "initialize",
+        params: { clientInfo: { name: "fixture", version: "1" }, capabilities: {} } }) + "\n");
+    });
+  } finally {
+    clearTimeout(timer);
+    lines.close();
+    child.kill("SIGKILL");
+    await closed;
+  }
+}
+
+async function pinnedAppServerProbe(directory) {
+  const filename = join(directory, "codex.sock");
+  const child = launchAppServer(directory, ["--listen", "unix://" + filename], "ignore");
+  let ended;
+  const finished = new Promise(resolve => {
+    child.once("error", () => { ended = "spawn-failed"; resolve(); });
+    child.once("close", () => { ended ??= "exited-before-listen"; resolve(); });
+  });
+  try {
+    const deadline = performance.now() + 4000;
+    while (!ended && performance.now() < deadline) {
+      if (statSync(filename, { throwIfNoEntry: false })?.isSocket()) return "listening";
+      await sleep(100);
+    }
+    return ended ?? "listen-deadline";
+  } finally {
+    if (!ended) child.kill("SIGKILL");
+    await finished;
+  }
+}
+
+async function nativeExecServerProbe(directory) {
+  const url = "ws://127.0.0.1:49217";
+  const child = spawn(executables.codex.path, ["exec-server", "--listen", url], {
+    cwd: directory, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: directory, CODEX_HOME: directory },
+    stdio: "ignore",
+  });
+  let ended = false;
+  const closed = new Promise(resolve => {
+    child.once("error", () => { ended = true; resolve(); });
+    child.once("close", () => { ended = true; resolve(); });
+  });
+  let client;
+  let timer;
+  try {
+    const deadline = performance.now() + 4000;
+    while (!ended && performance.now() < deadline) {
+      client = new WebSocket(url);
+      const opened = await new Promise(resolve => {
+        client.addEventListener("open", () => resolve(true), { once: true });
+        client.addEventListener("error", () => resolve(false), { once: true });
+      });
+      if (opened) break;
+      await sleep(100);
+    }
+    if (client?.readyState !== WebSocket.OPEN) return false;
+    return await new Promise(resolve => {
+      timer = setTimeout(() => resolve(false), 4000);
+      client.addEventListener("close", () => resolve(false), { once: true });
+      let output = "";
+      const send = message => client.send(JSON.stringify(message));
+      client.addEventListener("message", event => {
+        let frame;
+        try { frame = JSON.parse(event.data); } catch { resolve(false); return; }
+        if (frame.error) return resolve(false);
+        if (frame.id === 1 && frame.result?.sessionId) {
+          send({ method: "initialized", params: {} });
+          send({ id: 2, method: "process/start", params: {
+            processId: "synthetic", argv: ["/bin/sh", "-c", "printf native-exec-ready"],
+            cwd: pathToFileURL(directory).href, env: { PATH: "/usr/bin:/bin" },
+            tty: false, pipeStdin: false,
+          } });
+        }
+        if (frame.params?.processId !== "synthetic") return;
+        if (frame.method === "process/output") output += Buffer.from(frame.params.chunk, "base64").toString("utf8");
+        if (frame.method === "process/exited") resolve(frame.params.exitCode === 0 && output === "native-exec-ready");
+      });
+      send({ id: 1, method: "initialize", params: { clientName: "ax-exec-fixture" } });
+    });
+  } finally {
+    clearTimeout(timer);
+    client?.close();
+    if (!ended) child.kill("SIGKILL");
+    await closed;
+  }
+}
+
+const privateHome = mkdtempSync("/tmp/ax-credential-boundary-");
+try {
+  const sample = join(privateHome, "synthetic");
+  writeFileSync(sample, "fixture", { mode: 0o600 });
+  const lowerIdentity = spawnSync(process.execPath, ["--input-type=module", "-e", [
+    'import { readFileSync } from "node:fs";',
+    'if (process.getuid() !== 65534 || process.getgid() !== 65534) process.exit(2);',
+    'try { readFileSync(process.argv[1]); process.exit(3); }',
+    'catch (error) { process.exit(error.code === "EACCES" ? 0 : 4); }',
+  ].join("\n"), sample], { uid: 65534, gid: 65534, timeout: 3000, stdio: "ignore" });
+  const namespace = spawnSync("/usr/bin/unshare", ["--user", "--map-root-user", "--mount", "--", "/bin/true"],
+    { timeout: 3000, stdio: "ignore" });
+  console.log(JSON.stringify({
+    separateIdentityDeniesSyntheticRead: lowerIdentity.status === 0,
+    nestedUserAndMountNamespace: namespace.status === 0,
+    unixSocketAvailable: await unixSocketProbe(join(privateHome, "node.sock")),
+    pinnedAppServer: await pinnedAppServerProbe(privateHome),
+    stdioAppServerInitialized: await stdioAppServerProbe(privateHome),
+    nativeExecServerRanCommand: await nativeExecServerProbe(privateHome),
+  }));
+} finally {
+  rmSync(privateHome, { recursive: true, force: true });
+}
+`;
+
+export async function verifyCredentialBoundaryCapabilities(runtime: WorkerRuntime) {
+  const task = { atespace: runtime.atespace, name: `webtty-boundary-${randomUUID().replaceAll("-", "")}` };
+  assert.match(runtime.image, /^localhost:5001\/ax-controlled-rollout-native@sha256:[a-f0-9]{64}$/);
+  assert.equal(task.atespace, "ax-controlled-rollout");
+  try {
+    const created = await runtime.client.ensureTask({
+      apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: task,
+      spec: { image: runtime.image, command: ["sleep", "infinity"], debug: true,
+        ...(runtime.workerOptIn ? { workerOptIn: runtime.workerOptIn } : {}),
+        ...(runtime.resources ? { resources: runtime.resources } : {}) },
+    });
+    if (created.status?.phase === "Suspended") await runtime.client.resumeTask(task, { timeoutMs: 60_000 });
+    await runtime.client.waitForReady(task, { timeoutMs: 60_000 });
+    const execution = await runtime.guest.startProcess(task, {
+      command: ["/usr/local/bin/node", "--input-type=module", "-e", probe],
+      cwd: "/workspace", timeoutMs: 30_000,
+    });
+    const chunks: Buffer[] = [];
+    const result = await runtime.guest.followProcess(task, execution.processId, {
+      timeoutMs: 35_000, onOutput: (source, chunk) => { if (source === "stdout") chunks.push(chunk); },
+    });
+    assert(result.process.state === "PROCESS_STATE_EXITED" && result.process.exitCode === 0);
+    const receipt = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
+    const { separateIdentityDeniesSyntheticRead, nestedUserAndMountNamespace, unixSocketAvailable, pinnedAppServer, stdioAppServerInitialized, nativeExecServerRanCommand } = receipt;
+    assert(typeof separateIdentityDeniesSyntheticRead === "boolean" && typeof nestedUserAndMountNamespace === "boolean");
+    assert(typeof unixSocketAvailable === "boolean" && typeof stdioAppServerInitialized === "boolean" && typeof nativeExecServerRanCommand === "boolean");
+    assert(typeof pinnedAppServer === "string" && ["listening", "spawn-failed", "exited-before-listen", "listen-deadline"].includes(pinnedAppServer));
+    console.log("WebTTY credential boundary capabilities", JSON.stringify({
+      separateIdentityDeniesSyntheticRead, nestedUserAndMountNamespace, unixSocketAvailable, pinnedAppServer, stdioAppServerInitialized, nativeExecServerRanCommand,
+    }));
+  } finally {
+    await runtime.client.deleteTask(task);
+  }
+}

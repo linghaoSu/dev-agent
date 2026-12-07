@@ -31,6 +31,7 @@ func ciAgentImageReadPath(filename string) bool {
 		"/opt/ci-agent/ax-execute.mjs",
 		"/opt/ci-agent/ax-workspace.mjs",
 		"/opt/ci-agent/ax-session-pty.mjs",
+		"/opt/ci-agent/ax-codex-session-server.mjs",
 		"/usr/local/bin/node", "/usr/local/bin/ax-task-runner", "/usr/bin/git", "/usr/bin/stty":
 		return true
 	}

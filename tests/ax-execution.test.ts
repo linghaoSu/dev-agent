@@ -29,8 +29,26 @@ it.each([
   });
   const request = JSON.parse(upload.request);
   expect(request.stdinMode).toBe("interactive");
+  expect(request.command[2]).toContain("script -q /dev/null -c");
   expect(request.command[2]).toContain(`exec /opt/bin/custom-codex --no-daemon --yolo ${argv}`);
   if ("codexInteractiveFresh" in continuation) expect(request.command[2]).not.toContain("verified-history");
+});
+
+it("seals the native app-server and terminal client in the same AX Session launch", () => {
+  const upload = planAxInteractiveExecution({ atespace: "fixture", name: "review" }, {
+    agent: "codex", workspace: "/workspace/review", executionRoot: "/workspace/state", projectPath: "fixture/repo",
+    executionId: "interactive", codexSessionServer: true, codexResumeSessionId: "verified-history",
+    codexConfigOverrides: ["model=fixture"],
+  });
+  const request = JSON.parse(upload.request);
+  expect(request.command.slice(0, 3)).toEqual([
+    "node", "/opt/ci-agent/ax-codex-session-server.mjs", '["model=fixture"]',
+  ]);
+  expect(request.command[5]).toContain("script -qe /dev/null -c");
+  expect(request.command[5]).toContain("--remote");
+  expect(request.command[5]).toContain("resume verified-history");
+  expect(request.command[5]).not.toContain("--no-daemon");
+  expect(request.command[5]).not.toContain("--yolo");
 });
 
 describe("AX execution checkpoint coordinator", () => {

@@ -102,7 +102,10 @@ async function checkAmbiguousChain(candidates, kind = "node") {
       JSON.stringify({ scope: { wrapperPid: fixture.pid, command: args, cwd }, pins })],
     { timeout: 8000, encoding: 'utf8', maxBuffer: 32768 });
     const counts = (type, count) => ({ shell: 0, script: 0, node: 0, native: 0, other: 0, [type]: count });
-    const chain = [{ parent: "node", counts: counts("node", 1) }, { parent: "node", counts: counts(kind, candidates) }];
+    // These native siblings have ignored stdio and sit outside a script
+    // branch. They count as non-candidates, so the bind still fails closed.
+    const candidateKind = kind === "native" ? "other" : kind;
+    const chain = [{ parent: "node", counts: counts("node", 1) }, { parent: "node", counts: counts(candidateKind, candidates) }];
     const stderr = `ax_session_pty_unconfirmed pty_native_chain_ambiguous\nax_session_pty_chain ${JSON.stringify(chain)}\n`;
     if (proof.status !== 75 || proof.stdout || proof.stderr !== stderr) throw Error('synthetic_chain_diagnostic_mismatch');
   } finally {
