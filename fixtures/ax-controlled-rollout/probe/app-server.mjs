@@ -71,7 +71,7 @@ async function appServer(label, base, viaProxy, selectedTurn = false, nativeTerm
   try {
     await mkdir(codexHome, { mode: 0o700 });
     const terminalHome = `${home}/terminal-client`;
-    if (nativeTerminal) await mkdir(terminalHome, { mode: 0o700 });
+    if (nativeTerminal) await mkdir(`${terminalHome}/.codex`, { mode: 0o700, recursive: true });
     await writeFile(`${codexHome}/auth.json`, JSON.stringify({ OPENAI_API_KEY: syntheticKey }), { mode: 0o600 });
     const env = { HOME: home, CODEX_HOME: codexHome, PATH: "/usr/local/bin:/usr/bin:/bin",
       OPENAI_BASE_URL: base, SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt", CODEX_API_KEY: syntheticKey,

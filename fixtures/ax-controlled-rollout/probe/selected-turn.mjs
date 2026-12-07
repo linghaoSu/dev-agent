@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { on, once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
+import { stripVTControlCharacters } from "node:util";
 
 const earlier = "FIXTURE_PRIVATE_BEFORE";
 const approved = "FIXTURE_APPROVED_TURN";
@@ -82,16 +83,22 @@ function startTerminal(options, params, observer) {
     "-c", "check_for_update_on_startup=false", earlier];
   const terminal = spawn("script", ["-qefc", `stty cols 100 rows 30; exec ${args.map(shellQuote).join(" ")}`, "/dev/null"], {
     cwd: params.cwd, env: { HOME: home, CODEX_HOME: `${home}/.codex`, PATH: "/usr/local/bin:/usr/bin:/bin", TERM: "xterm-256color" },
-    stdio: ["pipe", "ignore", "ignore"],
+    stdio: ["pipe", "pipe", "ignore"],
   });
   const closed = once(terminal, "close");
   closed.catch(() => {});
   terminal.stdin.on("error", () => {});
+  let output = "";
+  terminal.stdout.setEncoding("utf8");
+  terminal.stdout.on("data", chunk => { output = (output + chunk).slice(-2048); });
 
   async function waitFor(label, read) {
     const deadline = performance.now() + 16_000;
     while (performance.now() < deadline) {
-      assert(terminal.exitCode === null && terminal.signalCode === null, `Native terminal exited before ${label}`);
+      if (terminal.exitCode !== null || terminal.signalCode !== null) {
+        const error = stripVTControlCharacters(output).split(/\r?\n/).find(line => /^error[: ]/i.test(line));
+        throw new Error(`Native terminal exited before ${label} (status ${terminal.exitCode ?? terminal.signalCode})${error ? `: ${error.slice(0, 200)}` : ""}`);
+      }
       const value = await read();
       if (value) return value;
       await sleep(150);
