@@ -63,9 +63,12 @@ async function createProxy(input: {
   taskTokens?: ProviderProxyTokenLookup;
   upstream?: ReturnType<typeof vi.fn>;
   recordCredentialDenied?: RecordCredentialDenied;
+  logLines?: string[];
 }) {
   const upstream = input.upstream ?? vi.fn(async () => Response.json({ ok: true }));
-  const app = Fastify();
+  const app = Fastify({ logger: input.logLines
+    ? { level: "warn", stream: { write: (line: string) => { input.logLines?.push(line); } } }
+    : false });
   await registerProviderProxy(app, {
     copilot: input.copilot,
     ...(input.proxyToken !== undefined ? { proxyToken: input.proxyToken } : {}),
@@ -84,6 +87,39 @@ function authorizationOf(upstream: ReturnType<typeof vi.fn>, callIndex = 0): str
   const init = upstream.mock.calls[callIndex]?.[1] as RequestInit | undefined;
   return new Headers(init?.headers).get("authorization");
 }
+
+describe("Copilot upstream diagnostics", () => {
+  it.each(["local deadline", "upstream response"])("distinguishes a 504 from the %s", async (source) => {
+    const logLines: string[] = [];
+    const started = Promise.withResolvers<void>();
+    const upstream = vi.fn(async (_url: string, init: RequestInit) => {
+      if (source === "upstream response") return Response.json({ error: "synthetic-upstream-body" }, { status: 504 });
+      return new Promise<Response>((_resolve, reject) => {
+        init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+        started.resolve();
+      });
+    });
+    const { app } = await createProxy({ copilot: copilotStub().manager, upstream,
+      proxyToken: "synthetic-proxy-token", logLines });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const reply = app.inject({ method: "POST", url: "/proxy/copilot/v1/messages",
+        headers: { authorization: "Bearer synthetic-proxy-token" }, payload: { message: "synthetic-prompt" } }).then(value => value);
+      if (source === "local deadline") {
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(120_000);
+      }
+      expect((await reply).statusCode).toBe(504);
+      const [line] = logLines.map(value => JSON.parse(value));
+      expect(line).toMatchObject(source === "local deadline"
+        ? { msg: "Copilot upstream response headers timed out", transport: "native", timeoutMs: 120_000, elapsedMs: 120_000 }
+        : { msg: "Copilot upstream returned a server error", transport: "native", upstreamStatus: 504 });
+      expect(logLines.join("")).not.toMatch(/synthetic-proxy-token|synthetic-prompt|synthetic-upstream-body|static-bearer/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("provider proxy per-task token branch", () => {
   it("forwards each task token with its own credential's bearer", async () => {
