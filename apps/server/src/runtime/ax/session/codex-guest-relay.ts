@@ -1,4 +1,4 @@
-import { Duplex, PassThrough, Writable } from "node:stream";
+import { Duplex, PassThrough, Readable, Writable } from "node:stream";
 import type { PrismaClient } from "@prisma/client";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import type { AxSubstrateReader } from "@ci-agent/runner/src/ax/substrate-read.ts";
@@ -104,7 +104,7 @@ export async function startAxCodexGuestRelay(input: {
       void guest.writeProcessInput(task, child.processId, "end\n", { close: true, signal }).then(() => done(), done);
     },
   });
-  const stream = Duplex.from({ readable: output, writable: sink });
+  const stream = Duplex.fromWeb({ readable: Readable.toWeb(output), writable: Writable.toWeb(sink) }, { allowHalfOpen: true });
   // Dependents can subscribe to errors after the readiness promise resolves.
   stream.on("error", () => {});
   stream.once("close", cleanup);
