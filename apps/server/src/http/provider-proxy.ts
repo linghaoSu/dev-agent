@@ -199,6 +199,7 @@ export async function registerProviderProxy(
       // (SSE routinely outlives 120s) mid-body.
       const headersStartedAt = performance.now();
       const transport = bridge?.format ?? "native";
+      const taskId = authorization.kind === "task" ? authorization.taskId : undefined;
       const headersTimer = setTimeout(() => abort.abort(HEADERS_TIMEOUT_SENTINEL), UPSTREAM_HEADERS_TIMEOUT_MS);
       let upstream: Response;
       try {
@@ -224,7 +225,7 @@ export async function registerProviderProxy(
         reply.raw.off("close", onClose);
         if (abort.signal.aborted) {
           if (abort.signal.reason === HEADERS_TIMEOUT_SENTINEL) {
-            request.log.warn({ transport, elapsedMs: Math.round(performance.now() - headersStartedAt),
+            request.log.warn({ taskId, transport, elapsedMs: Math.round(performance.now() - headersStartedAt),
               timeoutMs: UPSTREAM_HEADERS_TIMEOUT_MS }, "Copilot upstream response headers timed out");
             return reply.code(504).send({ error: "Copilot upstream did not respond in time" });
           }
@@ -237,7 +238,7 @@ export async function registerProviderProxy(
       // client-disconnect listener stays armed for the body.
       clearTimeout(headersTimer);
       if (upstream.status >= 500) {
-        request.log.warn({ transport, upstreamStatus: upstream.status, elapsedMs: Math.round(performance.now() - headersStartedAt) },
+        request.log.warn({ taskId, transport, upstreamStatus: upstream.status, elapsedMs: Math.round(performance.now() - headersStartedAt) },
           "Copilot upstream returned a server error");
       }
 
