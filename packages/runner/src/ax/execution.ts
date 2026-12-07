@@ -215,6 +215,7 @@ export async function prepareAxInteractiveExecution(
     executionId: string; executionRoot: string; projectPath: string; sourceBranch?: string;
     env?: Record<string, string>; privateFiles?: AxPrivateFile[]; socksProxyUrl?: string;
     terminalHandoff?: string;
+    codexSessionServer?: true;
   },
   signal?: AbortSignal,
 ): Promise<AxExecution> {
@@ -228,10 +229,16 @@ export function planAxInteractiveExecution(task: AxTaskRef, input: Parameters<ty
   const directory = axExecutionDirectory(input.executionRoot, input.executionId);
   const repository = path.posix.resolve(input.workspace);
   if (directory === repository || directory.startsWith(`${repository}/`)) throw new Error("AX private execution state must be outside the repository");
-  const nativeCommand = buildRunnerCommand({ ...input, mode: "interactive", supportsYolo: true, interactiveSingleProcess: true });
+  const withCodexServer = input.codexSessionServer === true;
+  if (withCodexServer && input.agent !== "codex") throw new Error("AX native Session server requires Codex");
+  const nativeCommand = buildRunnerCommand({ ...input, mode: "interactive", supportsYolo: true, interactiveSingleProcess: !withCodexServer });
+  const remoteCommand = withCodexServer
+    ? ["/bin/sh", "-c", 'executable="$1"; shift; exec "$executable" --remote "$CI_AGENT_AX_CODEX_SOCKET" "$@"',
+      "ax-codex-connect", ...nativeCommand]
+    : nativeCommand;
   const privateHome = path.posix.join(directory, "private");
   const privateFiles = [...(input.privateFiles ?? [])];
-  let launchCommand = nativeCommand;
+  let launchCommand = remoteCommand;
   if (input.terminalHandoff !== undefined) {
     if (input.agent !== "codex" || !/^[a-f0-9]{32}$/.test(input.terminalHandoff)) throw new Error("Invalid AX Session terminal handoff");
     privateFiles.push({ path: AX_INTERACTIVE_HANDOFF_PENDING, content: input.terminalHandoff });
@@ -240,9 +247,12 @@ export function planAxInteractiveExecution(task: AxTaskRef, input: Parameters<ty
     // shell with the normal launcher. An unavailable hint does not stop Codex.
     const publishAndExec = ['/usr/bin/mv -T -- "$1" "$2" 2>/dev/null || :', "shift 2", 'exec "$@"'].join("\n");
     launchCommand = ["/bin/sh", "-c", publishAndExec, "ax-terminal-handoff",
-      path.posix.join(privateHome, AX_INTERACTIVE_HANDOFF_PENDING), path.posix.join(privateHome, AX_INTERACTIVE_HANDOFF), ...nativeCommand];
+      path.posix.join(privateHome, AX_INTERACTIVE_HANDOFF_PENDING), path.posix.join(privateHome, AX_INTERACTIVE_HANDOFF), ...remoteCommand];
   }
-  const command = withAxNodeGypCache(buildInteractiveRunnerCommand(launchCommand, input.workspace), privateHome);
+  const terminalCommand = withAxNodeGypCache(buildInteractiveRunnerCommand(launchCommand, input.workspace), privateHome);
+  const command = withCodexServer
+    ? ["node", "/opt/ci-agent/ax-codex-session-server.mjs", JSON.stringify(input.codexConfigOverrides ?? []), ...terminalCommand]
+    : terminalCommand;
   return planAxExecution(task, {
     executionId: input.executionId, workspace: input.executionRoot, cwd: input.workspace, command,
     stdinMode: "interactive", privateFiles,
