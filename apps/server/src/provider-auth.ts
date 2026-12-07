@@ -719,12 +719,12 @@ export class CopilotAuthManager {
   }
 
   /** Shared by task and interactive launches: unknown is distinct from empty. */
-  async catalogIdsForLaunch(credentialId?: string): Promise<string[] | undefined> {
+  async catalogForLaunch(credentialId?: string): Promise<CopilotCatalogModel[] | undefined> {
     try {
       const catalog = credentialId
         ? await this.listModelsForCredential(credentialId)
         : await this.listModels();
-      return catalog.models.map((model) => model.id);
+      return catalog.models;
     } catch {
       // Keep the existing best-effort preflight when the catalog cannot be
       // read. A successful response with no chat models stays an empty array.

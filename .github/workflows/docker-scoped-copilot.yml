@@ -6,6 +6,7 @@ on:
       - '.github/workflows/docker-scoped-copilot.yml'
       - 'fixtures/docker-scoped-copilot/**'
       - 'fixtures/docker-issue-plan/gitlab.mts'
+      - 'tests/helpers/codex-responses-fixture.*'
       - 'docker/runner-agent-addons.Dockerfile'
       - 'docker/agent-addons/**'
       - 'apps/server/src/app.ts'
@@ -46,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        entry: [fixture, stock-review, stock-terminal]
+        entry: [fixture, stock-review, stock-terminal, stock-codex]
     env:
       FIXTURE_RUNNER_IMAGE: ghcr.io/linghaosu/dev-agent-runner@sha256:b6ae2d30ccf98c01087ed6c9d719ea61638cf755938dfffc3e190c1d38226add
     services:
@@ -94,12 +95,17 @@ jobs:
           ENV DISABLE_NONESSENTIAL_TRAFFIC=1 ENABLE_TOOL_SEARCH=false
           DOCKERFILE
           echo "SCOPED_COPILOT_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' scoped-copilot:stock-review)" >> "$GITHUB_ENV"
+      - name: Verify the pinned stock Codex executable
+        if: matrix.entry == 'stock-codex'
+        run: |
+          docker run --rm --pull=never --network none --entrypoint /usr/local/bin/codex "$FIXTURE_RUNNER_IMAGE" --version
+          echo "SCOPED_COPILOT_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' "$FIXTURE_RUNNER_IMAGE")" >> "$GITHUB_ENV"
       - name: Exercise signed-in task and terminal launches with legacy auth off
         if: matrix.entry == 'fixture'
         env:
           DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
         run: pnpm exec tsx fixtures/docker-scoped-copilot/verify.mts
-      - name: Run stock Claude inside an internal network
+      - name: Run the stock agent inside an internal network
         if: matrix.entry != 'fixture'
         env:
           DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
