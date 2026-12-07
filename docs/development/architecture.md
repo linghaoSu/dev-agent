@@ -32,7 +32,7 @@ A task's backend comes from `runner-route.ts`. The worker saves that decision an
 | Request cancellation | Bind cancellation to the exact active execution. An unconfirmed stop leaves the execution eligible for reconciliation. | Docker retained execution checks its Engine identity. AX checks the saved execution and checkpoint revision. |
 | Reap terminal resources | Check that the exact execution has stopped before releasing its reservations and workspace. Verify teardown separately from the task's final status. | Docker reaps retained receipts under the recorded identity. AX claims cleanup separately before releasing reservations or retiring the browser publisher. |
 
-The Worker owns the task and merge request lifecycle checks for a retained Docker workspace. The Docker task runtime prepares its container, confirms the mounts of a running container, dispatches the agent, and stops the workspace when the Worker authorizes teardown.
+The Worker owns the task and merge request lifecycle checks for a retained Docker workspace. The Docker task runtime prepares its container, confirms the mounts of a running container, dispatches the agent, and stops the workspace when the Worker authorizes teardown. It also applies retained review receipts under the current claim and releases receipts that match the terminal task.
 
 `SessionManager` uses the interactive session port to attach to a runtime-owned process. The port exposes observed terminal geometry and lets the server detach its local observer while the runtime keeps the session available for reconnection.
 
