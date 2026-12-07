@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/nightly-addon-provenance.yml
+      - .github/workflows/operator-claude-addon.yml
       - docker/runner-agent-addons.Dockerfile
       - docker/agent-addons/**
       - scripts/build-nightly-claude-addon.sh

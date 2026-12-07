@@ -57,6 +57,12 @@ in disposable GitHub Actions runners and check the CLI version with networking
 disabled. It uses the selected published Nightly, with no package upload or
 deployment receipt.
 
+In Dev Agent, maintainers can manually run **Operator Claude add-on** from
+`main` with the full release tag. It publishes both variants to the separate
+private GHCR package and uploads only the verified digest receipts as workflow
+artifacts. Grant the deployment runtime pull access to that package before
+deploying a receipt.
+
 From a private operator repository, call the reusable workflow below after
 replacing `RECIPE_SHA` in both fields with the same approved full commit and
 setting the Nightly tag. Grant the caller write access to its restricted
