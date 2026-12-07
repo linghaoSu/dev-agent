@@ -582,7 +582,7 @@ export function axCredentialDiscardedLog(reason: AxCredentialWritebackRefusal, n
 export async function cleanupTaskAxNativeAgent(input: {
   store: TaskStore; db: Parameters<typeof acquireAxCredentialReservation>[0]; config: AppConfig;
   guest: AxGuestClient; taskId: string; timeoutMs: number; redactor: SecretRedactor;
-  client?: Pick<AxClient, "getTask"> & Partial<Pick<AxClient, "observeTaskBackend">>;
+  client?: Pick<AxClient, "getTask">;
   backendStop?: AxControlledBackendStopAdapter;
   withProjectPreparerGuest?: WithAxProjectPreparerGuest;
 }): Promise<"not-claimed" | "no-reservation" | "released"> {
@@ -707,9 +707,7 @@ export async function cleanupTaskAxNativeAgent(input: {
         if (sandbox?.metadata.atespace === ref.atespace && sandbox.metadata.name === ref.name &&
             sandbox.status?.phase === "Suspended" && sandbox.status.actor === ref.name &&
             sandbox.status.conditions?.some(condition => condition.type === "Ready" && condition.status === "False" && condition.reason === "TaskSuspended")) {
-          const current = await input.client.observeTaskBackend?.(ref, signal).catch(() => undefined);
-          const state = current?.actorState === "ACTOR_STATE_CRASHED" ? ` Current Actor assignment: ${current.assignment}.` : "";
-          throw new Error("AX Control reports Suspended, but the Guest router reports a crashed Actor. The workspace writer requires a matching execution exit receipt." + state, { cause: error });
+          throw new Error("AX Control reports Suspended, but the Guest router reports a crashed Actor. The workspace writer requires a matching execution exit receipt", { cause: error });
         }
       }
       throw error;

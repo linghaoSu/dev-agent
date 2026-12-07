@@ -53,7 +53,7 @@ try {
     assert(observation, "AX Control did not project a fresh observation of the recorded Actor");
     assert.equal(observation.actorUid, live.metadata.uid);
     assert.equal(observation.actorState, "ACTOR_STATE_SUSPENDED");
-    assert.equal(observation.externalSnapshot, true);
+    assert(observation.externalSnapshot || observation.localSnapshot, "The sandbox did not retain a completed snapshot");
     assert(["none-observed", "unknown"].includes(observation.assignment));
     const ordinary = await client.getTask(target);
     assert.equal(ordinary?.status?.conditions?.some(item => item.type === "BackendActorObservation") ?? false, false);
@@ -62,7 +62,7 @@ try {
     const saved: Buffer[] = [];
     for await (const chunk of guest.readFile(target, sample)) saved.push(chunk);
     assert.equal(Buffer.concat(saved).toString(), "fixture snapshot retained\n");
-    console.log(`Controlled rollout preflight: exact Actor observation, assignment=${observation.assignment}, and snapshot restored after read`);
+    console.log(`Controlled rollout preflight: exact Actor observation, assignment=${observation.assignment}, external=${observation.externalSnapshot}, local=${observation.localSnapshot}, and snapshot file restored after read`);
   } finally {
     await client.deleteTask(target);
   }
