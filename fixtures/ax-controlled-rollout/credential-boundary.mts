@@ -39,7 +39,7 @@ export async function verifyCredentialBoundaryCapabilities(runtime: WorkerRuntim
   try {
     const created = await runtime.client.ensureTask({
       apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: task,
-      spec: { image: runtime.image, command: ["sleep", "infinity"],
+      spec: { image: runtime.image, command: ["sleep", "infinity"], debug: true,
         ...(runtime.workerOptIn ? { workerOptIn: runtime.workerOptIn } : {}),
         ...(runtime.resources ? { resources: runtime.resources } : {}) },
     });
