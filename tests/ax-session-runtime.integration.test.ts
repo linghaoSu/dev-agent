@@ -32,7 +32,7 @@ import type { AppConfig } from "../apps/server/src/config.ts";
 import type { AxClient, AxTask } from "../packages/runner/src/ax/client.ts";
 import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase, truncateAllTables } from "./helpers/test-database.ts";
 import { syntheticAxSessionTerminal } from "./helpers/ax-session-terminal.ts";
-import { planAxExecution } from "../packages/runner/src/ax/execution.ts";
+import { AX_CODEX_WORKSPACE_RELAY_PORT, planAxExecution, planAxRemoteCodexTerminal } from "../packages/runner/src/ax/execution.ts";
 
 /** The production Copilot delivery over the store's token table: the AX OAuth Sessions revoke through it (1.6 C3). */
 const copilotDelivery = (store: Parameters<typeof createProxyTaskTokenService>[0]) =>
@@ -115,9 +115,9 @@ integration("AX Session durable ownership", () => {
     const f = await fixture(true);
     const workspace = "/workspace/.ci-agent-runtime/repositories/paired-session";
     await first.agentSession.update({ where: { id: f.session.id }, data: { workspacePath: workspace } });
-    const prepared: AxSessionCheckpoint = { ...f.prepared, execution: {
-      ...f.prepared.execution, executionId: axSessionExecutionId(f.session.id, 7, "agent"),
-    } };
+    const terminal = planAxRemoteCodexTerminal(f.prepared.execution.task, { workspace, executionRoot: "/workspace",
+      projectPath: f.task.project.pathWithNamespace, executionId: axSessionExecutionId(f.session.id, 7, "agent"), terminalHandoff: "1".repeat(32) });
+    const prepared: AxSessionCheckpoint = { ...f.prepared, execution: terminal.execution };
     const row = (await claimAxSessionRuntime(first, { ...f.identity, prepared }))!;
     const owner = { ...f.identity, runOwner: row.runOwner };
     const credentialGuest = {
@@ -223,24 +223,35 @@ integration("AX Session durable ownership", () => {
       processId: "workspace-relay", state: "PROCESS_STATE_EXITED" });
     const relayWrite = vi.fn<AxGuestClient["writeProcessInput"]>().mockResolvedValue(undefined);
     const followRelay = vi.fn<AxGuestClient["followProcess"]>(async (_ref, _id, options) => {
-      await options.onOutput?.("stdout", Buffer.from("ready 42019\ndata cmVwbHk=\nend\n"), { stdout: 0, stderr: 0 });
+      await options.onOutput?.("stdout", Buffer.from(`ready ${AX_CODEX_WORKSPACE_RELAY_PORT}\ndata cmVwbHk=\nend\n`), { stdout: 0, stderr: 0 });
       return { process: { ...process, processId: "workspace-relay", state: "PROCESS_STATE_EXITED" },
         offsets: { stdout: 0, stderr: 0 } };
     });
-    const relay = await startAxCodexGuestRelay({ ...provision, role: "workspace",
+    const relayInput = { ...provision, role: "workspace" as const,
       guest: { startProcess: startRelay, stopProcess: stopRelay, followProcess: followRelay, writeProcessInput: relayWrite },
-    });
+    };
+    const relay = await startAxCodexGuestRelay(relayInput);
     const received: Buffer[] = [];
     relay.stream.on("data", (chunk: Buffer) => received.push(chunk));
     const complete = Promise.all([once(relay.stream, "finish"), once(relay.stream, "end")]);
     relay.stream.end("input");
     await complete;
-    expect(relay.port).toBe(42_019);
+    expect(relay.port).toBe(AX_CODEX_WORKSPACE_RELAY_PORT);
+    expect(terminal.request).toContain(`ws://127.0.0.1:${relay.port}`);
     expect(Buffer.concat(received).toString()).toBe("reply");
-    expect(startRelay.mock.calls[0]?.[0]).toEqual(prepared.execution.task);
+    expect(startRelay).toHaveBeenCalledWith(prepared.execution.task, expect.objectContaining({
+      command: ["node", "/opt/ci-agent/ax-codex-session-relay.mjs", "workspace", String(AX_CODEX_WORKSPACE_RELAY_PORT)],
+    }), expect.any(AbortSignal));
     expect(relayWrite.mock.calls.map(([, , frame]) => frame)).toEqual(["data aW5wdXQ=\n", "end\n"]);
     await relay.close();
     expect(stopRelay.mock.calls).toEqual([[prepared.execution.task, "workspace-relay"]]);
+    followRelay.mockImplementationOnce(async (_ref, _id, options) => {
+      await options.onOutput?.("stdout", Buffer.from(`ready ${AX_CODEX_WORKSPACE_RELAY_PORT + 1}\n`), { stdout: 0, stderr: 0 });
+      return { process, offsets: { stdout: 0, stderr: 0 } };
+    });
+    await expect(startAxCodexGuestRelay(relayInput)).rejects.toThrow("relay could not be observed");
+    const unchanged = await ownedAxSessionRuntime(first, owner, true);
+    expect(readAxSessionCheckpoint(unchanged.checkpointJson).execution).toEqual(terminal.execution);
     const syncCredential = vi.fn(async () => {});
     await expect(writeAxReservedCredential(first, reservation, syncCredential)).rejects.toThrow("confirmed execution exit");
     expect(syncCredential).not.toHaveBeenCalled();

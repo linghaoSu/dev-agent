@@ -4,19 +4,19 @@ import { createConnection } from "node:net";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import { AX_CODEX_WORKSPACE_RELAY_PORT } from "../packages/runner/src/ax/execution.ts";
 
 const helper = fileURLToPath(new URL("../docker/ax-codex-session-relay.mjs", import.meta.url));
 
 it("relays a single workspace loopback connection with framed input and output", async () => {
-  const relay = spawn(process.execPath, [helper, "workspace", "0"], { stdio: ["pipe", "pipe", "pipe"] });
+  const relay = spawn(process.execPath, [helper, "workspace", String(AX_CODEX_WORKSPACE_RELAY_PORT)], { stdio: ["pipe", "pipe", "pipe"] });
   const closed = once(relay, "close");
   const lines = createInterface({ input: relay.stdout })[Symbol.asyncIterator]();
   let socket: ReturnType<typeof createConnection> | undefined;
   try {
     const ready = await lines.next();
-    const port = /^ready ([1-9][0-9]{0,4})$/.exec(ready.value ?? "")?.[1];
-    expect(port).toBeDefined();
-    socket = createConnection({ host: "127.0.0.1", port: Number(port), allowHalfOpen: true });
+    expect(ready.value).toBe(`ready ${AX_CODEX_WORKSPACE_RELAY_PORT}`);
+    socket = createConnection({ host: "127.0.0.1", port: AX_CODEX_WORKSPACE_RELAY_PORT, allowHalfOpen: true });
     await once(socket, "connect");
     const received = once(socket, "data");
     relay.stdin.write("data bW9kZWwtcmVwbHk=\n");

@@ -229,18 +229,20 @@ export function planAxInteractiveExecution(task: AxTaskRef, input: Parameters<ty
   return planAxTerminal(task, input);
 }
 
+/** One split terminal per dedicated Guest. Its launch is sealed before the relay starts. */
+export const AX_CODEX_WORKSPACE_RELAY_PORT = 42_019;
+
 /** The split workspace only receives the address of its own local scoped relay. */
 export function planAxRemoteCodexTerminal(task: AxTaskRef, input: {
   executionId: string; workspace: string; executionRoot: string; projectPath: string; sourceBranch?: string;
-  relayPort: number; terminalHandoff: string; threadId?: string;
+  terminalHandoff: string; threadId?: string;
 }): AxExecutionUpload {
-  const { relayPort, threadId, executionId, workspace, executionRoot, projectPath, sourceBranch, terminalHandoff } = input;
-  if (!Number.isSafeInteger(relayPort) || relayPort < 1 || relayPort > 65_535) throw new Error("Invalid AX workspace relay port");
+  const { threadId, executionId, workspace, executionRoot, projectPath, sourceBranch, terminalHandoff } = input;
   if (threadId !== undefined && !isNonZeroAxUuid(threadId)) throw new Error("Invalid AX Codex thread identity");
   return planAxTerminal(task, {
     agent: "codex", executionId, workspace, executionRoot, projectPath, sourceBranch, terminalHandoff,
     ...(threadId ? { codexResumeSessionId: threadId } : { codexInteractiveFresh: true }),
-  }, `ws://127.0.0.1:${relayPort}`);
+  }, `ws://127.0.0.1:${AX_CODEX_WORKSPACE_RELAY_PORT}`);
 }
 
 /** The app-server launch belongs only to the separate credential Guest. */
