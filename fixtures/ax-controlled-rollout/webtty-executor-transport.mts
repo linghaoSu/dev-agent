@@ -114,7 +114,11 @@ const modelServer = createServer(async (request, response) => {
       chunks.push(chunk);
     }
     const body = JSON.parse(Buffer.concat(chunks).toString());
-    const output = body.input?.find(item => item.type === "function_call_output" && item.call_id === callId);
+    const followUp = body.input?.some(item =>
+      item.role === "user" && JSON.stringify(item.content ?? []).includes("Verify the scoped terminal follow-up"));
+    const output = !followUp && body.input?.find(item => item.type === "function_call_output" && item.call_id === callId);
+    const reply = followUp ? "FIXTURE_SCOPED_FOLLOWUP_OK" : "FIXTURE_VERIFIED_WORKSPACE";
+    const replying = Boolean(followUp || output);
     if (output) {
       toolResultReceived = true;
       const text = JSON.stringify(output.output);
@@ -126,9 +130,9 @@ const modelServer = createServer(async (request, response) => {
           : /approval|reject/i.test(text) ? "approval" : "other";
       }
     }
-    const item = output ? {
-      id: "msg_fixture_workspace", type: "message", role: "assistant", status: "completed",
-      content: [{ type: "output_text", text: "FIXTURE_VERIFIED_WORKSPACE", annotations: [] }],
+    const item = replying ? {
+      id: followUp ? "msg_fixture_followup" : "msg_fixture_workspace", type: "message", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: reply, annotations: [] }],
     } : {
       id: "fc_fixture_workspace", type: "function_call", name: "exec_command", call_id: callId, status: "completed",
       arguments: JSON.stringify({
@@ -136,17 +140,17 @@ const modelServer = createServer(async (request, response) => {
         workdir: executorCwd,
       }),
     };
-    const envelope = { id: output ? "fixture-final" : "fixture-command", object: "response", model: modelName,
+    const envelope = { id: followUp ? "fixture-followup" : output ? "fixture-final" : "fixture-command", object: "response", model: modelName,
       status: "completed", output: [item], usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } };
     const events = [
       { type: "response.created", response: { ...envelope, output: [] } },
       { type: "response.output_item.added", output_index: 0,
-        item: { ...item, ...(output ? { content: [] } : { arguments: "" }), status: "in_progress" } },
-      ...(output ? [
+        item: { ...item, ...(replying ? { content: [] } : { arguments: "" }), status: "in_progress" } },
+      ...(replying ? [
         { type: "response.content_part.added", item_id: item.id, output_index: 0, content_index: 0,
           part: { type: "output_text", text: "", annotations: [] } },
-        { type: "response.output_text.delta", item_id: item.id, output_index: 0, content_index: 0, delta: "FIXTURE_VERIFIED_WORKSPACE" },
-        { type: "response.output_text.done", item_id: item.id, output_index: 0, content_index: 0, text: "FIXTURE_VERIFIED_WORKSPACE" },
+        { type: "response.output_text.delta", item_id: item.id, output_index: 0, content_index: 0, delta: reply },
+        { type: "response.output_text.done", item_id: item.id, output_index: 0, content_index: 0, text: reply },
       ] : [
         { type: "response.function_call_arguments.delta", item_id: item.id, output_index: 0, delta: item.arguments },
         { type: "response.function_call_arguments.done", item_id: item.id, output_index: 0, arguments: item.arguments },
@@ -298,6 +302,7 @@ const child = spawn("script", ["-qefc", "stty cols 120 rows 40; exec " + command
   env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: home, CODEX_HOME: codexHome, TERM: "xterm-256color" },
 });
 let rendered = false;
+let followUpRendered = false;
 let output = "";
 let trustSelected = false;
 const timer = setTimeout(() => child.kill("SIGTERM"), 20_000);
@@ -316,8 +321,16 @@ try {
         }, 125);
         enter.unref();
       }
-      if (!rendered && screen.includes("FIXTURE_VERIFIED_WORKSPACE")) {
+      if (!rendered && screen.includes("FIXTURE_VERIFIED_WORKSPACE") && screen.includes("Ask Codex to do anything")) {
         rendered = true;
+        child.stdin.write("Verify the scoped terminal follow-up");
+        const submit = setTimeout(() => {
+          if (!child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.write("\r");
+        }, 125);
+        submit.unref();
+      }
+      if (!followUpRendered && screen.includes("FIXTURE_SCOPED_FOLLOWUP_OK")) {
+        followUpRendered = true;
         child.stdin.write("\x03");
         child.stdin.end();
         const stop = setTimeout(() => child.kill("SIGTERM"), 500);
@@ -328,7 +341,7 @@ try {
   const screen = stripVTControlCharacters(output);
   console.log(JSON.stringify({
     transcript: Buffer.from(output).toString("base64"),
-    rendered, trustSelected, hadScreenOutput: screen.trim().length > 0,
+    rendered, followUpRendered, trustSelected, hadScreenOutput: screen.trim().length > 0,
     composer: screen.includes("Ask Codex to do anything"),
     resumeUnavailable: /no (matching |saved )?(thread|session|rollout)|failed to resume/i.test(screen),
     connectionError: /failed to connect|connection refused|handshake failed/i.test(screen),
@@ -578,11 +591,13 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
             const renderedInTerminal = visibleText.includes("FIXTURE_VERIFIED_WORKSPACE");
             console.log("WebTTY distinct Guest terminal receipt", JSON.stringify({ ...screen, renderedInTerminal }));
             assert.equal(renderedInTerminal, true, "The native TUI must render the earlier app-server reply");
+            assert(visibleText.includes("FIXTURE_SCOPED_FOLLOWUP_OK"), "The native TUI must render the reply to follow-up input");
+            assert.equal(proxy.receipt().forwarded["turn/start"], 1);
           } finally {
             emulator.dispose();
           }
           assert.equal(result.process.exitCode, 0);
-          console.log("WebTTY distinct Guest terminal: native TUI rendered the completed turn from the credential Guest");
+          console.log("WebTTY distinct Guest terminal: native TUI rendered the previous and follow-up replies through the scoped connection");
         });
         await guest.writeProcessInput(credential, probe.processId, "done\n", { signal });
         assert.equal((await completion).process.exitCode, 0);

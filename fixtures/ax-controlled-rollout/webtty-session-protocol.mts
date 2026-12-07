@@ -7,7 +7,14 @@ import { connect, createServer as createTcpServer, type Socket } from "node:net"
 const { WebSocket, WebSocketServer } = createRequire(import.meta.url)("ws");
 const accountFields = new Set(["account", "requiresOpenaiAuth"]);
 const bootstrapReads = new Set(["initialize", "initialized", "config/read", "model/list", "skills/list", "account/rateLimits/read"]);
-const threadReads = new Set(["thread/read", "thread/resume", "thread/turns/list", "thread/items/list"]);
+const threadOperations = new Set(["thread/read", "thread/resume", "thread/turns/list", "thread/items/list", "turn/start"]);
+
+type TextInput = { type: "text"; text: string };
+
+function textInput(input: unknown): input is TextInput[] {
+  return Array.isArray(input) && input.length > 0 &&
+    input.every(item => item?.type === "text" && typeof item.text === "string");
+}
 
 type Request = { id?: string | number; method: string; params?: Record<string, unknown> };
 
@@ -24,7 +31,8 @@ function requestFrom(bytes: Buffer): Request | undefined {
 
 function authorized(request: Request, threadId: string, workspace: string): boolean {
   if (bootstrapReads.has(request.method) || request.method === "account/read") return true;
-  if (!threadReads.has(request.method) || request.params?.threadId !== threadId) return false;
+  if (!threadOperations.has(request.method) || request.params?.threadId !== threadId) return false;
+  if (request.method === "turn/start") return textInput(request.params.input);
   if (request.method !== "thread/resume") return true;
   // The stored thread decides its provider and executor. Do not forward launch overrides.
   const { cwd, path, history, runtimeWorkspaceRoots } = request.params;
@@ -46,6 +54,7 @@ export async function startScopedWebttyProxy(threadId: string, workspacePath: st
   assert(!authorized({ method: "thread/read", params: { threadId: "different-fixture-thread" } }, threadId, workspacePath));
   assert(!authorized({ method: "thread/resume", params: { threadId, cwd: "/other-workspace" } }, threadId, workspacePath));
   assert(!authorized({ method: "account/logout" }, threadId, workspacePath));
+  assert(!authorized({ method: "turn/start", params: { threadId, input: [{ type: "localImage" }] } }, threadId, workspacePath));
   const frontend = createServer();
   const backend = createTcpServer();
   const server = new WebSocketServer({ server: frontend, maxPayload: 128 * 1024 });
@@ -71,7 +80,7 @@ export async function startScopedWebttyProxy(threadId: string, workspacePath: st
       if (!request) return downstream.close(1008, "Invalid terminal request");
       if (!authorized(request, threadId, workspacePath)) {
         // Retain no method arguments or unrecognized caller-supplied strings.
-        denied.add(threadReads.has(request.method) ? "thread-scope" : "operation");
+        denied.add(threadOperations.has(request.method) ? "thread-scope" : "operation");
         if (request.id !== undefined) downstream.send(JSON.stringify({
           jsonrpc: "2.0", id: request.id, error: { code: -32601, message: "Unavailable in this terminal session" },
         }));
@@ -86,6 +95,11 @@ export async function startScopedWebttyProxy(threadId: string, workspacePath: st
         message = JSON.stringify({ ...request, params: {
           threadId,
           ...(request.params?.excludeTurns === true ? { excludeTurns: true } : {}),
+        } });
+      } else if (request.method === "turn/start" && textInput(request.params?.input)) {
+        message = JSON.stringify({ ...request, params: {
+          threadId,
+          input: request.params.input.map(({ text }) => ({ type: "text", text, text_elements: [] })),
         } });
       } else {
         message = JSON.stringify(request);
