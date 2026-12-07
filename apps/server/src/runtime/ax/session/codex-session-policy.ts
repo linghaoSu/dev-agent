@@ -36,10 +36,22 @@ export function createAxCodexSessionPolicy(options: Options) {
       (options.threadId !== undefined && !isNonZeroAxUuid(options.threadId))) throw new Error("Invalid AX Codex session scope");
   const environments = [{ environmentId: executorId, cwd: workspace }];
   const denied = { denied: true } as const;
+  const threadEvents = new Set([
+    "thread/started", "thread/status/changed", "thread/name/updated", "thread/tokenUsage/updated",
+    "turn/started", "turn/completed", "turn/diff/updated", "turn/plan/updated",
+    "item/started", "item/completed", "item/agentMessage/delta", "item/plan/delta",
+    "item/commandExecution/outputDelta", "item/fileChange/patchUpdated", "item/mcpToolCall/progress",
+  ]);
   let threadId = options.threadId;
   let pendingStartId: RequestId | undefined;
 
   return {
+    assertOwner: options.assertOwner,
+    async canDeliverEvent(method: string, params: unknown) {
+      await options.assertOwner();
+      return !!threadId && threadEvents.has(method) && record(params) &&
+        (params.threadId === threadId || (method === "thread/started" && record(params.thread) && params.thread.id === threadId));
+    },
     async authorize(value: unknown): Promise<Decision> {
       await options.assertOwner();
       if (!record(value) || typeof value.method !== "string" ||
