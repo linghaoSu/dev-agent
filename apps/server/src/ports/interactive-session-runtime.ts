@@ -9,6 +9,7 @@ export interface InteractiveSessionLaunch {
   env: Record<string, string>;
   actualProvider?: "default" | "copilot" | "custom";
   proxyTokenHash?: string;
+  renewableOAuth?: true;
   injection?: CredentialInjection;
   nativeMethod: "apiKey" | "oauth" | "unknown";
   command: Pick<RunnerCommandOptions, "executable" | "extraArgs" | "codexConfigOverrides">;
@@ -29,6 +30,7 @@ export interface InteractiveSessionRuntime {
     process: InteractiveProcessHandle;
     redactor: SecretRedactor;
     logsPersisted?: boolean;
+    renewableOAuth?: true;
     /** Drain the local observer while retaining the session for reconnection. */
     detach?: () => Promise<void>;
   }>;

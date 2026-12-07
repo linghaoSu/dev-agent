@@ -102,7 +102,7 @@ export function createProxyTaskTokenService(
     async issue(input) {
       const now = input.now ?? clock();
       let expiresAt = now.getTime() + ttlMs;
-      const renewable = input.session?.renewableOAuth === true;
+      const renewable = input.session?.renewableOAuth === true && Boolean(options.authorizeAxSession);
       if (input.session) {
         const session = await store.getSession?.(input.taskId);
         const oauthExpiry = Date.parse(input.session.accessTokenExpiresAt);
@@ -110,7 +110,7 @@ export function createProxyTaskTokenService(
         if (!session || session.id !== input.session.id || session.status !== "OPEN" ||
             session.gitlabUserId !== input.session.gitlabUserId || !Number.isSafeInteger(input.session.gitlabUserId) ||
             input.session.gitlabUserId <= 0 || !Number.isFinite(expiresAt) || expiresAt <= now.getTime() ||
-            !Number.isFinite(oauthExpiry) || oauthExpiry <= now.getTime() || (renewable && !options.authorizeAxSession)) {
+            !Number.isFinite(oauthExpiry) || oauthExpiry <= now.getTime()) {
           throw new Error("Proxy token requires its open authenticated Session");
         }
       }
