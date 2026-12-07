@@ -1751,26 +1751,30 @@ export function reviewTranscriptOutcome(transcript: AgentTranscriptItem[], revie
   message?: string;
   extraction: ReviewExtraction;
 } {
-  const lastAssistantIndex = transcript.findLastIndex(item => item.kind === "assistant");
-  const final = transcript[lastAssistantIndex];
-  if (final?.kind !== "assistant") {
+  let message: string | undefined;
+  let beforeWakeup: string | undefined;
+  let precedingResult: string | undefined;
+  for (const item of transcript) {
+    if (item.kind === "assistant") {
+      message = item.message;
+      precedingResult = beforeWakeup;
+    } else if (reviewContext) {
+      const command = claudeCommandStart(item);
+      if (command) beforeWakeup = command.wakeup_source === "loop_wakeup" ? message : undefined;
+    }
+  }
+  if (message === undefined) {
     return { extraction: { comments: [], funnel: { candidateBlocks: 0, parsedBlocks: 0, extractedComments: 0 } } };
   }
-  const extraction = extractReviewCommentsFromMessageWithDiagnostics(final.message, reviewContext);
-  const current = { message: final.message, extraction };
-  if (!reviewContext || extraction.funnel.candidateBlocks > 0) return current;
+  const extraction = extractReviewCommentsFromMessageWithDiagnostics(message, reviewContext);
+  const current = { message, extraction };
 
   // A scheduled Claude loop can wake after the review has finished and print
-  // a plain acknowledgement. Preserve the preceding validated result only
-  // for this native lifecycle boundary. A later structured reply still wins.
-  const lastCommandStart = transcript.findLastIndex((item, index) =>
-    index < lastAssistantIndex && claudeCommandStart(item) !== undefined,
-  );
-  if (lastCommandStart < 0 || claudeCommandStart(transcript[lastCommandStart]!)?.wakeup_source !== "loop_wakeup") return current;
-  const beforeWakeup = transcript.slice(0, lastCommandStart).findLast(item => item.kind === "assistant");
-  if (beforeWakeup?.kind !== "assistant") return current;
-  const prior = extractReviewCommentsFromMessageWithDiagnostics(beforeWakeup.message, true);
-  return prior.funnel.parsedBlocks > 0 && !prior.parseFailure ? { message: beforeWakeup.message, extraction: prior } : current;
+  // a plain acknowledgement. Preserve the preceding structured result and
+  // its diagnostics. A later reply with a JSON candidate still takes priority.
+  if (precedingResult === undefined || extraction.funnel.candidateBlocks > 0) return current;
+  const prior = extractReviewCommentsFromMessageWithDiagnostics(precedingResult, true);
+  return prior.funnel.parsedBlocks > 0 ? { message: precedingResult, extraction: prior } : current;
 }
 
 function claudeCommandStart(item: AgentTranscriptItem): { wakeup_source?: string } | undefined {

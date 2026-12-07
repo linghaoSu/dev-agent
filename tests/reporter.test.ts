@@ -361,10 +361,11 @@ describe("GitLabReporter", () => {
 
     it.each([
       { name: "a scheduled acknowledgement", wakeupSource: "loop_wakeup", followup: "Structured review already returned.", expected: 1 },
+      { name: "an acknowledgement following a schema diagnostic", wakeupSource: "loop_wakeup", followup: "Review complete.", expected: 1, missingCategory: true },
       { name: "a replacement with no findings", wakeupSource: "loop_wakeup", followup: '{"changeSummary":"Updated","comments":[]}', expected: 0 },
       { name: "a malformed replacement", wakeupSource: "loop_wakeup", followup: '{"comments":', expected: 0 },
       { name: "an ordinary subsequent command", wakeupSource: undefined, followup: "No findings.", expected: 0 },
-    ])("keeps the correct Claude review through $name", ({ wakeupSource, followup, expected }) => {
+    ])("keeps the correct Claude review through $name", ({ wakeupSource, followup, expected, missingCategory }) => {
       const reporter = reporterWith([], false);
       const task = baseTask({ agent: "claude", headSha: "abc123" });
       const assistant = (text: string) => ({
@@ -373,7 +374,7 @@ describe("GitLabReporter", () => {
       });
       const result = JSON.stringify({
         changeSummary: "Synthetic review",
-        comments: [{ category: "issue", severity: "high", title: "Incorrect result", body: "The fixture returns a wrong result." }],
+        comments: [{ category: missingCategory ? undefined : "issue", severity: "high", title: "Incorrect result", body: "The fixture returns a wrong result." }],
       });
       const logs = [
         assistant(result),
@@ -383,7 +384,9 @@ describe("GitLabReporter", () => {
         { type: "command_lifecycle", state: "completed" },
       ].map((event, index) => agentLog("stdout", JSON.stringify(event) + "\n", index));
 
-      expect(reporter.reviewOutcomeFor(task, logs)?.funnel.extractedComments).toBe(expected);
+      const report = reporter.reviewOutcomeFor(task, logs);
+      expect(report?.funnel.extractedComments).toBe(expected);
+      if (missingCategory) expect(report?.parseFailure?.kind).toBe("schema");
       expect(reporter.reviewCommentsFor(task, logs)).toHaveLength(expected);
       const view = reviewResultOfLogs(logs);
       expect(view.findings).toHaveLength(expected);
