@@ -18,6 +18,7 @@ import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/s
 import { COPILOT_API_BASE, CopilotAuthManager } from "../../apps/server/src/provider-auth.ts";
 import { copilotModelsForAgent, providerResolvedFromTask } from "../../apps/server/src/provider-config.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
+import { GitLabReporter, taskConsoleUrl } from "../../apps/server/src/reporter.ts";
 import { axSessionExecutionId, axSessionSandboxName, readAxSessionCheckpoint } from "../../apps/server/src/runtime/ax/session/runtime.ts";
 import { axMergeRequestWriterKey } from "../../apps/server/src/runtime/ax/workspace/writer-keys.ts";
 import { SessionManager } from "../../apps/server/src/session.ts";
@@ -57,6 +58,7 @@ const legacyBearer = "synthetic-ax-legacy-bearer";
 const upstreamBearer = "synthetic-ax-scoped-upstream-bearer";
 const oauthBearer = "synthetic-ax-gitlab-user-bearer";
 const oauthCode = "synthetic-ax-gitlab-oauth-code";
+const botToken = "synthetic-ax-gitlab-bot";
 const prompt = "synthetic AX interactive turn";
 const workerAnswer = "Synthetic scoped AX Copilot review";
 const terminalAnswer = "Synthetic scoped AX Copilot response";
@@ -64,7 +66,7 @@ const actor = { gitlabUserId: 1, username: "fixture" };
 await writeFile(join(authDir, "proxy-token"), legacyBearer, { mode: 0o600 });
 
 const config = loadConfig({ ...process.env, RUNNER_BACKEND: "docker", RUNNER_AX_PROJECTS: "1", TASK_CONTROL_ENABLED: "false",
-  AX_HTTP_PROXY: "", AX_SOCKS_PROXY_FILE: "", GITLAB_URL: git.origin, GITLAB_FE_PR_TOKEN: "synthetic-ax-gitlab-bot",
+  AX_HTTP_PROXY: "", AX_SOCKS_PROXY_FILE: "", GITLAB_URL: git.origin, GITLAB_FE_PR_TOKEN: botToken,
   GITLAB_OAUTH_CLIENT_ID: "synthetic-ax-session-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-ax-session-secret",
   PUBLIC_BASE_URL: `http://${bridge}`, PROVIDER_AUTH_DIR: authDir, PROVIDER_PROXY_LEGACY_TOKEN: "off",
   WORKSPACE_ROOT: join(root, "workspaces"), CREDENTIALS_ROOT: join(root, "credentials"),
@@ -78,6 +80,7 @@ const networkFetch = globalThis.fetch;
 let exchanged = 0;
 let usedOauthCode = false;
 const modelCalls: string[] = [];
+const reportedTaskLinks: string[] = [];
 const modelFetch: typeof fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   const authorization = new Headers(init?.headers).get("authorization");
@@ -102,7 +105,16 @@ const modelFetch: typeof fetch = async (input, init) => {
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   if (url.origin === git.origin) {
-    const authorization = new Headers(init?.headers).get("authorization");
+    const headers = new Headers(init?.headers);
+    const authorization = headers.get("authorization");
+    if (init?.method === "POST" && url.pathname === "/api/v4/projects/1/merge_requests/1/notes") {
+      assert(headers.get("private-token") === botToken);
+      const note = JSON.parse(String(init.body)) as { body: string };
+      const taskLink = /^- 完整任务记录: (\S+)$/m.exec(note.body);
+      assert(taskLink && note.body.includes("CI Agent 任务已完成"), "Expected the ordinary completed review note");
+      reportedTaskLinks.push(taskLink[1]);
+      return Response.json({ id: 1000, body: note.body }, { status: 201 });
+    }
     if (url.pathname === "/oauth/token") {
       const form = new URLSearchParams(String(init?.body));
       assert(!usedOauthCode && form.get("code") === oauthCode && form.get("code_verifier"));
@@ -148,14 +160,10 @@ const workspace = new WorkspaceProvider({ gitlabUrl: git.origin, gitlabToken: co
   gitlabUsername: config.botUsername, defaultBranch: "main", workspaceRoot: config.workspaceRoot });
 const sessions = new SessionManager(store, config, runner, workspace, hooks.resolveCredentialAttribution,
   hooks.credentialScopeGate, delivery, backend.sessions);
-const worker = createWorkerForQueue({ config, store, runner, queue, gitlabClient: gitlab, workspaceProvider: workspace,
-  contextProvider: new GitLabContextProvider(gitlab), taskHandlers: defaultTaskHandlers(store, config, { gitlabClient: gitlab }),
-  axRollout: backend.worker, credentialDelivery: delivery, ...hooks });
 const app = await createServerApp({ config, store, runner, queue, gitlabClient: gitlab, sessions, copilotAuth: copilot,
   credentialDelivery: delivery, launchGate: createTaskLaunchGate(gate), modelUpstream: { fetch: modelFetch, redactionSecrets: [] } });
 app.log.level = "silent";
 const finished = new Set<string>();
-queue.start(async id => { await worker.processTask(id); finished.add(id); });
 let taskId: string | undefined;
 let socket: WebSocket | undefined;
 
@@ -175,6 +183,10 @@ try {
   await store.createCredentialBinding({ credentialId: credential.id, targetKind: "project", targetRef: "1", boundByUserId: actor.gitlabUserId });
   const address = await app.listen({ host: bridge, port: 0 });
   config.publicBaseUrl = address;
+  const worker = createWorkerForQueue({ config, store, runner, queue, gitlabClient: gitlab, workspaceProvider: workspace,
+    reporter: new GitLabReporter(gitlab, address), contextProvider: new GitLabContextProvider(gitlab),
+    taskHandlers: defaultTaskHandlers(store, config, { gitlabClient: gitlab }), axRollout: backend.worker, credentialDelivery: delivery, ...hooks });
+  queue.start(async id => { await worker.processTask(id); finished.add(id); });
   const call = (pathname: string, init?: RequestInit) => networkFetch(`${address}${pathname}`,
     { redirect: "manual", ...init, signal: AbortSignal.timeout(30_000) });
   const proxy = (bearer: string) => call("/proxy/copilot/v1/messages", { method: "POST", headers: { authorization: `Bearer ${bearer}` } });
@@ -205,9 +217,13 @@ try {
   taskId = id;
   await observe("the ordinary AX Worker review to settle", () => finished.has(id) || undefined, 120_000);
   const completed = await store.getTask(id);
+  assert(completed);
+  assert.equal(completed.status, "COMPLETED");
+  assert.equal(completed.reportStatus, "REPORTED");
+  assert(!completed.runOwner && !completed.runClaimUntil, "The normal AX report must have released its Worker claim");
+  assert.deepEqual(reportedTaskLinks, [taskConsoleUrl(address, id)]);
   assertAxBusinessTaskSessionAllowed(completed);
   assert(completed.mergeRequest);
-  assert.equal(completed.status, "COMPLETED", completed.status);
   assert(completed.runnerExecution?.backend === "ax" && completed.runnerExecution.phase === "exited");
   assert.equal(completed.runnerExecution.exitCode, 0);
   assert.equal(providerResolvedFromTask(completed)?.credentialId, credential.id);
