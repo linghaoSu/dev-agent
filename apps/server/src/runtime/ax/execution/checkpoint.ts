@@ -98,7 +98,9 @@ export async function runAxExecution(input: {
     try {
       stoppedExitCode = (await stopOwnedAxExecution(input.guest, state!.execution, state!.processId)).exitCode;
     } catch (error) {
-      if (!input.cleanupMissingProcess || !isAxGrpcNotFoundError(error)) throw error;
+      // A Guest can lose its process table while the saved workspace retains
+      // the sealed exit receipt. Use the receipt before deciding what is lost.
+      if (!isAxGrpcNotFoundError(error)) throw error;
       processMissing = true;
     }
   }
@@ -166,7 +168,7 @@ export async function runAxExecution(input: {
         if (input.cleanupStatus && input.onCleanupExit) redactor = await input.onCleanupExit();
       } };
     let result = await recoverAxExecution(input.guest, state!.execution, options);
-    if (!result && processMissing && !state!.execution.playwright) {
+    if (!result && processMissing && input.cleanupMissingProcess && !state!.execution.playwright) {
       await finish(AX_STOPPED_WITHOUT_RECEIPT_EXIT_CODE, [{ stream: "system",
         message: "AX terminal cleanup: the workspace stage's process no longer exists and left no exit receipt; recorded as stopped without a receipt" }]);
       return AX_STOPPED_WITHOUT_RECEIPT_EXIT_CODE;

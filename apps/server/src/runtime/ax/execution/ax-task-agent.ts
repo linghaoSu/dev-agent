@@ -5,8 +5,8 @@ import { Prisma } from "@prisma/client";
 import { databaseClock, taskFromRow } from "../../../prisma-store.ts";
 import path from "node:path";
 import { codexEvidenceAnswer } from "@ci-agent/runner/src/agents/codex.ts";
-import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
-import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
+import type { AxClient, AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
+import { isAxGuestActorCrashReport, type AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { prepareAxAgentExecution, prepareAxCodexEvidenceExecution, prepareAxExecution, readAxExecutionReceipt, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
 import type { ExecutePromptOptions } from "@ci-agent/runner";
 import { requestedBatchForkId, requestedBatchResumeId, selectBatchContinuation } from "@ci-agent/runner/src/commands.ts";
@@ -582,6 +582,7 @@ export function axCredentialDiscardedLog(reason: AxCredentialWritebackRefusal, n
 export async function cleanupTaskAxNativeAgent(input: {
   store: TaskStore; db: Parameters<typeof acquireAxCredentialReservation>[0]; config: AppConfig;
   guest: AxGuestClient; taskId: string; timeoutMs: number; redactor: SecretRedactor;
+  client?: Pick<AxClient, "getTask">;
   backendStop?: AxControlledBackendStopAdapter;
   withProjectPreparerGuest?: WithAxProjectPreparerGuest;
 }): Promise<"not-claimed" | "no-reservation" | "released"> {
@@ -697,7 +698,20 @@ export async function cleanupTaskAxNativeAgent(input: {
       return cleanupRedactor;
     };
     if (task.runnerExecution!.phase === "exited") await readRedactor();
-    await runAxExecution({ ...input, runOwner, cleanupStatus, onCleanupExit: readRedactor, signal });
+    try {
+      await runAxExecution({ ...input, runOwner, cleanupStatus, onCleanupExit: readRedactor, signal });
+    } catch (error) {
+      if (provider && writerRow && input.client && isAxGuestActorCrashReport(error, execution.task)) {
+        const ref = execution.task;
+        const sandbox = await input.client.getTask(ref, signal).catch(() => undefined);
+        if (sandbox?.metadata.atespace === ref.atespace && sandbox.metadata.name === ref.name &&
+            sandbox.status?.phase === "Suspended" && sandbox.status.actor === ref.name &&
+            sandbox.status.conditions?.some(condition => condition.type === "Ready" && condition.status === "False" && condition.reason === "TaskSuspended")) {
+          throw new Error("AX Control reports Suspended, but the Guest router reports a crashed Actor. The workspace writer requires a matching execution exit receipt", { cause: error });
+        }
+      }
+      throw error;
+    }
     const swept = await input.store.redactStoredTaskText(task.id, { text: cleanupRedactor, snapshot: cleanupRedactor });
     if (swept.logScanTruncated) throw new Error("AX cleanup log redaction did not complete");
     signal.throwIfAborted();

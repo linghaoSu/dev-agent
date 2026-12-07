@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { status as grpcStatus } from "@grpc/grpc-js";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { acquireAxCredentialReservation, axNativeCredentialKey, bindAxCredentialExecution, axMergeRequestWriterKey, axIssueWorkspaceWriterKey, releaseAxWorkspaceWriter, readAxMrAgentResult, restoreAxNativeAgentResult, claimAxSandboxRetirement, claimAxTerminalCleanup, renewAxTerminalCleanup, acquireAxManualCredentialReservation, bindAxManualProbe, completeAxManualProbe, releaseAxManualCredentialReservation, releaseAxCredentialReservation, releaseAxUnstartedCredentialReservation, withAxManualCredentialWrite, writeAxReservedCredential, AxCredentialWritebackRefusedError, recordAxProviderAgentResult, restoreAxProviderAgentResult, listAxTerminalCleanupTaskIds, claimAxSandboxIdleSuspend, claimAxSourceSandboxRead, renewAxSourceSandboxRead, releaseAxSourceSandboxRead, axSourceSandboxSuspendable } from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
@@ -483,6 +484,77 @@ integration("AX credential persistent PostgreSQL exclusion", () => {
     const after = (await first.task.findUnique({ where: { id: f.task.id } }))!;
     expect(after.runOwner).toBeNull();
     expect(after.runClaimUntil).toBeNull();
+  });
+
+  it("fences a superseded provider review until a restored AX workspace yields its original exit receipt", async () => {
+    const store = new PrismaTaskStore(first);
+    const review = { agent: "claude", project: { id: 1, pathWithNamespace: "test/ax" },
+      mergeRequest: { iid: 13, sourceBranch: "feature", targetBranch: "main" },
+      payload: { providerResolved: { actual: "copilot", credentialId: "synthetic-provider" } } } as const;
+    const original = await store.reserveMergeRequestReviewTask({ ...review, trigger: "MR_ASSIGNED_REVIEW", headSha: "a".repeat(40) });
+    expect(original.status).toBe("enqueue");
+    const originalId = original.enqueueTaskId!;
+    const key = axMergeRequestWriterKey(1, 13);
+    const writerClaim = (taskId: string, runOwner: string) => ({ taskId, runOwner, key, mrWriter: true as const,
+      attemptId: taskAxAgentExecutionId(taskId, "initial") });
+    const oldClaim = writerClaim(originalId, "old-worker");
+    const claimTask = (claim: ReturnType<typeof writerClaim>, workerPhase: "PREPARING" | "EXECUTING") => store.claimProcessTask({ ...claim,
+      now: new Date().toISOString(), claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase });
+    expect(await claimTask(oldClaim, "EXECUTING")).toBeDefined();
+    const reservation = (await acquireAxCredentialReservation(first, oldClaim))!;
+    const ref = { name: "old-review-sandbox", atespace: "synthetic" };
+    const execution: AxExecution = { task: ref, executionId: oldClaim.attemptId, requestHash: "c".repeat(64),
+      requestPath: "/workspace/input/request.json", directory: "/workspace/execution" };
+    await bindAxCredentialExecution(first, { ...oldClaim, token: reservation.token }, execution);
+    let checkpoint: RunnerExecutionCheckpoint = { backend: "ax", revision: 0, phase: "prepared", execution, offsets: { stdout: 0, stderr: 0 } };
+    for (const phase of ["prepared", "starting", "running", "unconfirmed"] as const) {
+      checkpoint = { ...checkpoint, phase, ...(phase === "running" ? { processId: "old-process" } : {}) };
+      expect(await store.checkpointRunnerExecution({ ...oldClaim, expectedRevision: checkpoint.revision - 1, checkpoint })).toBeDefined();
+      checkpoint = { ...checkpoint, revision: checkpoint.revision + 1 };
+    }
+    const newer = await store.reserveMergeRequestReviewTask({ ...review, trigger: "MR_UPDATED_REVIEW", headSha: "b".repeat(40), rerunReason: "head_sha_changed" });
+    expect(newer).toMatchObject({ status: "enqueue", preemptedTaskId: originalId, task: { status: "PENDING" } });
+    const newClaim = writerClaim(newer.enqueueTaskId!, "new-worker");
+    expect(await claimTask(newClaim, "PREPARING")).toBeDefined();
+
+    const crashed = `AssignWorker prerequisite not met for Actor: ${ref.atespace}/${ref.name} (got: ACTOR_STATE_CRASHED, want ACTOR_STATE_SUSPENDED or ACTOR_STATE_PAUSED)`;
+    const missing = Object.assign(new Error("Process or file not found"), { code: grpcStatus.NOT_FOUND });
+    const stopProcess = vi.fn().mockRejectedValueOnce(Object.assign(new Error(crashed), { code: grpcStatus.UNAVAILABLE, details: crashed }))
+      .mockRejectedValue(missing);
+    const startProcess = vi.fn();
+    const stdout = "recovered synthetic output\n";
+    let receipt: { version: number; executionId: string; requestHash: string; exitCode: number } | undefined;
+    const guest = { stopProcess, startProcess, readFile: async function* (_ref: unknown, filePath: string) {
+      if (filePath.endsWith("/result.json")) {
+        if (!receipt) throw missing;
+        yield Buffer.from(JSON.stringify(receipt));
+      } else if (filePath.endsWith("/stdout.log")) {
+        yield Buffer.from(stdout);
+      }
+    } } as unknown as AxGuestClient;
+    const getTask = vi.fn<AxClient["getTask"]>().mockResolvedValue({ apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: ref,
+      spec: { image: "synthetic-runner", command: ["sleep", "infinity"] }, status: { phase: "Suspended", actor: ref.name,
+        conditions: [{ type: "Ready", status: "False", reason: "TaskSuspended" }] } });
+    const cleanup = { taskId: originalId, timeoutMs: 1000, config: loadConfig({}), redactor: createTaskRedactor({ secrets: [] }),
+      store: new PrismaTaskStore(second), db: second, guest, client: { getTask } };
+
+    await expect(cleanupTaskAxNativeAgent(cleanup)).rejects.toThrow("Guest router reports a crashed Actor");
+    expect(getTask).toHaveBeenCalledWith(ref, expect.any(AbortSignal));
+    await expect(cleanupTaskAxNativeAgent(cleanup)).rejects.toThrow("no durable exit receipt");
+    receipt = { version: 1, executionId: execution.executionId, requestHash: "d".repeat(64), exitCode: 130 };
+    await expect(cleanupTaskAxNativeAgent(cleanup)).rejects.toThrow("Invalid AX execution result identity");
+    expect(await first.axCredentialReservation.findUnique({ where: { key } })).toMatchObject({ taskId: originalId, token: reservation.token });
+    await expect(store.getTask(originalId)).resolves.toMatchObject({ status: "SUPERSEDED", runnerExecution: { phase: "unconfirmed" } });
+    expect(await acquireAxCredentialReservation(first, newClaim)).toBeUndefined();
+
+    receipt = { ...receipt, requestHash: execution.requestHash };
+    await expect(cleanupTaskAxNativeAgent(cleanup)).resolves.toBe("released");
+    expect(stopProcess).toHaveBeenLastCalledWith(ref, "old-process");
+    expect(startProcess).not.toHaveBeenCalled();
+    await expect(store.getTask(originalId)).resolves.toMatchObject({ status: "SUPERSEDED",
+      runnerExecution: { phase: "exited", exitCode: 130, execution, offsets: { stdout: Buffer.byteLength(stdout), stderr: 0 } } });
+    await expect(store.getLogs(originalId)).resolves.toEqual([expect.objectContaining({ stream: "stdout", message: stdout })]);
+    await expect(acquireAxCredentialReservation(first, newClaim)).resolves.toMatchObject({ taskId: newClaim.taskId });
   });
 
   it("leaves a cancelled native task without rows exactly as before: nothing to do", async () => {
