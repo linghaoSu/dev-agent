@@ -942,8 +942,9 @@ const copilotGatewayProfile: GatewayProfile<CopilotGatewayInput, ProviderLaunchR
     assertModelInCopilotCatalog(codexModel, catalogIds);
     const endpoints = input.catalog?.find(model => model.id === codexModel)?.supportedEndpoints
       ?.map(endpoint => endpoint.replace(/\/+$/, ""));
-    const responsesBase = !endpoints?.length || endpoints.includes("/responses") ? proxyUrl
-      : endpoints.includes("/v1/responses") ? `${proxyUrl}/v1` : undefined;
+    // A model without endpoint metadata in a loaded catalog can be a legacy Chat model.
+    const responsesBase = input.catalog === undefined || endpoints?.includes("/responses") ? proxyUrl
+      : endpoints?.includes("/v1/responses") ? `${proxyUrl}/v1` : undefined;
     if (!responsesBase) {
       throw new ProviderAuthError(400,
         `Copilot 模型 ${codexModel} 不提供 Responses 接口，当前 Codex 无法使用。请在设置页「模型映射」中选择支持 Responses 的模型。`);

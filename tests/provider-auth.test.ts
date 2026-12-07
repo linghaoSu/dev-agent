@@ -2018,10 +2018,13 @@ describe("copilot catalog preflight and reasoning effort", () => {
     );
   });
 
-  it("refuses a bound Chat-only model even when another Responses model is available", async () => {
-    const model = "gpt-4.1";
+  it.each([
+    { id: "gpt-4.1", supportedEndpoints: ["/chat/completions"] },
+    { id: "gpt-4" },
+  ])("refuses a bound Chat model $id even when another Responses model is available", async (catalogModel) => {
+    const model = catalogModel.id;
     const input = configInput({ taskProxyTokenExpected: true, copilotCatalog: async () => [
-      { id: model, supportedEndpoints: ["/chat/completions"] },
+      catalogModel,
       { id: "gpt-5.2-codex", supportedEndpoints: ["/responses"] },
     ] });
     await expect(providerLaunchForResolved(input, {
