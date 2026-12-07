@@ -155,7 +155,8 @@ integration("AX Session durable ownership", () => {
     expect(bound).toEqual({ ...credentialGuest, phase: "ready", actorUid });
     expect(await prepareAxCredentialGuest(provision)).toEqual(ready);
     expect(ensureTask).toHaveBeenCalledTimes(1);
-    expect(resumeTask).toHaveBeenCalledExactlyOnceWith(credentialGuest.task, { timeoutMs: 10_000, signal: provision.signal });
+    expect(resumeTask).toHaveBeenCalledOnce();
+    expect(resumeTask).toHaveBeenCalledWith(credentialGuest.task, { timeoutMs: 10_000, signal: provision.signal });
     provisionActor.mockResolvedValueOnce({ metadata: { ...credentialGuest.task, uid: "4a78f1fc-2302-43e2-ad7b-9806ab7477c1" } });
     await expect(prepareAxCredentialGuest(provision)).rejects.toThrow("Actor is unconfirmed");
     const task = (await f.store.getTask(f.task.id))!;
