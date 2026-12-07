@@ -174,6 +174,9 @@ const child = spawn(executables.codex.path, ["app-server", "--listen", "ws://127
   "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps",
   "-c", "cli_auth_credentials_store=file", "-c", "check_for_update_on_startup=false",
   "-c", 'model_provider="fixture"',
+  // The scenario supplies a trusted synthetic directory. It does not delegate
+  // arbitrary app-server configuration writes to the workspace client.
+  "-c", "projects." + JSON.stringify(executorCwd) + '.trust_level="trusted"',
   "-c", 'model_providers.fixture.name="Fixture"', "-c", 'model_providers.fixture.base_url="' + modelBase + '"',
   "-c", 'model_providers.fixture.wire_api="responses"', "-c", 'model_providers.fixture.env_key="CODEX_API_KEY"'], {
   cwd: "/workspace", env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/workspace", CODEX_API_KEY: "fixture",
