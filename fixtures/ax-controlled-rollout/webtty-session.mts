@@ -38,6 +38,7 @@ const startupPhases = [
   "history", "app_server_image", "upload", "recovery_validation", "execution_validation", "output_preparation", "native_start",
 ] as const;
 const terminalPhases = ["ownership", "pending-readback", "manifest", "image-pins", "wrapper", "native-handoff", "probe-launch", "probe-result", "binding"] as const;
+const supervisorPhases = ["setup", "app-server-listen", "descriptor", "terminal-launch", "terminal-exit", "running"] as const;
 const terminalProbeFailures = ["follow", "output-limit", "exit", "parse", "binding-receipt"] as const;
 const terminalHelperCodes = [
   "EACCES", "EPERM", "ENOENT", "pty_metadata_limit", "pty_invalid_stat", "pty_native_not_live",
@@ -692,6 +693,14 @@ export async function verifyHostedWebtty(input: {
           ] },
           orderBy: { sequence: "desc" }, take: 8,
         });
+        const supervisor = await db.agentLog.findFirst({
+          where: { taskId, stream: "stderr", timestamp: { gte: opened.createdAt },
+            message: { startsWith: "AX Codex session supervisor failed phase=" } },
+          orderBy: { sequence: "desc" },
+        });
+        const supervisorPhase = supervisor
+          ? pickPhase(supervisor.message.split("=")[1]?.trim(), supervisorPhases)
+          : undefined;
         const projected = evidence.flatMap(record => {
           if (record.message.length > 8192) return [];
           const prefix = `AX source sandbox of task ${taskId} `;
@@ -749,6 +758,7 @@ export async function verifyHostedWebtty(input: {
           processBound: Boolean(checkpoint?.processId),
           nativePidBound: Boolean(checkpoint?.terminalPty?.binding.native.pid),
           geometryConfirmed: checkpoint?.terminalPty?.resize?.phase === "confirmed",
+          supervisorPhase,
           projected,
         }));
       } catch {

@@ -426,6 +426,9 @@ try {
   assert.deepEqual(await fetch(`${fixtureWire}/receipt`).then(response => response.json()), { responseCount: 1 });
 
   if (withNativeWebtty) {
+    stage = "WebTTY credential boundary capabilities";
+    const { verifyCredentialBoundaryCapabilities } = await import("./credential-boundary.mts");
+    await verifyCredentialBoundaryCapabilities(backend.worker);
     stage = "native WebTTY lifecycle";
     const { verifyHostedWebtty } = await import("./webtty-session.mts");
     await verifyHostedWebtty({ config, taskId: task.id, hostGitLab, fixtureWire, backend, db: prisma, store,

@@ -53,6 +53,7 @@ export async function runAxCodexSession({ executable, overrides = [], terminalCo
   const onTerm = () => lifecycle.abort("SIGTERM");
   const onInt = () => lifecycle.abort("SIGINT");
   let server, terminal, descriptorWritten;
+  let phase = "setup";
   process.on("SIGTERM", onTerm);
   process.on("SIGINT", onInt);
 
@@ -60,10 +61,12 @@ export async function runAxCodexSession({ executable, overrides = [], terminalCo
     await mkdir(terminalHome, { mode: 0o700 });
     const socketUrl = `unix://${socketPath}`;
     const settings = overrides.flatMap(value => ["-c", value]);
+    phase = "app-server-listen";
     server = launch(executable, [...settings, "app-server", "--listen", socketUrl], {
       cwd, env, stdio: "ignore",
     });
     await waitForSocket(socketPath, server, lifecycle.signal);
+    phase = "descriptor";
     await chmod(socketPath, 0o600);
     await writeFile(descriptorPath, JSON.stringify({ socketPath, pid: server.child.pid }), { flag: "wx", mode: 0o600 });
     descriptorWritten = true;
@@ -74,7 +77,9 @@ export async function runAxCodexSession({ executable, overrides = [], terminalCo
       CI_AGENT_AX_CODEX_SOCKET: socketUrl,
     };
     for (const key of ["CODEX_API_KEY", "OPENAI_API_KEY", "OPENAI_ACCESS_TOKEN", "CODEX_ACCESS_TOKEN"]) delete terminalEnv[key];
+    phase = "terminal-launch";
     terminal = launch(terminalCommand[0], terminalCommand.slice(1), { cwd, env: terminalEnv, stdio: "inherit" });
+    phase = "running";
     const ended = await Promise.race([
       terminal.result.then(exit => ({ terminal: true, exit })),
       server.result.then(exit => ({ terminal: false, exit })),
@@ -85,10 +90,15 @@ export async function runAxCodexSession({ executable, overrides = [], terminalCo
     ]);
     if (lifecycle.signal.aborted) return 128 + constants.signals[lifecycle.signal.reason];
     if (!ended?.terminal) throw new Error("AX Codex session app-server exited while the terminal was open");
-    if (ended.exit.error) throw new Error("AX Codex session terminal failed to start");
+    if (ended.exit.error) {
+      phase = "terminal-launch";
+      throw new Error("AX Codex session terminal failed to start");
+    }
+    if (ended.exit.code !== 0) process.stderr.write("AX Codex session supervisor failed phase=terminal-exit\n");
     return ended.exit.signal ? 128 + constants.signals[ended.exit.signal] : ended.exit.code;
   } catch (error) {
     if (lifecycle.signal.aborted) return 128 + constants.signals[lifecycle.signal.reason];
+    process.stderr.write(`AX Codex session supervisor failed phase=${phase}\n`);
     throw error;
   } finally {
     try {
