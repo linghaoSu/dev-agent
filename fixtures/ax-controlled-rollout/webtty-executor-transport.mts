@@ -168,6 +168,7 @@ const { executables } = JSON.parse(readFileSync("/opt/ci-agent/codex-controlled-
 const child = spawn(executables.codex.path, ["app-server", "--listen", "ws://127.0.0.1:49219", "--disable", "multi_agent",
   "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps",
   "-c", "cli_auth_credentials_store=file", "-c", "check_for_update_on_startup=false",
+  "-c", 'model_provider="fixture"',
   "-c", 'model_providers.fixture.name="Fixture"', "-c", 'model_providers.fixture.base_url="' + modelBase + '"',
   "-c", 'model_providers.fixture.wire_api="responses"', "-c", 'model_providers.fixture.env_key="CODEX_API_KEY"'], {
   cwd: "/workspace", env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/workspace", CODEX_API_KEY: "fixture",
@@ -329,6 +330,8 @@ function observeTerminalRpc(threadId: string) {
   let initializeId: string | number | undefined;
   let initializeReply: "missing" | "result" | "error" = "missing";
   let initializeErrorCode: number | undefined;
+  let accountId: string | number | undefined;
+  let accountRequiresOpenAiAuth: boolean | undefined;
   let matchedResume = false;
 
   function observeDirection(isServer: boolean, onMessage: (frame: TerminalRpcFrame) => void) {
@@ -369,9 +372,14 @@ function observeTerminalRpc(threadId: string) {
     if (!frame.method || !methods.includes(frame.method)) return;
     requests[frame.method] += 1;
     if (frame.method === "initialize") initializeId = frame.id;
+    if (frame.method === "account/read") accountId = frame.id;
     if (frame.method === "thread/resume" && frame.params?.threadId === threadId) matchedResume = true;
   });
   const server = observeDirection(false, frame => {
+    if (accountId !== undefined && frame.id === accountId) {
+      const requiresAuth = (frame.result as { requiresOpenaiAuth?: unknown } | null)?.requiresOpenaiAuth;
+      if (typeof requiresAuth === "boolean") accountRequiresOpenAiAuth = requiresAuth;
+    }
     if (initializeId !== undefined && frame.id === initializeId) {
       if (frame.error) {
         initializeReply = "error";
@@ -380,7 +388,8 @@ function observeTerminalRpc(threadId: string) {
     }
   });
   return { client, server, receipt: () => ({
-    client: client.status(), server: server.status(), initializeReply, initializeErrorCode, matchedResume, requests,
+    client: client.status(), server: server.status(), initializeReply, initializeErrorCode,
+    accountRequiresOpenAiAuth, matchedResume, requests,
   }) };
 }
 
