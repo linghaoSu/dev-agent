@@ -1744,12 +1744,40 @@ export function extractReviewCommentsWithDiagnostics(
   transcript: AgentTranscriptItem[],
   reviewContext = false,
 ): { comments: ReviewComment[]; funnel: ReviewExtractionFunnel; parseFailure?: ReviewParseFailure } {
-  const finalAssistant = [...transcript].reverse().find((item): item is Extract<AgentTranscriptItem, { kind: "assistant" }> =>
-    item.kind === "assistant"
+  return reviewTranscriptOutcome(transcript, reviewContext).extraction;
+}
+
+export function reviewTranscriptOutcome(transcript: AgentTranscriptItem[], reviewContext: boolean): {
+  message?: string;
+  extraction: ReviewExtraction;
+} {
+  const lastAssistantIndex = transcript.findLastIndex(item => item.kind === "assistant");
+  const final = transcript[lastAssistantIndex];
+  if (final?.kind !== "assistant") {
+    return { extraction: { comments: [], funnel: { candidateBlocks: 0, parsedBlocks: 0, extractedComments: 0 } } };
+  }
+  const extraction = extractReviewCommentsFromMessageWithDiagnostics(final.message, reviewContext);
+  const current = { message: final.message, extraction };
+  if (!reviewContext || extraction.funnel.candidateBlocks > 0) return current;
+
+  // A scheduled Claude loop can wake after the review has finished and print
+  // a plain acknowledgement. Preserve the preceding validated result only
+  // for this native lifecycle boundary. A later structured reply still wins.
+  const lastCommandStart = transcript.findLastIndex((item, index) =>
+    index < lastAssistantIndex && claudeCommandStart(item) !== undefined,
   );
-  return finalAssistant
-    ? extractReviewCommentsFromMessageWithDiagnostics(finalAssistant.message, reviewContext)
-    : { comments: [], funnel: { candidateBlocks: 0, parsedBlocks: 0, extractedComments: 0 } };
+  if (lastCommandStart < 0 || claudeCommandStart(transcript[lastCommandStart]!)?.wakeup_source !== "loop_wakeup") return current;
+  const beforeWakeup = transcript.slice(0, lastCommandStart).findLast(item => item.kind === "assistant");
+  if (beforeWakeup?.kind !== "assistant") return current;
+  const prior = extractReviewCommentsFromMessageWithDiagnostics(beforeWakeup.message, true);
+  return prior.funnel.parsedBlocks > 0 && !prior.parseFailure ? { message: beforeWakeup.message, extraction: prior } : current;
+}
+
+function claudeCommandStart(item: AgentTranscriptItem): { wakeup_source?: string } | undefined {
+  if (item.kind !== "raw" || item.reason !== "unknown_event" || !item.message.includes("command_lifecycle")) return;
+  // Unknown event frames reached this point only after the transcript parsed their JSON.
+  const event = JSON.parse(item.message) as { type?: string; state?: string; wakeup_source?: string } | null;
+  if (event?.type === "command_lifecycle" && event.state === "started") return event;
 }
 
 export function extractReviewCommentsFromMessage(message: string): ReviewComment[] {
