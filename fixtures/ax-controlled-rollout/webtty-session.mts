@@ -35,7 +35,7 @@ const wireCounters = ["connect", "tls", "tlsErrors", "postResponses", "unauthori
 const startupPhases = [
   "credential_resolution", "workspace", "native_ensure", "native_ready", "guest_init",
   "workspace_upload", "workspace_run", "workspace_receipt", "credential_preparation",
-  "history", "upload", "recovery_validation", "execution_validation", "output_preparation", "native_start",
+  "history", "app_server_image", "upload", "recovery_validation", "execution_validation", "output_preparation", "native_start",
 ] as const;
 const terminalPhases = ["ownership", "pending-readback", "manifest", "image-pins", "wrapper", "native-handoff", "probe-launch", "probe-result", "binding"] as const;
 const terminalProbeFailures = ["follow", "output-limit", "exit", "parse", "binding-receipt"] as const;

@@ -1004,6 +1004,9 @@ integration("AX Session durable ownership", () => {
       readFile: async function* (_ref: unknown, file: string) {
         const state = await saved();
         if (writes.has(file)) { yield writes.get(file)!; return; }
+        if (file === "/opt/ci-agent/codex-controlled-image-pins.json") {
+          throw Object.assign(new Error("image manifest not found"), { code: 5 });
+        }
         if (!completed) throw Object.assign(new Error("not found"), { code: 5 });
         if (file.endsWith("result.json")) yield Buffer.from(JSON.stringify({ version: 1, executionId: state.execution.executionId, requestHash: state.execution.requestHash, exitCode: 0 }));
         else if (file.endsWith("stdout.log")) yield Buffer.from("private-oauth-token\n");

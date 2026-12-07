@@ -78,7 +78,7 @@ interface Metadata {
 const META = "CI_AGENT_AX_SESSION_METADATA";
 
 export type AxSessionStartupPhase = AxSessionWorkspacePhase | "credential_resolution" | "workspace" | "credential_preparation" |
-  "history" | "upload" | "recovery_validation" | "execution_validation" | "output_preparation" | "native_start";
+  "history" | "app_server_image" | "upload" | "recovery_validation" | "execution_validation" | "output_preparation" | "native_start";
 export interface AxSessionStartupTiming {
   phase: AxSessionStartupPhase;
   durationMs: number;
@@ -296,7 +296,7 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
         const previous = readAxSessionCheckpoint((await ownedAxSessionRuntime(db, claim, true)).checkpointJson);
         const codexSessionServer = metadata.agent === "codex" && metadata.actualProvider === "default"
           && (launch.command.executable === undefined || launch.command.executable === "codex")
-          && await axSessionSupportsNativeAppServer(guest, previous, startupSignal);
+          && await measure("app_server_image", () => axSessionSupportsNativeAppServer(guest, previous, startupSignal));
         startupSignal.throwIfAborted();
         const upload = planAxInteractiveExecution(workspace.taskRef, {
           ...launch.command, agent: input.task.agent, workspace: workspace.workspacePath, executionRoot: "/workspace",

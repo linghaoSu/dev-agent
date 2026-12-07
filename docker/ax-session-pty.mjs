@@ -160,11 +160,12 @@ export function bindSessionPty(scope, pins) {
       const item = metadata(pid);
       if (item.ppid !== String(current.pid) || !isDeepStrictEqual(item.namespaces, anchor.namespaces)) fail("pty_descendant_identity_changed");
       const kind = executableClass(item.executable, pins.nativePath);
-      // A supervised native app-server has no terminal; only the TUI
-      // candidate owns a PTY. The native argv remains private.
-      const ownsTerminal = kind !== "native" || fs.readlinkSync(`/proc/${pid}/fd/0`).startsWith("/dev/pts/");
-      counts[ownsTerminal ? kind : "other"]++;
-      if (kind !== "other" && ownsTerminal) candidates.push(item);
+      // The app-server starts outside the script branch. A detached native
+      // process inside that branch still needs the existing no-TTY receipt.
+      const appServerSibling = !scriptSeen && kind === "native"
+        && !fs.readlinkSync(`/proc/${pid}/fd/0`).startsWith("/dev/pts/");
+      counts[appServerSibling ? "other" : kind]++;
+      if (kind !== "other" && !appServerSibling) candidates.push(item);
     }
     observed.push({ parent: executableClass(current.executable, pins.nativePath), counts });
     if (candidates.length !== 1) fail("pty_native_chain_ambiguous", observed);
