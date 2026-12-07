@@ -138,10 +138,15 @@ const modelServer = createServer(async (request, response) => {
       { type: "response.created", response: { ...envelope, output: [] } },
       { type: "response.output_item.added", output_index: 0,
         item: { ...item, ...(output ? { content: [] } : { arguments: "" }), status: "in_progress" } },
-      ...(!output ? [
+      ...(output ? [
+        { type: "response.content_part.added", item_id: item.id, output_index: 0, content_index: 0,
+          part: { type: "output_text", text: "", annotations: [] } },
+        { type: "response.output_text.delta", item_id: item.id, output_index: 0, content_index: 0, delta: "FIXTURE_VERIFIED_WORKSPACE" },
+        { type: "response.output_text.done", item_id: item.id, output_index: 0, content_index: 0, text: "FIXTURE_VERIFIED_WORKSPACE" },
+      ] : [
         { type: "response.function_call_arguments.delta", item_id: item.id, output_index: 0, delta: item.arguments },
         { type: "response.function_call_arguments.done", item_id: item.id, output_index: 0, arguments: item.arguments },
-      ] : []),
+      ]),
       { type: "response.output_item.done", output_index: 0, item },
       { type: "response.completed", response: envelope },
     ];
@@ -168,6 +173,7 @@ const child = spawn(executables.codex.path, ["app-server", "--listen", "ws://127
 });
 const closed = new Promise(resolve => child.once("close", resolve));
 let client, timeout, resumableThreadId;
+let persistedReply = false;
 try {
   const deadline = performance.now() + 5000;
   while (!client && child.exitCode === null && performance.now() < deadline) {
@@ -208,12 +214,22 @@ try {
           input: [{ type: "text", text: "Verify the isolated workspace.", text_elements: [] }] } });
       }
       if (frame.id === 4 && frame.error) resolve(false);
-      if (frame.method === "turn/completed") resolve(frame.params?.turn?.status === "completed");
+      if (frame.method === "turn/completed" && frame.params?.threadId === resumableThreadId) {
+        if (frame.params?.turn?.status !== "completed") { resolve(false); return; }
+        send({ id: 5, method: "thread/read", params: { threadId: resumableThreadId, includeTurns: true } });
+      }
+      if (frame.id === 5) {
+        const thread = frame.result?.thread;
+        persistedReply = thread?.id === resumableThreadId && thread.turns?.some(turn =>
+          turn.status === "completed" && turn.items?.some(item =>
+            item.type === "agentMessage" && item.text?.includes("FIXTURE_VERIFIED_WORKSPACE"))) === true;
+        resolve(persistedReply);
+      }
     });
     send({ id: 1, method: "initialize",
       params: { clientInfo: { name: "ax-boundary-fixture", version: "1" }, capabilities: { experimentalApi: true } } });
   });
-  console.log(JSON.stringify({ reachedExecutor, completedTurn, toolResultReceived, toolOutputConfirmed, toolFailure }));
+  console.log(JSON.stringify({ reachedExecutor, completedTurn, toolResultReceived, toolOutputConfirmed, toolFailure, persistedReply }));
   if (completedTurn && toolOutputConfirmed && /^[a-f0-9-]{36}$/.test(resumableThreadId ?? "")) {
     const input = createInterface({ input: process.stdin });
     const finish = Promise.race([once(input, "line"), once(input, "close"), closed]);
@@ -258,7 +274,7 @@ try {
     child.once("error", reject);
     child.once("close", resolve);
     child.stdout.on("data", chunk => {
-      output = (output + chunk).slice(-8192);
+      output = (output + chunk).slice(-65536);
       const screen = stripVTControlCharacters(output);
       if (!trustSelected && screen.includes("Trust this folder?") && screen.includes("Trust and continue")) {
         trustSelected = true;
@@ -353,7 +369,7 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
         const proof = await lines.next();
         assert(!proof.done, "fixture app-server exited before its model receipt");
         assert.deepEqual(JSON.parse(proof.value), {
-          reachedExecutor: true, completedTurn: true, toolResultReceived: true, toolOutputConfirmed: true, toolFailure: null,
+          reachedExecutor: true, completedTurn: true, toolResultReceived: true, toolOutputConfirmed: true, toolFailure: null, persistedReply: true,
         });
         console.log("WebTTY distinct Guest transport: native model turn received the proof read by a tool in the workspace Guest");
         const ready = await lines.next();
