@@ -19,7 +19,7 @@ import { sameAxExecution } from "../execution/checkpoint.ts";
 import { writeSecretFile } from "../../../file-write-queue.ts";
 import { credentialServerDir } from "../../../credential-dirs.ts";
 import { clearCredentialVerification } from "../../../credential-verify.ts";
-import { axSessionStoppedForCleanup, ownedAxSessionRuntime, readAxSessionCheckpoint } from "../session/runtime.ts";
+import { axSessionExecutionId, axSessionStoppedForCleanup, ownedAxSessionRuntime, readAxSessionCheckpoint } from "../session/runtime.ts";
 import { assertControlledBootstrapFailure, assertControlledRuntimeTransition, type ControlledRuntimeRecord } from "../../../task-control-runtime.ts";
 import { codexBridgeBindingHash } from "../../../../../../packages/runner/src/codex-controlled-bridge.ts";
 import { validateCodexControlledEnvironment } from "../../../../../../docker/codex-controlled-environment.mjs";
@@ -146,7 +146,8 @@ export async function persistAxCredentialRefresh(
   const injection = input.injection;
   if (reservation.taskId !== input.taskId || reservation.runOwner !== input.runOwner || reservation.cleanupStatus !== input.cleanupStatus ||
       reservation.key !== axNativeCredentialKey(task.agent, injection?.credentialId) ||
-      (input.session && (reservation.session?.sessionId !== input.session.sessionId || reservation.session.gitlabUserId !== input.session.gitlabUserId))) {
+      (input.session && (reservation.session?.sessionId !== input.session.sessionId || reservation.session.gitlabUserId !== input.session.gitlabUserId ||
+        reservation.attemptId !== task.runnerExecution!.execution.executionId))) {
     throw new Error("AX credential refresh reservation differs from the task credential");
   }
   if (resolved?.actual !== "default" || resolved.nativeMethod !== "oauth") throw new Error("AX credential writeback requires native OAuth");
@@ -286,7 +287,11 @@ async function claimed(input: RefreshInput) {
     const runtime = await ownedAxSessionRuntime(input.session.db, { taskId: input.taskId, runOwner: input.runOwner,
       sessionId: input.session.sessionId, gitlabUserId: input.session.gitlabUserId });
     const checkpoint = readAxSessionCheckpoint(runtime.checkpointJson);
-    if (!axSessionStoppedForCleanup(checkpoint) || !isDeepStrictEqual(checkpoint, record.runnerExecution)) {
+    const appServerId = axSessionExecutionId(input.session.sessionId, input.session.gitlabUserId, "app-server");
+    const paired = record.runnerExecution.execution.executionId === appServerId;
+    const source = paired ? checkpoint.credentialGuest?.appServer : checkpoint;
+    if (!source || (paired && (checkpoint.credentialGuest?.phase !== "ready" || source.phase !== "exited")) ||
+        !axSessionStoppedForCleanup(source) || !isDeepStrictEqual(source, record.runnerExecution)) {
       throw new Error("AX Session credential refresh requires its exact stopped-writer proof");
     }
   }

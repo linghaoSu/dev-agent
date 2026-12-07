@@ -150,11 +150,25 @@ integration("AX Session durable ownership", () => {
     } };
     const appStarting: RunnerExecutionCheckpoint = { ...appPrepared, phase: "starting", revision: 1 };
     const appRunning: RunnerExecutionCheckpoint = { ...appStarting, phase: "running", revision: 2, processId: "proc-session-1" };
-    for (const appServer of [appPrepared, appStarting, appRunning]) {
+    const credentialClaim = { ...owner, attemptId: executionId, session: f.identity,
+      key: axNativeCredentialKey("codex", archiveBinding.credentialId) };
+    await expect(acquireAxCredentialReservation(first, credentialClaim)).rejects.toThrow("app-server stage");
+    await checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
+      ...ready, revision: 3, credentialGuest: { ...bound, appServer: appPrepared },
+    } });
+    const rowReservation = (await acquireAxCredentialReservation(first, credentialClaim))!;
+    const reservation = { ...credentialClaim, token: rowReservation.token };
+    await expect(bindAxCredentialExecution(first, reservation, { ...appPrepared.execution, task: prepared.execution.task }))
+      .rejects.toThrow("saved execution");
+    await bindAxCredentialExecution(first, reservation, appPrepared.execution);
+    for (const appServer of [appStarting, appRunning]) {
       await checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
         ...ready, revision: 3 + appServer.revision, credentialGuest: { ...bound, appServer },
       } });
     }
+    const syncCredential = vi.fn(async () => {});
+    await expect(writeAxReservedCredential(first, reservation, syncCredential)).rejects.toThrow("confirmed execution exit");
+    expect(syncCredential).not.toHaveBeenCalled();
     const active: AxSessionCheckpoint = { ...ready, revision: 5, credentialGuest: { ...bound, appServer: appRunning } };
     const binding = { ...archiveBinding, execution: appRunning.execution };
     const rollout = Buffer.from(JSON.stringify({ type: "session_meta", timestamp: "2026-10-02T00:00:00Z",
@@ -215,6 +229,12 @@ integration("AX Session durable ownership", () => {
     await expect(checkpointAxSessionRuntime(first, {
       ...cleanupOwner, checkpoint: { ...retired, phase: "starting" },
     })).rejects.toThrow("startup is closed or expired");
+    const cleanupReservation = { ...reservation, runOwner: cleanupOwner.runOwner };
+    await expect(releaseAxCredentialReservation(first, cleanupReservation)).rejects.toThrow("refresh has not completed");
+    expect(await writeAxReservedCredential(first, cleanupReservation, syncCredential)).toBe("written");
+    expect(await writeAxReservedCredential(first, cleanupReservation, syncCredential)).toBe("already-completed");
+    expect(syncCredential).toHaveBeenCalledTimes(1);
+    await releaseAxCredentialReservation(first, cleanupReservation);
     await checkpointAxSessionRuntime(first, { ...cleanupOwner, checkpoint: retired });
     await completeAxUnstartedSessionCleanup(first, { ...cleanupOwner, checkpoint: retired });
     expect(await first.axSessionRuntime.count()).toBe(0);

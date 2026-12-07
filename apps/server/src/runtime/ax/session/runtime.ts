@@ -444,7 +444,8 @@ async function finishSessionCleanup(db: PrismaClient, input: SessionClaim & { ch
       throw new Error("AX Session cleanup requires its exact confirmed exit checkpoint");
     }
     if (await tx.axCredentialReservation.count({ where: { taskId: input.taskId, attemptId: { in: [saved.execution.executionId,
-      axSessionExecutionId(input.sessionId, input.gitlabUserId, "workspace"), axSessionExecutionId(input.sessionId, input.gitlabUserId, "agent")] } } })) {
+      axSessionExecutionId(input.sessionId, input.gitlabUserId, "workspace"), axSessionExecutionId(input.sessionId, input.gitlabUserId, "agent"),
+      axSessionExecutionId(input.sessionId, input.gitlabUserId, "app-server")] } } })) {
       throw new Error("AX Session credential cleanup is incomplete");
     }
     // Session creation takes these same Task/Session locks. Publish CLOSED and

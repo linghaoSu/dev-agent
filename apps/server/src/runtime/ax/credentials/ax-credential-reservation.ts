@@ -324,7 +324,7 @@ export async function acquireAxCredentialReservation(db: PrismaClient, input: Re
       if (existing) {
         // Session and business executions can share a Task id, but never an
         // unbound reservation. Only ordinary business workspace stages advance.
-        const mayAdvance = !input.session && !/^session-agent-[a-f0-9]{64}$/.test(existing.attemptId) && (input.mrWriter || input.issueWriter);
+        const mayAdvance = !input.session && !existing.attemptId.startsWith(AX_SESSION_EXECUTION_PREFIX) && (input.mrWriter || input.issueWriter);
         return existing.backend === "ax" && existing.taskId === input.taskId && (existing.attemptId === input.attemptId || mayAdvance) ? existing : undefined;
       }
       return tx.axCredentialReservation.create({ data: { key: input.key, taskId: input.taskId, attemptId: input.attemptId } });
@@ -675,13 +675,20 @@ async function lockedTask(tx: Prisma.TransactionClient, input: ReservationClaim,
     const checkpoint = readAxSessionCheckpoint(runtime.checkpointJson);
     const agentId = axSessionExecutionId(input.session.sessionId, input.session.gitlabUserId, "agent");
     const workspaceId = axSessionExecutionId(input.session.sessionId, input.session.gitlabUserId, "workspace");
-    if (input.attemptId !== agentId || !(checkpoint.execution.executionId === agentId ||
+    const appServerId = axSessionExecutionId(input.session.sessionId, input.session.gitlabUserId, "app-server");
+    let execution: NonNullable<ReturnType<typeof taskFromRow>["runnerExecution"]> = checkpoint;
+    if (input.attemptId === appServerId) {
+      const guest = checkpoint.credentialGuest;
+      if (guest?.phase !== "ready" || guest.appServer?.execution.executionId !== appServerId ||
+          input.mrWriter || input.issueWriter) throw new Error("AX Session credential reservation requires its app-server stage");
+      execution = guest.appServer;
+    } else if (input.attemptId !== agentId || !(checkpoint.execution.executionId === agentId ||
         (checkpoint.execution.executionId === workspaceId && checkpoint.phase === "exited" && checkpoint.exitCode === 0))) {
       throw new Error("AX Session credential reservation requires its agent stage");
     }
     const business = taskFromRow((await tx.task.findUnique({ where: { id: input.taskId } }))!);
     const task = { ...business, status: "RUNNING" as const, runOwner: runtime.runOwner,
-      runClaimUntil: runtime.runClaimUntil.toISOString(), runnerExecution: checkpoint };
+      runClaimUntil: runtime.runClaimUntil.toISOString(), runnerExecution: execution };
     if (input.mrWriter && (!task.mergeRequest || input.key !== axMergeRequestWriterKey(task.project.id, task.mergeRequest.iid))) {
       throw new Error("AX writer reservation differs from the Session MR");
     }
@@ -741,7 +748,7 @@ function validateExecution(execution: AxExecution) {
   assertRunnerExecutionCheckpoint(undefined, { backend: "ax", revision: 0, execution, phase: "prepared", offsets: { stdout: 0, stderr: 0 } });
 }
 function validate(input: ReservationClaim) {
-  if (!input.session && /^session-agent-[a-f0-9]{64}$/.test(input.attemptId)) throw new Error("AX Session attempt requires its user identity");
+  if (!input.session && input.attemptId.startsWith(AX_SESSION_EXECUTION_PREFIX)) throw new Error("AX Session attempt requires its user identity");
   if (input.session && (input.cleanupStatus !== undefined || !input.session.sessionId || !Number.isSafeInteger(input.session.gitlabUserId) || input.session.gitlabUserId <= 0)) {
     throw new Error("Invalid AX Session credential claim");
   }
