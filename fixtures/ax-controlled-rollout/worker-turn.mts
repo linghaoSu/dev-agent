@@ -189,7 +189,7 @@ try {
   const readGuest = guest.readFile.bind(guest);
   guest.readFile = async function* (...args: Parameters<typeof readGuest>) {
     const filename = path.posix.basename(args[1]);
-    const attestation = /^(codex|node|ax-task-runner|git|codex-code-mode-host|codex-controlled-image-pins[.]json|(?:ax-(?:execute|workspace)|codex-controlled-(?:bridge|quiescence|environment))[.]mjs)$/.test(filename);
+    const attestation = /^(codex|node|ax-task-runner|git|codex-code-mode-host|codex-controlled-image-pins[.]json|(?:ax-(?:execute|workspace|codex-session-server)|codex-controlled-(?:bridge|quiescence|environment))[.]mjs)$/.test(filename);
     const stageFile = args[0].atespace === fixtureAtespace && args[1].startsWith("/workspace/") &&
       (filename === "request.json" ? "sealed-request" : filename === "auth.json" && args[1].includes("/private/") ? "native-auth" : undefined);
     const started = performance.now();

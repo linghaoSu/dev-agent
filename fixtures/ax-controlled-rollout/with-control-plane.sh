@@ -75,6 +75,15 @@ mkdir -p "$tmp/image/pty-fixture"
 if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
   install -m 0644 docker/ax-session-pty.mjs docker/ax-codex-session-server.mjs \
     docker/codex-controlled-image-pins.mjs "$tmp/image/pty-fixture/"
+  # Keep the pinned Codex CLI from the base image and exercise this checkout's
+  # real Guest image-read policy in the same WebTTY fixture.
+  docker build --platform linux/amd64 --target guest-smoke -f docker/ax-runner.Dockerfile \
+    -t ax-webtty-guest:fixture .
+  (
+    guest=$(docker create ax-webtty-guest:fixture)
+    trap 'docker rm "$guest" >/dev/null' EXIT
+    docker cp "$guest:/usr/local/bin/ax-task-runner" "$tmp/image/pty-fixture/ax-task-runner"
+  )
 fi
 openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj "/CN=Disposable Codex fixture CA" \
   -keyout "$tmp/ca.key" -out "$tmp/image/fixture-ca.crt" 2>/dev/null
@@ -115,14 +124,20 @@ printf "Native fixture image=%s verified-codex-sha256=%s\n" "$AX_RUNNER_IMAGE" "
 if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
   docker run --pull=never --rm --network none --entrypoint node "$AX_RUNNER_IMAGE" -e '
     const assert = require("node:assert/strict"), fs = require("node:fs"), crypto = require("node:crypto");
-    const pins = require("/opt/ci-agent/codex-controlled-image-pins.json").sessionPty;
+    const manifest = require("/opt/ci-agent/codex-controlled-image-pins.json");
+    const pins = manifest.sessionPty;
     assert(pins, "AX image does not ship the terminal helper pins");
-    for (const [path, expected] of [["/opt/ci-agent/ax-session-pty.mjs", pins.moduleHash], ["/usr/bin/stty", pins.sttyHash]]) {
+    for (const [path, expected] of [
+      ["/opt/ci-agent/ax-session-pty.mjs", pins.moduleHash], ["/usr/bin/stty", pins.sttyHash],
+      ["/opt/ci-agent/ax-codex-session-server.mjs", manifest.sessionAppServer],
+    ]) {
       assert.equal(crypto.createHash("sha256").update(fs.readFileSync(path)).digest("hex"), expected);
     }
     assert.equal(pins.moduleHash, process.argv[1]);
-    console.log("Pinned AX image includes the exact terminal helper and stty");
-  ' "$(sha256sum docker/ax-session-pty.mjs | cut -d ' ' -f 1)"
+    assert.equal(manifest.sessionAppServer, process.argv[2]);
+    console.log("Pinned AX image includes the exact terminal and app-server helpers and stty");
+  ' "$(sha256sum docker/ax-session-pty.mjs | cut -d ' ' -f 1)" \
+    "$(sha256sum docker/ax-codex-session-server.mjs | cut -d ' ' -f 1)"
 fi
 # The hosted checkout owns the openssl outputs, while the image opens them
 # as its own UID with no DAC override. Keep the fixture copies owner-only.
