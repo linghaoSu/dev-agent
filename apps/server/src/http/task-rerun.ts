@@ -11,7 +11,7 @@ import {
   preflightLaunch,
   type TaskLaunchGate,
 } from "../task-launch-request.ts";
-import { MANUAL_REVIEW_RERUN_REASON } from "@ci-agent/shared";
+import { MANUAL_REVIEW_RERUN_REASON, MANUAL_TASK_RERUN_REASON } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
 import type { AppConfig } from "../config.ts";
 import { axPublicMrQuestionFromTask } from "../review-question/public-task.ts";
@@ -25,8 +25,6 @@ import { isRetryableIssuePlanImplementationTask } from "../worker-support/issue-
 
 import { launchRouteConfig } from "../launch-runner-support.ts";
 import { decideRunnerRoute, payloadWithRunnerRoute } from "../runner-route.ts";
-
-export const MANUAL_TASK_RERUN_REASON = "manual_task_rerun";
 
 export interface ReviewRerunOptions {
   agent?: AgentName;

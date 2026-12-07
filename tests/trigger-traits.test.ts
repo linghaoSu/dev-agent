@@ -211,6 +211,12 @@ describe("TRIGGER_TRAITS", () => {
 describe("allowsReviewedHeadRerun", () => {
   const task = (patch: Partial<Task>) => ({ trigger: "MR_ASSIGNED_REVIEW", ...patch }) as Task;
 
+  it("lets a console rerun of a slash review run on an already reviewed head", () => {
+    const slashReview = task({ trigger: "SLASH_REVIEW", command: { kind: "review", scope: "diff" } });
+    expect(allowsReviewedHeadRerun({ ...slashReview, rerunReason: "manual_task_rerun" })).toBe(true);
+    expect(allowsReviewedHeadRerun(slashReview)).toBe(false);
+  });
+
   it("lets an automatic review re-requested from GitLab's Reviewer panel run on an already reviewed head", () => {
     expect(allowsReviewedHeadRerun(task({ rerunReason: "review_re_requested" }))).toBe(true);
     expect(allowsReviewedHeadRerun(task({ trigger: "MR_UPDATED_REVIEW", rerunReason: "review_re_requested" }))).toBe(true);
