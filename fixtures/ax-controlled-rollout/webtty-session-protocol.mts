@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { connect, createServer as createTcpServer, type Socket } from "node:net";
+
+const { WebSocket, WebSocketServer } = createRequire(import.meta.url)("ws");
+const accountFields = new Set(["account", "requiresOpenaiAuth"]);
+const bootstrapReads = new Set(["initialize", "initialized", "config/read", "model/list", "skills/list", "account/rateLimits/read"]);
+const threadReads = new Set(["thread/read", "thread/resume", "thread/turns/list", "thread/items/list"]);
+
+type Request = { id?: string | number; method: string; params?: Record<string, unknown> };
+
+function requestFrom(bytes: Buffer): Request | undefined {
+  try {
+    const value = JSON.parse(bytes.toString());
+    if (typeof value?.method !== "string" || (value.id !== undefined && typeof value.id !== "number" && typeof value.id !== "string")) return;
+    if (value.params !== undefined && (value.params === null || typeof value.params !== "object" || Array.isArray(value.params))) return;
+    return value;
+  } catch {
+    return undefined;
+  }
+}
+
+function authorized(request: Request, threadId: string): boolean {
+  if (bootstrapReads.has(request.method) || request.method === "account/read") return true;
+  if (!threadReads.has(request.method) || request.params?.threadId !== threadId) return false;
+  if (request.method !== "thread/resume") return true;
+  // The stored thread decides its provider and executor. Do not forward launch overrides.
+  return Object.keys(request.params).every(key => ["threadId", "persistExtendedHistory", "excludeTurns"].includes(key));
+}
+
+async function listen(server: ReturnType<typeof createTcpServer>): Promise<number> {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert(address && typeof address !== "string");
+  return address.port;
+}
+
+/** Terminate both WebSocket connections on the trusted CI host. Guest relays carry TCP bytes only. */
+export async function startScopedWebttyProxy(threadId: string) {
+  assert(authorized({ method: "thread/read", params: { threadId } }, threadId));
+  assert(!authorized({ method: "thread/read", params: { threadId: "different-fixture-thread" } }, threadId));
+  assert(!authorized({ method: "thread/resume", params: { threadId, cwd: "/other-workspace" } }, threadId));
+  assert(!authorized({ method: "account/logout" }, threadId));
+  const frontend = createServer();
+  const backend = createTcpServer();
+  const server = new WebSocketServer({ server: frontend, maxPayload: 128 * 1024 });
+  const connection = once(backend, "connection") as Promise<[Socket]>;
+  const [frontendPort, backendPort] = await Promise.all([listen(frontend), listen(backend)]);
+  const workspace = connect(frontendPort, "127.0.0.1");
+  const upstreamRequests = new Map<string | number, string>();
+  const forwarded = new Map<string, number>();
+  const denied = new Set<string>();
+  let upstream: InstanceType<typeof WebSocket> | undefined;
+  let accepted: Socket | undefined;
+  void connection.then(([socket]) => { accepted = socket; });
+  workspace.on("error", () => workspace.destroy());
+  server.once("connection", (downstream: InstanceType<typeof WebSocket>) => {
+    upstream = new WebSocket("ws://127.0.0.1:" + backendPort, { maxPayload: 128 * 1024 });
+    const queued: string[] = [];
+    upstream.on("open", () => {
+      for (const message of queued) upstream!.send(message);
+      queued.length = 0;
+    });
+    downstream.on("message", (bytes: Buffer, isBinary: boolean) => {
+      const request = isBinary ? undefined : requestFrom(bytes);
+      if (!request) return downstream.close(1008, "Invalid terminal request");
+      if (!authorized(request, threadId)) {
+        // Retain no method arguments or unrecognized caller-supplied strings.
+        denied.add(threadReads.has(request.method) ? "thread-scope" : "operation");
+        if (request.id !== undefined) downstream.send(JSON.stringify({
+          jsonrpc: "2.0", id: request.id, error: { code: -32601, message: "Unavailable in this terminal session" },
+        }));
+        return;
+      }
+      if (request.id !== undefined) upstreamRequests.set(request.id, request.method);
+      forwarded.set(request.method, (forwarded.get(request.method) ?? 0) + 1);
+      const message = JSON.stringify(request.method === "account/read" ? { ...request, params: { refreshToken: false } } : request);
+      if (upstream!.readyState === WebSocket.OPEN) upstream!.send(message);
+      else if (queued.length < 16) queued.push(message);
+      else downstream.close(1008, "Terminal startup queue exceeded");
+    });
+    upstream.on("message", (bytes: Buffer, isBinary: boolean) => {
+      if (isBinary || downstream.readyState !== WebSocket.OPEN) return;
+      let frame;
+      try { frame = JSON.parse(bytes.toString()); }
+      catch { downstream.close(1011, "Invalid terminal backend response"); return; }
+      const method = upstreamRequests.get(frame.id);
+      if (method) upstreamRequests.delete(frame.id);
+      if (method === "account/read" && frame.result) {
+        frame.result = Object.fromEntries(Object.entries(frame.result).filter(([key]) => accountFields.has(key)));
+      }
+      downstream.send(JSON.stringify(frame));
+    });
+    upstream.on("error", () => downstream.close(1011, "Terminal backend unavailable"));
+    upstream.on("close", () => downstream.close());
+    downstream.on("error", () => upstream?.terminate());
+    downstream.on("close", () => upstream?.terminate());
+  });
+  return {
+    workspace,
+    credential: connection.then(([socket]) => socket),
+    receipt: () => ({ forwarded: Object.fromEntries(forwarded), denied: [...denied].sort() }),
+    close() {
+      workspace.destroy();
+      accepted?.destroy();
+      upstream?.terminate();
+      for (const client of server.clients) client.terminate();
+      server.close();
+      frontend.close();
+      backend.close();
+    },
+  };
+}
