@@ -6,7 +6,6 @@ import { CODEX_GATEWAY_HISTORY_LABEL } from "./runtime/docker/codex-history-dir.
 import type { AgentRunner } from "@ci-agent/runner";
 import { INTERACTIVE_LOGIN_PURPOSE, INTERACTIVE_LOGIN_PURPOSE_LABEL } from "@ci-agent/runner";
 import type { AppConfig } from "./config.ts";
-import type { CredentialInjection } from "./credential-injection.ts";
 import { buildRetainedContainerLabels } from "./retained-container.ts";
 import { credentialIdFromLabels, RETAINED_CREDENTIAL_LABEL } from "./retained-credential-label.ts";
 import {
@@ -123,16 +122,10 @@ export async function reconcileOpenMergeRequestLifecycles({
   logger,
 }: ReconcileOpenMergeRequestLifecyclesInput): Promise<void> {
   const lifecycles = await store.listOpenMergeRequestLifecycles();
-  // enforce 下对账对凭证轴不作任何主张：接线（字段存在）但 hostDir 为空 → 零条凭证
-  // 挂载、零个凭证目录变量。配合下面的 ignored* 两项，「容器该挂哪条凭证」完全由
-  // 下一次任务决定；万一容器真的不存在而由对账新建，它也不会带上任何全局凭证材料。
-  const credentialLessInjection = {
-    credentialId: "", agent: config.defaultAgent, method: "apikey",
-  } satisfies CredentialInjection;
   // docker socket 常比 server 就绪得晚，读标签失败往往是批量的。逐条 fail-closed
   // 会让整轮所有 retained 容器都不被重建（attach 静默回落临时容器直到下次任务），
   // 所以连续 N 次抛错就判定为「docker 层不可用」，本轮其余容器不再读标签，按
-  // 「无凭证标签」重建（仍是上面的零凭证挂载口径）。
+  // 「无凭证标签、零凭证挂载」重建。
   const UNREADABLE_STREAK_LIMIT = 3;
   let unreadableStreak = 0;
   let degradedLabelRead = false;
@@ -240,7 +233,7 @@ export async function reconcileOpenMergeRequestLifecycles({
       // Replacements created before task credential resolution have no mounts.
       creationLabels,
       dockerNetwork: config.runnerDockerNetwork,
-      env: runnerEnvForMergeRequest(config, credentialLessInjection),
+      env: runnerEnvForMergeRequest(config),
       // 镜像 tag 是提交 SHA，每次部署都会让全部 retained 容器「镜像过期」。启动期
       // 若逐个 rm+create，慢盘上单个 docker rm 就要几十秒到数分钟，而这里在 listen
       // 之前串行执行——部署期间 HTTP 长时间不可用。所以过期容器原样保留（不 start、

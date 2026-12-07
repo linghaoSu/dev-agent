@@ -130,26 +130,12 @@ export function axProxyEnv(config: AppConfig, onAx: boolean): Record<string, str
     http_proxy: proxy, https_proxy: proxy, all_proxy: proxy } : {}), NO_PROXY: bypass, no_proxy: bypass };
 }
 
-/**
- * 三个 *_CONFIG_DIR 变量的唯一产出点。注入缺省（仅未接线的调用点）时
- * 给全局的各变量；已解析时只给该 agent 一个变量，copilot 无凭证目录
- * 则一个都不给。env 值与挂载 destination 共用 credentialContainerDir，永不漂移。
- */
+/** Expose the same credential directory that the launch mounts. */
 function credentialDirEnv(
   config: AppConfig,
   injection: CredentialInjection | undefined,
 ): Record<string, string> {
-  if (!injection) {
-    return {
-      CODEX_HOME: codexHome(config),
-      CLAUDE_CONFIG_DIR: claudeConfigDir(config),
-      OPENCODE_CONFIG_DIR: opencodeConfigDir(config),
-      CURSOR_CONFIG_DIR: cursorConfigDir(config),
-    };
-  }
-  if (!injection.hostDir) {
-    return {};
-  }
+  if (!injection?.hostDir) return {};
   return { [credentialDirEnvKey(injection.agent)]: credentialContainerDir(injection.agent, config) };
 }
 

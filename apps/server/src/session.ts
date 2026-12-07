@@ -2325,14 +2325,7 @@ export class SessionManager {
     task: Task,
     injection: CredentialInjection | undefined,
   ): Promise<void> {
-    // Launches without a credential gate still mount the global home.
-    if (!injection) {
-      if (providerResolvedFromTask(task)?.gateway !== "codex-apikey") {
-        await this.promoteCodexSessionHistory(task, this.config.codexHome);
-      }
-      return;
-    }
-    if (task.agent !== "codex" || injection.method !== "oauth") return;
+    if (task.agent !== "codex" || injection?.method !== "oauth") return;
     const sourceTask = await this.codexHistorySourceTask(task);
     if (!sourceTask) return;
     await this.promoteCodexSessionHistory(task, injection.serverDir, { sourceTask, credentialId: injection.credentialId });
