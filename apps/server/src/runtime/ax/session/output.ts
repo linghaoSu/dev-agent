@@ -16,7 +16,7 @@ export interface AxSessionOutput {
  * Preview is committed only after the caller saves its corresponding offset. */
 export function createAxSessionOutput(input: {
   guest: AxGuestClient; execution: AxExecution; agent: AgentName; secrets: string[]; readNativeFiles?: boolean;
-  readGitMatch?: () => Promise<AxGitMatch>;
+  readGitMatch?: () => Promise<AxGitMatch | undefined>;
 }): AxSessionOutput {
   const secrets = new Set(input.secrets);
   const pending: Record<Source, Buffer> = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };

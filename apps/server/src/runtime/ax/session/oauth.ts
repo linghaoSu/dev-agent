@@ -354,8 +354,10 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
       const runtime = await db.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: input.sessionId },
         select: { checkpointJson: true, gitlabUserId: true, runOwner: true } });
       if (runtime.gitlabUserId !== identity.gitlabUserId || runtime.runOwner !== runOwner) throw new Error("AX Session output owner changed");
+      const fingerprints = axSessionGitFingerprints(runtime.checkpointJson);
+      if (!fingerprints.length) return;
       const key = requireEncryptionKey(parseEncryptionKey(config.gitlabUserTokenEncryptionKey));
-      return matchAxGitFingerprints(key, identity.sessionId, axSessionGitFingerprints(runtime.checkpointJson));
+      return matchAxGitFingerprints(key, identity.sessionId, fingerprints);
     } : undefined;
     const output = await measure("output_preparation", () => createAxSessionOutput({ guest, execution, agent: input.task.agent,
       secrets: sealed.secrets, readNativeFiles: (metadata.actualProvider ?? "default") === "default", readGitMatch }));
