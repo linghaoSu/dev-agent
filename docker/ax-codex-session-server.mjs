@@ -53,8 +53,8 @@ export async function runAxCodexSession({ executable, overrides = [], terminalCo
   const onTerm = () => lifecycle.abort("SIGTERM");
   const onInt = () => lifecycle.abort("SIGINT");
   let server, terminal, descriptorWritten;
-  process.once("SIGTERM", onTerm);
-  process.once("SIGINT", onInt);
+  process.on("SIGTERM", onTerm);
+  process.on("SIGINT", onInt);
 
   try {
     await mkdir(terminalHome, { mode: 0o700 });
@@ -87,13 +87,16 @@ export async function runAxCodexSession({ executable, overrides = [], terminalCo
     if (lifecycle.signal.aborted) return 128 + constants.signals[lifecycle.signal.reason];
     throw error;
   } finally {
-    process.removeListener("SIGTERM", onTerm);
-    process.removeListener("SIGINT", onInt);
     try {
-      if (descriptorWritten) await rm(descriptorPath, { force: true });
+      try {
+        if (descriptorWritten) await rm(descriptorPath, { force: true });
+      } finally {
+        await Promise.all([stop(terminal), stop(server)]);
+        await rm(directory, { recursive: true, force: true });
+      }
     } finally {
-      await Promise.all([stop(terminal), stop(server)]);
-      await rm(directory, { recursive: true, force: true });
+      process.removeListener("SIGTERM", onTerm);
+      process.removeListener("SIGINT", onInt);
     }
   }
 }

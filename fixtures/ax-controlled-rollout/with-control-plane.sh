@@ -73,7 +73,8 @@ if [[ "${FIXTURE_AX_PLAYWRIGHT:-}" == 1 ]]; then
 fi
 mkdir -p "$tmp/image/pty-fixture"
 if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
-  install -m 0644 docker/ax-session-pty.mjs "$tmp/image/pty-fixture/ax-session-pty.mjs"
+  install -m 0644 docker/ax-session-pty.mjs docker/ax-codex-session-server.mjs \
+    docker/codex-controlled-image-pins.mjs "$tmp/image/pty-fixture/"
 fi
 openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj "/CN=Disposable Codex fixture CA" \
   -keyout "$tmp/ca.key" -out "$tmp/image/fixture-ca.crt" 2>/dev/null

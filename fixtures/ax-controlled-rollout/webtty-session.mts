@@ -481,6 +481,12 @@ export async function verifyHostedWebtty(input: {
     await submitPrompt(prompt);
     assert(await until("native synthetic answer", () => next.hasReply("WEBTTY_FIXTURE_RESPONSE") || undefined, 25_000));
 
+    const descriptorPath = `${after.execution.directory}/private/native-app-server.json`;
+    let descriptorPresent = false;
+    for await (const chunk of backend.worker.guest.readFile(after.execution.task, descriptorPath)) {
+      if (chunk.length) descriptorPresent = true;
+    }
+    assert(descriptorPresent, "Pinned AX WebTTY did not start the scoped native app-server");
     const liveReceipt = await readLiveTurnReceipt(backend.worker.guest, after.execution, prompt);
     assert.deepEqual(liveReceipt, { completed: true });
     const liveProcess = await backend.worker.guest.getProcess(after.execution.task, after.processId);

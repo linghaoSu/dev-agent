@@ -21,7 +21,7 @@ import { axSessionExecutionId, claimAxSessionRuntime, ownedAxSessionRuntime, own
 import { recoverClosedAxSessionHistory } from "./cleanup-recovery.ts";
 import { createAxSessionOutput } from "./output.ts";
 import { startOrRecoverAxSession } from "./execution.ts";
-import { recoverAxSessionTerminalResize } from "./terminal.ts";
+import { axSessionSupportsNativeAppServer, recoverAxSessionTerminalResize } from "./terminal.ts";
 import { prepareAxCredentialFiles, readAxSocksProxyUrl } from "../credentials/ax-credential-files.ts";
 import { databaseClock } from "../../../prisma-store.ts";
 import { acquireAxCredentialReservation, axNativeCredentialKey,
@@ -293,18 +293,23 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
         startupSignal.throwIfAborted();
         await ownedAxSessionRuntime(db, claim, true);
         if (metadata.agent === "codex") metadata.terminalHandoff = randomBytes(16).toString("hex");
+        const previous = readAxSessionCheckpoint((await ownedAxSessionRuntime(db, claim, true)).checkpointJson);
+        const codexSessionServer = metadata.agent === "codex" && metadata.actualProvider === "default"
+          && (launch.command.executable === undefined || launch.command.executable === "codex")
+          && await axSessionSupportsNativeAppServer(guest, previous, startupSignal);
+        startupSignal.throwIfAborted();
         const upload = planAxInteractiveExecution(workspace.taskRef, {
           ...launch.command, agent: input.task.agent, workspace: workspace.workspacePath, executionRoot: "/workspace",
           ...(input.task.agent === "codex" ? { codexInteractiveFresh: history.status === "fresh",
             ...(history.status === "resumed" ? { codexResumeSessionId: history.sessionId } : {}) } : {}),
           ...(metadata.terminalHandoff ? { terminalHandoff: metadata.terminalHandoff } : {}),
+          ...(codexSessionServer ? { codexSessionServer: true } : {}),
           executionId: agentId, projectPath: input.task.project.pathWithNamespace,
           sourceBranch: input.task.mergeRequest?.sourceBranch,
           env: { ...env, [META]: JSON.stringify(metadata) }, privateFiles: [...auth.privateFiles, ...history.files],
           ...(auth.socksProxyUrl !== undefined ? { socksProxyUrl: auth.socksProxyUrl } : {}),
         });
         execution = upload.execution;
-        const previous = readAxSessionCheckpoint((await ownedAxSessionRuntime(db, claim, true)).checkpointJson);
         await checkpointAxSessionRuntime(db, { ...claim, checkpoint: {
           backend: "ax", revision: previous.revision + 1, phase: "prepared", execution, offsets: { stdout: 0, stderr: 0 },
           ...(Object.hasOwn(previous, "sandboxImage") ? { sandboxImage: previous.sandboxImage } : {}),
