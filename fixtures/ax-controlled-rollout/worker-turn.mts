@@ -429,7 +429,7 @@ try {
     stage = "native WebTTY lifecycle";
     const { verifyHostedWebtty } = await import("./webtty-session.mts");
     await verifyHostedWebtty({ config, taskId: task.id, hostGitLab, fixtureWire, backend, db: prisma, store,
-      queue, runner: docker, workspace: workspaceProvider, delivery: credentialDelivery,
+      queue, runner: docker, workspace: workspaceProvider,
       workerFinished: () => finished.has(task.id),
       async prepareClaudeSource() {
         stage = "ordinary AX Claude source";

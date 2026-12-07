@@ -32,6 +32,7 @@ const bare = join(repositories, route.slice(1));
 git(working, "clone", "--bare", working, bare);
 git(bare, "update-ref", "refs/merge-requests/1/head", head);
 git(bare, "update-ref", "refs/merge-requests/2/head", head);
+if (process.env.FIXTURE_NATIVE_WEBTTY === "1") git(bare, "config", "http.receivepack", "true");
 const file = "example.ts";
 const diff = git(working, "diff", base, head, "--", file);
 const project = { id: 123, name: basename(projectPath), path_with_namespace: projectPath, web_url: `${origin}/${projectPath}`,
@@ -79,6 +80,9 @@ const fixtureOauthUsers = new Map([
 const fixtureOauthCodes = new Map();
 const fixtureOauthRefreshes = new Map();
 const refreshedAccessTokens = new Map();
+const gitRotationReceipt = { fetched: 0, pushed: 0 };
+let accessRevoked = false;
+let latestOwnerAccess;
 const reviewNoteReceipt = { count: 0, taskLink: null, completed: false };
 const oauthJson = (reply, status, value) =>
   reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
@@ -105,6 +109,19 @@ createServer(async (request, reply) => {
       reviewNoteReceipt.completed = body.includes("CI Agent 任务已完成");
       return oauthJson(reply, 201, { id: 12345, body: "Synthetic completed note" });
     }
+    if (request.method === "GET" && url.pathname === "/fixture/rotation-git") {
+      let published = false;
+      try { published = git(bare, "rev-parse", "refs/heads/session-oauth-proof") === head; } catch { /* Push not received. */ }
+      return oauthJson(reply, 200, { ...gitRotationReceipt, published });
+    }
+    if (request.method === "POST" && url.pathname === "/fixture/rotation-revoke") {
+      accessRevoked = true;
+      return reply.writeHead(204).end();
+    }
+    if (accessRevoked && request.headers.authorization?.startsWith("Bearer ") &&
+        /^\/api\/v4\/projects\/123(?:\/members\/all\/1)?$/.test(url.pathname)) {
+      return reply.writeHead(403).end();
+    }
     if (request.method === "GET" && url.pathname === "/fixture/review-note") {
       return oauthJson(reply, 200, reviewNoteReceipt);
     }
@@ -113,7 +130,10 @@ createServer(async (request, reply) => {
       const callback = new URL(url.searchParams.get("redirect_uri") ?? origin);
       const challenge = url.searchParams.get("code_challenge");
       const state = url.searchParams.get("state");
-      if (!fixtureOauthUsers.has(username) || callback.hostname !== "127.0.0.1" || callback.protocol !== "http:" ||
+      const callbackHost = callback.hostname === "127.0.0.1" ||
+        (/^(10[.]|172[.](1[6-9]|2[0-9]|3[01])[.]|192[.]168[.])[0-9.]+$/.test(callback.hostname) &&
+          request.headers["x-ci-agent-fixture-callback"] === callback.hostname);
+      if (!fixtureOauthUsers.has(username) || !callbackHost || callback.protocol !== "http:" ||
           callback.pathname !== "/api/auth/gitlab/callback" || !callback.port || callback.username || callback.password ||
           url.searchParams.get("client_id") !== "fixture-session-client" ||
           url.searchParams.get("code_challenge_method") !== "S256" || !challenge || !state) return reply.writeHead(400).end();
@@ -141,6 +161,7 @@ createServer(async (request, reply) => {
         const accessToken = `fixture-oauth-rotated-${randomUUID()}`;
         const refreshToken = `fixture-refresh-rotated-${randomUUID()}`;
         refreshedAccessTokens.set(accessToken, receipt.username);
+        if (receipt.username === "owner") latestOwnerAccess = accessToken;
         fixtureOauthRefreshes.set(refreshToken, receipt);
         return oauthJson(reply, 200, { access_token: accessToken, refresh_token: refreshToken,
           expires_in: 1800, scope: "api write_repository" });
@@ -168,9 +189,20 @@ createServer(async (request, reply) => {
   if (request.method === "GET" && supplied.has(url.pathname)) {
     return reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(supplied.get(url.pathname)));
   }
-  const permitted = request.method === "GET" && url.pathname === `${route}/info/refs` &&
-    url.searchParams.get("service") === "git-upload-pack" || request.method === "POST" && url.pathname === `${route}/git-upload-pack`;
-  if (!permitted) return reply.writeHead(404).end();
+  const info = request.method === "GET" && url.pathname === `${route}/info/refs`;
+  const uploadPack = info && url.searchParams.get("service") === "git-upload-pack" ||
+    request.method === "POST" && url.pathname === `${route}/git-upload-pack`;
+  const receivePack = process.env.FIXTURE_NATIVE_WEBTTY === "1" &&
+    (info && url.searchParams.get("service") === "git-receive-pack" ||
+      request.method === "POST" && url.pathname === `${route}/git-receive-pack`);
+  if (!uploadPack && !receivePack) return reply.writeHead(404).end();
+  const proof = latestOwnerAccess && !accessRevoked &&
+    request.headers.authorization === `Basic ${Buffer.from(`oauth2:${latestOwnerAccess}`).toString("base64")}`;
+  if ((receivePack || (uploadPack && latestOwnerAccess)) && !proof) {
+    return reply.writeHead(401, { "www-authenticate": 'Basic realm="Synthetic AX owner"' }).end();
+  }
+  if (proof && uploadPack && info) gitRotationReceipt.fetched++;
+  if (proof && receivePack && request.method === "POST") gitRotationReceipt.pushed++;
   const child = spawn("/usr/bin/git", ["http-backend"], { env: { ...env, REQUEST_METHOD: request.method,
     GIT_PROJECT_ROOT: repositories, GIT_HTTP_EXPORT_ALL: "1", PATH_INFO: url.pathname, QUERY_STRING: url.search.slice(1),
     CONTENT_TYPE: request.headers["content-type"] ?? "", CONTENT_LENGTH: request.headers["content-length"] ?? "",
