@@ -20,7 +20,8 @@ import type { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import type { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import type { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
-import { isAxReadFileNotFoundError } from "../../packages/runner/src/ax/execution.ts";
+import { isAxReadFileNotFoundError, readAxExecutionReceipt } from "../../packages/runner/src/ax/execution.ts";
+import type { RunnerExecutionCheckpoint } from "../../packages/shared/src/types.ts";
 
 type Backend = NonNullable<Awaited<ReturnType<typeof loadAxBackend>>>;
 type WireFrame = { type: string; data?: string; resize?: boolean; cols?: number; rows?: number; sequence?: number };
@@ -41,6 +42,7 @@ const startupPhases = [
 ] as const;
 const terminalPhases = ["ownership", "pending-readback", "manifest", "image-pins", "wrapper", "native-handoff", "probe-launch", "probe-result", "binding"] as const;
 const supervisorPhases = ["setup", "app-server-listen", "descriptor", "terminal-launch", "terminal-exit", "running"] as const;
+const processStates = ["PROCESS_STATE_RUNNING", "PROCESS_STATE_EXITED"] as const;
 const terminalProbeFailures = ["follow", "output-limit", "exit", "parse", "binding-receipt"] as const;
 const terminalHelperCodes = [
   "EACCES", "EPERM", "ENOENT", "pty_metadata_limit", "pty_invalid_stat", "pty_native_not_live",
@@ -259,17 +261,21 @@ export async function verifyHostedWebtty(input: {
   let exitedBeforeDelete = false;
   let expirySweep: Awaited<ReturnType<Backend["sessions"]["reconcile"]>> | undefined;
   let cleanupState: { nativeExited: boolean; sessionClosed: boolean; sandboxAbsent: boolean; runtimeReleased: boolean; reservations: number } | undefined;
-  const stopReceipts: Array<{ state: "pending" | "exited" | "other" | "failed"; elapsedMs?: number }> = [];
+  const stopReceipts: Array<{ role: "workspace" | "credential"; state: "pending" | "exited" | "other" | "failed";
+    elapsedMs?: number; exitCode?: number }> = [];
   const stopProcess = backend.worker.guest.stopProcess.bind(backend.worker.guest);
   backend.worker.guest.stopProcess = async (...args: Parameters<typeof stopProcess>) => {
-    const bound = expectedExit;
-    if (!bound || !isDeepStrictEqual(args[0], bound.task) || args[1] !== bound.processId) return stopProcess(...args);
-    const receipt: (typeof stopReceipts)[number] = { state: "pending" };
+    const credential = opened && credentialOwners.get(opened.id);
+    const isCredential = credential?.processId === args[1] && isDeepStrictEqual(credential.execution.task, args[0]);
+    const isWorkspace = expectedExit?.processId === args[1] && isDeepStrictEqual(expectedExit.task, args[0]);
+    if (!isCredential && !isWorkspace) return stopProcess(...args);
+    const receipt: (typeof stopReceipts)[number] = { role: isCredential ? "credential" : "workspace", state: "pending" };
     stopReceipts.push(receipt);
     const startedAt = performance.now();
     try {
       const result = await stopProcess(...args);
-      receipt.state = result.processId === bound.processId && result.state === "PROCESS_STATE_EXITED" ? "exited" : "other";
+      receipt.state = result.processId === args[1] && result.state === "PROCESS_STATE_EXITED" ? "exited" : "other";
+      if (receipt.state === "exited") receipt.exitCode = result.exitCode;
       return result;
     } catch (error) {
       receipt.state = "failed";
@@ -738,6 +744,27 @@ export async function verifyHostedWebtty(input: {
       try {
         const runtime = await db.axSessionRuntime.findUnique({ where: { sessionId } });
         const checkpoint = runtime ? readAxSessionCheckpoint(runtime.checkpointJson) : undefined;
+        const observeExecution = async (saved: RunnerExecutionCheckpoint | undefined) => {
+          if (!saved) return;
+          const signal = AbortSignal.timeout(3_000);
+          const { execution, processId } = saved;
+          const [native, result, task] = await Promise.all([
+            processId ? getProcess(execution.task, processId, signal).then(value => ({
+              state: pickPhase(value.state, processStates), exact: value.processId === processId,
+              exitCode: value.state === "PROCESS_STATE_EXITED" ? value.exitCode : undefined,
+            }), () => ({ state: "unavailable" })) : undefined,
+            readAxExecutionReceipt(backend.worker.guest, execution, signal).then(value => value ?
+              { state: "present", exitCode: value.exitCode } : { state: "absent" }, () => ({ state: "unavailable" })),
+            backend.worker.client.getTask(execution.task, signal).then(value => Boolean(value), () => "unavailable"),
+          ]);
+          return { phase: saved.phase, native, result, task };
+        };
+        const credential = checkpoint?.credentialGuest;
+        const pairedCleanup = credential && await Promise.all([
+          observeExecution(checkpoint), observeExecution(credential.appServer),
+          credential.appServer ? db.axSessionHistoryArchive.count({ where: { taskId, sourceSessionId: sessionId,
+            executionId: credential.appServer.execution.executionId } }).then(count => count > 0) : false,
+        ]).then(([workspace, appServer, archived]) => ({ guestPhase: credential.phase, workspace, appServer, archived }));
         const evidence = await db.agentLog.findMany({
           where: { taskId, stream: "system", OR: [
             { message: { startsWith: "AX Session startup timings " } },
@@ -804,6 +831,7 @@ export async function verifyHostedWebtty(input: {
           stopReceipts,
           cleanupState,
           expirySweep,
+          pairedCleanup,
           phase: checkpoint?.phase ?? "none",
           sourceReadPending: checkpoint?.sourceReadPending === true,
           sourceCleanupPending: Boolean(checkpoint?.sourceCleanupHash),
