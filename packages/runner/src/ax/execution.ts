@@ -234,7 +234,8 @@ export function planAxInteractiveExecution(task: AxTaskRef, input: Parameters<ty
   const nativeCommand = buildRunnerCommand({ ...input, mode: "interactive", supportsYolo: true, interactiveSingleProcess: !withCodexServer });
   const remoteCommand = withCodexServer
     ? ["/bin/sh", "-c", 'executable="$1"; shift; exec "$executable" --remote "$CI_AGENT_AX_CODEX_SOCKET" "$@"',
-      "ax-codex-connect", ...nativeCommand]
+      // A remote resume rejects permission overrides on the TUI. The app-server owns them.
+      "ax-codex-connect", nativeCommand[0]!, ...nativeCommand.slice(1).filter(arg => arg !== "--yolo")]
     : nativeCommand;
   const privateHome = path.posix.join(directory, "private");
   const privateFiles = [...(input.privateFiles ?? [])];
@@ -249,7 +250,11 @@ export function planAxInteractiveExecution(task: AxTaskRef, input: Parameters<ty
     launchCommand = ["/bin/sh", "-c", publishAndExec, "ax-terminal-handoff",
       path.posix.join(privateHome, AX_INTERACTIVE_HANDOFF_PENDING), path.posix.join(privateHome, AX_INTERACTIVE_HANDOFF), ...remoteCommand];
   }
-  const terminalCommand = withAxNodeGypCache(buildInteractiveRunnerCommand(launchCommand, input.workspace), privateHome);
+  // The managed app-server uses the TUI's real exit status to decide whether the Session started.
+  const terminalCommand = withAxNodeGypCache(
+    buildInteractiveRunnerCommand(launchCommand, input.workspace, undefined, { reportChildExit: withCodexServer }),
+    privateHome,
+  );
   const command = withCodexServer
     ? ["node", "/opt/ci-agent/ax-codex-session-server.mjs", JSON.stringify(input.codexConfigOverrides ?? []), ...terminalCommand]
     : terminalCommand;

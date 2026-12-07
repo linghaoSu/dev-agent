@@ -16,7 +16,7 @@ import type { ControlledRuntimeRecord } from "../../../task-control-types.ts";
 import type { PrismaClient } from "@prisma/client";
 import { ownedAxSessionRuntime, readAxSessionCheckpoint } from "./runtime.ts";
 
-interface SealedRequest { version: number; executionId: string; cwd: string; env: Record<string, string>; files: Array<{ path?: string; content: string }> }
+interface SealedRequest { version: number; executionId: string; cwd: string; command?: unknown; env: Record<string, string>; files: Array<{ path?: string; content: string }> }
 export type { AxSessionHistory } from "./types.ts";
 const MAX_FILE = 8 * 1024 * 1024;
 const MAX_TOTAL = 32 * 1024 * 1024;
@@ -239,6 +239,11 @@ async function readValidatedHistory(input: HistoryReadInput, manifestHash?: stri
     return fresh(`source_history_${manifest.status}`);
   }
   if (!manifest.files.length) invalid();
+  // The pinned app-server stamps its root conversations as vscode. Only a
+  // verified user Session running our supervisor may archive that source.
+  const nativeAppServerSession = input.sessionId !== undefined && input.gitlabUserId !== undefined &&
+    Array.isArray(request.command) && request.command[0] === "node" &&
+    request.command[1] === "/opt/ci-agent/ax-codex-session-server.mjs";
   const redactor = createTaskRedactor({ secrets: [...input.currentSecrets, ...axHistorySecrets(request)] });
   const names = new Set<string>(); let total = 0;
   const candidates: Array<{ file: AxPrivateFile; sessionId: string; timestamp: number }> = [];
@@ -254,7 +259,8 @@ async function readValidatedHistory(input: HistoryReadInput, manifestHash?: stri
     if (meta?.type !== "session_meta" || meta.payload?.cwd !== request.cwd || meta.payload?.id !== file.sessionId ||
         typeof file.sessionId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(file.sessionId)) invalid();
     // Subagent conversations share cwd but are not the main task's conversation.
-    if (!["exec", "cli"].includes(meta.payload.source)) continue;
+    if (!["exec", "cli"].includes(meta.payload.source) &&
+        !(nativeAppServerSession && meta.payload.source === "vscode")) continue;
     const timestamp = Date.parse(meta.timestamp);
     if (!Number.isFinite(timestamp)) invalid();
     const redactedRecords = records.map(record => redactHistoryValue(record, redactor.redact));

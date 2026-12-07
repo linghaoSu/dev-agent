@@ -13,6 +13,8 @@ describe("AX Codex Session app-server lifecycle", () => {
       await writeFile(server, `#!${process.execPath}
 import { createServer } from "node:net";
 import { existsSync, symlinkSync, writeFileSync } from "node:fs";
+if (!process.argv.includes('approval_policy="never"') ||
+    !process.argv.includes('sandbox_mode="danger-full-access"')) process.exit(3);
 const socketPath = process.argv.at(-1).slice("unix://".length);
 const listener = createServer(client => client.end(process.env.OPENAI_API_KEY));
 const usesAlias = process.env.TEST_SOCKET_MODE === "symlink";
@@ -26,11 +28,12 @@ process.on("SIGTERM", () => {
 `, { mode: 0o700 });
       const terminal = `
 import { createConnection } from "node:net";
-import { writeFileSync } from "node:fs";
+import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 if (process.env.OPENAI_API_KEY || process.env.HOME === process.cwd() ||
     process.env.CODEX_HOME !== process.env.HOME + "/.codex" ||
     process.env.XDG_CONFIG_HOME !== process.env.HOME + "/.config") process.exit(1);
+if (!statSync(process.env.CODEX_HOME).isDirectory() || readdirSync(process.env.CODEX_HOME).length !== 0) process.exit(4);
 const socketPath = process.env.CI_AGENT_AX_CODEX_SOCKET.slice("unix://".length);
 const client = createConnection(socketPath);
 const chunks = [];
