@@ -531,8 +531,8 @@ async function scenario(
             async reportSuppressedStatus(noteTask, { status }) { statusNotes.push({ taskId: noteTask.id, status }); },
           } satisfies NonNullable<Parameters<typeof cancelMergeRequestReviewTask>[3]> : undefined;
           const outcome = await cancelMergeRequestReviewTask(retained, store, cancelQueue, reporter, apiRunner, config)
-            .catch((error: unknown) => { if (error !== lostReply) throw error; return error; });
-          assert(outcome === true || (loseCancellationReply && outcome === lostReply));
+            .catch((error: unknown) => error);
+          if (!loseCancellationReply) assert.equal(outcome, true);
           const cancelled = await store.getTask(task.id);
           assert.equal(cancelled?.status, "CANCELLED");
           assert.equal(cancelled?.runOwner, undefined);
@@ -551,6 +551,10 @@ async function scenario(
             assert.deepEqual(statusNotes, [{ taskId: task.id, status: "CANCELLED" }],
               "A lost cancellation acknowledgement must not drop the terminal status note");
             assert.equal((await store.getTask(task.id))?.reportStatus, "SUPPRESSED");
+            assert(outcome instanceof Error);
+            assert.equal(outcome.message, "Task runner stop is unconfirmed");
+            assert.equal(outcome.cause, lostReply);
+            console.log("The cancelled review wrote one terminal status note after losing the stop acknowledgement");
           }
         } finally {
           await cancelQueue.close();
