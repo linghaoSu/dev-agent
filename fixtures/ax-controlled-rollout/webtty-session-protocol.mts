@@ -22,12 +22,13 @@ function requestFrom(bytes: Buffer): Request | undefined {
   }
 }
 
-function authorized(request: Request, threadId: string): boolean {
+function authorized(request: Request, threadId: string, workspace: string): boolean {
   if (bootstrapReads.has(request.method) || request.method === "account/read") return true;
   if (!threadReads.has(request.method) || request.params?.threadId !== threadId) return false;
   if (request.method !== "thread/resume") return true;
   // The stored thread decides its provider and executor. Do not forward launch overrides.
-  return Object.keys(request.params).every(key => ["threadId", "persistExtendedHistory", "excludeTurns"].includes(key));
+  const { cwd, path, history, runtimeWorkspaceRoots } = request.params;
+  return (cwd == null || cwd === workspace) && path == null && history == null && runtimeWorkspaceRoots == null;
 }
 
 async function listen(server: ReturnType<typeof createTcpServer>): Promise<number> {
@@ -39,11 +40,12 @@ async function listen(server: ReturnType<typeof createTcpServer>): Promise<numbe
 }
 
 /** Terminate both WebSocket connections on the trusted CI host. Guest relays carry TCP bytes only. */
-export async function startScopedWebttyProxy(threadId: string) {
-  assert(authorized({ method: "thread/read", params: { threadId } }, threadId));
-  assert(!authorized({ method: "thread/read", params: { threadId: "different-fixture-thread" } }, threadId));
-  assert(!authorized({ method: "thread/resume", params: { threadId, cwd: "/other-workspace" } }, threadId));
-  assert(!authorized({ method: "account/logout" }, threadId));
+export async function startScopedWebttyProxy(threadId: string, workspacePath: string) {
+  assert(authorized({ method: "thread/read", params: { threadId } }, threadId, workspacePath));
+  assert(authorized({ method: "thread/resume", params: { threadId, cwd: workspacePath, path: null, history: null } }, threadId, workspacePath));
+  assert(!authorized({ method: "thread/read", params: { threadId: "different-fixture-thread" } }, threadId, workspacePath));
+  assert(!authorized({ method: "thread/resume", params: { threadId, cwd: "/other-workspace" } }, threadId, workspacePath));
+  assert(!authorized({ method: "account/logout" }, threadId, workspacePath));
   const frontend = createServer();
   const backend = createTcpServer();
   const server = new WebSocketServer({ server: frontend, maxPayload: 128 * 1024 });
@@ -67,7 +69,7 @@ export async function startScopedWebttyProxy(threadId: string) {
     downstream.on("message", (bytes: Buffer, isBinary: boolean) => {
       const request = isBinary ? undefined : requestFrom(bytes);
       if (!request) return downstream.close(1008, "Invalid terminal request");
-      if (!authorized(request, threadId)) {
+      if (!authorized(request, threadId, workspacePath)) {
         // Retain no method arguments or unrecognized caller-supplied strings.
         denied.add(threadReads.has(request.method) ? "thread-scope" : "operation");
         if (request.id !== undefined) downstream.send(JSON.stringify({
@@ -77,7 +79,17 @@ export async function startScopedWebttyProxy(threadId: string) {
       }
       if (request.id !== undefined) upstreamRequests.set(request.id, request.method);
       forwarded.set(request.method, (forwarded.get(request.method) ?? 0) + 1);
-      const message = JSON.stringify(request.method === "account/read" ? { ...request, params: { refreshToken: false } } : request);
+      let message: string;
+      if (request.method === "account/read") {
+        message = JSON.stringify({ ...request, params: { refreshToken: false } });
+      } else if (request.method === "thread/resume") {
+        message = JSON.stringify({ ...request, params: {
+          threadId,
+          ...(request.params?.excludeTurns === true ? { excludeTurns: true } : {}),
+        } });
+      } else {
+        message = JSON.stringify(request);
+      }
       if (upstream!.readyState === WebSocket.OPEN) upstream!.send(message);
       else if (queued.length < 16) queued.push(message);
       else downstream.close(1008, "Terminal startup queue exceeded");

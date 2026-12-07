@@ -506,7 +506,7 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
               assert(!terminalListener.done && !appConnector.done, "fixture terminal relay exited before readiness");
               assert.match(terminalListener.value, /^ready [0-9]{1,5}$/);
               assert.equal(appConnector.value, "ready connected");
-              const proxy = await startScopedWebttyProxy(threadId);
+              const proxy = await startScopedWebttyProxy(threadId, executor.value.slice(6));
               try {
                 const writeSocket = async (socket: import("node:net").Socket, line: string) => {
                   if (line === "end") { socket.end(); return; }
