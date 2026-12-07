@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   axRolloutCredentialWarning,
   blockedOutcomeFrom,
+  createCopilotRouteProbe,
   credentialAuditToStoreInput,
   credentialScopeRetryCountOf,
   credentialUsedAuditRecord,
@@ -15,6 +16,7 @@ import {
   type CredentialScopeGateOutcome,
 } from "../apps/server/src/credential-gate.ts";
 import type { CredentialAttribution } from "../apps/server/src/credential-attribution.ts";
+import { CopilotCredentialUnusableError, CopilotUnreachableError, ProviderAuthError } from "../apps/server/src/provider-auth.ts";
 import { mergeProviderResolvedPayload } from "../apps/server/src/provider-config.ts";
 import type {
   CredentialDeniedReason,
@@ -308,9 +310,12 @@ describe("runCredentialScopeGate copilot 路由探测", () => {
     expect(copilotRoute).toHaveBeenCalledWith({ credentialId: "cred_1" });
   });
 
-  for (const reason of ["proxy_unavailable", "copilot_token_invalid"] as const) {
+  for (const [reason, error] of [
+    ["proxy_unavailable", new CopilotCredentialUnusableError("credential has no material")],
+    ["copilot_token_invalid", new ProviderAuthError(503, "credential was revoked")],
+  ] as const) {
     it(`enforce + ${reason} → blocked，审计带 credentialId 且对外只有通用文案`, async () => {
-      const copilotRoute = vi.fn(async () => ({ ok: false as const, reason }));
+      const copilotRoute = createCopilotRouteProbe({ getBearerForCredential: vi.fn().mockRejectedValue(error) });
       const { outcome } = await runGate({ resolution: copilotResolution(), copilotRoute });
 
       expect(outcome.kind).toBe("blocked");
@@ -329,8 +334,17 @@ describe("runCredentialScopeGate copilot 路由探测", () => {
     });
   }
 
+  it("lets unexpected credential lookup errors reach the caller's retry handler", async () => {
+    const failure = new Error("credential store unavailable");
+    const copilotRoute = createCopilotRouteProbe({ getBearerForCredential: vi.fn().mockRejectedValue(failure) });
+
+    await expect(runGate({ resolution: copilotResolution(), copilotRoute })).rejects.toBe(failure);
+  });
+
   it("enforce + copilot_unreachable 且预算未耗尽 → retry，措辞不含「失效/吊销」", async () => {
-    const copilotRoute = vi.fn(async () => ({ ok: false as const, reason: "copilot_unreachable" as const }));
+    const copilotRoute = createCopilotRouteProbe({
+      getBearerForCredential: vi.fn().mockRejectedValue(new CopilotUnreachableError("upstream unavailable")),
+    });
     const { outcome } = await runGate({
       resolution: copilotResolution(),
       retryCount: 0,

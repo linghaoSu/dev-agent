@@ -17,7 +17,7 @@ import {
   CREDENTIAL_SCOPE_RETRY_COUNT_KEY,
   type CredentialAuditRecord,
 } from "./credential-scope.ts";
-import { CopilotCredentialUnusableError, CopilotUnreachableError, type CopilotAuthManager } from "./provider-auth.ts";
+import { CopilotCredentialUnusableError, CopilotUnreachableError, ProviderAuthError, type CopilotAuthManager } from "./provider-auth.ts";
 import type { CredentialMethod, CreateAuditEventInput } from "./store.ts";
 
 /**
@@ -60,7 +60,8 @@ export function createCopilotRouteProbe(copilotAuth: Pick<CopilotAuthManager, "g
     } catch (error) {
       if (error instanceof CopilotUnreachableError) return { ok: false, reason: "copilot_unreachable" };
       if (error instanceof CopilotCredentialUnusableError) return { ok: false, reason: "proxy_unavailable" };
-      return { ok: false, reason: "copilot_token_invalid" };
+      if (error instanceof ProviderAuthError) return { ok: false, reason: "copilot_token_invalid" };
+      throw error;
     }
   };
 }
