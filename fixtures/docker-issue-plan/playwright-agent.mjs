@@ -41,6 +41,7 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
   try {
     const gateway = process.argv.find(arg => /^openai_base_url=http:\/\/127\.0\.0\.1:[0-9]+\/v1$/.test(arg));
     if (gateway) {
+      browserStep = "codex-gateway";
       const base = gateway.slice("openai_base_url=".length);
       const denied = await fetch(base + "/responses", { method: "POST", headers: { authorization: "Bearer synthetic-wrong-token" } });
       assert.equal(denied.status, 401);

@@ -25,6 +25,8 @@ import { writeCredentialMaterial } from "../../apps/server/src/credential-storag
 import { createCodexApiKeyCredentialDelivery, createCopilotCredentialDelivery, createCredentialDeliveryRegistry } from "../../apps/server/src/credential-delivery.ts";
 import { runnerContextReuseFromPayload } from "../../apps/server/src/context-reuse.ts";
 import { planHash } from "../../apps/server/src/plan-artifacts.ts";
+import { activePlaywrightPreviewLease } from "../../apps/server/src/ports/playwright-preview.ts";
+import { providerResolvedFromTask } from "../../apps/server/src/provider-config.ts";
 import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
@@ -672,7 +674,12 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert.equal(response.statusCode, 204);
       }
     }
-    if (expectPreview && !previewSeen && task.status === "RUNNING" && task.runOwner) {
+    const previewProvider = codexRelay ? providerResolvedFromTask(task) : undefined;
+    if (expectPreview && !previewSeen && activePlaywrightPreviewLease(task) && (!codexRelay || previewProvider)) {
+      if (codexRelay) {
+        assert.equal(previewProvider?.gateway, "codex-apikey");
+        assert.equal(previewProvider?.credentialId, enforceCredentialId("codex"));
+      }
       const response = await app.inject({ url: frameUrl, headers: viewerHeaders });
       if (response.statusCode !== lastFrameStatus) {
         lastFrameStatus = response.statusCode;
@@ -778,7 +785,8 @@ async function command(note: string, id: number, status: TaskStatus) {
             owner: /could not start the task browser owner/,
           };
           const category = Object.entries(reasons).find(([, pattern]) => logs.some(log => pattern.test(log.message)))?.[0] ?? "unknown";
-          console.error(`docker-preview stage=${step} task_status=${task.status} browser_entered=${browserEntered} egress=${category}`);
+          console.error(`docker-preview stage=${step} task_status=${task.status} browser_entered=${browserEntered} egress=${category}` +
+            (codexRelay ? ` gateway_selected=${previewProvider?.gateway === "codex-apikey"} model_requests=${modelRequests}` : ""));
         }
         assert(previewSeen);
         assert.deepEqual(await readdir(join(browserRoot, ".playwright-preview")), []);
