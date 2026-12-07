@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { MAX_AX_HISTORY_ROLLOUT_BYTES, saveAxHistoryArchive, loadAxHistoryArchive, axHistoryArchiveKey, type AxHistoryArchiveBinding } from "../apps/server/src/runtime/ax/session/history-archive.ts";
+import { MAX_AX_HISTORY_ROLLOUT_BYTES, saveAxHistoryArchive, loadAxHistoryArchive, confirmedAxHistoryArchive, axHistoryArchiveKey, type AxHistoryArchiveBinding } from "../apps/server/src/runtime/ax/session/history-archive.ts";
 import { readFile, mkdtemp, writeFile, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -110,7 +110,9 @@ integration("AX Session durable ownership", () => {
   }
 
   it("holds the session claim until the exact separate app-server Guest is retired", async () => {
-    const f = await fixture();
+    const f = await fixture(true);
+    const workspace = "/workspace/.ci-agent-runtime/repositories/paired-session";
+    await first.agentSession.update({ where: { id: f.session.id }, data: { workspacePath: workspace } });
     const prepared: AxSessionCheckpoint = { ...f.prepared, execution: {
       ...f.prepared.execution, executionId: axSessionExecutionId(f.session.id, 7, "agent"),
     } };
@@ -140,7 +142,21 @@ integration("AX Session durable ownership", () => {
       } });
     }
     const active: AxSessionCheckpoint = { ...ready, revision: 5, credentialGuest: { ...bound, appServer: appRunning } };
+    const task = (await f.store.getTask(f.task.id))!;
+    const archiveKey = randomBytes(32);
+    const binding: AxHistoryArchiveBinding = { version: 1, taskId: task.id, gitlabUserId: 7,
+      credentialId: "paired-credential", provider: "default", projectId: task.project.id,
+      issueIid: task.issue?.iid, headSha: task.headSha, generation: task.generation,
+      workspace, sourceSessionId: f.session.id, execution: appRunning.execution };
+    const history = { status: "resumed" as const, sessionId: "paired-thread", files: [{
+      path: ".codex/sessions/rollout.jsonl",
+      content: Buffer.from(JSON.stringify({ type: "session_meta",
+        payload: { id: "paired-thread", cwd: workspace, source: "cli" } }) + "\n"),
+    }] };
+    const save = (execution: typeof binding.execution, runOwner: string) =>
+      saveAxHistoryArchive(first, { binding: { ...binding, execution }, history, key: archiveKey, runOwner });
     await f.store.closeSession(f.task.id);
+    await expect(save(appRunning.execution, owner.runOwner)).rejects.toThrow("archive identity");
     await expect(completeAxUnstartedSessionCleanup(first, { ...owner, checkpoint: active }))
       .rejects.toThrow("confirmed credential Guest retirement");
     await expect(checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
@@ -161,6 +177,12 @@ integration("AX Session durable ownership", () => {
     const stopped = readAxSessionCheckpoint(saved.checkpointJson);
     expect(stopped.credentialGuest?.appServer).toMatchObject({ phase: "exited", exitCode: 9 });
     const cleanupOwner = { ...f.identity, runOwner: saved.runOwner };
+    await expect(save(prepared.execution, cleanupOwner.runOwner)).rejects.toThrow("archive identity");
+    const archiveProof = { ...cleanupOwner, execution: appRunning.execution, key: archiveKey };
+    expect(await confirmedAxHistoryArchive(first, archiveProof)).toBe(false);
+    const archive = await save(appRunning.execution, cleanupOwner.runOwner);
+    expect(archive).toMatchObject({ executionId: appRunning.execution.executionId, status: "resumed" });
+    expect(await confirmedAxHistoryArchive(first, archiveProof)).toBe(true);
     const retired: AxSessionCheckpoint = { ...stopped, revision: 7, credentialGuest: { ...stopped.credentialGuest!, phase: "retired" } };
     await expect(checkpointAxSessionRuntime(first, { ...cleanupOwner, checkpoint: {
       ...retired, credentialGuest: { ...retired.credentialGuest!, actorUid: "4a78f1fc-2302-43e2-ad7b-9806ab7477c1" },
