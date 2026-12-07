@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { request } from "node:http";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { networkInterfaces } from "node:os";
 import { createInterface } from "node:readline";
 import { connect as tlsConnect } from "node:tls";
@@ -66,7 +66,8 @@ async function appServer(label, base, viaProxy, selectedTurn = false) {
   const responsesBefore = (await receipt()).responseCount;
   const observed = { initialize: false, thread: false, turn: false, completed: false, rpcError: false, marker: false };
   let child;
-  const clients = [];
+  let controlRelay;
+  const controlConnections = new Set();
   try {
     await mkdir(codexHome, { mode: 0o700 });
     await writeFile(`${codexHome}/auth.json`, JSON.stringify({ OPENAI_API_KEY: syntheticKey }), { mode: 0o600 });
@@ -102,17 +103,22 @@ async function appServer(label, base, viaProxy, selectedTurn = false) {
         await sleep(100);
       } while (performance.now() < deadline);
       assert(listening, "Native app-server did not open its Unix socket");
-      await probeSelectedTurn(() => {
-        // Neither client receives provider credentials. The one native server
-        // owns auth and the transport for both independent connections.
-        const client = spawn(pin.path, ["app-server", "proxy", "--sock", socketPath],
-          { cwd: home, env: { PATH: env.PATH }, stdio: ["pipe", "pipe", "ignore"] });
-        client.on("error", () => {});
-        client.stdin.on("error", () => {});
-        clients.push(client);
-        return client;
-      }, { cwd: home, model: "gpt-5.4", modelProvider: provider, approvalPolicy: "never", sandbox: "read-only" });
-      assert.equal(clients.length, 2);
+      // The only TCP listener is loopback in a networkless fixture. Relay
+      // WebSocket bytes to the native Unix socket without exposing credentials.
+      controlRelay = createServer(socket => {
+        controlConnections.add(socket);
+        const upstream = createConnection(socketPath);
+        socket.on("close", () => { controlConnections.delete(socket); upstream.destroy(); });
+        socket.on("error", () => upstream.destroy());
+        upstream.on("error", () => socket.destroy());
+        upstream.on("close", () => socket.destroy());
+        socket.pipe(upstream).pipe(socket);
+      });
+      controlRelay.listen(0, "127.0.0.1");
+      await once(controlRelay, "listening");
+      await probeSelectedTurn(`ws://127.0.0.1:${controlRelay.address().port}`, {
+        cwd: home, model: "gpt-5.4", modelProvider: provider, approvalPolicy: "never", sandbox: "read-only",
+      });
     } else {
       send(child, { id: 1, method: "initialize", params: { clientInfo: { name: "fixture", version: "1" },
         capabilities: { experimentalApi: false, explicitGatewayOauth: true } } });
@@ -151,11 +157,12 @@ async function appServer(label, base, viaProxy, selectedTurn = false) {
       lines.close();
     }
   } finally {
-    await Promise.all([...clients, child].filter(process => process && process.exitCode === null && process.signalCode === null)
-      .map(async process => {
-        process.kill();
-        await once(process, "close").catch(() => {});
-      }));
+    for (const socket of controlConnections) socket.destroy();
+    controlRelay?.close();
+    if (child && child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      await once(child, "close").catch(() => {});
+    }
     await rm(home, { recursive: true, force: true });
   }
   const wire = Object.fromEntries(Object.entries(await diagnostic()).map(([key, value]) => [key, value - wireBefore[key]]));

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createInterface } from "node:readline";
+import { on, once } from "node:events";
 
 const earlier = "FIXTURE_PRIVATE_BEFORE";
 const approved = "FIXTURE_APPROVED_TURN";
@@ -8,17 +8,28 @@ const followup = "FIXTURE_PUBLIC_FOLLOWUP";
 const continued = "FIXTURE_PARENT_STILL_WRITABLE";
 const reply = "SYNTHETIC_CONTROLLED_RESULT";
 
-function client(child) {
-  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-  const frames = lines[Symbol.asyncIterator]();
+async function client(url) {
+  const socket = new WebSocket(url);
+  const signal = AbortSignal.timeout(60_000);
+  const messages = on(socket, "message", { signal, close: ["close", "error"] });
+  try {
+    await Promise.race([
+      once(socket, "open", { signal }),
+      once(socket, "error", { signal }).then(() => { throw new Error("Could not open the native app-server socket"); }),
+    ]);
+  } catch (error) {
+    await messages.return();
+    socket.close();
+    throw error;
+  }
   let nextId = 0;
   function send(method, params, id) {
-    child.stdin.write(JSON.stringify({ method, params, id }) + "\n");
+    socket.send(JSON.stringify({ method, params, id }));
   }
   async function receive() {
-    const { done, value } = await frames.next();
+    const { done, value } = await messages.next();
     assert(!done, "Native app-server ended before the expected frame");
-    return JSON.parse(value);
+    return JSON.parse(value[0].data);
   }
   async function request(method, params) {
     const id = ++nextId;
@@ -54,11 +65,11 @@ function client(child) {
     send("initialized", {});
   }
 
-  return { initialize, request, turn, close: () => lines.close() };
+  return { initialize, request, turn, close: () => socket.close() };
 }
 
-export async function probeSelectedTurn(openClient, params) {
-  const interactive = client(openClient());
+export async function probeSelectedTurn(url, params) {
+  const interactive = await client(url);
   let followUp;
   try {
     await interactive.initialize("fixture-terminal");
@@ -67,7 +78,7 @@ export async function probeSelectedTurn(openClient, params) {
     const approvedId = await interactive.turn(parent.id, approved);
     await interactive.turn(parent.id, later);
 
-    followUp = client(openClient());
+    followUp = await client(url);
     await followUp.initialize("fixture-follow-up");
     const { thread } = await followUp.request("thread/read", { threadId: parent.id, includeTurns: true });
     assert.equal(thread.id, parent.id);
