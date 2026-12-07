@@ -47,8 +47,10 @@ jobs:
           set -euo pipefail
           docker build --platform "$PLAYWRIGHT_PLATFORM" --target playwright-dependencies \
             --build-arg RUNNER_RELEASE_CACHE_DAY=2026-01-02 -f docker/runner.Dockerfile -t dev-agent-playwright:refreshed .
-          # The last filesystem layer in playwright-dependencies is the linked browser copy.
+          docker build --platform "$PLAYWRIGHT_PLATFORM" --target playwright-browser \
+            -f docker/runner.Dockerfile -t dev-agent-playwright:browser .
+          # The last filesystem layer in the browser stage is the Chromium payload.
           # AX workers cache layers by these uncompressed OCI digests.
-          browser_layer=$(docker image inspect dev-agent-playwright:refreshed | jq -er '.[0].RootFS.Layers[-1]')
-          docker image inspect dev-agent-playwright:fixture |
-            jq -e --arg digest "$browser_layer" '.[0].RootFS.Layers | index($digest) != null'
+          browser_layer=$(docker image inspect dev-agent-playwright:browser | jq -er '.[0].RootFS.Layers[-1]')
+          docker image inspect dev-agent-playwright:fixture dev-agent-playwright:refreshed |
+            jq -e --arg digest "$browser_layer" 'length == 2 and all(.[]; .RootFS.Layers | index($digest) != null)'
