@@ -79,7 +79,6 @@ function startTerminal(options, params, observer) {
   const { binary, socketPath, home } = options;
   const args = [binary, "--remote", `unix://${socketPath}`, "--no-alt-screen", "--cd", params.cwd,
     "-m", params.model, "--sandbox", "read-only", "--ask-for-approval", "never",
-    "-c", `projects.${JSON.stringify(params.cwd)}.trust_level="trusted"`,
     "-c", "check_for_update_on_startup=false", earlier];
   const terminal = spawn("script", ["-qefc", `stty cols 100 rows 30; exec ${args.map(shellQuote).join(" ")}`, "/dev/null"], {
     cwd: params.cwd, env: { HOME: home, CODEX_HOME: `${home}/.codex`, PATH: "/usr/local/bin:/usr/bin:/bin", TERM: "xterm-256color" },

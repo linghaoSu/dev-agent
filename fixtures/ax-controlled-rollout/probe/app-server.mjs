@@ -71,7 +71,14 @@ async function appServer(label, base, viaProxy, selectedTurn = false, nativeTerm
   try {
     await mkdir(codexHome, { mode: 0o700 });
     const terminalHome = `${home}/terminal-client`;
-    if (nativeTerminal) await mkdir(`${terminalHome}/.codex`, { mode: 0o700, recursive: true });
+    if (nativeTerminal) {
+      const terminalCodexHome = `${terminalHome}/.codex`;
+      await mkdir(terminalCodexHome, { mode: 0o700, recursive: true });
+      // This brand-new fixture workspace contains no checkout or user files.
+      const config = `[projects.${JSON.stringify(home)}]\ntrust_level = "trusted"\n`;
+      await writeFile(`${codexHome}/config.toml`, config, { mode: 0o600 });
+      await writeFile(`${terminalCodexHome}/config.toml`, config, { mode: 0o600 });
+    }
     await writeFile(`${codexHome}/auth.json`, JSON.stringify({ OPENAI_API_KEY: syntheticKey }), { mode: 0o600 });
     const env = { HOME: home, CODEX_HOME: codexHome, PATH: "/usr/local/bin:/usr/bin:/bin",
       OPENAI_BASE_URL: base, SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt", CODEX_API_KEY: syntheticKey,
@@ -85,7 +92,6 @@ async function appServer(label, base, viaProxy, selectedTurn = false, nativeTerm
     const transport = selectedTurn ? ["--listen", `unix://${socketPath}`] : ["--stdio"];
     const args = ["app-server", ...transport, "--disable", "multi_agent", "--disable", "plugins",
       "--disable", "remote_plugin", "--disable", "apps", "-c", "cli_auth_credentials_store=file", "-c", "check_for_update_on_startup=false"];
-    if (nativeTerminal) args.push("-c", `projects.${JSON.stringify(home)}.trust_level="trusted"`);
     const provider = viaProxy ? "openai" : "fixture";
     if (!viaProxy) args.push("-c", 'model_providers.fixture.name="Fixture"',
       "-c", `model_providers.fixture.base_url="${base}"`, "-c", 'model_providers.fixture.wire_api="responses"',
