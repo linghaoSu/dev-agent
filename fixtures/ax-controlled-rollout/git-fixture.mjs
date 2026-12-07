@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { createServer } from "node:http";
+import { createServer, request as forwardRequest } from "node:http";
 import { basename, join } from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
 
@@ -11,6 +11,10 @@ const repositories = join(root, "repositories");
 const projectPath = "synthetic/project";
 const origin = "http://git-fixture.ax-controlled-rollout.svc.cluster.local:8080";
 const route = `/${projectPath}.git`;
+const pairedGitPrefix = "/fixture/paired-session-git";
+const pairedHost = process.env.FIXTURE_SESSION_BRIDGE_HOST;
+const localConnection = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+let pairedPort;
 const env = { PATH: process.env.PATH, HOME: root,
   GIT_AUTHOR_NAME: "Synthetic Fixture", GIT_AUTHOR_EMAIL: "synthetic@example.com",
   GIT_COMMITTER_NAME: "Synthetic Fixture", GIT_COMMITTER_EMAIL: "synthetic@example.com",
@@ -30,6 +34,7 @@ git(working, "commit", "-m", "Synthetic change");
 const head = git(working, "rev-parse", "HEAD");
 const bare = join(repositories, route.slice(1));
 git(working, "clone", "--bare", working, bare);
+if (pairedHost) git(bare, "config", "http.receivepack", "true");
 git(bare, "update-ref", "refs/merge-requests/1/head", head);
 git(bare, "update-ref", "refs/merge-requests/2/head", head);
 const file = "example.ts";
@@ -84,6 +89,35 @@ const oauthJson = (reply, status, value) =>
 createServer(async (request, reply) => {
   const url = new URL(request.url, origin);
   if (process.env.FIXTURE_NATIVE_WEBTTY === "1") {
+    if (request.method === "POST" && url.pathname === "/fixture/paired-git-port") {
+      if (!pairedHost || pairedPort || !localConnection.has(request.socket.remoteAddress)) return reply.writeHead(403).end();
+      let suppliedPort = "";
+      for await (const chunk of request) {
+        suppliedPort += chunk.toString();
+        if (suppliedPort.length > 5) return reply.writeHead(413).end();
+      }
+      if (!/^\d{4,5}$/.test(suppliedPort) || Number(suppliedPort) < 1024 || Number(suppliedPort) > 65535) return reply.writeHead(400).end();
+      pairedPort = Number(suppliedPort);
+      return reply.writeHead(204).end();
+    }
+    if (pairedPort && url.pathname.startsWith(`${pairedGitPrefix}/`)) {
+      const forward = forwardRequest({ hostname: pairedHost, port: pairedPort, method: request.method,
+        path: url.pathname + url.search, timeout: 30_000, headers: request.headers }, response => {
+        reply.writeHead(response.statusCode ?? 502, response.headers);
+        response.pipe(reply);
+      });
+      forward.on("error", () => reply.destroy());
+      forward.on("timeout", () => forward.destroy());
+      request.on("error", () => forward.destroy());
+      reply.on("close", () => forward.destroy());
+      request.pipe(forward);
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/fixture/paired-git-result") {
+      let published = false;
+      try { published = git(bare, "rev-parse", "refs/heads/paired-session-git-proof") === head; } catch { /* No published ref yet. */ }
+      return oauthJson(reply, 200, { published });
+    }
     if (request.method === "POST" && /^\/api\/v4\/projects\/123\/merge_requests\/[12]\/notes$/.test(url.pathname)) {
       if (request.headers["private-token"] !== "synthetic-gitlab-key") return reply.writeHead(403).end();
       let bytes = 0;
@@ -151,9 +185,15 @@ createServer(async (request, reply) => {
   if (request.method === "GET" && supplied.has(url.pathname)) {
     return reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(supplied.get(url.pathname)));
   }
-  const permitted = request.method === "GET" && url.pathname === `${route}/info/refs` &&
-    url.searchParams.get("service") === "git-upload-pack" || request.method === "POST" && url.pathname === `${route}/git-upload-pack`;
-  if (!permitted) return reply.writeHead(404).end();
+  const info = request.method === "GET" && url.pathname === `${route}/info/refs`;
+  const upload = info && url.searchParams.get("service") === "git-upload-pack" || request.method === "POST" && url.pathname === `${route}/git-upload-pack`;
+  const receive = info && url.searchParams.get("service") === "git-receive-pack" || request.method === "POST" && url.pathname === `${route}/git-receive-pack`;
+  if (!upload && !receive) return reply.writeHead(404).end();
+  if (receive || request.headers["x-fixture-owned-git"] === "paired") {
+    const owner = request.headers.authorization === `Basic ${Buffer.from("oauth2:fixture-oauth-owner").toString("base64")}`;
+    const other = request.headers.authorization === `Basic ${Buffer.from("oauth2:fixture-oauth-other").toString("base64")}`;
+    if (!pairedPort || !localConnection.has(request.socket.remoteAddress) || !(owner || other) || (receive && !owner)) return reply.writeHead(403).end();
+  }
   const child = spawn("/usr/bin/git", ["http-backend"], { env: { ...env, REQUEST_METHOD: request.method,
     GIT_PROJECT_ROOT: repositories, GIT_HTTP_EXPORT_ALL: "1", PATH_INFO: url.pathname, QUERY_STRING: url.search.slice(1),
     CONTENT_TYPE: request.headers["content-type"] ?? "", CONTENT_LENGTH: request.headers["content-length"] ?? "",

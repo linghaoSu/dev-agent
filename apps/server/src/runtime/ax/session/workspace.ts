@@ -32,6 +32,7 @@ export async function prepareAxSessionWorkspace(input: {
   legacyImage?: string;
   resources?: import("@ci-agent/runner/src/ax/client.ts").AxTask["spec"]["resources"];
   config: AxWorkspaceInput["config"];
+  gitTransport?: true;
   identity?: AxWorkspaceInput["identity"];
   redactor: SecretRedactor;
   timeoutMs: number;
@@ -57,6 +58,7 @@ export async function prepareAxSessionWorkspace(input: {
   // A pending source read proves no native provisioning was attempted.
   const upload = previous && !pending?.sourceReadPending ? undefined : planAxSessionWorkspace(ref, stageId, {
     config: input.config, project: task.project, source, expectedHeadSha: task.headSha, identity: input.identity,
+    ...(input.gitTransport ? { gitTransport: true } : {}),
   });
   const row = await claimAxSessionRuntime(input.db, { ...identity,
     ...(upload ? { prepared: { backend: "ax" as const, revision: 0, phase: "prepared" as const,

@@ -6,6 +6,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
 
 import { createServerApp } from "../../apps/server/src/app.ts";
+import { AxOAuthSessions } from "../../apps/server/src/runtime/ax/session/oauth.ts";
+import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
+import { GIT_CREDENTIAL_PATH, SESSION_GIT_CREDENTIAL_GRANT_PREFIX, SESSION_GIT_TRANSPORT_GRANT_PREFIX } from "../../apps/server/src/git-credential-grant.ts";
+import { decrypt, requireEncryptionKey, parseEncryptionKey } from "../../apps/server/src/token-cipher.ts";
+import { pairedGitPrefix, startPairedGitTransport } from "./paired-git-transport.mts";
 import { axSessionExecutionId, axSessionSandboxName, readAxSessionCheckpoint } from "../../apps/server/src/runtime/ax/session/runtime.ts";
 import type { AppConfig } from "../../apps/server/src/config.ts";
 import type { CredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
@@ -23,6 +28,7 @@ import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import type { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
 import { isAxReadFileNotFoundError, readAxExecutionReceipt, type AxExecution } from "../../packages/runner/src/ax/execution.ts";
 import type { RunnerExecutionCheckpoint } from "../../packages/shared/src/types.ts";
+import type { AxSubstrateReader } from "../../packages/runner/src/ax/substrate-read.ts";
 
 type Backend = NonNullable<Awaited<ReturnType<typeof loadAxBackend>>>;
 type WireFrame = { type: string; data?: string; resize?: boolean; cols?: number; rows?: number; sequence?: number };
@@ -224,6 +230,7 @@ function openSocket(origin: string, pathname: string, cookies: string) {
 export async function verifyHostedWebtty(input: {
   config: AppConfig; taskId: string; hostGitLab: string; fixtureWire: string; backend: Backend; db: PrismaClient;
   store: PrismaTaskStore; queue: ReturnType<typeof createTaskQueue>; runner: DockerAgentRunner;
+  substrate: Pick<AxSubstrateReader, "getActor">;
   workspace: WorkspaceProvider; delivery: CredentialDelivery; workerFinished: () => boolean;
   prepareClaudeSource: () => Promise<string>;
 }) {
@@ -231,24 +238,38 @@ export async function verifyHostedWebtty(input: {
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   assert.equal(process.env.KUBECTL_CONTEXT, "kind-ax-data-cache");
   assert.equal(new URL(input.hostGitLab).hostname, "127.0.0.1");
+  const bridgeHost = process.env.FIXTURE_SESSION_BRIDGE_HOST;
+  assert(bridgeHost && /^(10[.]|172[.](1[6-9]|2[0-9]|3[01])[.]|192[.]168[.])[0-9.]+$/.test(bridgeHost));
   const config = { ...input.config, publicBaseUrl: "http://127.0.0.1", gitlabUrl: input.hostGitLab,
     gitlabOAuthClientId: "fixture-session-client", gitlabOAuthClientSecret: "fixture-session-secret",
     claudeExecutable: "/fixture-claude-not-installed",
     codegraphInitEnabled: true };
   const gitlab = new GitLabClient({ baseUrl: config.gitlabUrl, token: config.gitlabToken });
+  const userAuth = new GitLabUserAuth(config, store);
+  const key = requireEncryptionKey(parseEncryptionKey(config.gitlabUserTokenEncryptionKey));
+  const gitTransportBaseUrl = new URL(pairedGitPrefix, input.config.gitlabUrl).href;
+  const runtime = new AxOAuthSessions({ db, store, delivery, config: input.config, substrate: input.substrate,
+    guest: backend.worker.guest, client: backend.worker.client, gitTransportBaseUrl });
   const gates = { config, gitlab, store, cache: createCredentialResolverCache() };
   const sessions = new SessionManager(store, config, runner, input.workspace,
-    createCredentialAttributionResolver(gates), createCredentialScopeGateRunner(gates), delivery, backend.sessions);
-  const app = await createServerApp({ config, store, queue, runner, gitlabClient: gitlab, sessions,
+    createCredentialAttributionResolver(gates), createCredentialScopeGateRunner(gates), delivery, runtime);
+  const app = await createServerApp({ config, store, queue, runner, gitlabClient: gitlab, sessions, userAuth,
     credentialDelivery: delivery, launchGate: createTaskLaunchGate(gates) });
   app.log.level = "silent"; // OAuth callback query parameters never enter hosted job output.
   const sockets: ReturnType<typeof openSocket>[] = [];
+  let gitTransport: Awaited<ReturnType<typeof startPairedGitTransport>> | undefined;
   let opened: { id: string; gitlabUserId: number; createdAt: Date } | undefined;
   let expectedExit: { processId: string; task: { name: string; atespace: string } } | undefined;
   let expiringExecutions: Array<{ execution: AxExecution; processId?: string }> = [];
   const sealedExpiryResults = new Set<string>();
   const credentialOwners = new Map<string, NonNullable<NonNullable<ReturnType<typeof readAxSessionCheckpoint>["credentialGuest"]>["appServer"]>>();
   const credentialExits = new Set<string>();
+  const workspaceGrants = new Map<string, string>();
+  const verifiedPreparationFences = new Set<string>();
+  const requestGit = (grant: string, repo: string, service = "git-upload-pack") =>
+    fetch(`${input.hostGitLab}${pairedGitPrefix}/${repo}.git/info/refs?service=${service}`, {
+      headers: { authorization: `Basic ${Buffer.from(`oauth2:${grant}`).toString("base64")}` }, signal: AbortSignal.timeout(5_000),
+    });
   let wireBeforeInput: Partial<Record<(typeof wireCounters)[number], number>> | undefined;
   async function inspectModelWire() {
     const response = await fetch(`${input.fixtureWire}/diagnostics`, { signal: AbortSignal.timeout(3_000) });
@@ -290,6 +311,39 @@ export async function verifyHostedWebtty(input: {
   let terminalInput: { processId: string; task: { name: string; atespace: string } } | undefined;
   const inputWrites: Array<{ bytes: number; state: "sent" | "confirmed" | "failed" }> = [];
   const writeProcessInput = backend.worker.guest.writeProcessInput.bind(backend.worker.guest);
+  const writeFile = backend.worker.guest.writeFile.bind(backend.worker.guest);
+  backend.worker.guest.writeFile = async (...args: Parameters<typeof writeFile>) => {
+    if (opened && args[0].name === axSessionSandboxName(opened.id, opened.gitlabUserId) &&
+        args[1].includes(`/${axSessionExecutionId(opened.id, opened.gitlabUserId, "workspace")}/`) && args[1].endsWith("/prompt.txt")) {
+      const raw = Buffer.from(args[2]).toString("utf8");
+      const setup = JSON.parse(raw);
+      if (setup.gitTransport === true) {
+        const owner = await store.getGitLabUserCredential(opened.gitlabUserId);
+        assert(owner && !raw.includes(decrypt(owner.encryptedAccessToken, key)), "Workspace preparation received raw GitLab OAuth");
+        const grant = setup.config?.gitlabToken;
+        assert(typeof grant === "string" && grant.startsWith(SESSION_GIT_TRANSPORT_GRANT_PREFIX) &&
+          setup.config?.gitlabUrl === gitTransportBaseUrl, "Paired workspace preparation did not receive its fixed transport grant");
+        workspaceGrants.set(opened.id, grant);
+      }
+    }
+    return writeFile(...args);
+  };
+  const startProcess = backend.worker.guest.startProcess.bind(backend.worker.guest);
+  backend.worker.guest.startProcess = async (...args: Parameters<typeof startProcess>) => {
+    const session = opened;
+    const grant = session && workspaceGrants.get(session.id);
+    if (session && grant && args[0].name === axSessionSandboxName(session.id, session.gitlabUserId) &&
+        args[1].command[1] === "/opt/ci-agent/ax-execute.mjs" &&
+        args[1].command[3]?.endsWith(`/${axSessionExecutionId(session.id, session.gitlabUserId, "workspace")}`)) {
+      const read = await requestGit(grant, "synthetic/project");
+      assert.equal(read.status, 200, "The exact prepared workspace could not discover upload-pack");
+      await read.body?.cancel();
+      const write = await requestGit(grant, "synthetic/project", "git-receive-pack");
+      assert.equal(write.status, 403, "Workspace preparation accepted Git receive-pack");
+      verifiedPreparationFences.add(session.id);
+    }
+    return startProcess(...args);
+  };
   backend.worker.guest.writeProcessInput = async (...args: Parameters<typeof writeProcessInput>) => {
     if (args[1] !== terminalInput?.processId || !isDeepStrictEqual(args[0], terminalInput.task)) {
       return writeProcessInput(...args);
@@ -390,6 +444,11 @@ export async function verifyHostedWebtty(input: {
   try {
     const origin = await app.listen({ host: "127.0.0.1", port: 0 });
     config.publicBaseUrl = origin;
+    const liveGit = gitTransport = await startPairedGitTransport({ host: bridgeHost, hostGitLab: input.hostGitLab,
+      key, store, auth: userAuth, runtime });
+    const registered = await fetch(`${input.hostGitLab}/fixture/paired-git-port`, { method: "POST",
+      body: String(liveGit.port), signal: AbortSignal.timeout(5_000) });
+    assert.equal(registered.status, 204);
     const headers = { Origin: origin };
     const get = (url: string, cookie?: string) => fetch(new URL(url, origin), {
       redirect: "manual", headers: { ...headers, ...(cookie ? { Cookie: cookie } : {}) }, signal: AbortSignal.timeout(10_000),
@@ -493,6 +552,15 @@ export async function verifyHostedWebtty(input: {
 
     const first = attach(owner);
     const before = await resize(first, 112, 37);
+    const transportGrant = workspaceGrants.get(row.id);
+    assert(transportGrant && verifiedPreparationFences.has(row.id) && liveGit.evidence().reads > 1,
+      "Original workspace preparation did not use the read-only Git transport");
+    const wrongGrant = SESSION_GIT_CREDENTIAL_GRANT_PREFIX + transportGrant.slice(SESSION_GIT_TRANSPORT_GRANT_PREFIX.length);
+    for (const candidate of [transportGrant, wrongGrant]) {
+      const raw = await app.inject({ method: "GET", url: GIT_CREDENTIAL_PATH, headers: { authorization: `Bearer ${candidate}` } });
+      assert.equal(raw.statusCode, 401);
+    }
+    assert.equal((await requestGit(transportGrant, "synthetic/outside-session")).status, 403);
     const unauthorized = attach(other);
     assert.equal(await until("another developer refused", unauthorized.closeCode), 4403);
     first.close();
@@ -564,6 +632,13 @@ export async function verifyHostedWebtty(input: {
     assert.equal(liveProcess.processId, before.processId);
     assert.equal((await store.getSession(taskId))?.status, "OPEN");
     await submitPrompt("WEBTTY_FIXTURE_REQUEST_AFTER_LIVE_READ");
+    const gitBefore = liveGit.evidence();
+    await submitPrompt("WEBTTY_FIXTURE_REQUEST_GIT");
+    await until("stock Codex completed Git inside the original workspace", () => next.hasReply("WEBTTY_FIXTURE_GIT_SUCCESS") || undefined, 45_000);
+    assert(liveGit.evidence().reads > gitBefore.reads && liveGit.evidence().writes === gitBefore.writes + 1);
+    const gitReceipt = await fetch(`${input.hostGitLab}/fixture/paired-git-result`, { signal: AbortSignal.timeout(5_000) }).then(response => response.json());
+    assert.deepEqual(gitReceipt, { published: true });
+    console.log("WebTTY fixture: original paired Workspace used scoped Git for initial checkout, stock fetch and one push");
     console.log("WebTTY fixture: native rollout contained a completed synthetic turn while the same terminal remained writable");
     expectedExit = { task: after.execution.task, processId: after.processId };
     const close = await post("close", { sessionId: row.id });
@@ -594,6 +669,7 @@ export async function verifyHostedWebtty(input: {
       }, budgetMs);
     }
     await requireCleanup(row.id);
+    assert.equal((await requestGit(transportGrant, "synthetic/project")).status, 403);
     console.log("WebTTY fixture: separate signed-in workspace and credential Guests exited and retired");
     console.log("WebTTY fixture: authenticated task, pinned native PTY changed twice, same process on reconnect, native response and close verified");
 
@@ -652,7 +728,7 @@ export async function verifyHostedWebtty(input: {
       assert.equal(response.status, 409);
       assert.equal((await response.json()).reason, "cleanup_pending");
       await waitForReleasedClaim(interrupted.id);
-      assert((await backend.sessions.reconcile()).cleaned >= 1);
+      assert((await runtime.reconcile()).cleaned >= 1);
       assert.equal(await db.axSessionRuntime.count({ where: { sessionId: interrupted.id } }), 0);
       assert.equal(await backend.worker.client.getTask(checkpoint.execution.task), undefined);
     } finally {
@@ -712,7 +788,7 @@ export async function verifyHostedWebtty(input: {
     // This fixture embeds createServerApp without the production index.ts scheduler.
     // Reconcile once after the original owner finishes or its durable claim lapses.
     await waitForReleasedClaim(row.id);
-    expirySweep = await backend.sessions.reconcile();
+    expirySweep = await runtime.reconcile();
     await requireCleanup(row.id);
     assert.equal(inputWrites.length, beforeExpiredInput, "Expired terminal submitted input to the original Guest");
     assert.equal((await inspectModelWire()).webttyRequests, beforeExpiryRequests, "Expired terminal submitted a model request");
@@ -893,12 +969,14 @@ export async function verifyHostedWebtty(input: {
     backend.worker.guest.getProcess = getProcess;
     backend.worker.guest.stopProcess = stopProcess;
     backend.worker.guest.writeProcessInput = writeProcessInput;
+    backend.worker.guest.writeFile = writeFile;
+    backend.worker.guest.startProcess = startProcess;
     backend.worker.client.suspendTask = suspendTask;
     for (const socket of sockets) socket.terminate();
     try {
       if (opened && (await store.getSession(taskId))?.status === "OPEN") await sessions.close(taskId);
     } finally {
-      await app.close();
+      await Promise.all([app.close(), gitTransport?.close()]);
     }
   }
 }

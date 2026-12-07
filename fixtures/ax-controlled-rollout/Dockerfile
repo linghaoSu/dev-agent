@@ -14,7 +14,7 @@ RUN --mount=type=bind,source=pty-fixture,target=/run/pty-fixture \
         install -m 0755 /run/pty-fixture/ax-task-runner /usr/local/bin/ax-task-runner && \
         install -m 0644 /run/pty-fixture/ax-codex-session-server.mjs /run/pty-fixture/codex-controlled-image-pins.mjs /opt/ci-agent/; \
       fi && \
-      install -m 0644 /run/pty-fixture/ax-codex-session-relay.mjs /run/pty-fixture/ax-execute.mjs /opt/ci-agent/ && \
+      install -m 0644 /run/pty-fixture/ax-codex-session-relay.mjs /run/pty-fixture/ax-execute.mjs /run/pty-fixture/ax-workspace.mjs /opt/ci-agent/ && \
       node /opt/ci-agent/codex-controlled-image-pins.mjs --backend ax && \
       node -e 'const fs = require("node:fs"), crypto = require("node:crypto"); \
         const filename = "/opt/ci-agent/codex-controlled-image-pins.json"; \

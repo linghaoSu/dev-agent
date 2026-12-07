@@ -79,6 +79,11 @@ mkdir -p "$tmp/image/pty-fixture"
 if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
   install -m 0644 docker/ax-execute.mjs docker/ax-session-pty.mjs docker/ax-codex-session-server.mjs docker/ax-codex-session-relay.mjs \
     docker/codex-controlled-image-pins.mjs "$tmp/image/pty-fixture/"
+  node scripts/bundle-ax-workspace.mjs "$tmp/image/pty-fixture/ax-workspace.mjs"
+  node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
+  FIXTURE_SESSION_BRIDGE_HOST=$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")
+  [[ "$FIXTURE_SESSION_BRIDGE_HOST" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]
+  export FIXTURE_SESSION_BRIDGE_HOST
   # Keep the pinned Codex CLI from the base image and exercise this checkout's
   # real Guest image-read policy in the same WebTTY fixture.
   docker build --platform linux/amd64 --target guest-smoke -f docker/ax-runner.Dockerfile \
@@ -206,6 +211,7 @@ spec:
           command: ["node", "/opt/fixture/git-fixture.mjs"]
           env:
             - {name: FIXTURE_NATIVE_WEBTTY, value: "${FIXTURE_NATIVE_WEBTTY:-0}"}
+            - {name: FIXTURE_SESSION_BRIDGE_HOST, value: "${FIXTURE_SESSION_BRIDGE_HOST:-}"}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
           readinessProbe: {httpGet: {path: /receipt, port: $wire_receipt_port}}
           volumeMounts:

@@ -288,6 +288,16 @@ async function prepare(root: string, receipt: string): Promise<void> {
   }
   await chmod(workspace.workspacePath, 0o700);
   await assertPrivateDirectory(workspace.workspacePath);
+  if (input.gitTransport) {
+    // Setup uses the ordinary transient askpass. Stock Git inside the owned
+    // Workspace later sends the same opaque grant only to this transport URL.
+    const base = input.config.gitlabUrl.replace(/\/$/, "");
+    const basicGrant = Buffer.from(`oauth2:${input.config.gitlabToken}`).toString("base64");
+    await new Promise<void>((resolve, reject) => {
+      execFile("/usr/bin/git", ["config", "--local", "--replace-all", `http.${base}/.extraHeader`, `Authorization: Basic ${basicGrant}`],
+        { cwd: workspace.workspacePath, timeout: 5_000 }, error => error ? reject(new Error("AX scoped Git configuration failed")) : resolve());
+    });
+  }
   await writeFile(receipt, JSON.stringify({ version: 1, ...workspace }), { flag: "wx", mode: 0o600 });
 }
 

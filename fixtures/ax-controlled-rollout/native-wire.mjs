@@ -32,10 +32,11 @@ function stream(replyText = answer, responseModel = model) {
 }
 
 const rebaseCallId = "call_fixture_rebase";
-function rebaseToolStream(target) {
-  const item = { id: "fc_fixture_rebase", type: "function_call", name: "exec_command", call_id: rebaseCallId,
-    arguments: JSON.stringify({ cmd: `git rebase ${target}` }), status: "completed" };
-  const response = { id: "resp_fixture_rebase", object: "response", status: "completed", model, output: [item],
+const pairedGitCallId = "call_fixture_paired_git";
+function toolStream(command, callId, name) {
+  const item = { id: `fc_fixture_${name}`, type: "function_call", name: "exec_command", call_id: callId,
+    arguments: JSON.stringify({ cmd: command }), status: "completed" };
+  const response = { id: `resp_fixture_${name}`, object: "response", status: "completed", model, output: [item],
     usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } };
   return [
     { type: "response.created", response: { ...response, output: [] } },
@@ -165,6 +166,16 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
         wire.webttyRequests++;
         replyText = "WEBTTY_FIXTURE_RESPONSE";
       }
+      if (Array.isArray(parsed?.input) && requestText.includes("WEBTTY_FIXTURE_REQUEST_GIT")) {
+        const toolResult = parsed.input.findLast(item => item?.type === "function_call_output" && item.call_id === pairedGitCallId);
+        const latestUser = parsed.input.findLast(item => item?.role === "user");
+        if (toolResult && JSON.stringify(toolResult.output ?? "").includes("AX_PAIRED_GIT_DONE")) {
+          replyText = "WEBTTY_FIXTURE_GIT_SUCCESS";
+        } else if (!toolResult && latestUser?.content?.some(part => part.type === "input_text" && part.text === "WEBTTY_FIXTURE_REQUEST_GIT")) {
+          replyStream = toolStream("git fetch origin HEAD && git push origin HEAD:refs/heads/paired-session-git-proof && printf 'AX_PAIRED_GIT_DONE\\n'",
+            pairedGitCallId, "paired_git");
+        }
+      }
       if (requestText.includes("FIXTURE_PUBLIC_FOLLOWUP")) {
         wire.selectedTurnRequests++;
         if (requestText.includes("FIXTURE_APPROVED_TURN") && requestText.includes(answer) &&
@@ -185,7 +196,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
           replyText = "rebase 候选已准备: 本地变基已执行。";
         } else if (target && requestText.includes("The Worker publishes the verified source branch")) {
           wire.rebaseToolCalls++;
-          replyStream = rebaseToolStream(target);
+          replyStream = toolStream(`git rebase ${target}`, rebaseCallId, "rebase");
         }
       }
       if (parsed?.model === model) wire.postModelMatch++;

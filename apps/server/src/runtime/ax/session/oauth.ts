@@ -10,7 +10,7 @@ import type { AxSubstrateReader } from "@ci-agent/runner/src/ax/substrate-read.t
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
 import { axExecutionDirectory, planAxCredentialCodexServer, planAxInteractiveExecution, planAxRemoteCodexTerminal, uploadAxExecution, type AxExecution, type AxPrivateFile, readAxExecutionReceipt, recoverAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AppConfig } from "../../../config.ts";
-import { gitCredentialEnv, GIT_CREDENTIAL_GRANT_ENV, issueSessionGitCredentialGrant, SESSION_GIT_CREDENTIAL_GRANT_PREFIX,
+import { gitCredentialEnv, GIT_CREDENTIAL_GRANT_ENV, issueSessionGitCredentialGrant, issueSessionGitTransportGrant, SESSION_GIT_CREDENTIAL_GRANT_PREFIX,
   sessionGitRepositories, type SessionGitCredentialGrant } from "../../../git-credential-grant.ts";
 import { runnerCallbackBaseUrl } from "../../../provider-config.ts";
 import type { TaskStore } from "../../../store.ts";
@@ -109,6 +109,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
   constructor(private readonly deps: {
     db: PrismaClient; client: AxClient; guest: AxGuestClient; config: AppConfig; store: TaskStore;
     substrate?: Pick<AxSubstrateReader, "getActor">;
+    gitTransportBaseUrl?: string;
     /** Revokes this Session's per-Session proxy tokens (consolidation-plan-2026-11 1.6 C3); reading a token row stays on the store. */
     delivery: Pick<CredentialDelivery, "revoke">;
   }) {}
@@ -120,15 +121,30 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
   }
 
   async isGitCredentialGrantLive(grant: SessionGitCredentialGrant): Promise<boolean> {
+    const saved = await this.gitGrantCheckpoint(grant);
+    return saved?.phase === "running" && Boolean(saved.processId) && saved.execution.executionId === axSessionExecutionId(grant.sessionId, grant.gitlabUserId, "agent");
+  }
+
+  async isGitTransportGrantLive(grant: SessionGitCredentialGrant, write: boolean): Promise<boolean> {
+    if (!this.deps.gitTransportBaseUrl) return false;
+    const saved = await this.gitGrantCheckpoint(grant);
+    if (!saved) return false;
+    if (!write && saved.execution.executionId === axSessionExecutionId(grant.sessionId, grant.gitlabUserId, "workspace")) {
+      return !saved.sourceReadPending && ["starting", "running"].includes(saved.phase);
+    }
+    return saved.phase === "running" && Boolean(saved.processId) && saved.credentialGuest?.phase === "ready" &&
+      saved.credentialGuest.appServer?.phase === "running" &&
+      saved.execution.executionId === axSessionExecutionId(grant.sessionId, grant.gitlabUserId, "agent");
+  }
+
+  private async gitGrantCheckpoint(grant: SessionGitCredentialGrant) {
     const { db } = this.deps;
     const now = await databaseClock(db);
     const runtime = await db.axSessionRuntime.findFirst({ where: {
       sessionId: grant.sessionId, gitlabUserId: grant.gitlabUserId, runClaimUntil: { gt: now },
       session: { taskId: grant.taskId, gitlabUserId: grant.gitlabUserId, status: "OPEN", expiresAt: { gt: now } },
     }, select: { checkpointJson: true } });
-    if (!runtime) return false;
-    const saved = readAxSessionCheckpoint(runtime.checkpointJson);
-    return saved.phase === "running" && Boolean(saved.processId) && saved.execution.executionId === axSessionExecutionId(grant.sessionId, grant.gitlabUserId, "agent");
+    return runtime ? readAxSessionCheckpoint(runtime.checkpointJson) : undefined;
   }
 
   async readTerminalSize(taskId: string, gitlabUserId: number, sessionId?: string): Promise<{ cols: number; rows: number } | undefined> {
@@ -208,7 +224,19 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     } else {
       startupSignal.throwIfAborted();
       const launch = await measure("credential_resolution", () => input.resolveLaunch());
-      const redactor = createSecretRedactor(Object.values(launch.env));
+      let transport: { baseUrl: string; grant: string } | undefined;
+      const transportBaseUrl = this.deps.gitTransportBaseUrl;
+      if (transportBaseUrl && this.deps.substrate && input.task.agent === "codex" &&
+          (launch.actualProvider ?? "default") === "default" && launch.injection && ["oauth", "apiKey"].includes(launch.nativeMethod) &&
+          (launch.command.executable === undefined || launch.command.executable === "codex")) {
+        const session = await db.agentSession.findUniqueOrThrow({ where: { id: input.sessionId } });
+        const key = requireEncryptionKey(parseEncryptionKey(config.gitlabUserTokenEncryptionKey));
+        transport = { baseUrl: transportBaseUrl,
+          grant: issueSessionGitTransportGrant({ ...identity, projectId: input.task.project.id,
+            repositories: sessionGitRepositories(input.task), expiresAt: session.expiresAt.toISOString() }, key) };
+      }
+      const basicGrant = transport && Buffer.from(`oauth2:${transport.grant}`).toString("base64");
+      const redactor = createSecretRedactor([...Object.values(launch.env), ...(transport && basicGrant ? [transport.grant, basicGrant] : [])]);
       const historyScope = { taskId: input.task.id, gitlabUserId: input.user.id,
         provider: launch.actualProvider ?? "default", credentialId: launch.injection?.credentialId };
       const scopeKey = axHistoryArchiveKey(historyScope);
@@ -239,13 +267,14 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         atespace: config.ax!.atespace, image: config.ax!.image, resources: config.ax!.resources,
         workerOptIn: config.ax!.sessionWorkerOptIn,
         legacyImage: config.ax!.sessionLegacyImage,
-        config: { gitlabUrl: config.gitlabUrl, gitlabToken: input.user.accessToken,
-          gitlabUsername: input.user.username, defaultBranch: config.defaultBranch,
+        config: { gitlabUrl: transport?.baseUrl ?? config.gitlabUrl, gitlabToken: transport?.grant ?? input.user.accessToken,
+          gitlabUsername: transport ? "oauth2" : input.user.username, defaultBranch: config.defaultBranch,
           gitUserName: config.agentGitUserName, gitUserEmail: config.agentGitUserEmail,
           gitCoAuthorPolicy: config.agentGitCoAuthorPolicy },
         identity: resolveTaskGitIdentity(input.task, { name: config.agentGitUserName, email: config.agentGitUserEmail },
           actorIdentityFromOAuth(input.user, config.gitlabUrl)),
         redactor, timeoutMs: config.ax!.timeoutMs, signal: startupSignal, measure,
+        ...(transport ? { gitTransport: true } : {}),
         ...(input.task.agent === "codex" ? { beforeEnsure: (runOwner, signal, sourceCleanupHash) => measure("history", () => readBeforeEnsure(runOwner, signal, sourceCleanupHash)) } : {}) }));
       runOwner = workspace.runOwner;
       onOwned(runOwner);
@@ -260,11 +289,11 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
       const claim = { ...identity, runOwner };
       await this.assertProxyToken(input.task.id, identity, metadata.proxyTokenHash, metadata.injection?.credentialId);
       let previous = readAxSessionCheckpoint((await ownedAxSessionRuntime(db, claim, true)).checkpointJson);
-      const usePaired = this.deps.substrate !== undefined && metadata.agent === "codex" && metadata.actualProvider === "default"
-        && metadata.injection !== undefined && ["oauth", "apiKey"].includes(metadata.nativeMethod)
-        && (launch.command.executable === undefined || launch.command.executable === "codex")
-        && await measure("app_server_image", () => supportsAxSessionPairedAppServer(guest, previous, startupSignal));
+      const usePaired = transport !== undefined;
       if (usePaired) {
+        if (!await measure("app_server_image", () => supportsAxSessionPairedAppServer(guest, previous, startupSignal))) {
+          throw new Error("AX scoped Git workspace requires the pinned paired terminal image");
+        }
         const session = await db.agentSession.findUniqueOrThrow({ where: { id: input.sessionId } });
         pairedSessionDeadline = Math.min(session.expiresAt.getTime(), Date.parse(input.user.accessTokenExpiresAt));
         if (!(pairedSessionDeadline > Date.now())) throw new Error("AX Session is closed or expired");
@@ -317,7 +346,11 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         const env = { ...launch.env };
         for (const key of ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR", "CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) delete env[key];
         const gitKey = parseEncryptionKey(config.gitlabUserTokenEncryptionKey);
-        if (usePaired) delete env.GITLAB_TOKEN;
+        if (transport) {
+          delete env.GITLAB_TOKEN;
+          env.CI_AGENT_AX_GIT_TRANSPORT_GRANT = transport.grant;
+          env.CI_AGENT_AX_GIT_TRANSPORT_BASIC_TOKEN = basicGrant!;
+        }
         else if (gitKey) {
           const session = await db.agentSession.findUniqueOrThrow({ where: { id: input.sessionId } });
           const grant = issueSessionGitCredentialGrant({ ...identity, projectId: input.task.project.id,
