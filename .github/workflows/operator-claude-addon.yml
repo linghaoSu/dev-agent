@@ -44,6 +44,19 @@ jobs:
             bash scripts/build-nightly-claude-addon.sh "$RELEASE_TAG" "$backend" \
               "$ADDON_REPOSITORY" "claude-addon-$backend.json"
           done
+      - name: Verify the published digests without registry credentials
+        run: |
+          set -euo pipefail
+          unset DOCKER_AUTH_CONFIG
+          docker_config="$(mktemp -d)"
+          trap 'rm -rf -- "$docker_config"' EXIT
+          printf '{"auths":{"ghcr.io":{}}}\n' > "$docker_config/config.json"
+          export BUILDX_CONFIG="$docker_config/buildx"
+          mkdir "$BUILDX_CONFIG"
+          for backend in docker ax; do
+            image="$(jq -er .image "claude-addon-$backend.json")"
+            docker --config "$docker_config" buildx imagetools inspect "$image" >/dev/null
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: claude-addon-verified-digests
