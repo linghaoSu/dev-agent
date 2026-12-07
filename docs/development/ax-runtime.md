@@ -27,6 +27,10 @@ For a controlled Codex startup that fails before the first execution checkpoint,
 
 For deployment cache prewarming, use a dedicated SandboxConfig labeled
 `ate.dev/deployment-prewarm: "true"` with the pinned Runner digest as its image.
+For a private Runner image, mount a read-only Docker `config.json` in the
+atelet container and set `DOCKER_CONFIG` to its directory. The node cache uses
+that pull credential during prewarming and when it has to refill the cache.
+Keep the configuration on atelet so task containers cannot read it.
 On workers that include the deployment prewarm patch, a pull initiated by
 that config has no fixed total deadline. The worker can check on it periodically
 while the same pull continues. Its lifetime ends when the prewarm request
