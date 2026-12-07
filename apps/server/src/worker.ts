@@ -1661,9 +1661,7 @@ export class Worker {
           ? inheritedHistory?.pin ?? await this.preparation.codexGatewayHistory?.prepare(injection.credentialId, { taskId: executionTask.id }) : undefined;
         const historyMount = gatewayHistory && codexGatewayHistoryMount(this.config, gatewayHistory.sessionsHostPath);
         if (gatewayHistory) releaseHistory = () => gatewayHistory.release({ kind: "stopped" });
-        codexHistoryDir = gatewayHistory?.home ?? codexHistoryDirForRun(this.config, injection, {
-          retained: Boolean(executionTask.containerId),
-        });
+        codexHistoryDir = gatewayHistory?.home ?? codexHistoryDirForRun(injection);
         // 条件是「credentialId 已盖印」：无闸门结果的未接线路径该字段可能为空，整段不执行。
         // native 任务不经代理，给它签令牌只会留下永不使用的行。
         const proxyCredentialId = providerResolvedFromTask(executionTask)?.credentialId;
@@ -3919,8 +3917,6 @@ export class Worker {
       task,
       resolveCredentialAttribution: this.preparation.resolveCredentialAttribution,
       getCredential: (id) => this.store.getCredential(id),
-      // 与 buildRunnerOptions 里选 runnerVolumeMountsForMergeRequestLifecycle 的判据逐字相同。
-      retained: Boolean(task.containerId),
     });
     // 上一次的凭证从它自己的落盘结果读：那条任务早已跑完并盖印。
     const previousCredentialId = await this.previousRunCredentialId(previous);
