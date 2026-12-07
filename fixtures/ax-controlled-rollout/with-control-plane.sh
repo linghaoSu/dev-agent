@@ -152,6 +152,7 @@ docker run --pull=never --rm --network none --read-only --cap-drop ALL \
   --mount "type=bind,source=$tmp/native-wire.pem,target=/run/fixture/leaf.pem,readonly" \
   --mount "type=bind,source=$tmp/native-wire.key,target=/run/fixture/leaf.key,readonly" \
   --mount "type=bind,source=$fixture_source,target=/opt/fixture,readonly" \
+  --mount "type=bind,source=$(pwd)/packages/runner/src/agents/codex-completed-turn.ts,target=/opt/runner/codex-completed-turn.ts,readonly" \
   "$AX_RUNNER_IMAGE" /opt/fixture/probe/app-server.mjs
 
 

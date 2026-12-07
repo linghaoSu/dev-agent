@@ -36,26 +36,16 @@ function taskWithCredential(credentialId?: string): Task {
 
 describe("codexHistoryDirForRun", () => {
   it("returns no directory at all in enforce when no credential was resolved", () => {
-    expect(codexHistoryDirForRun(enforce, undefined)).toBeUndefined();
+    expect(codexHistoryDirForRun(undefined)).toBeUndefined();
   });
 
   it("returns the credential directory actually mounted for this run", () => {
-    expect(codexHistoryDirForRun(enforce, injection)).toBe("/srv/credentials/cred-a");
+    expect(codexHistoryDirForRun(injection)).toBe("/srv/credentials/cred-a");
   });
 
   it("returns undefined for a copilot route with no server dir instead of falling back", () => {
     const copilot: CredentialInjection = { credentialId: "cred-c", agent: "codex", method: "copilot" };
-    expect(codexHistoryDirForRun(enforce, copilot)).toBeUndefined();
-  });
-
-  it("narrows a retained MR container to the mounted credential dir once the caller is wired", () => {
-    // 接线后（injection 对象存在）retained 容器只挂这一条凭证目录，历史也只能从它读。
-    expect(codexHistoryDirForRun(enforce, injection, { retained: true })).toBe("/srv/credentials/cred-a");
-    // copilot 路由零凭证挂载：没有可读目录，而不是回落全局目录。
-    const copilot: CredentialInjection = { credentialId: "cred-c", agent: "codex", method: "copilot" };
-    expect(codexHistoryDirForRun(enforce, copilot, { retained: true })).toBeUndefined();
-    // 未接线的 retained 调用点仍三目录全挂，读全局目录。
-    expect(codexHistoryDirForRun(enforce, undefined, { retained: true })).toBe("/srv/codex-home");
+    expect(codexHistoryDirForRun(copilot)).toBeUndefined();
   });
 });
 
@@ -107,12 +97,6 @@ describe("resolveCodexHistoryDir", () => {
       task: taskWithCredential("cred-a"),
       getCredential: () => Promise.reject(new Error("db down")),
     })).resolves.toEqual({ dir: undefined, credentialId: undefined });
-    await expect(resolveCodexHistoryDir({
-      config: enforce,
-      task: taskWithCredential("cred-a"),
-      retained: true,
-      getCredential: () => Promise.reject(new Error("db down")),
-    })).resolves.toEqual({ dir: undefined, credentialId: undefined });
   });
 
   it("reads no directory at all when the failure is a decided rejection, not an outage", async () => {
@@ -134,8 +118,7 @@ describe("resolveCodexHistoryDir", () => {
     // 上下文复用阶段会自行解析 injection，随后容器也按它收窄挂载，两处必须同源。
     await expect(resolveCodexHistoryDir({
       config: enforce,
-      task: taskWithCredential("cred-a"),
-      retained: true,
+      task: { ...taskWithCredential("cred-a"), containerId: "ci-agent-mr-1" },
       getCredential,
     })).resolves.toEqual({ dir: "/srv/credentials/cred-a", credentialId: "cred-a" });
   });
@@ -148,12 +131,11 @@ describe("resolveCodexHistoryDir", () => {
     })).resolves.toEqual({ dir: undefined, credentialId: undefined });
   });
 
-  it("keeps the retained decided-rejection fallback on the mounted global directory", async () => {
+  it("skips native history for a retained task when the scoped directory is invalid", async () => {
     await expect(resolveCodexHistoryDir({
       config: enforce,
-      task: taskWithCredential("cred-a"),
-      retained: true,
+      task: { ...taskWithCredential("cred-a"), containerId: "ci-agent-mr-1" },
       getCredential: () => Promise.reject(new InvalidCredentialStorageDirError("bad dir")),
-    })).resolves.toEqual({ dir: "/srv/codex-home", credentialId: undefined });
+    })).resolves.toEqual({ dir: undefined, credentialId: undefined });
   });
 });

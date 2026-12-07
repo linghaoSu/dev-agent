@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { on, once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
+import { projectCodexCompletedTurn } from "/opt/runner/codex-completed-turn.ts";
 
 const earlier = "FIXTURE_PRIVATE_BEFORE";
 const approved = "FIXTURE_APPROVED_TURN";
@@ -163,18 +164,13 @@ export async function probeSelectedTurn(url, params, terminalOptions) {
     followUp = await client(url);
     await followUp.initialize("fixture-follow-up");
     const { data } = await followUp.request("thread/turns/list", { threadId: parentId, limit: 4, itemsView: "full" });
-    const selected = data.find(item => item.id === approvedId);
-    assert.equal(selected?.status, "completed");
-    const requestItems = selected.items.filter(item => item.type === "userMessage");
-    const answerItems = selected.items.filter(item => item.type === "agentMessage");
-    assert.equal(requestItems.length, 1);
-    const text = requestItems[0].content.filter(part => part.type === "text").map(part => part.text).join("\n");
-    const answer = answerItems.at(-1)?.text;
-    assert(text === approved && answer === reply, "The selected turn did not contain the expected text and answer");
+    const approvedTurn = projectCodexCompletedTurn(data, approvedId);
+    assert(approvedTurn?.text === approved && approvedTurn.answer === reply,
+      "The selected turn did not contain the expected text and answer");
 
     const { thread: isolated } = await followUp.request("thread/start", { ...params, ephemeral: true });
     assert.notEqual(isolated.id, parentId);
-    await followUp.turn(isolated.id, JSON.stringify({ question: followup, approvedTurn: { text, answer } }));
+    await followUp.turn(isolated.id, JSON.stringify({ question: followup, approvedTurn }));
     if (terminal) await terminal.turn(continued);
     else await interactive.turn(parentId, continued);
   } finally {

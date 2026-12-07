@@ -7,7 +7,8 @@ import Fastify from "fastify";
 import ts from "typescript";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { assertAxLaunchWithholdsSecrets, runTaskAxProviderAgent, taskAxAgentExecutionId } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
+import { assertLaunchWithholdsSecrets } from "../apps/server/src/runtime/launch-secrets.ts";
+import { runTaskAxProviderAgent, taskAxAgentExecutionId } from "../apps/server/src/runtime/ax/execution/ax-task-agent.ts";
 import { AX_WORKSPACE_ROOT } from "../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
@@ -482,25 +483,25 @@ describe("runTaskAxProviderAgent", () => {
   });
 });
 
-describe("assertAxLaunchWithholdsSecrets", () => {
+describe("assertLaunchWithholdsSecrets", () => {
   it("ignores blank withheld values", () => {
-    expect(() => assertAxLaunchWithholdsSecrets({ env: { A: "value" } }, ["", "  "])).not.toThrow();
+    expect(() => assertLaunchWithholdsSecrets({ env: { A: "value" } }, ["", "  "])).not.toThrow();
   });
 
   it("finds a long secret anywhere in the launch", () => {
     const key = "long-upstream-key-0123456789";
-    expect(() => assertAxLaunchWithholdsSecrets({ env: { A: `Bearer ${key}` } }, [key])).toThrow("would hand an upstream secret");
-    expect(() => assertAxLaunchWithholdsSecrets({ codexConfigOverrides: [`x.base_url=https://h/?k=${key}`] }, [key])).toThrow();
-    expect(() => assertAxLaunchWithholdsSecrets({ privateFiles: [{ path: "f", content: `k=${key}` } as never] }, [key])).toThrow();
+    expect(() => assertLaunchWithholdsSecrets({ env: { A: `Bearer ${key}` } }, [key])).toThrow("would hand an upstream secret");
+    expect(() => assertLaunchWithholdsSecrets({ codexConfigOverrides: [`x.base_url=https://h/?k=${key}`] }, [key])).toThrow();
+    expect(() => assertLaunchWithholdsSecrets({ privateFiles: [{ content: `k=${key}` }] }, [key])).toThrow();
   });
 
   it("compares a short secret (e.g. a gateway key `test`) as a whole field, so a model name sharing it does not refuse the launch", () => {
     const launch = { env: { ANTHROPIC_MODEL: "test-model", ANTHROPIC_API_KEY: "ci-agent-task-token" },
       codexConfigOverrides: ["model=test-model"], extraArgs: ["--model", "ci-agent-custom/test-model"] };
-    expect(() => assertAxLaunchWithholdsSecrets(launch, ["test"])).not.toThrow();
-    expect(() => assertAxLaunchWithholdsSecrets({ env: { ANTHROPIC_API_KEY: "test" } }, ["test"])).toThrow("would hand an upstream secret");
-    expect(() => assertAxLaunchWithholdsSecrets({ codexConfigOverrides: ["model_providers.x.api_key=test"] }, ["test"])).toThrow();
-    expect(() => assertAxLaunchWithholdsSecrets({ extraArgs: ["test"] }, ["test"])).toThrow();
+    expect(() => assertLaunchWithholdsSecrets(launch, ["test"])).not.toThrow();
+    expect(() => assertLaunchWithholdsSecrets({ env: { ANTHROPIC_API_KEY: "test" } }, ["test"])).toThrow("would hand an upstream secret");
+    expect(() => assertLaunchWithholdsSecrets({ codexConfigOverrides: ["model_providers.x.api_key=test"] }, ["test"])).toThrow();
+    expect(() => assertLaunchWithholdsSecrets({ extraArgs: ["test"] }, ["test"])).toThrow();
   });
 });
 

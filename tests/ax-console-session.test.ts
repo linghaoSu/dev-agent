@@ -4,7 +4,7 @@ import WebSocket from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServerApp } from "../apps/server/src/app.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
-import type { AxOAuthSessionAdapter } from "../apps/server/src/runtime/ax/session/oauth.ts";
+import type { InteractiveSessionRuntime } from "../apps/server/src/ports/interactive-session-runtime.ts";
 import { GitLabUserAuth, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
@@ -57,7 +57,7 @@ async function fixture(overrides: Partial<AppConfig> = {}, options: { adapter?: 
   const process = new Process(), runner = { startInteractive: vi.fn() } as unknown as AgentRunner;
   const proxy = createProxyTaskTokenService(store);
   const start = vi.fn(async () => ({ process, redactor: createSecretRedactor([]) }));
-  const readTerminalSize = vi.fn<NonNullable<AxOAuthSessionAdapter["readTerminalSize"]>>()
+  const readTerminalSize = vi.fn<NonNullable<InteractiveSessionRuntime["readTerminalSize"]>>()
     .mockResolvedValue(undefined);
   const sessions = createEnforceSessionManager(store, cfg, runner, undefined, undefined, undefined, proxy,
     options.adapter === false ? undefined : { start, readTerminalSize });

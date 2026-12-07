@@ -17,7 +17,24 @@ RUN go vet ./... \
   && go build -trimpath -mod=vendor -o /out/ci-agent-goindex . \
   && /out/ci-agent-goindex version
 
-FROM ${DOCKERHUB_MIRROR}library/node:26-bookworm-slim AS runner-base
+# Build the pinned browser files independently of the daily Debian package refresh.
+FROM ${DOCKERHUB_MIRROR}library/node:26-bookworm-slim AS playwright-package
+ARG NPM_REGISTRY=https://registry.npmjs.org
+COPY docker/playwright-runtime/package.json docker/playwright-runtime/package-lock.json /opt/ci-agent/playwright/
+RUN set -eu; \
+  cache="$(mktemp -d)"; \
+  trap 'rm -rf "$cache"' EXIT; \
+  npm_config_registry="$NPM_REGISTRY" npm ci --prefix /opt/ci-agent/playwright --omit=dev --ignore-scripts --no-audit --no-fund --cache "$cache"
+
+FROM playwright-package AS playwright-browser
+# Validate host dependencies in the final offline browser smoke. The download
+# stage only installs the browser and normalizes extraction timestamps.
+RUN PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1 PLAYWRIGHT_BROWSERS_PATH=/opt/ci-agent/playwright/browsers \
+  node /opt/ci-agent/playwright/node_modules/playwright-core/cli.js install --no-shell --no-progress chromium \
+  && find /opt/ci-agent/playwright/browsers -exec touch -h -d @0 {} + \
+  && touch -d @0 /opt/ci-agent/playwright
+
+FROM playwright-browser AS runner-base
 
 # Each ARG is declared right before the first step that uses it. An ARG's value
 # is part of the cache key of every RUN after its declaration, so declaring the
@@ -55,20 +72,9 @@ RUN set -eux; \
   corepack enable; \
   corepack prepare pnpm@10.33.4 --activate
 
-# The browser session uses this private installation and full headless Chromium.
-# Keep the shared dependency layer independent of the session helper's source.
 FROM runner-base AS playwright-dependencies
-COPY docker/playwright-runtime/package.json docker/playwright-runtime/package-lock.json /opt/ci-agent/playwright/
-RUN set -eu; \
-  cache="$(mktemp -d)"; \
-  trap 'rm -rf "$cache"' EXIT; \
-  npm ci --prefix /opt/ci-agent/playwright --omit=dev --ignore-scripts --no-audit --no-fund --cache "$cache"
-# AX image preparation can reuse completed layers after an unpack timeout.
-# Keep system packages and the large browser download in separate layers.
 RUN node /opt/ci-agent/playwright/node_modules/playwright-core/cli.js install-deps chromium \
   && rm -rf /var/lib/apt/lists/*
-RUN PLAYWRIGHT_BROWSERS_PATH=/opt/ci-agent/playwright/browsers \
-  node /opt/ci-agent/playwright/node_modules/playwright-core/cli.js install --no-shell --no-progress chromium
 LABEL io.dev-agent.playwright.version="1.65.2" \
   io.dev-agent.playwright.chromium.version="159.0.8154.6"
 

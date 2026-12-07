@@ -2,9 +2,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { isDeepStrictEqual } from "node:util";
 import type { PrismaClient } from "@prisma/client";
-import { InteractiveExecutableUnavailableError, type InteractiveProcessHandle } from "@ci-agent/runner";
-import { createSecretRedactor, type SecretRedactor, type Task } from "@ci-agent/shared";
-import { buildRunnerCommand, type RunnerCommandOptions } from "@ci-agent/runner/src/commands.ts";
+import { InteractiveExecutableUnavailableError } from "@ci-agent/runner";
+import { createSecretRedactor, type Task } from "@ci-agent/shared";
+import { buildRunnerCommand } from "@ci-agent/runner/src/commands.ts";
 import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
 import { axExecutionDirectory, planAxInteractiveExecution, uploadAxExecution, type AxExecution, type AxPrivateFile, recoverAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
@@ -13,6 +13,7 @@ import type { TaskStore } from "../../../store.ts";
 import type { CredentialDelivery } from "../../../credential-delivery.ts";
 import type { CredentialInjection } from "../../../credential-injection.ts";
 import type { AuthenticatedGitLabUser } from "../../../http/gitlab-user-auth.ts";
+import type { InteractiveSessionLaunch, InteractiveSessionRuntime } from "../../../ports/interactive-session-runtime.ts";
 import { actorIdentityFromOAuth, resolveTaskGitIdentity } from "../../../actor-identity.ts";
 import { prepareAxSessionWorkspace, type AxSessionWorkspacePhase } from "./workspace.ts";
 import { axSessionExecutionId, claimAxSessionRuntime, ownedAxSessionRuntime, ownedAxSessionCleanupRuntime, ownedClosedAxSessionRuntime, readAxSessionCheckpoint, confirmedAxSessionTerminalSize, isPreparedAxSessionWorkspace,
@@ -48,27 +49,11 @@ function stagedSourceBinding(source: Task, scope: AxHistoryArchiveScope, session
     sourceHash: createHash("sha256").update(JSON.stringify(axSessionHistorySourceBinding(source))).digest("hex") };
 }
 
-export interface AxSessionLaunch {
-  env: Record<string, string>;
-  actualProvider?: "default" | "copilot" | "custom";
-  proxyTokenHash?: string;
-  injection?: CredentialInjection;
-  nativeMethod: "apiKey" | "oauth" | "unknown";
-  command: Pick<RunnerCommandOptions, "executable" | "extraArgs" | "codexConfigOverrides">;
-}
-export interface AxOAuthSessionAdapter {
-  readTerminalSize?(taskId: string, gitlabUserId: number, sessionId?: string): Promise<{ cols: number; rows: number } | undefined>;
-  start(input: { task: Task; sessionId: string; user: AuthenticatedGitLabUser; signal: AbortSignal;
-    resolveLaunch: () => Promise<AxSessionLaunch> }): Promise<{ process: InteractiveProcessHandle; redactor: SecretRedactor; logsPersisted?: boolean;
-      /** Local observer drain only; must not stop, close or release the Session. */
-      detach?: () => Promise<void> }>;
-}
-
 interface Metadata {
   sessionId: string; gitlabUserId: number;
   agent: Task["agent"];
-  nativeMethod: AxSessionLaunch["nativeMethod"];
-  actualProvider?: AxSessionLaunch["actualProvider"];
+  nativeMethod: InteractiveSessionLaunch["nativeMethod"];
+  actualProvider?: InteractiveSessionLaunch["actualProvider"];
   proxyTokenHash?: string;
   injection?: CredentialInjection;
   archive?: Omit<AxHistoryArchiveBinding, "execution">;
@@ -101,7 +86,7 @@ export async function measureAxSessionStartupPhase<T>(phase: AxSessionStartupPha
 export const axSessionSandboxImages = (config: AppConfig) => ({ image: config.ax!.image, legacyImage: config.ax!.sessionLegacyImage });
 
 /** User sessions own their route and checkpoints; business Task metadata is read-only. */
-export class AxOAuthSessions implements AxOAuthSessionAdapter {
+export class AxOAuthSessions implements InteractiveSessionRuntime {
   constructor(private readonly deps: {
     db: PrismaClient; client: AxClient; guest: AxGuestClient; config: AppConfig; store: TaskStore;
     /** Revokes this Session's per-Session proxy tokens (consolidation-plan-2026-11 1.6 C3); reading a token row stays on the store. */
@@ -118,7 +103,7 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
     return confirmedAxSessionTerminalSize(readAxSessionCheckpoint(runtime.checkpointJson));
   }
 
-  async start(input: Parameters<AxOAuthSessionAdapter["start"]>[0]) {
+  async start(input: Parameters<InteractiveSessionRuntime["start"]>[0]) {
     let owner: string | undefined;
     const timings: AxSessionStartupTiming[] = [];
     const started = performance.now();
@@ -148,7 +133,7 @@ export class AxOAuthSessions implements AxOAuthSessionAdapter {
     }
   }
 
-  private async startOwned(input: Parameters<AxOAuthSessionAdapter["start"]>[0], onOwned: (owner: string) => void,
+  private async startOwned(input: Parameters<InteractiveSessionRuntime["start"]>[0], onOwned: (owner: string) => void,
     measure: <T>(phase: AxSessionStartupPhase, operation: () => T | Promise<T>) => Promise<T>) {
     const { db, client, guest, config, store } = this.deps;
     const startupAbort = new AbortController();

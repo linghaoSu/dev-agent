@@ -164,38 +164,22 @@ describe("R1 标签与本次解析不一致 → attach 拒绝复用", () => {
 
 // ====================================================================== R2
 
-describe("R2 无凭证标签的老容器 → 仍复用，但本次不按凭证记账", () => {
-  it.each([["空标签集", {}], ["完全没有标签", undefined]] as const)(
-    "%s：复用容器、不写 credential_used、不盖归属",
-    async (_name, labels) => {
-      // enforce 开关打开那天，切换前建出的在途容器一条标签也没有。把「无标签」
-      // 判成 mismatch 会把每个在途 MR 都赶到临时容器上。
-      const store = await seedStore();
-      const task = await store.createTask(sessionTaskInput());
-      const runner = interactiveRunner(labels);
-      const sessions = new SessionManager(
-        store,
-        baseConfig(),
-        runner,
-        undefined,
-        undefined,
-        gateFor(store),
-      );
+describe("R2 凭证标签与本次解析一致 → 复用并按凭证记账", () => {
+  it("复用容器并记录实际凭证", async () => {
+    const store = await seedStore();
+    const task = await store.createTask(sessionTaskInput());
+    const runner = interactiveRunner({ "ci-agent.credential-id": CREDENTIAL_ID });
+    const sessions = new SessionManager(store, baseConfig(), runner, undefined, undefined, gateFor(store));
 
-      await sessions.open(task);
-
+    await sessions.open(task);
+    try {
       expect(interactiveCall(runner)?.containerName).toBe(CONTAINER);
-      // 容器里挂的仍是切换前的全局目录，与本次解析出的凭证无关：这段窗口刻意
-      // 表现为「无凭证记录」，而不是记到某个 owner 头上。
       expect((await store.listAuditEvents({ taskId: task.id }))
-        .some((event) => event.action === "credential_used")).toBe(false);
-      expect((await store.getTask(task.id))?.payload as Record<string, unknown>)
-        .not.toHaveProperty("providerResolved");
-      expect((await store.getLogs(task.id)).map((log) => log.message).join("\n"))
-        .toContain("凭证作用域启用之前");
+        .some((event) => event.action === "credential_used" && event.credentialId === CREDENTIAL_ID)).toBe(true);
+    } finally {
       await sessions.close(task.id);
-    },
-  );
+    }
+  });
 });
 
 // ====================================================================== R3

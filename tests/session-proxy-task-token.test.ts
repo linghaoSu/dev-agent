@@ -1,5 +1,5 @@
 import { createSecretRedactor } from "../packages/shared/src/secret-redaction.ts";
-import type { AxOAuthSessionAdapter, AxSessionLaunch } from "../apps/server/src/runtime/ax/session/oauth.ts";
+import type { InteractiveSessionRuntime, InteractiveSessionLaunch } from "../apps/server/src/ports/interactive-session-runtime.ts";
 import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -215,9 +215,9 @@ describe("#82 !121 R2：交互会话的每任务代理令牌", () => {
     const task = await store.createTask({ ...sessionTaskInput(), workspacePath: undefined });
     const tokens = createProxyTaskTokenService(store);
     const business = await tokens.issue({ taskId: task.id, credentialId: CREDENTIAL_ID });
-    let launch: AxSessionLaunch | undefined;
+    let launch: InteractiveSessionLaunch | undefined;
     const process = new FakeInteractiveProcess();
-    const adapter: AxOAuthSessionAdapter = { start: async input => {
+    const adapter: InteractiveSessionRuntime = { start: async input => {
       launch = await input.resolveLaunch();
       if (ambiguous) throw Object.assign(new Error("synthetic lost AX acknowledgement"), { axSessionRuntimeRetained: true });
       return { process, redactor: createSecretRedactor(Object.values(launch.env)) };
@@ -251,8 +251,8 @@ describe("#82 !121 R2：交互会话的每任务代理令牌", () => {
       const tokens = createProxyTaskTokenService(store);
       const config = baseConfig({ runnerBackend: "docker", axProjects: [String(PROJECT_ID)],
         providerProxyLegacyToken: false, ...oauthConfigOverrides() });
-      let launch: AxSessionLaunch | undefined;
-      const adapter: AxOAuthSessionAdapter = { start: async input => {
+      let launch: InteractiveSessionLaunch | undefined;
+      const adapter: InteractiveSessionRuntime = { start: async input => {
         launch = await input.resolveLaunch();
         return { process: new FakeInteractiveProcess(), redactor: createSecretRedactor(Object.values(launch.env)) };
       } };
@@ -314,8 +314,8 @@ describe("#82 !121 R2：交互会话的每任务代理令牌", () => {
       const tokens = createProxyTaskTokenService(store);
       const config = baseConfig({ runnerBackend: "docker", axProjects: [String(PROJECT_ID)], providerProxyLegacyToken: false,
         ...oauthConfigOverrides(), ax: { httpProxy: "http://proxy:3128" } as AppConfig["ax"] });
-      let launch: AxSessionLaunch | undefined;
-      const adapter: AxOAuthSessionAdapter = { start: async input => {
+      let launch: InteractiveSessionLaunch | undefined;
+      const adapter: InteractiveSessionRuntime = { start: async input => {
         launch = await input.resolveLaunch();
         return { process: new FakeInteractiveProcess(), redactor: createSecretRedactor(Object.values(launch.env)) };
       } };
@@ -359,8 +359,8 @@ describe("#82 !121 R2：交互会话的每任务代理令牌", () => {
       winner = await tokens.issue({ taskId: task.id, credentialId: CREDENTIAL_ID, rotate: false,
         session: { id: session.id, gitlabUserId: user.id, accessTokenExpiresAt: user.accessTokenExpiresAt } });
     };
-    let launch: AxSessionLaunch | undefined;
-    const adapter: AxOAuthSessionAdapter = { start: async input => {
+    let launch: InteractiveSessionLaunch | undefined;
+    const adapter: InteractiveSessionRuntime = { start: async input => {
       if (order === "before") await issueWinner();
       launch = await input.resolveLaunch();
       if (order === "after") await issueWinner();
@@ -511,7 +511,7 @@ describe("#82 !121 R2：交互会话的每任务代理令牌", () => {
     const issue = vi.spyOn(tokens, "issue").mockRejectedValue(new Error("db jitter"));
     const runner = interactiveRunner();
     const config = baseConfig({ runnerBackend, ...oauthConfigOverrides() });
-    const adapter: AxOAuthSessionAdapter | undefined = runnerBackend === "ax" ? {
+    const adapter: InteractiveSessionRuntime | undefined = runnerBackend === "ax" ? {
       start: async input => {
         await input.resolveLaunch();
         throw new Error("Expected AX Copilot token issuance to fail before launch");

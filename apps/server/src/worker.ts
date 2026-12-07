@@ -11,7 +11,7 @@ import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIn
 import type { PreparedTaskFiles } from "./ports/task-execution-files.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
-import { hasSealedAxWorkerExecution, holdsAxWorkerCredentialAfterExit, isAxWorkerClaimLive, operateAxWorkerWorkspace, renewAxWorkerClaim, type WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
+import { cleanupRecoveredAxTask, deferAxWorkerCapacityWait, hasSealedAxWorkerExecution, holdsAxWorkerCredentialAfterExit, isAxWorkerClaimLive, operateAxWorkerWorkspace, renewAxWorkerClaim, type WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
 import { createDockerTaskRuntime } from "./runtime/docker/task-runtime.ts";
 import type { RetainedReviewExecutionRecovery } from "./ports/task-execution-recovery.ts";
 import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
@@ -123,8 +123,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { claimQueuedStatusNoteCreation, drainAxStatusNoteWork, ensurePublicQuestionStatusNote, isTerminalStatusNoteRetry, resetQueuedStatusNoteClaim, scheduleClaimedQueuedStatusNote, scheduleRunningStatusNoteUpdate as scheduleRunningStatusNoteUpdateWork, scheduleTerminalStatusNoteUpdate as scheduleTerminalStatusNoteUpdateWork, terminalStatusNoteFallbackReason, terminalStatusNotePendingMessage, terminalStatusNoteStatus, type TerminalStatusNoteStatus, updateTerminalStatusNote, updateWaitingStatusNote } from "./status-note.ts";
 import type { AgentCredentialRecord, CredentialMethod, TaskStore, UpdateTaskPatch } from "./store.ts";
 import { isAxTerminalCleanupStatus, PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
-import { AX_WORKER_CAPACITY_WAIT_KEY, AxDeterministicRefusalError, AxWorkerCapacityWaitError, axDeterministicRefusalMessage, axRefusal,
-  readAxWorkerCapacityWait } from "./runtime/ax/task/refusal.ts";
+import { AxDeterministicRefusalError, AxWorkerCapacityWaitError, axDeterministicRefusalMessage, axRefusal } from "./runtime/ax/task/refusal.ts";
 import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";
 import { isTaskExecutionOccupancyWait, TaskExecutionPendingError } from "./runtime/task-execution-pending.ts";
 import { resolveControlledCodexBinding } from "./agents/codex/controlled-launch-options.ts";
@@ -140,7 +139,7 @@ import type { WorkspaceProvider } from "./workspace.ts";
 import { withWorkspaceGitLog } from "./workspace-git-retry.ts";
 import { AX_REBASE_PUBLICATION_KEY, frozenAxRebase, readAxRebasePublication, type RebaseProjects } from "./runtime/ax/workspace/ax-rebase-publication.ts";
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
-import { workspaceAcquiredLog, workspaceBusyRetryDelayMs, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
+import { workspaceAcquiredLog, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
 import { readPinnedIssuePlanMarkdown, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
 import { IssuePolicyError, STALE_ISSUE_CONTEXT_MESSAGE, UNKNOWN_ISSUE_CONTEXT_FRESHNESS_MESSAGE, approvedIssueBranchName, approvedIssueCommitSubject, approvedPlanPayload, formatPlanArtifactSubagentDetails, hasIssueContextFreshnessWarning, hasStaleIssueContextWarning, isApprovedIssueImplementationTask, isApprovedMergeRequestPlanImplementationTask, isIssueContextTask, isIssueImplementationTask, isIssuePlanTask, isMergeRequestPlanTask, issueImplementationCommitBody, issueImplementationDraftDescription, taskWritesToRepo } from "./worker-support/issue-plan.ts";
@@ -197,7 +196,6 @@ export const FUNNEL_PERSIST_TIMEOUT_MS = 5_000;
 const AX_DETACHED_RETRY_MS = 1_000;
 /** AX only: delay before a retained AX execution is observed again. */
 const AX_RECOVERY_RETRY_MS = 30_000;
-const AX_CAPACITY_RETRY_INITIAL_MS = 15_000;
 /**
  * D-72 MR-3: consecutive recovery retentions without execution progress (the checkpoint revision unchanged) after which an
  * AX task fails instead (about 10 minutes at AX_RECOVERY_RETRY_MS). A code constant, not a deployment setting (user
@@ -1663,9 +1661,7 @@ export class Worker {
           ? inheritedHistory?.pin ?? await this.preparation.codexGatewayHistory?.prepare(injection.credentialId, { taskId: executionTask.id }) : undefined;
         const historyMount = gatewayHistory && codexGatewayHistoryMount(this.config, gatewayHistory.sessionsHostPath);
         if (gatewayHistory) releaseHistory = () => gatewayHistory.release({ kind: "stopped" });
-        codexHistoryDir = gatewayHistory?.home ?? codexHistoryDirForRun(this.config, injection, {
-          retained: Boolean(executionTask.containerId),
-        });
+        codexHistoryDir = gatewayHistory?.home ?? codexHistoryDirForRun(injection);
         // 条件是「credentialId 已盖印」：无闸门结果的未接线路径该字段可能为空，整段不执行。
         // native 任务不经代理，给它签令牌只会留下永不使用的行。
         const proxyCredentialId = providerResolvedFromTask(executionTask)?.credentialId;
@@ -2712,23 +2708,11 @@ export class Worker {
     let axFailure: { explain: (cleanupConfirmed: boolean) => string } | undefined;
     if (admitted.ax && error instanceof AxWorkerCapacityWaitError &&
         !currentTask.runnerExecution && !currentTask.workspacePath && !currentTask.containerId) {
-      const now = Date.now();
-      const previous = readAxWorkerCapacityWait(currentTask.payload);
-      const wait = { deadlineMs: previous?.deadlineMs ?? now + admitted.ax.timeoutMs, attempts: (previous?.attempts ?? 0) + 1 };
-      const remaining = wait.deadlineMs - now;
-      if (remaining > 0) {
-        const saved = await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner,
-          key: AX_WORKER_CAPACITY_WAIT_KEY, value: wait }).catch(() => {
-          state.axRecovery = {
-            shutdown: false, message: "AX worker 容量等待记录暂未保存，任务尚未启动，将释放认领后重试。",
-            retryDelayMs: Math.min(remaining, AX_CAPACITY_RETRY_INITIAL_MS),
-          };
-          return undefined;
-        });
-        if (saved) state.axRecovery = { shutdown: false, message,
-          retryDelayMs: Math.min(remaining, workspaceBusyRetryDelayMs(wait.attempts, {
-            retryInitialMs: AX_CAPACITY_RETRY_INITIAL_MS, retryMaxMs: 60_000,
-          })) };
+      const wait = await deferAxWorkerCapacityWait(admitted.ax, this.store, currentTask, runOwner, message);
+      if (wait.kind !== "expired") {
+        if (wait.kind === "retry") {
+          state.axRecovery = { shutdown: false, message: wait.message, retryDelayMs: wait.retryDelayMs };
+        }
         return;
       }
       axFailure = { explain: cleanupConfirmed => "等待 AX worker 超时，任务未启动。"
@@ -3933,8 +3917,6 @@ export class Worker {
       task,
       resolveCredentialAttribution: this.preparation.resolveCredentialAttribution,
       getCredential: (id) => this.store.getCredential(id),
-      // 与 buildRunnerOptions 里选 runnerVolumeMountsForMergeRequestLifecycle 的判据逐字相同。
-      retained: Boolean(task.containerId),
     });
     // 上一次的凭证从它自己的落盘结果读：那条任务早已跑完并盖印。
     const previousCredentialId = await this.previousRunCredentialId(previous);
@@ -7690,38 +7672,14 @@ export class Worker {
     return "applied";
   }
 
-  /**
-   * D-72 MR-1 (R10c): a recovered AX task this claim just cancelled, superseded or (MR-2) failed runs no finalizeRun, so its AX terminal
-   * cleanup happens here, as finalizeRun's does: the remote agent is stopped and its reservations (MR writer, native
-   * credential) released at once, not left to the next restart. The claim is expired on the database clock first
-   * (claimAxTerminalCleanup takes only an expired or released claim). Its per-task proxy tokens are revoked: a retained
-   * AX run keeps them for its recovery (2.8 N4), and this task will not recover. An unconfirmed cleanup is retried by the
-   * AX background sweep (reconcileAxTerminalCredentials). Tasks with no AX route, and a worker without AX, are untouched.
-   */
   private async cleanupRecoveredAxTerminalTask(taskId: string, runOwner: string | undefined): Promise<boolean> {
     const ax = this.axLoaded;
     if (!ax) return true;
-    const terminal = await this.store.getTask(taskId);
-    if (!terminal || !isAxTerminalCleanupStatus(terminal.status)) return true;
-    const axRoute = terminal.runnerExecution?.backend === "ax" ||
-      (terminal.payload as { runnerSandbox?: { backend?: string } } | undefined)?.runnerSandbox?.backend === "ax";
-    if (!axRoute) return true;
-    await this.preparation.credentialDelivery?.revoke({ taskId }).catch(() => undefined);
-    // No AX execution yet (only the sandbox route): nothing ran, so nothing holds a reservation and the terminal cleanup
-    // (which claims only a task with an AX execution) has nothing to settle (D-72 MR-3).
-    if (terminal.runnerExecution?.backend !== "ax") return true;
-    try {
-      if (runOwner && terminal.runOwner === runOwner) {
-        await ax.expireOwnedTerminalClaim({ taskId, status: terminal.status, runOwner });
-      }
-      // "not-claimed": another live owner or cleanup holds it, so nothing was confirmed here.
-      const redactor = this.persistRedactorFor([ax.workspaceConfig.gitlabToken]);
-      if (await ax.cleanupTerminalExecution({ taskId, redactor }) !== "not-claimed") return true;
-    } catch {
-      // Logged below, as an unconfirmed cleanup.
-    }
-    await this.store.addLog(taskId, "system", "AX terminal credential cleanup remains unconfirmed; reservation retained").catch(() => undefined);
-    return false;
+    return cleanupRecoveredAxTask(ax, this.store, {
+      taskId, runOwner,
+      revokeCredentials: () => this.preparation.credentialDelivery?.revoke({ taskId }),
+      redactor: () => this.persistRedactorFor([ax.workspaceConfig.gitlabToken]),
+    });
   }
 
   private async classifyRecoveredMergeRequestTask(task: Task, retainedExecutionUnconfirmed: boolean): Promise<boolean> {

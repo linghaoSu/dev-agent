@@ -8,6 +8,7 @@ on:
       - 'fixtures/ax-controlled-rollout/probe/*.mjs'
       - 'fixtures/ax-controlled-rollout/native-wire.mjs'
       - 'fixtures/ax-controlled-rollout/Dockerfile'
+      - 'packages/runner/src/agents/codex-completed-turn.ts'
   workflow_dispatch:
 
 permissions:
@@ -50,6 +51,7 @@ jobs:
             --mount "type=bind,source=$tmp/leaf.pem,target=/run/fixture/leaf.pem,readonly" \
             --mount "type=bind,source=$tmp/leaf.key,target=/run/fixture/leaf.key,readonly" \
             --mount "type=bind,source=$GITHUB_WORKSPACE/fixtures/ax-controlled-rollout,target=/opt/fixture,readonly" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/packages/runner/src/agents/codex-completed-turn.ts,target=/opt/runner/codex-completed-turn.ts,readonly" \
             --env FIXTURE_SELECTED_TURN=1 \
             --env FIXTURE_SELECTED_TURN_TUI=1 \
             --entrypoint node native-wire:fixture /opt/fixture/probe/app-server.mjs
