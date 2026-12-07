@@ -18,6 +18,8 @@ export async function verifyStockTerminal(
 ): Promise<"fixed" | "resized"> {
   const terminal = new Terminal({ cols, rows, scrollback: 100, allowProposedApi: true });
   const handled = new Set<string>();
+  const screens = new Set<string>();
+  const terminalReplies: string[] = [];
   let ready = false;
   let resizeAdvertised = false;
   let resizeRequested = false;
@@ -25,6 +27,8 @@ export async function verifyStockTerminal(
   let submitted = false;
   let malformed = false;
   let dataFrames = 0;
+  let repliesSent = 0;
+  let choiceState = "none";
   let closeCode: number | undefined;
   const closed = (code: number) => { closeCode = code; };
   const receive = (data: WebSocket.RawData) => {
@@ -43,6 +47,8 @@ export async function verifyStockTerminal(
     } catch { malformed = true; }
   };
   const send = (data: string) => socket.send(JSON.stringify({ type: "input", data }));
+  // The browser's xterm onData path forwards terminal-generated device reports too.
+  const replySubscription = terminal.onData(data => terminalReplies.push(data));
   socket.on("message", receive);
   socket.on("close", closed);
   try {
@@ -56,15 +62,24 @@ export async function verifyStockTerminal(
       }
       // The pinned legacy Runner still has a real Docker PTY with fixed 120×40 geometry.
       if (ready && (!resizeAdvertised || resized)) {
+        for (const reply of terminalReplies.splice(0)) {
+          send(reply);
+          repliesSent++;
+        }
         const buffer = terminal.buffer.active;
         const screen = Array.from({ length: rows }, (_, line) =>
           buffer.getLine(buffer.viewportY + line)?.translateToString(true) ?? "").join("\n");
         if (submitted && screen.includes(expected)) return resized ? "resized" : "fixed";
+        if (/login method|sign in|use this api key/i.test(screen)) screens.add("authorization");
+        if (/Claude Code/i.test(screen)) screens.add("claude");
+        if (/bypass permissions on|shift\+tab to cycle/i.test(screen)) screens.add("input-footer");
+        for (const item of onboarding) if (item.title.test(screen)) screens.add(item.id);
         const step = !submitted && onboarding.find(item => !handled.has(item.id) && item.title.test(screen));
         if (step) {
           const options = [...screen.matchAll(/^[ \t]*([❯›>])?[ \t]*(\d+)\.[ \t]+(.+)$/gm)];
           const selected = options.findIndex(([, marker]) => Boolean(marker));
           const target = options.findIndex(([, , , label]) => step.choice.test(label!));
+          choiceState = `${step.id}:options=${options.length},selected=${selected >= 0},target=${target >= 0}`;
           if (selected >= 0 && target >= 0) {
             send((target < selected ? "\u001b[A" : "\u001b[B").repeat(Math.abs(target - selected)) + "\r");
             handled.add(step.id);
@@ -78,10 +93,12 @@ export async function verifyStockTerminal(
     }
     throw new Error(`Stock terminal did not complete the scoped request (Session=${await sessionState()}, ` +
       `ready=${ready}, resize advertised=${resizeAdvertised}, resized=${resized}, data frames=${dataFrames}, ` +
-      `close code=${closeCode ?? "none"}, onboarding=${[...handled].join(",")}, prompt submitted=${submitted})`);
+      `terminal replies=${repliesSent}, close code=${closeCode ?? "none"}, screens=${[...screens].join(",")}, ` +
+      `choices=${choiceState}, onboarding=${[...handled].join(",")}, prompt submitted=${submitted})`);
   } finally {
     socket.off("message", receive);
     socket.off("close", closed);
+    replySubscription.dispose();
     terminal.dispose();
   }
 }
