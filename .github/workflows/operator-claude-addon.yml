@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       nightly-tag:
-        description: Published Nightly tag used as the base
+        description: Published Nightly or full-commit Dev tag used as the base
         required: true
         type: string
       recipe-sha:
