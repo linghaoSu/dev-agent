@@ -1381,9 +1381,9 @@ describe("Worker", () => {
     expect((await store.getTask(task.id))?.status).toBe("BLOCKED_AUTH");
   });
 
-  it("keeps native auth checks for a Copilot Provider launch", async () => {
+  it.each(["claude", "codex"] as const)("uses the launch-specific auth check for Copilot %s", async (agent) => {
     const store = new InMemoryStore();
-    const task = await store.createTask(createStatusInput());
+    const task = await store.createTask({ ...createStatusInput(), agent });
     await seedEnforceCredential(store, { method: "copilot" });
     const runner = {
       checkAuth: vi.fn(async () => 1),
@@ -1397,9 +1397,15 @@ describe("Worker", () => {
 
     await worker.processTask(task.id);
 
-    expect(runner.checkAuth).toHaveBeenCalledOnce();
-    expect(runner.executePrompt).not.toHaveBeenCalled();
-    expect((await store.getTask(task.id))?.status).toBe("BLOCKED_AUTH");
+    if (agent === "claude") {
+      expect(runner.checkAuth).toHaveBeenCalledOnce();
+      expect(runner.executePrompt).not.toHaveBeenCalled();
+      expect((await store.getTask(task.id))?.status).toBe("BLOCKED_AUTH");
+    } else {
+      expect(runner.checkAuth).not.toHaveBeenCalled();
+      expect(runner.executePrompt).toHaveBeenCalledOnce();
+      expect((await store.getTask(task.id))?.status).toBe("COMPLETED");
+    }
   });
 
   it("mounts only the task agent's credential dir under enforce, not the default agent's", async () => {
