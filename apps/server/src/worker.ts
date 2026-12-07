@@ -104,7 +104,6 @@ import {
 } from "./proxy-token-file.ts";
 import type { ResolvedRunPreference } from "./preference-resolver.ts";
 import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreferenceFromTask, legacyCopilotProxyToken, mergeProviderResolvedPayload, preferenceRecordFromLaunch, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ProviderLaunchResult, withCodexApiKeyGateway } from "./provider-config.ts";
-import { getAgentAuthStatuses } from "./agent-auth.ts";
 import { CopilotAuthManager, CopilotUnreachableError, ProviderAuthError } from "./provider-auth.ts";
 import { extractRunnerFailureHint } from "./runner-failure-hint.ts";
 import type { ArtifactService } from "./artifacts/service.ts";
@@ -1331,7 +1330,7 @@ export class Worker {
     let releaseHistory: (() => Promise<void>) | undefined;
     try {
       // promote 在 IIFE 之外执行，但目录必须与本次启动实际挂载的那个一致。
-      let codexHistoryDir: string | undefined = this.config.codexHome;
+      let codexHistoryDir: string | undefined;
       const exitCode = await (async (): Promise<number> => {
         if (executionTask.issue) {
           // Before native execution there is no completed writer to authorize
@@ -1562,19 +1561,11 @@ export class Worker {
         // a cancellation racing this write cannot resurrect the task.
         // AX recovery keeps the attribution its sealed attempt already stamped.
         if (!axResumedExecution) {
-          // The native credential shape is sampled HERE, at launch, and
-          // written into the record: reading it live at render time made a
-          // finished task change its reported method whenever an operator
-          // later switched between an API key and OAuth.
-          //
-          // enforce 下该事实已由路由所依据的凭证行给出，再去读全局凭证文件只会
-          // 报告一个本次运行没用上的来源。
-          const nativeMethod = providerLaunch.resolved.provider !== "default"
-            ? undefined
-            : routableCredential
-              ? nativeMethodOf(routableCredential.method)
-              : (await getAgentAuthStatuses(this.config).catch(() => []))
-                .find((status) => status.agent === executionTask.agent)?.method;
+          // Persist the selected native method so the task remains attributable
+          // even when its credential binding later changes.
+          const nativeMethod = providerLaunch.resolved.provider === "default" && routableCredential
+            ? nativeMethodOf(routableCredential.method)
+            : undefined;
           const stamped = await this.store.updateTaskIfStatusAndRunOwner(executionTask.id, "RUNNING", runOwner, {
             payload: mergeProviderResolvedPayload(executionTask.payload, providerLaunch.resolved, {
               nativeMethod,
