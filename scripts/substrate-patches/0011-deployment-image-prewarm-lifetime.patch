@@ -1,5 +1,5 @@
 diff --git a/cmd/atelet/sandbox_prewarm.go b/cmd/atelet/sandbox_prewarm.go
-index 5b360f7..191cb72 100644
+index 5b360f7..bb36a66 100644
 --- a/cmd/atelet/sandbox_prewarm.go
 +++ b/cmd/atelet/sandbox_prewarm.go
 @@ -57,6 +57,16 @@ var prewarmTimeout = 5 * time.Minute
@@ -106,7 +106,7 @@ index 5b360f7..191cb72 100644
  	p.queue.Forget(name)
  }
  
-@@ -246,11 +294,18 @@ func (p *sandboxPrewarmer) prewarm(ctx context.Context, cfg *v1alpha1.SandboxCon
+@@ -246,11 +294,19 @@ func (p *sandboxPrewarmer) prewarm(ctx context.Context, cfg *v1alpha1.SandboxCon
  	t := time.Now()
  
  	var imageErr error
@@ -118,7 +118,8 @@ index 5b360f7..191cb72 100644
 -			if _, err := p.images.EnsureImage(ctx, cfg.Spec.PauseImage); err != nil {
 +			var err error
 +			if deployment {
-+				_, err = p.images.EnsureImageForDeployment(ctx, lifetime.(deploymentPrewarmLifetime).Context, cfg.Spec.PauseImage)
++				request := string(cfg.UID) + "/" + cfg.Annotations[deploymentPrewarmRequest]
++				_, err = p.images.EnsureImageForDeployment(ctx, lifetime.(deploymentPrewarmLifetime).Context, cfg.Spec.PauseImage, request)
 +			} else {
 +				_, err = p.images.EnsureImage(ctx, cfg.Spec.PauseImage)
 +			}
@@ -126,7 +127,7 @@ index 5b360f7..191cb72 100644
  				imageErr = fmt.Errorf("while prewarming pause image %q: %w", cfg.Spec.PauseImage, err)
  			}
  		})
-@@ -271,6 +326,9 @@ func (p *sandboxPrewarmer) prewarm(ctx context.Context, cfg *v1alpha1.SandboxCon
+@@ -271,6 +327,9 @@ func (p *sandboxPrewarmer) prewarm(ctx context.Context, cfg *v1alpha1.SandboxCon
  		})
  	}
  	wg.Wait()
@@ -136,7 +137,7 @@ index 5b360f7..191cb72 100644
  	if err := errors.Join(assetErr, imageErr); err != nil {
  		return err
  	}
-@@ -280,6 +338,7 @@ func (p *sandboxPrewarmer) prewarm(ctx context.Context, cfg *v1alpha1.SandboxCon
+@@ -280,6 +339,7 @@ func (p *sandboxPrewarmer) prewarm(ctx context.Context, cfg *v1alpha1.SandboxCon
  	}
  	slog.InfoContext(ctx, "Sandbox assets prewarmed",
  		slog.String("config", cfg.Name),
@@ -145,41 +146,104 @@ index 5b360f7..191cb72 100644
  		slog.String("pauseImage", cfg.Spec.PauseImage),
  		slog.Duration("duration", time.Since(t)))
 diff --git a/internal/imagecache/imagecache.go b/internal/imagecache/imagecache.go
-index e0a0302..d18fc19 100644
+index e0a0302..109e8ee 100644
 --- a/internal/imagecache/imagecache.go
 +++ b/internal/imagecache/imagecache.go
 @@ -416,6 +416,16 @@ func (s *Store) sweepTempDirs() error {
  // digest (so tag refs are cacheable, and a moved tag is picked up on the
  // next call).
  func (s *Store) EnsureImage(ctx context.Context, ref string) (_ *Image, err error) {
-+	return s.ensureImage(ctx, ref, nil)
++	return s.ensureImage(ctx, ref, "", nil)
 +}
 +
 +// EnsureImageForDeployment waits like EnsureImage, but a new pull uses the
-+// deployment's cancellable lifetime instead of the normal pull timeout.
-+func (s *Store) EnsureImageForDeployment(ctx, lifetime context.Context, ref string) (*Image, error) {
-+	return s.ensureImage(ctx, ref, lifetime)
++// request's lifetime. Separately owned pulls share only their layer cache.
++func (s *Store) EnsureImageForDeployment(ctx, lifetime context.Context, ref, request string) (*Image, error) {
++	return s.ensureImage(ctx, ref, request, lifetime)
 +}
 +
-+func (s *Store) ensureImage(ctx context.Context, ref string, lifetime context.Context) (_ *Image, err error) {
++func (s *Store) ensureImage(ctx context.Context, ref, request string, lifetime context.Context) (_ *Image, err error) {
  	// A miss until a complete record proves otherwise; recordRequest
  	// reclassifies a failure onto its own outcome.
  	outcome := ateattr.ImageCacheOutcomeMiss
-@@ -464,6 +474,9 @@ func (s *Store) EnsureImage(ctx context.Context, ref string) (_ *Image, err erro
- 	// caller's cancellation. Each caller stops waiting when its own ctx ends,
- 	// while the pull runs on to warm the cache for the next attempt.
- 	ch := s.imageSF.DoChan(digest.String(), func() (any, error) {
+@@ -454,16 +464,17 @@ func (s *Store) EnsureImage(ctx context.Context, ref string) (_ *Image, err erro
+ 	}
+ 	slog.InfoContext(ctx, "Image cache miss", slog.String("ref", ref), slog.String("digest", digest.String()))
+ 
+-	// Collapse concurrent pulls of the same digest (e.g. several containers of
+-	// one actor, or several actors landing at once). Callers with very
+-	// different lifetimes share these flights — a serving Restore, a
+-	// best-effort prewarm bounded by its own deadline, a caller whose daemon
+-	// is draining — so the pull runs on a context detached from whichever
+-	// caller happened to start the flight, bounded only by the store's pull
+-	// timeout: a waiter must only ever see a real pull failure, never another
+-	// caller's cancellation. Each caller stops waiting when its own ctx ends,
+-	// while the pull runs on to warm the cache for the next attempt.
+-	ch := s.imageSF.DoChan(digest.String(), func() (any, error) {
++	// Ordinary callers share a digest-keyed pull with the store deadline.
++	// Deployment requests use separate flights so changing one request
++	// cannot alter any other caller's network lifetime.
++	key := digest.String()
++	if lifetime != nil {
++		key += "/deployment/" + request
++	}
++	ch := s.imageSF.DoChan(key, func() (any, error) {
 +		if lifetime != nil {
 +			return s.pull(lifetime, parsedRef, digest)
 +		}
  		pullCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.pullTimeout)
  		defer cancel()
  		return s.pull(pullCtx, parsedRef, digest)
+@@ -652,7 +663,7 @@ func (s *Store) pull(ctx context.Context, parsedRef name.Reference, digest v1.Ha
+ // collapsing concurrent requests for the same layer across images.
+ func (s *Store) ensureLayer(ctx context.Context, diffID v1.Hash, layer v1.Layer) (string, error) {
+ 	dir := s.layerDir(diffID)
+-	_, err, _ := s.layerSF.Do(layerFlightKey(diffID.Hex), func() (any, error) {
++	ensure := func() (any, error) {
+ 		if _, err := os.Stat(filepath.Join(dir, layerFSDirName)); err == nil {
+ 			// Refresh the dir mtime inside the flight: retireLayer re-checks
+ 			// the mtime in this same flight, so a layer reused here can
+@@ -664,12 +675,30 @@ func (s *Store) ensureLayer(ctx context.Context, diffID v1.Hash, layer v1.Layer)
+ 			}
+ 			return nil, nil
+ 		}
+-		return nil, s.unpackLayerToPool(ctx, diffID, layer)
+-	})
+-	if err != nil {
+-		return "", err
++		err := s.unpackLayerToPool(ctx, diffID, layer)
++		if err != nil && ctx.Err() != nil {
++			return nil, ctx.Err()
++		}
++		return nil, err
++	}
++	for ctx.Err() == nil {
++		result := s.layerSF.DoChan(layerFlightKey(diffID.Hex), ensure)
++		select {
++		case <-ctx.Done():
++			return "", ctx.Err()
++		case completed := <-result:
++			// Another image or deployment may own this shared layer. If it
++			// stopped, a live caller can take over using its own lifetime.
++			if completed.Shared && (errors.Is(completed.Err, context.Canceled) || errors.Is(completed.Err, context.DeadlineExceeded)) {
++				continue
++			}
++			if completed.Err != nil {
++				return "", completed.Err
++			}
++			return dir, nil
++		}
+ 	}
+-	return dir, nil
++	return "", ctx.Err()
+ }
+ 
+ // unpackLayerToPool streams the layer (download → decompress → untar) into a
 diff --git a/internal/imagecache/pull_gated_test.go b/internal/imagecache/pull_gated_test.go
-index 639b4fe..78c7853 100644
+index 639b4fe..57100ce 100644
 --- a/internal/imagecache/pull_gated_test.go
 +++ b/internal/imagecache/pull_gated_test.go
-@@ -399,3 +399,39 @@ func TestDetachedPullBoundedByPullTimeout(t *testing.T) {
+@@ -399,3 +399,91 @@ func TestDetachedPullBoundedByPullTimeout(t *testing.T) {
  		t.Fatalf("EnsureImage on a wedged pull = %v, want context.DeadlineExceeded", err)
  	}
  }
@@ -197,7 +261,7 @@ index 639b4fe..78c7853 100644
 +	defer cancel()
 +	done := make(chan error, 1)
 +	go func() {
-+		_, err := store.EnsureImageForDeployment(lifetime, lifetime, ref)
++		_, err := store.EnsureImageForDeployment(lifetime, lifetime, ref, "first-release")
 +		done <- err
 +	}()
 +	waitFor(t, "deployment pull writes manifest", func() bool {
@@ -217,5 +281,57 @@ index 639b4fe..78c7853 100644
 +		}
 +	case <-time.After(10 * time.Second):
 +		t.Fatal("deployment pull did not finish")
++	}
++}
++
++func TestDeploymentPullOwnersRemainIndependent(t *testing.T) {
++	reg := newGatedRegistry(t)
++	free, gatedLayer, _ := gatedTestLayers(t)
++	ref := reg.host + "/test/separate-owners:latest"
++	pushImage(t, ref, v1.Config{}, free, gatedLayer)
++	release := reg.gate(t, gatedLayer)
++	store := newTestStore(t, WithPullTimeout(50*time.Millisecond))
++
++	first, cancelFirst := context.WithCancel(context.Background())
++	defer cancelFirst()
++	second, cancelSecond := context.WithCancel(context.Background())
++	defer cancelSecond()
++	firstResult, secondResult, ordinaryResult := make(chan error, 1), make(chan error, 1), make(chan error, 1)
++	go func() {
++		_, err := store.EnsureImageForDeployment(first, first, ref, "first-release")
++		firstResult <- err
++	}()
++	waitFor(t, "deployment pull writes manifest", func() bool {
++		records, _ := os.ReadDir(store.manifestsDir())
++		return len(records) != 0
++	})
++	go func() {
++		_, err := store.EnsureImageForDeployment(second, second, ref, "second-release")
++		secondResult <- err
++	}()
++	go func() {
++		_, err := store.EnsureImage(context.Background(), ref)
++		ordinaryResult <- err
++	}()
++	select {
++	case err := <-ordinaryResult:
++		if !errors.Is(err, context.DeadlineExceeded) {
++			t.Fatalf("ordinary pull = %v, want context.DeadlineExceeded", err)
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("ordinary pull inherited the deployment lifetime")
++	}
++	cancelFirst()
++	if err := <-firstResult; !errors.Is(err, context.Canceled) {
++		t.Fatalf("first deployment pull = %v, want context.Canceled", err)
++	}
++	release()
++	select {
++	case err := <-secondResult:
++		if err != nil {
++			t.Fatalf("second deployment inherited cancellation: %v", err)
++		}
++	case <-time.After(10 * time.Second):
++		t.Fatal("second deployment pull did not finish")
 +	}
 +}
