@@ -5,11 +5,45 @@ import type { loadAxBackend } from "../../apps/server/src/startup-steps.ts";
 type WorkerRuntime = NonNullable<Awaited<ReturnType<typeof loadAxBackend>>>["worker"];
 
 // This Guest receives no repository, provider, or session inputs. The probe
-// prints only whether the sandbox supports these two isolation primitives.
+// prints only fixed classifications of the sandbox prerequisites.
 const probe = String.raw`
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+async function unixSocketProbe(filename) {
+  const socket = createServer();
+  return new Promise(resolve => {
+    socket.once("error", () => resolve(false));
+    socket.listen(filename, () => socket.close(error => resolve(!error)));
+  });
+}
+
+async function pinnedAppServerProbe(directory) {
+  const { executables } = JSON.parse(readFileSync("/opt/ci-agent/codex-controlled-image-pins.json", "utf8"));
+  const filename = join(directory, "codex.sock");
+  const child = spawn(executables.codex.path, ["app-server", "--listen", "unix://" + filename], {
+    cwd: directory, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: directory, CODEX_HOME: directory }, stdio: "ignore",
+  });
+  let ended;
+  const finished = new Promise(resolve => {
+    child.once("error", () => { ended = "spawn-failed"; resolve(); });
+    child.once("close", () => { ended ??= "exited-before-listen"; resolve(); });
+  });
+  try {
+    const deadline = performance.now() + 4000;
+    while (!ended && performance.now() < deadline) {
+      if (lstatSync(filename, { throwIfNoEntry: false })?.isSocket()) return "listening";
+      await sleep(100);
+    }
+    return ended ?? "listen-deadline";
+  } finally {
+    if (!ended) child.kill("SIGKILL");
+    await finished;
+  }
+}
 
 const privateHome = mkdtempSync("/tmp/ax-credential-boundary-");
 try {
@@ -26,6 +60,8 @@ try {
   console.log(JSON.stringify({
     separateIdentityDeniesSyntheticRead: lowerIdentity.status === 0,
     nestedUserAndMountNamespace: namespace.status === 0,
+    unixSocketAvailable: await unixSocketProbe(join(privateHome, "node.sock")),
+    pinnedAppServer: await pinnedAppServerProbe(privateHome),
   }));
 } finally {
   rmSync(privateHome, { recursive: true, force: true });
@@ -47,18 +83,20 @@ export async function verifyCredentialBoundaryCapabilities(runtime: WorkerRuntim
     await runtime.client.waitForReady(task, { timeoutMs: 60_000 });
     const execution = await runtime.guest.startProcess(task, {
       command: ["/usr/local/bin/node", "--input-type=module", "-e", probe],
-      cwd: "/workspace", timeoutMs: 10_000,
+      cwd: "/workspace", timeoutMs: 20_000,
     });
     const chunks: Buffer[] = [];
     const result = await runtime.guest.followProcess(task, execution.processId, {
-      timeoutMs: 15_000, onOutput: (source, chunk) => { if (source === "stdout") chunks.push(chunk); },
+      timeoutMs: 25_000, onOutput: (source, chunk) => { if (source === "stdout") chunks.push(chunk); },
     });
     assert(result.process.state === "PROCESS_STATE_EXITED" && result.process.exitCode === 0);
     const receipt = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
-    const { separateIdentityDeniesSyntheticRead, nestedUserAndMountNamespace } = receipt;
+    const { separateIdentityDeniesSyntheticRead, nestedUserAndMountNamespace, unixSocketAvailable, pinnedAppServer } = receipt;
     assert(typeof separateIdentityDeniesSyntheticRead === "boolean" && typeof nestedUserAndMountNamespace === "boolean");
+    assert(typeof unixSocketAvailable === "boolean");
+    assert(typeof pinnedAppServer === "string" && ["listening", "spawn-failed", "exited-before-listen", "listen-deadline"].includes(pinnedAppServer));
     console.log("WebTTY credential boundary capabilities", JSON.stringify({
-      separateIdentityDeniesSyntheticRead, nestedUserAndMountNamespace,
+      separateIdentityDeniesSyntheticRead, nestedUserAndMountNamespace, unixSocketAvailable, pinnedAppServer,
     }));
   } finally {
     await runtime.client.deleteTask(task);
