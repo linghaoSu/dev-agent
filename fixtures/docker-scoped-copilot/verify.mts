@@ -41,6 +41,7 @@ const credentials = join(root, "credentials");
 await mkdir(authDir, { mode: 0o700 });
 await mkdir(credentials, { mode: 0o700 });
 const legacyToken = "synthetic-legacy-proxy-token";
+const webhookSecret = "synthetic-gitlab-webhook-secret";
 await writeFile(join(authDir, "proxy-token"), legacyToken, { mode: 0o600 });
 const encryptionKey = Buffer.alloc(32, 59);
 const actor = { gitlabUserId: 7, username: "fixture-user" };
@@ -81,6 +82,11 @@ const gitlab = createServer(async (request, response) => {
       return json({ id: actor.gitlabUserId, username: actor.username, access_level: 40 });
     }
   }
+  if (request.method === "POST" && path === `/api/v4/projects/${boundProject.id}/merge_requests/${mergeRequest.iid}/notes`
+      && request.headers["private-token"] === "synthetic-gitlab-bot") {
+    request.resume();
+    return json({ id: 1001 });
+  }
   if (request.method === "GET" && path?.startsWith(`/api/v4/projects/${boundProject.id}/merge_requests/`)) {
     const upstream = await networkFetch(`${fixtureGit.origin}${request.url}`, { signal: AbortSignal.timeout(10_000) });
     return response.writeHead(upstream.status, { "content-type": "application/json" }).end(Buffer.from(await upstream.arrayBuffer()));
@@ -93,7 +99,7 @@ const gitlabAddress = gitlab.address();
 assert(gitlabAddress && typeof gitlabAddress !== "string");
 
 const config = loadConfig({ PUBLIC_BASE_URL: "http://127.0.0.1", GITLAB_URL: `http://127.0.0.1:${gitlabAddress.port}`,
-  GITLAB_FE_PR_TOKEN: "synthetic-gitlab-bot", GITLAB_OAUTH_CLIENT_ID: "synthetic-client",
+  GITLAB_FE_PR_TOKEN: "synthetic-gitlab-bot", GITLAB_WEBHOOK_SECRET: webhookSecret, GITLAB_OAUTH_CLIENT_ID: "synthetic-client",
   GITLAB_OAUTH_CLIENT_SECRET: "synthetic-client-secret", GITLAB_USER_TOKEN_ENCRYPTION_KEY: encryptionKey.toString("base64"),
   WORKSPACE_ROOT: root, CREDENTIALS_ROOT: credentials, CREDENTIALS_ROOT_HOST: credentials, PROVIDER_AUTH_DIR: authDir,
   PROVIDER_PROXY_LEGACY_TOKEN: "off", RUNNER_BACKEND: "docker", RUNNER_DOCKER_NETWORK: "host", RUNNER_IMAGE: image,
@@ -156,6 +162,14 @@ const gateDeps = { config, store, gitlab: gitlabClient, cache: createCredentialR
 const gates = workerCredentialHooks({ ...gateDeps, copilotRoute: createCopilotRouteProbe(copilotAuth) });
 const tokens = createProxyTaskTokenService(store);
 const credentialDelivery = createCopilotCredentialDelivery({ tokens, config });
+const resolve = credentialDelivery.resolve.bind(credentialDelivery);
+let captureBearerForTask: string | undefined;
+let capturedBearer: string | undefined;
+credentialDelivery.resolve = async candidate => {
+  const scope = await resolve(candidate);
+  if (captureBearerForTask && scope?.taskId === captureBearerForTask) capturedBearer = candidate;
+  return scope;
+};
 const sessions = new SessionManager(store, config, runner, workspaceProvider,
   gates.resolveCredentialAttribution, gates.credentialScopeGate, credentialDelivery);
 const worker = createWorkerForQueue({ config, store, queue, runner, workspaceProvider, gitlabClient, credentialDelivery, ...gates });
@@ -188,13 +202,13 @@ async function until<T>(label: string, read: () => T | undefined | Promise<T | u
   throw new Error(`Did not observe ${label}`);
 }
 
-async function sessionTask(project: typeof boundProject) {
+async function openPreexistingUnboundSession() {
   const workspacePath = await mkdtemp(join(root, "workspace-"));
   execFileSync("git", ["init", "--quiet", "--initial-branch=main", workspacePath], { timeout: 5_000 });
-  const task = await store.createTask({ trigger: "SESSION_OPEN", project, agent: "claude", workspacePath,
+  const task = await store.createTask({ trigger: "SESSION_OPEN", project: unboundProject, agent: "claude", workspacePath,
     triggerActor: actor, payload: { providerRequest: { provider: "copilot" } } });
   sessionTaskIds.push(task.id);
-  // Docker creates its pending OAuth session before the signed-in terminal attaches and starts the container.
+  // Represent an existing pending link so attach must still refuse independently of new command admission.
   await sessions.open(task);
   return task;
 }
@@ -221,6 +235,20 @@ try {
     { redirect: "manual", headers: { cookie: cookie(login, "ci_agent_oauth_state") } });
   assert.equal(callback.status, 302);
   const headers = { cookie: cookie(callback, "ci_agent_gitlab_session"), origin: address };
+
+  let nextNoteId = 1;
+  async function sessionCommand(project: typeof boundProject, note: "/session open --agent claude" | "/session close") {
+    const response = await get("/gitlab/webhook", { method: "POST", headers: {
+      "x-gitlab-token": webhookSecret, "x-gitlab-event": "Note Hook", "content-type": "application/json",
+    }, body: JSON.stringify({ object_kind: "note", event_type: "note", user: { id: actor.gitlabUserId, username: actor.username },
+      project: { id: project.id, path_with_namespace: project.pathWithNamespace, default_branch: project.defaultBranch },
+      object_attributes: { id: nextNoteId++, note, noteable_type: "MergeRequest", action: "create" },
+      merge_request: { iid: mergeRequest.iid, title: mergeRequest.title, state: "opened", last_commit: { id: fixtureGit.head },
+        source_branch: mergeRequest.sourceBranch, target_branch: mergeRequest.targetBranch },
+    }) });
+    assert.equal(response.status, 200);
+    return await response.json() as { status: string; taskId?: string; reason?: string; webUrl?: string };
+  }
 
   async function rerun(project: typeof boundProject) {
     const source = await store.createTask({ project, mergeRequest, headSha: fixtureGit.head, trigger: "MR_ASSIGNED_REVIEW",
@@ -257,31 +285,48 @@ try {
     socket.on("message", data => { output += data.toString(); });
     return { socket, output: () => output, closed: once(socket, "close", { signal: AbortSignal.timeout(45_000) }) };
   }
-  const session = await sessionTask(boundProject);
-  const attached = attach(session.id);
+  const opened = await sessionCommand(boundProject, "/session open --agent claude");
+  assert.equal(opened.status, "session_opened", opened.reason);
+  assert(opened.taskId);
+  assert(opened.webUrl);
+  const sessionTaskId = opened.taskId;
+  sessionTaskIds.push(sessionTaskId);
+  captureBearerForTask = sessionTaskId;
+  const attached = attach(sessionTaskId);
   void attached.closed.catch(() => undefined);
   await until("signed-in Docker terminal readiness", () => attached.output().includes("fixture terminal ready") || undefined);
   attached.socket.send("fixture interactive request\r");
   await until("scoped answer on the signed-in terminal", () => attached.output().includes(fixtureAnswer) || undefined);
   assert.equal(terminalStarts, 1);
   assert.deepEqual(modelCalls, ["task", "interactive"]);
-  const [sessionToken, ...otherSessionTokens] = await db.proxyTaskToken.findMany({ where: { taskId: session.id },
+  captureBearerForTask = undefined;
+  assert(capturedBearer, "The authenticated terminal request must use a scoped bearer");
+  const [sessionToken, ...otherSessionTokens] = await db.proxyTaskToken.findMany({ where: { taskId: sessionTaskId },
     select: { tokenHash: true, credentialId: true, revokedAt: true } });
   assert(sessionToken);
   assert.equal(otherSessionTokens.length, 0);
   assert.equal(sessionToken.credentialId, scoped.id);
   assert.equal(sessionToken.revokedAt, null);
-  await sessions.close(session.id);
+  const closed = await sessionCommand(boundProject, "/session close");
+  assert.deepEqual(closed, { status: "session_closed", taskId: sessionTaskId });
   await attached.closed;
-  assert.equal((await store.getSession(session.id))?.status, "CLOSED");
+  assert.equal((await store.getSession(sessionTaskId))?.status, "CLOSED");
   const revoked = await db.proxyTaskToken.findUnique({ where: { tokenHash: sessionToken.tokenHash }, select: { revokedAt: true } });
   assert(revoked?.revokedAt, "Closing the Docker Session must revoke the original scoped token");
 
   const exchangesBeforeDenial = exchanges;
+  const revokedResponse = await get("/proxy/copilot/v1/messages", { method: "POST", headers: { authorization: `Bearer ${capturedBearer}` } });
+  capturedBearer = undefined;
+  assert.equal(revokedResponse.status, 401);
   const denied = await rerun(unboundProject);
   assert.equal(denied.status, 409);
   assert.equal((await denied.json()).reason, "credential_scope_denied");
-  const unbound = await sessionTask(unboundProject);
+  const deniedOpen = await sessionCommand(unboundProject, "/session open --agent claude");
+  assert.equal(deniedOpen.status, "blocked", deniedOpen.reason);
+  assert.equal(deniedOpen.reason, "credential_scope_denied");
+  assert.equal(deniedOpen.webUrl, undefined);
+  if (deniedOpen.taskId) assert.equal(await store.getSession(deniedOpen.taskId), undefined);
+  const unbound = await openPreexistingUnboundSession();
   const [closeCode] = await attach(unbound.id).closed;
   assert.equal(closeCode, 4409);
   assert.equal((await store.getSession(unbound.id))?.status, "CLOSED");
@@ -294,6 +339,8 @@ try {
   console.log("Legacy proxy token rejected. The bound ordinary Docker task and signed-in Docker terminal used scoped Copilot.");
   console.log("Closing the terminal revoked its scoped token. Both unbound launches were refused before execution.");
 } finally {
+  captureBearerForTask = undefined;
+  capturedBearer = undefined;
   for (const socket of sockets) socket.terminate();
   await Promise.allSettled(sessionTaskIds.map(id => sessions.close(id)));
   await queue.close();
