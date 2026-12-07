@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { promisify } from "node:util";
 
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { loadConfig } from "../../apps/server/src/config.ts";
@@ -62,7 +64,14 @@ try {
     assert.equal(observation.assignment, "unknown");
     const ordinary = await client.getTask(target);
     assert.equal(ordinary?.status?.conditions?.some(item => item.type === "BackendActorObservation") ?? false, false);
-    await client.resumeTask(target, options);
+    const fixtureRead = process.env.FIXTURE_EGRESS_CHECK;
+    assert(fixtureRead);
+    const restoreSignal = AbortSignal.timeout(options.timeoutMs);
+    const { stdout } = await promisify(execFile)(
+      fixtureRead, ["--wait-golden", target.name, live.metadata.uid, `${options.timeoutMs}ms`], { signal: restoreSignal },
+    );
+    if (stdout.trim()) console.log(stdout.trim());
+    await client.resumeTask(target, { ...options, signal: restoreSignal });
     await client.waitForReady(target, options);
     const saved: Buffer[] = [];
     for await (const chunk of guest.readFile(target, sample)) saved.push(chunk);
