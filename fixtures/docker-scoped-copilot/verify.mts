@@ -28,6 +28,7 @@ import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
+import { responseStream } from "../../tests/helpers/codex-responses-fixture.mjs";
 import { startIssueGitLab } from "../docker-issue-plan/gitlab.mts";
 import { verifyStockTerminal } from "./stock-terminal.mts";
 
@@ -36,9 +37,12 @@ const databaseUrl = process.env.DATABASE_URL;
 const image = process.env.SCOPED_COPILOT_FIXTURE_IMAGE;
 assert(databaseUrl && new URL(databaseUrl).hostname === "127.0.0.1");
 assert(image && /^sha256:[a-f0-9]{64}$/.test(image));
+const stockCodex = process.argv.includes("--stock-codex");
 const stockReview = process.argv.includes("--stock-review");
 const stockTerminal = process.argv.includes("--stock-terminal");
-const stockCli = stockReview || stockTerminal;
+const stockCli = stockReview || stockTerminal || stockCodex;
+const scopedAgent = stockCodex ? "codex" : "claude";
+const codexModel = "gpt-5.2-codex";
 const appHost = stockCli ? process.env.SCOPED_COPILOT_STOCK_GATEWAY : "127.0.0.1";
 const dockerNetwork = stockCli ? process.env.SCOPED_COPILOT_STOCK_NETWORK : "host";
 assert(appHost && isIPv4(appHost));
@@ -127,7 +131,23 @@ const modelFetch: typeof fetch = async (input, init) => {
   }
   assert.equal(url.origin, COPILOT_API_BASE);
   assert.equal(authorization === "Bearer synthetic-scoped-upstream-bearer", true, "Copilot must receive the exchanged bearer");
-  if (url.pathname === "/models") return Response.json({ data: copilotModelsForAgent("claude").map(id => ({ id })) });
+  if (url.pathname === "/models") {
+    return Response.json({ data: stockCodex
+      ? [{ id: codexModel, supported_endpoints: ["/responses"] }, { id: "gpt-4.1", supported_endpoints: ["/chat/completions"] }]
+      : copilotModelsForAgent("claude").map(id => ({ id })) });
+  }
+  if (stockCodex) {
+    assert.equal(url.pathname, "/responses");
+    assert.equal(init?.method, "POST");
+    assert(init?.body);
+    const body = await new Response(init.body).json() as { model: string; stream?: boolean; input?: unknown };
+    assert.equal(body.model, codexModel);
+    assert.equal(body.stream, true);
+    assert(Array.isArray(body.input));
+    modelCalls.push("task");
+    const answer = JSON.stringify({ changeSummary: fixtureAnswer, comments: [] });
+    return new Response(responseStream(answer, body.model), { headers: { "content-type": "text/event-stream" } });
+  }
   assert.equal(url.pathname, "/v1/messages");
   assert.equal(init?.method, "POST");
   assert(init?.body, "Missing request body for synthetic Copilot");
@@ -239,7 +259,7 @@ async function verify() {
   const scoped = await store.createCredential({ method: "copilot", label: "fixture-copilot", ownerGitlabUserId: actor.gitlabUserId,
     ownerUsername: actor.username, encryptedMaterial: Buffer.from(encrypt("synthetic-scoped-github-identity", encryptionKey)) });
   await store.createCredentialBinding({ credentialId: scoped.id, targetKind: "project", targetRef: String(boundProject.id),
-    boundByUserId: actor.gitlabUserId });
+    boundByUserId: actor.gitlabUserId, ...(stockCodex ? { runnerAgent: "codex", modelMapping: { model: codexModel } } : {}) });
   const address = await app.listen({ host: appHost, port: 0 });
   config.publicBaseUrl = address;
   const get = (path: string, init?: RequestInit) => networkFetch(`${address}${path}`, { ...init, signal: AbortSignal.timeout(15_000) });
@@ -274,7 +294,7 @@ async function verify() {
 
   async function rerun(project: typeof boundProject) {
     const source = await store.createTask({ project, mergeRequest, headSha: fixtureGit.head, trigger: "MR_ASSIGNED_REVIEW",
-      agent: "claude", triggerActor: actor, command: { kind: "review", scope: "diff" },
+      agent: scopedAgent, triggerActor: actor, command: { kind: "review", scope: "diff" },
       payload: { providerRequest: { provider: "copilot" } } });
     await store.updateTask(source.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
     return get(`/api/tasks/${source.id}/rerun`, { method: "POST", headers });
@@ -300,6 +320,14 @@ async function verify() {
   if (stockCli) {
     assert(modelCalls.length > 0 && modelCalls.every(call => call === "task"));
     assert(exchanges > 0);
+    if (stockCodex) {
+      assert.equal(providerResolvedFromTask(completed)?.model, codexModel);
+      const token = await db.proxyTaskToken.findFirst({ where: { taskId, credentialId: scoped.id }, select: { revokedAt: true } });
+      assert(token?.revokedAt, "Finishing the stock Codex task must revoke its scoped token");
+      assert.equal(terminalStarts, 0);
+      console.log("Stock Codex completed an ordinary Docker review with its bound Responses model and revoked its scoped token on exit.");
+      return;
+    }
     console.log("Stock Claude completed an ordinary Docker review through scoped Copilot with legacy auth disabled.");
     if (stockReview) return;
   } else assert.deepEqual(modelCalls, ["task"]);

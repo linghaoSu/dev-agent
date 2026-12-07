@@ -657,7 +657,7 @@ export class SessionManager {
             return error instanceof CopilotUnreachableError ? ("unreachable" as const) : ("invalid" as const);
           }
         },
-        () => this.copilotCatalogIds(credentialId),
+        () => this.copilotCatalog(credentialId),
         { store: this.store },
       ),
       ...(proxyToken?.token ? { taskProxyToken: proxyToken.token } : {}),
@@ -669,13 +669,13 @@ export class SessionManager {
     };
   }
 
-  private async copilotCatalogIds(credentialId?: string): Promise<string[] | undefined> {
+  private async copilotCatalog(credentialId?: string) {
     this.catalogManager ??= new CopilotAuthManager({
       dir: this.config.providerAuthDir,
       store: this.store,
       encryptionKey: parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey),
     });
-    return this.catalogManager.catalogIdsForLaunch(credentialId);
+    return this.catalogManager.catalogForLaunch(credentialId);
   }
 
   /** Issue a token for the bound proxy credential before constructing the launch. */
