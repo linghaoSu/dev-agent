@@ -409,6 +409,17 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
             cleaned++; continue;
           }
           if (!axSessionStoppedForCleanup(checkpoint)) {
+            if (closed && checkpoint.execution.executionId === agentId) {
+              // Guest routing attempts to resume the Actor even for result reads.
+              // Use a confirmed strict stop intent to leave this Session fenced at Control.
+              const native = await client.getTask(checkpoint.execution.task).catch(() => undefined);
+              const strictStop = native?.status?.strictStop;
+              if (native?.status?.phase === "Terminating" && strictStop && !strictStop.completed) {
+                assertAxSessionSandbox(native, checkpoint, axSessionSandboxImages(this.deps.config));
+                retained++;
+                continue;
+              }
+            }
             let result = await recoverAxExecution(guest, checkpoint.execution);
             if (!result) {
               if (!checkpoint.processId) throw new Error("AX Session launch is unconfirmed");
