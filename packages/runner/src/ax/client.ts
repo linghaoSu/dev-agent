@@ -22,6 +22,18 @@ export interface AxBackendStopIdentity {
 
 export interface AxBackendStopReceipt { identity: AxBackendStopIdentity; completed: true; }
 
+const actorStates = ["ACTOR_STATE_RESUMING", "ACTOR_STATE_RUNNING", "ACTOR_STATE_SUSPENDING", "ACTOR_STATE_SUSPENDED",
+  "ACTOR_STATE_PAUSING", "ACTOR_STATE_PAUSED", "ACTOR_STATE_CRASHED", "ACTOR_STATE_DELETING", "ACTOR_STATE_REVERTING"] as const;
+const assignmentObservations = ["assigned", "none-observed", "unknown"] as const;
+export interface AxBackendObservation {
+  actorUid: string;
+  actorState: (typeof actorStates)[number];
+  assignment: (typeof assignmentObservations)[number];
+  externalSnapshot: boolean;
+  localSnapshot: boolean;
+  snapshotInProgress: boolean;
+}
+
 export interface AxTask {
   apiVersion: "ax.io/v1alpha1";
   kind: "Task";
@@ -129,6 +141,28 @@ export class AxClient {
       if (hasCode(error, grpc.status.NOT_FOUND)) return undefined;
       throw error;
     }
+  }
+
+  /** Read the current Actor diagnostic through AX Control's existing identity. This is not a stop receipt. */
+  async observeTaskBackend(ref: AxTaskRef, signal?: AbortSignal): Promise<AxBackendObservation | undefined> {
+    validateAxTaskRef(ref);
+    const metadata = new grpc.Metadata();
+    metadata.set("x-ci-ax-backend-observation", "1");
+    const task = await unaryRpc<AxTask>(this.client, this.service.GetTask!, ref, { timeoutMs: this.timeoutMs, signal, metadata });
+    if (task.metadata.name !== ref.name || task.metadata.atespace !== ref.atespace ||
+        task.status?.phase !== "Suspended" || task.status.actor !== ref.name) return;
+    const observed = task.status.conditions?.filter(condition => condition.type === "BackendActorObservation");
+    const condition = observed?.[0];
+    if (observed?.length !== 1 || condition?.status !== "True" || condition.reason !== "Observed" ||
+        !condition.message || condition.message.length > 512) return;
+    let value: Partial<AxBackendObservation> | null;
+    try { value = JSON.parse(condition.message); } catch { return; }
+    if (!value || !isNonZeroAxUuid(value.actorUid) || (task.status.pinnedActorUid && task.status.pinnedActorUid !== value.actorUid) ||
+        !value.actorState || !actorStates.includes(value.actorState) || !value.assignment || !assignmentObservations.includes(value.assignment) ||
+        typeof value.externalSnapshot !== "boolean" || typeof value.localSnapshot !== "boolean" ||
+        typeof value.snapshotInProgress !== "boolean") return;
+    const { actorUid, actorState, assignment, externalSnapshot, localSnapshot, snapshotInProgress } = value;
+    return { actorUid, actorState, assignment, externalSnapshot, localSnapshot, snapshotInProgress };
   }
 
   /** Recover an uncertain create by querying the same name, never by renaming. */

@@ -1,0 +1,361 @@
+diff --git a/internal/controller/backend_observation.go b/internal/controller/backend_observation.go
+new file mode 100644
+index 0000000..a0af20e
+--- /dev/null
++++ b/internal/controller/backend_observation.go
+@@ -0,0 +1,50 @@
++package controller
++
++import (
++	"context"
++	"encoding/json"
++
++	"github.com/google/ax/pkg/apis/v1alpha1"
++	"github.com/google/uuid"
++	"google.golang.org/protobuf/proto"
++)
++
++// ObserveTaskBackend projects current diagnostics only. It does not attest
++// that a published process exited, or that this UID was the original launch.
++func (r *TaskReconciler) ObserveTaskBackend(ctx context.Context, task *v1alpha1.Task) string {
++	ref := task.GetMetadata()
++	if ref.GetName() == "" || task.GetStatus().GetActor() != ref.GetName() {
++		return ""
++	}
++	actor, err := r.client.GetActor(ctx, ref.GetAtespace(), ref.GetName())
++	if err != nil || actor.GetMetadata().GetAtespace() != ref.GetAtespace() || actor.GetMetadata().GetName() != ref.GetName() {
++		return ""
++	}
++	uid := actor.GetMetadata().GetUid()
++	parsed, err := uuid.Parse(uid)
++	pinned := task.GetStatus().GetPinnedActorUid()
++	if err != nil || parsed == uuid.Nil || (pinned != "" && pinned != uid) || actor.GetStatus().GetState() == 0 {
++		return ""
++	}
++	status := actor.GetStatus()
++	assignment := "assigned"
++	if status.GetWorkerAssignment() == nil {
++		assignment = r.client.ObserveActorAssignment(ctx, uid)
++	}
++	// A replacement or lifecycle race invalidates the entire projection.
++	current, err := r.client.GetActor(ctx, ref.GetAtespace(), ref.GetName())
++	if err != nil || !proto.Equal(current, actor) {
++		return ""
++	}
++	observation := struct {
++		ActorUID   string `json:"actorUid"`
++		ActorState string `json:"actorState"`
++		Assignment string `json:"assignment"`
++		External   bool   `json:"externalSnapshot"`
++		Local      bool   `json:"localSnapshot"`
++		InProgress bool   `json:"snapshotInProgress"`
++	}{uid, status.GetState().String(), assignment, status.GetExternalSnapshot() != nil, status.GetLocalSnapshotInfo() != nil,
++		status.GetInProgressSnapshotUri() != "" || status.GetInProgressLocalSnapshotName() != ""}
++	encoded, _ := json.Marshal(observation)
++	return string(encoded)
++}
+diff --git a/internal/controller/backend_observation_test.go b/internal/controller/backend_observation_test.go
+new file mode 100644
+index 0000000..913b1b6
+--- /dev/null
++++ b/internal/controller/backend_observation_test.go
+@@ -0,0 +1,60 @@
++package controller_test
++
++import (
++	"context"
++	"encoding/json"
++	"net"
++	"sync/atomic"
++	"testing"
++
++	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
++	"github.com/google/ax/internal/controller"
++	"github.com/google/ax/internal/substrate"
++	"github.com/google/ax/pkg/apis/v1alpha1"
++	"google.golang.org/grpc"
++	"google.golang.org/grpc/credentials/insecure"
++)
++
++func TestBackendObservationValidatesActorAndWithholdsSnapshotLocation(t *testing.T) {
++	const original = "e25d2d88-f2c8-4166-853e-3ef4ae7e42e9"
++	const replacement = "c8945fde-855d-4e17-abf7-623e1d06b303"
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer listener.Close()
++	var count atomic.Int32
++	service := grpc.NewServer()
++	ateapipb.RegisterControlServer(service, &mockControlServer{getActorFunc: func(_ context.Context, req *ateapipb.GetActorRequest) (*ateapipb.Actor, error) {
++		uid := original
++		if count.Add(1) == 4 {
++			uid = replacement
++		}
++		return &ateapipb.Actor{
++			Metadata: &ateapipb.ResourceMetadata{Name: req.GetActor().GetName(), Atespace: req.GetActor().GetAtespace(), Uid: uid},
++			Status: &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_CRASHED,
++				ExternalSnapshot: &ateapipb.ExternalSnapshot{}, InProgressSnapshotUri: "gs://fixture/private"},
++		}, nil
++	}})
++	go service.Serve(listener)
++	defer service.Stop()
++	client, err := substrate.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer client.Close()
++	reconciler := controller.NewTaskReconciler(client, "fixture-template", "fixture")
++	task := &v1alpha1.Task{Metadata: &v1alpha1.ObjectMeta{Atespace: "fixture", Name: "test"},
++		Status: &v1alpha1.TaskStatus{Actor: "test"}}
++	var current map[string]any
++	if err := json.Unmarshal([]byte(reconciler.ObserveTaskBackend(t.Context(), task)), &current); err != nil {
++		t.Fatal(err)
++	}
++	if current["actorUid"] != original || current["actorState"] != "ACTOR_STATE_CRASHED" || current["assignment"] != "unknown" ||
++		current["externalSnapshot"] != true || current["snapshotInProgress"] != true || len(current) != 6 {
++		t.Fatal("exact current Actor diagnostics did not match the fixture")
++	}
++	if reconciler.ObserveTaskBackend(t.Context(), task) != "" {
++		t.Fatal("a replaced Actor was returned as the original")
++	}
++}
+diff --git a/internal/server/backend_observation_test.go b/internal/server/backend_observation_test.go
+new file mode 100644
+index 0000000..9b0c5c1
+--- /dev/null
++++ b/internal/server/backend_observation_test.go
+@@ -0,0 +1,63 @@
++package server_test
++
++import (
++	"context"
++	"testing"
++
++	"github.com/google/ax/internal/server"
++	"github.com/google/ax/internal/store/memory"
++	"github.com/google/ax/pkg/apis/v1alpha1"
++	"google.golang.org/grpc/metadata"
++	"google.golang.org/protobuf/proto"
++)
++
++type backendObserver struct {
++	fakeReconciler
++	observe func(context.Context) string
++}
++
++func (o *backendObserver) ObserveTaskBackend(ctx context.Context, _ *v1alpha1.Task) string {
++	return o.observe(ctx)
++}
++
++func TestBackendObservationIsOptInAndNeverPersists(t *testing.T) {
++	ctx := t.Context()
++	store := memory.NewStore()
++	initial := &v1alpha1.Task{
++		Metadata: &v1alpha1.ObjectMeta{Atespace: "default", Name: "original"},
++		Status:   &v1alpha1.TaskStatus{Phase: "Suspended", Id: "original-identity", Actor: "original"},
++	}
++	if err := store.SaveTask(ctx, initial); err != nil {
++		t.Fatal(err)
++	}
++	const projected = `{"actorState":"ACTOR_STATE_CRASHED","assignment":"unknown","snapshotInProgress":true}`
++	observer := &backendObserver{observe: func(context.Context) string { return projected }}
++	service := server.NewServer(store, server.Options{Reconciler: observer})
++	request := &v1alpha1.GetTaskRequest{Name: "original"}
++	legacy, err := service.GetTask(ctx, request)
++	if err != nil || !proto.Equal(legacy, initial) {
++		t.Fatalf("ordinary GetTask changed: %v", err)
++	}
++	probe := metadata.NewIncomingContext(ctx, metadata.Pairs("x-ci-ax-backend-observation", "1"))
++	got, err := service.GetTask(probe, request)
++	if err != nil || len(got.GetStatus().GetConditions()) != 1 || got.Status.Conditions[0].GetMessage() != projected {
++		t.Fatalf("current backend observation unavailable: %v", err)
++	}
++	saved, err := store.GetTask(ctx, "default", "original")
++	if err != nil || !proto.Equal(saved, initial) {
++		t.Fatalf("backend observation changed persisted Task: %v", err)
++	}
++	observer.observe = func(ctx context.Context) string {
++		replacement := proto.CloneOf(initial)
++		replacement.Status.Id = "replacement-identity"
++		if err := store.UpdateTaskStatus(ctx, "default", "original", replacement.Status); err != nil {
++			t.Fatal(err)
++		}
++		return projected
++	}
++	got, err = service.GetTask(probe, request)
++	if err != nil || len(got.GetStatus().GetConditions()) != 1 || got.Status.Conditions[0].GetStatus() != "Unknown" ||
++		got.Status.Conditions[0].GetMessage() != "" {
++		t.Fatalf("backend observation blessed a replaced Task: %v", err)
++	}
++}
+diff --git a/internal/server/server.go b/internal/server/server.go
+index bbb7ac4..904126b 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -29,6 +29,7 @@ import (
+-	"github.com/google/uuid"
++	"github.com/google/uuid"
+-	"google.golang.org/grpc"
++	"google.golang.org/grpc"
+-	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/metadata"
+-	"google.golang.org/grpc/status"
++	"google.golang.org/grpc/status"
+-	"google.golang.org/protobuf/proto"
++	"google.golang.org/protobuf/proto"
+-	"google.golang.org/protobuf/types/known/timestamppb"
++	"google.golang.org/protobuf/types/known/timestamppb"
+@@ -127,9 +128,39 @@ func (s *Server) GetTask(ctx context.Context, req *v1alpha1.GetTaskRequest) (*v1
+-		}
++		}
+-		return nil, status.Errorf(codes.Internal, "getting task: %v", err)
++		return nil, status.Errorf(codes.Internal, "getting task: %v", err)
+-	}
++	}
++	requested := metadata.ValueFromIncomingContext(ctx, "x-ci-ax-backend-observation")
++	if len(requested) == 1 && requested[0] == "1" && task.GetStatus().GetPhase() == "Suspended" {
++		return s.withBackendObservation(ctx, task)
++	}
+-	return task, nil
++	return task, nil
+ }
+-
++
++func (s *Server) withBackendObservation(ctx context.Context, task *v1alpha1.Task) (*v1alpha1.Task, error) {
++	observer, supported := s.reconciler.(interface {
++		ObserveTaskBackend(context.Context, *v1alpha1.Task) string
++	})
++	copy := proto.CloneOf(task)
++	conditions := copy.Status.Conditions[:0]
++	for _, condition := range copy.Status.Conditions {
++		if condition.GetType() != "BackendActorObservation" {
++			conditions = append(conditions, condition)
++		}
++	}
++	observation := &v1alpha1.Condition{Type: "BackendActorObservation", Status: "Unknown", Reason: "Unavailable"}
++	if supported {
++		probe, cancel := context.WithTimeout(ctx, 3*time.Second)
++		defer cancel()
++		if details := observer.ObserveTaskBackend(probe, task); details != "" {
++			current, err := s.store.GetTask(probe, task.Metadata.Atespace, task.Metadata.Name)
++			if err == nil && proto.Equal(current, task) {
++				observation.Status, observation.Reason, observation.Message = "True", "Observed", details
++			}
++		}
++	}
++	copy.Status.Conditions = append(conditions, observation)
++	return copy, nil
++}
++
+ func (s *Server) ListTasks(ctx context.Context, req *v1alpha1.ListTasksRequest) (*v1alpha1.ListTasksResponse, error) {
+-	atespace := ""
++	atespace := ""
+-	limit := int64(50)
++	limit := int64(50)
+diff --git a/internal/substrate/backend_observation.go b/internal/substrate/backend_observation.go
+new file mode 100644
+index 0000000..a842ebb
+--- /dev/null
++++ b/internal/substrate/backend_observation.go
+@@ -0,0 +1,42 @@
++package substrate
++
++import (
++	"context"
++
++	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
++)
++
++// ObserveActorAssignment reads the existing reverse listings with a fixed
++// budget. Even a complete scan is an observation, not a physical stop receipt.
++func (c *Client) ObserveActorAssignment(ctx context.Context, uid string) string {
++	const pageSize = 32
++	workers, err := c.control.ListWorkers(ctx, &ateapipb.ListWorkersRequest{PageSize: pageSize})
++	if err != nil || workers == nil || len(workers.GetWorkers()) > pageSize {
++		return "unknown"
++	}
++	complete := workers.GetNextPageToken() == ""
++	for _, worker := range workers.GetWorkers() {
++		name := worker.GetMetadata().GetName()
++		if name == "" {
++			complete = false
++			continue
++		}
++		page, err := c.control.ListWorkerActorAssignments(ctx, &ateapipb.ListWorkerActorAssignmentsRequest{
++			Worker: &ateapipb.ObjectRef{Name: name}, PageSize: pageSize,
++		})
++		if err != nil || page == nil || len(page.GetActorAssignments()) > pageSize {
++			complete = false
++			continue
++		}
++		for _, assignment := range page.GetActorAssignments() {
++			if assignment.GetActorUid() == uid {
++				return "assigned"
++			}
++		}
++		complete = complete && page.GetNextPageToken() == ""
++	}
++	if complete {
++		return "none-observed"
++	}
++	return "unknown"
++}
+diff --git a/internal/substrate/backend_observation_test.go b/internal/substrate/backend_observation_test.go
+new file mode 100644
+index 0000000..fe5356e
+--- /dev/null
++++ b/internal/substrate/backend_observation_test.go
+@@ -0,0 +1,51 @@
++package substrate
++
++import (
++	"context"
++	"testing"
++
++	"github.com/agent-substrate/substrate/pkg/proto/ateapipb"
++	"google.golang.org/grpc"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++)
++
++type assignmentListing struct {
++	ateapipb.ControlClient
++	page *ateapipb.ListWorkerActorAssignmentsResponse
++	err  error
++}
++
++func (m assignmentListing) ListWorkers(context.Context, *ateapipb.ListWorkersRequest, ...grpc.CallOption) (*ateapipb.ListWorkersResponse, error) {
++	return &ateapipb.ListWorkersResponse{Workers: []*ateapipb.Worker{
++		{Metadata: &ateapipb.ResourceMetadata{Name: "worker"}},
++	}}, nil
++}
++
++func (m assignmentListing) ListWorkerActorAssignments(context.Context, *ateapipb.ListWorkerActorAssignmentsRequest, ...grpc.CallOption) (*ateapipb.ListWorkerActorAssignmentsResponse, error) {
++	return m.page, m.err
++}
++
++func TestObserveActorAssignmentRequiresExactAndCompleteRead(t *testing.T) {
++	for _, tc := range []struct {
++		name    string
++		listing assignmentListing
++		want    string
++	}{
++		{"reverse assignment", assignmentListing{page: &ateapipb.ListWorkerActorAssignmentsResponse{
++			ActorAssignments: []*ateapipb.ActorAssignment{{ActorUid: "exact"}},
++		}}, "assigned"},
++		{"other UID", assignmentListing{page: &ateapipb.ListWorkerActorAssignmentsResponse{
++			ActorAssignments: []*ateapipb.ActorAssignment{{ActorUid: "other"}},
++		}}, "none-observed"},
++		{"incomplete", assignmentListing{page: &ateapipb.ListWorkerActorAssignmentsResponse{NextPageToken: "more"}}, "unknown"},
++		{"unauthorized", assignmentListing{err: status.Error(codes.PermissionDenied, "fixture denial")}, "unknown"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			client := &Client{control: tc.listing}
++			if got := client.ObserveActorAssignment(t.Context(), "exact"); got != tc.want {
++				t.Fatalf("assignment observation = %q, want %q", got, tc.want)
++			}
++		})
++	}
++}
