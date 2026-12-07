@@ -59,9 +59,8 @@ deployment receipt.
 
 In Dev Agent, maintainers can manually run **Operator Claude add-on** from
 `main` with the full release tag. It publishes both variants to the separate
-private GHCR package and uploads only the verified digest receipts as workflow
-artifacts. Grant the deployment runtime pull access to that package before
-deploying a receipt.
+public GHCR add-on package and uploads the verified digest receipts as workflow
+artifacts. The images include the CLI. Configure agent credentials at runtime.
 
 From a private operator repository, call the reusable workflow below after
 replacing `RECIPE_SHA` in both fields with the same approved full commit and
