@@ -27,9 +27,9 @@ const { executables } = JSON.parse(readFileSync("/opt/ci-agent/codex-controlled-
 const offlineArgs = ["--disable", "multi_agent", "--disable", "plugins", "--disable", "remote_plugin",
   "--disable", "apps", "-c", "cli_auth_credentials_store=file", "-c", "check_for_update_on_startup=false"];
 
-function launchAppServer(directory, transport, stdio) {
+function launchAppServer(directory, transport, stdio, env = {}) {
   return spawn(executables.codex.path, ["app-server", ...transport, ...offlineArgs], {
-    cwd: directory, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: directory, CODEX_HOME: directory }, stdio,
+    cwd: directory, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: directory, CODEX_HOME: directory, ...env }, stdio,
   });
 }
 
@@ -57,6 +57,58 @@ async function stdioAppServerProbe(directory) {
     lines.close();
     child.kill("SIGKILL");
     await closed;
+  }
+}
+
+async function remoteOnlyAppServerProbe(directory, sample) {
+  const endpoint = createServer(socket => socket.destroy());
+  await new Promise((resolve, reject) => {
+    endpoint.once("error", reject);
+    endpoint.listen(0, "127.0.0.1", resolve);
+  });
+  // The declared executor accepts a loopback socket and closes it, so the
+  // remote lookup fails without any external traffic.
+  const child = launchAppServer(directory, ["--stdio"], ["pipe", "pipe", "ignore"], {
+    CODEX_EXEC_SERVER_URL: "ws://127.0.0.1:" + endpoint.address().port,
+  });
+  const lines = createInterface({ input: child.stdout });
+  const closed = new Promise(resolve => child.once("close", resolve));
+  const observed = { directCommandDenied: false, localFileDenied: false, disconnectedExecutorFailed: false };
+  let timer;
+  try {
+    await new Promise(resolve => {
+      timer = setTimeout(resolve, 12_000);
+      child.once("error", resolve);
+      child.stdin.once("error", resolve);
+      child.once("close", resolve);
+      const send = message => child.stdin.write(JSON.stringify(message) + "\n");
+      const seen = new Set();
+      lines.on("line", line => {
+        let frame;
+        try { frame = JSON.parse(line); } catch { return; }
+        if (frame.id === 1) {
+          if (!frame.result) { resolve(); return; }
+          send({ method: "initialized" });
+          send({ id: 2, method: "command/exec", params: { command: ["/bin/echo", "unwanted-local-command"] } });
+          send({ id: 3, method: "fs/readFile", params: { path: sample } });
+          send({ id: 4, method: "environment/info", params: { environmentId: "remote" } });
+        }
+        if (frame.id === 2) observed.directCommandDenied = frame.error?.message === "local environment is not configured";
+        if (frame.id === 3) observed.localFileDenied = frame.error?.message === "local filesystem is not configured";
+        if (frame.id === 4) observed.disconnectedExecutorFailed = frame.error?.message?.startsWith("failed to get info for environment") === true;
+        if ([2, 3, 4].includes(frame.id)) seen.add(frame.id);
+        if (seen.size === 3) resolve();
+      });
+      send({ id: 1, method: "initialize",
+        params: { clientInfo: { name: "fixture", version: "1" }, capabilities: { experimentalApi: true } } });
+    });
+    return observed;
+  } finally {
+    clearTimeout(timer);
+    lines.close();
+    child.kill("SIGKILL");
+    await closed;
+    await new Promise(resolve => endpoint.close(resolve));
   }
 }
 
@@ -162,6 +214,7 @@ try {
       pinnedAppServer: await pinnedAppServerProbe(privateHome),
       stdioAppServerInitialized: await stdioAppServerProbe(privateHome),
       nativeExecServerRanCommand: await nativeExecServerProbe(privateHome),
+      remoteOnlyAppServer: await remoteOnlyAppServerProbe(privateHome, sample),
     }));
   }
 } finally {
@@ -189,21 +242,22 @@ export async function verifyCredentialBoundaryCapabilities(runtime: WorkerRuntim
     await startGuest(task);
     const execution = await runtime.guest.startProcess(task, {
       command: ["/usr/local/bin/node", "--input-type=module", "-e", probe],
-      cwd: "/workspace", timeoutMs: 30_000,
+      cwd: "/workspace", timeoutMs: 45_000,
     });
     const chunks: Buffer[] = [];
     const result = await runtime.guest.followProcess(task, execution.processId, {
-      timeoutMs: 35_000, onOutput: (source, chunk) => { if (source === "stdout") chunks.push(chunk); },
+      timeoutMs: 50_000, onOutput: (source, chunk) => { if (source === "stdout") chunks.push(chunk); },
     });
     assert(result.process.state === "PROCESS_STATE_EXITED" && result.process.exitCode === 0);
     const receipt = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
-    const { separateIdentityDeniesSyntheticRead, nestedUserAndMountNamespace, unixSocketAvailable, pinnedAppServer, stdioAppServerInitialized, nativeExecServerRanCommand } = receipt;
+    const { separateIdentityDeniesSyntheticRead, nestedUserAndMountNamespace, unixSocketAvailable, pinnedAppServer, stdioAppServerInitialized, nativeExecServerRanCommand, remoteOnlyAppServer } = receipt;
     assert(typeof separateIdentityDeniesSyntheticRead === "boolean" && typeof nestedUserAndMountNamespace === "boolean");
     assert(typeof unixSocketAvailable === "boolean" && typeof stdioAppServerInitialized === "boolean" && typeof nativeExecServerRanCommand === "boolean");
     assert(typeof pinnedAppServer === "string" && ["listening", "spawn-failed", "exited-before-listen", "listen-deadline"].includes(pinnedAppServer));
     console.log("WebTTY credential boundary capabilities", JSON.stringify({
-      separateIdentityDeniesSyntheticRead, nestedUserAndMountNamespace, unixSocketAvailable, pinnedAppServer, stdioAppServerInitialized, nativeExecServerRanCommand,
+      separateIdentityDeniesSyntheticRead, nestedUserAndMountNamespace, unixSocketAvailable, pinnedAppServer, stdioAppServerInitialized, nativeExecServerRanCommand, remoteOnlyAppServer,
     }));
+    assert.deepEqual(remoteOnlyAppServer, { directCommandDenied: true, localFileDenied: true, disconnectedExecutorFailed: true });
     await runtime.guest.writeFile(task, protectedPath, "synthetic-boundary-marker");
     const owner = await runtime.guest.startProcess(task, {
       command: ["/usr/local/bin/node", "-e",
