@@ -51,4 +51,5 @@ jobs:
             --mount "type=bind,source=$tmp/leaf.key,target=/run/fixture/leaf.key,readonly" \
             --mount "type=bind,source=$GITHUB_WORKSPACE/fixtures/ax-controlled-rollout,target=/opt/fixture,readonly" \
             --env FIXTURE_SELECTED_TURN=1 \
+            --env FIXTURE_SELECTED_TURN_TUI=1 \
             --entrypoint node native-wire:fixture /opt/fixture/probe/app-server.mjs

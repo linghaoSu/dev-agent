@@ -59,7 +59,7 @@ async function positiveCheck() {
   console.log("Positive CONNECT/TLS check verified the fixture CA and reached the HTTPS handler");
 }
 
-async function appServer(label, base, viaProxy, selectedTurn = false) {
+async function appServer(label, base, viaProxy, selectedTurn = false, nativeTerminal = false) {
   const home = await mkdtemp("/tmp/ax-native-app-server-");
   const codexHome = `${home}/.codex`;
   const wireBefore = await diagnostic();
@@ -70,6 +70,15 @@ async function appServer(label, base, viaProxy, selectedTurn = false) {
   const controlConnections = new Set();
   try {
     await mkdir(codexHome, { mode: 0o700 });
+    const terminalHome = `${home}/terminal-client`;
+    if (nativeTerminal) {
+      const terminalCodexHome = `${terminalHome}/.codex`;
+      await mkdir(terminalCodexHome, { mode: 0o700, recursive: true });
+      // This brand-new fixture workspace contains no checkout or user files.
+      const config = `[projects.${JSON.stringify(home)}]\ntrust_level = "trusted"\n`;
+      await writeFile(`${codexHome}/config.toml`, config, { mode: 0o600 });
+      await writeFile(`${terminalCodexHome}/config.toml`, config, { mode: 0o600 });
+    }
     await writeFile(`${codexHome}/auth.json`, JSON.stringify({ OPENAI_API_KEY: syntheticKey }), { mode: 0o600 });
     const env = { HOME: home, CODEX_HOME: codexHome, PATH: "/usr/local/bin:/usr/bin:/bin",
       OPENAI_BASE_URL: base, SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt", CODEX_API_KEY: syntheticKey,
@@ -117,8 +126,8 @@ async function appServer(label, base, viaProxy, selectedTurn = false) {
       controlRelay.listen(0, "127.0.0.1");
       await once(controlRelay, "listening");
       await probeSelectedTurn(`ws://127.0.0.1:${controlRelay.address().port}`, {
-        cwd: home, model: "gpt-5.4", modelProvider: provider, approvalPolicy: "never", sandbox: "read-only",
-      });
+        cwd: home, model: nativeTerminal ? "gpt-6-sol" : "gpt-5.4", modelProvider: provider, approvalPolicy: "never", sandbox: "read-only",
+      }, nativeTerminal ? { binary: pin.path, socketPath, home: terminalHome } : undefined);
     } else {
       send(child, { id: 1, method: "initialize", params: { clientInfo: { name: "fixture", version: "1" },
         capabilities: { experimentalApi: false, explicitGatewayOauth: true } } });
@@ -169,7 +178,12 @@ async function appServer(label, base, viaProxy, selectedTurn = false) {
   const responses = (await receipt()).responseCount - responsesBefore;
   if (selectedTurn) {
     console.log(`${label}: ${JSON.stringify({ wire, responses })}`);
-    assert.equal(responses, 5, "Each synthetic turn should send one model request");
+    if (nativeTerminal) {
+      assert.equal(wire.selectedTurnTuiPromptRequests, 4, "Each prompt entered in the native TUI should send one model request");
+      assert.equal(wire.selectedTurnTuiModelMatches, responses, "The native TUI and follow-up must use the same model");
+    } else {
+      assert.equal(responses, 5, "Each synthetic turn should send one model request");
+    }
     assert.equal(wire.selectedTurnRequests, 1, "The isolated continuation should send one request");
     assert.equal(wire.selectedTurnMatches, 1, "The model request must carry only the selected turn");
     assert.equal(wire.selectedTurnParentContinuations, 1, "The original thread should still carry its private turns");
@@ -202,6 +216,9 @@ try {
   assert(primary.success, "The native HTTP proxy turn did not complete");
   if (process.env.FIXTURE_SELECTED_TURN === "1") {
     await appServer("selected-turn", `https://${apiHost}/v1`, true, true);
+  }
+  if (process.env.FIXTURE_SELECTED_TURN_TUI === "1") {
+    await appServer("selected-turn-native-terminal", `https://${apiHost}/v1`, true, true, true);
   }
 } finally {
   relay?.close();
