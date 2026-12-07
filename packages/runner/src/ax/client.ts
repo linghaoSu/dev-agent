@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -147,16 +148,18 @@ export class AxClient {
   async observeTaskBackend(ref: AxTaskRef, signal?: AbortSignal): Promise<AxBackendObservation | undefined> {
     validateAxTaskRef(ref);
     const metadata = new grpc.Metadata();
-    metadata.set("x-ci-ax-backend-observation", "1");
+    const nonce = randomUUID();
+    metadata.set("x-ci-ax-backend-observation", nonce);
     const task = await unaryRpc<AxTask>(this.client, this.service.GetTask!, ref, { timeoutMs: this.timeoutMs, signal, metadata });
     if (task.metadata.name !== ref.name || task.metadata.atespace !== ref.atespace ||
         task.status?.phase !== "Suspended" || task.status.actor !== ref.name) return;
     const observed = task.status.conditions?.filter(condition => condition.type === "BackendActorObservation");
     const condition = observed?.[0];
+    const prefix = `${nonce}\n`;
     if (observed?.length !== 1 || condition?.status !== "True" || condition.reason !== "Observed" ||
-        !condition.message || condition.message.length > 512) return;
+        !condition.message?.startsWith(prefix) || condition.message.length > 512) return;
     let value: Partial<AxBackendObservation> | null;
-    try { value = JSON.parse(condition.message); } catch { return; }
+    try { value = JSON.parse(condition.message.slice(prefix.length)); } catch { return; }
     if (!value || !isNonZeroAxUuid(value.actorUid) || (task.status.pinnedActorUid && task.status.pinnedActorUid !== value.actorUid) ||
         !value.actorState || !actorStates.includes(value.actorState) || !value.assignment || !assignmentObservations.includes(value.assignment) ||
         typeof value.externalSnapshot !== "boolean" || typeof value.localSnapshot !== "boolean" ||

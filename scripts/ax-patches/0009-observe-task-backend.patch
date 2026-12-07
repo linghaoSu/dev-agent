@@ -122,10 +122,10 @@ index 0000000..913b1b6
 +}
 diff --git a/internal/server/backend_observation_test.go b/internal/server/backend_observation_test.go
 new file mode 100644
-index 0000000..9b0c5c1
+index 0000000..f918ac2
 --- /dev/null
 +++ b/internal/server/backend_observation_test.go
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,64 @@
 +package server_test
 +
 +import (
@@ -166,9 +166,10 @@ index 0000000..9b0c5c1
 +	if err != nil || !proto.Equal(legacy, initial) {
 +		t.Fatalf("ordinary GetTask changed: %v", err)
 +	}
-+	probe := metadata.NewIncomingContext(ctx, metadata.Pairs("x-ci-ax-backend-observation", "1"))
++	const nonce = "9d46438c-de7b-4dc1-8978-0dc5759c78f0"
++	probe := metadata.NewIncomingContext(ctx, metadata.Pairs("x-ci-ax-backend-observation", nonce))
 +	got, err := service.GetTask(probe, request)
-+	if err != nil || len(got.GetStatus().GetConditions()) != 1 || got.Status.Conditions[0].GetMessage() != projected {
++	if err != nil || len(got.GetStatus().GetConditions()) != 1 || got.Status.Conditions[0].GetMessage() != nonce+"\n"+projected {
 +		t.Fatalf("current backend observation unavailable: %v", err)
 +	}
 +	saved, err := store.GetTask(ctx, "default", "original")
@@ -190,7 +191,7 @@ index 0000000..9b0c5c1
 +	}
 +}
 diff --git a/internal/server/server.go b/internal/server/server.go
-index bbb7ac4..904126b 100644
+index bbb7ac4..bf2444b 100644
 --- a/internal/server/server.go
 +++ b/internal/server/server.go
 @@ -29,6 +29,7 @@ import (
@@ -207,7 +208,7 @@ index bbb7ac4..904126b 100644
 +	"google.golang.org/protobuf/proto"
 -	"google.golang.org/protobuf/types/known/timestamppb"
 +	"google.golang.org/protobuf/types/known/timestamppb"
-@@ -127,9 +128,39 @@ func (s *Server) GetTask(ctx context.Context, req *v1alpha1.GetTaskRequest) (*v1
+@@ -127,9 +128,41 @@ func (s *Server) GetTask(ctx context.Context, req *v1alpha1.GetTaskRequest) (*v1
 -		}
 +		}
 -		return nil, status.Errorf(codes.Internal, "getting task: %v", err)
@@ -215,15 +216,17 @@ index bbb7ac4..904126b 100644
 -	}
 +	}
 +	requested := metadata.ValueFromIncomingContext(ctx, "x-ci-ax-backend-observation")
-+	if len(requested) == 1 && requested[0] == "1" && task.GetStatus().GetPhase() == "Suspended" {
-+		return s.withBackendObservation(ctx, task)
++	if len(requested) == 1 && task.GetStatus().GetPhase() == "Suspended" {
++		if nonce, err := uuid.Parse(requested[0]); err == nil && nonce != uuid.Nil && nonce.String() == requested[0] {
++			return s.withBackendObservation(ctx, task, requested[0])
++		}
 +	}
 -	return task, nil
 +	return task, nil
  }
 -
 +
-+func (s *Server) withBackendObservation(ctx context.Context, task *v1alpha1.Task) (*v1alpha1.Task, error) {
++func (s *Server) withBackendObservation(ctx context.Context, task *v1alpha1.Task, nonce string) (*v1alpha1.Task, error) {
 +	observer, supported := s.reconciler.(interface {
 +		ObserveTaskBackend(context.Context, *v1alpha1.Task) string
 +	})
@@ -241,7 +244,7 @@ index bbb7ac4..904126b 100644
 +		if details := observer.ObserveTaskBackend(probe, task); details != "" {
 +			current, err := s.store.GetTask(probe, task.Metadata.Atespace, task.Metadata.Name)
 +			if err == nil && proto.Equal(current, task) {
-+				observation.Status, observation.Reason, observation.Message = "True", "Observed", details
++				observation.Status, observation.Reason, observation.Message = "True", "Observed", nonce+"\n"+details
 +			}
 +		}
 +	}
