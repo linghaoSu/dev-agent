@@ -42,6 +42,7 @@ if [[ "$build_mode" == strict-backend-stop || "$build_mode" == verify-read-only-
     "$patch_dir/0006-worker-opt-in.patch"
     "$patch_dir/0007-data-tag-borrow-fence.patch"
     "$patch_dir/0010-stop-golden-prewarm-on-delete.patch"
+    "$patch_dir/0011-deployment-image-prewarm-lifetime.patch"
   )
   if [[ "$build_mode" == verify-read-only-volume || "$build_mode" == verify-read-only-volume-oci ]]; then
     patch_files+=(
@@ -59,9 +60,9 @@ if [[ "$build_mode" == verify-read-only-volume || "$build_mode" == verify-read-o
   printf 'SUBSTRATE_REVISION=%s\nSOURCE_ARCHIVE_SHA256=%s\nSUBSTRATE_BUILD_MODE=%s\n' \
     "$substrate_revision" "$source_checksum" "$build_mode" > "$output_dir/build.env"
   sha256sum "${patch_files[@]}" > "$output_dir/patch.sha256"
-  test_pattern='^(TestReadOnlyDurableMountValidationAndProjection|TestGVisorDurableReferenceMountKeepsWritablePreparationSeparate|TestBuild_VolumeMounts|TestResolveActorTemplateForLaunch|TestBusyActorTemplateDeleteStopsNextGoldenBoot|TestGoldenResumeStopsOnTemplateDeletion|TestStrictTemplate.*)$'
+  test_pattern='^(TestReadOnlyDurableMountValidationAndProjection|TestGVisorDurableReferenceMountKeepsWritablePreparationSeparate|TestBuild_VolumeMounts|TestResolveActorTemplateForLaunch|TestBusyActorTemplateDeleteStopsNextGoldenBoot|TestGoldenResumeStopsOnTemplateDeletion|TestStrictTemplate.*|TestDetachedPullBoundedByPullTimeout|TestDeploymentPullOutlivesOrdinaryPullTimeout|TestDeploymentPullOwnersRemainIndependent|TestDeploymentPrewarmRejectsStaleRequest|TestSharedLayerTransportDeadlinePropagates)$'
   if ! CGO_ENABLED=0 go test -json -count=1 -run "$test_pattern" \
-    ./cmd/ateapi/internal/controlapi ./internal/ocispec > "$output_dir/tests.jsonl"; then
+    ./cmd/ateapi/internal/controlapi ./cmd/atelet ./internal/ocispec ./internal/imagecache > "$output_dir/tests.jsonl"; then
     tail -n 100 "$output_dir/tests.jsonl"
     exit 1
   fi
@@ -75,8 +76,13 @@ if [[ "$build_mode" == verify-read-only-volume || "$build_mode" == verify-read-o
       if (/"Test":"TestGoldenResumeStopsOnTemplateDeletion"/) cancelled=1
       if (/"Test":"TestStrictTemplateDeletesExactIncarnation"/) strict=1
       if (/"Test":"TestStrictTemplateDisappearsBeforeDeletionMarker"/) disappeared=1
+      if (/"Test":"TestDetachedPullBoundedByPullTimeout"/) ordinary_pull=1
+      if (/"Test":"TestDeploymentPullOutlivesOrdinaryPullTimeout"/) deployment_pull=1
+      if (/"Test":"TestDeploymentPullOwnersRemainIndependent"/) separate_pulls=1
+      if (/"Test":"TestDeploymentPrewarmRejectsStaleRequest"/) stale_request=1
+      if (/"Test":"TestSharedLayerTransportDeadlinePropagates"/) transport_deadline=1
     }
-    END { exit !(projected && shaped && legacy && pinned && deletion && cancelled && strict && disappeared) }
+    END { exit !(projected && shaped && legacy && pinned && deletion && cancelled && strict && disappeared && ordinary_pull && deployment_pull && separate_pulls && stale_request && transport_deadline) }
   ' "$output_dir/tests.jsonl"
   mkdir -p "$output_dir/verified-components"
   for component in ateapi atecontroller atelet ateom-gvisor; do
