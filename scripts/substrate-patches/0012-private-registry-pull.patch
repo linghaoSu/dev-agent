@@ -1,0 +1,124 @@
+--- a/internal/imagecache/imagecache.go
++++ b/internal/imagecache/imagecache.go
+@@ -782,10 +782,25 @@
+ 		remote.WithPlatform(platform),
+ 		remote.WithRetryBackoff(retryBackoffFor(registry)),
+ 	}
++	return append(opts, remote.WithAuthFromKeychain(s.pullKeychain(registry)))
++}
++
++func (s *Store) pullKeychain(registry string) authn.Keychain {
++	var fallback authn.Authenticator = authn.Anonymous
+ 	if s.authenticator != nil && registryUsesGCPAuth(registry) {
+-		opts = append(opts, remote.WithAuth(s.authenticator))
+-	}
+-	return opts
++		fallback = s.authenticator
++	}
++	defaultAuth := staticPullKeychain{fallback}
++	if os.Getenv("DOCKER_CONFIG") != "" {
++		return authn.NewMultiKeychain(authn.DefaultKeychain, defaultAuth)
++	}
++	return defaultAuth
++}
++
++type staticPullKeychain struct{ auth authn.Authenticator }
++
++func (k staticPullKeychain) Resolve(authn.Resource) (authn.Authenticator, error) {
++	return k.auth, nil
+ }
+ 
+ func registryUsesGCPAuth(registry string) bool {
+--- /dev/null
++++ b/internal/imagecache/private_registry_pull_test.go
+@@ -0,0 +1,90 @@
++package imagecache
++
++import (
++	"context"
++	"encoding/base64"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync/atomic"
++	"testing"
++
++	"github.com/google/go-containerregistry/pkg/authn"
++	"github.com/google/go-containerregistry/pkg/name"
++	"github.com/google/go-containerregistry/pkg/registry"
++	v1 "github.com/google/go-containerregistry/pkg/v1"
++)
++
++func TestPrivateRegistryPullWithDockerConfig(t *testing.T) {
++	const user, password = "fixture-reader", "fixture-password"
++	inner := registry.New()
++	var requireAuth atomic.Bool
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		gotUser, gotPassword, _ := r.BasicAuth()
++		if requireAuth.Load() && (gotUser != user || gotPassword != password) {
++			w.Header().Set("WWW-Authenticate", `Basic realm="image cache fixture"`)
++			w.WriteHeader(http.StatusUnauthorized)
++			return
++		}
++		inner.ServeHTTP(w, r)
++	}))
++	t.Cleanup(server.Close)
++	host := strings.TrimPrefix(server.URL, "http://")
++	ref := host + "/fixture/private:latest"
++	layer, _, _ := gatedTestLayers(t)
++	pushImage(t, ref, v1.Config{}, layer)
++	requireAuth.Store(true)
++
++	t.Setenv("DOCKER_CONFIG", "")
++	if _, err := newTestStore(t).EnsureImage(context.Background(), ref); err == nil {
++		t.Fatal("anonymous pull unexpectedly succeeded")
++	}
++
++	writePullDockerConfig(t, host, user, password)
++	if _, err := newTestStore(t).EnsureImage(context.Background(), ref); err != nil {
++		t.Fatalf("authenticated pull: %v", err)
++	}
++}
++
++func TestDockerRegistryCredentialOverridesGCPFallback(t *testing.T) {
++	const host = "us-docker.pkg.dev"
++	writePullDockerConfig(t, host, "explicit-user", "explicit-password")
++	store := Store{authenticator: &authn.Basic{Username: "fixture-gcp"}}
++
++	matching, err := name.NewRegistry(host)
++	if err != nil {
++		t.Fatal(err)
++	}
++	credential, err := store.pullKeychain(host).Resolve(matching)
++	if err != nil {
++		t.Fatal(err)
++	}
++	config, err := credential.Authorization()
++	if err != nil || config.Username != "explicit-user" {
++		t.Fatal("mounted Docker credential was not selected")
++	}
++
++	other, err := name.NewRegistry("europe-docker.pkg.dev")
++	if err != nil {
++		t.Fatal(err)
++	}
++	credential, err = store.pullKeychain(other.RegistryStr()).Resolve(other)
++	if err != nil || credential != store.authenticator {
++		t.Fatal("GCP identity was not retained for an unmatched registry")
++	}
++}
++
++func writePullDockerConfig(t *testing.T, host, user, password string) {
++	t.Helper()
++	config := t.TempDir()
++	t.Setenv("HOME", config)
++	t.Setenv("DOCKER_CONFIG", config)
++	auth := base64.StdEncoding.EncodeToString([]byte(user + ":" + password))
++	data := fmt.Sprintf(`{"auths":{%q:{"auth":%q}}}`, host, auth)
++	if err := os.WriteFile(filepath.Join(config, "config.json"), []byte(data), 0o600); err != nil {
++		t.Fatal(err)
++	}
++}
