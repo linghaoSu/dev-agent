@@ -178,18 +178,23 @@ describe("agent transcript parsing", () => {
       part: { id: `prt_${index}`, sessionID, messageID, type: "text", text: content, time: { start: index, end: index } },
     }), index);
     const final = text("ses_current", "msg_reply", "reply", 4);
-    const transcript = parseAgentTranscript([
+    const logs = [
       text("ses_previous", "msg_preamble", "Earlier message", 0),
       text("ses_previous", "msg_reply", "Previous session", 1),
       text("ses_current", "msg_reply", "Complete ", 2),
-      log("stderr", "provider log", 3),
+      log("stderr", "\u001b[2Kprovider log", 3),
       final,
-    ]);
+    ];
+    const transcript = parseAgentTranscript(logs);
+    const displayed = parseAgentTranscript(logs, { terminalOutput: true });
 
     expect(transcript.map((item) => item.kind)).toEqual(["assistant", "assistant", "event", "assistant"]);
     expect(transcript.filter((item) => item.kind === "assistant").map((item) => item.message))
       .toEqual(["Earlier message", "Previous session", "Complete reply"]);
     expect(transcript.at(-1)).toEqual({ kind: "assistant", message: "Complete reply", timestamp: final.timestamp });
+    expect(displayed).toEqual([
+      transcript[0], transcript[1], expect.objectContaining({ kind: "terminal", stream: "stderr" }), transcript[3],
+    ]);
   });
 
   it("turns mixed Codex event logs into ordered transcript items", () => {

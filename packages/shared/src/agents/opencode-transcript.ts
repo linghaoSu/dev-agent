@@ -24,7 +24,7 @@ export function mergeOpencodeTextParts(items: UnmergedTranscriptItem[]): AgentTr
   let previous: { identity: OpencodeTextItem["opencodeText"]; index: number; item: AssistantItem } | undefined;
   for (const item of items) {
     if (!("opencodeText" in item)) {
-      if (item.kind === "assistant" || item.kind === "user" || item.kind === "terminal") previous = undefined;
+      if (item.kind === "assistant" || item.kind === "user") previous = undefined;
       merged.push(item);
       continue;
     }
