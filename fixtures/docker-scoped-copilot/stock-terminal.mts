@@ -6,6 +6,8 @@ import type WebSocket from "ws";
 const { Terminal } = createRequire(import.meta.url)("@xterm/headless") as typeof import("@xterm/headless");
 const cols = 120;
 const rows = 40;
+// Claude Code 2.1.336 keeps the trust prompt guarded for 150 ms after it opens.
+const trustInputGuardMs = 150;
 const themeSelection = /Choose the text style that looks best with your terminal/i;
 const themeChoices = /Auto \(match terminal\)[\s\S]+Dark mode[\s\S]+Light mode/;
 const securityNotice = /Security notes:[\s\S]+Due to prompt injection risks[\s\S]+Press Enter to continue/i;
@@ -35,6 +37,7 @@ export async function verifyStockTerminal(
   let dataFrames = 0;
   let appliedFrames = 0;
   let settledThemeFrame: number | undefined;
+  let trustChoicesSeenAt: number | undefined;
   let repliesSent = 0;
   let choiceState = "none";
   let closeCode: number | undefined;
@@ -107,8 +110,12 @@ export async function verifyStockTerminal(
             }).filter(({ label }) => step.confirm.test(label) || step.cancel.test(label));
             const selected = options.findIndex(option => option.focused);
             const target = options.findIndex(option => step.confirm.test(option.label));
-            choiceState = `${step.id}:options=${options.length},selected=${selected >= 0},target=${target >= 0},moved=${moved.has(step.id)}`;
-            if (dataFrames === appliedFrames && options.length === 2 && selected >= 0 && target >= 0) {
+            const drawn = dataFrames === appliedFrames && options.length === 2 && selected >= 0 && target >= 0;
+            const now = performance.now();
+            if (step.id === "trust" && drawn) trustChoicesSeenAt ??= now;
+            const armed = step.id !== "trust" || (trustChoicesSeenAt !== undefined && now - trustChoicesSeenAt >= trustInputGuardMs);
+            choiceState = `${step.id}:options=${options.length},selected=${selected >= 0},target=${target >= 0},armed=${armed},moved=${moved.has(step.id)}`;
+            if (drawn && armed) {
               if (selected === target) {
                 send("\r");
                 handled.add(step.id);
