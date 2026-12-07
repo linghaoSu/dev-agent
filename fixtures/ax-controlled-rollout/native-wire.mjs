@@ -10,10 +10,12 @@ const syntheticKey = "fixture-native-api-key";
 const model = "gpt-5.4";
 const authority = "api.openai.com:443";
 const answer = "SYNTHETIC_CONTROLLED_RESULT";
-function stream(replyText = answer) {
+const terminalPrompts = new Set(["FIXTURE_PRIVATE_BEFORE", "FIXTURE_APPROVED_TURN",
+  "FIXTURE_PRIVATE_AFTER", "FIXTURE_PARENT_STILL_WRITABLE"]);
+function stream(replyText = answer, responseModel = model) {
   const item = { id: "msg_fixture", type: "message", role: "assistant", status: "completed",
     content: [{ type: "output_text", text: replyText, annotations: [] }] };
-  const response = { id: "resp_fixture", object: "response", status: "completed", model, output: [item],
+  const response = { id: "resp_fixture", object: "response", status: "completed", model: responseModel, output: [item],
     usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } };
   return [
     { type: "response.created", response: { ...response, output: [] } },
@@ -119,6 +121,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
     postModelMatch: 0, postResponseCreateType: 0, webttyRequests: 0, unauthorized: 0,
     rebaseToolCalls: 0, rebaseToolResults: 0,
     selectedTurnRequests: 0, selectedTurnMatches: 0, selectedTurnParentContinuations: 0,
+    selectedTurnTuiModelMatches: 0, selectedTurnTuiPromptRequests: 0,
     upgrades: 0, upgradeResponses: 0, upgradeAuthenticated: 0,
     upgradeWebSocket13: 0, upgradeUnexpectedBytes: 0, upgrade426Flushed: 0,
     upgradeCleanClose: 0, upgradeUncleanClose: 0,
@@ -146,9 +149,18 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
     // The counters never contain a prompt, header, hostname or model string.
     let replyText = answer;
     let replyStream;
+    let responseModel = model;
     try {
       const requestText = Buffer.concat(body).toString("utf8");
       const parsed = JSON.parse(requestText);
+      if (parsed?.model === "gpt-6-sol") {
+        responseModel = "gpt-6-sol";
+        wire.selectedTurnTuiModelMatches++;
+        const userMessage = parsed.input?.findLast(item => item.role === "user");
+        if (userMessage?.content?.some(part => part.type === "input_text" && terminalPrompts.has(part.text))) {
+          wire.selectedTurnTuiPromptRequests++;
+        }
+      }
       if (requestText.includes("WEBTTY_FIXTURE_REQUEST")) {
         wire.webttyRequests++;
         replyText = "WEBTTY_FIXTURE_RESPONSE";
@@ -180,7 +192,7 @@ export async function startNativeWire(host = "0.0.0.0", { socks = false, rebase 
       if (parsed?.type === "response.create") wire.postResponseCreateType++;
     } catch { /* Preserve the fixture's existing HTTP response. */ }
     responseCount++;
-    reply.writeHead(200, { "content-type": "text/event-stream" }).end(replyStream ?? stream(replyText));
+    reply.writeHead(200, { "content-type": "text/event-stream" }).end(replyStream ?? stream(replyText, responseModel));
   });
   upstream.on("secureConnection", socket => {
     wire.tls++;
