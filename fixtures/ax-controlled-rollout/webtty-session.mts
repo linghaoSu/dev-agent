@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
 
@@ -317,7 +317,17 @@ export async function verifyHostedWebtty(input: {
     if (!wrapperRead) return undefined;
     const phase = /^AX Codex session supervisor failed phase=([a-z-]+)$/m.exec(wrapperOutput.stderr)?.[1];
     const combined = wrapperOutput.stderr + wrapperOutput.stdout;
+    const terminalLines = stripVTControlCharacters(wrapperOutput.stdout).split(/[\r\n]+/);
+    // CI exposes only a fixed vocabulary from early failure lines. Values,
+    // paths, model content and the captured transcript stay out of evidence.
+    const diagnosticWord = /^(?:error|failed|failure|cannot|could|not|refused|permission|permissions|denied|invalid|unsupported|unexpected|argument|configuration|config|read|write|loading|load|missing|terminal|tty|remote|address|socket|daemon|app|server|session|thread|history|rollout|resume|connect|connection|closed|disconnected|sandbox|auth|authenticate|authentication|logged|login|requires|required|unavailable|initialization|initialize|initialized|backend|transport|protocol|handshake|timed|out|panic|os|code|operation|file|directory|found|terminal|device|input|output|inappropriate|ioctl|locale|yet|trust|worktree|workspace|term|unknown|empty|path|connection|exists|symlink|metadata|allowed|policy|folder|continue|process|spawn|executing|default|home|notice|warning|context|library|OpenAI|codex|link|mode)$/i;
+    const diagnosticLines = terminalLines
+      .filter(line => /error|warn|fail|denied|invalid|terminal|resume|trust|panic/i.test(line))
+      .slice(-4)
+      .map(line => (line.match(/[A-Za-z]+/g) ?? []).slice(0, 36)
+        .map(word => diagnosticWord.test(word) ? word.toLowerCase() : "...").join(" "));
     return {
+      diagnosticLines,
       exitCode: wrapperExitCode,
       supervisorPhase: phase && pickPhase(phase, supervisorPhases),
       hasStderr: wrapperOutput.stderr.length > 0,
