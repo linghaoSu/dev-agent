@@ -1941,12 +1941,13 @@ export class Worker {
           state.persistRedactor,
         );
         await this.assertCredentialResolutionStillUsable(executionTask, routableCredential);
-        // Custom providers authenticate through the task-scoped provider env
-        // above, not the agent's native credential store. Running the native
-        // check here rejects valid launches such as opencode with an empty
-        // auth.json before the injected provider can make its first request.
+        // Gateway credentials are selected and delivered above. Codex's `login status`
+        // checks its native login store and cannot verify Copilot's Responses bearer.
+        // Only skip it when the Copilot injection survived the native fallback path.
+        const codexCopilotProxy = runnerOptions.agent === "codex" && providerLaunch.resolved.provider === "copilot"
+          && providerInjection.proxyTokenEnvKey !== undefined;
         // AX has no local auth probe container; the sandbox launch checks its own credential.
-        if (!ax && providerLaunch.resolved.provider !== "custom") {
+        if (!ax && providerLaunch.resolved.provider !== "custom" && !codexCopilotProxy) {
           // A disposable Codex OAuth status check only reads the login. Leave setup that
           // writes into CODEX_HOME to the actual agent run.
           const readOnlyCodexStatus = runnerOptions.agent === "codex" && injection.method === "oauth"

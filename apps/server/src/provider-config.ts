@@ -954,8 +954,7 @@ const copilotGatewayProfile: GatewayProfile<CopilotGatewayInput, ProviderLaunchR
       preferenceResolved: false,
       preferenceEffective: false,
       injection: {
-        // OPENAI_API_KEY satisfies both `codex login status` (auth preflight) and
-        // the provider's requires_openai_auth at request time.
+        // The Responses provider reads the proxy bearer from its configured environment key.
         env: { ...copilotProxyTokenEnv(input, "OPENAI_API_KEY") },
         codexConfigOverrides: [
           `model_provider=${CODEX_PROVIDER_ID}`,
@@ -965,7 +964,8 @@ const copilotGatewayProfile: GatewayProfile<CopilotGatewayInput, ProviderLaunchR
           `model_providers.${CODEX_PROVIDER_ID}.name=GitHub Copilot (via CI Agent proxy)`,
           `model_providers.${CODEX_PROVIDER_ID}.base_url=${responsesBase}`,
           `model_providers.${CODEX_PROVIDER_ID}.wire_api=responses`,
-          `model_providers.${CODEX_PROVIDER_ID}.requires_openai_auth=true`,
+          `model_providers.${CODEX_PROVIDER_ID}.env_key=OPENAI_API_KEY`,
+          `model_providers.${CODEX_PROVIDER_ID}.requires_openai_auth=false`,
         ],
         extraArgs: [],
         proxyTokenEnvKey: "OPENAI_API_KEY",

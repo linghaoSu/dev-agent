@@ -187,8 +187,11 @@ const runner = new DockerAgentRunner();
 const batch = runner.executePrompt.bind(runner);
 const retained = runner.executePromptInContainer.bind(runner);
 const interactive = runner.startInteractive.bind(runner);
+const authCheck = runner.checkAuth.bind(runner);
 let batchStarts = 0;
 let terminalStarts = 0;
+let authChecks = 0;
+runner.checkAuth = (...args) => { authChecks++; return authCheck(...args); };
 runner.executePrompt = (...args) => { batchStarts++; return batch(...args); };
 runner.executePromptInContainer = (...args) => { batchStarts++; return retained(...args); };
 Object.assign(runner, { startInteractive: (...args: Parameters<DockerAgentRunner["startInteractive"]>) => {
@@ -265,7 +268,8 @@ async function verify() {
   const get = (path: string, init?: RequestInit) => networkFetch(`${address}${path}`, { ...init, signal: AbortSignal.timeout(15_000) });
   assert.equal(config.providerProxyLegacyToken, false);
   assert.equal(config.providerProxyToken, undefined);
-  assert.equal((await get("/proxy/copilot/v1/messages", { method: "POST", headers: { authorization: `Bearer ${legacyToken}` } })).status, 401);
+  const proxyPath = stockCodex ? "/proxy/copilot/responses" : "/proxy/copilot/v1/messages";
+  assert.equal((await get(proxyPath, { method: "POST", headers: { authorization: `Bearer ${legacyToken}` } })).status, 401);
   assert.equal(exchanges, 0);
   assert.deepEqual(modelCalls, []);
 
@@ -311,7 +315,8 @@ async function verify() {
   const completed = await store.getTask(taskId);
   assert(completed);
   if (completed.containerId) dockerContainerIds.add(completed.containerId);
-  assert.equal(completed.status, "COMPLETED", completed.status);
+  assert.equal(completed.status, "COMPLETED",
+    `status=${completed.status} native_auth_probes=${authChecks} batch_starts=${batchStarts} provider_calls=${modelCalls.length}`);
   assert.equal(providerResolvedFromTask(completed)?.credentialId, scoped.id);
   assert.equal(providerResolvedFromTask(completed)?.actual, "copilot");
   assert((await store.getLogs(taskId)).some(log => log.stream === "stdout" && log.message.includes(fixtureAnswer)));
@@ -321,6 +326,7 @@ async function verify() {
     assert(modelCalls.length > 0 && modelCalls.every(call => call === "task"));
     assert(exchanges > 0);
     if (stockCodex) {
+      assert.equal(authChecks, 0, "The scoped Codex gateway must not depend on the native login store");
       assert.equal(providerResolvedFromTask(completed)?.model, codexModel);
       const token = await db.proxyTaskToken.findFirst({ where: { taskId, credentialId: scoped.id }, select: { revokedAt: true } });
       assert(token?.revokedAt, "Finishing the stock Codex task must revoke its scoped token");
