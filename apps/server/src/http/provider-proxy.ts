@@ -197,6 +197,8 @@ export async function registerProviderProxy(
       // Clearable timer, NOT AbortSignal.timeout: the deadline must stop
       // counting once headers arrive, or it would sever streaming responses
       // (SSE routinely outlives 120s) mid-body.
+      const headersStartedAt = performance.now();
+      const transport = bridge?.format ?? "native";
       const headersTimer = setTimeout(() => abort.abort(HEADERS_TIMEOUT_SENTINEL), UPSTREAM_HEADERS_TIMEOUT_MS);
       let upstream: Response;
       try {
@@ -222,6 +224,8 @@ export async function registerProviderProxy(
         reply.raw.off("close", onClose);
         if (abort.signal.aborted) {
           if (abort.signal.reason === HEADERS_TIMEOUT_SENTINEL) {
+            request.log.warn({ transport, elapsedMs: Math.round(performance.now() - headersStartedAt),
+              timeoutMs: UPSTREAM_HEADERS_TIMEOUT_MS }, "Copilot upstream response headers timed out");
             return reply.code(504).send({ error: "Copilot upstream did not respond in time" });
           }
           // Client is gone; nothing to answer.
@@ -232,6 +236,10 @@ export async function registerProviderProxy(
       // Headers arrived: stop the deadline so long streams are never cut; the
       // client-disconnect listener stays armed for the body.
       clearTimeout(headersTimer);
+      if (upstream.status >= 500) {
+        request.log.warn({ transport, upstreamStatus: upstream.status, elapsedMs: Math.round(performance.now() - headersStartedAt) },
+          "Copilot upstream returned a server error");
+      }
 
       if (bridge && upstream.ok) {
         if (bridge.request.stream && upstream.body && upstream.headers.get("content-type")?.includes("text/event-stream")) {
