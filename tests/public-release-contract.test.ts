@@ -33,8 +33,9 @@ describe("public release workflow", () => {
     expect(publish.if).toBe("github.event_name == 'workflow_dispatch' && github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main'");
     expect(publish.permissions).toEqual({ contents: "read", packages: "write" });
     const commands = publish.steps.filter((step: { run?: string }) => step.run).map((step: { run: string }) => step.run);
-    expect(commands[0]).toContain("Expected GHCR to reject anonymous pull access");
-    expect(commands[1]).toContain("scripts/build-nightly-claude-addon.sh");
+    expect(publish.env.ADDON_REPOSITORY).toBe("ghcr.io/linghaosu/claude-runner-addon");
+    expect(commands[0]).toContain("scripts/build-nightly-claude-addon.sh");
+    expect(commands[1]).toContain('docker --config "$docker_config" buildx imagetools inspect "$image"');
     expect(publish.steps.at(-1).with.path).toBe("claude-addon-*.json");
     const smoke = yaml.load(read(".github/workflows/nightly-addon-provenance.yml"));
     expect(smoke.permissions).toEqual({ contents: "read" });
