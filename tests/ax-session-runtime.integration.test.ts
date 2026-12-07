@@ -125,6 +125,8 @@ integration("AX Session durable ownership", () => {
       image: `fixture/runner@sha256:${"a".repeat(64)}`,
       phase: "planned" as const,
     };
+    expect(credentialGuest.task.name).not.toBe(prepared.execution.task.name);
+    expect(`${credentialGuest.task.name}-tmpl-01234567`.length).toBeLessThanOrEqual(63);
     const planned: AxSessionCheckpoint = { ...prepared, revision: 1, credentialGuest };
     await expect(checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
       ...planned, credentialGuest: { ...credentialGuest, task: prepared.execution.task },
@@ -487,13 +489,14 @@ integration("AX Session durable ownership", () => {
     expect(await first.axSessionRuntime.count()).toBe(0);
   });
 
-  it("reclaims a planned credential Guest only after both controllers confirm absence", async () => {
+  it.each(["current", "legacy"] as const)("reclaims a planned %s credential Guest only after both controllers confirm absence", async nameFormat => {
     const f = await fixture();
     const prepared: AxSessionCheckpoint = { ...f.prepared, execution: {
       ...f.prepared.execution, executionId: axSessionExecutionId(f.session.id, 7, "agent"),
     } };
     const row = (await claimAxSessionRuntime(first, { ...f.identity, prepared }))!;
-    const route = { name: axSessionCredentialGuestName(f.session.id, 7), atespace: prepared.execution.task.atespace };
+    const name = nameFormat === "legacy" ? `${prepared.execution.task.name}-auth` : axSessionCredentialGuestName(f.session.id, 7);
+    const route = { name, atespace: prepared.execution.task.atespace };
     await checkpointAxSessionRuntime(first, { ...f.identity, runOwner: row.runOwner, checkpoint: {
       ...prepared, revision: 1, credentialGuest: {
         task: route, image: `fixture/runner@sha256:${"a".repeat(64)}`, phase: "planned",

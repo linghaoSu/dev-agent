@@ -118,7 +118,10 @@ export function axSessionSandboxName(sessionId: string, gitlabUserId: number): s
 }
 
 export function axSessionCredentialGuestName(sessionId: string, gitlabUserId: number): string {
-  return axSessionSandboxName(sessionId, gitlabUserId) + "-auth";
+  validateIdentity({ taskId: "name", sessionId, gitlabUserId });
+  // AX Control appends "-tmpl-" and eight hex digits for a custom image.
+  // This Task name leaves room for that suffix within the native 63-byte limit.
+  return `ci-agent-session-${createHash("sha256").update(JSON.stringify([sessionId, gitlabUserId, "credential-guest"])).digest("hex").slice(0, 32)}`;
 }
 
 /** Every Session execution id (and so every Session reservation's attemptId) starts with this; no business execution does. */
@@ -606,7 +609,7 @@ function assertSessionRoute(input: SessionIdentity, checkpoint: AxSessionCheckpo
   if (primary.name !== axSessionSandboxName(input.sessionId, input.gitlabUserId)) throw new Error("AX Session requires its user-isolated sandbox route");
   const credentialGuest = checkpoint.credentialGuest;
   if (credentialGuest && (credentialGuest.task.atespace !== primary.atespace ||
-      credentialGuest.task.name !== axSessionCredentialGuestName(input.sessionId, input.gitlabUserId))) {
+      ![axSessionCredentialGuestName(input.sessionId, input.gitlabUserId), `${primary.name}-auth`].includes(credentialGuest.task.name))) {
     throw new Error("AX Session credential Guest route does not match the owner");
   }
   if (credentialGuest?.appServer &&

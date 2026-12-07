@@ -43,8 +43,8 @@ export async function prepareAxCredentialGuest(input: {
       checkpoint.execution.executionId !== axSessionExecutionId(claim.sessionId, claim.gitlabUserId, "agent"))) {
     throw new Error("AX Session credential Guest requires the prepared terminal execution");
   }
-  const task = { name: axSessionCredentialGuestName(claim.sessionId, claim.gitlabUserId),
-    atespace: checkpoint.execution.task.atespace };
+  const name = axSessionCredentialGuestName(claim.sessionId, claim.gitlabUserId);
+  const task = checkpoint.credentialGuest?.task ?? { name, atespace: checkpoint.execution.task.atespace };
   if (!checkpoint.credentialGuest) {
     const saved = await checkpointAxSessionRuntime(db, { ...claim, checkpoint: {
       ...checkpoint, revision: checkpoint.revision + 1, credentialGuest: { task, image: input.image, phase: "planned" },
@@ -58,7 +58,9 @@ export async function prepareAxCredentialGuest(input: {
     spec: { image: paired.image, command: ["sleep", "infinity"], debug: true,
       ...(input.resources ? { resources: input.resources } : {}), ...(workerOptIn ? { workerOptIn } : {}) },
   };
-  const existing = paired.phase === "planned" ? await client.ensureTask(specification) : await client.getTask(task, signal);
+  // Earlier checkpoints retain their exact name for reads and retirement.
+  const existing = paired.phase === "planned" && task.name === name
+    ? await client.ensureTask(specification) : await client.getTask(task, signal);
   if (!existing) throw new Error("AX Session credential Guest is missing");
   assertAxCredentialGuestTask(existing, paired, workerOptIn);
   if (paired.phase === "planned") {

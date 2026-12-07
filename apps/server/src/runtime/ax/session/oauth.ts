@@ -68,7 +68,8 @@ interface Metadata {
 const META = "CI_AGENT_AX_SESSION_METADATA";
 
 export type AxSessionStartupPhase = AxSessionWorkspacePhase | "credential_resolution" | "workspace" | "credential_preparation" |
-  "history" | "app_server_image" | "upload" | "recovery_validation" | "execution_validation" | "output_preparation" | "native_start";
+  "history" | "app_server_image" | "credential_guest" | "paired_transport" | "upload" |
+  "recovery_validation" | "execution_validation" | "output_preparation" | "native_start";
 export interface AxSessionStartupTiming {
   phase: AxSessionStartupPhase;
   durationMs: number;
@@ -245,9 +246,10 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
       }, 20_000);
       heartbeat.unref();
       try {
-        if (nativeMode === "paired" && this.deps.substrate) {
-          previous = await prepareAxCredentialGuest({ db, claim, client, substrate: this.deps.substrate,
-            image: previous.sandboxImage!, resources: config.ax!.resources, timeoutMs: config.ax!.timeoutMs, signal: startupSignal });
+        const substrate = this.deps.substrate;
+        if (nativeMode === "paired" && substrate) {
+          previous = await measure("credential_guest", () => prepareAxCredentialGuest({ db, claim, client, substrate,
+            image: previous.sandboxImage!, resources: config.ax!.resources, timeoutMs: config.ax!.timeoutMs, signal: startupSignal }));
         }
         const reservations = await this.reserve(input.task, claim, agentId, metadata, credentialAttempt);
         // The upstream SOCKS URL (it may carry credentials) is never an env
@@ -340,11 +342,12 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         startupSignal.throwIfAborted();
         await measure("upload", () => uploadAxExecution(guest, upload, startupSignal));
         if (nativeMode === "paired") {
-          if (!reservations.credential || !previous.credentialGuest) throw new Error("AX paired Session ownership is unavailable");
-          const pair = await this.startPairedTransport({ claim, route: previous.credentialGuest.task, workspace: workspace.workspacePath,
+          const reservation = reservations.credential, companion = previous.credentialGuest;
+          if (!reservation || !companion) throw new Error("AX paired Session ownership is unavailable");
+          const pair = await measure("paired_transport", () => this.startPairedTransport({ claim, route: companion.task, workspace: workspace.workspacePath,
             threadId: metadata.history?.sessionId, credentialExecutionId: credentialAttempt,
-            launchInputs, configOverrides: launch.command.codexConfigOverrides, reservation: reservations.credential,
-            oauthExpiresAt: input.user.accessTokenExpiresAt, signal: startupSignal, onPairedTransport });
+            launchInputs, configOverrides: launch.command.codexConfigOverrides, reservation,
+            oauthExpiresAt: input.user.accessTokenExpiresAt, signal: startupSignal, onPairedTransport }));
           credentialExecution = pair.execution;
           closePairedTransport = pair.close;
           pairedTransportConnected = pair.connected;
