@@ -587,6 +587,41 @@ describe("SessionManager runtime ownership", () => {
     }
   });
 
+  it("keeps an AX scoped-model Session attached through OAuth refresh and closes the exact opening on revocation", async () => {
+    vi.useFakeTimers();
+    const store = new InMemoryStore();
+    const task = await store.createTask(createReviewInput());
+    const process = new FakeInteractiveProcess();
+    const start = vi.fn(async () => ({ process, redactor: createSecretRedactor([]), renewableOAuth: true as const }));
+    const runner = { startInteractive: vi.fn() } as unknown as DockerAgentRunner;
+    const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, runner,
+      undefined, undefined, undefined, undefined, { start });
+    const renewedDeadline = new Date(Date.now() + 90_000).toISOString();
+    const authorize = vi.fn(async (): Promise<string | false> => false).mockResolvedValueOnce(renewedDeadline);
+    sessions.setAuthorizationValidator(authorize);
+    try {
+      const originalDeadline = new Date(Date.now() + 40_000).toISOString();
+      const owner = { ...oauthUser(1, "alice"), accessTokenExpiresAt: originalDeadline };
+      await sessions.open(task);
+      const original = (await store.getSession(task.id))!;
+      const socket = new FakeSocket();
+      await sessions.attach(task.id, owner, socket);
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(await store.getSession(task.id)).toMatchObject({ id: original.id, status: "OPEN" });
+      expect(authorize).toHaveBeenCalledWith(owner.id, task.project.id);
+      expect(start).toHaveBeenCalledOnce();
+      socket.emit("message", "input after refresh");
+      expect(process.write).toHaveBeenCalledWith("input after refresh");
+      expect(process.terminate).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(await store.getSession(task.id)).toMatchObject({ id: original.id, status: "CLOSED" });
+      expect(process.terminate).toHaveBeenCalledOnce();
+    } finally {
+      await sessions.close(task.id);
+      vi.useRealTimers();
+    }
+  });
+
   it("shares one OAuth process start across concurrent attaches by the same user", async () => {
     const store = new InMemoryStore();
     const task = await store.createTask(createReviewInput());

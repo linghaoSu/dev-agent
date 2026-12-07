@@ -53,7 +53,7 @@ import { createCredentialContainerInvalidator } from "./credential-container-inv
 import type { OwnerCacheInvalidator } from "./credential-owner-sweep.ts";
 import { registerCredentialRoutes } from "./http/credentials.ts";
 import { createSystemCredentialRouting } from "./http/system-credential-routing.ts";
-import { DEVELOPER_ACCESS, createRouteAccess } from "./http/route-access.ts";
+import { authorizeAxSessionModel, developerOAuthExpiry, DEVELOPER_ACCESS, createRouteAccess } from "./http/route-access.ts";
 import { registerGitLabWebhookRoute } from "./http/gitlab-webhook.ts";
 import { registerTaskListRoutes } from "./http/task-list.ts";
 import { createModuleConsole } from "./http/module-console.ts";
@@ -275,7 +275,7 @@ export async function createServerApp({
   defaultAgentSelection,
   launchGate,
   credentialCache,
-  proxyTaskTokens = createProxyTaskTokenService(store),
+  proxyTaskTokens = createProxyTaskTokenService(store, { authorizeAxSession: authorizeAxSessionModel(store, userAuth) }),
   credentialDelivery = createCopilotCredentialDelivery({ tokens: proxyTaskTokens, config }),
   codexGatewayHistory,
   copilotAuth: injectedCopilotAuth,
@@ -333,10 +333,8 @@ export async function createServerApp({
     revokeProxyTaskTokens: (id) => credentialDelivery.revoke({ taskId: id }).then(() => undefined),
   };
   if (userAuth.enabled && typeof sessions.setAuthorizationValidator === "function") {
-    sessions.setAuthorizationValidator(async (gitlabUserId, projectId) => {
-      const user = await userAuth.authenticateUserId(gitlabUserId);
-      return Boolean(user && await userAuth.hasProjectAccess(user, projectId, DEVELOPER_ACCESS));
-    });
+    sessions.setAuthorizationValidator(async (gitlabUserId, projectId) =>
+      await developerOAuthExpiry(userAuth, gitlabUserId, projectId) ?? false);
   }
   const axPlaywrightPreview = userAuth.enabled ? suppliedAxPlaywrightPreview : undefined;
   const dockerPlaywrightFrames = suppliedPlaywrightPreviewFrames ??
