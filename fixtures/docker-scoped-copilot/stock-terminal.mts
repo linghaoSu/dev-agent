@@ -6,8 +6,8 @@ import type WebSocket from "ws";
 const { Terminal } = createRequire(import.meta.url)("@xterm/headless") as typeof import("@xterm/headless");
 const cols = 120;
 const rows = 40;
+const themeSelection = /Choose the text style that looks best with your terminal/i;
 const onboarding = [
-  { id: "theme", title: /choose .*text style|choose .*theme/i, choice: /\bdark mode\b/i },
   { id: "trust", title: /quick safety check|trust this folder/i, choice: /\byes,? I trust this folder\b/i },
   { id: "bypass", title: /running in bypass permissions mode|bypass permissions warning/i, choice: /\byes,? I accept\b/i },
 ];
@@ -74,6 +74,14 @@ export async function verifyStockTerminal(
         if (/Claude Code/i.test(screen)) screens.add("claude");
         if (/bypass permissions on|shift\+tab to cycle/i.test(screen)) screens.add("input-footer");
         for (const item of onboarding) if (item.title.test(screen)) screens.add(item.id);
+        if (themeSelection.test(screen)) {
+          screens.add("theme");
+          if (!submitted && !handled.has("theme")) {
+            // Select the highlighted cosmetic default in the disposable stock CLI profile.
+            send("\r");
+            handled.add("theme");
+          }
+        }
         const step = !submitted && onboarding.find(item => !handled.has(item.id) && item.title.test(screen));
         if (step) {
           const options = [...screen.matchAll(/^[ \t]*([❯›>])?[ \t]*(\d+)\.[ \t]+(.+)$/gm)];
