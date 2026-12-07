@@ -19,7 +19,7 @@ import { syntheticIsolationPolicy } from "./helpers/controlled-runtime-fixture.t
 import { syntheticBootstrapFailureRecord } from "./helpers/controlled-bootstrap-failure.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import type { AxExecution } from "../packages/runner/src/ax/execution.ts";
-import type { AxClient } from "../packages/runner/src/ax/client.ts";
+import type { AxClient, AxTask } from "../packages/runner/src/ax/client.ts";
 import type { AxGuestClient } from "../packages/runner/src/ax/guest.ts";
 import { credentialsApp } from "./helpers/credentials-api.ts";
 import { InteractiveLoginManager, type InteractiveLoginDeps } from "../apps/server/src/interactive-login.ts";
@@ -486,7 +486,8 @@ integration("AX credential persistent PostgreSQL exclusion", () => {
     expect(after.runClaimUntil).toBeNull();
   });
 
-  it("fences a superseded provider review until a restored AX workspace yields its original exit receipt", async () => {
+  it.each(["legacy Guest diagnostics", "current Control observation"] as const)(
+    "fences a superseded provider review until AX yields its original exit receipt: %s", async diagnostic => {
     const store = new PrismaTaskStore(first);
     const review = { agent: "claude", project: { id: 1, pathWithNamespace: "test/ax" },
       mergeRequest: { iid: 13, sourceBranch: "feature", targetBranch: "main" },
@@ -519,26 +520,45 @@ integration("AX credential persistent PostgreSQL exclusion", () => {
 
     const crashed = `AssignWorker prerequisite not met for Actor: ${ref.atespace}/${ref.name} (got: ACTOR_STATE_CRASHED, want ACTOR_STATE_SUSPENDED or ACTOR_STATE_PAUSED)`;
     const missing = Object.assign(new Error("Process or file not found"), { code: grpcStatus.NOT_FOUND });
-    const stopProcess = vi.fn().mockRejectedValueOnce(Object.assign(new Error(crashed), { code: grpcStatus.UNAVAILABLE, details: crashed }))
-      .mockRejectedValue(missing);
+    const stopProcess = vi.fn().mockRejectedValue(missing);
     const startProcess = vi.fn();
     const stdout = "recovered synthetic output\n";
     let receipt: { version: number; executionId: string; requestHash: string; exitCode: number } | undefined;
-    const guest = { stopProcess, startProcess, readFile: async function* (_ref: unknown, filePath: string) {
+    const readFile = vi.fn(async function* (_ref: unknown, filePath: string) {
       if (filePath.endsWith("/result.json")) {
         if (!receipt) throw missing;
         yield Buffer.from(JSON.stringify(receipt));
       } else if (filePath.endsWith("/stdout.log")) {
         yield Buffer.from(stdout);
       }
-    } } as unknown as AxGuestClient;
-    const getTask = vi.fn<AxClient["getTask"]>().mockResolvedValue({ apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: ref,
+    });
+    const guest = { stopProcess, startProcess, readFile } as unknown as AxGuestClient;
+    const sandbox: AxTask = { apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: ref,
       spec: { image: "synthetic-runner", command: ["sleep", "infinity"] }, status: { phase: "Suspended", actor: ref.name,
-        conditions: [{ type: "Ready", status: "False", reason: "TaskSuspended" }] } });
+        conditions: [{ type: "Ready", status: "False", reason: "TaskSuspended" }] } };
+    const getTask = vi.fn<AxClient["getTask"]>().mockResolvedValue(sandbox);
+    const observeTaskBackend = vi.fn<AxClient["observeTaskBackend"]>().mockResolvedValue(undefined);
     const cleanup = { taskId: originalId, timeoutMs: 1000, config: loadConfig({}), redactor: createTaskRedactor({ secrets: [] }),
-      store: new PrismaTaskStore(second), db: second, guest, client: { getTask } };
+      store: new PrismaTaskStore(second), db: second, guest, client: { getTask, observeTaskBackend } };
 
-    await expect(cleanupTaskAxNativeAgent(cleanup)).rejects.toThrow("Guest router reports a crashed Actor");
+    if (diagnostic === "current Control observation") {
+      const observation = { actorIdentity: "unknown", actorUid: "11111111-1111-4111-8111-111111111111", actorState: "ACTOR_STATE_CRASHED",
+        assignment: "unknown", externalSnapshot: true, localSnapshot: false, snapshotInProgress: false } as const;
+      const unavailable = new Error("Synthetic Control observation unavailable");
+      observeTaskBackend.mockRejectedValueOnce(unavailable).mockResolvedValueOnce(observation);
+      await expect(cleanupTaskAxNativeAgent(cleanup)).rejects.toBe(unavailable);
+      await expect(cleanupTaskAxNativeAgent(cleanup)).rejects.toThrow("AX Control observed a crashed Actor");
+      expect(observeTaskBackend).toHaveBeenLastCalledWith(sandbox, expect.any(AbortSignal));
+      expect(stopProcess).not.toHaveBeenCalled();
+      expect(readFile).not.toHaveBeenCalled();
+      expect(startProcess).not.toHaveBeenCalled();
+      expect(await first.axCredentialReservation.findUnique({ where: { key } })).toMatchObject({ taskId: originalId, token: reservation.token });
+      await expect(store.getTask(originalId)).resolves.toMatchObject({ status: "SUPERSEDED", runnerExecution: { phase: "unconfirmed", execution } });
+      observeTaskBackend.mockResolvedValue({ ...observation, actorState: "ACTOR_STATE_SUSPENDED" });
+    } else {
+      stopProcess.mockRejectedValueOnce(Object.assign(new Error(crashed), { code: grpcStatus.UNAVAILABLE, details: crashed }));
+      await expect(cleanupTaskAxNativeAgent(cleanup)).rejects.toThrow("Guest router reports a crashed Actor");
+    }
     expect(getTask).toHaveBeenCalledWith(ref, expect.any(AbortSignal));
     await expect(cleanupTaskAxNativeAgent(cleanup)).rejects.toBe(missing);
     receipt = { version: 1, executionId: execution.executionId, requestHash: "d".repeat(64), exitCode: 130 };

@@ -5,7 +5,7 @@ import { Prisma } from "@prisma/client";
 import { databaseClock, taskFromRow } from "../../../prisma-store.ts";
 import path from "node:path";
 import { codexEvidenceAnswer } from "@ci-agent/runner/src/agents/codex.ts";
-import type { AxClient, AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
+import type { AxClient, AxTask, AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
 import { isAxGuestActorCrashReport, type AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { prepareAxAgentExecution, prepareAxCodexEvidenceExecution, prepareAxExecution, readAxExecutionReceipt, type AxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
 import type { ExecutePromptOptions } from "@ci-agent/runner";
@@ -574,6 +574,12 @@ export function axCredentialDiscardedLog(reason: AxCredentialWritebackRefusal, n
   return `AX 终态清理：${what}，沙箱里刷新出的令牌已丢弃，没有回写；远端执行已停止，占用已释放。${after}`;
 }
 
+function isSuspendedAxTask(task: AxTask | undefined, ref: AxTaskRef): task is AxTask {
+  return task?.metadata.atespace === ref.atespace && task.metadata.name === ref.name &&
+    task.status?.phase === "Suspended" && task.status.actor === ref.name &&
+    Boolean(task.status.conditions?.some(condition => condition.type === "Ready" && condition.status === "False" && condition.reason === "TaskSuspended"));
+}
+
 /**
  * Terminal cleanup never reopens the Task or launches another attempt. A native execution also writes back and
  * verifies its credential; a provider execution (Copilot or a custom gateway, phase2 2.8 N3.5) holds no native
@@ -582,7 +588,7 @@ export function axCredentialDiscardedLog(reason: AxCredentialWritebackRefusal, n
 export async function cleanupTaskAxNativeAgent(input: {
   store: TaskStore; db: Parameters<typeof acquireAxCredentialReservation>[0]; config: AppConfig;
   guest: AxGuestClient; taskId: string; timeoutMs: number; redactor: SecretRedactor;
-  client?: Pick<AxClient, "getTask">;
+  client?: Pick<AxClient, "getTask" | "observeTaskBackend">;
   backendStop?: AxControlledBackendStopAdapter;
   withProjectPreparerGuest?: WithAxProjectPreparerGuest;
 }): Promise<"not-claimed" | "no-reservation" | "released"> {
@@ -679,6 +685,16 @@ export async function cleanupTaskAxNativeAgent(input: {
     // A provider execution holds at most the MR writer; a native binding beside it is not one this cleanup can settle.
     if (provider && nativeRows.length) throw new Error("AX terminal cleanup found a native credential binding for a provider execution");
     if (!provider && (resolved.actual !== "default" || !["oauth", "apiKey"].includes(resolved.nativeMethod ?? ""))) throw new Error("AX terminal cleanup differs from the native provider");
+    const { client } = input;
+    const ref = execution.task;
+    if (client && provider && writerRow && task.mergeRequest && !controlled && task.runnerExecution!.phase === "unconfirmed") {
+      const sandbox = await client.getTask(ref, signal);
+      // Even a Guest read attempts to resume this route. A fresh crash observation
+      // fences that request and leaves the original execution and writer intact.
+      if (isSuspendedAxTask(sandbox, ref) && (await client.observeTaskBackend(sandbox, signal))?.actorState === "ACTOR_STATE_CRASHED") {
+        throw new Error("AX Control observed a crashed Actor. The workspace writer requires a matching execution exit receipt");
+      }
+    }
     const injection = nativeRows.length ? await resolveCredentialInjection({ config: input.config, agent: task.agent,
       credentialId: resolved.credentialId, getCredential: (id) => input.store.getCredential(id) }) : undefined;
     // D-72 MR-6: a credential that can no longer take the sandbox's refreshed token back (its row deleted here; disabled,
@@ -701,12 +717,8 @@ export async function cleanupTaskAxNativeAgent(input: {
     try {
       await runAxExecution({ ...input, runOwner, cleanupStatus, onCleanupExit: readRedactor, signal });
     } catch (error) {
-      if (provider && writerRow && input.client && isAxGuestActorCrashReport(error, execution.task)) {
-        const ref = execution.task;
-        const sandbox = await input.client.getTask(ref, signal).catch(() => undefined);
-        if (sandbox?.metadata.atespace === ref.atespace && sandbox.metadata.name === ref.name &&
-            sandbox.status?.phase === "Suspended" && sandbox.status.actor === ref.name &&
-            sandbox.status.conditions?.some(condition => condition.type === "Ready" && condition.status === "False" && condition.reason === "TaskSuspended")) {
+      if (provider && writerRow && client && isAxGuestActorCrashReport(error, ref)) {
+        if (isSuspendedAxTask(await client.getTask(ref, signal).catch(() => undefined), ref)) {
           throw new Error("AX Control reports Suspended, but the Guest router reports a crashed Actor. The workspace writer requires a matching execution exit receipt", { cause: error });
         }
       }
