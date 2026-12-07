@@ -127,7 +127,9 @@ function startTerminal(options, params, observer) {
     waitForTurn,
     get parentId() { return parentId; },
     async turn(text) {
-      terminal.stdin.write(text + "\r");
+      terminal.stdin.write(`\x1b[200~${text}\x1b[201~`);
+      await waitFor(`composition of ${text}`, () => stripVTControlCharacters(output).includes(text));
+      terminal.stdin.write("\r");
       return waitForTurn(text);
     },
     async close() {
