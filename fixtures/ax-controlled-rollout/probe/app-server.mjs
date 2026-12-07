@@ -126,7 +126,7 @@ async function appServer(label, base, viaProxy, selectedTurn = false, nativeTerm
       controlRelay.listen(0, "127.0.0.1");
       await once(controlRelay, "listening");
       await probeSelectedTurn(`ws://127.0.0.1:${controlRelay.address().port}`, {
-        cwd: home, model: "gpt-5.4", modelProvider: provider, approvalPolicy: "never", sandbox: "read-only",
+        cwd: home, model: nativeTerminal ? "gpt-6-sol" : "gpt-5.4", modelProvider: provider, approvalPolicy: "never", sandbox: "read-only",
       }, nativeTerminal ? { binary: pin.path, socketPath, home: terminalHome } : undefined);
     } else {
       send(child, { id: 1, method: "initialize", params: { clientInfo: { name: "fixture", version: "1" },
@@ -179,6 +179,7 @@ async function appServer(label, base, viaProxy, selectedTurn = false, nativeTerm
   if (selectedTurn) {
     console.log(`${label}: ${JSON.stringify({ wire, responses })}`);
     assert.equal(responses, 5, "Each synthetic turn should send one model request");
+    if (nativeTerminal) assert.equal(wire.selectedTurnTuiModelMatches, responses, "The native TUI and follow-up must use the same model");
     assert.equal(wire.selectedTurnRequests, 1, "The isolated continuation should send one request");
     assert.equal(wire.selectedTurnMatches, 1, "The model request must carry only the selected turn");
     assert.equal(wire.selectedTurnParentContinuations, 1, "The original thread should still carry its private turns");
