@@ -1,0 +1,81 @@
+name: Verify scoped Copilot launches without legacy auth
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/docker-scoped-copilot.yml'
+      - 'fixtures/docker-scoped-copilot/**'
+      - 'fixtures/docker-issue-plan/gitlab.mts'
+      - 'apps/server/src/app.ts'
+      - 'apps/server/src/config.ts'
+      - 'apps/server/src/credential-*.ts'
+      - 'apps/server/src/http/gitlab-user-auth.ts'
+      - 'apps/server/src/http/gitlab-webhook.ts'
+      - 'apps/server/src/http/provider-*.ts'
+      - 'apps/server/src/http/slash-commands.ts'
+      - 'apps/server/src/http/task-actions.ts'
+      - 'apps/server/src/http/task-rerun.ts'
+      - 'apps/server/src/http/task-session.ts'
+      - 'apps/server/src/index.ts'
+      - 'apps/server/src/prisma-store.ts'
+      - 'apps/server/src/provider-*.ts'
+      - 'apps/server/src/proxy-task-token.ts'
+      - 'apps/server/src/runtime/docker/task-runtime.ts'
+      - 'apps/server/src/session.ts'
+      - 'apps/server/src/startup-steps.ts'
+      - 'apps/server/src/task-launch-request.ts'
+      - 'apps/server/src/worker.ts'
+      - 'apps/server/prisma/**'
+      - 'packages/runner/src/**'
+      - 'pnpm-lock.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-scoped-copilot-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  docker-scoped-copilot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      FIXTURE_RUNNER_IMAGE: ghcr.io/linghaosu/dev-agent-runner@sha256:b6ae2d30ccf98c01087ed6c9d719ea61638cf755938dfffc3e190c1d38226add
+    services:
+      postgres:
+        image: ghcr.io/linghaosu/dev-agent-postgres@sha256:3138f3b65ca2ed72ecc7ba70f13a83e9afaf201aa27b4a557212153d3f7248b7
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - name: Prepare the disposable database and Runner
+        env:
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @ci-agent/server prisma:generate
+          pnpm --filter @ci-agent/server exec prisma migrate deploy
+          docker pull --platform linux/amd64 "$FIXTURE_RUNNER_IMAGE"
+          docker build --network none --build-arg "BASE=$FIXTURE_RUNNER_IMAGE" -t scoped-copilot:fixture -f - fixtures/docker-scoped-copilot <<'DOCKERFILE'
+          ARG BASE
+          FROM ${BASE}
+          COPY --chmod=0755 claude.mjs /opt/scoped-copilot-fixture/claude.mjs
+          DOCKERFILE
+          echo "SCOPED_COPILOT_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' scoped-copilot:fixture)" >> "$GITHUB_ENV"
+      - name: Exercise signed-in task and terminal launches with legacy auth off
+        env:
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+        run: pnpm exec tsx fixtures/docker-scoped-copilot/verify.mts

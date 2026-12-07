@@ -1,0 +1,357 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import WebSocket from "ws";
+
+import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
+import { createServerApp } from "../../apps/server/src/app.ts";
+import { loadConfig } from "../../apps/server/src/config.ts";
+import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
+import { createCopilotRouteProbe } from "../../apps/server/src/credential-gate.ts";
+import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
+import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { COPILOT_API_BASE, CopilotAuthManager } from "../../apps/server/src/provider-auth.ts";
+import { copilotModelsForAgent, providerResolvedFromTask } from "../../apps/server/src/provider-config.ts";
+import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
+import { SessionManager } from "../../apps/server/src/session.ts";
+import { workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
+import { createTaskLaunchGate } from "../../apps/server/src/task-launch-request.ts";
+import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
+import { encrypt } from "../../apps/server/src/token-cipher.ts";
+import { createWorkerForQueue } from "../../apps/server/src/worker.ts";
+import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
+import { GitLabClient } from "../../packages/gitlab/src/client.ts";
+import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
+import { startIssueGitLab } from "../docker-issue-plan/gitlab.mts";
+
+assert.equal(process.env.GITHUB_ACTIONS, "true");
+const databaseUrl = process.env.DATABASE_URL;
+const image = process.env.SCOPED_COPILOT_FIXTURE_IMAGE;
+assert(databaseUrl && new URL(databaseUrl).hostname === "127.0.0.1");
+assert(image && /^sha256:[a-f0-9]{64}$/.test(image));
+
+const root = await realpath(await mkdtemp(join(tmpdir(), "docker-scoped-copilot-")));
+const authDir = join(root, "provider-auth");
+const credentials = join(root, "credentials");
+await mkdir(authDir, { mode: 0o700 });
+await mkdir(credentials, { mode: 0o700 });
+const legacyToken = "synthetic-legacy-proxy-token";
+const webhookSecret = "synthetic-gitlab-webhook-secret";
+await writeFile(join(authDir, "proxy-token"), legacyToken, { mode: 0o600 });
+const encryptionKey = Buffer.alloc(32, 59);
+const actor = { gitlabUserId: 7, username: "fixture-user" };
+const boundProject = { id: 1, pathWithNamespace: "synthetic/project", defaultBranch: "main" };
+const unboundProject = { id: 456, pathWithNamespace: "synthetic/unbound", defaultBranch: "main" };
+const fixtureAnswer = "synthetic scoped Copilot answer";
+const mergeRequest = { iid: 1, sourceBranch: "feature", targetBranch: "main", title: "Synthetic scoped Copilot review" };
+const gitRoot = join(root, "git");
+await mkdir(gitRoot);
+const fixtureGit = await startIssueGitLab(gitRoot, true, mergeRequest.iid);
+const networkFetch = globalThis.fetch;
+
+const gitlab = createServer(async (request, response) => {
+  const path = request.url?.split("?", 1)[0];
+  const json = (body: unknown) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+  if (path === "/oauth/token" && request.method === "POST") {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    if (new URLSearchParams(body).get("code") !== "fixture-authorization-code") return response.writeHead(400).end();
+    return json({ access_token: "synthetic-gitlab-user", refresh_token: "synthetic-refresh", expires_in: 7200,
+      scope: "api write_repository" });
+  }
+  if (path === "/api/v4/user" && request.headers.authorization === "Bearer synthetic-gitlab-user") {
+    return json({ id: actor.gitlabUserId, username: actor.username, state: "active" });
+  }
+  if (path === "/api/v4/user" && request.headers["private-token"] === "synthetic-gitlab-bot") {
+    return json({ id: 8, username: "fixture-bot", state: "active" });
+  }
+  if (path === `/api/v4/users/${actor.gitlabUserId}`) {
+    return json({ id: actor.gitlabUserId, username: actor.username, state: "active" });
+  }
+  for (const project of [boundProject, unboundProject]) {
+    if (path === `/api/v4/projects/${project.id}`) {
+      return json({ id: project.id, path_with_namespace: project.pathWithNamespace, default_branch: project.defaultBranch,
+        web_url: `${fixtureGit.origin}/${project.pathWithNamespace}`, permissions: { project_access: { access_level: 40 } } });
+    }
+    if (path === `/api/v4/projects/${project.id}/members/all/${actor.gitlabUserId}`) {
+      return json({ id: actor.gitlabUserId, username: actor.username, access_level: 40 });
+    }
+  }
+  if (request.method === "POST" && path === `/api/v4/projects/${boundProject.id}/merge_requests/${mergeRequest.iid}/notes`
+      && request.headers["private-token"] === "synthetic-gitlab-bot") {
+    request.resume();
+    return json({ id: 1001 });
+  }
+  if (request.method === "GET" && path?.startsWith(`/api/v4/projects/${boundProject.id}/merge_requests/`)) {
+    const upstream = await networkFetch(`${fixtureGit.origin}${request.url}`, { signal: AbortSignal.timeout(10_000) });
+    return response.writeHead(upstream.status, { "content-type": "application/json" }).end(Buffer.from(await upstream.arrayBuffer()));
+  }
+  return response.writeHead(404).end();
+});
+gitlab.listen(0, "127.0.0.1");
+await once(gitlab, "listening");
+const gitlabAddress = gitlab.address();
+assert(gitlabAddress && typeof gitlabAddress !== "string");
+
+const config = loadConfig({ PUBLIC_BASE_URL: "http://127.0.0.1", GITLAB_URL: `http://127.0.0.1:${gitlabAddress.port}`,
+  GITLAB_FE_PR_TOKEN: "synthetic-gitlab-bot", GITLAB_WEBHOOK_SECRET: webhookSecret, GITLAB_OAUTH_CLIENT_ID: "synthetic-client",
+  GITLAB_OAUTH_CLIENT_SECRET: "synthetic-client-secret", GITLAB_USER_TOKEN_ENCRYPTION_KEY: encryptionKey.toString("base64"),
+  WORKSPACE_ROOT: root, CREDENTIALS_ROOT: credentials, CREDENTIALS_ROOT_HOST: credentials, PROVIDER_AUTH_DIR: authDir,
+  PROVIDER_PROXY_LEGACY_TOKEN: "off", RUNNER_BACKEND: "docker", RUNNER_DOCKER_NETWORK: "host", RUNNER_IMAGE: image,
+  CLAUDE_EXECUTABLE: "/opt/scoped-copilot-fixture/claude.mjs", CODEGRAPH_INSTALL_ENABLED: "0", CODEGRAPH_INIT_ENABLED: "0" });
+
+const modelCalls: string[] = [];
+let exchanges = 0;
+const modelFetch: typeof fetch = async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  const authorization = new Headers(init?.headers).get("authorization");
+  if (url.href === "https://api.github.com/copilot_internal/v2/token") {
+    assert.equal(authorization === "token synthetic-scoped-github-identity", true, "Only the scoped GitHub identity may be exchanged");
+    exchanges++;
+    return Response.json({ token: "synthetic-scoped-upstream-bearer", expires_at: Math.floor(Date.now() / 1000) + 1800 });
+  }
+  assert.equal(url.origin, COPILOT_API_BASE);
+  assert.equal(authorization === "Bearer synthetic-scoped-upstream-bearer", true, "Copilot must receive the exchanged bearer");
+  if (url.pathname === "/models") return Response.json({ data: copilotModelsForAgent("claude").map(id => ({ id })) });
+  assert.equal(url.pathname, "/v1/messages");
+  assert.equal(init?.method, "POST");
+  assert(init?.body, "Missing request body for synthetic Copilot");
+  const body = await new Response(init.body).json() as { model: string; messages: Array<{ content: string }> };
+  assert(copilotModelsForAgent("claude").includes(body.model));
+  assert.equal(body.messages.length, 1);
+  const interactive = body.messages[0]!.content.includes("fixture interactive request");
+  modelCalls.push(interactive ? "interactive" : "task");
+  const text = interactive ? fixtureAnswer : JSON.stringify({ changeSummary: fixtureAnswer, comments: [] });
+  return Response.json({ id: "msg_fixture", type: "message", role: "assistant", model: body.model,
+    content: [{ type: "text", text }], stop_reason: "end_turn", stop_sequence: null,
+    usage: { input_tokens: 4, output_tokens: 5 } });
+};
+// Worker and SessionManager also create catalog readers. Redirect only the synthetic provider hosts.
+globalThis.fetch = (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  if (url.hostname === "127.0.0.1") return networkFetch(input, init);
+  return modelFetch(input, init);
+};
+
+const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+const store = new PrismaTaskStore(db as unknown as PrismaTaskStoreClient);
+const queue = createTaskQueue(undefined);
+const runner = new DockerAgentRunner();
+const batch = runner.executePrompt.bind(runner);
+const retained = runner.executePromptInContainer.bind(runner);
+const interactive = runner.startInteractive.bind(runner);
+let batchStarts = 0;
+let terminalStarts = 0;
+runner.executePrompt = (...args) => { batchStarts++; return batch(...args); };
+runner.executePromptInContainer = (...args) => { batchStarts++; return retained(...args); };
+Object.assign(runner, { startInteractive: (...args: Parameters<DockerAgentRunner["startInteractive"]>) => {
+  terminalStarts++;
+  return interactive(...args);
+} });
+
+const gitlabClient = new GitLabClient({ baseUrl: config.gitlabUrl, token: config.gitlabToken });
+const workspaceProvider = new WorkspaceProvider({ gitlabUrl: fixtureGit.origin, gitlabToken: config.gitlabToken,
+  gitlabUsername: config.botUsername, defaultBranch: boundProject.defaultBranch, workspaceRoot: root });
+const copilotAuth = new CopilotAuthManager({ dir: authDir, store, encryptionKey, fetcher: modelFetch });
+const gateDeps = { config, store, gitlab: gitlabClient, cache: createCredentialResolverCache() };
+const gates = workerCredentialHooks({ ...gateDeps, copilotRoute: createCopilotRouteProbe(copilotAuth) });
+const tokens = createProxyTaskTokenService(store);
+const credentialDelivery = createCopilotCredentialDelivery({ tokens, config });
+const resolve = credentialDelivery.resolve.bind(credentialDelivery);
+let captureBearerForTask: string | undefined;
+let capturedBearer: string | undefined;
+credentialDelivery.resolve = async candidate => {
+  const scope = await resolve(candidate);
+  if (captureBearerForTask && scope?.taskId === captureBearerForTask) capturedBearer = candidate;
+  return scope;
+};
+const sessions = new SessionManager(store, config, runner, workspaceProvider,
+  gates.resolveCredentialAttribution, gates.credentialScopeGate, credentialDelivery);
+const worker = createWorkerForQueue({ config, store, queue, runner, workspaceProvider, gitlabClient, credentialDelivery, ...gates });
+const app = await createServerApp({ config, store, queue, runner, gitlabClient, sessions, copilotAuth, credentialDelivery,
+  launchGate: createTaskLaunchGate(gateDeps), modelUpstream: { fetch: modelFetch, redactionSecrets: [] } });
+app.log.level = "silent";
+const sessionTaskIds: string[] = [];
+const dockerContainerIds = new Set<string>();
+const sockets = new Set<WebSocket>();
+const processed = new Map<string, Promise<void>>();
+queue.start(id => {
+  const result = worker.processTask(id);
+  processed.set(id, result);
+  return result;
+});
+
+function cookie(response: Response, name: string): string {
+  const match = response.headers.getSetCookie().find(value => value.startsWith(`${name}=`));
+  assert(match, `Missing ${name} cookie`);
+  return match.split(";")[0]!;
+}
+
+async function until<T>(label: string, read: () => T | undefined | Promise<T | undefined>): Promise<T> {
+  const deadline = performance.now() + 30_000;
+  while (performance.now() < deadline) {
+    const result = await read();
+    if (result !== undefined) return result;
+    await delay(25);
+  }
+  throw new Error(`Did not observe ${label}`);
+}
+
+async function openPreexistingUnboundSession() {
+  const workspacePath = await mkdtemp(join(root, "workspace-"));
+  execFileSync("git", ["init", "--quiet", "--initial-branch=main", workspacePath], { timeout: 5_000 });
+  const task = await store.createTask({ trigger: "SESSION_OPEN", project: unboundProject, agent: "claude", workspacePath,
+    triggerActor: actor, payload: { providerRequest: { provider: "copilot" } } });
+  sessionTaskIds.push(task.id);
+  // Represent an existing pending link so attach must still refuse independently of new command admission.
+  await sessions.open(task);
+  return task;
+}
+
+try {
+  const scoped = await store.createCredential({ method: "copilot", label: "fixture-copilot", ownerGitlabUserId: actor.gitlabUserId,
+    ownerUsername: actor.username, encryptedMaterial: Buffer.from(encrypt("synthetic-scoped-github-identity", encryptionKey)) });
+  await store.createCredentialBinding({ credentialId: scoped.id, targetKind: "project", targetRef: String(boundProject.id),
+    boundByUserId: actor.gitlabUserId });
+  const address = await app.listen({ host: "127.0.0.1", port: 0 });
+  config.publicBaseUrl = address;
+  const get = (path: string, init?: RequestInit) => networkFetch(`${address}${path}`, { ...init, signal: AbortSignal.timeout(15_000) });
+  assert.equal(config.providerProxyLegacyToken, false);
+  assert.equal(config.providerProxyToken, undefined);
+  assert.equal((await get("/proxy/copilot/v1/messages", { method: "POST", headers: { authorization: `Bearer ${legacyToken}` } })).status, 401);
+  assert.equal(exchanges, 0);
+  assert.deepEqual(modelCalls, []);
+
+  const login = await get("/api/auth/gitlab/start", { redirect: "manual" });
+  assert.equal(login.status, 302);
+  const state = new URL(login.headers.get("location")!).searchParams.get("state");
+  assert(state);
+  const callback = await get(`/api/auth/gitlab/callback?${new URLSearchParams({ state, code: "fixture-authorization-code" })}`,
+    { redirect: "manual", headers: { cookie: cookie(login, "ci_agent_oauth_state") } });
+  assert.equal(callback.status, 302);
+  const headers = { cookie: cookie(callback, "ci_agent_gitlab_session"), origin: address };
+
+  let nextNoteId = 1;
+  async function sessionCommand(project: typeof boundProject, note: "/session open --agent claude" | "/session close") {
+    const response = await get("/gitlab/webhook", { method: "POST", headers: {
+      "x-gitlab-token": webhookSecret, "x-gitlab-event": "Note Hook", "content-type": "application/json",
+    }, body: JSON.stringify({ object_kind: "note", event_type: "note", user: { id: actor.gitlabUserId, username: actor.username },
+      project: { id: project.id, path_with_namespace: project.pathWithNamespace, default_branch: project.defaultBranch },
+      object_attributes: { id: nextNoteId++, note, noteable_type: "MergeRequest", action: "create" },
+      merge_request: { iid: mergeRequest.iid, title: mergeRequest.title, state: "opened", last_commit: { id: fixtureGit.head },
+        source_branch: mergeRequest.sourceBranch, target_branch: mergeRequest.targetBranch },
+    }) });
+    assert.equal(response.status, 200);
+    return await response.json() as { status: string; taskId?: string; reason?: string; webUrl?: string };
+  }
+
+  async function rerun(project: typeof boundProject) {
+    const source = await store.createTask({ project, mergeRequest, headSha: fixtureGit.head, trigger: "MR_ASSIGNED_REVIEW",
+      agent: "claude", triggerActor: actor, command: { kind: "review", scope: "diff" },
+      payload: { providerRequest: { provider: "copilot" } } });
+    await store.updateTask(source.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
+    return get(`/api/tasks/${source.id}/rerun`, { method: "POST", headers });
+  }
+  const queued = await rerun(boundProject);
+  assert.equal(queued.status, 200);
+  const { taskId } = await queued.json() as { taskId: string };
+  assert(taskId);
+  await until("ordinary queue delivery", () => processed.has(taskId) ? true : undefined);
+  await Promise.race([
+    processed.get(taskId),
+    delay(90_000, undefined, { ref: false }).then(() => { throw new Error("Worker did not settle the bound review"); }),
+  ]);
+  const completed = await store.getTask(taskId);
+  assert(completed);
+  if (completed.containerId) dockerContainerIds.add(completed.containerId);
+  assert.equal(completed.status, "COMPLETED", completed.status);
+  assert.equal(providerResolvedFromTask(completed)?.credentialId, scoped.id);
+  assert.equal(providerResolvedFromTask(completed)?.actual, "copilot");
+  assert((await store.getLogs(taskId)).some(log => log.stream === "stdout" && log.message.includes(fixtureAnswer)));
+  assert.deepEqual(await db.proxyTaskToken.findMany({ where: { taskId }, select: { credentialId: true } }), [{ credentialId: scoped.id }]);
+  assert.equal(batchStarts, 1);
+  assert.deepEqual(modelCalls, ["task"]);
+
+  function attach(id: string) {
+    const socket = new WebSocket(`${address.replace("http:", "ws:")}/api/tasks/${id}/session`, { headers });
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    let output = "";
+    socket.on("message", data => { output += data.toString(); });
+    return { socket, output: () => output, closed: once(socket, "close", { signal: AbortSignal.timeout(45_000) }) };
+  }
+  const opened = await sessionCommand(boundProject, "/session open --agent claude");
+  assert.equal(opened.status, "session_opened", opened.reason);
+  assert(opened.taskId);
+  assert(opened.webUrl);
+  const sessionTaskId = opened.taskId;
+  sessionTaskIds.push(sessionTaskId);
+  captureBearerForTask = sessionTaskId;
+  const attached = attach(sessionTaskId);
+  void attached.closed.catch(() => undefined);
+  await until("signed-in Docker terminal readiness", () => attached.output().includes("fixture terminal ready") || undefined);
+  attached.socket.send("fixture interactive request\r");
+  await until("scoped answer on the signed-in terminal", () => attached.output().includes(fixtureAnswer) || undefined);
+  assert.equal(terminalStarts, 1);
+  assert.deepEqual(modelCalls, ["task", "interactive"]);
+  captureBearerForTask = undefined;
+  assert(capturedBearer, "The authenticated terminal request must use a scoped bearer");
+  const [sessionToken, ...otherSessionTokens] = await db.proxyTaskToken.findMany({ where: { taskId: sessionTaskId },
+    select: { tokenHash: true, credentialId: true, revokedAt: true } });
+  assert(sessionToken);
+  assert.equal(otherSessionTokens.length, 0);
+  assert.equal(sessionToken.credentialId, scoped.id);
+  assert.equal(sessionToken.revokedAt, null);
+  const closed = await sessionCommand(boundProject, "/session close");
+  assert.deepEqual(closed, { status: "session_closed", taskId: sessionTaskId });
+  await attached.closed;
+  assert.equal((await store.getSession(sessionTaskId))?.status, "CLOSED");
+  const revoked = await db.proxyTaskToken.findUnique({ where: { tokenHash: sessionToken.tokenHash }, select: { revokedAt: true } });
+  assert(revoked?.revokedAt, "Closing the Docker Session must revoke the original scoped token");
+
+  const exchangesBeforeDenial = exchanges;
+  const revokedResponse = await get("/proxy/copilot/v1/messages", { method: "POST", headers: { authorization: `Bearer ${capturedBearer}` } });
+  capturedBearer = undefined;
+  assert.equal(revokedResponse.status, 401);
+  const denied = await rerun(unboundProject);
+  assert.equal(denied.status, 409);
+  assert.equal((await denied.json()).reason, "credential_scope_denied");
+  const deniedOpen = await sessionCommand(unboundProject, "/session open --agent claude");
+  assert.equal(deniedOpen.status, "blocked", deniedOpen.reason);
+  assert.equal(deniedOpen.reason, "credential_scope_denied");
+  assert.equal(deniedOpen.webUrl, undefined);
+  if (deniedOpen.taskId) assert.equal(await store.getSession(deniedOpen.taskId), undefined);
+  const unbound = await openPreexistingUnboundSession();
+  const [closeCode] = await attach(unbound.id).closed;
+  assert.equal(closeCode, 4409);
+  assert.equal((await store.getSession(unbound.id))?.status, "CLOSED");
+  assert.equal(await db.proxyTaskToken.count({ where: { taskId: unbound.id } }), 0);
+  assert.equal(batchStarts, 1);
+  assert.equal(terminalStarts, 1);
+  assert.deepEqual(modelCalls, ["task", "interactive"]);
+  assert.equal(exchanges, exchangesBeforeDenial);
+  assert(exchanges > 0);
+  console.log("Legacy proxy token rejected. The bound ordinary Docker task and signed-in Docker terminal used scoped Copilot.");
+  console.log("Closing the terminal revoked its scoped token. Both unbound launches were refused before execution.");
+} finally {
+  captureBearerForTask = undefined;
+  capturedBearer = undefined;
+  for (const socket of sockets) socket.terminate();
+  await Promise.allSettled(sessionTaskIds.map(id => sessions.close(id)));
+  await queue.close();
+  const lifecycle = await store.getMergeRequestLifecycle(boundProject.id, mergeRequest.iid).catch(() => undefined);
+  if (lifecycle?.containerId) dockerContainerIds.add(lifecycle.containerId);
+  await Promise.allSettled([...dockerContainerIds].map(id => runner.stopPersistentContainer(id)));
+  await app.close();
+  await db.$disconnect();
+  gitlab.closeAllConnections();
+  gitlab.close();
+  await fixtureGit.close();
+  globalThis.fetch = networkFetch;
+  await rm(root, { recursive: true, force: true });
+}
