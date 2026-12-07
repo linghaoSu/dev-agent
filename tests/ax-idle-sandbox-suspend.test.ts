@@ -128,7 +128,7 @@ describe("AX idle suspend and retirement of a route-only Task", () => {
     expect(f.bag.row.payloadJson).not.toHaveProperty("runnerSandbox");
   });
 
-  it.each(["same launch", "different image", "different resources"])("checks the controlled launch before retirement after startup failure (%s)", async configuration => {
+  it.each(["same launch", "different image", "different resources", "late running"])("checks the controlled launch before retirement after startup failure (%s)", async configuration => {
     const f = routeOnly(row => {
       row.status = "RUNNING";
       row.runOwner = "startup-owner";
@@ -150,7 +150,10 @@ describe("AX idle suspend and retirement of a route-only Task", () => {
     const client = {
       getTask,
       deleteTask,
-      suspendTask: f.client.suspendTask,
+      suspendTask: vi.fn(async () => {
+        sandbox = { ...sandbox!, status: { phase: "Suspended" } };
+        return sandbox;
+      }),
       ensureTask: vi.fn(async (launch: AxTask) => {
         sandbox = { ...launch, status: { phase: "Suspended" } };
         return sandbox;
@@ -174,10 +177,15 @@ describe("AX idle suspend and retirement of a route-only Task", () => {
     f.bag.row.runClaimUntil = null;
     if (configuration === "different image") sandbox!.spec.image = `replacement@sha256:${"d".repeat(64)}`;
     if (configuration === "different resources") sandbox!.spec.resources = { requests: { cpu: "2" }, limits: { memory: "512Mi" } };
+    if (configuration === "late running") sandbox!.status = { phase: "Running" };
 
     await suspendIdleAxTaskSandboxes(f.db, client, { ...f.window, settled: new Set() });
 
-    if (configuration !== "same launch") {
+    if (configuration === "late running") {
+      expect(client.suspendTask).toHaveBeenCalledWith(f.ref, { timeoutMs: f.window.suspendTimeoutMs });
+      expect(deleteTask).not.toHaveBeenCalled();
+      expect(await retireTaskAxSandbox(f.db, client, f.bag.row.id, f.window.completedBefore)).toBe(true);
+    } else if (configuration !== "same launch") {
       expect(deleteTask).not.toHaveBeenCalled();
       expect(f.bag.row.payloadJson).toHaveProperty("runnerControlledBackend");
       return;

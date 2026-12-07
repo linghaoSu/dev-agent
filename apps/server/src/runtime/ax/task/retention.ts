@@ -85,7 +85,11 @@ export async function suspendIdleAxTaskSandboxes(db: PrismaClient, client: IdleS
           // normal AX deletion workflow finish or retry before settling it.
           failedLaunchRef = ref;
           if (!counted) claims++;
-        } else if (phase === "Running" && !controlledCreation) {
+        } else if (phase === "Running") {
+          if (controlledCreation && sandbox) {
+            assertSameAxTaskLaunch(sandbox, controlledCreation);
+            if (sandbox.status?.strictStop) throw new Error("AX controlled startup unexpectedly has strict stop state");
+          }
           if (!counted) { counted = true; claims++; }
           const after = await client.suspendTask(ref, { timeoutMs: input.suspendTimeoutMs });
           if (after.status?.phase !== "Suspended") throw new Error("AX idle sandbox suspend is unconfirmed");
@@ -178,7 +182,7 @@ async function deleteClaimedSandbox(db: PrismaClient, client: RetirementClient, 
     if (sandbox) {
       const phase = sandbox.status?.phase;
       assertSameAxTaskLaunch(sandbox, creation);
-      if (sandbox.status?.strictStop || (phase !== "Failed" && phase !== "Terminating")) {
+      if (sandbox.status?.strictStop || (phase !== "Failed" && phase !== "Terminating" && phase !== "Suspended")) {
         throw new Error("AX controlled startup has no matching failed sandbox to retire");
       }
       await client.deleteTask(ref);
