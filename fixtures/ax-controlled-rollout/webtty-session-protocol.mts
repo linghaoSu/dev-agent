@@ -7,6 +7,7 @@ import { connect, createServer as createTcpServer, type Socket } from "node:net"
 const { WebSocket, WebSocketServer } = createRequire(import.meta.url)("ws");
 const accountFields = new Set(["account", "requiresOpenaiAuth"]);
 const bootstrapReads = new Set(["initialize", "initialized", "model/list", "skills/list", "account/rateLimits/read"]);
+const requirementsRead = "configRequirements/read";
 const threadOperations = new Set(["thread/read", "thread/resume", "thread/turns/list", "thread/items/list", "turn/start"]);
 
 type TextInput = { type: "text"; text: string };
@@ -33,6 +34,7 @@ function authorized(request: Request, threadId: string, workspace: string): bool
   if (request.method === "config/read") {
     return request.params?.cwd == null || request.params.cwd === workspace;
   }
+  if (request.method === requirementsRead) return request.params === undefined;
   if (bootstrapReads.has(request.method) || request.method === "account/read") return true;
   if (!threadOperations.has(request.method) || request.params?.threadId !== threadId) return false;
   if (request.method === "turn/start") return textInput(request.params.input);
@@ -68,6 +70,7 @@ export async function startScopedWebttyProxy(threadId: string, workspacePath: st
   const forwarded = new Map<string, number>();
   const denied = new Set<string>();
   let localConfigReads = 0;
+  let localRequirementsReads = 0;
   let upstream: InstanceType<typeof WebSocket> | undefined;
   let accepted: Socket | undefined;
   void connection.then(([socket]) => { accepted = socket; });
@@ -101,6 +104,15 @@ export async function startScopedWebttyProxy(threadId: string, workspacePath: st
           downstream.send(JSON.stringify({
             jsonrpc: "2.0", id: request.id, result: { config: { projects }, origins: {}, layers: [] },
           }));
+        }
+        return;
+      }
+      if (request.method === requirementsRead) {
+        // The isolated fixture has no managed requirements. Keep the upstream
+        // deployment policy out of the workspace terminal's bootstrap response.
+        if (request.id !== undefined) {
+          localRequirementsReads += 1;
+          downstream.send(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { requirements: null } }));
         }
         return;
       }
@@ -146,7 +158,7 @@ export async function startScopedWebttyProxy(threadId: string, workspacePath: st
   return {
     workspace,
     credential: connection.then(([socket]) => socket),
-    receipt: () => ({ forwarded: Object.fromEntries(forwarded), denied: [...denied].sort(), localConfigReads }),
+    receipt: () => ({ forwarded: Object.fromEntries(forwarded), denied: [...denied].sort(), localConfigReads, localRequirementsReads }),
     close() {
       workspace.destroy();
       accepted?.destroy();

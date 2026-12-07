@@ -566,7 +566,7 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
           });
           assert.equal(result.process.exitCode, 0);
           assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), { accountDenied: true, otherThreadDenied: true, otherWorkspaceDenied: true });
-          assert.deepEqual(proxy.receipt(), { forwarded: {}, denied: ["operation", "thread-scope", "workspace-scope"], localConfigReads: 0 });
+          assert.deepEqual(proxy.receipt(), { forwarded: {}, denied: ["operation", "thread-scope", "workspace-scope"], localConfigReads: 0, localRequirementsReads: 0 });
           console.log("WebTTY scoped authorization: denied three forbidden operations over the workspace socket");
         });
 
@@ -596,6 +596,8 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
             assert(visibleText.includes("FIXTURE_SCOPED_FOLLOWUP_OK"), "The native TUI must render the reply to follow-up input");
             assert(proxy.receipt().localConfigReads > 0, "TUI must read the generated workspace trust");
             assert.equal(proxy.receipt().forwarded["config/read"], undefined);
+            assert.equal(proxy.receipt().localRequirementsReads, 1);
+            assert.equal(proxy.receipt().forwarded["configRequirements/read"], undefined);
             assert.equal(proxy.receipt().forwarded["turn/start"], 1);
           } finally {
             emulator.dispose();
