@@ -217,27 +217,6 @@ export async function reconcileOpenMergeRequestLifecycles({
       warnMissingWorkspace();
       continue;
     }
-    if (credentialId && retainedCredential) {
-      // 启动期拉起一个挂着该凭证目录的容器，同样是一次「使用」，必须在审计里留痕，
-      // 否则 P2-11 的聚合会看到一段没有任何使用记录、容器却在跑的窗口。
-      // result 里刻意不写 source 层：本路径不做分层解析，凭证来自容器标签这一既成
-      // 事实，填任何层都是编造。`origin` 让聚合侧能把它与四条解析路径区分开。
-      await store.createAuditEvent({
-        action: "credential_used",
-        source: "system",
-        projectId: lifecycle.projectId,
-        mergeRequestIid: lifecycle.mergeRequestIid,
-        credentialId: labels.credentialId,
-        result: JSON.stringify({
-          origin: "container_label",
-          ownerUsername: retainedCredential.ownerUsername,
-          agent: config.defaultAgent,
-          method: retainedCredential.method,
-        }),
-      }).catch((error: unknown) => {
-        logger?.warn({ err: error, containerId: lifecycle.containerId }, "写入 credential_used 审计失败");
-      });
-    }
     const runnerImage = runnerImageForAgent(config, config.defaultAgent);
     const containerName = lifecycle.containerId;
     const creationLabels = buildRetainedContainerLabels({
@@ -294,6 +273,25 @@ export async function reconcileOpenMergeRequestLifecycles({
         ...(labels.codexGateway ? [`${credentialContainerDir("codex", config)}/sessions`] : []),
       ],
     });
+    if (credentialId && retainedCredential) {
+      const actual = await readCredentialLabel(runner, containerName, logger);
+      if (!actual.running || actual.credentialId !== credentialId) continue;
+      await store.createAuditEvent({
+        action: "credential_used",
+        source: "system",
+        projectId: lifecycle.projectId,
+        mergeRequestIid: lifecycle.mergeRequestIid,
+        credentialId,
+        result: JSON.stringify({
+          origin: "container_label",
+          ownerUsername: retainedCredential.ownerUsername,
+          agent: retainedCredential.agent,
+          method: retainedCredential.method,
+        }),
+      }).catch((error: unknown) => {
+        logger?.warn({ err: error, containerId: lifecycle.containerId }, "写入 credential_used 审计失败");
+      });
+    }
   }
   logger?.info(
     staleImageDeferred.length > 0
@@ -319,13 +317,13 @@ async function readCredentialLabel(
   runner: ReconcileOpenMergeRequestLifecyclesInput["runner"],
   containerName: string,
   logger: ReconcileOpenMergeRequestLifecyclesInput["logger"],
-): Promise<{ readable: boolean; threw?: boolean; credentialId?: string; codexGateway?: boolean }> {
+): Promise<{ readable: boolean; threw?: boolean; credentialId?: string; codexGateway?: boolean; running?: boolean }> {
   const inspect = runner.containerLaunch;
   if (typeof inspect !== "function") return { readable: false };
   try {
     const actual = await inspect.call(runner, containerName);
     const credentialId = credentialIdFromLabels(actual?.labels);
-    return { readable: true, ...(credentialId ? { credentialId } : {}),
+    return { readable: true, running: actual?.running === true, ...(credentialId ? { credentialId } : {}),
       ...(actual?.labels?.[CODEX_GATEWAY_HISTORY_LABEL] === "true" ? { codexGateway: true } : {}) };
   } catch (error) {
     logger?.warn({ err: error, containerId: containerName }, "读取 retained 容器标签失败");

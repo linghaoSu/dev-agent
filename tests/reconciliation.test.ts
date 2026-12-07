@@ -1059,6 +1059,31 @@ describe("startup lifecycle reconciliation credential labels", () => {
     vi.restoreAllMocks();
   });
 
+  it("does not report credential use when startup created an unlabelled replacement", async () => {
+    const store = await storeWithLifecycle();
+    const runner = labelledRunner({ "ci-agent.credential-id": "cred_1" });
+    vi.spyOn(store, "getCredential").mockResolvedValue({
+      id: "cred_1",
+      agent: "codex",
+      method: "oauth",
+      label: "team",
+      ownerGitlabUserId: 42,
+      ownerUsername: "carol",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const inspect = vi.mocked(runner.containerLaunch);
+    inspect.mockResolvedValueOnce({
+      image: "runner:latest", running: true, labels: { "ci-agent.credential-id": "cred_1" },
+    }).mockResolvedValueOnce({ image: "runner:latest", running: true });
+
+    await reconcileOpenMergeRequestLifecycles({ store, runner, config: createConfig() });
+
+    expect(runner.ensurePersistentContainer).toHaveBeenCalledOnce();
+    expect((await store.listAuditEvents({ projectId: 123 }))
+      .some(event => event.action === "credential_used")).toBe(false);
+  });
+
   it("writes no credential_used when the container carries no label", async () => {
     const store = await storeWithLifecycle();
     const runner = labelledRunner();
