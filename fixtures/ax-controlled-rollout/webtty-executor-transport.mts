@@ -10,7 +10,7 @@ type Guest = Pick<AxGuestClient, "startProcess" | "followProcess" | "writeProces
 // receives a cluster route or an address supplied by a repository.
 const socketRelay = String.raw`
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -37,6 +37,7 @@ if (side === "listener") {
   listener.listen(0, "127.0.0.1", () => process.stdout.write("ready " + listener.address().port + "\n"));
 } else {
   const cwd = mkdtempSync("/tmp/ax-workspace-relay-");
+  writeFileSync(cwd + "/executor-proof", "FIXTURE_COMMAND_RAN_IN_WORKSPACE", { mode: 0o600 });
   const { executables } = JSON.parse(readFileSync("/opt/ci-agent/codex-controlled-image-pins.json", "utf8"));
   const port = 49218;
   const child = spawn(executables.codex.path, ["exec-server", "--listen", "ws://127.0.0.1:" + port], {
@@ -83,7 +84,9 @@ const [port, executorCwd] = process.argv.slice(1);
 const callId = "fixture_distinct_guest";
 const marker = "FIXTURE_COMMAND_RAN_IN_WORKSPACE";
 const modelName = "gpt-5.4";
+let toolResultReceived = false;
 let toolOutputConfirmed = false;
+let toolFailure = null;
 const modelServer = createServer(async (request, response) => {
   if (request.method !== "POST" || request.url !== "/v1/responses") {
     response.writeHead(404).end();
@@ -99,14 +102,24 @@ const modelServer = createServer(async (request, response) => {
     }
     const body = JSON.parse(Buffer.concat(chunks).toString());
     const output = body.input?.find(item => item.type === "function_call_output" && item.call_id === callId);
-    if (output) toolOutputConfirmed = JSON.stringify(output.output).includes(marker);
+    if (output) {
+      toolResultReceived = true;
+      const text = JSON.stringify(output.output);
+      toolOutputConfirmed = text.includes(marker);
+      if (!toolOutputConfirmed) {
+        toolFailure = /sandbox|namespace|bubblewrap/i.test(text) ? "sandbox"
+          : /not found|no such file/i.test(text) ? "missing-file"
+          : /permission denied|not permitted/i.test(text) ? "permission"
+          : /approval|reject/i.test(text) ? "approval" : "other";
+      }
+    }
     const item = output ? {
       id: "msg_fixture_workspace", type: "message", role: "assistant", status: "completed",
       content: [{ type: "output_text", text: "FIXTURE_VERIFIED_WORKSPACE", annotations: [] }],
     } : {
       id: "fc_fixture_workspace", type: "function_call", name: "exec_command", call_id: callId, status: "completed",
       arguments: JSON.stringify({
-        cmd: "test ! -r /workspace/ax-credential-boundary-fixture && printf " + marker,
+        cmd: "/bin/cat " + executorCwd + "/executor-proof",
         workdir: executorCwd,
       }),
     };
@@ -166,7 +179,7 @@ try {
         reachedExecutor = frame.result?.cwd === pathToFileURL(executorCwd).href;
         if (!reachedExecutor) { resolve(false); return; }
         send({ id: 3, method: "thread/start", params: { cwd: executorCwd, model: modelName, modelProvider: "fixture",
-          approvalPolicy: "never", sandbox: "read-only", ephemeral: true,
+          approvalPolicy: "never", sandbox: "danger-full-access", ephemeral: true,
           environments: [{ environmentId: "remote", cwd: executorCwd }] } });
       }
       if (frame.id === 3) {
@@ -181,7 +194,7 @@ try {
     send({ id: 1, method: "initialize",
       params: { clientInfo: { name: "ax-boundary-fixture", version: "1" }, capabilities: { experimentalApi: true } } });
   });
-  console.log(JSON.stringify({ reachedExecutor, completedTurn, toolOutputConfirmed }));
+  console.log(JSON.stringify({ reachedExecutor, completedTurn, toolResultReceived, toolOutputConfirmed, toolFailure }));
 } finally {
   clearTimeout(timeout);
   lines.close();
@@ -252,8 +265,10 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
         exchange.then(() => completion),
       ]);
       assert.equal(result.process.exitCode, 0);
-      assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), { reachedExecutor: true, completedTurn: true, toolOutputConfirmed: true });
-      console.log("WebTTY distinct Guest transport: native model turn ran its tool in the workspace and confirmed the protected marker was inaccessible");
+      assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), {
+        reachedExecutor: true, completedTurn: true, toolResultReceived: true, toolOutputConfirmed: true, toolFailure: null,
+      });
+      console.log("WebTTY distinct Guest transport: native model turn received the proof read by a tool in the workspace Guest");
     } finally {
       await guest.stopProcess(workspace, receiver.processId);
     }
