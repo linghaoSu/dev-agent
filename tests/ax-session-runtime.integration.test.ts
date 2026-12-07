@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { RunnerExecutionCheckpoint } from "../packages/shared/src/types.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
-import { axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, checkpointAxSessionRuntime, completeAxSessionCleanup, ownedAxSessionRuntime, readAxSessionCheckpoint, renewAxSessionRuntime, setAxSessionWorkspace,
+import { axSessionCredentialGuestName, axSessionExecutionId, axSessionSandboxName, claimAxSessionRuntime, checkpointAxSessionRuntime, completeAxSessionCleanup, completeAxUnstartedSessionCleanup, ownedAxSessionRuntime, readAxSessionCheckpoint, renewAxSessionRuntime, setAxSessionWorkspace,
   type AxSessionCheckpoint, type AxSessionCleanupFailedAttempt } from "../apps/server/src/runtime/ax/session/runtime.ts";
 import { prepareAxSessionWorkspace } from "../apps/server/src/runtime/ax/session/workspace.ts";
 import { retireTaskAxSandbox } from "../apps/server/src/runtime/ax/task/retention.ts";
@@ -108,6 +108,38 @@ integration("AX Session durable ownership", () => {
     const claim = async () => (await claimAxSessionRuntime(first, { ...identity, prepared }))!;
     return { store, task, session, identity, prepared, claim };
   }
+
+  it("holds the session claim until the exact separate app-server Guest is retired", async () => {
+    const f = await fixture();
+    const prepared: AxSessionCheckpoint = { ...f.prepared, execution: {
+      ...f.prepared.execution, executionId: axSessionExecutionId(f.session.id, 7, "agent"),
+    } };
+    const row = (await claimAxSessionRuntime(first, { ...f.identity, prepared }))!;
+    const owner = { ...f.identity, runOwner: row.runOwner };
+    const credentialGuest = {
+      task: { name: axSessionCredentialGuestName(f.session.id, 7), atespace: prepared.execution.task.atespace },
+      image: `fixture/runner@sha256:${"a".repeat(64)}`,
+      phase: "planned" as const,
+    };
+    const planned: AxSessionCheckpoint = { ...prepared, revision: 1, credentialGuest };
+    await expect(checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
+      ...planned, credentialGuest: { ...credentialGuest, task: prepared.execution.task },
+    } })).rejects.toThrow("credential Guest route");
+    await checkpointAxSessionRuntime(first, { ...owner, checkpoint: planned });
+    const bound = { ...credentialGuest, phase: "ready" as const, actorUid: "eb80b80a-b452-4c84-9ac4-5c228e480bd7" };
+    const ready: AxSessionCheckpoint = { ...planned, revision: 2, credentialGuest: bound };
+    await checkpointAxSessionRuntime(first, { ...owner, checkpoint: ready });
+    await f.store.closeSession(f.task.id);
+    await expect(completeAxUnstartedSessionCleanup(first, { ...owner, checkpoint: ready }))
+      .rejects.toThrow("confirmed credential Guest retirement");
+    const retired: AxSessionCheckpoint = { ...ready, revision: 3, credentialGuest: { ...bound, phase: "retired" } };
+    await expect(checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
+      ...retired, credentialGuest: { ...retired.credentialGuest!, actorUid: "4a78f1fc-2302-43e2-ad7b-9806ab7477c1" },
+    } })).rejects.toThrow("credential Guest transition");
+    await checkpointAxSessionRuntime(first, { ...owner, checkpoint: retired });
+    await completeAxUnstartedSessionCleanup(first, { ...owner, checkpoint: retired });
+    expect(await first.axSessionRuntime.count()).toBe(0);
+  });
 
   it("fences an AX startup failure against another replica's Session claim", async () => {
     const claimed = await fixture();
