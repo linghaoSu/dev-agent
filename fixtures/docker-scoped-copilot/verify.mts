@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { isIPv4 } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -34,6 +35,11 @@ const databaseUrl = process.env.DATABASE_URL;
 const image = process.env.SCOPED_COPILOT_FIXTURE_IMAGE;
 assert(databaseUrl && new URL(databaseUrl).hostname === "127.0.0.1");
 assert(image && /^sha256:[a-f0-9]{64}$/.test(image));
+const stockReview = process.argv.includes("--stock-review");
+const appHost = stockReview ? process.env.SCOPED_COPILOT_STOCK_GATEWAY : "127.0.0.1";
+const dockerNetwork = stockReview ? process.env.SCOPED_COPILOT_STOCK_NETWORK : "host";
+assert(appHost && isIPv4(appHost));
+assert(dockerNetwork && (!stockReview || /^scoped-copilot-[0-9]+-[0-9]+$/.test(dockerNetwork)));
 
 const root = await realpath(await mkdtemp(join(tmpdir(), "docker-scoped-copilot-")));
 const authDir = join(root, "provider-auth");
@@ -98,12 +104,13 @@ await once(gitlab, "listening");
 const gitlabAddress = gitlab.address();
 assert(gitlabAddress && typeof gitlabAddress !== "string");
 
-const config = loadConfig({ PUBLIC_BASE_URL: "http://127.0.0.1", GITLAB_URL: `http://127.0.0.1:${gitlabAddress.port}`,
+const config = loadConfig({ PUBLIC_BASE_URL: `http://${appHost}`, GITLAB_URL: `http://127.0.0.1:${gitlabAddress.port}`,
   GITLAB_FE_PR_TOKEN: "synthetic-gitlab-bot", GITLAB_WEBHOOK_SECRET: webhookSecret, GITLAB_OAUTH_CLIENT_ID: "synthetic-client",
   GITLAB_OAUTH_CLIENT_SECRET: "synthetic-client-secret", GITLAB_USER_TOKEN_ENCRYPTION_KEY: encryptionKey.toString("base64"),
   WORKSPACE_ROOT: root, CREDENTIALS_ROOT: credentials, CREDENTIALS_ROOT_HOST: credentials, PROVIDER_AUTH_DIR: authDir,
-  PROVIDER_PROXY_LEGACY_TOKEN: "off", RUNNER_BACKEND: "docker", RUNNER_DOCKER_NETWORK: "host", RUNNER_IMAGE: image,
-  CLAUDE_EXECUTABLE: "/opt/scoped-copilot-fixture/claude.mjs", CODEGRAPH_INSTALL_ENABLED: "0", CODEGRAPH_INIT_ENABLED: "0" });
+  PROVIDER_PROXY_LEGACY_TOKEN: "off", RUNNER_BACKEND: "docker", RUNNER_DOCKER_NETWORK: dockerNetwork, RUNNER_IMAGE: image,
+  CLAUDE_EXECUTABLE: stockReview ? "/usr/local/bin/claude" : "/opt/scoped-copilot-fixture/claude.mjs",
+  CODEGRAPH_INSTALL_ENABLED: "0", CODEGRAPH_INIT_ENABLED: "0" });
 
 const modelCalls: string[] = [];
 let exchanges = 0;
@@ -121,20 +128,32 @@ const modelFetch: typeof fetch = async (input, init) => {
   assert.equal(url.pathname, "/v1/messages");
   assert.equal(init?.method, "POST");
   assert(init?.body, "Missing request body for synthetic Copilot");
-  const body = await new Response(init.body).json() as { model: string; messages: Array<{ content: string }> };
+  const body = await new Response(init.body).json() as { model: string; messages: Array<{ content: unknown }>; stream?: boolean };
   assert(copilotModelsForAgent("claude").includes(body.model));
-  assert.equal(body.messages.length, 1);
-  const interactive = body.messages[0]!.content.includes("fixture interactive request");
+  assert(body.messages.length > 0);
+  const interactive = body.messages.some(message => JSON.stringify(message.content ?? "").includes("fixture interactive request"));
   modelCalls.push(interactive ? "interactive" : "task");
   const text = interactive ? fixtureAnswer : JSON.stringify({ changeSummary: fixtureAnswer, comments: [] });
-  return Response.json({ id: "msg_fixture", type: "message", role: "assistant", model: body.model,
+  const message = { id: "msg_fixture", type: "message", role: "assistant", model: body.model,
     content: [{ type: "text", text }], stop_reason: "end_turn", stop_sequence: null,
-    usage: { input_tokens: 4, output_tokens: 5 } });
+    usage: { input_tokens: 4, output_tokens: 5 } };
+  if (!body.stream) return Response.json(message);
+  const events = [
+    { type: "message_start", message: { ...message, content: [], stop_reason: null, usage: { ...message.usage, output_tokens: 0 } } },
+    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 5 } },
+    { type: "message_stop" },
+  ];
+  return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), {
+    headers: { "content-type": "text/event-stream" },
+  });
 };
 // Worker and SessionManager also create catalog readers. Redirect only the synthetic provider hosts.
 globalThis.fetch = (input, init) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
-  if (url.hostname === "127.0.0.1") return networkFetch(input, init);
+  if (url.hostname === "127.0.0.1" || url.hostname === appHost) return networkFetch(input, init);
   return modelFetch(input, init);
 };
 
@@ -213,12 +232,12 @@ async function openPreexistingUnboundSession() {
   return task;
 }
 
-try {
+async function verify() {
   const scoped = await store.createCredential({ method: "copilot", label: "fixture-copilot", ownerGitlabUserId: actor.gitlabUserId,
     ownerUsername: actor.username, encryptedMaterial: Buffer.from(encrypt("synthetic-scoped-github-identity", encryptionKey)) });
   await store.createCredentialBinding({ credentialId: scoped.id, targetKind: "project", targetRef: String(boundProject.id),
     boundByUserId: actor.gitlabUserId });
-  const address = await app.listen({ host: "127.0.0.1", port: 0 });
+  const address = await app.listen({ host: appHost, port: 0 });
   config.publicBaseUrl = address;
   const get = (path: string, init?: RequestInit) => networkFetch(`${address}${path}`, { ...init, signal: AbortSignal.timeout(15_000) });
   assert.equal(config.providerProxyLegacyToken, false);
@@ -275,6 +294,12 @@ try {
   assert((await store.getLogs(taskId)).some(log => log.stream === "stdout" && log.message.includes(fixtureAnswer)));
   assert.deepEqual(await db.proxyTaskToken.findMany({ where: { taskId }, select: { credentialId: true } }), [{ credentialId: scoped.id }]);
   assert.equal(batchStarts, 1);
+  if (stockReview) {
+    assert(modelCalls.length > 0 && modelCalls.every(call => call === "task"));
+    assert(exchanges > 0);
+    console.log("Stock Claude completed an ordinary Docker review through scoped Copilot with legacy auth disabled.");
+    return;
+  }
   assert.deepEqual(modelCalls, ["task"]);
 
   function attach(id: string) {
@@ -338,6 +363,10 @@ try {
   assert(exchanges > 0);
   console.log("Legacy proxy token rejected. The bound ordinary Docker task and signed-in Docker terminal used scoped Copilot.");
   console.log("Closing the terminal revoked its scoped token. Both unbound launches were refused before execution.");
+}
+
+try {
+  await verify();
 } finally {
   captureBearerForTask = undefined;
   capturedBearer = undefined;
