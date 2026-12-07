@@ -6,6 +6,7 @@ export type AgentName = "codex" | "claude" | "opencode" | "cursor";
 export type ReviewScope = "diff" | "full";
 
 export const MANUAL_REVIEW_RERUN_REASON = "manual_review_rerun";
+export const MANUAL_TASK_RERUN_REASON = "manual_task_rerun";
 /**
  * An automatic review reserved because a person re-requested the bot's review
  * in GitLab's Reviewer panel. Like `/review`, it reruns even on an already
