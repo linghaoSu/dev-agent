@@ -137,6 +137,11 @@ export function isPreparedAxSessionWorkspace(checkpoint: AxSessionCheckpoint, id
     checkpoint.execution.executionId === axSessionExecutionId(identity.sessionId, identity.gitlabUserId, "workspace");
 }
 
+export function isCompletedAxSessionWorkspace(checkpoint: AxSessionCheckpoint, identity: SessionIdentity): boolean {
+  return checkpoint.phase === "exited" && checkpoint.exitCode === 0 && !checkpoint.sourceReadPending &&
+    checkpoint.execution.executionId === axSessionExecutionId(identity.sessionId, identity.gitlabUserId, "workspace");
+}
+
 /** `requireOpen` fences startup steps against a close or expiry committed by any replica. */
 export async function ownedAxSessionRuntime(db: PrismaClient, input: SessionClaim, requireOpen = false) {
   validateIdentity(input);
@@ -256,7 +261,7 @@ export async function checkpointAxSessionRuntime(db: PrismaClient, input: Sessio
     if (!isDeepStrictEqual(previous.credentialGuest, credentialGuest)) {
       assertCredentialGuestTransition(previous.credentialGuest, credentialGuest, {
         canPrepare: session.agent === "codex" && session.status === "OPEN" && session.expiresAt > await databaseNow(tx) &&
-          input.checkpoint.phase === "prepared" && !input.checkpoint.sourceReadPending,
+          (input.checkpoint.phase === "prepared" || isCompletedAxSessionWorkspace(input.checkpoint, input)) && !input.checkpoint.sourceReadPending,
         canRetire: session.status !== "OPEN" || session.expiresAt <= await databaseNow(tx) || input.checkpoint.phase === "exited",
       });
     }
@@ -477,7 +482,8 @@ function readCheckpoint(value: Prisma.JsonValue): AxSessionCheckpoint {
   if (credentialGuest !== undefined) {
     if (!credentialGuest?.task || !immutableImage(credentialGuest.image) || checkpoint.sourceReadPending ||
         !["planned", "ready", "retired"].includes(credentialGuest.phase) ||
-        (credentialGuest.phase === "planned" && checkpoint.phase !== "prepared") ||
+        (credentialGuest.phase === "planned" && checkpoint.phase !== "prepared" && !(checkpoint.phase === "exited" &&
+          checkpoint.exitCode === 0 && checkpoint.execution?.executionId.startsWith("session-workspace-"))) ||
         (credentialGuest.phase === "ready" && !credentialGuest.actorUid) ||
         (credentialGuest.phase === "planned" && credentialGuest.actorUid !== undefined) ||
         (credentialGuest.actorUid !== undefined && !isNonZeroAxUuid(credentialGuest.actorUid))) {

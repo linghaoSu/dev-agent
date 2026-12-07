@@ -8,7 +8,7 @@ import { AX_TERMINAL_CLEANUP_STATUSES, assertRunnerExecutionCheckpoint, hasRecov
 import type { TaskExecutionCleanup } from "../../../ports/task-execution-cleanup.ts";
 import { databaseClock, taskFromRow, TERMINAL_TASK_STATUSES } from "../../../prisma-store.ts";
 import { taskAxSandboxRef } from "../task/sandbox.ts";
-import { AX_SESSION_EXECUTION_PREFIX, axSessionExecutionId, axSessionStoppedForCleanup, lockOwnedAxSessionRuntime, readAxSessionCheckpoint } from "../session/runtime.ts";
+import { AX_SESSION_EXECUTION_PREFIX, axSessionExecutionId, axSessionStoppedForCleanup, isCompletedAxSessionWorkspace, lockOwnedAxSessionRuntime, readAxSessionCheckpoint } from "../session/runtime.ts";
 import { assertControlledMrWriterRelease, type ControlledMrWriterReleaseGuard } from "../../../task-controlled-writer.ts";
 import { taskControlHash, type TaskControlState } from "../../../task-control.ts";
 import { hasTaskControlledRetentionState, isTaskControlledPrelaunch, assertTaskControlledBootstrapFailureStop, type TaskControlledRetentionRow } from "../../../task-controlled-retention.ts";
@@ -681,7 +681,8 @@ async function lockedTask(tx: Prisma.TransactionClient, input: ReservationClaim,
       const guest = checkpoint.credentialGuest;
       // Reserve before reading the shared credential snapshot. Only acquisition
       // and unstarted cleanup may operate until the app-server request is sealed.
-      const preparing = allowUnboundAppServer && !guest?.appServer && checkpoint.phase === "prepared";
+      const preparing = allowUnboundAppServer && !guest?.appServer && (checkpoint.phase === "prepared" ||
+        isCompletedAxSessionWorkspace(checkpoint, { ...input.session, taskId: input.taskId }));
       if (guest?.phase !== "ready" || (!preparing && guest.appServer?.execution.executionId !== appServerId) ||
           input.mrWriter || input.issueWriter) throw new Error("AX Session credential reservation requires its app-server stage");
       execution = guest.appServer;

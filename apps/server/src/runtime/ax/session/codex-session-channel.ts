@@ -118,7 +118,9 @@ export function bindAxCodexSessionChannel(input: { workspace: Socket; native: So
         send(workspace, { id: packet.id, error: { code: -32000, message: "Native terminal request failed" } }, maxNativeBytes);
       } else {
         if (method === "thread/start") await policy.confirmStartedThread(packet.id, packet.result);
-        send(workspace, { id: packet.id, result: method === "account/read" ? publicAccount(packet.result) : packet.result }, maxNativeBytes);
+        const result = method === "account/read" ? publicAccount(packet.result)
+          : method === "config/batchWrite" ? policy.confirmWorkspaceTrust(packet.result) : packet.result;
+        send(workspace, { id: packet.id, result }, maxNativeBytes);
       }
     }).catch(stop).finally(() => { outboundQueued -= 1; });
   });

@@ -9,6 +9,7 @@ type Options = {
   workspace: string;
   executorId: string;
   threadId?: string;
+  allowWorkspaceTrust?: true;
   assertOwner(): Promise<void>;
   projectTrust(): Promise<"trusted" | "untrusted" | undefined>;
   requirements(): Promise<RecordValue | null>;
@@ -44,6 +45,9 @@ export function createAxCodexSessionPolicy(options: Options) {
   ]);
   let threadId = options.threadId;
   let pendingStartId: RequestId | undefined;
+  let workspaceTrusted = false;
+  const currentTrust = () => workspaceTrusted ? "trusted" : options.projectTrust();
+  const workspaceTrustKey = `projects.${JSON.stringify(workspace)}.trust_level`;
 
   return {
     assertOwner: options.assertOwner,
@@ -67,11 +71,20 @@ export function createAxCodexSessionPolicy(options: Options) {
       if (method === "configRequirements/read") return { id, result: { requirements: await options.requirements() } };
       if (method === "config/read") {
         if (params.cwd != null && params.cwd !== workspace) return denied;
-        const trust = params.cwd === workspace ? await options.projectTrust() : undefined;
+        const trust = params.cwd === workspace ? await currentTrust() : undefined;
         return { id, result: { config: { projects: trust ? { [workspace]: { trust_level: trust } } : {} }, origins: {}, layers: [] } };
       }
+      if (method === "config/batchWrite" && options.allowWorkspaceTrust &&
+          params.filePath == null && params.expectedVersion == null && params.reloadUserConfig === true &&
+          Array.isArray(params.edits) && params.edits.length === 1) {
+        const edit = params.edits[0];
+        if (record(edit) && edit.keyPath === workspaceTrustKey && edit.value === "trusted" && edit.mergeStrategy === "replace") {
+          return forward({ edits: [{ keyPath: workspaceTrustKey, value: "trusted", mergeStrategy: "replace" }], reloadUserConfig: true });
+        }
+        return denied;
+      }
       if (method === "thread/start" && !threadId && (params.cwd == null || params.cwd === workspace)) {
-        if (await options.projectTrust() !== "trusted" || threadId || pendingStartId !== undefined) return denied;
+        if (await currentTrust() !== "trusted" || threadId || pendingStartId !== undefined) return denied;
         pendingStartId = id;
         return forward({ cwd: workspace, environments });
       }
@@ -79,7 +92,7 @@ export function createAxCodexSessionPolicy(options: Options) {
       if (method === "thread/read") return forward({ threadId, includeTurns: params.includeTurns === true });
       if (method === "thread/resume") {
         if ((params.cwd != null && params.cwd !== workspace) || params.path != null || params.history != null ||
-            await options.projectTrust() !== "trusted") return denied;
+            await currentTrust() !== "trusted") return denied;
         return forward({ threadId, excludeTurns: params.excludeTurns === true });
       }
       if (method === "thread/turns/list" || method === "thread/items/list") {
@@ -91,10 +104,17 @@ export function createAxCodexSessionPolicy(options: Options) {
       }
       if (method === "turn/start") {
         const input = userText(params.input);
-        if (input && await options.projectTrust() === "trusted") return forward({ threadId, input, cwd: workspace, environments });
+        if (input && await currentTrust() === "trusted") return forward({ threadId, input, cwd: workspace, environments });
       }
       if (method === "turn/interrupt" && boundedText(params.turnId, 128)) return forward({ threadId, turnId: params.turnId });
       return denied;
+    },
+    confirmWorkspaceTrust(result: unknown) {
+      if (!options.allowWorkspaceTrust || !record(result) || result.status !== "ok" || !boundedText(result.version, 256)) {
+        throw new Error("AX Codex workspace trust write is unconfirmed");
+      }
+      workspaceTrusted = true;
+      return { status: "ok", version: result.version, filePath: `${workspace}/.codex/config.toml` };
     },
     /** Only the trusted upstream handler can associate a new native thread. */
     async confirmStartedThread(id: RequestId, result: unknown) {

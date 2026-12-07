@@ -20,6 +20,7 @@ import type { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
 import type { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import type { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
+import { isAxReadFileNotFoundError } from "../../packages/runner/src/ax/execution.ts";
 
 type Backend = NonNullable<Awaited<ReturnType<typeof loadAxBackend>>>;
 type WireFrame = { type: string; data?: string; resize?: boolean; cols?: number; rows?: number; sequence?: number };
@@ -240,6 +241,8 @@ export async function verifyHostedWebtty(input: {
   const sockets: ReturnType<typeof openSocket>[] = [];
   let opened: { id: string; gitlabUserId: number; createdAt: Date } | undefined;
   let expectedExit: { processId: string; task: { name: string; atespace: string } } | undefined;
+  const credentialOwners = new Map<string, NonNullable<NonNullable<ReturnType<typeof readAxSessionCheckpoint>["credentialGuest"]>["appServer"]>>();
+  const credentialExits = new Set<string>();
   let wireBeforeInput: Partial<Record<(typeof wireCounters)[number], number>> | undefined;
   async function inspectModelWire() {
     const response = await fetch(`${input.fixtureWire}/diagnostics`, { signal: AbortSignal.timeout(3_000) });
@@ -354,6 +357,13 @@ export async function verifyHostedWebtty(input: {
         exitedBeforeDelete ||= process.processId === bound.processId && process.state === "PROCESS_STATE_EXITED";
       } catch { /* Leave the fixture proof missing without altering product cleanup. */ }
     }
+    for (const [sessionId, owner] of credentialOwners) {
+      if (!owner.processId || !isDeepStrictEqual(args[0], owner.execution.task)) continue;
+      try {
+        const process = await backend.worker.guest.getProcess(owner.execution.task, owner.processId, AbortSignal.timeout(2_000));
+        if (process.processId === owner.processId && process.state === "PROCESS_STATE_EXITED") credentialExits.add(sessionId);
+      } catch { /* Require an independently observed exit before deletion. */ }
+    }
     return deleteTask(...args);
   };
   try {
@@ -437,7 +447,11 @@ export async function verifyHostedWebtty(input: {
       const runtime = await db.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: row.id } });
       const observed = readAxSessionCheckpoint(runtime.checkpointJson);
       assert(observed.processId && observed.terminalPty, "Native AX process has no pinned PTY binding");
-      return { processId: observed.processId, execution: observed.execution, pty: observed.terminalPty };
+      const credential = observed.credentialGuest?.appServer;
+      assert(credential?.phase === "running" && credential.processId, "Signed-in AX WebTTY did not launch a separate credential Guest");
+      assert.notDeepEqual(credential.execution.task, observed.execution.task);
+      credentialOwners.set(row.id, credential);
+      return { processId: observed.processId, execution: observed.execution, pty: observed.terminalPty, credential };
     }
     async function resize(connection: ReturnType<typeof attach>, cols: number, rows: number) {
       const ready = await until("native terminal readiness", () => {
@@ -465,6 +479,7 @@ export async function verifyHostedWebtty(input: {
     const next = attach(owner);
     const after = await resize(next, 94, 31);
     assert.equal(after.processId, before.processId);
+    assert.equal(after.credential.processId, before.credential.processId);
     assert.deepEqual(after.execution, before.execution);
     assert.deepEqual(after.pty.binding, before.pty.binding);
     assert.equal((await store.getSession(taskId))?.id, row.id);
@@ -509,13 +524,19 @@ export async function verifyHostedWebtty(input: {
     await submitPrompt(prompt);
     assert(await until("native synthetic answer", () => next.hasReply("WEBTTY_FIXTURE_RESPONSE") || undefined, 25_000));
 
-    const descriptorPath = `${after.execution.directory}/private/native-app-server.json`;
+    const descriptorPath = `${after.credential.execution.directory}/private/native-app-server.json`;
     let descriptorPresent = false;
-    for await (const chunk of backend.worker.guest.readFile(after.execution.task, descriptorPath)) {
+    for await (const chunk of backend.worker.guest.readFile(after.credential.execution.task, descriptorPath)) {
       if (chunk.length) descriptorPresent = true;
     }
     assert(descriptorPresent, "Pinned AX WebTTY did not start the scoped native app-server");
-    const liveReceipt = await readLiveTurnReceipt(backend.worker.guest, after.execution, prompt);
+    const credentialFile = `${after.credential.execution.directory}/private/.codex/auth.json`;
+    await assert.rejects(async () => {
+      for await (const _chunk of backend.worker.guest.readFile(after.execution.task, credentialFile)) {
+        throw new Error("AX workspace Guest could read credential-side auth material");
+      }
+    }, isAxReadFileNotFoundError);
+    const liveReceipt = await readLiveTurnReceipt(backend.worker.guest, after.credential.execution, prompt);
     assert.deepEqual(liveReceipt, { completed: true });
     const liveProcess = await backend.worker.guest.getProcess(after.execution.task, after.processId);
     assert.equal(liveProcess.state, "PROCESS_STATE_RUNNING");
@@ -536,24 +557,28 @@ export async function verifyHostedWebtty(input: {
     async function requireCleanup(sessionId: string, budgetMs?: number) {
       await until("native exit, sandbox deletion and release", async () => {
         const bound = expectedExit!;
-        const [current, sandboxAbsent, runtimeCount, reservations] = await Promise.all([
+        const credential = credentialOwners.get(sessionId);
+        assert(credential, "Owned credential process was never observed");
+        const [current, sandboxAbsent, credentialAbsent, runtimeCount, reservations] = await Promise.all([
           store.getSession(taskId),
           backend.worker.client.getTask(bound.task, AbortSignal.timeout(3_000)).then(task => !task),
+          backend.worker.client.getTask(credential.execution.task, AbortSignal.timeout(3_000)).then(task => !task),
           db.axSessionRuntime.count({ where: { sessionId } }),
           db.axCredentialReservation.count({ where: { taskId } }),
         ]);
         cleanupState = { nativeExited: exitedBeforeDelete, sessionClosed: current?.status === "CLOSED" && current.id === sessionId,
           sandboxAbsent, runtimeReleased: runtimeCount === 0, reservations };
-        return cleanupState.nativeExited && cleanupState.sessionClosed && cleanupState.sandboxAbsent &&
+        return credentialExits.has(sessionId) && credentialAbsent && cleanupState.nativeExited && cleanupState.sessionClosed && cleanupState.sandboxAbsent &&
           cleanupState.runtimeReleased && reservations === 0 || undefined;
       }, budgetMs);
     }
     await requireCleanup(row.id);
+    console.log("WebTTY fixture: separate signed-in workspace and credential Guests exited and retired");
     console.log("WebTTY fixture: authenticated task, pinned native PTY changed twice, same process on reconnect, native response and close verified");
 
     const firstSession = row.id;
     const archived = await db.axSessionHistoryArchive.findFirst({
-      where: { taskId, sourceSessionId: firstSession, gitlabUserId: 1, executionId: after.execution.executionId },
+      where: { taskId, sourceSessionId: firstSession, gitlabUserId: 1, executionId: after.credential.execution.executionId },
       select: { status: true, reason: true },
     });
     assert.deepEqual(archived, { status: "resumed", reason: null }, "The stopped native session must have an enabled history archive");

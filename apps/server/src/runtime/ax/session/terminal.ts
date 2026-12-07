@@ -13,10 +13,11 @@ const NODE_ATTESTATION_TIMEOUT_MS = 60_000;
 const TERMINAL_HANDOFF_TIMEOUT_MS = 30_000;
 const digest = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
 const APP_SERVER_MODULE = "/opt/ci-agent/ax-codex-session-server.mjs";
+const EXECUTOR_RELAY_MODULE = "/opt/ci-agent/ax-codex-session-relay.mjs";
 
 /** Older pinned images keep the embedded Codex launch and cannot opt into this protocol. */
-export async function axSessionSupportsNativeAppServer(guest: AxGuestClient, checkpoint: AxSessionCheckpoint,
-  signal: AbortSignal): Promise<boolean> {
+export async function axSessionNativeAppServerMode(guest: AxGuestClient, checkpoint: AxSessionCheckpoint,
+  signal: AbortSignal, pairAvailable: boolean): Promise<false | "single" | "paired"> {
   if (!checkpoint.sandboxImage?.includes("@sha256:")) return false;
   const task = checkpoint.execution.task;
   const readImageFile = async (filename: string) => {
@@ -38,7 +39,12 @@ export async function axSessionSupportsNativeAppServer(guest: AxGuestClient, che
       || createHash("sha256").update(await readImageFile(APP_SERVER_MODULE)).digest("hex") !== manifest.sessionAppServer) {
     throw new Error("AX Codex Session app-server image does not match its pin");
   }
-  return true;
+  if (!pairAvailable || manifest.sessionExecutorRelay === undefined) return "single";
+  if (!digest(manifest.sessionExecutorRelay) ||
+      createHash("sha256").update(await readImageFile(EXECUTOR_RELAY_MODULE)).digest("hex") !== manifest.sessionExecutorRelay) {
+    throw new Error("AX Codex Session executor relay image does not match its pin");
+  }
+  return "paired";
 }
 
 type Pins = { moduleHash: string; sttyHash: string; nodeHash: string; nativeHash: string; nativePath: string };

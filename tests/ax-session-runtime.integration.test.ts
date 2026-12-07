@@ -387,7 +387,7 @@ integration("AX Session durable ownership", () => {
     });
     await first.axSessionRuntime.update({ where: { sessionId: f.session.id }, data: { runClaimUntil: new Date(0) } });
     expect(await service.reconcile()).toEqual({ cleaned: 0, retained: 1 });
-    expect(stopProcess.mock.calls).toEqual([[bound.task, appRunning.processId]]);
+    expect(stopProcess.mock.calls).toEqual([[bound.task, appRunning.processId, 15_000]]);
     expect(deleteTask).not.toHaveBeenCalled();
     const saved = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
     const stopped = readAxSessionCheckpoint(saved.checkpointJson);
@@ -427,7 +427,7 @@ integration("AX Session durable ownership", () => {
     expect(workspacePresent).toBe(false);
     expect(workspaceStopped).toBe(workspacePhase === "running");
     if (workspacePhase === "running") expect(stopProcess.mock.calls).toEqual([
-      [bound.task, appRunning.processId], [prepared.execution.task, workspaceProcessId],
+      [bound.task, appRunning.processId, 15_000], [prepared.execution.task, workspaceProcessId],
     ]);
     expect(await first.axSessionRuntime.count()).toBe(0);
   });

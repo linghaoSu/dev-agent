@@ -7,7 +7,7 @@ import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import type { RunnerExecutionCheckpoint } from "@ci-agent/shared";
 import type { AxSubstrateReader } from "@ci-agent/runner/src/ax/substrate-read.ts";
 import { bindAxCredentialExecution } from "../credentials/ax-credential-reservation.ts";
-import { axSessionCredentialGuestName, axSessionExecutionId, checkpointAxSessionRuntime,
+import { axSessionCredentialGuestName, axSessionExecutionId, checkpointAxSessionRuntime, isCompletedAxSessionWorkspace,
   ownedAxSessionRuntime, readAxSessionCheckpoint, type AxSessionCheckpoint } from "./runtime.ts";
 
 type Claim = { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string };
@@ -39,8 +39,8 @@ export async function prepareAxCredentialGuest(input: {
     return readAxSessionCheckpoint((await ownedAxSessionRuntime(db, claim, true)).checkpointJson);
   };
   let checkpoint = await readOwned();
-  if (checkpoint.phase !== "prepared" ||
-      checkpoint.execution.executionId !== axSessionExecutionId(claim.sessionId, claim.gitlabUserId, "agent")) {
+  if (!isCompletedAxSessionWorkspace(checkpoint, claim) && (checkpoint.phase !== "prepared" ||
+      checkpoint.execution.executionId !== axSessionExecutionId(claim.sessionId, claim.gitlabUserId, "agent"))) {
     throw new Error("AX Session credential Guest requires the prepared terminal execution");
   }
   const task = { name: axSessionCredentialGuestName(claim.sessionId, claim.gitlabUserId),

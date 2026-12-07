@@ -50,3 +50,21 @@ it("uses signed-in trust and binds a new thread to the original upstream reply",
   await expect(policy.confirmStartedThread(accepted.forward.id!, { cwd: workspace, thread: { id: threadId } })).resolves.toBe(threadId);
   await expect(policy.authorize({ id: 4, method: "thread/read", params: { threadId } })).resolves.toMatchObject({ forward: { method: "thread/read" } });
 });
+
+it("lets an owner trust only this workspace through native folder consent", async () => {
+  const policy = createAxCodexSessionPolicy({ workspace, executorId: "remote", allowWorkspaceTrust: true,
+    assertOwner: async () => {}, projectTrust: async () => undefined, requirements: async () => null });
+  const edit = { keyPath: `projects.${JSON.stringify(workspace)}.trust_level`, mergeStrategy: "replace", value: "trusted" };
+  const request = { id: 1, method: "config/batchWrite", params: { edits: [edit], reloadUserConfig: true } };
+  await expect(policy.authorize({ ...request, params: { ...request.params, filePath: "/other/config" } })).resolves.toEqual({ denied: true });
+  await expect(policy.authorize({ ...request, params: { ...request.params, edits: [edit, { ...edit, keyPath: "mcp_servers" }] } }))
+    .resolves.toEqual({ denied: true });
+  await expect(policy.authorize(request)).resolves.toEqual({ forward: request });
+  await expect(policy.authorize({ id: 2, method: "thread/start", params: { cwd: workspace } })).resolves.toEqual({ denied: true });
+  expect(policy.confirmWorkspaceTrust({ status: "ok", version: "fixture", filePath: "/private/config" })).toEqual({
+    status: "ok", version: "fixture", filePath: `${workspace}/.codex/config.toml`,
+  });
+  await expect(policy.authorize({ id: 3, method: "thread/start", params: { cwd: workspace } })).resolves.toMatchObject({
+    forward: { method: "thread/start", params: { cwd: workspace } },
+  });
+});

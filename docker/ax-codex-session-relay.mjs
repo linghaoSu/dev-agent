@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { lstat, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const frameBytes = 24 * 1024;
 const maxLine = Math.ceil(frameBytes / 3) * 4 + 8;
@@ -121,7 +122,13 @@ async function appServerSocket(executionId) {
   if (!/^session-app-server-[a-f0-9]{64}$/.test(executionId ?? "")) throw new Error("Invalid AX app-server scope");
   const home = `/workspace/.ci-agent/executions/${executionId}/private`;
   const descriptor = path.join(home, "native-app-server.json");
-  const info = await lstat(descriptor);
+  const deadline = performance.now() + 10_000;
+  let info;
+  do {
+    info = await lstat(descriptor).catch(error => { if (error?.code !== "ENOENT") throw error; });
+    if (!info) await sleep(80);
+  } while (!info && performance.now() < deadline);
+  if (!info) throw new Error("AX app-server descriptor is unavailable");
   if (!info.isFile() || info.size > 1024 || info.nlink !== 1 || (info.mode & 0o077) !== 0 ||
       info.uid !== process.getuid?.() || await realpath(descriptor) !== descriptor) throw new Error("Invalid AX app-server descriptor");
   const { socketPath } = JSON.parse(await readFile(descriptor, "utf8"));

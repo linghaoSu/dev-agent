@@ -15,7 +15,7 @@ export async function startOrRecoverAxSession(input: {
   prepared?: RunnerExecutionCheckpoint; timeoutMs: number; followTimeoutMs: number;
   /** Live workspace owner handoff; recovery omits this and reclaims saved state. */
   runOwner?: string;
-  cleanup: () => Promise<void>;
+  cleanup: () => Promise<AxSessionCheckpoint | void>;
   output?: AxSessionOutput;
   persistOutput?: boolean;
   terminalResize?: {
@@ -217,8 +217,8 @@ export async function startOrRecoverAxSession(input: {
       },
       cleanup: async () => {
         await assertOwner();
-        await input.cleanup();
-        await completeAxSessionCleanup(input.db, { ...identity, checkpoint: state });
+        const retired = await input.cleanup();
+        await completeAxSessionCleanup(input.db, { ...identity, checkpoint: retired ?? state });
       },
     });
     processHandle = process;
