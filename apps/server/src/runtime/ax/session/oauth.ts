@@ -379,7 +379,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         try {
           const task = await store.getTask(identity.taskId);
           if (!task || task.agent !== saved.session.agent) throw new Error("AX Session business task or agent identity changed");
-          if (checkpoint.credentialGuest?.appServer) {
+          if (checkpoint.credentialGuest?.appServer && checkpoint.credentialGuest.phase !== "retired") {
             checkpoint = await this.confirmCredentialAppServerExit(claim, checkpoint);
             const paired = checkpoint.credentialGuest;
             const appServer = paired?.appServer;
@@ -398,12 +398,14 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
                 }
                 await this.syncExitedNativeCredential(task, claim, metadata, appServer.execution, rows[0]!);
               }
-              await this.retireCredentialGuest(claim, checkpoint, paired);
+              checkpoint = await this.retireCredentialGuest(claim, checkpoint, paired);
             }
-            // The workspace Guest remains owned until its terminal is retired.
-            retained++;
-            continue;
+            if (checkpoint.credentialGuest?.phase !== "retired") {
+              retained++;
+              continue;
+            }
           }
+          const pairedWorkspace = checkpoint.credentialGuest?.appServer !== undefined;
           if (checkpoint.terminalPty?.resize?.phase === "pending") {
             if (!closed) throw new Error("AX Session terminal resize is unconfirmed; cleanup remains fenced");
             assertAxSessionSandbox(await client.getTask(checkpoint.execution.task), checkpoint, axSessionSandboxImages(this.deps.config));
@@ -441,10 +443,14 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
             cleaned++; continue;
           }
           if (!axSessionStoppedForCleanup(checkpoint)) {
+            if (pairedWorkspace) {
+              await ownedClosedAxSessionRuntime(db, claim);
+              assertAxSessionSandbox(await client.getTask(checkpoint.execution.task), checkpoint, axSessionSandboxImages(this.deps.config));
+            }
             let result = await recoverAxExecution(guest, checkpoint.execution);
             if (!result) {
               if (!checkpoint.processId) throw new Error("AX Session launch is unconfirmed");
-              if (closed && task.agent === "codex" && checkpoint.execution.executionId === agentId) {
+              if (closed && !pairedWorkspace && task.agent === "codex" && checkpoint.execution.executionId === agentId) {
                 const { metadata } = await this.readRequest(checkpoint.execution, identity);
                 if (metadata.agent !== "codex" || !metadata.archive) throw new Error("AX Session cleanup history binding is unavailable");
                 checkpoint = await recoverClosedAxSessionHistory({ ...claim, db, guest, client, image: this.deps.config.ax!.image,
@@ -455,7 +461,8 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
                 result = await recoverAxExecution(guest, checkpoint.execution);
                 if (!result && closed && task.agent === "claude" && checkpoint.execution.executionId === agentId) {
                   checkpoint = await this.confirmClaudeCopilotGuestExit(claim, checkpoint, receipt);
-                } else if (!result || receipt.exitCode !== result.exitCode) {
+                } else if (!result || receipt.exitCode !== result.exitCode ||
+                    (pairedWorkspace && (receipt.processId !== checkpoint.processId || receipt.state !== "PROCESS_STATE_EXITED"))) {
                   throw new Error("AX Session exit is unconfirmed");
                 }
               }
@@ -466,7 +473,9 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
               checkpoint = readAxSessionCheckpoint(updated.checkpointJson);
             }
           }
-          if (checkpoint.cleanupExitProof === "claude-copilot-guest") {
+          if (pairedWorkspace) {
+            await this.cleanupPairedWorkspace(task, claim, checkpoint);
+          } else if (checkpoint.cleanupExitProof === "claude-copilot-guest") {
             if (!closed || task.agent !== "claude" || checkpoint.execution.executionId !== agentId) {
               throw new Error("AX Session cleanup exit proof belongs to a different execution");
             }
@@ -562,9 +571,39 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
       substrate.getActor(paired.task),
     ]);
     if (remainingTask || remainingActor) throw new Error("AX Session credential Guest retirement is unconfirmed");
-    await checkpointAxSessionRuntime(db, { ...claim, checkpoint: {
+    const retired = await checkpointAxSessionRuntime(db, { ...claim, checkpoint: {
       ...checkpoint, revision: checkpoint.revision + 1, credentialGuest: { ...paired, phase: "retired" },
     } });
+    return readAxSessionCheckpoint(retired.checkpointJson);
+  }
+
+  private async cleanupPairedWorkspace(
+    task: Task, claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string },
+    checkpoint: AxSessionCheckpoint,
+  ) {
+    const { db } = this.deps;
+    const attemptId = checkpoint.execution.executionId;
+    const writerKey = task.mergeRequest ? axMergeRequestWriterKey(task.project.id, task.mergeRequest.iid) : undefined;
+    const rows = await db.axCredentialReservation.findMany({ where: { backend: "ax", taskId: task.id, attemptId } });
+    if (rows.some(row => row.key !== writerKey)) throw new Error("AX Session workspace writer changed");
+    await this.removePairedWorkspace(claim, checkpoint);
+    if (rows[0]) await releaseAxWorkspaceWriter(db, { taskId: task.id, runOwner: claim.runOwner, attemptId,
+      key: rows[0].key, token: rows[0].token, mrWriter: true, session: { sessionId: claim.sessionId, gitlabUserId: claim.gitlabUserId } });
+  }
+
+  private async removePairedWorkspace(
+    claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string },
+    checkpoint: AxSessionCheckpoint,
+  ) {
+    const { db, client, substrate, config } = this.deps;
+    if (!substrate || checkpoint.credentialGuest?.phase !== "retired") throw new Error("AX Session credential Guest retirement is unconfirmed");
+    const ref = checkpoint.execution.task;
+    const native = await client.getTask(ref);
+    if (native) assertAxSessionSandbox(native, checkpoint, axSessionSandboxImages(config));
+    await ownedClosedAxSessionRuntime(db, claim);
+    await this.deps.delivery.revoke({ taskId: claim.taskId, sessionId: claim.sessionId });
+    if (native) await client.deleteTask(ref);
+    if (await client.getTask(ref) || await substrate.getActor(ref)) throw new Error("AX Session workspace retirement is unconfirmed");
   }
 
   private async confirmClaudeCopilotGuestExit(
@@ -764,8 +803,11 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     for (const row of rows) await releaseAxUnstartedCredentialReservation(db, { taskId: input.task.id, runOwner,
       attemptId: agentId, key: row.key, token: row.token, session: { sessionId: input.sessionId, gitlabUserId: input.user.id },
       ...(input.task.mergeRequest && row.key === axMergeRequestWriterKey(input.task.project.id, input.task.mergeRequest.iid) ? { mrWriter: true as const } : {}) });
-    await client.deleteTask(checkpoint.execution.task);
-    if (await client.getTask(checkpoint.execution.task)) throw new Error("AX Session unstarted sandbox deletion is unconfirmed");
+    if (credentialGuest?.appServer) await this.removePairedWorkspace(identity, checkpoint);
+    else {
+      await client.deleteTask(checkpoint.execution.task);
+      if (await client.getTask(checkpoint.execution.task)) throw new Error("AX Session unstarted sandbox deletion is unconfirmed");
+    }
     if (checkpoint.phase === "prepared") await completeAxUnstartedSessionCleanup(db, { ...identity, checkpoint });
     else await completeAxSessionCleanup(db, { ...identity, checkpoint });
   }

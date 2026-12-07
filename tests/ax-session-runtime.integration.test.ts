@@ -223,16 +223,35 @@ integration("AX Session durable ownership", () => {
     });
     let taskPresent = true;
     let actorPresent = true;
+    let workspacePresent = true;
+    const workspaceImage = "fixture/runner:workspace";
     let remoteImage = `${bound.image}-replacement`;
-    const getTask = vi.fn(async () => taskPresent ? { metadata: bound.task,
-      spec: { image: remoteImage, debug: true, command: ["sleep", "infinity"] },
-    } : undefined);
-    const getActor = vi.fn().mockImplementation(async () => actorPresent ? { metadata: { ...bound.task, uid: bound.actorUid } } : undefined);
-    const deleteTask = vi.fn(async () => { taskPresent = false; });
+    const getTask = vi.fn(async (ref: typeof bound.task) => {
+      if (ref.name === bound.task.name && taskPresent) {
+        return { metadata: bound.task, spec: { image: remoteImage, debug: true, command: ["sleep", "infinity"] } };
+      }
+      if (ref.name === prepared.execution.task.name && workspacePresent) {
+        return { metadata: prepared.execution.task, spec: { image: workspaceImage, debug: true, command: ["sleep", "infinity"] } };
+      }
+      return undefined;
+    });
+    const getActor = vi.fn().mockImplementation(async (ref: typeof bound.task) => {
+      if (ref.name === bound.task.name && actorPresent) return { metadata: { ...bound.task, uid: bound.actorUid } };
+      return undefined;
+    });
+    const deleteTask = vi.fn(async (ref: typeof bound.task) => {
+      if (ref.name === bound.task.name) taskPresent = false;
+      else {
+        expect(ref).toEqual(prepared.execution.task);
+        const runtime = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
+        expect(readAxSessionCheckpoint(runtime.checkpointJson).credentialGuest?.phase).toBe("retired");
+        workspacePresent = false;
+      }
+    });
     const service = new AxOAuthSessions({
       db: first, store: f.store, guest: g.guest, client: { getTask, deleteTask } as unknown as AxClient,
       substrate: { getActor },
-      config: { credentialsRoot, gitlabUserTokenEncryptionKey: archiveKey.toString("base64") } as AppConfig, delivery: copilotDelivery(f.store),
+      config: { credentialsRoot, ax: { image: workspaceImage }, gitlabUserTokenEncryptionKey: archiveKey.toString("base64") } as AppConfig, delivery: copilotDelivery(f.store),
     });
     await first.axSessionRuntime.update({ where: { sessionId: f.session.id }, data: { runClaimUntil: new Date(0) } });
     expect(await service.reconcile()).toEqual({ cleaned: 0, retained: 1 });
@@ -269,11 +288,9 @@ integration("AX Session durable ownership", () => {
     expect(readAxSessionCheckpoint(afterDelete.checkpointJson).credentialGuest?.phase).toBe("ready");
     actorPresent = false;
     await expireClaim();
-    expect(await service.reconcile()).toEqual({ cleaned: 0, retained: 1 });
-    expect(deleteTask.mock.calls).toEqual([[bound.task]]);
-    const afterRetirement = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
-    expect(readAxSessionCheckpoint(afterRetirement.checkpointJson)).toEqual(retired);
-    await completeAxUnstartedSessionCleanup(first, { ...cleanupOwner, runOwner: afterRetirement.runOwner, checkpoint: retired });
+    expect(await service.reconcile()).toEqual({ cleaned: 1, retained: 0 });
+    expect(deleteTask.mock.calls).toEqual([[bound.task], [prepared.execution.task]]);
+    expect(workspacePresent).toBe(false);
     expect(await first.axSessionRuntime.count()).toBe(0);
   });
 
