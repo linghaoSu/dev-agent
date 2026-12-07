@@ -8,6 +8,7 @@ import { AX_TERMINAL_CLEANUP_STATUSES, assertRunnerExecutionCheckpoint, hasRecov
 import type { TaskExecutionCleanup } from "../../../ports/task-execution-cleanup.ts";
 import { databaseClock, taskFromRow, TERMINAL_TASK_STATUSES } from "../../../prisma-store.ts";
 import { taskAxSandboxRef } from "../task/sandbox.ts";
+import { failedTaskAxControlledCreation } from "../task/task-controlled-backend.ts";
 import { AX_SESSION_EXECUTION_PREFIX, axSessionExecutionId, axSessionStoppedForCleanup, lockOwnedAxSessionRuntime, readAxSessionCheckpoint } from "../session/runtime.ts";
 import { assertControlledMrWriterRelease, type ControlledMrWriterReleaseGuard } from "../../../task-controlled-writer.ts";
 import { taskControlHash, type TaskControlState } from "../../../task-control.ts";
@@ -290,11 +291,11 @@ async function lockIdleAxSandboxTask(tx: Prisma.TransactionClient, taskId: strin
   const checkpoint = task.runnerExecution;
   // A route alone: the task ended (superseded, cancelled, failed at the retention limit) after its sandbox was bound and
   // before any execution, so nothing ran in it and it holds no reservation. Its sandbox is suspended and retired like any
-  // other, except a controlled task's (its own retirement proof needs a checkpoint). A ResumeTask the binding run sent
-  // before it was stopped can still finish on AX after a suspend: idle suspend reads such a sandbox again on every sweep
-  // until AX_TIMEOUT_MS after the task ended (runtime/ax/task/retention.ts). Retirement acts only at the terminal TTL.
+  // other. A failed controlled creation may be inspected, but its intent and remote phase must match before deletion.
+  // A prior ResumeTask can still finish on AX after the binding run ends,
+  // so the idle sweep rechecks the route during the existing late-start window.
   if (!checkpoint) {
-    if (hasTaskControlledRetentionState(task.payload)) return undefined;
+    if (hasTaskControlledRetentionState(task.payload) && !failedTaskAxControlledCreation(task)) return undefined;
     const controls = await tx.$queryRaw<TaskControlledRetentionRow[]>(Prisma.sql`SELECT * FROM "TaskControl" WHERE "taskId" = ${taskId} FOR UPDATE`);
     if (controls.length) return undefined;
   } else if (!["prepared", "exited"].includes(checkpoint.phase)) {

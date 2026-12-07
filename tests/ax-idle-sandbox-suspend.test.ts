@@ -1,6 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { retireTaskAxSandbox, suspendIdleAxTaskSandboxes } from "../apps/server/src/runtime/ax/task/retention.ts";
+import { ensureTaskAxControlledBackend } from "../apps/server/src/runtime/ax/task/task-controlled-backend.ts";
+import { taskFromRow } from "../apps/server/src/prisma-store.ts";
+import type { AxTask } from "../packages/runner/src/ax/client.ts";
 
 function fixture(overrides: { phase?: string; reservations?: number; sessions?: number; liveClaim?: boolean } = {}) {
   const taskId = randomUUID();
@@ -123,6 +126,74 @@ describe("AX idle suspend and retirement of a route-only Task", () => {
     expect(f.client.deleteTask).toHaveBeenCalledWith(f.ref);
     expect(f.client.suspendTask).not.toHaveBeenCalled();
     expect(f.bag.row.payloadJson).not.toHaveProperty("runnerSandbox");
+  });
+
+  it.each(["same launch", "different image", "different resources", "late running"])("checks the controlled launch before retirement after startup failure (%s)", async configuration => {
+    const f = routeOnly(row => {
+      row.status = "RUNNING";
+      row.runOwner = "startup-owner";
+      row.runClaimUntil = new Date(Date.now() + 60_000);
+      row.workspacePath = null;
+      row.payloadJson = {};
+    });
+    let sandbox: AxTask | undefined;
+    const getTask = vi.fn(async () => sandbox);
+    const deleteTask = vi.fn(async () => { sandbox = undefined; });
+    const store = {
+      getTask: async () => taskFromRow(f.bag.row),
+      updateTaskIfStatusAndRunOwner: vi.fn(async (_id, status, owner, update) => {
+        if (f.bag.row.status !== status || f.bag.row.runOwner !== owner) return undefined;
+        f.bag.row.payloadJson = structuredClone(update.payload);
+        return taskFromRow(f.bag.row);
+      }),
+    };
+    const client = {
+      getTask,
+      deleteTask,
+      suspendTask: vi.fn(async () => {
+        sandbox = { ...sandbox!, status: { phase: "Suspended" } };
+        return sandbox;
+      }),
+      ensureTask: vi.fn(async (launch: AxTask) => {
+        sandbox = { ...launch, status: { phase: "Suspended" } };
+        return sandbox;
+      }),
+      resumeTask: vi.fn(async () => {
+        sandbox = { ...sandbox!, status: { phase: "Failed" } };
+        throw new Error("synthetic AX startup failure");
+      }),
+      waitForReady: vi.fn(),
+    };
+    await expect(ensureTaskAxControlledBackend({
+      store, db: f.db, client, taskId: f.bag.row.id, runOwner: f.bag.row.runOwner,
+      atespace: f.ref.atespace, image: `runner@sha256:${"c".repeat(64)}`, timeoutMs: 1_000,
+      resources: { requests: { cpu: "1" }, limits: { memory: "512Mi" } },
+      substrate: { getActor: vi.fn(), getActorTemplate: vi.fn() },
+      guest: { readFile: vi.fn() },
+    })).rejects.toThrow("synthetic AX startup failure");
+    expect(f.bag.row.payloadJson.runnerControlledBackend.state).toBe("create-intent");
+    expect(f.bag.row.runnerExecutionJson).toBeNull();
+    f.bag.row.status = "FAILED";
+    f.bag.row.runClaimUntil = null;
+    if (configuration === "different image") sandbox!.spec.image = `replacement@sha256:${"d".repeat(64)}`;
+    if (configuration === "different resources") sandbox!.spec.resources = { requests: { cpu: "2" }, limits: { memory: "512Mi" } };
+    if (configuration === "late running") sandbox!.status = { phase: "Running" };
+
+    await suspendIdleAxTaskSandboxes(f.db, client, { ...f.window, settled: new Set() });
+
+    if (configuration === "late running") {
+      expect(client.suspendTask).toHaveBeenCalledWith(f.ref, { timeoutMs: f.window.suspendTimeoutMs });
+      expect(deleteTask).not.toHaveBeenCalled();
+      expect(await retireTaskAxSandbox(f.db, client, f.bag.row.id, f.window.completedBefore)).toBe(true);
+    } else if (configuration !== "same launch") {
+      expect(deleteTask).not.toHaveBeenCalled();
+      expect(f.bag.row.payloadJson).toHaveProperty("runnerControlledBackend");
+      return;
+    }
+    expect(deleteTask).toHaveBeenCalledOnce();
+    expect(deleteTask).toHaveBeenCalledWith(f.ref);
+    expect(f.bag.row.payloadJson).not.toHaveProperty("runnerSandbox");
+    expect(f.bag.row.payloadJson).not.toHaveProperty("runnerControlledBackend");
   });
 
   it.each(["Terminating", "absent"])("finishes prelaunch retirement when a retry observes %s", async phase => {
