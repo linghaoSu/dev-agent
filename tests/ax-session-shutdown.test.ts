@@ -5,7 +5,7 @@ import { SessionManager } from "../apps/server/src/session.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createSecretRedactor } from "../packages/shared/src/index.ts";
 import type { AgentRunner } from "../packages/runner/src/index.ts";
-import type { AxOAuthSessionAdapter } from "../apps/server/src/runtime/ax/session/oauth.ts";
+import type { InteractiveSessionRuntime } from "../apps/server/src/ports/interactive-session-runtime.ts";
 import type { AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { confirmedAxBusinessTask } from "./helpers/ax-console-session.ts";
 import { enforceConfig, enforceSessionGate, seedSystemCredentials } from "./helpers/enforce-fixture.ts";
@@ -43,7 +43,7 @@ function sessionGate(store: InMemoryStore) {
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 async function activeSession(detach: (() => Promise<void>) | null = async () => {}) {
   const store = new InMemoryStore(), task = await businessTask(store), process = new Process();
-  const start = vi.fn<AxOAuthSessionAdapter["start"]>(async () => ({ process, redactor: createSecretRedactor([]), ...(detach ? { detach } : {}) }));
+  const start = vi.fn<InteractiveSessionRuntime["start"]>(async () => ({ process, redactor: createSecretRedactor([]), ...(detach ? { detach } : {}) }));
   const sessions = new SessionManager(store, config(), {} as AgentRunner,
     undefined, ...sessionGate(store), undefined, { start });
   await sessions.open(task, user());
@@ -59,7 +59,7 @@ describe("AX Session shutdown detach", () => {
     const process = new Process(), entered = deferred<void>(), release = deferred<void>();
     const detach = vi.fn(async () => {});
     let signal: AbortSignal | undefined;
-    const start = vi.fn<AxOAuthSessionAdapter["start"]>(async input => {
+    const start = vi.fn<InteractiveSessionRuntime["start"]>(async input => {
       signal = input.signal; entered.resolve(); await release.promise;
       return { process, redactor: createSecretRedactor([]), detach };
     });
@@ -126,7 +126,7 @@ describe("AX Session shutdown detach", () => {
 
   it("tracks an attach before its first database await and never starts Guest after the admission fence", async () => {
     vi.useFakeTimers();
-    const store = new InMemoryStore(), task = await businessTask(store), start = vi.fn<AxOAuthSessionAdapter["start"]>();
+    const store = new InMemoryStore(), task = await businessTask(store), start = vi.fn<InteractiveSessionRuntime["start"]>();
     const sessions = new SessionManager(store, config(), {} as AgentRunner,
       undefined, ...sessionGate(store), undefined, { start });
     await sessions.open(task, user());
@@ -232,7 +232,7 @@ describe("AX Session shutdown detach", () => {
     const store = new InMemoryStore(), task = await businessTask(store), entered = deferred<void>(), release = deferred<void>();
     const failure = Object.assign(new Error("unknown native launch outcome"), { axSessionRuntimeRetained: true });
     let signal: AbortSignal | undefined;
-    const start = vi.fn<AxOAuthSessionAdapter["start"]>(async input => { signal = input.signal; entered.resolve(); await release.promise; throw failure; });
+    const start = vi.fn<InteractiveSessionRuntime["start"]>(async input => { signal = input.signal; entered.resolve(); await release.promise; throw failure; });
     const sessions = new SessionManager(store, config(), {} as AgentRunner,
       undefined, ...sessionGate(store), undefined, { start });
     await sessions.open(task, user());

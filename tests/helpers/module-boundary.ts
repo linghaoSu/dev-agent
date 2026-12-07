@@ -85,10 +85,11 @@ export function scanBoundaryViolations(srcRoot: string): BoundaryEdge[] {
     const info = ts.preProcessFile(readFileSync(path.join(srcRoot, from), "utf8"), true, true);
     for (const ref of info.importedFiles) {
       const to = resolveRelative(from, ref.fileName, known);
-      if (from.startsWith("ports/") && (ref.fileName.startsWith("@ci-agent/runner/src/ax/") ||
+      if ((from.startsWith("ports/") || from === "session.ts") && (ref.fileName.startsWith("@ci-agent/runner/src/ax/") ||
           to?.startsWith("runtime/ax/") || (to && /^ax-[^/]+\.ts$/.test(to)))) {
         const target = to ?? ref.fileName;
-        edges.set(`${from} -> ${target}`, { from, to: target, rule: "port-imports-ax-implementation" });
+        const rule = from === "session.ts" ? "session-imports-ax-implementation" : "port-imports-ax-implementation";
+        edges.set(`${from} -> ${target}`, { from, to: target, rule });
         continue;
       }
       if (!to) continue;

@@ -1,0 +1,32 @@
+import type { InteractiveProcessHandle } from "@ci-agent/runner";
+import type { RunnerCommandOptions } from "@ci-agent/runner/src/commands.ts";
+import type { SecretRedactor, Task } from "@ci-agent/shared";
+import type { CredentialInjection } from "../credential-injection.ts";
+import type { AuthenticatedGitLabUser } from "../http/gitlab-user-auth.ts";
+
+export interface InteractiveSessionLaunch {
+  env: Record<string, string>;
+  actualProvider?: "default" | "copilot" | "custom";
+  proxyTokenHash?: string;
+  injection?: CredentialInjection;
+  nativeMethod: "apiKey" | "oauth" | "unknown";
+  command: Pick<RunnerCommandOptions, "executable" | "extraArgs" | "codexConfigOverrides">;
+}
+
+/** Attach to a session whose execution and output are owned by the runtime. */
+export interface InteractiveSessionRuntime {
+  readTerminalSize?(taskId: string, gitlabUserId: number, sessionId?: string): Promise<{ cols: number; rows: number } | undefined>;
+  start(input: {
+    task: Task;
+    sessionId: string;
+    user: AuthenticatedGitLabUser;
+    signal: AbortSignal;
+    resolveLaunch: () => Promise<InteractiveSessionLaunch>;
+  }): Promise<{
+    process: InteractiveProcessHandle;
+    redactor: SecretRedactor;
+    logsPersisted?: boolean;
+    /** Drain the local observer while retaining the session for reconnection. */
+    detach?: () => Promise<void>;
+  }>;
+}

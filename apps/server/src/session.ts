@@ -58,7 +58,8 @@ import { CustomProviderError, loadCustomProvider } from "./custom-provider.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
 import { workspaceContainerPathForTask } from "./workspace-container-path.ts";
 import { tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type MergeRequestLeaseRelease } from "./workspace-lease.ts";
-import type { AxOAuthSessionAdapter } from "./runtime/ax/session/oauth.ts";
+import type { InteractiveSessionRuntime } from "./ports/interactive-session-runtime.ts";
+import { assertLaunchWithholdsSecrets } from "./runtime/launch-secrets.ts";
 import { savedRunnerRoute } from "./runner-route.ts";
 import { getAgentAuthStatuses } from "./agent-auth.ts";
 import { SessionTerminalReplay } from "./session-terminal-replay.ts";
@@ -290,7 +291,7 @@ export class SessionManager {
      * (consolidation-plan-2026-11 1.6 C3).
      */
     private readonly credentialDelivery?: CredentialDelivery,
-    private readonly axOAuthSessions?: AxOAuthSessionAdapter,
+    private readonly axOAuthSessions?: InteractiveSessionRuntime,
     /**
      * phase2 2.8 N7a: which delivery issues a Session's token, by the credential's method (Copilot, custom gateway).
      * Absent means Copilot only, through `credentialDelivery` (the pre-N7a behaviour); revocation and file writes keep
@@ -2091,7 +2092,7 @@ export class SessionManager {
     let issuedProxyTokenHash: string | undefined;
     const revokeIssuedProxyToken = () => issuedProxyTokenHash
       ? this.credentialDelivery?.revoke({ tokenHash: issuedProxyTokenHash }).catch(() => 0) : undefined;
-    let started: Awaited<ReturnType<AxOAuthSessionAdapter["start"]>>;
+    let started: Awaited<ReturnType<InteractiveSessionRuntime["start"]>>;
     try {
       started = await this.axOAuthSessions.start({ task: launchTask, sessionId: session.id, user, signal,
         resolveLaunch: async () => {
@@ -2108,7 +2109,7 @@ export class SessionManager {
             if (!proxy.issued || !tokenKey || provider.injection.env[tokenKey] !== proxy.issued.token) {
               throw new Error("AX Session launch for a custom gateway must carry its per-session proxy token");
             }
-            (await import("./runtime/ax/execution/ax-task-agent.ts")).assertAxLaunchWithholdsSecrets({ env: provider.injection.env,
+            assertLaunchWithholdsSecrets({ env: provider.injection.env,
               codexConfigOverrides: provider.injection.codexConfigOverrides, extraArgs: provider.injection.extraArgs }, provider.redactSecrets ?? []);
           }
           if (credential.injection) await this.assertInjectionBeforeLaunch(launchTask, credential.injection, provider.resolved.provider);

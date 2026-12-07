@@ -34,6 +34,8 @@ A task's backend comes from `runner-route.ts`. The worker saves that decision an
 
 The Worker owns the task and merge request lifecycle checks for a retained Docker workspace. The Docker task runtime prepares its container, confirms the mounts of a running container, dispatches the agent, and stops the workspace when the Worker authorizes teardown.
 
+`SessionManager` uses the interactive session port to attach to a runtime-owned process. The port exposes observed terminal geometry and lets the server detach its local observer while the runtime keeps the session available for reconnection.
+
 ### Interpreting capability and execution results
 
 - **Supported, degraded, or rejected** describes admission for the trigger and backend. Check the registered handler and its configuration before allocating a workspace.

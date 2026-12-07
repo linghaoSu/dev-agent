@@ -28,7 +28,7 @@ import { CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
 import { resetWorkspaceLeasesForTests, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease } from "../apps/server/src/workspace-lease.ts";
 import { InteractiveExecutableUnavailableError, InteractiveProcess, type DockerAgentRunner } from "../packages/runner/src/index.ts";
 import { createSecretRedactor } from "../packages/shared/src/index.ts";
-import type { AxOAuthSessionAdapter, AxSessionLaunch } from "../apps/server/src/runtime/ax/session/oauth.ts";
+import type { InteractiveSessionRuntime, InteractiveSessionLaunch } from "../apps/server/src/ports/interactive-session-runtime.ts";
 import { AxInteractiveProcess, type AxInteractiveGuest } from "../packages/runner/src/ax/interactive.ts";
 
 interface SessionRuntime {
@@ -273,7 +273,7 @@ describe("SessionManager runtime ownership", () => {
       triggerActor: { gitlabUserId: 99, username: "earlier-author", name: "Earlier" } });
     const before = await store.getTask(task.id);
     const process = new FakeInteractiveProcess();
-    const adapter: AxOAuthSessionAdapter = { start: vi.fn<AxOAuthSessionAdapter["start"]>(async input => {
+    const adapter: InteractiveSessionRuntime = { start: vi.fn<InteractiveSessionRuntime["start"]>(async input => {
       expect(input.task.triggerActor?.gitlabUserId).toBe(1);
       expect(input.user.accessToken).toBe("alice-token");
       expect(input.task.workspacePath).toBeUndefined();
@@ -317,7 +317,7 @@ describe("SessionManager runtime ownership", () => {
     const process = new FakeInteractiveProcess(), starting = createDeferred<void>(), release = createDeferred<void>();
     const trust = "\u001b[2JFolder access: 1. Trust and continue";
     Object.assign(process, { resumeOutput: () => process.emit("data", trust) });
-    const start = vi.fn<AxOAuthSessionAdapter["start"]>(async () => {
+    const start = vi.fn<InteractiveSessionRuntime["start"]>(async () => {
       starting.resolve(); await release.promise; return { process, redactor: createSecretRedactor([]) };
     });
     const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
@@ -1522,7 +1522,7 @@ describe("SessionManager runtime ownership", () => {
     const store = new InMemoryStore();
     const task = await store.createTask({ ...createReviewInput(), workspacePath: undefined });
     const process = new FakeInteractiveProcess(), starting = createDeferred<void>(), release = createDeferred<void>();
-    const start = vi.fn<AxOAuthSessionAdapter["start"]>(async () => {
+    const start = vi.fn<InteractiveSessionRuntime["start"]>(async () => {
       starting.resolve(); await release.promise; return { process, redactor: createSecretRedactor([]) };
     });
     const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
@@ -1544,7 +1544,7 @@ describe("SessionManager runtime ownership", () => {
     const store = new InMemoryStore();
     const task = await store.createTask({ ...createReviewInput(), workspacePath: undefined });
     const process = new FakeInteractiveProcess();
-    const start = vi.fn<AxOAuthSessionAdapter["start"]>(async () => ({ process, redactor: createSecretRedactor([]) }));
+    const start = vi.fn<InteractiveSessionRuntime["start"]>(async () => ({ process, redactor: createSecretRedactor([]) }));
     const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
       undefined, undefined, undefined, undefined, { start });
     await sessions.open(task);
@@ -1569,7 +1569,7 @@ describe("SessionManager runtime ownership", () => {
     const recovered = Object.assign(new FakeInteractiveProcess(), { resumeOutput: vi.fn() });
     const recovering = createDeferred<void>();
     const release = createDeferred<void>();
-    const start = vi.fn<AxOAuthSessionAdapter["start"]>()
+    const start = vi.fn<InteractiveSessionRuntime["start"]>()
       .mockResolvedValueOnce({ process: original, redactor: createSecretRedactor([]) })
       .mockImplementationOnce(async () => {
         recovering.resolve(); await release.promise;
@@ -1614,7 +1614,7 @@ describe("SessionManager runtime ownership", () => {
     const store = new InMemoryStore();
     const task = await store.createTask({ ...createReviewInput(), workspacePath: undefined });
     const process = new FakeInteractiveProcess();
-    const start = vi.fn<AxOAuthSessionAdapter["start"]>()
+    const start = vi.fn<InteractiveSessionRuntime["start"]>()
       .mockResolvedValueOnce({ process, redactor: createSecretRedactor([]) })
       .mockRejectedValueOnce(new Error("AX Session is observed by another worker"));
     const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
@@ -1637,7 +1637,7 @@ describe("SessionManager runtime ownership", () => {
     const task = await createConfirmedAxTask(store);
     const original = new FakeInteractiveProcess(), next = new FakeInteractiveProcess();
     original.terminate.mockRejectedValue(new Error("saved observer no longer owns the runtime"));
-    const start = vi.fn<AxOAuthSessionAdapter["start"]>()
+    const start = vi.fn<InteractiveSessionRuntime["start"]>()
       .mockResolvedValueOnce({ process: original, redactor: createSecretRedactor([]) })
       .mockResolvedValueOnce({ process: next, redactor: createSecretRedactor([]) });
     const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
@@ -1676,7 +1676,7 @@ describe("SessionManager runtime ownership", () => {
     const task = await createConfirmedAxTask(store);
     const process = new FakeInteractiveProcess();
     process.terminate.mockRejectedValue(new Error("stop remains unconfirmed"));
-    const start = vi.fn<AxOAuthSessionAdapter["start"]>(async () => ({ process, redactor: createSecretRedactor([]) }));
+    const start = vi.fn<InteractiveSessionRuntime["start"]>(async () => ({ process, redactor: createSecretRedactor([]) }));
     const sessions = createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" }, {} as DockerAgentRunner,
       undefined, undefined, undefined, undefined, { start });
     const user = oauthUser(1, "alice");
@@ -1697,8 +1697,8 @@ describe("SessionManager runtime ownership", () => {
     const store = new InMemoryStore();
     const task = await createConfirmedAxTask(store);
     const previous = new FakeInteractiveProcess(), current = new FakeInteractiveProcess();
-    const oldStart = vi.fn<AxOAuthSessionAdapter["start"]>(async () => ({ process: previous, redactor: createSecretRedactor([]) }));
-    const manager = (start: AxOAuthSessionAdapter["start"]) => createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" },
+    const oldStart = vi.fn<InteractiveSessionRuntime["start"]>(async () => ({ process: previous, redactor: createSecretRedactor([]) }));
+    const manager = (start: InteractiveSessionRuntime["start"]) => createEnforceSessionManager(store, { ...createOAuthConfig(), runnerBackend: "ax" },
       {} as DockerAgentRunner, undefined, undefined, undefined, undefined, { start });
     const oldWorker = manager(oldStart), newWorker = manager(async () => ({ process: current, redactor: createSecretRedactor([]) }));
     const alice = oauthUser(1, "alice"), bob = oauthUser(2, "bob");
@@ -1727,7 +1727,7 @@ describe("SessionManager runtime ownership", () => {
     const task = await createConfirmedAxTask(store);
     const launch = createDeferred<void>(), finish = createDeferred<void>();
     const process = new FakeInteractiveProcess();
-    const start = vi.fn<AxOAuthSessionAdapter["start"]>(async () => {
+    const start = vi.fn<InteractiveSessionRuntime["start"]>(async () => {
       launch.resolve(); await finish.promise;
       return { process, redactor: createSecretRedactor([]) };
     });
@@ -1782,7 +1782,7 @@ describe("SessionManager runtime ownership", () => {
     const store = new InMemoryStore();
     const task = await store.createTask({ ...createReviewInput(), workspacePath: undefined });
     const firstProcess = new FakeInteractiveProcess(), secondProcess = new FakeInteractiveProcess();
-    const start = vi.fn<AxOAuthSessionAdapter["start"]>()
+    const start = vi.fn<InteractiveSessionRuntime["start"]>()
       .mockResolvedValueOnce({ process: firstProcess, redactor: createSecretRedactor([]) })
       .mockResolvedValueOnce({ process: secondProcess, redactor: createSecretRedactor([]) });
     const proxy = createProxyTaskTokenService(store);
@@ -2228,7 +2228,7 @@ describe("SessionManager under the AX rollout (phase 2 2.9 R5-1)", () => {
     const store = new InMemoryStore();
     const task = await createConfirmedAxTask(store);
     const process = new FakeInteractiveProcess();
-    const start = vi.fn<AxOAuthSessionAdapter["start"]>(async () => ({ process, redactor: createSecretRedactor([]) }));
+    const start = vi.fn<InteractiveSessionRuntime["start"]>(async () => ({ process, redactor: createSecretRedactor([]) }));
     const runner = { startInteractive: vi.fn() } as unknown as DockerAgentRunner;
     const sessions = createEnforceSessionManager(store, rolloutConfig(), runner, undefined, undefined, undefined, undefined, { start });
     expect(sessions.axSessionsAvailable()).toBe(true);
@@ -2246,7 +2246,7 @@ describe("SessionManager under the AX rollout (phase 2 2.9 R5-1)", () => {
     const task = await store.createTask(createReviewInput());
     const process = new FakeInteractiveProcess();
     const runner = { startInteractive: vi.fn(() => process) } as unknown as DockerAgentRunner;
-    const start = vi.fn<AxOAuthSessionAdapter["start"]>();
+    const start = vi.fn<InteractiveSessionRuntime["start"]>();
     const sessions = createEnforceSessionManager(store, rolloutConfig(), runner, undefined, undefined, undefined, undefined, { start });
     await expect(sessions.open(task, oauthUser(1, "alice"))).rejects.toMatchObject({ reason: "task_not_resumable" });
     await sessions.open(task);
@@ -2260,7 +2260,7 @@ describe("SessionManager under the AX rollout (phase 2 2.9 R5-1)", () => {
     const store = new InMemoryStore();
     const user = oauthUser(1, "alice");
     const opener = createEnforceSessionManager(store, rolloutConfig(), {} as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start: vi.fn<AxOAuthSessionAdapter["start"]>() });
+      undefined, undefined, undefined, undefined, { start: vi.fn<InteractiveSessionRuntime["start"]>() });
     const axTask = await createConfirmedAxTask(store);
     await opener.open(axTask, user);
     const axSession = (await store.getSession(axTask.id))!;
@@ -2268,13 +2268,13 @@ describe("SessionManager under the AX rollout (phase 2 2.9 R5-1)", () => {
     await store.createSession(dockerTask.id, "codex", undefined, new Date(Date.now() + 60 * 60_000).toISOString(), {});
     const revoke = vi.fn(async () => 0);
     // A restarted (or another) process: nothing tracked in memory, only the durable rows.
-    const restarted = (adapter?: AxOAuthSessionAdapter) => new SessionManager(store, rolloutConfig(), {} as DockerAgentRunner,
+    const restarted = (adapter?: InteractiveSessionRuntime) => new SessionManager(store, rolloutConfig(), {} as DockerAgentRunner,
       undefined, undefined, undefined, { revoke } as unknown as CredentialDelivery, adapter);
 
-    await restarted({ start: vi.fn<AxOAuthSessionAdapter["start"]>() }).close(axTask.id, axSession);
+    await restarted({ start: vi.fn<InteractiveSessionRuntime["start"]>() }).close(axTask.id, axSession);
     expect(revoke.mock.calls).toEqual([[{ taskId: axTask.id, sessionId: axSession.id }]]);
     revoke.mockClear();
-    await restarted({ start: vi.fn<AxOAuthSessionAdapter["start"]>() }).close(dockerTask.id);
+    await restarted({ start: vi.fn<InteractiveSessionRuntime["start"]>() }).close(dockerTask.id);
     expect(revoke.mock.calls).toEqual([[{ taskId: dockerTask.id }]]);
   });
 
@@ -2285,9 +2285,9 @@ describe("SessionManager under the AX rollout (phase 2 2.9 R5-1)", () => {
     const task = await createConfirmedAxTask(store);
     const user = oauthUser(1, "alice");
     await createEnforceSessionManager(store, rolloutConfig(), {} as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start: vi.fn<AxOAuthSessionAdapter["start"]>() }).open(task, user);
+      undefined, undefined, undefined, undefined, { start: vi.fn<InteractiveSessionRuntime["start"]>() }).open(task, user);
     const process = new FakeInteractiveProcess();
-    const start = vi.fn<AxOAuthSessionAdapter["start"]>(async () => ({ process, redactor: createSecretRedactor([]) }));
+    const start = vi.fn<InteractiveSessionRuntime["start"]>(async () => ({ process, redactor: createSecretRedactor([]) }));
     const runner = { startInteractive: vi.fn() } as unknown as DockerAgentRunner;
     const restarted = createEnforceSessionManager(store, rolloutConfig(), runner, undefined, undefined, undefined, undefined, { start });
     const socket = new FakeSocket();
@@ -2303,9 +2303,9 @@ describe("SessionManager under the AX rollout (phase 2 2.9 R5-1)", () => {
     const store = new InMemoryStore();
     const task = await createConfirmedAxTask(store);
     await createEnforceSessionManager(store, rolloutConfig(), {} as DockerAgentRunner,
-      undefined, undefined, undefined, undefined, { start: vi.fn<AxOAuthSessionAdapter["start"]>() }).open(task, oauthUser(1, "alice"));
+      undefined, undefined, undefined, undefined, { start: vi.fn<InteractiveSessionRuntime["start"]>() }).open(task, oauthUser(1, "alice"));
     const revoke = vi.fn(async () => 0);
-    const start = vi.fn<AxOAuthSessionAdapter["start"]>();
+    const start = vi.fn<InteractiveSessionRuntime["start"]>();
     const runner = { startInteractive: vi.fn() } as unknown as DockerAgentRunner;
     const restarted = new SessionManager(store, rolloutConfig(), runner, undefined, undefined, undefined,
       { revoke } as unknown as CredentialDelivery, { start });
@@ -2322,7 +2322,7 @@ describe("SessionManager under the AX rollout (phase 2 2.9 R5-1)", () => {
     const store = new InMemoryStore();
     const task = await createConfirmedAxTask(store);
     const user = oauthUser(1, "alice");
-    const start = vi.fn<AxOAuthSessionAdapter["start"]>(async input => {
+    const start = vi.fn<InteractiveSessionRuntime["start"]>(async input => {
       await input.resolveLaunch();
       return { process: new FakeInteractiveProcess(), redactor: createSecretRedactor([]) };
     });
@@ -2340,7 +2340,7 @@ describe("SessionManager under the AX rollout (phase 2 2.9 R5-1)", () => {
     const store = new InMemoryStore();
     const task = await createConfirmedAxTask(store);
     const detach = vi.fn(async () => undefined);
-    const start = vi.fn<AxOAuthSessionAdapter["start"]>(async () => ({ process: new FakeInteractiveProcess(), redactor: createSecretRedactor([]), detach }));
+    const start = vi.fn<InteractiveSessionRuntime["start"]>(async () => ({ process: new FakeInteractiveProcess(), redactor: createSecretRedactor([]), detach }));
     const sessions = createEnforceSessionManager(store, rolloutConfig(), {} as DockerAgentRunner, undefined, undefined, undefined, undefined, { start });
     const user = oauthUser(1, "alice");
     await sessions.open(task, user);
@@ -2854,7 +2854,7 @@ describe("SessionManager credential scope", () => {
       },
       attribution: { credentialId: "provider_1", ownerUsername: "carol", label: "provider", source: "project" },
     });
-    async function setup(options: { oauth?: boolean; backend?: "docker" | "ax"; issueFails?: boolean; adapter?: AxOAuthSessionAdapter;
+    async function setup(options: { oauth?: boolean; backend?: "docker" | "ax"; issueFails?: boolean; adapter?: InteractiveSessionRuntime;
       apiKey?: string; model?: string } = {}) {
       const store = new InMemoryStore();
       const task = await store.createTask({ ...createReviewInput(), agent: "claude", containerId: undefined });
@@ -2900,7 +2900,7 @@ describe("SessionManager credential scope", () => {
     });
 
     it.each(["docker", "ax"] as const)("closes the %s OAuth session when the custom gateway token cannot be issued", async (backend) => {
-      const adapter: AxOAuthSessionAdapter = { start: async (input) => {
+      const adapter: InteractiveSessionRuntime = { start: async (input) => {
         await input.resolveLaunch();
         throw new Error("unexpected AX launch");
       } };
@@ -2921,7 +2921,7 @@ describe("SessionManager credential scope", () => {
     });
 
     it("keeps another AX replica's claimed session and token when local issuance fails", async () => {
-      const adapter: AxOAuthSessionAdapter = { start: async (input) => {
+      const adapter: InteractiveSessionRuntime = { start: async (input) => {
         await input.resolveLaunch();
         throw new Error("unexpected AX launch");
       } };
@@ -2943,8 +2943,8 @@ describe("SessionManager credential scope", () => {
     });
 
     it("hands an AX session the per-task token, never the real key", async () => {
-      let launch: AxSessionLaunch | undefined;
-      const adapter: AxOAuthSessionAdapter = { start: async (input) => {
+      let launch: InteractiveSessionLaunch | undefined;
+      const adapter: InteractiveSessionRuntime = { start: async (input) => {
         launch = await input.resolveLaunch();
         throw new Error("stop before any AX call");
       } };
@@ -2963,8 +2963,8 @@ describe("SessionManager credential scope", () => {
     });
 
     it("starts an AX session whose short upstream key (`test`) also appears in its model name (`test-model`)", async () => {
-      let launch: AxSessionLaunch | undefined;
-      const adapter: AxOAuthSessionAdapter = { start: async (input) => {
+      let launch: InteractiveSessionLaunch | undefined;
+      const adapter: InteractiveSessionRuntime = { start: async (input) => {
         launch = await input.resolveLaunch();
         throw new Error("stop before any AX call");
       } };
