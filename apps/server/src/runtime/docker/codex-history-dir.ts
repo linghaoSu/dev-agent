@@ -11,7 +11,7 @@ import {
   type CredentialInjection,
 } from "../../credential-injection.ts";
 import { providerResolvedFromTask } from "../../provider-config.ts";
-import { credentialContainerDir, credentialMountsNarrowed } from "../../runner-options.ts";
+import { credentialContainerDir } from "../../runner-options.ts";
 import type { CredentialMethod } from "../../store.ts";
 
 export const CODEX_GATEWAY_HISTORY_LABEL = "ci-agent.codex-gateway-history";
@@ -90,7 +90,7 @@ export function codexHistoryDirForTask(
   const resolved = providerResolvedFromTask(task);
   const credentialId = resolved?.credentialId;
   if (resolved?.gateway === "codex-apikey") return undefined;
-  if (!credentialMountsNarrowed({ retained: Boolean(task.containerId) })) {
+  if (task.containerId) {
     return config.codexHome;
   }
   if (!credentialId) {

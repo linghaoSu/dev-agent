@@ -277,22 +277,12 @@ export async function reconcileOpenMergeRequestLifecycles({
       // store was mounted — which would hand a resumed session a manifest whose
       // paths do not exist inside it — is recreated rather than reused.
       volumeMounts: [
-        // retained 路径固定 retained: true：这里只有 config.defaultAgent，
-        // 与容器真实 agent 不符时收窄凭证挂载会让容器被判 mismatch 并重建。
-        ...runnerVolumeMounts(config, {
-          agent: config.defaultAgent,
-          retained: true,
-          // 字段存在 = 已接线，hostDir 缺省 = 零条凭证挂载（见 RunnerVolumeMountOptions）。
-          credentialInjection: {},
-        }),
+        ...runnerVolumeMounts(config, { agent: config.defaultAgent }),
         ...artifactVolumeMounts(config),
       ],
       managedMountDestinations: managedMountDestinations(config),
-      // 上一条注释的另一半：不收窄仍不够。enforce 下 worker 是按收窄期望建的容器
-      // （只挂那一条凭证目录），启动对账拿三目录全挂去比对会判 mismatch 并重建，
-      // 而重建用的正是对账自己的全挂期望——在途 MR 的容器每次重启都被换成挂着三份
-      // 全局凭证材料的形态，凭证边界在运行时被这次重建绕开。对账无法判断这一轴，
-      // 就整条排除掉，交给下一次任务（它有 task.agent 与本次解析结果）处置。
+      // Startup may inspect a retained container before the next task resolves
+      // its credential. Leave credential mount comparison to that task.
       ignoredMountDestinations: [
         ...credentialAxisDestinations(config),
         ...(labels.codexGateway ? [`${credentialContainerDir("codex", config)}/sessions`] : []),
