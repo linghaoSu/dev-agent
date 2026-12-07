@@ -567,11 +567,12 @@ export class SessionManager {
   private async reusableContainerFor(
     task: Task,
     runnerImage: string,
-    expectedCredentialId?: string,
+    injection: CredentialInjection | undefined,
     needsCodexNativeKey = false,
     needsCredentialOwner = false,
   ): Promise<ReusableContainerDecision> {
     if (!task.containerId) return {};
+    const expectedCredentialId = injection?.credentialId;
     if (needsCodexNativeKey && providerResolvedFromTask(task)?.gateway === "codex-apikey") {
       return {};
     }
@@ -596,6 +597,8 @@ export class SessionManager {
     // An old container without this label may still carry deployment-wide
     // mounts. Open a fresh container on the same workspace for a scoped session.
     const credentialMismatch = expectedCredentialId !== undefined && actualCredentialId !== expectedCredentialId;
+    const credentialMountMissing = injection?.hostDir && actual?.mountSources &&
+      !actual.mountSources.includes(injection.hostDir);
     // A recorded container the daemon no longer knows about (pruned, host
     // reset) cannot be exec'd into; the ephemeral fallback is the recovery.
     if (needsCodexNativeKey && actual?.labels?.[CODEX_GATEWAY_HISTORY_LABEL] === "true") {
@@ -616,7 +619,7 @@ export class SessionManager {
                 // project REPORTER+, and the same open's attribution log already
                 // carries the credential identity for anyone allowed to see it.
                 ? (actualCredentialId ? "was initialised with a different credential; this session resolved another one" : "has no credential label")
-                : undefined;
+                : credentialMountMissing ? "is missing the credential mount selected for this session" : undefined;
     if (reason) {
       await this.store.addLog(
         task.id,
@@ -1021,7 +1024,7 @@ export class SessionManager {
       const reuse = await this.reusableContainerFor(
         task,
         runnerImage,
-        credential.outcome.kind === "allowed" ? credential.outcome.resolution.credentialId : undefined,
+        credential.injection,
         task.agent === "codex" && credential.injection?.method === "apikey",
         Boolean(credentialOwner.reserveDisposableCredential),
       );

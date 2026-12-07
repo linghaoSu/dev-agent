@@ -2646,7 +2646,7 @@ describe("SessionManager credential scope", () => {
     };
   }
 
-  function runnerWithLabels(labels?: Record<string, string>) {
+  function runnerWithLabels(labels?: Record<string, string>, mountSources?: string[]) {
     return {
       startInteractive: vi.fn(() => new FakeInteractiveProcess()),
       containerLaunch: vi.fn(async () => ({
@@ -2654,6 +2654,7 @@ describe("SessionManager credential scope", () => {
         running: true,
         agent: "codex",
         ...(labels ? { labels } : {}),
+        ...(mountSources ? { mountSources } : {}),
       })),
     } as unknown as DockerAgentRunner;
   }
@@ -3183,6 +3184,34 @@ describe("SessionManager credential scope", () => {
       vi.restoreAllMocks();
     });
   }
+
+  it("reopens an existing workspace when the labelled container lacks its credential mount", async () => {
+    const store = new InMemoryStore();
+    const task = await store.createTask(createReviewInput());
+    const runner = runnerWithLabels({ "ci-agent.credential-id": "cred_new" }, [task.workspacePath!]);
+    vi.spyOn(store, "getCredential").mockResolvedValue(credentialRow());
+    const sessions = createEnforceSessionManager(
+      store, ownCredentialSetup({ ...createConfig(), ...CREDENTIAL_CONFIG }), runner,
+      undefined, undefined, allowedGate(),
+    );
+
+    await sessions.open(task);
+    try {
+      expect(launchCall(runner)).toMatchObject({
+        containerName: undefined,
+        workspaceHostPath: task.workspacePath,
+        volumeMounts: expect.arrayContaining([
+          expect.objectContaining({ source: "/opt/fe-agent/credentials/cred_new" }),
+        ]),
+      });
+      expect((await store.getLogs(task.id)).some(log =>
+        log.message.includes("is missing the credential mount selected for this session"),
+      )).toBe(true);
+    } finally {
+      await sessions.close(task.id);
+      vi.restoreAllMocks();
+    }
+  });
 
   it("closes the session row when the gate denies an open", async () => {
     // enforce + a missing binding is a routine path, not a race: leaving the
