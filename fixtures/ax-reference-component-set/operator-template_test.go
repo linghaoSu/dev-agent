@@ -17,6 +17,11 @@ import (
 )
 
 func TestOperatorProjectReferenceTemplate(t *testing.T) {
+	testOperatorProjectReferenceTemplate(t, nil)
+}
+
+func testOperatorProjectReferenceTemplate(t *testing.T, run func(context.Context, *e2e.Clients, string, *ateapipb.ActorTemplate)) {
+	t.Helper()
 	if e2e.KubeContext != "kind-ax-reference-oci" {
 		t.Fatal("operator reference fixture requires the disposable Kind context")
 	}
@@ -69,6 +74,10 @@ func TestOperatorProjectReferenceTemplate(t *testing.T) {
 		}
 	})
 	e2e.WaitForSubstrateTemplateReady(ctx, t, clients, templateRef.Atespace, templateRef.Name)
+	if run != nil {
+		run(ctx, clients, ns.Name, template)
+		return
+	}
 
 	ref := resources.ActorRef{Atespace: atespace, Name: "operator-" + ns.Name}
 	actor, err := api.CreateActor(ctx, &ateapipb.CreateActorRequest{Actor: &ateapipb.Actor{

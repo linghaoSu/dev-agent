@@ -4,7 +4,11 @@ umask 077
 
 # Invoke from the hosted Kind lifecycle job. The command inherits only endpoint
 # and credential file locations. This fixture never uses a deployment context.
-[[ "${GITHUB_ACTIONS:-}" == true && "${KUBECTL_CONTEXT:-}" == kind-ax-data-cache ]]
+[[ "${GITHUB_ACTIONS:-}" == true ]]
+case "${KUBECTL_CONTEXT:-}:${FIXTURE_AX_PROJECT_REFERENCE:-0}" in
+  kind-ax-data-cache:0|kind-ax-reference-oci:1) ;;
+  *) exit 2 ;;
+esac
 [[ $# -gt 0 ]]
 : "${RUNNER_TEMP:?}" "${AX_ROLLOUT_CONTROL_IMAGE:?}" "${AX_ROLLOUT_REDIS_IMAGE:?}" "${AX_ROLLOUT_NATIVE_BASE:?}" "${DATABASE_URL:?}" "${AX_GUEST_ADDRESS:?}"
 [[ "$AX_ROLLOUT_CONTROL_IMAGE" =~ ^(localhost:5001|ghcr[.]io/linghaosu)/[a-z0-9-]+@sha256:[a-f0-9]{64}$ ]]
@@ -52,7 +56,10 @@ if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
   [[ "$AX_ISSUE_PLAN_HOST" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]
   node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
   [[ "$AX_ISSUE_PLAN_HOST" == "$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")" ]]
-  if [[ "${FIXTURE_AX_INCREMENTAL_REVIEW:-}" == 1 ]]; then
+  if [[ "${FIXTURE_AX_PROJECT_REFERENCE:-}" == 1 ]]; then
+    install -m 0755 "$fixture_source/../ax-reference-index/profile-codex.mjs" "$tmp/image/issue-fixture/profile-codex"
+    node scripts/bundle-ax-workspace.mjs "$tmp/image/issue-fixture/ax-workspace.mjs"
+  elif [[ "${FIXTURE_AX_INCREMENTAL_REVIEW:-}" == 1 ]]; then
     install -m 0755 fixtures/incremental-review-parity/codex.mjs "$tmp/image/issue-fixture/incremental-codex"
     install -m 0755 fixtures/incremental-review-parity/codex.mjs "$tmp/image/issue-fixture/incremental-cancel-codex"
     install -m 0755 fixtures/incremental-review-parity/codegraph-codex.mjs "$tmp/image/issue-fixture/codegraph-codex.mjs"
@@ -401,7 +408,8 @@ export AX_ATESPACE=ax-controlled-rollout AX_HTTP_PROXY=http://native-wire.ax-con
 export GITLAB_USER_TOKEN_ENCRYPTION_KEY="$(openssl rand -base64 32)"
 export AX_GUEST_UNAUTHENTICATED=isolated-network AX_INSECURE=true
 export RUNNER_BACKEND=docker RUNNER_AX_PROJECTS=123 TASK_CONTROL_ENABLED=true TASK_CONTROL_CODEX_MODEL=gpt-5.4
-if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 || -n "${AX_ISSUE_PLAN_HOST:-}" || "${AX_PUBLIC_MR_ASK_FIXTURE:-}" == true ||
+if [[ "${FIXTURE_AX_PROJECT_REFERENCE:-}" != 1 ]] &&
+   [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 || -n "${AX_ISSUE_PLAN_HOST:-}" || "${AX_PUBLIC_MR_ASK_FIXTURE:-}" == true ||
       "${FIXTURE_AX_PLAYWRIGHT:-}" == 1 || "${@: -1}" == */ax-controlled-rollout/preflight.mts ]]; then
   echo "Worker fixture: compiling and initializing the disposable Atespace"
   cp "$fixture_source/check-egress.go" "$GITHUB_WORKSPACE/substrate/controlled-rollout-check-egress.go"

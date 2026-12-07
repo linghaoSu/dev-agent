@@ -86,3 +86,8 @@ docker run --rm --network "container:${KIND_CLUSTER_NAME}-control-plane" \
   --mount "type=bind,source=$AX_PREPARER_TLS_DIR/accepted.key,target=/run/reference-client/accepted.key,readonly" \
   --entrypoint /usr/local/bin/node "$registry:fixture" /opt/reference-index/preparer-source-probe.mjs "$router_address" |
   tee -a "$out/gvisor.txt"
+
+if [[ "${AX_REFERENCE_PROFILE_WORKER:-}" == true ]]; then
+  source "$fixture/verify-profile-worker.sh"
+  verify_profile_worker "$out"
+fi
