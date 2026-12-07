@@ -2011,6 +2011,25 @@ describe("Worker", () => {
     expect(messages.some((message) => message.includes("falling back to native credentials"))).toBe(false);
   });
 
+  it("does not report a native method from an unmounted legacy home", async () => {
+    const store = new InMemoryStore();
+    const task = await store.createTask(createStatusInput());
+    const codexHome = await mkdtemp(path.join(tmpdir(), "worker-legacy-home-"));
+    const executePrompt = vi.fn(async () => 0);
+    const runner = { executePrompt } as unknown as DockerAgentRunner;
+    try {
+      await writeFile(path.join(codexHome, "auth.json"), JSON.stringify({ OPENAI_API_KEY: "fixture-legacy-key" }));
+      const worker = await createEnforceWorker(store, ownCredentialSetup({ ...createConfig(), codexHome }), runner);
+      await worker.processTask(task.id);
+      expect(executePrompt).not.toHaveBeenCalled();
+      const saved = (await store.getTask(task.id))!;
+      expect(providerResolvedFromTask(saved)).toMatchObject({ actual: "default" });
+      expect(providerResolvedFromTask(saved)?.nativeMethod).toBeUndefined();
+    } finally {
+      await rm(codexHome, { recursive: true, force: true });
+    }
+  });
+
   it("原生凭证的 nativeMethod 直接取自 method，不再读全局凭证文件", async () => {
     const store = new InMemoryStore();
     const task = await store.createTask(createStatusInput());
