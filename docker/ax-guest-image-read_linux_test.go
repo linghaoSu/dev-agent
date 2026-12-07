@@ -25,6 +25,7 @@ func TestCiAgentImageReadPath(t *testing.T) {
 		"/opt/ci-agent/ax-execute.mjs", "/opt/ci-agent/ax-workspace.mjs",
 		"/opt/ci-agent/ax-session-pty.mjs",
 		"/opt/ci-agent/ax-codex-session-server.mjs",
+		"/opt/ci-agent/ax-codex-session-relay.mjs",
 		"/usr/local/bin/node", "/usr/local/bin/ax-task-runner", "/usr/bin/git", "/usr/bin/stty",
 	}
 	for _, triple := range []string{"x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"} {
@@ -42,6 +43,7 @@ func TestCiAgentImageReadPath(t *testing.T) {
 		"/proc/1/stat", "/proc/1/environ", "/usr/bin/stty/child", "/opt/ci-agent/ax-session-pty.mjs.bak",
 		"/opt/ci-agent/other.mjs", "/opt/ci-agent/codex-controlled-image-pins.json.bak",
 		"/opt/ci-agent/ax-codex-session-server.mjs.bak",
+		"/opt/ci-agent/ax-codex-session-relay.mjs.bak", "/opt/ci-agent/ax-codex-session-relay.mjs/child",
 		"/opt/ci-agent-extra/ax-execute.mjs", "/usr/local/bin/node/child",
 		"/opt/ci-agent/../ci-agent/ax-execute.mjs", "/opt/ci-agent/./ax-execute.mjs",
 		"/opt//ci-agent/ax-execute.mjs", "/opt/ci-agent/ax-execute.mjs/",
