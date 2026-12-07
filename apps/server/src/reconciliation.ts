@@ -8,7 +8,7 @@ import { INTERACTIVE_LOGIN_PURPOSE, INTERACTIVE_LOGIN_PURPOSE_LABEL } from "@ci-
 import type { AppConfig } from "./config.ts";
 import type { CredentialInjection } from "./credential-injection.ts";
 import { buildRetainedContainerLabels } from "./retained-container.ts";
-import { credentialIdFromLabels } from "./retained-credential-label.ts";
+import { credentialIdFromLabels, RETAINED_CREDENTIAL_LABEL } from "./retained-credential-label.ts";
 import {
   artifactVolumeMounts,
   credentialAxisDestinations,
@@ -217,43 +217,28 @@ export async function reconcileOpenMergeRequestLifecycles({
       warnMissingWorkspace();
       continue;
     }
-    if (credentialId && retainedCredential) {
-      // 启动期拉起一个挂着该凭证目录的容器，同样是一次「使用」，必须在审计里留痕，
-      // 否则 P2-11 的聚合会看到一段没有任何使用记录、容器却在跑的窗口。
-      // result 里刻意不写 source 层：本路径不做分层解析，凭证来自容器标签这一既成
-      // 事实，填任何层都是编造。`origin` 让聚合侧能把它与四条解析路径区分开。
-      await store.createAuditEvent({
-        action: "credential_used",
-        source: "system",
-        projectId: lifecycle.projectId,
-        mergeRequestIid: lifecycle.mergeRequestIid,
-        credentialId: labels.credentialId,
-        result: JSON.stringify({
-          origin: "container_label",
-          ownerUsername: retainedCredential.ownerUsername,
-          agent: config.defaultAgent,
-          method: retainedCredential.method,
-        }),
-      }).catch((error: unknown) => {
-        logger?.warn({ err: error, containerId: lifecycle.containerId }, "写入 credential_used 审计失败");
-      });
-    }
     const runnerImage = runnerImageForAgent(config, config.defaultAgent);
     const containerName = lifecycle.containerId;
+    const creationLabels = buildRetainedContainerLabels({
+      projectId: lifecycle.projectId,
+      mergeRequestIid: lifecycle.mergeRequestIid,
+      generation: lifecycle.generation,
+      workspacePath: lifecycle.workspacePath,
+      runnerImage,
+    });
     await runner.ensurePersistentContainer({
       containerName,
       agent: config.defaultAgent,
       runnerImage,
       workspaceHostPath: lifecycle.workspacePath,
       workspaceContainerPath: workspaceContainerPathForMergeRequest(lifecycle.projectId, lifecycle.mergeRequestIid),
-      labels: { ...buildRetainedContainerLabels({
-        projectId: lifecycle.projectId,
-        mergeRequestIid: lifecycle.mergeRequestIid,
-        generation: lifecycle.generation,
-        workspacePath: lifecycle.workspacePath,
-        runnerImage,
-        ...(credentialId ? { credentialId } : {}),
-      }), ...(labels.codexGateway ? { [CODEX_GATEWAY_HISTORY_LABEL]: "true" } : {}) },
+      labels: {
+        ...creationLabels,
+        ...(credentialId ? { [RETAINED_CREDENTIAL_LABEL]: credentialId } : {}),
+        ...(labels.codexGateway ? { [CODEX_GATEWAY_HISTORY_LABEL]: "true" } : {}),
+      },
+      // Replacements created before task credential resolution have no mounts.
+      creationLabels,
       dockerNetwork: config.runnerDockerNetwork,
       env: runnerEnvForMergeRequest(config, credentialLessInjection),
       // 镜像 tag 是提交 SHA，每次部署都会让全部 retained 容器「镜像过期」。启动期
@@ -277,27 +262,36 @@ export async function reconcileOpenMergeRequestLifecycles({
       // store was mounted — which would hand a resumed session a manifest whose
       // paths do not exist inside it — is recreated rather than reused.
       volumeMounts: [
-        // retained 路径固定 retained: true：这里只有 config.defaultAgent，
-        // 与容器真实 agent 不符时收窄凭证挂载会让容器被判 mismatch 并重建。
-        ...runnerVolumeMounts(config, {
-          agent: config.defaultAgent,
-          retained: true,
-          // 字段存在 = 已接线，hostDir 缺省 = 零条凭证挂载（见 RunnerVolumeMountOptions）。
-          credentialInjection: {},
-        }),
+        ...runnerVolumeMounts(config, { agent: config.defaultAgent }),
         ...artifactVolumeMounts(config),
       ],
       managedMountDestinations: managedMountDestinations(config),
-      // 上一条注释的另一半：不收窄仍不够。enforce 下 worker 是按收窄期望建的容器
-      // （只挂那一条凭证目录），启动对账拿三目录全挂去比对会判 mismatch 并重建，
-      // 而重建用的正是对账自己的全挂期望——在途 MR 的容器每次重启都被换成挂着三份
-      // 全局凭证材料的形态，凭证边界在运行时被这次重建绕开。对账无法判断这一轴，
-      // 就整条排除掉，交给下一次任务（它有 task.agent 与本次解析结果）处置。
+      // Startup may inspect a retained container before the next task resolves
+      // its credential. Leave credential mount comparison to that task.
       ignoredMountDestinations: [
         ...credentialAxisDestinations(config),
         ...(labels.codexGateway ? [`${credentialContainerDir("codex", config)}/sessions`] : []),
       ],
     });
+    if (credentialId && retainedCredential) {
+      const actual = await readCredentialLabel(runner, containerName, logger);
+      if (!actual.running || actual.credentialId !== credentialId) continue;
+      await store.createAuditEvent({
+        action: "credential_used",
+        source: "system",
+        projectId: lifecycle.projectId,
+        mergeRequestIid: lifecycle.mergeRequestIid,
+        credentialId,
+        result: JSON.stringify({
+          origin: "container_label",
+          ownerUsername: retainedCredential.ownerUsername,
+          agent: retainedCredential.agent,
+          method: retainedCredential.method,
+        }),
+      }).catch((error: unknown) => {
+        logger?.warn({ err: error, containerId: lifecycle.containerId }, "写入 credential_used 审计失败");
+      });
+    }
   }
   logger?.info(
     staleImageDeferred.length > 0
@@ -323,13 +317,13 @@ async function readCredentialLabel(
   runner: ReconcileOpenMergeRequestLifecyclesInput["runner"],
   containerName: string,
   logger: ReconcileOpenMergeRequestLifecyclesInput["logger"],
-): Promise<{ readable: boolean; threw?: boolean; credentialId?: string; codexGateway?: boolean }> {
+): Promise<{ readable: boolean; threw?: boolean; credentialId?: string; codexGateway?: boolean; running?: boolean }> {
   const inspect = runner.containerLaunch;
   if (typeof inspect !== "function") return { readable: false };
   try {
     const actual = await inspect.call(runner, containerName);
     const credentialId = credentialIdFromLabels(actual?.labels);
-    return { readable: true, ...(credentialId ? { credentialId } : {}),
+    return { readable: true, running: actual?.running === true, ...(credentialId ? { credentialId } : {}),
       ...(actual?.labels?.[CODEX_GATEWAY_HISTORY_LABEL] === "true" ? { codexGateway: true } : {}) };
   } catch (error) {
     logger?.warn({ err: error, containerId: containerName }, "读取 retained 容器标签失败");

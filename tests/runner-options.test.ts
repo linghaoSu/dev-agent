@@ -9,7 +9,6 @@ import {
   artifactSessionInjection,
   credentialContainerDir,
   credentialMounts,
-  globalCredentialHostDir,
   managedMountDestinations,
   runnerEnvForIssue,
   runnerEnvForMergeRequest,
@@ -257,34 +256,6 @@ describe("server runner options", () => {
     expect(artifactBlobsVolumeMount(config)).toBeUndefined();
   });
 
-  it("does not duplicate codex home mounts when no compatibility target is needed", () => {
-    const config: AppConfig = {
-      port: 8787,
-      publicBaseUrl: "http://localhost:8787",
-      gitlabUrl: "https://gitlab.example",
-      gitlabToken: "token",
-      botUsername: "labmate",
-      agentGitUserName: "dev-agent-bot",
-      agentGitUserEmail: "dev-agent@users.noreply.github.com",
-      ignoredUsers: [],
-      mrAutoFixEnabled: true,
-      defaultAgent: "codex",
-      runnerImage: "runner:latest",
-      workspaceRoot: "/tmp/ci-agent",
-      defaultBranch: "main",
-      codexHomeHost: "/run/secrets/codex-home",
-      codexHome: "/run/secrets/codex-home",
-    };
-
-    expect(runnerVolumeMounts(config, { agent: "codex" })).toEqual([
-      { source: "/run/secrets/codex-home", destination: "/run/secrets/codex-home", readOnly: false },
-    ]);
-    expect(runnerVolumeMounts({ ...config, codexHomeHost: "codex-home" }, { agent: "codex" })).toEqual([
-      { source: "codex-home", destination: "/run/secrets/codex-home", readOnly: false },
-    ]);
-    expect(runnerVolumeMounts({ ...config, codexHomeHost: undefined }, { agent: "codex" })).toEqual([]);
-  });
-
   it("does not mount pnpm store cache when the host path is unset", () => {
     const config: AppConfig = {
       port: 8787,
@@ -406,18 +377,7 @@ describe("credential scope mounts", () => {
     pnpmStoreDir: "/pnpm-store",
   };
 
-  // The global mount set: four credential dirs plus the codex host-path alias.
-  // Every unwired retained path must match it byte for byte.
-  const globalMounts = [
-    { source: "/opt/fe-agent/secrets/codex-home", destination: "/run/secrets/codex-home", readOnly: false },
-    {
-      source: "/opt/fe-agent/secrets/codex-home",
-      destination: "/opt/fe-agent/secrets/codex-home",
-      readOnly: false,
-    },
-    { source: "/opt/fe-agent/secrets/claude", destination: "/run/secrets/claude", readOnly: false },
-    { source: "/opt/fe-agent/secrets/opencode", destination: "/run/secrets/opencode", readOnly: false },
-    { source: "/opt/fe-agent/secrets/cursor", destination: "/run/secrets/cursor", readOnly: false },
+  const sharedMounts = [
     { source: "/host/bin/codex", destination: "/usr/local/bin/codex" },
     { source: "/opt/fe-agent/pnpm-store", destination: "/pnpm-store", readOnly: false },
   ];
@@ -466,52 +426,14 @@ describe("credential scope mounts", () => {
     ]);
   });
 
-  it("reads the global host dir per agent", () => {
-    expect(globalCredentialHostDir("codex", baseConfig)).toBe("/opt/fe-agent/secrets/codex-home");
-    expect(globalCredentialHostDir("claude", baseConfig)).toBe("/opt/fe-agent/secrets/claude");
-    expect(globalCredentialHostDir("opencode", baseConfig)).toBe("/opt/fe-agent/secrets/opencode");
-    expect(globalCredentialHostDir("cursor", baseConfig)).toBe("/opt/fe-agent/secrets/cursor");
-    expect(globalCredentialHostDir("claude", { ...baseConfig, claudeConfigHost: undefined })).toBeUndefined();
-  });
-
-  it("mounts only the task agent's credential dir in enforce mode", () => {
-    const config: AppConfig = { ...baseConfig };
-    expect(runnerVolumeMounts(config, { agent: "claude" })).toEqual([
-      { source: "/opt/fe-agent/secrets/claude", destination: "/run/secrets/claude", readOnly: false },
-      { source: "/host/bin/codex", destination: "/usr/local/bin/codex" },
-      { source: "/opt/fe-agent/pnpm-store", destination: "/pnpm-store", readOnly: false },
-    ]);
-    expect(runnerVolumeMounts(config, { agent: "opencode" })).toEqual([
-      { source: "/opt/fe-agent/secrets/opencode", destination: "/run/secrets/opencode", readOnly: false },
-      { source: "/host/bin/codex", destination: "/usr/local/bin/codex" },
-      { source: "/opt/fe-agent/pnpm-store", destination: "/pnpm-store", readOnly: false },
-    ]);
-    expect(runnerVolumeMounts(config, { agent: "cursor" })).toEqual([
-      { source: "/opt/fe-agent/secrets/cursor", destination: "/run/secrets/cursor", readOnly: false },
-      { source: "/host/bin/codex", destination: "/usr/local/bin/codex" },
-      { source: "/opt/fe-agent/pnpm-store", destination: "/pnpm-store", readOnly: false },
-    ]);
-    const codexMounts = runnerVolumeMounts(config, { agent: "codex" });
-    expect(codexMounts).toEqual([
-      { source: "/opt/fe-agent/secrets/codex-home", destination: "/run/secrets/codex-home", readOnly: false },
-      { source: "/host/bin/codex", destination: "/usr/local/bin/codex" },
-      { source: "/opt/fe-agent/pnpm-store", destination: "/pnpm-store", readOnly: false },
-    ]);
-    expect(codexMounts).not.toContainEqual({
-      source: "/opt/fe-agent/secrets/codex-home",
-      destination: "/opt/fe-agent/secrets/codex-home",
-      readOnly: false,
-    });
-  });
-
-  it("uses the wired credential injection host dir over the global fallback in enforce mode", () => {
-    const config: AppConfig = { ...baseConfig };
-    expect(
-      runnerVolumeMounts(config, {
-        agent: "claude",
-        credentialInjection: { hostDir: "/credentials/cred-1" },
-      })[0],
-    ).toEqual({ source: "/credentials/cred-1", destination: "/run/secrets/claude", readOnly: false });
+  it("adds only the selected credential for every runner", () => {
+    for (const agent of ["codex", "claude", "opencode", "cursor"] as const) {
+      const hostDir = "/host/credentials/selected";
+      expect(runnerVolumeMounts(baseConfig, { agent, credentialInjection: { hostDir } })).toEqual([
+        { source: hostDir, destination: credentialContainerDir(agent, baseConfig), readOnly: false },
+        ...sharedMounts,
+      ]);
+    }
   });
 
   it("emits no credential mount when the caller is wired but has no host dir", () => {
@@ -539,15 +461,6 @@ describe("credential scope mounts", () => {
     ).not.toContain(credentialContainerDir("claude", config));
   });
 
-  it("still falls back to the global dir when the caller is not wired at all", () => {
-    const config: AppConfig = { ...baseConfig };
-    expect(runnerVolumeMounts(config, { agent: "claude" })[0]).toEqual({
-      source: "/opt/fe-agent/secrets/claude",
-      destination: "/run/secrets/claude",
-      readOnly: false,
-    });
-  });
-
   it("narrows the retained mount set once a credential injection is wired", () => {
     const config: AppConfig = { ...baseConfig };
     const task = {
@@ -566,7 +479,7 @@ describe("credential scope mounts", () => {
     expect(mounts.map((mount) => mount.source)).not.toContain("/opt/fe-agent/secrets/opencode");
   });
 
-  it("keeps the retained mount set for callers that are not wired", () => {
+  it("mounts no deployment credentials into a retained container without an injection", () => {
     const config: AppConfig = { ...baseConfig };
     const task = {
       id: "task-1",
@@ -576,8 +489,8 @@ describe("credential scope mounts", () => {
     expect(
       runnerVolumeMountsForMergeRequestLifecycle(task, config, [], {
         agent: "claude",
-      }).slice(0, globalMounts.length),
-    ).toEqual(globalMounts);
+      }),
+    ).toEqual(sharedMounts);
   });
 
   it("keeps the four credential dir env vars without an injection", () => {
@@ -629,22 +542,10 @@ describe("credential scope mounts", () => {
     expect(env).toEqual(rest);
   });
 
-  it("keeps all four credential dirs for retained containers even in enforce mode", () => {
-    const config: AppConfig = { ...baseConfig };
+  it("mounts no deployment credentials for a runner without an injection", () => {
     for (const agent of ["codex", "claude", "opencode", "cursor"] as const) {
-      expect(runnerVolumeMounts(config, { agent, retained: true })).toEqual(globalMounts);
+      expect(runnerVolumeMounts(baseConfig, { agent })).toEqual(sharedMounts);
     }
-  });
-
-  it("drops the credential mount entirely when the agent has no host dir in enforce mode", () => {
-    const config: AppConfig = {
-      ...baseConfig,
-      claudeConfigHost: undefined,
-    };
-    expect(runnerVolumeMounts(config, { agent: "claude" })).toEqual([
-      { source: "/host/bin/codex", destination: "/usr/local/bin/codex" },
-      { source: "/opt/fe-agent/pnpm-store", destination: "/pnpm-store", readOnly: false },
-    ]);
   });
 
   it("mounts the per-task proxy token file read-only, and only on ephemeral runs (#82 P3-3)", () => {
@@ -667,7 +568,7 @@ describe("credential scope mounts", () => {
     expect(managedMountDestinations(config)).not.toContain("/run/ci-agent/proxy-token");
   });
 
-  it("narrows ephemeral task mounts but never the merge request lifecycle mounts", () => {
+  it("shares credential mounts while isolating per-task browser artifacts", () => {
     const config: AppConfig = {
       ...baseConfig,
       browserArtifactRoot: "/opt/fe-agent/browser-artifacts",
@@ -679,49 +580,28 @@ describe("credential scope mounts", () => {
     } as never;
     const extra = [{ source: "/extra", destination: "/extra" }];
 
-    const ephemeral = runnerVolumeMountsForTask(task, config, extra, { agent: "claude" });
-    expect(ephemeral).toEqual([
-      { source: "/opt/fe-agent/secrets/claude", destination: "/run/secrets/claude", readOnly: false },
-      { source: "/host/bin/codex", destination: "/usr/local/bin/codex" },
-      { source: "/opt/fe-agent/pnpm-store", destination: "/pnpm-store", readOnly: false },
+    const options = { agent: "claude" as const, credentialInjection: { hostDir: "/host/credentials/selected" } };
+    const expected = [
+      { source: "/host/credentials/selected", destination: "/run/secrets/claude", readOnly: false },
+      ...sharedMounts,
+    ];
+    expect(runnerVolumeMountsForTask(task, config, extra, options)).toEqual([
+      ...expected,
       {
         source: "/opt/fe-agent/browser-artifacts/mr/42/7/task-1",
         destination: "/opt/fe-agent/browser-artifacts/mr/42/7/task-1",
         readOnly: false,
       },
-      { source: "/extra", destination: "/extra" },
+      ...extra,
     ]);
-
-    const retained = runnerVolumeMountsForMergeRequestLifecycle(task, config, extra, { agent: "claude" });
-    expect(retained).toEqual([
-      ...globalMounts,
+    expect(runnerVolumeMountsForMergeRequestLifecycle(task, config, extra, options)).toEqual([
+      ...expected,
       {
         source: "/opt/fe-agent/browser-artifacts/mr/42/7",
         destination: "/opt/fe-agent/browser-artifacts/mr/42/7",
         readOnly: false,
       },
-      { source: "/extra", destination: "/extra" },
-    ]);
-    // A caller passing retained: false must not be able to narrow a retained
-    // container's mounts — the two retained paths have to agree or they would
-    // recreate each other's containers.
-    expect(runnerVolumeMountsForMergeRequestLifecycle(task, config, extra, {
-      agent: "claude",
-      retained: false,
-    })).toEqual(retained);
-  });
-
-  it("keeps the codex alias out of the enforce variant of the deduplicated host path", () => {
-    const config: AppConfig = {
-      ...baseConfig,
-      claudeConfigHost: undefined,
-      opencodeConfigHost: undefined,
-      codexExecutableHost: undefined,
-      pnpmStoreHost: undefined,
-      codexHomeHost: "/opt/fe-agent/secrets/codex-home",
-    };
-    expect(runnerVolumeMounts(config, { agent: "codex" })).toEqual([
-      { source: "/opt/fe-agent/secrets/codex-home", destination: "/run/secrets/codex-home", readOnly: false },
+      ...extra,
     ]);
   });
 
@@ -809,12 +689,16 @@ describe("codex history dir tracks the mounted credential dir", () => {
   };
   const copilot: CredentialInjection = { credentialId: "cred-c", agent: "codex", method: "copilot" };
 
-  const mountSources = (retained: boolean, inj?: CredentialInjection) =>
-    runnerVolumeMounts({ ...config }, {
+  const mountSources = (retained: boolean, inj?: CredentialInjection) => {
+    const options = {
       agent: "codex",
-      retained,
       ...(inj ? { credentialInjection: { hostDir: inj.hostDir } } : {}),
-    }).map((mount) => mount.source);
+    } as const;
+    const mounts = retained
+      ? runnerVolumeMountsForMergeRequestLifecycle({ id: "task" }, config, [], options)
+      : runnerVolumeMounts(config, options);
+    return mounts.map((mount) => mount.source);
+  };
 
   it("never names a directory the container did not mount, across the whole (retained, injection) matrix", () => {
     for (const retained of [false, true]) {

@@ -361,6 +361,30 @@ describe("startup lifecycle reconciliation", () => {
       expected as never,
       { containerMismatchPolicy: "recreate" },
     )).toEqual({ action: "reuse" });
+
+    // An unrelated mount mismatch recreates this same-image container during
+    // startup. The comparison labels must not be copied to the replacement.
+    const dockerClient = {
+      inspectContainer: vi.fn(async () => ({ ...inspected, mounts: [] })),
+      startContainer: vi.fn(async () => undefined),
+      createContainer: vi.fn(async () => undefined),
+      removeContainer: vi.fn(async () => undefined),
+    };
+    await ensurePersistentContainerWithClient(
+      dockerClient,
+      expected as never,
+      { containerMismatchPolicy: "recreate" },
+    );
+    expect(dockerClient.removeContainer).toHaveBeenCalledWith("ci-agent-mr-123-45");
+    expect(dockerClient.createContainer).toHaveBeenCalledWith(expect.objectContaining({
+      workspaceHostPath: expected.workspaceHostPath,
+      labels: expect.objectContaining({ "ci-agent.kind": "mr" }),
+    }));
+    const creation = (dockerClient.createContainer as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(creation.labels).not.toHaveProperty("ci-agent.credential-id");
+    expect(creation.volumeMounts).not.toContainEqual(expect.objectContaining({
+      source: "/host/credentials/cred-1",
+    }));
   });
 
   /**
@@ -1033,6 +1057,31 @@ describe("startup lifecycle reconciliation credential labels", () => {
     });
     expect(JSON.parse(used.result)).not.toHaveProperty("source");
     vi.restoreAllMocks();
+  });
+
+  it("does not report credential use when startup created an unlabelled replacement", async () => {
+    const store = await storeWithLifecycle();
+    const runner = labelledRunner({ "ci-agent.credential-id": "cred_1" });
+    vi.spyOn(store, "getCredential").mockResolvedValue({
+      id: "cred_1",
+      agent: "codex",
+      method: "oauth",
+      label: "team",
+      ownerGitlabUserId: 42,
+      ownerUsername: "carol",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const inspect = vi.mocked(runner.containerLaunch);
+    inspect.mockResolvedValueOnce({
+      image: "runner:latest", running: true, labels: { "ci-agent.credential-id": "cred_1" },
+    }).mockResolvedValueOnce({ image: "runner:latest", running: true });
+
+    await reconcileOpenMergeRequestLifecycles({ store, runner, config: createConfig() });
+
+    expect(runner.ensurePersistentContainer).toHaveBeenCalledOnce();
+    expect((await store.listAuditEvents({ projectId: 123 }))
+      .some(event => event.action === "credential_used")).toBe(false);
   });
 
   it("writes no credential_used when the container carries no label", async () => {

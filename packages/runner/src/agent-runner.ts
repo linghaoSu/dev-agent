@@ -222,6 +222,8 @@ export interface PersistentContainerOptions {
   onStaleImageDeferred?: (reason: string) => void;
   dockerNetwork?: string;
   labels?: Record<string, string>;
+  /** Labels for a new container when comparison includes labels from an existing one. */
+  creationLabels?: Record<string, string>;
 }
 
 export interface RetainedContainerExecution {

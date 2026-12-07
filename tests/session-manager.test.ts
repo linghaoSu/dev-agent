@@ -791,23 +791,23 @@ describe("SessionManager runtime ownership", () => {
 
   it("mounts only the session task's agent credential dir under enforce", async () => {
     const store = new InMemoryStore();
-    // defaultAgent 是 codex，任务是 claude：调用点若误传 config.defaultAgent，
-    // legacy 下结果相同不可观测，只有 enforce 这条会红。
+    // The task selects Claude even though Codex is the deployment default.
     const task = await store.createTask({ ...createReviewInput(), agent: "claude" });
     const process = new FakeInteractiveProcess();
     const runner = { startInteractive: vi.fn(() => process) } as unknown as DockerAgentRunner;
     const sessions = createEnforceSessionManager(
       store,
-      ownCredentialSetup({
+      {
         ...createOAuthConfig(),
         defaultAgent: "codex",
+        credentialsRootHost: "/host/credentials",
         codexHome: "/run/secrets/codex-home",
         codexHomeHost: "/host/codex-home",
         claudeConfigDir: "/run/secrets/claude",
         claudeConfigHost: "/host/claude-home",
         opencodeConfigDir: "/run/secrets/opencode",
         opencodeConfigHost: "/host/opencode-home",
-      }),
+      },
       runner,
     );
 
@@ -816,7 +816,7 @@ describe("SessionManager runtime ownership", () => {
 
     const options = (runner.startInteractive as ReturnType<typeof vi.fn>).mock.calls[0]![0];
     expect(options.volumeMounts).toContainEqual({
-      source: "/host/claude-home",
+      source: `/host/credentials/${enforceCredentialId("claude")}`,
       destination: "/run/secrets/claude",
       readOnly: false,
     });

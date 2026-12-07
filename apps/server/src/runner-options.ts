@@ -186,30 +186,9 @@ export function runnerImageForAgent(config: AppConfig, agent: AgentName): string
 }
 
 export interface RunnerVolumeMountOptions {
-  /**
-   * 必填。只有收窄分支（见 credentialMountsNarrowed）决定挂哪一条；必填是为了让后续切换开关
-   * 时无需再逐个找调用点补参数。
-   */
   agent: AgentName;
-  /**
-   * 已解析凭证的注入通道。**字段存在即代表调用点已接线**：此时收窄分支严格使用
-   * `hostDir`，为 undefined 就产出零条凭证挂载，绝不回落全局目录（否则 copilot 或
-   * 目录缺失会把全局凭证挂进容器）。字段整体缺省才回落 globalCredentialHostDir，
-   * 只供尚未接线的调用点使用（控制台原生探针、无闸门的会话等）；凭证查询抛错
-   * 不再走这里，而是按「凭证门禁 / 凭证注入查询异常」重试或失败。
-   *
-   * 只在收窄分支被读；未接线的 retained 路径下整条被忽略，调用方不要据此判断
-   * 凭证是否生效。
-   */
+  /** Mount only the selected credential's host directory, when one is provided. */
   credentialInjection?: { hostDir?: string };
-  /**
-   * retained MR 容器路径。仍未接线（`credentialInjection` 缺省）的调用点即使在
-   * enforce 下也保持三目录全挂：reconciliation 只有 config.defaultAgent，与容器
-   * 真实 agent 不符时收窄会让 persistentContainerMismatchReason 的「期望挂载必须
-   * 存在」检查判定 mismatch → 重建 → 丢会话。worker 侧能拿到 task.agent 与本次
-   * 解析结果，接线后按 credentialInjection 收窄。
-   */
-  retained?: boolean;
   /**
    * 技能存储的只读挂载开关，默认 true。凭证 verify 探针传 false：那个容器只跑
    * `codex login status`，不需要任何技能。
@@ -224,42 +203,12 @@ export interface RunnerVolumeMountOptions {
   proxyTokenFile?: string;
 }
 
-/**
- * 「容器挂的是单个凭证目录，还是三目录全挂的全局 CODEX_HOME」的唯一判据。
- *
- * 读 Codex 会话历史的目录必须与这里同源（见 `codexHistoryDirForRun`）：读写分叉会让
- * native-resume 永远 not_found、promote 永远落空。P2-7 解除 retained 限制时只改这一处。
- */
-export function credentialMountsNarrowed(
-  options: { retained?: boolean; credentialInjection?: unknown },
-): boolean {
-  // retained 路径只有在调用点已接线（credentialInjection 字段存在）时才收窄，
-  // 未接线的 retained 调用点仍走全挂。
-  return options.retained !== true || options.credentialInjection !== undefined;
-}
-
 export function runnerVolumeMounts(
   config: AppConfig,
   options: RunnerVolumeMountOptions,
 ): DockerVolumeMount[] {
-  // 未接线的 retained 路径保持三目录全挂 + codex 宿主别名，
-  // 收窄条件见 credentialMountsNarrowed。
-  const narrowed = credentialMountsNarrowed(options);
-  // 字段缺省（仅未接线的调用点）回落该 agent 的全局目录。
-  const credentialHostDir = options.credentialInjection
-    ? options.credentialInjection.hostDir
-    : globalCredentialHostDir(options.agent, config);
   return [
-    ...(narrowed
-      ? [
-          ...credentialMounts(options.agent, credentialHostDir, config),
-        ]
-      : [
-          ...codexHomeMounts(config),
-          optionalMount(config.claudeConfigHost, claudeConfigDir(config), false),
-          optionalMount(config.opencodeConfigHost, opencodeConfigDir(config), false),
-          optionalMount(config.cursorConfigHost, cursorConfigDir(config), false),
-        ]),
+    ...credentialMounts(options.agent, options.credentialInjection?.hostDir, config),
     ...runnerExecutableMounts(config),
     optionalMount(config.pnpmStoreHost, pnpmStoreDir(config), false),
     // The whole skill store, read-only and constant (prompt-skill-separation
@@ -312,7 +261,7 @@ export function runnerVolumeMountsForMergeRequestLifecycle(
   return [
     // retained 容器与 reconciliation 两侧的期望集合必须一致，否则会互相把对方
     // 建的容器判为 mismatch，形成重建抖动。
-    ...runnerVolumeMounts(config, { ...options, retained: true }),
+    ...runnerVolumeMounts(config, options),
     optionalMount(mrBrowserRoot, mrBrowserRoot, false),
     ...artifactVolumeMounts(config),
     ...extra,
@@ -478,28 +427,7 @@ export function credentialContainerDir(agent: AgentName, config: AppConfig): str
   }
 }
 
-/**
- * 全局配置里该 agent 的宿主凭证目录：只剩未接线调用点（控制台原生探针、无闸门的
- * 会话等）使用；injection 查询抛错不再回落这里。
- */
-export function globalCredentialHostDir(agent: AgentName, config: AppConfig): string | undefined {
-  switch (agent) {
-    case "codex":
-      return config.codexHomeHost;
-    case "claude":
-      return config.claudeConfigHost;
-    case "opencode":
-      return config.opencodeConfigHost;
-    case "cursor":
-      return config.cursorConfigHost;
-  }
-}
-
-/**
- * 单个 agent 的凭证目录挂载，至多一条，且永不产生宿主路径别名。P2-4 会把
- * hostDir 换成按 credentialId 解析出的目录，因此这里只接受「一个宿主目录」，
- * 不感知它来自全局配置还是凭证行。一律 RW：CLI 需要回写刷新后的 token。
- */
+/** The runtime needs write access to refresh an explicitly injected credential. */
 export function credentialMounts(
   agent: AgentName,
   hostDir: string | undefined,
@@ -559,22 +487,6 @@ export function interactiveLoginEnv(agent: AgentName, config: AppConfig): Record
     CODEGRAPH_INSTALL_ENABLED: "0",
     CODEGRAPH_INIT_ENABLED: "0",
   };
-}
-
-function codexHomeMounts(config: AppConfig): DockerVolumeMount[] {
-  const source = config.codexHomeHost;
-  const destination = codexHome(config);
-  const canonicalMount = optionalMount(source, destination, false);
-  if (!canonicalMount) {
-    return [];
-  }
-  if (!source?.startsWith("/") || source === destination) {
-    return [canonicalMount];
-  }
-  return [
-    canonicalMount,
-    { source, destination: source, readOnly: false },
-  ];
 }
 
 function optionalMount(
