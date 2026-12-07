@@ -920,11 +920,7 @@ describe("task log API presentation", () => {
     }
   });
 
-  /**
-   * MR 审查/修复任务跑在留存容器里，enforce 下仍三目录全挂（收窄待 P2-7），rollout
-   * 因此落在全局 CODEX_HOME。按 credentialId 去读会让主力场景的任务详情恒空。
-   */
-  it("reads subagent threads from the global CODEX_HOME for a retained MR container under enforce", async () => {
+  it("reads scoped subagent history for a retained MR container", async () => {
     const store = new InMemoryStore();
     const task = await store.createTask({
       trigger: "MR_ASSIGNED_REVIEW",
@@ -953,16 +949,18 @@ describe("task log API presentation", () => {
     ];
     const codexHome = await mkdtemp(path.join(tmpdir(), "codex-home-"));
     const credentialsRoot = await mkdtemp(path.join(tmpdir(), "credentials-"));
-    const sessions = path.join(codexHome, "sessions", ...dayParts);
-    await mkdir(sessions, { recursive: true });
-    await writeFile(path.join(sessions, "rollout-child.jsonl"), [
-      JSON.stringify({
-        timestamp: stamp,
-        type: "session_meta",
-        payload: { id: "child-b", parent_thread_id: threadId, agent_nickname: "Hubble", agent_path: "/root/review" },
-      }),
-      JSON.stringify({ timestamp: stamp, type: "event_msg", payload: { type: "agent_message", message: "留存容器写在全局目录" } }),
-    ].join("\n"), "utf8");
+    for (const [home, message] of [[codexHome, "legacy history"], [path.join(credentialsRoot, "credx"), "scoped history"]] as const) {
+      const sessions = path.join(home, "sessions", ...dayParts);
+      await mkdir(sessions, { recursive: true });
+      await writeFile(path.join(sessions, "rollout-child.jsonl"), [
+        JSON.stringify({
+          timestamp: stamp,
+          type: "session_meta",
+          payload: { id: "child-b", parent_thread_id: threadId, agent_nickname: "Hubble", agent_path: "/root/review" },
+        }),
+        JSON.stringify({ timestamp: stamp, type: "event_msg", payload: { type: "agent_message", message } }),
+      ].join("\n"), "utf8");
+    }
 
     const app = await createEnforceServerApp({
       config: createConfig({
@@ -982,7 +980,7 @@ describe("task log API presentation", () => {
       const detail = await app.inject({ method: "GET", url: `/api/tasks/${task.id}` });
       const threads = detail.json<{ subagentThreads: Array<{ messages: Array<{ text: string }> }> }>().subagentThreads;
       expect(threads).toHaveLength(1);
-      expect(threads[0]!.messages[0]!.text).toBe("留存容器写在全局目录");
+      expect(threads[0]!.messages[0]!.text).toBe("scoped history");
     } finally {
       await app.close();
     }
