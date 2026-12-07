@@ -71,6 +71,10 @@ if [[ "${FIXTURE_AX_PLAYWRIGHT:-}" == 1 ]]; then
   test -n "${AX_ISSUE_PLAN_HOST:-}"
   install -m 0755 fixtures/docker-issue-plan/playwright-agent.mjs "$tmp/image/issue-fixture/playwright-agent"
 fi
+if [[ "${FIXTURE_AX_SCOPED_COPILOT:-}" == 1 ]]; then
+  test -n "${AX_ISSUE_PLAN_HOST:-}"
+  install -m 0755 "$fixture_source/scoped-copilot-claude.mjs" "$tmp/image/issue-fixture/scoped-copilot-claude.mjs"
+fi
 mkdir -p "$tmp/image/pty-fixture"
 if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
   install -m 0644 docker/ax-session-pty.mjs "$tmp/image/pty-fixture/ax-session-pty.mjs"

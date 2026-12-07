@@ -101,6 +101,13 @@ on:
       - 'apps/server/src/runtime/task-execution-pending.ts'
       - 'apps/server/src/proxy-task-token.ts'
       - 'apps/server/src/provider-config.ts'
+      - 'apps/server/src/provider-auth.ts'
+      - 'apps/server/src/http/provider-assembly.ts'
+      - 'apps/server/src/http/provider-proxy.ts'
+      - 'apps/server/src/http/gitlab-user-auth.ts'
+      - 'apps/server/src/http/task-session.ts'
+      - 'apps/server/src/http/ax-session-open.ts'
+      - 'apps/server/src/http/task-rerun.ts'
       - 'apps/server/src/agents/codex/gateway-options.ts'
       - 'apps/server/src/runner-options.ts'
       - 'apps/server/src/runner-route.ts'
@@ -279,6 +286,17 @@ jobs:
                 apps/server/src/session.ts apps/server/src/session-terminal-replay.ts apps/server/src/runtime/ax/session \
                 packages/runner/src/agents/codex.ts packages/runner/src/commands.ts packages/runner/src/ax/execution.ts \
                 packages/runner/src/terminal-resize.ts packages/runner/src/launch-command.ts)
+              scoped_copilot=$(path_changed fixtures/ax-controlled-rollout/scoped-copilot-session.mts \
+                fixtures/ax-controlled-rollout/scoped-copilot-claude.mjs fixtures/ax-controlled-rollout/with-control-plane.sh \
+                fixtures/docker-issue-plan/gitlab.mts apps/server/src/credential-gate.ts apps/server/src/credential-delivery.ts \
+                apps/server/src/http/provider-assembly.ts apps/server/src/http/provider-proxy.ts apps/server/src/provider-auth.ts \
+                apps/server/src/provider-config.ts apps/server/src/proxy-task-token.ts apps/server/src/http/task-session.ts \
+                apps/server/src/http/ax-session-open.ts apps/server/src/http/gitlab-user-auth.ts apps/server/src/http/task-rerun.ts \
+                apps/server/src/task-launch-request.ts \
+                apps/server/src/config.ts apps/server/src/startup-steps.ts apps/server/src/runner-route.ts apps/server/src/reporter.ts apps/server/src/worker.ts \
+                apps/server/src/runtime/ax/credentials apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts \
+                apps/server/src/runtime/ax/workspace/writer-keys.ts \
+                apps/server/src/session.ts apps/server/src/runtime/ax/session packages/runner/src/agents/claude.ts)
               playwright=$(path_changed fixtures/docker-issue-plan apps/server/src/runtime/ax/browser-artifact.ts \
                 apps/server/src/http/playwright-preview.ts \
                 apps/server/src/app.ts apps/server/src/http/task-detail.ts apps/server/src/index.ts \
@@ -312,13 +330,14 @@ jobs:
               playwright=$RUN_AX_ISSUE_PLAYWRIGHT
               incremental=$RUN_AX_INCREMENTAL_REVIEW
               native=false
+              scoped_copilot=false
               public_ask=$RUN_AX_PUBLIC_ASK
               ;;
             *) exit 1 ;;
           esac
           ordinary=data
           if [[ "$controlled" == true ]]; then ordinary=controlled; fi
-          fixtures=$(jq -cn --arg ordinary "$ordinary" --argjson issue "$issue" --argjson rebase "$rebase" --argjson playwright "$playwright" --argjson incremental "$incremental" --argjson native "$native" --argjson public_ask "$public_ask" '
+          fixtures=$(jq -cn --arg ordinary "$ordinary" --argjson issue "$issue" --argjson rebase "$rebase" --argjson playwright "$playwright" --argjson incremental "$incremental" --argjson native "$native" --argjson public_ask "$public_ask" --argjson scoped_copilot "$scoped_copilot" '
             [{name: "isolated-data-cache", scenario: $ordinary, artifact: "ax-data-cache-evidence"}]
             | if $issue then . + [{name: "isolated-issue-plan", scenario: "issue", artifact: "ax-issue-plan-evidence"}] else . end
             | if $rebase then . + [
@@ -337,6 +356,7 @@ jobs:
               ] else . end
             | if $native then . + [{name: "isolated-native-webtty", scenario: "webtty", artifact: "ax-native-webtty-evidence"}] else . end
             | if $public_ask then . + [{name: "isolated-public-ask", scenario: "public-ask", artifact: "ax-public-ask-evidence"}] else . end
+            | if $scoped_copilot then . + [{name: "isolated-ax-scoped-copilot", scenario: "scoped-copilot", artifact: "ax-scoped-copilot-evidence"}] else . end
             | {include: .}
           ')
           printf 'fixtures=%s\n' "$fixtures" >> "$GITHUB_OUTPUT"
@@ -514,6 +534,15 @@ jobs:
               grep -Fx 'WebTTY fixture: close during workspace preparation removed the exact sandbox and allowed a fresh Session' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: distinct native Session expired without manual close; original Guest exit, sandbox deletion and reservation release verified' "$receipt/native-webtty.log"
               grep -Fx 'WebTTY fixture: AX reported the missing Claude executable before readiness and removed the Session sandbox' "$receipt/native-webtty.log"
+              ;;
+            scoped-copilot)
+              node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
+              AX_ISSUE_PLAN_HOST="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")"
+              test -n "$AX_ISSUE_PLAN_HOST"
+              export AX_ISSUE_PLAN_HOST
+              FIXTURE_AX_SCOPED_COPILOT=1 bash fixtures/ax-controlled-rollout/with-control-plane.sh \
+                pnpm exec tsx fixtures/ax-controlled-rollout/scoped-copilot-session.mts | tee "$receipt/scoped-copilot.log"
+              grep -Fx 'AX scoped Copilot Worker and Session used separate tokens; exact close revoked the Session bearer' "$receipt/scoped-copilot.log"
               ;;
             issue|incremental-review|rebase|controlled-rebase|issue-playwright-publisher|issue-playwright-worker-publisher|issue-playwright-worker-cancel)
               node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
