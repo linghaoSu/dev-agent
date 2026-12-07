@@ -314,7 +314,7 @@ export async function acquireAxCredentialReservation(db: PrismaClient, input: Re
   if (input.cleanupStatus !== undefined) throw new Error("AX terminal cleanup cannot acquire a new credential reservation");
   try {
     return await db.$transaction(async (tx) => {
-      const task = await lockedTask(tx, input, true);
+      const task = await lockedTask(tx, input, true, true);
       if (!input.mrWriter && !input.issueWriter) {
         const writerKey = task.mergeRequest ? axMergeRequestWriterKey(task.project.id, task.mergeRequest.iid) : task.issue ? axIssueWorkspaceWriterKey(task.id) : undefined;
         const bindings = await tx.axCredentialReservation.findMany({ where: { taskId: input.taskId } });
@@ -576,7 +576,7 @@ export async function releaseAxWorkspaceWriter(db: PrismaClient, input: OwnedRes
  * Task fenced before its starting checkpoint. Uncertain writers stay held. */
 export async function releaseAxUnstartedCredentialReservation(db: PrismaClient, input: OwnedReservation): Promise<void> {
   await db.$transaction(async (tx) => {
-    const task = await lockedTask(tx, input);
+    const task = await lockedTask(tx, input, false, true);
     const row = await owned(tx, input);
     const state = task.runnerExecution;
     const bound = row.executionJson ? boundExecution(row.executionJson) : undefined;
@@ -668,7 +668,7 @@ export async function completeAxManualProbe(db: PrismaClient, row: Parameters<ty
   if (saved.count !== 1) throw new Error("AX manual probe completion lost its reservation");
 }
 
-async function lockedTask(tx: Prisma.TransactionClient, input: ReservationClaim, requireOpen = false) {
+async function lockedTask(tx: Prisma.TransactionClient, input: ReservationClaim, requireOpen = false, allowUnboundAppServer = false) {
   validate(input);
   if (input.session) {
     const { runtime } = await lockOwnedAxSessionRuntime(tx, { ...input, ...input.session }, requireOpen);
@@ -676,10 +676,13 @@ async function lockedTask(tx: Prisma.TransactionClient, input: ReservationClaim,
     const agentId = axSessionExecutionId(input.session.sessionId, input.session.gitlabUserId, "agent");
     const workspaceId = axSessionExecutionId(input.session.sessionId, input.session.gitlabUserId, "workspace");
     const appServerId = axSessionExecutionId(input.session.sessionId, input.session.gitlabUserId, "app-server");
-    let execution: NonNullable<ReturnType<typeof taskFromRow>["runnerExecution"]> = checkpoint;
+    let execution: ReturnType<typeof taskFromRow>["runnerExecution"] = checkpoint;
     if (input.attemptId === appServerId) {
       const guest = checkpoint.credentialGuest;
-      if (guest?.phase !== "ready" || guest.appServer?.execution.executionId !== appServerId ||
+      // Reserve before reading the shared credential snapshot. Only acquisition
+      // and unstarted cleanup may operate until the app-server request is sealed.
+      const preparing = allowUnboundAppServer && !guest?.appServer && checkpoint.phase === "prepared";
+      if (guest?.phase !== "ready" || (!preparing && guest.appServer?.execution.executionId !== appServerId) ||
           input.mrWriter || input.issueWriter) throw new Error("AX Session credential reservation requires its app-server stage");
       execution = guest.appServer;
     } else if (input.attemptId !== agentId || !(checkpoint.execution.executionId === agentId ||

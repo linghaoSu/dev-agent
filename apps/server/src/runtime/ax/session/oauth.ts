@@ -792,17 +792,15 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     const credentialGuest = checkpoint.credentialGuest;
     if (credentialGuest?.phase === "ready") {
       const appServer = credentialGuest.appServer;
-      if (appServer) {
-        if (appServer.phase !== "prepared") throw new Error("AX Session credential app-server launch is unconfirmed");
-        const attemptId = appServer.execution.executionId;
-        const reservations = await db.axCredentialReservation.findMany({
-          where: { backend: "ax", taskId: input.task.id, attemptId },
-        });
-        for (const row of reservations) await releaseAxUnstartedCredentialReservation(db, {
-          ...identity, attemptId, key: row.key, token: row.token,
-          session: { sessionId: identity.sessionId, gitlabUserId: identity.gitlabUserId },
-        });
-      }
+      if (appServer && appServer.phase !== "prepared") throw new Error("AX Session credential app-server launch is unconfirmed");
+      const attemptId = axSessionExecutionId(identity.sessionId, identity.gitlabUserId, "app-server");
+      const reservations = await db.axCredentialReservation.findMany({
+        where: { backend: "ax", taskId: input.task.id, attemptId },
+      });
+      for (const row of reservations) await releaseAxUnstartedCredentialReservation(db, {
+        ...identity, attemptId, key: row.key, token: row.token,
+        session: { sessionId: identity.sessionId, gitlabUserId: identity.gitlabUserId },
+      });
       checkpoint = await this.retireCredentialGuest(identity, checkpoint, credentialGuest);
     } else if (credentialGuest?.phase === "planned") {
       if (!substrate || await client.getTask(credentialGuest.task) || await substrate.getActor(credentialGuest.task)) {

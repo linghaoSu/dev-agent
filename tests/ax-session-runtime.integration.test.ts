@@ -188,12 +188,13 @@ integration("AX Session durable ownership", () => {
     const appRunning: RunnerExecutionCheckpoint = { ...appStarting, phase: "running", revision: 2, processId: "proc-session-1" };
     const credentialClaim = { ...owner, attemptId: executionId, session: f.identity,
       key: axNativeCredentialKey("codex", archiveBinding.credentialId) };
-    await expect(acquireAxCredentialReservation(first, credentialClaim)).rejects.toThrow("app-server stage");
+    const rowReservation = (await acquireAxCredentialReservation(first, credentialClaim))!;
+    expect(rowReservation.executionJson).toBeNull();
+    const reservation = { ...credentialClaim, token: rowReservation.token };
+    await expect(bindAxCredentialExecution(first, reservation, appPrepared.execution)).rejects.toThrow("app-server stage");
     await checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
       ...ready, revision: 3, credentialGuest: { ...bound, appServer: appPrepared },
     } });
-    const rowReservation = (await acquireAxCredentialReservation(first, credentialClaim))!;
-    const reservation = { ...credentialClaim, token: rowReservation.token };
     await expect(bindAxCredentialExecution(first, reservation, { ...appPrepared.execution, task: prepared.execution.task }))
       .rejects.toThrow("saved execution");
     await bindAxCredentialExecution(first, reservation, appPrepared.execution);
@@ -349,7 +350,7 @@ integration("AX Session durable ownership", () => {
     expect(await first.axSessionRuntime.count()).toBe(0);
   });
 
-  it("releases both prepared Guests when bootstrapping closes before StartProcess", async () => {
+  it.each(["unbound", "bound"] as const)("releases both prepared Guests and a %s reservation before StartProcess", async (binding) => {
     const f = await fixture();
     const prepared: AxSessionCheckpoint = { ...f.prepared, execution: {
       ...f.prepared.execution, executionId: axSessionExecutionId(f.session.id, 7, "agent"),
@@ -377,13 +378,15 @@ integration("AX Session durable ownership", () => {
     const appServer: RunnerExecutionCheckpoint = { ...prepared, execution: { ...prepared.execution, task: credentialRoute,
       executionId: axSessionExecutionId(f.session.id, 7, "app-server"),
     } };
-    await checkpointAxSessionRuntime(first, { ...claim, checkpoint: {
-      ...ready, revision: ready.revision + 1, credentialGuest: { ...ready.credentialGuest!, appServer },
-    } });
     const reserve = { ...claim, session: f.identity, attemptId: appServer.execution.executionId,
       key: axNativeCredentialKey("codex", "fixture-prepared-credential") };
     const reservation = (await acquireAxCredentialReservation(first, reserve))!;
-    await bindAxCredentialExecution(first, { ...reserve, token: reservation.token }, appServer.execution);
+    if (binding === "bound") {
+      await checkpointAxSessionRuntime(first, { ...claim, checkpoint: {
+        ...ready, revision: ready.revision + 1, credentialGuest: { ...ready.credentialGuest!, appServer },
+      } });
+      await bindAxCredentialExecution(first, { ...reserve, token: reservation.token }, appServer.execution);
+    }
     const g = guestFixture(appServer);
     const readGuest = vi.spyOn(g.guest, "readFile");
     const service = new AxOAuthSessions({ db: first, store: f.store, guest: g.guest,
