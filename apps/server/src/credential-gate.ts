@@ -17,6 +17,7 @@ import {
   CREDENTIAL_SCOPE_RETRY_COUNT_KEY,
   type CredentialAuditRecord,
 } from "./credential-scope.ts";
+import { CopilotCredentialUnusableError, CopilotUnreachableError, type CopilotAuthManager } from "./provider-auth.ts";
 import type { CredentialMethod, CreateAuditEventInput } from "./store.ts";
 
 /**
@@ -41,7 +42,7 @@ export type CredentialGateReason = CredentialDeniedReason | CredentialRouteDenie
 /** copilot 路由在本次启动是否真的可用。method=copilot 时才被调用。 */
 export type CopilotRouteVerdict =
   | { ok: true }
-  /** 代理令牌缺失 / 凭证密文缺失或解密失败 / 行已停用 → 不可重试 */
+  /** 凭证密文缺失或解密失败 / 行已停用 → 不可重试 */
   | { ok: false; reason: "proxy_unavailable" }
   /** GitHub 明确拒绝 → 不可重试 */
   | { ok: false; reason: "copilot_token_invalid" }
@@ -49,6 +50,20 @@ export type CopilotRouteVerdict =
   | { ok: false; reason: "copilot_unreachable" };
 
 export type CopilotRouteProbe = (input: { credentialId: string }) => Promise<CopilotRouteVerdict>;
+
+/** Validate the selected account before issuing a scoped launch token. */
+export function createCopilotRouteProbe(copilotAuth: Pick<CopilotAuthManager, "getBearerForCredential">): CopilotRouteProbe {
+  return async ({ credentialId }) => {
+    try {
+      await copilotAuth.getBearerForCredential(credentialId, { untracked: true });
+      return { ok: true };
+    } catch (error) {
+      if (error instanceof CopilotUnreachableError) return { ok: false, reason: "copilot_unreachable" };
+      if (error instanceof CopilotCredentialUnusableError) return { ok: false, reason: "proxy_unavailable" };
+      return { ok: false, reason: "copilot_token_invalid" };
+    }
+  };
+}
 
 /**
  * 闸门对调用方（worker）的唯一输出。worker 不读 retryable，只按 kind

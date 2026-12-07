@@ -1,14 +1,16 @@
 import { createSecretRedactor } from "../packages/shared/src/secret-redaction.ts";
 import type { InteractiveSessionRuntime, InteractiveSessionLaunch } from "../apps/server/src/ports/interactive-session-runtime.ts";
 import { EventEmitter } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 
-import type { AppConfig } from "../apps/server/src/config.ts";
+import { loadConfig, type AppConfig } from "../apps/server/src/config.ts";
 import {
+  createCopilotRouteProbe,
   createCredentialScopeGateRunner,
   type CredentialGateDependencies,
 } from "../apps/server/src/credential-gate.ts";
@@ -22,13 +24,20 @@ import {
   type ProxyTaskTokenService,
 } from "../apps/server/src/proxy-task-token.ts";
 import { createCopilotCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
+import { createProviderAssembly } from "../apps/server/src/http/provider-assembly.ts";
+import { COPILOT_API_BASE, CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
+import { copilotModelsForAgent } from "../apps/server/src/provider-config.ts";
 import {
   PROXY_TOKEN_CONTAINER_PATH, PROXY_TOKEN_ENV_NAME_ENV, PROXY_TOKEN_FILE_ENV, RUNNER_PROXY_TOKEN_FILE_LABEL,
 } from "../apps/server/src/proxy-token-file.ts";
 import { confirmedAxBusinessTask } from "./helpers/ax-console-session.ts";
 import { SessionManager } from "../apps/server/src/session.ts";
+import { workerCredentialHooks } from "../apps/server/src/startup-steps.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
-import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
+import { createTaskQueue } from "../apps/server/src/task-queue.ts";
+import { encrypt, parseEncryptionKey } from "../apps/server/src/token-cipher.ts";
+import { createWorkerForQueue } from "../apps/server/src/worker.ts";
+import type { DockerAgentRunner, ExecutePromptOptions } from "../packages/runner/src/index.ts";
 
 /**
  * #82 !121 评审 R2：enforce + copilot 凭证的交互会话必须用本次签发的任务级令牌
@@ -421,19 +430,115 @@ describe("#82 !121 R2：交互会话的每任务代理令牌", () => {
     vi.unstubAllGlobals();
   });
 
-  it("关掉部署级静态令牌后 enforce 会话仍能起来", async () => {
-    stubCopilotBearer();
+  it("runs a bound Worker task and signed-in session through the scoped proxy with legacy auth off", async () => {
+    const providerAuthDir = await mkdtemp(path.join(tmpdir(), "scoped-copilot-"));
+    const app = Fastify();
+    const queue = createTaskQueue(undefined);
     const store = await seedCopilotWorld();
-    const task = await store.createTask(sessionTaskInput());
+    const config = baseConfig({
+      ...oauthConfigOverrides(),
+      runnerBackend: "docker",
+      providerAuthDir,
+      providerProxyToken: undefined,
+      providerProxyLegacyToken: loadConfig({ PROVIDER_PROXY_LEGACY_TOKEN: "off" }).providerProxyLegacyToken,
+    });
+    const encryptionKey = parseEncryptionKey(config.gitlabUserTokenEncryptionKey)!;
+    const modelUpstream = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const authorization = new Headers(init?.headers).get("authorization");
+      if (url === "https://api.github.com/copilot_internal/v2/token") {
+        expect(authorization).toBe("token synthetic-scoped-login");
+        return Response.json({ token: "synthetic-scoped-bearer", expires_at: Math.floor(Date.now() / 1000) + 1800 });
+      }
+      expect(authorization).toBe("Bearer synthetic-scoped-bearer");
+      if (url === `${COPILOT_API_BASE}/models`) {
+        return Response.json({ data: [...copilotModelsForAgent("codex"), ...copilotModelsForAgent("claude")].map(id => ({ id })) });
+      }
+      expect([`${COPILOT_API_BASE}/v1/responses`, `${COPILOT_API_BASE}/v1/messages`]).toContain(url);
+      return Response.json({ reply: "synthetic-scoped-response" });
+    });
+    const copilotAuth = new CopilotAuthManager({ dir: providerAuthDir, store, encryptionKey, fetcher: modelUpstream });
+    const probe = vi.spyOn(copilotAuth, "getBearerForCredential");
+    const gates = workerCredentialHooks({ ...gateDeps(store), copilotRoute: createCopilotRouteProbe(copilotAuth) });
     const tokens = createProxyTaskTokenService(store);
-    const runner = interactiveRunner();
+    const credentialDelivery = createCopilotCredentialDelivery({ tokens, config });
+    const requestCopilot = (endpoint: "responses" | "messages", token: string) => app.inject({
+      method: "POST", url: `/proxy/copilot/v1/${endpoint}`, headers: { authorization: `Bearer ${token}` }, payload: {},
+    });
+    const sessionRunner = interactiveRunner();
+    const sessions = new SessionManager(store, config, sessionRunner, undefined,
+      gates.resolveCredentialAttribution, gates.credentialScopeGate, credentialDelivery);
+    const executePrompt = vi.fn(async ({ env }: ExecutePromptOptions) => {
+      const response = await requestCopilot("responses", env!.OPENAI_API_KEY!);
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ reply: "synthetic-scoped-response" });
+      return 0;
+    });
+    const worker = createWorkerForQueue({
+      config, store, queue, credentialDelivery, ...gates,
+      runner: { ...sessionRunner, executePrompt, checkAuth: vi.fn(async () => 0) } as DockerAgentRunner,
+    });
+    const sessionInput = sessionTaskInput();
+    const taskInput = {
+      trigger: "SESSION_ASK" as const,
+      agent: "codex" as const,
+      project: sessionInput.project,
+      triggerActor: sessionInput.triggerActor,
+      payload: sessionInput.payload,
+      command: { kind: "ask" as const, message: "status?" },
+    };
+    const task = await store.createTask(taskInput);
+    const session = await store.createTask(sessionInput);
+    const unboundProject = { id: 456, pathWithNamespace: "unbound/project" };
+    const unboundTask = await store.createTask({ ...taskInput, project: unboundProject });
+    const unboundSession = await store.createTask({ ...sessionTaskInput(), project: unboundProject });
 
-    await sessionsFor(store, runner, tokens, { providerProxyLegacyToken: false }).open(task);
+    vi.stubGlobal("fetch", modelUpstream);
+    try {
+      await writeFile(path.join(providerAuthDir, "proxy-token"), STATIC_TOKEN);
+      await store.updateCredential(CREDENTIAL_ID, { encryptedMaterial: Buffer.from(encrypt("synthetic-scoped-login", encryptionKey)) });
+      await createProviderAssembly({
+        fastify: app, config, store, credentialDelivery, injectedCopilotAuth: copilotAuth,
+        modelUpstream: { fetch: modelUpstream, redactionSecrets: [] },
+      });
+      expect(config.providerProxyToken).toBeUndefined();
+      expect((await requestCopilot("responses", STATIC_TOKEN)).statusCode).toBe(401);
+      expect(modelUpstream).not.toHaveBeenCalled();
 
-    expect(interactiveCall(runner)!.env.ANTHROPIC_AUTH_TOKEN)
-      .toMatch(new RegExp(`^${PROXY_TASK_TOKEN_PREFIX}`));
+      await worker.processTask(task.id);
+      expect(executePrompt).toHaveBeenCalledOnce();
+      expect((await store.getTask(task.id))?.status).toBe("COMPLETED");
 
-    vi.unstubAllGlobals();
+      await sessions.open(session);
+      const socket = new FakeSocket();
+      await sessions.attach(session.id, oauthUser(7, "alice"), socket as never);
+      expect(socket.close).not.toHaveBeenCalled();
+      const injected = interactiveCall(sessionRunner)!.env.ANTHROPIC_AUTH_TOKEN!;
+      expect(await tokens.resolve(injected)).toEqual({ taskId: session.id, credentialId: CREDENTIAL_ID });
+      const response = await requestCopilot("messages", injected);
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ reply: "synthetic-scoped-response" });
+      expect(probe.mock.calls.filter(([, options]) => options?.untracked)).toEqual([
+        [CREDENTIAL_ID, { untracked: true }], [CREDENTIAL_ID, { untracked: true }],
+      ]);
+
+      const callsBeforeDenial = modelUpstream.mock.calls.length;
+      await worker.processTask(unboundTask.id);
+      expect((await store.getTask(unboundTask.id))?.status).toBe("BLOCKED_AUTH");
+      expect(executePrompt).toHaveBeenCalledOnce();
+      await sessions.open(unboundSession);
+      const deniedSocket = new FakeSocket();
+      await sessions.attach(unboundSession.id, oauthUser(7, "alice"), deniedSocket as never);
+      expect(deniedSocket.close).toHaveBeenCalledWith(4409, expect.any(String));
+      expect(sessionRunner.startInteractive).toHaveBeenCalledOnce();
+      expect(modelUpstream).toHaveBeenCalledTimes(callsBeforeDenial);
+    } finally {
+      vi.unstubAllGlobals();
+      await sessions.close(session.id);
+      await sessions.close(unboundSession.id);
+      await queue.close();
+      await app.close();
+      await rm(providerAuthDir, { recursive: true, force: true });
+    }
   });
 
   it("refuses to start a bound Copilot session without a token issuer", async () => {
