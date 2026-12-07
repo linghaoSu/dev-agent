@@ -28,10 +28,11 @@ export interface GitCredentialRouteInput {
  * push. `authenticateUserId` refreshes near-expiry tokens behind the same
  * per-user lock every other caller uses.
  *
- * The grant only says "task X may act as user Y"; this route re-checks both
- * against the task row so a grant outlives neither its run nor a change of
- * actor. Every failure is a bare status with no detail: the caller is an
- * askpass script that falls back to the launch-time token either way.
+ * A Task grant is checked against its business run and actor. An interactive
+ * grant follows the exact open AX Session, its current owner and its saved
+ * GitLab repository paths. GitLab still enforces the returned OAuth scope.
+ * The older Task helper has its existing launch-token fallback. The Session
+ * helper requires a successful exchange.
  */
 export function registerGitCredentialRoute(fastify: FastifyInstance, input: GitCredentialRouteInput): void {
   const key = input.key;
@@ -75,7 +76,7 @@ export function registerGitCredentialRoute(fastify: FastifyInstance, input: GitC
     } catch {
       return reply.code(503).send({ error: "GitLab authentication is temporarily unavailable" });
     }
-    if (!user || !input.hasWriteScope(user) || (sessionGrant &&
+    if (!user || (!input.hasWriteScope(user) && !(sessionGrant && user.scopes.includes("read_repository"))) || (sessionGrant &&
         (user.id !== sessionGrant.gitlabUserId || !await input.hasDeveloperAccess?.(user, sessionGrant.projectId)))) {
       return reply.code(403).send({ error: "Actor GitLab authorization is unavailable" });
     }

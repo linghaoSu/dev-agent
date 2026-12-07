@@ -627,6 +627,7 @@ describe("runner commands", () => {
       "#!/bin/sh",
       `PATH=${bin}:$PATH`,
       "export PATH",
+      'if [ -n "${FIXTURE_GIT_URL:-}" ]; then printf "url=%s\\n\\n" "$FIXTURE_GIT_URL" | git -c credential.useHttpPath=true -c credential.helper= credential fill; exit "$?"; fi',
       'printf "user=%s\\n" "$("$GIT_ASKPASS" "Username for \'https://gitlab.example\': ")"',
       'printf "pass=%s\\n" "$("$GIT_ASKPASS" "Password for \'https://oauth2@gitlab.example\': ")"',
     ].join("\n"));
@@ -677,6 +678,17 @@ describe("runner commands", () => {
     for (const gitlabUrl of ["https://gitlab.example:443", "https://GitLab.Example/", "HTTPS://gitlab.example:443/root"]) {
       expect(run({ ...grantEnv, GITLAB_URL: gitlabUrl })).toBe("user=oauth2\npass=fresh-token\n");
     }
+
+    const scopedEnv = { ...grantEnv, GITLAB_URL: "https://gitlab.example/self-hosted/",
+      CI_AGENT_GIT_CREDENTIAL_GRANT: "ci-agent-session-git-grant",
+      FIXTURE_GIT_URL: "https://gitlab.example/self-hosted/org/project.git" };
+    writeStub("curl", `printf '%s\\n' "$@" > ${curlLog}\nprintf 'fresh-session-token 200'`);
+    const credential = run(scopedEnv);
+    expect(credential).toContain("username=oauth2");
+    expect(credential).toContain("password=fresh-session-token");
+    expect(readFileSync(curlLog, "utf8")).toContain("X-CI-Agent-Git-Repository: org/project");
+    writeStub("curl", "exit 22");
+    expect(() => run(scopedEnv)).toThrow();
 
     rmSync(curlLog, { force: true });
     writeStub("curl", `touch ${curlLog}\nprintf fresh-token`);
