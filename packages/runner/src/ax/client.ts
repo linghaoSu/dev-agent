@@ -27,6 +27,8 @@ const actorStates = ["ACTOR_STATE_RESUMING", "ACTOR_STATE_RUNNING", "ACTOR_STATE
   "ACTOR_STATE_PAUSING", "ACTOR_STATE_PAUSED", "ACTOR_STATE_CRASHED", "ACTOR_STATE_DELETING", "ACTOR_STATE_REVERTING"] as const;
 const assignmentObservations = ["assigned", "none-observed", "unknown"] as const;
 export interface AxBackendObservation {
+  /** A legacy Task did not pin its Actor. Its same-name fields are diagnostic only. */
+  actorIdentity: "pinned" | "unknown";
   actorUid: string;
   actorState: (typeof actorStates)[number];
   assignment: (typeof assignmentObservations)[number];
@@ -38,7 +40,7 @@ export interface AxBackendObservation {
 export interface AxTask {
   apiVersion: "ax.io/v1alpha1";
   kind: "Task";
-  metadata: AxTaskRef;
+  metadata: AxTaskRef & { creationTimestamp?: { seconds?: string; nanos?: number } };
   spec: {
     image: string;
     command: string[];
@@ -55,6 +57,7 @@ export interface AxTask {
     pinnedActorTemplateUid?: string;
   };
   status?: {
+    id?: string;
     phase?: string;
     actor?: string;
     conditions?: Array<{ type: string; status: string; reason?: string; message?: string }>;
@@ -145,14 +148,28 @@ export class AxClient {
   }
 
   /** Read the current Actor diagnostic through AX Control's existing identity. This is not a stop receipt. */
-  async observeTaskBackend(ref: AxTaskRef, signal?: AbortSignal): Promise<AxBackendObservation | undefined> {
+  async observeTaskBackend(expected: Pick<AxTask, "metadata" | "status">, signal?: AbortSignal): Promise<AxBackendObservation | undefined> {
+    const { name, atespace } = expected.metadata;
+    const ref = { name, atespace };
     validateAxTaskRef(ref);
+    const taskId = expected.status?.id;
+    const created = expected.metadata.creationTimestamp;
+    if (!taskId || !created?.seconds || !Number.isInteger(created.nanos)) return;
     const metadata = new grpc.Metadata();
     const nonce = randomUUID();
     metadata.set("x-ci-ax-backend-observation", nonce);
-    const task = await unaryRpc<AxTask>(this.client, this.service.GetTask!, ref, { timeoutMs: this.timeoutMs, signal, metadata });
-    if (task.metadata.name !== ref.name || task.metadata.atespace !== ref.atespace ||
-        task.status?.phase !== "Suspended" || task.status.actor !== ref.name) return;
+    metadata.set("x-ci-ax-backend-task-id", taskId);
+    metadata.set("x-ci-ax-backend-task-created", `${created.seconds}:${created.nanos}`);
+    let task: AxTask;
+    try {
+      task = await unaryRpc<AxTask>(this.client, this.service.GetTask!, ref, { timeoutMs: this.timeoutMs, signal, metadata });
+    } catch (error) {
+      if (hasCode(error, grpc.status.NOT_FOUND)) return;
+      throw error;
+    }
+    if (task.metadata.name !== name || task.metadata.atespace !== atespace ||
+        !isDeepStrictEqual(task.metadata.creationTimestamp, created) || task.status?.id !== taskId ||
+        task.status.pinnedActorUid !== expected.status?.pinnedActorUid || task.status.phase !== "Suspended" || task.status.actor !== name) return;
     const observed = task.status.conditions?.filter(condition => condition.type === "BackendActorObservation");
     const condition = observed?.[0];
     const prefix = `${nonce}\n`;
@@ -160,12 +177,15 @@ export class AxClient {
         !condition.message?.startsWith(prefix) || condition.message.length > 512) return;
     let value: Partial<AxBackendObservation> | null;
     try { value = JSON.parse(condition.message.slice(prefix.length)); } catch { return; }
-    if (!value || !isNonZeroAxUuid(value.actorUid) || (task.status.pinnedActorUid && task.status.pinnedActorUid !== value.actorUid) ||
+    const pinned = task.status.pinnedActorUid;
+    if (!value || !isNonZeroAxUuid(value.actorUid) ||
+        (pinned ? value.actorIdentity !== "pinned" || value.actorUid !== pinned
+          : value.actorIdentity !== "unknown" || value.assignment !== "unknown") ||
         !value.actorState || !actorStates.includes(value.actorState) || !value.assignment || !assignmentObservations.includes(value.assignment) ||
         typeof value.externalSnapshot !== "boolean" || typeof value.localSnapshot !== "boolean" ||
         typeof value.snapshotInProgress !== "boolean") return;
-    const { actorUid, actorState, assignment, externalSnapshot, localSnapshot, snapshotInProgress } = value;
-    return { actorUid, actorState, assignment, externalSnapshot, localSnapshot, snapshotInProgress };
+    const { actorIdentity, actorUid, actorState, assignment, externalSnapshot, localSnapshot, snapshotInProgress } = value;
+    return { actorIdentity, actorUid, actorState, assignment, externalSnapshot, localSnapshot, snapshotInProgress };
   }
 
   /** Recover an uncertain create by querying the same name, never by renaming. */
