@@ -12,12 +12,12 @@ describe("AX Codex Session app-server lifecycle", () => {
       const descriptor = path.join(root, "socket.json");
       await writeFile(server, `#!${process.execPath}
 import { createServer } from "node:net";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 const socketPath = process.argv.at(-1).slice("unix://".length);
 const listener = createServer(client => client.end(process.env.OPENAI_API_KEY));
 listener.listen(socketPath);
 process.on("SIGTERM", () => {
-  writeFileSync(process.env.TEST_SESSION_RECEIPT, "server stopped");
+  if (existsSync(process.env.TEST_SESSION_CLIENT)) writeFileSync(process.env.TEST_SESSION_RECEIPT, "server stopped");
   listener.close();
 });
 `, { mode: 0o700 });
@@ -25,7 +25,9 @@ process.on("SIGTERM", () => {
 import { createConnection } from "node:net";
 import { writeFileSync } from "node:fs";
 import { once } from "node:events";
-if (process.env.OPENAI_API_KEY) process.exit(1);
+if (process.env.OPENAI_API_KEY || process.env.HOME === process.cwd() ||
+    process.env.CODEX_HOME !== process.env.HOME + "/.codex" ||
+    process.env.XDG_CONFIG_HOME !== process.env.HOME + "/.config") process.exit(1);
 const socketPath = process.env.CI_AGENT_AX_CODEX_SOCKET.slice("unix://".length);
 const client = createConnection(socketPath);
 const chunks = [];
@@ -37,7 +39,7 @@ writeFileSync(process.env.TEST_SESSION_CLIENT, socketPath);
       const result = await runAxCodexSession({
         executable: server, terminalCommand: [process.execPath, "--input-type=module", "-e", terminal],
         cwd: root, descriptorPath: descriptor,
-        env: { ...process.env, OPENAI_API_KEY: "synthetic-model-proof",
+        env: { ...process.env, HOME: root, OPENAI_API_KEY: "synthetic-model-proof",
           TEST_SESSION_RECEIPT: path.join(root, "receipt"), TEST_SESSION_CLIENT: path.join(root, "client") },
       });
       expect(result).toBe(0);

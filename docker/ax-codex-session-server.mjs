@@ -68,7 +68,11 @@ export async function runAxCodexSession({ executable, overrides = [], terminalCo
     await writeFile(descriptorPath, JSON.stringify({ socketPath, pid: server.child.pid }), { flag: "wx", mode: 0o600 });
     descriptorWritten = true;
 
-    const terminalEnv = { ...env, CODEX_HOME: terminalHome, CI_AGENT_AX_CODEX_SOCKET: socketUrl };
+    const terminalEnv = {
+      ...env, HOME: terminalHome, CODEX_HOME: path.join(terminalHome, ".codex"),
+      XDG_CONFIG_HOME: path.join(terminalHome, ".config"), XDG_DATA_HOME: path.join(terminalHome, ".local/share"),
+      CI_AGENT_AX_CODEX_SOCKET: socketUrl,
+    };
     for (const key of ["CODEX_API_KEY", "OPENAI_API_KEY", "OPENAI_ACCESS_TOKEN", "CODEX_ACCESS_TOKEN"]) delete terminalEnv[key];
     terminal = launch(terminalCommand[0], terminalCommand.slice(1), { cwd, env: terminalEnv, stdio: "inherit" });
     const ended = await Promise.race([
@@ -91,7 +95,8 @@ export async function runAxCodexSession({ executable, overrides = [], terminalCo
       try {
         if (descriptorWritten) await rm(descriptorPath, { force: true });
       } finally {
-        await Promise.all([stop(terminal), stop(server)]);
+        await stop(terminal);
+        await stop(server);
         await rm(directory, { recursive: true, force: true });
       }
     } finally {
