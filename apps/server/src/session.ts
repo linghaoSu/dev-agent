@@ -615,7 +615,7 @@ export class SessionManager {
                 // No credential id / label / owner in this line: it is visible to
                 // project REPORTER+, and the same open's attribution log already
                 // carries the credential identity for anyone allowed to see it.
-                ? "does not have the credential selected for this session"
+                ? (actualCredentialId ? "was initialised with a different credential; this session resolved another one" : "has no credential label")
                 : undefined;
     if (reason) {
       await this.store.addLog(

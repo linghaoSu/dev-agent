@@ -19,7 +19,7 @@ import {
   type CredentialDelivery,
 } from "../apps/server/src/credential-delivery.ts";
 import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
-import { enforceSessionGate, ownCredentialSetup } from "./helpers/enforce-fixture.ts";
+import { enforceCredentialId, enforceSessionGate, ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import { createCredentialScopeGateRunner, type CredentialScopeGateRunner } from "../apps/server/src/credential-gate.ts";
 import { createCredentialResolverCache } from "../apps/server/src/credential-resolver.ts";
 import { InMemoryStore, type RunPreferenceScope } from "../apps/server/src/store.ts";
@@ -1044,6 +1044,10 @@ describe("SessionManager runtime ownership", () => {
     const process = new FakeInteractiveProcess();
     const runner = {
       startInteractive: vi.fn(() => process),
+      containerLaunch: vi.fn(async () => ({
+        image: "runner:latest", agent: "codex", running: true,
+        labels: { "ci-agent.credential-id": enforceCredentialId("codex") },
+      })),
     } as unknown as DockerAgentRunner;
     const sessions = createEnforceSessionManager(store, createConfig(), runner) as SessionManager & SessionRuntime;
 
@@ -1197,7 +1201,10 @@ describe("SessionManager runtime ownership", () => {
     const matching = await store.createTask({ ...createReviewInput(), agent: "codex" });
     const matchingRunner = {
       startInteractive: vi.fn(() => new FakeInteractiveProcess()),
-      containerLaunch: vi.fn(async () => ({ image: "runner:latest", agent: "codex", running: true })),
+      containerLaunch: vi.fn(async () => ({
+        image: "runner:latest", agent: "codex", running: true,
+        labels: { "ci-agent.credential-id": enforceCredentialId("codex") },
+      })),
     } as unknown as DockerAgentRunner;
     await createEnforceSessionManager(store, createConfig(), matchingRunner).open(matching);
     expect(matchingRunner.startInteractive).toHaveBeenCalledWith(
