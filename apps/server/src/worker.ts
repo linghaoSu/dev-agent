@@ -1479,7 +1479,7 @@ export class Worker {
           ...providerConfigInput(
             this.config,
             () => this.copilotBearerUsable(),
-            () => this.copilotCatalogIds(routableCredential?.credentialId),
+            () => this.copilotCatalog(routableCredential?.credentialId),
             { store: this.store },
           ),
           // 2.9: a rollout AX run calls back through PUBLIC_BASE_URL (Copilot and gateway proxies alike).
@@ -1735,7 +1735,7 @@ export class Worker {
                 providerConfigInput(
                   this.config,
                   () => this.copilotBearerUsable(),
-                  () => this.copilotCatalogIds(),
+                  () => this.copilotCatalog(),
                   { store: this.store },
                 ),
                 executionTask.agent,
@@ -3208,7 +3208,7 @@ export class Worker {
    * disconnect performed by the API process against the shared directory.
    */
   /**
-   * Copilot's catalog ids for the launch preflight, or `undefined` when the
+   * Copilot's catalog for the launch preflight, or `undefined` when the
    * catalog cannot be read. Failures resolve rather than throw: an unreachable
    * GitHub must not block a launch whose model was fine yesterday.
    */
@@ -3219,14 +3219,14 @@ export class Worker {
     );
   }
 
-  private async copilotCatalogIds(credentialId?: string): Promise<string[] | undefined> {
+  private async copilotCatalog(credentialId?: string) {
     // Held so the account-scoped catalog TTL survives across task starts.
     this.catalogManager ??= new CopilotAuthManager({
       dir: this.config.providerAuthDir,
       store: this.store,
       encryptionKey: parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey),
     });
-    return this.catalogManager.catalogIdsForLaunch(credentialId);
+    return this.catalogManager.catalogForLaunch(credentialId);
   }
 
   private async copilotBearerUsable(): Promise<CopilotBearerCheck> {

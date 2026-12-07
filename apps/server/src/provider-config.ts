@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { modelInjection } from "@ci-agent/runner";
 
-import { ProviderAuthError, isProviderConfigurableAgent, type ProviderConfigurableAgent, type ProviderName } from "./provider-auth.ts";
+import { ProviderAuthError, isProviderConfigurableAgent, type CopilotCatalogModel, type ProviderConfigurableAgent, type ProviderName } from "./provider-auth.ts";
 import {
   PROXY_TOKEN_CONTAINER_PATH,
   PROXY_TOKEN_ENV_NAME_ENV,
@@ -65,9 +65,8 @@ const DEFAULT_SELECTION: ProviderSelection = { codex: "default", claude: "defaul
 const CODEX_PROVIDER_ID = "ci_agent_copilot";
 
 /**
- * Copilot's /chat/completions catalog uses plain OpenAI ids; Codex's own
- * default (`gpt-5.x-codex`) is not served there, so the override pins a
- * catalog model.
+ * Codex uses the Copilot catalog's model ids. Keep the default and the
+ * configured binding explicit when selecting the Responses endpoint.
  */
 const CODEX_COPILOT_DEFAULT_MODEL = "gpt-5";
 
@@ -276,14 +275,14 @@ export interface ProviderConfigInput {
    */
   checkCopilotBearer?: () => Promise<CopilotBearerCheck>;
   /**
-   * Copilot's model catalog ids, for the launch preflight. Resolving to
+   * Copilot's model catalog, for the launch preflight. Resolving to
    * `undefined` means the catalog is UNKNOWN (GitHub outage, no manager
    * handy) — validation is skipped then, because refusing to launch on a
    * missing catalog would turn a GitHub hiccup into a failed task.
    * An empty array is a successful read with no usable models, and rejects
    * the launch. It must never be converted into the unknown state.
    */
-  copilotCatalogIds?: () => Promise<string[] | undefined>;
+  copilotCatalog?: () => Promise<CopilotCatalogModel[] | undefined>;
   /**
    * Where to read the system-scoped run preference from, when this deployment
    * has one. Absent means "files only", which is what every existing caller
@@ -307,7 +306,7 @@ export function legacyCopilotProxyToken(config: Pick<AppConfig, "providerProxyLe
 export function providerConfigInput(
   config: AppConfig,
   checkCopilotBearer?: () => Promise<CopilotBearerCheck>,
-  copilotCatalogIds?: () => Promise<string[] | undefined>,
+  copilotCatalog?: () => Promise<CopilotCatalogModel[] | undefined>,
   systemPreference?: SystemPreferenceSource,
 ): ProviderConfigInput {
   return {
@@ -319,7 +318,7 @@ export function providerConfigInput(
     // that 401 on every inference call.
     proxyToken: legacyCopilotProxyToken(config),
     ...(checkCopilotBearer ? { checkCopilotBearer } : {}),
-    ...(copilotCatalogIds ? { copilotCatalogIds } : {}),
+    ...(copilotCatalog ? { copilotCatalog } : {}),
     ...(systemPreference ? { systemPreference } : {}),
   };
 }
@@ -871,7 +870,7 @@ async function launchFor(
   const overrides = providerModelMapping && isProviderConfigurableAgent(agent)
     ? { [agent]: providerModelMapping }
     : await getCopilotModelSelection(input);
-  const catalogIds = await input.copilotCatalogIds?.();
+  const catalog = await input.copilotCatalog?.();
   // 每任务令牌覆盖部署级静态令牌；两者皆无时只可能发生在 taskProxyTokenExpected
   // 为真（调用方已确认本次签得出令牌）的路径上，由调用方在拿到签发结果后收口。
   const proxyToken = input.taskProxyToken ?? input.proxyToken;
@@ -883,7 +882,7 @@ async function launchFor(
   const gateway = getGateway<CopilotGatewayInput, ProviderLaunchResult>("copilot")!;
   const launch = gateway.launch(
     { agent: agent as AgentName, model: "", effort },
-    { resolved, agent, overrides, catalogIds, proxyBaseUrl: input.proxyBaseUrl, proxyToken, deliverFile, effort },
+    { resolved, agent, overrides, catalog, proxyBaseUrl: input.proxyBaseUrl, proxyToken, deliverFile, effort },
   );
   return { ...launch, ...preferenceState };
 }
@@ -897,7 +896,7 @@ interface CopilotGatewayInput {
   resolved: ResolvedLaunchProvider;
   agent: string;
   overrides: CopilotModelOverrides;
-  catalogIds: string[] | undefined;
+  catalog: CopilotCatalogModel[] | undefined;
   proxyBaseUrl: string;
   proxyToken: string | undefined;
   deliverFile: boolean;
@@ -916,10 +915,11 @@ const copilotGatewayProfile: GatewayProfile<CopilotGatewayInput, ProviderLaunchR
   supportsAgent: (agent) => agent === "claude" || agent === "codex",
   launch(ctx, input) {
     const proxyUrl = `${input.proxyBaseUrl}/proxy/copilot`;
+    const catalogIds = input.catalog?.map(model => model.id);
     if (input.agent === "claude") {
       const env = { ...CLAUDE_COPILOT_MODELS, ...(input.overrides.claude ?? {}) };
       for (const model of new Set(Object.values(env))) {
-        assertModelInCopilotCatalog(model, input.catalogIds);
+        assertModelInCopilotCatalog(model, catalogIds);
       }
       return {
         resolved: input.resolved,
@@ -939,7 +939,15 @@ const copilotGatewayProfile: GatewayProfile<CopilotGatewayInput, ProviderLaunchR
       };
     }
     const codexModel = input.overrides.codex?.model ?? CODEX_COPILOT_DEFAULT_MODEL;
-    assertModelInCopilotCatalog(codexModel, input.catalogIds);
+    assertModelInCopilotCatalog(codexModel, catalogIds);
+    const endpoints = input.catalog?.find(model => model.id === codexModel)?.supportedEndpoints
+      ?.map(endpoint => endpoint.replace(/\/+$/, ""));
+    const responsesBase = !endpoints?.length || endpoints.includes("/responses") ? proxyUrl
+      : endpoints.includes("/v1/responses") ? `${proxyUrl}/v1` : undefined;
+    if (!responsesBase) {
+      throw new ProviderAuthError(400,
+        `Copilot 模型 ${codexModel} 不提供 Responses 接口，当前 Codex 无法使用。请在设置页「模型映射」中选择支持 Responses 的模型。`);
+    }
     return {
       resolved: input.resolved,
       model: codexModel,
@@ -955,8 +963,8 @@ const copilotGatewayProfile: GatewayProfile<CopilotGatewayInput, ProviderLaunchR
           ...(ctx.effort ? [`model_reasoning_effort=${ctx.effort}`] : []),
           `disable_response_storage=true`,
           `model_providers.${CODEX_PROVIDER_ID}.name=GitHub Copilot (via CI Agent proxy)`,
-          `model_providers.${CODEX_PROVIDER_ID}.base_url=${proxyUrl}`,
-          `model_providers.${CODEX_PROVIDER_ID}.wire_api=chat`,
+          `model_providers.${CODEX_PROVIDER_ID}.base_url=${responsesBase}`,
+          `model_providers.${CODEX_PROVIDER_ID}.wire_api=responses`,
           `model_providers.${CODEX_PROVIDER_ID}.requires_openai_auth=true`,
         ],
         extraArgs: [],
