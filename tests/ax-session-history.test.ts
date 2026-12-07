@@ -6,17 +6,17 @@ import { codexBridgeBindingHash } from "../packages/runner/src/codex-controlled-
 import { prepareControlledRuntime, type ControlledRuntimeRecord } from "../apps/server/src/task-control-runtime.ts";
 import { taskControlHash } from "../apps/server/src/task-control.ts";
 import { syntheticBirth, syntheticIsolationPolicy, syntheticIsolationRecord } from "./helpers/controlled-runtime-fixture.ts";
-import { axHistorySecrets, prepareAxSessionHistory } from "../apps/server/src/runtime/ax/session/history.ts";
+import { axHistorySecrets, prepareAxSessionHistory, readAxExecutionSessionHistory } from "../apps/server/src/runtime/ax/session/history.ts";
 
 const hash = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
 const synthetic = (name: string) => ["fixture", name, "1234567890"].join("-");
-function fixture() {
+function fixture(command?: string[]) {
   const source: Task = { id: "business-task", agent: "codex", status: "COMPLETED", trigger: "SLASH_FIX", dedupeKey: "test", createdAt: "2026-10-02T00:00:00Z",
     project: { id: 1, pathWithNamespace: "test/project" }, issue: { iid: 2 }, headSha: "b".repeat(40), generation: 1,
     workspacePath: "/workspace/source", triggerActor: { gitlabUserId: 7, username: "alice" },
     payload: { providerResolved: { actual: "default", credentialId: "credential-a" } } };
   const secret = synthetic("old");
-  const request = { version: 1, executionId: "agent-business-1", cwd: source.workspacePath,
+  const request = { version: 1, executionId: "agent-business-1", cwd: source.workspacePath, command,
     env: { CI_AGENT_RUNNER_AGENT: "codex", GITLAB_TOKEN: secret },
     files: [{ path: ".codex/auth.json", content: Buffer.from(JSON.stringify({ tokens: { refresh_token: synthetic("refresh") } })).toString("base64") }] };
   const raw = JSON.stringify(request);
@@ -185,6 +185,29 @@ describe("AX Codex history handoff", () => {
       ciAgent: { taskId: f.source.id, credentialId: "credential-a", gitlabUserId: 7, agentSessionId: "user-session", headSha: f.source.headSha } });
     expect(context.payload.cwd).toBe(f.input.workspace);
     expect(f.source).toEqual(before);
+  });
+
+  it.each([
+    { appServer: true, userSession: true, status: "resumed" },
+    { appServer: false, userSession: true, status: "fresh" },
+    { appServer: true, userSession: false, status: "fresh" },
+  ])("archives app-server root history only for the sealed user Session ($appServer/$userSession)", async ({ appServer, userSession, status }) => {
+    const f = fixture(appServer ? ["node", "/opt/ci-agent/ax-codex-session-server.mjs"] : ["codex"]);
+    f.manifest.files = [
+      f.rollout("app-server-thread", "2026-10-02T00:00:00Z", "native terminal reply", { source: "vscode" }),
+      f.rollout("subagent", "2026-10-02T00:01:00Z", "subagent reply", { source: { subagent: "review" } }),
+    ];
+    const history = await readAxExecutionSessionHistory({
+      guest: f.input.guest, task: f.source, execution: f.execution, exitCode: 0,
+      sourceWorkspace: f.source.workspacePath!, workspace: f.input.workspace,
+      credentialId: f.input.credentialId, currentSecrets: [],
+      ...(userSession ? { sessionId: f.input.sessionId, gitlabUserId: f.input.gitlabUserId } : {}),
+    });
+    expect(history.status).toBe(status);
+    if (history.status === "resumed") {
+      expect(history.sessionId).toBe("app-server-thread");
+      expect(history.files[0]?.content.toString()).toContain("native terminal reply");
+    }
   });
 
   it("reads the confirmed native agent result after postflight replaces the checkpoint without changing the source Task", async () => {
