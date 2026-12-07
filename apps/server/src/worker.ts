@@ -27,7 +27,7 @@ import { applyTaskPrecheck, runLaneTask, type LaneTaskRunnerDeps } from "./lane-
 import type { AgentInputWriter, AgentMainRoundInput, AgentRoundOutcome, AgentRoundRunner, AgentTaskContext, AgentTaskHandler } from "./ports/task-handler.ts";
 import type { PreparedProjectPlatformInputs } from "./ports/project-platform-input.ts";
 import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./agents/codex/session-history.ts";
-import { decideRunnerRoute, hasControlledAxRolloutRoute, isAxMergeRequestAsk, payloadWithRunnerRoute, savedRunnerRoute, type RunnerRoute } from "./runner-route.ts";
+import { decideRunnerRoute, hasAxRecord, hasControlledAxRolloutRoute, isAxMergeRequestAsk, payloadWithRunnerRoute, savedRunnerRoute, type RunnerRoute } from "./runner-route.ts";
 import { backendSupport } from "./trigger-backend-support.ts";
 import { mergeRunnerContextReusePayload, NATIVE_RESUME_FALLBACK_PREFIX, runnerContextReuseFromPayload, type NativeResumeStatus, type PlanRevisionContext, type ResolvedPlanRevisionContext, type ResolvedRunnerContextReuse, type RunnerContextReuse } from "./context-reuse.ts";
 import type { GitLabContextProviderLike } from "./gitlab-context.ts";
@@ -2945,9 +2945,13 @@ export class Worker {
       }
     }
     await sweepAfterRun();
+    // Reportless project handlers have no report-settlement step to release a fresh, fully exited run.
+    const completedProjectTask = admitted.agentHandler?.workspace === "platform" && admitted.agentHandler.reportsToGitLab === false &&
+      task.status === "PENDING" && !hasAxRecord(admitted.runningTask) &&
+      terminal?.status === "COMPLETED" && terminal.runnerExecution?.backend === "ax" && terminal.runnerExecution.phase === "exited";
     if (admitted.ax && !state.axRecovery &&
-        (admitted.agentHandler?.workspace === "snapshot" || terminal?.reportStatus === "SUPPRESSED")) {
-      // A status-note takeover can skip normal report settlement; release the old claim after cleanup.
+        (admitted.agentHandler?.workspace === "snapshot" || terminal?.reportStatus === "SUPPRESSED" || completedProjectTask)) {
+      // A status-note takeover can also skip report settlement. Release this owner's claim after cleanup.
       await this.store.updateTaskIfStatusAndRunOwner(taskId, "COMPLETED", runOwner, releaseProcessClaimPatch())
         .catch(() => this.store.addLog(taskId, "system", "AX completed task claim release failed; idle suspension waits for expiry").catch(() => undefined));
     }

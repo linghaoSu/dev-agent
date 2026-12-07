@@ -20,7 +20,7 @@ import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../.
 import { projectProfileScope } from "../../apps/server/src/project-profile.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { createAxBackend } from "../../apps/server/src/runtime/ax/ax-backend.ts";
-import { retireTaskAxSandbox, suspendIdleAxTaskSandboxes } from "../../apps/server/src/runtime/ax/task/retention.ts";
+import { retireTaskAxSandbox } from "../../apps/server/src/runtime/ax/task/retention.ts";
 import { loadAxProjectReferenceRuntime } from "../../apps/server/src/runtime/ax/workspace/ax-project-reference-runtime.ts";
 import { createTaskHandlerRegistry } from "../../apps/server/src/task-handlers.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
@@ -194,7 +194,6 @@ try {
   console.log("Both pinned AX project results were saved");
 
   const actors = new Map<string, string>();
-  const cutoff = await databaseClock(db);
   for (const task of completedTasks) {
     const ref = task.runnerExecution!.execution.task;
     const before = await backend.worker.client.getTask(ref);
@@ -204,22 +203,19 @@ try {
     assert.equal(actor?.metadata.uid, before.status.pinnedActorUid);
     assert(!actors.has(ref.name));
     actors.set(ref.name, before.status.pinnedActorUid);
-    const liveLease = task.runClaimUntil && Date.parse(task.runClaimUntil) > cutoff.getTime();
-    console.log(`${task.trigger} completed with Control phase=${before.status.phase}, ` +
-      `Worker assignment=${Boolean(actor?.status.workerAssignment)}, live claim=${Boolean(liveLease)}`);
-    if (liveLease) {
-      assert(task.runOwner);
-      assert(task.runClaimUntil);
-      assert.equal(await retireTaskAxSandbox(db, backend.worker.client, task.id, cutoff), false);
-      // Simulate age on the exact completed fixture lease. Retirement still
-      // proves the Task, checkpoint, reservations and remote deletion itself.
-      const expired = await db.task.updateMany({ where: { id: task.id, status: "COMPLETED", runOwner: task.runOwner,
-        runClaimUntil: new Date(task.runClaimUntil) }, data: { runClaimUntil: cutoff } });
-      assert.equal(expired.count, 1);
-    }
+    assert.equal(task.runOwner, undefined, `${task.trigger} kept its completed Worker owner`);
+    assert.equal(task.runClaimUntil, undefined, `${task.trigger} kept its completed Worker lease`);
   }
-  await suspendIdleAxTaskSandboxes(db, backend.worker.client, { completedBefore: cutoff, routeOnlySettledBefore: cutoff,
-    max: completedTasks.length, settled: new Set(), suspendTimeoutMs: 120_000, onError: error => { throw error; } });
+  console.log("Both completed AX project claims were released by the Worker");
+  // Exercise the production idle grace on the real clock and use the same
+  // sweep entry point as the background timer.
+  let idleSuspensions = 0;
+  const suspendDeadline = performance.now() + 150_000;
+  while (idleSuspensions < completedTasks.length && performance.now() < suspendDeadline) {
+    idleSuspensions += await backend.suspendIdleSandboxes(error => { throw error; });
+    if (idleSuspensions < completedTasks.length) await delay(1_000);
+  }
+  assert.equal(idleSuspensions, completedTasks.length);
   for (const task of completedTasks) {
     const ref = task.runnerExecution!.execution.task;
     const actorUid = actors.get(ref.name);
@@ -232,6 +228,7 @@ try {
   }
   console.log("Both pinned AX project Actors were suspended without Worker assignments");
 
+  const cutoff = await databaseClock(db);
   for (const task of completedTasks) {
     const ref = task.runnerExecution!.execution.task;
     const actorUid = actors.get(ref.name);
