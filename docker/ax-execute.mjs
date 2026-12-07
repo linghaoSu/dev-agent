@@ -84,6 +84,17 @@ async function execute(requestPath, executionDirectory, expectedHash) {
   }
   const inputDirectory = path.dirname(path.resolve(requestPath));
   const directory = executionDirectory ?? inputDirectory;
+  const isolatedAppServer = request.command[0] === "node" &&
+    request.command[1] === "/opt/ci-agent/ax-codex-session-server.mjs" && request.command[2] === "--isolated-server";
+  if (isolatedAppServer && (!expectedHash || request.command.length !== 4 ||
+      !/^session-app-server-[a-f0-9]{64}$/.test(request.executionId) ||
+      directory !== `/workspace/.ci-agent/executions/${request.executionId}` ||
+      !/^\/workspace\/\.ci-agent-runtime\/repositories\/[A-Za-z0-9_.-]+$/.test(request.cwd) ||
+      [".", ".."].includes(path.basename(request.cwd)) ||
+      request.env?.HOME !== path.join(directory, "private") || request.env?.CI_AGENT_RUNNER_AGENT !== "codex" ||
+      request.stdinMode !== undefined || request.stdinFile !== undefined || request.playwright !== undefined)) {
+    throw new Error("Invalid AX isolated Codex app-server request");
+  }
   // Hold the upstream URL only in this process: its input file is removed as
   // soon as it is read (or rejected), before any execution effect, so neither
   // the command nor a later process with the same UID can find it on disk.
@@ -182,7 +193,9 @@ async function execute(requestPath, executionDirectory, expectedHash) {
     childEnv.NO_PROXY = childEnv.no_proxy = request.env?.NO_PROXY ?? `localhost,127.0.0.1,${request.env?.GITLAB_HOST ?? ""}`;
   }
   const child = spawn(request.command[0], request.command.slice(1), {
-    cwd: request.cwd, env: childEnv, stdio: ["pipe", "pipe", "pipe", ...(request.playwright ? ["pipe"] : [])],
+    // The checkout exists only in the remote executor. Preserve request.cwd
+    // for the history manifest without creating or mounting a checkout here.
+    cwd: isolatedAppServer ? "/workspace" : request.cwd, env: childEnv, stdio: ["pipe", "pipe", "pipe", ...(request.playwright ? ["pipe"] : [])],
   });
   const closedMessage = "playwright-closed";
   let browserClose = "";

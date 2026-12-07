@@ -252,10 +252,10 @@ export function planAxCredentialCodexServer(task: AxTaskRef, input: {
   if (!Number.isSafeInteger(executorRelayPort) || executorRelayPort < 1 || executorRelayPort > 65_535) {
     throw new Error("Invalid AX executor relay port");
   }
-  const directory = axExecutionDirectory(executionRoot, executionId);
-  const repository = path.posix.resolve(workspace);
-  if (directory === repository || directory.startsWith(`${repository}/`)) throw new Error("AX private execution state must be outside the repository");
-  const home = path.posix.join(directory, "private");
+  if (executionRoot !== "/workspace" || !/^session-app-server-[a-f0-9]{64}$/.test(executionId) ||
+      !/^\/workspace\/\.ci-agent-runtime\/repositories\/[A-Za-z0-9_.-]+$/.test(workspace) ||
+      [".", ".."].includes(path.posix.basename(workspace))) throw new Error("Invalid AX isolated Codex app-server scope");
+  const home = path.posix.join(axExecutionDirectory(executionRoot, executionId), "private");
   return planAxExecution(task, {
     executionId, workspace: executionRoot, cwd: workspace, privateFiles,
     command: ["node", "/opt/ci-agent/ax-codex-session-server.mjs", "--isolated-server", JSON.stringify(input.configOverrides ?? [])],

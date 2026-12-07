@@ -64,6 +64,23 @@ describe("AX durable execution command", () => {
     expect((await stat(path.join(directory, "result.json"))).mode & 0o777).toBe(0o600);
   });
 
+  it("rejects an isolated app-server request outside its private AX execution scope before writing inputs", async () => {
+    const data = { version: 1, executionId: `session-app-server-${"a".repeat(64)}`,
+      command: ["node", "/opt/ci-agent/ax-codex-session-server.mjs", "--isolated-server", "[]"],
+      cwd: "/workspace/.ci-agent-runtime/repositories/fixture",
+      env: { HOME: path.join(directory, "private"), CI_AGENT_RUNNER_AGENT: "codex" },
+      files: [{ path: ".codex/auth.json", content: Buffer.from("{}").toString("base64") }],
+    };
+    const serialized = JSON.stringify(data);
+    const hash = createHash("sha256").update(serialized).digest("hex");
+    await writeFile(requestPath, serialized);
+    const result = await start(directory, hash).done;
+    expect(result).toMatchObject({ code: 75, stdout: "" });
+    expect(result.stderr).toContain("Invalid AX isolated Codex app-server request");
+    await expect(stat(path.join(directory, "started.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(path.join(directory, "private"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("records a failed browser setup before the agent launches", async () => {
     const data = await request("", "prompt.txt");
     const serialized = JSON.stringify({ ...data, executionId: `agent-${"a".repeat(64)}`, playwright: true,
