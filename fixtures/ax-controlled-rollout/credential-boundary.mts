@@ -13,6 +13,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 
 async function unixSocketProbe(filename) {
   const socket = createServer();
@@ -80,6 +81,62 @@ async function pinnedAppServerProbe(directory) {
   }
 }
 
+async function nativeExecServerProbe(directory) {
+  const url = "ws://127.0.0.1:49217";
+  const child = spawn(executables.codex.path, ["exec-server", "--listen", url], {
+    cwd: directory, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: directory, CODEX_HOME: directory },
+    stdio: "ignore",
+  });
+  let ended = false;
+  const closed = new Promise(resolve => {
+    child.once("error", () => { ended = true; resolve(); });
+    child.once("close", () => { ended = true; resolve(); });
+  });
+  let client;
+  let timer;
+  try {
+    const deadline = performance.now() + 4000;
+    while (!ended && performance.now() < deadline) {
+      client = new WebSocket(url);
+      const opened = await new Promise(resolve => {
+        client.addEventListener("open", () => resolve(true), { once: true });
+        client.addEventListener("error", () => resolve(false), { once: true });
+      });
+      if (opened) break;
+      await sleep(100);
+    }
+    if (client?.readyState !== WebSocket.OPEN) return false;
+    return await new Promise(resolve => {
+      timer = setTimeout(() => resolve(false), 4000);
+      client.addEventListener("close", () => resolve(false), { once: true });
+      let output = "";
+      const send = message => client.send(JSON.stringify(message));
+      client.addEventListener("message", event => {
+        let frame;
+        try { frame = JSON.parse(event.data); } catch { resolve(false); return; }
+        if (frame.error) return resolve(false);
+        if (frame.id === 1 && frame.result?.sessionId) {
+          send({ method: "initialized", params: {} });
+          send({ id: 2, method: "process/start", params: {
+            processId: "synthetic", argv: ["/bin/sh", "-c", "printf native-exec-ready"],
+            cwd: pathToFileURL(directory).href, env: { PATH: "/usr/bin:/bin" },
+            tty: false, pipeStdin: false,
+          } });
+        }
+        if (frame.params?.processId !== "synthetic") return;
+        if (frame.method === "process/output") output += Buffer.from(frame.params.chunk, "base64").toString("utf8");
+        if (frame.method === "process/exited") resolve(frame.params.exitCode === 0 && output === "native-exec-ready");
+      });
+      send({ id: 1, method: "initialize", params: { clientName: "ax-exec-fixture" } });
+    });
+  } finally {
+    clearTimeout(timer);
+    client?.close();
+    if (!ended) child.kill("SIGKILL");
+    await closed;
+  }
+}
+
 const privateHome = mkdtempSync("/tmp/ax-credential-boundary-");
 try {
   const sample = join(privateHome, "synthetic");
@@ -98,6 +155,7 @@ try {
     unixSocketAvailable: await unixSocketProbe(join(privateHome, "node.sock")),
     pinnedAppServer: await pinnedAppServerProbe(privateHome),
     stdioAppServerInitialized: await stdioAppServerProbe(privateHome),
+    nativeExecServerRanCommand: await nativeExecServerProbe(privateHome),
   }));
 } finally {
   rmSync(privateHome, { recursive: true, force: true });
@@ -119,20 +177,20 @@ export async function verifyCredentialBoundaryCapabilities(runtime: WorkerRuntim
     await runtime.client.waitForReady(task, { timeoutMs: 60_000 });
     const execution = await runtime.guest.startProcess(task, {
       command: ["/usr/local/bin/node", "--input-type=module", "-e", probe],
-      cwd: "/workspace", timeoutMs: 20_000,
+      cwd: "/workspace", timeoutMs: 30_000,
     });
     const chunks: Buffer[] = [];
     const result = await runtime.guest.followProcess(task, execution.processId, {
-      timeoutMs: 25_000, onOutput: (source, chunk) => { if (source === "stdout") chunks.push(chunk); },
+      timeoutMs: 35_000, onOutput: (source, chunk) => { if (source === "stdout") chunks.push(chunk); },
     });
     assert(result.process.state === "PROCESS_STATE_EXITED" && result.process.exitCode === 0);
     const receipt = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
-    const { separateIdentityDeniesSyntheticRead, nestedUserAndMountNamespace, unixSocketAvailable, pinnedAppServer, stdioAppServerInitialized } = receipt;
+    const { separateIdentityDeniesSyntheticRead, nestedUserAndMountNamespace, unixSocketAvailable, pinnedAppServer, stdioAppServerInitialized, nativeExecServerRanCommand } = receipt;
     assert(typeof separateIdentityDeniesSyntheticRead === "boolean" && typeof nestedUserAndMountNamespace === "boolean");
-    assert(typeof unixSocketAvailable === "boolean" && typeof stdioAppServerInitialized === "boolean");
+    assert(typeof unixSocketAvailable === "boolean" && typeof stdioAppServerInitialized === "boolean" && typeof nativeExecServerRanCommand === "boolean");
     assert(typeof pinnedAppServer === "string" && ["listening", "spawn-failed", "exited-before-listen", "listen-deadline"].includes(pinnedAppServer));
     console.log("WebTTY credential boundary capabilities", JSON.stringify({
-      separateIdentityDeniesSyntheticRead, nestedUserAndMountNamespace, unixSocketAvailable, pinnedAppServer, stdioAppServerInitialized,
+      separateIdentityDeniesSyntheticRead, nestedUserAndMountNamespace, unixSocketAvailable, pinnedAppServer, stdioAppServerInitialized, nativeExecServerRanCommand,
     }));
   } finally {
     await runtime.client.deleteTask(task);
