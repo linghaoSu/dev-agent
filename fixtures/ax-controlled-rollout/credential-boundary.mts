@@ -33,7 +33,7 @@ try {
 `;
 
 export async function verifyCredentialBoundaryCapabilities(runtime: WorkerRuntime) {
-  const task = { atespace: runtime.atespace, name: `webtty-boundary-${randomUUID()}` };
+  const task = { atespace: runtime.atespace, name: `webtty-boundary-${randomUUID().replaceAll("-", "")}` };
   assert.match(runtime.image, /^localhost:5001\/ax-controlled-rollout-native@sha256:[a-f0-9]{64}$/);
   assert.equal(task.atespace, "ax-controlled-rollout");
   try {
