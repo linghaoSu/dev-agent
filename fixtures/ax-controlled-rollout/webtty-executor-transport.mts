@@ -253,6 +253,33 @@ try {
 `;
 
 // The actual remote CLI runs under a blank home in the workspace Guest.
+const deniedTerminalOperations = String.raw`
+const socket = new WebSocket("ws://127.0.0.1:" + process.argv[1]);
+const replies = new Map();
+try {
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("fixture authorization response timed out")), 5000);
+    const finish = (error) => { clearTimeout(timeout); if (error) reject(error); else resolve(); };
+    socket.addEventListener("error", () => finish(new Error("fixture authorization socket failed")), { once: true });
+    socket.addEventListener("close", () => finish(new Error("fixture authorization socket closed")), { once: true });
+    socket.addEventListener("open", () => {
+      socket.send(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "account/logout" }));
+      socket.send(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "thread/read",
+        params: { threadId: "00000000-0000-4000-8000-000000000001" } }));
+    }, { once: true });
+    socket.addEventListener("message", event => {
+      const frame = JSON.parse(event.data);
+      if (frame.id !== 1 && frame.id !== 2) return;
+      replies.set(frame.id, frame.error?.code === -32601 && frame.result === undefined);
+      if (replies.size === 2) finish();
+    });
+  });
+  console.log(JSON.stringify({ accountDenied: replies.get(1), otherThreadDenied: replies.get(2) }));
+} finally {
+  socket.close();
+}
+`;
+
 const remoteTerminal = String.raw`
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -463,76 +490,100 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
         assert(!ready.done, "fixture app-server did not expose a resumable thread");
         assert.match(ready.value, /^ready [a-f0-9-]{36}$/);
 
-        const terminalRelay = await start(workspace, "listener");
-        try {
-          const appRelay = await start(credential, "app-client");
+        const threadId = ready.value.slice(6);
+        async function withScopedTransport(exercise: (
+          port: string, rpc: ReturnType<typeof observeTerminalRpc>,
+          proxy: Awaited<ReturnType<typeof startScopedWebttyProxy>>, traffic: Promise<void[]>,
+        ) => Promise<void>) {
+          const terminalRelay = await start(workspace, "listener");
           try {
-            const threadId = ready.value.slice(6);
-            const rpc = observeTerminalRpc(threadId);
-            const fromTerminal = connect(workspace, terminalRelay.processId, credential, appRelay.processId, rpc.client.observe);
-            const fromApp = connect(credential, appRelay.processId, workspace, terminalRelay.processId);
-            const [terminalListener, appConnector] = await Promise.all([fromTerminal.first, fromApp.first]);
-            assert(!terminalListener.done && !appConnector.done, "fixture terminal relay exited before readiness");
-            assert.match(terminalListener.value, /^ready [0-9]{1,5}$/);
-            assert.equal(appConnector.value, "ready connected");
-            const proxy = await startScopedWebttyProxy(threadId);
+            const appRelay = await start(credential, "app-client");
             try {
-              const writeSocket = async (socket: import("node:net").Socket, line: string) => {
-                if (line === "end") { socket.end(); return; }
-                await new Promise<void>((resolve, reject) => socket.write(Buffer.from(line.slice(5), "base64"),
-                  error => error ? reject(error) : resolve()));
-              };
-              const toGuest = async (socket: import("node:net").Socket, ref: AxTaskRef, id: string, observe?: (chunk: Buffer) => void) => {
-                for await (const chunk of socket) {
-                  const bytes = Buffer.from(chunk);
-                  observe?.(bytes);
-                  await guest.writeProcessInput(ref, id, "data " + bytes.toString("base64") + "\n", { signal });
-                }
-                await guest.writeProcessInput(ref, id, "end\n", { signal });
-              };
-              const traffic = Promise.all([
-                fromTerminal.transfer(line => writeSocket(proxy.workspace, line)),
-                toGuest(proxy.workspace, workspace, terminalRelay.processId, rpc.server.observe),
-                proxy.credential.then(socket => fromApp.transfer(line => writeSocket(socket, line))),
-                proxy.credential.then(socket => toGuest(socket, credential, appRelay.processId)),
-              ]);
-              void traffic.catch(() => undefined);
-              const terminal = await guest.startProcess(workspace, {
-                command: ["/usr/local/bin/node", "--input-type=module", "-e", remoteTerminal,
-                  terminalListener.value.slice(6), threadId, executor.value.slice(6)],
-                cwd: "/workspace", timeoutMs: 25_000,
-              }, signal);
-              const chunks: Buffer[] = [];
-              const finished = guest.followProcess(workspace, terminal.processId, {
-                timeoutMs: 28_000, signal, onOutput(name, chunk) { if (name === "stdout") chunks.push(chunk); },
-              });
-              const result = await Promise.race([finished, traffic.then(() => finished)]);
-              console.log("WebTTY distinct Guest app-server receipt", JSON.stringify(rpc.receipt()));
-              console.log("WebTTY scoped protocol receipt", JSON.stringify(proxy.receipt()));
-              const { transcript, ...screen } = JSON.parse(Buffer.concat(chunks).toString());
-              const emulator = new Terminal({ cols: 120, rows: 40, scrollback: 100, allowProposedApi: true });
+              const rpc = observeTerminalRpc(threadId);
+              const fromTerminal = connect(workspace, terminalRelay.processId, credential, appRelay.processId, rpc.client.observe);
+              const fromApp = connect(credential, appRelay.processId, workspace, terminalRelay.processId);
+              const [terminalListener, appConnector] = await Promise.all([fromTerminal.first, fromApp.first]);
+              assert(!terminalListener.done && !appConnector.done, "fixture terminal relay exited before readiness");
+              assert.match(terminalListener.value, /^ready [0-9]{1,5}$/);
+              assert.equal(appConnector.value, "ready connected");
+              const proxy = await startScopedWebttyProxy(threadId);
               try {
-                await new Promise<void>(resolve => emulator.write(Buffer.from(transcript, "base64"), resolve));
-                const buffer = emulator.buffer.active;
-                const visibleText = Array.from({ length: buffer.length },
-                  (_, row) => buffer.getLine(row)?.translateToString(true) ?? "").join("\n");
-                const renderedInTerminal = visibleText.includes("FIXTURE_VERIFIED_WORKSPACE");
-                console.log("WebTTY distinct Guest terminal receipt", JSON.stringify({ ...screen, renderedInTerminal }));
-                assert.equal(renderedInTerminal, true, "The native TUI must render the earlier app-server reply");
+                const writeSocket = async (socket: import("node:net").Socket, line: string) => {
+                  if (line === "end") { socket.end(); return; }
+                  await new Promise<void>((resolve, reject) => socket.write(Buffer.from(line.slice(5), "base64"),
+                    error => error ? reject(error) : resolve()));
+                };
+                const toGuest = async (socket: import("node:net").Socket, ref: AxTaskRef, id: string, observe?: (chunk: Buffer) => void) => {
+                  for await (const chunk of socket) {
+                    const bytes = Buffer.from(chunk);
+                    observe?.(bytes);
+                    await guest.writeProcessInput(ref, id, "data " + bytes.toString("base64") + "\n", { signal });
+                  }
+                  await guest.writeProcessInput(ref, id, "end\n", { signal });
+                };
+                const traffic = Promise.all([
+                  fromTerminal.transfer(line => writeSocket(proxy.workspace, line)),
+                  toGuest(proxy.workspace, workspace, terminalRelay.processId, rpc.server.observe),
+                  proxy.credential.then(socket => fromApp.transfer(line => writeSocket(socket, line))),
+                  proxy.credential.then(socket => toGuest(socket, credential, appRelay.processId)),
+                ]);
+                void traffic.catch(() => undefined);
+                await exercise(terminalListener.value.slice(6), rpc, proxy, traffic);
               } finally {
-                emulator.dispose();
+                proxy.close();
               }
-              assert.equal(result.process.exitCode, 0);
-              console.log("WebTTY distinct Guest terminal: native TUI rendered the completed turn from the credential Guest");
             } finally {
-              proxy.close();
+              await guest.stopProcess(credential, appRelay.processId);
             }
           } finally {
-            await guest.stopProcess(credential, appRelay.processId);
+            await guest.stopProcess(workspace, terminalRelay.processId);
           }
-        } finally {
-          await guest.stopProcess(workspace, terminalRelay.processId);
         }
+
+        await withScopedTransport(async (port, _rpc, proxy) => {
+          const check = await guest.startProcess(workspace, {
+            command: ["/usr/local/bin/node", "--input-type=module", "-e", deniedTerminalOperations, port],
+            cwd: "/workspace", timeoutMs: 10_000,
+          }, signal);
+          const chunks: Buffer[] = [];
+          const result = await guest.followProcess(workspace, check.processId, {
+            timeoutMs: 12_000, signal, onOutput(name, chunk) { if (name === "stdout") chunks.push(chunk); },
+          });
+          assert.equal(result.process.exitCode, 0);
+          assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), { accountDenied: true, otherThreadDenied: true });
+          assert.deepEqual(proxy.receipt(), { forwarded: {}, denied: ["operation", "thread-scope"] });
+          console.log("WebTTY scoped authorization: denied two forbidden operations over the workspace socket");
+        });
+
+        await withScopedTransport(async (port, rpc, proxy, traffic) => {
+          const terminal = await guest.startProcess(workspace, {
+            command: ["/usr/local/bin/node", "--input-type=module", "-e", remoteTerminal,
+              port, threadId, executor.value.slice(6)],
+            cwd: "/workspace", timeoutMs: 25_000,
+          }, signal);
+          const chunks: Buffer[] = [];
+          const finished = guest.followProcess(workspace, terminal.processId, {
+            timeoutMs: 28_000, signal, onOutput(name, chunk) { if (name === "stdout") chunks.push(chunk); },
+          });
+          const result = await Promise.race([finished, traffic.then(() => finished)]);
+          console.log("WebTTY distinct Guest app-server receipt", JSON.stringify(rpc.receipt()));
+          console.log("WebTTY scoped protocol receipt", JSON.stringify(proxy.receipt()));
+          const { transcript, ...screen } = JSON.parse(Buffer.concat(chunks).toString());
+          const emulator = new Terminal({ cols: 120, rows: 40, scrollback: 100, allowProposedApi: true });
+          try {
+            await new Promise<void>(resolve => emulator.write(Buffer.from(transcript, "base64"), resolve));
+            const buffer = emulator.buffer.active;
+            const visibleText = Array.from({ length: buffer.length },
+              (_, row) => buffer.getLine(row)?.translateToString(true) ?? "").join("\n");
+            const renderedInTerminal = visibleText.includes("FIXTURE_VERIFIED_WORKSPACE");
+            console.log("WebTTY distinct Guest terminal receipt", JSON.stringify({ ...screen, renderedInTerminal }));
+            assert.equal(renderedInTerminal, true, "The native TUI must render the earlier app-server reply");
+          } finally {
+            emulator.dispose();
+          }
+          assert.equal(result.process.exitCode, 0);
+          console.log("WebTTY distinct Guest terminal: native TUI rendered the completed turn from the credential Guest");
+        });
         await guest.writeProcessInput(credential, probe.processId, "done\n", { signal });
         assert.equal((await completion).process.exitCode, 0);
       } finally {
