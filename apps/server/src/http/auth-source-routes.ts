@@ -8,7 +8,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ServerAppDependencies } from "../app.ts";
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
-import { AUTH_CONFIGURABLE_AGENTS, AgentAuthError, type AuthConfigurableAgent } from "../agent-auth.ts";
+import { AUTH_CONFIGURABLE_AGENTS, AgentAuthError, type AuthConfigurableAgent } from "../credential-storage.ts";
 import { getAuthSourcesOverview, verifyAuthSource, writeVerification, type ProbeResult, type SystemCredentialRoute } from "../auth-sources.ts";
 import { runnerEnvForMergeRequest, runnerExecutableMounts, credentialContainerDir, credentialMounts } from "../runner-options.ts";
 import { credentialHostDir } from "../credential-dirs.ts";

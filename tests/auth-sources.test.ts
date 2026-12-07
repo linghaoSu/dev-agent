@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { updateAgentAuth } from "../apps/server/src/agent-auth.ts";
 import { credentialServerDir } from "../apps/server/src/credential-dirs.ts";
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
 import {
@@ -367,7 +366,7 @@ describe("auth source HTTP routes", () => {
       });
 
       const config = dirs();
-      await updateAgentAuth(config, { agent: "codex", method: "apiKey", value: "sk-original" });
+      await writeCredentialMaterial(config.codexHome, "codex", "apiKey", "sk-original");
       const file = path.join(config.codexHome, "auth.json");
       const original = await readFile(file, "utf8");
       for (const source of ["apiKey", "oauth"]) {
@@ -630,7 +629,7 @@ describe("auth source manager gate", () => {
    * asking, not from what is stored.
    */
   async function seedCodexMaterial(store: InMemoryStore) {
-    await updateAgentAuth(dirs() as never, { agent: "codex", method: "apiKey", value: "sk-1" });
+    await writeCredentialMaterial(dirs().codexHome, "codex", "apiKey", "sk-1");
     // `message` is derived from `code` on read, so the row carries only the
     // closed-vocabulary fields.
     await bindSystemCredential(store, {
@@ -802,7 +801,7 @@ describe("verification lifecycle invariants", () => {
 describe("auth-sources enforce route authority", () => {
   it("serves an unconfigured overview and rejects verification with HTTP 409 when no binding exists", async () => {
     const checkAuth = vi.fn();
-    await updateAgentAuth(dirs(), { agent: "codex", method: "apiKey", value: "sk-stale" });
+    await writeCredentialMaterial(dirs().codexHome, "codex", "apiKey", "sk-stale");
     const harness = await createHarness({ checkAuth } as unknown as DockerAgentRunner);
     try {
       const overview = await harness.app.inject({ method: "GET", url: "/api/auth-sources" });
@@ -846,7 +845,7 @@ describe("auth-sources enforce route authority", () => {
 
   it.each(["default", "copilot"] as const)("ignores stale %s files when a successful snapshot has no route", async (provider) => {
     const config = dirs();
-    await updateAgentAuth(config, { agent: "codex", method: "apiKey", value: "sk-stale" });
+    await writeCredentialMaterial(config.codexHome, "codex", "apiKey", "sk-stale");
     await seedProviderSelection(configInput(), "codex", provider);
     await writeVerification(config.providerAuthDir, "codex", {
       ok: true, at: "2026-09-17T10:00:00.000Z", code: "ok", source: "native",
@@ -891,7 +890,7 @@ describe("auth-sources enforce route authority", () => {
 
   it("reports an unavailable snapshot instead of falling back to global credentials", async () => {
     const config = dirs();
-    await updateAgentAuth(config, { agent: "codex", method: "apiKey", value: "sk-stale" });
+    await writeCredentialMaterial(config.codexHome, "codex", "apiKey", "sk-stale");
     await expect(getAuthSourcesOverview({
       providerInput: config, copilotStatus: { connected: true }, readOnly: false,
       credentialVerification: {
@@ -902,7 +901,7 @@ describe("auth-sources enforce route authority", () => {
 
   it.each(["default", "copilot"] as const)("refuses verification without a binding despite stale %s files", async (provider) => {
     const config = dirs();
-    await updateAgentAuth(config, { agent: "codex", method: "apiKey", value: "sk-stale" });
+    await writeCredentialMaterial(config.codexHome, "codex", "apiKey", "sk-stale");
     await seedProviderSelection(configInput(), "codex", provider);
     const verifier = { checkCredential: vi.fn() };
     await expect(verifyAuthSource({
@@ -1293,7 +1292,7 @@ describe("copilot catalog validation and reasoning effort on the overview", () =
 describe("operator detail filtering (#82)", () => {
   async function overviewWith(operatorDetail: boolean | undefined, readOnly = false) {
     const config = dirs();
-    await updateAgentAuth(config, { agent: "codex", method: "apiKey", value: "sk-1" });
+    await writeCredentialMaterial(config.codexHome, "codex", "apiKey", "sk-1");
     vi.stubGlobal("fetch", githubFetcher());
     return getAuthSourcesOverview({
       providerInput: config,

@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { AgentAuthError } from "../apps/server/src/agent-auth.ts";
 import { InvalidCredentialStorageDirError } from "../apps/server/src/credential-dirs.ts";
 import {
+  AgentAuthError,
   credentialFilesFor,
   credentialFingerprintForDir,
   credentialFingerprintForFiles,
@@ -84,10 +84,11 @@ describe("writeCredentialMaterial", () => {
   it("keeps the two claude methods mutually exclusive", async () => {
     const target = dir("claude-switch");
     await writeCredentialMaterial(target, "claude", "json", '{"claudeAiOauth":{"accessToken":"fake-access-token-000000000000000"}}');
+    await writeFile(path.join(target, "settings.json"), JSON.stringify({ model: "opus", env: { FOO: "bar" } }));
     await writeCredentialMaterial(target, "claude", "apiKey", "sk-ant-1");
     await expect(stat(path.join(target, ".credentials.json"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(JSON.parse(await readFile(path.join(target, "settings.json"), "utf8")))
-      .toEqual({ env: { ANTHROPIC_API_KEY: "sk-ant-1" } });
+      .toEqual({ model: "opus", env: { FOO: "bar", ANTHROPIC_API_KEY: "sk-ant-1" } });
   });
 
   it("replaces Cursor browser login state with an API key", async () => {
@@ -129,6 +130,9 @@ describe("writeCredentialMaterial", () => {
     await writeFile(path.join(corrupt, "settings.json"), "{ broken");
     await expect(writeCredentialMaterial(corrupt, "claude", "apiKey", "sk-ant-2"))
       .rejects.toMatchObject({ statusCode: 409 });
+    await expect(writeCredentialMaterial(corrupt, "claude", "json", '{"claudeAiOauth":{"accessToken":"fake-access-token-000000000000000"}}'))
+      .rejects.toMatchObject({ statusCode: 409 });
+    await expect(stat(path.join(corrupt, ".credentials.json"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(await readFile(path.join(corrupt, "settings.json"), "utf8")).toBe("{ broken");
   });
 });

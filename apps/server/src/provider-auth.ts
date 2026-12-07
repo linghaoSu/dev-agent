@@ -17,7 +17,7 @@ import type { AgentCredentialStore } from "./store.ts";
  *   per request. No wire-format conversion is needed: api.githubcopilot.com
  *   natively serves Anthropic /v1/messages (Claude models) and OpenAI
  *   /chat/completions.
- * - "default" means the agent's native credentials (agent-auth.ts) — OpenAI /
+ * - "default" means the agent's native credentials (credential-storage.ts) — OpenAI /
  *   ChatGPT for Codex, Anthropic for Claude Code.
  *
  * Everything in this module only touches the server-mounted secret dirs and
@@ -188,7 +188,7 @@ function deviceFlowErrorMessage(error: string): string {
 /**
  * GitHub Copilot credential manager: device-flow connect, on-demand bearer
  * exchange with caching, and disk persistence (0600, atomic replace — the
- * same write discipline as agent-auth.ts).
+ * same write discipline as credential-storage.ts).
  */
 export class CopilotAuthManager {
   private readonly fetcher: Fetcher;

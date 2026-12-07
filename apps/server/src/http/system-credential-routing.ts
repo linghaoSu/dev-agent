@@ -5,7 +5,7 @@
 import type { FastifyRequest } from "fastify";
 
 import type { ServerAppDependencies } from "../app.ts";
-import { AUTH_CONFIGURABLE_AGENTS, type AuthConfigurableAgent } from "../agent-auth.ts";
+import { AUTH_CONFIGURABLE_AGENTS, type AuthConfigurableAgent } from "../credential-storage.ts";
 import { credentialCandidatesForAgent } from "../credential-system-fallback.ts";
 import type { SystemCredentialRoute } from "../auth-sources.ts";
 import { ProviderAuthError } from "../provider-auth.ts";

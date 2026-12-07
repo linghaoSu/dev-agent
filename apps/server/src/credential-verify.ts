@@ -1,6 +1,6 @@
 import { CODEX_LIVE_AUTH_REFRESHED_MARKER, CODEX_LIVE_AUTH_REJECTED_EXIT } from "@ci-agent/runner";
 import { AUTH_VERIFICATION_CODE_TEXT, type AuthVerificationCode, type ProbeResult } from "./auth-sources.ts";
-import type { AuthConfigurableAgent } from "./agent-auth.ts";
+import type { AuthConfigurableAgent } from "./credential-storage.ts";
 import { MIGRATION_PENDING_CUTOVER } from "./credential-migration.ts";
 import { isCustomProviderMethod } from "./custom-provider.ts";
 import { AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC } from "./credential-system-fallback.ts";
