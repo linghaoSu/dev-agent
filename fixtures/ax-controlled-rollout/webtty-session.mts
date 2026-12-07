@@ -672,6 +672,68 @@ export async function verifyHostedWebtty(input: {
     } finally {
       if ((await store.getSession(claudeSource))?.status === "OPEN") await sessions.close(claudeSource);
     }
+
+    // Exercise the actual OAuth cookie and native launcher with a token that
+    // reaches its original deadline well before the displayed Session expiry.
+    row = await open(owner);
+    const originalToken = await store.getGitLabUserCredential(1);
+    assert(originalToken);
+    const originalDeadline = Date.now() + 135_000;
+    const shortened = await store.replaceGitLabUserTokens(1, originalToken.selectorHash, {
+      ...originalToken, accessTokenExpiresAt: new Date(originalDeadline).toISOString(),
+    });
+    assert(shortened && row.expiresAt.getTime() > originalDeadline + 120_000);
+    const nativeExecutionId = axSessionExecutionId(row.id, 1, "agent");
+    const startProcess = backend.worker.guest.startProcess.bind(backend.worker.guest);
+    let nativeDeadline: number | undefined;
+    backend.worker.guest.startProcess = async (...args: Parameters<typeof startProcess>) => {
+      const [route, launch] = args;
+      if (route.name === axSessionSandboxName(row.id, 1) && launch.command[1] === "/opt/ci-agent/ax-execute.mjs" &&
+          launch.command[3]?.endsWith(`/${nativeExecutionId}`) && typeof launch.timeoutMs === "number") {
+        nativeDeadline = Date.now() + launch.timeoutMs;
+      }
+      return startProcess(...args);
+    };
+    const oldAccess = attach(owner);
+    let originalProcess;
+    try { originalProcess = await resize(oldAccess, 112, 37); }
+    finally { backend.worker.guest.startProcess = startProcess; }
+    assert(nativeDeadline && Math.abs(nativeDeadline - originalDeadline) < 10_000,
+      "The real Guest Start did not receive the original OAuth deadline");
+    const fresh = await until("real OAuth refresh for the attached user", async () => {
+      const current = await store.getGitLabUserCredential(1);
+      if (current?.encryptedAccessToken === originalToken.encryptedAccessToken && Date.now() < originalDeadline - 55_000) return;
+      assert.equal((await get("/api/auth/gitlab/me", owner)).status, 200);
+      const updated = await store.getGitLabUserCredential(1);
+      return updated && updated.encryptedAccessToken !== originalToken.encryptedAccessToken ? updated : undefined;
+    }, 100_000);
+    assert.equal(fresh.selectorHash, originalToken.selectorHash);
+    assert.equal(fresh.gitlabUserId, originalToken.gitlabUserId);
+    assert(Date.parse(fresh.accessTokenExpiresAt) > originalDeadline + 120_000);
+    assert(Date.now() < originalDeadline);
+    oldAccess.close();
+    await until("pre-refresh terminal socket disconnected", oldAccess.closeCode);
+    const refreshedAccess = attach(owner);
+    const refreshedProcess = await resize(refreshedAccess, 100, 33);
+    assert.equal(refreshedProcess.processId, originalProcess.processId);
+    assert.deepEqual(refreshedProcess.execution, originalProcess.execution);
+    exitedBeforeDelete = false;
+    expectedExit = { task: refreshedProcess.execution.task, processId: refreshedProcess.processId };
+    await until("refreshed terminal closed at the superseded OAuth deadline", refreshedAccess.closeCode, 120_000);
+    assert(Date.now() >= originalDeadline - 5_000 && Date.now() < originalDeadline + 45_000,
+      "The terminal did not close near the original OAuth deadline");
+    assert(Date.now() < row.expiresAt.getTime());
+    assert.equal((await get("/api/auth/gitlab/me", owner)).status, 200);
+    await until("early close of the exact still-authorized Session", async () => {
+      const closed = await store.getSession(taskId);
+      return closed?.id === row.id && closed.status === "CLOSED" || undefined;
+    });
+    const nominalExpiries = await db.auditEvent.findMany({ where: { taskId, action: "session_close", source: "system", result: "expired" } });
+    assert(!nominalExpiries.some(event => event.detail && JSON.parse(event.detail).sessionId === row.id));
+    await waitForReleasedClaim(row.id);
+    await backend.sessions.reconcile();
+    await requireCleanup(row.id);
+    console.log("WebTTY fixture: the original OAuth deadline closed the same native Session after successful same-user refresh and reconnect");
   } catch (error) {
     if (opened) {
       const sessionId = opened.id;

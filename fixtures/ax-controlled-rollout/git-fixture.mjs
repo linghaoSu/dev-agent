@@ -77,6 +77,8 @@ const fixtureOauthUsers = new Map([
   ["other", { id: 2, username: "fixture-other", state: "active" }],
 ]);
 const fixtureOauthCodes = new Map();
+const fixtureOauthRefreshes = new Map();
+const refreshedAccessTokens = new Map();
 const reviewNoteReceipt = { count: 0, taskLink: null, completed: false };
 const oauthJson = (reply, status, value) =>
   reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
@@ -128,21 +130,36 @@ createServer(async (request, reply) => {
         if (body.length > 4096) return reply.writeHead(413).end();
       }
       const fields = new URLSearchParams(body);
+      if (fields.get("client_id") !== "fixture-session-client" || fields.get("client_secret") !== "fixture-session-secret") {
+        return oauthJson(reply, 400, { error: "invalid_grant" });
+      }
+      if (fields.get("grant_type") === "refresh_token") {
+        const refresh = fields.get("refresh_token");
+        const receipt = fixtureOauthRefreshes.get(refresh);
+        if (!receipt || fields.get("redirect_uri") !== receipt.callback) return oauthJson(reply, 400, { error: "invalid_grant" });
+        fixtureOauthRefreshes.delete(refresh);
+        const accessToken = `fixture-oauth-rotated-${randomUUID()}`;
+        const refreshToken = `fixture-refresh-rotated-${randomUUID()}`;
+        refreshedAccessTokens.set(accessToken, receipt.username);
+        fixtureOauthRefreshes.set(refreshToken, receipt);
+        return oauthJson(reply, 200, { access_token: accessToken, refresh_token: refreshToken,
+          expires_in: 1800, scope: "api write_repository" });
+      }
       const code = fields.get("code");
       const receipt = fixtureOauthCodes.get(code);
       fixtureOauthCodes.delete(code);
-      if (!receipt || fields.get("client_id") !== "fixture-session-client" ||
-          fields.get("client_secret") !== "fixture-session-secret" ||
-          fields.get("grant_type") !== "authorization_code" || fields.get("redirect_uri") !== receipt.callback ||
+      if (!receipt || fields.get("grant_type") !== "authorization_code" || fields.get("redirect_uri") !== receipt.callback ||
           createHash("sha256").update(fields.get("code_verifier") ?? "").digest("base64url") !== receipt.challenge)
         return oauthJson(reply, 400, { error: "invalid_grant" });
+      fixtureOauthRefreshes.set(`fixture-refresh-${receipt.username}`, receipt);
       return oauthJson(reply, 200, { access_token: `fixture-oauth-${receipt.username}`,
         refresh_token: `fixture-refresh-${receipt.username}`, expires_in: 1800, scope: "api write_repository" });
     }
     if (request.method === "GET" && url.pathname === "/api/v4/user") {
-      const match = /^Bearer fixture-oauth-(owner|other)$/.exec(request.headers.authorization ?? "");
-      if (!match) return oauthJson(reply, 401, { error: "fixture identity required" });
-      return oauthJson(reply, 200, fixtureOauthUsers.get(match[1]));
+      const authorization = request.headers.authorization ?? "";
+      const user = /^Bearer fixture-oauth-(owner|other)$/.exec(authorization)?.[1] ?? refreshedAccessTokens.get(authorization.slice(7));
+      if (!authorization.startsWith("Bearer ") || !user) return oauthJson(reply, 401, { error: "fixture identity required" });
+      return oauthJson(reply, 200, fixtureOauthUsers.get(user));
     }
     if (request.method === "GET" && url.pathname === "/api/v4/projects/123/members/all/2") {
       return oauthJson(reply, 200, { id: 2, username: "fixture-other", access_level: 40 });

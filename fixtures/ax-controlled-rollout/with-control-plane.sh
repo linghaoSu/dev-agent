@@ -427,7 +427,7 @@ if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
   worker_timeout=6m
   # WebTTY also waits for natural expiration and starts a new session for a different owner.
   if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
-    worker_timeout=8m
+    worker_timeout=11m
   fi
   timeout --kill-after=5s "$worker_timeout" pnpm exec tsx "$fixture_source/worker-turn.mts"
 fi
