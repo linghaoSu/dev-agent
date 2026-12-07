@@ -190,6 +190,60 @@ describe("Copilot mai-code-2 Responses bridge", () => {
     expect(events[7]).toMatchObject({ delta: { stop_reason: "tool_use" }, usage: { input_tokens: 28, output_tokens: 3, cache_read_input_tokens: 12 } });
   });
 
+  it("preserves a parallel MAI stream when another task times out waiting for headers", async () => {
+    const stream = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = stream.writable.getWriter();
+    const { proxy, upstream } = await createProxy(() => new Response(stream.readable, {
+      headers: { "content-type": "text/event-stream" },
+    }));
+    let signalStalledRequest!: () => void;
+    const stalledRequestStarted = new Promise<void>(resolve => { signalStalledRequest = resolve; });
+    upstream.mockImplementationOnce(async (_url, init) => new Promise<Response>((_resolve, reject) => {
+      const signal = init.signal!;
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      signalStalledRequest();
+    }));
+    const options = { method: "POST" as const, url: route, payload: { ...request, stream: true } };
+    const start = sse({
+      type: "response.created", response: { id: "resp_test", model: "mai-code-2", status: "in_progress", output: [] },
+    });
+    const end = sse(
+      { type: "response.output_text.delta", delta: "OK" },
+      { type: "response.completed", response: completed([textItem]) },
+    );
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const stalled = proxy.inject({ ...options, headers: headers() }).then(response => response);
+      await stalledRequestStarted;
+      const healthy = proxy.inject({ ...options, headers: headers("synthetic-other-task") }).then(response => response);
+      await writer.write(new Uint8Array(await start.arrayBuffer()));
+
+      await vi.advanceTimersByTimeAsync(120_000);
+      const timedOut = await stalled;
+      await writer.write(new Uint8Array(await end.arrayBuffer()));
+      await writer.close();
+      const streamed = await healthy;
+
+      expect(timedOut.statusCode).toBe(504);
+      expect(streamed.statusCode).toBe(200);
+      expect(streamed.headers["content-type"]).toContain("text/event-stream");
+      const events = downstreamEvents(streamed.body);
+      expect(events).toContainEqual(expect.objectContaining({ type: "content_block_delta", delta: { type: "text_delta", text: "OK" } }));
+      expect(events).toContainEqual(expect.objectContaining({
+        type: "message_delta", usage: expect.objectContaining({ cache_read_input_tokens: 12 }),
+      }));
+      expect(events.at(-1)?.type).toBe("message_stop");
+
+      const [first, second] = upstream.mock.calls.map(([, init]) => parsed(init.body));
+      expect(first.prompt_cache_key).toMatch(/^[a-f0-9]{64}$/);
+      expect(second.prompt_cache_key).toMatch(/^[a-f0-9]{64}$/);
+      expect(second.prompt_cache_key).not.toBe(first.prompt_cache_key);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("emits text and tools in output order even when an upstream text delta arrives ahead of a tool", async () => {
     const { proxy } = await createProxy(() => sse(
       { type: "response.created", response: { id: "resp_test", model: "mai-code-2", output: [] } },
