@@ -89,7 +89,11 @@ function authorizationOf(upstream: ReturnType<typeof vi.fn>, callIndex = 0): str
 }
 
 describe("Copilot upstream diagnostics", () => {
-  it.each(["local deadline", "upstream response"])("distinguishes a 504 from the %s", async (source) => {
+  it.each([
+    ["local deadline", "synthetic-task"],
+    ["upstream response", "synthetic-task"],
+    ["upstream response", undefined],
+  ])("distinguishes a 504 from the %s (task: %s)", async (source, taskId) => {
     const logLines: string[] = [];
     let resolveStarted!: () => void;
     const started = new Promise<void>(resolve => { resolveStarted = resolve; });
@@ -100,12 +104,15 @@ describe("Copilot upstream diagnostics", () => {
         resolveStarted();
       });
     });
-    const { app } = await createProxy({ copilot: copilotStub().manager, upstream,
-      proxyToken: "synthetic-proxy-token", logLines });
+    const token = "synthetic-proxy-token";
+    const auth = taskId
+      ? { taskTokens: lookupOf({ [token]: { taskId, credentialId: "synthetic-credential" } }) }
+      : { proxyToken: token };
+    const { app } = await createProxy({ copilot: copilotStub().manager, upstream, ...auth, logLines });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     try {
       const reply = app.inject({ method: "POST", url: "/proxy/copilot/v1/messages",
-        headers: { authorization: "Bearer synthetic-proxy-token" }, payload: { message: "synthetic-prompt" } }).then(value => value);
+        headers: { authorization: `Bearer ${token}` }, payload: { message: "synthetic-prompt" } }).then(value => value);
       if (source === "local deadline") {
         await started;
         await vi.advanceTimersByTimeAsync(120_000);
@@ -117,7 +124,9 @@ describe("Copilot upstream diagnostics", () => {
       expect(diagnostics[0]).toMatchObject(source === "local deadline"
         ? { msg: "Copilot upstream response headers timed out", transport: "native", timeoutMs: 120_000, elapsedMs: 120_000 }
         : { msg: "Copilot upstream returned a server error", transport: "native", upstreamStatus: 504 });
-      expect(logLines.join("")).not.toMatch(/synthetic-proxy-token|synthetic-prompt|synthetic-upstream-body|static-bearer/);
+      if (taskId) expect(diagnostics[0]).toHaveProperty("taskId", taskId);
+      else expect(diagnostics[0]).not.toHaveProperty("taskId");
+      expect(logLines.join("")).not.toMatch(/synthetic-proxy-token|synthetic-prompt|synthetic-upstream-body|synthetic-credential|static-bearer/);
     } finally {
       vi.useRealTimers();
     }
