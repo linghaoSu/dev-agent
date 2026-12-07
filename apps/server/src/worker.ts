@@ -642,7 +642,7 @@ export class Worker {
     private readonly preparation: WorkerPreparationDependencies = {},
   ) {
     this.workspaceWaits = new WorkspaceWaits(workspaceBusyConfig(config));
-    this.dockerTaskRuntime = createDockerTaskRuntime(runner, config);
+    this.dockerTaskRuntime = createDockerTaskRuntime(runner, config, preparation.retainedDockerReceipts);
   }
 
   /** Tasks waiting for a busy lease: backoff, log summaries, one status note per holder. */
@@ -1022,7 +1022,7 @@ export class Worker {
         await this.classifyRecoveredMergeRequestTask(runningTask, retainedExecutionUnconfirmed)) {
       if (retainedExecutionUnconfirmed) {
         // A replacement claim has a different owner from the sealed Exec.
-        await this.preparation.retainedDockerReceipts?.releaseTerminal(taskId).catch(() => undefined);
+        await this.dockerTaskRuntime.releaseTerminalReviewReceipt(taskId).catch(() => undefined);
       }
       return undefined;
     }
@@ -3006,7 +3006,7 @@ export class Worker {
       await this.closeRetainedCredential(state).catch(() =>
         this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
       if (!admitted.ax && task.trigger === "SLASH_REVIEW" && task.agent === "codex") {
-        await this.preparation.retainedDockerReceipts?.releaseTerminal(taskId, runOwner).catch(() => undefined);
+        await this.dockerTaskRuntime.releaseTerminalReviewReceipt(taskId, runOwner).catch(() => undefined);
       }
       // finalizeRun returns true where the original finally body returned early; returning here keeps that early
       // return discarding an exception still pending from the try or the catch, as it did inside the finally.
@@ -6276,7 +6276,7 @@ export class Worker {
     if (finalized.task) {
       const terminal = isReportableStatus(finalized.task.status) || finalized.task.status === "SUPERSEDED" || finalized.task.status === "CANCELLED";
       if (terminal && runOwner && task.trigger === "SLASH_REVIEW" && task.agent === "codex" && !this.axFor(task)) {
-        await this.preparation.retainedDockerReceipts?.releaseTerminal(finalized.task.id, runOwner).catch(() => undefined);
+        await this.dockerTaskRuntime.releaseTerminalReviewReceipt(finalized.task.id, runOwner).catch(() => undefined);
       }
       await this.cleanupTerminalBrowserResources(finalized.task.id);
     }
@@ -7606,10 +7606,7 @@ export class Worker {
   private async recoverRetainedDockerReview(
     task: Task, runOwner: string, signal: AbortSignal,
   ): Promise<"applied" | "pending" | "fenced" | "unavailable" | "unconfirmed"> {
-    if (signal.aborted) return "unconfirmed";
-    const receipts = this.preparation.retainedDockerReceipts;
-    if (!receipts) return "unavailable";
-    const recovered = await receipts.recover(task.id, runOwner, signal).catch(() => "unconfirmed" as const);
+    const recovered = await this.dockerTaskRuntime.recoverRetainedReview(task.id, runOwner, signal);
     if (typeof recovered !== "object") return recovered;
     const { finalized } = recovered;
     await this.preparation.credentialDelivery?.revoke({ taskId: task.id }).catch(() => undefined);
@@ -7640,7 +7637,7 @@ export class Worker {
 
   private async classifyRecoveredMergeRequestTask(task: Task, retainedExecutionUnconfirmed: boolean): Promise<boolean> {
     // Receipt consumption also requires the slash review's original open lifecycle.
-    const retainedReceiptReview = retainedExecutionUnconfirmed && Boolean(this.preparation.retainedDockerReceipts) &&
+    const retainedReceiptReview = retainedExecutionUnconfirmed && this.dockerTaskRuntime.canRecoverRetainedReview &&
       task.trigger === "SLASH_REVIEW" && task.agent === "codex" && providerResolvedFromTask(task)?.actual === "copilot";
     if (!task.mergeRequest || (!isAutomaticMergeRequestReviewTask(task) && !retainedReceiptReview)) {
       return false;

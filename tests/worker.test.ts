@@ -153,6 +153,48 @@ describe("Worker", () => {
     expect(releaseTerminal).toHaveBeenCalledWith(task.id, runOwner);
   });
 
+  it.each([
+    ["pending", "Waiting for the original execution receipt. "],
+    ["fenced", "The saved execution could not be verified for this task and claim. "],
+    ["unconfirmed", ""],
+  ] as const)("preserves a reclaimed Docker review when receipt recovery is %s", async (outcome, detail) => {
+    const store = new InMemoryStore();
+    const { task } = await store.reserveMergeRequestReviewTask({ ...createStatusInput(), trigger: "SLASH_REVIEW",
+      command: { kind: "review", scope: "diff" }, headSha: "a".repeat(40),
+      mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" },
+      payload: { providerResolved: { actual: "copilot" } } });
+    if (!task) throw new Error("Expected a reserved Docker review task");
+    const originalOwner = "fixture-expired-owner";
+    const containerId = "fixture-retained-container";
+    await store.updateTask(task.id, { status: "RUNNING", workerPhase: "EXECUTING", containerId,
+      runOwner: originalOwner, runClaimUntil: new Date(0).toISOString() });
+    const recover = vi.fn(async () => {
+      if (outcome === "unconfirmed") throw new Error("Engine inspect unavailable");
+      return outcome;
+    });
+    const releaseTerminal = vi.fn(async () => undefined);
+    const enqueueReportRetry = vi.fn(async () => undefined);
+    const runner = { executePrompt: vi.fn(), executePromptInContainer: vi.fn() };
+    const worker = await createEnforceWorker(store, createConfig(), runner as unknown as DockerAgentRunner, undefined, {
+      retainedDockerReceipts: { recover, releaseTerminal }, enqueueReportRetry,
+    });
+
+    await worker.processTask(task.id);
+
+    const current = await store.getTask(task.id);
+    expect(current).toMatchObject({
+      status: "RUNNING", workerPhase: "EXECUTING", containerId, runOwner: expect.any(String),
+      errorMessage: `A previous retained Docker execution is unconfirmed. ${detail}Its workspace was preserved without restarting it.`,
+    });
+    expect(current?.runOwner).not.toBe(originalOwner);
+    expect(recover).toHaveBeenCalledOnce();
+    expect(recover).toHaveBeenCalledWith(task.id, current?.runOwner, expect.any(AbortSignal));
+    expect(runner.executePrompt).not.toHaveBeenCalled();
+    expect(runner.executePromptInContainer).not.toHaveBeenCalled();
+    expect(releaseTerminal).not.toHaveBeenCalled();
+    expect(enqueueReportRetry).not.toHaveBeenCalled();
+  });
+
   it("requeues an initial log serialization conflict before preparing or launching, then completes once", async () => {
     const store = new InMemoryStore();
     const task = await store.createTask(createStatusInput());
