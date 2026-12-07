@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import * as grpc from "@grpc/grpc-js";
 import type { AxExecutionIdentity } from "@ci-agent/shared";
-import { validateAxTaskRef, type AxTaskRef } from "./client.ts";
+import { isNonZeroAxUuid, validateAxTaskRef, type AxTaskRef } from "./client.ts";
 import { AxGuestClient, type AxOutputOffsets } from "./guest.ts";
 import { buildCodexEvidenceCommand, buildRunnerCommand, type RunnerCommandOptions } from "../commands.ts";
 import { buildGitLabAuthPreflightRunnerCommand, buildInteractiveRunnerCommand, playwrightTaskOwnerArgs } from "../launch-command.ts";
@@ -226,16 +226,36 @@ export async function prepareAxInteractiveExecution(
 
 /** Persist Session ownership before uploading private launch inputs. */
 export function planAxInteractiveExecution(task: AxTaskRef, input: Parameters<typeof prepareAxInteractiveExecution>[2]): AxExecutionUpload {
+  return planAxTerminal(task, input);
+}
+
+/** The split workspace only receives the address of its own local scoped relay. */
+export function planAxRemoteCodexTerminal(task: AxTaskRef, input: {
+  executionId: string; workspace: string; executionRoot: string; projectPath: string; sourceBranch?: string;
+  relayPort: number; terminalHandoff: string; threadId?: string;
+}): AxExecutionUpload {
+  const { relayPort, threadId, executionId, workspace, executionRoot, projectPath, sourceBranch, terminalHandoff } = input;
+  if (!Number.isSafeInteger(relayPort) || relayPort < 1 || relayPort > 65_535) throw new Error("Invalid AX workspace relay port");
+  if (threadId !== undefined && !isNonZeroAxUuid(threadId)) throw new Error("Invalid AX Codex thread identity");
+  return planAxTerminal(task, {
+    agent: "codex", executionId, workspace, executionRoot, projectPath, sourceBranch, terminalHandoff,
+    ...(threadId ? { codexResumeSessionId: threadId } : { codexInteractiveFresh: true }),
+  }, `ws://127.0.0.1:${relayPort}`);
+}
+
+function planAxTerminal(task: AxTaskRef, input: Parameters<typeof prepareAxInteractiveExecution>[2], relayUrl?: string): AxExecutionUpload {
   const directory = axExecutionDirectory(input.executionRoot, input.executionId);
   const repository = path.posix.resolve(input.workspace);
   if (directory === repository || directory.startsWith(`${repository}/`)) throw new Error("AX private execution state must be outside the repository");
   const withCodexServer = input.codexSessionServer === true;
   if (withCodexServer && input.agent !== "codex") throw new Error("AX native Session server requires Codex");
-  const nativeCommand = buildRunnerCommand({ ...input, mode: "interactive", supportsYolo: true, interactiveSingleProcess: !withCodexServer });
-  const remoteCommand = withCodexServer
+  const remoteTerminal = withCodexServer || relayUrl !== undefined;
+  const nativeCommand = buildRunnerCommand({ ...input, mode: "interactive", supportsYolo: true, interactiveSingleProcess: !remoteTerminal });
+  const nativeArgs = remoteTerminal ? nativeCommand.slice(1).filter(arg => arg !== "--yolo") : [];
+  const remoteCommand = relayUrl !== undefined ? [nativeCommand[0]!, "--remote", relayUrl, ...nativeArgs] : withCodexServer
     ? ["/bin/sh", "-c", 'executable="$1"; shift; exec "$executable" --remote "$CI_AGENT_AX_CODEX_SOCKET" "$@"',
       // A remote resume rejects permission overrides on the TUI. The app-server owns them.
-      "ax-codex-connect", nativeCommand[0]!, ...nativeCommand.slice(1).filter(arg => arg !== "--yolo")]
+      "ax-codex-connect", nativeCommand[0]!, ...nativeArgs]
     : nativeCommand;
   const privateHome = path.posix.join(directory, "private");
   const privateFiles = [...(input.privateFiles ?? [])];
@@ -252,7 +272,7 @@ export function planAxInteractiveExecution(task: AxTaskRef, input: Parameters<ty
   }
   // The managed app-server uses the TUI's real exit status to decide whether the Session started.
   const terminalCommand = withAxNodeGypCache(
-    buildInteractiveRunnerCommand(launchCommand, input.workspace, undefined, { reportChildExit: withCodexServer }),
+    buildInteractiveRunnerCommand(launchCommand, input.workspace, undefined, { reportChildExit: remoteTerminal }),
     privateHome,
   );
   const command = withCodexServer
