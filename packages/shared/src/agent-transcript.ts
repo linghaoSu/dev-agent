@@ -1529,8 +1529,9 @@ function eventToTranscriptItem(event: unknown, timestamp: string): UnmergedTrans
 
   const directMessage = conversationalText(event);
   if (directMessage) {
+    if (directMessage.role === "user") return { kind: "user", message: directMessage.message, timestamp };
     return {
-      kind: directMessage.role,
+      kind: "assistant",
       message: directMessage.message,
       timestamp,
       ...(directMessage.terminal ? { terminal: true as const } : {}),
