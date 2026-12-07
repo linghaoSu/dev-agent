@@ -349,6 +349,59 @@ integration("AX Session durable ownership", () => {
     expect(await first.axSessionRuntime.count()).toBe(0);
   });
 
+  it("releases both prepared Guests when bootstrapping closes before StartProcess", async () => {
+    const f = await fixture();
+    const prepared: AxSessionCheckpoint = { ...f.prepared, execution: {
+      ...f.prepared.execution, executionId: axSessionExecutionId(f.session.id, 7, "agent"),
+    } };
+    const row = (await claimAxSessionRuntime(first, { ...f.identity, prepared }))!;
+    const claim = { ...f.identity, runOwner: row.runOwner };
+    const image = `fixture/runner@sha256:${"a".repeat(64)}`;
+    const credentialRoute = { ...prepared.execution.task, name: axSessionCredentialGuestName(f.session.id, 7) };
+    const actorUid = "eb80b80a-b452-4c84-9ac4-5c228e480bd7";
+    const taskFor = (metadata: typeof credentialRoute): AxTask => ({
+      apiVersion: "ax.io/v1alpha1", kind: "Task", metadata,
+      spec: { image, command: ["sleep", "infinity"], debug: true },
+    });
+    const live = new Map([[prepared.execution.task.name, taskFor(prepared.execution.task)]]);
+    const client = {
+      ensureTask: vi.fn(async (task: AxTask) => { live.set(task.metadata.name, task); return task; }),
+      waitForReady: vi.fn(async (ref: typeof credentialRoute) => live.get(ref.name)!),
+      getTask: vi.fn(async (ref: typeof credentialRoute) => live.get(ref.name)),
+      deleteTask: vi.fn(async (ref: typeof credentialRoute) => { live.delete(ref.name); }),
+    };
+    const substrate = { getActor: vi.fn().mockImplementation(async (ref: typeof credentialRoute) =>
+      ref.name === credentialRoute.name && live.has(ref.name) ? { metadata: { ...ref, uid: actorUid } } : undefined) };
+    const ready = await prepareAxCredentialGuest({ db: first, claim, client, substrate, image, timeoutMs: 10_000,
+      signal: new AbortController().signal });
+    const appServer: RunnerExecutionCheckpoint = { ...prepared, execution: { ...prepared.execution, task: credentialRoute,
+      executionId: axSessionExecutionId(f.session.id, 7, "app-server"),
+    } };
+    await checkpointAxSessionRuntime(first, { ...claim, checkpoint: {
+      ...ready, revision: ready.revision + 1, credentialGuest: { ...ready.credentialGuest!, appServer },
+    } });
+    const reserve = { ...claim, session: f.identity, attemptId: appServer.execution.executionId,
+      key: axNativeCredentialKey("codex", "fixture-prepared-credential") };
+    const reservation = (await acquireAxCredentialReservation(first, reserve))!;
+    await bindAxCredentialExecution(first, { ...reserve, token: reservation.token }, appServer.execution);
+    const g = guestFixture(appServer);
+    const readGuest = vi.spyOn(g.guest, "readFile");
+    const service = new AxOAuthSessions({ db: first, store: f.store, guest: g.guest,
+      client: client as unknown as AxClient, substrate, config: { ax: { image } } as AppConfig,
+      delivery: copilotDelivery(f.store),
+    });
+    await f.store.closeSession(f.task.id);
+    await first.axSessionRuntime.update({ where: { sessionId: f.session.id }, data: { runClaimUntil: new Date(0) } });
+
+    expect(await service.reconcile()).toEqual({ cleaned: 1, retained: 0 });
+    expect(client.deleteTask.mock.calls).toEqual([[credentialRoute], [prepared.execution.task]]);
+    expect(g.start).not.toHaveBeenCalled();
+    expect(g.stop).not.toHaveBeenCalled();
+    expect(readGuest).not.toHaveBeenCalled();
+    expect(await first.axCredentialReservation.count({ where: { attemptId: reserve.attemptId } })).toBe(0);
+    expect(await first.axSessionRuntime.count()).toBe(0);
+  });
+
   it("reclaims a planned credential Guest only after both controllers confirm absence", async () => {
     const f = await fixture();
     const prepared: AxSessionCheckpoint = { ...f.prepared, execution: {

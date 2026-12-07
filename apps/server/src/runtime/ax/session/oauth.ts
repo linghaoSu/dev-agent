@@ -380,7 +380,8 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         try {
           const task = await store.getTask(identity.taskId);
           if (!task || task.agent !== saved.session.agent) throw new Error("AX Session business task or agent identity changed");
-          if (checkpoint.credentialGuest?.appServer && checkpoint.credentialGuest.phase !== "retired") {
+          if (checkpoint.credentialGuest?.appServer &&
+              checkpoint.credentialGuest.appServer.phase !== "prepared" && checkpoint.credentialGuest.phase !== "retired") {
             checkpoint = await this.confirmCredentialAppServerExit(claim, checkpoint);
             const paired = checkpoint.credentialGuest;
             const appServer = paired?.appServer;
@@ -553,7 +554,13 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     paired: NonNullable<AxSessionCheckpoint["credentialGuest"]>,
   ) {
     const { db, client, substrate } = this.deps;
-    if (!substrate || paired.appServer?.phase !== "exited") throw new Error("AX Session credential Guest is not ready for retirement");
+    if (!substrate || (paired.appServer && !["prepared", "exited"].includes(paired.appServer.phase))) {
+      throw new Error("AX Session credential Guest is not ready for retirement");
+    }
+    if (paired.appServer && await db.axCredentialReservation.count({ where: { backend: "ax",
+        taskId: claim.taskId, attemptId: paired.appServer.execution.executionId } })) {
+      throw new Error("AX Session credential Guest still holds a credential reservation");
+    }
     const current = readAxSessionCheckpoint((await ownedClosedAxSessionRuntime(db, claim)).checkpointJson);
     if (!isDeepStrictEqual(current, checkpoint)) throw new Error("AX Session credential Guest checkpoint changed");
     const remote = await client.getTask(paired.task);
@@ -783,9 +790,22 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         (checkpoint.phase === "exited" && checkpoint.execution.executionId === workspaceId))) return;
     await store.closeSession(input.task.id, input.sessionId);
     const credentialGuest = checkpoint.credentialGuest;
-    if (credentialGuest && credentialGuest.phase !== "retired") {
-      if (credentialGuest.phase !== "planned" || !substrate ||
-          await client.getTask(credentialGuest.task) || await substrate.getActor(credentialGuest.task)) {
+    if (credentialGuest?.phase === "ready") {
+      const appServer = credentialGuest.appServer;
+      if (appServer) {
+        if (appServer.phase !== "prepared") throw new Error("AX Session credential app-server launch is unconfirmed");
+        const attemptId = appServer.execution.executionId;
+        const reservations = await db.axCredentialReservation.findMany({
+          where: { backend: "ax", taskId: input.task.id, attemptId },
+        });
+        for (const row of reservations) await releaseAxUnstartedCredentialReservation(db, {
+          ...identity, attemptId, key: row.key, token: row.token,
+          session: { sessionId: identity.sessionId, gitlabUserId: identity.gitlabUserId },
+        });
+      }
+      checkpoint = await this.retireCredentialGuest(identity, checkpoint, credentialGuest);
+    } else if (credentialGuest?.phase === "planned") {
+      if (!substrate || await client.getTask(credentialGuest.task) || await substrate.getActor(credentialGuest.task)) {
         throw new Error("AX Session credential Guest still needs retirement");
       }
       const updated = await checkpointAxSessionRuntime(db, { ...identity, checkpoint: {
@@ -800,7 +820,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     for (const row of rows) await releaseAxUnstartedCredentialReservation(db, { taskId: input.task.id, runOwner,
       attemptId: agentId, key: row.key, token: row.token, session: { sessionId: input.sessionId, gitlabUserId: input.user.id },
       ...(input.task.mergeRequest && row.key === axMergeRequestWriterKey(input.task.project.id, input.task.mergeRequest.iid) ? { mrWriter: true as const } : {}) });
-    if (credentialGuest?.appServer) await this.removePairedWorkspace(identity, checkpoint);
+    if (credentialGuest?.actorUid) await this.removePairedWorkspace(identity, checkpoint);
     else {
       await client.deleteTask(checkpoint.execution.task);
       if (await client.getTask(checkpoint.execution.task)) throw new Error("AX Session unstarted sandbox deletion is unconfirmed");
