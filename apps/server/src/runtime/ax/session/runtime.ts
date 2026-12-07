@@ -335,7 +335,14 @@ export async function checkpointAxSessionRuntime(db: PrismaClient, input: Sessio
           input.checkpoint.execution.executionId === axSessionExecutionId(input.sessionId, input.gitlabUserId, "agent"))) {
       throw new Error("AX Session cannot replace its saved execution");
     }
-    if (!recordsWorkspaceDeletion && ["prepared", "starting"].includes(input.checkpoint.phase) &&
+    // A closed, unstarted Session may record only the retirement of its
+    // companion Guest. The primary launch checkpoint remains frozen.
+    const recordsCredentialGuestRetirement = previous.credentialGuest &&
+      previous.credentialGuest.phase !== "retired" && credentialGuest?.phase === "retired" &&
+      !input.logs?.length &&
+      isDeepStrictEqual({ ...input.checkpoint, revision: previous.revision, credentialGuest: previous.credentialGuest }, previous);
+    if (!recordsWorkspaceDeletion && !recordsCredentialGuestRetirement &&
+        ["prepared", "starting"].includes(input.checkpoint.phase) &&
         (session.status !== "OPEN" || session.expiresAt <= await databaseNow(tx))) throw new Error("AX Session startup is closed or expired");
     const saved = await tx.axSessionRuntime.update({ where: { sessionId: input.sessionId }, data: {
       checkpointJson: input.checkpoint as unknown as Prisma.InputJsonValue,

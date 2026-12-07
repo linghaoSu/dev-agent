@@ -136,6 +136,9 @@ integration("AX Session durable ownership", () => {
     await expect(checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
       ...retired, credentialGuest: { ...retired.credentialGuest!, actorUid: "4a78f1fc-2302-43e2-ad7b-9806ab7477c1" },
     } })).rejects.toThrow("credential Guest transition");
+    await expect(checkpointAxSessionRuntime(first, {
+      ...owner, checkpoint: { ...retired, phase: "starting" },
+    })).rejects.toThrow("startup is closed or expired");
     await checkpointAxSessionRuntime(first, { ...owner, checkpoint: retired });
     await completeAxUnstartedSessionCleanup(first, { ...owner, checkpoint: retired });
     expect(await first.axSessionRuntime.count()).toBe(0);
