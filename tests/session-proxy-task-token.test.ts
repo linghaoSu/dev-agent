@@ -523,7 +523,7 @@ describe("#82 !121 R2：交互会话的每任务代理令牌", () => {
 
       const callsBeforeDenial = modelUpstream.mock.calls.length;
       await worker.processTask(unboundTask.id);
-      expect((await store.getTask(unboundTask.id))?.status).toBe("BLOCKED_AUTH");
+      expect((await store.getTask(unboundTask.id))?.status).toBe("BLOCKED_CREDENTIAL_SCOPE");
       expect(executePrompt).toHaveBeenCalledOnce();
       await sessions.open(unboundSession);
       const deniedSocket = new FakeSocket();
