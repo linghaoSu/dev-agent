@@ -8,7 +8,7 @@ import { buildRunnerCommand } from "@ci-agent/runner/src/commands.ts";
 import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";
 import type { AxSubstrateReader } from "@ci-agent/runner/src/ax/substrate-read.ts";
 import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
-import { axExecutionDirectory, planAxInteractiveExecution, uploadAxExecution, type AxExecution, type AxPrivateFile, recoverAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
+import { axExecutionDirectory, planAxInteractiveExecution, uploadAxExecution, type AxExecution, type AxPrivateFile, readAxExecutionReceipt, recoverAxExecution } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AppConfig } from "../../../config.ts";
 import type { TaskStore } from "../../../store.ts";
 import type { CredentialDelivery } from "../../../credential-delivery.ts";
@@ -379,6 +379,13 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         try {
           const task = await store.getTask(identity.taskId);
           if (!task || task.agent !== saved.session.agent) throw new Error("AX Session business task or agent identity changed");
+          if (checkpoint.credentialGuest?.appServer) {
+            await this.confirmCredentialAppServerExit(claim, checkpoint);
+            // The paired launch needs its own history and credential writeback.
+            // Keep the claim for that cleanup instead of reading from the PTY Guest.
+            retained++;
+            continue;
+          }
           if (checkpoint.terminalPty?.resize?.phase === "pending") {
             if (!closed) throw new Error("AX Session terminal resize is unconfirmed; cleanup remains fenced");
             assertAxSessionSandbox(await client.getTask(checkpoint.execution.task), checkpoint, axSessionSandboxImages(this.deps.config));
@@ -473,6 +480,39 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
       } catch { retained++; } // Preserve uncertain ownership; never log sealed inputs.
     }
     return { cleaned, retained };
+  }
+
+  private async confirmCredentialAppServerExit(
+    claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string },
+    checkpoint: AxSessionCheckpoint,
+  ): Promise<void> {
+    const { db, guest, substrate } = this.deps;
+    const credentialGuest = checkpoint.credentialGuest;
+    const appServer = credentialGuest?.appServer;
+    if (!credentialGuest || !appServer || appServer.phase === "prepared" || appServer.phase === "exited") return;
+
+    const actor = await substrate?.getActor(credentialGuest.task);
+    if (!actor || actor.metadata.uid !== credentialGuest.actorUid ||
+        actor.metadata.name !== credentialGuest.task.name || actor.metadata.atespace !== credentialGuest.task.atespace) {
+      throw new Error("AX Session credential app-server Actor is unconfirmed");
+    }
+    await ownedAxSessionRuntime(db, claim);
+    let result = await readAxExecutionReceipt(guest, appServer.execution);
+    if (!result && appServer.processId) {
+      const stopped = await guest.stopProcess(credentialGuest.task, appServer.processId);
+      result = await readAxExecutionReceipt(guest, appServer.execution);
+      if (!result || stopped.state !== "PROCESS_STATE_EXITED" || stopped.processId !== appServer.processId ||
+          stopped.exitCode !== result.exitCode) {
+        throw new Error("AX Session credential app-server exit is unconfirmed");
+      }
+    }
+    if (!result) throw new Error("AX Session credential app-server exit is unconfirmed");
+    await checkpointAxSessionRuntime(db, { ...claim, checkpoint: {
+      ...checkpoint, revision: checkpoint.revision + 1,
+      credentialGuest: { ...credentialGuest, appServer: {
+        ...appServer, phase: "exited", revision: appServer.revision + 1, exitCode: result.exitCode,
+      } },
+    } });
   }
 
   private async confirmClaudeCopilotGuestExit(

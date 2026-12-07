@@ -133,7 +133,7 @@ integration("AX Session durable ownership", () => {
       ...prepared.execution, task: bound.task, executionId: axSessionExecutionId(f.session.id, 7, "app-server"),
     } };
     const appStarting: RunnerExecutionCheckpoint = { ...appPrepared, phase: "starting", revision: 1 };
-    const appRunning: RunnerExecutionCheckpoint = { ...appStarting, phase: "running", revision: 2, processId: "credential-app-server" };
+    const appRunning: RunnerExecutionCheckpoint = { ...appStarting, phase: "running", revision: 2, processId: "proc-session-1" };
     for (const appServer of [appPrepared, appStarting, appRunning]) {
       await checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
         ...ready, revision: 3 + appServer.revision, credentialGuest: { ...bound, appServer },
@@ -146,18 +146,30 @@ integration("AX Session durable ownership", () => {
     await expect(checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
       ...active, revision: 6, credentialGuest: { ...active.credentialGuest!, phase: "retired" },
     } })).rejects.toThrow("app-server execution");
-    const appExited: RunnerExecutionCheckpoint = { ...appRunning, phase: "exited", revision: 3, exitCode: 143 };
-    const stopped: AxSessionCheckpoint = { ...active, revision: 6, credentialGuest: { ...bound, appServer: appExited } };
-    await checkpointAxSessionRuntime(first, { ...owner, checkpoint: stopped });
+    const g = guestFixture(appRunning);
+    const deleteTask = vi.fn();
+    const service = new AxOAuthSessions({
+      db: first, store: f.store, guest: g.guest, client: { deleteTask } as unknown as AxClient,
+      substrate: { getActor: vi.fn().mockResolvedValue({ metadata: { ...bound.task, uid: bound.actorUid } }) },
+      config: {} as AppConfig, delivery: copilotDelivery(f.store),
+    });
+    await first.axSessionRuntime.update({ where: { sessionId: f.session.id }, data: { runClaimUntil: new Date(0) } });
+    expect(await service.reconcile()).toEqual({ cleaned: 0, retained: 1 });
+    expect(g.stop.mock.calls).toEqual([[bound.task, appRunning.processId]]);
+    expect(deleteTask).not.toHaveBeenCalled();
+    const saved = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
+    const stopped = readAxSessionCheckpoint(saved.checkpointJson);
+    expect(stopped.credentialGuest?.appServer).toMatchObject({ phase: "exited", exitCode: 9 });
+    const cleanupOwner = { ...f.identity, runOwner: saved.runOwner };
     const retired: AxSessionCheckpoint = { ...stopped, revision: 7, credentialGuest: { ...stopped.credentialGuest!, phase: "retired" } };
-    await expect(checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
+    await expect(checkpointAxSessionRuntime(first, { ...cleanupOwner, checkpoint: {
       ...retired, credentialGuest: { ...retired.credentialGuest!, actorUid: "4a78f1fc-2302-43e2-ad7b-9806ab7477c1" },
     } })).rejects.toThrow("credential Guest transition");
     await expect(checkpointAxSessionRuntime(first, {
-      ...owner, checkpoint: { ...retired, phase: "starting" },
+      ...cleanupOwner, checkpoint: { ...retired, phase: "starting" },
     })).rejects.toThrow("startup is closed or expired");
-    await checkpointAxSessionRuntime(first, { ...owner, checkpoint: retired });
-    await completeAxUnstartedSessionCleanup(first, { ...owner, checkpoint: retired });
+    await checkpointAxSessionRuntime(first, { ...cleanupOwner, checkpoint: retired });
+    await completeAxUnstartedSessionCleanup(first, { ...cleanupOwner, checkpoint: retired });
     expect(await first.axSessionRuntime.count()).toBe(0);
   });
 
