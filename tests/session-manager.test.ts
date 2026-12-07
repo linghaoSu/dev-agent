@@ -2728,7 +2728,7 @@ describe("SessionManager credential scope", () => {
     const runner = runnerWithLabels();
     vi.spyOn(store, "getCredential").mockResolvedValue({ ...credentialRow(), method: "copilot" });
     const boundCatalog = vi.spyOn(CopilotAuthManager.prototype, "listModelsForCredential").mockResolvedValue({
-      models: [{ id: "bound-model" }], fetchedAt: new Date().toISOString(),
+      models: [{ id: "bound-model", supportedEndpoints: ["/responses"] }], fetchedAt: new Date().toISOString(),
     });
     const gate: CredentialScopeGateRunner = async (input) => {
       const result = await copilotGate()(input);
@@ -2764,12 +2764,14 @@ describe("SessionManager credential scope", () => {
       if (models === undefined) {
         boundCatalog.mockRejectedValue(new Error("catalog temporarily unavailable"));
       } else {
-        boundCatalog.mockResolvedValue({ models: models.map((id) => ({ id })), fetchedAt: new Date().toISOString() });
+        boundCatalog.mockResolvedValue({
+          models: models.map((id) => ({ id, supportedEndpoints: ["/responses"] })), fetchedAt: new Date().toISOString(),
+        });
       }
       // A deployment account that serves the model must not authorize its use
       // with a different, explicitly bound account that does not serve it.
       const globalCatalog = vi.spyOn(CopilotAuthManager.prototype, "listModels").mockResolvedValue({
-        models: [{ id: "gpt-selected" }], fetchedAt: new Date().toISOString(),
+        models: [{ id: "gpt-selected", supportedEndpoints: ["/responses"] }], fetchedAt: new Date().toISOString(),
       });
       const gate: CredentialScopeGateRunner = async (input) => {
         const result = await copilotGate()(input);
