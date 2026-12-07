@@ -12,6 +12,7 @@ import {
   runCredentialScopeGate,
   CREDENTIAL_SCOPE_RETRY_LIMIT,
   CREDENTIAL_SCOPE_RETRY_MS,
+  type CopilotRouteProbe,
   type CredentialAttributionWithMethod,
   type CredentialScopeGateOutcome,
 } from "../apps/server/src/credential-gate.ts";
@@ -90,7 +91,7 @@ async function runGate(input: {
   task?: Task;
   retryCount?: number;
   resolve?: ReturnType<typeof vi.fn>;
-  copilotRoute?: ReturnType<typeof vi.fn>;
+  copilotRoute?: CopilotRouteProbe;
 }): Promise<{ outcome: CredentialScopeGateOutcome; resolve: ReturnType<typeof vi.fn> }> {
   const resolve = input.resolve ?? vi.fn(async () => input.resolution ?? okResolution());
   const outcome = await runCredentialScopeGate({
