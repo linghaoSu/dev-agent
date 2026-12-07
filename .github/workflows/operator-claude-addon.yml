@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
-      contents: read
+      contents: write
       packages: write
     env:
       ADDON_REPOSITORY: ghcr.io/linghaosu/claude-runner-addon
@@ -57,10 +57,20 @@ jobs:
             image="$(jq -er .image "claude-addon-$backend.json")"
             docker --config "$docker_config" buildx imagetools inspect "$image" >/dev/null
           done
+      - name: Attach the verified image references to the base release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          jq -s 'map({version, tag, commit, manifestDigest, recipeCommit, backend, base, image, claudeVersion})' \
+            claude-addon-docker.json claude-addon-ax.json > claude-addon-images.json
+          gh release upload "$RELEASE_TAG" claude-addon-images.json --repo "$GITHUB_REPOSITORY" --clobber
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: claude-addon-verified-digests
-          path: claude-addon-*.json
+          path: |
+            claude-addon-docker.json
+            claude-addon-ax.json
           if-no-files-found: error
 
   build:

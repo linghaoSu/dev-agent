@@ -59,7 +59,9 @@ deployment receipt.
 
 In Dev Agent, maintainers can manually run **Operator Claude add-on** from
 `main` with the full release tag. It publishes both variants to the separate
-public GHCR add-on package and uploads the verified digest receipts as workflow
+public GHCR add-on package. Once both digests are verified, the workflow attaches
+`claude-addon-images.json` to the selected base release. It lists the exact
+image and base digests for Docker and AX. The full receipts remain workflow
 artifacts. The images include the CLI. Configure agent credentials at runtime.
 
 From a private operator repository, call the reusable workflow below after
