@@ -24,7 +24,7 @@ import { credentialAxisDestinations } from "../apps/server/src/runner-options.ts
 import { SessionCredentialDeniedError, SessionManager } from "../apps/server/src/session.ts";
 import { createTaskLaunchGate, type LaunchIntent } from "../apps/server/src/task-launch-request.ts";
 import { InMemoryStore, type CredentialTargetKind } from "../apps/server/src/store.ts";
-import { Worker } from "../apps/server/src/worker.ts";
+import { Worker, type WorkerAxRuntime } from "../apps/server/src/worker.ts";
 import type { Task } from "../packages/shared/src/index.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
 import { credentialsApp } from "./helpers/credentials-api.ts";
@@ -233,11 +233,13 @@ async function runWorker(
     agent?: "codex" | "claude";
     config?: Partial<AppConfig>;
     input?: ReturnType<typeof taskInput>;
+    ax?: WorkerAxRuntime;
   } = {},
 ): Promise<{ task: Task; deps: CredentialGateDependencies }> {
   const task = await store.createTask(options.input ?? taskInput(options.agent ?? "codex"));
   const deps = gateDeps(store, createCredentialResolverCache(), options.gitlab ?? gitlabStub());
   const worker = new Worker(store, baseConfig(options.config), runner, undefined, {
+    ax: options.ax,
     credentialScopeGate: createCredentialScopeGateRunner(deps),
     resolveCredentialAttribution: createCredentialAttributionResolver(deps),
   });
@@ -246,7 +248,7 @@ async function runWorker(
 }
 
 describe("legacy native credential upgrade", () => {
-  it("runs with the adopted Codex credential and denies a live legacy file after revocation", async () => {
+  it("runs with the adopted Codex credential and blocks both backends before launch when scope is absent or revoked", async () => {
     const store = new InMemoryStore();
     const app = await credentialsApp({ store, projectAccess: () => 40 });
     try {
@@ -292,10 +294,17 @@ describe("legacy native credential upgrade", () => {
       const audit = (await store.listAuditEvents({ taskId: task.id })).find((event) => event.action === "credential_used");
       expect(audit?.credentialId).toBe(credentialId);
 
+      const ensureTask = vi.fn();
+      const prepareTaskFiles = vi.fn();
+      // Denied work must terminate before the remote AX runtime is needed.
+      const ax = { client: { ensureTask }, prepareTaskFiles } as unknown as WorkerAxRuntime;
+      const claim = vi.spyOn(store, "claimProcessTask");
       const unboundInput = taskInput();
       unboundInput.project = { ...unboundInput.project, id: PROJECT_ID + 1, pathWithNamespace: "group/sub/other" };
-      const unbound = await runWorker(store, runner, { config, input: unboundInput });
-      expect(unbound.task.status).toBe("BLOCKED_CREDENTIAL_SCOPE");
+      for (const backend of [undefined, ax]) {
+        const unbound = await runWorker(store, runner, { config, input: unboundInput, ax: backend });
+        expect(unbound.task.status).toBe("BLOCKED_CREDENTIAL_SCOPE");
+      }
 
       const revoked = await app.app.inject({
         method: "DELETE",
@@ -304,9 +313,14 @@ describe("legacy native credential upgrade", () => {
       });
       expect(revoked.statusCode).toBe(204);
       expect(await readFile(legacyFile, "utf8")).toBe(material);
-      const denied = await runWorker(store, runner, { config });
-      expect(denied.task.id).not.toBe(task.id);
-      expect(denied.task.status).toBe("BLOCKED_CREDENTIAL_SCOPE");
+      for (const backend of [undefined, ax]) {
+        const denied = await runWorker(store, runner, { config, ax: backend });
+        expect(denied.task.id).not.toBe(task.id);
+        expect(denied.task.status).toBe("BLOCKED_CREDENTIAL_SCOPE");
+      }
+      expect(claim).not.toHaveBeenCalled();
+      expect(ensureTask).not.toHaveBeenCalled();
+      expect(prepareTaskFiles).not.toHaveBeenCalled();
       expect(runner.executePrompt).toHaveBeenCalledTimes(1);
     } finally {
       await app.cleanup();
