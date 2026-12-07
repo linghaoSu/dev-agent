@@ -159,11 +159,6 @@ interface ReusableContainerDecision {
   containerName?: string;
   retainedCredentialContainerId?: string;
   nativeTerminal?: boolean;
-  /**
-   * 复用的是一个没有凭证标签的老容器（enforce 切换前创建）。容器里挂的是切换前的
-   * 全局凭证目录，与本次解析出的凭证无关，故本次运行不能按那条凭证记账。
-   */
-  legacyContainer: boolean;
 }
 
 /** The scoped token and its delivery method, when the session uses the proxy. */
@@ -576,16 +571,14 @@ export class SessionManager {
     needsCodexNativeKey = false,
     needsCredentialOwner = false,
   ): Promise<ReusableContainerDecision> {
-    if (!task.containerId) return { legacyContainer: false };
+    if (!task.containerId) return {};
     if (needsCodexNativeKey && providerResolvedFromTask(task)?.gateway === "codex-apikey") {
-      return { legacyContainer: false };
+      return {};
     }
     const inspect = this.runner.containerLaunch;
     if (typeof inspect !== "function") {
-      if (needsCredentialOwner) return { legacyContainer: false };
-      // 读不到标签就无从判断这是不是切换前的老容器；沿用「无法读取即按今天处理」
-      // 的口径复用它，但不敢按本次解析的凭证记账。
-      return { containerName: task.containerId, legacyContainer: true };
+      if (expectedCredentialId !== undefined || needsCredentialOwner) return {};
+      return { containerName: task.containerId };
     }
     const actual = await inspect.call(this.runner, task.containerId);
     // A mutable tag may have moved since the container was created; compare
@@ -593,24 +586,20 @@ export class SessionManager {
     const currentImageId = actual?.imageId && typeof this.runner.imageId === "function"
       ? await this.runner.imageId(runnerImage)
       : undefined;
-    // A container built before credential scope was switched on carries no
-    // credential label at all. It must stay reusable: treating "no label" as a
-    // mismatch would push every in-flight MR onto ephemeral containers on the
-    // day enforce is enabled.
     const actualCredentialId = credentialIdFromLabels(actual?.labels);
     const owned = actual?.labels?.[RETAINED_CREDENTIAL_OWNER_LABEL] === "true";
     const retainedCredentialContainerId = owned && needsCredentialOwner && actualCredentialId === expectedCredentialId
       ? actual?.containerId : undefined;
     if ((owned || needsCredentialOwner) && !retainedCredentialContainerId) {
-      return { legacyContainer: false };
+      return {};
     }
-    const credentialMismatch = Boolean(expectedCredentialId) &&
-      Boolean(actualCredentialId) &&
-      actualCredentialId !== expectedCredentialId;
+    // An old container without this label may still carry deployment-wide
+    // mounts. Open a fresh container on the same workspace for a scoped session.
+    const credentialMismatch = expectedCredentialId !== undefined && actualCredentialId !== expectedCredentialId;
     // A recorded container the daemon no longer knows about (pruned, host
     // reset) cannot be exec'd into; the ephemeral fallback is the recovery.
     if (needsCodexNativeKey && actual?.labels?.[CODEX_GATEWAY_HISTORY_LABEL] === "true") {
-      return { legacyContainer: false };
+      return {};
     }
     const reason = !actual
       ? "no longer exists"
@@ -626,7 +615,7 @@ export class SessionManager {
                 // No credential id / label / owner in this line: it is visible to
                 // project REPORTER+, and the same open's attribution log already
                 // carries the credential identity for anyone allowed to see it.
-                ? "was initialised with a different credential; this session resolved another one"
+                ? "does not have the credential selected for this session"
                 : undefined;
     if (reason) {
       await this.store.addLog(
@@ -634,12 +623,11 @@ export class SessionManager {
         "system",
         `Retained container ${task.containerId} ${reason}. Starting an ephemeral session container instead.`,
       );
-      return { legacyContainer: false };
+      return {};
     }
     return {
       containerName: task.containerId,
       retainedCredentialContainerId,
-      legacyContainer: Boolean(expectedCredentialId) && !actualCredentialId,
       nativeTerminal: actual?.labels?.[DOCKER_NATIVE_TERMINAL_IMAGE_LABEL] === "1",
     };
   }
@@ -1037,7 +1025,7 @@ export class SessionManager {
         task.agent === "codex" && credential.injection?.method === "apikey",
         Boolean(credentialOwner.reserveDisposableCredential),
       );
-      await this.promoteDockerNativeHistory(task, credential.injection, reuse.legacyContainer);
+      await this.promoteDockerNativeHistory(task, credential.injection);
       // Re-check the session AFTER the awaits above: a concurrent
       // `/session close` that ran between createSession and here sees no
       // registered process yet, marks the row CLOSED, and returns — starting
@@ -1067,16 +1055,6 @@ export class SessionManager {
 
       const containerName = reuse.containerName;
       const gatewayHistory = !containerName ? await this.codexGatewayHistoryForSession(task, credential.injection) : undefined;
-      // 复用的老容器里挂的是切换前的全局凭证目录，与本次解析结果无关：按那条凭证
-      // 写 credential_used 或盖归属，会让审计聚合把这次运行算到某个 owner 头上。
-      const accountable = reuse.legacyContainer ? undefined : credential.attribution;
-      if (reuse.legacyContainer) {
-        await this.store.addLog(
-          task.id,
-          "system",
-          `复用的 retained 容器 ${task.containerId} 创建于凭证作用域启用之前，本次会话不按解析出的凭证记账`,
-        ).catch(() => undefined);
-      }
       const artifactRuntime = await this.resolveArtifactRuntime(task, {
         includeMount: !containerName,
       });
@@ -1155,11 +1133,11 @@ export class SessionManager {
       // happened. Purely informational: a failure here must not fail `open()`,
       // which would mark the task FAILED while the WebTTY process is running.
       await this.stampCredentialAttribution(task, providerLaunch.resolved, {
-        ...(accountable ? { attribution: accountable } : {}),
+        ...(credential.attribution ? { attribution: credential.attribution } : {}),
         gateRan: credential.gateRan,
       }).catch(() => undefined);
-      if (accountable) {
-        await this.recordCredentialUsed(task, accountable);
+      if (credential.attribution) {
+        await this.recordCredentialUsed(task, credential.attribution);
       }
       const webUrl = `${this.config.publicBaseUrl}/web/tasks/${task.id}/terminal?token=${token}`;
       const websocketUrl = `${this.config.publicBaseUrl.replace(/^http/, "ws")}/api/tasks/${task.id}/session`;
@@ -2343,10 +2321,9 @@ export class SessionManager {
   private async promoteDockerNativeHistory(
     task: Task,
     injection: CredentialInjection | undefined,
-    legacyContainer = false,
   ): Promise<void> {
-    // Unwired launches and reused legacy containers still mount the global home.
-    if (legacyContainer || !injection) {
+    // Launches without a credential gate still mount the global home.
+    if (!injection) {
       if (providerResolvedFromTask(task)?.gateway !== "codex-apikey") {
         await this.promoteCodexSessionHistory(task, this.config.codexHome);
       }

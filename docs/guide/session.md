@@ -18,6 +18,8 @@ For Docker sessions with OAuth, visitors first log in through the GitLab OAuth "
 
 ## Credential and container isolation
 
+A Docker terminal opened with a session link can reuse a retained container only if its credential label matches the selected agent credential. For an older container without a credential label, Dev Agent opens a temporary container on the existing workspace. The workspace files remain available.
+
 For Docker with OAuth, an isolated temporary runner container is started only on first attach; it does not reuse the retained container that holds the background bot token. The container receives only the current user's OAuth access token, the GitLab host, and the Git author/committer identity:
 
 - the token is passed in via an env-file on an extra Docker file descriptor, and never appears in the Docker argv, logs, Git remote, or workspace;
