@@ -109,7 +109,7 @@ integration("AX Session durable ownership", () => {
     return { store, task, session, identity, prepared, claim };
   }
 
-  it("holds the session claim until the exact separate app-server Guest is retired", async () => {
+  it.each(["prepared", "running"] as const)("retires the credential Guest before cleaning up a %s workspace", async (workspacePhase) => {
     const f = await fixture(true);
     const workspace = "/workspace/.ci-agent-runtime/repositories/paired-session";
     await first.agentSession.update({ where: { id: f.session.id }, data: { workspacePath: workspace } });
@@ -186,7 +186,13 @@ integration("AX Session durable ownership", () => {
     const syncCredential = vi.fn(async () => {});
     await expect(writeAxReservedCredential(first, reservation, syncCredential)).rejects.toThrow("confirmed execution exit");
     expect(syncCredential).not.toHaveBeenCalled();
-    const active: AxSessionCheckpoint = { ...ready, revision: 5, credentialGuest: { ...bound, appServer: appRunning } };
+    let active: AxSessionCheckpoint = { ...ready, revision: 5, credentialGuest: { ...bound, appServer: appRunning } };
+    const workspaceProcessId = "proc-workspace-original";
+    if (workspacePhase === "running") {
+      await checkpointAxSessionRuntime(first, { ...owner, checkpoint: { ...active, phase: "starting", revision: 6 } });
+      active = { ...active, phase: "running", revision: 7, processId: workspaceProcessId };
+      await checkpointAxSessionRuntime(first, { ...owner, checkpoint: active });
+    }
     const binding = { ...archiveBinding, execution: appRunning.execution };
     const rollout = Buffer.from(JSON.stringify({ type: "session_meta", timestamp: "2026-10-02T00:00:00Z",
       payload: { id: "paired-thread", cwd: workspace, source: "vscode" },
@@ -202,11 +208,33 @@ integration("AX Session durable ownership", () => {
     await expect(completeAxUnstartedSessionCleanup(first, { ...owner, checkpoint: active }))
       .rejects.toThrow("confirmed credential Guest retirement");
     await expect(checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
-      ...active, revision: 6, credentialGuest: { ...active.credentialGuest!, phase: "retired" },
+      ...active, revision: active.revision + 1, credentialGuest: { ...active.credentialGuest!, phase: "retired" },
     } })).rejects.toThrow("app-server execution");
     const g = guestFixture(appRunning);
+    let workspaceStopped = false;
+    const stopProcess = vi.spyOn(g.guest, "stopProcess").mockImplementation(async (ref, processId) => {
+      if (ref.name === bound.task.name) {
+        expect(processId).toBe(appRunning.processId);
+        g.files.completed = true;
+        return g.exit;
+      }
+      expect(ref).toEqual(prepared.execution.task);
+      expect(processId).toBe(workspaceProcessId);
+      workspaceStopped = true;
+      return { ...g.exit, processId, exitCode: 7 };
+    });
     const originalReadFile = g.guest.readFile.bind(g.guest);
     const guestReadFile = vi.spyOn(g.guest, "readFile").mockImplementation(async function* (ref, file, signal) {
+      if (ref.name === prepared.execution.task.name) {
+        expect(ref).toEqual(prepared.execution.task);
+        if (!workspaceStopped) throw Object.assign(new Error("Missing workspace exit receipt"), { code: 5 });
+        if (file === `${prepared.execution.directory}/result.json`) {
+          yield Buffer.from(JSON.stringify({ version: 1, executionId: prepared.execution.executionId,
+            requestHash: prepared.execution.requestHash, exitCode: 7 }));
+        } else if (file.endsWith(".log")) yield Buffer.alloc(0);
+        else throw new Error("Unexpected workspace state read");
+        return;
+      }
       if (ref.name !== bound.task.name || ref.atespace !== bound.task.atespace) throw new Error("Wrong history Guest");
       if (file === appRunning.execution.requestPath) yield sealedRequest;
       else if (file === `${appRunning.execution.directory}/session-history.json`) {
@@ -244,7 +272,9 @@ integration("AX Session durable ownership", () => {
       else {
         expect(ref).toEqual(prepared.execution.task);
         const runtime = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
-        expect(readAxSessionCheckpoint(runtime.checkpointJson).credentialGuest?.phase).toBe("retired");
+        const checkpoint = readAxSessionCheckpoint(runtime.checkpointJson);
+        expect(checkpoint.credentialGuest?.phase).toBe("retired");
+        if (workspacePhase === "running") expect(checkpoint).toMatchObject({ phase: "exited", exitCode: 7 });
         workspacePresent = false;
       }
     });
@@ -255,7 +285,7 @@ integration("AX Session durable ownership", () => {
     });
     await first.axSessionRuntime.update({ where: { sessionId: f.session.id }, data: { runClaimUntil: new Date(0) } });
     expect(await service.reconcile()).toEqual({ cleaned: 0, retained: 1 });
-    expect(g.stop.mock.calls).toEqual([[bound.task, appRunning.processId]]);
+    expect(stopProcess.mock.calls).toEqual([[bound.task, appRunning.processId]]);
     expect(deleteTask).not.toHaveBeenCalled();
     const saved = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
     const stopped = readAxSessionCheckpoint(saved.checkpointJson);
@@ -267,13 +297,15 @@ integration("AX Session durable ownership", () => {
     const archive = await first.axSessionHistoryArchive.findUnique({ where: { bindingKey: axHistoryArchiveKey(binding) } });
     expect(archive).toMatchObject({ executionId, status: "resumed" });
     expect(guestReadFile.mock.calls.every(([ref]) => ref.name === bound.task.name && ref.atespace === bound.task.atespace)).toBe(true);
-    const retired: AxSessionCheckpoint = { ...stopped, revision: 7, credentialGuest: { ...stopped.credentialGuest!, phase: "retired" } };
+    const retired: AxSessionCheckpoint = { ...stopped, revision: stopped.revision + 1, credentialGuest: { ...stopped.credentialGuest!, phase: "retired" } };
     await expect(checkpointAxSessionRuntime(first, { ...cleanupOwner, checkpoint: {
       ...retired, credentialGuest: { ...retired.credentialGuest!, actorUid: "4a78f1fc-2302-43e2-ad7b-9806ab7477c1" },
     } })).rejects.toThrow("credential Guest transition");
-    await expect(checkpointAxSessionRuntime(first, {
-      ...cleanupOwner, checkpoint: { ...retired, phase: "starting" },
-    })).rejects.toThrow("startup is closed or expired");
+    if (workspacePhase === "prepared") {
+      await expect(checkpointAxSessionRuntime(first, {
+        ...cleanupOwner, checkpoint: { ...retired, phase: "starting" },
+      })).rejects.toThrow("startup is closed or expired");
+    }
     expect(await readFile(authFile)).toEqual(refreshedAuth);
     expect(await first.axCredentialReservation.count({ where: { attemptId: executionId } })).toBe(0);
     expect(syncCredential).not.toHaveBeenCalled();
@@ -291,6 +323,10 @@ integration("AX Session durable ownership", () => {
     expect(await service.reconcile()).toEqual({ cleaned: 1, retained: 0 });
     expect(deleteTask.mock.calls).toEqual([[bound.task], [prepared.execution.task]]);
     expect(workspacePresent).toBe(false);
+    expect(workspaceStopped).toBe(workspacePhase === "running");
+    if (workspacePhase === "running") expect(stopProcess.mock.calls).toEqual([
+      [bound.task, appRunning.processId], [prepared.execution.task, workspaceProcessId],
+    ]);
     expect(await first.axSessionRuntime.count()).toBe(0);
   });
 
