@@ -332,3 +332,122 @@ index 1a9a65d..a0533ef 100644
  	DeleteActorTemplate(ctx context.Context, templateRef resources.ActorTemplateRef) (*ateapipb.ActorTemplate, error)
  
  	// DeleteActorTemplateGuarded atomically pins UID and version before removal.
+diff --git a/cmd/ateapi/internal/controlapi/template_reconciler.go b/cmd/ateapi/internal/controlapi/template_reconciler.go
+index 5d8bd2b..79b9063 100644
+--- a/cmd/ateapi/internal/controlapi/template_reconciler.go
++++ b/cmd/ateapi/internal/controlapi/template_reconciler.go
+@@ -285,7 +285,10 @@ func (r *ActorTemplateReconciler) reconcileOne(ctx context.Context, ref resource
+ 				// without being recorded.
+ 				return 0, r.tagGoldenActor(ctx, tmpl, goldenActorRef)
+ 			}
+-			if _, err := r.control.ResumeActor(ctx, &ateapipb.ResumeActorRequest{Actor: goldenActorRef}); err != nil {
++			if err := r.resumeGoldenActor(ctx, ref, tmpl.GetMetadata().GetUid(), goldenActorRef); err != nil {
++				if errors.Is(err, errGoldenResumeDeleted) {
++					return 0, nil
++				}
+ 				// A crash during resume is observed as CRASHED on the retry.
+ 				return 0, fmt.Errorf("while resuming golden actor: %w", err)
+ 			}
+@@ -306,6 +309,40 @@ func (r *ActorTemplateReconciler) reconcileOne(ctx context.Context, ref resource
+ 	}
+ }
+ 
++var errGoldenResumeDeleted = errors.New("golden prewarm cancelled by template deletion")
++
++func (r *ActorTemplateReconciler) resumeGoldenActor(ctx context.Context, ref resources.ActorTemplateRef, uid string, golden *ateapipb.ObjectRef) error {
++	resumeCtx, cancel := context.WithCancelCause(ctx)
++	stopped := make(chan struct{})
++	// DeleteActorTemplate records an intent before it can acquire our lease.
++	// Observe that exact template while ResumeActor holds the lease.
++	go func() {
++		defer close(stopped)
++		ticker := time.NewTicker(time.Second)
++		defer ticker.Stop()
++		for {
++			select {
++			case <-resumeCtx.Done():
++				return
++			case <-ticker.C:
++				tmpl, err := r.persistence.GetActorTemplate(resumeCtx, ref)
++				if err == nil && tmpl.GetMetadata().GetUid() == uid &&
++					tmpl.GetStatus().GetGoldenSnapshotStatus().GetErrorMessage() == templateDeletionPending {
++					cancel(errGoldenResumeDeleted)
++					return
++				}
++			}
++		}
++	}()
++	_, err := r.control.ResumeActor(resumeCtx, &ateapipb.ResumeActorRequest{Actor: golden})
++	cancel(nil)
++	<-stopped
++	if errors.Is(context.Cause(resumeCtx), errGoldenResumeDeleted) {
++		return errGoldenResumeDeleted
++	}
++	return err
++}
++
+ // suspendActor waits for the golden actor to produce an external snapshot.
+ // SuspendActor completes an in-flight suspend and is a no-op if already suspended.
+ func (r *ActorTemplateReconciler) suspendActor(ctx context.Context, goldenRef *ateapipb.ObjectRef) error {
+diff --git a/cmd/ateapi/internal/controlapi/template_reconciler_test.go b/cmd/ateapi/internal/controlapi/template_reconciler_test.go
+index a792e6f..bccfb81 100644
+--- a/cmd/ateapi/internal/controlapi/template_reconciler_test.go
++++ b/cmd/ateapi/internal/controlapi/template_reconciler_test.go
+@@ -354,6 +354,57 @@ func newTestTemplateReconciler(persistence templateReconcilerStore, control gold
+ 	return NewActorTemplateReconciler(persistence, control, 7*time.Second)
+ }
+ 
++type goldenResumeWithDeletion struct {
++	*fakeGoldenControl
++	persistence *fakeTemplateStore
++	calls       int
++	cancelCause error
++}
++
++func (c *goldenResumeWithDeletion) ResumeActor(ctx context.Context, _ *ateapipb.ResumeActorRequest) (*ateapipb.ResumeActorResponse, error) {
++	c.calls++
++	observed, err := c.persistence.GetActorTemplate(ctx, testTemplateRef)
++	if err != nil {
++		return nil, err
++	}
++	_, err = c.persistence.UpdateActorTemplate(ctx, testTemplateRef, store.PreconditionFrom(observed), func(tmpl *ateapipb.ActorTemplate) error {
++		seededGoldenStatus(tmpl).ErrorMessage = templateDeletionPending
++		return nil
++	})
++	if err != nil {
++		return nil, err
++	}
++	<-ctx.Done()
++	c.cancelCause = context.Cause(ctx)
++	return nil, ctx.Err()
++}
++
++func TestGoldenResumeStopsOnTemplateDeletion(t *testing.T) {
++	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
++	defer cancel()
++	persistence := newFakeTemplateStore(testTemplate())
++	control := &goldenResumeWithDeletion{
++		fakeGoldenControl: &fakeGoldenControl{exists: true, goldenState: ateapipb.ActorState_ACTOR_STATE_RESUMING},
++		persistence:       persistence,
++	}
++	reconciler := newTestTemplateReconciler(persistence, control)
++	if _, err := reconciler.reconcileOne(ctx, testTemplateRef); err != nil {
++		t.Fatal(err)
++	}
++	if control.cancelCause != errGoldenResumeDeleted {
++		t.Fatalf("resume cancellation cause = %v, want %v", control.cancelCause, errGoldenResumeDeleted)
++	}
++	if got := persistence.storedStatus(t, testTemplateRef).GetGoldenSnapshotStatus().GetErrorMessage(); got != templateDeletionPending {
++		t.Fatalf("stored deletion intent = %q, want %q", got, templateDeletionPending)
++	}
++	if _, err := reconciler.reconcileOne(ctx, testTemplateRef); err != nil {
++		t.Fatal(err)
++	}
++	if control.calls != 1 || len(control.suspendReqs) != 0 {
++		t.Fatalf("after deletion got %d resume calls and %d suspend calls", control.calls, len(control.suspendReqs))
++	}
++}
++
+ func TestGoldenSnapshotWarmupFor(t *testing.T) {
+ 	readyz := &ateapipb.ContainerReadyz{}
+ 	tests := []struct {
