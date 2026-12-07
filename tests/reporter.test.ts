@@ -400,6 +400,23 @@ describe("GitLabReporter", () => {
       }
     });
 
+    it("reads a structured review split across a stock OpenCode assistant message", () => {
+      const review = JSON.stringify({
+        changeSummary: "Checks empty inputs",
+        comments: [{ category: "issue", severity: "High", title: "Missing guard", body: "Handle empty input." }],
+      });
+      const splitAt = review.indexOf("empty input");
+      const sessionID = "ses_fixture";
+      const logs = [review.slice(0, splitAt), review.slice(splitAt)].map((text, index) => agentLog("stdout", JSON.stringify({
+        type: "text", timestamp: index, sessionID,
+        part: { id: `prt_${index}`, sessionID, messageID: "msg_review", type: "text", text, time: { start: index, end: index } },
+      }), index));
+      const findings = [expect.objectContaining({ title: "Missing guard", body: "Handle empty input." })];
+
+      expect(reporterWith([], false).reviewCommentsFor(baseTask({ agent: "opencode", headSha: "abc123" }), logs)).toEqual(findings);
+      expect(reviewResultOfLogs(logs)).toEqual({ changeSummary: "Checks empty inputs", findings });
+    });
+
     it("accepts a tolerant JSON suffix only for review triggers", () => {
       const reporter = reporterWith([], false);
       const output = JSON.stringify({
