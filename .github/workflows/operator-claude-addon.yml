@@ -23,8 +23,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    concurrency:
+      group: public-claude-addon-${{ inputs.release-tag }}
     permissions:
-      contents: read
+      contents: write
       packages: write
     env:
       ADDON_REPOSITORY: ghcr.io/linghaosu/claude-runner-addon
@@ -33,7 +35,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check whether this release already has verified add-ons
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          existing="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq 'any(.assets[]; .name == "claude-addon-images.json" and .state == "uploaded")')"
+          printf 'exists=%s\n' "$existing" >> "$GITHUB_OUTPUT"
       - name: Publish both backend images and verify their provenance
+        if: steps.published.outputs.exists == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -45,6 +57,7 @@ jobs:
               "$ADDON_REPOSITORY" "claude-addon-$backend.json"
           done
       - name: Verify the published digests without registry credentials
+        if: steps.published.outputs.exists == 'false'
         run: |
           set -euo pipefail
           unset DOCKER_AUTH_CONFIG
@@ -58,10 +71,22 @@ jobs:
             docker --config "$docker_config" buildx imagetools inspect "$image" >/dev/null
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.published.outputs.exists == 'false'
         with:
           name: claude-addon-verified-digests
-          path: claude-addon-*.json
+          path: |
+            claude-addon-docker.json
+            claude-addon-ax.json
           if-no-files-found: error
+      - name: Attach the verified image references to the base release
+        if: steps.published.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          jq -s 'map({version, tag, commit, manifestDigest, recipeCommit, backend, base, image, claudeVersion})' \
+            claude-addon-docker.json claude-addon-ax.json > claude-addon-images.json
+          gh release upload "$RELEASE_TAG" claude-addon-images.json --repo "$GITHUB_REPOSITORY"
 
   build:
     if: github.event.repository.private == true && github.repository != 'linghaoSu/dev-agent'

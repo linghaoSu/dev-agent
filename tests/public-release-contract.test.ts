@@ -31,12 +31,19 @@ describe("public release workflow", () => {
     expect(addon.jobs.build.strategy.matrix.backend).toEqual(["docker", "ax"]);
     const { publish } = addon.jobs;
     expect(publish.if).toBe("github.event_name == 'workflow_dispatch' && github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main'");
-    expect(publish.permissions).toEqual({ contents: "read", packages: "write" });
+    expect(publish.permissions).toEqual({ contents: "write", packages: "write" });
     const commands = publish.steps.filter((step: { run?: string }) => step.run).map((step: { run: string }) => step.run);
     expect(publish.env.ADDON_REPOSITORY).toBe("ghcr.io/linghaosu/claude-runner-addon");
-    expect(commands[0]).toContain("scripts/build-nightly-claude-addon.sh");
-    expect(commands[1]).toContain('docker --config "$docker_config" buildx imagetools inspect "$image"');
-    expect(publish.steps.at(-1).with.path).toBe("claude-addon-*.json");
+    expect(commands[0]).toContain('gh release view "$RELEASE_TAG"');
+    expect(commands[1]).toContain("scripts/build-nightly-claude-addon.sh");
+    expect(commands[2]).toContain('docker --config "$docker_config" buildx imagetools inspect "$image"');
+    expect(commands[3]).toContain('gh release upload "$RELEASE_TAG" claude-addon-images.json');
+    expect(commands[3]).not.toContain("--clobber");
+    expect(publish.steps.at(-2).with.path.trim().split("\n")).toEqual([
+      "claude-addon-docker.json",
+      "claude-addon-ax.json",
+    ]);
+    expect(publish.steps.at(-1).run).toContain("gh release upload");
     const smoke = yaml.load(read(".github/workflows/nightly-addon-provenance.yml"));
     expect(smoke.permissions).toEqual({ contents: "read" });
   });
