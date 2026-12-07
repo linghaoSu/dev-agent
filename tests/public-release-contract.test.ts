@@ -39,10 +39,11 @@ describe("public release workflow", () => {
     expect(commands[2]).toContain('docker --config "$docker_config" buildx imagetools inspect "$image"');
     expect(commands[3]).toContain('gh release upload "$RELEASE_TAG" claude-addon-images.json');
     expect(commands[3]).not.toContain("--clobber");
-    expect(publish.steps.at(-1).with.path.trim().split("\n")).toEqual([
+    expect(publish.steps.at(-2).with.path.trim().split("\n")).toEqual([
       "claude-addon-docker.json",
       "claude-addon-ax.json",
     ]);
+    expect(publish.steps.at(-1).run).toContain("gh release upload");
     const smoke = yaml.load(read(".github/workflows/nightly-addon-provenance.yml"));
     expect(smoke.permissions).toEqual({ contents: "read" });
   });
