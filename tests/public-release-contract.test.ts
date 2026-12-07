@@ -34,9 +34,11 @@ describe("public release workflow", () => {
     expect(publish.permissions).toEqual({ contents: "write", packages: "write" });
     const commands = publish.steps.filter((step: { run?: string }) => step.run).map((step: { run: string }) => step.run);
     expect(publish.env.ADDON_REPOSITORY).toBe("ghcr.io/linghaosu/claude-runner-addon");
-    expect(commands[0]).toContain("scripts/build-nightly-claude-addon.sh");
-    expect(commands[1]).toContain('docker --config "$docker_config" buildx imagetools inspect "$image"');
-    expect(commands[2]).toContain('gh release upload "$RELEASE_TAG" claude-addon-images.json');
+    expect(commands[0]).toContain('gh release view "$RELEASE_TAG"');
+    expect(commands[1]).toContain("scripts/build-nightly-claude-addon.sh");
+    expect(commands[2]).toContain('docker --config "$docker_config" buildx imagetools inspect "$image"');
+    expect(commands[3]).toContain('gh release upload "$RELEASE_TAG" claude-addon-images.json');
+    expect(commands[3]).not.toContain("--clobber");
     expect(publish.steps.at(-1).with.path.trim().split("\n")).toEqual([
       "claude-addon-docker.json",
       "claude-addon-ax.json",
