@@ -178,8 +178,12 @@ async function appServer(label, base, viaProxy, selectedTurn = false, nativeTerm
   const responses = (await receipt()).responseCount - responsesBefore;
   if (selectedTurn) {
     console.log(`${label}: ${JSON.stringify({ wire, responses })}`);
-    assert.equal(responses, 5, "Each synthetic turn should send one model request");
-    if (nativeTerminal) assert.equal(wire.selectedTurnTuiModelMatches, responses, "The native TUI and follow-up must use the same model");
+    if (nativeTerminal) {
+      assert.equal(wire.selectedTurnTuiPromptRequests, 4, "Each prompt entered in the native TUI should send one model request");
+      assert.equal(wire.selectedTurnTuiModelMatches, responses, "The native TUI and follow-up must use the same model");
+    } else {
+      assert.equal(responses, 5, "Each synthetic turn should send one model request");
+    }
     assert.equal(wire.selectedTurnRequests, 1, "The isolated continuation should send one request");
     assert.equal(wire.selectedTurnMatches, 1, "The model request must carry only the selected turn");
     assert.equal(wire.selectedTurnParentContinuations, 1, "The original thread should still carry its private turns");
