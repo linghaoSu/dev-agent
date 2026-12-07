@@ -60,7 +60,7 @@ async function connectCopilot(dir: string): Promise<void> {
 describe("providerLaunchForResolved", () => {
   it.each(["codex", "claude"] as const)("rejects an empty Copilot catalog for %s, including suggested defaults", async (agent) => {
     for (const modelMapping of [undefined, { [agent === "codex" ? "model" : "ANTHROPIC_MODEL"]: "chosen-model" }]) {
-      await expect(providerLaunchForResolved(configInput({ copilotCatalogIds: async () => [] }), {
+      await expect(providerLaunchForResolved(configInput({ copilotCatalog: async () => [] }), {
         credentialId: "cred_1", method: "copilot", agent, modelMapping,
       })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining("没有可用的聊天模型") });
     }
@@ -69,8 +69,8 @@ describe("providerLaunchForResolved", () => {
   it.each(["ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL"])(
     "validates the Claude %s slot before launching, even when the primary model is available",
     async (slot) => {
-      const catalog = ["claude-sonnet-4.5", "claude-haiku-4.5", "claude-opus-4.5"];
-      await expect(providerLaunchForResolved(configInput({ copilotCatalogIds: async () => catalog }), {
+      const catalog = ["claude-sonnet-4.5", "claude-haiku-4.5", "claude-opus-4.5"].map(id => ({ id }));
+      await expect(providerLaunchForResolved(configInput({ copilotCatalog: async () => catalog }), {
         credentialId: "cred_1", method: "copilot", agent: "claude",
         modelMapping: { [slot]: "unavailable-slot-model" },
       })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining("unavailable-slot-model") });
@@ -78,7 +78,7 @@ describe("providerLaunchForResolved", () => {
   );
 
   it.each(["codex", "claude"] as const)("keeps %s launch available when the Copilot catalog cannot be read", async (agent) => {
-    await expect(providerLaunchForResolved(configInput({ copilotCatalogIds: async () => undefined }), {
+    await expect(providerLaunchForResolved(configInput({ copilotCatalog: async () => undefined }), {
       credentialId: "cred_1", method: "copilot", agent,
     })).resolves.toMatchObject({ resolved: { provider: "copilot" } });
   });
@@ -110,6 +110,8 @@ describe("providerLaunchForResolved", () => {
     expect(launch.resolved.provider).toBe("copilot");
     expect(launch.injection.env.OPENAI_API_KEY).toBe("proxy-token-1");
     expect(launch.injection.codexConfigOverrides.join("\n")).toContain("/proxy/copilot");
+    expect(launch.injection.codexConfigOverrides).toContain("model_providers.ci_agent_copilot.env_key=OPENAI_API_KEY");
+    expect(launch.injection.codexConfigOverrides).toContain("model_providers.ci_agent_copilot.requires_openai_auth=false");
   });
 
   it("uses the winning runner binding's model mapping instead of the deployment mapping", async () => {
