@@ -161,7 +161,7 @@ try {
     settlements.set(id, result);
     return result;
   });
-  const actorNames = new Set<string>();
+  const completedTasks: Array<typeof harvest.task> = [];
   for (const queued of [harvest.task, notice.task]) {
     let run: Promise<void> | undefined;
     const deadline = performance.now() + 120_000;
@@ -180,7 +180,22 @@ try {
     assert.equal(taskTokens[0]?.credentialId, credential.id);
     assert.equal(taskTokens[0]?.sessionId, null);
     assert(taskTokens[0]?.revokedAt, "The real Worker must revoke the scoped launch token at completion");
-    const ref = task.runnerExecution.execution.task;
+    completedTasks.push(task);
+  }
+  assert.equal(branchReads, 2);
+  assert(gitReads > 0);
+  assert.equal(harvestResultOf((await store.getTask(harvest.task.id))?.payload)?.candidatesCreated, 1);
+  assert((await store.listProfileRules(projectProfileScope(project.id))).some(rule => rule.status === "candidate" && rule.title === "Use strings for currency"));
+  const drafts = await store.listChangeNotices({ providerProjectIds: [project.id] });
+  assert.equal(drafts.length, 1);
+  assert.equal(drafts[0]?.status, "draft");
+  assert.equal(drafts[0]?.summary, "Migrate callers to the new label");
+  assert.equal(drafts[0]?.items[0]?.changeId, "fixture:removed-label");
+  console.log("Both pinned AX project results were saved");
+
+  const actorNames = new Set<string>();
+  for (const task of completedTasks) {
+    const ref = task.runnerExecution!.execution.task;
     const before = await backend.worker.client.getTask(ref);
     assert(before?.status?.pinnedActorUid);
     assert.equal(before.spec.pinnedActorTemplateUid, uid);
@@ -188,7 +203,17 @@ try {
     assert.equal(actor?.metadata.uid, before.status.pinnedActorUid);
     assert(!actorNames.has(ref.name));
     actorNames.add(ref.name);
-    assert(await retireTaskAxSandbox(db, backend.worker.client, task.id, await databaseClock(db)));
+    const cutoff = await databaseClock(db);
+    if (task.runClaimUntil && Date.parse(task.runClaimUntil) > cutoff.getTime()) {
+      assert(task.runOwner);
+      assert.equal(await retireTaskAxSandbox(db, backend.worker.client, task.id, cutoff), false);
+      // Simulate age on the exact completed fixture lease. Retirement still
+      // proves the Task, checkpoint, reservations and remote deletion itself.
+      const expired = await db.task.updateMany({ where: { id: task.id, status: "COMPLETED", runOwner: task.runOwner,
+        runClaimUntil: new Date(task.runClaimUntil) }, data: { runClaimUntil: cutoff } });
+      assert.equal(expired.count, 1);
+    }
+    assert(await retireTaskAxSandbox(db, backend.worker.client, task.id, cutoff), `${task.trigger} sandbox was not eligible for retirement`);
     assert.equal(await backend.worker.client.getTask(ref), undefined);
     const cleanupDeadline = performance.now() + 30_000;
     let remaining = await substrate.getActor(ref);
@@ -200,15 +225,6 @@ try {
     assert.equal(remaining, undefined);
     assert.equal(await db.axCredentialReservation.count({ where: { taskId: task.id } }), 0);
   }
-  assert.equal(branchReads, 2);
-  assert(gitReads > 0);
-  assert.equal(harvestResultOf((await store.getTask(harvest.task.id))?.payload)?.candidatesCreated, 1);
-  assert((await store.listProfileRules(projectProfileScope(project.id))).some(rule => rule.status === "candidate" && rule.title === "Use strings for currency"));
-  const drafts = await store.listChangeNotices({ providerProjectIds: [project.id] });
-  assert.equal(drafts.length, 1);
-  assert.equal(drafts[0]?.status, "draft");
-  assert.equal(drafts[0]?.summary, "Migrate callers to the new label");
-  assert.equal(drafts[0]?.items[0]?.changeId, "fixture:removed-label");
   console.log("AX project tasks used the pinned commit, saved both results and released both Actors");
 } finally {
   await queue.close();
