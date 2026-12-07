@@ -81,7 +81,7 @@ async function pinnedAppServerProbe(directory) {
   }
 }
 
-async function nativeExecServerProbe(directory) {
+async function nativeExecServerProbe(directory, protectedPath) {
   const url = "ws://127.0.0.1:49217";
   const child = spawn(executables.codex.path, ["exec-server", "--listen", url], {
     cwd: directory, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: directory, CODEX_HOME: directory },
@@ -118,7 +118,9 @@ async function nativeExecServerProbe(directory) {
         if (frame.id === 1 && frame.result?.sessionId) {
           send({ method: "initialized", params: {} });
           send({ id: 2, method: "process/start", params: {
-            processId: "synthetic", argv: ["/bin/sh", "-c", "printf native-exec-ready"],
+            processId: "synthetic", argv: protectedPath
+              ? ["/bin/sh", "-c", 'test ! -r "$1" && printf native-exec-ready', "boundary-probe", protectedPath]
+              : ["/bin/sh", "-c", "printf native-exec-ready"],
             cwd: pathToFileURL(directory).href, env: { PATH: "/usr/bin:/bin" },
             tty: false, pipeStdin: false,
           } });
@@ -139,24 +141,29 @@ async function nativeExecServerProbe(directory) {
 
 const privateHome = mkdtempSync("/tmp/ax-credential-boundary-");
 try {
-  const sample = join(privateHome, "synthetic");
-  writeFileSync(sample, "fixture", { mode: 0o600 });
-  const lowerIdentity = spawnSync(process.execPath, ["--input-type=module", "-e", [
-    'import { readFileSync } from "node:fs";',
-    'if (process.getuid() !== 65534 || process.getgid() !== 65534) process.exit(2);',
-    'try { readFileSync(process.argv[1]); process.exit(3); }',
-    'catch (error) { process.exit(error.code === "EACCES" ? 0 : 4); }',
-  ].join("\n"), sample], { uid: 65534, gid: 65534, timeout: 3000, stdio: "ignore" });
-  const namespace = spawnSync("/usr/bin/unshare", ["--user", "--map-root-user", "--mount", "--", "/bin/true"],
-    { timeout: 3000, stdio: "ignore" });
-  console.log(JSON.stringify({
-    separateIdentityDeniesSyntheticRead: lowerIdentity.status === 0,
-    nestedUserAndMountNamespace: namespace.status === 0,
-    unixSocketAvailable: await unixSocketProbe(join(privateHome, "node.sock")),
-    pinnedAppServer: await pinnedAppServerProbe(privateHome),
-    stdioAppServerInitialized: await stdioAppServerProbe(privateHome),
-    nativeExecServerRanCommand: await nativeExecServerProbe(privateHome),
-  }));
+  const protectedPath = process.argv[1];
+  if (protectedPath) {
+    console.log(JSON.stringify({ isolatedExecutorCannotRead: await nativeExecServerProbe(privateHome, protectedPath) }));
+  } else {
+    const sample = join(privateHome, "synthetic");
+    writeFileSync(sample, "fixture", { mode: 0o600 });
+    const lowerIdentity = spawnSync(process.execPath, ["--input-type=module", "-e", [
+      'import { readFileSync } from "node:fs";',
+      'if (process.getuid() !== 65534 || process.getgid() !== 65534) process.exit(2);',
+      'try { readFileSync(process.argv[1]); process.exit(3); }',
+      'catch (error) { process.exit(error.code === "EACCES" ? 0 : 4); }',
+    ].join("\n"), sample], { uid: 65534, gid: 65534, timeout: 3000, stdio: "ignore" });
+    const namespace = spawnSync("/usr/bin/unshare", ["--user", "--map-root-user", "--mount", "--", "/bin/true"],
+      { timeout: 3000, stdio: "ignore" });
+    console.log(JSON.stringify({
+      separateIdentityDeniesSyntheticRead: lowerIdentity.status === 0,
+      nestedUserAndMountNamespace: namespace.status === 0,
+      unixSocketAvailable: await unixSocketProbe(join(privateHome, "node.sock")),
+      pinnedAppServer: await pinnedAppServerProbe(privateHome),
+      stdioAppServerInitialized: await stdioAppServerProbe(privateHome),
+      nativeExecServerRanCommand: await nativeExecServerProbe(privateHome),
+    }));
+  }
 } finally {
   rmSync(privateHome, { recursive: true, force: true });
 }
@@ -166,15 +173,20 @@ export async function verifyCredentialBoundaryCapabilities(runtime: WorkerRuntim
   const task = { atespace: runtime.atespace, name: `webtty-boundary-${randomUUID().replaceAll("-", "")}` };
   assert.match(runtime.image, /^localhost:5001\/ax-controlled-rollout-native@sha256:[a-f0-9]{64}$/);
   assert.equal(task.atespace, "ax-controlled-rollout");
-  try {
+  const executor = { atespace: task.atespace, name: `webtty-executor-${randomUUID().replaceAll("-", "")}` };
+  const protectedPath = "/workspace/ax-credential-boundary-fixture";
+  async function startGuest(ref: typeof task) {
     const created = await runtime.client.ensureTask({
-      apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: task,
+      apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: ref,
       spec: { image: runtime.image, command: ["sleep", "infinity"], debug: true,
         ...(runtime.workerOptIn ? { workerOptIn: runtime.workerOptIn } : {}),
         ...(runtime.resources ? { resources: runtime.resources } : {}) },
     });
-    if (created.status?.phase === "Suspended") await runtime.client.resumeTask(task, { timeoutMs: 60_000 });
-    await runtime.client.waitForReady(task, { timeoutMs: 60_000 });
+    if (created.status?.phase === "Suspended") await runtime.client.resumeTask(ref, { timeoutMs: 60_000 });
+    await runtime.client.waitForReady(ref, { timeoutMs: 60_000 });
+  }
+  try {
+    await startGuest(task);
     const execution = await runtime.guest.startProcess(task, {
       command: ["/usr/local/bin/node", "--input-type=module", "-e", probe],
       cwd: "/workspace", timeoutMs: 30_000,
@@ -192,7 +204,32 @@ export async function verifyCredentialBoundaryCapabilities(runtime: WorkerRuntim
     console.log("WebTTY credential boundary capabilities", JSON.stringify({
       separateIdentityDeniesSyntheticRead, nestedUserAndMountNamespace, unixSocketAvailable, pinnedAppServer, stdioAppServerInitialized, nativeExecServerRanCommand,
     }));
+    await runtime.guest.writeFile(task, protectedPath, "synthetic-boundary-marker");
+    const owner = await runtime.guest.startProcess(task, {
+      command: ["/usr/local/bin/node", "-e",
+        'if (require("node:fs").readFileSync(process.argv[1], "utf8") !== "synthetic-boundary-marker") process.exit(1);',
+        protectedPath],
+      cwd: "/workspace", timeoutMs: 5000,
+    });
+    const ownerResult = await runtime.guest.followProcess(task, owner.processId, { timeoutMs: 7000 });
+    assert.equal(ownerResult.process.exitCode, 0, "the credential-side Guest must read the synthetic marker");
+    await startGuest(executor);
+    const run = await runtime.guest.startProcess(executor, {
+      command: ["/usr/local/bin/node", "--input-type=module", "-e", probe, protectedPath],
+      cwd: "/workspace", timeoutMs: 15_000,
+    });
+    const executorOutput: Buffer[] = [];
+    const observed = await runtime.guest.followProcess(executor, run.processId, {
+      timeoutMs: 20_000, onOutput: (source, chunk) => { if (source === "stdout") executorOutput.push(chunk); },
+    });
+    assert.equal(observed.process.exitCode, 0);
+    assert.deepEqual(JSON.parse(Buffer.concat(executorOutput).toString()), { isolatedExecutorCannotRead: true });
+    console.log("WebTTY distinct Guest boundary: credential-side read succeeded and native workspace command could not read");
   } finally {
-    await runtime.client.deleteTask(task);
+    try {
+      await runtime.client.deleteTask(executor);
+    } finally {
+      await runtime.client.deleteTask(task);
+    }
   }
 }
