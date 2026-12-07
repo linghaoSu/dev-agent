@@ -62,7 +62,13 @@ When Claude Code uses a bound Copilot credential for a model such as MAI Code 2,
 
 New tasks using a bound Copilot credential require a proxy token for that task. If the token cannot be issued, the task stops and reports that it can be retried.
 
-After moving Copilot runners to credential bindings, set `PROVIDER_PROXY_LEGACY_TOKEN=off` to stop accepting and issuing deployment-wide tokens. Start a new task or session to use a scoped token. The existing token file can be retained for rollback.
+#### Upgrade from a deployment-wide Copilot token
+
+The legacy-token setting applies to the entire deployment. Before changing it, check the effective Copilot binding and model mapping for each runner and project that uses Copilot, including inherited group and system bindings.
+
+1. Verify the bound credentials. Run a new task and open a new signed-in terminal session for each backend that uses Copilot. Confirm a model response through both entry points.
+2. Allow existing Copilot tasks and sessions to finish. Set `PROVIDER_PROXY_LEGACY_TOKEN=off` in the server deployment and restart the server processes together. New requests then require a task or session token. Keep the existing token file for rollback.
+3. Repeat the task and terminal checks on the updated deployment. If a runner loses Copilot access, check its effective binding and mapping. To restore compatibility while correcting a binding, restore the preceding server setting and restart the server processes.
 
 ### Custom Provider
 
