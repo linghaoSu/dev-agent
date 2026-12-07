@@ -475,7 +475,7 @@ describe("#82 !121 R2：交互会话的每任务代理令牌", () => {
     });
     const worker = createWorkerForQueue({
       config, store, queue, credentialDelivery, ...gates,
-      runner: { ...sessionRunner, executePrompt, checkAuth: vi.fn(async () => 0) } as DockerAgentRunner,
+      runner: Object.assign(sessionRunner, { executePrompt, checkAuth: vi.fn(async () => 0) }),
     });
     const sessionInput = sessionTaskInput();
     const taskInput = {
