@@ -312,46 +312,76 @@ try {
 }
 `;
 
-// Observe only the synthetic client's method names; never retain its headers, IDs or payloads.
-function observeTerminalRequests(threadId: string) {
+type TerminalRpcFrame = {
+  id?: string | number;
+  method?: string;
+  params?: { threadId?: unknown };
+  result?: unknown;
+  error?: { code?: number };
+};
+
+// Observe only synthetic protocol milestones; never retain or log request payloads.
+function observeTerminalRpc(threadId: string) {
   const { Receiver } = createRequire(import.meta.url)("ws");
-  const frames = new Receiver({ isServer: true, maxPayload: 128 * 1024 });
-  const methods = ["initialize", "thread/start", "thread/read", "thread/resume", "thread/turns/list", "thread/items/list"];
+  const methods = ["initialize", "initialized", "account/read", "thread/start", "thread/read",
+    "thread/resume", "thread/turns/list", "thread/items/list"];
   const requests = Object.fromEntries(methods.map(method => [method, 0]));
-  let header = Buffer.alloc(0);
-  let upgraded = false;
-  let parseFailed = false;
+  let initializeId: string | number | undefined;
+  let initializeReply: "missing" | "result" | "error" = "missing";
+  let initializeErrorCode: number | undefined;
   let matchedResume = false;
-  frames.on("error", () => { parseFailed = true; });
-  frames.on("message", (bytes: Buffer) => {
-    try {
-      const frame = JSON.parse(bytes.toString());
-      if (!methods.includes(frame.method)) return;
-      requests[frame.method] += 1;
-      if (frame.method === "thread/resume" && frame.params?.threadId === threadId) matchedResume = true;
-    } catch {
-      parseFailed = true;
+
+  function observeDirection(isServer: boolean, onMessage: (frame: TerminalRpcFrame) => void) {
+    const frames = new Receiver({ isServer, maxPayload: 128 * 1024 });
+    let header = Buffer.alloc(0);
+    let handshake = false;
+    let parseFailed = false;
+    frames.on("error", () => { parseFailed = true; });
+    frames.on("message", (bytes: Buffer) => {
+      try {
+        onMessage(JSON.parse(bytes.toString()));
+      } catch {
+        parseFailed = true;
+      }
+    });
+    return {
+      observe(chunk: Buffer) {
+        if (parseFailed) return;
+        if (handshake) {
+          frames.write(chunk);
+          return;
+        }
+        header = Buffer.concat([header, chunk]);
+        const end = header.indexOf("\r\n\r\n");
+        if (end < 0) {
+          if (header.length > 8192) parseFailed = true;
+          return;
+        }
+        handshake = true;
+        frames.write(header.subarray(end + 4));
+        header = Buffer.alloc(0);
+      },
+      status: () => ({ handshake, parseFailed }),
+    };
+  }
+
+  const client = observeDirection(true, frame => {
+    if (!frame.method || !methods.includes(frame.method)) return;
+    requests[frame.method] += 1;
+    if (frame.method === "initialize") initializeId = frame.id;
+    if (frame.method === "thread/resume" && frame.params?.threadId === threadId) matchedResume = true;
+  });
+  const server = observeDirection(false, frame => {
+    if (initializeId !== undefined && frame.id === initializeId) {
+      if (frame.error) {
+        initializeReply = "error";
+        if (Number.isInteger(frame.error.code)) initializeErrorCode = frame.error.code;
+      } else if (frame.result) initializeReply = "result";
     }
   });
-  return {
-    observe(chunk: Buffer) {
-      if (parseFailed) return;
-      if (upgraded) {
-        frames.write(chunk);
-        return;
-      }
-      header = Buffer.concat([header, chunk]);
-      const end = header.indexOf("\r\n\r\n");
-      if (end < 0) {
-        if (header.length > 8192) parseFailed = true;
-        return;
-      }
-      upgraded = true;
-      frames.write(header.subarray(end + 4));
-      header = Buffer.alloc(0);
-    },
-    receipt() { return { upgraded, parseFailed, matchedResume, requests }; },
-  };
+  return { client, server, receipt: () => ({
+    client: client.status(), server: server.status(), initializeReply, initializeErrorCode, matchedResume, requests,
+  }) };
 }
 
 export async function verifyNativeExecutorTransport(guest: Guest, credential: AxTaskRef, workspace: AxTaskRef) {
@@ -428,9 +458,9 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
           const appRelay = await start(credential, "app-client");
           try {
             const threadId = ready.value.slice(6);
-            const rpc = observeTerminalRequests(threadId);
-            const fromTerminal = connect(workspace, terminalRelay.processId, credential, appRelay.processId, rpc.observe);
-            const fromApp = connect(credential, appRelay.processId, workspace, terminalRelay.processId);
+            const rpc = observeTerminalRpc(threadId);
+            const fromTerminal = connect(workspace, terminalRelay.processId, credential, appRelay.processId, rpc.client.observe);
+            const fromApp = connect(credential, appRelay.processId, workspace, terminalRelay.processId, rpc.server.observe);
             const [terminalListener, appConnector] = await Promise.all([fromTerminal.first, fromApp.first]);
             assert(!terminalListener.done && !appConnector.done, "fixture terminal relay exited before readiness");
             assert.match(terminalListener.value, /^ready [0-9]{1,5}$/);
