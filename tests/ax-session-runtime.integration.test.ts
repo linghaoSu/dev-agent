@@ -129,10 +129,27 @@ integration("AX Session durable ownership", () => {
     const bound = { ...credentialGuest, phase: "ready" as const, actorUid: "eb80b80a-b452-4c84-9ac4-5c228e480bd7" };
     const ready: AxSessionCheckpoint = { ...planned, revision: 2, credentialGuest: bound };
     await checkpointAxSessionRuntime(first, { ...owner, checkpoint: ready });
+    const appPrepared: RunnerExecutionCheckpoint = { ...prepared, execution: {
+      ...prepared.execution, task: bound.task, executionId: axSessionExecutionId(f.session.id, 7, "app-server"),
+    } };
+    const appStarting: RunnerExecutionCheckpoint = { ...appPrepared, phase: "starting", revision: 1 };
+    const appRunning: RunnerExecutionCheckpoint = { ...appStarting, phase: "running", revision: 2, processId: "credential-app-server" };
+    for (const appServer of [appPrepared, appStarting, appRunning]) {
+      await checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
+        ...ready, revision: 3 + appServer.revision, credentialGuest: { ...bound, appServer },
+      } });
+    }
+    const active: AxSessionCheckpoint = { ...ready, revision: 5, credentialGuest: { ...bound, appServer: appRunning } };
     await f.store.closeSession(f.task.id);
-    await expect(completeAxUnstartedSessionCleanup(first, { ...owner, checkpoint: ready }))
+    await expect(completeAxUnstartedSessionCleanup(first, { ...owner, checkpoint: active }))
       .rejects.toThrow("confirmed credential Guest retirement");
-    const retired: AxSessionCheckpoint = { ...ready, revision: 3, credentialGuest: { ...bound, phase: "retired" } };
+    await expect(checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
+      ...active, revision: 6, credentialGuest: { ...active.credentialGuest!, phase: "retired" },
+    } })).rejects.toThrow("app-server execution");
+    const appExited: RunnerExecutionCheckpoint = { ...appRunning, phase: "exited", revision: 3, exitCode: 143 };
+    const stopped: AxSessionCheckpoint = { ...active, revision: 6, credentialGuest: { ...bound, appServer: appExited } };
+    await checkpointAxSessionRuntime(first, { ...owner, checkpoint: stopped });
+    const retired: AxSessionCheckpoint = { ...stopped, revision: 7, credentialGuest: { ...stopped.credentialGuest!, phase: "retired" } };
     await expect(checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
       ...retired, credentialGuest: { ...retired.credentialGuest!, actorUid: "4a78f1fc-2302-43e2-ad7b-9806ab7477c1" },
     } })).rejects.toThrow("credential Guest transition");
