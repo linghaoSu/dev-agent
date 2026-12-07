@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { loadConfig } from "../../apps/server/src/config.ts";
-import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
+import { createCodexApiKeyCredentialDelivery, createCopilotCredentialDelivery, createCredentialDeliveryRegistry } from "../../apps/server/src/credential-delivery.ts";
 import { writeCredentialMaterial } from "../../apps/server/src/credential-storage.ts";
 import { createLaunchRunnerSupport, launchRouteConfig } from "../../apps/server/src/launch-runner-support.ts";
 import { createModulePorts } from "../../apps/server/src/module-ports.ts";
@@ -102,7 +102,7 @@ origin = `http://${bridge}:${address.port}`;
 
 const config = enforceConfig(loadConfig({ ...process.env, RUNNER_BACKEND: "ax", RUNNER_AX_PROJECTS: "", TASK_CONTROL_ENABLED: "false",
   AX_HTTP_PROXY: "", AX_SOCKS_PROXY_FILE: "", GITLAB_URL: origin, GITLAB_FE_PR_TOKEN: "synthetic-profile-gitlab",
-  DEFAULT_AGENT: "codex", CODEX_EXECUTABLE: "/opt/fixture/profile-codex", WORKSPACE_ROOT: join(root, "workspace"),
+  PUBLIC_BASE_URL: origin, DEFAULT_AGENT: "codex", CODEX_EXECUTABLE: "/opt/fixture/profile-codex", WORKSPACE_ROOT: join(root, "workspace"),
   CREDENTIALS_ROOT: join(root, "credentials"), CREDENTIALS_ROOT_HOST: join(root, "credentials"),
   CODEGRAPH_INSTALL_ENABLED: "0", CODEGRAPH_INIT_ENABLED: "0" }));
 assert(config.ax?.substrateAddress && config.credentialsRoot);
@@ -110,7 +110,9 @@ const db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
 const store = new PrismaTaskStore(db as unknown as PrismaTaskStoreClient);
 const queue = createTaskQueue(undefined);
 const gitlab = new GitLabClient({ baseUrl: origin, token: config.gitlabToken });
-const credentialDelivery = createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store) });
+const tokens = createProxyTaskTokenService(store);
+const credentialDelivery = createCopilotCredentialDelivery({ config, tokens });
+const credentialDeliveries = createCredentialDeliveryRegistry([credentialDelivery, createCodexApiKeyCredentialDelivery({ config, tokens })]);
 const bindingFile = join(root, "ax-project-reference.json");
 await writeFile(bindingFile, JSON.stringify({ template: { name, uid }, lockPath: "pnpm-lock.yaml", router: {
   address: preparerAddress, authority: "reference-preparer.example.invalid", caFile: join(tlsDir, "ca.pem"),
@@ -132,7 +134,7 @@ try {
   const ports = createModulePorts({ store, config, gitlabBot: gitlab, runnerSupport, enqueue: id => queue.enqueue(id), log: () => undefined,
     userAuth: { projectAccessLevel: async () => { throw new Error("The scheduled project producers use the fixture bot"); } } });
   const worker = createWorkerForQueue({ config, store, runner: backend.runner, ax: backend.worker, queue, gitlabClient: gitlab,
-    taskHandlers: { registry, ports }, credentialDelivery, ...enforceWorkerDeps(store, config) });
+    taskHandlers: { registry, ports }, credentialDelivery, credentialDeliveries, ...enforceWorkerDeps(store, config) });
   const credential = await store.createCredential({ method: "apikey", agent: "codex", label: "Synthetic project fixture key",
     ownerGitlabUserId: 1, ownerUsername: "fixture", storageDir: "project-key", verifiedOk: true });
   await writeCredentialMaterial(join(config.credentialsRoot, "project-key"), "codex", "apiKey", "synthetic-project-fixture-key");
@@ -172,6 +174,12 @@ try {
     assert(task.runnerExecution?.phase === "exited");
     const referenceSeed = (task.payload as { axProjectReferenceSeed?: { lockSha256?: string } }).axProjectReferenceSeed;
     assert.equal(referenceSeed?.lockSha256, identity.lock);
+    const taskTokens = await db.proxyTaskToken.findMany({ where: { taskId: task.id },
+      select: { credentialId: true, sessionId: true, revokedAt: true } });
+    assert.equal(taskTokens.length, 1);
+    assert.equal(taskTokens[0]?.credentialId, credential.id);
+    assert.equal(taskTokens[0]?.sessionId, null);
+    assert(taskTokens[0]?.revokedAt, "The real Worker must revoke the scoped launch token at completion");
     const ref = task.runnerExecution.execution.task;
     const before = await backend.worker.client.getTask(ref);
     assert(before?.status?.pinnedActorUid);

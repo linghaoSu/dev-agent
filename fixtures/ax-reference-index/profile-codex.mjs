@@ -13,6 +13,7 @@ if (process.argv[2] === "login" && process.argv[3] === "status") {
   process.exit(0);
 }
 assert(process.argv.includes("exec") && process.argv.at(-1) === "-");
+assert(/^ci-agent-task-[A-Za-z0-9_-]{43}$/.test(process.env.CODEX_API_KEY ?? ""), "Codex must receive a scoped launch token");
 let prompt = "";
 for await (const chunk of process.stdin) {
   prompt += chunk;
