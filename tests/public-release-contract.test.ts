@@ -30,12 +30,17 @@ describe("public release workflow", () => {
     expect(addon.jobs.build.permissions).toEqual({ contents: "read", packages: "write" });
     expect(addon.jobs.build.strategy.matrix.backend).toEqual(["docker", "ax"]);
     const { publish } = addon.jobs;
-    expect(publish.if).toBe("github.event_name == 'workflow_dispatch' && github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main'");
+    const mainDispatch = "github.event_name == 'workflow_dispatch' && github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main'";
+    expect(publish.if).toBe(`${mainDispatch} && inputs.transport-key == ''`);
     expect(publish.permissions).toEqual({ contents: "read", packages: "write" });
     const commands = publish.steps.filter((step: { run?: string }) => step.run).map((step: { run: string }) => step.run);
     expect(commands[0]).toContain("Expected GHCR to reject anonymous pull access");
     expect(commands[1]).toContain("scripts/build-nightly-claude-addon.sh");
     expect(publish.steps.at(-1).with.path).toBe("claude-addon-*.json");
+    const transport = addon.jobs["encrypted-transport"];
+    expect(transport.if).toBe(`${mainDispatch} && inputs.transport-key != ''`);
+    expect(transport.permissions).toEqual({ contents: "read" });
+    expect(transport.steps.at(-1).with.path).toBe("${{ runner.temp }}/claude-oci.tar.age");
     const smoke = yaml.load(read(".github/workflows/nightly-addon-provenance.yml"));
     expect(smoke.permissions).toEqual({ contents: "read" });
   });

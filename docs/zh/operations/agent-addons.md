@@ -33,6 +33,8 @@ docker buildx build --platform linux/amd64 \
 
 Dev Agent 维护者可从 `main` 手动运行 **Operator Claude add-on**，填写完整发布标签。工作流将两种镜像发布到单独的私有 GHCR package，CI 制品只包含核验后的摘要回执。部署前给执行环境授予该 package 的拉取权限。
 
+也可以直接交付到受保护环境。将临时 SSH Ed25519 公钥填入 `transport-key`，用 `transport-backend` 选择 `ax` 或 `docker`。工作流核验 OCI 摘要，只上传加密后的镜像与回执。私钥留在接收环境，用 `age -d -i` 解密。
+
 部署方也可从私有仓库调用以下工作流。将两处 `RECIPE_SHA` 替换为同一个已批准的完整提交，并填写实际的 Nightly 标签。授予调用仓库对受限镜像 `ghcr.io/<owner>/<repository>-claude-addon` 的写权限。工作流为 Docker 和 AX 分别生成回执，可接入现有验证和部署步骤。
 
 ```yaml

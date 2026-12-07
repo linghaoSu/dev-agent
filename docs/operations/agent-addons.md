@@ -63,6 +63,12 @@ private GHCR package and uploads only the verified digest receipts as workflow
 artifacts. Grant the deployment runtime pull access to that package before
 deploying a receipt.
 
+For direct delivery to a protected environment, pass a temporary SSH Ed25519
+public key as `transport-key` and choose `ax` or `docker` in
+`transport-backend`. The workflow verifies the OCI digest and uploads only
+the encrypted image and receipt. Keep the private key in the destination
+environment and decrypt the archive there with `age -d -i`.
+
 From a private operator repository, call the reusable workflow below after
 replacing `RECIPE_SHA` in both fields with the same approved full commit and
 setting the Nightly tag. Grant the caller write access to its restricted
