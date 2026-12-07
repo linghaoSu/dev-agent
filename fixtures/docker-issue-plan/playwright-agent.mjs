@@ -46,6 +46,10 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
       assert.equal(denied.status, 401);
       const other = await fetch(base + "/models", { headers: { authorization: `Bearer ${process.env.CODEX_API_KEY}` } });
       assert.equal(other.status, 404);
+      const anotherCredential = await fetch(new URL("/proxy/openai/another-fixture-credential/v1/responses", base), {
+        method: "POST", headers: { authorization: `Bearer ${process.env.CODEX_API_KEY}` },
+      });
+      assert.equal(anotherCredential.status, 404);
       const response = await promisify(execFile)("/opt/fixture/node_modules/.bin/codex", [
         "-c", "model_provider=openai", "-c", gateway, "-c", "check_for_update_on_startup=false",
         "exec", "--skip-git-repo-check", "--json", "--model", "gpt-5", "Confirm the synthetic Codex gateway connection.",
