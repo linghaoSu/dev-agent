@@ -34,9 +34,13 @@ export async function startCodexResponsesRelay(input: {
         accept: incoming.headers.accept ?? "text/event-stream",
       },
     }, response => {
+      const retryAfter = response.headers["retry-after"];
+      const retryAfterMs = response.headers["retry-after-ms"];
       reply.writeHead(response.statusCode ?? 502, {
         "content-type": response.headers["content-type"] ?? "application/json",
         "cache-control": "no-store",
+        ...(retryAfter === undefined ? {} : { "retry-after": retryAfter }),
+        ...(retryAfterMs === undefined ? {} : { "retry-after-ms": retryAfterMs }),
       });
       response.on("error", () => reply.destroy());
       response.pipe(reply);
