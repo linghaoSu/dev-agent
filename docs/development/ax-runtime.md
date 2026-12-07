@@ -21,13 +21,14 @@ A lost response can leave a remote operation running or already finished. Resume
 
 ## Routing and sessions
 
-For deployment cache prewarming, use a disposable SandboxConfig labeled
+For deployment cache prewarming, use a dedicated SandboxConfig labeled
 `ate.dev/deployment-prewarm: "true"` with the pinned Runner digest as its image.
 On workers that include the deployment prewarm patch, a pull initiated by
 that config has no fixed total deadline. The worker can check on it periodically
-while the same pull continues. Its lifetime ends when that config is removed or
-the daemon shuts down. Require a successful prewarm for the exact digest on
-every target worker before switching the application release.
+while the same pull continues. Its lifetime ends when the prewarm request
+changes, the config is removed, or the daemon shuts down. Require a successful
+prewarm for the exact digest and request annotation on every target worker
+before switching the application release.
 
 See [Environment variables](../operations/environment-variables) for `RUNNER_BACKEND` and `RUNNER_AX_PROJECTS`. Consult the [roadmap](../roadmap) for feature coverage. For interactive changes, verify login, first attach, WebSocket reconnect, resize, close, and expiration separately. Restarting the control plane and losing the underlying remote sandbox have different recovery outcomes.
 

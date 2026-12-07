@@ -1,12 +1,13 @@
 diff --git a/cmd/atelet/sandbox_prewarm.go b/cmd/atelet/sandbox_prewarm.go
-index 5b360f7..56e0571 100644
+index 5b360f7..191cb72 100644
 --- a/cmd/atelet/sandbox_prewarm.go
 +++ b/cmd/atelet/sandbox_prewarm.go
-@@ -57,6 +57,15 @@ var prewarmTimeout = 5 * time.Minute
+@@ -57,6 +57,16 @@ var prewarmTimeout = 5 * time.Minute
  // permanently broken config forever.
  const prewarmMaxRetries = 8
  
 +const deploymentPrewarmLabel = "ate.dev/deployment-prewarm"
++const deploymentPrewarmRequest = "ate.dev/deployment-prewarm-request"
 +
 +var errDeploymentPullPending = errors.New("deployment image pull is still running")
 +
@@ -18,7 +19,7 @@ index 5b360f7..56e0571 100644
  // sandboxAssetFetcher is the one slice of AteomHerder the prewarmer needs.
  // Prewarming through the same method as the Run/Restore path keeps the two
  // fetches from ever diverging on cache layout or validation.
-@@ -85,6 +94,7 @@ type sandboxPrewarmer struct {
+@@ -85,6 +95,7 @@ type sandboxPrewarmer struct {
  	// (workers request the ate.dev/kvm extended resource, so they only
  	// schedule where the device exists). See microvmNodeCapable.
  	microvmCapable bool
@@ -26,7 +27,7 @@ index 5b360f7..56e0571 100644
  }
  
  func newSandboxPrewarmer(assets sandboxAssetFetcher, images *imagecache.Store, lister listersv1alpha1.SandboxConfigLister, microvmCapable bool) *sandboxPrewarmer {
-@@ -128,8 +138,17 @@ func startSandboxAssetPrewarm(ctx context.Context, informer cache.SharedIndexInf
+@@ -128,8 +139,18 @@ func startSandboxAssetPrewarm(ctx context.Context, informer cache.SharedIndexInf
  	// as an Add: a freshly booted node prewarms the current configs, not only
  	// future changes.
  	if _, err := informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
@@ -37,7 +38,8 @@ index 5b360f7..56e0571 100644
 +			before, previous := old.(*v1alpha1.SandboxConfig)
 +			after, current := obj.(*v1alpha1.SandboxConfig)
 +			if previous && current && (before.UID != after.UID || before.Spec.PauseImage != after.Spec.PauseImage ||
-+				before.Labels[deploymentPrewarmLabel] != after.Labels[deploymentPrewarmLabel]) {
++				before.Labels[deploymentPrewarmLabel] != after.Labels[deploymentPrewarmLabel] ||
++				before.Annotations[deploymentPrewarmRequest] != after.Annotations[deploymentPrewarmRequest]) {
 +				p.cancelDeployment(old)
 +			}
 +			p.enqueue(ctx, obj)
@@ -46,7 +48,7 @@ index 5b360f7..56e0571 100644
  	}); err != nil {
  		return fmt.Errorf("while registering sandbox config prewarm handler: %w", err)
  	}
-@@ -173,6 +192,12 @@ func (p *sandboxPrewarmer) enqueue(ctx context.Context, obj any) {
+@@ -173,6 +194,12 @@ func (p *sandboxPrewarmer) enqueue(ctx context.Context, obj any) {
  	if p.skipConfig(ctx, cfg) {
  		return
  	}
@@ -59,7 +61,7 @@ index 5b360f7..56e0571 100644
  	if prewarmMaxJitter > 0 {
  		p.queue.AddAfter(cfg.Name, rand.N(prewarmMaxJitter))
  		return
-@@ -180,6 +205,17 @@ func (p *sandboxPrewarmer) enqueue(ctx context.Context, obj any) {
+@@ -180,6 +207,17 @@ func (p *sandboxPrewarmer) enqueue(ctx context.Context, obj any) {
  	p.queue.Add(cfg.Name)
  }
  
@@ -77,7 +79,7 @@ index 5b360f7..56e0571 100644
  func (p *sandboxPrewarmer) run(ctx context.Context) {
  	go func() {
  		<-ctx.Done()
-@@ -223,6 +259,11 @@ func (p *sandboxPrewarmer) process(ctx context.Context, name string) {
+@@ -223,6 +261,11 @@ func (p *sandboxPrewarmer) process(ctx context.Context, name string) {
  		// Shutting down, not a prewarm failure; drop without retry noise.
  		return
  	}
@@ -89,7 +91,22 @@ index 5b360f7..56e0571 100644
  	if retries := p.queue.NumRequeues(name); retries < prewarmMaxRetries {
  		slog.WarnContext(ctx, "Sandbox asset prewarm failed; will retry",
  			slog.String("config", name), slog.Int("retries", retries), slog.Any("err", err))
-@@ -246,11 +287,18 @@ func (p *sandboxPrewarmer) prewarm(ctx context.Context, cfg *v1alpha1.SandboxCon
+@@ -230,8 +273,13 @@ func (p *sandboxPrewarmer) process(ctx context.Context, name string) {
+ 		return
+ 	}
+ 	// Best-effort: give up until the next config event or first use.
++	var request string
++	if cfg != nil {
++		request = cfg.Annotations[deploymentPrewarmRequest]
++	}
+ 	slog.WarnContext(ctx, "Sandbox asset prewarm failed; giving up",
+-		slog.String("config", name), slog.Int("retries", prewarmMaxRetries), slog.Any("err", err))
++		slog.String("config", name), slog.String("prewarmRequest", request),
++		slog.Int("retries", prewarmMaxRetries), slog.Any("err", err))
+ 	p.queue.Forget(name)
+ }
+ 
+@@ -246,11 +294,18 @@ func (p *sandboxPrewarmer) prewarm(ctx context.Context, cfg *v1alpha1.SandboxCon
  	t := time.Now()
  
  	var imageErr error
@@ -109,7 +126,7 @@ index 5b360f7..56e0571 100644
  				imageErr = fmt.Errorf("while prewarming pause image %q: %w", cfg.Spec.PauseImage, err)
  			}
  		})
-@@ -271,6 +319,9 @@ func (p *sandboxPrewarmer) prewarm(ctx context.Context, cfg *v1alpha1.SandboxCon
+@@ -271,6 +326,9 @@ func (p *sandboxPrewarmer) prewarm(ctx context.Context, cfg *v1alpha1.SandboxCon
  		})
  	}
  	wg.Wait()
@@ -119,6 +136,14 @@ index 5b360f7..56e0571 100644
  	if err := errors.Join(assetErr, imageErr); err != nil {
  		return err
  	}
+@@ -280,6 +338,7 @@ func (p *sandboxPrewarmer) prewarm(ctx context.Context, cfg *v1alpha1.SandboxCon
+ 	}
+ 	slog.InfoContext(ctx, "Sandbox assets prewarmed",
+ 		slog.String("config", cfg.Name),
++		slog.String("prewarmRequest", cfg.Annotations[deploymentPrewarmRequest]),
+ 		slog.Int("assets", assets),
+ 		slog.String("pauseImage", cfg.Spec.PauseImage),
+ 		slog.Duration("duration", time.Since(t)))
 diff --git a/internal/imagecache/imagecache.go b/internal/imagecache/imagecache.go
 index e0a0302..d18fc19 100644
 --- a/internal/imagecache/imagecache.go
