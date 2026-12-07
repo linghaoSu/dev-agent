@@ -3062,7 +3062,8 @@ export class PrismaTaskStore implements TaskStore {
     consumerProjectId: number,
     rows: readonly DependencySymbolUsageRecord[],
     scan: { symbolStatus: "ok"; symbolSha: string; symbolScannedAt: string },
-  ): Promise<void> {
+    guard?: { expectedManifestSha: string | null },
+  ): Promise<boolean> {
     const data = rows.map((row): Prisma.DependencySymbolUsageCreateManyInput => ({
       consumerProjectId,
       language: row.language,
@@ -3076,14 +3077,16 @@ export class PrismaTaskStore implements TaskStore {
       scannedSha: row.scannedSha,
       scannedAt: new Date(row.scannedAt),
     }));
-    await this.withSerializableRetry(async () =>
+    return this.withSerializableRetry(async () =>
       this.prisma.$transaction(async (tx) => {
-        await tx.dependencySymbolUsage.deleteMany({ where: { consumerProjectId } });
-        if (data.length > 0) await tx.dependencySymbolUsage.createMany({ data });
-        await tx.dependencyScanProject.updateMany({
-          where: { projectId: consumerProjectId },
+        const { count } = await tx.dependencyScanProject.updateMany({
+          where: { projectId: consumerProjectId, ...(guard ? { manifestSha: guard.expectedManifestSha } : {}) },
           data: { symbolStatus: scan.symbolStatus, symbolSha: scan.symbolSha, symbolScannedAt: new Date(scan.symbolScannedAt) },
         });
+        if (guard && count === 0) return false;
+        await tx.dependencySymbolUsage.deleteMany({ where: { consumerProjectId } });
+        if (data.length > 0) await tx.dependencySymbolUsage.createMany({ data });
+        return true;
       }),
     );
   }

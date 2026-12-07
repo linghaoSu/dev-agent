@@ -620,6 +620,25 @@ describe("dependency scan tasks", () => {
     expect(again.task.id).not.toBe(first.task.id);
   });
 
+  it("queues symbol scans for changed manifest revisions on the same day", async () => {
+    const store = new InMemoryStore();
+    const enqueue = vi.fn(async (_id: string) => undefined);
+    const deps = { store, tasks: taskEnqueuePort({ store, enqueue }), defaultAgent: "codex" as const };
+    const input = { project: { id: 1, pathWithNamespace: "acme/x" }, payload: { kind: "symbols" as const }, now: new Date(2026, 10, 18, 3, 5) };
+    const legacy = await enqueueDependencyScan(deps, input);
+    await store.updateTask(legacy.task.id, { status: "COMPLETED" });
+
+    const first = { ...input, symbolManifestSha: "a".repeat(40) };
+    const scan = await enqueueDependencyScan(deps, first);
+    expect(scan).toMatchObject({ created: true });
+    await store.updateTask(scan.task.id, { status: "COMPLETED" });
+    expect(await enqueueDependencyScan(deps, first)).toMatchObject({ created: false, task: { id: scan.task.id } });
+
+    const moved = await enqueueDependencyScan(deps, { ...first, symbolManifestSha: "b".repeat(40) });
+    expect(moved.created).toBe(true);
+    expect(enqueue.mock.calls.map(([id]) => id)).toEqual([legacy.task.id, scan.task.id, moved.task.id]);
+  });
+
   it("spaces requests by the configured rate across every caller", async () => {
     let clock = 0;
     const waits: number[] = [];
