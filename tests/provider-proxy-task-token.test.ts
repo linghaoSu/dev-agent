@@ -91,12 +91,13 @@ function authorizationOf(upstream: ReturnType<typeof vi.fn>, callIndex = 0): str
 describe("Copilot upstream diagnostics", () => {
   it.each(["local deadline", "upstream response"])("distinguishes a 504 from the %s", async (source) => {
     const logLines: string[] = [];
-    const started = Promise.withResolvers<void>();
+    let resolveStarted!: () => void;
+    const started = new Promise<void>(resolve => { resolveStarted = resolve; });
     const upstream = vi.fn(async (_url: string, init: RequestInit) => {
       if (source === "upstream response") return Response.json({ error: "synthetic-upstream-body" }, { status: 504 });
       return new Promise<Response>((_resolve, reject) => {
         init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
-        started.resolve();
+        resolveStarted();
       });
     });
     const { app } = await createProxy({ copilot: copilotStub().manager, upstream,
@@ -106,7 +107,7 @@ describe("Copilot upstream diagnostics", () => {
       const reply = app.inject({ method: "POST", url: "/proxy/copilot/v1/messages",
         headers: { authorization: "Bearer synthetic-proxy-token" }, payload: { message: "synthetic-prompt" } }).then(value => value);
       if (source === "local deadline") {
-        await started.promise;
+        await started;
         await vi.advanceTimersByTimeAsync(120_000);
       }
       expect((await reply).statusCode).toBe(504);
