@@ -5,17 +5,20 @@ import { describe, expect, it } from "vitest";
 import { runAxCodexSession } from "../docker/ax-codex-session-server.mjs";
 
 describe("AX Codex Session app-server lifecycle", () => {
-  it("uses one credentialed server and removes the socket after the terminal exits", async () => {
+  it.each(["direct", "symlink"])("uses one credentialed server and cleans up its %s socket", async (mode) => {
     const root = await mkdtemp(path.join(os.tmpdir(), "ax-codex-session-test-"));
     try {
       const server = path.join(root, "server.mjs");
       const descriptor = path.join(root, "socket.json");
       await writeFile(server, `#!${process.execPath}
 import { createServer } from "node:net";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, symlinkSync, writeFileSync } from "node:fs";
 const socketPath = process.argv.at(-1).slice("unix://".length);
 const listener = createServer(client => client.end(process.env.OPENAI_API_KEY));
-listener.listen(socketPath);
+const usesAlias = process.env.TEST_SOCKET_MODE === "symlink";
+listener.listen(usesAlias ? socketPath + ".bound" : socketPath, () => {
+  if (usesAlias) symlinkSync(socketPath + ".bound", socketPath);
+});
 process.on("SIGTERM", () => {
   if (existsSync(process.env.TEST_SESSION_CLIENT)) writeFileSync(process.env.TEST_SESSION_RECEIPT, "server stopped");
   listener.close();
@@ -40,7 +43,7 @@ writeFileSync(process.env.TEST_SESSION_CLIENT, socketPath);
         executable: server, terminalCommand: [process.execPath, "--input-type=module", "-e", terminal],
         cwd: root, descriptorPath: descriptor,
         env: { ...process.env, HOME: root, OPENAI_API_KEY: "synthetic-model-proof",
-          TEST_SESSION_RECEIPT: path.join(root, "receipt"), TEST_SESSION_CLIENT: path.join(root, "client") },
+          TEST_SOCKET_MODE: mode, TEST_SESSION_RECEIPT: path.join(root, "receipt"), TEST_SESSION_CLIENT: path.join(root, "client") },
       });
       expect(result).toBe(0);
       expect(await readFile(path.join(root, "receipt"), "utf8")).toBe("server stopped");

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { constants } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -33,10 +33,11 @@ async function waitForSocket(filename, server, signal) {
   while (performance.now() < deadline) {
     signal.throwIfAborted();
     if (!server.child.pid || server.child.exitCode !== null || server.child.signalCode !== null) break;
-    const stat = await lstat(filename).catch(error => {
+    // Codex advertises the protected Unix listener through a rendezvous symlink.
+    const socket = await stat(filename).catch(error => {
       if (error.code !== "ENOENT") throw error;
     });
-    if (stat?.isSocket()) return;
+    if (socket?.isSocket()) return;
     await sleep(100, undefined, { signal });
   }
   throw new Error("AX Codex session app-server did not open its private socket");

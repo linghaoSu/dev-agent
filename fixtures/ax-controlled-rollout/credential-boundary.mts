@@ -8,7 +8,7 @@ type WorkerRuntime = NonNullable<Awaited<ReturnType<typeof loadAxBackend>>>["wor
 // prints only fixed classifications of the sandbox prerequisites.
 const probe = String.raw`
 import { spawn, spawnSync } from "node:child_process";
-import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -70,7 +70,7 @@ async function pinnedAppServerProbe(directory) {
   try {
     const deadline = performance.now() + 4000;
     while (!ended && performance.now() < deadline) {
-      if (lstatSync(filename, { throwIfNoEntry: false })?.isSocket()) return "listening";
+      if (statSync(filename, { throwIfNoEntry: false })?.isSocket()) return "listening";
       await sleep(100);
     }
     return ended ?? "listen-deadline";
