@@ -315,6 +315,11 @@ const checkLayout = String.raw`
     } catch (error) {
       throw new Error(error.message + ": " + JSON.stringify({
         detailScroll: panel().scrollTop,
+        detailMaxScroll: panel().scrollHeight - panel().clientHeight,
+        frameScroll: nativeFrame.scrollTop,
+        cursorRow: nativeFrame.querySelector(".xterm-cursor")?.parentElement?.getBoundingClientRect().toJSON(),
+        promptRow: [...nativeFrame.querySelectorAll(".xterm-rows > div")]
+          .find(row => row.textContent.includes(nativePrompt))?.getBoundingClientRect().toJSON(),
         focused: focused(nativeFrame),
         painted: nativeFrame.querySelector(".xterm-rows").textContent.includes(nativePrompt),
         visible: liveAnswerInView(nativeFrame, nativePrompt),
