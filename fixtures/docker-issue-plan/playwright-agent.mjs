@@ -39,6 +39,19 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
   });
   let browserStep = "proxy";
   try {
+    const gateway = process.argv.find(arg => /^openai_base_url=http:\/\/127\.0\.0\.1:[0-9]+\/v1$/.test(arg));
+    if (gateway) {
+      const base = gateway.slice("openai_base_url=".length);
+      const denied = await fetch(base + "/responses", { method: "POST", headers: { authorization: "Bearer synthetic-wrong-token" } });
+      assert.equal(denied.status, 401);
+      const other = await fetch(base + "/models", { headers: { authorization: `Bearer ${process.env.CODEX_API_KEY}` } });
+      assert.equal(other.status, 404);
+      const response = await promisify(execFile)("/opt/fixture/node_modules/.bin/codex", [
+        "-c", "model_provider=openai", "-c", gateway, "-c", "check_for_update_on_startup=false",
+        "exec", "--skip-git-repo-check", "--json", "--model", "gpt-5", "Confirm the synthetic Codex gateway connection.",
+      ], { timeout: 30_000 });
+      assert(response.stdout.includes("The synthetic Codex gateway connection is ready."));
+    }
     const externalOwner = process.env.CI_AGENT_PLAYWRIGHT_SOCKET?.startsWith("/tmp/ax-browser-");
     const relayMounted = await lstat(egressSocket).then(stat => stat.isSocket(), () => false);
     const isolated = process.env.CI_AGENT_PLAYWRIGHT_ISOLATED === "1";

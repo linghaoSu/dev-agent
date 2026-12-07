@@ -13,12 +13,9 @@ import { makeWebTask } from "./helpers/web-task.ts";
 describe("server config", () => {
   it("validates the deployment proxy and keeps Playwright origins scoped to numeric projects", () => {
     expect(loadConfig({}).playwrightBrowser).toBeUndefined();
-    const load = (proxyUrl: string, projectOrigins: Record<string, string[]>, network = "none") => loadConfig({
+    const load = (proxyUrl: string, projectOrigins: Record<string, string[]>) => loadConfig({
       PLAYWRIGHT_BROWSER_POLICY: JSON.stringify({ proxyUrl, projectOrigins }),
-      RUNNER_DOCKER_NETWORK: network,
     }).playwrightBrowser;
-    expect(() => load("http://proxy.example", { 123: ["https://preview.example"] }, "bridge"))
-      .toThrow("RUNNER_DOCKER_NETWORK=none");
     expect(load("http://proxy.example:3128", {
       123: ["https://preview.example/", "https://preview.example"],
       456: ["https://other.example"],
@@ -479,7 +476,16 @@ describe("server config", () => {
       });
       expect(usesDockerPlaywright(config, retainedRoute)).toBe(false);
       expect(usesDockerPlaywright(loadConfig({ ...env, RUNNER_DOCKER_NETWORK: "none" }), retainedRoute)).toBe(true);
-      expect(() => loadConfig({ ...env, RUNNER_AX_PROJECTS: "456" })).toThrow("RUNNER_DOCKER_NETWORK=none");
+      const dockerProject = loadConfig({ ...env, RUNNER_AX_PROJECTS: "456" });
+      const gatewayTask = {
+        ...retainedRoute, agent: "codex" as const,
+        payload: payloadWithRunnerRoute({ providerResolved: { actual: "custom", gateway: "codex-apikey", credentialId: "fixture" } }, "docker"),
+      };
+      expect(dockerProject.runnerDockerNetwork).toBe("bridge");
+      expect(usesDockerPlaywright(dockerProject, retainedRoute)).toBe(false);
+      expect(usesDockerPlaywright(dockerProject, gatewayTask)).toBe(true);
+      expect(usesDockerPlaywright(config, gatewayTask)).toBe(false);
+      expect(usesDockerPlaywright(dockerProject, { ...gatewayTask, containerId: "retained" })).toBe(false);
     });
 
     it("leaves the config exactly as before when unset or empty: no axProjects key, no ax, AX variables unread", () => {

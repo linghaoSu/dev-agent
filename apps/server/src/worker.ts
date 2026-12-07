@@ -642,7 +642,7 @@ export class Worker {
     private readonly preparation: WorkerPreparationDependencies = {},
   ) {
     this.workspaceWaits = new WorkspaceWaits(workspaceBusyConfig(config));
-    this.dockerTaskRuntime = createDockerTaskRuntime(runner, config, preparation.retainedDockerReceipts);
+    this.dockerTaskRuntime = createDockerTaskRuntime(runner, config, store, preparation.retainedDockerReceipts);
   }
 
   /** Tasks waiting for a busy lease: backoff, log summaries, one status note per holder. */
@@ -1909,7 +1909,8 @@ export class Worker {
             env,
             executables: runnerExecutables(this.config),
             volumeMounts,
-            dockerNetwork: this.config.runnerDockerNetwork,
+            dockerNetwork: !ax && playwrightBrowser && usesDockerPlaywright(this.config, taskForRun)
+              ? "none" : this.config.runnerDockerNetwork,
             ...(playwrightBrowser ? { playwrightBrowser: {
               ...playwrightBrowser,
               recordVideo: playwrightBrowser.recordVideo ?? this.config.browserRecordingEnabled,

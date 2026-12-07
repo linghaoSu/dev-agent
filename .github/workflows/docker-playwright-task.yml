@@ -9,6 +9,10 @@ on:
       - 'docker/runner-entrypoint.sh'
       - 'docker/playwright-*.mjs'
       - 'docker/ci-agent-playwright.mjs'
+      - 'docker/codex-responses-loopback.mjs'
+      - 'apps/server/src/runtime/docker/codex-responses-relay.ts'
+      - 'apps/server/src/runtime/docker/task-runtime.ts'
+      - 'packages/runner/src/agent-runner.ts'
       - 'docker/playwright-runtime/**'
       - 'packages/runner/src/launch-command.ts'
       - 'packages/runner/src/docker-runner.ts'
@@ -54,13 +58,17 @@ jobs:
           fixture="$RUNNER_TEMP/docker-playwright-task"
           mkdir "$fixture"
           node scripts/e2e-bundle-fake-codex.mjs "$fixture/fake-codex"
-          cp docker/runner-entrypoint.sh fixtures/docker-issue-plan/playwright-agent.mjs "$fixture/"
+          cp docker/runner-entrypoint.sh docker/codex-responses-loopback.mjs fixtures/docker-issue-plan/playwright-agent.mjs "$fixture/"
+          codex_version=$(sed -n 's/^ARG CODEX_CLI_VERSION=//p' docker/runner.Dockerfile)
+          npm install --prefix "$fixture" --no-audit --no-fund "@openai/codex@$codex_version"
           docker build --network none -t docker-playwright-task:fixture -f - "$fixture" <<'DOCKERFILE'
           FROM dev-agent-playwright-image:fixture
           ENV RTK_INIT_ENABLED=0 IS_SANDBOX=1
           COPY --chmod=0755 runner-entrypoint.sh /usr/local/bin/ci-agent-runner-entrypoint
           COPY --chmod=0755 fake-codex /opt/fixture/fake-codex
           COPY --chmod=0755 playwright-agent.mjs /opt/fixture/playwright-agent
+          COPY codex-responses-loopback.mjs /opt/ci-agent/
+          COPY node_modules /opt/fixture/node_modules
           ENTRYPOINT ["/usr/local/bin/ci-agent-runner-entrypoint"]
           DOCKERFILE
           echo "ISSUE_PLAN_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-playwright-task:fixture)" >> "$GITHUB_ENV"
@@ -68,3 +76,7 @@ jobs:
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright
       - name: Cancel an ordinary running browser task and verify teardown
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --cancel-playwright
+      - name: Exercise the ordinary Issue route with stock isolated Codex
+        run: |
+          pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --codex-relay
+          pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --codex-relay --cancel-playwright

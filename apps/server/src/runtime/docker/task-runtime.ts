@@ -4,6 +4,9 @@ import type { AppConfig } from "../../config.ts";
 import { dockerPlaywrightPreviewMount, prepareDockerPlaywrightPreview } from "../../docker-playwright-preview.ts";
 import type { RetainedReviewExecutionRecovery, ReviewExecutionReceiptResult } from "../../ports/task-execution-recovery.ts";
 import type { TaskExecutionStart, TaskExecutionStartInput } from "../../ports/task-execution-start.ts";
+import { providerResolvedFromTask } from "../../provider-config.ts";
+import type { TaskStore } from "../../store.ts";
+import { startCodexResponsesRelay } from "./codex-responses-relay.ts";
 import { RUNNER_PROXY_TOKEN_FILE_LABEL } from "../../proxy-token-file.ts";
 
 export interface DockerTaskExecutionStartInput extends TaskExecutionStartInput {
@@ -32,7 +35,8 @@ export function createDockerTaskRuntime(
   runner: Pick<AgentRunner, "executePrompt" | "executePromptInContainer" | "ensurePersistentContainer" |
     "startRetainedCredentialContainer" | "containerLaunch" | "stopPersistentContainer" |
     "cancelTask" | "checkAuth" | "imageId" | "imageLabels">,
-  config: Pick<AppConfig, "browserArtifactRoot">,
+  config: Pick<AppConfig, "browserArtifactRoot" | "workspaceRoot" | "port">,
+  store: Pick<TaskStore, "getTask">,
   receipts?: RetainedReviewExecutionRecovery,
 ): DockerTaskRuntime {
   const proxyTokenFileSupport = new Map<string, boolean>();
@@ -86,21 +90,38 @@ export function createDockerTaskRuntime(
       if (retained) return runner.executePromptInContainer({ ...options, ...retained }, events);
 
       const launchOptions = reserveCredential ? { ...options, reserveDisposableCredential: reserveCredential } : options;
-      if (!launchOptions.playwrightBrowser?.preview || !config.browserArtifactRoot) {
-        return runner.executePrompt(launchOptions, events);
-      }
-      const preview = await prepareDockerPlaywrightPreview(config.browserArtifactRoot, {
-        taskId: task.id, generation: task.generation ?? 1, runOwner,
-      });
+      const generation = task.generation ?? 1;
+      const provider = providerResolvedFromTask(task);
+      const token = options.env?.CODEX_API_KEY;
+      const relay = task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && options.playwrightBrowser &&
+        options.dockerNetwork === "none" && provider?.actual === "custom" && provider.gateway === "codex-apikey" && provider.credentialId && token
+        ? await startCodexResponsesRelay({
+          root: config.workspaceRoot, port: config.port, credentialId: provider.credentialId, token, signal: options.abortSignal,
+          async stillCurrent() {
+            if (options.abortSignal?.aborted) return false;
+            const current = await store.getTask(task.id);
+            return current?.status === "RUNNING" && current.runOwner === runOwner &&
+              (current.generation ?? 1) === generation && Date.parse(current.runClaimUntil ?? "") > Date.now();
+          },
+        }) : undefined;
       try {
-        return await runner.executePrompt({
-          ...launchOptions,
-          volumeMounts: [...(launchOptions.volumeMounts ?? []), {
-            source: preview.dir, destination: dockerPlaywrightPreviewMount, readOnly: false,
-          }],
-        }, events);
+        const isolatedOptions = relay ? { ...launchOptions, codexResponsesSocket: relay.socketPath } : launchOptions;
+        if (!isolatedOptions.playwrightBrowser?.preview || !config.browserArtifactRoot) {
+          return await runner.executePrompt(isolatedOptions, events);
+        }
+        const preview = await prepareDockerPlaywrightPreview(config.browserArtifactRoot, { taskId: task.id, generation, runOwner });
+        try {
+          return await runner.executePrompt({
+            ...isolatedOptions,
+            volumeMounts: [...(isolatedOptions.volumeMounts ?? []), {
+              source: preview.dir, destination: dockerPlaywrightPreviewMount, readOnly: false,
+            }],
+          }, events);
+        } finally {
+          await preview.close().catch(() => undefined);
+        }
       } finally {
-        await preview.close().catch(() => undefined);
+        await relay?.close();
       }
     },
   };
