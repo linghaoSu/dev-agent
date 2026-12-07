@@ -286,6 +286,8 @@ const checkLayout = String.raw`
       .find(button => button.textContent === label);
     fixture.style.height = "1060px";
     await paint();
+    frame.scrollLeft = frame.scrollWidth - frame.clientWidth;
+    if (frame.scrollLeft < 1) throw new Error("The fixed terminal did not expose a horizontal scroll offset");
     toolbarButton("尝试同步尺寸").click();
     await paint();
     await waitFor(() => mount().querySelector('[role="status"]').textContent.includes("终端已连接") &&
