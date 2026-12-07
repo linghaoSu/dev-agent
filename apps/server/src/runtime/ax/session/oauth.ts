@@ -20,7 +20,7 @@ import { prepareAxSessionWorkspace, type AxSessionWorkspacePhase } from "./works
 import { axSessionExecutionId, claimAxSessionRuntime, ownedAxSessionRuntime, ownedAxSessionCleanupRuntime, ownedClosedAxSessionRuntime, readAxSessionCheckpoint, confirmedAxSessionTerminalSize, isPreparedAxSessionWorkspace,
   renewAxSessionRuntime, checkpointAxSessionRuntime, completeAxUnstartedSessionCleanup,
   completeAxSessionCleanup, axSessionStoppedForCleanup, assertAxSessionSandbox, type AxSessionCheckpoint } from "./runtime.ts";
-import { assertAxCredentialGuestActor, assertAxCredentialGuestTask, prepareAxCredentialGuest, startOrRecoverAxCredentialAppServer } from "./credential-guest.ts";
+import { assertAxCredentialGuestActor, assertAxCredentialGuestTask, prepareAxCredentialGuest, startOrRecoverAxCredentialAppServer, type AxCredentialGuestStartupPhase } from "./credential-guest.ts";
 import { startAxCodexGuestRelay, startAxCodexWorkspaceExecutorRelay } from "./codex-guest-relay.ts";
 import { createAxCodexSessionPolicy } from "./codex-session-policy.ts";
 import { startAxCodexSessionWebSocketBridge } from "./codex-session-websocket.ts";
@@ -67,13 +67,14 @@ interface Metadata {
 }
 const META = "CI_AGENT_AX_SESSION_METADATA";
 
-export type AxSessionStartupPhase = AxSessionWorkspacePhase | "credential_resolution" | "workspace" | "credential_preparation" |
+export type AxSessionStartupPhase = AxSessionWorkspacePhase | AxCredentialGuestStartupPhase | "credential_resolution" | "workspace" | "credential_preparation" |
   "history" | "app_server_image" | "credential_guest" | "paired_transport" | "upload" |
   "recovery_validation" | "execution_validation" | "output_preparation" | "native_start";
 export interface AxSessionStartupTiming {
   phase: AxSessionStartupPhase;
   durationMs: number;
   outcome: "completed" | "failed";
+  grpcCode?: number;
 }
 
 /** Measure one local await window. Never record the operation's arguments,
@@ -82,9 +83,16 @@ export async function measureAxSessionStartupPhase<T>(phase: AxSessionStartupPha
   operation: () => T | Promise<T>, timings: AxSessionStartupTiming[]): Promise<T> {
   const started = performance.now();
   let outcome: AxSessionStartupTiming["outcome"] = "completed";
+  let grpcCode: number | undefined;
   try { return await operation(); }
-  catch (error) { outcome = "failed"; throw error; }
-  finally { timings.push({ phase, durationMs: Math.max(0, Math.round(performance.now() - started)), outcome }); }
+  catch (error) {
+    outcome = "failed";
+    const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+    if (typeof code === "number" && Number.isInteger(code) && code >= 0 && code <= 16) grpcCode = code;
+    throw error;
+  }
+  finally { timings.push({ phase, durationMs: Math.max(0, Math.round(performance.now() - started)), outcome,
+    ...(grpcCode === undefined ? {} : { grpcCode }) }); }
 }
 
 /** The saved-image check reads `legacyImage`; the config names it `sessionLegacyImage`.
@@ -249,7 +257,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         const substrate = this.deps.substrate;
         if (nativeMode === "paired" && substrate) {
           previous = await measure("credential_guest", () => prepareAxCredentialGuest({ db, claim, client, substrate,
-            image: previous.sandboxImage!, resources: config.ax!.resources, timeoutMs: config.ax!.timeoutMs, signal: startupSignal }));
+            image: previous.sandboxImage!, resources: config.ax!.resources, timeoutMs: config.ax!.timeoutMs, signal: startupSignal, measure }));
         }
         const reservations = await this.reserve(input.task, claim, agentId, metadata, credentialAttempt);
         // The upstream SOCKS URL (it may carry credentials) is never an env

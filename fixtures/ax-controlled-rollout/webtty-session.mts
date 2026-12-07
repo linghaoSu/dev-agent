@@ -36,7 +36,8 @@ const wireCounters = ["connect", "tls", "tlsErrors", "postResponses", "unauthori
 const startupPhases = [
   "credential_resolution", "workspace", "native_ensure", "native_ready", "guest_init",
   "workspace_upload", "workspace_run", "workspace_receipt", "credential_preparation",
-  "history", "app_server_image", "credential_guest", "paired_transport", "upload", "recovery_validation", "execution_validation", "output_preparation", "native_start",
+  "history", "app_server_image", "credential_guest_plan", "credential_guest_ensure", "credential_guest_ready",
+  "credential_guest_actor", "credential_guest_bind", "credential_guest", "paired_transport", "upload", "recovery_validation", "execution_validation", "output_preparation", "native_start",
 ] as const;
 const terminalPhases = ["ownership", "pending-readback", "manifest", "image-pins", "wrapper", "native-handoff", "probe-launch", "probe-result", "binding"] as const;
 const supervisorPhases = ["setup", "app-server-listen", "descriptor", "terminal-launch", "terminal-exit", "running"] as const;
@@ -772,9 +773,13 @@ export async function verifyHostedWebtty(input: {
             const data = JSON.parse(record.message.slice(begin));
             if (data?.sessionId !== sessionId) return [];
             if (record.message.startsWith("AX Session startup timings ") && Array.isArray(data.phases)) {
-              return [{ kind: "startup", phases: data.phases.slice(0, 16).map((item: { phase: unknown; outcome: unknown }) => ({
+              return [{ kind: "startup", phases: data.phases.slice(0, 24).map((item: { phase: unknown; outcome: unknown; grpcCode?: number; durationMs?: number }) => ({
                 phase: pickPhase(item.phase, startupPhases),
                 outcome: item.outcome === "completed" || item.outcome === "failed" ? item.outcome : "unclassified",
+                grpcCode: typeof item.grpcCode === "number" && Number.isInteger(item.grpcCode) && item.grpcCode >= 0 && item.grpcCode <= 16
+                  ? item.grpcCode : undefined,
+                durationMs: typeof item.durationMs === "number" && Number.isInteger(item.durationMs) &&
+                  item.durationMs >= 0 && item.durationMs <= 120_000 ? item.durationMs : undefined,
               })) }];
             }
             const helperCode = typeof data.helperCode === "string" ? pickPhase(data.helperCode, terminalHelperCodes) : undefined;

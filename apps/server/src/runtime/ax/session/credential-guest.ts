@@ -12,6 +12,9 @@ import { axSessionCredentialGuestName, axSessionExecutionId, checkpointAxSession
 
 type Claim = { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string };
 type CredentialGuest = NonNullable<AxSessionCheckpoint["credentialGuest"]>;
+export type AxCredentialGuestStartupPhase = "credential_guest_plan" | "credential_guest_ensure" |
+  "credential_guest_ready" | "credential_guest_actor" | "credential_guest_bind";
+type MeasureCredentialGuest = <T>(phase: AxCredentialGuestStartupPhase, operation: () => Promise<T>) => Promise<T>;
 
 export function assertAxCredentialGuestTask(task: AxTask, paired: CredentialGuest, workerOptIn?: string) {
   if (task.metadata.name !== paired.task.name || task.metadata.atespace !== paired.task.atespace ||
@@ -32,52 +35,65 @@ export async function prepareAxCredentialGuest(input: {
   resources?: AxTask["spec"]["resources"];
   timeoutMs: number;
   signal: AbortSignal;
+  measure?: MeasureCredentialGuest;
 }): Promise<AxSessionCheckpoint> {
   const { db, claim, client, substrate, signal } = input;
+  const measure: MeasureCredentialGuest = input.measure ?? (async (_phase, operation) => operation());
   const readOwned = async () => {
     signal.throwIfAborted();
     return readAxSessionCheckpoint((await ownedAxSessionRuntime(db, claim, true)).checkpointJson);
   };
-  let checkpoint = await readOwned();
-  if (!isCompletedAxSessionWorkspace(checkpoint, claim) && (checkpoint.phase !== "prepared" ||
-      checkpoint.execution.executionId !== axSessionExecutionId(claim.sessionId, claim.gitlabUserId, "agent"))) {
-    throw new Error("AX Session credential Guest requires the prepared terminal execution");
-  }
   const name = axSessionCredentialGuestName(claim.sessionId, claim.gitlabUserId);
-  const task = checkpoint.credentialGuest?.task ?? { name, atespace: checkpoint.execution.task.atespace };
-  if (!checkpoint.credentialGuest) {
+  const checkpoint = await measure("credential_guest_plan", async () => {
+    const current = await readOwned();
+    if (!isCompletedAxSessionWorkspace(current, claim) && (current.phase !== "prepared" ||
+        current.execution.executionId !== axSessionExecutionId(claim.sessionId, claim.gitlabUserId, "agent"))) {
+      throw new Error("AX Session credential Guest requires the prepared terminal execution");
+    }
+    if (current.credentialGuest) return current;
+    const task = { name, atespace: current.execution.task.atespace };
     const saved = await checkpointAxSessionRuntime(db, { ...claim, checkpoint: {
-      ...checkpoint, revision: checkpoint.revision + 1, credentialGuest: { task, image: input.image, phase: "planned" },
+      ...current, revision: current.revision + 1, credentialGuest: { task, image: input.image, phase: "planned" },
     } });
-    checkpoint = readAxSessionCheckpoint(saved.checkpointJson);
-  }
+    return readAxSessionCheckpoint(saved.checkpointJson);
+  });
   const paired = checkpoint.credentialGuest!;
+  const task = paired.task;
   if (paired.image !== input.image || paired.phase === "retired") throw new Error("AX Session credential Guest launch changed");
   const workerOptIn = checkpoint.sandboxWorkerOptIn;
   const specification: AxTask = { apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: task,
     spec: { image: paired.image, command: ["sleep", "infinity"], debug: true,
       ...(input.resources ? { resources: input.resources } : {}), ...(workerOptIn ? { workerOptIn } : {}) },
   };
-  // Earlier checkpoints retain their exact name for reads and retirement.
-  const existing = paired.phase === "planned" && task.name === name
-    ? await client.ensureTask(specification) : await client.getTask(task, signal);
-  if (!existing) throw new Error("AX Session credential Guest is missing");
-  assertAxCredentialGuestTask(existing, paired, workerOptIn);
+  await measure("credential_guest_ensure", async () => {
+    // Earlier checkpoints retain their exact name for reads and retirement.
+    const existing = paired.phase === "planned" && task.name === name
+      ? await client.ensureTask(specification) : await client.getTask(task, signal);
+    if (!existing) throw new Error("AX Session credential Guest is missing");
+    assertAxCredentialGuestTask(existing, paired, workerOptIn);
+  });
   if (paired.phase === "planned") {
-    const ready = await client.waitForReady(task, { timeoutMs: input.timeoutMs, signal });
-    assertAxCredentialGuestTask(ready, paired, workerOptIn);
+    await measure("credential_guest_ready", async () => {
+      const ready = await client.waitForReady(task, { timeoutMs: input.timeoutMs, signal });
+      assertAxCredentialGuestTask(ready, paired, workerOptIn);
+    });
   }
-  const actor = await substrate.getActor(task, signal);
-  if (!actor || actor.metadata.name !== task.name || actor.metadata.atespace !== task.atespace ||
-      !isNonZeroAxUuid(actor.metadata.uid) || (paired.actorUid && paired.actorUid !== actor.metadata.uid)) {
-    throw new Error("AX Session credential Guest Actor is unconfirmed");
-  }
-  if (!isDeepStrictEqual(await readOwned(), checkpoint)) throw new Error("AX Session credential Guest checkpoint changed");
-  if (paired.phase === "ready") return checkpoint;
-  const saved = await checkpointAxSessionRuntime(db, { ...claim, checkpoint: {
-    ...checkpoint, revision: checkpoint.revision + 1, credentialGuest: { ...paired, phase: "ready", actorUid: actor.metadata.uid },
-  } });
-  return readAxSessionCheckpoint(saved.checkpointJson);
+  const actorUid = await measure("credential_guest_actor", async () => {
+    const actor = await substrate.getActor(task, signal);
+    if (!actor || actor.metadata.name !== task.name || actor.metadata.atespace !== task.atespace ||
+        !isNonZeroAxUuid(actor.metadata.uid) || (paired.actorUid && paired.actorUid !== actor.metadata.uid)) {
+      throw new Error("AX Session credential Guest Actor is unconfirmed");
+    }
+    return actor.metadata.uid;
+  });
+  return measure("credential_guest_bind", async () => {
+    if (!isDeepStrictEqual(await readOwned(), checkpoint)) throw new Error("AX Session credential Guest checkpoint changed");
+    if (paired.phase === "ready") return checkpoint;
+    const saved = await checkpointAxSessionRuntime(db, { ...claim, checkpoint: {
+      ...checkpoint, revision: checkpoint.revision + 1, credentialGuest: { ...paired, phase: "ready", actorUid },
+    } });
+    return readAxSessionCheckpoint(saved.checkpointJson);
+  });
 }
 
 export async function assertAxCredentialGuestActor(paired: CredentialGuest, substrate?: Pick<AxSubstrateReader, "getActor">, signal?: AbortSignal) {
