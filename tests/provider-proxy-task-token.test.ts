@@ -111,8 +111,10 @@ describe("Copilot upstream diagnostics", () => {
         await vi.advanceTimersByTimeAsync(120_000);
       }
       expect((await reply).statusCode).toBe(504);
-      const [line] = logLines.map(value => JSON.parse(value));
-      expect(line).toMatchObject(source === "local deadline"
+      const diagnostics = logLines.map(value => JSON.parse(value)).filter(value =>
+        value.msg === "Copilot upstream response headers timed out" || value.msg === "Copilot upstream returned a server error");
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0]).toMatchObject(source === "local deadline"
         ? { msg: "Copilot upstream response headers timed out", transport: "native", timeoutMs: 120_000, elapsedMs: 120_000 }
         : { msg: "Copilot upstream returned a server error", transport: "native", upstreamStatus: 504 });
       expect(logLines.join("")).not.toMatch(/synthetic-proxy-token|synthetic-prompt|synthetic-upstream-body|static-bearer/);
