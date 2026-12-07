@@ -72,23 +72,26 @@ export interface EnqueueDependencyScanDeps {
 /**
  * Creates a scan task. The sweep belongs to a project only for bookkeeping
  * (tasks need one): the project given, normally the first scan group's first
- * project. Deduplicated per day (sweep) or per project and hour (manual).
+ * project. Deduplicate sweeps by day, manual scans by project and hour,
+ * and symbol scans by project, day and scanned manifest revision.
  */
 export async function enqueueDependencyScan(
   deps: EnqueueDependencyScanDeps,
   input: {
     project: { id: number; pathWithNamespace: string; webUrl?: string; defaultBranch?: string };
     payload: DependencyScanTaskPayload;
+    symbolManifestSha?: string;
     now: Date;
     actor?: Task["triggerActor"];
   },
 ): Promise<{ task: Task; created: boolean }> {
+  const revisionSuffix = input.symbolManifestSha ? `:${input.symbolManifestSha}` : "";
   const suffix = input.payload.kind === "manifest-sweep"
     ? `sweep:${localDateKey(input.now)}`
     : input.payload.kind === "symbols"
-      ? `symbols:${localDateKey(input.now)}`
+      ? `symbols:${localDateKey(input.now)}${revisionSuffix}`
       : `manifest:${input.now.toISOString().slice(0, 13)}`;
-  // The store's dedupe only spans live tasks: a finished sweep of the day still counts. The sweep's
+  // The store's dedupe only spans live tasks: a finished scan also counts. The sweep's
   // key has no project (it may be filed under another project tomorrow), the others are per project.
   const dedupeKey = suffix.startsWith("sweep:") ? `profile-dependency-scan:${suffix}` : `${input.project.id}:profile-dependency-scan:${suffix}`;
   const existing = await deps.store.findTaskByDedupeKey(dedupeKey);

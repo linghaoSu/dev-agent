@@ -55,7 +55,12 @@ export function profileDependencyScanRunner(deps: ProfileDependencyScanDeps): (t
           if (!scan) return false;
           const { created } = await enqueueDependencyScan(
             { store, tasks: ports.tasks, defaultAgent: config.defaultAgent },
-            { project: { id: projectId, pathWithNamespace: scan.pathWithNamespace }, payload: { kind: "symbols", batchTaskId }, now: new Date() },
+            {
+              project: { id: projectId, pathWithNamespace: scan.pathWithNamespace },
+              payload: { kind: "symbols", batchTaskId },
+              symbolManifestSha: scan.manifestSha ?? undefined,
+              now: new Date(),
+            },
           );
           return created;
         },
