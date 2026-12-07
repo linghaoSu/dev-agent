@@ -171,20 +171,8 @@ const child = spawn(executables.codex.path, ["app-server", "--listen", "ws://127
   "-c", 'model_providers.fixture.name="Fixture"', "-c", 'model_providers.fixture.base_url="' + modelBase + '"',
   "-c", 'model_providers.fixture.wire_api="responses"', "-c", 'model_providers.fixture.env_key="CODEX_API_KEY"'], {
   cwd: "/workspace", env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/workspace", CODEX_API_KEY: "fixture",
-    CODEX_EXEC_SERVER_URL: "ws://127.0.0.1:" + port,
-    RUST_LOG: "codex_app_server::message_processor=trace,codex_app_server::request_processors::thread_lifecycle=debug" },
-  stdio: ["ignore", "ignore", "pipe"],
-});
-const tracedMethods = new Set(["thread/start", "thread/read", "thread/resume", "thread/turns/list", "thread/items/list"]);
-let terminalStarted = false;
-const requests = Object.fromEntries([...tracedMethods].map(method => [method, 0]));
-let resumeResponse = false;
-const appServerLogs = createInterface({ input: child.stderr });
-appServerLogs.on("line", line => {
-  if (!terminalStarted) return;
-  const method = line.match(/app-server request: (thread\/[A-Za-z/]+)/)?.[1];
-  if (method && tracedMethods.has(method)) requests[method] += 1;
-  if (line.includes("composing running thread resume response")) resumeResponse = true;
+    CODEX_EXEC_SERVER_URL: "ws://127.0.0.1:" + port },
+  stdio: "ignore",
 });
 const closed = new Promise(resolve => child.once("close", resolve));
 let client, timeout, resumableThreadId;
@@ -248,11 +236,9 @@ try {
   if (completedTurn && toolOutputConfirmed && /^[a-f0-9-]{36}$/.test(resumableThreadId ?? "")) {
     const input = createInterface({ input: process.stdin });
     const finish = Promise.race([once(input, "line"), once(input, "close"), closed]);
-    terminalStarted = true;
     console.log("ready " + resumableThreadId);
     await finish;
     input.close();
-    console.log(JSON.stringify({ requests, resumeResponse }));
   }
 } finally {
   clearTimeout(timeout);
@@ -326,6 +312,48 @@ try {
 }
 `;
 
+// Observe only the synthetic client's method names; never retain its headers, IDs or payloads.
+function observeTerminalRequests(threadId: string) {
+  const { Receiver } = createRequire(import.meta.url)("ws");
+  const frames = new Receiver({ isServer: true, maxPayload: 128 * 1024 });
+  const methods = ["initialize", "thread/start", "thread/read", "thread/resume", "thread/turns/list", "thread/items/list"];
+  const requests = Object.fromEntries(methods.map(method => [method, 0]));
+  let header = Buffer.alloc(0);
+  let upgraded = false;
+  let parseFailed = false;
+  let matchedResume = false;
+  frames.on("error", () => { parseFailed = true; });
+  frames.on("message", (bytes: Buffer) => {
+    try {
+      const frame = JSON.parse(bytes.toString());
+      if (!methods.includes(frame.method)) return;
+      requests[frame.method] += 1;
+      if (frame.method === "thread/resume" && frame.params?.threadId === threadId) matchedResume = true;
+    } catch {
+      parseFailed = true;
+    }
+  });
+  return {
+    observe(chunk: Buffer) {
+      if (parseFailed) return;
+      if (upgraded) {
+        frames.write(chunk);
+        return;
+      }
+      header = Buffer.concat([header, chunk]);
+      const end = header.indexOf("\r\n\r\n");
+      if (end < 0) {
+        if (header.length > 8192) parseFailed = true;
+        return;
+      }
+      upgraded = true;
+      frames.write(header.subarray(end + 4));
+      header = Buffer.alloc(0);
+    },
+    receipt() { return { upgraded, parseFailed, matchedResume, requests }; },
+  };
+}
+
 export async function verifyNativeExecutorTransport(guest: Guest, credential: AxTaskRef, workspace: AxTaskRef) {
   assert.equal(credential.atespace, "ax-controlled-rollout");
   assert.equal(workspace.atespace, credential.atespace);
@@ -339,7 +367,8 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
   try {
     const receiver = await start(workspace, "executor");
     try {
-      const connect = (source: AxTaskRef, sourceId: string, target: AxTaskRef, targetId: string) => {
+      const connect = (source: AxTaskRef, sourceId: string, target: AxTaskRef, targetId: string,
+        observe?: (chunk: Buffer) => void) => {
         const output = new PassThrough();
         const lines = createInterface({ input: output });
         const iterator = lines[Symbol.asyncIterator]();
@@ -360,6 +389,7 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
             const line = await iterator.next();
             if (line.done) return;
             assert.match(line.value, /^(?:data [A-Za-z0-9+/=]+|end)$/);
+            if (observe && line.value.startsWith("data ")) observe(Buffer.from(line.value.slice(5), "base64"));
             await guest.writeProcessInput(target, targetId, line.value + "\n", { signal });
           }
         } };
@@ -397,7 +427,9 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
         try {
           const appRelay = await start(credential, "app-client");
           try {
-            const fromTerminal = connect(workspace, terminalRelay.processId, credential, appRelay.processId);
+            const threadId = ready.value.slice(6);
+            const rpc = observeTerminalRequests(threadId);
+            const fromTerminal = connect(workspace, terminalRelay.processId, credential, appRelay.processId, rpc.observe);
             const fromApp = connect(credential, appRelay.processId, workspace, terminalRelay.processId);
             const [terminalListener, appConnector] = await Promise.all([fromTerminal.first, fromApp.first]);
             assert(!terminalListener.done && !appConnector.done, "fixture terminal relay exited before readiness");
@@ -407,7 +439,7 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
             void traffic.catch(() => undefined);
             const terminal = await guest.startProcess(workspace, {
               command: ["/usr/local/bin/node", "--input-type=module", "-e", remoteTerminal,
-                terminalListener.value.slice(6), ready.value.slice(6), executor.value.slice(6)],
+                terminalListener.value.slice(6), threadId, executor.value.slice(6)],
               cwd: "/workspace", timeoutMs: 25_000,
             }, signal);
             const chunks: Buffer[] = [];
@@ -415,10 +447,7 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
               timeoutMs: 28_000, signal, onOutput(name, chunk) { if (name === "stdout") chunks.push(chunk); },
             });
             const result = await Promise.race([finished, traffic.then(() => finished)]);
-            await guest.writeProcessInput(credential, probe.processId, "done\n", { signal });
-            const historyRequests = await lines.next();
-            assert(!historyRequests.done, "fixture app-server did not return its terminal request counts");
-            console.log("WebTTY distinct Guest app-server receipt", JSON.stringify(JSON.parse(historyRequests.value)));
+            console.log("WebTTY distinct Guest app-server receipt", JSON.stringify(rpc.receipt()));
             const { transcript, ...screen } = JSON.parse(Buffer.concat(chunks).toString());
             const emulator = new Terminal({ cols: 120, rows: 40, scrollback: 100, allowProposedApi: true });
             try {
@@ -440,6 +469,7 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
         } finally {
           await guest.stopProcess(workspace, terminalRelay.processId);
         }
+        await guest.writeProcessInput(credential, probe.processId, "done\n", { signal });
         assert.equal((await completion).process.exitCode, 0);
       } finally {
         await guest.stopProcess(credential, probe.processId);
