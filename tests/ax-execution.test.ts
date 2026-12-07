@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TaskExecutionUnconfirmedError } from "../packages/runner/src/agent-runner.ts";
 import { AxGuestClient, loadAxGuestServiceDefinition, type AxProcess } from "../packages/runner/src/ax/guest.ts";
-import { prepareAxExecution, prepareAxAgentExecution, planAxInteractiveExecution, planAxRemoteCodexTerminal } from "../packages/runner/src/ax/execution.ts";
+import { prepareAxExecution, prepareAxAgentExecution, planAxInteractiveExecution, planAxRemoteCodexTerminal, planAxCredentialCodexServer } from "../packages/runner/src/ax/execution.ts";
 import { buildRunnerCommand } from "../packages/runner/src/commands.ts";
 import { runAxExecution } from "../apps/server/src/runtime/ax/execution/checkpoint.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
@@ -70,6 +70,22 @@ it("seals a workspace-side Codex terminal with only the local relay and native t
   const fresh = JSON.parse(planAxRemoteCodexTerminal(task, { ...input, threadId: undefined }).request);
   expect(fresh.command.join(" ")).not.toContain("resume");
   expect(() => planAxRemoteCodexTerminal(task, { ...input, relayPort: 65_536 })).toThrow("relay port");
+});
+
+it("seals credential files and the executor relay into the separate app-server request", () => {
+  const task = { atespace: "fixture", name: "review-auth" };
+  const input = { executionRoot: "/workspace", workspace: "/workspace/.ci-agent-runtime/repositories/review",
+    executionId: "credential-app-server", executorRelayPort: 42_020, env: { OPENAI_API_KEY: "synthetic-fixture" },
+    privateFiles: [{ path: ".codex/auth.json", content: "{}" }], configOverrides: ["model=fixture"] };
+  const upload = planAxCredentialCodexServer(task, input);
+  const request = JSON.parse(upload.request);
+  expect(upload.execution.task).toEqual(task);
+  expect(request.command).toEqual(["node", "/opt/ci-agent/ax-codex-session-server.mjs", "--isolated-server", '["model=fixture"]']);
+  expect(request.env.CODEX_EXEC_SERVER_URL).toBe("ws://127.0.0.1:42020");
+  expect(request.env.CODEX_HOME).toBe(`${upload.execution.directory}/private/.codex`);
+  expect(request.stdinMode).toBeUndefined();
+  expect(request.files[0].path).toBe(".codex/auth.json");
+  expect(() => planAxCredentialCodexServer(task, { ...input, executorRelayPort: 0 })).toThrow("relay port");
 });
 
 describe("AX execution checkpoint coordinator", () => {

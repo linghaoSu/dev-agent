@@ -243,6 +243,28 @@ export function planAxRemoteCodexTerminal(task: AxTaskRef, input: {
   }, `ws://127.0.0.1:${relayPort}`);
 }
 
+/** The app-server launch belongs only to the separate credential Guest. */
+export function planAxCredentialCodexServer(task: AxTaskRef, input: {
+  executionId: string; executionRoot: string; workspace: string; executorRelayPort: number;
+  configOverrides?: string[]; env: Record<string, string>; privateFiles: AxPrivateFile[]; socksProxyUrl?: string;
+}): AxExecutionUpload {
+  const { executorRelayPort, executionId, executionRoot, workspace, env, privateFiles, socksProxyUrl } = input;
+  if (!Number.isSafeInteger(executorRelayPort) || executorRelayPort < 1 || executorRelayPort > 65_535) {
+    throw new Error("Invalid AX executor relay port");
+  }
+  const directory = axExecutionDirectory(executionRoot, executionId);
+  const repository = path.posix.resolve(workspace);
+  if (directory === repository || directory.startsWith(`${repository}/`)) throw new Error("AX private execution state must be outside the repository");
+  const home = path.posix.join(directory, "private");
+  return planAxExecution(task, {
+    executionId, workspace: executionRoot, cwd: workspace, privateFiles,
+    command: ["node", "/opt/ci-agent/ax-codex-session-server.mjs", "--isolated-server", JSON.stringify(input.configOverrides ?? [])],
+    env: { ...env, CI_AGENT_RUNNER_AGENT: "codex", HOME: home, CODEX_HOME: path.posix.join(home, ".codex"),
+      CODEX_EXEC_SERVER_URL: `ws://127.0.0.1:${executorRelayPort}` },
+    ...(socksProxyUrl !== undefined ? { socksProxyUrl } : {}),
+  });
+}
+
 function planAxTerminal(task: AxTaskRef, input: Parameters<typeof prepareAxInteractiveExecution>[2], relayUrl?: string): AxExecutionUpload {
   const directory = axExecutionDirectory(input.executionRoot, input.executionId);
   const repository = path.posix.resolve(input.workspace);

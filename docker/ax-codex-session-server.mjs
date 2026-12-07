@@ -43,7 +43,7 @@ async function waitForSocket(filename, server, signal) {
   throw new Error("AX Codex session app-server did not open its private socket");
 }
 
-/** Own both children for one sealed Session. Never return an exit while the app-server may write history. */
+/** Never return an exit while the app-server may write history. */
 export async function runAxCodexSession({ executable, overrides = [], terminalCommand, cwd, env, descriptorPath }) {
   // The sealed Session home exceeds the AF_UNIX path limit. Only the socket
   // and credential-free client home go under this short 0700 directory.
@@ -60,8 +60,12 @@ export async function runAxCodexSession({ executable, overrides = [], terminalCo
   process.on("SIGINT", onInt);
 
   try {
-    // Codex requires an explicitly configured CODEX_HOME to exist at startup.
-    await mkdir(terminalCodexHome, { recursive: true, mode: 0o700 });
+    // A separate credential Guest never starts the terminal client.
+    if (terminalCommand) await mkdir(terminalCodexHome, { recursive: true, mode: 0o700 });
+    else if (!/^ws:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(env.CODEX_EXEC_SERVER_URL ?? "")) {
+      throw new Error("AX isolated app-server requires a local executor relay");
+    }
+    lifecycle.signal.throwIfAborted();
     const socketUrl = `unix://${socketPath}`;
     // Match the existing interactive runner policy on the owning server.
     // Sending these permissions from the remote TUI rejects a resumed thread.
@@ -76,6 +80,17 @@ export async function runAxCodexSession({ executable, overrides = [], terminalCo
     await chmod(socketPath, 0o600);
     await writeFile(descriptorPath, JSON.stringify({ socketPath, pid: server.child.pid }), { flag: "wx", mode: 0o600 });
     descriptorWritten = true;
+    const stopping = new Promise(resolve => {
+      if (lifecycle.signal.aborted) resolve(undefined);
+      else lifecycle.signal.addEventListener("abort", () => resolve(undefined), { once: true });
+    });
+    if (!terminalCommand) {
+      phase = "running";
+      const ended = await Promise.race([server.result, stopping]);
+      if (lifecycle.signal.aborted) return 128 + constants.signals[lifecycle.signal.reason];
+      if (!ended || ended.error) throw new Error("AX isolated Codex app-server failed");
+      return ended.signal ? 128 + constants.signals[ended.signal] : ended.code;
+    }
 
     const terminalEnv = {
       ...env, HOME: terminalHome, CODEX_HOME: terminalCodexHome,
@@ -89,10 +104,7 @@ export async function runAxCodexSession({ executable, overrides = [], terminalCo
     const ended = await Promise.race([
       terminal.result.then(exit => ({ terminal: true, exit })),
       server.result.then(exit => ({ terminal: false, exit })),
-      new Promise(resolve => {
-        if (lifecycle.signal.aborted) resolve(undefined);
-        else lifecycle.signal.addEventListener("abort", () => resolve(undefined), { once: true });
-      }),
+      stopping,
     ]);
     if (lifecycle.signal.aborted) return 128 + constants.signals[lifecycle.signal.reason];
     if (!ended?.terminal) throw new Error("AX Codex session app-server exited while the terminal was open");
@@ -125,10 +137,11 @@ export async function runAxCodexSession({ executable, overrides = [], terminalCo
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const { executables } = JSON.parse(await readFile("/opt/ci-agent/codex-controlled-image-pins.json", "utf8"));
-    const overrides = JSON.parse(process.argv[2]);
+    const isolatedServer = process.argv[2] === "--isolated-server" && process.argv.length === 4;
+    const overrides = JSON.parse(process.argv[isolatedServer ? 3 : 2]);
     process.exitCode = await runAxCodexSession({
       executable: executables.codex.path,
-      overrides, terminalCommand: process.argv.slice(3),
+      overrides, terminalCommand: isolatedServer ? undefined : process.argv.slice(3),
       cwd: process.cwd(), env: process.env,
       descriptorPath: path.join(process.env.HOME, "native-app-server.json"),
     });

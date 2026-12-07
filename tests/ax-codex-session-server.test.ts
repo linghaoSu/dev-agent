@@ -1,7 +1,9 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createConnection } from "node:net";
+import { once } from "node:events";
 import { runAxCodexSession } from "../docker/ax-codex-session-server.mjs";
 
 describe("AX Codex Session app-server lifecycle", () => {
@@ -52,6 +54,33 @@ writeFileSync(process.env.TEST_SESSION_CLIENT, socketPath);
       expect(await readFile(path.join(root, "receipt"), "utf8")).toBe("server stopped");
       const socket = await readFile(path.join(root, "client"), "utf8");
       await expect(readFile(socket)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(readFile(descriptor)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("owns only the app-server in the isolated credential Guest", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "ax-codex-auth-test-"));
+    try {
+      const server = path.join(root, "server.mjs");
+      const descriptor = path.join(root, "socket.json");
+      await writeFile(server, `#!${process.execPath}
+import { createServer } from "node:net";
+const listener = createServer(client => {
+  client.end("ready", () => listener.close());
+});
+if (process.env.CODEX_EXEC_SERVER_URL !== "ws://127.0.0.1:42020") process.exit(3);
+listener.listen(process.argv.at(-1).slice("unix://".length));
+`, { mode: 0o700 });
+      const running = runAxCodexSession({ executable: server, terminalCommand: undefined, cwd: root,
+        descriptorPath: descriptor, env: { ...process.env, HOME: root, CODEX_EXEC_SERVER_URL: "ws://127.0.0.1:42020" } });
+      void running.catch(() => {});
+      const parsed = await vi.waitFor(async () => JSON.parse(await readFile(descriptor, "utf8")));
+      const socket = createConnection(parsed.socketPath);
+      socket.resume();
+      await once(socket, "end");
+      await expect(running).resolves.toBe(0);
       await expect(readFile(descriptor)).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       await rm(root, { recursive: true, force: true });
