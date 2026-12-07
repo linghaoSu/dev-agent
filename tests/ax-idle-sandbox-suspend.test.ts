@@ -113,6 +113,17 @@ describe("AX idle suspend and retirement of a route-only Task", () => {
     return f;
   };
 
+  it("retires an AX task that failed before launching, even inside the late-resume window", async () => {
+    const f = routeOnly(row => { row.status = "FAILED"; row.workspacePath = null; });
+    f.setPhase("Failed");
+
+    await suspendIdleAxTaskSandboxes(f.db, f.client, { ...f.window, settled: new Set() });
+
+    expect(f.client.deleteTask).toHaveBeenCalledExactlyOnceWith(f.ref);
+    expect(f.client.suspendTask).not.toHaveBeenCalled();
+    expect(f.bag.row.payloadJson).not.toHaveProperty("runnerSandbox");
+  });
+
   it("suspends its Running sandbox and, inside the late-resume window, reads it again on the next sweep", async () => {
     const f = routeOnly(), settled = new Set<string>();
     expect(await suspendIdleAxTaskSandboxes(f.db, f.client, { ...f.window, settled })).toBe(1);
