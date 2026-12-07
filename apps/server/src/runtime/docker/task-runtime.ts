@@ -3,6 +3,7 @@ import type { RetainedContainerExecution } from "@ci-agent/runner/src/agent-runn
 import type { AppConfig } from "../../config.ts";
 import { dockerPlaywrightPreviewMount, prepareDockerPlaywrightPreview } from "../../docker-playwright-preview.ts";
 import type { TaskExecutionStart, TaskExecutionStartInput } from "../../ports/task-execution-start.ts";
+import { RUNNER_PROXY_TOKEN_FILE_LABEL } from "../../proxy-token-file.ts";
 
 export interface DockerTaskExecutionStartInput extends TaskExecutionStartInput {
   events: RunnerEvents;
@@ -16,13 +17,18 @@ type DockerTaskRuntime = TaskExecutionStart<DockerTaskExecutionStartInput> & {
   prepareRetainedWorkspace(options: PersistentContainerOptions, reserve?: ReserveRetainedCredential): Promise<(() => Promise<void>) | undefined>;
   runningWorkspaceMounts(containerName: string): Promise<string[]>;
   stopRetainedWorkspace(containerName: string): Promise<void>;
+  cancelLiveTask(taskId: string, reason: string): Promise<void>;
+  checkAuth(options: AuthCheckOptions, events: RunnerEvents, onStart: () => Promise<void>): Promise<number | undefined>;
+  supportsProxyTokenFile(reference: string, onUnsupportedImage: () => Promise<unknown>): Promise<boolean>;
 };
 
 export function createDockerTaskRuntime(
   runner: Pick<AgentRunner, "executePrompt" | "executePromptInContainer" | "ensurePersistentContainer" |
-    "startRetainedCredentialContainer" | "containerLaunch" | "stopPersistentContainer">,
+    "startRetainedCredentialContainer" | "containerLaunch" | "stopPersistentContainer" |
+    "cancelTask" | "checkAuth" | "imageId" | "imageLabels">,
   config: Pick<AppConfig, "browserArtifactRoot">,
 ): DockerTaskRuntime {
+  const proxyTokenFileSupport = new Map<string, boolean>();
   return {
     async prepareRetainedWorkspace(options, reserve) {
       if (reserve && runner.startRetainedCredentialContainer) {
@@ -35,6 +41,31 @@ export function createDockerTaskRuntime(
       return container?.running ? container.mountSources ?? [] : [];
     },
     stopRetainedWorkspace: (containerName) => runner.stopPersistentContainer(containerName),
+    async cancelLiveTask(taskId, reason) {
+      await runner.cancelTask?.(taskId, reason);
+    },
+    async checkAuth(options, events, onStart) {
+      if (typeof runner.checkAuth !== "function") return undefined;
+      await onStart();
+      return runner.checkAuth(options, events);
+    },
+    async supportsProxyTokenFile(reference, onUnsupportedImage) {
+      if (typeof runner.imageId !== "function" || typeof runner.imageLabels !== "function") return false;
+      try {
+        // A tag can change without a server restart. Cache only an inspected image's ID.
+        const imageId = await runner.imageId(reference);
+        if (!imageId) return false;
+        const cached = proxyTokenFileSupport.get(imageId);
+        if (cached !== undefined) return cached;
+        const labels = await runner.imageLabels(reference);
+        const supported = labels?.[RUNNER_PROXY_TOKEN_FILE_LABEL] === "1";
+        proxyTokenFileSupport.set(imageId, supported);
+        if (!supported) await onUnsupportedImage();
+        return supported;
+      } catch {
+        return false;
+      }
+    },
     async startTask({ task, runOwner, options, events, retained, reserveCredential }) {
       if (retained) return runner.executePromptInContainer({ ...options, ...retained }, events);
 
