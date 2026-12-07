@@ -11,7 +11,7 @@ import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIn
 import type { PreparedTaskFiles } from "./ports/task-execution-files.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
-import { deferAxWorkerCapacityWait, hasSealedAxWorkerExecution, holdsAxWorkerCredentialAfterExit, isAxWorkerClaimLive, operateAxWorkerWorkspace, renewAxWorkerClaim, type WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
+import { cleanupRecoveredAxTask, deferAxWorkerCapacityWait, hasSealedAxWorkerExecution, holdsAxWorkerCredentialAfterExit, isAxWorkerClaimLive, operateAxWorkerWorkspace, renewAxWorkerClaim, type WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
 import { createDockerTaskRuntime } from "./runtime/docker/task-runtime.ts";
 import type { RetainedReviewExecutionRecovery } from "./ports/task-execution-recovery.ts";
 import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
@@ -7676,38 +7676,14 @@ export class Worker {
     return "applied";
   }
 
-  /**
-   * D-72 MR-1 (R10c): a recovered AX task this claim just cancelled, superseded or (MR-2) failed runs no finalizeRun, so its AX terminal
-   * cleanup happens here, as finalizeRun's does: the remote agent is stopped and its reservations (MR writer, native
-   * credential) released at once, not left to the next restart. The claim is expired on the database clock first
-   * (claimAxTerminalCleanup takes only an expired or released claim). Its per-task proxy tokens are revoked: a retained
-   * AX run keeps them for its recovery (2.8 N4), and this task will not recover. An unconfirmed cleanup is retried by the
-   * AX background sweep (reconcileAxTerminalCredentials). Tasks with no AX route, and a worker without AX, are untouched.
-   */
   private async cleanupRecoveredAxTerminalTask(taskId: string, runOwner: string | undefined): Promise<boolean> {
     const ax = this.axLoaded;
     if (!ax) return true;
-    const terminal = await this.store.getTask(taskId);
-    if (!terminal || !isAxTerminalCleanupStatus(terminal.status)) return true;
-    const axRoute = terminal.runnerExecution?.backend === "ax" ||
-      (terminal.payload as { runnerSandbox?: { backend?: string } } | undefined)?.runnerSandbox?.backend === "ax";
-    if (!axRoute) return true;
-    await this.preparation.credentialDelivery?.revoke({ taskId }).catch(() => undefined);
-    // No AX execution yet (only the sandbox route): nothing ran, so nothing holds a reservation and the terminal cleanup
-    // (which claims only a task with an AX execution) has nothing to settle (D-72 MR-3).
-    if (terminal.runnerExecution?.backend !== "ax") return true;
-    try {
-      if (runOwner && terminal.runOwner === runOwner) {
-        await ax.expireOwnedTerminalClaim({ taskId, status: terminal.status, runOwner });
-      }
-      // "not-claimed": another live owner or cleanup holds it, so nothing was confirmed here.
-      const redactor = this.persistRedactorFor([ax.workspaceConfig.gitlabToken]);
-      if (await ax.cleanupTerminalExecution({ taskId, redactor }) !== "not-claimed") return true;
-    } catch {
-      // Logged below, as an unconfirmed cleanup.
-    }
-    await this.store.addLog(taskId, "system", "AX terminal credential cleanup remains unconfirmed; reservation retained").catch(() => undefined);
-    return false;
+    return cleanupRecoveredAxTask(ax, this.store, {
+      taskId, runOwner,
+      revokeCredentials: () => this.preparation.credentialDelivery?.revoke({ taskId }),
+      redactor: () => this.persistRedactorFor([ax.workspaceConfig.gitlabToken]),
+    });
   }
 
   private async classifyRecoveredMergeRequestTask(task: Task, retainedExecutionUnconfirmed: boolean): Promise<boolean> {

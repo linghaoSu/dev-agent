@@ -10,7 +10,7 @@ import type { TaskExecutionCleanup } from "../../ports/task-execution-cleanup.ts
 import type { TaskExecutionFilePreparation } from "../../ports/task-execution-files.ts";
 import type { SavedTaskExecutionRecovery } from "../../ports/task-execution-recovery.ts";
 import type { TaskExecutionStart, TaskExecutionStartInput } from "../../ports/task-execution-start.ts";
-import type { TaskQueueStore } from "../../store.ts";
+import { isAxTerminalCleanupStatus, type TaskQueueStore, type TaskStore } from "../../store.ts";
 import { workspaceBusyRetryDelayMs } from "../../workspace-busy.ts";
 import { AX_WORKER_CAPACITY_WAIT_KEY, readAxWorkerCapacityWait } from "./task/refusal.ts";
 import type { AxControlledBackendStopAdapter } from "./task/ax-controlled-backend-stop.ts";
@@ -166,4 +166,36 @@ export async function operateAxWorkerWorkspace(
     db: runtime.db, guest: runtime.guest, timeoutMs: runtime.timeoutMs,
     config: { ...runtime.workspaceConfig, gitlabToken: "" },
   }, operation);
+}
+
+/** Settle a recovered terminal AX task that no longer reaches the ordinary run finalizer. */
+export async function cleanupRecoveredAxTask(
+  runtime: Pick<WorkerAxRuntime, "expireOwnedTerminalClaim" | "cleanupTerminalExecution">,
+  store: Pick<TaskStore, "getTask" | "addLog">,
+  input: {
+    taskId: string;
+    runOwner?: string;
+    revokeCredentials: () => Promise<unknown> | undefined;
+    redactor: () => SecretRedactor;
+  },
+): Promise<boolean> {
+  const { taskId, runOwner } = input;
+  const task = await store.getTask(taskId);
+  if (!task || !isAxTerminalCleanupStatus(task.status)) return true;
+  const hasExecution = task.runnerExecution?.backend === "ax";
+  const sandbox = (task.payload as { runnerSandbox?: { backend?: string } } | undefined)?.runnerSandbox;
+  if (!hasExecution && sandbox?.backend !== "ax") return true;
+  await input.revokeCredentials()?.catch(() => undefined);
+  // A sandbox route alone has no execution reservations to release.
+  if (!hasExecution) return true;
+
+  try {
+    if (runOwner && task.runOwner === runOwner) {
+      await runtime.expireOwnedTerminalClaim({ taskId, status: task.status, runOwner });
+    }
+    if (await runtime.cleanupTerminalExecution({ taskId, redactor: input.redactor() }) !== "not-claimed") return true;
+  } catch { /* The AX reconciliation sweep can retry unconfirmed cleanup. */ }
+
+  await store.addLog(taskId, "system", "AX terminal credential cleanup remains unconfirmed; reservation retained").catch(() => undefined);
+  return false;
 }
