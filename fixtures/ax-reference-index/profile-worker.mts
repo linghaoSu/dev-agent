@@ -20,7 +20,7 @@ import { databaseClock, PrismaTaskStore, type PrismaTaskStoreClient } from "../.
 import { projectProfileScope } from "../../apps/server/src/project-profile.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { createAxBackend } from "../../apps/server/src/runtime/ax/ax-backend.ts";
-import { retireTaskAxSandbox } from "../../apps/server/src/runtime/ax/task/retention.ts";
+import { retireTaskAxSandbox, suspendIdleAxTaskSandboxes } from "../../apps/server/src/runtime/ax/task/retention.ts";
 import { loadAxProjectReferenceRuntime } from "../../apps/server/src/runtime/ax/workspace/ax-project-reference-runtime.ts";
 import { createTaskHandlerRegistry } from "../../apps/server/src/task-handlers.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
@@ -193,7 +193,8 @@ try {
   assert.equal(drafts[0]?.items[0]?.changeId, "fixture:removed-label");
   console.log("Both pinned AX project results were saved");
 
-  const actorNames = new Set<string>();
+  const actors = new Map<string, string>();
+  const cutoff = await databaseClock(db);
   for (const task of completedTasks) {
     const ref = task.runnerExecution!.execution.task;
     const before = await backend.worker.client.getTask(ref);
@@ -201,11 +202,14 @@ try {
     assert.equal(before.spec.pinnedActorTemplateUid, uid);
     const actor = await substrate.getActor(ref);
     assert.equal(actor?.metadata.uid, before.status.pinnedActorUid);
-    assert(!actorNames.has(ref.name));
-    actorNames.add(ref.name);
-    const cutoff = await databaseClock(db);
-    if (task.runClaimUntil && Date.parse(task.runClaimUntil) > cutoff.getTime()) {
+    assert(!actors.has(ref.name));
+    actors.set(ref.name, before.status.pinnedActorUid);
+    const liveLease = task.runClaimUntil && Date.parse(task.runClaimUntil) > cutoff.getTime();
+    console.log(`${task.trigger} completed with Control phase=${before.status.phase}, ` +
+      `Worker assignment=${Boolean(actor?.status.workerAssignment)}, live claim=${Boolean(liveLease)}`);
+    if (liveLease) {
       assert(task.runOwner);
+      assert(task.runClaimUntil);
       assert.equal(await retireTaskAxSandbox(db, backend.worker.client, task.id, cutoff), false);
       // Simulate age on the exact completed fixture lease. Retirement still
       // proves the Task, checkpoint, reservations and remote deletion itself.
@@ -213,12 +217,30 @@ try {
         runClaimUntil: new Date(task.runClaimUntil) }, data: { runClaimUntil: cutoff } });
       assert.equal(expired.count, 1);
     }
+  }
+  await suspendIdleAxTaskSandboxes(db, backend.worker.client, { completedBefore: cutoff, routeOnlySettledBefore: cutoff,
+    max: completedTasks.length, settled: new Set(), suspendTimeoutMs: 120_000, onError: error => { throw error; } });
+  for (const task of completedTasks) {
+    const ref = task.runnerExecution!.execution.task;
+    const actorUid = actors.get(ref.name);
+    const suspended = await backend.worker.client.getTask(ref);
+    assert(suspended?.status?.phase === "Suspended" && suspended.status.pinnedActorUid === actorUid);
+    const observed = await backend.worker.client.observeTaskBackend(suspended);
+    assert(observed?.actorIdentity === "pinned" && observed.actorUid === actorUid &&
+      observed.actorState === "ACTOR_STATE_SUSPENDED" && observed.assignment === "none-observed",
+      `${task.trigger} pinned Actor still has an unconfirmed Worker assignment`);
+  }
+  console.log("Both pinned AX project Actors were suspended without Worker assignments");
+
+  for (const task of completedTasks) {
+    const ref = task.runnerExecution!.execution.task;
+    const actorUid = actors.get(ref.name);
     assert(await retireTaskAxSandbox(db, backend.worker.client, task.id, cutoff), `${task.trigger} sandbox was not eligible for retirement`);
     assert.equal(await backend.worker.client.getTask(ref), undefined);
     const cleanupDeadline = performance.now() + 30_000;
     let remaining = await substrate.getActor(ref);
     while (remaining && performance.now() < cleanupDeadline) {
-      assert.equal(remaining.metadata.uid, before.status.pinnedActorUid);
+      assert.equal(remaining.metadata.uid, actorUid);
       await delay(250);
       remaining = await substrate.getActor(ref);
     }
