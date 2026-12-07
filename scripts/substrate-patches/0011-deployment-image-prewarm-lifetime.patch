@@ -1,8 +1,8 @@
 diff --git a/cmd/atelet/sandbox_prewarm.go b/cmd/atelet/sandbox_prewarm.go
-index 5b360f7..bb36a66 100644
+index 5b360f7..634aa94 100644
 --- a/cmd/atelet/sandbox_prewarm.go
 +++ b/cmd/atelet/sandbox_prewarm.go
-@@ -57,6 +57,16 @@ var prewarmTimeout = 5 * time.Minute
+@@ -57,6 +57,19 @@ var prewarmTimeout = 5 * time.Minute
  // permanently broken config forever.
  const prewarmMaxRetries = 8
  
@@ -10,16 +10,19 @@ index 5b360f7..bb36a66 100644
 +const deploymentPrewarmRequest = "ate.dev/deployment-prewarm-request"
 +
 +var errDeploymentPullPending = errors.New("deployment image pull is still running")
++var errDeploymentRequestChanged = errors.New("deployment image prewarm request changed")
 +
 +type deploymentPrewarmLifetime struct {
 +	context.Context
-+	cancel context.CancelFunc
++	cancel  context.CancelFunc
++	image   string
++	request string
 +}
 +
  // sandboxAssetFetcher is the one slice of AteomHerder the prewarmer needs.
  // Prewarming through the same method as the Run/Restore path keeps the two
  // fetches from ever diverging on cache layout or validation.
-@@ -85,6 +95,7 @@ type sandboxPrewarmer struct {
+@@ -85,6 +98,7 @@ type sandboxPrewarmer struct {
  	// (workers request the ate.dev/kvm extended resource, so they only
  	// schedule where the device exists). See microvmNodeCapable.
  	microvmCapable bool
@@ -27,7 +30,7 @@ index 5b360f7..bb36a66 100644
  }
  
  func newSandboxPrewarmer(assets sandboxAssetFetcher, images *imagecache.Store, lister listersv1alpha1.SandboxConfigLister, microvmCapable bool) *sandboxPrewarmer {
-@@ -128,8 +139,18 @@ func startSandboxAssetPrewarm(ctx context.Context, informer cache.SharedIndexInf
+@@ -128,8 +142,18 @@ func startSandboxAssetPrewarm(ctx context.Context, informer cache.SharedIndexInf
  	// as an Add: a freshly booted node prewarms the current configs, not only
  	// future changes.
  	if _, err := informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
@@ -48,20 +51,23 @@ index 5b360f7..bb36a66 100644
  	}); err != nil {
  		return fmt.Errorf("while registering sandbox config prewarm handler: %w", err)
  	}
-@@ -173,6 +194,12 @@ func (p *sandboxPrewarmer) enqueue(ctx context.Context, obj any) {
+@@ -173,6 +197,15 @@ func (p *sandboxPrewarmer) enqueue(ctx context.Context, obj any) {
  	if p.skipConfig(ctx, cfg) {
  		return
  	}
 +	if cfg.Labels[deploymentPrewarmLabel] == "true" {
 +		lifetime, cancel := context.WithCancel(ctx)
-+		if _, exists := p.deployments.LoadOrStore(cfg.UID, deploymentPrewarmLifetime{lifetime, cancel}); exists {
++		candidate := deploymentPrewarmLifetime{
++			Context: lifetime, cancel: cancel, image: cfg.Spec.PauseImage, request: cfg.Annotations[deploymentPrewarmRequest],
++		}
++		if _, exists := p.deployments.LoadOrStore(cfg.UID, candidate); exists {
 +			cancel()
 +		}
 +	}
  	if prewarmMaxJitter > 0 {
  		p.queue.AddAfter(cfg.Name, rand.N(prewarmMaxJitter))
  		return
-@@ -180,6 +207,17 @@ func (p *sandboxPrewarmer) enqueue(ctx context.Context, obj any) {
+@@ -180,6 +213,17 @@ func (p *sandboxPrewarmer) enqueue(ctx context.Context, obj any) {
  	p.queue.Add(cfg.Name)
  }
  
@@ -79,7 +85,16 @@ index 5b360f7..bb36a66 100644
  func (p *sandboxPrewarmer) run(ctx context.Context) {
  	go func() {
  		<-ctx.Done()
-@@ -223,6 +261,11 @@ func (p *sandboxPrewarmer) process(ctx context.Context, name string) {
+@@ -215,7 +259,7 @@ func (p *sandboxPrewarmer) process(ctx context.Context, name string) {
+ 	if err == nil {
+ 		err = p.prewarm(ctx, cfg)
+ 	}
+-	if err == nil {
++	if err == nil || errors.Is(err, errDeploymentRequestChanged) {
+ 		p.queue.Forget(name)
+ 		return
+ 	}
+@@ -223,6 +267,11 @@ func (p *sandboxPrewarmer) process(ctx context.Context, name string) {
  		// Shutting down, not a prewarm failure; drop without retry noise.
  		return
  	}
@@ -91,7 +106,7 @@ index 5b360f7..bb36a66 100644
  	if retries := p.queue.NumRequeues(name); retries < prewarmMaxRetries {
  		slog.WarnContext(ctx, "Sandbox asset prewarm failed; will retry",
  			slog.String("config", name), slog.Int("retries", retries), slog.Any("err", err))
-@@ -230,8 +273,13 @@ func (p *sandboxPrewarmer) process(ctx context.Context, name string) {
+@@ -230,8 +279,13 @@ func (p *sandboxPrewarmer) process(ctx context.Context, name string) {
  		return
  	}
  	// Best-effort: give up until the next config event or first use.
@@ -106,11 +121,22 @@ index 5b360f7..bb36a66 100644
  	p.queue.Forget(name)
  }
  
-@@ -246,11 +294,19 @@ func (p *sandboxPrewarmer) prewarm(ctx context.Context, cfg *v1alpha1.SandboxCon
+@@ -246,11 +300,30 @@ func (p *sandboxPrewarmer) prewarm(ctx context.Context, cfg *v1alpha1.SandboxCon
  	t := time.Now()
  
  	var imageErr error
-+	lifetime, deployment := p.deployments.Load(cfg.UID)
++	deployment := cfg.Labels[deploymentPrewarmLabel] == "true"
++	var lifetime deploymentPrewarmLifetime
++	if deployment {
++		value, exists := p.deployments.Load(cfg.UID)
++		if !exists {
++			return errDeploymentRequestChanged
++		}
++		lifetime = value.(deploymentPrewarmLifetime)
++		if lifetime.image != cfg.Spec.PauseImage || lifetime.request != cfg.Annotations[deploymentPrewarmRequest] || lifetime.Err() != nil {
++			return errDeploymentRequestChanged
++		}
++	}
  	var wg sync.WaitGroup
  	// schedule prewarm pause image if provided
  	if cfg.Spec.PauseImage != "" {
@@ -118,8 +144,8 @@ index 5b360f7..bb36a66 100644
 -			if _, err := p.images.EnsureImage(ctx, cfg.Spec.PauseImage); err != nil {
 +			var err error
 +			if deployment {
-+				request := string(cfg.UID) + "/" + cfg.Annotations[deploymentPrewarmRequest]
-+				_, err = p.images.EnsureImageForDeployment(ctx, lifetime.(deploymentPrewarmLifetime).Context, cfg.Spec.PauseImage, request)
++				request := string(cfg.UID) + "/" + lifetime.request
++				_, err = p.images.EnsureImageForDeployment(ctx, lifetime.Context, cfg.Spec.PauseImage, request)
 +			} else {
 +				_, err = p.images.EnsureImage(ctx, cfg.Spec.PauseImage)
 +			}
@@ -127,17 +153,20 @@ index 5b360f7..bb36a66 100644
  				imageErr = fmt.Errorf("while prewarming pause image %q: %w", cfg.Spec.PauseImage, err)
  			}
  		})
-@@ -271,6 +327,9 @@ func (p *sandboxPrewarmer) prewarm(ctx context.Context, cfg *v1alpha1.SandboxCon
+@@ -271,6 +344,12 @@ func (p *sandboxPrewarmer) prewarm(ctx context.Context, cfg *v1alpha1.SandboxCon
  		})
  	}
  	wg.Wait()
++	if deployment && lifetime.Err() != nil {
++		return errDeploymentRequestChanged
++	}
 +	if deployment && assetErr == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && errors.Is(imageErr, context.DeadlineExceeded) {
 +		return errDeploymentPullPending
 +	}
  	if err := errors.Join(assetErr, imageErr); err != nil {
  		return err
  	}
-@@ -280,6 +339,7 @@ func (p *sandboxPrewarmer) prewarm(ctx context.Context, cfg *v1alpha1.SandboxCon
+@@ -280,6 +359,7 @@ func (p *sandboxPrewarmer) prewarm(ctx context.Context, cfg *v1alpha1.SandboxCon
  	}
  	slog.InfoContext(ctx, "Sandbox assets prewarmed",
  		slog.String("config", cfg.Name),
@@ -145,8 +174,43 @@ index 5b360f7..bb36a66 100644
  		slog.Int("assets", assets),
  		slog.String("pauseImage", cfg.Spec.PauseImage),
  		slog.Duration("duration", time.Since(t)))
+diff --git a/cmd/atelet/sandbox_prewarm_test.go b/cmd/atelet/sandbox_prewarm_test.go
+index 71030d3..04f8a50 100644
+--- a/cmd/atelet/sandbox_prewarm_test.go
++++ b/cmd/atelet/sandbox_prewarm_test.go
+@@ -82,6 +82,30 @@ func gvisorConfig(name, url, sha string) *v1alpha1.SandboxConfig {
+ 	}
+ }
+ 
++func TestDeploymentPrewarmRejectsStaleRequest(t *testing.T) {
++	old := &v1alpha1.SandboxConfig{
++		ObjectMeta: metav1.ObjectMeta{
++			Name: "deployment", UID: "deployment-uid",
++			Labels:      map[string]string{deploymentPrewarmLabel: "true"},
++			Annotations: map[string]string{deploymentPrewarmRequest: "old"},
++		},
++		Spec: v1alpha1.SandboxConfigSpec{SandboxClass: v1alpha1.SandboxClassGvisor},
++	}
++	replacement := old.DeepCopy()
++	replacement.Annotations[deploymentPrewarmRequest] = "new"
++	p := newSandboxPrewarmer(nil, nil, nil, false)
++	t.Cleanup(p.queue.ShutDown)
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	p.enqueue(ctx, old)
++	p.cancelDeployment(old)
++	p.enqueue(ctx, replacement)
++
++	if err := p.prewarm(ctx, old); !errors.Is(err, errDeploymentRequestChanged) {
++		t.Fatalf("stale request should be discarded before fetching assets, got %v", err)
++	}
++}
++
+ func TestRecordFromSandboxConfig(t *testing.T) {
+ 	sha := fmt.Sprintf("%x", sha256.Sum256([]byte("runsc")))
+ 	cfg := gvisorConfig("gvisor-default", "gs://bucket/runsc", sha)
 diff --git a/internal/imagecache/imagecache.go b/internal/imagecache/imagecache.go
-index e0a0302..109e8ee 100644
+index e0a0302..9b7bf80 100644
 --- a/internal/imagecache/imagecache.go
 +++ b/internal/imagecache/imagecache.go
 @@ -416,6 +416,16 @@ func (s *Store) sweepTempDirs() error {
@@ -194,7 +258,13 @@ index e0a0302..109e8ee 100644
  		pullCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.pullTimeout)
  		defer cancel()
  		return s.pull(pullCtx, parsedRef, digest)
-@@ -652,7 +663,7 @@ func (s *Store) pull(ctx context.Context, parsedRef name.Reference, digest v1.Ha
+@@ -648,11 +659,13 @@ func (s *Store) pull(ctx context.Context, parsedRef name.Reference, digest v1.Ha
+ 	return &Image{Digest: digest, Config: cfgFile.Config, LayerDirs: layerDirs}, nil
+ }
+ 
++var errLayerPullOwnerEnded = errors.New("layer pull owner's context ended")
++
+ // ensureLayer makes the unpacked tree for diffID present in the pool,
  // collapsing concurrent requests for the same layer across images.
  func (s *Store) ensureLayer(ctx context.Context, diffID v1.Hash, layer v1.Layer) (string, error) {
  	dir := s.layerDir(diffID)
@@ -203,7 +273,7 @@ index e0a0302..109e8ee 100644
  		if _, err := os.Stat(filepath.Join(dir, layerFSDirName)); err == nil {
  			// Refresh the dir mtime inside the flight: retireLayer re-checks
  			// the mtime in this same flight, so a layer reused here can
-@@ -664,12 +675,30 @@ func (s *Store) ensureLayer(ctx context.Context, diffID v1.Hash, layer v1.Layer)
+@@ -664,12 +677,30 @@ func (s *Store) ensureLayer(ctx context.Context, diffID v1.Hash, layer v1.Layer)
  			}
  			return nil, nil
  		}
@@ -213,7 +283,7 @@ index e0a0302..109e8ee 100644
 -		return "", err
 +		err := s.unpackLayerToPool(ctx, diffID, layer)
 +		if err != nil && ctx.Err() != nil {
-+			return nil, ctx.Err()
++			return nil, fmt.Errorf("%w: %w", errLayerPullOwnerEnded, ctx.Err())
 +		}
 +		return nil, err
 +	}
@@ -225,7 +295,7 @@ index e0a0302..109e8ee 100644
 +		case completed := <-result:
 +			// Another image or deployment may own this shared layer. If it
 +			// stopped, a live caller can take over using its own lifetime.
-+			if completed.Shared && (errors.Is(completed.Err, context.Canceled) || errors.Is(completed.Err, context.DeadlineExceeded)) {
++			if completed.Shared && errors.Is(completed.Err, errLayerPullOwnerEnded) {
 +				continue
 +			}
 +			if completed.Err != nil {
@@ -240,10 +310,78 @@ index e0a0302..109e8ee 100644
  
  // unpackLayerToPool streams the layer (download → decompress → untar) into a
 diff --git a/internal/imagecache/pull_gated_test.go b/internal/imagecache/pull_gated_test.go
-index 639b4fe..57100ce 100644
+index 639b4fe..24dec4c 100644
 --- a/internal/imagecache/pull_gated_test.go
 +++ b/internal/imagecache/pull_gated_test.go
-@@ -399,3 +399,91 @@ func TestDetachedPullBoundedByPullTimeout(t *testing.T) {
+@@ -131,6 +131,67 @@ func layerDirOf(t *testing.T, s *Store, layer v1.Layer) string {
+ 	return s.layerDir(diffID)
+ }
+ 
++type deadlineLayer struct {
++	v1.Layer
++	open func()
++}
++
++func (l deadlineLayer) Uncompressed() (io.ReadCloser, error) {
++	l.open()
++	return nil, context.DeadlineExceeded
++}
++
++type layerWaitObserver struct {
++	context.Context
++	once   sync.Once
++	joined chan struct{}
++}
++
++func (ctx *layerWaitObserver) Done() <-chan struct{} {
++	ctx.once.Do(func() { close(ctx.joined) })
++	return ctx.Context.Done()
++}
++
++func TestSharedLayerTransportDeadlinePropagates(t *testing.T) {
++	store := newTestStore(t)
++	layer, _, _ := gatedTestLayers(t)
++	diffID, err := layer.DiffID()
++	if err != nil {
++		t.Fatal(err)
++	}
++	owner, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++	follower := &layerWaitObserver{Context: owner, joined: make(chan struct{})}
++	opened := make(chan struct{})
++	var firstOpen sync.Once
++	bad := deadlineLayer{Layer: layer, open: func() {
++		firstOpen.Do(func() { close(opened) })
++		select {
++		case <-follower.joined:
++		case <-owner.Done():
++		}
++	}}
++	result := make(chan error, 1)
++	go func() {
++		_, err := store.ensureLayer(owner, diffID, bad)
++		result <- err
++	}()
++	select {
++	case <-opened:
++	case <-owner.Done():
++		t.Fatal("the owner did not open the layer")
++	}
++	// A second caller has a working stream. It should receive the shared
++	// transport error instead of opening that stream in an immediate retry.
++	_, followerErr := store.ensureLayer(follower, diffID, layer)
++	if !errors.Is(followerErr, context.DeadlineExceeded) || owner.Err() != nil {
++		t.Fatalf("expected the shared transport deadline with a live caller, got %v (owner: %v)", followerErr, owner.Err())
++	}
++	if ownerErr := <-result; !errors.Is(ownerErr, context.DeadlineExceeded) {
++		t.Fatalf("expected owner transport deadline, got %v", ownerErr)
++	}
++}
++
+ // A record removed mid-pull must not let the pull return success with its
+ // layers unreferenced. The pull rewrites the record after the unpack loop,
+ // so even if eviction (or anything else) removed the pre-written record
+@@ -399,3 +460,91 @@ func TestDetachedPullBoundedByPullTimeout(t *testing.T) {
  		t.Fatalf("EnsureImage on a wedged pull = %v, want context.DeadlineExceeded", err)
  	}
  }
