@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { once } from "node:events";
-import { lstat, readFile, realpath, stat } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { lstat, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import path from "node:path";
 
@@ -44,7 +45,7 @@ async function sendToController(socket) {
   await write(process.stdout, "end\n");
 }
 
-async function workspaceSocket(portText) {
+async function listenerSocket(portText) {
   if (!/^(?:0|[1-9][0-9]{0,4})$/.test(portText ?? "")) throw new Error("Invalid AX relay port");
   const port = Number(portText);
   if (port > 65_535) throw new Error("Invalid AX relay port");
@@ -59,8 +60,60 @@ async function workspaceSocket(portText) {
     const [socket] = await connection;
     return socket;
   } finally {
-    // One relay process belongs to one terminal transport.
+    // A Guest relay accepts one connection for the owning Session.
     server.close();
+  }
+}
+
+async function executorSocket(workspace, signal) {
+  if (!/^\/workspace\/\.ci-agent-runtime\/repositories\/[A-Za-z0-9_.-]+$/.test(workspace ?? "") ||
+      [".", ".."].includes(path.basename(workspace)) || await realpath(workspace) !== workspace) {
+    throw new Error("Invalid AX executor workspace");
+  }
+  const { executables } = JSON.parse(await readFile("/opt/ci-agent/codex-controlled-image-pins.json", "utf8"));
+  const home = await mkdtemp("/tmp/ci-agent-codex-executor-");
+  // The pinned binary prints the address after its own bind succeeds.
+  // Use its new ephemeral endpoint and keep its environment credential-free.
+  const server = spawn(executables.codex.path, ["exec-server", "--listen", "ws://127.0.0.1:0"], {
+    cwd: workspace, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: home, CODEX_HOME: home },
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  let exited = false;
+  const closed = new Promise(resolve => {
+    server.once("error", () => { exited = true; resolve(); });
+    server.once("close", () => { exited = true; resolve(); });
+  });
+  const close = async () => {
+    if (!exited) server.kill("SIGTERM");
+    const force = setTimeout(() => { if (!exited) server.kill("SIGKILL"); }, 2_000);
+    force.unref();
+    try { await closed; } finally { clearTimeout(force); await rm(home, { recursive: true, force: true }); }
+  };
+  let socket;
+  const startup = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+  const abort = () => server.stdout.destroy();
+  startup.addEventListener("abort", abort, { once: true });
+  try {
+    startup.throwIfAborted();
+    let line = "";
+    for await (const chunk of server.stdout.iterator({ destroyOnReturn: false })) {
+      line += chunk.toString("latin1");
+      if (line.length > 32) throw new Error("Invalid AX executor address");
+      if (line.includes("\n")) break;
+    }
+    startup.throwIfAborted();
+    const port = Number(/^ws:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\r?\n$/.exec(line)?.[1]);
+    if (!Number.isSafeInteger(port) || port > 65_535 || exited) throw new Error("AX native executor is unavailable");
+    server.stdout.resume();
+    socket = createConnection({ host: "127.0.0.1", port, allowHalfOpen: true });
+    await once(socket, "connect", { signal: startup });
+    return { socket, close };
+  } catch (error) {
+    socket?.destroy();
+    await close();
+    throw error;
+  } finally {
+    startup.removeEventListener("abort", abort);
   }
 }
 
@@ -85,12 +138,24 @@ async function appServerSocket(executionId) {
   return socket;
 }
 
-let socket;
+const lifecycle = new AbortController();
+let socket, closeExecutor;
+const stop = () => {
+  lifecycle.abort();
+  socket?.destroy();
+  process.stdin.destroy();
+};
 try {
   const [role, target] = process.argv.slice(2);
   if (process.argv.length !== 4) throw new Error("Invalid AX relay arguments");
-  if (role === "workspace") socket = await workspaceSocket(target);
+  if (role === "workspace" || role === "executor-listener") socket = await listenerSocket(target);
   else if (role === "app-server") socket = await appServerSocket(target);
+  else if (role === "workspace-executor") {
+    process.once("SIGTERM", stop);
+    process.once("SIGINT", stop);
+    ({ socket, close: closeExecutor } = await executorSocket(target, lifecycle.signal));
+    await write(process.stdout, "ready connected\n");
+  }
   else throw new Error("Invalid AX relay role");
   await Promise.all([sendToSocket(socket), sendToController(socket)]);
 } catch {
@@ -100,4 +165,7 @@ try {
 } finally {
   socket?.destroy();
   process.stdin.pause();
+  if (closeExecutor) await closeExecutor();
+  process.removeListener("SIGTERM", stop);
+  process.removeListener("SIGINT", stop);
 }

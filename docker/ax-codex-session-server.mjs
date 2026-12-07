@@ -62,14 +62,16 @@ export async function runAxCodexSession({ executable, overrides = [], terminalCo
   try {
     // A separate credential Guest never starts the terminal client.
     if (terminalCommand) await mkdir(terminalCodexHome, { recursive: true, mode: 0o700 });
-    else if (!/^ws:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(env.CODEX_EXEC_SERVER_URL ?? "")) {
+    else if (env.CODEX_EXEC_SERVER_URL !== "ws://127.0.0.1:42020") {
       throw new Error("AX isolated app-server requires a local executor relay");
     }
     lifecycle.signal.throwIfAborted();
     const socketUrl = `unix://${socketPath}`;
     // Match the existing interactive runner policy on the owning server.
     // Sending these permissions from the remote TUI rejects a resumed thread.
-    const settings = [...overrides, 'approval_policy="never"', 'sandbox_mode="danger-full-access"']
+    const settings = [...overrides, 'approval_policy="never"', 'sandbox_mode="danger-full-access"',
+      // A native remote process request must not inherit the app-server's credentials.
+      ...(terminalCommand ? [] : ['shell_environment_policy.inherit="none"'])]
       .flatMap(value => ["-c", value]);
     phase = "app-server-listen";
     server = launch(executable, [...settings, "app-server", "--listen", socketUrl], {

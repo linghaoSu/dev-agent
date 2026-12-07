@@ -1,39 +1,51 @@
 import { Duplex, PassThrough, Readable, Writable } from "node:stream";
 import type { PrismaClient } from "@prisma/client";
-import { AX_CODEX_WORKSPACE_RELAY_PORT } from "@ci-agent/runner/src/ax/execution.ts";
+import { AX_CODEX_CREDENTIAL_EXECUTOR_RELAY_PORT, AX_CODEX_WORKSPACE_RELAY_PORT } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import type { AxSubstrateReader } from "@ci-agent/runner/src/ax/substrate-read.ts";
 import { assertAxCredentialGuestActor } from "./credential-guest.ts";
-import { ownedAxSessionRuntime, readAxSessionCheckpoint } from "./runtime.ts";
+import { lockOwnedAxSessionRuntime, readAxSessionCheckpoint } from "./runtime.ts";
 
 const frameBytes = 24 * 1024;
 const lineLimit = Math.ceil(frameBytes / 3) * 4 + 8;
 const executable = "/opt/ci-agent/ax-codex-session-relay.mjs";
 
-/** Open one byte stream via the fixed local relay for an owned Session Guest. */
-export async function startAxCodexGuestRelay(input: {
+type GuestRelayInputs = {
   db: PrismaClient;
   claim: { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string };
   guest: Pick<AxGuestClient, "startProcess" | "followProcess" | "writeProcessInput" | "stopProcess">;
   substrate: Pick<AxSubstrateReader, "getActor">;
-  role: "workspace" | "app-server";
   timeoutMs: number;
   signal: AbortSignal;
-}) {
+};
+type GuestRelayEndpoint = { role: "workspace" | "app-server" | "executor-listener" } |
+  { role: "workspace-executor"; workspace: string };
+
+/** Open one byte stream via a loopback-only endpoint for an owned Session Guest. */
+export async function startAxCodexGuestRelay(input: GuestRelayInputs & GuestRelayEndpoint) {
   const { db, claim, guest, role } = input;
   const lifecycle = new AbortController();
   const signal = AbortSignal.any([input.signal, lifecycle.signal]);
   signal.throwIfAborted();
-  const initial = readAxSessionCheckpoint((await ownedAxSessionRuntime(db, claim, true)).checkpointJson);
+  const readOwned = () => db.$transaction(async tx => {
+    const { runtime, session } = await lockOwnedAxSessionRuntime(tx, claim, true);
+    if (input.role === "workspace-executor" && input.workspace !== session.workspacePath) {
+      throw new Error("AX Codex executor workspace does not belong to the Session");
+    }
+    return readAxSessionCheckpoint(runtime.checkpointJson);
+  });
+  const initial = await readOwned();
   const paired = initial.credentialGuest;
   if (paired?.phase !== "ready") throw new Error("AX Codex session Guest pair is unavailable");
   const appServer = paired.appServer;
   if (role === "app-server" && appServer?.phase !== "running") throw new Error("AX Codex session app-server is unavailable");
   await assertAxCredentialGuestActor(paired, input.substrate, signal);
-  await ownedAxSessionRuntime(db, claim, true);
-  const task = role === "workspace" ? initial.execution.task : paired.task;
-  const port = role === "workspace" ? AX_CODEX_WORKSPACE_RELAY_PORT : undefined;
-  const argument = port === undefined ? appServer!.execution.executionId : String(port);
+  await readOwned();
+  const task = role === "workspace" || role === "workspace-executor" ? initial.execution.task : paired.task;
+  const port = role === "workspace" ? AX_CODEX_WORKSPACE_RELAY_PORT
+    : role === "executor-listener" ? AX_CODEX_CREDENTIAL_EXECUTOR_RELAY_PORT : undefined;
+  const argument = input.role === "workspace-executor" ? input.workspace
+    : port === undefined ? appServer!.execution.executionId : String(port);
   const readyLine = port === undefined ? "ready connected" : `ready ${port}`;
   const child = await guest.startProcess(task, {
     command: ["node", executable, role, argument], cwd: "/workspace", stdin: true, timeoutMs: input.timeoutMs,
@@ -125,5 +137,27 @@ export async function startAxCodexGuestRelay(input: {
     throw error;
   } finally {
     signal.removeEventListener("abort", abort);
+  }
+}
+
+/** The credential Guest owns the listener. Native commands run in the workspace Guest. */
+export async function startAxCodexWorkspaceExecutorRelay(input: GuestRelayInputs & { workspace: string }) {
+  const credential = await startAxCodexGuestRelay({ ...input, role: "executor-listener" });
+  try {
+    const workspace = await startAxCodexGuestRelay({ ...input, role: "workspace-executor" });
+    let closing: Promise<unknown> | undefined;
+    const close = () => closing ??= Promise.all([credential.close(), workspace.close()]);
+    const closeBoth = () => { void close().catch(() => {}); };
+    credential.stream.once("close", closeBoth).once("error", closeBoth);
+    workspace.stream.once("close", closeBoth).once("error", closeBoth);
+    if (credential.stream.destroyed || workspace.stream.destroyed || input.signal.aborted) {
+      await close();
+      throw new Error("AX Codex workspace executor relay closed during startup");
+    }
+    credential.stream.pipe(workspace.stream).pipe(credential.stream);
+    return { close };
+  } catch (error) {
+    await credential.close().catch(() => {});
+    throw error;
   }
 }

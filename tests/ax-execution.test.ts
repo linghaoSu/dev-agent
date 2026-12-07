@@ -74,7 +74,7 @@ it("seals a workspace-side Codex terminal with only the local relay and native t
 it("seals credential files and the executor relay into the separate app-server request", () => {
   const task = { atespace: "fixture", name: "review-auth" };
   const input = { executionRoot: "/workspace", workspace: "/workspace/.ci-agent-runtime/repositories/review",
-    executionId: `session-app-server-${"a".repeat(64)}`, executorRelayPort: 42_020, env: { OPENAI_API_KEY: "synthetic-fixture" },
+    executionId: `session-app-server-${"a".repeat(64)}`, env: { OPENAI_API_KEY: "synthetic-fixture" },
     privateFiles: [{ path: ".codex/auth.json", content: "{}" }], configOverrides: ["model=fixture"] };
   const upload = planAxCredentialCodexServer(task, input);
   const request = JSON.parse(upload.request);
@@ -85,7 +85,6 @@ it("seals credential files and the executor relay into the separate app-server r
   expect(request.env.CODEX_HOME).toBe(`${upload.execution.directory}/private/.codex`);
   expect(request.stdinMode).toBeUndefined();
   expect(request.files[0].path).toBe(".codex/auth.json");
-  expect(() => planAxCredentialCodexServer(task, { ...input, executorRelayPort: 0 })).toThrow("relay port");
   expect(() => planAxCredentialCodexServer(task, { ...input, workspace: "/workspace" })).toThrow("app-server scope");
 });
 

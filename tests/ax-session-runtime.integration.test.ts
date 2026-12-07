@@ -22,7 +22,7 @@ import { recoverAxExecution } from "../packages/runner/src/ax/execution.ts";
 import type { AxInteractiveProcess } from "../packages/runner/src/ax/interactive.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { createCopilotCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
-import { startAxCodexGuestRelay } from "../apps/server/src/runtime/ax/session/codex-guest-relay.ts";
+import { startAxCodexGuestRelay, startAxCodexWorkspaceExecutorRelay } from "../apps/server/src/runtime/ax/session/codex-guest-relay.ts";
 import { prepareAxCredentialGuest, startOrRecoverAxCredentialAppServer } from "../apps/server/src/runtime/ax/session/credential-guest.ts";
 import { AxOAuthSessions } from "../apps/server/src/runtime/ax/session/oauth.ts";
 import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
@@ -250,6 +250,39 @@ integration("AX Session durable ownership", () => {
       return { process, offsets: { stdout: 0, stderr: 0 } };
     });
     await expect(startAxCodexGuestRelay(relayInput)).rejects.toThrow("relay could not be observed");
+    startRelay.mockClear().mockImplementation(async (_ref, launch) => ({ ...process, processId: launch.command[2]! }));
+    stopRelay.mockClear();
+    relayWrite.mockClear();
+    followRelay.mockImplementation(async (_ref, processId, options) => {
+      const listener = processId === "executor-listener";
+      const ready = listener ? "ready 42020" : "ready connected";
+      const payload = Buffer.from(listener ? "request" : "result").toString("base64");
+      await options.onOutput?.("stdout", Buffer.from(`${ready}\ndata ${payload}\n`), { stdout: 0, stderr: 0 });
+      await new Promise<void>(resolve => {
+        if (options.signal?.aborted) resolve();
+        else options.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return { process: { ...process, processId, state: "PROCESS_STATE_EXITED" }, offsets: { stdout: 0, stderr: 0 } };
+    });
+    const executorInput = { ...relayInput, workspace };
+    await expect(startAxCodexGuestRelay({ ...executorInput, role: "workspace-executor",
+      workspace: `${workspace}-other` })).rejects.toThrow("workspace does not belong to the Session");
+    expect(startRelay).not.toHaveBeenCalled();
+    const executor = await startAxCodexWorkspaceExecutorRelay(executorInput);
+    try {
+      expect(startRelay.mock.calls.map(([ref, spec]) => [ref, spec.command.slice(2)])).toEqual([
+        [bound.task, ["executor-listener", "42020"]],
+        [prepared.execution.task, ["workspace-executor", workspace]],
+      ]);
+      await vi.waitFor(() => expect(relayWrite.mock.calls.map(([ref, processId, payload]) => [ref, processId, payload]))
+        .toEqual(expect.arrayContaining([
+          [prepared.execution.task, "workspace-executor", "data cmVxdWVzdA==\n"],
+          [bound.task, "executor-listener", "data cmVzdWx0\n"],
+        ])));
+    } finally { await executor.close(); }
+    expect(stopRelay.mock.calls).toEqual(expect.arrayContaining([
+      [bound.task, "executor-listener"], [prepared.execution.task, "workspace-executor"],
+    ]));
     const unchanged = await ownedAxSessionRuntime(first, owner, true);
     expect(readAxSessionCheckpoint(unchanged.checkpointJson).execution).toEqual(terminal.execution);
     const syncCredential = vi.fn(async () => {});

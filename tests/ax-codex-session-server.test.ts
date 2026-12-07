@@ -71,6 +71,7 @@ const listener = createServer(client => {
   client.end("ready", () => listener.close());
 });
 if (process.env.CODEX_EXEC_SERVER_URL !== "ws://127.0.0.1:42020") process.exit(3);
+if (!process.argv.includes('shell_environment_policy.inherit="none"')) process.exit(4);
 listener.listen(process.argv.at(-1).slice("unix://".length));
 `, { mode: 0o700 });
       const running = runAxCodexSession({ executable: server, terminalCommand: undefined, cwd: root,

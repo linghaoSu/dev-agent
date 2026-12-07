@@ -231,6 +231,7 @@ export function planAxInteractiveExecution(task: AxTaskRef, input: Parameters<ty
 
 /** One split terminal per dedicated Guest. Its launch is sealed before the relay starts. */
 export const AX_CODEX_WORKSPACE_RELAY_PORT = 42_019;
+export const AX_CODEX_CREDENTIAL_EXECUTOR_RELAY_PORT = 42_020;
 
 /** The split workspace only receives the address of its own local scoped relay. */
 export function planAxRemoteCodexTerminal(task: AxTaskRef, input: {
@@ -247,13 +248,10 @@ export function planAxRemoteCodexTerminal(task: AxTaskRef, input: {
 
 /** The app-server launch belongs only to the separate credential Guest. */
 export function planAxCredentialCodexServer(task: AxTaskRef, input: {
-  executionId: string; executionRoot: string; workspace: string; executorRelayPort: number;
+  executionId: string; executionRoot: string; workspace: string;
   configOverrides?: string[]; env: Record<string, string>; privateFiles: AxPrivateFile[]; socksProxyUrl?: string;
 }): AxExecutionUpload {
-  const { executorRelayPort, executionId, executionRoot, workspace, env, privateFiles, socksProxyUrl } = input;
-  if (!Number.isSafeInteger(executorRelayPort) || executorRelayPort < 1 || executorRelayPort > 65_535) {
-    throw new Error("Invalid AX executor relay port");
-  }
+  const { executionId, executionRoot, workspace, env, privateFiles, socksProxyUrl } = input;
   if (executionRoot !== "/workspace" || !/^session-app-server-[a-f0-9]{64}$/.test(executionId) ||
       !/^\/workspace\/\.ci-agent-runtime\/repositories\/[A-Za-z0-9_.-]+$/.test(workspace) ||
       [".", ".."].includes(path.posix.basename(workspace))) throw new Error("Invalid AX isolated Codex app-server scope");
@@ -262,7 +260,7 @@ export function planAxCredentialCodexServer(task: AxTaskRef, input: {
     executionId, workspace: executionRoot, cwd: workspace, privateFiles,
     command: ["node", "/opt/ci-agent/ax-codex-session-server.mjs", "--isolated-server", JSON.stringify(input.configOverrides ?? [])],
     env: { ...env, CI_AGENT_RUNNER_AGENT: "codex", HOME: home, CODEX_HOME: path.posix.join(home, ".codex"),
-      CODEX_EXEC_SERVER_URL: `ws://127.0.0.1:${executorRelayPort}` },
+      CODEX_EXEC_SERVER_URL: `ws://127.0.0.1:${AX_CODEX_CREDENTIAL_EXECUTOR_RELAY_PORT}` },
     ...(socksProxyUrl !== undefined ? { socksProxyUrl } : {}),
   });
 }
