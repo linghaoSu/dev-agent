@@ -10,7 +10,7 @@ import type { TaskExecutionCleanup } from "../../ports/task-execution-cleanup.ts
 import type { TaskExecutionFilePreparation } from "../../ports/task-execution-files.ts";
 import type { SavedTaskExecutionRecovery } from "../../ports/task-execution-recovery.ts";
 import type { TaskExecutionStart, TaskExecutionStartInput } from "../../ports/task-execution-start.ts";
-import { isAxTerminalCleanupStatus, type TaskQueueStore } from "../../store.ts";
+import { isAxTerminalCleanupStatus, type TaskQueueStore, type TaskStore } from "../../store.ts";
 import { workspaceBusyRetryDelayMs } from "../../workspace-busy.ts";
 import { AX_WORKER_CAPACITY_WAIT_KEY, readAxWorkerCapacityWait } from "./task/refusal.ts";
 import type { AxControlledBackendStopAdapter } from "./task/ax-controlled-backend-stop.ts";
@@ -171,7 +171,7 @@ export async function operateAxWorkerWorkspace(
 /** Settle a recovered terminal AX task that no longer reaches the ordinary run finalizer. */
 export async function cleanupRecoveredAxTask(
   runtime: Pick<WorkerAxRuntime, "expireOwnedTerminalClaim" | "cleanupTerminalExecution">,
-  store: Pick<TaskQueueStore, "getTask" | "addLog">,
+  store: Pick<TaskStore, "getTask" | "addLog">,
   input: {
     taskId: string;
     runOwner?: string;
