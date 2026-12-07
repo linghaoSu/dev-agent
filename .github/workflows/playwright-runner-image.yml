@@ -45,10 +45,10 @@ jobs:
           PLAYWRIGHT_PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
-          docker build --platform "$PLAYWRIGHT_PLATFORM" --target playwright-dependencies --progress=plain \
-            --build-arg RUNNER_RELEASE_CACHE_DAY=2026-01-02 -f docker/runner.Dockerfile . 2>&1 | tee "$RUNNER_TEMP/playwright-refresh.log"
-          awk '
-            /COPY --link --from=playwright-browser / { browser_step = $1 }
-            browser_step && $1 == browser_step && $2 == "CACHED" { found = 1 }
-            END { exit !found }
-          ' "$RUNNER_TEMP/playwright-refresh.log"
+          docker build --platform "$PLAYWRIGHT_PLATFORM" --target playwright-dependencies \
+            --build-arg RUNNER_RELEASE_CACHE_DAY=2026-01-02 -f docker/runner.Dockerfile -t dev-agent-playwright:refreshed .
+          # The last filesystem layer in playwright-dependencies is the linked browser copy.
+          # AX workers cache layers by these uncompressed OCI digests.
+          browser_layer=$(docker image inspect dev-agent-playwright:refreshed | jq -er '.[0].RootFS.Layers[-1]')
+          docker image inspect dev-agent-playwright:fixture |
+            jq -e --arg digest "$browser_layer" '.[0].RootFS.Layers | index($digest) != null'
