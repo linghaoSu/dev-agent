@@ -101,7 +101,6 @@ import { GIT_CREDENTIAL_GRANT_ENV } from "./git-credential-grant.ts";
 import {
   PROXY_TOKEN_ENV_NAME_ENV,
   PROXY_TOKEN_FILE_ENV,
-  RUNNER_PROXY_TOKEN_FILE_LABEL,
 } from "./proxy-token-file.ts";
 import type { ResolvedRunPreference } from "./preference-resolver.ts";
 import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreferenceFromTask, legacyCopilotProxyToken, mergeProviderResolvedPayload, preferenceRecordFromLaunch, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ProviderLaunchResult, withCodexApiKeyGateway } from "./provider-config.ts";
@@ -639,7 +638,7 @@ export class Worker {
   constructor(
     private readonly store: TaskStore,
     private readonly config: AppConfig,
-    private readonly runner: AgentRunner,
+    runner: AgentRunner,
     private readonly reporter?: GitLabReporter,
     private readonly preparation: WorkerPreparationDependencies = {},
   ) {
@@ -685,8 +684,6 @@ export class Worker {
 
   private cachedBaseRedactor?: SecretRedactor;
 
-  /** 镜像能力探测结果，键是 imageId（见 `runnerImageSupportsTokenFile`）。 */
-  private readonly proxyTokenFileImageSupport = new Map<string, boolean>();
   /** Slot bindings that resolved but could not load, recorded at preparation for the prompt's routing statement. */
   private readonly unavailableRoleSkills = new Map<string, NonNullable<PromptOptions["unavailableRoleSkill"]>>();
   /** Text methodologies (D17) resolved for a task's slot; read when its prompt is built. */
@@ -3220,42 +3217,11 @@ export class Worker {
    * catalog cannot be read. Failures resolve rather than throw: an unreachable
    * GitHub must not block a launch whose model was fine yesterday.
    */
-  /**
-   * 本次任务的 runner 镜像是否支持从文件读代理令牌。
-   *
-   * 缓存键是 imageId 而非 tag：tag 重新指向新镜像后键自然变化，运维 `docker pull` /
-   * 重建镜像不必重启 server 就能切到文件注入。两条永不写缓存的情形——镜像尚未落到
-   * 本地（ephemeral 靠 `docker run` 自动 pull）、探测抛错——本次按「不支持」回退，
-   * 下次任务重新探测。
-   */
-  private async runnerImageSupportsTokenFile(task: Task): Promise<boolean> {
-    const reference = runnerImageForAgent(this.config, task.agent);
-    if (typeof this.runner.imageId !== "function" || typeof this.runner.imageLabels !== "function") {
-      return false;
-    }
-    try {
-      const imageId = await this.runner.imageId(reference);
-      if (!imageId) return false;
-      const cached = this.proxyTokenFileImageSupport.get(imageId);
-      if (cached !== undefined) {
-        return cached;
-      }
-      const labels = await this.runner.imageLabels(reference);
-      const supported = labels?.[RUNNER_PROXY_TOKEN_FILE_LABEL] === "1";
-      this.proxyTokenFileImageSupport.set(imageId, supported);
-      if (!supported) {
-        // 回退对运维完全不可观测的话，「令牌不进 Config.Env」这条验收在真实环境
-        // 无法自证。按 imageId 每进程一条。
-        await this.store.addLog(
-          task.id,
-          "system",
-          "Runner image lacks proxy token file support; falling back to env injection",
-        );
-      }
-      return supported;
-    } catch {
-      return false;
-    }
+  private runnerImageSupportsTokenFile(task: Task): Promise<boolean> {
+    return this.dockerTaskRuntime.supportsProxyTokenFile(
+      runnerImageForAgent(this.config, task.agent),
+      () => this.store.addLog(task.id, "system", "Runner image lacks proxy token file support; falling back to env injection"),
+    );
   }
 
   private async copilotCatalogIds(credentialId?: string): Promise<string[] | undefined> {
@@ -3465,7 +3431,7 @@ export class Worker {
   /** In-process abort plus the runner's own cancel; the watcher covers other processes. */
   private async stopRunnerOf(taskId: string, reason: string): Promise<void> {
     this.runnerAborts.get(taskId)?.();
-    await this.runner.cancelTask?.(taskId, reason);
+    await this.dockerTaskRuntime.cancelLiveTask(taskId, reason);
   }
 
   /**
@@ -6040,16 +6006,15 @@ export class Worker {
     options: Parameters<AgentRunner["checkAuth"]>[0],
     recordRunnerLog: (stream: AgentLog["stream"], message: string) => void,
   ): Promise<void> {
-    const runner = this.runner as Partial<Pick<AgentRunner, "checkAuth">>;
-    if (typeof runner.checkAuth !== "function") {
-      return;
-    }
-    await this.store.addLog(task.id, "system", `Checking ${task.agent} auth`);
-    const startedAt = Date.now();
-    const exitCode = await runner.checkAuth(options, {
+    let startedAt = 0;
+    const exitCode = await this.dockerTaskRuntime.checkAuth(options, {
       onStdout: (line) => recordRunnerLog("stdout", line),
       onStderr: (line) => recordRunnerLog("stderr", line),
+    }, async () => {
+      await this.store.addLog(task.id, "system", `Checking ${task.agent} auth`);
+      startedAt = Date.now();
     });
+    if (exitCode === undefined) return;
     const elapsed = `${((Date.now() - startedAt) / 1000).toFixed(1)}s`;
     if (exitCode !== 0) {
       const failureKind = isRunnerInfrastructureExitCode(exitCode) ? "preflight" : "auth check";
@@ -7828,7 +7793,7 @@ export class Worker {
     // window would still be forwarded with the cancelled task's credential.
     await this.preparation.credentialDelivery?.revoke({ taskId }).catch(() => undefined);
     await this.cleanupTerminalBrowserResources(taskId);
-    await this.runner.cancelTask?.(taskId, errorMessage);
+    await this.dockerTaskRuntime.cancelLiveTask(taskId, errorMessage);
     await this.scheduleTerminalStatusNoteUpdate(taskId, "CANCELLED", errorMessage);
     return true;
   }
