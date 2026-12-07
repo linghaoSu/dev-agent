@@ -11,7 +11,7 @@ import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIn
 import type { PreparedTaskFiles } from "./ports/task-execution-files.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
-import { hasSealedAxWorkerExecution, holdsAxWorkerCredentialAfterExit, isAxWorkerClaimLive, operateAxWorkerWorkspace, renewAxWorkerClaim, type WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
+import { deferAxWorkerCapacityWait, hasSealedAxWorkerExecution, holdsAxWorkerCredentialAfterExit, isAxWorkerClaimLive, operateAxWorkerWorkspace, renewAxWorkerClaim, type WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
 import { createDockerTaskRuntime } from "./runtime/docker/task-runtime.ts";
 import type { RetainedReviewExecutionRecovery } from "./ports/task-execution-recovery.ts";
 import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
@@ -123,8 +123,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { claimQueuedStatusNoteCreation, drainAxStatusNoteWork, ensurePublicQuestionStatusNote, isTerminalStatusNoteRetry, resetQueuedStatusNoteClaim, scheduleClaimedQueuedStatusNote, scheduleRunningStatusNoteUpdate as scheduleRunningStatusNoteUpdateWork, scheduleTerminalStatusNoteUpdate as scheduleTerminalStatusNoteUpdateWork, terminalStatusNoteFallbackReason, terminalStatusNotePendingMessage, terminalStatusNoteStatus, type TerminalStatusNoteStatus, updateTerminalStatusNote, updateWaitingStatusNote } from "./status-note.ts";
 import type { AgentCredentialRecord, CredentialMethod, TaskStore, UpdateTaskPatch } from "./store.ts";
 import { isAxTerminalCleanupStatus, PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
-import { AX_WORKER_CAPACITY_WAIT_KEY, AxDeterministicRefusalError, AxWorkerCapacityWaitError, axDeterministicRefusalMessage, axRefusal,
-  readAxWorkerCapacityWait } from "./runtime/ax/task/refusal.ts";
+import { AxDeterministicRefusalError, AxWorkerCapacityWaitError, axDeterministicRefusalMessage, axRefusal } from "./runtime/ax/task/refusal.ts";
 import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";
 import { isTaskExecutionOccupancyWait, TaskExecutionPendingError } from "./runtime/task-execution-pending.ts";
 import { resolveControlledCodexBinding } from "./agents/codex/controlled-launch-options.ts";
@@ -140,7 +139,7 @@ import type { WorkspaceProvider } from "./workspace.ts";
 import { withWorkspaceGitLog } from "./workspace-git-retry.ts";
 import { AX_REBASE_PUBLICATION_KEY, frozenAxRebase, readAxRebasePublication, type RebaseProjects } from "./runtime/ax/workspace/ax-rebase-publication.ts";
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
-import { workspaceAcquiredLog, workspaceBusyRetryDelayMs, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
+import { workspaceAcquiredLog, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
 import { readPinnedIssuePlanMarkdown, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
 import { IssuePolicyError, STALE_ISSUE_CONTEXT_MESSAGE, UNKNOWN_ISSUE_CONTEXT_FRESHNESS_MESSAGE, approvedIssueBranchName, approvedIssueCommitSubject, approvedPlanPayload, formatPlanArtifactSubagentDetails, hasIssueContextFreshnessWarning, hasStaleIssueContextWarning, isApprovedIssueImplementationTask, isApprovedMergeRequestPlanImplementationTask, isIssueContextTask, isIssueImplementationTask, isIssuePlanTask, isMergeRequestPlanTask, issueImplementationCommitBody, issueImplementationDraftDescription, taskWritesToRepo } from "./worker-support/issue-plan.ts";
@@ -197,7 +196,6 @@ export const FUNNEL_PERSIST_TIMEOUT_MS = 5_000;
 const AX_DETACHED_RETRY_MS = 1_000;
 /** AX only: delay before a retained AX execution is observed again. */
 const AX_RECOVERY_RETRY_MS = 30_000;
-const AX_CAPACITY_RETRY_INITIAL_MS = 15_000;
 /**
  * D-72 MR-3: consecutive recovery retentions without execution progress (the checkpoint revision unchanged) after which an
  * AX task fails instead (about 10 minutes at AX_RECOVERY_RETRY_MS). A code constant, not a deployment setting (user
@@ -2712,23 +2710,11 @@ export class Worker {
     let axFailure: { explain: (cleanupConfirmed: boolean) => string } | undefined;
     if (admitted.ax && error instanceof AxWorkerCapacityWaitError &&
         !currentTask.runnerExecution && !currentTask.workspacePath && !currentTask.containerId) {
-      const now = Date.now();
-      const previous = readAxWorkerCapacityWait(currentTask.payload);
-      const wait = { deadlineMs: previous?.deadlineMs ?? now + admitted.ax.timeoutMs, attempts: (previous?.attempts ?? 0) + 1 };
-      const remaining = wait.deadlineMs - now;
-      if (remaining > 0) {
-        const saved = await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner,
-          key: AX_WORKER_CAPACITY_WAIT_KEY, value: wait }).catch(() => {
-          state.axRecovery = {
-            shutdown: false, message: "AX worker 容量等待记录暂未保存，任务尚未启动，将释放认领后重试。",
-            retryDelayMs: Math.min(remaining, AX_CAPACITY_RETRY_INITIAL_MS),
-          };
-          return undefined;
-        });
-        if (saved) state.axRecovery = { shutdown: false, message,
-          retryDelayMs: Math.min(remaining, workspaceBusyRetryDelayMs(wait.attempts, {
-            retryInitialMs: AX_CAPACITY_RETRY_INITIAL_MS, retryMaxMs: 60_000,
-          })) };
+      const wait = await deferAxWorkerCapacityWait(admitted.ax, this.store, currentTask, runOwner, message);
+      if (wait.kind !== "expired") {
+        if (wait.kind === "retry") {
+          state.axRecovery = { shutdown: false, message: wait.message, retryDelayMs: wait.retryDelayMs };
+        }
         return;
       }
       axFailure = { explain: cleanupConfirmed => "等待 AX worker 超时，任务未启动。"
