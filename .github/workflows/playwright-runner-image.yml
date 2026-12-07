@@ -36,4 +36,21 @@ jobs:
       - name: Build the shared runner browser assets and verify capture offline
         env:
           PLAYWRIGHT_PLATFORM: ${{ matrix.platform }}
-        run: docker build --platform "$PLAYWRIGHT_PLATFORM" --target playwright-runtime -f docker/runner.Dockerfile -t dev-agent-playwright:fixture .
+        run: |
+          docker build --platform "$PLAYWRIGHT_PLATFORM" --target playwright-runtime \
+            --build-arg RUNNER_RELEASE_CACHE_DAY=2026-01-01 -f docker/runner.Dockerfile -t dev-agent-playwright:fixture .
+      - name: Verify the next daily refresh reuses the pinned Chromium layer
+        if: matrix.platform == 'linux/amd64'
+        env:
+          PLAYWRIGHT_PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          docker build --platform "$PLAYWRIGHT_PLATFORM" --target playwright-dependencies \
+            --build-arg RUNNER_RELEASE_CACHE_DAY=2026-01-02 -f docker/runner.Dockerfile -t dev-agent-playwright:refreshed .
+          docker build --platform "$PLAYWRIGHT_PLATFORM" --target playwright-browser \
+            -f docker/runner.Dockerfile -t dev-agent-playwright:browser .
+          # The last filesystem layer in the browser stage is the Chromium payload.
+          # AX workers cache layers by these uncompressed OCI digests.
+          browser_layer=$(docker image inspect dev-agent-playwright:browser | jq -er '.[0].RootFS.Layers[-1]')
+          docker image inspect dev-agent-playwright:fixture dev-agent-playwright:refreshed |
+            jq -e --arg digest "$browser_layer" 'length == 2 and all(.[]; .RootFS.Layers | index($digest) != null)'
