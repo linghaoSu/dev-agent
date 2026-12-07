@@ -128,7 +128,7 @@ describe("AX idle suspend and retirement of a route-only Task", () => {
     expect(f.bag.row.payloadJson).not.toHaveProperty("runnerSandbox");
   });
 
-  it("retires a controlled sandbox that failed during startup before any execution checkpoint", async () => {
+  it.each([false, true])("checks the controlled launch before retirement after startup failure (different image: %s)", async differentImage => {
     const f = routeOnly(row => {
       row.status = "RUNNING";
       row.runOwner = "startup-owner";
@@ -171,9 +171,15 @@ describe("AX idle suspend and retirement of a route-only Task", () => {
     expect(f.bag.row.runnerExecutionJson).toBeNull();
     f.bag.row.status = "FAILED";
     f.bag.row.runClaimUntil = null;
+    if (differentImage) sandbox!.spec.image = `replacement@sha256:${"d".repeat(64)}`;
 
     await suspendIdleAxTaskSandboxes(f.db, client, { ...f.window, settled: new Set() });
 
+    if (differentImage) {
+      expect(deleteTask).not.toHaveBeenCalled();
+      expect(f.bag.row.payloadJson).toHaveProperty("runnerControlledBackend");
+      return;
+    }
     expect(deleteTask).toHaveBeenCalledOnce();
     expect(deleteTask).toHaveBeenCalledWith(f.ref);
     expect(f.bag.row.payloadJson).not.toHaveProperty("runnerSandbox");

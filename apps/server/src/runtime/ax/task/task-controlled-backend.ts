@@ -7,6 +7,7 @@ import type { AxSubstrateReader } from "@ci-agent/runner/src/ax/substrate-read.t
 import type { AxControlledAgentInput } from "../execution/ax-task-controlled-agent.ts";
 import { ensureTaskAxSandbox, taskAxSandboxRef } from "./sandbox.ts";
 import { taskControlHash } from "../../../task-control.ts";
+import { hasTaskControlledRetentionState } from "../../../task-controlled-retention.ts";
 import { databaseClock } from "../../../prisma-store.ts";
 import type { TaskQueueStore } from "../../../store.ts";
 
@@ -52,6 +53,22 @@ type Scope = { store: Store; db: Parameters<typeof databaseClock>[0]; client: Cl
 export function hasTaskAxControlledBackend(task: Task): boolean {
   return typeof task.payload === "object" && task.payload !== null && !Array.isArray(task.payload)
     && Object.prototype.hasOwnProperty.call(task.payload, "runnerControlledBackend");
+}
+
+/** Read under the terminal Task lock. Only an unstarted, failed creation
+ * intent may use this path. The caller still has to check the remote sandbox. */
+export function failedTaskAxControlledCreation(task: Task) {
+  if (task.status !== "FAILED" || task.agent !== "codex" || task.runnerExecution || task.workspacePath || task.containerId
+    || !hasTaskAxControlledBackend(task)) return;
+  const { runnerControlledBackend: _intent, ...payload } = task.payload as Record<string, unknown>;
+  if (hasTaskControlledRetentionState(payload)) return;
+  try {
+    const intent = readIntent(task);
+    const binding = payload.runnerSandbox as { image?: string; command?: string[]; workerOptIn?: string; pinnedTemplate?: unknown };
+    if (intent?.state === "create-intent" && same(taskAxSandboxRef(task), intent.ref)
+      && binding.image === intent.image && same(binding.command, intent.anchorCommand)
+      && binding.workerOptIn === intent.workerOptIn && !binding.pinnedTemplate) return intent;
+  } catch { /* A malformed or mismatched creation intent cannot authorize retirement. */ }
 }
 
 /** Early Worker gate, before workspace/private files or any Guest process.
