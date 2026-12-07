@@ -329,6 +329,7 @@ export async function verifyHostedWebtty(input: {
       needsSignIn: /not logged in|sign in to|authentication required/i.test(combined),
       commandMissing: /codex: (not found|command not found)/i.test(combined),
       resumeUnavailable: /no (matching |saved )?(thread|session|rollout)|failed to resume/i.test(combined),
+      remoteResumePolicyRejected: /permission overrides are not supported when resuming a remote task/i.test(combined),
     };
   }
   const deleteTask = backend.worker.client.deleteTask.bind(backend.worker.client);

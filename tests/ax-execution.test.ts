@@ -48,6 +48,7 @@ it("seals the native app-server and terminal client in the same AX Session launc
   expect(request.command[5]).toContain("--remote");
   expect(request.command[5]).toContain("resume verified-history");
   expect(request.command[5]).not.toContain("--no-daemon");
+  expect(request.command[5]).not.toContain("--yolo");
 });
 
 describe("AX execution checkpoint coordinator", () => {

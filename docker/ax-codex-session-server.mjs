@@ -61,7 +61,10 @@ export async function runAxCodexSession({ executable, overrides = [], terminalCo
   try {
     await mkdir(terminalHome, { mode: 0o700 });
     const socketUrl = `unix://${socketPath}`;
-    const settings = overrides.flatMap(value => ["-c", value]);
+    // Match the existing interactive runner policy on the owning server.
+    // Sending these permissions from the remote TUI rejects a resumed thread.
+    const settings = [...overrides, 'approval_policy="never"', 'sandbox_mode="danger-full-access"']
+      .flatMap(value => ["-c", value]);
     phase = "app-server-listen";
     server = launch(executable, [...settings, "app-server", "--listen", socketUrl], {
       cwd, env, stdio: "ignore",

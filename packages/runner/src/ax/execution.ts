@@ -234,7 +234,8 @@ export function planAxInteractiveExecution(task: AxTaskRef, input: Parameters<ty
   const nativeCommand = buildRunnerCommand({ ...input, mode: "interactive", supportsYolo: true, interactiveSingleProcess: !withCodexServer });
   const remoteCommand = withCodexServer
     ? ["/bin/sh", "-c", 'executable="$1"; shift; exec "$executable" --remote "$CI_AGENT_AX_CODEX_SOCKET" "$@"',
-      "ax-codex-connect", ...nativeCommand]
+      // A remote resume rejects permission overrides on the TUI. The app-server owns them.
+      "ax-codex-connect", nativeCommand[0]!, ...nativeCommand.slice(1).filter(arg => arg !== "--yolo")]
     : nativeCommand;
   const privateHome = path.posix.join(directory, "private");
   const privateFiles = [...(input.privateFiles ?? [])];

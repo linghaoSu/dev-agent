@@ -13,6 +13,8 @@ describe("AX Codex Session app-server lifecycle", () => {
       await writeFile(server, `#!${process.execPath}
 import { createServer } from "node:net";
 import { existsSync, symlinkSync, writeFileSync } from "node:fs";
+if (!process.argv.includes('approval_policy="never"') ||
+    !process.argv.includes('sandbox_mode="danger-full-access"')) process.exit(3);
 const socketPath = process.argv.at(-1).slice("unix://".length);
 const listener = createServer(client => client.end(process.env.OPENAI_API_KEY));
 const usesAlias = process.env.TEST_SOCKET_MODE === "symlink";
