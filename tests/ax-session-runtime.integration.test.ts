@@ -133,17 +133,34 @@ integration("AX Session durable ownership", () => {
     await checkpointAxSessionRuntime(first, { ...owner, checkpoint: ready });
     const task = (await f.store.getTask(f.task.id))!;
     const archiveKey = randomBytes(32);
+    const credential = await f.store.createCredential({ agent: "codex", method: "oauth", label: "paired session credential",
+      ownerGitlabUserId: 7, ownerUsername: "alice" });
+    const credentialsRoot = await mkdtemp(path.join(tmpdir(), "paired-ax-oauth-"));
+    directories.push(credentialsRoot);
+    const credentialHome = path.join(credentialsRoot, credential.storageDir ?? credential.id);
+    await mkdir(credentialHome);
+    const authFile = path.join(credentialHome, "auth.json");
+    const originalAuth = Buffer.from(JSON.stringify({ tokens: {
+      access_token: "fixture-original-access", refresh_token: "fixture-original-refresh",
+    } }));
+    const refreshedAuth = Buffer.from(JSON.stringify({ tokens: {
+      access_token: "fixture-refreshed-access", refresh_token: "fixture-refreshed-refresh",
+    } }));
+    await writeFile(authFile, originalAuth, { mode: 0o600 });
     const archiveBinding: Omit<AxHistoryArchiveBinding, "execution"> = { version: 1, taskId: task.id, gitlabUserId: 7,
-      credentialId: "paired-credential", provider: "default", projectId: task.project.id,
+      credentialId: credential.id, provider: "default", projectId: task.project.id,
       issueIid: task.issue?.iid, headSha: task.headSha, workspaceHeadSha: task.headSha, generation: task.generation,
       workspace, sourceSessionId: f.session.id };
     const executionId = axSessionExecutionId(f.session.id, 7, "app-server");
-    const sealedRequest = Buffer.from(JSON.stringify({ version: 1, executionId, cwd: workspace, files: [],
+    const sealedRequest = Buffer.from(JSON.stringify({ version: 1, executionId, cwd: workspace,
+      files: [{ path: ".codex/auth.json", content: originalAuth.toString("base64") }],
       command: ["node", "/opt/ci-agent/ax-codex-session-server.mjs"],
-      env: { CI_AGENT_RUNNER_AGENT: "codex", CI_AGENT_AX_SESSION_METADATA: JSON.stringify({
+      env: { CI_AGENT_RUNNER_AGENT: "codex", CODEX_HOME: `${prepared.execution.directory}/private/.codex`,
+        CI_AGENT_AX_SESSION_METADATA: JSON.stringify({
         sessionId: f.session.id, gitlabUserId: 7, agent: "codex", nativeMethod: "oauth", actualProvider: "default",
-        injection: { credentialId: archiveBinding.credentialId }, archive: archiveBinding,
-      }) },
+          injection: { credentialId: credential.id, agent: "codex", method: "oauth", hostDir: credentialHome,
+            serverDir: credentialHome }, archive: archiveBinding,
+        }) },
     }));
     const appPrepared: RunnerExecutionCheckpoint = { ...prepared, execution: {
       ...prepared.execution, task: bound.task, executionId, requestHash: createHash("sha256").update(sealedRequest).digest("hex"),
@@ -188,7 +205,8 @@ integration("AX Session durable ownership", () => {
       ...active, revision: 6, credentialGuest: { ...active.credentialGuest!, phase: "retired" },
     } })).rejects.toThrow("app-server execution");
     const g = guestFixture(appRunning);
-    const readFile = vi.fn<AxGuestClient["readFile"]>(async function* (ref, file, signal) {
+    const originalReadFile = g.guest.readFile.bind(g.guest);
+    const guestReadFile = vi.spyOn(g.guest, "readFile").mockImplementation(async function* (ref, file, signal) {
       if (ref.name !== bound.task.name || ref.atespace !== bound.task.atespace) throw new Error("Wrong history Guest");
       if (file === appRunning.execution.requestPath) yield sealedRequest;
       else if (file === `${appRunning.execution.directory}/session-history.json`) {
@@ -198,15 +216,16 @@ integration("AX Session durable ownership", () => {
             sha256: createHash("sha256").update(rollout).digest("hex"), content: rollout.toString("base64"),
           }],
         }));
-      } else if (file.startsWith(`${appRunning.execution.directory}/private/`)) {
+      } else if (file === `${appRunning.execution.directory}/private/.codex/auth.json`) yield refreshedAuth;
+      else if (file.startsWith(`${appRunning.execution.directory}/private/`)) {
         throw Object.assign(new Error("No cached credential file"), { code: 5 });
-      } else yield* g.guest.readFile(ref, file, signal);
+      } else yield* originalReadFile(ref, file, signal);
     });
     const deleteTask = vi.fn();
     const service = new AxOAuthSessions({
-      db: first, store: f.store, guest: { ...g.guest, readFile }, client: { deleteTask } as unknown as AxClient,
+      db: first, store: f.store, guest: g.guest, client: { deleteTask } as unknown as AxClient,
       substrate: { getActor: vi.fn().mockResolvedValue({ metadata: { ...bound.task, uid: bound.actorUid } }) },
-      config: { gitlabUserTokenEncryptionKey: archiveKey.toString("base64") } as AppConfig, delivery: copilotDelivery(f.store),
+      config: { credentialsRoot, gitlabUserTokenEncryptionKey: archiveKey.toString("base64") } as AppConfig, delivery: copilotDelivery(f.store),
     });
     await first.axSessionRuntime.update({ where: { sessionId: f.session.id }, data: { runClaimUntil: new Date(0) } });
     expect(await service.reconcile()).toEqual({ cleaned: 0, retained: 1 });
@@ -221,7 +240,7 @@ integration("AX Session durable ownership", () => {
     expect(await confirmedAxHistoryArchive(first, archiveProof)).toBe(true);
     const archive = await first.axSessionHistoryArchive.findUnique({ where: { bindingKey: axHistoryArchiveKey(binding) } });
     expect(archive).toMatchObject({ executionId, status: "resumed" });
-    expect(readFile.mock.calls.every(([ref]) => ref.name === bound.task.name && ref.atespace === bound.task.atespace)).toBe(true);
+    expect(guestReadFile.mock.calls.every(([ref]) => ref.name === bound.task.name && ref.atespace === bound.task.atespace)).toBe(true);
     const retired: AxSessionCheckpoint = { ...stopped, revision: 7, credentialGuest: { ...stopped.credentialGuest!, phase: "retired" } };
     await expect(checkpointAxSessionRuntime(first, { ...cleanupOwner, checkpoint: {
       ...retired, credentialGuest: { ...retired.credentialGuest!, actorUid: "4a78f1fc-2302-43e2-ad7b-9806ab7477c1" },
@@ -229,12 +248,10 @@ integration("AX Session durable ownership", () => {
     await expect(checkpointAxSessionRuntime(first, {
       ...cleanupOwner, checkpoint: { ...retired, phase: "starting" },
     })).rejects.toThrow("startup is closed or expired");
-    const cleanupReservation = { ...reservation, runOwner: cleanupOwner.runOwner };
-    await expect(releaseAxCredentialReservation(first, cleanupReservation)).rejects.toThrow("refresh has not completed");
-    expect(await writeAxReservedCredential(first, cleanupReservation, syncCredential)).toBe("written");
-    expect(await writeAxReservedCredential(first, cleanupReservation, syncCredential)).toBe("already-completed");
-    expect(syncCredential).toHaveBeenCalledTimes(1);
-    await releaseAxCredentialReservation(first, cleanupReservation);
+    expect(await readFile(authFile)).toEqual(refreshedAuth);
+    expect(await first.axCredentialReservation.count({ where: { attemptId: executionId } })).toBe(0);
+    expect(syncCredential).not.toHaveBeenCalled();
+
     await checkpointAxSessionRuntime(first, { ...cleanupOwner, checkpoint: retired });
     await completeAxUnstartedSessionCleanup(first, { ...cleanupOwner, checkpoint: retired });
     expect(await first.axSessionRuntime.count()).toBe(0);
