@@ -489,15 +489,14 @@ describe("L3a 路径 1~5 × enforce 命中：只挂解析出的那一条凭证�
     expect(mounts).not.toContainEqual(expect.objectContaining({ destination: "/run/secrets/opencode" }));
     expect(promptCall(runner)!.env.CLAUDE_CONFIG_DIR).toBeUndefined();
 
-    // P2-8 修订要求（正向边界）：enforce + 非 retained → 读的是凭证目录，不是全局。
+    // The history reader uses the same scoped directory for the saved credential.
     const historyDir = codexHistoryDirForTask(baseConfig(), task);
     expect(historyDir).toBe(`/opt/fe-agent/credentials/${CREDENTIAL_ID}`);
     expect(historyDir).not.toBe("/run/secrets/codex-home");
-    // retained（containerId 非空）仍回落全局：那类容器三目录全挂。
     expect(codexHistoryDirForTask(
       baseConfig(),
       { ...task, containerId: "ci-agent-mr-123-45" },
-    )).toBe("/run/secrets/codex-home");
+    )).toBe(historyDir);
   });
 
   it("path 3 session attach：临时容器只挂该凭证目录，credential_used 记 project 层", async () => {

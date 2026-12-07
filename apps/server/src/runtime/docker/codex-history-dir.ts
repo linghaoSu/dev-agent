@@ -75,13 +75,8 @@ export async function resolveCodexHistoryDir(
 }
 
 /**
- * 按落盘事实重建目录，仅供没有 injection 对象的历史只读路径使用。
- *
- * 这是重建、不是事实：当时若走 fail-open 或 copilot 路由，实际挂载可能是别的目录，
- * 此处会读空。读空优于读全局目录——后者会跨凭证泄露会话历史。
- *
- * `retained`（任务跑在留存的 MR 容器里）必须与运行时同一判据：这类容器在 enforce 下
- * 仍三目录全挂，rollout 落在全局 CODEX_HOME，按 credentialId 去读只会恒空。
+ * Reconstruct the read-only history location from the saved task's attribution.
+ * Only tasks recorded without a credential ID use the legacy history location.
  */
 export function codexHistoryDirForTask(
   config: Pick<AppConfig, "credentialsRoot" | "codexHome">,
@@ -90,11 +85,7 @@ export function codexHistoryDirForTask(
   const resolved = providerResolvedFromTask(task);
   const credentialId = resolved?.credentialId;
   if (resolved?.gateway === "codex-apikey") return undefined;
-  if (task.containerId) {
-    return config.codexHome;
-  }
   if (!credentialId) {
-    // 早期闸门 fail-open 落下的历史任务、denied、切 enforce 之前的旧任务：容器当时挂的就是全局目录。
     return config.codexHome;
   }
   try {
