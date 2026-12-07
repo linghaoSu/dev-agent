@@ -108,7 +108,12 @@ export function defineDependencyStoreContract({
       await store.replaceDependencySymbolUsage(60, [row], { symbolStatus: "ok", symbolSha: "c".repeat(40), symbolScannedAt: scannedAt });
       expect(await store.listDependencySymbolUsage({ packageName: "@acme/ui" })).toEqual([row]);
       expect(await store.getDependencyScanProject(60)).toMatchObject({ symbolStatus: "ok", symbolSha: "c".repeat(40), symbolScannedAt: scannedAt });
-      await store.replaceDependencySymbolUsage(60, [], { symbolStatus: "ok", symbolSha: "d".repeat(40), symbolScannedAt: scannedAt });
+      await store.updateDependencyScanProject(60, { manifestSha: "d".repeat(40) });
+      const replacement = { symbolStatus: "ok" as const, symbolSha: "d".repeat(40), symbolScannedAt: scannedAt };
+      expect(await store.replaceDependencySymbolUsage(60, [], replacement, { expectedManifestSha: "a".repeat(40) })).toBe(false);
+      expect(await store.listDependencySymbolUsage({ consumerProjectId: 60 })).toEqual([row]);
+      expect(await store.getDependencyScanProject(60)).toMatchObject({ symbolSha: "c".repeat(40) });
+      expect(await store.replaceDependencySymbolUsage(60, [], replacement, { expectedManifestSha: "d".repeat(40) })).toBe(true);
       expect(await store.listDependencySymbolUsage({ consumerProjectId: 60 })).toEqual([]);
     });
 

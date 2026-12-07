@@ -81,12 +81,13 @@ export interface DependencyStore {
   listProjectPackages(filter?: { projectId?: number }): Promise<ProjectPackageRecord[]>;
   listProjectDependencies(filter: { consumerProjectId?: number; providerProjectId?: number }): Promise<ProjectDependencyRecord[]>;
   listApiSchemaRoots(filter?: { projectId?: number }): Promise<ApiSchemaRootRecord[]>;
-  /** One transaction: the consumer's usage rows replaced, and its symbol scan state set (§2.5.3). */
+  /** Replace the consumer's usage and scan state together while the expected manifest revision still matches. */
   replaceDependencySymbolUsage(
     consumerProjectId: number,
     rows: readonly DependencySymbolUsageRecord[],
     scan: { symbolStatus: "ok"; symbolSha: string; symbolScannedAt: string },
-  ): Promise<void>;
+    guard?: { expectedManifestSha: string | null },
+  ): Promise<boolean>;
   listDependencySymbolUsage(filter: { consumerProjectId?: number; packageName?: string }): Promise<DependencySymbolUsageRecord[]>;
   /** §2.5.4: one result per (project, base, head); a later call for the same pair replaces it. */
   saveExportChangeSet(input: Omit<ExportChangeSetRecord, "id" | "computedAt">): Promise<ExportChangeSetRecord>;
@@ -258,11 +259,15 @@ export class InMemoryDependencyTables implements DependencyStore {
     consumerProjectId: number,
     rows: readonly DependencySymbolUsageRecord[],
     scan: { symbolStatus: "ok"; symbolSha: string; symbolScannedAt: string },
-  ): Promise<void> {
+    guard?: { expectedManifestSha: string | null },
+  ): Promise<boolean> {
+    const project = this.scans.get(consumerProjectId);
+    if (guard && (!project || project.manifestSha !== guard.expectedManifestSha)) return false;
     this.symbolUsage = this.symbolUsage
       .filter((row) => row.consumerProjectId !== consumerProjectId)
       .concat(rows.map((row) => structuredClone({ ...row, consumerProjectId })));
     await this.updateDependencyScanProject(consumerProjectId, scan);
+    return true;
   }
 
   async pruneDependencyScope(keep: { projectIds: readonly number[]; consumerProjectIds: readonly number[] }): Promise<number> {
