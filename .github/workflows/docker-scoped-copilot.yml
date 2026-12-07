@@ -6,6 +6,8 @@ on:
       - '.github/workflows/docker-scoped-copilot.yml'
       - 'fixtures/docker-scoped-copilot/**'
       - 'fixtures/docker-issue-plan/gitlab.mts'
+      - 'docker/runner-agent-addons.Dockerfile'
+      - 'docker/agent-addons/**'
       - 'apps/server/src/app.ts'
       - 'apps/server/src/config.ts'
       - 'apps/server/src/credential-*.ts'
@@ -40,7 +42,11 @@ concurrency:
 jobs:
   docker-scoped-copilot:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        entry: [fixture, stock-review]
     env:
       FIXTURE_RUNNER_IMAGE: ghcr.io/linghaosu/dev-agent-runner@sha256:b6ae2d30ccf98c01087ed6c9d719ea61638cf755938dfffc3e190c1d38226add
     services:
@@ -69,13 +75,37 @@ jobs:
           pnpm --filter @ci-agent/server prisma:generate
           pnpm --filter @ci-agent/server exec prisma migrate deploy
           docker pull --platform linux/amd64 "$FIXTURE_RUNNER_IMAGE"
+      - name: Build the fixture executable image
+        if: matrix.entry == 'fixture'
+        run: |
           docker build --network none --build-arg "BASE=$FIXTURE_RUNNER_IMAGE" -t scoped-copilot:fixture -f - fixtures/docker-scoped-copilot <<'DOCKERFILE'
           ARG BASE
           FROM ${BASE}
           COPY --chmod=0755 claude.mjs /opt/scoped-copilot-fixture/claude.mjs
           DOCKERFILE
           echo "SCOPED_COPILOT_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' scoped-copilot:fixture)" >> "$GITHUB_ENV"
+      - name: Build the pinned stock Claude add-on
+        if: matrix.entry == 'stock-review'
+        run: |
+          docker build --platform linux/amd64 --target claude --build-arg "PUBLIC_RUNNER_IMAGE=$FIXTURE_RUNNER_IMAGE" \
+            -t scoped-copilot:stock-addon -f docker/runner-agent-addons.Dockerfile .
+          docker build --network none -t scoped-copilot:stock-review -f - fixtures/docker-scoped-copilot <<'DOCKERFILE'
+          FROM scoped-copilot:stock-addon
+          ENV DISABLE_NONESSENTIAL_TRAFFIC=1 ENABLE_TOOL_SEARCH=false
+          DOCKERFILE
+          echo "SCOPED_COPILOT_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' scoped-copilot:stock-review)" >> "$GITHUB_ENV"
       - name: Exercise signed-in task and terminal launches with legacy auth off
+        if: matrix.entry == 'fixture'
         env:
           DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
         run: pnpm exec tsx fixtures/docker-scoped-copilot/verify.mts
+      - name: Run an ordinary review with stock Claude inside an internal network
+        if: matrix.entry == 'stock-review'
+        env:
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+        run: |
+          export SCOPED_COPILOT_STOCK_NETWORK="scoped-copilot-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker network create --driver bridge --internal "$SCOPED_COPILOT_STOCK_NETWORK"
+          trap 'docker network rm "$SCOPED_COPILOT_STOCK_NETWORK"' EXIT
+          export SCOPED_COPILOT_STOCK_GATEWAY="$(docker network inspect --format '{{ (index .IPAM.Config 0).Gateway }}' "$SCOPED_COPILOT_STOCK_NETWORK")"
+          pnpm exec tsx fixtures/docker-scoped-copilot/verify.mts --stock-review
