@@ -238,7 +238,7 @@ export async function verifyHostedWebtty(input: {
     credentialDelivery: delivery, launchGate: createTaskLaunchGate(gates) });
   app.log.level = "silent"; // OAuth callback query parameters never enter hosted job output.
   const sockets: ReturnType<typeof openSocket>[] = [];
-  let opened: { id: string; createdAt: Date } | undefined;
+  let opened: { id: string; gitlabUserId: number; createdAt: Date } | undefined;
   let expectedExit: { processId: string; task: { name: string; atespace: string } } | undefined;
   let wireBeforeInput: Partial<Record<(typeof wireCounters)[number], number>> | undefined;
   async function inspectModelWire() {
@@ -290,6 +290,33 @@ export async function verifyHostedWebtty(input: {
       write.state = "failed";
       throw error;
     }
+  };
+  const getProcess = backend.worker.guest.getProcess.bind(backend.worker.guest);
+  type WrapperExit = { exitCode?: number; supervisorPhase?: string; hasStderr: boolean };
+  let wrapperExit: WrapperExit | undefined;
+  backend.worker.guest.getProcess = async (...args: Parameters<typeof getProcess>) => {
+    const result = await getProcess(...args);
+    const [ref] = args;
+    const command = result.command;
+    if (wrapperExit || !opened || ref.name !== axSessionSandboxName(opened.id, opened.gitlabUserId)
+      || result.state !== "PROCESS_STATE_EXITED" || command?.[1] !== "/opt/ci-agent/ax-execute.mjs"
+      || !command[3]?.endsWith("/" + axSessionExecutionId(opened.id, opened.gitlabUserId, "agent"))) return result;
+
+    // The product may delete the Actor after this read. Capture only the
+    // fixed supervisor phase from the exact sealed wrapper before that happens.
+    const receipt: WrapperExit = { exitCode: result.exitCode, hasStderr: false };
+    wrapperExit = receipt;
+    try {
+      let stderr = "";
+      for await (const chunk of backend.worker.guest.readFile(ref, command[3] + "/stderr.log", AbortSignal.timeout(2_000))) {
+        receipt.hasStderr ||= chunk.length > 0;
+        stderr += chunk.toString("utf8");
+        if (stderr.length > 8192) break;
+      }
+      const phase = /^AX Codex session supervisor failed phase=([a-z-]+)$/m.exec(stderr)?.[1];
+      if (phase) receipt.supervisorPhase = pickPhase(phase, supervisorPhases);
+    } catch { /* An unavailable receipt does not change the wrapper result. */ }
+    return result;
   };
   const deleteTask = backend.worker.client.deleteTask.bind(backend.worker.client);
   const suspendTask = backend.worker.client.suspendTask.bind(backend.worker.client);
@@ -759,6 +786,7 @@ export async function verifyHostedWebtty(input: {
           nativePidBound: Boolean(checkpoint?.terminalPty?.binding.native.pid),
           geometryConfirmed: checkpoint?.terminalPty?.resize?.phase === "confirmed",
           supervisorPhase,
+          wrapperExit,
           projected,
         }));
       } catch {
@@ -768,6 +796,7 @@ export async function verifyHostedWebtty(input: {
     throw error;
   } finally {
     backend.worker.client.deleteTask = deleteTask;
+    backend.worker.guest.getProcess = getProcess;
     backend.worker.guest.stopProcess = stopProcess;
     backend.worker.guest.writeProcessInput = writeProcessInput;
     backend.worker.client.suspendTask = suspendTask;
