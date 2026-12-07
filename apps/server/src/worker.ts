@@ -1479,7 +1479,7 @@ export class Worker {
           ...providerConfigInput(
             this.config,
             () => this.copilotBearerUsable(),
-            () => this.copilotCatalogIds(routableCredential?.credentialId),
+            () => this.copilotCatalog(routableCredential?.credentialId),
             { store: this.store },
           ),
           // 2.9: a rollout AX run calls back through PUBLIC_BASE_URL (Copilot and gateway proxies alike).
@@ -1735,7 +1735,7 @@ export class Worker {
                 providerConfigInput(
                   this.config,
                   () => this.copilotBearerUsable(),
-                  () => this.copilotCatalogIds(),
+                  () => this.copilotCatalog(),
                   { store: this.store },
                 ),
                 executionTask.agent,
@@ -1941,12 +1941,13 @@ export class Worker {
           state.persistRedactor,
         );
         await this.assertCredentialResolutionStillUsable(executionTask, routableCredential);
-        // Custom providers authenticate through the task-scoped provider env
-        // above, not the agent's native credential store. Running the native
-        // check here rejects valid launches such as opencode with an empty
-        // auth.json before the injected provider can make its first request.
+        // Gateway credentials are selected and delivered above. Codex's `login status`
+        // checks its native login store and cannot verify Copilot's Responses bearer.
+        // Only skip it when the Copilot injection survived the native fallback path.
+        const codexCopilotProxy = runnerOptions.agent === "codex" && providerLaunch.resolved.provider === "copilot"
+          && providerInjection.proxyTokenEnvKey !== undefined;
         // AX has no local auth probe container; the sandbox launch checks its own credential.
-        if (!ax && providerLaunch.resolved.provider !== "custom") {
+        if (!ax && providerLaunch.resolved.provider !== "custom" && !codexCopilotProxy) {
           // A disposable Codex OAuth status check only reads the login. Leave setup that
           // writes into CODEX_HOME to the actual agent run.
           const readOnlyCodexStatus = runnerOptions.agent === "codex" && injection.method === "oauth"
@@ -3208,7 +3209,7 @@ export class Worker {
    * disconnect performed by the API process against the shared directory.
    */
   /**
-   * Copilot's catalog ids for the launch preflight, or `undefined` when the
+   * Copilot's catalog for the launch preflight, or `undefined` when the
    * catalog cannot be read. Failures resolve rather than throw: an unreachable
    * GitHub must not block a launch whose model was fine yesterday.
    */
@@ -3219,14 +3220,14 @@ export class Worker {
     );
   }
 
-  private async copilotCatalogIds(credentialId?: string): Promise<string[] | undefined> {
+  private async copilotCatalog(credentialId?: string) {
     // Held so the account-scoped catalog TTL survives across task starts.
     this.catalogManager ??= new CopilotAuthManager({
       dir: this.config.providerAuthDir,
       store: this.store,
       encryptionKey: parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey),
     });
-    return this.catalogManager.catalogIdsForLaunch(credentialId);
+    return this.catalogManager.catalogForLaunch(credentialId);
   }
 
   private async copilotBearerUsable(): Promise<CopilotBearerCheck> {

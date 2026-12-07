@@ -451,7 +451,9 @@ describe("#82 !121 R2：交互会话的每任务代理令牌", () => {
       }
       expect(authorization).toBe("Bearer synthetic-scoped-bearer");
       if (url === `${COPILOT_API_BASE}/models`) {
-        return Response.json({ data: [...copilotModelsForAgent("codex"), ...copilotModelsForAgent("claude")].map(id => ({ id })) });
+        const codex = copilotModelsForAgent("codex").map(id => ({ id, supported_endpoints: ["/v1/responses"] }));
+        const claude = copilotModelsForAgent("claude").map(id => ({ id }));
+        return Response.json({ data: [...codex, ...claude] });
       }
       expect([`${COPILOT_API_BASE}/v1/responses`, `${COPILOT_API_BASE}/v1/messages`]).toContain(url);
       return Response.json({ reply: "synthetic-scoped-response" });

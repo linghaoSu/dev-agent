@@ -414,7 +414,7 @@ describe("provider selection and per-launch injection", () => {
     expect(injection.codexConfigOverrides).toContain(
       "model_providers.ci_agent_copilot.base_url=http://server.internal:8787/proxy/copilot",
     );
-    expect(injection.codexConfigOverrides).toContain("model_providers.ci_agent_copilot.wire_api=chat");
+    expect(injection.codexConfigOverrides).toContain("model_providers.ci_agent_copilot.wire_api=responses");
 
     // The selection is a flag file only; no CLI config file is ever written.
     const command = buildRunnerCommand({
@@ -1382,8 +1382,8 @@ describe("provider selection and per-launch injection", () => {
     const fetcher = githubFetcher({ "/models": () => Response.json({ data }) });
     const manager = new CopilotAuthManager({ dir: dirs().providerAuthDir, fetcher });
     await connectCopilot(dirs().providerAuthDir);
-    await expect(manager.catalogIdsForLaunch()).resolves.toEqual([]);
-    await expect(manager.catalogIdsForLaunch()).resolves.toEqual([]);
+    await expect(manager.catalogForLaunch()).resolves.toEqual([]);
+    await expect(manager.catalogForLaunch()).resolves.toEqual([]);
     expect(catalogCalls(fetcher)).toBe(1);
   });
 
@@ -1393,7 +1393,7 @@ describe("provider selection and per-launch injection", () => {
       fetcher: githubFetcher({ "/models": () => new Response("{}", { status: 503 }) }),
     });
     await connectCopilot(dirs().providerAuthDir);
-    await expect(manager.catalogIdsForLaunch()).resolves.toBeUndefined();
+    await expect(manager.catalogForLaunch()).resolves.toBeUndefined();
   });
 
   it("reads the full explicit request from the task payload channel", () => {
@@ -2004,8 +2004,36 @@ async function createHarness(
 }
 
 describe("copilot catalog preflight and reasoning effort", () => {
+  it("pins a scoped Codex model to its advertised Responses route", async () => {
+    const model = "gpt-5.2-codex";
+    const input = configInput({ taskProxyTokenExpected: true,
+      copilotCatalog: async () => [{ id: model, supportedEndpoints: ["/v1/responses"] }] });
+    const launch = await providerLaunchForResolved(input, {
+      credentialId: "scoped-copilot", agent: "codex", method: "copilot", modelMapping: { model },
+    });
+    expect(launch.model).toBe(model);
+    expect(launch.injection.codexConfigOverrides).toContain("model_providers.ci_agent_copilot.wire_api=responses");
+    expect(launch.injection.codexConfigOverrides).toContain(
+      "model_providers.ci_agent_copilot.base_url=http://server.internal:8787/proxy/copilot/v1",
+    );
+  });
+
+  it.each([
+    { id: "gpt-4.1", supportedEndpoints: ["/chat/completions"] },
+    { id: "gpt-4" },
+  ])("refuses a bound Chat model $id even when another Responses model is available", async (catalogModel) => {
+    const model = catalogModel.id;
+    const input = configInput({ taskProxyTokenExpected: true, copilotCatalog: async () => [
+      catalogModel,
+      { id: "gpt-5.2-codex", supportedEndpoints: ["/responses"] },
+    ] });
+    await expect(providerLaunchForResolved(input, {
+      credentialId: "scoped-copilot", agent: "codex", method: "copilot", modelMapping: { model },
+    })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining(`${model} 不提供 Responses 接口`) });
+  });
+
   it.each(["codex", "claude"] as const)("rejects an empty catalog on the legacy %s launch path", async (agent) => {
-    const input = configInput({ copilotCatalogIds: async () => [] });
+    const input = configInput({ copilotCatalog: async () => [] });
     await connectCopilot(input.providerAuthDir!);
     await seedProviderSelection(input, agent, "copilot");
     await expect(providerLaunchForAgent(input, agent)).rejects.toMatchObject({
@@ -2015,7 +2043,7 @@ describe("copilot catalog preflight and reasoning effort", () => {
 
   it("refuses a launch whose copilot model is absent from the catalog, and names alternatives", async () => {
     const input = configInput({
-      copilotCatalogIds: async () => ["gpt-4.1", "claude-sonnet-4.5", "claude-opus-4.5", "claude-haiku-4.5"],
+      copilotCatalog: async () => ["gpt-4.1", "claude-sonnet-4.5", "claude-opus-4.5", "claude-haiku-4.5"].map(id => ({ id })),
     });
     await connectCopilot(input.providerAuthDir!);
     await seedProviderSelection(input, "claude", "copilot");
@@ -2036,7 +2064,7 @@ describe("copilot catalog preflight and reasoning effort", () => {
   });
 
   it("skips validation when the catalog is unavailable rather than blocking the task", async () => {
-    const input = configInput({ copilotCatalogIds: async () => undefined });
+    const input = configInput({ copilotCatalog: async () => undefined });
     await connectCopilot(input.providerAuthDir!);
     await seedProviderSelection(input, "codex", "copilot");
     await setCopilotModelSelection(input, "codex", { model: "gpt-9-unlisted" });
