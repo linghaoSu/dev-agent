@@ -13,7 +13,7 @@ import { axSessionCredentialGuestName, axSessionExecutionId, checkpointAxSession
 type Claim = { taskId: string; sessionId: string; gitlabUserId: number; runOwner: string };
 type CredentialGuest = NonNullable<AxSessionCheckpoint["credentialGuest"]>;
 export type AxCredentialGuestStartupPhase = "credential_guest_plan" | "credential_guest_ensure" |
-  "credential_guest_ready" | "credential_guest_actor" | "credential_guest_bind";
+  "credential_guest_resume" | "credential_guest_ready" | "credential_guest_actor" | "credential_guest_bind";
 type MeasureCredentialGuest = <T>(phase: AxCredentialGuestStartupPhase, operation: () => Promise<T>) => Promise<T>;
 
 export function assertAxCredentialGuestTask(task: AxTask, paired: CredentialGuest, workerOptIn?: string) {
@@ -29,7 +29,7 @@ export function assertAxCredentialGuestTask(task: AxTask, paired: CredentialGues
 export async function prepareAxCredentialGuest(input: {
   db: PrismaClient;
   claim: Claim;
-  client: Pick<AxClient, "ensureTask" | "getTask" | "waitForReady">;
+  client: Pick<AxClient, "ensureTask" | "getTask" | "resumeTask" | "waitForReady">;
   substrate: Pick<AxSubstrateReader, "getActor">;
   image: string;
   resources?: AxTask["spec"]["resources"];
@@ -65,14 +65,22 @@ export async function prepareAxCredentialGuest(input: {
     spec: { image: paired.image, command: ["sleep", "infinity"], debug: true,
       ...(input.resources ? { resources: input.resources } : {}), ...(workerOptIn ? { workerOptIn } : {}) },
   };
-  await measure("credential_guest_ensure", async () => {
+  const existing = await measure("credential_guest_ensure", async () => {
     // Earlier checkpoints retain their exact name for reads and retirement.
     const existing = paired.phase === "planned" && task.name === name
       ? await client.ensureTask(specification) : await client.getTask(task, signal);
     if (!existing) throw new Error("AX Session credential Guest is missing");
     assertAxCredentialGuestTask(existing, paired, workerOptIn);
+    return existing;
   });
   if (paired.phase === "planned") {
+    if (task.name === name && existing.status?.phase === "Suspended") {
+      await measure("credential_guest_resume", async () => {
+        if (!isDeepStrictEqual(await readOwned(), checkpoint)) throw new Error("AX Session credential Guest checkpoint changed");
+        const resumed = await client.resumeTask(task, { timeoutMs: input.timeoutMs, signal });
+        assertAxCredentialGuestTask(resumed, paired, workerOptIn);
+      });
+    }
     await measure("credential_guest_ready", async () => {
       const ready = await client.waitForReady(task, { timeoutMs: input.timeoutMs, signal });
       assertAxCredentialGuestTask(ready, paired, workerOptIn);

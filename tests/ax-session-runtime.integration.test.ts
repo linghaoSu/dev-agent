@@ -138,19 +138,24 @@ integration("AX Session durable ownership", () => {
       expect(spec.spec.workspaces).toBeUndefined();
       const runtime = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
       expect(readAxSessionCheckpoint(runtime.checkpointJson)).toEqual(planned);
-      return spec;
+      return { ...spec, status: { phase: "Suspended" } };
     });
     const getExisting = vi.fn(async () => ensureTask.mock.calls[0]?.[0]);
-    const waitReady = vi.fn(async () => ensureTask.mock.calls[0]![0]);
+    const resumeTask = vi.fn(async () => ({ ...ensureTask.mock.calls[0]![0], status: { phase: "Running" } }));
+    const waitReady = vi.fn(async () => {
+      expect(resumeTask).toHaveBeenCalledOnce();
+      return { ...ensureTask.mock.calls[0]![0], status: { phase: "Running" } };
+    });
     const provisionActor = vi.fn().mockResolvedValue({ metadata: { ...credentialGuest.task, uid: actorUid } });
     const provision = { db: first, claim: owner, image: credentialGuest.image, client: {
-      ensureTask, getTask: getExisting, waitForReady: waitReady,
+      ensureTask, getTask: getExisting, resumeTask, waitForReady: waitReady,
     }, substrate: { getActor: provisionActor }, timeoutMs: 10_000, signal: new AbortController().signal };
     const ready = await prepareAxCredentialGuest(provision);
     const bound = ready.credentialGuest!;
     expect(bound).toEqual({ ...credentialGuest, phase: "ready", actorUid });
     expect(await prepareAxCredentialGuest(provision)).toEqual(ready);
     expect(ensureTask).toHaveBeenCalledTimes(1);
+    expect(resumeTask).toHaveBeenCalledExactlyOnceWith(credentialGuest.task, { timeoutMs: 10_000, signal: provision.signal });
     provisionActor.mockResolvedValueOnce({ metadata: { ...credentialGuest.task, uid: "4a78f1fc-2302-43e2-ad7b-9806ab7477c1" } });
     await expect(prepareAxCredentialGuest(provision)).rejects.toThrow("Actor is unconfirmed");
     const task = (await f.store.getTask(f.task.id))!;
@@ -452,6 +457,7 @@ integration("AX Session durable ownership", () => {
     const client = {
       ensureTask: vi.fn(async (task: AxTask) => { live.set(task.metadata.name, task); return task; }),
       waitForReady: vi.fn(async (ref: typeof credentialRoute) => live.get(ref.name)!),
+      resumeTask: vi.fn(async (ref: typeof credentialRoute) => live.get(ref.name)!),
       getTask: vi.fn(async (ref: typeof credentialRoute) => live.get(ref.name)),
       deleteTask: vi.fn(async (ref: typeof credentialRoute) => { live.delete(ref.name); }),
     };
