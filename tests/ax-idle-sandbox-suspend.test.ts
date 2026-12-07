@@ -119,7 +119,8 @@ describe("AX idle suspend and retirement of a route-only Task", () => {
 
     await suspendIdleAxTaskSandboxes(f.db, f.client, { ...f.window, settled: new Set() });
 
-    expect(f.client.deleteTask).toHaveBeenCalledExactlyOnceWith(f.ref);
+    expect(f.client.deleteTask).toHaveBeenCalledOnce();
+    expect(f.client.deleteTask).toHaveBeenCalledWith(f.ref);
     expect(f.client.suspendTask).not.toHaveBeenCalled();
     expect(f.bag.row.payloadJson).not.toHaveProperty("runnerSandbox");
   });
