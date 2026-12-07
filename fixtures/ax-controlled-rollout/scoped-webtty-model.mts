@@ -1,7 +1,4 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
-import { createServer, request } from "node:http";
-import { BlockList, isIPv4 } from "node:net";
 import { COPILOT_API_BASE } from "../../apps/server/src/provider-auth.ts";
 import { copilotModelsForAgent } from "../../apps/server/src/provider-config.ts";
 import { fixtureToolStream, stream } from "./native-wire.mjs";
@@ -12,35 +9,6 @@ export const syntheticGithubIdentity = "fixture-webtty-github-scope";
 const bearer = "fixture-webtty-copilot-bearer";
 const gitCall = "call_fixture_oauth_git";
 const gitOutput = "AX_GIT_OPERATION_COMPLETED";
-
-/** Use the same disposable kind host boundary as the Issue/AX fixtures. */
-export async function exposeWebttyGitLab(upstream: string, host: string) {
-  const addresses = new BlockList();
-  addresses.addSubnet("10.0.0.0", 8);
-  addresses.addSubnet("172.16.0.0", 12);
-  addresses.addSubnet("192.168.0.0", 16);
-  assert(isIPv4(host) && addresses.check(host));
-  assert.equal(new URL(upstream).hostname, "127.0.0.1");
-  const server = createServer((incoming, reply) => {
-    if (!incoming.url?.startsWith("/") || incoming.url.startsWith("//")) return reply.writeHead(400).end();
-    const target = new URL(upstream);
-    const forwarded = request({ hostname: target.hostname, port: target.port, path: incoming.url,
-      method: incoming.method, timeout: 10_000,
-      headers: { ...incoming.headers, host: target.host, "x-ci-agent-fixture-callback": host } }, response => {
-      reply.writeHead(response.statusCode ?? 502, response.headers);
-      response.pipe(reply);
-    });
-    forwarded.on("error", () => reply.destroy());
-    forwarded.on("timeout", () => forwarded.destroy());
-    incoming.on("error", () => forwarded.destroy());
-    incoming.pipe(forwarded);
-  });
-  server.listen(0, host);
-  await once(server, "listening");
-  const address = server.address();
-  assert(address && typeof address === "object");
-  return { origin: `http://${host}:${address.port}`, close: () => new Promise<void>(resolve => server.close(() => resolve())) };
-}
 
 export function scopedWebttyModel() {
   let requests = 0, completed = 0;

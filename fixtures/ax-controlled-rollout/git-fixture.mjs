@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { createServer } from "node:http";
+import { createServer, request as forwardRequest } from "node:http";
 import { basename, join } from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
 
@@ -83,6 +83,12 @@ const refreshedAccessTokens = new Map();
 const gitRotationReceipt = { fetched: 0, pushed: 0 };
 let accessRevoked = false;
 let latestOwnerAccess;
+let sessionBackends;
+const sessionBridgeHost = process.env.FIXTURE_SESSION_BRIDGE_HOST;
+const loopback = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+const modelRoutes = new Set(["/proxy/copilot/models", "/proxy/copilot/v1/models",
+  "/proxy/copilot/responses", "/proxy/copilot/v1/responses"]);
+const isPort = value => Number.isInteger(value) && value > 1024 && value <= 65535;
 const reviewNoteReceipt = { count: 0, taskLink: null, completed: false };
 const oauthJson = (reply, status, value) =>
   reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
@@ -90,6 +96,33 @@ const oauthJson = (reply, status, value) =>
 createServer(async (request, reply) => {
   const url = new URL(request.url, origin);
   if (process.env.FIXTURE_NATIVE_WEBTTY === "1") {
+    if (request.method === "POST" && url.pathname === "/fixture/session-backends") {
+      if (!sessionBridgeHost || !loopback.has(request.socket.remoteAddress) || sessionBackends) return reply.writeHead(403).end();
+      let data = "";
+      for await (const chunk of request) {
+        data += chunk;
+        if (data.length > 128) return reply.writeHead(413).end();
+      }
+      let proposed;
+      try { proposed = JSON.parse(data); } catch { return reply.writeHead(400).end(); }
+      if (!isPort(proposed?.git) || !isPort(proposed?.model) || proposed.git === proposed.model) return reply.writeHead(400).end();
+      sessionBackends = proposed;
+      return reply.writeHead(204).end();
+    }
+    const gitExchange = request.method === "GET" && url.pathname === "/proxy/git-credential" && !url.search;
+    const modelExchange = ["GET", "POST"].includes(request.method) && modelRoutes.has(url.pathname);
+    if (sessionBackends && (gitExchange || modelExchange)) {
+      const forward = forwardRequest({ hostname: sessionBridgeHost, port: gitExchange ? sessionBackends.git : sessionBackends.model,
+        method: request.method, path: url.pathname + url.search, timeout: 30_000, headers: request.headers }, upstream => {
+        reply.writeHead(upstream.statusCode ?? 502, upstream.headers);
+        upstream.pipe(reply);
+      });
+      forward.on("error", () => reply.destroy());
+      forward.on("timeout", () => forward.destroy());
+      request.on("error", () => forward.destroy());
+      request.pipe(forward);
+      return;
+    }
     if (request.method === "POST" && /^\/api\/v4\/projects\/123\/merge_requests\/[12]\/notes$/.test(url.pathname)) {
       if (request.headers["private-token"] !== "synthetic-gitlab-key") return reply.writeHead(403).end();
       let bytes = 0;
@@ -130,9 +163,7 @@ createServer(async (request, reply) => {
       const callback = new URL(url.searchParams.get("redirect_uri") ?? origin);
       const challenge = url.searchParams.get("code_challenge");
       const state = url.searchParams.get("state");
-      const callbackHost = callback.hostname === "127.0.0.1" ||
-        (/^(10[.]|172[.](1[6-9]|2[0-9]|3[01])[.]|192[.]168[.])[0-9.]+$/.test(callback.hostname) &&
-          request.headers["x-ci-agent-fixture-callback"] === callback.hostname);
+      const callbackHost = callback.hostname === "127.0.0.1" || callback.hostname === sessionBridgeHost;
       if (!fixtureOauthUsers.has(username) || !callbackHost || callback.protocol !== "http:" ||
           callback.pathname !== "/api/auth/gitlab/callback" || !callback.port || callback.username || callback.password ||
           url.searchParams.get("client_id") !== "fixture-session-client" ||

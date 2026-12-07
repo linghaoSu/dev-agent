@@ -14,7 +14,7 @@ import { authorizeAxSessionModel } from "../../apps/server/src/http/route-access
 import { COPILOT_API_BASE, CopilotAuthManager } from "../../apps/server/src/provider-auth.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
 import { decrypt, encrypt, parseEncryptionKey } from "../../apps/server/src/token-cipher.ts";
-import { exposeWebttyGitLab, rotatedModelReply, rotatedModelRequest, scopedWebttyModel, syntheticGithubIdentity } from "./scoped-webtty-model.mts";
+import { rotatedModelReply, rotatedModelRequest, scopedWebttyModel, syntheticGithubIdentity } from "./scoped-webtty-model.mts";
 import { createCopilotRouteProbe, createCredentialAttributionResolver, createCredentialScopeGateRunner } from "../../apps/server/src/credential-gate.ts";
 import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
 import type { PrismaTaskStore } from "../../apps/server/src/prisma-store.ts";
@@ -232,10 +232,9 @@ export async function verifyHostedWebtty(input: {
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   assert.equal(process.env.KUBECTL_CONTEXT, "kind-ax-data-cache");
   assert.equal(new URL(input.hostGitLab).hostname, "127.0.0.1");
-  const host = process.env.AX_ISSUE_PLAN_HOST;
-  assert(host);
-  const fixtureGitLab = await exposeWebttyGitLab(input.hostGitLab, host);
-  const config = { ...input.config, publicBaseUrl: `http://${host}`, gitlabUrl: fixtureGitLab.origin,
+  const host = process.env.FIXTURE_SESSION_BRIDGE_HOST;
+  assert(host && /^(10[.]|172[.](1[6-9]|2[0-9]|3[01])[.]|192[.]168[.])[0-9.]+$/.test(host));
+  const config = { ...input.config, publicBaseUrl: `http://${host}`, gitlabUrl: input.hostGitLab,
     gitlabOAuthClientId: "fixture-session-client", gitlabOAuthClientSecret: "fixture-session-secret",
     providerProxyLegacyToken: false, providerProxyToken: undefined,
     claudeExecutable: "/fixture-claude-not-installed",
@@ -250,10 +249,10 @@ export async function verifyHostedWebtty(input: {
   const delivery = createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store, {
     authorizeAxSession: authorizeAxSessionModel(store, userAuth),
   }) });
-  const runtimeConfig = { ...config };
+  const runtimeConfig = { ...config, gitlabUrl: input.config.gitlabUrl, publicBaseUrl: input.config.gitlabUrl };
   const runtimeDeps = { db, client: backend.worker.client, guest: backend.worker.guest, store, delivery };
   const runtime = new AxOAuthSessions({ ...runtimeDeps, config: runtimeConfig });
-  const sessions = new SessionManager(store, config, runner, input.workspace,
+  const sessions = new SessionManager(store, runtimeConfig, runner, input.workspace,
     createCredentialAttributionResolver(gates), createCredentialScopeGateRunner(gates), delivery, runtime);
   const replica = new SessionManager(store, runtimeConfig, runner, input.workspace,
     undefined, undefined, delivery, new AxOAuthSessions({ ...runtimeDeps, config: runtimeConfig }));
@@ -363,9 +362,13 @@ export async function verifyHostedWebtty(input: {
     return deleteTask(...args);
   };
   try {
-    runtimeConfig.publicBaseUrl = await gitReplica.listen({ host, port: 0 });
+    const gitOrigin = await gitReplica.listen({ host, port: 0 });
     const origin = await app.listen({ host, port: 0 });
     config.publicBaseUrl = origin;
+    const registered = await fetch(`${input.hostGitLab}/fixture/session-backends`, { method: "POST",
+      body: JSON.stringify({ git: Number(new URL(gitOrigin).port), model: Number(new URL(origin).port) }),
+      signal: AbortSignal.timeout(5_000) });
+    assert.equal(registered.status, 204);
     const headers = { Origin: origin };
     const get = (url: string, cookie?: string) => fetch(new URL(url, origin), {
       redirect: "manual", headers: { ...headers, ...(cookie ? { Cookie: cookie } : {}) }, signal: AbortSignal.timeout(10_000),
@@ -924,7 +927,6 @@ export async function verifyHostedWebtty(input: {
     } finally {
       globalThis.fetch = fetchNetwork;
       await Promise.all([app.close(), gitReplica.close()]);
-      await fixtureGitLab.close();
     }
   }
 }
