@@ -104,7 +104,10 @@ export async function verifyStockTerminal(
           buffer.getLine(buffer.viewportY + line)?.translateToString(true) ?? "");
         const screen = lines.join("\n");
         const footerRow = lines.findIndex(line => inputFooter.test(line));
-        if (submitted && screen.includes(expected)) return resized ? "resized" : "fixed";
+        if (submitted && screen.includes(expected)) {
+          assert(handled.has("security"), "The stock terminal did not acknowledge the initial Claude security notice");
+          return resized ? "resized" : "fixed";
+        }
         if (/login method|sign in|use this api key/i.test(screen)) screens.add("authorization");
         if (/Claude Code/i.test(screen)) screens.add("claude");
         if (footerRow >= 0) screens.add("input-footer");
