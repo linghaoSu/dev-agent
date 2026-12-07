@@ -3557,8 +3557,10 @@ a.actor-badge:hover .actor-name {
   overflow: auto;
 }
 
+/* The terminal follows its own cursor while the task panel changes size. */
 .terminal-frame-fixed,
-.detail-body:has(.terminal-frame-fixed) {
+.detail-body:has(.terminal-frame-fixed),
+.detail-body:has(.terminal-frame-resizable) {
   overflow-anchor: none;
 }
 
