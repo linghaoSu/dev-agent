@@ -57,17 +57,24 @@ export function hasTaskAxControlledBackend(task: Task): boolean {
 
 /** Read under the terminal Task lock. Only an unstarted, failed creation
  * intent may use this path. The caller still has to check the remote sandbox. */
-export function failedTaskAxControlledCreation(task: Task) {
+export function failedTaskAxControlledCreation(task: Task): AxTask | undefined {
   if (task.status !== "FAILED" || task.agent !== "codex" || task.runnerExecution || task.workspacePath || task.containerId
     || !hasTaskAxControlledBackend(task)) return;
   const { runnerControlledBackend: _intent, ...payload } = task.payload as Record<string, unknown>;
   if (hasTaskControlledRetentionState(payload)) return;
   try {
     const intent = readIntent(task);
-    const binding = payload.runnerSandbox as { image?: string; command?: string[]; workerOptIn?: string; pinnedTemplate?: unknown };
+    const binding = payload.runnerSandbox as Pick<AxTask["spec"], "image" | "command" | "workerOptIn" | "resources">
+      & { pinnedTemplate?: unknown };
     if (intent?.state === "create-intent" && same(taskAxSandboxRef(task), intent.ref)
       && binding.image === intent.image && same(binding.command, intent.anchorCommand)
-      && binding.workerOptIn === intent.workerOptIn && !binding.pinnedTemplate) return intent;
+      && binding.workerOptIn === intent.workerOptIn && !binding.pinnedTemplate) {
+      return {
+        apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: intent.ref,
+        spec: { image: intent.image, command: intent.anchorCommand, debug: true,
+          workerOptIn: intent.workerOptIn, resources: binding.resources },
+      };
+    }
   } catch { /* A malformed or mismatched creation intent cannot authorize retirement. */ }
 }
 

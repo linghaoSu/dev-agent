@@ -128,7 +128,7 @@ describe("AX idle suspend and retirement of a route-only Task", () => {
     expect(f.bag.row.payloadJson).not.toHaveProperty("runnerSandbox");
   });
 
-  it.each([false, true])("checks the controlled launch before retirement after startup failure (different image: %s)", async differentImage => {
+  it.each(["same launch", "different image", "different resources"])("checks the controlled launch before retirement after startup failure (%s)", async configuration => {
     const f = routeOnly(row => {
       row.status = "RUNNING";
       row.runOwner = "startup-owner";
@@ -164,6 +164,7 @@ describe("AX idle suspend and retirement of a route-only Task", () => {
     await expect(ensureTaskAxControlledBackend({
       store, db: f.db, client, taskId: f.bag.row.id, runOwner: f.bag.row.runOwner,
       atespace: f.ref.atespace, image: `runner@sha256:${"c".repeat(64)}`, timeoutMs: 1_000,
+      resources: { requests: { cpu: "1" }, limits: { memory: "512Mi" } },
       substrate: { getActor: vi.fn(), getActorTemplate: vi.fn() },
       guest: { readFile: vi.fn() },
     })).rejects.toThrow("synthetic AX startup failure");
@@ -171,11 +172,12 @@ describe("AX idle suspend and retirement of a route-only Task", () => {
     expect(f.bag.row.runnerExecutionJson).toBeNull();
     f.bag.row.status = "FAILED";
     f.bag.row.runClaimUntil = null;
-    if (differentImage) sandbox!.spec.image = `replacement@sha256:${"d".repeat(64)}`;
+    if (configuration === "different image") sandbox!.spec.image = `replacement@sha256:${"d".repeat(64)}`;
+    if (configuration === "different resources") sandbox!.spec.resources = { requests: { cpu: "2" }, limits: { memory: "512Mi" } };
 
     await suspendIdleAxTaskSandboxes(f.db, client, { ...f.window, settled: new Set() });
 
-    if (differentImage) {
+    if (configuration !== "same launch") {
       expect(deleteTask).not.toHaveBeenCalled();
       expect(f.bag.row.payloadJson).toHaveProperty("runnerControlledBackend");
       return;

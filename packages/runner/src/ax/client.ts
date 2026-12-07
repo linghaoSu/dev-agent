@@ -312,12 +312,16 @@ function hasCode(error: unknown, ...codes: number[]): boolean {
   return typeof error === "object" && error !== null && "code" in error && codes.includes(Number(error.code));
 }
 
-function assertSameTask(actual: AxTask, expected: AxTask): AxTask {
+export function assertSameAxTaskLaunch(actual: AxTask, expected: AxTask): void {
   if (!isDeepStrictEqual(actual.metadata.name, expected.metadata.name) ||
       actual.metadata.atespace !== expected.metadata.atespace ||
       !isDeepStrictEqual(normalizeSpec(actual.spec), normalizeSpec(expected.spec))) {
     throw new Error(`AX task ${expected.metadata.atespace}/${expected.metadata.name} already has a different launch configuration`);
   }
+}
+
+function assertSameTask(actual: AxTask, expected: AxTask): AxTask {
+  assertSameAxTaskLaunch(actual, expected);
   if (expected.spec.workerOptIn && actual.status?.workerOptIn !== expected.spec.workerOptIn) {
     throw new Error("AX task worker opt-in is not acknowledged by the server");
   }

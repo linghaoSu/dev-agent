@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
-import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";
+import { assertSameAxTaskLaunch, type AxClient } from "@ci-agent/runner/src/ax/client.ts";
 import type { Task } from "@ci-agent/shared";
 import { axClosedSourceCleanupFilter, claimAxSandboxIdleSuspend, claimAxSandboxRetirement, releaseAxSandboxIdleSuspend } from "../credentials/ax-credential-reservation.ts";
 import { taskAxSandboxRef } from "./sandbox.ts";
@@ -177,11 +177,8 @@ async function deleteClaimedSandbox(db: PrismaClient, client: RetirementClient, 
     const sandbox = await client.getTask(ref);
     if (sandbox) {
       const phase = sandbox.status?.phase;
-      if (sandbox.metadata.name !== ref.name || sandbox.metadata.atespace !== ref.atespace
-        || sandbox.spec.image !== creation.image || !isDeepStrictEqual(sandbox.spec.command, creation.anchorCommand)
-        || (sandbox.spec.workerOptIn || undefined) !== creation.workerOptIn
-        || sandbox.spec.workspaces?.length || sandbox.spec.env?.length || !sandbox.spec.debug
-        || sandbox.status?.strictStop || (phase !== "Failed" && phase !== "Terminating")) {
+      assertSameAxTaskLaunch(sandbox, creation);
+      if (sandbox.status?.strictStop || (phase !== "Failed" && phase !== "Terminating")) {
         throw new Error("AX controlled startup has no matching failed sandbox to retire");
       }
       await client.deleteTask(ref);
