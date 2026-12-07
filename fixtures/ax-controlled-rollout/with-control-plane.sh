@@ -48,11 +48,11 @@ if [[ "${AX_PUBLIC_MR_ASK_FIXTURE:-}" == true ]]; then
   [[ "$AX_PRIVATE_QUESTION_HOST" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]
   export AX_PRIVATE_QUESTION_HOST
 fi
-if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 && -z "${AX_ISSUE_PLAN_HOST:-}" ]]; then
+if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
   node="$(kind get nodes --name "$KIND_CLUSTER_NAME" | head -n 1)"
-  AX_ISSUE_PLAN_HOST="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")"
-  test -n "$AX_ISSUE_PLAN_HOST"
-  export AX_ISSUE_PLAN_HOST
+  FIXTURE_SESSION_BRIDGE_HOST="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").Gateway}}' "$node")"
+  [[ "$FIXTURE_SESSION_BRIDGE_HOST" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]
+  export FIXTURE_SESSION_BRIDGE_HOST
 fi
 if [[ -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
   [[ "$AX_ISSUE_PLAN_HOST" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]]
@@ -189,6 +189,7 @@ spec:
           command: ["node", "/opt/fixture/git-fixture.mjs"]
           env:
             - {name: FIXTURE_NATIVE_WEBTTY, value: "${FIXTURE_NATIVE_WEBTTY:-0}"}
+            - {name: FIXTURE_SESSION_BRIDGE_HOST, value: "${FIXTURE_SESSION_BRIDGE_HOST:-}"}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
           readinessProbe: {httpGet: {path: /receipt, port: $wire_receipt_port}}
           volumeMounts:
@@ -235,9 +236,6 @@ if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 || "$rebase_wire" == true ]]; t
     egress="$(jq -nc --arg git "$AX_ISSUE_PLAN_HOST/32" --arg proxy "$FIXTURE_PROXY_SERVICE_CIDR" '{cidrs:[$git,$proxy]}')"
   else
     printf -v egress '{"hostnames":["git-fixture.ax-controlled-rollout.svc.cluster.local"],"cidrs":["%s"]}' "$FIXTURE_PROXY_SERVICE_CIDR"
-    if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 && -n "${AX_ISSUE_PLAN_HOST:-}" ]]; then
-      egress="$(jq --arg callback "$AX_ISSUE_PLAN_HOST/32" '.cidrs += [$callback]' <<< "$egress")"
-    fi
   fi
 fi
 cat <<YAML | kubectl_kind -n "$namespace" create -f -
