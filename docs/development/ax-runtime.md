@@ -19,6 +19,8 @@ For review and revision comparison, the task supplies the project, merge request
 
 A lost response can leave a remote operation running or already finished. Resume by observing the saved execution or receipt. Assert that the result still belongs to the current claim before accepting it. Release reservations when the owning operation is confirmed to have finished.
 
+An AX prewarm can hold a worker before the agent starts. The idle sandbox sweep retires a failed task with no execution, prepared workspace, active session, or external workspace once AX reports failure or retirement in progress. The sweep keeps the route until AX confirms removal so cleanup can retry.
+
 ## Routing and sessions
 
 See [Environment variables](../operations/environment-variables) for `RUNNER_BACKEND` and `RUNNER_AX_PROJECTS`. Consult the [roadmap](../roadmap) for feature coverage. For interactive changes, verify login, first attach, WebSocket reconnect, resize, close, and expiration separately. Restarting the control plane and losing the underlying remote sandbox have different recovery outcomes.

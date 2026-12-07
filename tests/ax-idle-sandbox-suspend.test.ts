@@ -125,6 +125,35 @@ describe("AX idle suspend and retirement of a route-only Task", () => {
     expect(f.bag.row.payloadJson).not.toHaveProperty("runnerSandbox");
   });
 
+  it("retries prelaunch retirement while AX is still removing the task", async () => {
+    const f = routeOnly(row => { row.status = "FAILED"; row.workspacePath = null; });
+    const settled = new Set<string>();
+    const errors: unknown[] = [];
+    const sweep = () => suspendIdleAxTaskSandboxes(f.db, f.client, { ...f.window, settled, onError: error => errors.push(error) });
+    f.setPhase("Failed");
+    f.client.deleteTask.mockImplementationOnce(async () => { f.setPhase("Terminating"); });
+
+    await sweep();
+    expect(String(errors[0])).toContain("deletion remains unconfirmed");
+    expect(f.bag.row.payloadJson).toHaveProperty("runnerSandbox");
+    expect(settled.size).toBe(0);
+
+    f.bag.row.runClaimUntil = new Date(Date.now() - 1_000);
+    await sweep();
+    expect(f.client.deleteTask).toHaveBeenCalledTimes(2);
+    expect(f.bag.row.payloadJson).not.toHaveProperty("runnerSandbox");
+  });
+
+  it("keeps a failed sandbox with a prepared workspace for normal retention", async () => {
+    const f = routeOnly(row => { row.status = "FAILED"; });
+    f.setPhase("Failed");
+
+    await suspendIdleAxTaskSandboxes(f.db, f.client, { ...f.window, settled: new Set() });
+
+    expect(f.client.deleteTask).not.toHaveBeenCalled();
+    expect(f.bag.row.payloadJson).toHaveProperty("runnerSandbox");
+  });
+
   it("suspends its Running sandbox and, inside the late-resume window, reads it again on the next sweep", async () => {
     const f = routeOnly(), settled = new Set<string>();
     expect(await suspendIdleAxTaskSandboxes(f.db, f.client, { ...f.window, settled })).toBe(1);

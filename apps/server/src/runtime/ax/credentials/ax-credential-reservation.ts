@@ -141,12 +141,17 @@ export async function renewAxTerminalCleanup(db: PrismaClient, input: { taskId: 
 
 /** Database eligibility only; callers must fence session creation and confirm remote
  * deletion before clearing the saved route. No StartProcess permission is granted. */
-export async function claimAxSandboxRetirement(db: PrismaClient, taskId: string, completedBefore: Date) {
+export async function claimAxSandboxRetirement(
+  db: PrismaClient,
+  taskId: string,
+  completedBefore: Date,
+  matches?: (task: Task) => boolean,
+) {
   if (!taskId || !Number.isFinite(completedBefore.getTime())) throw new Error("Invalid AX retirement cutoff");
   return db.$transaction(async (tx) => {
     if (completedBefore > await databaseClock(tx)) throw new Error("Invalid AX retirement cutoff");
     const row = await lockIdleAxSandboxTask(tx, taskId, completedBefore, true);
-    if (!row) return undefined;
+    if (!row || (matches && !matches(taskFromRow(row)))) return undefined;
     const now = await databaseClock(tx);
     return taskFromRow(await tx.task.update({ where: { id: taskId }, data: {
       runOwner: `ax-retirement-${randomUUID()}`, runClaimUntil: new Date(now.getTime() + 60_000),

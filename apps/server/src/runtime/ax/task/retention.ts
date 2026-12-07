@@ -65,23 +65,40 @@ export async function suspendIdleAxTaskSandboxes(db: PrismaClient, client: IdleS
       if (!claimed) continue;
       const recheck = !claimed.task.runnerExecution && Date.parse(claimed.task.completedAt ?? "") >= input.routeOnlySettledBefore.getTime();
       let counted = !recheck;
+      let failedLaunchRef: ReturnType<typeof taskAxSandboxRef> | undefined;
       if (counted) claims++;
       try {
         const ref = taskAxSandboxRef(claimed.task);
         // Only a Running sandbox is suspended. One AX already moves (or holds
         // in Suspending after a failed snapshot) is left to AX and retirement.
         const sandbox = await client.getTask(ref);
-        if (sandbox?.status?.phase === "Running") {
+        const phase = sandbox?.status?.phase;
+        if (failedBeforeExecution(claimed.task) && !sandbox?.spec?.workspaces?.length && !sandbox?.status?.strictStop &&
+            (phase === "Failed" || phase === "Terminating")) {
+          // A failed launch can still hold a worker for its prewarm. Let the
+          // normal AX deletion workflow finish or retry before settling it.
+          failedLaunchRef = ref;
+          if (!counted) claims++;
+        } else if (phase === "Running") {
           if (!counted) { counted = true; claims++; }
           const after = await client.suspendTask(ref, { timeoutMs: input.suspendTimeoutMs });
           if (after.status?.phase !== "Suspended") throw new Error("AX idle sandbox suspend is unconfirmed");
           suspended++;
         }
-        if (!recheck) input.settled.add(id);
+        if (!failedLaunchRef && !recheck) input.settled.add(id);
       } finally { await releaseAxSandboxIdleSuspend(db, claimed); }
+      if (failedLaunchRef) {
+        const retirement = await claimAxSandboxRetirement(db, id, input.completedBefore,
+          task => failedBeforeExecution(task) && isDeepStrictEqual(taskAxSandboxRef(task), failedLaunchRef));
+        if (retirement) await deleteClaimedSandbox(db, client, retirement);
+      }
     } catch (error) { input.onError?.(error); }
   }
   return suspended;
+}
+
+function failedBeforeExecution(task: Task): boolean {
+  return task.status === "FAILED" && !task.runnerExecution && !task.workspacePath && !task.containerId;
 }
 
 /** Unsettled candidate rows one sweep reads; the claim refuses those still in use without an AX call. */
