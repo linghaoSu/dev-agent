@@ -18,7 +18,8 @@ import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/s
 import { COPILOT_API_BASE, CopilotAuthManager } from "../../apps/server/src/provider-auth.ts";
 import { copilotModelsForAgent, providerResolvedFromTask } from "../../apps/server/src/provider-config.ts";
 import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
-import { axSessionSandboxName, readAxSessionCheckpoint } from "../../apps/server/src/runtime/ax/session/runtime.ts";
+import { axSessionExecutionId, axSessionSandboxName, readAxSessionCheckpoint } from "../../apps/server/src/runtime/ax/session/runtime.ts";
+import { axMergeRequestWriterKey } from "../../apps/server/src/runtime/ax/workspace/writer-keys.ts";
 import { SessionManager } from "../../apps/server/src/session.ts";
 import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
 import { assertAxBusinessTaskSessionAllowed } from "../../apps/server/src/store.ts";
@@ -205,6 +206,7 @@ try {
   await observe("the ordinary AX Worker review to settle", () => finished.has(id) || undefined, 120_000);
   const completed = await store.getTask(id);
   assertAxBusinessTaskSessionAllowed(completed);
+  assert(completed.mergeRequest);
   assert.equal(completed.status, "COMPLETED", completed.status);
   assert(completed.runnerExecution?.backend === "ax" && completed.runnerExecution.phase === "exited");
   assert.equal(completed.runnerExecution.exitCode, 0);
@@ -250,12 +252,17 @@ try {
   assert.equal(runtime.gitlabUserId, actor.gitlabUserId);
   const checkpoint = readAxSessionCheckpoint(runtime.checkpointJson);
   assert(checkpoint?.processId);
+  const sessionAttempt = axSessionExecutionId(session.id, actor.gitlabUserId, "agent");
+  assert.equal(checkpoint.execution.executionId, sessionAttempt);
   assert.notEqual(checkpoint.execution.executionId, completed.runnerExecution.execution.executionId);
   assert.equal(checkpoint.execution.task.name, axSessionSandboxName(session.id, 1));
   assert.equal(checkpoint.execution.task.atespace, config.ax.atespace);
   const liveProcess = await backend.worker.guest.getProcess(checkpoint.execution.task, checkpoint.processId, AbortSignal.timeout(3_000));
   assert.equal(liveProcess.processId, checkpoint.processId);
   assert.equal(liveProcess.state, "PROCESS_STATE_RUNNING");
+  const writer = await db.axCredentialReservation.findFirst({ where: { backend: "ax", taskId: id, attemptId: sessionAttempt,
+    key: axMergeRequestWriterKey(completed.project.id, completed.mergeRequest.iid) }, select: { key: true } });
+  assert(writer, "The live Session must own the MR workspace writer reservation");
   const [scopedToken, ...extraSessionTokens] = await db.proxyTaskToken.findMany({ where: { taskId: id, sessionId: session.id },
     select: { tokenHash: true, credentialId: true, gitlabUserId: true, revokedAt: true } });
   assert(scopedToken && extraSessionTokens.length === 0);
@@ -274,11 +281,14 @@ try {
   }
   await socketClosed;
   await observe("exact scoped Session cleanup", async () => {
-    const [row, remaining, token, sandbox] = await Promise.all([store.getSession(id),
+    const [row, remaining, token, sandbox, reservations] = await Promise.all([store.getSession(id),
       db.axSessionRuntime.count({ where: { sessionId: session.id } }),
       db.proxyTaskToken.findUnique({ where: { tokenHash: scopedToken.tokenHash }, select: { revokedAt: true } }),
-      backend.worker.client.getTask(checkpoint.execution.task, AbortSignal.timeout(3_000))]);
-    return row?.id === session.id && row.status === "CLOSED" && remaining === 0 && token?.revokedAt && !sandbox || undefined;
+      backend.worker.client.getTask(checkpoint.execution.task, AbortSignal.timeout(3_000)),
+      db.axCredentialReservation.count({ where: { backend: "ax", taskId: id, attemptId: { in: [sessionAttempt,
+        axSessionExecutionId(session.id, actor.gitlabUserId, "workspace")] } } })]);
+    return row?.id === session.id && row.status === "CLOSED" && remaining === 0 && token?.revokedAt && !sandbox &&
+      reservations === 0 || undefined;
   });
   const exchangesBeforeDenial = exchanged;
   const rejected = await proxy(captured);
