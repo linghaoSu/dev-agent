@@ -75,15 +75,72 @@ if (side === "listener") {
 const appServerClient = String.raw`
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
 const [port, executorCwd] = process.argv.slice(1);
+const callId = "fixture_distinct_guest";
+const marker = "FIXTURE_COMMAND_RAN_IN_WORKSPACE";
+const modelName = "gpt-5.4";
+let toolOutputConfirmed = false;
+const modelServer = createServer(async (request, response) => {
+  if (request.method !== "POST" || request.url !== "/v1/responses") {
+    response.writeHead(404).end();
+    return;
+  }
+  try {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of request) {
+      size += chunk.length;
+      if (size > 1024 * 1024) { response.writeHead(413).end(); return; }
+      chunks.push(chunk);
+    }
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    const output = body.input?.find(item => item.type === "function_call_output" && item.call_id === callId);
+    if (output) toolOutputConfirmed = JSON.stringify(output.output).includes(marker);
+    const item = output ? {
+      id: "msg_fixture_workspace", type: "message", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: "FIXTURE_VERIFIED_WORKSPACE", annotations: [] }],
+    } : {
+      id: "fc_fixture_workspace", type: "function_call", name: "exec_command", call_id: callId, status: "completed",
+      arguments: JSON.stringify({
+        cmd: "test ! -r /workspace/ax-credential-boundary-fixture && printf " + marker,
+        workdir: executorCwd,
+      }),
+    };
+    const envelope = { id: output ? "fixture-final" : "fixture-command", object: "response", model: modelName,
+      status: "completed", output: [item], usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } };
+    const events = [
+      { type: "response.created", response: { ...envelope, output: [] } },
+      { type: "response.output_item.added", output_index: 0,
+        item: { ...item, ...(output ? { content: [] } : { arguments: "" }), status: "in_progress" } },
+      ...(!output ? [
+        { type: "response.function_call_arguments.delta", item_id: item.id, output_index: 0, delta: item.arguments },
+        { type: "response.function_call_arguments.done", item_id: item.id, output_index: 0, arguments: item.arguments },
+      ] : []),
+      { type: "response.output_item.done", output_index: 0, item },
+      { type: "response.completed", response: envelope },
+    ];
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.end(events.map(event => "event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n").join(""));
+  } catch {
+    response.writeHead(400).end();
+  }
+});
+await new Promise((resolve, reject) => {
+  modelServer.once("error", reject);
+  modelServer.listen(0, "127.0.0.1", resolve);
+});
+const modelBase = "http://127.0.0.1:" + modelServer.address().port + "/v1";
 const { executables } = JSON.parse(readFileSync("/opt/ci-agent/codex-controlled-image-pins.json", "utf8"));
 const child = spawn(executables.codex.path, ["app-server", "--stdio", "--disable", "multi_agent",
   "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps",
-  "-c", "cli_auth_credentials_store=file", "-c", "check_for_update_on_startup=false"], {
-  cwd: "/workspace", env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/workspace",
+  "-c", "cli_auth_credentials_store=file", "-c", "check_for_update_on_startup=false",
+  "-c", 'model_providers.fixture.name="Fixture"', "-c", 'model_providers.fixture.base_url="' + modelBase + '"',
+  "-c", 'model_providers.fixture.wire_api="responses"', "-c", 'model_providers.fixture.env_key="CODEX_API_KEY"'], {
+  cwd: "/workspace", env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/workspace", CODEX_API_KEY: "fixture",
     CODEX_EXEC_SERVER_URL: "ws://127.0.0.1:" + port },
   stdio: ["pipe", "pipe", "ignore"],
 });
@@ -91,8 +148,9 @@ const lines = createInterface({ input: child.stdout });
 const closed = new Promise(resolve => child.once("close", resolve));
 let timeout;
 try {
-  const reachedExecutor = await new Promise(resolve => {
-    timeout = setTimeout(() => resolve(false), 15000);
+  let reachedExecutor = false;
+  const completedTurn = await new Promise(resolve => {
+    timeout = setTimeout(() => resolve(false), 28_000);
     child.once("error", () => resolve(false));
     child.once("close", () => resolve(false));
     child.stdin.once("error", () => resolve(false));
@@ -104,17 +162,33 @@ try {
         send({ method: "initialized" });
         send({ id: 2, method: "environment/info", params: { environmentId: "remote" } });
       }
-      if (frame.id === 2) resolve(frame.result?.cwd === pathToFileURL(executorCwd).href);
+      if (frame.id === 2) {
+        reachedExecutor = frame.result?.cwd === pathToFileURL(executorCwd).href;
+        if (!reachedExecutor) { resolve(false); return; }
+        send({ id: 3, method: "thread/start", params: { cwd: executorCwd, model: modelName, modelProvider: "fixture",
+          approvalPolicy: "never", sandbox: "read-only", ephemeral: true,
+          environments: [{ environmentId: "remote", cwd: executorCwd }] } });
+      }
+      if (frame.id === 3) {
+        const threadId = frame.result?.thread?.id;
+        if (!threadId) { resolve(false); return; }
+        send({ id: 4, method: "turn/start", params: { threadId,
+          input: [{ type: "text", text: "Verify the isolated workspace.", text_elements: [] }] } });
+      }
+      if (frame.id === 4 && frame.error) resolve(false);
+      if (frame.method === "turn/completed") resolve(frame.params?.turn?.status === "completed");
     });
     send({ id: 1, method: "initialize",
       params: { clientInfo: { name: "ax-boundary-fixture", version: "1" }, capabilities: { experimentalApi: true } } });
   });
-  console.log(JSON.stringify({ reachedExecutor }));
+  console.log(JSON.stringify({ reachedExecutor, completedTurn, toolOutputConfirmed }));
 } finally {
   clearTimeout(timeout);
   lines.close();
   child.kill("SIGKILL");
   await closed;
+  modelServer.closeAllConnections();
+  await new Promise(resolve => modelServer.close(resolve));
 }
 `;
 
@@ -122,10 +196,10 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
   assert.equal(credential.atespace, "ax-controlled-rollout");
   assert.equal(workspace.atespace, credential.atespace);
   assert.notEqual(workspace.name, credential.name);
-  const signal = AbortSignal.timeout(35_000);
+  const signal = AbortSignal.timeout(55_000);
   const start = (ref: AxTaskRef, side: string) => guest.startProcess(ref, {
     command: ["/usr/local/bin/node", "--input-type=module", "-e", socketRelay, side],
-    cwd: "/workspace", stdin: true, timeoutMs: 40_000,
+    cwd: "/workspace", stdin: true, timeoutMs: 60_000,
   }, signal);
   const sender = await start(credential, "listener");
   try {
@@ -137,7 +211,7 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
         const iterator = lines[Symbol.asyncIterator]();
         let received = 0;
         const followed = guest.followProcess(source, sourceId, {
-          timeoutMs: 40_000, signal,
+          timeoutMs: 60_000, signal,
           onOutput(stream, chunk) {
             if (stream !== "stdout") return;
             received += chunk.length;
@@ -167,19 +241,19 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
       const probe = await guest.startProcess(credential, {
         command: ["/usr/local/bin/node", "--input-type=module", "-e", appServerClient,
           listener.value.slice(6), executor.value.slice(6)],
-        cwd: "/workspace", timeoutMs: 20_000,
+        cwd: "/workspace", timeoutMs: 35_000,
       }, signal);
       const chunks: Buffer[] = [];
       const completion = guest.followProcess(credential, probe.processId, {
-        timeoutMs: 25_000, signal, onOutput(name, chunk) { if (name === "stdout") chunks.push(chunk); },
+        timeoutMs: 40_000, signal, onOutput(name, chunk) { if (name === "stdout") chunks.push(chunk); },
       });
       const result = await Promise.race([
         completion,
         exchange.then(() => completion),
       ]);
       assert.equal(result.process.exitCode, 0);
-      assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), { reachedExecutor: true });
-      console.log("WebTTY distinct Guest transport: native app-server reached the native executor through sealed loopback relays");
+      assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), { reachedExecutor: true, completedTurn: true, toolOutputConfirmed: true });
+      console.log("WebTTY distinct Guest transport: native model turn ran its tool in the workspace and confirmed the protected marker was inaccessible");
     } finally {
       await guest.stopProcess(workspace, receiver.processId);
     }
