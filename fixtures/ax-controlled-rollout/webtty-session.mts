@@ -5,10 +5,17 @@ import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
 
 import { createServerApp } from "../../apps/server/src/app.ts";
-import { axSessionExecutionId, axSessionSandboxName, readAxSessionCheckpoint } from "../../apps/server/src/runtime/ax/session/runtime.ts";
+import { axSessionExecutionId, axSessionGitFingerprints, axSessionSandboxName, readAxSessionCheckpoint } from "../../apps/server/src/runtime/ax/session/runtime.ts";
 import type { AppConfig } from "../../apps/server/src/config.ts";
-import type { CredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
-import { createCredentialAttributionResolver, createCredentialScopeGateRunner } from "../../apps/server/src/credential-gate.ts";
+import { createCopilotCredentialDelivery } from "../../apps/server/src/credential-delivery.ts";
+import { AxOAuthSessions } from "../../apps/server/src/runtime/ax/session/oauth.ts";
+import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
+import { authorizeAxSessionModel } from "../../apps/server/src/http/route-access.ts";
+import { COPILOT_API_BASE, CopilotAuthManager } from "../../apps/server/src/provider-auth.ts";
+import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-token.ts";
+import { decrypt, encrypt, parseEncryptionKey } from "../../apps/server/src/token-cipher.ts";
+import { exposeWebttyGitLab, rotatedModelReply, rotatedModelRequest, scopedWebttyModel, syntheticGithubIdentity } from "./scoped-webtty-model.mts";
+import { createCopilotRouteProbe, createCredentialAttributionResolver, createCredentialScopeGateRunner } from "../../apps/server/src/credential-gate.ts";
 import { createCredentialResolverCache } from "../../apps/server/src/credential-resolver.ts";
 import type { PrismaTaskStore } from "../../apps/server/src/prisma-store.ts";
 import { SessionManager } from "../../apps/server/src/session.ts";
@@ -218,24 +225,51 @@ function openSocket(origin: string, pathname: string, cookies: string) {
 export async function verifyHostedWebtty(input: {
   config: AppConfig; taskId: string; hostGitLab: string; fixtureWire: string; backend: Backend; db: PrismaClient;
   store: PrismaTaskStore; queue: ReturnType<typeof createTaskQueue>; runner: DockerAgentRunner;
-  workspace: WorkspaceProvider; delivery: CredentialDelivery; workerFinished: () => boolean;
+  workspace: WorkspaceProvider; workerFinished: () => boolean;
   prepareClaudeSource: () => Promise<string>;
 }) {
-  const { taskId, db, store, backend, queue, runner, delivery } = input;
+  const { taskId, db, store, backend, queue, runner } = input;
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   assert.equal(process.env.KUBECTL_CONTEXT, "kind-ax-data-cache");
   assert.equal(new URL(input.hostGitLab).hostname, "127.0.0.1");
-  const config = { ...input.config, publicBaseUrl: "http://127.0.0.1", gitlabUrl: input.hostGitLab,
+  const host = process.env.AX_ISSUE_PLAN_HOST;
+  assert(host);
+  const fixtureGitLab = await exposeWebttyGitLab(input.hostGitLab, host);
+  const config = { ...input.config, publicBaseUrl: `http://${host}`, gitlabUrl: fixtureGitLab.origin,
     gitlabOAuthClientId: "fixture-session-client", gitlabOAuthClientSecret: "fixture-session-secret",
+    providerProxyLegacyToken: false, providerProxyToken: undefined,
     claudeExecutable: "/fixture-claude-not-installed",
-    codegraphInitEnabled: true };
+    codegraphInitEnabled: true } satisfies AppConfig;
+  const key = parseEncryptionKey(config.gitlabUserTokenEncryptionKey);
+  assert(key);
+  const model = scopedWebttyModel();
+  const copilotAuth = new CopilotAuthManager({ dir: config.providerAuthDir, store, encryptionKey: key, fetcher: model.fetcher });
+  const userAuth = new GitLabUserAuth(config, store);
   const gitlab = new GitLabClient({ baseUrl: config.gitlabUrl, token: config.gitlabToken });
-  const gates = { config, gitlab, store, cache: createCredentialResolverCache() };
+  const gates = { config, gitlab, store, cache: createCredentialResolverCache(), copilotRoute: createCopilotRouteProbe(copilotAuth) };
+  const delivery = createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store, {
+    authorizeAxSession: authorizeAxSessionModel(store, userAuth),
+  }) });
+  const runtimeConfig = { ...config };
+  const runtimeDeps = { db, client: backend.worker.client, guest: backend.worker.guest, store, delivery };
+  const runtime = new AxOAuthSessions({ ...runtimeDeps, config: runtimeConfig });
   const sessions = new SessionManager(store, config, runner, input.workspace,
-    createCredentialAttributionResolver(gates), createCredentialScopeGateRunner(gates), delivery, backend.sessions);
-  const app = await createServerApp({ config, store, queue, runner, gitlabClient: gitlab, sessions,
-    credentialDelivery: delivery, launchGate: createTaskLaunchGate(gates) });
-  app.log.level = "silent"; // OAuth callback query parameters never enter hosted job output.
+    createCredentialAttributionResolver(gates), createCredentialScopeGateRunner(gates), delivery, runtime);
+  const replica = new SessionManager(store, runtimeConfig, runner, input.workspace,
+    undefined, undefined, delivery, new AxOAuthSessions({ ...runtimeDeps, config: runtimeConfig }));
+  const launchGate = createTaskLaunchGate(gates);
+  const app = await createServerApp({ config, store, queue, runner, gitlabClient: gitlab, userAuth, sessions, copilotAuth,
+    credentialDelivery: delivery, launchGate, modelUpstream: { fetch: model.fetcher, redactionSecrets: [] } });
+  const gitReplica = await createServerApp({ config: runtimeConfig, store, queue, runner, gitlabClient: gitlab,
+    userAuth: new GitLabUserAuth(config, store), sessions: replica, credentialDelivery: delivery, launchGate });
+  app.log.level = "silent";
+  gitReplica.log.level = "silent";
+  const fetchNetwork = globalThis.fetch;
+  globalThis.fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    return url.origin === COPILOT_API_BASE || url.href === "https://api.github.com/copilot_internal/v2/token"
+      ? model.fetcher(input, init) : fetchNetwork(input, init);
+  };
   const sockets: ReturnType<typeof openSocket>[] = [];
   let opened: { id: string; createdAt: Date } | undefined;
   let expectedExit: { processId: string; task: { name: string; atespace: string } } | undefined;
@@ -329,7 +363,8 @@ export async function verifyHostedWebtty(input: {
     return deleteTask(...args);
   };
   try {
-    const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+    runtimeConfig.publicBaseUrl = await gitReplica.listen({ host, port: 0 });
+    const origin = await app.listen({ host, port: 0 });
     config.publicBaseUrl = origin;
     const headers = { Origin: origin };
     const get = (url: string, cookie?: string) => fetch(new URL(url, origin), {
@@ -339,7 +374,7 @@ export async function verifyHostedWebtty(input: {
       const start = await get("/api/auth/gitlab/start");
       assert.equal(start.status, 302);
       const authorize = new URL(start.headers.get("location")!);
-      assert.equal(authorize.origin, new URL(input.hostGitLab).origin);
+      assert.equal(authorize.origin, config.gitlabUrl);
       authorize.searchParams.set("fixture_user", user);
       const authorized = await get(authorize.href);
       assert.equal(authorized.status, 302);
@@ -572,7 +607,7 @@ export async function verifyHostedWebtty(input: {
       assert.equal(response.status, 409);
       assert.equal((await response.json()).reason, "cleanup_pending");
       await waitForReleasedClaim(interrupted.id);
-      assert((await backend.sessions.reconcile()).cleaned >= 1);
+      assert((await runtime.reconcile()).cleaned >= 1);
       assert.equal(await db.axSessionRuntime.count({ where: { sessionId: interrupted.id } }), 0);
       assert.equal(await backend.worker.client.getTask(checkpoint.execution.task), undefined);
     } finally {
@@ -615,7 +650,7 @@ export async function verifyHostedWebtty(input: {
     // This fixture embeds createServerApp without the production index.ts scheduler.
     // Reconcile once after the original owner finishes or its durable claim lapses.
     await waitForReleasedClaim(row.id);
-    expirySweep = await backend.sessions.reconcile();
+    expirySweep = await runtime.reconcile();
     await requireCleanup(row.id);
     const reconnect = attach(owner);
     assert.equal(await until("expired Session refuses reconnect", reconnect.closeCode), 4404);
@@ -673,8 +708,16 @@ export async function verifyHostedWebtty(input: {
       if ((await store.getSession(claudeSource))?.status === "OPEN") await sessions.close(claudeSource);
     }
 
-    // Exercise the actual OAuth cookie and native launcher with a token that
-    // reaches its original deadline well before the displayed Session expiry.
+    // This synthetic project has completed its stock-provider checks.
+    // Bind the existing scoped Copilot delivery for the refresh regression.
+    const previousBindings = (await store.listCredentialBindingsByTarget("project", String(source.project.id)))
+      .filter(binding => binding.runnerAgent === "codex");
+    for (const binding of previousBindings) assert(await store.deleteCredentialBinding(binding.id));
+    const scoped = await store.createCredential({ method: "copilot", label: "Synthetic WebTTY scoped model",
+      ownerGitlabUserId: 1, ownerUsername: "fixture",
+      encryptedMaterial: Buffer.from(encrypt(syntheticGithubIdentity, key)) });
+    await store.createCredentialBinding({ credentialId: scoped.id, runnerAgent: "codex", targetKind: "project",
+      targetRef: String(source.project.id), boundByUserId: 1 });
     row = await open(owner);
     const originalToken = await store.getGitLabUserCredential(1);
     assert(originalToken);
@@ -698,8 +741,24 @@ export async function verifyHostedWebtty(input: {
     let originalProcess;
     try { originalProcess = await resize(oldAccess, 112, 37); }
     finally { backend.worker.guest.startProcess = startProcess; }
-    assert(nativeDeadline && Math.abs(nativeDeadline - originalDeadline) < 10_000,
-      "The real Guest Start did not receive the original OAuth deadline");
+    assert(nativeDeadline && Math.abs(nativeDeadline - row.expiresAt.getTime()) < 10_000,
+      "The scoped native Guest did not receive the displayed Session deadline");
+    const requestChunks: Buffer[] = [];
+    let requestBytes = 0;
+    for await (const chunk of backend.worker.guest.readFile(originalProcess.execution.task, originalProcess.execution.requestPath)) {
+      requestBytes += chunk.length;
+      assert(requestBytes <= 32 * 1024 * 1024, "Synthetic Session request exceeds its limit");
+      requestChunks.push(chunk);
+    }
+    const sealed = JSON.parse(Buffer.concat(requestChunks).toString("utf8")) as { env: Record<string, string> };
+    const modelToken = sealed.env.OPENAI_API_KEY;
+    const gitGrant = sealed.env.CI_AGENT_GIT_CREDENTIAL_GRANT;
+    assert(modelToken?.startsWith("ci-agent-session-model-") && gitGrant?.startsWith("ci-agent-session-git-"));
+    assert(sealed.env.CI_AGENT_GIT_CREDENTIAL_URL === `${runtimeConfig.publicBaseUrl}/proxy/git-credential`);
+    assert(sealed.env.GITLAB_TOKEN === decrypt(originalToken.encryptedAccessToken, key),
+      "The scoped Git exchange still uses the distinct existing launch environment for glab");
+    const gitLookup = () => gitReplica.inject({ method: "GET", url: "/proxy/git-credential",
+      headers: { authorization: `Bearer ${gitGrant}`, "x-ci-agent-git-repository": source.project.pathWithNamespace } });
     const fresh = await until("real OAuth refresh for the attached user", async () => {
       const current = await store.getGitLabUserCredential(1);
       if (current?.encryptedAccessToken === originalToken.encryptedAccessToken && Date.now() < originalDeadline - 55_000) return;
@@ -711,29 +770,71 @@ export async function verifyHostedWebtty(input: {
     assert.equal(fresh.gitlabUserId, originalToken.gitlabUserId);
     assert(Date.parse(fresh.accessTokenExpiresAt) > originalDeadline + 120_000);
     assert(Date.now() < originalDeadline);
+    const firstRedeemed = await gitLookup();
+    assert(firstRedeemed.statusCode === 200 && firstRedeemed.body === decrypt(fresh.encryptedAccessToken, key),
+      "The separate Git replica did not serve the first refreshed credential");
+    assert(await store.replaceGitLabUserTokens(1, fresh.selectorHash, {
+      ...fresh, accessTokenExpiresAt: new Date(Date.now() + 1_000).toISOString(),
+    }));
+    assert.equal((await get("/api/auth/gitlab/me", owner)).status, 200);
+    const latest = await store.getGitLabUserCredential(1);
+    assert(latest && latest.selectorHash === originalToken.selectorHash &&
+      latest.encryptedAccessToken !== fresh.encryptedAccessToken && latest.encryptedAccessToken !== originalToken.encryptedAccessToken);
     oldAccess.close();
     await until("pre-refresh terminal socket disconnected", oldAccess.closeCode);
     const refreshedAccess = attach(owner);
     const refreshedProcess = await resize(refreshedAccess, 100, 33);
     assert.equal(refreshedProcess.processId, originalProcess.processId);
     assert.deepEqual(refreshedProcess.execution, originalProcess.execution);
+    terminalInput = { processId: refreshedProcess.processId, task: refreshedProcess.execution.task };
+    const attachedScreen = await until("same scoped Codex composer after refresh", () => {
+      if (showsTrust(refreshedAccess)) return "trust";
+      if (refreshedAccess.hasVisibleText(composer)) return "ready";
+    }, 45_000);
+    if (attachedScreen === "trust") await trustSyntheticWorkspace(refreshedAccess);
+    await until("original OAuth deadline passed with the Session still open", async () => {
+      if (refreshedAccess.closeCode() !== undefined) throw new Error("Scoped WebTTY closed before the original OAuth deadline elapsed");
+      if (Date.now() <= originalDeadline) return;
+      const live = await store.getSession(taskId);
+      return live?.id === row.id && live.status === "OPEN" || undefined;
+    }, 145_000);
+    await writeTerminal(refreshedAccess, rotatedModelRequest, "Guest accepted the post-refresh model input");
+    await until("Codex rendered the post-refresh model draft", () => refreshedAccess.hasVisibleText(rotatedModelRequest) || undefined);
+    await sleep(pasteEnterWindowMs);
+    await writeTerminal(refreshedAccess, "\r", "Guest submitted the post-refresh model request");
+    await until("real scoped model call and authorized Git tool returned", () =>
+      (model.counts().completed >= 1 && refreshedAccess.hasReply(rotatedModelReply)) || undefined, 60_000);
+    const gitProof = await (await get(`${input.hostGitLab}/fixture/rotation-git`)).json() as { fetched: number; pushed: number; published: boolean };
+    assert(gitProof.fetched > 0 && gitProof.pushed === 1 && gitProof.published,
+      "The exact refreshed OAuth credential did not fetch and publish the fixed synthetic ref");
+    const checkpointAfterRefresh = await db.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: row.id } });
+    const fingerprintProof = axSessionGitFingerprints(checkpointAfterRefresh.checkpointJson);
+    assert.equal(fingerprintProof.length, 2);
+    assert.equal(readAxSessionCheckpoint(checkpointAfterRefresh.checkpointJson).processId, refreshedProcess.processId);
+    const secretText = JSON.stringify([checkpointAfterRefresh.checkpointJson, await store.getLogs(taskId)]);
+    assert(!secretText.includes(firstRedeemed.body) && !secretText.includes(decrypt(latest.encryptedAccessToken, key)),
+      "Git credentials entered the saved startup or terminal evidence");
+
     exitedBeforeDelete = false;
+    stopReceipts.length = 0;
     expectedExit = { task: refreshedProcess.execution.task, processId: refreshedProcess.processId };
-    await until("refreshed terminal closed at the superseded OAuth deadline", refreshedAccess.closeCode, 120_000);
-    assert(Date.now() >= originalDeadline - 5_000 && Date.now() < originalDeadline + 45_000,
-      "The terminal did not close near the original OAuth deadline");
-    assert(Date.now() < row.expiresAt.getTime());
+    const revoked = await fetch(`${input.hostGitLab}/fixture/rotation-revoke`, { method: "POST", signal: AbortSignal.timeout(5_000) });
+    assert.equal(revoked.status, 204);
     assert.equal((await get("/api/auth/gitlab/me", owner)).status, 200);
-    await until("early close of the exact still-authorized Session", async () => {
-      const closed = await store.getSession(taskId);
-      return closed?.id === row.id && closed.status === "CLOSED" || undefined;
-    });
-    const nominalExpiries = await db.auditEvent.findMany({ where: { taskId, action: "session_close", source: "system", result: "expired" } });
-    assert(!nominalExpiries.some(event => event.detail && JSON.parse(event.detail).sessionId === row.id));
+    assert.equal((await gitLookup()).statusCode, 403);
+    const calls = model.counts().requests;
+    const refusedModel = await app.inject({ method: "POST", url: "/proxy/copilot/responses",
+      headers: { authorization: `Bearer ${modelToken}`, "content-type": "application/json" }, payload: "{}" });
+    assert.equal(refusedModel.statusCode, 401);
+    assert.equal(model.counts().requests, calls);
+    await sessions.revalidateAuthorizations();
     await waitForReleasedClaim(row.id);
-    await backend.sessions.reconcile();
+    await runtime.reconcile();
     await requireCleanup(row.id);
-    console.log("WebTTY fixture: the original OAuth deadline closed the same native Session after successful same-user refresh and reconnect");
+    assert.equal(stopReceipts.filter(receipt => receipt.state === "exited").length, 1);
+    const revokedModelToken = await db.proxyTaskToken.findFirst({ where: { sessionId: row.id, credentialId: scoped.id } });
+    assert(revokedModelToken?.revokedAt);
+    console.log("WebTTY fixture: same native process sent model and Git requests after OAuth refresh, then revoked and cleaned up");
   } catch (error) {
     if (opened) {
       const sessionId = opened.id;
@@ -821,7 +922,9 @@ export async function verifyHostedWebtty(input: {
     try {
       if (opened && (await store.getSession(taskId))?.status === "OPEN") await sessions.close(taskId);
     } finally {
-      await app.close();
+      globalThis.fetch = fetchNetwork;
+      await Promise.all([app.close(), gitReplica.close()]);
+      await fixtureGitLab.close();
     }
   }
 }
