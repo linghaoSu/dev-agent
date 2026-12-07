@@ -25,6 +25,7 @@ async function request(prompt) {
 if (process.argv.includes("--output-format")) {
   const input = [];
   for await (const chunk of process.stdin) input.push(chunk);
+  console.error(`AX scoped bearer canary ${process.env.ANTHROPIC_AUTH_TOKEN}`);
   const text = await request(Buffer.concat(input).toString("utf8"));
   console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } }));
 } else {

@@ -56,13 +56,14 @@ const git = await startIssueGitLab(gitRoot, true, 1, bridge);
 const scopedLogin = "synthetic-ax-scoped-github-login";
 const legacyBearer = "synthetic-ax-legacy-bearer";
 const upstreamBearer = "synthetic-ax-scoped-upstream-bearer";
-const oauthBearer = "synthetic-ax-gitlab-user-bearer";
-const oauthCode = "synthetic-ax-gitlab-oauth-code";
 const botToken = "synthetic-ax-gitlab-bot";
 const prompt = "synthetic AX interactive turn";
 const workerAnswer = "Synthetic scoped AX Copilot review";
 const terminalAnswer = "Synthetic scoped AX Copilot response";
-const actor = { gitlabUserId: 1, username: "fixture" };
+const workerActor = { gitlabUserId: 1, username: "fixture", code: "synthetic-ax-worker-code", bearer: "synthetic-ax-worker-user" };
+const sessionActor = { gitlabUserId: 2, username: "terminal-user", code: "synthetic-ax-session-code", bearer: "synthetic-ax-session-user" };
+const identities = [workerActor, sessionActor];
+const scopedBearerShape = /(?<![a-zA-Z0-9_-])ci-agent-task-[a-zA-Z0-9_-]{43}(?![a-zA-Z0-9_-])/;
 await writeFile(join(authDir, "proxy-token"), legacyBearer, { mode: 0o600 });
 
 const config = loadConfig({ ...process.env, RUNNER_BACKEND: "docker", RUNNER_AX_PROJECTS: "1", TASK_CONTROL_ENABLED: "false",
@@ -78,7 +79,7 @@ assert(encryptionKey);
 
 const networkFetch = globalThis.fetch;
 let exchanged = 0;
-let usedOauthCode = false;
+const usedOauthCodes = new Set<string>();
 const modelCalls: string[] = [];
 const reportedTaskLinks: string[] = [];
 const modelFetch: typeof fetch = async (input, init) => {
@@ -111,20 +112,25 @@ globalThis.fetch = async (input, init) => {
       assert(headers.get("private-token") === botToken);
       const note = JSON.parse(String(init.body)) as { body: string };
       const taskLink = /^- 完整任务记录: (\S+)$/m.exec(note.body);
-      assert(taskLink && note.body.includes("CI Agent 任务已完成"), "Expected the ordinary completed review note");
+      assert(taskLink && note.body.includes(workerAnswer) && note.body.includes("CI Agent 任务已完成"),
+        "Expected the completed review note to include the scoped model result");
+      assert(!scopedBearerShape.test(note.body), "The review note must never contain a scoped bearer");
       reportedTaskLinks.push(taskLink[1]);
       return Response.json({ id: 1000, body: note.body }, { status: 201 });
     }
     if (url.pathname === "/oauth/token") {
       const form = new URLSearchParams(String(init?.body));
-      assert(!usedOauthCode && form.get("code") === oauthCode && form.get("code_verifier"));
-      usedOauthCode = true;
-      return Response.json({ access_token: oauthBearer, refresh_token: "synthetic-ax-gitlab-refresh", expires_in: 7200, scope: "api write_repository" });
+      const identity = identities.find(item => item.code === form.get("code"));
+      assert(identity && !usedOauthCodes.has(identity.code) && form.get("code_verifier"));
+      usedOauthCodes.add(identity.code);
+      return Response.json({ access_token: identity.bearer, refresh_token: `synthetic-ax-refresh-${identity.gitlabUserId}`,
+        expires_in: 7200, scope: "api write_repository" });
     }
-    if (authorization === `Bearer ${oauthBearer}` && url.pathname === "/api/v4/user") {
-      return Response.json({ id: actor.gitlabUserId, username: actor.username, state: "active" });
+    const identity = identities.find(item => authorization === `Bearer ${item.bearer}`);
+    if (identity && url.pathname === "/api/v4/user") {
+      return Response.json({ id: identity.gitlabUserId, username: identity.username, state: "active" });
     }
-    if (authorization === `Bearer ${oauthBearer}` && url.pathname === "/api/v4/projects/1") {
+    if (identity && url.pathname === "/api/v4/projects/1") {
       return Response.json({ id: 1, permissions: { project_access: { access_level: 40 } } });
     }
     return networkFetch(input, init);
@@ -178,9 +184,9 @@ async function observe<T>(label: string, read: () => T | undefined | Promise<T |
 }
 
 try {
-  const credential = await store.createCredential({ method: "copilot", label: "synthetic-ax-copilot", ownerGitlabUserId: actor.gitlabUserId,
-    ownerUsername: actor.username, encryptedMaterial: Buffer.from(encrypt(scopedLogin, encryptionKey)) });
-  await store.createCredentialBinding({ credentialId: credential.id, targetKind: "project", targetRef: "1", boundByUserId: actor.gitlabUserId });
+  const credential = await store.createCredential({ method: "copilot", label: "synthetic-ax-copilot", ownerGitlabUserId: workerActor.gitlabUserId,
+    ownerUsername: workerActor.username, encryptedMaterial: Buffer.from(encrypt(scopedLogin, encryptionKey)) });
+  await store.createCredentialBinding({ credentialId: credential.id, targetKind: "project", targetRef: "1", boundByUserId: workerActor.gitlabUserId });
   const address = await app.listen({ host: bridge, port: 0 });
   config.publicBaseUrl = address;
   const worker = createWorkerForQueue({ config, store, runner, queue, gitlabClient: gitlab, workspaceProvider: workspace,
@@ -194,23 +200,27 @@ try {
   assert.equal((await proxy(legacyBearer)).status, 401);
   assert.equal(exchanged, 0);
 
-  const login = await call("/api/auth/gitlab/start");
-  assert.equal(login.status, 302);
-  const state = new URL(login.headers.get("location")!).searchParams.get("state");
-  const stateCookie = login.headers.getSetCookie().find(value => value.startsWith("ci_agent_oauth_state="))?.split(";")[0];
-  assert(state && stateCookie);
-  const callback = await call(`/api/auth/gitlab/callback?${new URLSearchParams({ state, code: oauthCode })}`, { headers: { cookie: stateCookie } });
-  assert.equal(callback.status, 302);
-  const cookie = callback.headers.getSetCookie().find(value => value.startsWith("ci_agent_gitlab_session="))?.split(";")[0];
-  assert(cookie);
-  const headers = { cookie, origin: address, "content-type": "application/json" };
+  const signIn = async (code: string) => {
+    const login = await call("/api/auth/gitlab/start");
+    assert.equal(login.status, 302);
+    const state = new URL(login.headers.get("location")!).searchParams.get("state");
+    const stateCookie = login.headers.getSetCookie().find(value => value.startsWith("ci_agent_oauth_state="))?.split(";")[0];
+    assert(state && stateCookie);
+    const callback = await call(`/api/auth/gitlab/callback?${new URLSearchParams({ state, code })}`, { headers: { cookie: stateCookie } });
+    assert.equal(callback.status, 302);
+    const cookie = callback.headers.getSetCookie().find(value => value.startsWith("ci_agent_gitlab_session="))?.split(";")[0];
+    assert(cookie);
+    return { cookie, origin: address, "content-type": "application/json" };
+  };
+  const workerHeaders = await signIn(workerActor.code);
 
   const source = await store.createTask({ project: { id: 1, pathWithNamespace: "synthetic/project", defaultBranch: "main" },
     mergeRequest: { iid: 1, title: "Synthetic AX scoped Copilot", sourceBranch: "feature", targetBranch: "main" },
-    trigger: "MR_ASSIGNED_REVIEW", agent: "claude", headSha: git.head, triggerActor: actor,
+    trigger: "MR_ASSIGNED_REVIEW", agent: "claude", headSha: git.head,
+    triggerActor: { gitlabUserId: workerActor.gitlabUserId, username: workerActor.username },
     command: { kind: "review", scope: "diff" }, payload: { providerRequest: { provider: "copilot" } } });
   await store.updateTask(source.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
-  const submitted = await call(`/api/tasks/${source.id}/rerun`, { method: "POST", headers, body: "{}" });
+  const submitted = await call(`/api/tasks/${source.id}/rerun`, { method: "POST", headers: workerHeaders, body: "{}" });
   assert.equal(submitted.status, 200);
   const id = (await submitted.json() as { taskId: string }).taskId;
   assert(id);
@@ -224,10 +234,14 @@ try {
   assert.deepEqual(reportedTaskLinks, [taskConsoleUrl(address, id)]);
   assertAxBusinessTaskSessionAllowed(completed);
   assert(completed.mergeRequest);
+  assert.equal(completed.triggerActor?.gitlabUserId, workerActor.gitlabUserId);
   assert(completed.runnerExecution?.backend === "ax" && completed.runnerExecution.phase === "exited");
   assert.equal(completed.runnerExecution.exitCode, 0);
   assert.equal(providerResolvedFromTask(completed)?.credentialId, credential.id);
-  assert((await store.getLogs(id)).some(log => log.stream === "stdout" && log.message.includes(workerAnswer)));
+  const logs = await store.getLogs(id);
+  assert(logs.some(log => log.stream === "stdout" && log.message.includes(workerAnswer)));
+  assert(logs.some(log => log.stream === "stderr" && log.message.includes("AX scoped bearer canary [REDACTED]")));
+  assert(!logs.some(log => scopedBearerShape.test(log.message)), "Persisted Worker logs must only contain redacted scoped bearers");
   assert.deepEqual(modelCalls, ["worker"]);
   const [workerToken, ...extraWorkerTokens] = await db.proxyTaskToken.findMany({ where: { taskId: id, sessionId: null },
     select: { tokenHash: true, credentialId: true } });
@@ -235,12 +249,13 @@ try {
   assert.equal(workerToken.credentialId, credential.id);
 
   const endpoint = `/api/tasks/${id}/session`;
+  const headers = await signIn(sessionActor.code);
   const opened = await call(`${endpoint}/open`, { method: "POST", headers, body: "{}" });
   assert.equal(opened.status, 200);
   const { session } = await opened.json() as { session: { id: string; status: string } };
   assert.equal(session.status, "OPEN");
   captureSessionId = session.id;
-  const ws = new WebSocket(`${address.replace("http:", "ws:")}${endpoint}`, "ci-agent-terminal.v2", { headers: { cookie, origin: address } });
+  const ws = new WebSocket(`${address.replace("http:", "ws:")}${endpoint}`, "ci-agent-terminal.v2", { headers: { cookie: headers.cookie, origin: address } });
   socket = ws;
   let output = "", ready = false;
   let terminalFailure: string | undefined;
@@ -265,13 +280,13 @@ try {
   assert.deepEqual(modelCalls, ["worker", "session"]);
   const runtime = await db.axSessionRuntime.findUnique({ where: { sessionId: session.id } });
   assert(runtime?.runOwner && runtime.runClaimUntil.getTime() > Date.now());
-  assert.equal(runtime.gitlabUserId, actor.gitlabUserId);
+  assert.equal(runtime.gitlabUserId, sessionActor.gitlabUserId);
   const checkpoint = readAxSessionCheckpoint(runtime.checkpointJson);
   assert(checkpoint?.processId);
-  const sessionAttempt = axSessionExecutionId(session.id, actor.gitlabUserId, "agent");
+  const sessionAttempt = axSessionExecutionId(session.id, sessionActor.gitlabUserId, "agent");
   assert.equal(checkpoint.execution.executionId, sessionAttempt);
   assert.notEqual(checkpoint.execution.executionId, completed.runnerExecution.execution.executionId);
-  assert.equal(checkpoint.execution.task.name, axSessionSandboxName(session.id, 1));
+  assert.equal(checkpoint.execution.task.name, axSessionSandboxName(session.id, sessionActor.gitlabUserId));
   assert.equal(checkpoint.execution.task.atespace, config.ax.atespace);
   const liveProcess = await backend.worker.guest.getProcess(checkpoint.execution.task, checkpoint.processId, AbortSignal.timeout(3_000));
   assert.equal(liveProcess.processId, checkpoint.processId);
@@ -283,7 +298,7 @@ try {
     select: { tokenHash: true, credentialId: true, gitlabUserId: true, revokedAt: true } });
   assert(scopedToken && extraSessionTokens.length === 0);
   assert.equal(scopedToken.credentialId, credential.id);
-  assert.equal(scopedToken.gitlabUserId, actor.gitlabUserId);
+  assert.equal(scopedToken.gitlabUserId, sessionActor.gitlabUserId);
   assert.equal(scopedToken.revokedAt, null);
   assert.notEqual(scopedToken.tokenHash, workerToken.tokenHash);
 
@@ -295,14 +310,15 @@ try {
   } else {
     assert.equal(closed.status, 200);
   }
-  await socketClosed;
+  const [closeCode] = await socketClosed;
+  assert.equal(closeCode, 4403);
   await observe("exact scoped Session cleanup", async () => {
     const [row, remaining, token, sandbox, reservations] = await Promise.all([store.getSession(id),
       db.axSessionRuntime.count({ where: { sessionId: session.id } }),
       db.proxyTaskToken.findUnique({ where: { tokenHash: scopedToken.tokenHash }, select: { revokedAt: true } }),
       backend.worker.client.getTask(checkpoint.execution.task, AbortSignal.timeout(3_000)),
       db.axCredentialReservation.count({ where: { backend: "ax", taskId: id, attemptId: { in: [sessionAttempt,
-        axSessionExecutionId(session.id, actor.gitlabUserId, "workspace")] } } })]);
+        axSessionExecutionId(session.id, sessionActor.gitlabUserId, "workspace")] } } })]);
     return row?.id === session.id && row.status === "CLOSED" && remaining === 0 && token?.revokedAt && !sandbox &&
       reservations === 0 || undefined;
   });
