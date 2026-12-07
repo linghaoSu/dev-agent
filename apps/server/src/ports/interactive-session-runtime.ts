@@ -2,7 +2,7 @@ import type { InteractiveProcessHandle } from "@ci-agent/runner";
 import type { RunnerCommandOptions } from "@ci-agent/runner/src/commands.ts";
 import type { SecretRedactor, Task } from "@ci-agent/shared";
 import type { CredentialInjection } from "../credential-injection.ts";
-import type { ActorTokenFeed, SessionGitCredentialGrant } from "../git-credential-grant.ts";
+import type { SessionGitCredentialGrant } from "../git-credential-grant.ts";
 import type { AuthenticatedGitLabUser } from "../http/gitlab-user-auth.ts";
 
 export interface InteractiveSessionLaunch {
@@ -16,7 +16,7 @@ export interface InteractiveSessionLaunch {
 
 /** Attach to a session whose execution and output are owned by the runtime. */
 export interface InteractiveSessionRuntime {
-  setGitCredentialTokenFeed?(feed: ActorTokenFeed): void;
+  recordGitCredentialRedemption?(grant: SessionGitCredentialGrant, token: string): Promise<boolean>;
   isGitCredentialGrantLive?(grant: SessionGitCredentialGrant): Promise<boolean>;
   readTerminalSize?(taskId: string, gitlabUserId: number, sessionId?: string): Promise<{ cols: number; rows: number } | undefined>;
   start(input: {

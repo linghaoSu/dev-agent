@@ -14,6 +14,7 @@ export interface GitCredentialRouteInput {
   authenticateUserId(gitlabUserId: number): Promise<ActorWriteAuthUser | undefined>;
   hasWriteScope(user: Pick<ActorWriteAuthUser, "scopes">): boolean;
   sessionGrantLive?(grant: SessionGitCredentialGrant): Promise<boolean>;
+  recordSessionToken?(grant: SessionGitCredentialGrant, token: string): Promise<boolean>;
   hasDeveloperAccess?(user: ActorWriteAuthUser, projectId: number): Promise<boolean>;
   /** Called with every served token before the response is sent (see ActorTokenFeed). */
   onTokenServed?(gitlabUserId: number, token: string): void;
@@ -82,6 +83,9 @@ export function registerGitCredentialRoute(fastify: FastifyInstance, input: GitC
     }
     if (!(await grantStillLive())) {
       return reply.code(403).send({ error: "Git credential grant is no longer valid" });
+    }
+    if (sessionGrant && !await input.recordSessionToken?.(sessionGrant, user.accessToken)) {
+      return reply.code(503).send({ error: "Session credential redemption is unavailable" });
     }
     input.onTokenServed?.(grant.gitlabUserId, user.accessToken);
     if (request.method === "GET") {
