@@ -163,6 +163,10 @@ export async function scanConsumerSymbols(
   // The time the dependencies were read: dependencies written after it (a manifest scan running
   // meanwhile) stay newer than the recorded scan, so the next sweep picks them up.
   const readAt = (deps.now?.() ?? new Date()).toISOString();
+  const manifest = await deps.store.getDependencyScanProject(consumer.id);
+  const usageGuard = manifest ? { expectedManifestSha: manifest.manifestSha } : undefined;
+  const statusGuard = manifest ? { expectedScannedAt: manifest.manifestScannedAt } : undefined;
+  const superseded: SymbolScanOutcome = { status: "skipped", reason: "清单版本已更新，保留已有符号统计" };
   const all = await deps.store.listProjectDependencies({ consumerProjectId: consumer.id });
   const npm = all.filter((dep) => dep.ecosystem === "npm");
   const goModules = [...new Set(all.filter((dep) => dep.ecosystem === "go").map((dep) => dep.packageName))];
@@ -171,8 +175,9 @@ export async function scanConsumerSymbols(
   if (npm.length === 0 && !wantsGo) {
     // Nothing internal any more: counts of packages it no longer uses must not linger, and the cleared
     // state (empty sha) must stop the cleanup from being due again, rows or not.
-    await deps.store.replaceDependencySymbolUsage(consumer.id, [], { symbolStatus: "ok", symbolSha: "", symbolScannedAt: readAt });
-    return { status: "skipped", reason: "没有内部依赖" };
+    const saved = await deps.store.replaceDependencySymbolUsage(consumer.id, [],
+      { symbolStatus: "ok", symbolSha: "", symbolScannedAt: readAt }, usageGuard);
+    return saved ? { status: "skipped", reason: "没有内部依赖" } : superseded;
   }
   const stopped = async () => Boolean(await deps.shouldStop?.());
   const scanDir = path.join(deps.workRoot, `symbols-${consumer.id}-${randomUUID().slice(0, 8)}`);
@@ -233,8 +238,8 @@ export async function scanConsumerSymbols(
   if (await stopped()) return { status: "skipped", reason: "任务已取消，未写入统计" };
   if (!index && !goFiles) {
     const reason = failures.join("；") || "代码索引不可读";
-    await deps.store.updateDependencyScanProject(consumer.id, { symbolStatus: "failed", lastError: reason.slice(0, 500) });
-    return { status: "failed", reason };
+    const updated = await deps.store.updateDependencyScanProject(consumer.id, { symbolStatus: "failed", lastError: reason.slice(0, 500) }, statusGuard);
+    return statusGuard && !updated ? superseded : { status: "failed", reason };
   }
   const rows = [
     ...(index ? symbolUsageFromIndex(index, { consumerProjectId: consumer.id, dependencies: npm, sha: headSha, scannedAt: readAt }) : []),
@@ -248,8 +253,10 @@ export async function scanConsumerSymbols(
     const previous = await deps.store.listDependencySymbolUsage({ consumerProjectId: consumer.id });
     rows.push(...previous.filter((row) => (failedTs && row.language === "ts") || (failedGo && row.language === "go")));
   }
-  await deps.store.replaceDependencySymbolUsage(consumer.id, rows, { symbolStatus: "ok", symbolSha: failedTs || failedGo ? "" : headSha, symbolScannedAt: readAt });
-  if (failures.length > 0) await deps.store.updateDependencyScanProject(consumer.id, { lastError: failures.join("；").slice(0, 500) });
+  const saved = await deps.store.replaceDependencySymbolUsage(consumer.id, rows,
+    { symbolStatus: "ok", symbolSha: failedTs || failedGo ? "" : headSha, symbolScannedAt: readAt }, usageGuard);
+  if (!saved) return superseded;
+  if (failures.length > 0) await deps.store.updateDependencyScanProject(consumer.id, { lastError: failures.join("；").slice(0, 500) }, statusGuard);
   return { status: "ok", usages: rows.length, reused };
 }
 

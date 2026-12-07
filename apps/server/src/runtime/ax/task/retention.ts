@@ -1,9 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
-import type { AxClient } from "@ci-agent/runner/src/ax/client.ts";
+import { assertSameAxTaskLaunch, type AxClient } from "@ci-agent/runner/src/ax/client.ts";
 import type { Task } from "@ci-agent/shared";
 import { axClosedSourceCleanupFilter, claimAxSandboxIdleSuspend, claimAxSandboxRetirement, releaseAxSandboxIdleSuspend } from "../credentials/ax-credential-reservation.ts";
 import { taskAxSandboxRef } from "./sandbox.ts";
+import { failedTaskAxControlledCreation } from "./task-controlled-backend.ts";
 import { databaseClock, taskFromRow, TERMINAL_TASK_STATUSES } from "../../../prisma-store.ts";
 import { hasRecoverableReportState, hasTerminalStatusNoteRecoveryState } from "../../../store.ts";
 import { createTaskControlledRetirementAttestation, isTaskControlledPrelaunch, isTaskNeverControlledForRetirement, requiresTaskControlledRetirement,
@@ -65,23 +66,49 @@ export async function suspendIdleAxTaskSandboxes(db: PrismaClient, client: IdleS
       if (!claimed) continue;
       const recheck = !claimed.task.runnerExecution && Date.parse(claimed.task.completedAt ?? "") >= input.routeOnlySettledBefore.getTime();
       let counted = !recheck;
+      let failedLaunchRef: ReturnType<typeof taskAxSandboxRef> | undefined;
       if (counted) claims++;
       try {
         const ref = taskAxSandboxRef(claimed.task);
         // Only a Running sandbox is suspended. One AX already moves (or holds
         // in Suspending after a failed snapshot) is left to AX and retirement.
         const sandbox = await client.getTask(ref);
-        if (sandbox?.status?.phase === "Running") {
+        const phase = sandbox?.status?.phase;
+        const controlledCreation = failedTaskAxControlledCreation(claimed.task);
+        // A missing first read during the existing late-create window does
+        // not prove a controlled Actor failed to start.
+        const lateCreatePossible = controlledCreation && !sandbox && recheck
+          && !claimed.previous.runOwner?.startsWith("ax-retirement-");
+        if (failedBeforeExecution(claimed.task) && !sandbox?.spec?.workspaces?.length && !sandbox?.status?.strictStop &&
+            !lateCreatePossible && (!sandbox || phase === "Failed" || phase === "Terminating")) {
+          // A failed launch can still hold a worker for its prewarm. Let the
+          // normal AX deletion workflow finish or retry before settling it.
+          failedLaunchRef = ref;
+          if (!counted) claims++;
+        } else if (phase === "Running") {
+          if (controlledCreation && sandbox) {
+            assertSameAxTaskLaunch(sandbox, controlledCreation);
+            if (sandbox.status?.strictStop) throw new Error("AX controlled startup unexpectedly has strict stop state");
+          }
           if (!counted) { counted = true; claims++; }
           const after = await client.suspendTask(ref, { timeoutMs: input.suspendTimeoutMs });
           if (after.status?.phase !== "Suspended") throw new Error("AX idle sandbox suspend is unconfirmed");
           suspended++;
         }
-        if (!recheck) input.settled.add(id);
+        if (!failedLaunchRef && !recheck) input.settled.add(id);
       } finally { await releaseAxSandboxIdleSuspend(db, claimed); }
+      if (failedLaunchRef) {
+        const retirement = await claimAxSandboxRetirement(db, id, input.completedBefore,
+          task => failedBeforeExecution(task) && isDeepStrictEqual(taskAxSandboxRef(task), failedLaunchRef));
+        if (retirement) await deleteClaimedSandbox(db, client, retirement);
+      }
     } catch (error) { input.onError?.(error); }
   }
   return suspended;
+}
+
+function failedBeforeExecution(task: Task): boolean {
+  return task.status === "FAILED" && !task.runnerExecution && !task.workspacePath && !task.containerId;
 }
 
 /** Unsettled candidate rows one sweep reads; the claim refuses those still in use without an AX call. */
@@ -127,18 +154,19 @@ async function deleteClaimedSandbox(db: PrismaClient, client: RetirementClient, 
   const beforeDelete = await db.task.findUnique({ where: { id: claimed.id } });
   assertRetirementOwner(beforeDelete ? taskFromRow(beforeDelete) : undefined, claimed, await databaseClock(db));
   // The Task lock fences aggregate insertion; registered or uncertain starts still require their normal stop.
-  const stopped = await db.$transaction(async tx => {
+  const { stopped, creation } = await db.$transaction(async tx => {
     await tx.$queryRaw(Prisma.sql`SELECT id FROM "Task" WHERE id = ${claimed.id} FOR UPDATE`);
     const row = await tx.task.findUnique({ where: { id: claimed.id } });
     const current = row ? taskFromRow(row) : undefined;
     assertRetirementOwner(current, claimed, await databaseClock(tx));
     const controls = await tx.$queryRaw<TaskControlledRetentionRow[]>(Prisma.sql`SELECT * FROM "TaskControl" WHERE "taskId" = ${claimed.id} FOR UPDATE`);
-    if (requiresTaskControlledRetirement(current, controls[0]) && !isTaskNeverControlledForRetirement(current, controls[0]) && !isTaskControlledPrelaunch(current, controls[0])) {
+    const creation = controls.length ? undefined : failedTaskAxControlledCreation(current);
+    if (!creation && requiresTaskControlledRetirement(current, controls[0]) && !isTaskNeverControlledForRetirement(current, controls[0]) && !isTaskControlledPrelaunch(current, controls[0])) {
       createTaskControlledRetirementAttestation(current, controls[0]!);
     }
-    if (current.payload && Object.prototype.hasOwnProperty.call(current.payload, AX_CONTROLLED_BACKEND_STOP_FIELD)) {
-      return assertAxControlledBackendStop(current, controls[0]);
-    }
+    const stopped = current.payload && Object.prototype.hasOwnProperty.call(current.payload, AX_CONTROLLED_BACKEND_STOP_FIELD)
+      ? assertAxControlledBackendStop(current, controls[0]) : undefined;
+    return { stopped, creation };
   });
   if (stopped) {
     if (!client.retireStoppedTask) throw new Error("AX stopped-task retirement protocol is unavailable");
@@ -148,6 +176,16 @@ async function deleteClaimedSandbox(db: PrismaClient, client: RetirementClient, 
       // The strict stop is already acknowledged; a lost retirement reply is
       // settled only by confirmed absence of this exact Task, never by a delete.
       if (await client.getTask(ref)) throw error;
+    }
+  } else if (creation) {
+    const sandbox = await client.getTask(ref);
+    if (sandbox) {
+      const phase = sandbox.status?.phase;
+      assertSameAxTaskLaunch(sandbox, creation);
+      if (sandbox.status?.strictStop || (phase !== "Failed" && phase !== "Terminating" && phase !== "Suspended")) {
+        throw new Error("AX controlled startup has no matching failed sandbox to retire");
+      }
+      await client.deleteTask(ref);
     }
   } else await client.deleteTask(ref);
   if (await client.getTask(ref)) throw new Error("AX sandbox deletion remains unconfirmed");
@@ -171,7 +209,8 @@ async function deleteClaimedSandbox(db: PrismaClient, client: RetirementClient, 
     let retirement, removeNeverControlled = false;
     const controls = await tx.$queryRaw<TaskControlledRetentionRow[]>(Prisma.sql`SELECT * FROM "TaskControl" WHERE "taskId" = ${claimed.id} FOR UPDATE`);
     if (requiresTaskControlledRetirement(current, controls[0])) {
-      removeNeverControlled = isTaskNeverControlledForRetirement(current, controls[0]) || isTaskControlledPrelaunch(current, controls[0]);
+      removeNeverControlled = (!!creation && !controls.length && isDeepStrictEqual(failedTaskAxControlledCreation(current), creation))
+        || isTaskNeverControlledForRetirement(current, controls[0]) || isTaskControlledPrelaunch(current, controls[0]);
       if (!removeNeverControlled) retirement = createTaskControlledRetirementAttestation(current, controls[0]!);
     }
     const { runnerSandbox: _sandbox, ...payload } = current.payload as Record<string, unknown>;

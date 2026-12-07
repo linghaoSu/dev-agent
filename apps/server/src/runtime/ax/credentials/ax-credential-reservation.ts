@@ -8,6 +8,7 @@ import { AX_TERMINAL_CLEANUP_STATUSES, assertRunnerExecutionCheckpoint, hasRecov
 import type { TaskExecutionCleanup } from "../../../ports/task-execution-cleanup.ts";
 import { databaseClock, taskFromRow, TERMINAL_TASK_STATUSES } from "../../../prisma-store.ts";
 import { taskAxSandboxRef } from "../task/sandbox.ts";
+import { failedTaskAxControlledCreation } from "../task/task-controlled-backend.ts";
 import { AX_SESSION_EXECUTION_PREFIX, axSessionExecutionId, axSessionStoppedForCleanup, isCompletedAxSessionWorkspace, lockOwnedAxSessionRuntime, readAxSessionCheckpoint } from "../session/runtime.ts";
 import { assertControlledMrWriterRelease, type ControlledMrWriterReleaseGuard } from "../../../task-controlled-writer.ts";
 import { taskControlHash, type TaskControlState } from "../../../task-control.ts";
@@ -141,12 +142,17 @@ export async function renewAxTerminalCleanup(db: PrismaClient, input: { taskId: 
 
 /** Database eligibility only; callers must fence session creation and confirm remote
  * deletion before clearing the saved route. No StartProcess permission is granted. */
-export async function claimAxSandboxRetirement(db: PrismaClient, taskId: string, completedBefore: Date) {
+export async function claimAxSandboxRetirement(
+  db: PrismaClient,
+  taskId: string,
+  completedBefore: Date,
+  matches?: (task: Task) => boolean,
+) {
   if (!taskId || !Number.isFinite(completedBefore.getTime())) throw new Error("Invalid AX retirement cutoff");
   return db.$transaction(async (tx) => {
     if (completedBefore > await databaseClock(tx)) throw new Error("Invalid AX retirement cutoff");
     const row = await lockIdleAxSandboxTask(tx, taskId, completedBefore, true);
-    if (!row) return undefined;
+    if (!row || (matches && !matches(taskFromRow(row)))) return undefined;
     const now = await databaseClock(tx);
     return taskFromRow(await tx.task.update({ where: { id: taskId }, data: {
       runOwner: `ax-retirement-${randomUUID()}`, runClaimUntil: new Date(now.getTime() + 60_000),
@@ -285,11 +291,11 @@ async function lockIdleAxSandboxTask(tx: Prisma.TransactionClient, taskId: strin
   const checkpoint = task.runnerExecution;
   // A route alone: the task ended (superseded, cancelled, failed at the retention limit) after its sandbox was bound and
   // before any execution, so nothing ran in it and it holds no reservation. Its sandbox is suspended and retired like any
-  // other, except a controlled task's (its own retirement proof needs a checkpoint). A ResumeTask the binding run sent
-  // before it was stopped can still finish on AX after a suspend: idle suspend reads such a sandbox again on every sweep
-  // until AX_TIMEOUT_MS after the task ended (runtime/ax/task/retention.ts). Retirement acts only at the terminal TTL.
+  // other. A failed controlled creation may be inspected, but its intent and remote phase must match before deletion.
+  // A prior ResumeTask can still finish on AX after the binding run ends,
+  // so the idle sweep rechecks the route during the existing late-start window.
   if (!checkpoint) {
-    if (hasTaskControlledRetentionState(task.payload)) return undefined;
+    if (hasTaskControlledRetentionState(task.payload) && !failedTaskAxControlledCreation(task)) return undefined;
     const controls = await tx.$queryRaw<TaskControlledRetentionRow[]>(Prisma.sql`SELECT * FROM "TaskControl" WHERE "taskId" = ${taskId} FOR UPDATE`);
     if (controls.length) return undefined;
   } else if (!["prepared", "exited"].includes(checkpoint.phase)) {

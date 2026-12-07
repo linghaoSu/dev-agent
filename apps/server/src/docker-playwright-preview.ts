@@ -1,4 +1,5 @@
-import { savedRunnerRoute } from "./runner-route.ts";
+import { matchesAxProject, savedRunnerRoute } from "./runner-route.ts";
+import { providerResolvedFromTask } from "./provider-config.ts";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rm } from "node:fs/promises";
@@ -8,10 +9,15 @@ import type { AppConfig } from "./config.ts";
 import type { PlaywrightPreviewFrameSource, PlaywrightPreviewLease } from "./ports/playwright-preview.ts";
 
 const maxFrameBytes = 2 * 1024 * 1024;
-export function usesDockerPlaywright(config: Pick<AppConfig, "playwrightBrowser" | "runnerDockerNetwork">, task: Task): boolean {
-  return config.runnerDockerNetwork === "none" && savedRunnerRoute(task) !== "ax" &&
-    !task.containerId && task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" &&
-    Boolean(config.playwrightBrowser?.projectOrigins[String(task.project.id)]);
+export function usesDockerPlaywright(config: Pick<AppConfig, "playwrightBrowser" | "runnerDockerNetwork" | "axProjects">, task: Task): boolean {
+  if (savedRunnerRoute(task) === "ax" || task.containerId || task.trigger !== "ISSUE_PLAN_APPROVED_IMPLEMENTATION" ||
+      !config.playwrightBrowser?.projectOrigins[String(task.project.id)]) return false;
+  if (config.runnerDockerNetwork === "none") return true;
+  // The Worker can disable networking for this task because its Codex API-key
+  // gateway can be reached over its private socket.
+  const provider = providerResolvedFromTask(task);
+  return task.agent === "codex" && provider?.actual === "custom" && provider.gateway === "codex-apikey" && Boolean(provider.credentialId) &&
+    !matchesAxProject(task.project, config.axProjects ?? []);
 }
 
 export const dockerPlaywrightPreviewMount = "/run/ci-agent-playwright-preview";

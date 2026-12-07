@@ -17,7 +17,7 @@ const HEAD = "b".repeat(40);
 const SOURCE_WORKSPACE = "/workspace/.ci-agent-runtime/repositories/1-mr-3";
 const VIEW_WORKSPACE = "/workspace/.ci-agent-runtime/repositories/1-commits-view-task";
 
-function fixture() {
+function fixture(sourceKind: unknown = "exec") {
   const request = { version: 1, executionId: "agent-review-1", cwd: SOURCE_WORKSPACE, env: { CI_AGENT_RUNNER_AGENT: "codex" }, files: [] };
   const raw = JSON.stringify(request);
   const execution = { task: { name: "review-sandbox", atespace: "validation" }, executionId: request.executionId,
@@ -34,7 +34,7 @@ function fixture() {
   const view: Task = { ...structuredClone(source), id: "view-task", trigger: "MR_REVIEW_VIEW", status: "RUNNING", dedupeKey: "view",
     triggerActor: { gitlabUserId: 9, username: "reader" }, runnerExecution: undefined, payload: {} } as Task;
   const content = Buffer.from([
-    { timestamp: "2026-11-30T00:00:00Z", type: "session_meta", payload: { id: "review-session", cwd: SOURCE_WORKSPACE, source: "exec", originator: "codex_exec" } },
+    { timestamp: "2026-11-30T00:00:00Z", type: "session_meta", payload: { id: "review-session", cwd: SOURCE_WORKSPACE, source: sourceKind, originator: "codex_exec" } },
     { type: "turn_context", payload: { cwd: SOURCE_WORKSPACE } },
     { type: "event_msg", payload: { message: "reviewed the change" } },
   ].map(line => JSON.stringify(line)).join("\n") + "\n");
@@ -79,6 +79,12 @@ describe("prepareAxTaskSessionHistory (2.3-6a)", () => {
     expect(meta.payload.ciAgent).not.toHaveProperty("agentSessionId");
     expect(context.payload.cwd).toBe(VIEW_WORKSPACE);
     expect(f.reads).toContain(f.execution.requestPath);
+  });
+
+  it("does not resume a subagent rollout from the same execution workspace", async () => {
+    const f = fixture({ subagent: "review helper" });
+    expect(await prepareAxTaskSessionHistory(f.input))
+      .toEqual({ status: "fresh", reason: "source_has_no_main_conversation", files: [] });
   });
 
   it("keeps private raw history out of a public AX MR ask even after the source was reported", async () => {

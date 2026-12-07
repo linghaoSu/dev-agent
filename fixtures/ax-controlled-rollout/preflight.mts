@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { promisify } from "node:util";
 
 import { PrismaClient } from "../../apps/server/node_modules/@prisma/client/index.js";
 import { loadConfig } from "../../apps/server/src/config.ts";
@@ -32,6 +35,51 @@ try {
   const unused = { atespace: config.ax.atespace, name: "unused-fixture-control-preflight" };
   assert.equal(await backend.worker.client.getTask(unused), undefined);
   assert.equal(await substrate.getActor(unused), undefined);
+
+  const client = backend.worker.client;
+  const guest = backend.worker.guest;
+  const target = { atespace: config.ax.atespace, name: `observe-${randomUUID().replaceAll("-", "")}` };
+  const placement = config.ax.workerOptIn;
+  const options = { timeoutMs: config.ax.timeoutMs };
+  const sample = "/workspace/ax-observation-proof.txt";
+  try {
+    await client.ensureTask({ apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: target,
+      spec: { image: config.ax.image, command: ["sleep", "infinity"], debug: true, ...(placement ? { workerOptIn: placement } : {}) } });
+    await client.resumeTask(target, options);
+    const original = await client.waitForReady(target, options);
+    assert(original.status?.id && original.metadata.creationTimestamp);
+    await guest.writeFile(target, sample, "fixture snapshot retained\n");
+    const live = await substrate.getActor(target);
+    assert(live?.metadata.uid);
+    assert.equal((await client.suspendTask(target, options)).status?.phase, "Suspended");
+    const observation = await client.observeTaskBackend(original);
+    assert(observation, "AX Control did not project a fresh observation of the same-name Actor");
+    assert.equal(await client.observeTaskBackend({
+      ...original, metadata: { ...original.metadata, creationTimestamp: { seconds: "1", nanos: 0 } },
+    }), undefined);
+    assert.equal(observation.actorIdentity, "unknown");
+    assert.equal(observation.actorUid, live.metadata.uid);
+    assert.equal(observation.actorState, "ACTOR_STATE_SUSPENDED");
+    assert(observation.externalSnapshot || observation.localSnapshot, "The sandbox did not retain a completed snapshot");
+    assert.equal(observation.assignment, "unknown");
+    const ordinary = await client.getTask(target);
+    assert.equal(ordinary?.status?.conditions?.some(item => item.type === "BackendActorObservation") ?? false, false);
+    const fixtureRead = process.env.FIXTURE_EGRESS_CHECK;
+    assert(fixtureRead);
+    const restoreSignal = AbortSignal.timeout(options.timeoutMs);
+    const { stdout } = await promisify(execFile)(
+      fixtureRead, ["--wait-golden", target.name, live.metadata.uid, `${options.timeoutMs}ms`], { signal: restoreSignal },
+    );
+    if (stdout.trim()) console.log(stdout.trim());
+    await client.resumeTask(target, { ...options, signal: restoreSignal });
+    await client.waitForReady(target, options);
+    const saved: Buffer[] = [];
+    for await (const chunk of guest.readFile(target, sample)) saved.push(chunk);
+    assert.equal(Buffer.concat(saved).toString(), "fixture snapshot retained\n");
+    console.log(`Controlled rollout preflight: same-name Actor observation, identity=${observation.actorIdentity}, assignment=${observation.assignment}, external=${observation.externalSnapshot}, local=${observation.localSnapshot}, and snapshot file restored after read`);
+  } finally {
+    await client.deleteTask(target);
+  }
 
   const receiptAddress = process.env.FIXTURE_NATIVE_RECEIPT_ADDRESS;
   assert(receiptAddress && /^127[.]0[.]0[.]1:[0-9]+$/.test(receiptAddress));

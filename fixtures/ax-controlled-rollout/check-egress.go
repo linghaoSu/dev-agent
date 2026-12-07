@@ -16,13 +16,24 @@ import (
 const namespace = "ax-controlled-rollout"
 
 func run() error {
-	initialize := len(os.Args) == 2 && os.Args[1] == "--initialize"
+	args := os.Args[1:]
+	initialize := len(args) == 1 && args[0] == "--initialize"
+	waitGolden := len(args) == 4 && args[0] == "--wait-golden"
+	budget := 20 * time.Second
+	if waitGolden {
+		var err error
+		budget, err = time.ParseDuration(args[3])
+		if err != nil || budget <= 0 || !regexp.MustCompile(`^observe-[a-f0-9]{32}$`).MatchString(args[1]) {
+			return fmt.Errorf("an exact observation Actor and a positive wait budget are required")
+		}
+		args = args[1:3]
+	}
 	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("KUBECTL_CONTEXT") != "kind-ax-data-cache" ||
-		(!initialize && (len(os.Args) != 3 || !regexp.MustCompile(`^[a-z0-9-]{1,63}$`).MatchString(os.Args[1]))) {
+		(!initialize && (len(args) != 2 || !regexp.MustCompile(`^[a-z0-9-]{1,63}$`).MatchString(args[0]))) {
 		return fmt.Errorf("an isolated fixture operation is required")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	client, err := ateclient.NewClient(ctx, os.Getenv("KUBECONFIG"), "kind-ax-data-cache", "", os.Getenv("AX_SUBSTRATE_TOKEN_FILE"), false)
 	if err != nil {
@@ -38,10 +49,13 @@ func run() error {
 		}
 		return nil
 	}
-	ref := &ateapipb.ObjectRef{Atespace: namespace, Name: os.Args[1]}
+	ref := &ateapipb.ObjectRef{Atespace: namespace, Name: args[0]}
 	actor, err := client.GetActor(ctx, &ateapipb.GetActorRequest{Actor: ref})
-	if err != nil || actor.GetMetadata().GetUid() != os.Args[2] || actor.GetMetadata().GetAtespace() != namespace {
+	if err != nil || actor.GetMetadata().GetUid() != args[1] || actor.GetMetadata().GetAtespace() != namespace {
 		return fmt.Errorf("isolated Actor identity differs from the Worker receipt")
+	}
+	if waitGolden {
+		return waitForGoldenRestore(ctx, client, actor)
 	}
 	policy, err := client.GetActorEgressPolicy(ctx, &ateapipb.GetActorEgressPolicyRequest{Actor: ref})
 	if err != nil || policy.GetMetadata().GetAtespace() != namespace || policy.GetMetadata().GetName() != "default" ||
@@ -61,6 +75,55 @@ func run() error {
 		return fmt.Errorf("Actor egress permits a destination outside the fixture")
 	}
 	return nil
+}
+
+func waitForGoldenRestore(ctx context.Context, client ateapipb.ControlClient, actor *ateapipb.Actor) error {
+	ref := actor.GetActorTemplate()
+	state := actor.GetStatus()
+	uid := state.GetCurrentActorTemplateUid()
+	if ref.GetAtespace() != namespace || ref.GetName() == "" || uid == "" || state.GetState() != ateapipb.ActorState_ACTOR_STATE_SUSPENDED {
+		return fmt.Errorf("the observation Actor is missing its suspended template binding")
+	}
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	waited := false
+	for {
+		template, err := client.GetActorTemplate(ctx, &ateapipb.GetActorTemplateRequest{ActorTemplate: ref})
+		if err != nil || template.GetMetadata().GetUid() != uid {
+			return fmt.Errorf("could not confirm the observation Actor's template identity")
+		}
+		snapshots := template.GetSnapshotsConfig()
+		scope := state.GetExternalSnapshot().GetContentScope()
+		if state.GetLocalSnapshotInfo() != nil {
+			scope = snapshots.GetOnPause()
+		}
+		if scope != ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_DATA ||
+			snapshots.GetOnResume().GetFromData() != ateapipb.ResumeSource_RESUME_SOURCE_GOLDEN {
+			return nil
+		}
+		golden := template.GetStatus().GetGoldenSnapshotStatus()
+		if golden.GetErrorMessage() != "" {
+			return fmt.Errorf("Golden snapshot generation failed for the observation Actor's template")
+		}
+		if tagRef := golden.GetGoldenTag(); tagRef != nil {
+			tag, err := client.GetTag(ctx, &ateapipb.GetTagRequest{Tag: tagRef})
+			snapshot := tag.GetStatus().GetSnapshot()
+			scope := snapshot.GetContentScope()
+			if err != nil || tag.GetStatus().GetActorTemplateUid() != uid || snapshot.GetSnapshotUri() == "" ||
+				(scope != ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_FULL &&
+					scope != ateapipb.SnapshotContentScope_SNAPSHOT_CONTENT_SCOPE_UNSPECIFIED) {
+				return fmt.Errorf("the observation Actor's GoldenTag is incomplete or belongs to another template")
+			}
+			fmt.Printf("Controlled rollout preflight: exact template GoldenTag ready for Data restore (waited=%t)\n", waited)
+			return nil
+		}
+		waited = true
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the observation Actor's template did not publish its GoldenTag within the restore budget")
+		case <-ticker.C:
+		}
+	}
 }
 
 func main() {

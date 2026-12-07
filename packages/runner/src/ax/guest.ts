@@ -28,6 +28,15 @@ export interface AxOutputOffsets {
   stderr: number;
 }
 
+/** The Router's crash report is diagnostic and does not establish an exit. */
+export function isAxGuestActorCrashReport(error: unknown, ref: AxTaskRef): boolean {
+  if (typeof error !== "object" || error === null || !("code" in error) || error.code !== grpc.status.UNAVAILABLE ||
+      !("details" in error) || typeof error.details !== "string") return false;
+  const actor = `${ref.atespace}/${ref.name}`;
+  const detail = `AssignWorker prerequisite not met for Actor: ${actor} (got: ACTOR_STATE_CRASHED, want ACTOR_STATE_SUSPENDED or ACTOR_STATE_PAUSED)`;
+  return error.details.trim() === detail || error.details.trim() === `actor ${actor} unavailable: ${detail}`;
+}
+
 export function loadAxGuestServiceDefinition(name: "ProcessService" | "FileSystemService" = "ProcessService"): grpc.ServiceDefinition {
   const definitions = loadSync(fileURLToPath(new URL("./guest.proto", import.meta.url)), {
     defaults: true, longs: String, enums: String, oneofs: true,

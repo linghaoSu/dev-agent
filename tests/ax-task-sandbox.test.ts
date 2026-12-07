@@ -95,7 +95,8 @@ describe("AX sandbox capacity recovery", () => {
     expect(client.resumeTask).not.toHaveBeenCalled();
   });
 
-  it.each(["capacity", "existing-workspace", "existing-execution", "other-failure", "image-deadline", "existing-image-deadline"] as const)("recovers only a resource failure before execution (%s)", async mode => {
+  it.each(["capacity", "existing-workspace", "existing-execution", "other-failure", "image-deadline",
+    "existing-image-deadline", "startup-deadline", "controlled-startup-deadline"] as const)("handles an AX failure based on the prelaunch condition (%s)", async mode => {
     const store = new InMemoryStore();
     const task = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex",
       project: { id: 1, pathWithNamespace: "test/ax" }, payload: {} });
@@ -121,7 +122,9 @@ describe("AX sandbox capacity recovery", () => {
     });
     const capacityFailure = "rpc error: code = ResourceExhausted desc = no free workers available";
     const imageDeadline = "creating guest OCI bundle: in imageCache.EnsureImage: while unpacking layer: context deadline exceeded";
+    const startupDeadline = mode === "startup-deadline" || mode === "controlled-startup-deadline";
     const detail = mode === "other-failure" ? "snapshot restore failed"
+      : startupDeadline ? "resuming actor: rpc error: code = DeadlineExceeded desc = context deadline exceeded"
       : mode === "image-deadline" || mode === "existing-image-deadline" ? imageDeadline : capacityFailure;
     const client = {
       getTask: vi.fn(),
@@ -131,15 +134,17 @@ describe("AX sandbox capacity recovery", () => {
       }] } })), resumeTask, waitForReady,
     };
     const operation = ensureTaskAxSandbox({ store, client, taskId: task.id, runOwner: "owner",
-      atespace: "ci-agent", image: "runner:test", timeoutMs: 1000 });
+      atespace: "ci-agent", image: "runner:test", timeoutMs: 1000,
+      ...(mode === "controlled-startup-deadline" ? { controlledLaunch: true as const } : {}) });
     if (mode === "capacity") {
       const ref = await operation;
       expect(resumeTask).toHaveBeenCalledWith(ref, expect.objectContaining({ timeoutMs: expect.any(Number) }));
       expect(waitForReady).toHaveBeenCalledWith(ref, expect.any(Object));
       expect(client.ensureTask).toHaveBeenCalledOnce();
-    } else if (mode === "image-deadline") {
+    } else if (mode === "image-deadline" || mode === "startup-deadline") {
       await expect(operation).rejects.toBeInstanceOf(AxDeterministicRefusalError);
-      await expect(operation).rejects.toThrow("AX Runner image preparation deadline exceeded");
+      await expect(operation).rejects.toThrow(mode === "image-deadline"
+        ? "AX Runner image preparation deadline exceeded" : "AX sandbox startup deadline exceeded");
       expect(resumeTask).not.toHaveBeenCalled();
       expect(waitForReady).not.toHaveBeenCalled();
     } else {

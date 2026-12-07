@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 
 usage() {
-  printf 'Usage: %s NIGHTLY_TAG docker|ax DESTINATION_REPOSITORY RECEIPT_FILE\n       %s --verify-only NIGHTLY_TAG docker|ax\n' "$0" "$0" >&2
+  printf 'Usage: %s RELEASE_TAG docker|ax DESTINATION_REPOSITORY RECEIPT_FILE\n       %s --verify-only RELEASE_TAG docker|ax\n' "$0" "$0" >&2
   exit 2
 }
 verify_only=false
@@ -19,7 +19,7 @@ tag=$1
 backend=$2
 upstream=linghaoSu/dev-agent
 registry=ghcr.io/linghaosu/dev-agent
-[[ "$tag" =~ ^v0\.0\.0-nightly\.[0-9]{8}$ ]] || usage
+[[ "$tag" =~ ^v0\.0\.0-nightly\.[0-9]{8}$ || "$tag" =~ ^v0\.0\.0-dev\.[0-9a-f]{40}$ ]] || usage
 if [[ "$verify_only" == false ]]; then
   destination=$3
   receipt="$(realpath -m -- "$4")"
@@ -54,6 +54,7 @@ asset_digest="$(jq -er --arg tag "$tag" '
   | .digest | select(test("^sha256:[a-f0-9]{64}$"))
 ' "$temp/release.json")"
 commit="$(gh api "repos/$upstream/commits/$tag" --jq '.sha')"
+[[ "$tag" != v0.0.0-dev.* || "$tag" == "v0.0.0-dev.$commit" ]] || exit 1
 gh release download "$tag" --repo "$upstream" --pattern deployment-manifest.json --dir "$temp"
 printf '%s  %s\n' "${asset_digest#sha256:}" "$temp/deployment-manifest.json" | sha256sum --check --status
 base="$(jq -er --arg upstream "$upstream" --arg tag "$tag" --arg commit "$commit" --arg backend "$backend" '

@@ -58,6 +58,8 @@ export async function ensureTaskAxSandbox(input: {
   command?: readonly string[];
   /** Default for a fresh business Task only; retained launches keep their value. */
   workerOptIn?: string;
+  /** The controlled caller owns its startup and retirement protocol. */
+  controlledLaunch?: true;
 } & ({ pinnedTemplate?: undefined } | { pinnedTemplate: PinnedTemplate;
   client: Pick<AxClient, "resumePinnedTask"> })): Promise<AxTaskRef & { pinnedActorUid?: string }> {
   validateAxTaskRef({ name: sandboxName(input.taskId), atespace: input.atespace });
@@ -127,12 +129,19 @@ export async function ensureTaskAxSandbox(input: {
   // refuses to replay an unconfirmed agent process.
   const beforeExecution = !task.runnerExecution && !task.workspacePath && !task.containerId;
   const capacityFailureBeforeExecution = beforeExecution && axSandboxFailedToAllocateWorker(sandbox);
-  if (beforeExecution && sandbox.status?.phase === "Failed" && !capacityFailureBeforeExecution &&
-      sandbox.status.conditions?.some(condition => condition.type === "Ready" && condition.status === "False" &&
-        condition.reason === "ActorResumeFailed" && condition.message?.includes("imageCache.EnsureImage") &&
-        condition.message.includes("context deadline exceeded"))) {
-    throw axRefusal("AX 工位准备运行镜像时超时，任务尚未启动。请确认工位可以拉取并解包该镜像",
-      "AX Runner image preparation deadline exceeded");
+  if (beforeExecution && sandbox.status?.phase === "Failed" && !capacityFailureBeforeExecution) {
+    const resumeFailure = sandbox.status.conditions?.find(condition => condition.type === "Ready" &&
+      condition.status === "False" && condition.reason === "ActorResumeFailed")?.message;
+    if (resumeFailure?.includes("context deadline exceeded")) {
+      if (resumeFailure.includes("imageCache.EnsureImage")) {
+        throw axRefusal("AX 工位准备运行镜像时超时，任务尚未启动。请确认工位可以拉取并解包该镜像",
+          "AX Runner image preparation deadline exceeded");
+      }
+      if (!input.controlledLaunch && resumeFailure.includes("code = DeadlineExceeded")) {
+        throw axRefusal("AX 沙箱启动超时，任务尚未启动。请查看 AX 工位启动日志",
+          "AX sandbox startup deadline exceeded");
+      }
+    }
   }
   if (sandbox.status?.phase === "Suspended" || capacityFailureBeforeExecution) {
     const wait = beforeExecution ? readAxWorkerCapacityWait(task.payload) : undefined;

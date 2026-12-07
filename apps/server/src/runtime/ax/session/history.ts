@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createTaskRedactor, type Task } from "@ci-agent/shared";
-import { isCodexSessionRolloutPath, parseCodexSessionRollout, rebindCodexSessionRollout } from "@ci-agent/runner/src/agents/codex-session-format.ts";
+import { classifyCodexSessionRollout, isCodexSessionRolloutPath, rebindCodexSessionRollout } from "@ci-agent/runner/src/agents/codex-session-format.ts";
 import type { AxGuestClient } from "@ci-agent/runner/src/ax/guest.ts";
 import { recoverAxExecution, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
 import type { AxSessionHistory } from "./types.ts";
@@ -253,24 +253,17 @@ async function readValidatedHistory(input: HistoryReadInput, manifestHash?: stri
     names.add(file.path);
     const content = Buffer.from(file.content, "base64"); total += content.length;
     if (content.toString("base64") !== file.content || content.length > MAX_FILE || total > MAX_TOTAL || hash(content) !== file.sha256) invalid();
-    const records = parseCodexSessionRollout(content);
-    if (!records) invalid();
-    const meta = records[0];
-    if (meta?.type !== "session_meta" || meta.payload?.cwd !== request.cwd || meta.payload?.id !== file.sessionId ||
-        typeof file.sessionId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(file.sessionId)) invalid();
-    // Subagent conversations share cwd but are not the main task's conversation.
-    if (!["exec", "cli"].includes(meta.payload.source) &&
-        !(nativeAppServerSession && meta.payload.source === "vscode")) continue;
-    const timestamp = Date.parse(meta.timestamp);
-    if (!Number.isFinite(timestamp)) invalid();
-    const redactedRecords = records.map(record => redactHistoryValue(record, redactor.redact));
+    const rollout = classifyCodexSessionRollout(content, { workspace: request.cwd, sessionId: file.sessionId, nativeAppServerSession });
+    if (rollout.kind === "invalid") invalid();
+    if (rollout.kind !== "main") continue;
+    const redactedRecords = rollout.records.map(record => redactHistoryValue(record, redactor.redact));
     const promoted = rebindCodexSessionRollout(redactedRecords, {
       sourceWorkspace: request.cwd, workspace: input.workspace, promoteToInteractive: true,
       binding: { taskId: source.id, projectId: source.project.id, mergeRequestIid: source.mergeRequest?.iid,
         issueIid: source.issue?.iid, headSha: source.headSha, generation: source.generation,
         credentialId: input.credentialId, gitlabUserId: input.gitlabUserId, agentSessionId: input.sessionId, sessionId: file.sessionId },
     });
-    candidates.push({ file: { path: file.path, content: promoted }, sessionId: file.sessionId, timestamp });
+    candidates.push({ file: { path: file.path, content: promoted }, sessionId: file.sessionId, timestamp: rollout.timestamp });
   }
   candidates.sort((left, right) => right.timestamp - left.timestamp || left.file.path.localeCompare(right.file.path));
   const selected = candidates[0];

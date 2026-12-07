@@ -12,6 +12,7 @@ import {
   nextReportDelayMs,
   notableEventText,
 } from "../apps/server/src/reporter.ts";
+import { reviewResultOfLogs } from "../apps/server/src/review-result.ts";
 import { formatIssuePlanWorkspaceChangesLog } from "../apps/server/src/workspace-changes.ts";
 import { GitLabClient, GitLabRequestError, type CreateMergeRequestDiscussionRequest } from "../packages/gitlab/src/index.ts";
 import type { AgentLog, Task, TaskStatus } from "../packages/shared/src/index.ts";
@@ -356,6 +357,64 @@ describe("GitLabReporter", () => {
       expect(outcome?.parseFailure?.kind).toBe("schema");
       expect(outcome?.parseFailure?.details.map((detail) => detail.path)).toContain("comments.0.category");
       expect(outcome?.funnel.extractedComments).toBe(1);
+    });
+
+    it.each([
+      { name: "a scheduled acknowledgement", wakeupSource: "loop_wakeup", followup: "Structured review already returned.", expected: 1 },
+      { name: "consecutive scheduled acknowledgements", wakeupSource: "loop_wakeup", followup: "Structured review already returned.", expected: 1, repeatWakeup: true },
+      { name: "an acknowledgement following a schema diagnostic", wakeupSource: "loop_wakeup", followup: "Review complete.", expected: 1, missingCategory: true },
+      { name: "a replacement with no findings", wakeupSource: "loop_wakeup", followup: '{"changeSummary":"Updated","comments":[]}', expected: 0 },
+      { name: "a malformed replacement", wakeupSource: "loop_wakeup", followup: '{"comments":', expected: 0 },
+      { name: "an ordinary subsequent command", wakeupSource: undefined, followup: "No findings.", expected: 0 },
+    ])("keeps the correct Claude review through $name", ({ wakeupSource, followup, expected, missingCategory, repeatWakeup }) => {
+      const reporter = reporterWith([], false);
+      const task = baseTask({ agent: "claude", headSha: "abc123" });
+      const assistant = (text: string) => ({
+        type: "assistant",
+        message: { role: "assistant", content: [{ type: "text", text }] },
+      });
+      const result = JSON.stringify({
+        changeSummary: "Synthetic review",
+        comments: [{ category: missingCategory ? undefined : "issue", severity: "high", title: "Incorrect result", body: "The fixture returns a wrong result." }],
+      });
+      const wakeupFrames = [
+        { type: "command_lifecycle", state: "started", wakeup_source: wakeupSource },
+        { type: "system", subtype: "init" },
+        assistant(followup),
+        { type: "command_lifecycle", state: "completed" },
+      ];
+      const events = [assistant(result), ...wakeupFrames, ...(repeatWakeup ? wakeupFrames : [])];
+      const logs = events.map((event, index) => agentLog("stdout", JSON.stringify(event) + "\n", index));
+
+      const report = reporter.reviewOutcomeFor(task, logs);
+      expect(report?.funnel.extractedComments).toBe(expected);
+      if (missingCategory) expect(report?.parseFailure?.kind).toBe("schema");
+      expect(reporter.reviewCommentsFor(task, logs)).toHaveLength(expected);
+      const view = reviewResultOfLogs(logs);
+      expect(view.findings).toHaveLength(expected);
+      if (expected) {
+        expect(view.changeSummary).toBe("Synthetic review");
+        const note = formatGitLabTaskNote({ task, logs, status: "COMPLETED", title: "Task completed", taskUrl: "https://bot.example/task" });
+        expect(note).toContain("Synthetic review");
+        expect(note).not.toContain(followup);
+      }
+    });
+
+    it("reads a structured review split across a stock OpenCode assistant message", () => {
+      const review = JSON.stringify({
+        changeSummary: "Checks empty inputs",
+        comments: [{ category: "issue", severity: "High", title: "Missing guard", body: "Handle empty input." }],
+      });
+      const splitAt = review.indexOf("empty input");
+      const sessionID = "ses_fixture";
+      const logs = [review.slice(0, splitAt), review.slice(splitAt)].map((text, index) => agentLog("stdout", JSON.stringify({
+        type: "text", timestamp: index, sessionID,
+        part: { id: `prt_${index}`, sessionID, messageID: "msg_review", type: "text", text, time: { start: index, end: index } },
+      }), index));
+      const findings = [expect.objectContaining({ title: "Missing guard", body: "Handle empty input." })];
+
+      expect(reporterWith([], false).reviewCommentsFor(baseTask({ agent: "opencode", headSha: "abc123" }), logs)).toEqual(findings);
+      expect(reviewResultOfLogs(logs)).toEqual({ changeSummary: "Checks empty inputs", findings });
     });
 
     it("accepts a tolerant JSON suffix only for review triggers", () => {

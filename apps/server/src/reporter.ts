@@ -36,6 +36,7 @@ import {
   type Task,
   type TaskRunPreference,
 } from "@ci-agent/shared";
+import { claudeReviewMessages } from "./agents/claude/review-transcript.ts";
 import { autoFixFromTaskPayload, type AutoFixPayloadSummary } from "./auto-fix-payload.ts";
 import { runnerContextReuseFromPayload } from "./context-reuse.ts";
 import { credentialAttributionNoteLine } from "./credential-attribution.ts";
@@ -1384,7 +1385,8 @@ export function formatGitLabTaskNote(input: {
   );
   const modelLine = modelNoteLine(resolvedProvider);
   const effortLine = effortNoteLine(input.task, resolvedProvider);
-  const digest = buildGitLabDigest(transcript, new Set(input.hiddenFindingIndexes ?? []));
+  const digest = buildGitLabDigest(transcript, new Set(input.hiddenFindingIndexes ?? []),
+    triggerTraits(input.task.trigger).mrContext === "review");
   const body = [
     `<!-- ci-agent:comment-kind=status trigger=${input.task.trigger} -->`,
     ...(input.zeroFindings && input.task.headSha ? [zeroFindingsStatusMarker(input.task)] : []),
@@ -1531,7 +1533,8 @@ function linesToLogs(lines: string[]): Array<{ message: string; stream: LogStrea
   }));
 }
 
-function buildGitLabDigest(transcript: AgentTranscriptItem[], hidden: ReadonlySet<number> = new Set()): { lines: string[]; truncated: boolean } {
+function buildGitLabDigest(transcript: AgentTranscriptItem[], hidden: ReadonlySet<number> = new Set(),
+  reviewContext = false): { lines: string[]; truncated: boolean } {
   if (transcript.length === 0) {
     return { lines: ["未捕获输出。"], truncated: false };
   }
@@ -1543,9 +1546,9 @@ function buildGitLabDigest(transcript: AgentTranscriptItem[], hidden: ReadonlySe
       .filter((item): item is Extract<AgentTranscriptItem, { kind: "event" }> => item.kind === "event")
       .map((item) => ({ message: item.message })),
   );
-  const finalAssistant = [...transcript].reverse().find((item) => item.kind === "assistant");
-  if (finalAssistant) {
-    const summary = summarizeFinalAssistantMessage(finalAssistant.message, hidden);
+  const assistantMessage = reviewContext ? reviewTranscriptOutcome(transcript, true).message : finalAssistantMessage(transcript);
+  if (assistantMessage !== undefined) {
+    const summary = summarizeFinalAssistantMessage(assistantMessage, hidden);
     const clipped = clipText(summary.value, FINAL_SUMMARY_LENGTH);
     truncated ||= clipped.truncated;
     lines.push(...(summary.structured ? [clipped.value] : ["#### 摘要", clipped.value]));
@@ -1568,7 +1571,7 @@ function buildGitLabDigest(transcript: AgentTranscriptItem[], hidden: ReadonlySe
   // banner lands in a single bullet (GitLab's lazy continuation runs it
   // together) and the head-clip drops the tail, which is what "最近输出" is for.
   const plainLines = plainRows.flatMap((row) => row.message.split("\n")).map((line) => line.trimEnd()).filter(Boolean);
-  if (!finalAssistant && plainLines.length > 0) {
+  if (assistantMessage === undefined && plainLines.length > 0) {
     lines.push(lines.length > 0 ? "" : "", "#### 最近输出");
     for (const line of plainLines.slice(-5)) {
       const clipped = clipText(line, TEXT_PREVIEW_LENGTH);
@@ -1744,12 +1747,28 @@ export function extractReviewCommentsWithDiagnostics(
   transcript: AgentTranscriptItem[],
   reviewContext = false,
 ): { comments: ReviewComment[]; funnel: ReviewExtractionFunnel; parseFailure?: ReviewParseFailure } {
-  const finalAssistant = [...transcript].reverse().find((item): item is Extract<AgentTranscriptItem, { kind: "assistant" }> =>
-    item.kind === "assistant"
-  );
-  return finalAssistant
-    ? extractReviewCommentsFromMessageWithDiagnostics(finalAssistant.message, reviewContext)
-    : { comments: [], funnel: { candidateBlocks: 0, parsedBlocks: 0, extractedComments: 0 } };
+  return reviewTranscriptOutcome(transcript, reviewContext).extraction;
+}
+
+export function reviewTranscriptOutcome(transcript: AgentTranscriptItem[], reviewContext: boolean): {
+  message?: string;
+  extraction: ReviewExtraction;
+} {
+  const { message, precedingResult } = reviewContext
+    ? claudeReviewMessages(transcript, message => extractReviewCommentsFromMessageWithDiagnostics(message, true).funnel.candidateBlocks > 0)
+    : { message: finalAssistantMessage(transcript), precedingResult: undefined };
+  if (message === undefined) {
+    return { extraction: { comments: [], funnel: { candidateBlocks: 0, parsedBlocks: 0, extractedComments: 0 } } };
+  }
+  const extraction = extractReviewCommentsFromMessageWithDiagnostics(message, reviewContext);
+  const current = { message, extraction };
+
+  // A scheduled Claude loop can wake after the review has finished and print
+  // a plain acknowledgement. Preserve the preceding structured result and
+  // its diagnostics. A later reply with a JSON candidate still takes priority.
+  if (precedingResult === undefined || extraction.funnel.candidateBlocks > 0) return current;
+  const prior = extractReviewCommentsFromMessageWithDiagnostics(precedingResult, true);
+  return prior.funnel.candidateBlocks > 0 ? { message: precedingResult, extraction: prior } : current;
 }
 
 export function extractReviewCommentsFromMessage(message: string): ReviewComment[] {

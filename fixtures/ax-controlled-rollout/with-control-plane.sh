@@ -71,6 +71,10 @@ if [[ "${FIXTURE_AX_PLAYWRIGHT:-}" == 1 ]]; then
   test -n "${AX_ISSUE_PLAN_HOST:-}"
   install -m 0755 fixtures/docker-issue-plan/playwright-agent.mjs "$tmp/image/issue-fixture/playwright-agent"
 fi
+if [[ "${FIXTURE_AX_SCOPED_COPILOT:-}" == 1 ]]; then
+  test -n "${AX_ISSUE_PLAN_HOST:-}"
+  install -m 0755 "$fixture_source/scoped-copilot-claude.mjs" "$tmp/image/issue-fixture/scoped-copilot-claude.mjs"
+fi
 mkdir -p "$tmp/image/pty-fixture"
 if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
   install -m 0644 docker/ax-execute.mjs docker/ax-session-pty.mjs docker/ax-codex-session-server.mjs docker/ax-codex-session-relay.mjs \
@@ -416,11 +420,13 @@ export AX_ATESPACE=ax-controlled-rollout AX_HTTP_PROXY=http://native-wire.ax-con
 export GITLAB_USER_TOKEN_ENCRYPTION_KEY="$(openssl rand -base64 32)"
 export AX_GUEST_UNAUTHENTICATED=isolated-network AX_INSECURE=true
 export RUNNER_BACKEND=docker RUNNER_AX_PROJECTS=123 TASK_CONTROL_ENABLED=true TASK_CONTROL_CODEX_MODEL=gpt-5.4
-if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 || -n "${AX_ISSUE_PLAN_HOST:-}" || "${AX_PUBLIC_MR_ASK_FIXTURE:-}" == true || "${FIXTURE_AX_PLAYWRIGHT:-}" == 1 ]]; then
+if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 || -n "${AX_ISSUE_PLAN_HOST:-}" || "${AX_PUBLIC_MR_ASK_FIXTURE:-}" == true ||
+      "${FIXTURE_AX_PLAYWRIGHT:-}" == 1 || "${@: -1}" == */ax-controlled-rollout/preflight.mts ]]; then
   echo "Worker fixture: compiling and initializing the disposable Atespace"
   cp "$fixture_source/check-egress.go" "$GITHUB_WORKSPACE/substrate/controlled-rollout-check-egress.go"
   (cd "$GITHUB_WORKSPACE/substrate" && timeout --kill-after=5s 90s go build -o "$tmp/check-egress" controlled-rollout-check-egress.go)
   timeout --kill-after=5s 30s "$tmp/check-egress" --initialize
+  export FIXTURE_EGRESS_CHECK="$tmp/check-egress"
 fi
 if [[ "$rebase_wire" == true ]]; then
   unset AX_HTTP_PROXY
@@ -442,5 +448,5 @@ if [[ "${FIXTURE_CONTROLLED_WORKER_TURN:-}" == 1 ]]; then
   if [[ "${FIXTURE_NATIVE_WEBTTY:-}" == 1 ]]; then
     worker_timeout=8m
   fi
-  FIXTURE_EGRESS_CHECK="$tmp/check-egress" timeout --kill-after=5s "$worker_timeout" pnpm exec tsx "$fixture_source/worker-turn.mts"
+  timeout --kill-after=5s "$worker_timeout" pnpm exec tsx "$fixture_source/worker-turn.mts"
 fi

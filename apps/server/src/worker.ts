@@ -12,7 +12,7 @@ import type { PreparedTaskFiles } from "./ports/task-execution-files.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
 import { cleanupRecoveredAxTask, deferAxWorkerCapacityWait, hasSealedAxWorkerExecution, holdsAxWorkerCredentialAfterExit, isAxWorkerClaimLive, operateAxWorkerWorkspace, renewAxWorkerClaim, type WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
-import { createDockerTaskRuntime } from "./runtime/docker/task-runtime.ts";
+import { createDockerTaskRuntime, dockerApprovedIssuePlanPath, isolatedCodexIssueBinding } from "./runtime/docker/task-runtime.ts";
 import type { RetainedReviewExecutionRecovery } from "./ports/task-execution-recovery.ts";
 import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
 import type { ReviewLifecycleHooks } from "./ports/review-lifecycle.ts";
@@ -139,7 +139,7 @@ import { AX_REBASE_PUBLICATION_KEY, frozenAxRebase, readAxRebasePublication, typ
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
 import { workspaceAcquiredLog, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
-import { readPinnedIssuePlanMarkdown, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
+import { readPinnedIssuePlanMarkdown, requireApprovedIssuePlanArtifact, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
 import { IssuePolicyError, STALE_ISSUE_CONTEXT_MESSAGE, UNKNOWN_ISSUE_CONTEXT_FRESHNESS_MESSAGE, approvedIssueBranchName, approvedIssueCommitSubject, approvedPlanPayload, formatPlanArtifactSubagentDetails, hasIssueContextFreshnessWarning, hasStaleIssueContextWarning, isApprovedIssueImplementationTask, isApprovedMergeRequestPlanImplementationTask, isIssueContextTask, isIssueImplementationTask, isIssuePlanTask, isMergeRequestPlanTask, issueImplementationCommitBody, issueImplementationDraftDescription, taskWritesToRepo } from "./worker-support/issue-plan.ts";
 import { ReportWritebackTimeoutError, StatusNoteCreationInProgressError, allowsReviewedHeadRerun, buildPlanArchiveUrl, codexSessionBindingForCurrentTask, generationForLegacyMergeRequestTask, invalidReportRetryPatch, isAutomaticMergeRequestReviewTask, isRecoverableReportStatus, isRunnerInfrastructureExitCode, isStandaloneMergeRequestFixTask, mergeRequestContainerName, mergeRequestContextPriorityNoteIds, mergeRequestContextSelector, messageFromError, nativeResumeBindingForTask, nativeResumeBindingInvalidReason, processDelayMs, processTaskRunOwner, redactPlanArtifactSecret, releaseProcessClaimPatch, runnerContextTargetForTask, summarizePlanAnnotationError, summarizeWorkerTask } from "./worker-support/misc.ts";
 import { createTaskRunState, type TaskRunState } from "./worker-support/task-run-state.ts";
@@ -642,7 +642,7 @@ export class Worker {
     private readonly preparation: WorkerPreparationDependencies = {},
   ) {
     this.workspaceWaits = new WorkspaceWaits(workspaceBusyConfig(config));
-    this.dockerTaskRuntime = createDockerTaskRuntime(runner, config);
+    this.dockerTaskRuntime = createDockerTaskRuntime(runner, config, store, preparation.retainedDockerReceipts);
   }
 
   /** Tasks waiting for a busy lease: backoff, log summaries, one status note per holder. */
@@ -1022,7 +1022,7 @@ export class Worker {
         await this.classifyRecoveredMergeRequestTask(runningTask, retainedExecutionUnconfirmed)) {
       if (retainedExecutionUnconfirmed) {
         // A replacement claim has a different owner from the sealed Exec.
-        await this.preparation.retainedDockerReceipts?.releaseTerminal(taskId).catch(() => undefined);
+        await this.dockerTaskRuntime.releaseTerminalReviewReceipt(taskId).catch(() => undefined);
       }
       return undefined;
     }
@@ -1852,6 +1852,9 @@ export class Worker {
               ["GITLAB_TOKEN", "GITLAB_FE_PR_TOKEN", "GLAB_TOKEN", GIT_CREDENTIAL_GRANT_ENV].some(key => key in env)) {
             throw new AxDeterministicRefusalError("AX /ask 不能向只读问答进程传递 GitLab 凭证");
           }
+          const dockerNetwork = !ax && playwrightBrowser && usesDockerPlaywright(this.config, taskForRun)
+            ? "none" : this.config.runnerDockerNetwork;
+          const isolatedIssue = !ax && isolatedCodexIssueBinding(taskForRun, { dockerNetwork, playwrightBrowser, env });
           const { prompt, composition, blockTexts } = buildPromptWithComposition(
             taskForRun,
             stageFiles?.skills ?? skills,
@@ -1862,6 +1865,7 @@ export class Worker {
             {
               integrationParamPrefixes: this.config.integrationParamPrefixes ?? [],
               ...(playwrightBrowser ? { playwrightBrowser: true } : {}),
+              ...(isolatedIssue ? { approvedIssuePlanFile: dockerApprovedIssuePlanPath } : {}),
               ...(axAskEvidencePrompt !== undefined ? { axAskEvidencePrompt } : {}),
               ...(axRebaseCandidate ? { axRebaseCandidate: true } : {}),
               // Capability modules' prompts (1.3 H7a): the agent task handlers registered for the trigger.
@@ -1909,7 +1913,7 @@ export class Worker {
             env,
             executables: runnerExecutables(this.config),
             volumeMounts,
-            dockerNetwork: this.config.runnerDockerNetwork,
+            dockerNetwork,
             ...(playwrightBrowser ? { playwrightBrowser: {
               ...playwrightBrowser,
               recordVideo: playwrightBrowser.recordVideo ?? this.config.browserRecordingEnabled,
@@ -3006,7 +3010,7 @@ export class Worker {
       await this.closeRetainedCredential(state).catch(() =>
         this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
       if (!admitted.ax && task.trigger === "SLASH_REVIEW" && task.agent === "codex") {
-        await this.preparation.retainedDockerReceipts?.releaseTerminal(taskId, runOwner).catch(() => undefined);
+        await this.dockerTaskRuntime.releaseTerminalReviewReceipt(taskId, runOwner).catch(() => undefined);
       }
       // finalizeRun returns true where the original finally body returned early; returning here keeps that early
       // return discarding an exception still pending from the try or the catch, as it did inside the finally.
@@ -5570,14 +5574,7 @@ export class Worker {
     }
     // Validate before allocating capacity, then re-read the pinned text before execution.
     if (contextReuse?.inheritContext && contextReuse.previous) await this.resolvePlanRevisionContext(contextReuse, task);
-    if (isApprovedIssueImplementationTask(task)) {
-      const approved = approvedPlanPayload(task);
-      const artifact = await this.store.getIssuePlanArtifact(approved.artifactId);
-      if (!artifact || artifact.approvalStatus !== "APPROVED" || artifact.implementationTaskId !== task.id ||
-          artifact.planHash !== approved.planHash || artifact.projectId !== task.project.id || artifact.issueIid !== task.issue?.iid) {
-        throw new IssuePolicyError("approved plan artifact does not match implementation task");
-      }
-    }
+    if (isApprovedIssueImplementationTask(task)) await requireApprovedIssuePlanArtifact(this.store, task);
     if (lifecycleWorkspace) {
       const fresh = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { workspacePath: "" });
       if (!fresh) throw new Error("AX workspace reset lost its task claim");
@@ -6276,7 +6273,7 @@ export class Worker {
     if (finalized.task) {
       const terminal = isReportableStatus(finalized.task.status) || finalized.task.status === "SUPERSEDED" || finalized.task.status === "CANCELLED";
       if (terminal && runOwner && task.trigger === "SLASH_REVIEW" && task.agent === "codex" && !this.axFor(task)) {
-        await this.preparation.retainedDockerReceipts?.releaseTerminal(finalized.task.id, runOwner).catch(() => undefined);
+        await this.dockerTaskRuntime.releaseTerminalReviewReceipt(finalized.task.id, runOwner).catch(() => undefined);
       }
       await this.cleanupTerminalBrowserResources(finalized.task.id);
     }
@@ -7606,10 +7603,7 @@ export class Worker {
   private async recoverRetainedDockerReview(
     task: Task, runOwner: string, signal: AbortSignal,
   ): Promise<"applied" | "pending" | "fenced" | "unavailable" | "unconfirmed"> {
-    if (signal.aborted) return "unconfirmed";
-    const receipts = this.preparation.retainedDockerReceipts;
-    if (!receipts) return "unavailable";
-    const recovered = await receipts.recover(task.id, runOwner, signal).catch(() => "unconfirmed" as const);
+    const recovered = await this.dockerTaskRuntime.recoverRetainedReview(task.id, runOwner, signal);
     if (typeof recovered !== "object") return recovered;
     const { finalized } = recovered;
     await this.preparation.credentialDelivery?.revoke({ taskId: task.id }).catch(() => undefined);
@@ -7640,7 +7634,7 @@ export class Worker {
 
   private async classifyRecoveredMergeRequestTask(task: Task, retainedExecutionUnconfirmed: boolean): Promise<boolean> {
     // Receipt consumption also requires the slash review's original open lifecycle.
-    const retainedReceiptReview = retainedExecutionUnconfirmed && Boolean(this.preparation.retainedDockerReceipts) &&
+    const retainedReceiptReview = retainedExecutionUnconfirmed && this.dockerTaskRuntime.canRecoverRetainedReview &&
       task.trigger === "SLASH_REVIEW" && task.agent === "codex" && providerResolvedFromTask(task)?.actual === "copilot";
     if (!task.mergeRequest || (!isAutomaticMergeRequestReviewTask(task) && !retainedReceiptReview)) {
       return false;

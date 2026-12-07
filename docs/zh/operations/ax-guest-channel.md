@@ -29,6 +29,10 @@ node scripts/ax-reference-preparer-router.mjs \
 
 ## 项目引用工作区准备
 
+设置 `AX_SUBSTRATE_ADDRESS` 指向只读 Substrate 入口，供服务端核对 Actor 和模板。
+按入口要求设置对应的 `AX_SUBSTRATE_AUTHORITY`、`AX_SUBSTRATE_CA_FILE` 和
+`AX_SUBSTRATE_TOKEN_FILE`。关闭 `TASK_CONTROL_ENABLED` 时也可以使用项目引用工作区。
+
 在目标运行环境验证引用卷只读挂载和准备端身份后，将 `ax-project-reference.json` 和准备端客户端证书放在 Compose 宿主机的 `/opt/fe-agent/secrets/ax` 下。服务端可从只读目录 `/run/secrets/ax` 读取。已有的自定义挂载 `/run/dev-agent/ax-project-reference.json` 优先。填写 Substrate 返回的模板 UID、仓库锁文件相对路径和准备端路由，模板使用与 AX 部署一致的固定镜像摘要。
 
 如果服务端在工位集群外，挂载绑定前从服务容器内验证私网地址和 TLS 主机名。

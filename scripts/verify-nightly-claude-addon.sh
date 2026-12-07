@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 
 usage() {
-  printf '%s\n' 'Usage: verify-nightly-claude-addon.sh MANIFEST MANIFEST_SHA256 NIGHTLY_TAG RELEASE_COMMIT docker|ax APPROVED_IMAGE APPROVED_RECIPE_COMMIT RECEIPT' >&2
+  printf '%s\n' 'Usage: verify-nightly-claude-addon.sh MANIFEST MANIFEST_SHA256 RELEASE_TAG RELEASE_COMMIT docker|ax APPROVED_IMAGE APPROVED_RECIPE_COMMIT RECEIPT' >&2
   exit 2
 }
 [[ $# == 8 ]] || usage
@@ -19,7 +19,8 @@ receipt=$8
 upstream=linghaoSu/dev-agent
 hex_digest='^sha256:[0-9a-f]{64}$'
 immutable_ref='^[a-z0-9][a-z0-9.:-]*/[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}$'
-[[ "$manifest_digest" =~ $hex_digest && "$tag" =~ ^v0\.0\.0-nightly\.[0-9]{8}$ &&
+[[ "$tag" =~ ^v0\.0\.0-nightly\.[0-9]{8}$ || "$tag" == "v0.0.0-dev.$commit" ]] || usage
+[[ "$manifest_digest" =~ $hex_digest &&
    "$commit" =~ ^[0-9a-f]{40}$ && "$recipe" =~ ^[0-9a-f]{40}$ && "$image" =~ $immutable_ref ]] || usage
 case "$backend" in docker|ax) ;; *) usage ;; esac
 

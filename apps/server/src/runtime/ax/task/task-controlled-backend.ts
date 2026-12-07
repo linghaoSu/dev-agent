@@ -7,6 +7,7 @@ import type { AxSubstrateReader } from "@ci-agent/runner/src/ax/substrate-read.t
 import type { AxControlledAgentInput } from "../execution/ax-task-controlled-agent.ts";
 import { ensureTaskAxSandbox, taskAxSandboxRef } from "./sandbox.ts";
 import { taskControlHash } from "../../../task-control.ts";
+import { hasTaskControlledRetentionState } from "../../../task-controlled-retention.ts";
 import { databaseClock } from "../../../prisma-store.ts";
 import type { TaskQueueStore } from "../../../store.ts";
 
@@ -54,6 +55,29 @@ export function hasTaskAxControlledBackend(task: Task): boolean {
     && Object.prototype.hasOwnProperty.call(task.payload, "runnerControlledBackend");
 }
 
+/** Read under the terminal Task lock. Only an unstarted, failed creation
+ * intent may use this path. The caller still has to check the remote sandbox. */
+export function failedTaskAxControlledCreation(task: Task): AxTask | undefined {
+  if (task.status !== "FAILED" || task.agent !== "codex" || task.runnerExecution || task.workspacePath || task.containerId
+    || !hasTaskAxControlledBackend(task)) return;
+  const { runnerControlledBackend: _intent, ...payload } = task.payload as Record<string, unknown>;
+  if (hasTaskControlledRetentionState(payload)) return;
+  try {
+    const intent = readIntent(task);
+    const binding = payload.runnerSandbox as Pick<AxTask["spec"], "image" | "command" | "workerOptIn" | "resources">
+      & { pinnedTemplate?: unknown };
+    if (intent?.state === "create-intent" && same(taskAxSandboxRef(task), intent.ref)
+      && binding.image === intent.image && same(binding.command, intent.anchorCommand)
+      && binding.workerOptIn === intent.workerOptIn && !binding.pinnedTemplate) {
+      return {
+        apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: intent.ref,
+        spec: { image: intent.image, command: intent.anchorCommand, debug: true,
+          workerOptIn: intent.workerOptIn, resources: binding.resources },
+      };
+    }
+  } catch { /* A malformed or mismatched creation intent cannot authorize retirement. */ }
+}
+
 /** Early Worker gate, before workspace/private files or any Guest process.
  * The Task-id route is a newly created, dedicated Actor. Its usual retirement
  * route remains runnerSandbox, so lifecycle cleanup does not fork a second
@@ -89,7 +113,9 @@ export async function ensureTaskAxControlledBackend(input: Scope & {
   if (task.workspacePath || task.runnerExecution || task.containerId) fail("early_creation_receipt_missing");
   const sandbox = (task.payload as { runnerSandbox?: { workerOptIn?: string } } | undefined)?.runnerSandbox;
   if (sandbox && (sandbox.workerOptIn ?? "") !== (intent.workerOptIn ?? "")) fail("saved_sandbox_worker_opt_in_changed");
-  const ref = await ensureTaskAxSandbox({ ...input, image: intent.image, workerOptIn: intent.workerOptIn, command: ANCHOR });
+  const ref = await ensureTaskAxSandbox({
+    ...input, image: intent.image, workerOptIn: intent.workerOptIn, command: ANCHOR, controlledLaunch: true,
+  });
   if (!same(ref, intent.ref)) fail("created_route_changed");
   task = await claimed(input);
   if (task.workspacePath || task.runnerExecution) fail("early_creation_receipt_missing");

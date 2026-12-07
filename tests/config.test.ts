@@ -13,12 +13,9 @@ import { makeWebTask } from "./helpers/web-task.ts";
 describe("server config", () => {
   it("validates the deployment proxy and keeps Playwright origins scoped to numeric projects", () => {
     expect(loadConfig({}).playwrightBrowser).toBeUndefined();
-    const load = (proxyUrl: string, projectOrigins: Record<string, string[]>, network = "none") => loadConfig({
+    const load = (proxyUrl: string, projectOrigins: Record<string, string[]>) => loadConfig({
       PLAYWRIGHT_BROWSER_POLICY: JSON.stringify({ proxyUrl, projectOrigins }),
-      RUNNER_DOCKER_NETWORK: network,
     }).playwrightBrowser;
-    expect(() => load("http://proxy.example", { 123: ["https://preview.example"] }, "bridge"))
-      .toThrow("RUNNER_DOCKER_NETWORK=none");
     expect(load("http://proxy.example:3128", {
       123: ["https://preview.example/", "https://preview.example"],
       456: ["https://other.example"],
@@ -316,6 +313,33 @@ describe("server config", () => {
     expect(() => loadConfig({ ...env, AX_SUBSTRATE_ADDRESS: "" })).toThrow("AX_SUBSTRATE_ADDRESS");
   });
 
+  it.each([
+    { RUNNER_BACKEND: "ax" },
+    { RUNNER_BACKEND: "docker", RUNNER_AX_PROJECTS: "123" },
+  ])("loads the AX project reference reader without task control for $RUNNER_BACKEND", route => {
+    const config = loadConfig({
+      ...route,
+      DATABASE_URL: "postgres://localhost/db",
+      AX_ADDRESS: "ax:8080",
+      AX_GUEST_ADDRESS: "router:8080",
+      AX_GUEST_UNAUTHENTICATED: "isolated-network",
+      AX_ATESPACE: "ci-agent",
+      AX_RUNNER_IMAGE: "ax-runner:test",
+      AX_SUBSTRATE_ADDRESS: "substrate:443",
+      AX_SUBSTRATE_AUTHORITY: "substrate.example",
+      AX_SUBSTRATE_CA_FILE: "/run/secrets/ax/ca.pem",
+      AX_SUBSTRATE_TOKEN_FILE: "/run/secrets/ax/reader-token",
+    });
+    expect(config.taskControl).toBeUndefined();
+    expect(config.ax).toMatchObject({
+      substrateAddress: "substrate:443",
+      substrateAuthority: "substrate.example",
+      substrateCaFile: "/run/secrets/ax/ca.pem",
+      substrateTokenFile: "/run/secrets/ax/reader-token",
+      substrateInsecure: false,
+    });
+  });
+
   it("requires durable AX routes and uses its explicit image and resource budget", () => {
     const env = { RUNNER_BACKEND: "ax", TASK_STORE: "prisma", DATABASE_URL: "postgres://localhost/db",
       AX_ADDRESS: "ax:8080", AX_GUEST_ADDRESS: "router:8080", AX_GUEST_UNAUTHENTICATED: "isolated-network", AX_ATESPACE: "ci-agent", AX_RUNNER_IMAGE: "ax-runner:test" };
@@ -452,7 +476,16 @@ describe("server config", () => {
       });
       expect(usesDockerPlaywright(config, retainedRoute)).toBe(false);
       expect(usesDockerPlaywright(loadConfig({ ...env, RUNNER_DOCKER_NETWORK: "none" }), retainedRoute)).toBe(true);
-      expect(() => loadConfig({ ...env, RUNNER_AX_PROJECTS: "456" })).toThrow("RUNNER_DOCKER_NETWORK=none");
+      const dockerProject = loadConfig({ ...env, RUNNER_AX_PROJECTS: "456" });
+      const gatewayTask = {
+        ...retainedRoute, agent: "codex" as const,
+        payload: payloadWithRunnerRoute({ providerResolved: { actual: "custom", gateway: "codex-apikey", credentialId: "fixture" } }, "docker"),
+      };
+      expect(dockerProject.runnerDockerNetwork).toBe("bridge");
+      expect(usesDockerPlaywright(dockerProject, retainedRoute)).toBe(false);
+      expect(usesDockerPlaywright(dockerProject, gatewayTask)).toBe(true);
+      expect(usesDockerPlaywright(config, gatewayTask)).toBe(false);
+      expect(usesDockerPlaywright(dockerProject, { ...gatewayTask, containerId: "retained" })).toBe(false);
     });
 
     it("leaves the config exactly as before when unset or empty: no axProjects key, no ax, AX variables unread", () => {

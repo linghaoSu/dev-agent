@@ -31,7 +31,9 @@ docker buildx build --platform linux/amd64 \
 
 可手动运行 **Nightly add-on provenance**，在临时 GitHub Actions Runner 中从指定的已发布 Nightly 构建两种 Claude 扩展镜像，并断网检查 CLI 版本。该作业只做构建验收，不上传镜像或生成部署回执。
 
-部署方可从私有仓库调用以下工作流。将两处 `RECIPE_SHA` 替换为同一个已批准的完整提交，并填写实际的 Nightly 标签。授予调用仓库对受限镜像 `ghcr.io/<owner>/<repository>-claude-addon` 的写权限。工作流为 Docker 和 AX 分别生成回执，可接入现有验证和部署步骤。
+Dev Agent 维护者可从 `main` 手动运行 **Operator Claude add-on**，填写完整发布标签。工作流将两种镜像发布到单独的公开 GHCR package。两种镜像均通过核验后，工作流会将 `claude-addon-images.json` 附到对应的基础 Release，其中列出 Docker 和 AX 的扩展镜像及基础镜像的精确摘要。完整回执通过工作流制品保留。镜像预装 CLI，Agent 凭证在运行时配置。
+
+部署方也可从私有仓库调用以下工作流。将两处 `RECIPE_SHA` 替换为同一个已批准的完整提交，并填写实际的 Nightly 标签。授予调用仓库对受限镜像 `ghcr.io/<owner>/<repository>-claude-addon` 的写权限。工作流为 Docker 和 AX 分别生成回执，可接入现有验证和部署步骤。
 
 ```yaml
 jobs:
@@ -52,7 +54,9 @@ scripts/build-nightly-claude-addon.sh "$NIGHTLY_TAG" docker "$DOCKER_ADDON_REPOS
 scripts/build-nightly-claude-addon.sh "$NIGHTLY_TAG" ax "$AX_ADDON_REPOSITORY" ax-addon.json
 ```
 
-脚本核对已发布 Nightly 的 manifest 摘要与提交。Docker 取 `.images.runner`，AX 取 `.axRunner`。`claude` 构建目标只安装 Claude Code。脚本复核已推送的精确摘要，确认派生镜像保持基础镜像的层顺序、平台、启动入口和运行用户，并在断网条件下对已推镜像执行 `claude --version`。将 JSON 回执作为受限 CI 制品保留，其中记录镜像摘要、基础镜像摘要、发布与配方提交、CLI 版本及 BuildKit SLSA v0.2 来源证明。
+脚本也接受已发布的 `v0.0.0-dev.<完整提交>` 标签。标签后缀必须等于核验的发布提交。调用工作流时仍使用 `nightly-tag` 参数。自动部署端需要显式支持 Dev 扩展镜像，才能使用此类回执。
+
+脚本核对已发布版本的 manifest 摘要与提交。Docker 取 `.images.runner`，AX 取 `.axRunner`。`claude` 构建目标只安装 Claude Code。脚本复核已推送的精确摘要，确认派生镜像保持基础镜像的层顺序、平台、启动入口和运行用户，并在断网条件下对已推镜像执行 `claude --version`。将 JSON 回执作为受限 CI 制品保留，其中记录镜像摘要、基础镜像摘要、发布与配方提交、CLI 版本及 BuildKit SLSA v0.2 来源证明。
 
 直接使用 Compose 部署时，将 Docker 回执的 `image` 配给 `CLAUDE_RUNNER_IMAGE`；AX 使用 AX 回执的 `image` 配置 `AX_RUNNER_IMAGE`。若走自动发布接收器，接收器需明确支持自建镜像并核验其回执。不要修改公开部署 manifest 或替换核心镜像 tag 以适配接收器。
 
