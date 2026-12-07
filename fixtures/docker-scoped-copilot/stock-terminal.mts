@@ -7,9 +7,14 @@ const { Terminal } = createRequire(import.meta.url)("@xterm/headless") as typeof
 const cols = 120;
 const rows = 40;
 const themeSelection = /Choose the text style that looks best with your terminal/i;
+const themeChoices = /Auto \(match terminal\)[\s\S]+Dark mode[\s\S]+Light mode/;
+const securityNotice = /Security notes:[\s\S]+Due to prompt injection risks[\s\S]+Press Enter to continue/i;
+const focusPrefix = /^[❯›>]\s*/;
 const onboarding = [
-  { id: "trust", title: /quick safety check|trust this folder/i, choice: /\byes,? I trust this folder\b/i },
-  { id: "bypass", title: /running in bypass permissions mode|bypass permissions warning/i, choice: /\byes,? I accept\b/i },
+  { id: "trust", title: /quick safety check|trust this folder/i,
+    confirm: /^Yes, I trust this folder(?: and its repository)?$/i, cancel: /^No, (?:exit|continue without these permissions)$/i },
+  { id: "bypass", title: /running in bypass permissions mode|bypass permissions warning/i,
+    confirm: /^Yes, I accept$/i, cancel: /^No, exit$/i },
 ];
 
 /** Drive only the pinned CLI's observed synthetic-workspace prompts over its actual PTY. */
@@ -18,6 +23,7 @@ export async function verifyStockTerminal(
 ): Promise<"fixed" | "resized"> {
   const terminal = new Terminal({ cols, rows, scrollback: 100, allowProposedApi: true });
   const handled = new Set<string>();
+  const moved = new Set<string>();
   const screens = new Set<string>();
   const terminalReplies: string[] = [];
   let ready = false;
@@ -27,6 +33,8 @@ export async function verifyStockTerminal(
   let submitted = false;
   let malformed = false;
   let dataFrames = 0;
+  let appliedFrames = 0;
+  let settledThemeFrame: number | undefined;
   let repliesSent = 0;
   let choiceState = "none";
   let closeCode: number | undefined;
@@ -37,7 +45,7 @@ export async function verifyStockTerminal(
         sequence?: number; cols?: number; rows?: number };
       if (frame.type === "data" && typeof frame.data === "string") {
         dataFrames++;
-        terminal.write(frame.data);
+        terminal.write(frame.data, () => { appliedFrames++; });
       }
       if (frame.type === "ready") {
         ready = true;
@@ -62,7 +70,8 @@ export async function verifyStockTerminal(
       }
       // The pinned legacy Runner still has a real Docker PTY with fixed 120×40 geometry.
       if (ready && (!resizeAdvertised || resized)) {
-        for (const reply of terminalReplies.splice(0)) {
+        const replies = terminalReplies.splice(0);
+        for (const reply of replies) {
           send(reply);
           repliesSent++;
         }
@@ -74,27 +83,44 @@ export async function verifyStockTerminal(
         if (/Claude Code/i.test(screen)) screens.add("claude");
         if (/bypass permissions on|shift\+tab to cycle/i.test(screen)) screens.add("input-footer");
         for (const item of onboarding) if (item.title.test(screen)) screens.add(item.id);
-        if (themeSelection.test(screen)) {
+        if (!submitted && !handled.has("theme") && themeSelection.test(screen)) {
           screens.add("theme");
-          if (!submitted && !handled.has("theme")) {
-            // Select the highlighted cosmetic default in the disposable stock CLI profile.
+          const drawn = themeChoices.test(screen) && screen.includes("Hello, Claude!");
+          const settled = drawn && dataFrames === appliedFrames && replies.length === 0;
+          choiceState = `theme:drawn=${drawn},settled=${settled}`;
+          // A complete, unchanged render gives the CLI a separate input turn after the device replies.
+          if (settled && settledThemeFrame === appliedFrames) {
             send("\r");
             handled.add("theme");
           }
-        }
-        const step = !submitted && onboarding.find(item => !handled.has(item.id) && item.title.test(screen));
-        if (step) {
-          const options = [...screen.matchAll(/^[ \t]*([❯›>])?[ \t]*(\d+)\.[ \t]+(.+)$/gm)];
-          const selected = options.findIndex(([, marker]) => Boolean(marker));
-          const target = options.findIndex(([, , , label]) => step.choice.test(label!));
-          choiceState = `${step.id}:options=${options.length},selected=${selected >= 0},target=${target >= 0}`;
-          if (selected >= 0 && target >= 0) {
-            send((target < selected ? "\u001b[A" : "\u001b[B").repeat(Math.abs(target - selected)) + "\r");
-            handled.add(step.id);
+          settledThemeFrame = settled ? appliedFrames : undefined;
+        } else if (!submitted && !handled.has("security") && securityNotice.test(screen) && dataFrames === appliedFrames) {
+          screens.add("security");
+          send("\r");
+          handled.add("security");
+        } else {
+          const step = !submitted && onboarding.find(item => !handled.has(item.id) && item.title.test(screen));
+          if (step) {
+            const options = screen.split("\n").map(line => {
+              const row = line.trim();
+              return { focused: focusPrefix.test(row), label: row.replace(focusPrefix, "").replace(/^\d+\.\s+/, "") };
+            }).filter(({ label }) => step.confirm.test(label) || step.cancel.test(label));
+            const selected = options.findIndex(option => option.focused);
+            const target = options.findIndex(option => step.confirm.test(option.label));
+            choiceState = `${step.id}:options=${options.length},selected=${selected >= 0},target=${target >= 0},moved=${moved.has(step.id)}`;
+            if (dataFrames === appliedFrames && options.length === 2 && selected >= 0 && target >= 0) {
+              if (selected === target) {
+                send("\r");
+                handled.add(step.id);
+              } else if (!moved.has(step.id)) {
+                send(target < selected ? "\u001b[A" : "\u001b[B");
+                moved.add(step.id);
+              }
+            }
+          } else if (!submitted && /bypass permissions on|shift\+tab to cycle/i.test(screen) && /^\s*[❯›>] /m.test(screen)) {
+            send(`${prompt}\r`);
+            submitted = true;
           }
-        } else if (!submitted && /bypass permissions on|shift\+tab to cycle/i.test(screen) && /^\s*[❯›>] /m.test(screen)) {
-          send(`${prompt}\r`);
-          submitted = true;
         }
       }
       await delay(40);
