@@ -172,6 +172,26 @@ describe("observed models", () => {
 });
 
 describe("agent transcript parsing", () => {
+  it("joins stock OpenCode text parts only within the same assistant message and session", () => {
+    const text = (sessionID: string, messageID: string, content: string, index: number) => log("stdout", JSON.stringify({
+      type: "text", timestamp: index, sessionID,
+      part: { id: `prt_${index}`, sessionID, messageID, type: "text", text: content, time: { start: index, end: index } },
+    }), index);
+    const final = text("ses_current", "msg_reply", "reply", 4);
+    const transcript = parseAgentTranscript([
+      text("ses_previous", "msg_preamble", "Earlier message", 0),
+      text("ses_previous", "msg_reply", "Previous session", 1),
+      text("ses_current", "msg_reply", "Complete ", 2),
+      log("stderr", "provider log", 3),
+      final,
+    ]);
+
+    expect(transcript.map((item) => item.kind)).toEqual(["assistant", "assistant", "event", "assistant"]);
+    expect(transcript.filter((item) => item.kind === "assistant").map((item) => item.message))
+      .toEqual(["Earlier message", "Previous session", "Complete reply"]);
+    expect(transcript.at(-1)).toEqual({ kind: "assistant", message: "Complete reply", timestamp: final.timestamp });
+  });
+
   it("turns mixed Codex event logs into ordered transcript items", () => {
     const logs = [
       log("stdout", JSON.stringify({ type: "thread.started", thread_id: "thread-1" }), 0),
