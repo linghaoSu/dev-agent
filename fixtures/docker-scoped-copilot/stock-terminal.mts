@@ -12,6 +12,7 @@ const themeSelection = /Choose the text style that looks best with your terminal
 const themeChoices = /Auto \(match terminal\)[\s\S]+Dark mode[\s\S]+Light mode/;
 const securityNotice = /Security notes:[\s\S]+Due to prompt injection risks[\s\S]+Press Enter to continue/i;
 const focusPrefix = /^[❯›>]\s*/;
+const composerRow = /^[ \t]*[❯›>](?:[ \t]+[^\n]*)?$/m;
 const onboarding = [
   { id: "trust", title: /quick safety check|trust this folder/i,
     confirm: /^Yes, I trust this folder(?: and its repository)?$/i, cancel: /^No, (?:exit|continue without these permissions)$/i },
@@ -32,6 +33,7 @@ export async function verifyStockTerminal(
   let resizeAdvertised = false;
   let resizeRequested = false;
   let resized = false;
+  let typed = false;
   let submitted = false;
   let malformed = false;
   let dataFrames = 0;
@@ -124,9 +126,15 @@ export async function verifyStockTerminal(
                 moved.add(step.id);
               }
             }
-          } else if (!submitted && /bypass permissions on|shift\+tab to cycle/i.test(screen) && /^\s*[❯›>] /m.test(screen)) {
-            send(`${prompt}\r`);
-            submitted = true;
+          } else if (!submitted && dataFrames === appliedFrames && /bypass permissions on|shift\+tab to cycle/i.test(screen)) {
+            const composer = composerRow.exec(screen)?.[0];
+            if (!typed && composer !== undefined) {
+              send(prompt);
+              typed = true;
+            } else if (typed && composer?.includes(prompt)) {
+              send("\r");
+              submitted = true;
+            }
           }
         }
       }
@@ -135,7 +143,7 @@ export async function verifyStockTerminal(
     throw new Error(`Stock terminal did not complete the scoped request (Session=${await sessionState()}, ` +
       `ready=${ready}, resize advertised=${resizeAdvertised}, resized=${resized}, data frames=${dataFrames}, ` +
       `terminal replies=${repliesSent}, close code=${closeCode ?? "none"}, screens=${[...screens].join(",")}, ` +
-      `choices=${choiceState}, onboarding=${[...handled].join(",")}, prompt submitted=${submitted})`);
+      `choices=${choiceState}, onboarding=${[...handled].join(",")}, prompt typed=${typed}, submitted=${submitted})`);
   } finally {
     socket.off("message", receive);
     socket.off("close", closed);
