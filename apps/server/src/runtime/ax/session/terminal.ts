@@ -38,15 +38,21 @@ function ptyChainDiagnostic(receipt: string): PtyChainStep[] | undefined {
 }
 /** Only observe the original sealed helper result; never upload/start/replay it.
  * A confirmed resize is not evidence that the native writer has stopped. */
-export async function recoverAxSessionTerminalResize(guest: AxGuestClient, terminal: AxSessionTerminalState, signal?: AbortSignal): Promise<AxSessionTerminalState | undefined> {
+export async function recoverAxSessionTerminalResize(
+  guest: AxGuestClient,
+  terminal: AxSessionTerminalState,
+  options: { signal?: AbortSignal; closedSession?: boolean } = {},
+): Promise<AxSessionTerminalState | undefined> {
   const pending = terminal.resize;
   if (pending?.phase !== "pending") return terminal;
   const chunks: Buffer[] = []; let bytes = 0, stderr = 0;
-  const result = await recoverAxExecution(guest, pending.execution, { signal, onOutput: (source, b) => {
+  const result = await recoverAxExecution(guest, pending.execution, { signal: options.signal, onOutput: (source, b) => {
     bytes += b.length; if (bytes > 4096) throw new Error("AX Session resize receipt is too large");
     if (source === "stderr") stderr += b.length; else chunks.push(b);
   } });
-  if (!result) return undefined;
+  // The failed helper does not establish terminal geometry. For a closed
+  // Session, retire the exact agent and its sandbox even though resize failed.
+  if (!result || (options.closedSession && result.exitCode !== 0)) return undefined;
   const proof = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   if (result.exitCode !== 0 || stderr || proof.version !== 1 || proof.operation !== "resize" || proof.result?.cols !== pending.cols || proof.result?.rows !== pending.rows)
     throw new Error("AX Session terminal resize readback is unconfirmed");
@@ -95,7 +101,7 @@ export function createAxSessionTerminal(input: {
     signal.throwIfAborted();
     const cp = state(), image = cp.sandboxImage;
     diagnostic.stage = "pending-readback";
-    const recovered = cp.terminalPty?.resize?.phase === "pending" ? await recoverAxSessionTerminalResize(input.guest, cp.terminalPty, signal) : undefined;
+    const recovered = cp.terminalPty?.resize?.phase === "pending" ? await recoverAxSessionTerminalResize(input.guest, cp.terminalPty, { signal }) : undefined;
     if (cp.terminalPty?.resize?.phase === "pending" && !recovered) throw new Error("AX Session terminal resize is unconfirmed; input remains fenced");
     // Legacy images/records remain usable with the original stream protocol.
     const unsupported = async () => {
