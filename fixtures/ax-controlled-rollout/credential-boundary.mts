@@ -11,6 +11,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 
 async function unixSocketProbe(filename) {
@@ -21,12 +22,46 @@ async function unixSocketProbe(filename) {
   });
 }
 
-async function pinnedAppServerProbe(directory) {
-  const { executables } = JSON.parse(readFileSync("/opt/ci-agent/codex-controlled-image-pins.json", "utf8"));
-  const filename = join(directory, "codex.sock");
-  const child = spawn(executables.codex.path, ["app-server", "--listen", "unix://" + filename], {
-    cwd: directory, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: directory, CODEX_HOME: directory }, stdio: "ignore",
+const { executables } = JSON.parse(readFileSync("/opt/ci-agent/codex-controlled-image-pins.json", "utf8"));
+const offlineArgs = ["--disable", "multi_agent", "--disable", "plugins", "--disable", "remote_plugin",
+  "--disable", "apps", "-c", "cli_auth_credentials_store=file", "-c", "check_for_update_on_startup=false"];
+
+function launchAppServer(directory, transport, stdio) {
+  return spawn(executables.codex.path, ["app-server", ...transport, ...offlineArgs], {
+    cwd: directory, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: directory, CODEX_HOME: directory }, stdio,
   });
+}
+
+async function stdioAppServerProbe(directory) {
+  const child = launchAppServer(directory, ["--stdio"], ["pipe", "pipe", "ignore"]);
+  const lines = createInterface({ input: child.stdout });
+  const closed = new Promise(resolve => child.once("close", resolve));
+  let timer;
+  try {
+    return await new Promise(resolve => {
+      timer = setTimeout(() => resolve(false), 4000);
+      child.once("error", () => resolve(false));
+      child.once("close", () => resolve(false));
+      child.stdin.once("error", () => resolve(false));
+      lines.on("line", line => {
+        let frame;
+        try { frame = JSON.parse(line); } catch { return; }
+        if (frame.id === 1) resolve(!!frame.result);
+      });
+      child.stdin.write(JSON.stringify({ id: 1, method: "initialize",
+        params: { clientInfo: { name: "fixture", version: "1" }, capabilities: {} } }) + "\n");
+    });
+  } finally {
+    clearTimeout(timer);
+    lines.close();
+    child.kill("SIGKILL");
+    await closed;
+  }
+}
+
+async function pinnedAppServerProbe(directory) {
+  const filename = join(directory, "codex.sock");
+  const child = launchAppServer(directory, ["--listen", "unix://" + filename], "ignore");
   let ended;
   const finished = new Promise(resolve => {
     child.once("error", () => { ended = "spawn-failed"; resolve(); });
@@ -62,6 +97,7 @@ try {
     nestedUserAndMountNamespace: namespace.status === 0,
     unixSocketAvailable: await unixSocketProbe(join(privateHome, "node.sock")),
     pinnedAppServer: await pinnedAppServerProbe(privateHome),
+    stdioAppServerInitialized: await stdioAppServerProbe(privateHome),
   }));
 } finally {
   rmSync(privateHome, { recursive: true, force: true });
@@ -91,12 +127,12 @@ export async function verifyCredentialBoundaryCapabilities(runtime: WorkerRuntim
     });
     assert(result.process.state === "PROCESS_STATE_EXITED" && result.process.exitCode === 0);
     const receipt = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
-    const { separateIdentityDeniesSyntheticRead, nestedUserAndMountNamespace, unixSocketAvailable, pinnedAppServer } = receipt;
+    const { separateIdentityDeniesSyntheticRead, nestedUserAndMountNamespace, unixSocketAvailable, pinnedAppServer, stdioAppServerInitialized } = receipt;
     assert(typeof separateIdentityDeniesSyntheticRead === "boolean" && typeof nestedUserAndMountNamespace === "boolean");
-    assert(typeof unixSocketAvailable === "boolean");
+    assert(typeof unixSocketAvailable === "boolean" && typeof stdioAppServerInitialized === "boolean");
     assert(typeof pinnedAppServer === "string" && ["listening", "spawn-failed", "exited-before-listen", "listen-deadline"].includes(pinnedAppServer));
     console.log("WebTTY credential boundary capabilities", JSON.stringify({
-      separateIdentityDeniesSyntheticRead, nestedUserAndMountNamespace, unixSocketAvailable, pinnedAppServer,
+      separateIdentityDeniesSyntheticRead, nestedUserAndMountNamespace, unixSocketAvailable, pinnedAppServer, stdioAppServerInitialized,
     }));
   } finally {
     await runtime.client.deleteTask(task);
