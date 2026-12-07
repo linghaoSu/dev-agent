@@ -540,7 +540,7 @@ integration("AX credential persistent PostgreSQL exclusion", () => {
 
     await expect(cleanupTaskAxNativeAgent(cleanup)).rejects.toThrow("Guest router reports a crashed Actor");
     expect(getTask).toHaveBeenCalledWith(ref, expect.any(AbortSignal));
-    await expect(cleanupTaskAxNativeAgent(cleanup)).rejects.toThrow("no durable exit receipt");
+    await expect(cleanupTaskAxNativeAgent(cleanup)).rejects.toBe(missing);
     receipt = { version: 1, executionId: execution.executionId, requestHash: "d".repeat(64), exitCode: 130 };
     await expect(cleanupTaskAxNativeAgent(cleanup)).rejects.toThrow("Invalid AX execution result identity");
     expect(await first.axCredentialReservation.findUnique({ where: { key } })).toMatchObject({ taskId: originalId, token: reservation.token });
