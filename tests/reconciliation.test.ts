@@ -361,6 +361,30 @@ describe("startup lifecycle reconciliation", () => {
       expected as never,
       { containerMismatchPolicy: "recreate" },
     )).toEqual({ action: "reuse" });
+
+    // An unrelated mount mismatch recreates this same-image container during
+    // startup. The comparison labels must not be copied to the replacement.
+    const dockerClient = {
+      inspectContainer: vi.fn(async () => ({ ...inspected, mounts: [] })),
+      startContainer: vi.fn(async () => undefined),
+      createContainer: vi.fn(async () => undefined),
+      removeContainer: vi.fn(async () => undefined),
+    };
+    await ensurePersistentContainerWithClient(
+      dockerClient,
+      expected as never,
+      { containerMismatchPolicy: "recreate" },
+    );
+    expect(dockerClient.removeContainer).toHaveBeenCalledWith("ci-agent-mr-123-45");
+    expect(dockerClient.createContainer).toHaveBeenCalledWith(expect.objectContaining({
+      workspaceHostPath: expected.workspaceHostPath,
+      labels: expect.objectContaining({ "ci-agent.kind": "mr" }),
+    }));
+    const creation = (dockerClient.createContainer as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(creation.labels).not.toHaveProperty("ci-agent.credential-id");
+    expect(creation.volumeMounts).not.toContainEqual(expect.objectContaining({
+      source: "/host/credentials/cred-1",
+    }));
   });
 
   /**

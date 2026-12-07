@@ -1737,8 +1737,9 @@ async function createContainerOrRecoverConflict(
   expected: PersistentContainerOptions,
   options: { containerMismatchPolicy: "recreate" | "fail"; prepareOnly?: boolean },
 ): Promise<void> {
+  const creation = expected.creationLabels ? { ...expected, labels: expected.creationLabels } : expected;
   try {
-    await dockerClient.createContainer(expected);
+    await dockerClient.createContainer(creation);
     return;
   } catch (error) {
     if (!isContainerNameConflict(error)) {
@@ -1769,7 +1770,7 @@ async function createContainerOrRecoverConflict(
   }
   if (plan.action === "recreate") {
     await dockerClient.removeContainer(expected.containerName);
-    await dockerClient.createContainer(expected);
+    await dockerClient.createContainer(creation);
     return;
   }
   throw new Error(`retained container create conflict could not be recovered: ${expected.containerName}`);

@@ -8,7 +8,7 @@ import { INTERACTIVE_LOGIN_PURPOSE, INTERACTIVE_LOGIN_PURPOSE_LABEL } from "@ci-
 import type { AppConfig } from "./config.ts";
 import type { CredentialInjection } from "./credential-injection.ts";
 import { buildRetainedContainerLabels } from "./retained-container.ts";
-import { credentialIdFromLabels } from "./retained-credential-label.ts";
+import { credentialIdFromLabels, RETAINED_CREDENTIAL_LABEL } from "./retained-credential-label.ts";
 import {
   artifactVolumeMounts,
   credentialAxisDestinations,
@@ -240,20 +240,26 @@ export async function reconcileOpenMergeRequestLifecycles({
     }
     const runnerImage = runnerImageForAgent(config, config.defaultAgent);
     const containerName = lifecycle.containerId;
+    const creationLabels = buildRetainedContainerLabels({
+      projectId: lifecycle.projectId,
+      mergeRequestIid: lifecycle.mergeRequestIid,
+      generation: lifecycle.generation,
+      workspacePath: lifecycle.workspacePath,
+      runnerImage,
+    });
     await runner.ensurePersistentContainer({
       containerName,
       agent: config.defaultAgent,
       runnerImage,
       workspaceHostPath: lifecycle.workspacePath,
       workspaceContainerPath: workspaceContainerPathForMergeRequest(lifecycle.projectId, lifecycle.mergeRequestIid),
-      labels: { ...buildRetainedContainerLabels({
-        projectId: lifecycle.projectId,
-        mergeRequestIid: lifecycle.mergeRequestIid,
-        generation: lifecycle.generation,
-        workspacePath: lifecycle.workspacePath,
-        runnerImage,
-        ...(credentialId ? { credentialId } : {}),
-      }), ...(labels.codexGateway ? { [CODEX_GATEWAY_HISTORY_LABEL]: "true" } : {}) },
+      labels: {
+        ...creationLabels,
+        ...(credentialId ? { [RETAINED_CREDENTIAL_LABEL]: credentialId } : {}),
+        ...(labels.codexGateway ? { [CODEX_GATEWAY_HISTORY_LABEL]: "true" } : {}),
+      },
+      // Replacements created before task credential resolution have no mounts.
+      creationLabels,
       dockerNetwork: config.runnerDockerNetwork,
       env: runnerEnvForMergeRequest(config, credentialLessInjection),
       // 镜像 tag 是提交 SHA，每次部署都会让全部 retained 容器「镜像过期」。启动期
