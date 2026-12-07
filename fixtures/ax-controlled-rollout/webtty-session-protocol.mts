@@ -6,7 +6,7 @@ import { connect, createServer as createTcpServer, type Socket } from "node:net"
 
 const { WebSocket, WebSocketServer } = createRequire(import.meta.url)("ws");
 const accountFields = new Set(["account", "requiresOpenaiAuth"]);
-const bootstrapReads = new Set(["initialize", "initialized", "config/read", "model/list", "skills/list", "account/rateLimits/read"]);
+const bootstrapReads = new Set(["initialize", "initialized", "model/list", "skills/list", "account/rateLimits/read"]);
 const threadOperations = new Set(["thread/read", "thread/resume", "thread/turns/list", "thread/items/list", "turn/start"]);
 
 type TextInput = { type: "text"; text: string };
@@ -30,6 +30,9 @@ function requestFrom(bytes: Buffer): Request | undefined {
 }
 
 function authorized(request: Request, threadId: string, workspace: string): boolean {
+  if (request.method === "config/read") {
+    return request.params?.cwd == null || request.params.cwd === workspace;
+  }
   if (bootstrapReads.has(request.method) || request.method === "account/read") return true;
   if (!threadOperations.has(request.method) || request.params?.threadId !== threadId) return false;
   if (request.method === "turn/start") return textInput(request.params.input);
@@ -64,6 +67,7 @@ export async function startScopedWebttyProxy(threadId: string, workspacePath: st
   const upstreamRequests = new Map<string | number, string>();
   const forwarded = new Map<string, number>();
   const denied = new Set<string>();
+  let localConfigReads = 0;
   let upstream: InstanceType<typeof WebSocket> | undefined;
   let accepted: Socket | undefined;
   void connection.then(([socket]) => { accepted = socket; });
@@ -80,10 +84,24 @@ export async function startScopedWebttyProxy(threadId: string, workspacePath: st
       if (!request) return downstream.close(1008, "Invalid terminal request");
       if (!authorized(request, threadId, workspacePath)) {
         // Retain no method arguments or unrecognized caller-supplied strings.
-        denied.add(threadOperations.has(request.method) ? "thread-scope" : "operation");
+        denied.add(request.method === "config/read" ? "workspace-scope" :
+          threadOperations.has(request.method) ? "thread-scope" : "operation");
         if (request.id !== undefined) downstream.send(JSON.stringify({
           jsonrpc: "2.0", id: request.id, error: { code: -32601, message: "Unavailable in this terminal session" },
         }));
+        return;
+      }
+      if (request.method === "config/read") {
+        // This generated fixture directory is explicitly trusted by the CI scenario.
+        // The workspace client never receives the credential Guest's configuration.
+        if (request.id !== undefined) {
+          localConfigReads += 1;
+          const projects = request.params?.cwd === workspacePath ?
+            { [workspacePath]: { trust_level: "trusted" } } : {};
+          downstream.send(JSON.stringify({
+            jsonrpc: "2.0", id: request.id, result: { config: { projects }, origins: {}, layers: [] },
+          }));
+        }
         return;
       }
       if (request.id !== undefined) upstreamRequests.set(request.id, request.method);
@@ -128,7 +146,7 @@ export async function startScopedWebttyProxy(threadId: string, workspacePath: st
   return {
     workspace,
     credential: connection.then(([socket]) => socket),
-    receipt: () => ({ forwarded: Object.fromEntries(forwarded), denied: [...denied].sort() }),
+    receipt: () => ({ forwarded: Object.fromEntries(forwarded), denied: [...denied].sort(), localConfigReads }),
     close() {
       workspace.destroy();
       accepted?.destroy();

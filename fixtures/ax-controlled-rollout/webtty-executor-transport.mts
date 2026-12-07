@@ -174,9 +174,6 @@ const child = spawn(executables.codex.path, ["app-server", "--listen", "ws://127
   "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps",
   "-c", "cli_auth_credentials_store=file", "-c", "check_for_update_on_startup=false",
   "-c", 'model_provider="fixture"',
-  // The scenario supplies a trusted synthetic directory. It does not delegate
-  // arbitrary app-server configuration writes to the workspace client.
-  "-c", "projects." + JSON.stringify(executorCwd) + '.trust_level="trusted"',
   "-c", 'model_providers.fixture.name="Fixture"', "-c", 'model_providers.fixture.base_url="' + modelBase + '"',
   "-c", 'model_providers.fixture.wire_api="responses"', "-c", 'model_providers.fixture.env_key="CODEX_API_KEY"'], {
   cwd: "/workspace", env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/workspace", CODEX_API_KEY: "fixture",
@@ -273,15 +270,17 @@ try {
       socket.send(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "account/logout" }));
       socket.send(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "thread/read",
         params: { threadId: "00000000-0000-4000-8000-000000000001" } }));
+      socket.send(JSON.stringify({ jsonrpc: "2.0", id: 3, method: "config/read",
+        params: { cwd: "/other-fixture-workspace", includeLayers: true } }));
     }, { once: true });
     socket.addEventListener("message", event => {
       const frame = JSON.parse(event.data);
-      if (frame.id !== 1 && frame.id !== 2) return;
+      if (frame.id !== 1 && frame.id !== 2 && frame.id !== 3) return;
       replies.set(frame.id, frame.error?.code === -32601 && frame.result === undefined);
-      if (replies.size === 2) finish();
+      if (replies.size === 3) finish();
     });
   });
-  console.log(JSON.stringify({ accountDenied: replies.get(1), otherThreadDenied: replies.get(2) }));
+  console.log(JSON.stringify({ accountDenied: replies.get(1), otherThreadDenied: replies.get(2), otherWorkspaceDenied: replies.get(3) }));
 } finally {
   socket.close();
 }
@@ -566,9 +565,9 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
             timeoutMs: 12_000, signal, onOutput(name, chunk) { if (name === "stdout") chunks.push(chunk); },
           });
           assert.equal(result.process.exitCode, 0);
-          assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), { accountDenied: true, otherThreadDenied: true });
-          assert.deepEqual(proxy.receipt(), { forwarded: {}, denied: ["operation", "thread-scope"] });
-          console.log("WebTTY scoped authorization: denied two forbidden operations over the workspace socket");
+          assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()), { accountDenied: true, otherThreadDenied: true, otherWorkspaceDenied: true });
+          assert.deepEqual(proxy.receipt(), { forwarded: {}, denied: ["operation", "thread-scope", "workspace-scope"], localConfigReads: 0 });
+          console.log("WebTTY scoped authorization: denied three forbidden operations over the workspace socket");
         });
 
         await withScopedTransport(async (port, rpc, proxy, traffic) => {
@@ -595,6 +594,8 @@ export async function verifyNativeExecutorTransport(guest: Guest, credential: Ax
             console.log("WebTTY distinct Guest terminal receipt", JSON.stringify({ ...screen, renderedInTerminal }));
             assert.equal(renderedInTerminal, true, "The native TUI must render the earlier app-server reply");
             assert(visibleText.includes("FIXTURE_SCOPED_FOLLOWUP_OK"), "The native TUI must render the reply to follow-up input");
+            assert(proxy.receipt().localConfigReads > 0, "TUI must read the generated workspace trust");
+            assert.equal(proxy.receipt().forwarded["config/read"], undefined);
             assert.equal(proxy.receipt().forwarded["turn/start"], 1);
           } finally {
             emulator.dispose();
