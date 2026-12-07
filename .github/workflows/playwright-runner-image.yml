@@ -36,4 +36,19 @@ jobs:
       - name: Build the shared runner browser assets and verify capture offline
         env:
           PLAYWRIGHT_PLATFORM: ${{ matrix.platform }}
-        run: docker build --platform "$PLAYWRIGHT_PLATFORM" --target playwright-runtime -f docker/runner.Dockerfile -t dev-agent-playwright:fixture .
+        run: |
+          docker build --platform "$PLAYWRIGHT_PLATFORM" --target playwright-runtime \
+            --build-arg RUNNER_RELEASE_CACHE_DAY=2026-01-01 -f docker/runner.Dockerfile -t dev-agent-playwright:fixture .
+      - name: Verify the next daily refresh reuses the pinned Chromium layer
+        if: matrix.platform == 'linux/amd64'
+        env:
+          PLAYWRIGHT_PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          docker build --platform "$PLAYWRIGHT_PLATFORM" --target playwright-dependencies --progress=plain \
+            --build-arg RUNNER_RELEASE_CACHE_DAY=2026-01-02 -f docker/runner.Dockerfile . 2>&1 | tee "$RUNNER_TEMP/playwright-refresh.log"
+          awk '
+            /COPY --link --from=playwright-browser / { browser_step = $1 }
+            browser_step && $1 == browser_step && $2 == "CACHED" { found = 1 }
+            END { exit !found }
+          ' "$RUNNER_TEMP/playwright-refresh.log"
