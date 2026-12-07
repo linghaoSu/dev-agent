@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { access, lstat, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -51,11 +51,13 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
         method: "POST", headers: { authorization: `Bearer ${process.env.CODEX_API_KEY}` },
       });
       assert.equal(anotherCredential.status, 404);
-      const response = await promisify(execFile)("/opt/fixture/node_modules/.bin/codex", [
+      browserStep = "stock-codex";
+      // The real CLI reads piped stdin, even with a prompt argument.
+      const output = execFileSync("/opt/fixture/node_modules/.bin/codex", [
         "-c", "model_provider=openai", "-c", gateway, "-c", "check_for_update_on_startup=false",
         "exec", "--skip-git-repo-check", "--json", "--model", "gpt-5", "Confirm the synthetic Codex gateway connection.",
-      ], { timeout: 30_000 });
-      assert(response.stdout.includes("The synthetic Codex gateway connection is ready."));
+      ], { input: "", encoding: "utf8", timeout: 30_000, stdio: ["pipe", "pipe", "pipe"] });
+      assert(output.includes("The synthetic Codex gateway connection is ready."));
     }
     const externalOwner = process.env.CI_AGENT_PLAYWRIGHT_SOCKET?.startsWith("/tmp/ax-browser-");
     const relayMounted = await lstat(egressSocket).then(stat => stat.isSocket(), () => false);

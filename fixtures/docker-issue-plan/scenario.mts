@@ -70,6 +70,7 @@ assert(!codexRelay || dockerPreview);
 const fixtureApiKey = randomUUID();
 const fixtureAnswer = "The synthetic Codex gateway connection is ready.";
 let modelRequests = 0;
+let acceptedModelRequests = 0;
 const axHost = useAx ? process.env.AX_ISSUE_PLAN_HOST : undefined;
 if (useAx) assert(axHost, "The disposable AX Issue run requires the verified Kind node gateway");
 const image = axHost ? process.env.AX_RUNNER_IMAGE : process.env.ISSUE_PLAN_FIXTURE_IMAGE;
@@ -477,12 +478,13 @@ queue.start({ async processTask(taskId) {
 }, processReportRetry: (taskId, now) => (originalPlanDetached ? recoveryWorker! : worker).processReportRetry(taskId, now) });
 const app = await createEnforceServerApp({ config, store, queue, runner, gitlabClient: client, userAuth, statusReporter: reporter,
   ...(codexRelay ? { proxyTaskTokens, credentialDelivery: codexDelivery, modelUpstream: { redactionSecrets: [fixtureApiKey], fetch: async (url, init) => {
-    assert.equal(url, "https://api.openai.com/v1/responses");
-    assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${fixtureApiKey}`);
-    const body = JSON.parse(Buffer.from(init?.body as Uint8Array).toString());
-    assert.equal(body.model, "gpt-5");
-    assert(JSON.stringify(body.input).includes("Confirm the synthetic Codex gateway connection."));
     modelRequests++;
+    assert(url === "https://api.openai.com/v1/responses", "Unexpected synthetic upstream route");
+    assert(new Headers(init?.headers).get("authorization") === `Bearer ${fixtureApiKey}`, "Unexpected synthetic upstream authorization");
+    const body = JSON.parse(Buffer.from(init?.body as Uint8Array).toString());
+    assert(body.model === "gpt-5", "Unexpected synthetic upstream model");
+    assert(JSON.stringify(body.input).includes("Confirm the synthetic Codex gateway connection."), "Unexpected synthetic upstream prompt");
+    acceptedModelRequests++;
     return new Response(responseStream(fixtureAnswer, body.model), { headers: { "content-type": "text/event-stream" } });
   } } } : {}),
   ...(ax && axBrowser ? { axPlaywrightPreview: createBoundAxBrowserPreviewFrames(store, ax.backend.worker.client, ax.backend.worker.guest) } : {}),
@@ -716,7 +718,7 @@ async function command(note: string, id: number, status: TaskStatus) {
           mount.Destination === "/run/ci-agent-playwright-egress.sock"));
         assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-playwright-command" && !mount.RW));
         if (codexRelay) {
-          assert(modelRequests > 0);
+          assert(acceptedModelRequests > 0);
           assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-codex-responses.sock" && !mount.RW));
           assert(!publisher.Mounts.some(mount => mount.Destination === "/run/ci-agent-codex-responses.sock"));
         }
@@ -785,8 +787,11 @@ async function command(note: string, id: number, status: TaskStatus) {
             owner: /could not start the task browser owner/,
           };
           const category = Object.entries(reasons).find(([, pattern]) => logs.some(log => pattern.test(log.message)))?.[0] ?? "unknown";
+          const modelStage = logs.some(log => log.message.includes("failed step=stock-codex")) ? "stock-codex"
+            : logs.some(log => log.message.includes("failed step=codex-gateway")) ? "codex-gateway" : "unknown";
           console.error(`docker-preview stage=${step} task_status=${task.status} browser_entered=${browserEntered} egress=${category}` +
-            (codexRelay ? ` gateway_selected=${previewProvider?.gateway === "codex-apikey"} model_requests=${modelRequests}` : ""));
+            (codexRelay ? ` gateway_selected=${previewProvider?.gateway === "codex-apikey"} model_stage=${modelStage}` +
+              ` model_requests=${modelRequests} accepted_model_requests=${acceptedModelRequests}` : ""));
         }
         assert(previewSeen);
         assert.deepEqual(await readdir(join(browserRoot, ".playwright-preview")), []);
