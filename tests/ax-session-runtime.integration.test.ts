@@ -22,12 +22,13 @@ import { recoverAxExecution } from "../packages/runner/src/ax/execution.ts";
 import type { AxInteractiveProcess } from "../packages/runner/src/ax/interactive.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { createCopilotCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
+import { prepareAxCredentialGuest } from "../apps/server/src/runtime/ax/session/credential-guest.ts";
 import { AxOAuthSessions } from "../apps/server/src/runtime/ax/session/oauth.ts";
 import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
 import { ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
-import type { AxClient } from "../packages/runner/src/ax/client.ts";
+import type { AxClient, AxTask } from "../packages/runner/src/ax/client.ts";
 import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase, truncateAllTables } from "./helpers/test-database.ts";
 import { syntheticAxSessionTerminal } from "./helpers/ax-session-terminal.ts";
 import { planAxExecution } from "../packages/runner/src/ax/execution.ts";
@@ -127,10 +128,28 @@ integration("AX Session durable ownership", () => {
     await expect(checkpointAxSessionRuntime(first, { ...owner, checkpoint: {
       ...planned, credentialGuest: { ...credentialGuest, task: prepared.execution.task },
     } })).rejects.toThrow("credential Guest route");
-    await checkpointAxSessionRuntime(first, { ...owner, checkpoint: planned });
-    const bound = { ...credentialGuest, phase: "ready" as const, actorUid: "eb80b80a-b452-4c84-9ac4-5c228e480bd7" };
-    const ready: AxSessionCheckpoint = { ...planned, revision: 2, credentialGuest: bound };
-    await checkpointAxSessionRuntime(first, { ...owner, checkpoint: ready });
+    const actorUid = "eb80b80a-b452-4c84-9ac4-5c228e480bd7";
+    const ensureTask = vi.fn(async (spec: AxTask) => {
+      expect(spec.metadata).toEqual(credentialGuest.task);
+      expect(spec.spec.env).toBeUndefined();
+      expect(spec.spec.workspaces).toBeUndefined();
+      const runtime = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
+      expect(readAxSessionCheckpoint(runtime.checkpointJson)).toEqual(planned);
+      return spec;
+    });
+    const getExisting = vi.fn(async () => ensureTask.mock.calls[0]?.[0]);
+    const waitReady = vi.fn(async () => ensureTask.mock.calls[0]![0]);
+    const provisionActor = vi.fn().mockResolvedValue({ metadata: { ...credentialGuest.task, uid: actorUid } });
+    const provision = { db: first, claim: owner, image: credentialGuest.image, client: {
+      ensureTask, getTask: getExisting, waitForReady: waitReady,
+    }, substrate: { getActor: provisionActor }, timeoutMs: 10_000, signal: new AbortController().signal };
+    const ready = await prepareAxCredentialGuest(provision);
+    const bound = ready.credentialGuest!;
+    expect(bound).toEqual({ ...credentialGuest, phase: "ready", actorUid });
+    expect(await prepareAxCredentialGuest(provision)).toEqual(ready);
+    expect(ensureTask).toHaveBeenCalledTimes(1);
+    provisionActor.mockResolvedValueOnce({ metadata: { ...credentialGuest.task, uid: "4a78f1fc-2302-43e2-ad7b-9806ab7477c1" } });
+    await expect(prepareAxCredentialGuest(provision)).rejects.toThrow("Actor is unconfirmed");
     const task = (await f.store.getTask(f.task.id))!;
     const archiveKey = randomBytes(32);
     const credential = await f.store.createCredential({ agent: "codex", method: "oauth", label: "paired session credential",

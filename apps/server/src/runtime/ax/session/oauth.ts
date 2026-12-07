@@ -20,6 +20,7 @@ import { prepareAxSessionWorkspace, type AxSessionWorkspacePhase } from "./works
 import { axSessionExecutionId, claimAxSessionRuntime, ownedAxSessionRuntime, ownedAxSessionCleanupRuntime, ownedClosedAxSessionRuntime, readAxSessionCheckpoint, confirmedAxSessionTerminalSize, isPreparedAxSessionWorkspace,
   renewAxSessionRuntime, checkpointAxSessionRuntime, completeAxUnstartedSessionCleanup,
   completeAxSessionCleanup, axSessionStoppedForCleanup, assertAxSessionSandbox, type AxSessionCheckpoint } from "./runtime.ts";
+import { assertAxCredentialGuestTask } from "./credential-guest.ts";
 import { recoverClosedAxSessionHistory } from "./cleanup-recovery.ts";
 import { createAxSessionOutput } from "./output.ts";
 import { startOrRecoverAxSession } from "./execution.ts";
@@ -557,11 +558,7 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
     if (!isDeepStrictEqual(current, checkpoint)) throw new Error("AX Session credential Guest checkpoint changed");
     const remote = await client.getTask(paired.task);
     if (remote) {
-      if (remote.metadata.name !== paired.task.name || remote.metadata.atespace !== paired.task.atespace ||
-          remote.spec.image !== paired.image || remote.spec.debug !== true ||
-          !isDeepStrictEqual(remote.spec.command, ["sleep", "infinity"])) {
-        throw new Error("AX Session credential Guest Task changed");
-      }
+      assertAxCredentialGuestTask(remote, paired, checkpoint.sandboxWorkerOptIn);
       await this.assertCredentialGuestActor(paired);
       await ownedClosedAxSessionRuntime(db, claim);
       await client.deleteTask(paired.task);
