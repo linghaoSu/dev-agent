@@ -372,9 +372,20 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
         try {
           const task = await store.getTask(identity.taskId);
           if (!task || task.agent !== saved.session.agent) throw new Error("AX Session business task or agent identity changed");
+          const observeStrictStop = closed && checkpoint.execution.executionId === agentId && checkpoint.phase !== "prepared";
+          // Guest routing attempts to resume the Actor even for resize, result and request reads.
+          // Observe the exact agent sandbox before any of those recovery paths can run.
+          const native = observeStrictStop ? await client.getTask(checkpoint.execution.task) : undefined;
+          const strictStop = native?.status?.strictStop;
+          if (native?.status?.phase === "Terminating" && strictStop && !strictStop.completed) {
+            assertAxSessionSandbox(native, checkpoint, axSessionSandboxImages(this.deps.config));
+            retained++;
+            continue;
+          }
           if (checkpoint.terminalPty?.resize?.phase === "pending") {
             if (!closed) throw new Error("AX Session terminal resize is unconfirmed; cleanup remains fenced");
-            assertAxSessionSandbox(await client.getTask(checkpoint.execution.task), checkpoint, axSessionSandboxImages(this.deps.config));
+            assertAxSessionSandbox(observeStrictStop ? native : await client.getTask(checkpoint.execution.task), checkpoint,
+              axSessionSandboxImages(this.deps.config));
             const confirmed = await recoverAxSessionTerminalResize(guest, checkpoint.terminalPty, { closedSession: true });
             // Unless the resize succeeded, leave the intent pending without replaying it.
             // The closed Session proceeds to stop its agent; cleanup then deletes
@@ -409,17 +420,6 @@ export class AxOAuthSessions implements InteractiveSessionRuntime {
             cleaned++; continue;
           }
           if (!axSessionStoppedForCleanup(checkpoint)) {
-            if (closed && checkpoint.execution.executionId === agentId) {
-              // Guest routing attempts to resume the Actor even for result reads.
-              // Use a confirmed strict stop intent to leave this Session fenced at Control.
-              const native = await client.getTask(checkpoint.execution.task);
-              const strictStop = native?.status?.strictStop;
-              if (native?.status?.phase === "Terminating" && strictStop && !strictStop.completed) {
-                assertAxSessionSandbox(native, checkpoint, axSessionSandboxImages(this.deps.config));
-                retained++;
-                continue;
-              }
-            }
             let result = await recoverAxExecution(guest, checkpoint.execution);
             if (!result) {
               if (!checkpoint.processId) throw new Error("AX Session launch is unconfirmed");

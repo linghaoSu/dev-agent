@@ -220,9 +220,11 @@ integration("AX Session durable ownership", () => {
     expect(await first.axSessionRuntime.count()).toBe(1);
   });
 
-  async function unconfirmedResizeFixture() {
+  async function unconfirmedResizeFixture(exactAgent = false) {
     const f = await fixture(), image = `fixture/runner@sha256:${"a".repeat(64)}`;
-    const prepared: AxSessionCheckpoint = { ...f.prepared, sandboxImage: image };
+    const prepared: AxSessionCheckpoint = { ...f.prepared, sandboxImage: image, ...(exactAgent ? {
+      execution: { ...f.prepared.execution, executionId: axSessionExecutionId(f.session.id, f.identity.gitlabUserId, "agent") },
+    } : {}) };
     const row = (await claimAxSessionRuntime(first, { ...f.identity, prepared }))!, owner = { ...f.identity, runOwner: row.runOwner };
     await checkpointAxSessionRuntime(first, { ...owner, checkpoint: { ...prepared, phase: "starting", revision: 1 } });
     let cp: AxSessionCheckpoint = { ...prepared, phase: "running", processId: "pty-session-process", revision: 2 };
@@ -327,6 +329,37 @@ integration("AX Session durable ownership", () => {
     await checkpointAxSessionRuntime(first, { ...owner, checkpoint: exited });
     await expect(completeAxSessionCleanup(first, { ...owner, checkpoint: exited })).rejects.toThrow("cleanup remains fenced");
     expect(await first.axSessionRuntime.count()).toBe(1);
+  });
+
+  it("preserves a closed AX Session's pending resize without Guest reads during an incomplete strict stop", async () => {
+    const { f, image, owner, cp } = await unconfirmedResizeFixture(true);
+    const exited = { ...cp, revision: cp.revision + 1, phase: "exited" as const, exitCode: 9 };
+    await checkpointAxSessionRuntime(first, { ...owner, checkpoint: exited });
+    await f.store.closeSession(f.task.id);
+    await first.axSessionRuntime.update({ where: { sessionId: f.session.id }, data: { runClaimUntil: new Date(0) } });
+    const g = guestFixture(exited);
+    const read = vi.spyOn(g.guest, "readFile");
+    const getTask = vi.fn(async () => ({ apiVersion: "ax.io/v1alpha1", kind: "Task", metadata: cp.execution.task,
+      spec: { image, command: ["sleep", "infinity"], debug: true },
+      status: { phase: "Terminating", strictStop: { completed: false, identity: {
+        operationId: "00000000-0000-4000-8000-000000000001", actorUid: "11111111-1111-4111-8111-111111111111",
+        workerUid: "22222222-2222-4222-8222-222222222222", workerPodUid: "33333333-3333-4333-8333-333333333333",
+        actorTemplateUid: "44444444-4444-4444-8444-444444444444",
+      } } },
+    }));
+    const deleteTask = vi.fn();
+    const service = new AxOAuthSessions({ db: first, store: f.store, guest: g.guest,
+      client: { getTask, deleteTask } as unknown as AxClient, config: { ax: { image } } as AppConfig, delivery: copilotDelivery(f.store) });
+
+    expect(await service.reconcile()).toEqual({ cleaned: 0, retained: 1 });
+    expect(getTask).toHaveBeenCalledOnce();
+    expect(getTask).toHaveBeenCalledWith(cp.execution.task);
+    expect(read).not.toHaveBeenCalled();
+    expect(g.start).not.toHaveBeenCalled();
+    expect(g.stop).not.toHaveBeenCalled();
+    expect(deleteTask).not.toHaveBeenCalled();
+    const saved = await first.axSessionRuntime.findUniqueOrThrow({ where: { sessionId: f.session.id } });
+    expect(readAxSessionCheckpoint(saved.checkpointJson)).toEqual(exited);
   });
 
   it.each(["missing receipt", "failed helper"] as const)(
