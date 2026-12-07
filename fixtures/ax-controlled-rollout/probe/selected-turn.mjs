@@ -77,7 +77,7 @@ function shellQuote(value) {
 
 function startTerminal(options, params, observer) {
   const { binary, socketPath, home } = options;
-  const args = [binary, "--remote", `unix://${socketPath}`, "--no-alt-screen",
+  const args = [binary, "--remote", `unix://${socketPath}`, "--no-alt-screen", "--cd", params.cwd,
     "-m", params.model, "--sandbox", "read-only", "--ask-for-approval", "never",
     "-c", `projects.${JSON.stringify(params.cwd)}.trust_level="trusted"`,
     "-c", "check_for_update_on_startup=false", earlier];
@@ -103,14 +103,15 @@ function startTerminal(options, params, observer) {
       if (value) return value;
       await sleep(150);
     }
-    throw new Error(`Native terminal did not reach ${label}`);
+    const screen = stripVTControlCharacters(output).replace(/\s+/g, " ").trim().slice(-600);
+    throw new Error(`Native terminal did not reach ${label} (thread visible: ${Boolean(parent)}; synthetic screen: ${screen})`);
   }
 
   let parent;
   async function waitForTurn(text) {
     return waitFor(text, async () => {
       if (!parent) {
-        const { data } = await observer.request("thread/list", { limit: 2 });
+        const { data } = await observer.request("thread/list", { limit: 2, sourceKinds: ["cli", "appServer"] });
         assert(data.length <= 1, "The native terminal created more than one persisted thread");
         [parent] = data;
         if (!parent) return undefined;
