@@ -50,6 +50,7 @@ export async function runAxCodexSession({ executable, overrides = [], terminalCo
   const directory = await mkdtemp("/tmp/ci-agent-codex-");
   const socketPath = path.join(directory, "native.sock");
   const terminalHome = path.join(directory, "client");
+  const terminalCodexHome = path.join(terminalHome, ".codex");
   const lifecycle = new AbortController();
   const onTerm = () => lifecycle.abort("SIGTERM");
   const onInt = () => lifecycle.abort("SIGINT");
@@ -59,7 +60,8 @@ export async function runAxCodexSession({ executable, overrides = [], terminalCo
   process.on("SIGINT", onInt);
 
   try {
-    await mkdir(terminalHome, { mode: 0o700 });
+    // Codex requires an explicitly configured CODEX_HOME to exist at startup.
+    await mkdir(terminalCodexHome, { recursive: true, mode: 0o700 });
     const socketUrl = `unix://${socketPath}`;
     // Match the existing interactive runner policy on the owning server.
     // Sending these permissions from the remote TUI rejects a resumed thread.
@@ -76,7 +78,7 @@ export async function runAxCodexSession({ executable, overrides = [], terminalCo
     descriptorWritten = true;
 
     const terminalEnv = {
-      ...env, HOME: terminalHome, CODEX_HOME: path.join(terminalHome, ".codex"),
+      ...env, HOME: terminalHome, CODEX_HOME: terminalCodexHome,
       XDG_CONFIG_HOME: path.join(terminalHome, ".config"), XDG_DATA_HOME: path.join(terminalHome, ".local/share"),
       CI_AGENT_AX_CODEX_SOCKET: socketUrl,
     };
