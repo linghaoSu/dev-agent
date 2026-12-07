@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, fork } from "node:child_process";
+import { execFileSync, fork, type ExecFileSyncOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -1271,8 +1271,18 @@ async function verifyIssuePlan() {
           assert(timeline.some(operation => operation.action === "fill" && Number.isFinite(operation.videoTimeMs)));
           const png = await readFile(join(taskDir, open.screenshotPath));
           assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
-          execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-xerror", "-i", join(taskDir, open.videoPath),
-            "-map", "0:v:0", "-f", "null", "-"], { timeout: 30_000, stdio: ["ignore", "ignore", "pipe"] });
+          const recording = join(taskDir, open.videoPath);
+          const playbackImage = !ax ? process.env.ISSUE_PLAN_PLAYBACK_IMAGE : undefined;
+          const decode = (input: string) => ["-nostdin", "-v", "error", "-xerror", "-i", input, "-map", "0:v:0", "-f", "null", "-"];
+          const decodeOptions: ExecFileSyncOptions = { timeout: 30_000, stdio: ["ignore", "ignore", "pipe"] };
+          if (playbackImage) {
+            assert.match(playbackImage, /^docker\.io\/selenium\/video@sha256:[a-f0-9]{64}$/);
+            execFileSync("docker", ["run", "--rm", "--pull=never", "--network", "none", "--read-only",
+              "--cap-drop", "ALL", "--user", fixtureUid, "--mount", `type=bind,source=${recording},target=/recording.webm,readonly`,
+              "--entrypoint", "ffmpeg", playbackImage, ...decode("/recording.webm")], decodeOptions);
+          } else {
+            execFileSync("ffmpeg", decode(recording), decodeOptions);
+          }
           const url = published.find(operation => operation.sessionId === open.sessionId && operation.action === "open")?.videoUrl;
           assert(url);
           assert.equal((await app.inject({ url })).statusCode, 401);
